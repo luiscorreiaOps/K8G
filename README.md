@@ -1,5 +1,7 @@
 # KubeGuardrail (K8G)
 
+[![License](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
+
 **Intelligent Kubernetes Operations & Runtime Protection**
 
 K8G is a local-first Kubernetes intelligence engine designed for Cloud Engineer, SRE and Platform teams. It collects evidence, diagnoses workload failures, correlates incidents and detects risky changes without requiring an LLM.
@@ -93,7 +95,7 @@ flowchart TD
     G --> H[Independent verification]
 ```
 
-The investigation engine is evolving toward an ARTEX-inspired adaptive architecture. Model output is advisory and cannot authorize mutations.
+The investigation engine is evolving Model output is advisory and cannot authorize mutations.
 
 ## Deployment
 
@@ -103,9 +105,9 @@ The project is currently built and tested from source. Published release binarie
 
 ## Project status
 
-K8G is under active development. Its diagnostic CLI and bounded monitoring have been validated locally against kind.
+K8G is under development. Its diagnostic CLI and bounded monitoring have been validated locally against kind.
 
-- Validated platform: Linux amd64, Go 1.26 and Kubernetes 1.37.0 on kind.
+- Validated platform: Linux amd64, Go 1.26 and Kubernetes 1.37.0.
 - Native AWS, Azure, GCP and OCI API integrations and a continuously reconciling operator are planned.
 - Service mesh and cloud compatibility beyond kind has been reviewed but not live-validated.
 - General-purpose production remediation, persistent incident memory and advanced adaptive reasoning remain in development.
@@ -118,7 +120,7 @@ Diagnostic commands and agent-facing interfaces are read-only. The current execu
 - [Architecture](docs/architecture.md)
 - [Helm deployment](charts/k8g/README.md)
 - [REST API contract](docs/openapi.json)
-- [Licensing status](LICENSE)
+- [Apache License 2.0](LICENSE)
 
 ## Development
 
@@ -128,6 +130,11 @@ make helm-check
 ```
 
 See the roadmap for local cluster setup, resilience tests, model evaluation and integration validation.
+
+## License
+
+[Apache 2.0](LICENSE) · maintained by [Luis Correia](https://github.com/luiscorreiaOps).
+See [NOTICE](NOTICE) for attribution.
 
 ---
 
