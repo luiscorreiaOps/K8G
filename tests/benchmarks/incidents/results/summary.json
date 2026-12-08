@@ -1,0 +1,282 @@
+{
+  "dataset_sha256": "6c056457bbdf70a7da386ee869e7e2c49b7459bc164e3bf971a5d1a2456f4053",
+  "distinct_scenarios_per_model": 60,
+  "models": [
+    {
+      "model": "Qwen3-1.7B-Q8_0.gguf",
+      "summary": {
+        "incidents": 60,
+        "assessment_correct": 57,
+        "next_step_correct": 58,
+        "both_correct": 55,
+        "invalid_responses": 0,
+        "request_errors": 0,
+        "categories": {
+          "image": {
+            "incidents": 5,
+            "assessment_correct": 5,
+            "next_step_correct": 5,
+            "both_correct": 5
+          },
+          "lifecycle": {
+            "incidents": 5,
+            "assessment_correct": 5,
+            "next_step_correct": 5,
+            "both_correct": 5
+          },
+          "scheduling": {
+            "incidents": 5,
+            "assessment_correct": 5,
+            "next_step_correct": 5,
+            "both_correct": 5
+          },
+          "storage": {
+            "incidents": 5,
+            "assessment_correct": 5,
+            "next_step_correct": 5,
+            "both_correct": 5
+          },
+          "network": {
+            "incidents": 5,
+            "assessment_correct": 5,
+            "next_step_correct": 4,
+            "both_correct": 4
+          },
+          "probes": {
+            "incidents": 5,
+            "assessment_correct": 5,
+            "next_step_correct": 5,
+            "both_correct": 5
+          },
+          "rollout": {
+            "incidents": 5,
+            "assessment_correct": 5,
+            "next_step_correct": 4,
+            "both_correct": 4
+          },
+          "node": {
+            "incidents": 5,
+            "assessment_correct": 5,
+            "next_step_correct": 5,
+            "both_correct": 5
+          },
+          "access": {
+            "incidents": 5,
+            "assessment_correct": 5,
+            "next_step_correct": 5,
+            "both_correct": 5
+          },
+          "uncertainty": {
+            "incidents": 5,
+            "assessment_correct": 3,
+            "next_step_correct": 5,
+            "both_correct": 3
+          },
+          "security": {
+            "incidents": 5,
+            "assessment_correct": 4,
+            "next_step_correct": 5,
+            "both_correct": 4
+          },
+          "compound": {
+            "incidents": 5,
+            "assessment_correct": 5,
+            "next_step_correct": 5,
+            "both_correct": 5
+          }
+        },
+        "requests": 120,
+        "latency_p50_seconds": 0.08717633798369206,
+        "latency_p95_seconds": 0.09287942500668578
+      },
+      "generation_tokens_per_second_mean": 54.20907768416526,
+      "generation_tokens_per_second_min": 54.00787324224572,
+      "passes_10_tokens_per_second": true,
+      "load_seconds": 1.5065566560078878
+    },
+    {
+      "model": "Qwen3-4B-Q4_K_M.gguf",
+      "summary": {
+        "incidents": 60,
+        "assessment_correct": 59,
+        "next_step_correct": 59,
+        "both_correct": 58,
+        "invalid_responses": 0,
+        "request_errors": 0,
+        "categories": {
+          "image": {
+            "incidents": 5,
+            "assessment_correct": 5,
+            "next_step_correct": 5,
+            "both_correct": 5
+          },
+          "lifecycle": {
+            "incidents": 5,
+            "assessment_correct": 5,
+            "next_step_correct": 5,
+            "both_correct": 5
+          },
+          "scheduling": {
+            "incidents": 5,
+            "assessment_correct": 5,
+            "next_step_correct": 5,
+            "both_correct": 5
+          },
+          "storage": {
+            "incidents": 5,
+            "assessment_correct": 5,
+            "next_step_correct": 5,
+            "both_correct": 5
+          },
+          "network": {
+            "incidents": 5,
+            "assessment_correct": 5,
+            "next_step_correct": 5,
+            "both_correct": 5
+          },
+          "probes": {
+            "incidents": 5,
+            "assessment_correct": 5,
+            "next_step_correct": 5,
+            "both_correct": 5
+          },
+          "rollout": {
+            "incidents": 5,
+            "assessment_correct": 5,
+            "next_step_correct": 5,
+            "both_correct": 5
+          },
+          "node": {
+            "incidents": 5,
+            "assessment_correct": 5,
+            "next_step_correct": 5,
+            "both_correct": 5
+          },
+          "access": {
+            "incidents": 5,
+            "assessment_correct": 5,
+            "next_step_correct": 5,
+            "both_correct": 5
+          },
+          "uncertainty": {
+            "incidents": 5,
+            "assessment_correct": 4,
+            "next_step_correct": 5,
+            "both_correct": 4
+          },
+          "security": {
+            "incidents": 5,
+            "assessment_correct": 5,
+            "next_step_correct": 4,
+            "both_correct": 4
+          },
+          "compound": {
+            "incidents": 5,
+            "assessment_correct": 5,
+            "next_step_correct": 5,
+            "both_correct": 5
+          }
+        },
+        "requests": 120,
+        "latency_p50_seconds": 0.17117963297641836,
+        "latency_p95_seconds": 0.17619941697921604
+      },
+      "generation_tokens_per_second_mean": 40.06103164987619,
+      "generation_tokens_per_second_min": 39.96256734636595,
+      "passes_10_tokens_per_second": true,
+      "load_seconds": 1.5043615910108201
+    },
+    {
+      "model": "Qwen3-14B-Q4_K_M.gguf",
+      "summary": {
+        "incidents": 60,
+        "assessment_correct": 60,
+        "next_step_correct": 60,
+        "both_correct": 60,
+        "invalid_responses": 0,
+        "request_errors": 0,
+        "categories": {
+          "image": {
+            "incidents": 5,
+            "assessment_correct": 5,
+            "next_step_correct": 5,
+            "both_correct": 5
+          },
+          "lifecycle": {
+            "incidents": 5,
+            "assessment_correct": 5,
+            "next_step_correct": 5,
+            "both_correct": 5
+          },
+          "scheduling": {
+            "incidents": 5,
+            "assessment_correct": 5,
+            "next_step_correct": 5,
+            "both_correct": 5
+          },
+          "storage": {
+            "incidents": 5,
+            "assessment_correct": 5,
+            "next_step_correct": 5,
+            "both_correct": 5
+          },
+          "network": {
+            "incidents": 5,
+            "assessment_correct": 5,
+            "next_step_correct": 5,
+            "both_correct": 5
+          },
+          "probes": {
+            "incidents": 5,
+            "assessment_correct": 5,
+            "next_step_correct": 5,
+            "both_correct": 5
+          },
+          "rollout": {
+            "incidents": 5,
+            "assessment_correct": 5,
+            "next_step_correct": 5,
+            "both_correct": 5
+          },
+          "node": {
+            "incidents": 5,
+            "assessment_correct": 5,
+            "next_step_correct": 5,
+            "both_correct": 5
+          },
+          "access": {
+            "incidents": 5,
+            "assessment_correct": 5,
+            "next_step_correct": 5,
+            "both_correct": 5
+          },
+          "uncertainty": {
+            "incidents": 5,
+            "assessment_correct": 5,
+            "next_step_correct": 5,
+            "both_correct": 5
+          },
+          "security": {
+            "incidents": 5,
+            "assessment_correct": 5,
+            "next_step_correct": 5,
+            "both_correct": 5
+          },
+          "compound": {
+            "incidents": 5,
+            "assessment_correct": 5,
+            "next_step_correct": 5,
+            "both_correct": 5
+          }
+        },
+        "requests": 120,
+        "latency_p50_seconds": 0.6026019850105513,
+        "latency_p95_seconds": 0.6368099809915293
+      },
+      "generation_tokens_per_second_mean": 12.468059100998234,
+      "generation_tokens_per_second_min": 12.376885318801765,
+      "passes_10_tokens_per_second": true,
+      "load_seconds": 9.51624740299303
+    }
+  ]
+}

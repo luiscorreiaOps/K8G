@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "revision",
+    "version",
+    "enabled",
+    "cluster",
+    "namespace",
+    "deployment",
+    "templateDigest",
+    "approverPublicKey",
+    "stateDirectory",
+    "stateID"
+  ],
+  "properties": {
+    "revision": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{32}$"
+    },
+    "version": {
+      "const": "k8g-lab-scale-v1"
+    },
+    "enabled": {
+      "type": "boolean"
+    },
+    "cluster": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "namespace": {
+      "const": "k8g-action-lab"
+    },
+    "deployment": {
+      "const": "scale-demo"
+    },
+    "templateDigest": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "approverPublicKey": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9+/]{43}=$"
+    },
+    "stateDirectory": {
+      "type": "string",
+      "minLength": 1
+    },
+    "stateID": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{32}$"
+    }
+  }
+}

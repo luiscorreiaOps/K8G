@@ -1,0 +1,107 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "attemptID",
+    "planID",
+    "policyDigest",
+    "status",
+    "stage",
+    "startedAt",
+    "executor",
+    "verifier",
+    "dryRunPassed",
+    "applyAttempted",
+    "verified",
+    "observedReplicas",
+    "availableReplicas",
+    "verificationSamples",
+    "approvalVerified",
+    "identitiesVerified"
+  ],
+  "properties": {
+    "version": {
+      "const": "k8g-lab-execution-v1"
+    },
+    "attemptID": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{32}$"
+    },
+    "planID": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "policyDigest": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "status": {
+      "enum": [
+        "denied",
+        "dry-run-passed",
+        "apply-outcome-unknown",
+        "verification-failed",
+        "verified",
+        "audit-failed"
+      ]
+    },
+    "stage": {
+      "type": "string"
+    },
+    "startedAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "finishedAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "executor": {
+      "const": "system:serviceaccount:k8g-action-lab:executor"
+    },
+    "verifier": {
+      "const": "system:serviceaccount:k8g-action-lab:verifier"
+    },
+    "dryRunPassed": {
+      "type": "boolean"
+    },
+    "applyAttempted": {
+      "type": "boolean"
+    },
+    "verified": {
+      "type": "boolean"
+    },
+    "observedReplicas": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "availableReplicas": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "detail": {
+      "type": "string"
+    },
+    "approverKeyID": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "approvalNonce": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{32}$"
+    },
+    "verificationSamples": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 60
+    },
+    "approvalVerified": {
+      "type": "boolean"
+    },
+    "identitiesVerified": {
+      "type": "boolean"
+    }
+  }
+}

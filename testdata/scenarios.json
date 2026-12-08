@@ -1,0 +1,343 @@
+[
+  {
+    "apiVersion": "apps/v1",
+    "kind": "Deployment",
+    "metadata": {
+      "name": "checkout",
+      "namespace": "demo",
+      "uid": "checkout-uid",
+      "resourceVersion": "1",
+      "generation": 1
+    },
+    "spec": {
+      "replicas": 2
+    },
+    "status": {
+      "availableReplicas": 0,
+      "observedGeneration": 1
+    }
+  },
+  {
+    "apiVersion": "apps/v1",
+    "kind": "ReplicaSet",
+    "metadata": {
+      "name": "checkout-rs",
+      "namespace": "demo",
+      "uid": "checkout-rs-uid",
+      "resourceVersion": "1",
+      "ownerReferences": [
+        {
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "name": "checkout",
+          "uid": "checkout-uid"
+        }
+      ]
+    },
+    "spec": {
+      "replicas": 2
+    },
+    "status": {
+      "availableReplicas": 0
+    }
+  },
+  {
+    "apiVersion": "v1",
+    "kind": "Pod",
+    "metadata": {
+      "name": "crash",
+      "namespace": "demo",
+      "uid": "crash-uid",
+      "resourceVersion": "1",
+      "labels": {
+        "app": "crash"
+      },
+      "ownerReferences": [
+        {
+          "apiVersion": "apps/v1",
+          "kind": "ReplicaSet",
+          "name": "checkout-rs",
+          "uid": "checkout-rs-uid"
+        }
+      ]
+    },
+    "spec": {
+      "containers": [
+        {
+          "name": "app",
+          "image": "example.invalid/private",
+          "env": [
+            {
+              "name": "PASSWORD",
+              "value": "do-not-export"
+            }
+          ],
+          "resources": {
+            "limits": {
+              "memory": "64Mi"
+            }
+          }
+        }
+      ],
+      "nodeName": "lab-node"
+    },
+    "status": {
+      "phase": "Running",
+      "containerStatuses": [
+        {
+          "name": "app",
+          "restartCount": 3,
+          "state": {
+            "waiting": {
+              "reason": "CrashLoopBackOff",
+              "message": "secret-do-not-export"
+            }
+          },
+          "lastState": {
+            "terminated": {
+              "reason": "OOMKilled"
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "apiVersion": "v1",
+    "kind": "Pod",
+    "metadata": {
+      "name": "pull",
+      "namespace": "demo",
+      "uid": "pull-uid",
+      "resourceVersion": "1",
+      "labels": {
+        "app": "pull"
+      }
+    },
+    "spec": {
+      "containers": [
+        {
+          "name": "app",
+          "image": "example.invalid/private",
+          "env": [
+            {
+              "name": "PASSWORD",
+              "value": "do-not-export"
+            }
+          ],
+          "resources": {
+            "limits": {
+              "memory": "64Mi"
+            }
+          }
+        }
+      ],
+      "nodeName": "lab-node"
+    },
+    "status": {
+      "phase": "Running",
+      "containerStatuses": [
+        {
+          "name": "app",
+          "restartCount": 3,
+          "state": {
+            "waiting": {
+              "reason": "ImagePullBackOff",
+              "message": "secret-do-not-export"
+            }
+          },
+          "lastState": {}
+        }
+      ]
+    }
+  },
+  {
+    "apiVersion": "v1",
+    "kind": "Pod",
+    "metadata": {
+      "name": "pending",
+      "namespace": "demo",
+      "uid": "pending-uid",
+      "resourceVersion": "1",
+      "labels": {
+        "app": "pending"
+      }
+    },
+    "spec": {
+      "containers": [
+        {
+          "name": "app",
+          "image": "example.invalid/private",
+          "env": [
+            {
+              "name": "PASSWORD",
+              "value": "do-not-export"
+            }
+          ],
+          "resources": {
+            "limits": {
+              "memory": "64Mi"
+            }
+          }
+        }
+      ],
+      "nodeName": "lab-node"
+    },
+    "status": {
+      "phase": "Pending",
+      "containerStatuses": [
+        {
+          "name": "app",
+          "restartCount": 3,
+          "state": {
+            "running": {}
+          },
+          "lastState": {}
+        }
+      ],
+      "conditions": [
+        {
+          "type": "PodScheduled",
+          "status": "False",
+          "reason": "Unschedulable"
+        }
+      ]
+    }
+  },
+  {
+    "apiVersion": "v1",
+    "kind": "Pod",
+    "metadata": {
+      "name": "healthy",
+      "namespace": "demo",
+      "uid": "healthy-uid",
+      "resourceVersion": "1",
+      "labels": {
+        "app": "healthy"
+      }
+    },
+    "spec": {
+      "containers": [
+        {
+          "name": "app",
+          "image": "example.invalid/private",
+          "env": [
+            {
+              "name": "PASSWORD",
+              "value": "do-not-export"
+            }
+          ],
+          "resources": {
+            "limits": {
+              "memory": "64Mi"
+            }
+          }
+        }
+      ],
+      "nodeName": "lab-node"
+    },
+    "status": {
+      "phase": "Running",
+      "containerStatuses": [
+        {
+          "name": "app",
+          "restartCount": 3,
+          "state": {
+            "running": {}
+          },
+          "lastState": {}
+        }
+      ]
+    }
+  },
+  {
+    "apiVersion": "v1",
+    "kind": "Service",
+    "metadata": {
+      "name": "broken",
+      "namespace": "demo",
+      "uid": "broken-uid",
+      "resourceVersion": "1"
+    },
+    "spec": {
+      "selector": {
+        "app": "absent"
+      },
+      "type": "ClusterIP"
+    }
+  },
+  {
+    "apiVersion": "v1",
+    "kind": "Service",
+    "metadata": {
+      "name": "healthy",
+      "namespace": "demo",
+      "uid": "healthy-uid",
+      "resourceVersion": "1"
+    },
+    "spec": {
+      "selector": {
+        "app": "healthy"
+      },
+      "type": "ClusterIP"
+    }
+  },
+  {
+    "apiVersion": "discovery.k8s.io/v1",
+    "kind": "EndpointSlice",
+    "metadata": {
+      "name": "healthy-ep",
+      "namespace": "demo",
+      "uid": "healthy-ep-uid",
+      "resourceVersion": "1",
+      "labels": {
+        "kubernetes.io/service-name": "healthy"
+      }
+    },
+    "endpoints": [
+      {
+        "conditions": {
+          "ready": true
+        },
+        "addresses": [
+          "10.0.0.1"
+        ]
+      }
+    ]
+  },
+  {
+    "apiVersion": "v1",
+    "kind": "PersistentVolumeClaim",
+    "metadata": {
+      "name": "data",
+      "namespace": "demo",
+      "uid": "data-uid",
+      "resourceVersion": "1"
+    },
+    "spec": {},
+    "status": {
+      "phase": "Pending"
+    }
+  },
+  {
+    "apiVersion": "v1",
+    "kind": "Event",
+    "metadata": {
+      "name": "pull-event",
+      "namespace": "demo",
+      "uid": "pull-event-uid",
+      "resourceVersion": "1"
+    },
+    "reason": "Failed",
+    "message": "pull access denied secret=do-not-export",
+    "count": 2,
+    "involvedObject": {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "namespace": "demo",
+      "name": "pull",
+      "uid": "pull-uid"
+    },
+    "lastTimestamp": "2026-12-07T12:00:00Z"
+  }
+]

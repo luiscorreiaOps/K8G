@@ -1,0 +1,117 @@
+package evaluator
+
+import (
+	"fmt"
+	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"testing"
+	"time"
+)
+
+func fixture() (domain.Bundle, domain.Report, []domain.InvestigationStep) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	ref := domain.ResourceRef{Cluster: "c", APIVersion: "v1", Kind: "Pod", Namespace: "demo", Name: "app", UID: "uid"}
+	b := domain.Bundle{CollectedAt: now, Evidence: []domain.Evidence{{ID: "event", Observation: domain.Observation{Ref: domain.ResourceRef{Kind: "Event"}, Regarding: &ref, EventCategory: "registry-auth", EventTime: now.Add(-time.Minute).Format(time.RFC3339)}}}}
+	r := domain.Report{Findings: []domain.Finding{{ID: "finding", Analyzer: "pod.image-pull", Resource: ref}}}
+	return b, r, []domain.InvestigationStep{{EvidenceRefs: []string{"event"}}}
+}
+func TestOnlyInspectedFreshScopedEvidenceSupports(t *testing.T) {
+	for _, mode := range []string{"fresh", "old", "future", "missing-time", "uninspected", "other-uid", "other-namespace", "unclassified"} {
+		t.Run(mode, func(t *testing.T) {
+			b, r, steps := fixture()
+			o := &b.Evidence[0].Observation
+			switch mode {
+			case "old":
+				o.EventTime = b.CollectedAt.Add(-11 * time.Minute).Format(time.RFC3339)
+			case "future":
+				o.EventTime = b.CollectedAt.Add(time.Minute).Format(time.RFC3339)
+			case "missing-time":
+				o.EventTime = ""
+			case "uninspected":
+				steps = nil
+			case "other-uid":
+				o.Regarding.UID = "new"
+			case "other-namespace":
+				o.Regarding.Namespace = "other"
+			case "unclassified":
+				o.EventCategory = "unclassified"
+			}
+			got, truncated := Evaluate(b, r, steps)
+			if truncated || len(got) != 4 {
+				t.Fatal(got, truncated)
+			}
+			want := "insufficient-evidence"
+			if mode == "fresh" {
+				want = "supporting-event-observed"
+			}
+			if mode == "old" || mode == "future" || mode == "missing-time" {
+				want = "event-time-unusable"
+			}
+			if got[0].State != want {
+				t.Fatal(got[0])
+			}
+			if mode == "fresh" && (len(got[0].EvidenceRefs) != 1 || got[0].EvidenceRefs[0] != "event") {
+				t.Fatal(got)
+			}
+			for _, h := range got[1:] {
+				if h.State != "insufficient-evidence" {
+					t.Fatal("absence incorrectly refutes alternatives", h)
+				}
+			}
+		})
+	}
+}
+func TestHypothesisBudgetAndDedup(t *testing.T) {
+	b, r, steps := fixture()
+	original := r.Findings[0]
+	r.Findings = append(r.Findings, original)
+	got, truncated := Evaluate(b, r, steps)
+	if len(got) != 4 || truncated {
+		t.Fatal(len(got), truncated)
+	}
+	for i := 0; i < 20; i++ {
+		f := original
+		f.ID = fmt.Sprint(i)
+		f.Resource.UID = f.ID
+		r.Findings = append(r.Findings, f)
+	}
+	got, truncated = Evaluate(b, r, steps)
+	if len(got) != MaxHypotheses || !truncated {
+		t.Fatal(len(got), truncated)
+	}
+}
+func TestMultipleSignalsMayCoexist(t *testing.T) {
+	b, r, steps := fixture()
+	other := b.Evidence[0]
+	other.ID = "dns"
+	other.Observation.EventCategory = "dns"
+	b.Evidence = append(b.Evidence, other)
+	steps[0].EvidenceRefs = append(steps[0].EvidenceRefs, "dns")
+	got, _ := Evaluate(b, r, steps)
+	if got[0].State != "supporting-event-observed" || got[3].State != "supporting-event-observed" {
+		t.Fatal(got)
+	}
+}
+
+func TestPendingSchedulingRequiresInspectedFailedScheduling(t *testing.T) {
+	for _, state := range []string{"True", "False", "Unknown"} {
+		t.Run(state, func(t *testing.T) {
+			b, r, steps := fixture()
+			r.Findings[0].Analyzer = "pod.pending"
+			status := domain.Evidence{ID: "status", Observation: domain.Observation{Ref: r.Findings[0].Resource, Conditions: []domain.Condition{{Type: "PodScheduled", Status: state}}}}
+			b.Evidence = append(b.Evidence, status)
+			got, _ := Evaluate(b, r, steps)
+			if len(got) != 0 {
+				t.Fatal("used uninspected scheduling status")
+			}
+			steps[0].EvidenceRefs = append(steps[0].EvidenceRefs, "status")
+			got, _ = Evaluate(b, r, steps)
+			if state == "False" {
+				if len(got) != 4 {
+					t.Fatal(got)
+				}
+			} else if len(got) != 0 {
+				t.Fatal("scheduling failure inferred from phase alone", got)
+			}
+		})
+	}
+}

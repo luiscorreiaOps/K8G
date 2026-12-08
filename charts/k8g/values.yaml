@@ -1,0 +1,85 @@
+# No image is published yet. Build and load k8g:dev into kind for local use.
+mode: scan
+serviceAccount:
+  # Passthrough only -- e.g. eks.amazonaws.com/role-arn (AWS IRSA) or
+  # azure.workload.identity/client-id plus the azure.workload.identity/use:
+  # "true" pod label (Azure AD Workload Identity). K8G does not use any
+  # cloud provider's API today; this exists so an operator can still attach
+  # a cloud identity to the ServiceAccount without forking the chart.
+  annotations: {}
+# disabled (default) opts every Pod this chart creates out of common service
+# mesh auto-injectors (Istio/Linkerd/Kuma), which also avoids the classic
+# "sidecar never exits, Job never completes" failure mode for mode=scan.
+# "enabled" removes the opt-out annotations so the mesh's own namespace-wide
+# default applies -- only meaningful for mode=api/mode=metrics (their
+# Deployment pods), never for the scan Job/CronJob, which always opts out
+# regardless of this value. "unset" omits the annotations entirely (neither
+# opts in nor out), for meshes that use a different mechanism entirely.
+meshInjection: disabled
+api:
+  existingSecret: ""
+  port: 8099
+metrics:
+  existingSecret: ""
+  port: 8098
+  # Loopback-only (127.0.0.1) unless explicitly changed; see --listen and
+  # --allow-nonloopback-bind in the CLI. Binding a routable address removes
+  # the "unreachable except via port-forward" protection -- only do this
+  # behind a service mesh sidecar (which already proxies a Service to this
+  # Pod's loopback transparently; no other change needed) or your own
+  # NetworkPolicy. listenAddress: "0.0.0.0" with service.enabled: true and NO
+  # mesh sidecar makes the endpoint reachable from anything that can reach
+  # the Pod's IP within the cluster, bearer token notwithstanding.
+  listenAddress: 127.0.0.1
+  service:
+    # No Service is created by default (loopback is not reachable through a
+    # Service without a mesh sidecar proxying to it). Only enable this if a
+    # mesh sidecar is present (meshInjection: enabled) or listenAddress is
+    # explicitly routable.
+    enabled: false
+    port: 8098
+  serviceMonitor:
+    # Requires the Prometheus Operator CRDs and metrics.service.enabled.
+    # Authenticates every scrape with the real bearer token from
+    # metrics.existingSecret's "token" key (not "token.json" -- see
+    # README's "Prometheus metrics endpoint" section for how that key is
+    # created alongside the JSON file K8G itself reads).
+    enabled: false
+    interval: 30s
+    scrapeTimeout: 10s
+    labels: {}
+a2a:
+  existingSecret: ""
+  port: 8097
+  # publicURL is required in a2a mode: the externally reachable /a2a URL
+  # this instance advertises in its Agent Card so a client knows where to
+  # send JSON-RPC requests back to (discovery and transport are different
+  # endpoints in A2A -- the Agent Card itself is always served from
+  # wherever it was fetched, but the URL it points to for actual calls must
+  # be explicit). Same loopback-only trade-off as metrics.listenAddress:
+  # set a2a.service.enabled with a routable listenAddress (or a mesh
+  # sidecar) and publicURL to that Service's in-cluster DNS name, e.g.
+  # "http://<release>-k8g-a2a.<namespace>.svc:8097/a2a".
+  publicURL: ""
+  listenAddress: 127.0.0.1
+  service:
+    enabled: false
+    port: 8097
+image:
+  repository: k8g
+  tag: dev
+  digest: ""
+  pullPolicy: IfNotPresent
+# Empty creates a one-shot Job. A schedule creates a CronJob with Forbid concurrency.
+schedule: ""
+suspend: false
+pageSize: 100
+maxObjects: 10000
+timeout: 60s
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: "1"
+    memory: 256Mi

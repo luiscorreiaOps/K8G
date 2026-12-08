@@ -1,0 +1,65 @@
+package cli
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"time"
+
+	"github.com/luiscorreiaOps/K8G/internal/a2a"
+	"github.com/luiscorreiaOps/K8G/internal/config"
+	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/localapi"
+	"github.com/spf13/cobra"
+)
+
+func a2aCommands(out, errOut io.Writer, cfg *config.Config, collect func(context.Context) (domain.Bundle, error)) []*cobra.Command {
+	var tokenPath string
+	token := &cobra.Command{Use: "a2a-token", Short: "Create a new private A2A endpoint token file without printing the token", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		if tokenPath == "" {
+			return fail(2, "a2a-token requires --file")
+		}
+		if err := localapi.GenerateToken(tokenPath); err != nil {
+			return fail(1, "cannot create token file: "+err.Error())
+		}
+		_, err := fmt.Fprintf(out, "Created private A2A token file %q\n", tokenPath)
+		return err
+	}}
+	token.Flags().StringVar(&tokenPath, "file", "", "New token JSON file (0600), never overwritten")
+	var credential, address, publicURL string
+	var allowNonLoopback bool
+	serve := &cobra.Command{Use: "a2a-serve", Short: "Serve read-only diagnostics (scan, incidents, investigate, plan) over the Agent2Agent (A2A) protocol v1.0 JSON-RPC binding; no execution/approval capability exists", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		if credential == "" {
+			return fail(2, "a2a-serve requires explicit --token-file")
+		}
+		if publicURL == "" {
+			return fail(2, "a2a-serve requires --public-url (the externally reachable /a2a URL this instance advertises in its Agent Card)")
+		}
+		tok, err := localapi.LoadToken(credential)
+		if err != nil {
+			return fail(2, err.Error())
+		}
+		timeout, _ := time.ParseDuration(cfg.Timeout)
+		handler, err := a2a.New(a2a.Options{Token: tok, Timeout: timeout, Version: Version, PublicURL: publicURL, Collect: collect})
+		if err != nil {
+			return fail(2, err.Error())
+		}
+		if err = a2a.Serve(cmd.Context(), address, handler, allowNonLoopback, func(a string) { fmt.Fprintln(errOut, "A2A (Agent2Agent protocol) server listening on", a) }); err != nil {
+			return fail(1, err.Error())
+		}
+		return nil
+	}}
+	serve.Flags().StringVar(&credential, "token-file", "", "Private A2A token file")
+	serve.Flags().StringVar(&address, "listen", "127.0.0.1:8097", "Literal IP and port (loopback unless --allow-nonloopback-bind)")
+	serve.Flags().StringVar(&publicURL, "public-url", "", "Externally reachable /a2a URL advertised in this server's Agent Card (e.g. https://k8g.example.com/a2a)")
+	serve.Flags().BoolVar(&allowNonLoopback, "allow-nonloopback-bind", false, "Allow binding a non-loopback address; only the auth/rate-limit checks protect it then, not unreachability")
+	var healthAddress string
+	health := &cobra.Command{Use: "a2a-health", Short: "Check the A2A server's public Agent Card endpoint is listening and answering", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		if err := a2a.Health(cmd.Context(), healthAddress); err != nil {
+			return fail(3, "A2A health check failed")
+		}
+		return nil
+	}}
+	health.Flags().StringVar(&healthAddress, "address", "127.0.0.1:8097", "Literal loopback A2A address")
+	return []*cobra.Command{token, serve, health}
+}

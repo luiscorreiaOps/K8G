@@ -1,0 +1,104 @@
+# Deployment and Service only. The ValidatingWebhookConfiguration's caBundle
+# is per-run generated cert material, so it is applied separately by
+# scripts/lab-guardian-webhook-setup.py, not hardcoded here.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: k8g-guardian-webhook
+  namespace: k8g-action-lab
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: k8g-guardian-webhook-mode
+  namespace: k8g-action-lab
+data:
+  # enforce (default) | shadow (log would-be-denials, always allow) |
+  # disabled (kill switch, always allow). Edit and the running webhook picks
+  # it up on its next request once kubelet syncs the mounted ConfigMap
+  # (no restart needed); a missing/invalid value also falls back to enforce.
+  mode: enforce
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: k8g-guardian-webhook
+  namespace: k8g-action-lab
+  labels:
+    app.kubernetes.io/name: k8g-guardian-webhook
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: k8g-guardian-webhook
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: k8g-guardian-webhook
+      annotations:
+        # No mesh data plane needed for a plain HTTPS AdmissionReview
+        # handler; opt out so cluster-wide auto-injection can't interfere.
+        sidecar.istio.io/inject: "false"
+        linkerd.io/inject: disabled
+        kuma.io/sidecar-injection: disabled
+    spec:
+      serviceAccountName: k8g-guardian-webhook
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: webhook
+          image: k8g:dev
+          imagePullPolicy: IfNotPresent
+          args:
+            - guardian-webhook
+            - serve
+            - --cert=/etc/k8g-webhook-certs/tls.crt
+            - --key=/etc/k8g-webhook-certs/tls.key
+            - --listen=0.0.0.0:8443
+            - --mode-file=/etc/k8g-webhook-mode/mode
+          ports:
+            - containerPort: 8443
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {cpu: 200m, memory: 64Mi}
+          readinessProbe:
+            tcpSocket: {port: 8443}
+            initialDelaySeconds: 1
+            periodSeconds: 5
+          volumeMounts:
+            - name: certs
+              mountPath: /etc/k8g-webhook-certs
+              readOnly: true
+            - name: mode
+              mountPath: /etc/k8g-webhook-mode
+              readOnly: true
+      volumes:
+        - name: certs
+          secret:
+            secretName: k8g-guardian-webhook-certs
+            defaultMode: 288
+        - name: mode
+          configMap:
+            name: k8g-guardian-webhook-mode
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: k8g-guardian-webhook
+  namespace: k8g-action-lab
+spec:
+  selector:
+    app.kubernetes.io/name: k8g-guardian-webhook
+  ports:
+    - port: 8443
+      targetPort: 8443

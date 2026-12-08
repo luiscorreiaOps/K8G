@@ -1,0 +1,288 @@
+package remediation
+
+import (
+	"bytes"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"k8s.io/client-go/tools/clientcmd"
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
+)
+
+func fakeNext(t *testing.T, body []byte, contentLength int64) http.RoundTripper {
+	t.Helper()
+	return roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, ContentLength: contentLength, Body: io.NopCloser(bytes.NewReader(body)), Header: make(http.Header), Request: r}, nil
+	})
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func newRequest(t *testing.T, method, raw string, body []byte) *http.Request {
+	t.Helper()
+	var b io.Reader
+	if body != nil {
+		b = bytes.NewReader(body)
+	}
+	req, err := http.NewRequest(method, raw, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json-patch+json")
+	}
+	return req
+}
+
+func TestGuardDeniesWrongSchemeOrHost(t *testing.T) {
+	g := &guard{next: fakeNext(t, []byte("{}"), 2), host: "127.0.0.1:6443"}
+	for _, raw := range []string{"http://127.0.0.1:6443" + identityPath, "https://evil.example:6443" + identityPath} {
+		if _, err := g.RoundTrip(newRequest(t, http.MethodPost, raw, nil)); err == nil {
+			t.Fatalf("accepted %s", raw)
+		}
+	}
+}
+
+func TestGuardDeniesImpersonation(t *testing.T) {
+	g := &guard{next: fakeNext(t, []byte("{}"), 2), host: "127.0.0.1:6443"}
+	req := newRequest(t, http.MethodPost, "https://127.0.0.1:6443"+identityPath, nil)
+	req.Header.Set("Impersonate-User", "admin")
+	if _, err := g.RoundTrip(req); err == nil {
+		t.Fatal("impersonation header accepted")
+	}
+}
+
+func TestGuardAllowsIdentityOnce(t *testing.T) {
+	g := &guard{next: fakeNext(t, []byte("{}"), 2), host: "127.0.0.1:6443"}
+	raw := "https://127.0.0.1:6443" + identityPath
+	if _, err := g.RoundTrip(newRequest(t, http.MethodPost, raw, nil)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.RoundTrip(newRequest(t, http.MethodPost, raw, nil)); err == nil {
+		t.Fatal("second identity call accepted")
+	}
+}
+
+func TestGuardExecutorPatchAllowlist(t *testing.T) {
+	patch := []byte(`[{"op":"test"}]`)
+	host := "127.0.0.1:6443"
+	base := "https://" + host + deploymentPath
+
+	t.Run("wrong-field-manager", func(t *testing.T) {
+		g := &guard{next: fakeNext(t, patch, int64(len(patch))), host: host, executor: true, patch: patch}
+		req := newRequest(t, http.MethodPatch, base+"?fieldManager=other", patch)
+		if _, err := g.RoundTrip(req); err == nil {
+			t.Fatal("wrong fieldManager accepted")
+		}
+	})
+	t.Run("wrong-content-type", func(t *testing.T) {
+		g := &guard{next: fakeNext(t, patch, int64(len(patch))), host: host, executor: true, patch: patch}
+		req := newRequest(t, http.MethodPatch, base+"?fieldManager=k8g-lab-executor", patch)
+		req.Header.Set("Content-Type", "application/merge-patch+json")
+		if _, err := g.RoundTrip(req); err == nil {
+			t.Fatal("wrong content type accepted")
+		}
+	})
+	t.Run("body-mismatch", func(t *testing.T) {
+		g := &guard{next: fakeNext(t, patch, int64(len(patch))), host: host, executor: true, patch: patch}
+		req := newRequest(t, http.MethodPatch, base+"?fieldManager=k8g-lab-executor", []byte(`[{"op":"evil"}]`))
+		if _, err := g.RoundTrip(req); err == nil {
+			t.Fatal("mismatched patch body accepted")
+		}
+	})
+	t.Run("dry-run-then-apply-once-each", func(t *testing.T) {
+		g := &guard{next: fakeNext(t, patch, int64(len(patch))), host: host, executor: true, patch: patch}
+		dry := newRequest(t, http.MethodPatch, base+"?dryRun=All&fieldManager=k8g-lab-executor", patch)
+		if _, err := g.RoundTrip(dry); err != nil {
+			t.Fatalf("first dry-run denied: %v", err)
+		}
+		if _, err := g.RoundTrip(newRequest(t, http.MethodPatch, base+"?dryRun=All&fieldManager=k8g-lab-executor", patch)); err == nil {
+			t.Fatal("second dry-run accepted")
+		}
+		apply := newRequest(t, http.MethodPatch, base+"?fieldManager=k8g-lab-executor", patch)
+		if _, err := g.RoundTrip(apply); err != nil {
+			t.Fatalf("first apply denied: %v", err)
+		}
+		if _, err := g.RoundTrip(newRequest(t, http.MethodPatch, base+"?fieldManager=k8g-lab-executor", patch)); err == nil {
+			t.Fatal("second apply accepted")
+		}
+	})
+	t.Run("verifier-cannot-patch", func(t *testing.T) {
+		g := &guard{next: fakeNext(t, patch, int64(len(patch))), host: host, executor: false, patch: patch}
+		req := newRequest(t, http.MethodPatch, base+"?fieldManager=k8g-lab-executor", patch)
+		if _, err := g.RoundTrip(req); err == nil {
+			t.Fatal("verifier identity allowed to patch")
+		}
+	})
+}
+
+func TestGuardVerifierGetAllowlist(t *testing.T) {
+	host := "127.0.0.1:6443"
+	g := &guard{next: fakeNext(t, []byte("{}"), 2), host: host}
+	allowed := []string{
+		"https://" + host + deploymentPath,
+		"https://" + host + "/api/v1/namespaces/" + Namespace,
+		"https://" + host + "/api/v1/nodes/k8g-lab-control-plane",
+		"https://" + host + "/apis/policy/v1/namespaces/" + Namespace + "/poddisruptionbudgets?limit=1",
+		"https://" + host + "/apis/autoscaling/v2/namespaces/" + Namespace + "/horizontalpodautoscalers?limit=1",
+		"https://" + host + "/api/v1/namespaces/" + Namespace + "/resourcequotas?limit=1",
+		"https://" + host + "/api/v1/namespaces/" + Namespace + "/limitranges?limit=1",
+	}
+	for _, raw := range allowed {
+		if _, err := g.RoundTrip(newRequest(t, http.MethodGet, raw, nil)); err != nil {
+			t.Fatalf("expected allow for %s: %v", raw, err)
+		}
+	}
+	denied := []string{
+		"https://" + host + "/api/v1/namespaces/" + Namespace + "/resourcequotas",
+		"https://" + host + "/api/v1/namespaces/" + Namespace + "/resourcequotas?limit=2",
+		"https://" + host + "/api/v1/pods",
+		"https://" + host + deploymentPath + "?watch=true",
+	}
+	for _, raw := range denied {
+		g := &guard{next: fakeNext(t, []byte("{}"), 2), host: host}
+		if _, err := g.RoundTrip(newRequest(t, http.MethodGet, raw, nil)); err == nil {
+			t.Fatalf("expected deny for %s", raw)
+		}
+	}
+}
+
+func TestGuardCallBudgetExhausted(t *testing.T) {
+	host := "127.0.0.1:6443"
+	g := &guard{next: fakeNext(t, []byte("{}"), 2), host: host}
+	raw := "https://" + host + "/api/v1/namespaces/" + Namespace
+	ok := 0
+	for i := 0; i < 90; i++ {
+		if _, err := g.RoundTrip(newRequest(t, http.MethodGet, raw, nil)); err == nil {
+			ok++
+		}
+	}
+	if ok > 80 {
+		t.Fatalf("call budget not enforced: %d allowed", ok)
+	}
+}
+
+func TestGuardResponseByteBudget(t *testing.T) {
+	host := "127.0.0.1:6443"
+	big := bytes.Repeat([]byte("a"), 3<<20)
+	t.Run("content-length-rejected-upfront", func(t *testing.T) {
+		g := &guard{next: fakeNext(t, big, int64(len(big))), host: host}
+		raw := "https://" + host + "/api/v1/namespaces/" + Namespace
+		if _, err := g.RoundTrip(newRequest(t, http.MethodGet, raw, nil)); err == nil {
+			t.Fatal("oversized content-length accepted")
+		}
+	})
+	t.Run("capped-body-errors-before-full-read", func(t *testing.T) {
+		g := &guard{next: fakeNext(t, big, -1), host: host}
+		raw := "https://" + host + "/api/v1/namespaces/" + Namespace
+		resp, err := g.RoundTrip(newRequest(t, http.MethodGet, raw, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		n, readErr := io.Copy(io.Discard, resp.Body)
+		if readErr == nil {
+			t.Fatal("unbounded body read accepted")
+		}
+		if n > 2<<20 {
+			t.Fatalf("read past budget: %d bytes", n)
+		}
+	})
+}
+
+func writeKubeconfig(t *testing.T, mutate func(*clientcmdapi.Config)) string {
+	t.Helper()
+	cfg := clientcmdapi.NewConfig()
+	cfg.Clusters["kind-k8g-lab"] = &clientcmdapi.Cluster{Server: "https://127.0.0.1:6443", CertificateAuthorityData: []byte("-----BEGIN CERTIFICATE-----\nZmFrZQ==\n-----END CERTIFICATE-----\n")}
+	cfg.AuthInfos["executor"] = &clientcmdapi.AuthInfo{Token: "fake-token"}
+	cfg.Contexts["kind-k8g-lab"] = &clientcmdapi.Context{Cluster: "kind-k8g-lab", AuthInfo: "executor"}
+	cfg.CurrentContext = "kind-k8g-lab"
+	if mutate != nil {
+		mutate(cfg)
+	}
+	raw, err := clientcmd.Write(*cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "kubeconfig.json")
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestConfigBaselineSucceeds(t *testing.T) {
+	path := writeKubeconfig(t, nil)
+	cfg, id, err := config(path)
+	if err != nil {
+		t.Fatalf("baseline kubeconfig rejected: %v", err)
+	}
+	if cfg == nil || id == "" {
+		t.Fatal("empty result")
+	}
+}
+
+func TestConfigRejectsUntrustedCredentials(t *testing.T) {
+	for name, mutate := range map[string]func(*clientcmdapi.Config){
+		"exec-auth": func(c *clientcmdapi.Config) {
+			c.AuthInfos["executor"].Exec = &clientcmdapi.ExecConfig{Command: "sh"}
+		},
+		"basic-auth": func(c *clientcmdapi.Config) {
+			c.AuthInfos["executor"].Username = "admin"
+			c.AuthInfos["executor"].Password = "secret"
+		},
+		"client-cert": func(c *clientcmdapi.Config) {
+			c.AuthInfos["executor"].ClientCertificateData = []byte("cert")
+			c.AuthInfos["executor"].ClientKeyData = []byte("key")
+		},
+		"impersonation": func(c *clientcmdapi.Config) {
+			c.AuthInfos["executor"].Impersonate = "system:admin"
+		},
+		"token-file": func(c *clientcmdapi.Config) {
+			c.AuthInfos["executor"].Token = ""
+			c.AuthInfos["executor"].TokenFile = "/var/run/secrets/token"
+		},
+		"insecure-skip-verify": func(c *clientcmdapi.Config) {
+			c.Clusters["kind-k8g-lab"].InsecureSkipTLSVerify = true
+		},
+		"wrong-context": func(c *clientcmdapi.Config) {
+			c.CurrentContext = "other"
+			c.Contexts["other"] = &clientcmdapi.Context{Cluster: "kind-k8g-lab", AuthInfo: "executor"}
+		},
+		"non-loopback-host": func(c *clientcmdapi.Config) {
+			c.Clusters["kind-k8g-lab"].Server = "https://example.com:6443"
+		},
+		"http-scheme": func(c *clientcmdapi.Config) {
+			c.Clusters["kind-k8g-lab"].Server = "http://127.0.0.1:6443"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := writeKubeconfig(t, mutate)
+			if _, _, err := config(path); err == nil {
+				t.Fatalf("%s: untrusted credential accepted", name)
+			}
+		})
+	}
+}
+
+func TestConfigRejectsInsecureFilePermissions(t *testing.T) {
+	path := writeKubeconfig(t, nil)
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := config(path); err == nil {
+		t.Fatal("world-readable kubeconfig accepted")
+	}
+}
+
+func TestConnectRequiresDistinctIdentities(t *testing.T) {
+	path := writeKubeconfig(t, nil)
+	if _, err := Connect(path, path, nil); err == nil {
+		t.Fatal("identical executor and verifier credentials accepted")
+	}
+}

@@ -1,0 +1,226 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "cluster",
+    "namespace",
+    "beforeAt",
+    "afterAt",
+    "beforeStatus",
+    "afterStatus",
+    "limitations",
+    "changes"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "k8g.io/v1alpha1"
+    },
+    "cluster": {
+      "type": "string",
+      "minLength": 1
+    },
+    "namespace": {
+      "type": "string",
+      "minLength": 1
+    },
+    "beforeAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "afterAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "beforeStatus": {
+      "enum": [
+        "complete",
+        "partial"
+      ]
+    },
+    "afterStatus": {
+      "enum": [
+        "complete",
+        "partial"
+      ]
+    },
+    "limitations": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "changes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "state"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "state": {
+            "enum": [
+              "observed-in-both",
+              "newly-observed",
+              "previous-state-unknown",
+              "not-observed-after",
+              "current-state-unknown"
+            ]
+          },
+          "before": {
+            "$ref": "#/$defs/Incident"
+          },
+          "after": {
+            "$ref": "#/$defs/Incident"
+          }
+        },
+        "anyOf": [
+          {
+            "required": [
+              "before"
+            ]
+          },
+          {
+            "required": [
+              "after"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "$defs": {
+    "Incident": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "resource",
+        "severity",
+        "status",
+        "correlation",
+        "findingRefs",
+        "evidenceRefs",
+        "rules"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "resource": {
+          "$ref": "#/$defs/ResourceRef"
+        },
+        "severity": {
+          "enum": [
+            "info",
+            "warning",
+            "critical"
+          ]
+        },
+        "status": {
+          "enum": [
+            "complete",
+            "partial"
+          ]
+        },
+        "correlation": {
+          "const": "shared-declared-owner-not-causal-proof"
+        },
+        "findingRefs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "evidenceRefs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "rules": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "timeline": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "evidenceID": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "observedAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "eventTime": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "resource": {
+                "$ref": "#/$defs/ResourceRef"
+              }
+            },
+            "required": [
+              "evidenceID",
+              "observedAt",
+              "resource"
+            ]
+          }
+        }
+      }
+    },
+    "ResourceRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cluster": {
+          "type": "string",
+          "minLength": 1
+        },
+        "apiVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "uid": {
+          "type": "string"
+        },
+        "resourceVersion": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "cluster",
+        "apiVersion",
+        "kind",
+        "name"
+      ]
+    }
+  }
+}

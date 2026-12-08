@@ -1,0 +1,240 @@
+package a2a
+
+import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/evidence"
+)
+
+func freshBundle(t *testing.T) domain.Bundle {
+	t.Helper()
+	b, err := evidence.Load("../../testdata/replay.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	b.CollectedAt = now
+	for i := range b.Evidence {
+		b.Evidence[i].ObservedAt = now
+		b.Evidence[i].IngestedAt = now
+		b.Evidence[i].ID = evidence.Digest(b.Evidence[i])
+	}
+	return b
+}
+
+func testToken() string { return strings.Repeat("ab", 32) }
+
+func testHandler(t *testing.T) *Handler {
+	t.Helper()
+	h, err := New(Options{Token: testToken(), Timeout: 5 * time.Second, Version: "test", PublicURL: "http://127.0.0.1:0/a2a", Collect: func(context.Context) (domain.Bundle, error) { return freshBundle(t), nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+type rpcMsg struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Result  json.RawMessage `json:"result,omitempty"`
+	Error   *rpcError       `json:"error,omitempty"`
+}
+
+func call(t *testing.T, h *Handler, authed bool, method string, params any) rpcMsg {
+	t.Helper()
+	raw, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/a2a", bytes.NewReader(raw))
+	req.Header.Set("Content-Type", "application/json")
+	if authed {
+		req.Header.Set("Authorization", "Bearer "+testToken())
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	var m rpcMsg
+	if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil {
+		t.Fatalf("invalid JSON-RPC response body %q: %v", rec.Body.String(), err)
+	}
+	return m
+}
+
+func sendMessageParams(skill string, arguments any) map[string]any {
+	data, _ := json.Marshal(map[string]any{"skill": skill, "arguments": arguments})
+	return map[string]any{"message": map[string]any{
+		"messageId": "msg-1", "role": RoleUser,
+		"parts": []map[string]any{{"data": json.RawMessage(data)}},
+	}}
+}
+
+func TestAgentCardServedUnauthenticated(t *testing.T) {
+	h := testHandler(t)
+	req := httptest.NewRequest(http.MethodGet, "/.well-known/agent-card.json", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("expected the public agent card to be served without auth, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var card AgentCard
+	if err := json.Unmarshal(rec.Body.Bytes(), &card); err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]bool{}
+	for _, s := range card.Skills {
+		names[s.ID] = true
+	}
+	for _, want := range []string{"scan", "incidents", "investigate", "plan"} {
+		if !names[want] {
+			t.Fatalf("expected skill %q in agent card, got %+v", want, card.Skills)
+		}
+	}
+	if card.SecuritySchemes["bearer"].HTTPAuthSecurityScheme == nil || card.SecuritySchemes["bearer"].HTTPAuthSecurityScheme.Scheme != "Bearer" {
+		t.Fatalf("expected a declared bearer security scheme, got %+v", card.SecuritySchemes)
+	}
+}
+
+func TestRPCEndpointRequiresAuth(t *testing.T) {
+	h := testHandler(t)
+	req := httptest.NewRequest(http.MethodPost, "/a2a", bytes.NewReader([]byte(`{"jsonrpc":"2.0","id":1,"method":"GetTask","params":{"id":"x"}}`)))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without Authorization, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestSendMessageScanReturnsRealFindings(t *testing.T) {
+	h := testHandler(t)
+	resp := call(t, h, true, "SendMessage", sendMessageParams("scan", map[string]any{}))
+	if resp.Error != nil {
+		t.Fatalf("expected SendMessage to succeed, got %+v", resp.Error)
+	}
+	var result SendMessageResult
+	if err := json.Unmarshal(resp.Result, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Task == nil || result.Task.Status.State != TaskStateCompleted {
+		t.Fatalf("expected a completed task, got %+v", result.Task)
+	}
+	if len(result.Task.Artifacts) != 1 || len(result.Task.Artifacts[0].Parts) != 1 {
+		t.Fatalf("expected exactly one artifact with one data part, got %+v", result.Task.Artifacts)
+	}
+	if !strings.Contains(string(result.Task.Artifacts[0].Parts[0].Data), "findings") {
+		t.Fatalf("expected the artifact data part to contain real scan findings, got %s", result.Task.Artifacts[0].Parts[0].Data)
+	}
+
+	// GetTask must retrieve the exact same stored, already-terminal task.
+	getResp := call(t, h, true, "GetTask", GetTaskRequest{ID: result.Task.ID})
+	var fetched Task
+	if err := json.Unmarshal(getResp.Result, &fetched); err != nil {
+		t.Fatal(err)
+	}
+	if fetched.ID != result.Task.ID || fetched.Status.State != TaskStateCompleted {
+		t.Fatalf("GetTask returned a different task: %+v", fetched)
+	}
+
+	// A terminal task can never be canceled.
+	cancelResp := call(t, h, true, "CancelTask", CancelTaskRequest{ID: result.Task.ID})
+	if cancelResp.Error == nil || cancelResp.Error.Code != errTaskNotCancelable {
+		t.Fatalf("expected TaskNotCancelableError (-32002), got %+v", cancelResp.Error)
+	}
+}
+
+func TestSendMessageUnknownSkillIsFailedTaskNotProtocolError(t *testing.T) {
+	h := testHandler(t)
+	resp := call(t, h, true, "SendMessage", sendMessageParams("execute", map[string]any{}))
+	if resp.Error != nil {
+		t.Fatalf("an unknown skill is a failed task, not a JSON-RPC error: %+v", resp.Error)
+	}
+	var result SendMessageResult
+	if err := json.Unmarshal(resp.Result, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Task == nil || result.Task.Status.State != TaskStateFailed {
+		t.Fatalf("expected a failed task for an unknown skill, got %+v", result.Task)
+	}
+	if result.Task.Status.Message == nil || len(result.Task.Status.Message.Parts) == 0 {
+		t.Fatal("expected a status message explaining the failure")
+	}
+}
+
+func TestSendMessageMissingDataPartIsInvalidParams(t *testing.T) {
+	h := testHandler(t)
+	params := map[string]any{"message": map[string]any{"messageId": "m", "role": RoleUser, "parts": []map[string]any{{"text": "hello"}}}}
+	resp := call(t, h, true, "SendMessage", params)
+	if resp.Error == nil || resp.Error.Code != errInvalidParams {
+		t.Fatalf("expected invalid params for a message with no data Part, got %+v", resp)
+	}
+}
+
+func TestGetTaskUnknownIDReturnsTaskNotFound(t *testing.T) {
+	h := testHandler(t)
+	resp := call(t, h, true, "GetTask", GetTaskRequest{ID: "does-not-exist"})
+	if resp.Error == nil || resp.Error.Code != errTaskNotFound {
+		t.Fatalf("expected TaskNotFoundError (-32001), got %+v", resp)
+	}
+}
+
+func TestUnknownMethodReturnsMethodNotFound(t *testing.T) {
+	h := testHandler(t)
+	resp := call(t, h, true, "NotAMethod", map[string]any{})
+	if resp.Error == nil || resp.Error.Code != errMethodNotFound {
+		t.Fatalf("expected method-not-found (-32601), got %+v", resp)
+	}
+}
+
+func TestMalformedJSONReturnsParseError(t *testing.T) {
+	h := testHandler(t)
+	req := httptest.NewRequest(http.MethodPost, "/a2a", bytes.NewReader([]byte("not even json")))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+testToken())
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	var m rpcMsg
+	if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.Error == nil || m.Error.Code != errParse {
+		t.Fatalf("expected a parse error (-32700), got %+v", m)
+	}
+}
+
+func TestNewRejectsInvalidConfiguration(t *testing.T) {
+	collect := func(context.Context) (domain.Bundle, error) { return domain.Bundle{}, nil }
+	cases := []Options{
+		{Token: "short", Timeout: time.Second, Version: "v", PublicURL: "http://x", Collect: collect},
+		{Token: hex.EncodeToString(make([]byte, 32)), Timeout: 0, Version: "v", PublicURL: "http://x", Collect: collect},
+		{Token: hex.EncodeToString(make([]byte, 32)), Timeout: time.Second, Version: "", PublicURL: "http://x", Collect: collect},
+		{Token: hex.EncodeToString(make([]byte, 32)), Timeout: time.Second, Version: "v", PublicURL: "", Collect: collect},
+		{Token: hex.EncodeToString(make([]byte, 32)), Timeout: time.Second, Version: "v", PublicURL: "http://x", Collect: nil},
+	}
+	for i, o := range cases {
+		if _, err := New(o); err == nil {
+			t.Fatalf("case %d: expected invalid configuration to be rejected", i)
+		}
+	}
+}
+
+func TestTaskStoreIsBounded(t *testing.T) {
+	s := newTaskStore()
+	for i := 0; i < maxTasks+50; i++ {
+		s.put(Task{ID: string(rune('a')) + time.Now().Format("150405.000000000") + string(rune(i))})
+	}
+	s.mu.Lock()
+	size := len(s.tasks)
+	s.mu.Unlock()
+	if size > maxTasks {
+		t.Fatalf("expected the task store to stay bounded at %d, got %d", maxTasks, size)
+	}
+}

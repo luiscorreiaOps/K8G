@@ -1,0 +1,242 @@
+package monitor
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/evidence"
+)
+
+func fixture(t *testing.T) domain.Bundle {
+	t.Helper()
+	b, err := evidence.Load("../../testdata/replay.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+func TestBoundedSampling(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	b := fixture(t)
+	calls := 0
+	samples := []Sample{}
+	err := Run(ctx, 3, time.Millisecond, nil, nil, func(context.Context) (domain.Bundle, error) {
+		calls++
+		b.CollectedAt = b.CollectedAt.Add(time.Second)
+		return b, nil
+	}, func(s Sample) error { samples = append(samples, s); return nil })
+	if err != nil || calls != 3 || len(samples) != 3 {
+		t.Fatalf("%v %d", err, calls)
+	}
+	if samples[0].Comparison != nil || samples[2].Comparison == nil || samples[2].Sequence != 3 {
+		t.Fatal(samples)
+	}
+	for _, s := range samples {
+		if s.Report.Model.Calls != 0 || s.Report.Remediation != "not_executed" {
+			t.Fatal(s)
+		}
+	}
+}
+func podEvidence(name string, restarts int32) domain.Evidence {
+	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "v1", Kind: "Pod", Namespace: "demo", Name: name, UID: "uid-" + name, ResourceVersion: "1"}
+	return evidence.New(domain.Observation{Ref: ref, Containers: []domain.Container{{Name: "app", Restarts: restarts}}}, time.Now().UTC())
+}
+
+func TestPerResourceRestartAnomalyTracksAndExcludes(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	// A flat, noisy baseline for enough samples to clear warmup, then a
+	// sudden restart-count jump for the last two tracked pods.
+	sequences := [][2]int32{{0, 0}, {1, 0}, {0, 1}, {1, 0}, {0, 1}, {1, 0}, {50, 50}, {50, 50}}
+	i := 0
+	collect := func(context.Context) (domain.Bundle, error) {
+		pair := sequences[i]
+		if i < len(sequences)-1 {
+			i++
+		}
+		b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{podEvidence("noisy", pair[0]), podEvidence("excluded", pair[1])}, Coverage: []domain.Coverage{{Resource: "pods", Namespace: "demo", Status: "complete"}}}
+		return b, nil
+	}
+	var last Sample
+	err := Run(ctx, len(sequences), time.Millisecond, map[string]string{"Pod/demo/excluded": "known noisy batch pod"}, nil, collect, func(s Sample) error { last = s; return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := last.ResourceAnomaly["Pod/demo/noisy"]; !ok {
+		t.Fatalf("expected Pod/demo/noisy to be flagged anomalous by the last sample: %+v", last.ResourceAnomaly)
+	}
+	if _, ok := last.ResourceAnomaly["Pod/demo/excluded"]; ok {
+		t.Fatalf("expected Pod/demo/excluded to never be tracked (excluded): %+v", last.ResourceAnomaly)
+	}
+	if reason := last.AnomalyExceptions["Pod/demo/excluded"]; reason != "known noisy batch pod" {
+		t.Fatalf("expected the configured exclusion reason to be echoed back, got %q", reason)
+	}
+}
+
+func TestStopOnCancellationAndOutputFailure(t *testing.T) {
+	for _, mode := range []string{"cancel", "writer", "collector", "invalid", "scope"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			calls, emitted := 0, 0
+			b := fixture(t)
+			boom := errors.New("failure")
+			err := Run(ctx, 3, time.Millisecond, nil, nil, func(context.Context) (domain.Bundle, error) {
+				calls++
+				switch mode {
+				case "collector":
+					return b, boom
+				case "invalid":
+					b.SchemaVersion = "invalid"
+				case "scope":
+					if calls == 2 {
+						b.ClusterIdentity = "other"
+					}
+				}
+				return b, nil
+			}, func(s Sample) error {
+				emitted++
+				if mode == "cancel" {
+					cancel()
+				}
+				if mode == "writer" {
+					return boom
+				}
+				return nil
+			})
+			if err == nil {
+				t.Fatal("error ignored")
+			}
+			if mode == "scope" {
+				if calls != 2 || emitted != 1 {
+					t.Fatal(calls, emitted)
+				}
+			} else if calls != 1 {
+				t.Fatal("continued after failure", calls)
+			}
+		})
+	}
+}
+func TestDeadlineInterruptsWait(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	b := fixture(t)
+	calls := 0
+	start := time.Now()
+	err := Run(ctx, 2, time.Second, nil, nil, func(context.Context) (domain.Bundle, error) { calls++; return b, nil }, func(Sample) error { return nil })
+	if !errors.Is(err, context.DeadlineExceeded) || calls != 1 || time.Since(start) > 500*time.Millisecond {
+		t.Fatal(err, calls)
+	}
+}
+func TestInvalidBudgetsNeverCollect(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	collect := func(context.Context) (domain.Bundle, error) {
+		t.Fatal("collected with invalid budget")
+		return domain.Bundle{}, nil
+	}
+	emit := func(Sample) error { return nil }
+	for _, count := range []int{0, 61} {
+		if Run(ctx, count, time.Second, nil, nil, collect, emit) == nil {
+			t.Fatal(count)
+		}
+	}
+	for _, delay := range []time.Duration{0, 6 * time.Minute} {
+		if Run(ctx, 1, delay, nil, nil, collect, emit) == nil {
+			t.Fatal(delay)
+		}
+	}
+	if Run(context.Background(), 1, time.Second, nil, nil, collect, emit) == nil {
+		t.Fatal("missing deadline accepted")
+	}
+}
+
+func TestTriggerFiresWellBeforeALongIntervalCeiling(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	b := fixture(t)
+	trigger := make(chan struct{}, 1)
+	var sampleTimes []time.Time
+	interval := 2500 * time.Millisecond // well above minTriggerSpacing (1s)
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		trigger <- struct{}{}
+	}()
+	err := Run(ctx, 2, interval, nil, trigger, func(context.Context) (domain.Bundle, error) {
+		sampleTimes = append(sampleTimes, time.Now())
+		return b, nil
+	}, func(Sample) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sampleTimes) != 2 {
+		t.Fatalf("expected exactly 2 samples, got %d", len(sampleTimes))
+	}
+	gap := sampleTimes[1].Sub(sampleTimes[0])
+	if gap >= interval {
+		t.Fatalf("expected the trigger to make sample 2 fire well before the %v interval ceiling, got gap=%v", interval, gap)
+	}
+	if gap < minTriggerSpacing-100*time.Millisecond {
+		t.Fatalf("expected sample 2 to respect the minTriggerSpacing floor (~%v), got gap=%v", minTriggerSpacing, gap)
+	}
+}
+
+func TestTriggerCoalescedBeforeFloorNeverExceedsRate(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	b := fixture(t)
+	trigger := make(chan struct{}, 1)
+	var sampleTimes []time.Time
+	go func() {
+		// Fire the trigger immediately and repeatedly -- a burst of real
+		// changes must never make Run sample faster than interval allows.
+		for i := 0; i < 5; i++ {
+			select {
+			case trigger <- struct{}{}:
+			default:
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}()
+	interval := 150 * time.Millisecond
+	err := Run(ctx, 3, interval, nil, trigger, func(context.Context) (domain.Bundle, error) {
+		sampleTimes = append(sampleTimes, time.Now())
+		return b, nil
+	}, func(Sample) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sampleTimes) != 3 {
+		t.Fatalf("expected exactly 3 samples, got %d", len(sampleTimes))
+	}
+	for i := 1; i < len(sampleTimes); i++ {
+		gap := sampleTimes[i].Sub(sampleTimes[i-1])
+		if gap < interval-20*time.Millisecond {
+			t.Fatalf("sample %d came %v after the previous one, less than interval %v allows (a trigger burst must not exceed the configured rate)", i, gap, interval)
+		}
+	}
+}
+
+func TestNilTriggerBehavesLikePureIntervalPolling(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	b := fixture(t)
+	var sampleTimes []time.Time
+	interval := 100 * time.Millisecond
+	err := Run(ctx, 3, interval, nil, nil, func(context.Context) (domain.Bundle, error) {
+		sampleTimes = append(sampleTimes, time.Now())
+		return b, nil
+	}, func(Sample) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i < len(sampleTimes); i++ {
+		if gap := sampleTimes[i].Sub(sampleTimes[i-1]); gap < interval-20*time.Millisecond {
+			t.Fatalf("sample %d came too soon with a nil trigger: gap=%v interval=%v", i, gap, interval)
+		}
+	}
+}

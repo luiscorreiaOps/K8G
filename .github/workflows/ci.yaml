@@ -1,0 +1,94 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7, same pin as KTO
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7, same pin as KTO
+        with:
+          go-version-file: go.mod
+          cache: true
+      - run: make check race
+      - name: Serialized contracts
+        run: |
+          python3 -m pip install -r scripts/requirements-validation.txt
+          make contracts
+      - name: Vulnerability scan
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+      - name: Software bill of materials and release checksums
+        run: make checksums
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sbom
+          path: .cache/sbom/k8g.cdx.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: checksums
+          path: .cache/release/checksums.txt
+      - name: Helm validation
+        env:
+          HELM_VERSION: v3.20.0
+        run: |
+          curl -fsSLO "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz"
+          curl -fsSL "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz.sha256sum" | sha256sum -c -
+          tar -xzf "helm-${HELM_VERSION}-linux-amd64.tar.gz" linux-amd64/helm
+          make helm-check HELM=./linux-amd64/helm
+      - name: Build local image (no publishing)
+        run: make image
+  e2e:
+    runs-on: ubuntu-latest
+    needs: validate
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+      - name: Install kind
+        run: |
+          curl -fsSL https://kind.sigs.k8s.io/dl/v0.33.0/kind-linux-amd64 -o kind
+          echo 'aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  kind' | sha256sum -c -
+          chmod +x kind
+      - name: Install helm
+        env:
+          HELM_VERSION: v3.20.0
+        run: |
+          curl -fsSLO "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz"
+          curl -fsSL "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz.sha256sum" | sha256sum -c -
+          tar -xzf "helm-${HELM_VERSION}-linux-amd64.tar.gz" linux-amd64/helm
+      - run: make lab-up lab-apply e2e KIND=./kind
+      - name: Real RBAC and pagination
+        env:
+          KUBECONFIG: ${{ github.workspace }}/.cache/lab/kubeconfig
+        run: python3 scripts/rbac-pagination-e2e.py
+      - name: Real disposable-lab remediation lifecycle
+        env:
+          KUBECONFIG: ${{ github.workspace }}/.cache/lab/kubeconfig
+        run: python3 scripts/remediation-e2e.py
+      - name: Real Helm API mode deployment
+        env:
+          KUBECONFIG: ${{ github.workspace }}/.cache/lab/kubeconfig
+          KIND: ${{ github.workspace }}/kind
+          HELM: ${{ github.workspace }}/linux-amd64/helm
+        run: python3 scripts/local-api-e2e.py
+      - name: Validate live report, comparison and watch contracts
+        run: |
+          python3 -m pip install -r scripts/requirements-validation.txt
+          make contracts
+      - if: always()
+        run: ./kind delete cluster --name k8g-lab

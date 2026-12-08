@@ -1,0 +1,370 @@
+// Package localapi exposes authenticated read-only diagnostics on loopback only.
+// Approval keys and executor credentials are deliberately outside this service.
+package localapi
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/luiscorreiaOps/K8G/internal/actionplan"
+	"github.com/luiscorreiaOps/K8G/internal/analyzers"
+	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/evidence"
+	"github.com/luiscorreiaOps/K8G/internal/graph"
+	"github.com/luiscorreiaOps/K8G/internal/incidents"
+	"github.com/luiscorreiaOps/K8G/internal/planner"
+	"golang.org/x/time/rate"
+)
+
+type Token struct {
+	Token string `json:"token"`
+}
+
+func GenerateToken(path string) error {
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	err = json.NewEncoder(f).Encode(Token{hex.EncodeToString(raw)})
+	if err == nil {
+		err = f.Sync()
+	}
+	closed := f.Close()
+	if err != nil {
+		return err
+	}
+	return closed
+}
+
+// GenerateTokenRaw creates the same token file as GenerateToken and
+// additionally writes the plain hex token (no JSON wrapper, no trailing
+// newline) to a sibling "<path>.raw" file. K8G's own handlers only ever
+// read the JSON file via LoadToken; the raw sibling exists so a Kubernetes
+// Secret built from both files exposes a key a native integration like
+// Prometheus Operator's ServiceMonitor bearerTokenSecret can reference
+// directly, without that integration needing to parse JSON itself.
+func GenerateTokenRaw(path string) error {
+	if err := GenerateToken(path); err != nil {
+		return err
+	}
+	token, err := LoadToken(path)
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path+".raw", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	_, err = io.WriteString(f, token)
+	if err == nil {
+		err = f.Sync()
+	}
+	closed := f.Close()
+	if err != nil {
+		return err
+	}
+	return closed
+}
+func LoadToken(path string) (string, error) {
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	f, err := root.Open(filepath.Base(path))
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil || !opened.Mode().IsRegular() || opened.Mode().Perm()&0137 != 0 {
+		return "", errors.New("API token must be regular, owner-private or read-only to its trusted group")
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, 1025))
+	if err != nil || len(raw) > 1024 {
+		return "", errors.New("invalid token file")
+	}
+	var token Token
+	if err := decode(raw, &token); err != nil {
+		return "", err
+	}
+	decoded, err := hex.DecodeString(token.Token)
+	if err != nil || len(decoded) != 32 {
+		return "", errors.New("API token must contain 32 random bytes")
+	}
+	return token.Token, nil
+}
+
+func Health(ctx context.Context, address, token string) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return err
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || !ip.IsLoopback() {
+		return errors.New("health target must be literal loopback")
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+address+"/healthz", nil)
+	if err != nil {
+		return err
+	}
+	request.Header.Set("Authorization", "Bearer "+token)
+	client := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect denied") }}
+	response, err := client.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != 200 {
+		return errors.New("authenticated API health check failed")
+	}
+	return nil
+}
+
+type Options struct {
+	Token   string
+	Timeout time.Duration
+	Version string
+	Collect func(context.Context) (domain.Bundle, error)
+}
+type Handler struct {
+	options Options
+	slots   chan struct{}
+	limit   *rate.Limiter
+}
+
+func New(o Options) (*Handler, error) {
+	raw, err := hex.DecodeString(o.Token)
+	if err != nil || len(raw) != 32 || o.Timeout < time.Second || o.Timeout > 10*time.Minute || o.Collect == nil {
+		return nil, errors.New("invalid local API configuration")
+	}
+	return &Handler{options: o, slots: make(chan struct{}, 2), limit: rate.NewLimiter(rate.Every(time.Second), 2)}, nil
+}
+func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	expected := "Bearer " + h.options.Token
+	if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte(expected)) != 1 {
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		respond(w, 401, map[string]string{"error": "authentication required"})
+		return
+	}
+	if r.Header.Get("Origin") != "" {
+		respond(w, 403, map[string]string{"error": "browser cross-origin requests are not supported"})
+		return
+	}
+	if len(r.URL.RawQuery) != 0 {
+		respond(w, 400, map[string]string{"error": "query parameters are not supported"})
+		return
+	}
+	method := map[string]string{"/healthz": "GET", "/v1/capabilities": "GET", "/v1/scan": "GET", "/v1/incidents": "GET", "/v1/investigate": "POST", "/v1/plan": "POST"}[r.URL.Path]
+	if method == "" {
+		respond(w, 404, map[string]string{"error": "route not found"})
+		return
+	}
+	if r.Method != method {
+		w.Header().Set("Allow", method)
+		respond(w, 405, map[string]string{"error": "method not allowed"})
+		return
+	}
+	if r.URL.Path == "/healthz" {
+		respond(w, 200, map[string]string{"status": "ready", "version": h.options.Version})
+		return
+	}
+	if r.URL.Path == "/v1/capabilities" {
+		respond(w, 200, map[string]any{"schemaVersion": domain.Version, "version": h.options.Version, "readOnly": true, "model": "off", "execution": false, "scope": "configured-at-startup", "routes": []string{"GET /v1/scan", "GET /v1/incidents", "POST /v1/investigate", "POST /v1/plan"}})
+		return
+	}
+	if !h.limit.Allow() {
+		w.Header().Set("Retry-After", "1")
+		respond(w, 429, map[string]string{"error": "diagnostic request rate exhausted"})
+		return
+	}
+	select {
+	case h.slots <- struct{}{}:
+		defer func() { <-h.slots }()
+	default:
+		respond(w, 429, map[string]string{"error": "diagnostic concurrency budget exhausted"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), h.options.Timeout)
+	defer cancel()
+	var target string
+	maxSteps := 1
+	var replicas int64
+	if method == "POST" {
+		if r.Header.Get("Content-Type") != "application/json" {
+			respond(w, 415, map[string]string{"error": "application/json required"})
+			return
+		}
+		raw, err := io.ReadAll(io.LimitReader(r.Body, 4097))
+		if err != nil || len(raw) > 4096 {
+			respond(w, 413, map[string]string{"error": "request exceeds 4 KiB or cannot be read"})
+			return
+		}
+		if r.URL.Path == "/v1/investigate" {
+			request := struct {
+				Target   string `json:"target"`
+				MaxSteps int    `json:"maxSteps"`
+			}{MaxSteps: 1}
+			if decode(raw, &request) != nil || request.MaxSteps < 1 || request.MaxSteps > 2 {
+				respond(w, 400, map[string]string{"error": "invalid investigation request"})
+				return
+			}
+			target, maxSteps = request.Target, request.MaxSteps
+		} else {
+			var request struct {
+				Target   string `json:"target"`
+				Replicas int64  `json:"replicas"`
+			}
+			if decode(raw, &request) != nil || request.Replicas < 2 || request.Replicas > 10 {
+				respond(w, 400, map[string]string{"error": "invalid plan request"})
+				return
+			}
+			target, replicas = request.Target, request.Replicas
+		}
+		parts := strings.Split(target, "/")
+		if len(parts) != 2 || parts[0] == "" || parts[1] == "" || len(target) > 300 {
+			respond(w, 400, map[string]string{"error": "target must be kind/name"})
+			return
+		}
+		if r.URL.Path == "/v1/plan" && parts[0] != "deployment" {
+			respond(w, 400, map[string]string{"error": "only Deployment plans are supported"})
+			return
+		}
+	}
+	b, err := h.options.Collect(ctx)
+	if err != nil {
+		respond(w, 503, map[string]string{"error": "collection failed"})
+		return
+	}
+	if ctx.Err() != nil {
+		respond(w, 504, map[string]string{"error": "diagnostic deadline exceeded"})
+		return
+	}
+	report := analyzers.Analyze(b)
+	switch r.URL.Path {
+	case "/v1/incidents":
+		report.Incidents = incidents.Group(report)
+	case "/v1/investigate":
+		report, err = scope(report, target)
+		if err != nil {
+			respond(w, 422, map[string]string{"error": err.Error()})
+			return
+		}
+		investigation, err := planner.RunBounded(ctx, b, report, nil, maxSteps)
+		if err != nil {
+			respond(w, 422, map[string]string{"error": "investigation rejected"})
+			return
+		}
+		report.Investigation = &investigation
+	case "/v1/plan":
+		plan, err := actionplan.Build(b, strings.Split(target, "/")[1], replicas, time.Now().UTC())
+		if err != nil {
+			respond(w, 422, map[string]string{"error": "plan rejected by freshness, scope or draft policy"})
+			return
+		}
+		respond(w, 200, plan)
+		return
+	}
+	respond(w, 200, report)
+}
+func decode(raw []byte, out any) error {
+	if err := evidence.RejectDuplicates(raw); err != nil {
+		return err
+	}
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.DisallowUnknownFields()
+	if err := d.Decode(out); err != nil {
+		return err
+	}
+	if d.Decode(new(any)) != io.EOF {
+		return errors.New("trailing JSON")
+	}
+	return nil
+}
+func respond(w http.ResponseWriter, status int, value any) {
+	raw, err := json.Marshal(value)
+	if err != nil || len(raw) > 16<<20 {
+		status = 500
+		raw = []byte(`{"error":"response serialization budget exceeded"}`)
+	}
+	w.WriteHeader(status)
+	w.Write(append(raw, '\n'))
+}
+func scope(r domain.Report, target string) (domain.Report, error) {
+	parts := strings.Split(target, "/")
+	id := ""
+	for _, n := range r.Topology.Nodes {
+		if n.Observed && strings.EqualFold(n.Resource.Kind, parts[0]) && n.Resource.Name == parts[1] {
+			if id != "" {
+				return r, errors.New("ambiguous target; configure one namespace")
+			}
+			id = n.ID
+		}
+	}
+	if id == "" {
+		return r, errors.New("target not observed in available evidence")
+	}
+	related := graph.Related(r.Topology, id)
+	findings := []domain.Finding{}
+	for _, f := range r.Findings {
+		if related[f.Resource.Key()] {
+			findings = append(findings, f)
+		}
+	}
+	r.Findings = findings
+	return r, nil
+}
+
+func Serve(ctx context.Context, address string, h *Handler, ready func(string)) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return errors.New("listen address must include a literal loopback IP and port")
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || !ip.IsLoopback() {
+		return errors.New("local API may bind only to a literal loopback IP")
+	}
+	listener, err := net.Listen("tcp", address)
+	if err != nil {
+		return err
+	}
+	server := &http.Server{Handler: h, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: h.options.Timeout + 2*time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192, BaseContext: func(net.Listener) context.Context { return ctx }}
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-ctx.Done():
+			shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			server.Shutdown(shutdown)
+		case <-done:
+		}
+	}()
+	if ready != nil {
+		ready(listener.Addr().String())
+	}
+	err = server.Serve(listener)
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
+}

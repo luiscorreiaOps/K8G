@@ -1,0 +1,399 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "id",
+    "operation",
+    "policyVersion",
+    "createdAt",
+    "expiresAt",
+    "target",
+    "baseline",
+    "sourceBundleDigest",
+    "beforeReplicas",
+    "afterReplicas",
+    "patch",
+    "risk",
+    "dryRun",
+    "execution",
+    "requiredChecks"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "k8g.io/v1alpha1"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "operation": {
+      "const": "deployment.scale-up"
+    },
+    "policyVersion": {
+      "const": "draft-scale-up-v1"
+    },
+    "createdAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "expiresAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "target": {
+      "$ref": "#/$defs/ResourceRef"
+    },
+    "baseline": {
+      "$ref": "#/$defs/Evidence"
+    },
+    "sourceBundleDigest": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "beforeReplicas": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9
+    },
+    "afterReplicas": {
+      "type": "integer",
+      "minimum": 2,
+      "maximum": 10
+    },
+    "patch": {
+      "type": "array",
+      "prefixItems": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "path",
+            "value"
+          ],
+          "properties": {
+            "op": {
+              "const": "test"
+            },
+            "path": {
+              "const": "/metadata/uid"
+            },
+            "value": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "path",
+            "value"
+          ],
+          "properties": {
+            "op": {
+              "const": "test"
+            },
+            "path": {
+              "const": "/metadata/resourceVersion"
+            },
+            "value": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "path",
+            "value"
+          ],
+          "properties": {
+            "op": {
+              "const": "test"
+            },
+            "path": {
+              "const": "/spec/replicas"
+            },
+            "value": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "path",
+            "value"
+          ],
+          "properties": {
+            "op": {
+              "const": "replace"
+            },
+            "path": {
+              "const": "/spec/replicas"
+            },
+            "value": {
+              "type": "integer",
+              "minimum": 2,
+              "maximum": 10
+            }
+          }
+        }
+      ],
+      "items": false,
+      "minItems": 4,
+      "maxItems": 4
+    },
+    "risk": {
+      "const": "requires-human-review"
+    },
+    "dryRun": {
+      "const": "not-performed"
+    },
+    "execution": {
+      "const": "not-authorized"
+    },
+    "requiredChecks": {
+      "const": [
+        "authenticated-plan-bound-single-use-approval",
+        "live-UID-resourceVersion-and-replicas",
+        "PDB-HPA-quota-health-and-GitOps-ownership",
+        "server-side-dry-run",
+        "isolated-executor-identity-and-policy",
+        "independent-availability-verification",
+        "separate-authorization-for-recovery"
+      ]
+    },
+    "gitOpsManaged": {
+      "type": "boolean"
+    }
+  },
+  "$defs": {
+    "ResourceRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cluster": {
+          "type": "string",
+          "minLength": 1
+        },
+        "apiVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "uid": {
+          "type": "string"
+        },
+        "resourceVersion": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "cluster",
+        "apiVersion",
+        "kind",
+        "name"
+      ]
+    },
+    "Container": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "waiting": {
+          "type": "string"
+        },
+        "terminated": {
+          "type": "string"
+        },
+        "previousTermination": {
+          "type": "string"
+        },
+        "memoryLimit": {
+          "type": "string"
+        },
+        "restarts": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "restarts"
+      ]
+    },
+    "Condition": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "status"
+      ]
+    },
+    "Observation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ref": {
+          "$ref": "#/$defs/ResourceRef"
+        },
+        "owners": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ResourceRef"
+          }
+        },
+        "labels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "selector": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "node": {
+          "type": "string"
+        },
+        "phase": {
+          "type": "string"
+        },
+        "serviceType": {
+          "type": "string"
+        },
+        "serviceName": {
+          "type": "string"
+        },
+        "eventReason": {
+          "type": "string"
+        },
+        "eventCategory": {
+          "type": "string"
+        },
+        "eventTime": {
+          "type": "string"
+        },
+        "containers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Container"
+          }
+        },
+        "conditions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Condition"
+          }
+        },
+        "desired": {
+          "type": "integer"
+        },
+        "available": {
+          "type": "integer"
+        },
+        "generation": {
+          "type": "integer"
+        },
+        "observedGeneration": {
+          "type": "integer"
+        },
+        "readyEndpoints": {
+          "type": "integer"
+        },
+        "eventCount": {
+          "type": "integer"
+        },
+        "regarding": {
+          "$ref": "#/$defs/ResourceRef"
+        },
+        "riskySecurityContext": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ref"
+      ]
+    },
+    "Evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "const": "k8g.io/v1alpha1"
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "source": {
+          "type": "string"
+        },
+        "collector": {
+          "type": "string"
+        },
+        "observedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "ingestedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "redaction": {
+          "type": "string"
+        },
+        "observation": {
+          "$ref": "#/$defs/Observation"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "id",
+        "source",
+        "collector",
+        "observedAt",
+        "ingestedAt",
+        "redaction",
+        "observation"
+      ]
+    }
+  }
+}

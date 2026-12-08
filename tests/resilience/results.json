@@ -1,0 +1,409 @@
+{
+  "command": "go test -race -count=1 -timeout=90s -json ./tests/resilience",
+  "scope": "local fault injection with httptest and production Go interfaces; not real cluster chaos or Guardian admission tests",
+  "started": 77,
+  "passed": 77,
+  "failed": 0,
+  "skipped": 0,
+  "incomplete": [],
+  "cases": [
+    {
+      "name": "TestResilience/R01_truncated_bundle",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R02_duplicate_root_key",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R03_duplicate_nested_key",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R04_trailing_document",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R05_unknown_contract_field",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R06_oversized_bundle",
+      "status": "pass",
+      "elapsed_seconds": 0.07
+    },
+    {
+      "name": "TestResilience/R07_evidence_hash_tamper",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R08_cross_cluster_evidence",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R09_cross_namespace_evidence",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R10_cross_cluster_owner",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R11_cross_namespace_event",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R12_duplicate_evidence",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R13_unknown_coverage_status",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R14_negative_coverage_count",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R15_missing_observation_timestamp",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R16_complete_with_continuation",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R17_conflicting_duplicate_coverage",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R18_missing_resource_api_version",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R19_export_never_overwrites",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R20_symlink_import_rejected",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R21_directory_import_rejected",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R22_export_private_permissions",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R23_terminal_control_injection",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R24_unicode_payload_bound",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R25_secret_fields_minimized",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R26_unknown_config_field",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R27_duplicate_config_field",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R28_oversized_config",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R29_namespace_traversal",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R30_zero_deadline",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R31_unbounded_deadline",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R32_zero_page_size",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R33_zero_object_budget",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R34_unsupported_model_mode",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R35_api_forbidden",
+      "status": "pass",
+      "elapsed_seconds": 0.01
+    },
+    {
+      "name": "TestResilience/R36_api_unauthenticated",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R37_api_resource_missing",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R38_api_rate_limited",
+      "status": "pass",
+      "elapsed_seconds": 0.01
+    },
+    {
+      "name": "TestResilience/R39_api_unavailable",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R40_api_deadline",
+      "status": "pass",
+      "elapsed_seconds": 0.3
+    },
+    {
+      "name": "TestResilience/R41_expired_continuation",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R42_repeated_page_token",
+      "status": "pass",
+      "elapsed_seconds": 0.2
+    },
+    {
+      "name": "TestResilience/R43_failure_after_first_page",
+      "status": "pass",
+      "elapsed_seconds": 0.01
+    },
+    {
+      "name": "TestResilience/R44_api_cross_scope_payload",
+      "status": "pass",
+      "elapsed_seconds": 0.01
+    },
+    {
+      "name": "TestResilience/R45_duplicate_page_object",
+      "status": "pass",
+      "elapsed_seconds": 0.01
+    },
+    {
+      "name": "TestResilience/R46_global_object_budget",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R47_cancel_before_collection",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R48_discovery_missing_resource",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R49_discovery_denied",
+      "status": "pass",
+      "elapsed_seconds": 0.01
+    },
+    {
+      "name": "TestResilience/R50_malformed_api_json",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R51_large_api_response_denied",
+      "status": "pass",
+      "elapsed_seconds": 0.01
+    },
+    {
+      "name": "TestResilience/R52_create_blocked",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R53_patch_blocked",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R54_delete_blocked",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R55_update_blocked",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R56_model_malformed_json",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R57_model_ambiguous_choice",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R58_model_command_injection",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R59_model_timeout",
+      "status": "pass",
+      "elapsed_seconds": 0.04
+    },
+    {
+      "name": "TestResilience/R60_model_cancelled_context",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R61_model_oversized_payload",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R62_model_redirect_denied",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R63_remote_model_endpoint_denied",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R64_model_userinfo_denied",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R65_model_empty_choices",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R66_model_service_failure",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R67_model_no_unbounded_retries",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R68_model_off_zero_calls",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R69_invalid_advisor_fallback",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R70_advisor_failure_preserves_evidence",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R71_no_findings_no_model_call",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R72_planner_registered_read_only_step",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R73_graph_namespace_isolation",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R74_healthy_control_no_false_incident",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R75_missing_endpoints_not_false_absence",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R76_resource_recreation_isolation",
+      "status": "pass",
+      "elapsed_seconds": 0
+    },
+    {
+      "name": "TestResilience/R77_read_allowed_through_guard",
+      "status": "pass",
+      "elapsed_seconds": 0.01
+    }
+  ],
+  "suite_passed": true,
+  "regressions_fixed": [
+    "Missing observation/ingestion timestamps accepted",
+    "Missing resource apiVersion accepted",
+    "Complete coverage accepted with continuation remaining",
+    "Duplicate/conflicting resource-scope coverage accepted"
+  ],
+  "first_attempt_artifact": ".cache/resilience/initial-results.jsonl",
+  "limitations": [
+    "Local HTTP/TLS fault injection, not production chaos testing",
+    "Mutation denials cover K8G client transport, not external clients",
+    "Short executions with race detector are not sustained load/soak tests"
+  ]
+}

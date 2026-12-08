@@ -1,0 +1,77 @@
+{
+  "schemaVersion": "k8g.io/v1alpha1",
+  "id": "d86ae722a2278a4be4526f4d3f362f845aa54cddb8823e432e3d17fe932f56c1",
+  "operation": "deployment.scale-up",
+  "policyVersion": "draft-scale-up-v1",
+  "createdAt": "2026-12-07T12:01:00Z",
+  "expiresAt": "2026-12-07T12:06:00Z",
+  "target": {
+    "cluster": "fixture-cluster",
+    "apiVersion": "apps/v1",
+    "kind": "Deployment",
+    "namespace": "demo",
+    "name": "checkout",
+    "uid": "checkout-uid",
+    "resourceVersion": "1"
+  },
+  "baseline": {
+    "schemaVersion": "k8g.io/v1alpha1",
+    "id": "0ac9e171b1147010395681826b1f5d06ea0838d1c852519233fbd58e50fee081",
+    "source": "kubernetes-api",
+    "collector": "k8g/minimized-v1",
+    "observedAt": "2026-12-07T12:00:00Z",
+    "ingestedAt": "2026-12-07T12:00:00Z",
+    "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+    "observation": {
+      "ref": {
+        "cluster": "fixture-cluster",
+        "apiVersion": "apps/v1",
+        "kind": "Deployment",
+        "namespace": "demo",
+        "name": "checkout",
+        "uid": "checkout-uid",
+        "resourceVersion": "1"
+      },
+      "desired": 2,
+      "generation": 1,
+      "observedGeneration": 1
+    }
+  },
+  "sourceBundleDigest": "71f067ddd3550a84a8bcc8efe30ba5445306c6a7d51d620a8a79fb9e2715aacb",
+  "beforeReplicas": 2,
+  "afterReplicas": 3,
+  "patch": [
+    {
+      "op": "test",
+      "path": "/metadata/uid",
+      "value": "checkout-uid"
+    },
+    {
+      "op": "test",
+      "path": "/metadata/resourceVersion",
+      "value": "1"
+    },
+    {
+      "op": "test",
+      "path": "/spec/replicas",
+      "value": 2
+    },
+    {
+      "op": "replace",
+      "path": "/spec/replicas",
+      "value": 3
+    }
+  ],
+  "risk": "requires-human-review",
+  "dryRun": "not-performed",
+  "execution": "not-authorized",
+  "requiredChecks": [
+    "authenticated-plan-bound-single-use-approval",
+    "live-UID-resourceVersion-and-replicas",
+    "PDB-HPA-quota-health-and-GitOps-ownership",
+    "server-side-dry-run",
+    "isolated-executor-identity-and-policy",
+    "independent-availability-verification",
+    "separate-authorization-for-recovery"
+  ]
+}

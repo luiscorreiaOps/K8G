@@ -1,0 +1,93 @@
+package graph
+
+import (
+	"sort"
+
+	"github.com/luiscorreiaOps/K8G/internal/domain"
+)
+
+func Matches(selector, labels map[string]string) bool {
+	if len(selector) == 0 {
+		return false
+	}
+	for k, v := range selector {
+		if labels[k] != v {
+			return false
+		}
+	}
+	return true
+}
+func Build(b domain.Bundle) domain.Graph {
+	g := domain.Graph{Nodes: []domain.Node{}, Edges: []domain.Edge{}}
+	nodes := map[string]domain.Node{}
+	edges := map[string]bool{}
+	add := func(r domain.ResourceRef, observed bool) {
+		id := r.Key()
+		if old, ok := nodes[id]; !ok || !old.Observed {
+			nodes[id] = domain.Node{ID: id, Resource: r, Observed: observed}
+		}
+	}
+	edge := func(from, to domain.ResourceRef, relation string, e domain.Evidence) {
+		add(from, false)
+		add(to, false)
+		key := from.Key() + to.Key() + relation
+		if edges[key] {
+			return
+		}
+		edges[key] = true
+		g.Edges = append(g.Edges, domain.Edge{From: from.Key(), To: to.Key(), Relation: relation, EvidenceRefs: []string{e.ID}, Confidence: "declared", ObservedAt: e.ObservedAt})
+	}
+	for _, e := range b.Evidence {
+		add(e.Observation.Ref, true)
+	}
+	for _, e := range b.Evidence {
+		o := e.Observation
+		for _, owner := range o.Owners {
+			edge(owner, o.Ref, "owns", e)
+		}
+		if o.Ref.Kind == "Pod" && o.Node != "" {
+			edge(o.Ref, domain.ResourceRef{Cluster: b.Cluster, APIVersion: "v1", Kind: "Node", Name: o.Node}, "schedules_on", e)
+		}
+		if o.Ref.Kind == "Service" {
+			for _, p := range b.Evidence {
+				if p.Observation.Ref.Kind == "Pod" && p.Observation.Ref.Namespace == o.Ref.Namespace && Matches(o.Selector, p.Observation.Labels) {
+					edge(o.Ref, p.Observation.Ref, "selects", e)
+				}
+			}
+		}
+		if o.Ref.Kind == "EndpointSlice" {
+			for _, s := range b.Evidence {
+				r := s.Observation.Ref
+				if r.Kind == "Service" && r.Namespace == o.Ref.Namespace && r.Name == o.ServiceName {
+					edge(r, o.Ref, "routes_to", e)
+				}
+			}
+		}
+	}
+	for _, n := range nodes {
+		g.Nodes = append(g.Nodes, n)
+	}
+	sort.Slice(g.Nodes, func(i, j int) bool { return g.Nodes[i].ID < g.Nodes[j].ID })
+	sort.Slice(g.Edges, func(i, j int) bool {
+		a, c := g.Edges[i], g.Edges[j]
+		return a.From+a.Relation+a.To < c.From+c.Relation+c.To
+	})
+	return g
+}
+
+// Related includes descendants through explicit owner and Service selector edges only.
+func Related(g domain.Graph, root string) map[string]bool {
+	found := map[string]bool{root: true}
+	queue := []string{root}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, e := range g.Edges {
+			if e.From == cur && (e.Relation == "owns" || e.Relation == "selects" || e.Relation == "routes_to") && !found[e.To] {
+				found[e.To] = true
+				queue = append(queue, e.To)
+			}
+		}
+	}
+	return found
+}

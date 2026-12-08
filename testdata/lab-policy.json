@@ -1,0 +1,12 @@
+{
+  "revision": "a2c3972f07a45e038b51215a870f1bbe",
+  "version": "k8g-lab-scale-v1",
+  "enabled": true,
+  "cluster": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "namespace": "k8g-action-lab",
+  "deployment": "scale-demo",
+  "templateDigest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "approverPublicKey": "TLUuhd31rYQsSLzj348a4UMwecoc8Yf/xEv4oyV5Y4U=",
+  "stateDirectory": "/home/example/.cache/lab/authority/state",
+  "stateID": "a2c3972f07a45e038b51215a870f1bbe"
+}

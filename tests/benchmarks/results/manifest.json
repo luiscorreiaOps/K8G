@@ -1,0 +1,40 @@
+{
+  "date": "2026-12-07",
+  "hardware": {
+    "cpu": "Intel Core Ultra X7 358H",
+    "gpu": "Intel Arc B390 (Panther Lake), Mesa Vulkan 26.2.7",
+    "ram": "30 GiB usable"
+  },
+  "runtime": {
+    "llama.cpp": "b13046 / 90cbf22e9",
+    "kind": "v0.33.0",
+    "kubernetes": "v1.37.0"
+  },
+  "method": {
+    "repetitions": 3,
+    "generation_tokens": 128,
+    "prompt_tokens_microbenchmark": 512,
+    "threads": 8,
+    "server_context": 4096,
+    "strict_choices": 12,
+    "independent_scenarios": 6,
+    "thinking": false,
+    "temperature": 0,
+    "minimum_generation_tokens_per_second": 10,
+    "current_focus": "GPU only; CPU records are historical",
+    "isolation": "one inference process at a time; kind lab remained running",
+    "loading": "filesystem cache warm; not cold boot"
+  },
+  "sources": {
+    "llama.cpp": "https://github.com/ggml-org/llama.cpp/releases/tag/b13046",
+    "4B": "https://huggingface.co/Qwen/Qwen3-4B-GGUF/tree/bc640142c66e1fdd12af0bd68f40445458f3869b",
+    "1.7B": "https://huggingface.co/Qwen/Qwen3-1.7B-GGUF/tree/90862c4b9d2787eaed51d12237eafdfe7c5f6077",
+    "14B": "https://huggingface.co/Qwen/Qwen3-14B-GGUF/tree/530227a7d994db8eca5ab5ced2fb692b614357fd"
+  },
+  "sha256": {
+    "Qwen3-4B-Q4_K_M.gguf": "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5",
+    "Qwen3-1.7B-Q8_0.gguf": "061b54daade076b5d3362dac252678d17da8c68f07560be70818cace6590cb1a",
+    "Qwen3-14B-Q4_K_M.gguf": "500a8806e85ee9c83f3ae08420295592451379b4f8cf2d0f41c15dffeb6b81f0"
+  },
+  "interpretation": "4B offers the best observed tradeoff for this tiny A/B dataset; do not generalize to incident accuracy."
+}

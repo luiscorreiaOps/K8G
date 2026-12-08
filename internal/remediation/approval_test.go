@@ -1,0 +1,191 @@
+package remediation
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/luiscorreiaOps/K8G/internal/actionplan"
+	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/evidence"
+)
+
+func authority(t *testing.T) (Policy, SigningKey, *State) {
+	t.Helper()
+	directory := filepath.Join(t.TempDir(), "authority")
+	p, err := Initialize(directory, strings.Repeat("a", 64), strings.Repeat("b", 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var key SigningKey
+	if err = ReadPrivate(filepath.Join(directory, "approver-key.json"), &key); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenState(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return p, key, s
+}
+func draft(t *testing.T, p Policy) actionplan.Plan {
+	t.Helper()
+	now := time.Now().UTC()
+	ref := domain.ResourceRef{Cluster: p.Cluster, APIVersion: "apps/v1", Kind: "Deployment", Namespace: Namespace, Name: Deployment, UID: "uid", ResourceVersion: "1"}
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: p.Cluster, Namespace: Namespace, CollectedAt: now.Add(-time.Second), Evidence: []domain.Evidence{evidence.New(domain.Observation{Ref: ref, Desired: 1}, now.Add(-time.Second))}, Coverage: []domain.Coverage{{Resource: "deployments", Namespace: Namespace, Status: "complete"}}}
+	plan, err := actionplan.Build(b, Deployment, 2, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return plan
+}
+func TestApprovalAuthenticatesExactPlanAndPolicy(t *testing.T) {
+	p, key, _ := authority(t)
+	plan := draft(t, p)
+	now := time.Now().UTC()
+	a, err := Sign(plan, p, key, plan.ID, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = VerifyApproval(plan, p, a, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = Sign(plan, p, key, "not-confirmed", now); err == nil {
+		t.Fatal("missing exact confirmation accepted")
+	}
+	_, other, _ := authority(t)
+	if _, err = Sign(plan, p, other, plan.ID, now); err == nil {
+		t.Fatal("untrusted signer")
+	}
+	for _, mode := range []string{"plan", "policy", "signer", "signature", "nonce", "future", "expired", "ttl", "version", "disabled", "target", "state"} {
+		t.Run(mode, func(t *testing.T) {
+			approval, policy, changed := a, p, plan
+			at := now
+			switch mode {
+			case "plan":
+				approval.PlanID = strings.Repeat("c", 64)
+			case "policy":
+				policy.TemplateDigest = strings.Repeat("d", 64)
+			case "signer":
+				approval.ApproverKeyID = "other"
+			case "signature":
+				approval.Signature = "AA=="
+			case "nonce":
+				approval.Nonce = "../escape"
+			case "future":
+				approval.IssuedAt = now.Add(time.Second)
+			case "expired":
+				at = a.ExpiresAt
+			case "ttl":
+				approval.ExpiresAt = approval.IssuedAt.Add(3 * time.Minute)
+			case "version":
+				approval.Version = "unknown"
+			case "disabled":
+				policy.Enabled = false
+			case "target":
+				changed.Target.Name = "other"
+			case "state":
+				policy.StateDirectory = filepath.Join(t.TempDir(), "other")
+			}
+			if VerifyApproval(changed, policy, approval, at) == nil {
+				t.Fatal("invalid approval accepted")
+			}
+		})
+	}
+}
+func TestNonceDurableAndConcurrentSingleUse(t *testing.T) {
+	p, key, s := authority(t)
+	plan := draft(t, p)
+	a, err := Sign(plan, p, key, plan.ID, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var successes atomic.Int32
+	var wg sync.WaitGroup
+	for i := 0; i < 12; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if s.Consume(a) == nil {
+				successes.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if successes.Load() != 1 {
+		t.Fatal("nonce winners", successes.Load())
+	}
+	reopened, err := OpenState(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if reopened.Consume(a) == nil {
+		t.Fatal("replayed after reopen")
+	}
+}
+func TestTargetLockAndStateIdentity(t *testing.T) {
+	p, _, s := authority(t)
+	release, err := s.Lock(p.Cluster)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := OpenState(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if _, err = reopened.Lock(p.Cluster); err == nil {
+		t.Fatal("concurrent target lock")
+	}
+	release()
+	release, err = reopened.Lock(p.Cluster)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	changed := p
+	changed.StateID = strings.Repeat("f", 32)
+	if _, err = OpenState(changed); err == nil {
+		t.Fatal("different state accepted")
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err = os.Symlink(p.StateDirectory, link); err != nil {
+		t.Fatal(err)
+	}
+	changed = p
+	changed.StateDirectory = link
+	if _, err = OpenState(changed); err == nil {
+		t.Fatal("symlink state accepted")
+	}
+}
+func TestPrivateFilesAndStrictInput(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "private.json")
+	if err := WritePrivate(path, stateIdentity{"value"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := WritePrivate(path, stateIdentity{"overwrite"}); err == nil {
+		t.Fatal("overwritten")
+	}
+	var value stateIdentity
+	if err := ReadPrivate(path, &value); err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []string{`{"id":"a","id":"b"}`, `{"id":"a","shell":"run"}`, `{"id":"a"}{}`, strings.Repeat(" ", 65537)} {
+		if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if ReadPrivate(path, &value) == nil {
+			t.Fatal("invalid trusted file accepted")
+		}
+	}
+	os.Chmod(path, 0644)
+	if ReadPrivate(path, &value) == nil {
+		t.Fatal("public permissions accepted")
+	}
+}

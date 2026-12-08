@@ -1,0 +1,356 @@
+package a2a
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/mcp"
+)
+
+const (
+	protocolVersion = "1.0"
+	maxTasks        = 256
+	maxBodyBytes    = 64 << 10
+)
+
+// JSON-RPC 2.0 error codes. The standard four are from the JSON-RPC 2.0
+// spec itself; the three A2A-specific ones are from A2A v1.0 section 5.4
+// ("Error Code Mappings").
+const (
+	errParse             = -32700
+	errInvalidRequest    = -32600
+	errMethodNotFound    = -32601
+	errInvalidParams     = -32602
+	errInternal          = -32603
+	errTaskNotFound      = -32001
+	errTaskNotCancelable = -32002
+)
+
+type rpcRequest struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params,omitempty"`
+}
+type rpcError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+type rpcResponse struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Result  any             `json:"result,omitempty"`
+	Error   *rpcError       `json:"error,omitempty"`
+}
+
+// taskStore is a bounded, in-memory, single-process task record -- not a
+// durable job queue. Every task created by this server is already terminal
+// by the time it is stored (see Options' synchronous-only scope note in
+// types.go), so this exists only so a subsequent GetTask/CancelTask call can
+// retrieve it; nothing here survives a process restart.
+type taskStore struct {
+	mu    sync.Mutex
+	tasks map[string]Task
+	order []string
+}
+
+func newTaskStore() *taskStore { return &taskStore{tasks: map[string]Task{}} }
+
+func (s *taskStore) put(t Task) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.tasks[t.ID]; !exists {
+		s.order = append(s.order, t.ID)
+	}
+	s.tasks[t.ID] = t
+	for len(s.order) > maxTasks {
+		oldest := s.order[0]
+		s.order = s.order[1:]
+		delete(s.tasks, oldest)
+	}
+}
+func (s *taskStore) get(id string) (Task, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, ok := s.tasks[id]
+	return t, ok
+}
+
+type Options struct {
+	Token     string
+	Timeout   time.Duration
+	Version   string
+	PublicURL string
+	Collect   func(context.Context) (domain.Bundle, error)
+}
+
+type Handler struct {
+	options Options
+	store   *taskStore
+	card    AgentCard
+}
+
+func newID() string {
+	raw := make([]byte, 16)
+	_, _ = rand.Read(raw)
+	return hex.EncodeToString(raw)
+}
+
+func agentCard(o Options) AgentCard {
+	skills := make([]AgentSkill, 0, len(mcp.Tools))
+	for _, t := range mcp.Tools {
+		skills = append(skills, AgentSkill{ID: t.Name, Name: t.Name, Description: t.Description, Tags: []string{"kubernetes", "read-only", "diagnostics"}})
+	}
+	return AgentCard{
+		Name:                 "k8g",
+		Description:          "Read-only Kubernetes diagnostics (scan, incidents, investigate, plan); no execution or approval capability is exposed over this interface.",
+		SupportedInterfaces:  []AgentInterface{{URL: o.PublicURL, ProtocolBinding: "JSONRPC", ProtocolVersion: protocolVersion}},
+		Version:              o.Version,
+		Capabilities:         AgentCapabilities{Streaming: false, PushNotifications: false, ExtendedAgentCard: false},
+		SecuritySchemes:      map[string]SecurityScheme{"bearer": {HTTPAuthSecurityScheme: &HTTPAuthSecurityScheme{Scheme: "Bearer"}}},
+		SecurityRequirements: []SecurityRequirement{{Schemes: map[string][]string{"bearer": {}}}},
+		DefaultInputModes:    []string{"application/json"},
+		DefaultOutputModes:   []string{"application/json"},
+		Skills:               skills,
+	}
+}
+
+func New(o Options) (*Handler, error) {
+	if len(o.Token) != 64 || o.Timeout < time.Second || o.Timeout > 10*time.Minute || o.Collect == nil || o.Version == "" || o.PublicURL == "" {
+		return nil, errors.New("invalid A2A server configuration")
+	}
+	h := &Handler{options: o, store: newTaskStore()}
+	h.card = agentCard(o)
+	return h, nil
+}
+
+// skillRequest is this server's contract for a Message's one meaningful
+// Part: a structured "data" Part shaped exactly like an MCP tools/call
+// request, so both protocols share one request shape in addition to sharing
+// dispatch logic.
+type skillRequest struct {
+	Skill     string          `json:"skill"`
+	Arguments json.RawMessage `json:"arguments"`
+}
+
+func extractSkillRequest(m Message) (skillRequest, error) {
+	for _, p := range m.Parts {
+		if len(p.Data) == 0 {
+			continue
+		}
+		var req skillRequest
+		d := json.NewDecoder(bytes.NewReader(p.Data))
+		d.DisallowUnknownFields()
+		if err := d.Decode(&req); err != nil || req.Skill == "" {
+			return skillRequest{}, errors.New(`data Part must decode to {"skill","arguments"} with a non-empty skill`)
+		}
+		return req, nil
+	}
+	return skillRequest{}, errors.New("message must contain exactly one data Part naming a skill")
+}
+
+func (h *Handler) sendMessage(ctx context.Context, req SendMessageRequest) (Task, *rpcError) {
+	skillReq, err := extractSkillRequest(req.Message)
+	if err != nil {
+		return Task{}, &rpcError{Code: errInvalidParams, Message: err.Error()}
+	}
+	callCtx, cancel := context.WithTimeout(ctx, h.options.Timeout)
+	defer cancel()
+	result := mcp.CallTool(callCtx, mcp.Options{Version: h.options.Version, Timeout: h.options.Timeout, Collect: h.options.Collect}, skillReq.Skill, skillReq.Arguments)
+	now := time.Now().UTC().Format(time.RFC3339)
+	task := Task{ID: newID(), ContextID: req.Message.ContextID, History: []Message{req.Message}}
+	if result.IsError {
+		text := "tool call failed"
+		if len(result.Content) > 0 {
+			text = result.Content[0].Text
+		}
+		task.Status = TaskStatus{State: TaskStateFailed, Timestamp: now, Message: &Message{MessageID: newID(), Role: RoleAgent, Parts: []Part{{Text: text}}}}
+		h.store.put(task)
+		return task, nil
+	}
+	var parts []Part
+	for _, c := range result.Content {
+		parts = append(parts, Part{Data: json.RawMessage(c.Text), MediaType: "application/json"})
+	}
+	task.Status = TaskStatus{State: TaskStateCompleted, Timestamp: now}
+	task.Artifacts = []Artifact{{ArtifactID: newID(), Name: skillReq.Skill, Parts: parts}}
+	h.store.put(task)
+	return task, nil
+}
+
+func (h *Handler) handle(ctx context.Context, method string, params json.RawMessage) (any, *rpcError) {
+	switch method {
+	case "SendMessage":
+		var req SendMessageRequest
+		d := json.NewDecoder(bytes.NewReader(params))
+		d.DisallowUnknownFields()
+		if err := d.Decode(&req); err != nil || req.Message.MessageID == "" || len(req.Message.Parts) == 0 {
+			return nil, &rpcError{Code: errInvalidParams, Message: "invalid params"}
+		}
+		task, rpcErr := h.sendMessage(ctx, req)
+		if rpcErr != nil {
+			return nil, rpcErr
+		}
+		return SendMessageResult{Task: &task}, nil
+	case "GetTask":
+		var req GetTaskRequest
+		if json.Unmarshal(params, &req) != nil || req.ID == "" {
+			return nil, &rpcError{Code: errInvalidParams, Message: "invalid params"}
+		}
+		task, ok := h.store.get(req.ID)
+		if !ok {
+			return nil, &rpcError{Code: errTaskNotFound, Message: "task not found"}
+		}
+		return task, nil
+	case "CancelTask":
+		var req CancelTaskRequest
+		if json.Unmarshal(params, &req) != nil || req.ID == "" {
+			return nil, &rpcError{Code: errInvalidParams, Message: "invalid params"}
+		}
+		if _, ok := h.store.get(req.ID); !ok {
+			return nil, &rpcError{Code: errTaskNotFound, Message: "task not found"}
+		}
+		// Every task recorded by this server is already terminal (see the
+		// package doc): there is nothing in-flight to actually cancel.
+		return nil, &rpcError{Code: errTaskNotCancelable, Message: "task already reached a terminal state; nothing to cancel"}
+	default:
+		return nil, &rpcError{Code: errMethodNotFound, Message: "method not found"}
+	}
+}
+
+func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if r.URL.Path == "/.well-known/agent-card.json" {
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", http.MethodGet)
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(h.card)
+		return
+	}
+	if r.URL.Path != "/a2a" {
+		http.NotFound(w, r)
+		return
+	}
+	expected := "Bearer " + h.options.Token
+	if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte(expected)) != 1 {
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		http.Error(w, "authentication required", http.StatusUnauthorized)
+		return
+	}
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if r.Header.Get("Content-Type") != "application/json" {
+		http.Error(w, "application/json required", http.StatusUnsupportedMediaType)
+		return
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes+1))
+	if err != nil || len(raw) > maxBodyBytes {
+		http.Error(w, "request exceeds 64 KiB or cannot be read", http.StatusRequestEntityTooLarge)
+		return
+	}
+	var req rpcRequest
+	write := func(status int, resp rpcResponse) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(resp)
+	}
+	if err := json.Unmarshal(raw, &req); err != nil {
+		write(http.StatusOK, rpcResponse{JSONRPC: "2.0", Error: &rpcError{Code: errParse, Message: "parse error"}})
+		return
+	}
+	if req.JSONRPC != "2.0" || req.Method == "" {
+		write(http.StatusOK, rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{Code: errInvalidRequest, Message: "invalid request"}})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), h.options.Timeout)
+	defer cancel()
+	result, rpcErr := h.handle(ctx, req.Method, req.Params)
+	write(http.StatusOK, rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: result, Error: rpcErr})
+}
+
+// Serve binds a literal loopback address by default, matching every other
+// authenticated server in this codebase (internal/localapi, internal/metrics).
+func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback bool, ready func(string)) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return errors.New("listen address must include a literal IP and port")
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return errors.New("listen address must include a literal IP and port")
+	}
+	if !allowNonLoopback && !ip.IsLoopback() {
+		return errors.New("A2A server may bind only to a literal loopback IP unless --allow-nonloopback-bind is explicitly set")
+	}
+	listener, err := net.Listen("tcp", address)
+	if err != nil {
+		return err
+	}
+	server := &http.Server{Handler: h, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: h.options.Timeout + 2*time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192, BaseContext: func(net.Listener) context.Context { return ctx }}
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-ctx.Done():
+			shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			server.Shutdown(shutdown)
+		case <-done:
+		}
+	}()
+	if ready != nil {
+		ready(listener.Addr().String())
+	}
+	err = server.Serve(listener)
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
+}
+
+// Health performs one unauthenticated agent-card fetch -- the public
+// endpoint by design -- confirming the process is actually listening and
+// answering without spending a collection budget on every health check.
+func Health(ctx context.Context, address string) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return err
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || !ip.IsLoopback() {
+		return errors.New("health target must be literal loopback")
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+address+"/.well-known/agent-card.json", nil)
+	if err != nil {
+		return err
+	}
+	client := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect denied") }}
+	response, err := client.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != 200 {
+		return errors.New("A2A health check failed")
+	}
+	return nil
+}

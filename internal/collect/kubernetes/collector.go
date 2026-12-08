@@ -1,0 +1,192 @@
+package kubernetes
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"time"
+
+	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/evidence"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/rest"
+)
+
+var Resources = []schema.GroupVersionResource{
+	{Version: "v1", Resource: "pods"}, {Group: "apps", Version: "v1", Resource: "deployments"},
+	{Group: "apps", Version: "v1", Resource: "replicasets"}, {Group: "apps", Version: "v1", Resource: "statefulsets"}, {Group: "apps", Version: "v1", Resource: "daemonsets"},
+	{Version: "v1", Resource: "services"}, {Group: "discovery.k8s.io", Version: "v1", Resource: "endpointslices"},
+	{Version: "v1", Resource: "events"}, {Version: "v1", Resource: "persistentvolumeclaims"},
+}
+
+func ErrorReason(err error) string {
+	switch {
+	case apierrors.IsForbidden(err):
+		return "access-denied"
+	case apierrors.IsUnauthorized(err):
+		return "unauthenticated"
+	case apierrors.IsNotFound(err):
+		return "resource-unavailable"
+	case apierrors.IsResourceExpired(err):
+		return "expired-pagination"
+	case apierrors.IsTooManyRequests(err):
+		return "rate-limited"
+	default:
+		return "request-failed-or-timeout"
+	}
+}
+
+// Collect enumerates every page until a shared deadline/object/byte budget stops it.
+// A nil config disables discovery only for in-process tests; production always supplies it.
+func Collect(ctx context.Context, client dynamic.Interface, cfg *rest.Config, cluster string, o Options) domain.Bundle {
+	ns := o.Namespace
+	scope := ns
+	if o.AllNamespaces {
+		ns = ""
+		scope = "*"
+	}
+	now := time.Now().UTC()
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: cluster, ClusterIdentity: "endpoint-and-CA-sha256; not immutable cluster UID", Namespace: scope, CollectedAt: now, Evidence: []domain.Evidence{}, Coverage: []domain.Coverage{}}
+	var discover *discovery.DiscoveryClient
+	if cfg != nil {
+		bounded := rest.CopyConfig(cfg)
+		bounded.Wrap(func(next http.RoundTripper) http.RoundTripper { return contextTransport{ctx: ctx, next: next} })
+		discover, _ = discovery.NewDiscoveryClientForConfig(bounded)
+	}
+	available := map[string]map[string]bool{}
+	failed := map[string]string{}
+	total, bytesUsed := 0, 0
+	for _, gvr := range Resources {
+		c := domain.Coverage{Resource: gvr.String(), Namespace: scope, Status: "complete"}
+		gv := gvr.GroupVersion().String()
+		if discover != nil {
+			if _, ok := available[gv]; !ok && failed[gv] == "" {
+				list, err := discover.ServerResourcesForGroupVersion(gv)
+				if err != nil {
+					failed[gv] = ErrorReason(err)
+				} else {
+					available[gv] = map[string]bool{}
+					for _, r := range list.APIResources {
+						if r.Namespaced {
+							for _, v := range r.Verbs {
+								if v == "list" {
+									available[gv][r.Name] = true
+								}
+							}
+						}
+					}
+				}
+			}
+			if failed[gv] != "" {
+				c.Status = "partial"
+				c.Reason = "discovery-" + failed[gv]
+			} else if !available[gv][gvr.Resource] {
+				c.Status = "unavailable"
+				c.Reason = "not-discovered"
+				b.Coverage = append(b.Coverage, c)
+				continue
+			}
+		}
+		continuation := ""
+		seenTokens := map[string]bool{}
+		seenObjects := map[string]bool{}
+		for {
+			if ctx.Err() != nil || total >= o.MaxObjects || bytesUsed >= evidence.MaxBundleBytes/2 {
+				c.Status = "partial"
+				c.Reason = "collection-budget-exhausted"
+				break
+			}
+			page, err := client.Resource(gvr).Namespace(ns).List(ctx, metav1.ListOptions{Limit: o.PageSize, Continue: continuation})
+			if err != nil {
+				c.Status = "partial"
+				c.Reason = ErrorReason(err)
+				break
+			}
+			c.Pages++
+			for _, u := range page.Items {
+				if total >= o.MaxObjects {
+					c.Status = "partial"
+					c.Reason = "object-budget-exhausted"
+					c.ContinuationRemaining = true
+					break
+				}
+				if (!o.AllNamespaces && u.GetNamespace() != ns) || u.GetNamespace() == "" {
+					c.Status = "partial"
+					c.Reason = "cross-scope-object-rejected"
+					continue
+				}
+				ev := evidence.New(Normalize(u, cluster), time.Now().UTC())
+				raw, _ := json.Marshal(ev)
+				if bytesUsed+len(raw) > evidence.MaxBundleBytes/2 {
+					c.Status = "partial"
+					c.Reason = "evidence-byte-budget-exhausted"
+					bytesUsed = evidence.MaxBundleBytes / 2
+					c.ContinuationRemaining = true
+					break
+				}
+				key := ev.Observation.Ref.Key()
+				if seenObjects[key] {
+					continue
+				}
+				seenObjects[key] = true
+				b.Evidence = append(b.Evidence, ev)
+				total++
+				c.Objects++
+				bytesUsed += len(raw)
+			}
+			continuation = page.GetContinue()
+			c.ContinuationRemaining = c.ContinuationRemaining || continuation != ""
+			if c.Reason == "object-budget-exhausted" || c.Reason == "evidence-byte-budget-exhausted" {
+				break
+			}
+			if continuation == "" {
+				break
+			}
+			if seenTokens[continuation] {
+				c.Status = "partial"
+				c.Reason = "repeated-pagination-token"
+				break
+			}
+			seenTokens[continuation] = true
+		}
+		if c.Status == "complete" {
+			c.ContinuationRemaining = false
+		}
+		b.Coverage = append(b.Coverage, c)
+	}
+	return b
+}
+func Complete(b domain.Bundle, resource string) bool {
+	for _, c := range b.Coverage {
+		for _, r := range Resources {
+			if r.Resource == resource && c.Resource == r.String() {
+				return c.Status == "complete"
+			}
+		}
+	}
+	return false
+}
+func Summary(b domain.Bundle) string {
+	n := 0
+	for _, c := range b.Coverage {
+		if c.Status != "complete" {
+			n++
+		}
+	}
+	return fmt.Sprintf("%d observations; %d incomplete resource scopes", len(b.Evidence), n)
+}
+
+// Discovery APIs lack context arguments; bind their HTTP requests to the scan deadline.
+type contextTransport struct {
+	ctx  context.Context
+	next http.RoundTripper
+}
+
+func (t contextTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return t.next.RoundTrip(r.Clone(t.ctx))
+}

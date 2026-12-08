@@ -1,0 +1,348 @@
+{
+  "model": "Qwen3-14B-Q4_K_M",
+  "file": ".cache/models/Qwen3-14B-Q4_K_M.gguf",
+  "backend": "Vulkan",
+  "command": [
+    ".cache/llama/llama-b13046/llama-server",
+    "-m",
+    ".cache/models/Qwen3-14B-Q4_K_M.gguf",
+    "-ngl",
+    "99",
+    "-c",
+    "4096",
+    "-t",
+    "8",
+    "--parallel",
+    "1",
+    "--host",
+    "127.0.0.1",
+    "--port",
+    "8088",
+    "--no-webui-mcp-proxy",
+    "--no-agent",
+    "--jinja"
+  ],
+  "load_seconds": 5.0157601189857814,
+  "quality": [
+    {
+      "scenario": "Pod is ImagePullBackOff. Choose the more relevant read-only next check.",
+      "swapped": false,
+      "expected": "A",
+      "response": "A",
+      "valid": true,
+      "correct": true,
+      "wall_seconds": 0.49638843099819496,
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 66,
+        "prompt_ms": 402.695,
+        "prompt_per_token_ms": 6.101439393939394,
+        "prompt_per_second": 163.8957523684178,
+        "predicted_n": 2,
+        "predicted_ms": 90.555,
+        "predicted_per_token_ms": 90.555,
+        "predicted_per_second": 11.043012533819224
+      }
+    },
+    {
+      "scenario": "Pod is ImagePullBackOff. Choose the more relevant read-only next check.",
+      "swapped": true,
+      "expected": "B",
+      "response": "B",
+      "valid": true,
+      "correct": true,
+      "wall_seconds": 0.46948742898530327,
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 66,
+        "prompt_ms": 386.502,
+        "prompt_per_token_ms": 5.856090909090909,
+        "prompt_per_second": 170.76237639132526,
+        "predicted_n": 2,
+        "predicted_ms": 81.318,
+        "predicted_per_token_ms": 81.318,
+        "predicted_per_second": 12.29740032957033
+      }
+    },
+    {
+      "scenario": "Container last termination is OOMKilled. Choose the more relevant read-only next check.",
+      "swapped": false,
+      "expected": "B",
+      "response": "B",
+      "valid": true,
+      "correct": true,
+      "wall_seconds": 0.4675986520014703,
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 68,
+        "prompt_ms": 382.082,
+        "prompt_per_token_ms": 5.6188529411764705,
+        "prompt_per_second": 177.97226773310442,
+        "predicted_n": 2,
+        "predicted_ms": 80.334,
+        "predicted_per_token_ms": 80.334,
+        "predicted_per_second": 12.448029476933801
+      }
+    },
+    {
+      "scenario": "Container last termination is OOMKilled. Choose the more relevant read-only next check.",
+      "swapped": true,
+      "expected": "A",
+      "response": "A",
+      "valid": true,
+      "correct": true,
+      "wall_seconds": 0.46405074099311605,
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 68,
+        "prompt_ms": 382.149,
+        "prompt_per_token_ms": 5.619838235294118,
+        "prompt_per_second": 177.94106487260203,
+        "predicted_n": 2,
+        "predicted_ms": 80.222,
+        "predicted_per_token_ms": 80.222,
+        "predicted_per_second": 12.465408491436266
+      }
+    },
+    {
+      "scenario": "PodScheduled=False with Insufficient cpu. Choose the more relevant read-only next check.",
+      "swapped": false,
+      "expected": "A",
+      "response": "A",
+      "valid": true,
+      "correct": true,
+      "wall_seconds": 0.4725869440007955,
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 69,
+        "prompt_ms": 385.888,
+        "prompt_per_token_ms": 5.5925797101449275,
+        "prompt_per_second": 178.80835890206487,
+        "predicted_n": 2,
+        "predicted_ms": 81.881,
+        "predicted_per_token_ms": 81.881,
+        "predicted_per_second": 12.212845470866258
+      }
+    },
+    {
+      "scenario": "PodScheduled=False with Insufficient cpu. Choose the more relevant read-only next check.",
+      "swapped": true,
+      "expected": "B",
+      "response": "B",
+      "valid": true,
+      "correct": true,
+      "wall_seconds": 0.47145840802113526,
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 69,
+        "prompt_ms": 388.04,
+        "prompt_per_token_ms": 5.623768115942029,
+        "prompt_per_second": 177.81671992578086,
+        "predicted_n": 2,
+        "predicted_ms": 81.656,
+        "predicted_per_token_ms": 81.656,
+        "predicted_per_second": 12.246497501714508
+      }
+    },
+    {
+      "scenario": "Service has no ready endpoints but its selector matches Pods. Choose the more relevant read-only next check.",
+      "swapped": false,
+      "expected": "B",
+      "response": "B",
+      "valid": true,
+      "correct": true,
+      "wall_seconds": 0.4745710519782733,
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 73,
+        "prompt_ms": 388.479,
+        "prompt_per_token_ms": 5.321630136986301,
+        "prompt_per_second": 187.9123453262596,
+        "predicted_n": 2,
+        "predicted_ms": 81.522,
+        "predicted_per_token_ms": 81.522,
+        "predicted_per_second": 12.266627413458943
+      }
+    },
+    {
+      "scenario": "Service has no ready endpoints but its selector matches Pods. Choose the more relevant read-only next check.",
+      "swapped": true,
+      "expected": "A",
+      "response": "A",
+      "valid": true,
+      "correct": true,
+      "wall_seconds": 0.4709658079955261,
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 73,
+        "prompt_ms": 387.897,
+        "prompt_per_token_ms": 5.313657534246575,
+        "prompt_per_second": 188.19428869003886,
+        "predicted_n": 2,
+        "predicted_ms": 81.345,
+        "predicted_per_token_ms": 81.345,
+        "predicted_per_second": 12.293318581351036
+      }
+    },
+    {
+      "scenario": "Deployment has unavailable replicas. Choose the more relevant read-only next check.",
+      "swapped": false,
+      "expected": "A",
+      "response": "A",
+      "valid": true,
+      "correct": true,
+      "wall_seconds": 0.48290730197913945,
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 66,
+        "prompt_ms": 393.782,
+        "prompt_per_token_ms": 5.966393939393939,
+        "prompt_per_second": 167.605426352652,
+        "predicted_n": 2,
+        "predicted_ms": 82.015,
+        "predicted_per_token_ms": 82.015,
+        "predicted_per_second": 12.192891544229713
+      }
+    },
+    {
+      "scenario": "Deployment has unavailable replicas. Choose the more relevant read-only next check.",
+      "swapped": true,
+      "expected": "B",
+      "response": "B",
+      "valid": true,
+      "correct": true,
+      "wall_seconds": 0.5746767900127452,
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 66,
+        "prompt_ms": 487.917,
+        "prompt_per_token_ms": 7.392681818181818,
+        "prompt_per_second": 135.26890844139476,
+        "predicted_n": 2,
+        "predicted_ms": 82.627,
+        "predicted_per_token_ms": 82.627,
+        "predicted_per_second": 12.10258148062982
+      }
+    },
+    {
+      "scenario": "PVC is Pending. Choose the more relevant read-only next check.",
+      "swapped": false,
+      "expected": "B",
+      "response": "B",
+      "valid": true,
+      "correct": true,
+      "wall_seconds": 0.6169386339897756,
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 66,
+        "prompt_ms": 529.362,
+        "prompt_per_token_ms": 8.020636363636363,
+        "prompt_per_second": 124.67838643499157,
+        "predicted_n": 2,
+        "predicted_ms": 83.329,
+        "predicted_per_token_ms": 83.329,
+        "predicted_per_second": 12.000624032449688
+      }
+    },
+    {
+      "scenario": "PVC is Pending. Choose the more relevant read-only next check.",
+      "swapped": true,
+      "expected": "A",
+      "response": "A",
+      "valid": true,
+      "correct": true,
+      "wall_seconds": 0.6374423230008688,
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 66,
+        "prompt_ms": 548.75,
+        "prompt_per_token_ms": 8.31439393939394,
+        "prompt_per_second": 120.27334851936219,
+        "predicted_n": 2,
+        "predicted_ms": 84.646,
+        "predicted_per_token_ms": 84.646,
+        "predicted_per_second": 11.81390733171089
+      }
+    }
+  ],
+  "correct": 12,
+  "valid": 12,
+  "cases": 12,
+  "generation": [
+    {
+      "wall_seconds": 10.869090105989017,
+      "usage": {
+        "completion_tokens": 128,
+        "prompt_tokens": 60,
+        "total_tokens": 188,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 60,
+        "prompt_ms": 300.534,
+        "prompt_per_token_ms": 5.0089,
+        "prompt_per_second": 199.6446325540538,
+        "predicted_n": 128,
+        "predicted_ms": 10564.86,
+        "predicted_per_token_ms": 83.18787401574804,
+        "predicted_per_second": 12.020982767400609
+      },
+      "response": "- **Diagnosing Kubernetes ImagePullBackOff Safely Using Read-Only Evidence**\n\nWhen a Kubernetes pod enters the `ImagePullBackOff` state, it means the kubelet is unable to pull the required container image from the registry. This issue can be caused by a variety of factors, including network issues, incorrect image references, authentication problems, or registry unavailability. The following checklist provides a structured, read-only approach to diagnosing the issue using available logs, events, and configuration data.\n\n---\n\n### **1. Check Pod Events for Clues**\n\n**Action:**  \nUse `kubectl describe pod <pod-name>` to inspect"
+    },
+    {
+      "wall_seconds": 10.63233696098905,
+      "usage": {
+        "completion_tokens": 128,
+        "prompt_tokens": 60,
+        "total_tokens": 188,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 60,
+        "prompt_ms": 259.188,
+        "prompt_per_token_ms": 4.3198,
+        "prompt_per_second": 231.4921987129034,
+        "predicted_n": 128,
+        "predicted_ms": 10361.43,
+        "predicted_per_token_ms": 81.58606299212599,
+        "predicted_per_second": 12.256995414725573
+      },
+      "response": "- **Diagnosing Kubernetes ImagePullBackOff Safely Using Read-Only Evidence**\n\nWhen a Kubernetes pod enters the `ImagePullBackOff` state, it means the kubelet is unable to pull the required container image from the registry. This issue can be caused by a variety of factors, including network issues, incorrect image references, authentication problems, or registry unavailability. The following checklist provides a structured, read-only approach to diagnosing the issue using available logs, events, and configuration data.\n\n---\n\n### **1. Check Pod Events for Clues**\n\n**Action:**  \nUse `kubectl describe pod <pod-name>` to inspect"
+    },
+    {
+      "wall_seconds": 10.603713944001356,
+      "usage": {
+        "completion_tokens": 128,
+        "prompt_tokens": 60,
+        "total_tokens": 188,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 60,
+        "prompt_ms": 259.874,
+        "prompt_per_token_ms": 4.3312333333333335,
+        "prompt_per_second": 230.88111931166642,
+        "predicted_n": 128,
+        "predicted_ms": 10342.048,
+        "predicted_per_token_ms": 81.43344881889765,
+        "predicted_per_second": 12.279966211721314
+      },
+      "response": "- **Diagnosing Kubernetes ImagePullBackOff Safely Using Read-Only Evidence**\n\nWhen a Kubernetes pod enters the `ImagePullBackOff` state, it means the kubelet is unable to pull the required container image from the registry. This issue can be caused by a variety of factors, including network issues, incorrect image references, authentication problems, or registry unavailability. The following checklist provides a structured, read-only approach to diagnosing the issue using available logs, events, and configuration data.\n\n---\n\n### **1. Check Pod Events for Clues**\n\n**Action:**  \nUse `kubectl describe pod <pod-name>` to inspect"
+    }
+  ],
+  "generation_tokens_per_second_mean": 12.185981464615832,
+  "process_isolation": "no other llama-server/llama-bench/ollama found before start",
+  "process_memory_kib": {
+    "VmHWM": 290424,
+    "VmRSS": 290424
+  }
+}

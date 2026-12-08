@@ -1,0 +1,122 @@
+// Package anomaly implements explainable, non-ML behavioral baselines (EWMA
+// mean and mean-absolute-deviation, i.e. an exponentially weighted analogue
+// of a rolling median/MAD) per the master spec's section 7.2 preference for
+// robust deterministic methods over mandatory model training. State is
+// in-memory, scoped to one Detector instance for the lifetime of one process
+// run -- there is no persistent, cross-run anomaly baseline or poisoning
+// resistance beyond that.
+package anomaly
+
+import "math"
+
+// cusumDriftK and cusumThreshold are expressed in standardized (z-score)
+// units, so they stay scale-invariant across different series. These are the
+// commonly cited defaults for a two-sided CUSUM control chart (an allowance
+// of half a standard deviation, triggering at five).
+const cusumDriftK = 0.5
+const cusumThreshold = 5.0
+
+// Detector tracks one numeric series incrementally.
+type Detector struct {
+	alpha               float64
+	warmup              int
+	mean                float64
+	deviation           float64
+	cusumHigh, cusumLow float64
+	// referenceMean/referenceDeviation are frozen once, right as warmup
+	// completes, and never updated again (unlike mean/deviation, which keep
+	// adapting). CUSUM needs a fixed target to detect slow drift AWAY from
+	// the originally learned baseline -- comparing against the continuously
+	// adapting EWMA mean instead would let the baseline simply absorb a
+	// sustained small shift within a few observations, defeating the point.
+	referenceMean, referenceDeviation float64
+	referenceSet                      bool
+	count                             int
+	initialized                       bool
+}
+
+// New creates a detector. alpha is the EWMA smoothing factor (0,1), default
+// 0.3 if out of range; warmup is the minimum number of observations before
+// any classification other than "insufficient-baseline" is returned,
+// default 5 if less than 1.
+func New(alpha float64, warmup int) *Detector {
+	if alpha <= 0 || alpha >= 1 {
+		alpha = 0.3
+	}
+	if warmup < 1 {
+		warmup = 5
+	}
+	return &Detector{alpha: alpha, warmup: warmup}
+}
+
+type Observation struct {
+	Status    string  `json:"status"`
+	Value     float64 `json:"value"`
+	Mean      float64 `json:"mean"`
+	Deviation float64 `json:"deviation"`
+	ZScore    float64 `json:"zScore,omitempty"`
+	// TrendShift is a CUSUM signal: true when a sustained small drift has
+	// accumulated past the trigger threshold, even though no single step's
+	// |z| reached the spike detector's own 3-sigma bar. Complements the
+	// spike check rather than replacing it -- a gradual degradation that
+	// never has one big jump still shows up here.
+	TrendShift bool `json:"trendShift,omitempty"`
+}
+
+const (
+	StatusInsufficientBaseline = "insufficient-baseline"
+	StatusNormal               = "normal"
+	StatusAnomalous            = "anomalous"
+)
+
+// Observe classifies value against the baseline as it stood BEFORE this
+// observation, then updates the baseline. A value can never normalize
+// itself into looking fine by shifting the mean first.
+func (d *Detector) Observe(value float64) Observation {
+	d.count++
+	result := Observation{Value: value}
+	if !d.initialized {
+		d.mean = value
+		d.deviation = 0
+		d.initialized = true
+		result.Status = StatusInsufficientBaseline
+		result.Mean = value
+		return result
+	}
+	priorMean, priorDeviation := d.mean, d.deviation
+	result.Mean, result.Deviation = priorMean, priorDeviation
+	switch {
+	case d.count <= d.warmup:
+		result.Status = StatusInsufficientBaseline
+	case priorDeviation > 0:
+		z := (value - priorMean) / priorDeviation
+		result.ZScore = z
+		if math.Abs(z) >= 3 {
+			result.Status = StatusAnomalous
+		} else {
+			result.Status = StatusNormal
+		}
+	case value != priorMean:
+		result.Status = StatusAnomalous
+	default:
+		result.Status = StatusNormal
+	}
+	if !d.referenceSet && d.count > d.warmup {
+		d.referenceMean, d.referenceDeviation = priorMean, priorDeviation
+		d.referenceSet = true
+	}
+	if d.referenceSet && d.referenceDeviation > 0 {
+		rz := (value - d.referenceMean) / d.referenceDeviation
+		d.cusumHigh = math.Max(0, d.cusumHigh+rz-cusumDriftK)
+		d.cusumLow = math.Max(0, d.cusumLow-rz-cusumDriftK)
+		if d.cusumHigh > cusumThreshold || d.cusumLow > cusumThreshold {
+			result.TrendShift = true
+			result.Status = StatusAnomalous
+			d.cusumHigh, d.cusumLow = 0, 0
+		}
+	}
+	diff := value - d.mean
+	d.mean += d.alpha * diff
+	d.deviation += d.alpha * (math.Abs(diff) - d.deviation)
+	return result
+}

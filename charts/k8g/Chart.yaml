@@ -1,0 +1,10 @@
+apiVersion: v2
+name: k8g
+description: Read-only Kubernetes diagnostics as Job, CronJob or authenticated loopback API
+type: application
+version: 0.1.0
+appVersion: "0.1.0-dev"
+kubeVersion: ">=1.30.0-0"
+home: https://github.com/luiscorreiaOps/K8G
+sources:
+  - https://github.com/luiscorreiaOps/K8G

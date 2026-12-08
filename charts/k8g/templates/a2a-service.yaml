@@ -1,0 +1,17 @@
+{{- if and (eq .Values.mode "a2a") .Values.a2a.service.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "k8g.name" . }}-a2a
+  labels:
+    app.kubernetes.io/name: k8g-a2a
+    app.kubernetes.io/instance: {{ .Release.Name }}
+spec:
+  selector:
+    app.kubernetes.io/name: k8g-a2a
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  ports:
+    - name: a2a
+      port: {{ .Values.a2a.service.port }}
+      targetPort: {{ .Values.a2a.port }}
+{{- end }}

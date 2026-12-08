@@ -1,0 +1,544 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {
+      "const": "k8g.io/v1alpha1"
+    },
+    "cluster": {
+      "type": "string"
+    },
+    "namespace": {
+      "type": "string"
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Evidence"
+      }
+    },
+    "coverage": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Coverage"
+      }
+    },
+    "clusterIdentity": {
+      "type": "string"
+    },
+    "collectedAt": {
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "cluster",
+    "namespace",
+    "evidence",
+    "coverage",
+    "clusterIdentity",
+    "collectedAt"
+  ],
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://k8g.io/schemas/bundle.v1alpha1.json",
+  "$defs": {
+    "ResourceRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cluster": {
+          "type": "string",
+          "minLength": 1
+        },
+        "apiVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "uid": {
+          "type": "string"
+        },
+        "resourceVersion": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "cluster",
+        "apiVersion",
+        "kind",
+        "name"
+      ]
+    },
+    "Container": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "waiting": {
+          "type": "string"
+        },
+        "terminated": {
+          "type": "string"
+        },
+        "previousTermination": {
+          "type": "string"
+        },
+        "memoryLimit": {
+          "type": "string"
+        },
+        "restarts": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "restarts"
+      ]
+    },
+    "Condition": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "status"
+      ]
+    },
+    "Observation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ref": {
+          "$ref": "#/$defs/ResourceRef"
+        },
+        "owners": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ResourceRef"
+          }
+        },
+        "labels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "selector": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "node": {
+          "type": "string"
+        },
+        "phase": {
+          "type": "string"
+        },
+        "serviceType": {
+          "type": "string"
+        },
+        "serviceName": {
+          "type": "string"
+        },
+        "eventReason": {
+          "type": "string"
+        },
+        "eventCategory": {
+          "type": "string"
+        },
+        "eventTime": {
+          "type": "string"
+        },
+        "containers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Container"
+          }
+        },
+        "conditions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Condition"
+          }
+        },
+        "desired": {
+          "type": "integer"
+        },
+        "available": {
+          "type": "integer"
+        },
+        "generation": {
+          "type": "integer"
+        },
+        "observedGeneration": {
+          "type": "integer"
+        },
+        "readyEndpoints": {
+          "type": "integer"
+        },
+        "eventCount": {
+          "type": "integer"
+        },
+        "regarding": {
+          "$ref": "#/$defs/ResourceRef"
+        },
+        "riskySecurityContext": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ref"
+      ]
+    },
+    "Evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "const": "k8g.io/v1alpha1"
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "source": {
+          "type": "string"
+        },
+        "collector": {
+          "type": "string"
+        },
+        "observedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "ingestedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "redaction": {
+          "type": "string"
+        },
+        "observation": {
+          "$ref": "#/$defs/Observation"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "id",
+        "source",
+        "collector",
+        "observedAt",
+        "ingestedAt",
+        "redaction",
+        "observation"
+      ]
+    },
+    "Coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "resource": {
+          "type": "string"
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "complete",
+            "partial",
+            "unavailable"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "objects": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pages": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "continuationRemaining": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "resource",
+        "namespace",
+        "status",
+        "objects",
+        "pages",
+        "continuationRemaining"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "complete"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "continuationRemaining": {
+                "const": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "analyzer": {
+          "type": "string"
+        },
+        "analyzerVersion": {
+          "type": "string"
+        },
+        "severity": {
+          "type": "string"
+        },
+        "resource": {
+          "$ref": "#/$defs/ResourceRef"
+        },
+        "evidenceRefs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        },
+        "confidence": {
+          "type": "string"
+        },
+        "explanation": {
+          "type": "string"
+        },
+        "nextSteps": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "completeness": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "analyzer",
+        "analyzerVersion",
+        "severity",
+        "resource",
+        "evidenceRefs",
+        "confidence",
+        "explanation",
+        "nextSteps",
+        "completeness"
+      ]
+    },
+    "Node": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "resource": {
+          "$ref": "#/$defs/ResourceRef"
+        },
+        "observed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "resource",
+        "observed"
+      ]
+    },
+    "Edge": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "to": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "relation": {
+          "enum": [
+            "owns",
+            "selects",
+            "routes_to",
+            "schedules_on"
+          ]
+        },
+        "evidenceRefs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        },
+        "confidence": {
+          "type": "string"
+        },
+        "observedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "from",
+        "to",
+        "relation",
+        "evidenceRefs",
+        "confidence",
+        "observedAt"
+      ]
+    },
+    "Graph": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "nodes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Node"
+          }
+        },
+        "edges": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Edge"
+          }
+        }
+      },
+      "required": [
+        "nodes",
+        "edges"
+      ]
+    },
+    "Step": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "enum": [
+            "inspect-related-events",
+            "inspect-workload-status"
+          ]
+        },
+        "readOnly": {
+          "const": true
+        },
+        "question": {
+          "type": "string"
+        },
+        "evidenceRefs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "readOnly",
+        "question",
+        "evidenceRefs",
+        "status"
+      ]
+    },
+    "Investigation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "enum": [
+            "off",
+            "choice"
+          ]
+        },
+        "calls": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "selection": {
+          "enum": [
+            "A",
+            "B"
+          ]
+        },
+        "decisionSource": {
+          "type": "string"
+        },
+        "fallbackReason": {
+          "type": "string"
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Step"
+          }
+        },
+        "stopReason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "mode",
+        "calls",
+        "selection",
+        "decisionSource",
+        "steps",
+        "stopReason"
+      ]
+    }
+  }
+}

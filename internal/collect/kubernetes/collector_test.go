@@ -1,0 +1,168 @@
+package kubernetes
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/rest"
+)
+
+func TestPaginationAndForbidden(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" {
+			t.Error("mutation attempted")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/services") {
+			w.WriteHeader(403)
+			fmt.Fprint(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden","code":403}`)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/pods") {
+			calls.Add(1)
+			start := 0
+			if r.URL.Query().Get("continue") == "next" {
+				start = 50
+			}
+			n := 50
+			token := "next"
+			if start == 50 {
+				n = 25
+				token = ""
+			}
+			items := []any{}
+			for i := start; i < start+n; i++ {
+				items = append(items, map[string]any{"apiVersion": "v1", "kind": "Pod", "metadata": map[string]any{"namespace": "demo", "name": fmt.Sprintf("pod-%d", i), "uid": fmt.Sprintf("uid-%d", i)}, "status": map[string]any{"phase": "Running"}})
+			}
+			json.NewEncoder(w).Encode(map[string]any{"apiVersion": "v1", "kind": "PodList", "metadata": map[string]any{"continue": token}, "items": items})
+			return
+		}
+		fmt.Fprint(w, `{"apiVersion":"v1","kind":"List","items":[]}`)
+	}))
+	defer server.Close()
+	client, err := dynamic.NewForConfig(&rest.Config{Host: server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := Collect(context.Background(), client, nil, "test", Options{Namespace: "demo", PageSize: 50, MaxObjects: 200})
+	if calls.Load() != 2 || len(b.Evidence) != 75 {
+		t.Fatalf("calls=%d observations=%d", calls.Load(), len(b.Evidence))
+	}
+	if Complete(b, "services") {
+		t.Fatal("forbidden reported complete")
+	}
+	if !Complete(b, "pods") {
+		t.Fatal("pods incomplete")
+	}
+	b = Collect(context.Background(), client, nil, "test", Options{Namespace: "demo", PageSize: 50, MaxObjects: 51})
+	if len(b.Evidence) != 51 || Complete(b, "pods") {
+		t.Fatal("object budget not enforced")
+	}
+}
+func TestRepeatedTokenAndCancellation(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"apiVersion":"v1","kind":"List","metadata":{"continue":"same"},"items":[]}`)
+	}))
+	defer server.Close()
+	client, _ := dynamic.NewForConfig(&rest.Config{Host: server.URL})
+	b := Collect(context.Background(), client, nil, "test", Options{Namespace: "demo", PageSize: 1, MaxObjects: 20})
+	for _, c := range b.Coverage {
+		if c.Reason != "repeated-pagination-token" || c.Pages != 2 {
+			t.Fatal(c)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	b = Collect(ctx, client, nil, "test", Options{Namespace: "demo", PageSize: 1, MaxObjects: 20})
+	if len(b.Evidence) != 0 || Complete(b, "pods") {
+		t.Fatal("ignored cancellation")
+	}
+}
+func TestUnsafeKubeconfig(t *testing.T) {
+	for _, extra := range []string{"    exec:\n      apiVersion: client.authentication.k8s.io/v1\n      command: /must-not-run\n", "    auth-provider:\n      name: anything\n"} {
+		p := filepath.Join(t.TempDir(), "config")
+		raw := "apiVersion: v1\nkind: Config\ncurrent-context: test\nclusters:\n- name: test\n  cluster:\n    server: https://localhost:6443\ncontexts:\n- name: test\n  context:\n    cluster: test\n    user: test\nusers:\n- name: test\n  user:\n" + extra
+		if err := os.WriteFile(p, []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, _, err := Connect(Options{Kubeconfig: p, Timeout: time.Second}); err == nil {
+			t.Fatal("accepted unsafe authentication")
+		}
+	}
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+func TestReadOnlyTransport(t *testing.T) {
+	called := false
+	guard := getOnly{roundTrip(func(r *http.Request) (*http.Response, error) {
+		called = true
+		return &http.Response{StatusCode: 200}, nil
+	})}
+	for _, method := range []string{"POST", "PATCH", "PUT", "DELETE"} {
+		req, _ := http.NewRequest(method, "https://example.test", nil)
+		if _, err := guard.RoundTrip(req); err == nil || called {
+			t.Fatal("mutation escaped guard")
+		}
+	}
+	req, _ := http.NewRequest("GET", "https://example.test", nil)
+	if _, err := guard.RoundTrip(req); err != nil || !called {
+		t.Fatal("read denied")
+	}
+}
+
+func TestDiscoveryUsesGlobalDeadline(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(3 * time.Second):
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{}`)
+	}))
+	defer server.Close()
+	cfg := &rest.Config{Host: server.URL, Timeout: 5 * time.Second}
+	client, _ := dynamic.NewForConfig(cfg)
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	b := Collect(ctx, client, cfg, "test", Options{Namespace: "demo", PageSize: 10, MaxObjects: 100})
+	if time.Since(start) > time.Second {
+		t.Fatal("discovery escaped shared deadline")
+	}
+	if len(b.Evidence) != 0 || Complete(b, "pods") {
+		t.Fatal("missing observations reported complete")
+	}
+}
+
+func TestResponseByteLimit(t *testing.T) {
+	guard := getOnly{roundTrip(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, ContentLength: (16 << 20) + 1, Body: io.NopCloser(strings.NewReader("large"))}, nil
+	})}
+	req, _ := http.NewRequest("GET", "https://example.test", nil)
+	if _, err := guard.RoundTrip(req); err == nil {
+		t.Fatal("oversized declared body accepted")
+	}
+	body := boundedBody{ReadCloser: io.NopCloser(strings.NewReader("12345")), remaining: 4}
+	if data, err := io.ReadAll(&body); err == nil || string(data) != "1234" {
+		t.Fatal("streaming byte cap not enforced")
+	}
+	body = boundedBody{ReadCloser: io.NopCloser(strings.NewReader("123")), remaining: 4}
+	if data, err := io.ReadAll(&body); err != nil || string(data) != "123" {
+		t.Fatal("small body rejected")
+	}
+}

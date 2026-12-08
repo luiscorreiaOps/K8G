@@ -1,0 +1,15 @@
+/bin/
+/.cache/
+/coverage.out
+/k8g-config.json
+*.test
+__pycache__/
+*.pyc
+
+# Keep root Markdown documents local, except the public README.
+/*.[mM][dD]
+!/README.md
+
+# Local environment variables and credentials.
+.env
+.env.*

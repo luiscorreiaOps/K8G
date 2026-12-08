@@ -1,0 +1,214 @@
+package analyzers
+
+import (
+	"bytes"
+	"encoding/json"
+	"flag"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	collector "github.com/luiscorreiaOps/K8G/internal/collect/kubernetes"
+	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/evidence"
+	"github.com/luiscorreiaOps/K8G/internal/graph"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+)
+
+var update = flag.Bool("update", false, "Update sanitized replay fixture")
+
+func fixture(t *testing.T) domain.Bundle {
+	t.Helper()
+	raw, err := os.ReadFile("../../testdata/scenarios.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var objects []map[string]any
+	// Unstructured JSON decoding preserves Kubernetes integer fields.
+	var raws []json.RawMessage
+	if err = json.Unmarshal(raw, &raws); err != nil {
+		t.Fatal(err)
+	}
+	_ = objects
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: now}
+	for _, raw := range raws {
+		u := unstructured.Unstructured{}
+		if err = u.UnmarshalJSON(raw); err != nil {
+			t.Fatal(err)
+		}
+		b.Evidence = append(b.Evidence, evidence.New(collector.Normalize(u, b.Cluster), now))
+	}
+	for _, r := range collector.Resources {
+		b.Coverage = append(b.Coverage, domain.Coverage{Resource: r.String(), Namespace: "demo", Status: "complete", Pages: 1})
+	}
+	return b
+}
+func TestKnownFaultsAndReplay(t *testing.T) {
+	b := fixture(t)
+	r := Analyze(b)
+	rules := map[string]int{}
+	for _, f := range r.Findings {
+		rules[f.Analyzer]++
+		if len(f.EvidenceRefs) == 0 {
+			t.Fatal("missing evidence")
+		}
+		if f.Resource.Name == "healthy" {
+			t.Fatal("healthy false positive")
+		}
+	}
+	for _, rule := range []string{"pod.crash-loop", "pod.oom-killed", "pod.image-pull", "pod.pending", "workload.unavailable", "service.no-endpoints", "storage.pvc-pending"} {
+		if rules[rule] != 1 {
+			t.Errorf("%s count=%d", rule, rules[rule])
+		}
+	}
+	if r.Model.Calls != 0 || r.Model.Mode != "off" {
+		t.Fatal("model must be off")
+	}
+	raw, _ := json.Marshal(b)
+	if strings.Contains(string(raw), "do-not-export") || strings.Contains(string(raw), "private") {
+		t.Fatal("sensitive data leaked")
+	}
+	decoded, err := evidence.Decode(strings.NewReader(string(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sameReport(r, Analyze(decoded)) {
+		t.Fatal("replay differs")
+	}
+	if *update {
+		raw, _ := json.MarshalIndent(b, "", "  ")
+		if err := os.WriteFile("../../testdata/replay.json", append(raw, '\n'), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stored, err := evidence.Load("../../testdata/replay.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sameReport(r, Analyze(stored)) {
+		t.Fatal("golden fixture differs; review and use -update")
+	}
+}
+func TestPartialCoverageDoesNotInventMissingEndpoints(t *testing.T) {
+	b := fixture(t)
+	for i := range b.Coverage {
+		if strings.Contains(b.Coverage[i].Resource, "endpointslices") {
+			b.Coverage[i].Status = "partial"
+		}
+	}
+	r := Analyze(b)
+	if r.Status != "partial" {
+		t.Fatal(r.Status)
+	}
+	for _, f := range r.Findings {
+		if f.Analyzer == "service.no-endpoints" {
+			t.Fatal("absence inferred from missing permission")
+		}
+	}
+}
+func TestGraphScopeAndOwners(t *testing.T) {
+	b := fixture(t)
+	g := graph.Build(b)
+	var root string
+	for _, n := range g.Nodes {
+		if n.Resource.Name == "checkout" {
+			root = n.ID
+		}
+	}
+	related := graph.Related(g, root)
+	count := 0
+	for _, n := range g.Nodes {
+		if related[n.ID] {
+			count++
+		}
+	}
+	if count != 3 {
+		t.Fatalf("expected deployment/RS/pod, got %d", count)
+	}
+	for i := range b.Evidence {
+		if b.Evidence[i].Observation.Ref.Kind == "Pod" && b.Evidence[i].Observation.Ref.Name == "healthy" {
+			b.Evidence[i].Observation.Ref.Namespace = "other"
+		}
+	}
+	g = graph.Build(b)
+	for _, e := range g.Edges {
+		if e.Relation == "selects" {
+			t.Fatal("cross namespace selector edge")
+		}
+	}
+}
+func TestHealthyAndScaledZero(t *testing.T) {
+	b := fixture(t)
+	b.Evidence = nil
+	for _, e := range fixture(t).Evidence {
+		if e.Observation.Ref.Name == "healthy" || e.Observation.Ref.Name == "healthy-ep" {
+			b.Evidence = append(b.Evidence, e)
+		}
+		if e.Observation.Ref.Kind == "Deployment" {
+			e.Observation.Desired = 0
+			e.Observation.Available = 0
+			b.Evidence = append(b.Evidence, e)
+		}
+	}
+	if f := Analyze(b).Findings; len(f) != 0 {
+		t.Fatal(f)
+	}
+}
+func unavailableDeployment(t *testing.T, name string, labels map[string]any) domain.Evidence {
+	t.Helper()
+	u := unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "apps/v1", "kind": "Deployment",
+		"metadata": map[string]any{"name": name, "namespace": "demo", "uid": "uid-" + name, "resourceVersion": "1", "labels": labels, "generation": int64(1)},
+		"spec":     map[string]any{"replicas": int64(1)},
+		"status":   map[string]any{"replicas": int64(0), "availableReplicas": int64(0), "readyReplicas": int64(0), "updatedReplicas": int64(0), "observedGeneration": int64(1)},
+	}}
+	return evidence.New(collector.Normalize(u, "fixture-cluster"), time.Now().UTC())
+}
+
+func TestGitOpsManagedDetectedFromHashedLabelKeyOnly(t *testing.T) {
+	managed := unavailableDeployment(t, "helm-owned", map[string]any{"app.kubernetes.io/managed-by": "Helm"})
+	unmanaged := unavailableDeployment(t, "hand-applied", map[string]any{"app": "hand-applied"})
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{managed, unmanaged}}
+	findings := Analyze(b).Findings
+	seen := map[string]bool{}
+	for _, f := range findings {
+		seen[f.Resource.Name] = true
+		switch f.Resource.Name {
+		case "helm-owned":
+			if !f.GitOpsManaged {
+				t.Fatalf("expected helm-owned's finding to be flagged gitOpsManaged: %+v", f)
+			}
+		case "hand-applied":
+			if f.GitOpsManaged {
+				t.Fatalf("expected hand-applied's finding to NOT be flagged gitOpsManaged: %+v", f)
+			}
+		}
+	}
+	if !seen["helm-owned"] || !seen["hand-applied"] {
+		t.Fatalf("expected findings for both deployments, got %+v", findings)
+	}
+}
+
+func BenchmarkAnalyze(b *testing.B) {
+	raw, err := os.ReadFile("../../testdata/replay.json")
+	if err != nil {
+		b.Fatal(err)
+	}
+	bundle, err := evidence.Decode(strings.NewReader(string(raw)))
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		Analyze(bundle)
+	}
+}
+
+func sameReport(a, b domain.Report) bool {
+	x, _ := json.Marshal(a)
+	y, _ := json.Marshal(b)
+	return bytes.Equal(x, y)
+}

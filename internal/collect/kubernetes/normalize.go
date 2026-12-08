@@ -1,0 +1,125 @@
+package kubernetes
+
+import (
+	"strings"
+
+	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/evidence"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+)
+
+func str(m map[string]any, p ...string) string {
+	s, _, _ := unstructured.NestedString(m, p...)
+	return evidence.Safe(s)
+}
+func integer(m map[string]any, p ...string) int64 {
+	n, _, _ := unstructured.NestedInt64(m, p...)
+	return n
+}
+func objects(m map[string]any, p ...string) []any {
+	v, _, _ := unstructured.NestedSlice(m, p...)
+	return v
+}
+func asMap(v any) map[string]any { m, _ := v.(map[string]any); return m }
+func hashedMap(m map[string]string) map[string]string {
+	out := map[string]string{}
+	for k, v := range m {
+		out[domain.Hash(k)] = domain.Hash(v)
+	}
+	return out
+}
+func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
+	m := u.Object
+	r := domain.ResourceRef{Cluster: cluster, APIVersion: u.GetAPIVersion(), Kind: u.GetKind(), Namespace: evidence.Safe(u.GetNamespace()), Name: evidence.Safe(u.GetName()), UID: string(u.GetUID()), ResourceVersion: u.GetResourceVersion()}
+	o := domain.Observation{Ref: r, Labels: hashedMap(u.GetLabels()), Generation: u.GetGeneration(), ObservedGeneration: integer(m, "status", "observedGeneration")}
+	for _, owner := range u.GetOwnerReferences() {
+		o.Owners = append(o.Owners, domain.ResourceRef{Cluster: cluster, APIVersion: owner.APIVersion, Kind: owner.Kind, Namespace: r.Namespace, Name: owner.Name, UID: string(owner.UID)})
+	}
+	for _, v := range objects(m, "status", "conditions") {
+		c := asMap(v)
+		o.Conditions = append(o.Conditions, domain.Condition{Type: str(c, "type"), Status: str(c, "status"), Reason: str(c, "reason")})
+	}
+	switch r.Kind {
+	case "Pod":
+		o.Phase = str(m, "status", "phase")
+		o.Node = str(m, "spec", "nodeName")
+		hostNS, _, _ := unstructured.NestedBool(m, "spec", "hostNetwork")
+		hostPID, _, _ := unstructured.NestedBool(m, "spec", "hostPID")
+		hostIPC, _, _ := unstructured.NestedBool(m, "spec", "hostIPC")
+		o.RiskySecurityContext = hostNS || hostPID || hostIPC
+		for _, v := range objects(m, "spec", "volumes") {
+			if _, ok := asMap(v)["hostPath"]; ok {
+				o.RiskySecurityContext = true
+			}
+		}
+		limits := map[string]string{}
+		for _, field := range []string{"containers", "initContainers"} {
+			for _, v := range objects(m, "spec", field) {
+				c := asMap(v)
+				limits[str(c, "name")] = str(c, "resources", "limits", "memory")
+				privileged, _, _ := unstructured.NestedBool(c, "securityContext", "privileged")
+				if privileged {
+					o.RiskySecurityContext = true
+				}
+				for _, cap := range objects(c, "securityContext", "capabilities", "add") {
+					if s, ok := cap.(string); ok && (s == "ALL" || s == "SYS_ADMIN" || s == "NET_ADMIN") {
+						o.RiskySecurityContext = true
+					}
+				}
+			}
+		}
+		for _, field := range []string{"containerStatuses", "initContainerStatuses"} {
+			for _, v := range objects(m, "status", field) {
+				c := asMap(v)
+				name := str(c, "name")
+				o.Containers = append(o.Containers, domain.Container{Name: name, Waiting: str(c, "state", "waiting", "reason"), Terminated: str(c, "state", "terminated", "reason"), PreviousTermination: str(c, "lastState", "terminated", "reason"), Restarts: int32(integer(c, "restartCount")), MemoryLimit: limits[name]})
+			}
+		}
+	case "Deployment", "StatefulSet", "ReplicaSet":
+		o.Desired = 1
+		if n, ok, _ := unstructured.NestedInt64(m, "spec", "replicas"); ok {
+			o.Desired = n
+		}
+		o.Available = integer(m, "status", "availableReplicas")
+	case "DaemonSet":
+		o.Desired = integer(m, "status", "desiredNumberScheduled")
+		o.Available = integer(m, "status", "numberAvailable")
+	case "Service":
+		sel, _, _ := unstructured.NestedStringMap(m, "spec", "selector")
+		o.Selector = hashedMap(sel)
+		o.ServiceType = str(m, "spec", "type")
+	case "EndpointSlice":
+		o.ServiceName = evidence.Safe(u.GetLabels()["kubernetes.io/service-name"])
+		for _, v := range objects(m, "endpoints") {
+			e := asMap(v)
+			ready, found, _ := unstructured.NestedBool(e, "conditions", "ready")
+			if !found || ready {
+				o.ReadyEndpoints++
+			}
+		}
+	case "PersistentVolumeClaim":
+		o.Phase = str(m, "status", "phase")
+	case "Event":
+		o.EventReason = str(m, "reason")
+		o.EventCount = integer(m, "count")
+		o.EventTime = str(m, "lastTimestamp")
+		if o.EventTime == "" {
+			o.EventTime = str(m, "eventTime")
+		}
+		x := asMap(m["involvedObject"])
+		o.Regarding = &domain.ResourceRef{Cluster: cluster, APIVersion: str(x, "apiVersion"), Kind: str(x, "kind"), Namespace: str(x, "namespace"), Name: str(x, "name"), UID: str(x, "uid")}
+		// Only known categories leave the collector. Raw messages may contain secrets.
+		msg, _, _ := unstructured.NestedString(m, "message")
+		o.EventCategory = EventCategory(msg)
+	}
+	return o
+}
+func EventCategory(message string) string {
+	m := strings.ToLower(message)
+	for _, rule := range []struct{ needle, category string }{{"unauthorized", "registry-auth"}, {"pull access denied", "registry-auth"}, {"manifest unknown", "image-not-found"}, {"not found", "not-found"}, {"i/o timeout", "transport-timeout"}, {"no such host", "dns"}, {"insufficient cpu", "insufficient-cpu"}, {"insufficient memory", "insufficient-memory"}, {"unbound immediate persistentvolumeclaims", "unbound-pvc"}, {"untolerated taint", "taint"}, {"failedmount", "mount"}} {
+		if strings.Contains(m, rule.needle) {
+			return rule.category
+		}
+	}
+	return "unclassified"
+}

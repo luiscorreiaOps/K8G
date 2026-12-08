@@ -1,0 +1,17 @@
+{{- if and (eq .Values.mode "metrics") .Values.metrics.service.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "k8g.name" . }}-metrics
+  labels:
+    app.kubernetes.io/name: k8g-metrics
+    app.kubernetes.io/instance: {{ .Release.Name }}
+spec:
+  selector:
+    app.kubernetes.io/name: k8g-metrics
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  ports:
+    - name: metrics
+      port: {{ .Values.metrics.service.port }}
+      targetPort: {{ .Values.metrics.port }}
+{{- end }}

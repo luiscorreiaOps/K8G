@@ -1,0 +1,174 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"path/filepath"
+	"time"
+
+	"github.com/luiscorreiaOps/K8G/internal/actionplan"
+	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/remediation"
+	"github.com/spf13/cobra"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+func remediateCommand(out io.Writer) *cobra.Command {
+	root := &cobra.Command{Use: "lab-remediate", Short: "Explicit signed execution for the disposable k8g-action-lab fixture only"}
+	var directory, initExecutor, initVerifier string
+	var enable bool
+	init := &cobra.Command{Use: "init", Short: "Create NEW private lab approval authority and persistent state", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		if !enable || directory == "" || initExecutor == "" || initVerifier == "" {
+			return fail(2, "init requires --enable-lab, --directory and separate executor/verifier kubeconfigs")
+		}
+		ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Second)
+		defer cancel()
+		c, err := remediation.Connect(initExecutor, initVerifier, nil)
+		if err != nil {
+			return fail(3, err.Error())
+		}
+		if err = c.VerifyIdentities(ctx); err != nil {
+			return fail(3, err.Error())
+		}
+		if err = remediation.CheckEnvironment(ctx, c); err != nil {
+			return fail(3, err.Error())
+		}
+		target, err := c.Verifier.AppsV1().Deployments(remediation.Namespace).Get(ctx, remediation.Deployment, metav1.GetOptions{})
+		if err != nil || target.Labels["k8g.io/action-lab"] != "true" {
+			return fail(3, "opted-in lab target unavailable")
+		}
+		if err = remediation.SafeTemplate(target); err != nil {
+			return fail(3, err.Error())
+		}
+		_, err = remediation.Initialize(directory, c.Cluster, domain.Hash(target.Spec.Template))
+		if err != nil {
+			return fail(1, "cannot initialize new lab authority: "+err.Error())
+		}
+		return json.NewEncoder(out).Encode(map[string]string{"policy": filepath.Join(directory, "policy.json"), "signingKey": filepath.Join(directory, "approver-key.json"), "state": filepath.Join(directory, "state"), "scope": "disposable-lab-only"})
+	}}
+	init.Flags().StringVar(&directory, "directory", "", "New authority directory (0700), never reused or overwritten")
+	init.Flags().StringVar(&initExecutor, "executor-kubeconfig", "", "Explicit isolated executor ServiceAccount kubeconfig")
+	init.Flags().StringVar(&initVerifier, "verifier-kubeconfig", "", "Explicit read-only verifier ServiceAccount kubeconfig")
+	init.Flags().BoolVar(&enable, "enable-lab", false, "Explicitly enable only the dedicated disposable-lab policy")
+	var planFile, policyFile, keyFile, confirm, approvalOut string
+	approve := &cobra.Command{Use: "approve", Short: "Sign exact plan and policy with the trusted local approval key", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		if planFile == "" || policyFile == "" || keyFile == "" || confirm == "" || approvalOut == "" {
+			return fail(2, "approve requires --plan, --policy, --key, --confirm-plan and --out")
+		}
+		now := time.Now().UTC()
+		plan, err := actionplan.Load(planFile, now)
+		if err != nil {
+			return fail(3, err.Error())
+		}
+		var policy remediation.Policy
+		var key remediation.SigningKey
+		if err = remediation.ReadPrivate(policyFile, &policy); err != nil {
+			return fail(3, err.Error())
+		}
+		if err = remediation.ReadPrivate(keyFile, &key); err != nil {
+			return fail(3, err.Error())
+		}
+		approval, err := remediation.Sign(plan, policy, key, confirm, now)
+		if err != nil {
+			return fail(3, err.Error())
+		}
+		if err = remediation.WritePrivate(approvalOut, approval); err != nil {
+			return fail(1, err.Error())
+		}
+		return json.NewEncoder(out).Encode(approval)
+	}}
+	approve.Flags().StringVar(&planFile, "plan", "", "Fresh draft plan")
+	approve.Flags().StringVar(&policyFile, "policy", "", "Trusted private laboratory policy")
+	approve.Flags().StringVar(&keyFile, "key", "", "Trusted private signing key; never needed by execute")
+	approve.Flags().StringVar(&confirm, "confirm-plan", "", "Exact reviewed plan ID")
+	approve.Flags().StringVar(&approvalOut, "out", "", "New private approval file")
+	for _, name := range []string{"preflight", "execute"} {
+		var planPath, policyPath, approvalPath, executorPath, verifierPath string
+		var timeout time.Duration
+		preflight := name == "preflight"
+		command := &cobra.Command{Use: name, Short: map[bool]string{true: "Run live prechecks and server dry-run without applying", false: "Consume signed approval, apply once and verify independently"}[preflight], Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+			if planPath == "" || policyPath == "" || executorPath == "" || verifierPath == "" || (!preflight && approvalPath == "") || timeout < time.Second || timeout > 2*time.Minute {
+				return fail(2, "explicit plan/policy/isolated kubeconfigs required; execute also requires approval; execution-timeout must be 1s..2m")
+			}
+			plan, err := actionplan.Load(planPath, time.Now().UTC())
+			if err != nil {
+				return fail(3, err.Error())
+			}
+			reload := func() (remediation.Policy, error) {
+				var p remediation.Policy
+				err := remediation.ReadPrivate(policyPath, &p)
+				return p, err
+			}
+			policy, err := reload()
+			if err != nil {
+				return fail(3, err.Error())
+			}
+			state, err := remediation.OpenState(policy)
+			if err != nil {
+				return fail(3, err.Error())
+			}
+			defer state.Close()
+			var approval remediation.Approval
+			if !preflight {
+				if err = remediation.ReadPrivate(approvalPath, &approval); err != nil {
+					return fail(3, err.Error())
+				}
+			}
+			clients, err := remediation.Connect(executorPath, verifierPath, &plan)
+			if err != nil {
+				return fail(3, err.Error())
+			}
+			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
+			defer cancel()
+			result, runErr := remediation.Execute(ctx, plan, policy, approval, clients, state, reload, preflight)
+			if err = json.NewEncoder(out).Encode(result); err != nil {
+				return fail(1, "cannot write execution report")
+			}
+			if runErr != nil {
+				return fail(3, fmt.Sprintf("lab action %s at %s: %s", result.Status, result.Stage, runErr.Error()))
+			}
+			return nil
+		}}
+		command.Flags().StringVar(&planPath, "plan", "", "Fresh typed plan")
+		command.Flags().StringVar(&policyPath, "policy", "", "Trusted private lab policy")
+		command.Flags().StringVar(&approvalPath, "approval", "", "Signed single-use approval (execute only)")
+		command.Flags().StringVar(&executorPath, "executor-kubeconfig", "", "Isolated executor credential file")
+		command.Flags().StringVar(&verifierPath, "verifier-kubeconfig", "", "Independent read-only verifier credential file")
+		command.Flags().DurationVar(&timeout, "execution-timeout", 45*time.Second, "Total execution/verification deadline (1s..2m)")
+		root.AddCommand(command)
+	}
+	root.AddCommand(init, approve)
+	for _, name := range []string{"status", "revoke"} {
+		var policyPath string
+		command := &cobra.Command{Use: name, Short: map[string]string{"status": "Inspect bounded local audit results and consumed approvals", "revoke": "Disable the policy and invalidate outstanding approvals"}[name], Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+			if policyPath == "" {
+				return fail(2, "explicit --policy required")
+			}
+			var policy remediation.Policy
+			var err error
+			if cmd.Name() == "revoke" {
+				policy, err = remediation.Revoke(policyPath)
+			} else {
+				err = remediation.ReadPrivate(policyPath, &policy)
+			}
+			if err != nil {
+				return fail(3, err.Error())
+			}
+			state, err := remediation.OpenState(policy)
+			if err != nil {
+				return fail(3, err.Error())
+			}
+			defer state.Close()
+			status, err := state.Status(policy)
+			if err != nil {
+				return fail(3, err.Error())
+			}
+			return json.NewEncoder(out).Encode(status)
+		}}
+		command.Flags().StringVar(&policyPath, "policy", "", "Private lab policy file")
+		root.AddCommand(command)
+	}
+	return root
+}

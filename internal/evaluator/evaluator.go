@@ -1,0 +1,80 @@
+// Package evaluator attaches bounded, deterministic hypotheses to inspected
+// evidence. Event categories are supporting signals, never exclusive root causes.
+package evaluator
+
+import (
+	"sort"
+	"time"
+
+	"github.com/luiscorreiaOps/K8G/internal/domain"
+)
+
+const FreshnessWindow = 10 * time.Minute
+const MaxHypotheses = 32
+
+// Evaluate only considers evidence visited by the planner. Absence never refutes
+// a hypothesis, even when list coverage is complete, because Events can expire.
+func Evaluate(b domain.Bundle, r domain.Report, steps []domain.InvestigationStep) ([]domain.Hypothesis, bool) {
+	allowed := map[string]bool{}
+	for _, s := range steps {
+		for _, id := range s.EvidenceRefs {
+			allowed[id] = true
+		}
+	}
+	events := map[string][]domain.Evidence{}
+	unscheduled := map[string]bool{}
+	for _, e := range b.Evidence {
+		if allowed[e.ID] && e.Observation.Ref.Kind == "Pod" {
+			for _, condition := range e.Observation.Conditions {
+				if condition.Type == "PodScheduled" && condition.Status == "False" {
+					unscheduled[e.Observation.Ref.Key()] = true
+				}
+			}
+		}
+		if allowed[e.ID] && e.Observation.Ref.Kind == "Event" && e.Observation.Regarding != nil {
+			key := e.Observation.Regarding.Key()
+			events[key] = append(events[key], e)
+		}
+	}
+	candidates := map[string][]string{"pod.image-pull": {"registry-auth", "image-not-found", "transport-timeout", "dns"}, "pod.pending": {"insufficient-cpu", "insufficient-memory", "unbound-pvc", "taint"}}
+	result := []domain.Hypothesis{}
+	seen := map[string]bool{}
+	findings := append([]domain.Finding(nil), r.Findings...)
+	sort.Slice(findings, func(i, j int) bool { return findings[i].ID < findings[j].ID })
+	for _, f := range findings {
+		if f.Analyzer == "pod.pending" && !unscheduled[f.Resource.Key()] {
+			continue
+		}
+		for _, category := range candidates[f.Analyzer] {
+			id := domain.Hash([]string{"event-hypothesis-v1", f.Resource.Key(), category})
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			if len(result) == MaxHypotheses {
+				return result, true
+			}
+			h := domain.Hypothesis{ID: id, Resource: f.Resource, Category: category, State: "insufficient-evidence", EvidenceRefs: []string{}, ExcludedEvidenceRefs: []string{}, Explanation: "Related event category is a supporting signal, not causal proof; alternatives may coexist."}
+			for _, e := range events[f.Resource.Key()] {
+				if e.Observation.EventCategory != category {
+					continue
+				}
+				at, err := time.Parse(time.RFC3339Nano, e.Observation.EventTime)
+				if err != nil || at.After(b.CollectedAt) || b.CollectedAt.Sub(at) > FreshnessWindow {
+					h.ExcludedEvidenceRefs = append(h.ExcludedEvidenceRefs, e.ID)
+					continue
+				}
+				h.EvidenceRefs = append(h.EvidenceRefs, e.ID)
+			}
+			sort.Strings(h.EvidenceRefs)
+			sort.Strings(h.ExcludedEvidenceRefs)
+			if len(h.EvidenceRefs) > 0 {
+				h.State = "supporting-event-observed"
+			} else if len(h.ExcludedEvidenceRefs) > 0 {
+				h.State = "event-time-unusable"
+			}
+			result = append(result, h)
+		}
+	}
+	return result, false
+}

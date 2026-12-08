@@ -1,0 +1,68 @@
+package notify
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/guardian"
+)
+
+func TestSlackSendIncidentNoSignatureHeader(t *testing.T) {
+	var gotBody map[string]any
+	var gotSig string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotSig = r.Header.Get("X-K8G-Signature")
+		if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
+			t.Error(err)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	s := Slack{WebhookURL: srv.URL}
+	incident := domain.Incident{Severity: "warning", Status: "complete", Resource: domain.ResourceRef{Kind: "Pod", Namespace: "demo", Name: "checkout"}, FindingRefs: []string{"a", "b"}}
+	if err := s.SendIncident(context.Background(), incident); err != nil {
+		t.Fatal(err)
+	}
+	if gotSig != "" {
+		t.Fatalf("Slack delivery must never carry X-K8G-Signature, got %q", gotSig)
+	}
+	text, _ := gotBody["text"].(string)
+	for _, want := range []string{"warning", "Pod/demo/checkout", "complete", "2 finding"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("expected slack text to contain %q, got %q", want, text)
+		}
+	}
+	if _, ok := gotBody["blocks"]; !ok {
+		t.Fatal("expected a Block Kit 'blocks' field in the payload")
+	}
+}
+
+func TestSlackSendGuardianSignalHandlesNilResource(t *testing.T) {
+	var gotBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewDecoder(r.Body).Decode(&gotBody)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	s := Slack{WebhookURL: srv.URL}
+	signal := guardian.Signal{Category: "mass-resource-disappearance", Status: "detected", Explanation: "5 of 6 pods vanished"}
+	if err := s.SendGuardianSignal(context.Background(), signal); err != nil {
+		t.Fatal(err)
+	}
+	text, _ := gotBody["text"].(string)
+	if !strings.Contains(text, "mass-resource-disappearance") || !strings.Contains(text, "no single resource") {
+		t.Fatalf("expected a nil-resource-safe message, got %q", text)
+	}
+}
+
+func TestSlackRejectsInvalidURL(t *testing.T) {
+	s := Slack{WebhookURL: "not-a-url"}
+	if err := s.SendIncident(context.Background(), domain.Incident{}); err == nil {
+		t.Fatal("expected an invalid webhook URL to be rejected")
+	}
+}

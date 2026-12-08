@@ -1,0 +1,8 @@
+Licensing decision pending maintainer confirmation.
+
+Apache License 2.0 is the proposal in K8G-MASTER-SPEC.md, not an adopted license.
+No open-source license grant is made by this placeholder. Resolve the license
+before public distribution or accepting external contributions.
+
+Third-party Go modules and downloaded tools/models retain their own licenses.
+Their source code is not copied into this repository.

@@ -1,0 +1,22 @@
+K8G reads only namespace {{ .Release.Namespace }} with a read-only ServiceAccount.
+{{ if eq .Values.mode "api" }}
+Authenticated API Deployment: {{ include "k8g.name" . }}
+Port-forward: kubectl -n {{ .Release.Namespace }} port-forward deployment/{{ include "k8g.name" . }} {{ .Values.api.port }}:{{ .Values.api.port }}
+API credentials come from Secret {{ .Values.api.existingSecret }} (token.json).
+The listener is pod-loopback only. No execution, approval key, ingress or Service is installed.
+{{ else if eq .Values.mode "metrics" }}
+Authenticated Prometheus metrics Deployment: {{ include "k8g.name" . }}
+Port-forward: kubectl -n {{ .Release.Namespace }} port-forward deployment/{{ include "k8g.name" . }} {{ .Values.metrics.port }}:{{ .Values.metrics.port }}
+Metrics credentials come from Secret {{ .Values.metrics.existingSecret }} (token.json).
+The listener is pod-loopback only; GET /metrics only. No execution, approval key, ingress or Service is installed.
+{{ else if eq .Values.mode "a2a" }}
+A2A (Agent2Agent protocol) Deployment: {{ include "k8g.name" . }}
+Port-forward: kubectl -n {{ .Release.Namespace }} port-forward deployment/{{ include "k8g.name" . }} {{ .Values.a2a.port }}:{{ .Values.a2a.port }}
+Agent Card (unauthenticated): GET /.well-known/agent-card.json
+JSON-RPC credentials come from Secret {{ .Values.a2a.existingSecret }} (token.json); the advertised Agent Card URL is {{ .Values.a2a.publicURL }}.
+The listener is pod-loopback only unless a2a.listenAddress/a2a.service.enabled are set. No execution, approval key or ingress is installed.
+{{ else }}
+Reports go to container stdout (kubectl logs). No model or mutation path is enabled.
+{{ if .Values.schedule }}CronJob: {{ include "k8g.name" . }}{{ else }}Job: {{ include "k8g.name" . }}-{{ .Release.Revision }}{{ end }}
+{{ end }}
+This chart does not deploy an operator, executor or runtime enforcement service.

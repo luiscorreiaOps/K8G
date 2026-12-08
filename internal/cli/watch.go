@@ -1,0 +1,220 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"time"
+
+	collector "github.com/luiscorreiaOps/K8G/internal/collect/kubernetes"
+	"github.com/luiscorreiaOps/K8G/internal/config"
+	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/monitor"
+	"github.com/luiscorreiaOps/K8G/internal/notify"
+	"github.com/luiscorreiaOps/K8G/internal/store"
+	"github.com/spf13/cobra"
+	"k8s.io/client-go/dynamic"
+	"sigs.k8s.io/yaml"
+)
+
+func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComplete *bool, failOn *string, allNamespaces *bool, collect func(context.Context) (domain.Bundle, error), connect func() (dynamic.Interface, error)) *cobra.Command {
+	var count int
+	var interval time.Duration
+	var storeDir string
+	var storeBytes int64
+	var webhookURL, webhookSecretFile, slackWebhookURL, teamsWebhookURL string
+	var anomalyExcludeFlags []string
+	var triggerOnChange bool
+	cmd := &cobra.Command{Use: "watch", Short: "Sample read-only snapshots within count and total time limits", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		if count < 1 || count > 60 || interval < time.Second || interval > 5*time.Minute {
+			return fail(2, "samples must be 1..60 and interval must be 1s..5m")
+		}
+		anomalyExceptions := map[string]string{}
+		for _, entry := range anomalyExcludeFlags {
+			key, reason, ok := strings.Cut(entry, "=")
+			if !ok || key == "" || reason == "" || strings.Count(key, "/") != 2 {
+				return fail(2, `--anomaly-exclude must be "Kind/namespace/name=reason"`)
+			}
+			anomalyExceptions[key] = reason
+		}
+		var webhook *notify.Webhook
+		if webhookURL != "" {
+			var secret []byte
+			if webhookSecretFile != "" {
+				raw, err := os.ReadFile(webhookSecretFile)
+				if err != nil {
+					return fail(2, "cannot read webhook secret file: "+err.Error())
+				}
+				secret = bytes.TrimSpace(raw)
+			}
+			webhook = &notify.Webhook{URL: webhookURL, Secret: secret}
+		} else if webhookSecretFile != "" {
+			return fail(2, "notify-webhook-secret-file requires notify-webhook")
+		}
+		var slack *notify.Slack
+		if slackWebhookURL != "" {
+			slack = &notify.Slack{WebhookURL: slackWebhookURL}
+		}
+		var teams *notify.Teams
+		if teamsWebhookURL != "" {
+			teams = &notify.Teams{WebhookURL: teamsWebhookURL}
+		}
+		dedup := notify.NewDedup(interval*time.Duration(count+1), 256)
+		timeout, _ := time.ParseDuration(cfg.Timeout)
+		ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
+		defer cancel()
+		var archive *store.Store
+		if storeDir != "" {
+			var err error
+			archive, err = store.New(storeDir, storeBytes)
+			if err != nil {
+				return fail(1, "cannot create private run directory: "+err.Error())
+			}
+			defer archive.Close()
+		} else if cmd.Flags().Changed("store-max-bytes") {
+			return fail(2, "store-max-bytes requires store-dir")
+		}
+		saved := ""
+		collectAndSave := func(ctx context.Context) (domain.Bundle, error) {
+			b, err := collect(ctx)
+			if err != nil {
+				return b, err
+			}
+			if archive != nil {
+				saved, err = archive.Save(b)
+				if err != nil {
+					return b, fail(1, "cannot save watch bundle: "+err.Error())
+				}
+			}
+			return b, nil
+		}
+		var trigger chan struct{}
+		if triggerOnChange {
+			client, err := connect()
+			if err != nil {
+				return fail(1, "cannot establish watch connection: "+err.Error())
+			}
+			trigger = make(chan struct{}, 1)
+			collector.WatchTrigger(ctx, client, cfg.Namespace, *allNamespaces, trigger)
+		}
+		err := monitor.Run(ctx, count, interval, anomalyExceptions, trigger, collectAndSave, func(s monitor.Sample) error {
+			s.SavedBundle = saved
+			if err := renderSample(out, s, *output); err != nil {
+				return fail(1, "cannot write watch sample")
+			}
+			if webhook != nil || slack != nil || teams != nil {
+				now := time.Now().UTC()
+				for _, incident := range s.Report.Incidents {
+					if !dedup.ShouldSend(incident.ID, now) {
+						continue
+					}
+					if webhook != nil {
+						if err := webhook.Send(cmd.Context(), "incident", incident); err != nil {
+							fmt.Fprintln(cmd.ErrOrStderr(), "Warning: incident notification delivery failed:", err)
+						}
+					}
+					if slack != nil {
+						if err := slack.SendIncident(cmd.Context(), incident); err != nil {
+							fmt.Fprintln(cmd.ErrOrStderr(), "Warning: Slack incident notification delivery failed:", err)
+						}
+					}
+					if teams != nil {
+						if err := teams.SendIncident(cmd.Context(), incident); err != nil {
+							fmt.Fprintln(cmd.ErrOrStderr(), "Warning: Teams incident notification delivery failed:", err)
+						}
+					}
+				}
+				for _, signal := range s.Guardian {
+					if !dedup.ShouldSend(signal.ID, now) {
+						continue
+					}
+					if webhook != nil {
+						if err := webhook.Send(cmd.Context(), "guardian-signal", signal); err != nil {
+							fmt.Fprintln(cmd.ErrOrStderr(), "Warning: guardian signal notification delivery failed:", err)
+						}
+					}
+					if slack != nil {
+						if err := slack.SendGuardianSignal(cmd.Context(), signal); err != nil {
+							fmt.Fprintln(cmd.ErrOrStderr(), "Warning: Slack guardian signal notification delivery failed:", err)
+						}
+					}
+					if teams != nil {
+						if err := teams.SendGuardianSignal(cmd.Context(), signal); err != nil {
+							fmt.Fprintln(cmd.ErrOrStderr(), "Warning: Teams guardian signal notification delivery failed:", err)
+						}
+					}
+				}
+			}
+			if *requireComplete && s.Report.Status != "complete" {
+				return fail(3, "watch sample has partial coverage")
+			}
+			for _, f := range s.Report.Findings {
+				if *failOn == "warning" || *failOn == "critical" && f.Severity == "critical" {
+					return fail(6, "finding threshold triggered")
+				}
+			}
+			return nil
+		})
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			return fail(3, "watch stopped at deadline or cancellation; requested samples may be incomplete")
+		}
+		return err
+	}}
+	cmd.Flags().IntVar(&count, "samples", 2, "Maximum snapshots (1..60)")
+	cmd.Flags().DurationVar(&interval, "interval", 5*time.Second, "Delay between snapshots (1s..5m); timeout bounds the entire run")
+	cmd.Flags().StringVar(&storeDir, "store-dir", "", "Create a NEW private directory for replay bundles (optional)")
+	cmd.Flags().Int64Var(&storeBytes, "store-max-bytes", 64<<20, "Run storage byte budget (1 MiB..1 GiB); never deletes old data")
+	cmd.Flags().StringVar(&webhookURL, "notify-webhook", "", "Optional HTTPS/HTTP URL to POST one signed JSON notification per new incident")
+	cmd.Flags().StringVar(&webhookSecretFile, "notify-webhook-secret-file", "", "Optional file whose trimmed contents HMAC-sign notification bodies (X-K8G-Signature)")
+	cmd.Flags().StringVar(&slackWebhookURL, "notify-slack-webhook", "", "Optional Slack incoming webhook URL; delivers one formatted message per new incident/guardian signal (no X-K8G-Signature -- Slack's webhook URL carries its own secret)")
+	cmd.Flags().StringVar(&teamsWebhookURL, "notify-teams-webhook", "", "Optional Microsoft Teams incoming webhook URL (classic Connector/MessageCard format); delivers one formatted message per new incident/guardian signal (no X-K8G-Signature -- the webhook URL carries its own secret)")
+	cmd.Flags().StringArrayVar(&anomalyExcludeFlags, "anomaly-exclude", nil, `Repeatable "Kind/namespace/name=reason": skip this Pod's restart-count anomaly tracking entirely, recording the reason in each sample`)
+	cmd.Flags().BoolVar(&triggerOnChange, "trigger-on-change", false, "Open a Kubernetes Watch per collected resource type and sample sooner than --interval when real cluster activity is observed (never sooner than --interval since the last sample); requires the watch RBAC verb in addition to get/list -- best-effort, falls back to plain interval polling if watch access is unavailable")
+	return cmd
+}
+
+func renderSample(out io.Writer, s monitor.Sample, format string) error {
+	if format == "json" {
+		return json.NewEncoder(out).Encode(s)
+	}
+	if format == "yaml" {
+		raw, err := json.Marshal(s)
+		if err != nil {
+			return err
+		}
+		raw, err = yaml.JSONToYAML(raw)
+		if err != nil {
+			return err
+		}
+		if _, err = io.WriteString(out, "---\n"); err != nil {
+			return err
+		}
+		_, err = out.Write(raw)
+		return err
+	}
+	if _, err := fmt.Fprintf(out, "\nSample %d\n", s.Sequence); err != nil {
+		return err
+	}
+	if s.SavedBundle != "" {
+		if _, err := fmt.Fprintf(out, "Saved replay bundle: %q\n", s.SavedBundle); err != nil {
+			return err
+		}
+	}
+	if err := render(out, s.Report, format, false); err != nil {
+		return err
+	}
+	if s.Comparison != nil {
+		if err := renderComparison(out, *s.Comparison, format); err != nil {
+			return err
+		}
+	}
+	if len(s.Guardian) > 0 {
+		return renderGuardian(out, s.Guardian, format)
+	}
+	return nil
+}

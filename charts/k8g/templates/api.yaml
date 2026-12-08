@@ -1,0 +1,77 @@
+{{- if eq .Values.mode "api" }}
+{{- if .Values.schedule }}{{ fail "API mode cannot have a scan schedule" }}{{- end }}
+{{- $secret := required "api.existingSecret is required in API mode" .Values.api.existingSecret }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "k8g.name" . }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: k8g-api
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: k8g-api
+        app.kubernetes.io/instance: {{ .Release.Name }}
+      {{- if ne .Values.meshInjection "unset" }}
+      annotations:
+        {{- include "k8g.meshOptOutAnnotations" . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "k8g.name" . }}
+      automountServiceAccountToken: true
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: api
+          image: {{ if .Values.image.digest }}{{ printf "%s@%s" .Values.image.repository .Values.image.digest | quote }}{{ else }}{{ printf "%s:%s" .Values.image.repository .Values.image.tag | quote }}{{ end }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - serve
+            - --in-cluster
+            - --namespace={{ .Release.Namespace }}
+            - --listen=127.0.0.1:{{ .Values.api.port }}
+            - --token-file=/var/run/k8g-api/token.json
+            - --timeout={{ .Values.timeout }}
+            - --page-size={{ .Values.pageSize }}
+            - --max-objects={{ .Values.maxObjects }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          readinessProbe:
+            exec:
+              command: [/k8g, api-health, --token-file=/var/run/k8g-api/token.json, "--address=127.0.0.1:{{ .Values.api.port }}"]
+            initialDelaySeconds: 2
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            exec:
+              command: [/k8g, api-health, --token-file=/var/run/k8g-api/token.json, "--address=127.0.0.1:{{ .Values.api.port }}"]
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            timeoutSeconds: 3
+          volumeMounts:
+            - name: api-token
+              mountPath: /var/run/k8g-api
+              readOnly: true
+      volumes:
+        - name: api-token
+          secret:
+            secretName: {{ $secret | quote }}
+            defaultMode: 288
+            items:
+              - key: token.json
+                path: token.json
+{{- end }}

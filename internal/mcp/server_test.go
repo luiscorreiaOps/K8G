@@ -1,0 +1,242 @@
+package mcp
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/evidence"
+)
+
+func freshBundle(t *testing.T) domain.Bundle {
+	t.Helper()
+	b, err := evidence.Load("../../testdata/replay.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	b.CollectedAt = now
+	for i := range b.Evidence {
+		b.Evidence[i].ObservedAt = now
+		b.Evidence[i].IngestedAt = now
+		b.Evidence[i].ID = evidence.Digest(b.Evidence[i])
+	}
+	return b
+}
+
+func testOptions(t *testing.T) Options {
+	t.Helper()
+	return Options{Version: "test", Timeout: 5 * time.Second, Collect: func(context.Context) (domain.Bundle, error) { return freshBundle(t), nil }}
+}
+
+type rpcMsg struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Method  string          `json:"method,omitempty"`
+	Params  json.RawMessage `json:"params,omitempty"`
+	Result  json.RawMessage `json:"result,omitempty"`
+	Error   *rpcError       `json:"error,omitempty"`
+}
+
+func run(t *testing.T, o Options, requests []string) []rpcMsg {
+	t.Helper()
+	in := strings.NewReader(strings.Join(requests, "\n") + "\n")
+	var out bytes.Buffer
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := Serve(ctx, in, &out, o); err != nil {
+		t.Fatalf("Serve returned an error: %v", err)
+	}
+	var responses []rpcMsg
+	scanner := bufio.NewScanner(&out)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1<<20)
+	for scanner.Scan() {
+		if len(bytes.TrimSpace(scanner.Bytes())) == 0 {
+			continue
+		}
+		var m rpcMsg
+		if err := json.Unmarshal(scanner.Bytes(), &m); err != nil {
+			t.Fatalf("invalid JSON response line %q: %v", scanner.Text(), err)
+		}
+		responses = append(responses, m)
+	}
+	return responses
+}
+
+func TestInitializeAndToolsList(t *testing.T) {
+	resp := run(t, testOptions(t), []string{
+		`{"jsonrpc":"2.0","id":1,"method":"initialize"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
+	})
+	if len(resp) != 2 {
+		t.Fatalf("expected 2 responses, got %d", len(resp))
+	}
+	var initResult map[string]any
+	if err := json.Unmarshal(resp[0].Result, &initResult); err != nil {
+		t.Fatal(err)
+	}
+	if initResult["protocolVersion"] != protocolVersion {
+		t.Fatalf("unexpected protocolVersion: %v", initResult["protocolVersion"])
+	}
+	var listResult struct {
+		Tools []Tool `json:"tools"`
+	}
+	if err := json.Unmarshal(resp[1].Result, &listResult); err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]bool{}
+	for _, tl := range listResult.Tools {
+		names[tl.Name] = true
+	}
+	for _, want := range []string{"scan", "incidents", "investigate", "plan"} {
+		if !names[want] {
+			t.Fatalf("expected tool %q to be listed, got %+v", want, listResult.Tools)
+		}
+	}
+	for name := range names {
+		if strings.Contains(strings.ToLower(name), "exec") || strings.Contains(strings.ToLower(name), "approve") {
+			t.Fatalf("no execution/approval tool must ever be listed, found %q", name)
+		}
+	}
+}
+
+func TestToolsCallScanReturnsRealFindings(t *testing.T) {
+	resp := run(t, testOptions(t), []string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"scan","arguments":{}}}`,
+	})
+	if len(resp) != 1 {
+		t.Fatalf("expected 1 response, got %d", len(resp))
+	}
+	var result CallResult
+	if err := json.Unmarshal(resp[0].Result, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.IsError {
+		t.Fatalf("expected scan to succeed: %+v", result)
+	}
+	if len(result.Content) != 1 || !strings.Contains(result.Content[0].Text, "findings") {
+		t.Fatalf("expected scan content to contain findings: %+v", result.Content)
+	}
+}
+
+func TestToolsCallUnknownToolIsErrorResultNotMutation(t *testing.T) {
+	for _, name := range []string{"execute", "approve", "apply", "remediate"} {
+		resp := run(t, testOptions(t), []string{
+			`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"` + name + `","arguments":{}}}`,
+		})
+		var result CallResult
+		if err := json.Unmarshal(resp[0].Result, &result); err != nil {
+			t.Fatal(err)
+		}
+		if !result.IsError {
+			t.Fatalf("tool %q unexpectedly succeeded: %+v", name, result)
+		}
+	}
+}
+
+func TestToolsCallInvestigateHappyPathAndNegatives(t *testing.T) {
+	ok := run(t, testOptions(t), []string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"investigate","arguments":{"target":"deployment/checkout","maxSteps":1}}}`,
+	})
+	var okResult CallResult
+	if err := json.Unmarshal(ok[0].Result, &okResult); err != nil {
+		t.Fatal(err)
+	}
+	if okResult.IsError {
+		t.Fatalf("expected investigate to succeed: %+v", okResult)
+	}
+
+	for _, args := range []string{
+		`{"target":"deployment/checkout","maxSteps":3}`,
+		`{"target":"checkout"}`,
+		`{"maxSteps":1}`,
+		`{"target":"deployment/does-not-exist","maxSteps":1}`,
+	} {
+		resp := run(t, testOptions(t), []string{
+			`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"investigate","arguments":` + args + `}}`,
+		})
+		var result CallResult
+		if err := json.Unmarshal(resp[0].Result, &result); err != nil {
+			t.Fatal(err)
+		}
+		if !result.IsError {
+			t.Fatalf("args %s: expected a tool error result, got %+v", args, result)
+		}
+	}
+}
+
+func TestToolsCallPlanHappyPathAndNegatives(t *testing.T) {
+	ok := run(t, testOptions(t), []string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"plan","arguments":{"target":"deployment/checkout","replicas":3}}}`,
+	})
+	var okResult CallResult
+	if err := json.Unmarshal(ok[0].Result, &okResult); err != nil {
+		t.Fatal(err)
+	}
+	if okResult.IsError {
+		t.Fatalf("expected plan to succeed: %+v", okResult)
+	}
+	if !strings.Contains(okResult.Content[0].Text, `"execution":"not-authorized"`) {
+		t.Fatalf("plan output must declare execution not-authorized: %s", okResult.Content[0].Text)
+	}
+
+	for _, args := range []string{
+		`{"target":"deployment/checkout","replicas":1}`,
+		`{"target":"deployment/checkout","replicas":11}`,
+		`{"target":"pod/checkout","replicas":3}`,
+	} {
+		resp := run(t, testOptions(t), []string{
+			`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"plan","arguments":` + args + `}}`,
+		})
+		var result CallResult
+		if err := json.Unmarshal(resp[0].Result, &result); err != nil {
+			t.Fatal(err)
+		}
+		if !result.IsError {
+			t.Fatalf("args %s: expected a tool error result, got %+v", args, result)
+		}
+	}
+}
+
+func TestUnknownMethodReturnsProtocolError(t *testing.T) {
+	resp := run(t, testOptions(t), []string{`{"jsonrpc":"2.0","id":1,"method":"not/a/method"}`})
+	if resp[0].Error == nil || resp[0].Error.Code != -32601 {
+		t.Fatalf("expected a method-not-found error, got %+v", resp[0])
+	}
+}
+
+func TestMalformedJSONReturnsParseError(t *testing.T) {
+	resp := run(t, testOptions(t), []string{`not even json`})
+	if resp[0].Error == nil || resp[0].Error.Code != -32700 {
+		t.Fatalf("expected a parse error, got %+v", resp[0])
+	}
+}
+
+func TestNotificationProducesNoResponse(t *testing.T) {
+	resp := run(t, testOptions(t), []string{
+		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`,
+	})
+	if len(resp) != 1 {
+		t.Fatalf("expected exactly 1 response (the notification must produce none), got %d: %+v", len(resp), resp)
+	}
+}
+
+func TestWrongJSONRPCVersionIsRejected(t *testing.T) {
+	resp := run(t, testOptions(t), []string{`{"jsonrpc":"1.0","id":1,"method":"tools/list"}`})
+	if resp[0].Error == nil || resp[0].Error.Code != -32600 {
+		t.Fatalf("expected an invalid-request error, got %+v", resp[0])
+	}
+}
+
+func TestServeRejectsInvalidConfiguration(t *testing.T) {
+	bad := Options{Version: "test", Timeout: 0, Collect: func(context.Context) (domain.Bundle, error) { return domain.Bundle{}, nil }}
+	if err := Serve(context.Background(), strings.NewReader(""), &bytes.Buffer{}, bad); err == nil {
+		t.Fatal("expected invalid timeout to be rejected")
+	}
+}

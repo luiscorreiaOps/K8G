@@ -1,0 +1,214 @@
+// Package domain defines the versioned, minimized evidence contract.
+package domain
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"time"
+)
+
+const Version = "k8g.io/v1alpha1"
+
+type ResourceRef struct {
+	Cluster         string `json:"cluster"`
+	APIVersion      string `json:"apiVersion"`
+	Kind            string `json:"kind"`
+	Namespace       string `json:"namespace,omitempty"`
+	Name            string `json:"name"`
+	UID             string `json:"uid,omitempty"`
+	ResourceVersion string `json:"resourceVersion,omitempty"`
+}
+
+func (r ResourceRef) Key() string {
+	return Hash([]string{r.Cluster, r.APIVersion, r.Kind, r.Namespace, r.Name, r.UID})
+}
+func Hash(v any) string {
+	b, _ := json.Marshal(v)
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:])
+}
+
+type Container struct {
+	Name                string `json:"name"`
+	Waiting             string `json:"waiting,omitempty"`
+	Terminated          string `json:"terminated,omitempty"`
+	PreviousTermination string `json:"previousTermination,omitempty"`
+	Restarts            int32  `json:"restarts"`
+	MemoryLimit         string `json:"memoryLimit,omitempty"`
+}
+type Condition struct {
+	Type   string `json:"type"`
+	Status string `json:"status"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// Observation deliberately excludes raw manifests, arbitrary messages and credentials.
+type Observation struct {
+	Ref                  ResourceRef       `json:"ref"`
+	Owners               []ResourceRef     `json:"owners,omitempty"`
+	Labels               map[string]string `json:"labels,omitempty"`
+	Selector             map[string]string `json:"selector,omitempty"`
+	Node                 string            `json:"node,omitempty"`
+	Phase                string            `json:"phase,omitempty"`
+	Containers           []Container       `json:"containers,omitempty"`
+	Conditions           []Condition       `json:"conditions,omitempty"`
+	Desired              int64             `json:"desired,omitempty"`
+	Available            int64             `json:"available,omitempty"`
+	Generation           int64             `json:"generation,omitempty"`
+	ObservedGeneration   int64             `json:"observedGeneration,omitempty"`
+	ServiceType          string            `json:"serviceType,omitempty"`
+	ServiceName          string            `json:"serviceName,omitempty"`
+	ReadyEndpoints       int               `json:"readyEndpoints,omitempty"`
+	EventReason          string            `json:"eventReason,omitempty"`
+	EventCategory        string            `json:"eventCategory,omitempty"`
+	EventCount           int64             `json:"eventCount,omitempty"`
+	EventTime            string            `json:"eventTime,omitempty"`
+	Regarding            *ResourceRef      `json:"regarding,omitempty"`
+	RiskySecurityContext bool              `json:"riskySecurityContext,omitempty"`
+}
+type Evidence struct {
+	SchemaVersion string      `json:"schemaVersion"`
+	ID            string      `json:"id"`
+	Source        string      `json:"source"`
+	Collector     string      `json:"collector"`
+	ObservedAt    time.Time   `json:"observedAt"`
+	IngestedAt    time.Time   `json:"ingestedAt"`
+	Redaction     string      `json:"redaction"`
+	Observation   Observation `json:"observation"`
+}
+type Coverage struct {
+	Resource              string `json:"resource"`
+	Namespace             string `json:"namespace"`
+	Status                string `json:"status"`
+	Reason                string `json:"reason,omitempty"`
+	Objects               int    `json:"objects"`
+	Pages                 int    `json:"pages"`
+	ContinuationRemaining bool   `json:"continuationRemaining"`
+}
+type Bundle struct {
+	SchemaVersion   string     `json:"schemaVersion"`
+	Cluster         string     `json:"cluster"`
+	ClusterIdentity string     `json:"clusterIdentity"`
+	Namespace       string     `json:"namespace"`
+	CollectedAt     time.Time  `json:"collectedAt"`
+	Evidence        []Evidence `json:"evidence"`
+	Coverage        []Coverage `json:"coverage"`
+}
+type Finding struct {
+	ID              string      `json:"id"`
+	Analyzer        string      `json:"analyzer"`
+	AnalyzerVersion string      `json:"analyzerVersion"`
+	Severity        string      `json:"severity"`
+	Resource        ResourceRef `json:"resource"`
+	EvidenceRefs    []string    `json:"evidenceRefs"`
+	Confidence      string      `json:"confidence"`
+	Explanation     string      `json:"explanation"`
+	NextSteps       []string    `json:"nextSteps"`
+	Completeness    string      `json:"completeness"`
+	// GitOpsManaged is detected without decoding any label value: labels are
+	// collected as hash(key)->hash(value) pairs, and this only checks
+	// whether a well-known GitOps/Helm ownership label KEY's hash is present
+	// -- never which value it holds. true means a manual fix here will
+	// likely be overwritten by the owning controller, never a causal claim.
+	GitOpsManaged bool `json:"gitOpsManaged,omitempty"`
+}
+type Node struct {
+	ID       string      `json:"id"`
+	Resource ResourceRef `json:"resource"`
+	Observed bool        `json:"observed"`
+}
+type Edge struct {
+	From         string    `json:"from"`
+	To           string    `json:"to"`
+	Relation     string    `json:"relation"`
+	EvidenceRefs []string  `json:"evidenceRefs"`
+	Confidence   string    `json:"confidence"`
+	ObservedAt   time.Time `json:"observedAt"`
+}
+type Graph struct {
+	Nodes []Node `json:"nodes"`
+	Edges []Edge `json:"edges"`
+}
+type Report struct {
+	Incidents     []Incident     `json:"incidents,omitempty"`
+	Investigation *Investigation `json:"investigation,omitempty"`
+	SchemaVersion string         `json:"schemaVersion"`
+	Cluster       string         `json:"cluster"`
+	Namespace     string         `json:"namespace"`
+	Status        string         `json:"status"`
+	Findings      []Finding      `json:"findings"`
+	Coverage      []Coverage     `json:"coverage"`
+	Evidence      []Evidence     `json:"evidence"`
+	Topology      Graph          `json:"topology"`
+	Model         struct {
+		Mode  string `json:"mode"`
+		Calls int    `json:"calls"`
+	} `json:"model"`
+	Remediation string   `json:"remediation"`
+	Limitations []string `json:"limitations"`
+}
+
+// Incident is snapshot correlation, never a root-cause or authorization decision.
+type Incident struct {
+	Timeline     []IncidentObservation `json:"timeline,omitempty"`
+	ID           string                `json:"id"`
+	Resource     ResourceRef           `json:"resource"`
+	Severity     string                `json:"severity"`
+	Status       string                `json:"status"`
+	FindingRefs  []string              `json:"findingRefs"`
+	EvidenceRefs []string              `json:"evidenceRefs"`
+	Rules        []string              `json:"rules"`
+	Correlation  string                `json:"correlation"`
+}
+
+// IncidentObservation records evidence timestamps, never inferred onset/recovery.
+type IncidentObservation struct {
+	EvidenceID string      `json:"evidenceID"`
+	ObservedAt time.Time   `json:"observedAt"`
+	EventTime  string      `json:"eventTime,omitempty"`
+	Resource   ResourceRef `json:"resource"`
+}
+
+// Investigation is advisory and operates only over the collected snapshot.
+type InvestigationStep struct {
+	ID           string   `json:"id"`
+	ReadOnly     bool     `json:"readOnly"`
+	Question     string   `json:"question"`
+	EvidenceRefs []string `json:"evidenceRefs"`
+	Status       string   `json:"status"`
+}
+type Investigation struct {
+	Hypotheses          []Hypothesis        `json:"hypotheses,omitempty"`
+	HypothesesTruncated bool                `json:"hypothesesTruncated,omitempty"`
+	Probe               *Probe              `json:"probe,omitempty"`
+	RunbookID           string              `json:"runbookID,omitempty"`
+	RunbookVersion      string              `json:"runbookVersion,omitempty"`
+	MaxSteps            int                 `json:"maxSteps,omitempty"`
+	Mode                string              `json:"mode"`
+	Calls               int                 `json:"calls"`
+	Selection           string              `json:"selection"`
+	DecisionSource      string              `json:"decisionSource"`
+	FallbackReason      string              `json:"fallbackReason,omitempty"`
+	Steps               []InvestigationStep `json:"steps"`
+	StopReason          string              `json:"stopReason"`
+}
+
+type Hypothesis struct {
+	ID                   string      `json:"id"`
+	Resource             ResourceRef `json:"resource"`
+	Category             string      `json:"category"`
+	State                string      `json:"state"`
+	EvidenceRefs         []string    `json:"evidenceRefs"`
+	ExcludedEvidenceRefs []string    `json:"excludedEvidenceRefs"`
+	Explanation          string      `json:"explanation"`
+}
+
+type Probe struct {
+	ID                  string      `json:"id"`
+	ReadOnly            bool        `json:"readOnly"`
+	Resource            ResourceRef `json:"resource"`
+	BaselineEvidenceRef string      `json:"baselineEvidenceRef"`
+	Status              string      `json:"status"`
+	Evidence            *Evidence   `json:"evidence,omitempty"`
+}

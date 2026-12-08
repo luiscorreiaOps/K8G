@@ -1,0 +1,156 @@
+// Package a2a exposes the same read-only diagnostics as MCP (scan, incidents,
+// investigate, plan) over the Agent2Agent (A2A) protocol v1.0
+// (https://a2a-protocol.org), using the exact same typed tool registry and
+// dispatch as internal/mcp -- this is a second protocol adapter over one
+// stable core, not a second implementation of the underlying operations.
+//
+// Scope is deliberately narrow: only the JSON-RPC 2.0 binding is implemented,
+// only SendMessage/GetTask/CancelTask (no streaming, no push notifications,
+// no multi-tenant routing). Every call is synchronous and bounded by the
+// same collection timeout already used everywhere else in this codebase, so
+// a task reaches a terminal state before SendMessage returns -- there is no
+// genuinely long-running task to subscribe to or push-notify about. No
+// execution or approval capability is exposed, matching MCP's own scope
+// limit exactly.
+package a2a
+
+import "encoding/json"
+
+// JSON field names below follow the A2A v1.0 specification's protobuf ->
+// JSON mapping (lowerCamelCase of the proto's snake_case field names),
+// verified against https://github.com/a2aproject/A2A's specification.md and
+// a2a.proto at implementation time -- not guessed from memory of an older
+// (pre-v1.0) revision of the protocol, which used different method/field
+// naming.
+
+type AgentProvider struct {
+	URL          string `json:"url"`
+	Organization string `json:"organization"`
+}
+
+type AgentInterface struct {
+	URL             string `json:"url"`
+	ProtocolBinding string `json:"protocolBinding"`
+	ProtocolVersion string `json:"protocolVersion"`
+}
+
+type AgentCapabilities struct {
+	Streaming         bool `json:"streaming"`
+	PushNotifications bool `json:"pushNotifications"`
+	ExtendedAgentCard bool `json:"extendedAgentCard"`
+}
+
+type HTTPAuthSecurityScheme struct {
+	Scheme       string `json:"scheme"`
+	BearerFormat string `json:"bearerFormat,omitempty"`
+}
+
+// SecurityScheme models the proto's discriminated oneof as a single
+// exported-field struct instead of Go interfaces, since only one scheme
+// (bearer HTTP auth) is ever populated by this server.
+type SecurityScheme struct {
+	HTTPAuthSecurityScheme *HTTPAuthSecurityScheme `json:"httpAuthSecurityScheme,omitempty"`
+}
+
+type SecurityRequirement struct {
+	Schemes map[string][]string `json:"schemes"`
+}
+
+type AgentSkill struct {
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Description string   `json:"description"`
+	Tags        []string `json:"tags"`
+}
+
+type AgentCard struct {
+	Name                 string                    `json:"name"`
+	Description          string                    `json:"description"`
+	SupportedInterfaces  []AgentInterface          `json:"supportedInterfaces"`
+	Version              string                    `json:"version"`
+	Capabilities         AgentCapabilities         `json:"capabilities"`
+	SecuritySchemes      map[string]SecurityScheme `json:"securitySchemes,omitempty"`
+	SecurityRequirements []SecurityRequirement     `json:"securityRequirements,omitempty"`
+	DefaultInputModes    []string                  `json:"defaultInputModes"`
+	DefaultOutputModes   []string                  `json:"defaultOutputModes"`
+	Skills               []AgentSkill              `json:"skills"`
+}
+
+// Part mirrors the proto's `oneof content`: exactly one of Text/Data should
+// be set by this server (Raw/URL parts are accepted from a client but never
+// produced here).
+type Part struct {
+	Text      string          `json:"text,omitempty"`
+	Raw       []byte          `json:"raw,omitempty"`
+	URL       string          `json:"url,omitempty"`
+	Data      json.RawMessage `json:"data,omitempty"`
+	Filename  string          `json:"filename,omitempty"`
+	MediaType string          `json:"mediaType,omitempty"`
+}
+
+// Role values match the proto enum's exact JSON string encoding
+// ("ROLE_USER"/"ROLE_AGENT"), not a lowercased convenience form -- the A2A
+// v1.0 JSON-RPC binding keeps proto enum identifiers verbatim.
+const (
+	RoleUser  = "ROLE_USER"
+	RoleAgent = "ROLE_AGENT"
+)
+
+type Message struct {
+	MessageID string `json:"messageId"`
+	ContextID string `json:"contextId,omitempty"`
+	TaskID    string `json:"taskId,omitempty"`
+	Role      string `json:"role"`
+	Parts     []Part `json:"parts"`
+}
+
+// TaskState values match the proto enum's exact JSON string encoding.
+const (
+	TaskStateSubmitted     = "TASK_STATE_SUBMITTED"
+	TaskStateWorking       = "TASK_STATE_WORKING"
+	TaskStateCompleted     = "TASK_STATE_COMPLETED"
+	TaskStateFailed        = "TASK_STATE_FAILED"
+	TaskStateCanceled      = "TASK_STATE_CANCELED"
+	TaskStateInputRequired = "TASK_STATE_INPUT_REQUIRED"
+	TaskStateRejected      = "TASK_STATE_REJECTED"
+	TaskStateAuthRequired  = "TASK_STATE_AUTH_REQUIRED"
+)
+
+type TaskStatus struct {
+	State     string   `json:"state"`
+	Message   *Message `json:"message,omitempty"`
+	Timestamp string   `json:"timestamp,omitempty"`
+}
+
+type Artifact struct {
+	ArtifactID  string `json:"artifactId"`
+	Name        string `json:"name,omitempty"`
+	Description string `json:"description,omitempty"`
+	Parts       []Part `json:"parts"`
+}
+
+type Task struct {
+	ID        string     `json:"id"`
+	ContextID string     `json:"contextId,omitempty"`
+	Status    TaskStatus `json:"status"`
+	Artifacts []Artifact `json:"artifacts,omitempty"`
+	History   []Message  `json:"history,omitempty"`
+}
+
+type SendMessageRequest struct {
+	Message Message `json:"message"`
+}
+
+// SendMessageResult models SendMessageResponse's oneof: this server always
+// populates Task, never Message, since every call here creates a task.
+type SendMessageResult struct {
+	Task *Task `json:"task,omitempty"`
+}
+
+type GetTaskRequest struct {
+	ID string `json:"id"`
+}
+
+type CancelTaskRequest struct {
+	ID string `json:"id"`
+}

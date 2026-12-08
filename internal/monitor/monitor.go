@@ -1,0 +1,199 @@
+// Package monitor samples read-only snapshots under explicit count/time bounds.
+package monitor
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/luiscorreiaOps/K8G/internal/analyzers"
+	"github.com/luiscorreiaOps/K8G/internal/anomaly"
+	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/evidence"
+	"github.com/luiscorreiaOps/K8G/internal/guardian"
+	"github.com/luiscorreiaOps/K8G/internal/history"
+	"github.com/luiscorreiaOps/K8G/internal/incidents"
+)
+
+type Sample struct {
+	SavedBundle   string                         `json:"savedBundle,omitempty"`
+	SchemaVersion string                         `json:"schemaVersion"`
+	Sequence      int                            `json:"sequence"`
+	Report        domain.Report                  `json:"report"`
+	Comparison    *history.Comparison            `json:"comparison,omitempty"`
+	Guardian      []guardian.Signal              `json:"guardian,omitempty"`
+	Anomaly       map[string]anomaly.Observation `json:"anomaly,omitempty"`
+	// ResourceAnomaly tracks per-Pod restart-count anomalies, keyed by
+	// "kind/namespace/name" (matching the --anomaly-exclude flag format),
+	// bounded to maxTrackedResources distinct keys per run. Only entries
+	// classified anomalous are included -- a per-resource map with one row
+	// per healthy pod every sample would swamp the output for no benefit.
+	ResourceAnomaly map[string]anomaly.Observation `json:"resourceAnomaly,omitempty"`
+	// AnomalyExceptions echoes the configured --anomaly-exclude entries
+	// (key -> operator-supplied reason) actually in effect for this run, so
+	// the exclusion and its justification travel with the evidence rather
+	// than living only in shell history.
+	AnomalyExceptions map[string]string `json:"anomalyExceptions,omitempty"`
+}
+
+const maxTrackedResources = 500
+
+// Run retains only the preceding bundle. The caller supplies a finite
+// deadline. Interval is a delay after collection/emission, never an
+// overlapping schedule. exceptions maps a "kind/namespace/name" resource key
+// to an operator-supplied reason for excluding it from per-resource restart
+// anomaly tracking entirely (e.g. a known noisy batch workload); nil or
+// empty excludes nothing. trigger, if non-nil, lets a caller (e.g.
+// kubernetes.WatchTrigger) wake the wait between samples early in reaction
+// to real cluster activity: interval becomes the MAXIMUM wait before a
+// sample fires on its own during a quiet period, while a signal on trigger
+// can make a sample fire sooner -- but never sooner than minTriggerSpacing
+// after the previous sample, regardless of how large interval itself is
+// configured, so a burst of real changes is still rate-limited to a fixed,
+// small worst case rather than hammering the API as fast as events arrive.
+// A nil trigger (or one that's never signaled) reproduces the exact prior
+// pure-interval-based behavior.
+func Run(ctx context.Context, count int, interval time.Duration, exceptions map[string]string, trigger <-chan struct{}, collect func(context.Context) (domain.Bundle, error), emit func(Sample) error) error {
+	if count < 1 || count > 60 || interval < time.Millisecond || interval > 5*time.Minute {
+		return errors.New("invalid sampling count or interval")
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		return errors.New("sampling requires a finite deadline")
+	}
+	detectors := map[string]*anomaly.Detector{
+		"findings.count":      anomaly.New(0.3, 5),
+		"incidents.count":     anomaly.New(0.3, 5),
+		"pods.restarts.total": anomaly.New(0.3, 5),
+	}
+	resourceDetectors := map[string]*anomaly.Detector{}
+	var previous domain.Bundle
+	var lastSampleAt time.Time
+	for n := 1; n <= count; n++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if n > 1 {
+			if err := waitForNextSample(ctx, interval, trigger, lastSampleAt); err != nil {
+				return err
+			}
+		}
+		lastSampleAt = time.Now()
+		b, err := collect(ctx)
+		if err != nil {
+			return err
+		}
+		if err := evidence.Validate(b); err != nil {
+			return err
+		}
+		report := analyzers.Analyze(b)
+		report.Incidents = incidents.Group(report)
+		restarts := 0
+		resourceAnomaly := map[string]anomaly.Observation{}
+		for _, e := range b.Evidence {
+			var podRestarts int
+			for _, c := range e.Observation.Containers {
+				restarts += int(c.Restarts)
+				podRestarts += int(c.Restarts)
+			}
+			if e.Observation.Ref.Kind != "Pod" {
+				continue
+			}
+			key := e.Observation.Ref.Kind + "/" + e.Observation.Ref.Namespace + "/" + e.Observation.Ref.Name
+			if _, excluded := exceptions[key]; excluded {
+				continue
+			}
+			det, tracked := resourceDetectors[key]
+			if !tracked {
+				if len(resourceDetectors) >= maxTrackedResources {
+					continue
+				}
+				det = anomaly.New(0.3, 5)
+				resourceDetectors[key] = det
+			}
+			if obs := det.Observe(float64(podRestarts)); obs.Status == anomaly.StatusAnomalous {
+				resourceAnomaly[key] = obs
+			}
+		}
+		sample := Sample{SchemaVersion: domain.Version, Sequence: n, Report: report, Anomaly: map[string]anomaly.Observation{
+			"findings.count":      detectors["findings.count"].Observe(float64(len(report.Findings))),
+			"incidents.count":     detectors["incidents.count"].Observe(float64(len(report.Incidents))),
+			"pods.restarts.total": detectors["pods.restarts.total"].Observe(float64(restarts)),
+		}}
+		if len(resourceAnomaly) > 0 {
+			sample.ResourceAnomaly = resourceAnomaly
+		}
+		if len(exceptions) > 0 {
+			sample.AnomalyExceptions = exceptions
+		}
+		if n > 1 {
+			comparison, err := history.Compare(previous, b)
+			if err != nil {
+				return err
+			}
+			sample.Comparison = &comparison
+			if signals, err := guardian.Detect(previous, b); err == nil {
+				sample.Guardian = signals
+			}
+		}
+		if err := emit(sample); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		previous = b
+	}
+	return nil
+}
+
+// minTriggerSpacing bounds how often a signal on trigger can make a sample
+// fire -- independent of interval, which only bounds the quiet-period
+// maximum wait. This is the same floor already enforced on --interval
+// itself elsewhere (1s minimum), chosen so trigger-driven sampling can
+// never exceed the fastest rate this project already considers acceptable
+// for ordinary interval-based polling.
+const minTriggerSpacing = time.Second
+
+// waitForNextSample blocks until whichever comes first: interval has
+// elapsed since lastSampleAt (the quiet-period ceiling), or a signal on
+// trigger arrives AND at least minTriggerSpacing has elapsed since
+// lastSampleAt (the burst-of-real-changes floor) -- or ctx is done. A nil
+// trigger channel is never selected (a nil channel blocks forever in a
+// select), so this reduces to a plain interval timer wait when no trigger
+// is wired up, identical to this package's behavior before trigger
+// existed.
+func waitForNextSample(ctx context.Context, interval time.Duration, trigger <-chan struct{}, lastSampleAt time.Time) error {
+	ceiling := interval - time.Since(lastSampleAt)
+	if ceiling <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(ceiling)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	case <-trigger:
+		floorDuration := minTriggerSpacing
+		if interval < floorDuration {
+			// Never let the trigger-driven floor exceed the caller's own
+			// configured interval -- for an interval already at or below
+			// minTriggerSpacing, triggering must behave exactly like the
+			// plain ceiling wait, never slower.
+			floorDuration = interval
+		}
+		floor := floorDuration - time.Since(lastSampleAt)
+		if floor <= 0 {
+			return nil
+		}
+		floorTimer := time.NewTimer(floor)
+		defer floorTimer.Stop()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-floorTimer.C:
+			return nil
+		}
+	}
+}

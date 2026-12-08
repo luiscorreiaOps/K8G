@@ -1,0 +1,425 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/luiscorreiaOps/K8G/internal/analyzers"
+	collector "github.com/luiscorreiaOps/K8G/internal/collect/kubernetes"
+	"github.com/luiscorreiaOps/K8G/internal/config"
+	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/evidence"
+	"github.com/luiscorreiaOps/K8G/internal/graph"
+	"github.com/luiscorreiaOps/K8G/internal/incidents"
+	"github.com/luiscorreiaOps/K8G/internal/llm/local"
+	"github.com/luiscorreiaOps/K8G/internal/planner"
+	"github.com/luiscorreiaOps/K8G/internal/telemetry"
+	"github.com/spf13/cobra"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
+	"k8s.io/client-go/dynamic"
+	"sigs.k8s.io/yaml"
+)
+
+var Version = "0.1.0-dev"
+var Commit = "unknown"
+
+type ExitError struct {
+	Code    int
+	Message string
+}
+
+func (e *ExitError) Error() string        { return e.Message }
+func fail(code int, message string) error { return &ExitError{code, message} }
+func Execute(ctx context.Context, args []string, out, errOut io.Writer) int {
+	root := New(out, errOut)
+	root.SetArgs(args)
+	err := root.ExecuteContext(ctx)
+	if err == nil {
+		return 0
+	}
+	fmt.Fprintln(errOut, "Error:", evidence.Safe(err.Error()))
+	var e *ExitError
+	if errors.As(err, &e) {
+		return e.Code
+	}
+	return 2
+}
+func New(out, errOut io.Writer) *cobra.Command {
+	cfg := config.Default()
+	var path, kubeconfig, output, file, export, failOn, modelEndpoint, model, otelEndpoint string
+	var all, allowExec, requireComplete, inCluster bool
+	var maxSteps int
+	var refreshTarget bool
+	root := &cobra.Command{Use: "k8g", Short: "Evidence-driven Kubernetes diagnostics and explicit controlled lab remediation", SilenceUsage: true, SilenceErrors: true}
+	root.SetOut(out)
+	root.SetErr(errOut)
+	f := root.PersistentFlags()
+	f.BoolVar(&inCluster, "in-cluster", false, "Use the mounted Kubernetes ServiceAccount explicitly")
+	f.StringVar(&path, "config", "", "Strict JSON configuration file")
+	f.StringVar(&kubeconfig, "kubeconfig", "", "Trusted kubeconfig path")
+	f.StringVar(&cfg.Context, "context", "", "Kubernetes context")
+	f.StringVarP(&cfg.Namespace, "namespace", "n", "default", "Namespace to collect")
+	f.BoolVarP(&all, "all-namespaces", "A", false, "Explicitly collect all namespaces")
+	f.StringVarP(&output, "output", "o", "table", "Output: table, json or yaml")
+	f.StringVar(&cfg.Timeout, "timeout", "30s", "Total collection deadline")
+	f.Int64Var(&cfg.PageSize, "page-size", 100, "Objects per API page (1..1000)")
+	f.IntVar(&cfg.MaxObjects, "max-objects", 10000, "Total collection object budget")
+	f.StringVar(&cfg.LLM, "llm", "off", "Model mode: off, or choice for investigate")
+	f.BoolVar(&allowExec, "allow-exec-auth", false, "Allow trusted kubeconfig exec credential plugin")
+	f.BoolVar(&requireComplete, "require-complete", false, "Exit 3 if collection is partial")
+	f.StringVar(&failOn, "fail-on", "", "Exit 6 for findings at threshold: warning or critical")
+	f.StringVar(&otelEndpoint, "otel-endpoint", "", "Optional OTLP/HTTP trace collector URL (e.g. http://127.0.0.1:4318); traces correlate this invocation's collect/analyze/investigate steps with only already-safe identifiers, never raw evidence or secrets")
+	root.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
+		if path != "" {
+			loaded, err := config.Load(path)
+			if err != nil {
+				return fail(2, "cannot load config: "+err.Error())
+			}
+			if !f.Changed("context") {
+				cfg.Context = loaded.Context
+			}
+			if !f.Changed("namespace") {
+				cfg.Namespace = loaded.Namespace
+			}
+			if !f.Changed("timeout") {
+				cfg.Timeout = loaded.Timeout
+			}
+			if !f.Changed("page-size") {
+				cfg.PageSize = loaded.PageSize
+			}
+			if !f.Changed("max-objects") {
+				cfg.MaxObjects = loaded.MaxObjects
+			}
+			if !f.Changed("llm") {
+				cfg.LLM = loaded.LLM
+			}
+		}
+		if err := cfg.Validate(); err != nil {
+			return fail(2, err.Error())
+		}
+		if cfg.LLM == "choice" && cmd.Name() != "investigate" {
+			return fail(2, "choice mode is supported only by investigate")
+		}
+		if cmd.Name() == "investigate" && (maxSteps < 1 || maxSteps > 2) {
+			return fail(2, "max-steps must be 1 or 2")
+		}
+		if refreshTarget && file != "" {
+			return fail(2, "refresh-target cannot be used with an offline bundle")
+		}
+		if cfg.LLM == "choice" && (modelEndpoint == "" || model == "") {
+			return fail(2, "choice requires explicit --model-endpoint and --model")
+		}
+		if output != "table" && output != "json" && output != "yaml" {
+			return fail(2, "output must be table, json or yaml")
+		}
+		if failOn != "" && failOn != "warning" && failOn != "critical" {
+			return fail(2, "fail-on must be warning or critical")
+		}
+		if all && f.Changed("namespace") {
+			return fail(2, "namespace and all-namespaces are mutually exclusive")
+		}
+		return nil
+	}
+	root.AddCommand(&cobra.Command{Use: "version", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		_, err := fmt.Fprintf(out, "k8g %s commit=%s\n", Version, Commit)
+		return err
+	}})
+	conf := &cobra.Command{Use: "config", Short: "Manage local configuration"}
+	var configFile string
+	initCmd := &cobra.Command{Use: "init", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		if err := config.Save(configFile); err != nil {
+			return fail(1, "cannot create configuration: "+err.Error())
+		}
+		fmt.Fprintln(out, "Created", configFile)
+		return nil
+	}}
+	initCmd.Flags().StringVar(&configFile, "file", "k8g-config.json", "New config path (never overwritten)")
+	conf.AddCommand(initCmd)
+	root.AddCommand(conf)
+	root.AddCommand(compareCommand(out, &output, &requireComplete, &failOn))
+	root.AddCommand(guardianCommand(out, &output))
+	root.AddCommand(cloudContextCommand(out, &cfg, &kubeconfig, &inCluster, &allowExec, &output))
+	collect := func(ctx context.Context) (domain.Bundle, error) {
+		timeout, _ := time.ParseDuration(cfg.Timeout)
+		ctx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		opts := collector.Options{InCluster: inCluster, Kubeconfig: kubeconfig, Context: cfg.Context, Namespace: cfg.Namespace, AllNamespaces: all, AllowExecAuth: allowExec, Timeout: timeout, PageSize: cfg.PageSize, MaxObjects: cfg.MaxObjects}
+		client, restCfg, id, err := collector.Connect(opts)
+		if err != nil {
+			return domain.Bundle{}, fail(1, err.Error())
+		}
+		return collector.Collect(ctx, client, restCfg, id, opts), nil
+	}
+	// connectForWatch establishes one long-lived connection for
+	// kubernetes.WatchTrigger -- deliberately separate from collect's own
+	// per-call Connect, since a watch connection must outlive any single
+	// bounded collection and is only ever used by the `watch` command's
+	// optional --trigger-on-change.
+	connectForWatch := func() (dynamic.Interface, error) {
+		timeout, _ := time.ParseDuration(cfg.Timeout)
+		client, _, _, err := collector.Connect(collector.Options{InCluster: inCluster, Kubeconfig: kubeconfig, Context: cfg.Context, Namespace: cfg.Namespace, AllNamespaces: all, AllowExecAuth: allowExec, Timeout: timeout, PageSize: cfg.PageSize, MaxObjects: cfg.MaxObjects})
+		return client, err
+	}
+	root.AddCommand(watchCommand(out, &cfg, &output, &requireComplete, &failOn, &all, collect, connectForWatch))
+	root.AddCommand(planCommand(out, &output, collect))
+	root.AddCommand(remediateCommand(out))
+	root.AddCommand(apiCommands(out, errOut, &cfg, collect)...)
+	root.AddCommand(mcpCommand(&cfg, collect))
+	root.AddCommand(metricsCommands(out, errOut, &cfg, collect)...)
+	root.AddCommand(a2aCommands(out, errOut, &cfg, collect)...)
+	root.AddCommand(guardianWebhookCommand(out, errOut))
+	run := func(cmd *cobra.Command, args []string) (err error) {
+		if otelEndpoint != "" {
+			shutdown, initErr := telemetry.Init(cmd.Context(), otelEndpoint, Version)
+			if initErr != nil {
+				return fail(2, "cannot initialize OTel exporter: "+initErr.Error())
+			}
+			defer func() { _ = shutdown(context.Background()) }()
+		}
+		ctx, span := telemetry.Tracer().Start(cmd.Context(), "k8g."+cmd.Name(), trace.WithAttributes(telemetry.String("namespace", cfg.Namespace)))
+		cmd.SetContext(ctx)
+		runCounter, _ := telemetry.Meter().Int64Counter("k8g.runs", metric.WithDescription("CLI invocations of scan/diagnose/investigate/topology/replay/incidents"))
+		runCounter.Add(ctx, 1, metric.WithAttributes(telemetry.String("command", cmd.Name())))
+		defer func() {
+			span.SetAttributes(telemetry.Bool("failed", err != nil))
+			span.End()
+			if err != nil {
+				failedCounter, _ := telemetry.Meter().Int64Counter("k8g.runs.failed", metric.WithDescription("CLI invocations that returned a non-nil error"))
+				failedCounter.Add(context.Background(), 1, metric.WithAttributes(telemetry.String("command", cmd.Name())))
+			}
+		}()
+		if cmd.Name() == "investigate" {
+			timeout, _ := time.ParseDuration(cfg.Timeout)
+			innerCtx, cancel := context.WithTimeout(cmd.Context(), timeout)
+			defer cancel()
+			cmd.SetContext(innerCtx)
+		}
+		var b domain.Bundle
+		if cmd.Name() == "replay" || (cmd.Name() == "incidents" || cmd.Name() == "investigate") && file != "" {
+			if file == "" {
+				return fail(2, "replay requires --file")
+			}
+			b, err = evidence.Load(file)
+			if err != nil {
+				return fail(1, "cannot read evidence bundle: "+err.Error())
+			}
+		} else {
+			collectCtx, collectSpan := telemetry.Tracer().Start(cmd.Context(), "k8g.collect")
+			b, err = collect(collectCtx)
+			collectSpan.SetAttributes(telemetry.Int("evidenceCount", len(b.Evidence)), telemetry.String("clusterIdentity", b.ClusterIdentity))
+			collectSpan.End()
+			evidenceHistogram, _ := telemetry.Meter().Int64Histogram("k8g.evidence.count", metric.WithDescription("Evidence records in one collected bundle"))
+			evidenceHistogram.Record(collectCtx, int64(len(b.Evidence)))
+			if err != nil {
+				return err
+			}
+		}
+		if export != "" {
+			if err := evidence.Save(export, b); err != nil {
+				return fail(1, "cannot export evidence: "+err.Error())
+			}
+		}
+		analyzeCtx, analyzeSpan := telemetry.Tracer().Start(cmd.Context(), "k8g.analyze")
+		r := analyzers.Analyze(b)
+		analyzeSpan.SetAttributes(telemetry.Int("findingsCount", len(r.Findings)), telemetry.String("status", r.Status))
+		analyzeSpan.End()
+		findingsHistogram, _ := telemetry.Meter().Int64Histogram("k8g.findings.count", metric.WithDescription("Findings produced by one analysis pass"))
+		findingsHistogram.Record(analyzeCtx, int64(len(r.Findings)), metric.WithAttributes(telemetry.String("status", r.Status)))
+		var targetEvidence domain.Evidence
+		if cmd.Name() == "incidents" {
+			r.Incidents = incidents.Group(r)
+		}
+		if cmd.Name() == "diagnose" || cmd.Name() == "investigate" {
+			parts := strings.Split(args[0], "/")
+			if len(parts) != 2 || parts[1] == "" {
+				return fail(2, "target must be kind/name")
+			}
+			kind := strings.ToLower(parts[0])
+			target := ""
+			for _, node := range r.Topology.Nodes {
+				if strings.ToLower(node.Resource.Kind) == kind && node.Resource.Name == parts[1] && node.Observed {
+					if target != "" {
+						return fail(2, "ambiguous target: select one namespace")
+					}
+					target = node.ID
+				}
+			}
+			if target == "" {
+				return fail(3, "target was not observed; check kind/name, namespace and coverage")
+			}
+			related := graph.Related(r.Topology, target)
+			for _, e := range b.Evidence {
+				if e.Observation.Ref.Key() == target {
+					targetEvidence = e
+					break
+				}
+			}
+			filtered := []domain.Finding{}
+			for _, finding := range r.Findings {
+				if related[finding.Resource.Key()] {
+					filtered = append(filtered, finding)
+				}
+			}
+			r.Findings = filtered
+		}
+		if cmd.Name() == "investigate" {
+			var advisor planner.Advisor
+			if cfg.LLM == "choice" {
+				advisor = local.Advisor{Endpoint: modelEndpoint, Model: model, Timeout: 15 * time.Second}
+			}
+			investigateCtx, investigateSpan := telemetry.Tracer().Start(cmd.Context(), "k8g.investigate", trace.WithAttributes(telemetry.Int("maxSteps", maxSteps), telemetry.Bool("advisor", advisor != nil)))
+			result, err := planner.RunBounded(investigateCtx, b, r, advisor, maxSteps)
+			investigateSpan.SetAttributes(telemetry.String("stopReason", result.StopReason))
+			investigateSpan.End()
+			investigateCounter, _ := telemetry.Meter().Int64Counter("k8g.investigate.runs", metric.WithDescription("Bounded investigation runs, by stop reason"))
+			investigateCounter.Add(investigateCtx, 1, metric.WithAttributes(telemetry.String("stopReason", result.StopReason)))
+			if err != nil {
+				return fail(2, err.Error())
+			}
+			r.Investigation = &result
+			if refreshTarget && cmd.Context().Err() == nil {
+				timeout, _ := time.ParseDuration(cfg.Timeout)
+				_, restCfg, cluster, err := collector.Connect(collector.Options{InCluster: inCluster, Kubeconfig: kubeconfig, Context: cfg.Context, AllowExecAuth: allowExec, Timeout: timeout})
+				if err != nil {
+					return fail(1, "cannot connect for target refresh: "+err.Error())
+				}
+				if cluster != b.Cluster {
+					return fail(3, "cluster identity changed before target refresh")
+				}
+				client, err := collector.ProbeClient(restCfg)
+				if err != nil {
+					return fail(1, "cannot configure bounded target refresh")
+				}
+				probe := collector.Refresh(cmd.Context(), client, cluster, targetEvidence)
+				r.Investigation.Probe = &probe
+			}
+			r.Model.Mode = result.Mode
+			r.Model.Calls = result.Calls
+		}
+		if err := render(out, r, output, cmd.Name() == "topology"); err != nil {
+			return fail(1, "cannot write output")
+		}
+		if requireComplete && r.Status == "partial" {
+			return fail(3, "collection is partial")
+		}
+		if r.Investigation != nil {
+			if r.Investigation.StopReason == "cancelled" || cmd.Context().Err() != nil {
+				return fail(3, "investigation stopped at deadline or cancellation")
+			}
+			if p := r.Investigation.Probe; p != nil && p.Status != "unchanged" && p.Status != "changed" {
+				return fail(3, "target refresh inconclusive: "+p.Status)
+			}
+		}
+		if len(b.Evidence) == 0 && r.Status == "partial" {
+			return fail(3, "no observations; collection is inconclusive")
+		}
+		for _, finding := range r.Findings {
+			if failOn == "warning" || failOn == "critical" && finding.Severity == "critical" {
+				return fail(6, "finding threshold triggered")
+			}
+		}
+		return nil
+	}
+	for _, name := range []string{"scan", "diagnose", "investigate", "topology", "replay", "incidents"} {
+		cmd := &cobra.Command{Use: name, Short: map[string]string{"scan": "Collect and analyze a read-only snapshot", "diagnose": "Analyze a target and its observed descendants", "topology": "Show declared resource relationships", "replay": "Analyze a local evidence bundle without network access"}[name], Args: cobra.NoArgs, RunE: run}
+		if name == "diagnose" || name == "investigate" {
+			cmd.Use = name + " kind/name"
+			cmd.Args = cobra.ExactArgs(1)
+		}
+		if name == "investigate" {
+			cmd.Short = "Run typed snapshot queries within a step budget; optional local A/B advisor"
+			cmd.Flags().IntVar(&maxSteps, "max-steps", 1, "Snapshot query budget (1 or 2); at most one model call")
+			cmd.Flags().BoolVar(&refreshTarget, "refresh-target", false, "Perform one additional named GET; preserve baseline and verify resource UID")
+			cmd.Flags().StringVar(&file, "file", "", "Offline evidence bundle instead of API collection")
+			cmd.Flags().StringVar(&modelEndpoint, "model-endpoint", "", "Explicit loopback model origin, e.g. http://127.0.0.1:8088")
+			cmd.Flags().StringVar(&model, "model", "", "Model identifier served by the local endpoint")
+		}
+		if name == "incidents" {
+			cmd.Short = "Group snapshot findings by workload ownership; optional offline bundle"
+		}
+		if name == "replay" || name == "incidents" {
+			cmd.Flags().StringVar(&file, "file", "", "Evidence bundle to replay")
+		} else {
+			cmd.Flags().StringVar(&export, "export", "", "Export minimized evidence to a new 0600 file")
+		}
+		root.AddCommand(cmd)
+	}
+	root.AddCommand(&cobra.Command{Use: "doctor", Short: "Check configuration, API discovery and read coverage", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		b, err := collect(cmd.Context())
+		if err != nil {
+			return err
+		}
+		r := analyzers.Analyze(b)
+		r.Findings = []domain.Finding{}
+		if err := render(out, r, output, false); err != nil {
+			return fail(1, "cannot write output")
+		}
+		if r.Status != "complete" {
+			return fail(3, "doctor found incomplete API collection coverage")
+		}
+		return nil
+	}})
+	return root
+}
+func render(out io.Writer, r domain.Report, format string, topology bool) error {
+	if format == "json" {
+		enc := json.NewEncoder(out)
+		enc.SetIndent("", "  ")
+		return enc.Encode(r)
+	}
+	if format == "yaml" {
+		raw, err := json.Marshal(r)
+		if err != nil {
+			return err
+		}
+		raw, err = yaml.JSONToYAML(raw)
+		if err != nil {
+			return err
+		}
+		_, err = out.Write(raw)
+		return err
+	}
+	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	fmt.Fprintf(w, "K8G | scope=%s | coverage=%s | model=%s | remediation=not_executed\n", evidence.Safe(r.Namespace), r.Status, r.Model.Mode)
+	if topology {
+		fmt.Fprintln(w, "FROM\tRELATION\tTO")
+		names := map[string]string{}
+		for _, n := range r.Topology.Nodes {
+			names[n.ID] = n.Resource.Kind + "/" + n.Resource.Namespace + "/" + n.Resource.Name
+		}
+		for _, e := range r.Topology.Edges {
+			fmt.Fprintf(w, "%s\t%s\t%s\n", evidence.Safe(names[e.From]), e.Relation, evidence.Safe(names[e.To]))
+		}
+	} else {
+		fmt.Fprintln(w, "SEVERITY\tRESOURCE\tANALYZER\tOBSERVATION")
+		for _, f := range r.Findings {
+			fmt.Fprintf(w, "%s\t%s/%s/%s\t%s\t%s\n", f.Severity, evidence.Safe(f.Resource.Kind), evidence.Safe(f.Resource.Namespace), evidence.Safe(f.Resource.Name), f.Analyzer, evidence.Safe(f.Explanation))
+		}
+		if len(r.Findings) == 0 {
+			fmt.Fprintln(w, "No findings from available evidence; this is not a cluster health guarantee.")
+		}
+	}
+	if r.Investigation != nil {
+		raw, _ := json.Marshal(r.Investigation)
+		fmt.Fprintf(w, "\nInvestigation: %s\n", raw)
+	}
+	if len(r.Incidents) > 0 {
+		fmt.Fprintln(w, "\nINCIDENT\tWORKLOAD\tSEVERITY\tFINDINGS")
+		for _, i := range r.Incidents {
+			fmt.Fprintf(w, "%s\t%s/%s/%s\t%s\t%d\n", i.ID, evidence.Safe(i.Resource.Kind), evidence.Safe(i.Resource.Namespace), evidence.Safe(i.Resource.Name), i.Severity, len(i.FindingRefs))
+		}
+		fmt.Fprintln(w, "Ownership correlation is not causal proof.")
+	}
+	fmt.Fprintln(w, "\nRESOURCE\tOBJECTS\tPAGES\tCOVERAGE\tREASON")
+	for _, c := range r.Coverage {
+		fmt.Fprintf(w, "%s\t%d\t%d\t%s\t%s\n", evidence.Safe(c.Resource), c.Objects, c.Pages, c.Status, c.Reason)
+	}
+	return w.Flush()
+}
