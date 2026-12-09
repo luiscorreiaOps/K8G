@@ -179,6 +179,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 	root.AddCommand(guardianWebhookCommand(out, errOut))
 	root.AddCommand(integrationsCommand(out, errOut))
 	root.AddCommand(modelsCommand(out))
+	root.AddCommand(queryCommand(out, &output))
 	run := func(cmd *cobra.Command, args []string) (err error) {
 		if otelEndpoint != "" {
 			shutdown, initErr := telemetry.Init(cmd.Context(), otelEndpoint, Version)
