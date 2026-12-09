@@ -75,6 +75,16 @@ jobs:
         run: |
           python3 -m pip install -r scripts/requirements-validation.txt
           make contracts
+      - name: Upload E2E failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: e2e-failure-diagnostics
+          if-no-files-found: ignore
+          path: |
+            .cache/lab/faults.json
+            .cache/lab/healthy.json
+            .cache/lab/fixture-status.txt
       - name: Delete test cluster
         if: always()
         run: |

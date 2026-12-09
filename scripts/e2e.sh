@@ -7,20 +7,43 @@ case "$server" in https://127.0.0.1:*|https://localhost:*) ;; *) echo 'Refusing 
 [[ $(kubectl --context "$context" get node k8g-lab-control-plane -o name) == node/k8g-lab-control-plane ]]
 mkdir -p .cache/lab
 kubectl --context "$context" -n healthy rollout status deployment/healthy --timeout=120s
-# CrashLoopBackOff is transient; poll until all expected fault signatures coexist.
-for attempt in $(seq 1 24); do
-  bundle=$(mktemp -u .cache/lab/bundle-XXXXXX.json)
+# Wait for real controller/container states; a successful scan alone is not enough.
+attempts=${E2E_FAULT_ATTEMPTS:-60}
+[[ "$attempts" =~ ^[1-9][0-9]*$ ]] && (( attempts <= 120 )) || {
+  echo 'E2E_FAULT_ATTEMPTS must be an integer from 1 to 120' >&2
+  exit 1
+}
+faults_ready=false
+for attempt in $(seq 1 "$attempts"); do
+  bundle_dir=$(mktemp -d .cache/lab/fault-capture-XXXXXX)
+  bundle="$bundle_dir/bundle.json"
   ./bin/k8g scan --context "$context" -n demo --page-size 2 --llm off --export "$bundle" -o json > .cache/lab/faults.json
-  if python3 - <<'PY'
+  if python3 - <<'PYFAULT'
 import json,sys
 r=json.load(open('.cache/lab/faults.json'))
 expected={'pod.crash-loop','pod.image-pull','pod.pending','workload.unavailable','service.no-endpoints'}
 actual={f['analyzer'] for f in r['findings']}
-sys.exit(0 if expected<=actual and r['status']=='complete' else 1)
-PY
-  then break; fi
-  sleep 5
+missing=sorted(expected-actual)
+if missing or r['status']!='complete':
+    print(f"Waiting for fault fixtures: missing={missing}, status={r['status']}, observed={sorted(actual)}", file=sys.stderr)
+    sys.exit(1)
+PYFAULT
+  then
+    faults_ready=true
+    break
+  fi
+  if (( attempt < attempts )); then sleep 5; fi
 done
+if [[ "$faults_ready" != true ]]; then
+  echo "FAIL: fault fixtures did not produce all required findings after $attempts captures" >&2
+  {
+    kubectl --context "$context" -n demo get pods,deployments,services,endpointslices -o wide
+    kubectl --context "$context" -n demo describe pods
+    kubectl --context "$context" -n demo get events --sort-by=.metadata.creationTimestamp
+  } > .cache/lab/fixture-status.txt 2>&1 || true
+  cat .cache/lab/fixture-status.txt >&2
+  exit 1
+fi
 ./bin/k8g scan --context "$context" -n healthy --llm off -o json > .cache/lab/healthy.json
 ./bin/k8g doctor --context "$context" -n demo -o json > .cache/lab/doctor.json
 ./bin/k8g diagnose deployment/checkout --context "$context" -n demo -o json > .cache/lab/diagnosis.json
@@ -54,7 +77,7 @@ assert draft['execution']=='not-authorized' and draft['dryRun']=='not-performed'
 assert [op['op'] for op in draft['patch']]==['test','test','test','replace']
 assert draft['patch'][0]['value']==draft['target']['uid']
 expected={'pod.crash-loop','pod.image-pull','pod.pending','workload.unavailable','service.no-endpoints'}
-assert expected<={f['analyzer'] for f in faults['findings']}
+assert expected<={f['analyzer'] for f in faults['findings']}, sorted(expected-{f['analyzer'] for f in faults['findings']})
 assert faults['status']=='complete' and healthy['status']=='complete'
 assert healthy['findings']==[],healthy['findings']
 assert load('live')==load('replay'),'offline replay mismatch'

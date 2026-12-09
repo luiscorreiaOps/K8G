@@ -11,6 +11,8 @@ metadata:
   name: checkout
   namespace: demo
 spec:
+  # A crashing container must never briefly satisfy deployment availability.
+  minReadySeconds: 60
   replicas: 1
   selector:
     matchLabels: {app: checkout}
@@ -34,7 +36,8 @@ metadata:
 spec:
   containers:
     - name: app
-      image: example.invalid/k8g/nonexistent:v1
+      # Closed node-loopback port: deterministic pull failure without external DNS.
+      image: 127.0.0.1:1/k8g/nonexistent:v1
       resources:
         requests: {cpu: 10m, memory: 8Mi}
         limits: {cpu: 100m, memory: 32Mi}
