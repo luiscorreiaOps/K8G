@@ -1,5 +1,6 @@
 /bin/
 /.cache/
+/dist/
 /coverage.out
 /k8g-config.json
 *.test

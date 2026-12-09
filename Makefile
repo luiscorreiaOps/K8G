@@ -43,6 +43,10 @@ checksums: build sbom
 	sha256sum bin/k8g .cache/sbom/k8g.cdx.json > .cache/release/checksums.txt
 	@echo "Wrote .cache/release/checksums.txt:"
 	@cat .cache/release/checksums.txt
+.PHONY: release-snapshot
+GORELEASER_VERSION ?= v2.20.5
+release-snapshot:
+	$(GO) run github.com/goreleaser/goreleaser/v2@$(GORELEASER_VERSION) release --snapshot --clean
 lab-up:
 	mkdir -p .cache/lab
 	$(KIND) create cluster --name k8g-lab --kubeconfig "$(KUBECONFIG)" --wait 120s

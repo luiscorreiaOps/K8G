@@ -1,0 +1,51 @@
+version: 2
+project_name: k8g
+
+# FALTA.md section 16: "Automatizar GoReleaser ou equivalente produção de
+# binários Linux/macOS amd64/arm64." This config only ever BUILDS (and,
+# outside snapshot mode, would archive+checksum) locally -- it never
+# publishes anywhere. release.disable below is the actual enforcement of
+# this project's "Publicação somente com autorização explícita": even a
+# real tagged `goreleaser release` run with this committed config cannot
+# upload a GitHub release, because that step is structurally turned off,
+# not merely left unauthenticated. Enabling real publishing is a deliberate
+# future decision (edit this file and supply credentials), never an
+# accidental side effect of running goreleaser.
+before:
+  hooks:
+    - go mod tidy
+
+builds:
+  - id: k8g
+    main: ./cmd/k8g
+    binary: k8g
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X github.com/luiscorreiaOps/K8G/internal/cli.Version={{ .Version }} -X github.com/luiscorreiaOps/K8G/internal/cli.Commit={{ .ShortCommit }}
+
+archives:
+  - id: k8g
+    formats: [tar.gz]
+    name_template: >-
+      {{ .ProjectName }}_{{ .Os }}_{{ .Arch }}
+
+checksum:
+  name_template: checksums.txt
+
+snapshot:
+  version_template: "{{ .Tag }}-next"
+
+changelog:
+  disable: true
+
+release:
+  disable: true
