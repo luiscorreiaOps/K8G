@@ -81,6 +81,57 @@ func TestPerResourceRestartAnomalyTracksAndExcludes(t *testing.T) {
 	}
 }
 
+// TestAnomalousResourceBecomesAnInvestigableFinding covers FALTA.md section
+// 9's "transformar anomalias relevantes em incidentes investigáveis": a
+// resource flagged anomalous in ResourceAnomaly must also appear as a real
+// domain.Finding (behavior.restart-count-anomalous) in the same sample's
+// Report, grouped into Report.Incidents like any other finding -- not only
+// visible through the separate ResourceAnomaly side-channel.
+func TestAnomalousResourceBecomesAnInvestigableFinding(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	sequence := []int32{0, 1, 0, 1, 0, 1, 50}
+	i := 0
+	collect := func(context.Context) (domain.Bundle, error) {
+		v := sequence[i]
+		if i < len(sequence)-1 {
+			i++
+		}
+		return domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{podEvidence("noisy", v)}, Coverage: []domain.Coverage{{Resource: "pods", Namespace: "demo", Status: "complete"}}}, nil
+	}
+	var last Sample
+	err := Run(ctx, len(sequence), time.Millisecond, nil, nil, "", collect, func(s Sample) error { last = s; return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := last.ResourceAnomaly["Pod/demo/noisy"]; !ok {
+		t.Fatalf("expected Pod/demo/noisy to be flagged anomalous: %+v", last.ResourceAnomaly)
+	}
+	var found *domain.Finding
+	for i := range last.Report.Findings {
+		if last.Report.Findings[i].Analyzer == "behavior.restart-count-anomalous" {
+			found = &last.Report.Findings[i]
+		}
+	}
+	if found == nil {
+		t.Fatalf("expected a behavior.restart-count-anomalous Finding, got %+v", last.Report.Findings)
+	}
+	if found.Resource.Name != "noisy" || found.Confidence != "medium" || len(found.EvidenceRefs) != 1 {
+		t.Fatalf("unexpected finding shape: %+v", found)
+	}
+	groupedIntoIncident := false
+	for _, inc := range last.Report.Incidents {
+		for _, ref := range inc.FindingRefs {
+			if ref == found.ID {
+				groupedIntoIncident = true
+			}
+		}
+	}
+	if !groupedIntoIncident {
+		t.Fatalf("expected the anomaly finding to be grouped into an Incident, incidents=%+v", last.Report.Incidents)
+	}
+}
+
 // TestRecreatedResourceResetsBaselineInsteadOfInheritingStaleHistory
 // reproduces FALTA.md section 9's "identify resources by UID, avoid mixing
 // up recreated Pods or restarted counters." Without the UID check, a Pod

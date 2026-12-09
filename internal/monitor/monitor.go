@@ -4,6 +4,8 @@ package monitor
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sort"
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/analyzers"
@@ -121,7 +123,6 @@ func Run(ctx context.Context, count int, interval time.Duration, exceptions map[
 			return err
 		}
 		report := analyzers.Analyze(b)
-		report.Incidents = incidents.Group(report)
 		restarts := 0
 		resourceAnomaly := map[string]anomaly.Observation{}
 		for _, e := range b.Evidence {
@@ -161,6 +162,43 @@ func Run(ctx context.Context, count int, interval time.Duration, exceptions map[
 				resourceAnomaly[key] = obs
 			}
 		}
+		// Turn each anomalous resource into a real Finding (FALTA.md
+		// section 9's "transformar anomalias relevantes em incidentes
+		// investigáveis") BEFORE grouping, not after: this lets a resource
+		// that already has a rule-based Finding (e.g. pod.crash-loop) merge
+		// into the SAME incident as its own restart-count anomaly, instead
+		// of the anomaly being invisible to incidents/list/show and any
+		// --db persistence entirely. Confidence is deliberately "medium,"
+		// not analyze.go's usual "high" -- this is a statistical deviation
+		// from a learned baseline, not a directly observed documented
+		// field, and should read differently to a human or an LLM advisor.
+		for key, obs := range resourceAnomaly {
+			for _, e := range b.Evidence {
+				if e.Observation.Ref.Kind != "Pod" || e.Observation.Ref.Kind+"/"+e.Observation.Ref.Namespace+"/"+e.Observation.Ref.Name != key {
+					continue
+				}
+				explanation := fmt.Sprintf("Pod restart count (%.0f) is a statistical anomaly relative to its own recent baseline (mean=%.2f, deviation=%.2f). This is a deviation signal, not a confirmed cause.", obs.Value, obs.Mean, obs.Deviation)
+				if obs.TrendShift {
+					explanation += " A sustained gradual drift was also detected (CUSUM trend shift), not just a single spike."
+				}
+				report.Findings = append(report.Findings, domain.Finding{
+					ID:              domain.Hash([]string{"behavior.restart-count-anomalous", e.Observation.Ref.Key(), explanation}),
+					Analyzer:        "behavior.restart-count-anomalous",
+					AnalyzerVersion: "1",
+					Severity:        "warning",
+					Resource:        e.Observation.Ref,
+					EvidenceRefs:    []string{e.ID},
+					Confidence:      "medium",
+					Explanation:     explanation,
+					NextSteps:       []string{"Correlate with recent deploys, node events or dependency changes before concluding a regression; a statistical deviation alone is not proof of one."},
+					Completeness:    report.Status,
+					GitOpsManaged:   domain.GitOpsManagedFromHashedLabels(e.Observation.Labels),
+				})
+				break
+			}
+		}
+		sort.Slice(report.Findings, func(i, j int) bool { return report.Findings[i].ID < report.Findings[j].ID })
+		report.Incidents = incidents.Group(report)
 		sample := Sample{SchemaVersion: domain.Version, Sequence: n, Report: report, Anomaly: map[string]anomaly.Observation{
 			"findings.count":      detectors["findings.count"].Observe(float64(len(report.Findings))),
 			"incidents.count":     detectors["incidents.count"].Observe(float64(len(report.Incidents))),
