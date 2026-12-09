@@ -248,6 +248,52 @@ func serviceEvidence(name string) domain.Evidence {
 	return evidence.New(domain.Observation{Ref: ref}, time.Now().UTC())
 }
 
+func certificateEvidence(name, notAfter string) domain.Evidence {
+	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "cert-manager.io/v1", Kind: "Certificate", Namespace: "demo", Name: name, UID: "uid-" + name, ResourceVersion: "1"}
+	return evidence.New(domain.Observation{Ref: ref, CertNotAfter: notAfter}, time.Now().UTC())
+}
+
+// TestCertificateExpiry covers cert-manager Certificate expiry detection:
+// status.notAfter is read directly, no Secret access involved.
+func TestCertificateExpiry(t *testing.T) {
+	now := time.Now().UTC()
+	cases := []struct {
+		name     string
+		notAfter string
+		want     string
+	}{
+		{"healthy", now.Add(90 * 24 * time.Hour).Format(time.RFC3339), ""},
+		{"expiring-soon", now.Add(10 * 24 * time.Hour).Format(time.RFC3339), "cert.expiring-soon"},
+		{"expired", now.Add(-24 * time.Hour).Format(time.RFC3339), "cert.expired"},
+		{"no-notafter-not-flagged", "", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: now, Evidence: []domain.Evidence{certificateEvidence(c.name, c.notAfter)}, Coverage: []domain.Coverage{{Resource: "certificates", Namespace: "demo", Status: "complete"}}}
+			r := Analyze(b)
+			var got []string
+			for _, f := range r.Findings {
+				got = append(got, f.Analyzer)
+			}
+			if c.want == "" {
+				if len(got) != 0 {
+					t.Fatalf("expected no findings, got %v", got)
+				}
+				return
+			}
+			found := false
+			for _, a := range got {
+				if a == c.want {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("expected %q among findings, got %v", c.want, got)
+			}
+		})
+	}
+}
+
 // TestIngressNoAddressAndMissingBackend covers Ingress detection:
 // no-address uses only the Ingress's own
 // status (no cross-reference needed); missing-backend-service requires

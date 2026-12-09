@@ -95,6 +95,18 @@ nodeInsight:
   # When disabled, Node collection is still attempted (same as any other
   # resource) and simply degrades to "access-denied" partial coverage.
   enabled: false
+certManager:
+  # Opt-in cert-manager Certificate expiry detection (cert.expired/
+  # cert.expiring-soon), read from status.notAfter -- no Secret access
+  # involved at all. Disabled by default for a DIFFERENT reason than
+  # nodeInsight above: cert-manager is a third-party CRD that may not be
+  # installed at all, and collecting it unconditionally would make every
+  # scan report partial coverage (the scan Job itself runs
+  # --require-complete, so it would actually FAIL) on any cluster without
+  # cert-manager -- confirmed live. So both RBAC and the scan's own
+  # --include-cert-manager flag are gated together here, unlike Node
+  # (always attempted, only its RBAC grant is opt-in).
+  enabled: false
 guardianWebhook:
   # Opt-in ENFORCEMENT-layer admission webhook (Runtime Guardian).
   # Previously this chart had no Helm-native path for it at

@@ -18,6 +18,7 @@
     "meshInjection",
     "networkPolicy",
     "nodeInsight",
+    "certManager",
     "guardianWebhook"
   ],
   "properties": {
@@ -124,6 +125,18 @@
       }
     },
     "nodeInsight": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "certManager": {
       "type": "object",
       "additionalProperties": false,
       "required": [

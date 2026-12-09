@@ -105,6 +105,9 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 		if used, ok, _ := unstructured.NestedStringMap(m, "status", "used"); ok {
 			o.QuotaUsed = used
 		}
+	case "Certificate":
+		o.CertNotAfter = str(m, "status", "notAfter")
+		o.CertNotBefore = str(m, "status", "notBefore")
 	case "Ingress":
 		for _, v := range objects(m, "status", "loadBalancer", "ingress") {
 			lb := asMap(v)

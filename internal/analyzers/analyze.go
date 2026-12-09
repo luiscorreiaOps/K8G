@@ -171,6 +171,24 @@ func Analyze(b domain.Bundle) domain.Report {
 					add("quota.near-limit", "warning", fmt.Sprintf("ResourceQuota %q is near its hard limit (used %s / hard %s, >=90%%).", key, used.String(), hard.String()), "Review workloads in this namespace consuming the quota before it is exhausted.", e)
 				}
 			}
+		case "Certificate":
+			// status.notAfter is maintained by cert-manager itself --
+			// no Secret access needed, unlike parsing tls.crt directly.
+			// Readiness (cert-manager's "Ready" condition) is intentionally
+			// not alerted on here: a Certificate can be transiently
+			// not-Ready during an ordinary renewal without being a
+			// problem, whereas an actual expiry date is unambiguous.
+			if o.CertNotAfter != "" {
+				notAfter, err := time.Parse(time.RFC3339, o.CertNotAfter)
+				if err == nil {
+					switch until := time.Until(notAfter); {
+					case until <= 0:
+						add("cert.expired", "critical", fmt.Sprintf("Certificate expired at %s. Connections depending on it may now fail TLS verification.", o.CertNotAfter), "Inspect cert-manager's Issuer/ClusterIssuer and recent renewal attempts.", e)
+					case until <= 30*24*time.Hour:
+						add("cert.expiring-soon", "warning", fmt.Sprintf("Certificate expires at %s (within 30 days).", o.CertNotAfter), "Verify cert-manager's automatic renewal is functioning before expiry.", e)
+					}
+				}
+			}
 		case "Ingress":
 			if len(o.IngressAddresses) == 0 {
 				add("ingress.no-address", "warning", "Ingress has no load balancer address assigned in status.loadBalancer.ingress. It is not currently reachable through any ingress controller address. Cause is unresolved (controller absent, still provisioning, or a different exposure mechanism).", "Verify an ingress controller is installed and watching this IngressClass.", e)

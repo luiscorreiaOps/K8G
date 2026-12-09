@@ -135,6 +135,9 @@ spec:
         - --timeout={{ .Values.timeout }}
         - --page-size={{ .Values.pageSize }}
         - --max-objects={{ .Values.maxObjects }}
+        {{- if .Values.certManager.enabled }}
+        - --include-cert-manager
+        {{- end }}
         - --require-complete
       securityContext:
         allowPrivilegeEscalation: false

@@ -23,6 +23,10 @@ type Options struct {
 	Timeout       time.Duration
 	PageSize      int64
 	MaxObjects    int
+	// CertManager opts into collecting cert-manager.io/v1 Certificates
+	// (see CertManagerCertificates's own doc comment for why this is
+	// opt-in rather than always attempted).
+	CertManager bool
 }
 type getOnly struct{ next http.RoundTripper }
 

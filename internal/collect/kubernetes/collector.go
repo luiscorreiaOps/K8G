@@ -28,6 +28,23 @@ var Resources = []schema.GroupVersionResource{
 	{Group: "networking.k8s.io", Version: "v1", Resource: "ingresses"},
 }
 
+// CertManagerCertificates is cert-manager's own Certificate custom
+// resource, which reports real expiry/readiness in its status subresource
+// -- no Secret access needed at all (unlike parsing tls.crt directly out of
+// a kubernetes.io/tls Secret, which would require RBAC read access to
+// every Secret in the namespace, a materially larger and more sensitive
+// permission grant this project deliberately avoids). Unlike every entry
+// in Resources above (built-in or core-adjacent API groups present on any
+// real cluster), cert-manager is a third-party CRD that may genuinely not
+// be installed at all -- collecting it unconditionally would make
+// Report.Status "partial" on every cluster without cert-manager, a real
+// regression confirmed live (every scan of a cert-manager-less cluster
+// started reporting "partial" the moment this was added to Resources
+// unconditionally). So this is opt-in via Options.CertManager, appended to
+// the per-call resource list only when requested, rather than always
+// attempted and left to degrade to "unavailable."
+var CertManagerCertificates = schema.GroupVersionResource{Group: "cert-manager.io", Version: "v1", Resource: "certificates"}
+
 // ClusterScopedResources are collected once per Collect call regardless of
 // --namespace/--all-namespaces (a Node does not belong to any namespace, so
 // "scanning namespace demo" scoping it out would make no sense -- node
@@ -79,7 +96,11 @@ func Collect(ctx context.Context, client dynamic.Interface, cfg *rest.Config, cl
 	available := map[string]map[string]bool{}
 	failed := map[string]string{}
 	total, bytesUsed := 0, 0
-	for _, gvr := range Resources {
+	namespacedResources := Resources
+	if o.CertManager {
+		namespacedResources = append(append([]schema.GroupVersionResource{}, Resources...), CertManagerCertificates)
+	}
+	for _, gvr := range namespacedResources {
 		c := domain.Coverage{Resource: gvr.String(), Namespace: scope, Status: "complete"}
 		gv := gvr.GroupVersion().String()
 		if discover != nil {
@@ -286,6 +307,9 @@ func Complete(b domain.Bundle, resource string) bool {
 			if r.Resource == resource && c.Resource == r.String() {
 				return c.Status == "complete"
 			}
+		}
+		if CertManagerCertificates.Resource == resource && c.Resource == CertManagerCertificates.String() {
+			return c.Status == "complete"
 		}
 	}
 	return false

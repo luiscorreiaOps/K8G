@@ -128,6 +128,13 @@ type Observation struct {
 	// analyzer cross-checks EndpointSlices/Pods.
 	IngressAddresses       []string `json:"ingressAddresses,omitempty"`
 	IngressBackendServices []string `json:"ingressBackendServices,omitempty"`
+	// CertNotAfter/CertNotBefore are cert-manager.io/v1 Certificate-only
+	// (status.notAfter/status.notBefore, RFC3339) -- cert-manager's own
+	// status subresource already reports real expiry with no Secret access
+	// needed. Readiness is already captured generically via Conditions
+	// (cert-manager sets a "Ready" condition on every Certificate).
+	CertNotAfter  string `json:"certNotAfter,omitempty"`
+	CertNotBefore string `json:"certNotBefore,omitempty"`
 }
 type Evidence struct {
 	SchemaVersion string      `json:"schemaVersion"`

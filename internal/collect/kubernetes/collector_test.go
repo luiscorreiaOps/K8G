@@ -201,3 +201,47 @@ func TestClusterScopedResourceIgnoresNamespaceScope(t *testing.T) {
 		t.Fatal("expected the cluster-scoped Node to be collected even though --namespace demo was requested")
 	}
 }
+
+// TestCertManagerCertificatesAreOptIn reproduces a real regression: adding
+// cert-manager.io/v1 Certificates to Resources unconditionally made every
+// scan of a cluster WITHOUT cert-manager installed report partial
+// coverage (the CRD not existing surfaces as "unavailable"/"not-discovered",
+// which counts against overall completeness the same as any other
+// incomplete resource). Confirms the opt-in fix: default collection never
+// even attempts it (so an absent CRD can never affect completeness), and
+// explicitly opting in does attempt it and reports its own coverage.
+func TestCertManagerCertificatesAreOptIn(t *testing.T) {
+	var sawCertManagerRequest bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, "cert-manager.io") {
+			sawCertManagerRequest = true
+			fmt.Fprint(w, `{"apiVersion":"cert-manager.io/v1","kind":"CertificateList","items":[]}`)
+			return
+		}
+		fmt.Fprint(w, `{"apiVersion":"v1","kind":"List","items":[]}`)
+	}))
+	defer server.Close()
+	client, err := dynamic.NewForConfig(&rest.Config{Host: server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := Collect(context.Background(), client, nil, "test", Options{Namespace: "demo", PageSize: 50, MaxObjects: 200})
+	if sawCertManagerRequest {
+		t.Fatal("default collection must never request cert-manager.io/v1 certificates")
+	}
+	for _, c := range b.Coverage {
+		if strings.Contains(c.Resource, "cert-manager") {
+			t.Fatalf("expected no cert-manager coverage entry by default, got %+v", c)
+		}
+	}
+
+	sawCertManagerRequest = false
+	b2 := Collect(context.Background(), client, nil, "test", Options{Namespace: "demo", PageSize: 50, MaxObjects: 200, CertManager: true})
+	if !sawCertManagerRequest {
+		t.Fatal("expected --include-cert-manager to actually request the resource")
+	}
+	if !Complete(b2, "certificates") {
+		t.Fatal("expected certificates coverage to be complete when explicitly requested")
+	}
+}
