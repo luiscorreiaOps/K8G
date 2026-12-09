@@ -49,3 +49,41 @@ changelog:
 
 release:
   disable: true
+
+# FALTA.md section 16's "Publicar Homebrew tap e Krew, após validação dos
+# nomes." Both sections below only take effect on a REAL (non-snapshot)
+# `goreleaser release` with release.disable removed and a GITHUB_TOKEN
+# supplied -- in --snapshot/build mode (what this project has only ever
+# run) GoReleaser skips both entirely, same as the release/announce steps
+# above. The target repositories (luiscorreiaOps/homebrew-tap,
+# luiscorreiaOps/krew-index-fork or a real krew-index PR) do not exist yet
+# and are not created by adding this config -- it only describes what
+# WOULD be published once those repos exist and real publishing is
+# deliberately turned on.
+homebrew_casks:
+  - name: k8g
+    repository:
+      owner: luiscorreiaOps
+      name: homebrew-tap
+    directory: Casks
+    homepage: "https://github.com/luiscorreiaOps/K8G"
+    description: "Evidence-driven Kubernetes diagnostics and explicit controlled lab remediation"
+    binaries: [k8g]
+    # Explicit rather than GoReleaser's own default: with release.disable
+    # above, there is no real release to derive a URL from, and GoReleaser
+    # refuses to generate a cask without one. This is the conventional
+    # GitHub Releases download URL shape a REAL release would eventually
+    # use -- it resolves as a template today even though release.disable
+    # means nothing is ever actually uploaded there yet.
+    url:
+      template: "https://github.com/luiscorreiaOps/K8G/releases/download/{{ .Tag }}/{{ .ArtifactName }}"
+
+krews:
+  - name: k8g
+    repository:
+      owner: luiscorreiaOps
+      name: krew-index-fork
+    homepage: "https://github.com/luiscorreiaOps/K8G"
+    description: "Evidence-driven Kubernetes diagnostics and explicit controlled lab remediation"
+    short_description: "Read-only diagnostics and controlled lab remediation"
+    url_template: "https://github.com/luiscorreiaOps/K8G/releases/download/{{ .Tag }}/{{ .ArtifactName }}"
