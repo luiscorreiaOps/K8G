@@ -23,19 +23,25 @@ metrics:
   existingSecret: ""
   port: 8098
   # Loopback-only (127.0.0.1) unless explicitly changed; see --listen and
-  # --allow-nonloopback-bind in the CLI. Binding a routable address removes
-  # the "unreachable except via port-forward" protection -- only do this
-  # behind a service mesh sidecar (which already proxies a Service to this
-  # Pod's loopback transparently; no other change needed) or your own
-  # NetworkPolicy. listenAddress: "0.0.0.0" with service.enabled: true and NO
-  # mesh sidecar makes the endpoint reachable from anything that can reach
-  # the Pod's IP within the cluster, bearer token notwithstanding.
+  # --allow-nonloopback-bind in the CLI. A mesh sidecar reaching this
+  # loopback-bound listener is NOT a universal guarantee -- confirmed for
+  # real this session: Linkerd's current native-sidecar inbound proxy does
+  # transparently proxy Service traffic to a 127.0.0.1-only listener, but
+  # Kuma's traditional sidecar does not currently inject into this chart's
+  # Pods at all (its init container needs root, conflicting with this
+  # chart's own enforced non-root securityContext -- see charts/k8g/README.md).
+  # Istio was not live-tested. listenAddress: "0.0.0.0" with
+  # service.enabled: true and NO mesh sidecar makes the endpoint reachable
+  # from anything that can reach the Pod's IP within the cluster, bearer
+  # token notwithstanding -- that trade-off is yours to make explicitly if
+  # mesh reachability does not work for your specific mesh.
   listenAddress: 127.0.0.1
   service:
     # No Service is created by default (loopback is not reachable through a
-    # Service without a mesh sidecar proxying to it). Only enable this if a
-    # mesh sidecar is present (meshInjection: enabled) or listenAddress is
-    # explicitly routable.
+    # Service without a mesh sidecar actually proxying to it -- verify this
+    # for your specific mesh; see the listenAddress comment above). Only
+    # enable this once you've confirmed your mesh can actually reach a
+    # loopback-bound Pod, or with an explicitly routable listenAddress.
     enabled: false
     port: 8098
   serviceMonitor:

@@ -17,6 +17,9 @@ spec:
       labels:
         app.kubernetes.io/name: k8g-a2a
         app.kubernetes.io/instance: {{ .Release.Name }}
+        {{- if ne .Values.meshInjection "unset" }}
+        {{- include "k8g.meshLabels" . | nindent 8 }}
+        {{- end }}
       {{- if ne .Values.meshInjection "unset" }}
       annotations:
         {{- include "k8g.meshOptOutAnnotations" . | nindent 8 }}

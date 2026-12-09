@@ -31,15 +31,31 @@ this chart: API endpoint routing and CNI behavior vary. K8G's model path is off;
 configure an environment-specific egress policy before treating network access as
 restricted. No general runtime enforcement is claimed.
 
-Every Pod template this chart creates (Job/CronJob, `mode=api`, `mode=metrics`)
-carries `sidecar.istio.io/inject: "false"`, `linkerd.io/inject: disabled` and
-`kuma.io/sidecar-injection: disabled`. K8G talks to the Kubernetes API server
-directly via client-go and never needs a mesh data-plane proxy, so a cluster
-that auto-injects sidecars by namespace default cannot turn the one-shot scan
-Job into a Pod that never completes (sidecars that never exit on their own are
-a well-known way this breaks Kubernetes Jobs specifically) or add an
-unnecessary proxy to the long-running API/metrics Deployments. These are plain
-annotations, not a dependency on any specific mesh being installed or absent.
+Every Pod template this chart creates (Job/CronJob, `mode=api`/`metrics`/`a2a`)
+carries `sidecar.istio.io/inject: "false"`, `linkerd.io/inject: disabled`
+annotations and a `kuma.io/sidecar-injection: disabled` **label** (Kuma >=
+2.11 only reads this key as a label, not an annotation -- confirmed for real
+against a live Kuma 3.0.1 install; an annotation-only opt-out is silently
+ineffective). K8G talks to the Kubernetes API server directly via client-go
+and never needs a mesh data-plane proxy, so a cluster that auto-injects
+sidecars by namespace default cannot turn the one-shot scan Job into a Pod
+that never completes (sidecars that never exit on their own are a well-known
+way this breaks Kubernetes Jobs specifically) or add an unnecessary proxy to
+the long-running API/metrics/A2A Deployments.
+
+**One real limitation this opt-out cannot fix, confirmed for real**: if the
+target namespace itself carries a namespace-wide `kuma.io/sidecar-injection:
+enabled` label, Kuma's own precedence rules make that namespace-wide setting
+win over any Pod-level `disabled` label -- there is no Pod-level override
+that can force an opt-out in that specific configuration. If your Kuma mesh
+enables injection namespace-wide for the namespace you want to scan, deploy
+this chart's `mode=scan` Job/CronJob into a separate namespace without that
+label instead. Separately, Kuma's traditional iptables-based sidecar
+injection needs its init container to run as root, which conflicts directly
+with this chart's own enforced non-root, fixed-UID Pod `securityContext` --
+confirmed for real, a Kuma-meshed `mode=api`/`metrics`/`a2a` Deployment using
+this chart currently fails to inject for that reason, independent of any
+cluster-wide Kyverno/OPA/PSS policy.
 
 ## Authenticated API deployment
 
