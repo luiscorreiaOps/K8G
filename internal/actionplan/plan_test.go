@@ -49,10 +49,28 @@ func fixture(t *testing.T) (domain.Bundle, time.Time) {
 	}
 	return b, b.CollectedAt.Add(time.Minute)
 }
+
+// withSyntheticWorkload appends a synthetic StatefulSet or DaemonSet
+// Evidence (plus matching Coverage) to a copy of the shared fixture
+// bundle, entirely in Go -- the shared testdata/replay.json golden
+// fixture is deliberately never touched for this, since
+// TestKnownFaultsAndReplay/TestContractFixture elsewhere depend on its
+// exact byte content.
+func withSyntheticWorkload(t *testing.T, b domain.Bundle, kind, name string, desired int64) domain.Bundle {
+	t.Helper()
+	ref := domain.ResourceRef{Cluster: b.Cluster, APIVersion: "apps/v1", Kind: kind, Namespace: b.Namespace, Name: name, UID: "synthetic-" + name, ResourceVersion: "1"}
+	e := domain.Evidence{SchemaVersion: domain.Version, Source: "kubernetes-api", Collector: "k8g/minimized-v1", ObservedAt: b.CollectedAt, IngestedAt: b.CollectedAt, Redaction: "allowlisted-status; labels/selectors hashed; free-text omitted", Observation: domain.Observation{Ref: ref, Desired: desired}}
+	e.ID = evidence.Digest(e)
+	b.Evidence = append(b.Evidence, e)
+	resource := coverageResourceNames[kind]
+	b.Coverage = append(b.Coverage, domain.Coverage{Resource: resource, Namespace: b.Namespace, Status: "complete", Pages: 1})
+	return b
+}
+
 func valid(t *testing.T) (Plan, time.Time) {
 	t.Helper()
 	b, now := fixture(t)
-	p, err := Build(b, "checkout", 3, now)
+	p, err := Build(b, "Deployment", "checkout", 3, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,8 +117,11 @@ func TestBuildDeniesGitOpsManagedTarget(t *testing.T) {
 			b.Evidence[i].ID = evidence.Digest(b.Evidence[i])
 		}
 	}
-	if _, err := Build(b, "checkout", 3, now); err == nil {
+	if _, err := Build(b, "Deployment", "checkout", 3, now); err == nil {
 		t.Fatal("expected Build to deny a GitOps-managed target, not just warn")
+	}
+	if _, err := BuildRestart(b, "Deployment", "checkout", now); err == nil {
+		t.Fatal("expected BuildRestart to deny a GitOps-managed target too")
 	}
 }
 
@@ -108,6 +129,55 @@ func TestBuildDoesNotFlagOrdinaryTarget(t *testing.T) {
 	p, _ := valid(t)
 	if p.GitOpsManaged {
 		t.Fatal("expected the plain fixture target to not be flagged GitOpsManaged")
+	}
+}
+
+func TestBuildRejectsScaleForDaemonSet(t *testing.T) {
+	b, now := fixture(t)
+	b = withSyntheticWorkload(t, b, "DaemonSet", "agent", 1)
+	if _, err := Build(b, "DaemonSet", "agent", 2, now); err == nil {
+		t.Fatal("expected scale-up to be rejected for a DaemonSet (no spec.replicas)")
+	}
+}
+
+func TestBuildScaleForStatefulSet(t *testing.T) {
+	b, now := fixture(t)
+	b = withSyntheticWorkload(t, b, "StatefulSet", "cache", 1)
+	p, err := Build(b, "StatefulSet", "cache", 2, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Target.Kind != "StatefulSet" || p.Operation != "scale-up" || p.BeforeReplicas != 1 || p.AfterReplicas != 2 {
+		t.Fatalf("unexpected plan: %+v", p)
+	}
+	if err := Validate(p, now); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBuildRestartForDeploymentStatefulSetAndDaemonSet(t *testing.T) {
+	for _, kind := range []string{"Deployment", "StatefulSet", "DaemonSet"} {
+		t.Run(kind, func(t *testing.T) {
+			b, now := fixture(t)
+			name := "checkout"
+			if kind != "Deployment" {
+				name = "synthetic-target"
+				b = withSyntheticWorkload(t, b, kind, name, 1)
+			}
+			p, err := BuildRestart(b, kind, name, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p.Operation != "restart" || p.BeforeReplicas != 0 || p.AfterReplicas != 0 || p.RestartedAt == "" {
+				t.Fatalf("unexpected restart plan: %+v", p)
+			}
+			if len(p.Patch) != 3 || p.Patch[2].Op != "add" || p.Patch[2].Path != "/spec/template/metadata/annotations/kubectl.kubernetes.io~1restartedAt" {
+				t.Fatalf("unexpected restart patch: %+v", p.Patch)
+			}
+			if err := Validate(p, now); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 
@@ -122,6 +192,7 @@ func TestResignedUnsafePlansStillDenied(t *testing.T) {
 		"future": func(p *Plan) { p.CreatedAt = p.CreatedAt.Add(time.Hour); p.ExpiresAt = p.CreatedAt.Add(Lifetime) }, "ttl": func(p *Plan) { p.ExpiresAt = p.ExpiresAt.Add(time.Second) },
 		"approved": func(p *Plan) { p.Execution = "approved" }, "dryrun": func(p *Plan) { p.DryRun = "passed" }, "checks": func(p *Plan) { p.RequiredChecks = nil }, "low-risk": func(p *Plan) { p.Risk = "safe" }, "gitops-managed": func(p *Plan) { p.GitOpsManaged = true },
 		"baseline-tamper": func(p *Plan) { p.Baseline.Observation.Desired = 6 }, "digest": func(p *Plan) { p.SourceBundleDigest = "not-a-hash" },
+		"restart-timestamp-on-scale": func(p *Plan) { p.RestartedAt = time.Now().UTC().Format(time.RFC3339) },
 	}
 	for name, mutate := range mutations {
 		t.Run(name, func(t *testing.T) {
@@ -134,6 +205,37 @@ func TestResignedUnsafePlansStillDenied(t *testing.T) {
 		})
 	}
 }
+
+func TestResignedUnsafeRestartPlansStillDenied(t *testing.T) {
+	validRestart := func(t *testing.T) (Plan, time.Time) {
+		t.Helper()
+		b, now := fixture(t)
+		p, err := BuildRestart(b, "Deployment", "checkout", now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p, now
+	}
+	mutations := map[string]func(*Plan){
+		"replicas-set":         func(p *Plan) { p.BeforeReplicas = 1 },
+		"stale-timestamp":      func(p *Plan) { p.RestartedAt = p.CreatedAt.Add(-time.Hour).Format(time.RFC3339) },
+		"missing-timestamp":    func(p *Plan) { p.RestartedAt = "" },
+		"patch-tamper":         func(p *Plan) { p.Patch[2].Value = json.RawMessage(`"2000-01-01T00:00:00Z"`) },
+		"patch-path-tamper":    func(p *Plan) { p.Patch[2].Path = "/spec/template/metadata/labels/x" },
+		"missing-precondition": func(p *Plan) { p.Patch = p.Patch[1:] },
+	}
+	for name, mutate := range mutations {
+		t.Run(name, func(t *testing.T) {
+			p, now := validRestart(t)
+			mutate(&p)
+			p.ID = Digest(p)
+			if Validate(p, now) == nil {
+				t.Fatal("unsafe recomputed restart draft accepted")
+			}
+		})
+	}
+}
+
 func TestInvalidSourceAndFreshness(t *testing.T) {
 	for _, mode := range []string{"partial", "stale", "future", "missing", "wildcard", "replicas", "uid", "rv"} {
 		t.Run(mode, func(t *testing.T) {
@@ -168,7 +270,7 @@ func TestInvalidSourceAndFreshness(t *testing.T) {
 					}
 				}
 			}
-			if _, err := Build(b, name, replicas, now); err == nil {
+			if _, err := Build(b, "Deployment", name, replicas, now); err == nil {
 				t.Fatal("invalid source accepted")
 			}
 		})

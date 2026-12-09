@@ -61,7 +61,7 @@ func (s *State) Status(p Policy) (Status, error) {
 			return result, errors.New("invalid audit file size")
 		}
 		var record Result
-		if json.Unmarshal(raw, &record) != nil || record.Version != "k8g-lab-execution-v1" {
+		if json.Unmarshal(raw, &record) != nil || record.Version != "k8g-lab-execution-v2" {
 			return result, errors.New("invalid audit record")
 		}
 		result.Results = append(result.Results, record)

@@ -124,7 +124,8 @@ make check race
 make helm-check
 ```
 
-For local cluster setup, run `make lab-up lab-apply` with kind installed. Run `make e2e` for integration tests against the dedicated `kind-k8g-lab` cluster; its kubeconfig is stored in `.cache/lab/kubeconfig`.
+For local cluster setup, run `make lab-up lab-apply`.
+Run `make e2e` for integration tests against the dedicated `kind-k8g-lab` cluster; its kubeconfig is stored in `.cache/lab/kubeconfig`.
 
 ## License
 

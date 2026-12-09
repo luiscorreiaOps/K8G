@@ -1,8 +1,8 @@
 {
   "schemaVersion": "k8g.io/v1alpha1",
-  "id": "9ca577792dc52cbdd73e6fa62beee853489a488dd02fa0dd56fbd01d6fdc8e21",
-  "operation": "deployment.scale-up",
-  "policyVersion": "draft-scale-up-v1",
+  "id": "576245008deaaff2dde42082fc71b44909236f61239b90e69500043d735e668c",
+  "operation": "scale-up",
+  "policyVersion": "draft-v2",
   "createdAt": "2026-12-07T12:01:00Z",
   "expiresAt": "2026-12-07T12:06:00Z",
   "target": {

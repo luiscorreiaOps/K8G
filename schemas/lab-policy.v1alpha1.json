@@ -8,8 +8,7 @@
     "enabled",
     "cluster",
     "namespace",
-    "deployment",
-    "templateDigest",
+    "targets",
     "approverPublicKey",
     "stateDirectory",
     "stateID"
@@ -20,7 +19,7 @@
       "pattern": "^[a-f0-9]{32}$"
     },
     "version": {
-      "const": "k8g-lab-scale-v1"
+      "const": "k8g-lab-policy-v2"
     },
     "enabled": {
       "type": "boolean"
@@ -30,14 +29,51 @@
       "pattern": "^[a-f0-9]{64}$"
     },
     "namespace": {
-      "const": "k8g-action-lab"
-    },
-    "deployment": {
-      "const": "scale-demo"
-    },
-    "templateDigest": {
       "type": "string",
-      "pattern": "^[a-f0-9]{64}$"
+      "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+    },
+    "targets": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "name",
+          "templateDigest",
+          "operations"
+        ],
+        "properties": {
+          "kind": {
+            "enum": ["Deployment", "StatefulSet", "DaemonSet"]
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "templateDigest": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "operations": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "enum": ["scale", "restart"]
+            }
+          },
+          "minReplicas": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "maxReplicas": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50
+          }
+        }
+      }
     },
     "approverPublicKey": {
       "type": "string",

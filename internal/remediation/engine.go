@@ -11,39 +11,12 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/actionplan"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
+	apiresource "k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 )
-
-// SafeTemplate keeps the first executor limited to the inert fixture, not any
-// workload someone happens to label as a laboratory object.
-func SafeTemplate(d *appsv1.Deployment) error {
-	p := d.Spec.Template.Spec
-	if len(p.Containers) != 1 || len(p.InitContainers) != 0 || len(p.EphemeralContainers) != 0 || len(p.Volumes) != 0 || p.HostNetwork || p.HostPID || p.HostIPC || p.AutomountServiceAccountToken == nil || *p.AutomountServiceAccountToken {
-		return errors.New("only the inert token-free laboratory fixture is supported")
-	}
-	c := p.Containers[0]
-	if c.Name != "app" || c.Image != "busybox:1.37.0" || !reflect.DeepEqual(c.Command, []string{"sleep", "86400"}) || len(c.Args) != 0 || len(c.Env) != 0 || len(c.EnvFrom) != 0 || len(c.VolumeMounts) != 0 || len(c.VolumeDevices) != 0 || len(c.Ports) != 0 || c.Lifecycle != nil || c.LivenessProbe != nil || c.ReadinessProbe != nil || c.StartupProbe != nil {
-		return errors.New("container is outside the inert fixture allowlist")
-	}
-	s := c.SecurityContext
-	if s == nil || s.AllowPrivilegeEscalation == nil || *s.AllowPrivilegeEscalation || s.RunAsNonRoot == nil || !*s.RunAsNonRoot || s.ReadOnlyRootFilesystem == nil || !*s.ReadOnlyRootFilesystem || s.Privileged != nil && *s.Privileged || s.Capabilities == nil || len(s.Capabilities.Add) > 0 {
-		return errors.New("fixture container security restrictions missing")
-	}
-	if !reflect.DeepEqual(s.Capabilities.Drop, []corev1.Capability{"ALL"}) || p.SecurityContext == nil || p.SecurityContext.RunAsUser == nil || *p.SecurityContext.RunAsUser != 10000 || len(p.SecurityContext.Sysctls) > 0 || s.RunAsUser != nil && *s.RunAsUser != 10000 {
-		return errors.New("fixture process isolation rejected")
-	}
-	if len(c.Resources.Requests) != 2 || len(c.Resources.Limits) != 2 || c.Resources.Requests.Cpu().Cmp(resource.MustParse("10m")) != 0 || c.Resources.Requests.Memory().Cmp(resource.MustParse("8Mi")) != 0 || c.Resources.Limits.Cpu().Cmp(resource.MustParse("100m")) != 0 || c.Resources.Limits.Memory().Cmp(resource.MustParse("32Mi")) != 0 {
-		return errors.New("fixture resource budget rejected")
-	}
-	return nil
-}
-
-func exactChange(after, before *appsv1.Deployment, expected *appsv1.DeploymentSpec) bool {
-	return after != nil && after.Namespace == before.Namespace && after.Name == before.Name && after.UID == before.UID && after.DeletionTimestamp == nil && domain.Hash(after.Spec) == domain.Hash(expected) && domain.Hash(after.Labels) == domain.Hash(before.Labels) && domain.Hash(after.Annotations) == domain.Hash(before.Annotations) && domain.Hash(after.OwnerReferences) == domain.Hash(before.OwnerReferences)
-}
 
 type Result struct {
 	ApprovalVerified    bool      `json:"approvalVerified"`
@@ -69,10 +42,61 @@ type Result struct {
 	Detail              string    `json:"detail,omitempty"`
 }
 
-// CheckEnvironment deliberately rejects nonempty control objects instead of
-// pretending to implement general PDB/HPA/quota or GitOps policy evaluation.
-func CheckEnvironment(ctx context.Context, c Clients) error {
-	ns, err := c.Verifier.CoreV1().Namespaces().Get(ctx, Namespace, metav1.GetOptions{})
+// SafeTemplate enforces real, generic pod-template safety properties --
+// no host namespace access, no automounted ServiceAccount token, every
+// container non-root/non-privileged/no-privilege-escalation with every
+// capability dropped and none added, no hostPath volumes. This replaced
+// an earlier version that allowlisted one single exact fixture container
+// byte-for-byte; that was appropriate for this project's very first,
+// maximally narrow executor, but genuinely generalizing to operator-
+// configured targets (see Policy/Target) means enforcing real safety
+// PROPERTIES instead of one exact shape.
+func SafeTemplate(spec corev1.PodTemplateSpec) error {
+	p := spec.Spec
+	if p.HostNetwork || p.HostPID || p.HostIPC {
+		return errors.New("host namespace access is never permitted for a lab-managed template")
+	}
+	if p.AutomountServiceAccountToken == nil || *p.AutomountServiceAccountToken {
+		return errors.New("pod template must explicitly set automountServiceAccountToken: false")
+	}
+	for _, c := range append(append([]corev1.Container{}, p.InitContainers...), p.Containers...) {
+		s := c.SecurityContext
+		if s == nil || s.AllowPrivilegeEscalation == nil || *s.AllowPrivilegeEscalation || s.RunAsNonRoot == nil || !*s.RunAsNonRoot || (s.Privileged != nil && *s.Privileged) || (s.RunAsUser != nil && *s.RunAsUser == 0) {
+			return errors.New("every container must run non-root, non-privileged, without privilege escalation")
+		}
+		if s.Capabilities == nil || !reflect.DeepEqual(s.Capabilities.Drop, []corev1.Capability{"ALL"}) || len(s.Capabilities.Add) > 0 {
+			return errors.New("every container must drop ALL capabilities and add none")
+		}
+	}
+	for _, v := range p.Volumes {
+		if v.HostPath != nil {
+			return errors.New("hostPath volumes are never permitted for a lab-managed template")
+		}
+	}
+	return nil
+}
+
+// CheckEnvironment evaluates real policy health signals in namespace,
+// scoped to a plan whose requested effect is captured by afterReplicas
+// (0 for a non-scale operation, i.e. restart):
+//   - PodDisruptionBudgets, and HorizontalPodAutoscalers for a non-scale
+//     operation, are still denied outright (evaluating whether a specific
+//     PDB interaction is actually safe requires reasoning about pod
+//     selectors and live counts this project does not yet implement with
+//     full confidence -- staying conservative here is deliberate, not an
+//     oversight).
+//   - A HorizontalPodAutoscaler present during a scale-up is evaluated
+//     for real: the requested replica count must fall within that HPA's
+//     own [min,max] bounds, not just "no HPA may exist at all."
+//   - LimitRange presence is still denied outright (this project does not
+//     yet compute a template's effective defaulted requests against an
+//     arbitrary LimitRange).
+//   - ResourceQuota is evaluated for real: if one applies, a scale-up's
+//     additional projected requests (estimatedPodCPU/estimatedPodMemory,
+//     the target's own existing per-Pod requests) must fit within its
+//     remaining requests.cpu/requests.memory headroom.
+func CheckEnvironment(ctx context.Context, c Clients, namespace string, afterReplicas int64, estimatedPodCPU, estimatedPodMemory string) error {
+	ns, err := c.Verifier.CoreV1().Namespaces().Get(ctx, namespace, metav1.GetOptions{})
 	if err != nil || ns.Labels["k8g.io/action-lab"] != "true" || ns.Labels["pod-security.kubernetes.io/enforce"] != "restricted" {
 		return errors.New("dedicated action-lab namespace not verified")
 	}
@@ -81,49 +105,223 @@ func CheckEnvironment(ctx context.Context, c Clients) error {
 		return errors.New("dedicated kind lab node not verified")
 	}
 	opts := metav1.ListOptions{Limit: 1}
-	pdb, err := c.Verifier.PolicyV1().PodDisruptionBudgets(Namespace).List(ctx, opts)
+	pdb, err := c.Verifier.PolicyV1().PodDisruptionBudgets(namespace).List(ctx, opts)
 	if err != nil || len(pdb.Items) != 0 || pdb.Continue != "" {
 		return errors.New("PDB coverage unavailable or nonempty; laboratory policy denies")
 	}
-	hpa, err := c.Verifier.AutoscalingV2().HorizontalPodAutoscalers(Namespace).List(ctx, opts)
-	if err != nil || len(hpa.Items) != 0 || hpa.Continue != "" {
-		return errors.New("HPA coverage unavailable or nonempty; laboratory policy denies")
+	hpa, err := c.Verifier.AutoscalingV2().HorizontalPodAutoscalers(namespace).List(ctx, opts)
+	if err != nil || hpa.Continue != "" {
+		return errors.New("HPA coverage unavailable; laboratory policy denies")
 	}
-	quotas, err := c.Verifier.CoreV1().ResourceQuotas(Namespace).List(ctx, opts)
-	if err != nil || len(quotas.Items) != 0 || quotas.Continue != "" {
-		return errors.New("quota coverage unavailable or nonempty; laboratory policy denies")
+	if len(hpa.Items) != 0 {
+		if afterReplicas <= 0 {
+			return errors.New("an HPA governs this namespace; laboratory policy denies non-scale operations alongside it")
+		}
+		for _, h := range hpa.Items {
+			if err := checkHPABounds(h, afterReplicas); err != nil {
+				return err
+			}
+		}
 	}
-	limits, err := c.Verifier.CoreV1().LimitRanges(Namespace).List(ctx, opts)
+	limits, err := c.Verifier.CoreV1().LimitRanges(namespace).List(ctx, opts)
 	if err != nil || len(limits.Items) != 0 || limits.Continue != "" {
 		return errors.New("LimitRange coverage unavailable or nonempty; laboratory policy denies")
 	}
+	quotas, err := c.Verifier.CoreV1().ResourceQuotas(namespace).List(ctx, opts)
+	if err != nil || quotas.Continue != "" {
+		return errors.New("quota coverage unavailable; laboratory policy denies")
+	}
+	if len(quotas.Items) != 0 {
+		if afterReplicas <= 0 {
+			return errors.New("a ResourceQuota governs this namespace; laboratory policy denies non-scale operations alongside it")
+		}
+		if estimatedPodCPU == "" && estimatedPodMemory == "" {
+			return errors.New("ResourceQuota coverage present; laboratory policy denies without an estimated resource footprint")
+		}
+		if err := checkQuotaHeadroom(quotas.Items[0], estimatedPodCPU, estimatedPodMemory); err != nil {
+			return err
+		}
+	}
 	return nil
 }
-func checkDeployment(d *appsv1.Deployment, p Policy, plan actionplan.Plan) error {
-	if err := SafeTemplate(d); err != nil {
-		return err
+
+// checkHPABounds denies a scale-up whose requested replica count falls
+// outside an HPA's own min/max for this namespace -- the HPA would
+// simply fight (or reject, depending on its own controller behavior) a
+// replica count it does not itself consider valid.
+func checkHPABounds(h autoscalingv2.HorizontalPodAutoscaler, afterReplicas int64) error {
+	min := int64(1)
+	if h.Spec.MinReplicas != nil {
+		min = int64(*h.Spec.MinReplicas)
 	}
-	if d.Namespace != Namespace || d.Name != Deployment || string(d.UID) != plan.Target.UID || d.ResourceVersion != plan.Target.ResourceVersion || d.Spec.Replicas == nil || int64(*d.Spec.Replicas) != plan.BeforeReplicas || d.DeletionTimestamp != nil {
-		return errors.New("target UID, version or replicas changed; replan required")
+	max := int64(h.Spec.MaxReplicas)
+	if afterReplicas < min || afterReplicas > max {
+		return fmt.Errorf("requested replicas fall outside HorizontalPodAutoscaler %q's own [%d,%d] bounds", h.Name, min, max)
 	}
-	if d.Labels["k8g.io/action-lab"] != "true" || len(d.OwnerReferences) != 0 || d.Spec.Paused || domain.Hash(d.Spec.Template) != p.TemplateDigest {
-		return errors.New("target ownership, template or lab opt-in rejected")
+	return nil
+}
+
+// checkQuotaHeadroom denies a scale-up if one additional Pod at the given
+// estimated resource footprint would exceed this quota's own
+// requests.cpu/requests.memory hard limit -- a real, bounded evaluation
+// (not "no quota may exist"), deliberately conservative: it assumes the
+// whole +1 replica's worth of requests must fit in whatever headroom
+// remains right now, with no attempt to account for requests that may be
+// released concurrently. Empty estimates skip that specific resource's
+// check (nothing to compare).
+func checkQuotaHeadroom(q corev1.ResourceQuota, estimatedCPU, estimatedMemory string) error {
+	for _, item := range []struct {
+		name      corev1.ResourceName
+		estimated string
+	}{{corev1.ResourceRequestsCPU, estimatedCPU}, {corev1.ResourceRequestsMemory, estimatedMemory}} {
+		if item.estimated == "" {
+			continue
+		}
+		hard, hasHard := q.Status.Hard[item.name]
+		if !hasHard {
+			continue
+		}
+		used := q.Status.Used[item.name]
+		add, err := apiresource.ParseQuantity(item.estimated)
+		if err != nil {
+			return errors.New("cannot evaluate quota headroom: invalid estimated resource request")
+		}
+		projected := used.DeepCopy()
+		projected.Add(add)
+		if projected.Cmp(hard) > 0 {
+			return fmt.Errorf("ResourceQuota %q has no headroom left for %s (used %s + projected %s > hard %s)", q.Name, item.name, used.String(), add.String(), hard.String())
+		}
+	}
+	return nil
+}
+
+// checkBaselineHealth denies acting on a workload that is not yet fully
+// rolled out and observed -- acting (scale or restart) on top of an
+// already-unhealthy or not-yet-converged baseline makes the eventual
+// verification result meaningless (it could never distinguish "my change
+// didn't take" from "it was already broken before I touched it"). want is
+// nil for a Kind/op with no meaningful replica target to compare against.
+func checkBaselineHealth(observedGeneration, generation int64, available, ready, updated int32, want *int32) error {
+	if observedGeneration < generation {
+		return errors.New("baseline workload is not fully observed")
+	}
+	if want != nil && (available != *want || ready != *want || updated != *want) {
+		return errors.New("baseline workload is not fully available")
+	}
+	return nil
+}
+
+// withoutKey strips one key before comparing an object's own
+// metadata.annotations: both the Deployment controller
+// (deployment.kubernetes.io/revision, bumped on every spec.template change
+// that creates a new ReplicaSet revision) and the DaemonSet controller/API
+// server (deprecated.daemonset.template.generation, bumped on every
+// spec.template change) mutate a bookkeeping annotation on the object
+// itself as a legitimate side effect of exactly the kind of change this
+// package's own restart/scale operations make -- confirmed live against
+// kind-k8g-lab for both. Treating either as "the object changed out from
+// under us" would make this safety check reject every legitimate restart.
+// StatefulSet has no equivalent (its revision bookkeeping lives in
+// status.currentRevision/updateRevision and ControllerRevision objects, not
+// in its own metadata.annotations), so it keeps the plain, unstripped
+// comparison.
+func withoutKey(m map[string]string, key string) map[string]string {
+	if m[key] == "" {
+		return m
+	}
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		if k != key {
+			out[k] = v
+		}
+	}
+	return out
+}
+func checkDaemonSetHealth(s appsv1.DaemonSetStatus, generation int64) error {
+	if s.ObservedGeneration < generation {
+		return errors.New("baseline workload is not fully observed")
+	}
+	if s.NumberAvailable != s.DesiredNumberScheduled || s.NumberReady != s.DesiredNumberScheduled || s.UpdatedNumberScheduled != s.DesiredNumberScheduled {
+		return errors.New("baseline workload is not fully available")
+	}
+	return nil
+}
+
+// checkOwnershipAndGitOps is shared across all three Kinds: the lab
+// opt-in label must be present, the object must have no OwnerReferences
+// of its own (so this project's own executor remains the sole manager of
+// its lifecycle shape within the lab), and it must not carry any known
+// GitOps/Helm ownership marker (defense in depth: internal/actionplan
+// already refuses to draft a GitOps-managed plan at all, but Validate
+// re-checks independently, and this is that same discipline one layer
+// further down, against the live object rather than a stale baseline).
+func checkOwnershipAndGitOps(labels, annotations map[string]string, owners []metav1.OwnerReference) error {
+	if labels["k8g.io/action-lab"] != "true" || len(owners) != 0 {
+		return errors.New("target ownership or lab opt-in rejected")
 	}
 	for _, key := range domain.GitOpsLabelKeys {
-		if d.Labels[key] != "" {
+		if labels[key] != "" {
 			return errors.New("managed workload is outside laboratory policy")
 		}
 	}
 	for _, key := range []string{"argocd.argoproj.io/tracking-id", "meta.helm.sh/release-name", "kustomize.toolkit.fluxcd.io/name"} {
-		if d.Annotations[key] != "" {
+		if annotations[key] != "" {
 			return errors.New("managed workload is outside laboratory policy")
 		}
 	}
-	if d.Status.ObservedGeneration < d.Generation || d.Status.AvailableReplicas != *d.Spec.Replicas || d.Status.ReadyReplicas != *d.Spec.Replicas || d.Status.UpdatedReplicas != *d.Spec.Replicas {
-		return errors.New("baseline workload is not fully available and observed")
+	return nil
+}
+
+// revalidate re-checks everything that could have changed between the
+// dry-run and the real apply: the policy itself (still enabled, same
+// digest) and the live environment (HPA/PDB/quota/LimitRange/namespace/
+// node), exactly mirroring the dry-run-time checks -- this is the same
+// "never trust a single check, especially across two separate API calls"
+// discipline the rest of this package already applies.
+func revalidate(ctx context.Context, c Clients, policy Policy, reload func() (Policy, error), afterReplicas int64) error {
+	if err := checkPolicyStillValid(policy, reload); err != nil {
+		return err
+	}
+	return CheckEnvironment(ctx, c, policy.Namespace, afterReplicas, "", "")
+}
+
+// checkPolicyStillValid is the cheap half of revalidate, with no API calls
+// of its own -- used repeatedly inside the post-apply verification polling
+// loop (unlike the one-time pre-apply revalidate, which still also re-runs
+// the full, request-budget-consuming CheckEnvironment). A write has already
+// happened by the time that loop runs, so there is nothing left to safely
+// deny on environment grounds; only "is this policy still the one the
+// operator/approver actually authorized" remains meaningful to keep
+// checking on every poll, and the transport guard's own fixed per-
+// connection call budget (see client.go's guard.calls) means a real
+// CheckEnvironment call on every one of up to 60 polls would exhaust it
+// long before verification could ever stabilize.
+func checkPolicyStillValid(policy Policy, reload func() (Policy, error)) error {
+	currentPolicy, err := reload()
+	if err != nil || currentPolicy.Digest() != policy.Digest() || currentPolicy.Validate() != nil {
+		return errors.New("policy changed, disabled or unreadable")
 	}
 	return nil
 }
+func waitTick(ctx context.Context) error {
+	timer := time.NewTimer(500 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return errors.New("verification deadline or cancellation; no automatic recovery")
+	case <-timer.C:
+		return nil
+	}
+}
+
+const fieldManager = "k8g-lab-executor"
+
+func dryRunOptions() metav1.PatchOptions {
+	return metav1.PatchOptions{DryRun: []string{metav1.DryRunAll}, FieldManager: fieldManager}
+}
+func applyOptions() metav1.PatchOptions { return metav1.PatchOptions{FieldManager: fieldManager} }
+
+type failFunc = func(stage, detail string) (Result, error)
 
 // Execute never retries a write or rolls back. Failed/unknown attempts consume
 // approval; a fresh plan and approval are required after investigating the result.
@@ -132,7 +330,7 @@ func Execute(ctx context.Context, plan actionplan.Plan, policy Policy, approval 
 	if idErr != nil {
 		return Result{}, idErr
 	}
-	result = Result{Version: "k8g-lab-execution-v1", AttemptID: id, PlanID: plan.ID, PolicyDigest: policy.Digest(), Status: "denied", Stage: "authorization", StartedAt: time.Now().UTC(), Executor: Executor, Verifier: Verifier}
+	result = Result{Version: "k8g-lab-execution-v2", AttemptID: id, PlanID: plan.ID, PolicyDigest: policy.Digest(), Status: "denied", Stage: "authorization", StartedAt: time.Now().UTC(), Executor: executorIdentity(policy.Namespace), Verifier: verifierIdentity(policy.Namespace)}
 	if !dryRunOnly {
 		if hexID(approval.ApproverKeyID, 64) {
 			result.ApproverKeyID = approval.ApproverKeyID
@@ -172,6 +370,10 @@ func Execute(ctx context.Context, plan actionplan.Plan, policy Policy, approval 
 	if c.Cluster != policy.Cluster {
 		return fail("authorization", "connected cluster differs from policy")
 	}
+	target, err := policy.find(plan.Target.Kind, plan.Target.Name)
+	if err != nil {
+		return fail("authorization", err.Error())
+	}
 	if !dryRunOnly {
 		if err = VerifyApproval(plan, policy, approval, time.Now().UTC()); err != nil {
 			return fail("authorization", err.Error())
@@ -181,64 +383,138 @@ func Execute(ctx context.Context, plan actionplan.Plan, policy Policy, approval 
 			return fail("nonce", err.Error())
 		}
 	}
-	unlock, lockErr := state.Lock(policy.Cluster)
+	unlock, lockErr := state.Lock(policy.Cluster, plan.Target.Kind, policy.Namespace, plan.Target.Name)
 	if lockErr != nil {
 		return fail("lock", lockErr.Error())
 	}
 	defer unlock()
-	if err = c.VerifyIdentities(ctx); err != nil {
+	if err = c.VerifyIdentities(ctx, policy.Namespace); err != nil {
 		return fail("identity", err.Error())
 	}
 	result.IdentitiesVerified = true
-	if err = CheckEnvironment(ctx, c); err != nil {
+	envReplicas := plan.AfterReplicas
+	if plan.Operation == "restart" {
+		envReplicas = 0
+	}
+	if err = CheckEnvironment(ctx, c, policy.Namespace, envReplicas, "", ""); err != nil {
 		return fail("precheck", err.Error())
 	}
-	before, getErr := c.Verifier.AppsV1().Deployments(Namespace).Get(ctx, Deployment, metav1.GetOptions{})
+	patch, _ := json.Marshal(plan.Patch)
+	run := executeFuncs[plan.Target.Kind]
+	if run == nil {
+		return fail("precheck", "unsupported target kind")
+	}
+	return run(ctx, plan, policy, approval, target, patch, c, reload, dryRunOnly, envReplicas, &result, fail, state)
+}
+
+// executeFunc's result is a *Result, not a Result, specifically so that
+// mutations made inside it (DryRunPassed, ApplyAttempted, Status, ...) are
+// visible through the fail closure created in Execute -- fail still closes
+// over Execute's own named-return result variable, and a pointer here means
+// both refer to the exact same memory instead of two independent copies.
+type executeFunc = func(ctx context.Context, plan actionplan.Plan, policy Policy, approval Approval, target Target, patch []byte, c Clients, reload func() (Policy, error), dryRunOnly bool, envReplicas int64, result *Result, fail failFunc, state *State) (Result, error)
+
+var executeFuncs = map[string]executeFunc{
+	"Deployment":  runDeployment,
+	"StatefulSet": runStatefulSet,
+	"DaemonSet":   runDaemonSet,
+}
+
+func expectedSpecHash[T any](templateAnnotations map[string]string, restartedAt string, mutate func() T) (T, error) {
+	var zero T
+	if restartedAt != "" {
+		if templateAnnotations == nil {
+			return zero, errors.New("restart requires an existing pod-template annotations map")
+		}
+		if templateAnnotations["kubectl.kubernetes.io/restartedAt"] == restartedAt {
+			return zero, errors.New("target already restarted at this exact timestamp")
+		}
+	}
+	return mutate(), nil
+}
+
+func runDeployment(ctx context.Context, plan actionplan.Plan, policy Policy, approval Approval, target Target, patch []byte, c Clients, reload func() (Policy, error), dryRunOnly bool, envReplicas int64, result *Result, fail failFunc, state *State) (Result, error) {
+	before, getErr := c.Verifier.AppsV1().Deployments(policy.Namespace).Get(ctx, plan.Target.Name, metav1.GetOptions{})
 	if getErr != nil {
 		return fail("precheck", "target read failed")
 	}
-	if err = checkDeployment(before, policy, plan); err != nil {
+	if err := SafeTemplate(before.Spec.Template); err != nil {
 		return fail("precheck", err.Error())
 	}
-	expected := before.Spec.DeepCopy()
-	replicas := int32(plan.AfterReplicas)
-	expected.Replicas = &replicas
-	patch, _ := json.Marshal(plan.Patch)
-	simulated, patchErr := c.Executor.AppsV1().Deployments(Namespace).Patch(ctx, Deployment, types.JSONPatchType, patch, metav1.PatchOptions{DryRun: []string{metav1.DryRunAll}, FieldManager: "k8g-lab-executor"})
-	if patchErr != nil || !exactChange(simulated, before, expected) {
+	if string(before.UID) != plan.Target.UID || before.ResourceVersion != plan.Target.ResourceVersion || before.DeletionTimestamp != nil {
+		return fail("precheck", "target UID or version changed; replan required")
+	}
+	if plan.BeforeReplicas > 0 && (before.Spec.Replicas == nil || int64(*before.Spec.Replicas) != plan.BeforeReplicas) {
+		return fail("precheck", "target replicas changed; replan required")
+	}
+	if before.Spec.Paused || domain.Hash(before.Spec.Template) != target.TemplateDigest {
+		return fail("precheck", "target paused or template changed; replan required")
+	}
+	if err := checkOwnershipAndGitOps(before.Labels, before.Annotations, before.OwnerReferences); err != nil {
+		return fail("precheck", err.Error())
+	}
+	if err := checkBaselineHealth(before.Status.ObservedGeneration, before.Generation, before.Status.AvailableReplicas, before.Status.ReadyReplicas, before.Status.UpdatedReplicas, before.Spec.Replicas); err != nil {
+		return fail("precheck", err.Error())
+	}
+	expected, err := expectedSpecHash(before.Spec.Template.Annotations, plan.RestartedAt, func() appsv1.DeploymentSpec {
+		e := *before.Spec.DeepCopy()
+		if plan.Operation == "scale-up" {
+			replicas := int32(plan.AfterReplicas)
+			e.Replicas = &replicas
+		} else {
+			e.Template.Annotations = map[string]string{}
+			for k, v := range before.Spec.Template.Annotations {
+				e.Template.Annotations[k] = v
+			}
+			e.Template.Annotations["kubectl.kubernetes.io/restartedAt"] = plan.RestartedAt
+		}
+		return e
+	})
+	if err != nil {
+		return fail("precheck", err.Error())
+	}
+	expectedHash := domain.Hash(expected)
+	beforeAnnotations := domain.Hash(withoutKey(before.Annotations, "deployment.kubernetes.io/revision"))
+	matches := func(after *appsv1.Deployment) bool {
+		return after != nil && after.Namespace == before.Namespace && after.Name == before.Name && after.UID == before.UID && after.DeletionTimestamp == nil &&
+			domain.Hash(after.Spec) == expectedHash && domain.Hash(after.Labels) == domain.Hash(before.Labels) &&
+			domain.Hash(withoutKey(after.Annotations, "deployment.kubernetes.io/revision")) == beforeAnnotations && domain.Hash(after.OwnerReferences) == domain.Hash(before.OwnerReferences)
+	}
+	simulated, patchErr := c.Executor.AppsV1().Deployments(policy.Namespace).Patch(ctx, plan.Target.Name, types.JSONPatchType, patch, dryRunOptions())
+	if patchErr != nil || !matches(simulated) {
 		return fail("dry-run", "server dry-run failed or returned an unexpected change")
 	}
 	result.DryRunPassed = true
-	currentPolicy, policyErr := reload()
-	if policyErr != nil || currentPolicy.Digest() != policy.Digest() || currentPolicy.Validate() != nil {
-		return fail("revalidation", "policy changed, disabled or unreadable")
-	}
-	if err = CheckEnvironment(ctx, c); err != nil {
+	if err := revalidate(ctx, c, policy, reload, envReplicas); err != nil {
 		return fail("revalidation", err.Error())
 	}
-	current, getErr := c.Verifier.AppsV1().Deployments(Namespace).Get(ctx, Deployment, metav1.GetOptions{})
+	current, getErr := c.Verifier.AppsV1().Deployments(policy.Namespace).Get(ctx, plan.Target.Name, metav1.GetOptions{})
 	if getErr != nil {
 		return fail("revalidation", "cannot re-read target")
 	}
-	if err = checkDeployment(current, policy, plan); err != nil {
-		return fail("revalidation", err.Error())
+	if string(current.UID) != plan.Target.UID || current.ResourceVersion != before.ResourceVersion || current.DeletionTimestamp != nil {
+		// current must still be byte-identical to the baseline we dry-ran
+		// against -- ResourceVersion is Kubernetes' own optimistic-
+		// concurrency token, so any drift at all (not just replicas)
+		// already shows up here and invalidates this dry-run result.
+		return fail("revalidation", "target changed; replan required")
 	}
 	if dryRunOnly {
 		result.Status = "dry-run-passed"
 		result.Stage = "complete"
-		return result, nil
+		return *result, nil
 	}
-	if err = VerifyApproval(plan, policy, approval, time.Now().UTC()); err != nil {
+	if err := VerifyApproval(plan, policy, approval, time.Now().UTC()); err != nil {
 		return fail("revalidation", err.Error())
 	}
 	result.Stage = "apply"
 	result.ApplyAttempted = true
-	if err = state.Audit(result, "before-apply"); err != nil {
+	if err := state.Audit(*result, "before-apply"); err != nil {
 		result.ApplyAttempted = false
 		return fail("audit", "cannot persist pre-apply audit; no live patch sent")
 	}
-	applied, patchErr := c.Executor.AppsV1().Deployments(Namespace).Patch(ctx, Deployment, types.JSONPatchType, patch, metav1.PatchOptions{FieldManager: "k8g-lab-executor"})
-	if patchErr != nil || !exactChange(applied, before, expected) {
+	applied, patchErr := c.Executor.AppsV1().Deployments(policy.Namespace).Patch(ctx, plan.Target.Name, types.JSONPatchType, patch, applyOptions())
+	if patchErr != nil || !matches(applied) {
 		result.Status = "apply-outcome-unknown"
 		return fail("apply", "write result uncertain; do not retry or roll back automatically")
 	}
@@ -246,38 +522,261 @@ func Execute(ctx context.Context, plan actionplan.Plan, policy Policy, approval 
 	result.Stage = "verification"
 	stable := 0
 	for attempts := 0; attempts < 60; attempts++ {
-		latest, policyErr := reload()
-		if policyErr != nil || latest.Digest() != policy.Digest() || latest.Validate() != nil {
-			return fail("verification", "policy disabled or changed after apply; no automatic recovery")
+		if err := checkPolicyStillValid(policy, reload); err != nil {
+			return fail("verification", err.Error())
 		}
-		observed, verifyErr := c.Verifier.AppsV1().Deployments(Namespace).Get(ctx, Deployment, metav1.GetOptions{})
+		observed, verifyErr := c.Verifier.AppsV1().Deployments(policy.Namespace).Get(ctx, plan.Target.Name, metav1.GetOptions{})
 		if verifyErr != nil {
 			return fail("verification", "independent read failed after apply")
 		}
-		if !exactChange(observed, before, expected) || observed.Generation != applied.Generation {
+		if !matches(observed) || observed.Generation != applied.Generation {
 			return fail("verification", "target changed externally during verification")
 		}
 		result.ObservedReplicas = observed.Status.Replicas
 		result.VerificationSamples++
 		result.AvailableReplicas = observed.Status.AvailableReplicas
-		if observed.Status.ObservedGeneration >= applied.Generation && observed.Status.Replicas == replicas && observed.Status.UpdatedReplicas == replicas && observed.Status.ReadyReplicas == replicas && observed.Status.AvailableReplicas == replicas && observed.DeletionTimestamp == nil {
+		want := observed.Spec.Replicas
+		if observed.Status.ObservedGeneration >= applied.Generation && want != nil && observed.Status.Replicas == *want && observed.Status.UpdatedReplicas == *want && observed.Status.ReadyReplicas == *want && observed.Status.AvailableReplicas == *want && observed.DeletionTimestamp == nil {
 			stable++
 			if stable >= 3 {
 				result.Verified = true
 				result.Status = "verified"
 				result.Stage = "complete"
-				return result, nil
+				return *result, nil
 			}
 		} else {
 			stable = 0
 		}
-		timer := time.NewTimer(500 * time.Millisecond)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return fail("verification", "verification deadline or cancellation; no automatic recovery")
-		case <-timer.C:
+		if err := waitTick(ctx); err != nil {
+			return fail("verification", err.Error())
 		}
 	}
-	return fail("verification", fmt.Sprintf("verification request budget exhausted after %d observations", 60))
+	return fail("verification", "verification request budget exhausted after 60 observations")
+}
+
+func runStatefulSet(ctx context.Context, plan actionplan.Plan, policy Policy, approval Approval, target Target, patch []byte, c Clients, reload func() (Policy, error), dryRunOnly bool, envReplicas int64, result *Result, fail failFunc, state *State) (Result, error) {
+	before, getErr := c.Verifier.AppsV1().StatefulSets(policy.Namespace).Get(ctx, plan.Target.Name, metav1.GetOptions{})
+	if getErr != nil {
+		return fail("precheck", "target read failed")
+	}
+	if err := SafeTemplate(before.Spec.Template); err != nil {
+		return fail("precheck", err.Error())
+	}
+	if string(before.UID) != plan.Target.UID || before.ResourceVersion != plan.Target.ResourceVersion || before.DeletionTimestamp != nil {
+		return fail("precheck", "target UID or version changed; replan required")
+	}
+	if plan.BeforeReplicas > 0 && (before.Spec.Replicas == nil || int64(*before.Spec.Replicas) != plan.BeforeReplicas) {
+		return fail("precheck", "target replicas changed; replan required")
+	}
+	if domain.Hash(before.Spec.Template) != target.TemplateDigest {
+		return fail("precheck", "target template changed; replan required")
+	}
+	if err := checkOwnershipAndGitOps(before.Labels, before.Annotations, before.OwnerReferences); err != nil {
+		return fail("precheck", err.Error())
+	}
+	if err := checkBaselineHealth(before.Status.ObservedGeneration, before.Generation, before.Status.AvailableReplicas, before.Status.ReadyReplicas, before.Status.UpdatedReplicas, before.Spec.Replicas); err != nil {
+		return fail("precheck", err.Error())
+	}
+	expected, err := expectedSpecHash(before.Spec.Template.Annotations, plan.RestartedAt, func() appsv1.StatefulSetSpec {
+		e := *before.Spec.DeepCopy()
+		if plan.Operation == "scale-up" {
+			replicas := int32(plan.AfterReplicas)
+			e.Replicas = &replicas
+		} else {
+			e.Template.Annotations = map[string]string{}
+			for k, v := range before.Spec.Template.Annotations {
+				e.Template.Annotations[k] = v
+			}
+			e.Template.Annotations["kubectl.kubernetes.io/restartedAt"] = plan.RestartedAt
+		}
+		return e
+	})
+	if err != nil {
+		return fail("precheck", err.Error())
+	}
+	expectedHash := domain.Hash(expected)
+	matches := func(after *appsv1.StatefulSet) bool {
+		return after != nil && after.Namespace == before.Namespace && after.Name == before.Name && after.UID == before.UID && after.DeletionTimestamp == nil &&
+			domain.Hash(after.Spec) == expectedHash && domain.Hash(after.Labels) == domain.Hash(before.Labels) &&
+			domain.Hash(after.Annotations) == domain.Hash(before.Annotations) && domain.Hash(after.OwnerReferences) == domain.Hash(before.OwnerReferences)
+	}
+	simulated, patchErr := c.Executor.AppsV1().StatefulSets(policy.Namespace).Patch(ctx, plan.Target.Name, types.JSONPatchType, patch, dryRunOptions())
+	if patchErr != nil || !matches(simulated) {
+		return fail("dry-run", "server dry-run failed or returned an unexpected change")
+	}
+	result.DryRunPassed = true
+	if err := revalidate(ctx, c, policy, reload, envReplicas); err != nil {
+		return fail("revalidation", err.Error())
+	}
+	current, getErr := c.Verifier.AppsV1().StatefulSets(policy.Namespace).Get(ctx, plan.Target.Name, metav1.GetOptions{})
+	if getErr != nil {
+		return fail("revalidation", "cannot re-read target")
+	}
+	if string(current.UID) != plan.Target.UID || current.ResourceVersion != before.ResourceVersion || current.DeletionTimestamp != nil {
+		return fail("revalidation", "target changed; replan required")
+	}
+	if dryRunOnly {
+		result.Status = "dry-run-passed"
+		result.Stage = "complete"
+		return *result, nil
+	}
+	if err := VerifyApproval(plan, policy, approval, time.Now().UTC()); err != nil {
+		return fail("revalidation", err.Error())
+	}
+	result.Stage = "apply"
+	result.ApplyAttempted = true
+	if err := state.Audit(*result, "before-apply"); err != nil {
+		result.ApplyAttempted = false
+		return fail("audit", "cannot persist pre-apply audit; no live patch sent")
+	}
+	applied, patchErr := c.Executor.AppsV1().StatefulSets(policy.Namespace).Patch(ctx, plan.Target.Name, types.JSONPatchType, patch, applyOptions())
+	if patchErr != nil || !matches(applied) {
+		result.Status = "apply-outcome-unknown"
+		return fail("apply", "write result uncertain; do not retry or roll back automatically")
+	}
+	result.Status = "verification-failed"
+	result.Stage = "verification"
+	stable := 0
+	for attempts := 0; attempts < 60; attempts++ {
+		if err := checkPolicyStillValid(policy, reload); err != nil {
+			return fail("verification", err.Error())
+		}
+		observed, verifyErr := c.Verifier.AppsV1().StatefulSets(policy.Namespace).Get(ctx, plan.Target.Name, metav1.GetOptions{})
+		if verifyErr != nil {
+			return fail("verification", "independent read failed after apply")
+		}
+		if !matches(observed) || observed.Generation != applied.Generation {
+			return fail("verification", "target changed externally during verification")
+		}
+		result.ObservedReplicas = observed.Status.Replicas
+		result.VerificationSamples++
+		result.AvailableReplicas = observed.Status.AvailableReplicas
+		want := observed.Spec.Replicas
+		if observed.Status.ObservedGeneration >= applied.Generation && want != nil && observed.Status.Replicas == *want && observed.Status.UpdatedReplicas == *want && observed.Status.ReadyReplicas == *want && observed.Status.AvailableReplicas == *want && observed.DeletionTimestamp == nil {
+			stable++
+			if stable >= 3 {
+				result.Verified = true
+				result.Status = "verified"
+				result.Stage = "complete"
+				return *result, nil
+			}
+		} else {
+			stable = 0
+		}
+		if err := waitTick(ctx); err != nil {
+			return fail("verification", err.Error())
+		}
+	}
+	return fail("verification", "verification request budget exhausted after 60 observations")
+}
+
+func runDaemonSet(ctx context.Context, plan actionplan.Plan, policy Policy, approval Approval, target Target, patch []byte, c Clients, reload func() (Policy, error), dryRunOnly bool, envReplicas int64, result *Result, fail failFunc, state *State) (Result, error) {
+	if plan.Operation != "restart" {
+		return fail("precheck", "only restart is supported for a DaemonSet")
+	}
+	before, getErr := c.Verifier.AppsV1().DaemonSets(policy.Namespace).Get(ctx, plan.Target.Name, metav1.GetOptions{})
+	if getErr != nil {
+		return fail("precheck", "target read failed")
+	}
+	if err := SafeTemplate(before.Spec.Template); err != nil {
+		return fail("precheck", err.Error())
+	}
+	if string(before.UID) != plan.Target.UID || before.ResourceVersion != plan.Target.ResourceVersion || before.DeletionTimestamp != nil {
+		return fail("precheck", "target UID or version changed; replan required")
+	}
+	if domain.Hash(before.Spec.Template) != target.TemplateDigest {
+		return fail("precheck", "target template changed; replan required")
+	}
+	if err := checkOwnershipAndGitOps(before.Labels, before.Annotations, before.OwnerReferences); err != nil {
+		return fail("precheck", err.Error())
+	}
+	if err := checkDaemonSetHealth(before.Status, before.Generation); err != nil {
+		return fail("precheck", err.Error())
+	}
+	expected, err := expectedSpecHash(before.Spec.Template.Annotations, plan.RestartedAt, func() appsv1.DaemonSetSpec {
+		e := *before.Spec.DeepCopy()
+		e.Template.Annotations = map[string]string{}
+		for k, v := range before.Spec.Template.Annotations {
+			e.Template.Annotations[k] = v
+		}
+		e.Template.Annotations["kubectl.kubernetes.io/restartedAt"] = plan.RestartedAt
+		return e
+	})
+	if err != nil {
+		return fail("precheck", err.Error())
+	}
+	expectedHash := domain.Hash(expected)
+	beforeAnnotations := domain.Hash(withoutKey(before.Annotations, "deprecated.daemonset.template.generation"))
+	matches := func(after *appsv1.DaemonSet) bool {
+		return after != nil && after.Namespace == before.Namespace && after.Name == before.Name && after.UID == before.UID && after.DeletionTimestamp == nil &&
+			domain.Hash(after.Spec) == expectedHash && domain.Hash(after.Labels) == domain.Hash(before.Labels) &&
+			domain.Hash(withoutKey(after.Annotations, "deprecated.daemonset.template.generation")) == beforeAnnotations && domain.Hash(after.OwnerReferences) == domain.Hash(before.OwnerReferences)
+	}
+	simulated, patchErr := c.Executor.AppsV1().DaemonSets(policy.Namespace).Patch(ctx, plan.Target.Name, types.JSONPatchType, patch, dryRunOptions())
+	if patchErr != nil || !matches(simulated) {
+		return fail("dry-run", "server dry-run failed or returned an unexpected change")
+	}
+	result.DryRunPassed = true
+	if err := revalidate(ctx, c, policy, reload, envReplicas); err != nil {
+		return fail("revalidation", err.Error())
+	}
+	current, getErr := c.Verifier.AppsV1().DaemonSets(policy.Namespace).Get(ctx, plan.Target.Name, metav1.GetOptions{})
+	if getErr != nil {
+		return fail("revalidation", "cannot re-read target")
+	}
+	if string(current.UID) != plan.Target.UID || current.ResourceVersion != before.ResourceVersion || current.DeletionTimestamp != nil {
+		return fail("revalidation", "target changed; replan required")
+	}
+	if dryRunOnly {
+		result.Status = "dry-run-passed"
+		result.Stage = "complete"
+		return *result, nil
+	}
+	if err := VerifyApproval(plan, policy, approval, time.Now().UTC()); err != nil {
+		return fail("revalidation", err.Error())
+	}
+	result.Stage = "apply"
+	result.ApplyAttempted = true
+	if err := state.Audit(*result, "before-apply"); err != nil {
+		result.ApplyAttempted = false
+		return fail("audit", "cannot persist pre-apply audit; no live patch sent")
+	}
+	applied, patchErr := c.Executor.AppsV1().DaemonSets(policy.Namespace).Patch(ctx, plan.Target.Name, types.JSONPatchType, patch, applyOptions())
+	if patchErr != nil || !matches(applied) {
+		result.Status = "apply-outcome-unknown"
+		return fail("apply", "write result uncertain; do not retry or roll back automatically")
+	}
+	result.Status = "verification-failed"
+	result.Stage = "verification"
+	stable := 0
+	for attempts := 0; attempts < 60; attempts++ {
+		if err := checkPolicyStillValid(policy, reload); err != nil {
+			return fail("verification", err.Error())
+		}
+		observed, verifyErr := c.Verifier.AppsV1().DaemonSets(policy.Namespace).Get(ctx, plan.Target.Name, metav1.GetOptions{})
+		if verifyErr != nil {
+			return fail("verification", "independent read failed after apply")
+		}
+		if !matches(observed) || observed.Generation != applied.Generation {
+			return fail("verification", "target changed externally during verification")
+		}
+		result.ObservedReplicas = observed.Status.DesiredNumberScheduled
+		result.VerificationSamples++
+		result.AvailableReplicas = observed.Status.NumberAvailable
+		if observed.Status.ObservedGeneration >= applied.Generation && observed.Status.UpdatedNumberScheduled == observed.Status.DesiredNumberScheduled && observed.Status.NumberReady == observed.Status.DesiredNumberScheduled && observed.Status.NumberAvailable == observed.Status.DesiredNumberScheduled && observed.DeletionTimestamp == nil {
+			stable++
+			if stable >= 3 {
+				result.Verified = true
+				result.Status = "verified"
+				result.Stage = "complete"
+				return *result, nil
+			}
+		} else {
+			stable = 0
+		}
+		if err := waitTick(ctx); err != nil {
+			return fail("verification", err.Error())
+		}
+	}
+	return fail("verification", "verification request budget exhausted after 60 observations")
 }

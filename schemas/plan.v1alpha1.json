@@ -12,8 +12,6 @@
     "target",
     "baseline",
     "sourceBundleDigest",
-    "beforeReplicas",
-    "afterReplicas",
     "patch",
     "risk",
     "dryRun",
@@ -29,10 +27,10 @@
       "pattern": "^[a-f0-9]{64}$"
     },
     "operation": {
-      "const": "deployment.scale-up"
+      "enum": ["scale-up", "restart"]
     },
     "policyVersion": {
-      "const": "draft-scale-up-v1"
+      "const": "draft-v2"
     },
     "createdAt": {
       "type": "string",
@@ -62,98 +60,32 @@
       "minimum": 2,
       "maximum": 10
     },
+    "restartedAt": {
+      "type": "string",
+      "format": "date-time"
+    },
     "patch": {
       "type": "array",
-      "prefixItems": [
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "op",
-            "path",
-            "value"
-          ],
-          "properties": {
-            "op": {
-              "const": "test"
-            },
-            "path": {
-              "const": "/metadata/uid"
-            },
-            "value": {
-              "type": "string",
-              "minLength": 1
-            }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "op",
-            "path",
-            "value"
-          ],
-          "properties": {
-            "op": {
-              "const": "test"
-            },
-            "path": {
-              "const": "/metadata/resourceVersion"
-            },
-            "value": {
-              "type": "string",
-              "minLength": 1
-            }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "op",
-            "path",
-            "value"
-          ],
-          "properties": {
-            "op": {
-              "const": "test"
-            },
-            "path": {
-              "const": "/spec/replicas"
-            },
-            "value": {
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 9
-            }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "op",
-            "path",
-            "value"
-          ],
-          "properties": {
-            "op": {
-              "const": "replace"
-            },
-            "path": {
-              "const": "/spec/replicas"
-            },
-            "value": {
-              "type": "integer",
-              "minimum": 2,
-              "maximum": 10
-            }
-          }
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "op",
+          "path",
+          "value"
+        ],
+        "properties": {
+          "op": {
+            "enum": ["test", "replace", "add"]
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "value": true
         }
-      ],
-      "items": false,
-      "minItems": 4,
+      },
+      "minItems": 3,
       "maxItems": 4
     },
     "risk": {
@@ -180,6 +112,91 @@
       "type": "boolean"
     }
   },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "operation": { "const": "scale-up" } }
+      },
+      "then": {
+        "required": ["beforeReplicas", "afterReplicas"],
+        "properties": {
+          "patch": {
+            "prefixItems": [
+              {
+                "properties": {
+                  "op": { "const": "test" },
+                  "path": { "const": "/metadata/uid" },
+                  "value": { "type": "string", "minLength": 1 }
+                }
+              },
+              {
+                "properties": {
+                  "op": { "const": "test" },
+                  "path": { "const": "/metadata/resourceVersion" },
+                  "value": { "type": "string", "minLength": 1 }
+                }
+              },
+              {
+                "properties": {
+                  "op": { "const": "test" },
+                  "path": { "const": "/spec/replicas" },
+                  "value": { "type": "integer", "minimum": 1, "maximum": 9 }
+                }
+              },
+              {
+                "properties": {
+                  "op": { "const": "replace" },
+                  "path": { "const": "/spec/replicas" },
+                  "value": { "type": "integer", "minimum": 2, "maximum": 10 }
+                }
+              }
+            ],
+            "items": false,
+            "minItems": 4,
+            "maxItems": 4
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "operation": { "const": "restart" } }
+      },
+      "then": {
+        "required": ["restartedAt"],
+        "properties": {
+          "patch": {
+            "prefixItems": [
+              {
+                "properties": {
+                  "op": { "const": "test" },
+                  "path": { "const": "/metadata/uid" },
+                  "value": { "type": "string", "minLength": 1 }
+                }
+              },
+              {
+                "properties": {
+                  "op": { "const": "test" },
+                  "path": { "const": "/metadata/resourceVersion" },
+                  "value": { "type": "string", "minLength": 1 }
+                }
+              },
+              {
+                "properties": {
+                  "op": { "const": "add" },
+                  "path": { "const": "/spec/template/metadata/annotations/kubectl.kubernetes.io~1restartedAt" },
+                  "value": { "type": "string", "format": "date-time" }
+                }
+              }
+            ],
+            "items": false,
+            "minItems": 3,
+            "maxItems": 3
+          }
+        }
+      }
+    }
+  ],
   "$defs": {
     "ResourceRef": {
       "type": "object",

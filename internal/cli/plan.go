@@ -15,14 +15,33 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
+// canonicalKind maps the lowercase kind/name positional argument style this
+// project uses everywhere else (e.g. "k8g diagnose deployment/checkout") to
+// the exact capitalized Kind string actionplan.Build/BuildRestart requires
+// (domain.ResourceRef.Kind is always populated with standard Kubernetes Kind
+// casing, and actionplan.findTarget matches it exactly).
+var canonicalKind = map[string]string{"deployment": "Deployment", "statefulset": "StatefulSet", "daemonset": "DaemonSet"}
+
+func parseKindName(arg string) (kind, name string, err error) {
+	parts := strings.Split(arg, "/")
+	if len(parts) != 2 || parts[1] == "" {
+		return "", "", fmt.Errorf("use kind/name")
+	}
+	kind, ok := canonicalKind[strings.ToLower(parts[0])]
+	if !ok {
+		return "", "", fmt.Errorf("unsupported kind %q: use deployment, statefulset or daemonset", parts[0])
+	}
+	return kind, parts[1], nil
+}
+
 func planCommand(out io.Writer, output *string, collect func(context.Context) (domain.Bundle, error)) *cobra.Command {
 	cmd := &cobra.Command{Use: "plan", Short: "Create and inspect typed review drafts; never applies changes"}
 	var file, export string
 	var replicas int64
-	scale := &cobra.Command{Use: "scale deployment/name", Short: "Draft a bounded +1 replica change for human review", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		parts := strings.Split(args[0], "/")
-		if len(parts) != 2 || parts[0] != "deployment" || parts[1] == "" || !cmd.Flags().Changed("replicas") {
-			return fail(2, "use deployment/name and explicit --replicas")
+	scale := &cobra.Command{Use: "scale kind/name", Short: "Draft a bounded +1 replica change for human review", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		kind, name, perr := parseKindName(args[0])
+		if perr != nil || !cmd.Flags().Changed("replicas") {
+			return fail(2, "use kind/name and explicit --replicas")
 		}
 		var b domain.Bundle
 		var err error
@@ -34,7 +53,7 @@ func planCommand(out io.Writer, output *string, collect func(context.Context) (d
 		if err != nil {
 			return fail(1, "cannot obtain source evidence: "+err.Error())
 		}
-		p, err := actionplan.Build(b, parts[1], replicas, time.Now().UTC())
+		p, err := actionplan.Build(b, kind, name, replicas, time.Now().UTC())
 		if err != nil {
 			return fail(3, "cannot draft plan: "+err.Error())
 		}
@@ -48,6 +67,35 @@ func planCommand(out io.Writer, output *string, collect func(context.Context) (d
 	scale.Flags().StringVar(&file, "file", "", "Fresh source evidence bundle; otherwise collect read-only")
 	scale.Flags().StringVar(&export, "export", "", "Write draft to a new private JSON file")
 	scale.Flags().Int64Var(&replicas, "replicas", 0, "Desired replicas; only current +1, up to 10")
+	var restartFile, restartExport string
+	restart := &cobra.Command{Use: "restart kind/name", Short: "Draft a rolling-restart annotation bump for human review", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		kind, name, perr := parseKindName(args[0])
+		if perr != nil {
+			return fail(2, perr.Error())
+		}
+		var b domain.Bundle
+		var err error
+		if restartFile != "" {
+			b, err = evidence.Load(restartFile)
+		} else {
+			b, err = collect(cmd.Context())
+		}
+		if err != nil {
+			return fail(1, "cannot obtain source evidence: "+err.Error())
+		}
+		p, err := actionplan.BuildRestart(b, kind, name, time.Now().UTC())
+		if err != nil {
+			return fail(3, "cannot draft plan: "+err.Error())
+		}
+		if restartExport != "" {
+			if err := actionplan.Save(restartExport, p, time.Now().UTC()); err != nil {
+				return fail(1, "cannot export plan: "+err.Error())
+			}
+		}
+		return renderPlan(out, p, *output)
+	}}
+	restart.Flags().StringVar(&restartFile, "file", "", "Fresh source evidence bundle; otherwise collect read-only")
+	restart.Flags().StringVar(&restartExport, "export", "", "Write draft to a new private JSON file")
 	var validateFile string
 	validate := &cobra.Command{Use: "validate", Short: "Validate draft integrity, constraints and expiry; does not approve", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if validateFile == "" {
@@ -60,7 +108,7 @@ func planCommand(out io.Writer, output *string, collect func(context.Context) (d
 		return renderPlan(out, p, *output)
 	}}
 	validate.Flags().StringVar(&validateFile, "file", "", "Draft plan JSON file")
-	cmd.AddCommand(scale, validate, gitopsPRCommand(out, output, collect))
+	cmd.AddCommand(scale, restart, validate, gitopsPRCommand(out, output, collect))
 	return cmd
 }
 
@@ -86,6 +134,10 @@ func renderPlan(out io.Writer, p actionplan.Plan, format string) error {
 	// deny it outright (see internal/actionplan/plan.go) rather than just
 	// warning, so p.GitOpsManaged is always false for any Plan this
 	// renderer is ever actually called with.
-	_, err := fmt.Fprintf(out, "Draft %s\nTarget: %s/%s/%s UID=%s resourceVersion=%s\nReplicas: %d -> %d\nExpires: %s\nExecution: not-authorized | server dry-run: not-performed\nRequired checks: %v\n", p.ID, evidence.Safe(p.Target.Kind), evidence.Safe(p.Target.Namespace), evidence.Safe(p.Target.Name), evidence.Safe(p.Target.UID), evidence.Safe(p.Target.ResourceVersion), p.BeforeReplicas, p.AfterReplicas, p.ExpiresAt.Format(time.RFC3339), p.RequiredChecks)
+	effect := fmt.Sprintf("Replicas: %d -> %d", p.BeforeReplicas, p.AfterReplicas)
+	if p.Operation == "restart" {
+		effect = "Restart annotation: " + p.RestartedAt
+	}
+	_, err := fmt.Fprintf(out, "Draft %s (%s)\nTarget: %s/%s/%s UID=%s resourceVersion=%s\n%s\nExpires: %s\nExecution: not-authorized | server dry-run: not-performed\nRequired checks: %v\n", p.ID, p.Operation, evidence.Safe(p.Target.Kind), evidence.Safe(p.Target.Namespace), evidence.Safe(p.Target.Name), evidence.Safe(p.Target.UID), evidence.Safe(p.Target.ResourceVersion), effect, p.ExpiresAt.Format(time.RFC3339), p.RequiredChecks)
 	return err
 }

@@ -30,6 +30,14 @@ rules:
     resources: [deployments]
     resourceNames: [scale-demo]
     verbs: [patch]
+  - apiGroups: [apps]
+    resources: [statefulsets]
+    resourceNames: [scale-demo-sts]
+    verbs: [patch]
+  - apiGroups: [apps]
+    resources: [daemonsets]
+    resourceNames: [restart-demo-ds]
+    verbs: [patch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -152,6 +160,82 @@ spec:
         # of namespace-wide mesh auto-injection (Istio/Linkerd/Kuma) so a
         # cluster that injects by default doesn't silently break remediation
         # by adding a sidecar here.
+        sidecar.istio.io/inject: "false"
+        linkerd.io/inject: disabled
+        kuma.io/sidecar-injection: disabled
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsUser: 10000
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: app
+          image: busybox:1.37.0
+          command: [sleep, "86400"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests: {cpu: 10m, memory: 8Mi}
+            limits: {cpu: 100m, memory: 32Mi}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: scale-demo-sts
+  namespace: k8g-action-lab
+  labels:
+    k8g.io/action-lab: "true"
+spec:
+  serviceName: scale-demo-sts
+  replicas: 1
+  selector:
+    matchLabels: {app: scale-demo-sts}
+  template:
+    metadata:
+      labels: {app: scale-demo-sts}
+      annotations:
+        sidecar.istio.io/inject: "false"
+        linkerd.io/inject: disabled
+        kuma.io/sidecar-injection: disabled
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsUser: 10000
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: app
+          image: busybox:1.37.0
+          command: [sleep, "86400"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests: {cpu: 10m, memory: 8Mi}
+            limits: {cpu: 100m, memory: 32Mi}
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: restart-demo-ds
+  namespace: k8g-action-lab
+  labels:
+    k8g.io/action-lab: "true"
+spec:
+  selector:
+    matchLabels: {app: restart-demo-ds}
+  template:
+    metadata:
+      labels: {app: restart-demo-ds}
+      annotations:
         sidecar.istio.io/inject: "false"
         linkerd.io/inject: disabled
         kuma.io/sidecar-injection: disabled

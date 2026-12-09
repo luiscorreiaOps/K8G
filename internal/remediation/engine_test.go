@@ -40,7 +40,7 @@ func deploymentFixture(t *testing.T) *appsv1.Deployment {
 	d.ResourceVersion = "1"
 	d.Generation = 1
 	d.Status = appsv1.DeploymentStatus{ObservedGeneration: 1, Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1}
-	if err := SafeTemplate(d); err != nil {
+	if err := SafeTemplate(d.Spec.Template); err != nil {
 		t.Fatal(err)
 	}
 	return d
@@ -56,7 +56,7 @@ func TestExecutionStateMachine(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			p, key, state := authority(t)
 			d := deploymentFixture(t)
-			p.TemplateDigest = domain.Hash(d.Spec.Template)
+			p.Targets[0].TemplateDigest = domain.Hash(d.Spec.Template)
 			plan := draft(t, p)
 			approval, err := Sign(plan, p, key, plan.ID, time.Now().UTC())
 			if err != nil {
@@ -70,8 +70,8 @@ func TestExecutionStateMachine(t *testing.T) {
 			case "unhealthy":
 				d.Status.AvailableReplicas = 0
 			}
-			objects := []runtime.Object{d, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: Namespace, Labels: map[string]string{"k8g.io/action-lab": "true", "pod-security.kubernetes.io/enforce": "restricted"}}}, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "k8g-lab-control-plane", Labels: map[string]string{"kubernetes.io/hostname": "k8g-lab-control-plane"}}}}
-			meta := metav1.ObjectMeta{Name: "deny", Namespace: Namespace}
+			objects := []runtime.Object{d, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: testNamespace, Labels: map[string]string{"k8g.io/action-lab": "true", "pod-security.kubernetes.io/enforce": "restricted"}}}, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "k8g-lab-control-plane", Labels: map[string]string{"kubernetes.io/hostname": "k8g-lab-control-plane"}}}}
+			meta := metav1.ObjectMeta{Name: "deny", Namespace: testNamespace}
 			switch mode {
 			case "pdb":
 				objects = append(objects, &policyv1.PodDisruptionBudget{ObjectMeta: meta})
@@ -84,12 +84,12 @@ func TestExecutionStateMachine(t *testing.T) {
 			}
 			verifier := fake.NewSimpleClientset(objects...)
 			executor := fake.NewSimpleClientset()
-			actor := Executor
+			actor := executorIdentity(testNamespace)
 			if mode == "wrong-identity" {
 				actor = "system:admin"
 			}
 			identity(executor, actor)
-			identity(verifier, Verifier)
+			identity(verifier, verifierIdentity(testNamespace))
 			if mode == "denied-list" {
 				verifier.PrependReactor("list", "resourcequotas", func(ktesting.Action) (bool, runtime.Object, error) { return true, nil, errors.New("forbidden") })
 			}
@@ -120,7 +120,7 @@ func TestExecutionStateMachine(t *testing.T) {
 				if mode == "verify-timeout" {
 					stored.Status.AvailableReplicas = 1
 				}
-				if err := verifier.Tracker().Update(appsv1.SchemeGroupVersion.WithResource("deployments"), stored, Namespace); err != nil {
+				if err := verifier.Tracker().Update(appsv1.SchemeGroupVersion.WithResource("deployments"), stored, testNamespace); err != nil {
 					t.Fatal(err)
 				}
 				if mode == "apply-unknown" {
@@ -178,35 +178,33 @@ func TestExecutionStateMachine(t *testing.T) {
 }
 
 func TestUnsafeFixtureRejected(t *testing.T) {
-	for _, mode := range []string{"command", "env", "mount", "privileged", "token", "host", "resources", "hook", "user", "capability"} {
+	// "command"/"env"/"resources"/"hook" are deliberately NOT in this list:
+	// those were only unsafe under the earlier single-fixture exact-match
+	// SafeTemplate; under the generalized, operator-configurable safety
+	// PROPERTIES this function now enforces, an arbitrary command, env,
+	// resource request/limit or lifecycle hook is legitimate and must stay
+	// allowed (see engine.go's SafeTemplate doc comment).
+	for _, mode := range []string{"mount", "privileged", "token", "host", "user", "capability"} {
 		t.Run(mode, func(t *testing.T) {
 			d := deploymentFixture(t)
 			c := &d.Spec.Template.Spec.Containers[0]
 			yes := true
 			switch mode {
-			case "command":
-				c.Command = []string{"sh", "-c", "anything"}
-			case "env":
-				c.Env = []corev1.EnvVar{{Name: "X", Value: "Y"}}
 			case "mount":
-				d.Spec.Template.Spec.Volumes = []corev1.Volume{{Name: "host"}}
+				d.Spec.Template.Spec.Volumes = []corev1.Volume{{Name: "host", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/"}}}}
 			case "privileged":
 				c.SecurityContext.Privileged = &yes
 			case "token":
 				d.Spec.Template.Spec.AutomountServiceAccountToken = &yes
 			case "host":
 				d.Spec.Template.Spec.HostNetwork = true
-			case "resources":
-				c.Resources.Limits = nil
-			case "hook":
-				c.Lifecycle = &corev1.Lifecycle{}
 			case "user":
 				zero := int64(0)
 				c.SecurityContext.RunAsUser = &zero
 			case "capability":
 				c.SecurityContext.Capabilities.Add = []corev1.Capability{"SYS_ADMIN"}
 			}
-			if SafeTemplate(d) == nil {
+			if SafeTemplate(d.Spec.Template) == nil {
 				t.Fatal("unsafe fixture accepted")
 			}
 		})

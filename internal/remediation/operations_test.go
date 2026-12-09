@@ -79,7 +79,7 @@ func TestStatusReportsConsumedApprovalsAndLocks(t *testing.T) {
 	if err = s.Consume(approval); err != nil {
 		t.Fatal(err)
 	}
-	release, err := s.Lock(p.Cluster)
+	release, err := s.Lock(p.Cluster, "Deployment", p.Namespace, p.Targets[0].Name)
 	if err != nil {
 		t.Fatal(err)
 	}

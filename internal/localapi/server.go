@@ -304,7 +304,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		report.Investigation = &investigation
 	case "/v1/plan":
-		plan, err := actionplan.Build(b, strings.Split(target, "/")[1], replicas, time.Now().UTC())
+		plan, err := actionplan.Build(b, "Deployment", strings.Split(target, "/")[1], replicas, time.Now().UTC())
 		if err != nil {
 			respond(w, 422, map[string]string{"error": "plan rejected by freshness, scope or draft policy"})
 			return

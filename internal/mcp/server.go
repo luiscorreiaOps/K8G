@@ -220,7 +220,7 @@ func CallTool(ctx context.Context, o Options, name string, arguments json.RawMes
 		if err != nil {
 			return errResult("collection failed")
 		}
-		plan, err := actionplan.Build(b, parts[1], request.Replicas, time.Now().UTC())
+		plan, err := actionplan.Build(b, "Deployment", parts[1], request.Replicas, time.Now().UTC())
 		if err != nil {
 			return errResult("plan rejected by freshness, scope or draft policy")
 		}

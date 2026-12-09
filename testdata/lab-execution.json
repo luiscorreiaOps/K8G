@@ -4,7 +4,7 @@
   "approverKeyID": "ef0d14af175f882aaeedff7ca7f83a968440966fcd4ceed7417dc92c42b94b23",
   "approvalNonce": "d4613d4ad1d6fd79ed227a1ce04837bc",
   "verificationSamples": 3,
-  "version": "k8g-lab-execution-v1",
+  "version": "k8g-lab-execution-v2",
   "attemptID": "cccccccccccccccccccccccccccccccc",
   "planID": "0248219cfb30b742e3526273b9eaf420f8d95c398627d93238a19b3bcc5e9c6e",
   "policyDigest": "f0158c4838d0d85e365d394e44db57299ca5524cfc00cbbfdb6ddde91a73264c",

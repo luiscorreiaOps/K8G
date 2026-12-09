@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/actionplan"
@@ -13,37 +15,105 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/remediation"
 	"github.com/spf13/cobra"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+// parseTarget fetches and validates the live state of one --target entry,
+// formatted as "Kind/Name:op1,op2" or, for a target that allows "scale",
+// "Kind/Name:op1,op2:min:max". Each target is read through its own
+// narrowly-scoped Connect (the same transport guard the real executor/
+// verifier later run under), never a broader one.
+func parseTarget(ctx context.Context, raw, namespace, executorPath, verifierPath string) (remediation.Target, error) {
+	fields := strings.Split(raw, ":")
+	if len(fields) != 2 && len(fields) != 4 {
+		return remediation.Target{}, fmt.Errorf("invalid --target %q: expected Kind/Name:operations[:min:max]", raw)
+	}
+	kindName := strings.SplitN(fields[0], "/", 2)
+	if len(kindName) != 2 {
+		return remediation.Target{}, fmt.Errorf("invalid --target %q: expected Kind/Name", raw)
+	}
+	kind, name := kindName[0], kindName[1]
+	t := remediation.Target{Kind: kind, Name: name, Operations: strings.Split(fields[1], ",")}
+	if len(fields) == 4 {
+		min, merr := strconv.ParseInt(fields[2], 10, 64)
+		max, xerr := strconv.ParseInt(fields[3], 10, 64)
+		if merr != nil || xerr != nil {
+			return remediation.Target{}, fmt.Errorf("invalid --target %q: min/max must be integers", raw)
+		}
+		t.MinReplicas, t.MaxReplicas = min, max
+	}
+	c, err := remediation.Connect(executorPath, verifierPath, remediation.TargetScope{Namespace: namespace, Kind: kind, Name: name})
+	if err != nil {
+		return remediation.Target{}, err
+	}
+	if err = c.VerifyIdentities(ctx, namespace); err != nil {
+		return remediation.Target{}, err
+	}
+	var template corev1.PodTemplateSpec
+	var labels map[string]string
+	switch kind {
+	case "Deployment":
+		d, gerr := c.Verifier.AppsV1().Deployments(namespace).Get(ctx, name, metav1.GetOptions{})
+		if gerr != nil {
+			return remediation.Target{}, gerr
+		}
+		template, labels = d.Spec.Template, d.Labels
+	case "StatefulSet":
+		s, gerr := c.Verifier.AppsV1().StatefulSets(namespace).Get(ctx, name, metav1.GetOptions{})
+		if gerr != nil {
+			return remediation.Target{}, gerr
+		}
+		template, labels = s.Spec.Template, s.Labels
+	case "DaemonSet":
+		d, gerr := c.Verifier.AppsV1().DaemonSets(namespace).Get(ctx, name, metav1.GetOptions{})
+		if gerr != nil {
+			return remediation.Target{}, gerr
+		}
+		template, labels = d.Spec.Template, d.Labels
+	default:
+		return remediation.Target{}, fmt.Errorf("unsupported --target kind %q", kind)
+	}
+	if labels["k8g.io/action-lab"] != "true" {
+		return remediation.Target{}, fmt.Errorf("target %s/%s is not opted into the lab", kind, name)
+	}
+	if err = remediation.SafeTemplate(template); err != nil {
+		return remediation.Target{}, fmt.Errorf("%s/%s: %w", kind, name, err)
+	}
+	t.TemplateDigest = domain.Hash(template)
+	return t, nil
+}
+
 func remediateCommand(out io.Writer, output *string) *cobra.Command {
-	root := &cobra.Command{Use: "lab-remediate", Short: "Explicit signed execution for the disposable k8g-action-lab fixture only"}
-	var directory, initExecutor, initVerifier string
+	root := &cobra.Command{Use: "lab-remediate", Short: "Explicit signed execution for an operator-allowlisted set of disposable lab targets only"}
+	var directory, initExecutor, initVerifier, namespace string
 	var enable bool
+	var targetFlags []string
 	init := &cobra.Command{Use: "init", Short: "Create NEW private lab approval authority and persistent state", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
-		if !enable || directory == "" || initExecutor == "" || initVerifier == "" {
-			return fail(2, "init requires --enable-lab, --directory and separate executor/verifier kubeconfigs")
+		if !enable || directory == "" || initExecutor == "" || initVerifier == "" || namespace == "" || len(targetFlags) == 0 {
+			return fail(2, "init requires --enable-lab, --directory, --namespace, separate executor/verifier kubeconfigs and at least one --target")
 		}
 		ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Second)
 		defer cancel()
-		c, err := remediation.Connect(initExecutor, initVerifier, nil)
+		envClients, err := remediation.Connect(initExecutor, initVerifier, remediation.TargetScope{Namespace: namespace})
 		if err != nil {
 			return fail(3, err.Error())
 		}
-		if err = c.VerifyIdentities(ctx); err != nil {
+		if err = envClients.VerifyIdentities(ctx, namespace); err != nil {
 			return fail(3, err.Error())
 		}
-		if err = remediation.CheckEnvironment(ctx, c); err != nil {
+		if err = remediation.CheckEnvironment(ctx, envClients, namespace, 0, "", ""); err != nil {
 			return fail(3, err.Error())
 		}
-		target, err := c.Verifier.AppsV1().Deployments(remediation.Namespace).Get(ctx, remediation.Deployment, metav1.GetOptions{})
-		if err != nil || target.Labels["k8g.io/action-lab"] != "true" {
-			return fail(3, "opted-in lab target unavailable")
+		targets := make([]remediation.Target, 0, len(targetFlags))
+		for _, raw := range targetFlags {
+			t, terr := parseTarget(ctx, raw, namespace, initExecutor, initVerifier)
+			if terr != nil {
+				return fail(3, terr.Error())
+			}
+			targets = append(targets, t)
 		}
-		if err = remediation.SafeTemplate(target); err != nil {
-			return fail(3, err.Error())
-		}
-		_, err = remediation.Initialize(directory, c.Cluster, domain.Hash(target.Spec.Template))
+		_, err = remediation.Initialize(directory, envClients.Cluster, namespace, targets)
 		if err != nil {
 			return fail(1, "cannot initialize new lab authority: "+err.Error())
 		}
@@ -52,6 +122,8 @@ func remediateCommand(out io.Writer, output *string) *cobra.Command {
 	init.Flags().StringVar(&directory, "directory", "", "New authority directory (0700), never reused or overwritten")
 	init.Flags().StringVar(&initExecutor, "executor-kubeconfig", "", "Explicit isolated executor ServiceAccount kubeconfig")
 	init.Flags().StringVar(&initVerifier, "verifier-kubeconfig", "", "Explicit read-only verifier ServiceAccount kubeconfig")
+	init.Flags().StringVar(&namespace, "namespace", "", "The single disposable lab namespace every target lives in")
+	init.Flags().StringArrayVar(&targetFlags, "target", nil, `Repeatable: "Kind/Name:op1,op2" or, when "scale" is allowed, "Kind/Name:op1,op2:min:max"`)
 	init.Flags().BoolVar(&enable, "enable-lab", false, "Explicitly enable only the dedicated disposable-lab policy")
 	var planFile, policyFile, keyFile, confirm, approvalOut string
 	approve := &cobra.Command{Use: "approve", Short: "Sign exact plan and policy with the trusted local approval key", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
@@ -117,7 +189,11 @@ func remediateCommand(out io.Writer, output *string) *cobra.Command {
 					return fail(3, err.Error())
 				}
 			}
-			clients, err := remediation.Connect(executorPath, verifierPath, &plan)
+			scope, err := remediation.ScopeForPlan(plan)
+			if err != nil {
+				return fail(3, err.Error())
+			}
+			clients, err := remediation.Connect(executorPath, verifierPath, scope)
 			if err != nil {
 				return fail(3, err.Error())
 			}

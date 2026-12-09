@@ -23,7 +23,7 @@
   ],
   "properties": {
     "version": {
-      "const": "k8g-lab-execution-v1"
+      "const": "k8g-lab-execution-v2"
     },
     "attemptID": {
       "type": "string",
@@ -59,10 +59,12 @@
       "format": "date-time"
     },
     "executor": {
-      "const": "system:serviceaccount:k8g-action-lab:executor"
+      "type": "string",
+      "pattern": "^system:serviceaccount:[a-z0-9]([-a-z0-9]*[a-z0-9])?:executor$"
     },
     "verifier": {
-      "const": "system:serviceaccount:k8g-action-lab:verifier"
+      "type": "string",
+      "pattern": "^system:serviceaccount:[a-z0-9]([-a-z0-9]*[a-z0-9])?:verifier$"
     },
     "dryRunPassed": {
       "type": "boolean"

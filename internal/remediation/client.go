@@ -17,13 +17,48 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 )
 
-const deploymentPath = "/apis/apps/v1/namespaces/" + Namespace + "/deployments/" + Deployment
 const identityPath = "/apis/authentication.k8s.io/v1/selfsubjectreviews"
+
+// executorIdentity/verifierIdentity are the required, isolated
+// ServiceAccount identities within a Policy's own Namespace -- the
+// account names themselves ("executor"/"verifier") stay fixed by
+// convention regardless of which namespace a given policy uses.
+func executorIdentity(namespace string) string {
+	return "system:serviceaccount:" + namespace + ":executor"
+}
+func verifierIdentity(namespace string) string {
+	return "system:serviceaccount:" + namespace + ":verifier"
+}
+
+// TargetScope is what ONE Connect call's transport guard is allowed to
+// touch -- every field here is a real, independent restriction, not just
+// documentation: see guard.RoundTrip. Namespace is always required.
+// Kind/Name are both empty for an env-check-only or template-digest-only
+// connection (no live PATCH is possible without them); Patch is nil
+// unless this connection is for an actual plan execution/dry-run.
+type TargetScope struct {
+	Namespace string
+	Kind      string
+	Name      string
+	Patch     []byte
+}
+
+func (s TargetScope) resourcePath() string {
+	if s.Kind == "" || s.Name == "" {
+		return ""
+	}
+	resource := resourceNames[s.Kind]
+	if resource == "" {
+		return ""
+	}
+	return "/apis/apps/v1/namespaces/" + s.Namespace + "/" + resource + "/" + s.Name
+}
 
 type Clients struct {
 	Executor kubernetes.Interface
@@ -34,7 +69,7 @@ type guard struct {
 	next                    http.RoundTripper
 	host                    string
 	executor                bool
-	patch                   []byte
+	scope                   TargetScope
 	calls                   atomic.Int32
 	identity, dryrun, apply atomic.Bool
 }
@@ -70,11 +105,12 @@ func (g *guard) RoundTrip(r *http.Request) (*http.Response, error) {
 			return deny()
 		}
 	}
+	resourcePath := g.scope.resourcePath()
 	allowed := false
 	if r.Method == http.MethodPost && r.URL.Path == identityPath && len(q) == 0 && !g.identity.Swap(true) {
 		allowed = true
 	}
-	if g.executor && r.Method == http.MethodPatch && r.URL.Path == deploymentPath && len(g.patch) > 0 {
+	if g.executor && resourcePath != "" && r.Method == http.MethodPatch && r.URL.Path == resourcePath && len(g.scope.Patch) > 0 {
 		if q.Get("fieldManager") != "k8g-lab-executor" || len(q["fieldManager"]) != 1 || r.Header.Get("Content-Type") != "application/json-patch+json" {
 			return deny()
 		}
@@ -88,16 +124,23 @@ func (g *guard) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 		raw, err := io.ReadAll(io.LimitReader(r.Body, 65537))
 		r.Body.Close()
-		if err != nil || !bytes.Equal(raw, g.patch) {
+		if err != nil || !bytes.Equal(raw, g.scope.Patch) {
 			return deny()
 		}
 		r.Body = io.NopCloser(bytes.NewReader(raw))
 	}
 	if !g.executor && r.Method == http.MethodGet {
+		ns := g.scope.Namespace
 		switch r.URL.Path {
-		case deploymentPath, "/api/v1/namespaces/" + Namespace, "/api/v1/nodes/k8g-lab-control-plane":
+		case resourcePath, "/api/v1/namespaces/" + ns, "/api/v1/nodes/k8g-lab-control-plane":
+			// resourcePath == "" (an env-check-only/template-digest-only
+			// connection with no specific Kind/Name in scope) never
+			// matches a real request path (a Go switch case value of ""
+			// only matches r.URL.Path == "", which no real HTTP request
+			// ever has), so this case simply never fires via that
+			// alternative for such a connection.
 			allowed = len(q) == 0
-		case "/apis/policy/v1/namespaces/" + Namespace + "/poddisruptionbudgets", "/apis/autoscaling/v2/namespaces/" + Namespace + "/horizontalpodautoscalers", "/api/v1/namespaces/" + Namespace + "/resourcequotas", "/api/v1/namespaces/" + Namespace + "/limitranges":
+		case "/apis/policy/v1/namespaces/" + ns + "/poddisruptionbudgets", "/apis/autoscaling/v2/namespaces/" + ns + "/horizontalpodautoscalers", "/api/v1/namespaces/" + ns + "/resourcequotas", "/api/v1/namespaces/" + ns + "/limitranges":
 			allowed = len(q) == 1 && len(q["limit"]) == 1 && q.Get("limit") == "1"
 		}
 	}
@@ -178,8 +221,16 @@ func config(path string) (*rest.Config, string, error) {
 	cfg.UserAgent = "k8g/disposable-lab-executor"
 	return cfg, domain.Hash([]string{cfg.Host, string(cfg.CAData), cfg.ServerName}), nil
 }
-func Connect(executorFile, verifierFile string, plan *actionplan.Plan) (Clients, error) {
+
+// Connect establishes isolated executor/verifier clients transport-guarded
+// to exactly scope (see TargetScope) -- the real, second, independent
+// defense-in-depth layer on top of whatever Kubernetes RBAC the two
+// ServiceAccounts are actually granted.
+func Connect(executorFile, verifierFile string, scope TargetScope) (Clients, error) {
 	var clients Clients
+	if len(validation.IsDNS1123Label(scope.Namespace)) != 0 {
+		return clients, errors.New("target scope requires a valid namespace")
+	}
 	ec, eid, err := config(executorFile)
 	if err != nil {
 		return clients, err
@@ -191,10 +242,6 @@ func Connect(executorFile, verifierFile string, plan *actionplan.Plan) (Clients,
 	if eid != vid || ec.BearerToken == vc.BearerToken {
 		return clients, errors.New("executor and verifier require different identities on the same lab cluster")
 	}
-	var patch []byte
-	if plan != nil {
-		patch, _ = json.Marshal(plan.Patch)
-	}
 	for _, item := range []struct {
 		cfg      *rest.Config
 		executor bool
@@ -202,7 +249,7 @@ func Connect(executorFile, verifierFile string, plan *actionplan.Plan) (Clients,
 		u, _ := url.Parse(item.cfg.Host)
 		exec := item.executor
 		item.cfg.Wrap(func(next http.RoundTripper) http.RoundTripper {
-			return &guard{next: next, host: u.Host, executor: exec, patch: patch}
+			return &guard{next: next, host: u.Host, executor: exec, scope: scope}
 		})
 	}
 	clients.Executor, err = kubernetes.NewForConfig(ec)
@@ -216,11 +263,21 @@ func Connect(executorFile, verifierFile string, plan *actionplan.Plan) (Clients,
 	clients.Cluster = eid
 	return clients, nil
 }
-func (c Clients) VerifyIdentities(ctx context.Context) error {
+
+// ScopeForPlan builds the TargetScope a specific plan's own
+// preflight/execute connection must be guarded to.
+func ScopeForPlan(plan actionplan.Plan) (TargetScope, error) {
+	patch, err := json.Marshal(plan.Patch)
+	if err != nil {
+		return TargetScope{}, err
+	}
+	return TargetScope{Namespace: plan.Target.Namespace, Kind: plan.Target.Kind, Name: plan.Target.Name, Patch: patch}, nil
+}
+func (c Clients) VerifyIdentities(ctx context.Context, namespace string) error {
 	for _, item := range []struct {
 		client kubernetes.Interface
 		name   string
-	}{{c.Executor, Executor}, {c.Verifier, Verifier}} {
+	}{{c.Executor, executorIdentity(namespace)}, {c.Verifier, verifierIdentity(namespace)}} {
 		review, err := item.client.AuthenticationV1().SelfSubjectReviews().Create(ctx, &authenticationv1.SelfSubjectReview{}, metav1.CreateOptions{})
 		if err != nil || review.Status.UserInfo.Username != item.name {
 			return errors.New("API server did not verify the required isolated identity")

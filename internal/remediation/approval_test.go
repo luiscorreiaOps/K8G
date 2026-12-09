@@ -14,10 +14,14 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 )
 
+const testNamespace = "k8g-action-lab"
+const testDeploymentName = "scale-demo"
+
 func authority(t *testing.T) (Policy, SigningKey, *State) {
 	t.Helper()
 	directory := filepath.Join(t.TempDir(), "authority")
-	p, err := Initialize(directory, strings.Repeat("a", 64), strings.Repeat("b", 64))
+	targets := []Target{{Kind: "Deployment", Name: testDeploymentName, TemplateDigest: strings.Repeat("b", 64), Operations: []string{"scale", "restart"}, MinReplicas: 1, MaxReplicas: 9}}
+	p, err := Initialize(directory, strings.Repeat("a", 64), testNamespace, targets)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,9 +39,10 @@ func authority(t *testing.T) (Policy, SigningKey, *State) {
 func draft(t *testing.T, p Policy) actionplan.Plan {
 	t.Helper()
 	now := time.Now().UTC()
-	ref := domain.ResourceRef{Cluster: p.Cluster, APIVersion: "apps/v1", Kind: "Deployment", Namespace: Namespace, Name: Deployment, UID: "uid", ResourceVersion: "1"}
-	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: p.Cluster, Namespace: Namespace, CollectedAt: now.Add(-time.Second), Evidence: []domain.Evidence{evidence.New(domain.Observation{Ref: ref, Desired: 1}, now.Add(-time.Second))}, Coverage: []domain.Coverage{{Resource: "deployments", Namespace: Namespace, Status: "complete"}}}
-	plan, err := actionplan.Build(b, Deployment, 2, now)
+	name := p.Targets[0].Name
+	ref := domain.ResourceRef{Cluster: p.Cluster, APIVersion: "apps/v1", Kind: "Deployment", Namespace: p.Namespace, Name: name, UID: "uid", ResourceVersion: "1"}
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: p.Cluster, Namespace: p.Namespace, CollectedAt: now.Add(-time.Second), Evidence: []domain.Evidence{evidence.New(domain.Observation{Ref: ref, Desired: 1}, now.Add(-time.Second))}, Coverage: []domain.Coverage{{Resource: "deployments", Namespace: p.Namespace, Status: "complete"}}}
+	plan, err := actionplan.Build(b, "Deployment", name, 2, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +74,8 @@ func TestApprovalAuthenticatesExactPlanAndPolicy(t *testing.T) {
 			case "plan":
 				approval.PlanID = strings.Repeat("c", 64)
 			case "policy":
-				policy.TemplateDigest = strings.Repeat("d", 64)
+				policy.Targets = append([]Target{}, policy.Targets...)
+				policy.Targets[0].TemplateDigest = strings.Repeat("d", 64)
 			case "signer":
 				approval.ApproverKeyID = "other"
 			case "signature":
@@ -130,7 +136,7 @@ func TestNonceDurableAndConcurrentSingleUse(t *testing.T) {
 }
 func TestTargetLockAndStateIdentity(t *testing.T) {
 	p, _, s := authority(t)
-	release, err := s.Lock(p.Cluster)
+	release, err := s.Lock(p.Cluster, "Deployment", p.Namespace, p.Targets[0].Name)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,11 +145,11 @@ func TestTargetLockAndStateIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer reopened.Close()
-	if _, err = reopened.Lock(p.Cluster); err == nil {
+	if _, err = reopened.Lock(p.Cluster, "Deployment", p.Namespace, p.Targets[0].Name); err == nil {
 		t.Fatal("concurrent target lock")
 	}
 	release()
-	release, err = reopened.Lock(p.Cluster)
+	release, err = reopened.Lock(p.Cluster, "Deployment", p.Namespace, p.Targets[0].Name)
 	if err != nil {
 		t.Fatal(err)
 	}

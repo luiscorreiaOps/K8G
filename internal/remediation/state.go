@@ -22,7 +22,7 @@ type stateIdentity struct {
 	ID string `json:"id"`
 }
 
-func Initialize(directory, cluster, template string) (Policy, error) {
+func Initialize(directory, cluster, namespace string, targets []Target) (Policy, error) {
 	var p Policy
 	abs, err := filepath.Abs(directory)
 	if err != nil {
@@ -43,7 +43,7 @@ func Initialize(directory, cluster, template string) (Policy, error) {
 	if err = os.Mkdir(stateDir, 0700); err != nil {
 		return p, err
 	}
-	p = Policy{Version: PolicyVersion, Revision: id, Enabled: true, Cluster: cluster, Namespace: Namespace, Deployment: Deployment, TemplateDigest: template, ApproverPublicKey: base64.StdEncoding.EncodeToString(pub), StateDirectory: stateDir, StateID: id}
+	p = Policy{Version: PolicyVersion, Revision: id, Enabled: true, Cluster: cluster, Namespace: namespace, Targets: targets, ApproverPublicKey: base64.StdEncoding.EncodeToString(pub), StateDirectory: stateDir, StateID: id}
 	if err = p.Validate(); err != nil {
 		return Policy{}, err
 	}
@@ -134,14 +134,14 @@ func (s *State) Consume(a Approval) error {
 	}
 	return nil
 }
-func (s *State) Lock(cluster string) (func(), error) {
-	name := "lock-" + domain.Hash([]string{cluster, Namespace, Deployment}) + ".json"
-	if err := s.write(name, struct {
+func (s *State) Lock(cluster, kind, namespace, name string) (func(), error) {
+	lockName := "lock-" + domain.Hash([]string{cluster, kind, namespace, name}) + ".json"
+	if err := s.write(lockName, struct {
 		PID int `json:"pid"`
 	}{os.Getpid()}); err != nil {
 		return nil, errors.New("target is locked; stale locks require explicit operator investigation")
 	}
-	return func() { s.root.Remove(name) }, nil
+	return func() { s.root.Remove(lockName) }, nil
 }
 func (s *State) Audit(result Result, stage string) error {
 	return s.write("audit-"+result.AttemptID+"-"+stage+".json", result)

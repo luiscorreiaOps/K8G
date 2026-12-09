@@ -1,5 +1,11 @@
-// Package remediation implements one explicitly approved, disposable-lab action.
-// It is not a general Kubernetes executor or an admission controller.
+// Package remediation implements explicitly approved, allowlisted actions
+// against a disposable lab namespace. It is not a general Kubernetes
+// executor or an admission controller: every target this policy can ever
+// act on lives in exactly one operator-designated namespace, is
+// individually allowlisted by Kind/Name/TemplateDigest/Operations, and is
+// still bounded by this project's own transport-level guard (see
+// client.go) on top of whatever real Kubernetes RBAC the executor/
+// verifier ServiceAccounts are actually granted.
 package remediation
 
 import (
@@ -11,30 +17,88 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/actionplan"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
-const Namespace = "k8g-action-lab"
-const Deployment = "scale-demo"
-const Executor = "system:serviceaccount:" + Namespace + ":executor"
-const Verifier = "system:serviceaccount:" + Namespace + ":verifier"
-const PolicyVersion = "k8g-lab-scale-v1"
+const PolicyVersion = "k8g-lab-policy-v2"
+
+// maxReplicaCeiling bounds every Target's own MaxReplicas -- independent
+// of whatever an operator configures, the disposable-lab executor never
+// permits scaling any single target past this, the same "small, bounded
+// blast radius" reasoning the original single-fixture policy already
+// applied (that one hardcoded a 1..9 range).
+const maxReplicaCeiling = 50
+
+var validOperations = map[string]bool{"scale": true, "restart": true}
+var scalableKinds = map[string]bool{"Deployment": true, "StatefulSet": true}
+var restartableKinds = map[string]bool{"Deployment": true, "StatefulSet": true, "DaemonSet": true}
+var resourceNames = map[string]string{"Deployment": "deployments", "StatefulSet": "statefulsets", "DaemonSet": "daemonsets"}
+
+// Target is one allowlisted (Kind, Name) pair within a Policy's own
+// single Namespace -- the unit this whole package's safety model is
+// scoped to. TemplateDigest pins the exact pod template this target must
+// still match at execution time (see engine.go's checkWorkload); Operations
+// is the subset of {"scale","restart"} this specific target permits.
+type Target struct {
+	Kind           string   `json:"kind"`
+	Name           string   `json:"name"`
+	TemplateDigest string   `json:"templateDigest"`
+	Operations     []string `json:"operations"`
+	// MinReplicas/MaxReplicas bound "scale" only (ignored, and required to
+	// be zero, for a target that does not allow it) -- ANY requested
+	// AfterReplicas, including the still-enforced "+1 from current only"
+	// rule in internal/actionplan, must additionally fall within
+	// [MinReplicas, MaxReplicas].
+	MinReplicas int64 `json:"minReplicas,omitempty"`
+	MaxReplicas int64 `json:"maxReplicas,omitempty"`
+}
+
+func (t Target) validate() error {
+	if !restartableKinds[t.Kind] {
+		return errors.New("target kind must be Deployment, StatefulSet or DaemonSet")
+	}
+	if len(validation.IsDNS1123Subdomain(t.Name)) != 0 || !hexID(t.TemplateDigest, 64) {
+		return errors.New("target name or template digest invalid")
+	}
+	if len(t.Operations) == 0 {
+		return errors.New("target must allow at least one operation")
+	}
+	seen := map[string]bool{}
+	for _, op := range t.Operations {
+		if !validOperations[op] || seen[op] {
+			return errors.New("target operations must be a non-empty, deduplicated subset of scale/restart")
+		}
+		seen[op] = true
+		if op == "scale" && !scalableKinds[t.Kind] {
+			return errors.New("scale is not valid for a DaemonSet target (no spec.replicas)")
+		}
+	}
+	if seen["scale"] {
+		if t.MinReplicas < 1 || t.MaxReplicas < t.MinReplicas || t.MaxReplicas > maxReplicaCeiling {
+			return errors.New("target scale bounds must satisfy 1 <= min <= max <= " + strconv.Itoa(maxReplicaCeiling))
+		}
+	} else if t.MinReplicas != 0 || t.MaxReplicas != 0 {
+		return errors.New("target without scale must not carry replica bounds")
+	}
+	return nil
+}
 
 type Policy struct {
-	Revision          string `json:"revision"`
-	Version           string `json:"version"`
-	Enabled           bool   `json:"enabled"`
-	Cluster           string `json:"cluster"`
-	Namespace         string `json:"namespace"`
-	Deployment        string `json:"deployment"`
-	TemplateDigest    string `json:"templateDigest"`
-	ApproverPublicKey string `json:"approverPublicKey"`
-	StateDirectory    string `json:"stateDirectory"`
-	StateID           string `json:"stateID"`
+	Revision          string   `json:"revision"`
+	Version           string   `json:"version"`
+	Enabled           bool     `json:"enabled"`
+	Cluster           string   `json:"cluster"`
+	Namespace         string   `json:"namespace"`
+	Targets           []Target `json:"targets"`
+	ApproverPublicKey string   `json:"approverPublicKey"`
+	StateDirectory    string   `json:"stateDirectory"`
+	StateID           string   `json:"stateID"`
 }
 
 func (p Policy) Digest() string { return domain.Hash(p) }
@@ -49,11 +113,41 @@ func (p Policy) Validate() error {
 }
 func (p Policy) ValidateIdentity() error {
 	key, err := base64.StdEncoding.DecodeString(p.ApproverPublicKey)
-	if p.Version != PolicyVersion || !hexID(p.Revision, 32) || p.Namespace != Namespace || p.Deployment != Deployment || !hexID(p.Cluster, 64) || !hexID(p.TemplateDigest, 64) || !hexID(p.StateID, 32) || !filepath.IsAbs(p.StateDirectory) || err != nil || len(key) != ed25519.PublicKeySize {
+	if p.Version != PolicyVersion || !hexID(p.Revision, 32) || len(validation.IsDNS1123Label(p.Namespace)) != 0 || !hexID(p.Cluster, 64) || !hexID(p.StateID, 32) || !filepath.IsAbs(p.StateDirectory) || err != nil || len(key) != ed25519.PublicKeySize {
 		return errors.New("lab policy missing, disabled or invalid")
+	}
+	if len(p.Targets) == 0 {
+		return errors.New("lab policy must allowlist at least one target")
+	}
+	seen := map[string]bool{}
+	for _, t := range p.Targets {
+		if err := t.validate(); err != nil {
+			return err
+		}
+		key := t.Kind + "/" + t.Name
+		if seen[key] {
+			return errors.New("duplicate target in policy: " + key)
+		}
+		seen[key] = true
 	}
 	return nil
 }
+
+// find returns the one allowlisted Target matching kind/name, or an error
+// if it is not allowlisted at all.
+func (p Policy) find(kind, name string) (Target, error) {
+	for _, t := range p.Targets {
+		if t.Kind == kind && t.Name == name {
+			return t, nil
+		}
+	}
+	return Target{}, errors.New("target is outside laboratory policy: " + kind + "/" + name)
+}
+
+// CheckPlan confirms plan is both structurally valid on its own terms AND
+// within THIS policy's own allowlist -- the policy's own namespace, one
+// of its allowlisted targets, an operation that target actually permits,
+// and (for scale) within that target's own replica bounds.
 func (p Policy) CheckPlan(plan actionplan.Plan, now time.Time) error {
 	if err := p.Validate(); err != nil {
 		return err
@@ -61,10 +155,37 @@ func (p Policy) CheckPlan(plan actionplan.Plan, now time.Time) error {
 	if err := actionplan.Validate(plan, now); err != nil {
 		return err
 	}
-	if plan.Target.Cluster != p.Cluster || plan.Target.Namespace != Namespace || plan.Target.Name != Deployment || plan.BeforeReplicas != 1 || plan.AfterReplicas != 2 {
+	if plan.Target.Cluster != p.Cluster || plan.Target.Namespace != p.Namespace {
 		return errors.New("plan is outside disposable-lab policy")
 	}
+	t, err := p.find(plan.Target.Kind, plan.Target.Name)
+	if err != nil {
+		return err
+	}
+	switch plan.Operation {
+	case "scale-up":
+		if !containsString(t.Operations, "scale") {
+			return errors.New("target does not allow scale")
+		}
+		if plan.AfterReplicas < t.MinReplicas || plan.AfterReplicas > t.MaxReplicas {
+			return errors.New("requested replicas fall outside this target's own policy bounds")
+		}
+	case "restart":
+		if !containsString(t.Operations, "restart") {
+			return errors.New("target does not allow restart")
+		}
+	default:
+		return errors.New("unsupported operation")
+	}
 	return nil
+}
+func containsString(items []string, want string) bool {
+	for _, i := range items {
+		if i == want {
+			return true
+		}
+	}
+	return false
 }
 func hexID(s string, n int) bool {
 	if len(s) != n {

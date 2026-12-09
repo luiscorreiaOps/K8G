@@ -71,17 +71,18 @@ func TestGuardAllowsIdentityOnce(t *testing.T) {
 func TestGuardExecutorPatchAllowlist(t *testing.T) {
 	patch := []byte(`[{"op":"test"}]`)
 	host := "127.0.0.1:6443"
-	base := "https://" + host + deploymentPath
+	scope := TargetScope{Namespace: testNamespace, Kind: "Deployment", Name: testDeploymentName, Patch: patch}
+	base := "https://" + host + scope.resourcePath()
 
 	t.Run("wrong-field-manager", func(t *testing.T) {
-		g := &guard{next: fakeNext(t, patch, int64(len(patch))), host: host, executor: true, patch: patch}
+		g := &guard{next: fakeNext(t, patch, int64(len(patch))), host: host, executor: true, scope: scope}
 		req := newRequest(t, http.MethodPatch, base+"?fieldManager=other", patch)
 		if _, err := g.RoundTrip(req); err == nil {
 			t.Fatal("wrong fieldManager accepted")
 		}
 	})
 	t.Run("wrong-content-type", func(t *testing.T) {
-		g := &guard{next: fakeNext(t, patch, int64(len(patch))), host: host, executor: true, patch: patch}
+		g := &guard{next: fakeNext(t, patch, int64(len(patch))), host: host, executor: true, scope: scope}
 		req := newRequest(t, http.MethodPatch, base+"?fieldManager=k8g-lab-executor", patch)
 		req.Header.Set("Content-Type", "application/merge-patch+json")
 		if _, err := g.RoundTrip(req); err == nil {
@@ -89,14 +90,14 @@ func TestGuardExecutorPatchAllowlist(t *testing.T) {
 		}
 	})
 	t.Run("body-mismatch", func(t *testing.T) {
-		g := &guard{next: fakeNext(t, patch, int64(len(patch))), host: host, executor: true, patch: patch}
+		g := &guard{next: fakeNext(t, patch, int64(len(patch))), host: host, executor: true, scope: scope}
 		req := newRequest(t, http.MethodPatch, base+"?fieldManager=k8g-lab-executor", []byte(`[{"op":"evil"}]`))
 		if _, err := g.RoundTrip(req); err == nil {
 			t.Fatal("mismatched patch body accepted")
 		}
 	})
 	t.Run("dry-run-then-apply-once-each", func(t *testing.T) {
-		g := &guard{next: fakeNext(t, patch, int64(len(patch))), host: host, executor: true, patch: patch}
+		g := &guard{next: fakeNext(t, patch, int64(len(patch))), host: host, executor: true, scope: scope}
 		dry := newRequest(t, http.MethodPatch, base+"?dryRun=All&fieldManager=k8g-lab-executor", patch)
 		if _, err := g.RoundTrip(dry); err != nil {
 			t.Fatalf("first dry-run denied: %v", err)
@@ -113,7 +114,7 @@ func TestGuardExecutorPatchAllowlist(t *testing.T) {
 		}
 	})
 	t.Run("verifier-cannot-patch", func(t *testing.T) {
-		g := &guard{next: fakeNext(t, patch, int64(len(patch))), host: host, executor: false, patch: patch}
+		g := &guard{next: fakeNext(t, patch, int64(len(patch))), host: host, executor: false, scope: scope}
 		req := newRequest(t, http.MethodPatch, base+"?fieldManager=k8g-lab-executor", patch)
 		if _, err := g.RoundTrip(req); err == nil {
 			t.Fatal("verifier identity allowed to patch")
@@ -123,15 +124,16 @@ func TestGuardExecutorPatchAllowlist(t *testing.T) {
 
 func TestGuardVerifierGetAllowlist(t *testing.T) {
 	host := "127.0.0.1:6443"
-	g := &guard{next: fakeNext(t, []byte("{}"), 2), host: host}
+	scope := TargetScope{Namespace: testNamespace, Kind: "Deployment", Name: testDeploymentName}
+	g := &guard{next: fakeNext(t, []byte("{}"), 2), host: host, scope: scope}
 	allowed := []string{
-		"https://" + host + deploymentPath,
-		"https://" + host + "/api/v1/namespaces/" + Namespace,
+		"https://" + host + scope.resourcePath(),
+		"https://" + host + "/api/v1/namespaces/" + testNamespace,
 		"https://" + host + "/api/v1/nodes/k8g-lab-control-plane",
-		"https://" + host + "/apis/policy/v1/namespaces/" + Namespace + "/poddisruptionbudgets?limit=1",
-		"https://" + host + "/apis/autoscaling/v2/namespaces/" + Namespace + "/horizontalpodautoscalers?limit=1",
-		"https://" + host + "/api/v1/namespaces/" + Namespace + "/resourcequotas?limit=1",
-		"https://" + host + "/api/v1/namespaces/" + Namespace + "/limitranges?limit=1",
+		"https://" + host + "/apis/policy/v1/namespaces/" + testNamespace + "/poddisruptionbudgets?limit=1",
+		"https://" + host + "/apis/autoscaling/v2/namespaces/" + testNamespace + "/horizontalpodautoscalers?limit=1",
+		"https://" + host + "/api/v1/namespaces/" + testNamespace + "/resourcequotas?limit=1",
+		"https://" + host + "/api/v1/namespaces/" + testNamespace + "/limitranges?limit=1",
 	}
 	for _, raw := range allowed {
 		if _, err := g.RoundTrip(newRequest(t, http.MethodGet, raw, nil)); err != nil {
@@ -139,13 +141,13 @@ func TestGuardVerifierGetAllowlist(t *testing.T) {
 		}
 	}
 	denied := []string{
-		"https://" + host + "/api/v1/namespaces/" + Namespace + "/resourcequotas",
-		"https://" + host + "/api/v1/namespaces/" + Namespace + "/resourcequotas?limit=2",
+		"https://" + host + "/api/v1/namespaces/" + testNamespace + "/resourcequotas",
+		"https://" + host + "/api/v1/namespaces/" + testNamespace + "/resourcequotas?limit=2",
 		"https://" + host + "/api/v1/pods",
-		"https://" + host + deploymentPath + "?watch=true",
+		"https://" + host + scope.resourcePath() + "?watch=true",
 	}
 	for _, raw := range denied {
-		g := &guard{next: fakeNext(t, []byte("{}"), 2), host: host}
+		g := &guard{next: fakeNext(t, []byte("{}"), 2), host: host, scope: scope}
 		if _, err := g.RoundTrip(newRequest(t, http.MethodGet, raw, nil)); err == nil {
 			t.Fatalf("expected deny for %s", raw)
 		}
@@ -154,8 +156,9 @@ func TestGuardVerifierGetAllowlist(t *testing.T) {
 
 func TestGuardCallBudgetExhausted(t *testing.T) {
 	host := "127.0.0.1:6443"
-	g := &guard{next: fakeNext(t, []byte("{}"), 2), host: host}
-	raw := "https://" + host + "/api/v1/namespaces/" + Namespace
+	scope := TargetScope{Namespace: testNamespace}
+	g := &guard{next: fakeNext(t, []byte("{}"), 2), host: host, scope: scope}
+	raw := "https://" + host + "/api/v1/namespaces/" + testNamespace
 	ok := 0
 	for i := 0; i < 90; i++ {
 		if _, err := g.RoundTrip(newRequest(t, http.MethodGet, raw, nil)); err == nil {
@@ -169,17 +172,18 @@ func TestGuardCallBudgetExhausted(t *testing.T) {
 
 func TestGuardResponseByteBudget(t *testing.T) {
 	host := "127.0.0.1:6443"
+	scope := TargetScope{Namespace: testNamespace}
 	big := bytes.Repeat([]byte("a"), 3<<20)
 	t.Run("content-length-rejected-upfront", func(t *testing.T) {
-		g := &guard{next: fakeNext(t, big, int64(len(big))), host: host}
-		raw := "https://" + host + "/api/v1/namespaces/" + Namespace
+		g := &guard{next: fakeNext(t, big, int64(len(big))), host: host, scope: scope}
+		raw := "https://" + host + "/api/v1/namespaces/" + testNamespace
 		if _, err := g.RoundTrip(newRequest(t, http.MethodGet, raw, nil)); err == nil {
 			t.Fatal("oversized content-length accepted")
 		}
 	})
 	t.Run("capped-body-errors-before-full-read", func(t *testing.T) {
-		g := &guard{next: fakeNext(t, big, -1), host: host}
-		raw := "https://" + host + "/api/v1/namespaces/" + Namespace
+		g := &guard{next: fakeNext(t, big, -1), host: host, scope: scope}
+		raw := "https://" + host + "/api/v1/namespaces/" + testNamespace
 		resp, err := g.RoundTrip(newRequest(t, http.MethodGet, raw, nil))
 		if err != nil {
 			t.Fatal(err)
@@ -282,7 +286,7 @@ func TestConfigRejectsInsecureFilePermissions(t *testing.T) {
 
 func TestConnectRequiresDistinctIdentities(t *testing.T) {
 	path := writeKubeconfig(t, nil)
-	if _, err := Connect(path, path, nil); err == nil {
+	if _, err := Connect(path, path, TargetScope{Namespace: testNamespace}); err == nil {
 		t.Fatal("identical executor and verifier credentials accepted")
 	}
 }
