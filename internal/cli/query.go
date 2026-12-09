@@ -8,6 +8,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/observability/grafana"
 	"github.com/luiscorreiaOps/K8G/internal/observability/loki"
 	"github.com/luiscorreiaOps/K8G/internal/observability/prometheus"
+	"github.com/luiscorreiaOps/K8G/internal/observability/tempo"
 	"github.com/spf13/cobra"
 	"sigs.k8s.io/yaml"
 )
@@ -189,6 +190,56 @@ func queryCommand(out io.Writer, output *string) *cobra.Command {
 	dashboardsCmd.Flags().StringVar(&dashboardQuery, "query", "", "Dashboard title/tag search text; empty lists Grafana's own default ordering")
 	dashboardsCmd.Flags().IntVar(&dashboardLimit, "limit", 20, "Maximum dashboards to return (capped at 100)")
 	grafanaCmd.AddCommand(alertRulesCmd, dashboardsCmd)
-	root.AddCommand(promCmd, lokiCmd, grafanaCmd)
+	var tempoURL, traceQL, tempoStartStr, tempoEndStr, traceID string
+	var tempoLimit int
+	tempoCmd := &cobra.Command{Use: "tempo", Short: "Read-only queries against an existing Grafana Tempo server (trace search, trace by ID)"}
+	searchCmd := &cobra.Command{Use: "search", Short: "Run a TraceQL search (e.g. '{}' for everything, '{resource.service.name=\"x\"}' scoped)", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		if tempoURL == "" {
+			return fail(2, "query tempo requires --url")
+		}
+		client, err := tempo.New(tempoURL, 15*time.Second)
+		if err != nil {
+			return fail(2, err.Error())
+		}
+		var start, end time.Time
+		if tempoStartStr != "" {
+			if start, err = time.Parse(time.RFC3339, tempoStartStr); err != nil {
+				return fail(2, "invalid --start: "+err.Error())
+			}
+		}
+		if tempoEndStr != "" {
+			if end, err = time.Parse(time.RFC3339, tempoEndStr); err != nil {
+				return fail(2, "invalid --end: "+err.Error())
+			}
+		}
+		traces, err := client.Search(cmd.Context(), traceQL, start, end, tempoLimit)
+		if err != nil {
+			return fail(1, "query failed: "+err.Error())
+		}
+		return renderQueryResult(out, output, traces)
+	}}
+	searchCmd.Flags().StringVar(&tempoURL, "url", "", "Tempo base URL, e.g. http://tempo.tracing.svc:3200")
+	searchCmd.Flags().StringVar(&traceQL, "query", "{}", "TraceQL expression")
+	searchCmd.Flags().StringVar(&tempoStartStr, "start", "", "RFC3339 timestamp: search window start (omit for Tempo's own default lookback)")
+	searchCmd.Flags().StringVar(&tempoEndStr, "end", "", "RFC3339 timestamp: search window end")
+	searchCmd.Flags().IntVar(&tempoLimit, "limit", 20, "Maximum traces to return (capped at 200)")
+	traceCmd := &cobra.Command{Use: "trace", Short: "Fetch one full trace by ID", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		if tempoURL == "" || traceID == "" {
+			return fail(2, "query tempo trace requires --url and --id")
+		}
+		client, err := tempo.New(tempoURL, 15*time.Second)
+		if err != nil {
+			return fail(2, err.Error())
+		}
+		result, err := client.TraceByID(cmd.Context(), traceID)
+		if err != nil {
+			return fail(1, "query failed: "+err.Error())
+		}
+		return renderQueryResult(out, output, result)
+	}}
+	traceCmd.Flags().StringVar(&tempoURL, "url", "", "Tempo base URL, e.g. http://tempo.tracing.svc:3200")
+	traceCmd.Flags().StringVar(&traceID, "id", "", "Trace ID (hex, as returned by 'search')")
+	tempoCmd.AddCommand(searchCmd, traceCmd)
+	root.AddCommand(promCmd, lokiCmd, grafanaCmd, tempoCmd)
 	return root
 }
