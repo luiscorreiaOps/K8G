@@ -105,7 +105,7 @@ The project is currently built and tested from source. Published release binarie
 
 ## Project status
 
-K8G is under development. Its diagnostic CLI and bounded monitoring have been validated locally against kind.
+K8G is under development. Its diagnostic CLI and bounded monitoring.
 
 - Validated platform: Linux amd64, Go 1.26 and Kubernetes 1.37.0.
 - Native AWS, Azure, GCP and OCI API integrations and a continuously reconciling operator are planned.
