@@ -33,6 +33,7 @@ helm-check:
 	$(HELM) template k8g-metrics charts/k8g -n demo --set mode=metrics --set metrics.existingSecret=k8g-metrics-token > /tmp/k8g-chart-metrics.yaml
 	$(HELM) template k8g-a2a charts/k8g -n demo --set mode=a2a --set a2a.existingSecret=k8g-a2a-token --set a2a.publicURL=http://k8g-a2a.demo.svc:8097/a2a > /tmp/k8g-chart-a2a.yaml
 	$(HELM) template k8g-netpol charts/k8g -n demo --set networkPolicy.enabled=true > /tmp/k8g-chart-netpol.yaml
+	$(HELM) template k8g-nodeinsight charts/k8g -n demo --set nodeInsight.enabled=true > /tmp/k8g-chart-nodeinsight.yaml
 image: build
 	docker build -t $(IMAGE) .
 sbom:

@@ -166,3 +166,38 @@ func TestResponseByteLimit(t *testing.T) {
 		t.Fatal("small body rejected")
 	}
 }
+
+func TestClusterScopedResourceIgnoresNamespaceScope(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/nodes") {
+			if strings.Contains(r.URL.Path, "/namespaces/") {
+				t.Error("nodes must never be listed through a namespace path")
+			}
+			fmt.Fprint(w, `{"apiVersion":"v1","kind":"NodeList","items":[{"apiVersion":"v1","kind":"Node","metadata":{"name":"node-1","uid":"uid-node-1"},"status":{"conditions":[{"type":"Ready","status":"True"}]}}]}`)
+			return
+		}
+		fmt.Fprint(w, `{"apiVersion":"v1","kind":"List","items":[]}`)
+	}))
+	defer server.Close()
+	client, err := dynamic.NewForConfig(&rest.Config{Host: server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := Collect(context.Background(), client, nil, "test", Options{Namespace: "demo", PageSize: 50, MaxObjects: 200})
+	if !Complete(b, "nodes") {
+		t.Fatal("expected nodes coverage to be complete")
+	}
+	found := false
+	for _, e := range b.Evidence {
+		if e.Observation.Ref.Kind == "Node" && e.Observation.Ref.Name == "node-1" {
+			found = true
+			if e.Observation.Ref.Namespace != "" {
+				t.Fatalf("expected a Node's namespace to be empty, got %q", e.Observation.Ref.Namespace)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("expected the cluster-scoped Node to be collected even though --namespace demo was requested")
+	}
+}

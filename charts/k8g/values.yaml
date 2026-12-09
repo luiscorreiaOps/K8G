@@ -83,6 +83,18 @@ networkPolicy:
   # restricting egress is left to your own cluster-wide NetworkPolicy if
   # you want it.
   enabled: false
+nodeInsight:
+  # Opt-in (FALTA.md section 6's "node/memory/disk/PID pressure"). Node is
+  # cluster-scoped, so granting read access to it is a materially larger
+  # permission footprint than every other resource this chart's Role
+  # already grants (each confined to this one namespace) -- disabled by
+  # default so a fresh install's RBAC footprint does not silently grow.
+  # When enabled, a ClusterRole/ClusterRoleBinding grant get/list on nodes
+  # and k8g starts collecting them, surfacing node.memory-pressure/
+  # disk-pressure/pid-pressure/not-ready findings when conditions warrant.
+  # When disabled, Node collection is still attempted (same as any other
+  # resource) and simply degrades to "access-denied" partial coverage.
+  enabled: false
 image:
   repository: k8g
   tag: dev

@@ -16,7 +16,8 @@
     "a2a",
     "serviceAccount",
     "meshInjection",
-    "networkPolicy"
+    "networkPolicy",
+    "nodeInsight"
   ],
   "properties": {
     "image": {
@@ -110,6 +111,18 @@
       ]
     },
     "networkPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "nodeInsight": {
       "type": "object",
       "additionalProperties": false,
       "required": [

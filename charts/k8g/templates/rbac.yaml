@@ -41,3 +41,36 @@ roleRef:
   kind: Role
   name: {{ include "k8g.name" . }}
   apiGroup: rbac.authorization.k8s.io
+{{- if .Values.nodeInsight.enabled }}
+---
+# Opt-in, deliberately separate from the Role above: Node is cluster-scoped,
+# so read access to it cannot be confined to one namespace the way every
+# other resource this chart reads already is. Disabled by default so a
+# fresh install's blast radius does not silently grow; enabling this trades
+# that for node.memory-pressure/disk-pressure/pid-pressure/not-ready
+# findings (see internal/analyzers/analyze.go's "Node" case). ClusterRole/
+# ClusterRoleBinding names include the release namespace since ClusterRoles
+# are cluster-global and this chart is otherwise designed to be installed
+# more than once across different namespaces.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ printf "%s-%s-node-insight" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
+rules:
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ printf "%s-%s-node-insight" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "k8g.name" . }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  kind: ClusterRole
+  name: {{ printf "%s-%s-node-insight" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
+  apiGroup: rbac.authorization.k8s.io
+{{- end }}

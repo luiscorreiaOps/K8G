@@ -44,7 +44,13 @@ func Validate(b domain.Bundle) error {
 	seen := map[string]bool{}
 	for _, e := range b.Evidence {
 		r := e.Observation.Ref
-		if e.SchemaVersion != domain.Version || e.ID != Digest(e) || seen[e.ID] || r.Cluster != b.Cluster || r.Kind == "" || r.Name == "" || r.APIVersion == "" || e.ObservedAt.IsZero() || e.IngestedAt.IsZero() || (b.Namespace != "*" && r.Namespace != b.Namespace) {
+		// Node is the one Kind this project collects cluster-scoped (see
+		// internal/collect/kubernetes.ClusterScopedResources): its Ref.Namespace
+		// is always "" regardless of the bundle's own --namespace/--all-namespaces
+		// scope, since a Node does not belong to any namespace -- this is
+		// not a cross-scope leak, it is the correct shape for that one Kind.
+		clusterScopedRef := r.Namespace == "" && r.Kind == "Node"
+		if e.SchemaVersion != domain.Version || e.ID != Digest(e) || seen[e.ID] || r.Cluster != b.Cluster || r.Kind == "" || r.Name == "" || r.APIVersion == "" || e.ObservedAt.IsZero() || e.IngestedAt.IsZero() || (b.Namespace != "*" && r.Namespace != b.Namespace && !clusterScopedRef) {
 			return errors.New("invalid evidence hash, duplicate, identity or scope")
 		}
 		for _, owner := range e.Observation.Owners {

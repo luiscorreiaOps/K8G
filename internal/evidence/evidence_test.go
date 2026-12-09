@@ -96,3 +96,28 @@ func TestDeclaredNodeEventAndCrossNamespaceEvent(t *testing.T) {
 		t.Fatal("accepted cross namespace Event")
 	}
 }
+
+// TestClusterScopedNodeRefAcceptedRegardlessOfBundleNamespace reproduces a
+// real failure found live against kind-k8g-lab: internal/collect/kubernetes
+// collects Node (cluster-scoped, Ref.Namespace always "") regardless of
+// --namespace, but Validate's scope check originally required every
+// Evidence's Ref.Namespace to equal the bundle's own namespace unless the
+// bundle was all-namespaces ("*") -- rejecting every single-namespace scan
+// that collected a Node at all. Only Kind=="Node" gets this carve-out; any
+// other Kind with an empty namespace must still be rejected.
+func TestClusterScopedNodeRefAcceptedRegardlessOfBundleNamespace(t *testing.T) {
+	b := sample() // Namespace: "demo", not "*"
+	node := New(domain.Observation{Ref: domain.ResourceRef{Cluster: "test", APIVersion: "v1", Kind: "Node", Name: "node-1"}}, time.Now().UTC())
+	b.Evidence = append(b.Evidence, node)
+	b.Coverage = append(b.Coverage, domain.Coverage{Resource: "nodes", Namespace: "demo", Status: "complete"})
+	if err := Validate(b); err != nil {
+		t.Fatal("a Node's empty namespace must be accepted even in a single-namespace-scoped bundle:", err)
+	}
+	bogus := New(domain.Observation{Ref: domain.ResourceRef{Cluster: "test", APIVersion: "v1", Kind: "ConfigMap", Name: "bogus"}}, time.Now().UTC())
+	b2 := sample()
+	b2.Evidence = append(b2.Evidence, bogus)
+	b2.Coverage = append(b2.Coverage, domain.Coverage{Resource: "configmaps", Namespace: "demo", Status: "complete"})
+	if err := Validate(b2); err == nil {
+		t.Fatal("the empty-namespace carve-out must be Node-specific, not a general exemption")
+	}
+}

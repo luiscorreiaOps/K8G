@@ -11,7 +11,7 @@ import (
 )
 
 func Analyze(b domain.Bundle) domain.Report {
-	r := domain.Report{SchemaVersion: domain.Version, Cluster: b.Cluster, Namespace: b.Namespace, Status: "complete", Findings: []domain.Finding{}, Coverage: b.Coverage, Evidence: b.Evidence, Topology: graph.Build(b), Remediation: "not_executed", Limitations: []string{"Read-only snapshot; no runtime enforcement or remediation.", "No logs, metrics, Secret data, cloud evidence or causal proof collected.", "Cluster identity hashes endpoint and CA; it is not an immutable cluster UID.", "Event history can expire; complete means requested lists completed, not complete operational visibility.", "Node edges are declared references; Node health was not collected."}}
+	r := domain.Report{SchemaVersion: domain.Version, Cluster: b.Cluster, Namespace: b.Namespace, Status: "complete", Findings: []domain.Finding{}, Coverage: b.Coverage, Evidence: b.Evidence, Topology: graph.Build(b), Remediation: "not_executed", Limitations: []string{"Read-only snapshot; no runtime enforcement or remediation.", "No logs, metrics, Secret data, cloud evidence or causal proof collected.", "Cluster identity hashes endpoint and CA; it is not an immutable cluster UID.", "Event history can expire; complete means requested lists completed, not complete operational visibility.", "Node objects and their Ready/MemoryPressure/DiskPressure/PIDPressure conditions are collected when RBAC permits it (cluster-scoped, opt-in in the chart -- see nodeInsight.enabled); graph edges to an unobserved Node still only ever declare a reference, never fabricated health."}}
 	r.Model.Mode = "off"
 	for _, c := range b.Coverage {
 		if c.Status != "complete" {
@@ -113,6 +113,27 @@ func Analyze(b domain.Bundle) domain.Report {
 				succeeded, succErr := time.Parse(time.RFC3339, o.LastSuccessfulTime)
 				if schedErr == nil && (succErr != nil || !succeeded.After(scheduled)) {
 					add("cronjob.last-run-not-successful", "warning", fmt.Sprintf("CronJob's most recent scheduled run (lastScheduleTime=%s) has not recorded a success (lastSuccessfulTime=%q); it may still be in progress. Cause is unresolved.", o.LastScheduleTime, o.LastSuccessfulTime), "Inspect the most recent Job owned by this CronJob and its Pod logs before concluding the run failed.", e)
+				}
+			}
+		case "Node":
+			// MemoryPressure/DiskPressure/PIDPressure are real, documented
+			// NodeCondition types the kubelet itself maintains -- unlike
+			// most Conditions elsewhere in this project, True here means a
+			// PROBLEM (inverted from the usual Ready-style "True is good"
+			// convention), so each needs its own check rather than reusing
+			// a generic "Status==True is bad" rule. Already collected for
+			// free by Normalize's generic Conditions extraction; no
+			// Node-specific normalize.go case was needed.
+			for _, c := range o.Conditions {
+				switch {
+				case c.Type == "MemoryPressure" && c.Status == "True":
+					add("node.memory-pressure", "warning", fmt.Sprintf("Node is under memory pressure (%s). Scheduling new Pods here may be refused or existing Pods evicted. Cause is unresolved.", c.Reason), "Inspect node-level memory usage and consider cordoning before further scheduling.", e)
+				case c.Type == "DiskPressure" && c.Status == "True":
+					add("node.disk-pressure", "warning", fmt.Sprintf("Node is under disk pressure (%s). Image pulls or new Pods may be refused. Cause is unresolved.", c.Reason), "Inspect node-level disk usage and image/container garbage collection.", e)
+				case c.Type == "PIDPressure" && c.Status == "True":
+					add("node.pid-pressure", "warning", fmt.Sprintf("Node is under PID pressure (%s); it may be unable to start new processes. Cause is unresolved.", c.Reason), "Inspect node-level process count and any runaway workload consuming PIDs.", e)
+				case c.Type == "Ready" && c.Status != "True":
+					add("node.not-ready", "critical", fmt.Sprintf("Node is not Ready (%s). Pods scheduled here may be evicted or unreachable. Cause is unresolved.", c.Reason), "Inspect kubelet health, node conditions and recent node-level events.", e)
 				}
 			}
 		case "Service":

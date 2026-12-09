@@ -139,6 +139,55 @@ func TestCronJobLastRunNotSuccessful(t *testing.T) {
 	}
 }
 
+func nodeEvidence(name string, conditions []domain.Condition) domain.Evidence {
+	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "v1", Kind: "Node", Name: name, UID: "uid-" + name, ResourceVersion: "1"}
+	return evidence.New(domain.Observation{Ref: ref, Conditions: conditions}, time.Now().UTC())
+}
+
+// TestNodePressureConditions covers FALTA.md section 6's "node/memory/
+// disk/PID pressure": MemoryPressure/DiskPressure/PIDPressure are inverted
+// from the usual Ready-style convention (True means a problem here), and
+// Ready itself is only a problem when NOT True.
+func TestNodePressureConditions(t *testing.T) {
+	cases := []struct {
+		name       string
+		conditions []domain.Condition
+		want       string
+	}{
+		{"healthy", []domain.Condition{{Type: "Ready", Status: "True"}, {Type: "MemoryPressure", Status: "False"}, {Type: "DiskPressure", Status: "False"}, {Type: "PIDPressure", Status: "False"}}, ""},
+		{"memory", []domain.Condition{{Type: "Ready", Status: "True"}, {Type: "MemoryPressure", Status: "True", Reason: "KubeletHasInsufficientMemory"}}, "node.memory-pressure"},
+		{"disk", []domain.Condition{{Type: "Ready", Status: "True"}, {Type: "DiskPressure", Status: "True", Reason: "KubeletHasDiskPressure"}}, "node.disk-pressure"},
+		{"pid", []domain.Condition{{Type: "Ready", Status: "True"}, {Type: "PIDPressure", Status: "True", Reason: "KubeletHasInsufficientPID"}}, "node.pid-pressure"},
+		{"not-ready", []domain.Condition{{Type: "Ready", Status: "False", Reason: "KubeletNotReady"}}, "node.not-ready"},
+		{"unknown-ready", []domain.Condition{{Type: "Ready", Status: "Unknown"}}, "node.not-ready"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{nodeEvidence(c.name, c.conditions)}, Coverage: []domain.Coverage{{Resource: "nodes", Status: "complete"}}}
+			r := Analyze(b)
+			var got []string
+			for _, f := range r.Findings {
+				got = append(got, f.Analyzer)
+			}
+			if c.want == "" {
+				if len(got) != 0 {
+					t.Fatalf("expected no findings for a healthy node, got %v", got)
+				}
+				return
+			}
+			found := false
+			for _, a := range got {
+				if a == c.want {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("expected %q among findings, got %v", c.want, got)
+			}
+		})
+	}
+}
+
 func TestPartialCoverageDoesNotInventMissingEndpoints(t *testing.T) {
 	b := fixture(t)
 	for i := range b.Coverage {

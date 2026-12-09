@@ -26,6 +26,20 @@ var Resources = []schema.GroupVersionResource{
 	{Group: "autoscaling", Version: "v2", Resource: "horizontalpodautoscalers"},
 }
 
+// ClusterScopedResources are collected once per Collect call regardless of
+// --namespace/--all-namespaces (a Node does not belong to any namespace, so
+// "scanning namespace demo" scoping it out would make no sense -- node
+// health affects every namespace equally). Unlike Resources, the chart's
+// own RBAC does NOT grant read access to these by default (see
+// charts/k8g/values.yaml's nodeInsight.enabled) since cluster-scoped read
+// is a materially larger permission footprint than this project's
+// otherwise strictly namespace-Role-scoped default; an unprivileged
+// ServiceAccount degrades to the same "access-denied" partial coverage any
+// other under-permissioned resource already produces, never a hard error.
+var ClusterScopedResources = []schema.GroupVersionResource{
+	{Version: "v1", Resource: "nodes"},
+}
+
 func ErrorReason(err error) string {
 	switch {
 	case apierrors.IsForbidden(err):
@@ -73,12 +87,17 @@ func Collect(ctx context.Context, client dynamic.Interface, cfg *rest.Config, cl
 					failed[gv] = ErrorReason(err)
 				} else {
 					available[gv] = map[string]bool{}
+					// Namespaced-vs-cluster-scoped is enforced by HOW each
+					// resource is actually listed below (Namespace(ns).List
+					// vs. plain List), not by filtering discovery here --
+					// this map only ever answers "does resource X exist and
+					// support list," a fact independent of its scope, and
+					// Resources/ClusterScopedResources share it by group-
+					// version (e.g. both pods and nodes are core/v1).
 					for _, r := range list.APIResources {
-						if r.Namespaced {
-							for _, v := range r.Verbs {
-								if v == "list" {
-									available[gv][r.Name] = true
-								}
+						for _, v := range r.Verbs {
+							if v == "list" {
+								available[gv][r.Name] = true
 							}
 						}
 					}
@@ -161,11 +180,107 @@ func Collect(ctx context.Context, client dynamic.Interface, cfg *rest.Config, cl
 		}
 		b.Coverage = append(b.Coverage, c)
 	}
+	for _, gvr := range ClusterScopedResources {
+		c := domain.Coverage{Resource: gvr.String(), Namespace: scope, Status: "complete"}
+		gv := gvr.GroupVersion().String()
+		if discover != nil {
+			if _, ok := available[gv]; !ok && failed[gv] == "" {
+				list, err := discover.ServerResourcesForGroupVersion(gv)
+				if err != nil {
+					failed[gv] = ErrorReason(err)
+				} else {
+					available[gv] = map[string]bool{}
+					for _, r := range list.APIResources {
+						for _, v := range r.Verbs {
+							if v == "list" {
+								available[gv][r.Name] = true
+							}
+						}
+					}
+				}
+			}
+			if failed[gv] != "" {
+				c.Status = "partial"
+				c.Reason = "discovery-" + failed[gv]
+			} else if !available[gv][gvr.Resource] {
+				c.Status = "unavailable"
+				c.Reason = "not-discovered"
+				b.Coverage = append(b.Coverage, c)
+				continue
+			}
+		}
+		continuation := ""
+		seenTokens := map[string]bool{}
+		seenObjects := map[string]bool{}
+		for {
+			if ctx.Err() != nil || total >= o.MaxObjects || bytesUsed >= evidence.MaxBundleBytes/2 {
+				c.Status = "partial"
+				c.Reason = "collection-budget-exhausted"
+				break
+			}
+			page, err := client.Resource(gvr).List(ctx, metav1.ListOptions{Limit: o.PageSize, Continue: continuation})
+			if err != nil {
+				c.Status = "partial"
+				c.Reason = ErrorReason(err)
+				break
+			}
+			c.Pages++
+			for _, u := range page.Items {
+				if total >= o.MaxObjects {
+					c.Status = "partial"
+					c.Reason = "object-budget-exhausted"
+					c.ContinuationRemaining = true
+					break
+				}
+				ev := evidence.New(Normalize(u, cluster), time.Now().UTC())
+				raw, _ := json.Marshal(ev)
+				if bytesUsed+len(raw) > evidence.MaxBundleBytes/2 {
+					c.Status = "partial"
+					c.Reason = "evidence-byte-budget-exhausted"
+					bytesUsed = evidence.MaxBundleBytes / 2
+					c.ContinuationRemaining = true
+					break
+				}
+				key := ev.Observation.Ref.Key()
+				if seenObjects[key] {
+					continue
+				}
+				seenObjects[key] = true
+				b.Evidence = append(b.Evidence, ev)
+				total++
+				c.Objects++
+				bytesUsed += len(raw)
+			}
+			continuation = page.GetContinue()
+			c.ContinuationRemaining = c.ContinuationRemaining || continuation != ""
+			if c.Reason == "object-budget-exhausted" || c.Reason == "evidence-byte-budget-exhausted" {
+				break
+			}
+			if continuation == "" {
+				break
+			}
+			if seenTokens[continuation] {
+				c.Status = "partial"
+				c.Reason = "repeated-pagination-token"
+				break
+			}
+			seenTokens[continuation] = true
+		}
+		if c.Status == "complete" {
+			c.ContinuationRemaining = false
+		}
+		b.Coverage = append(b.Coverage, c)
+	}
 	return b
 }
 func Complete(b domain.Bundle, resource string) bool {
 	for _, c := range b.Coverage {
 		for _, r := range Resources {
+			if r.Resource == resource && c.Resource == r.String() {
+				return c.Status == "complete"
+			}
+		}
+		for _, r := range ClusterScopedResources {
 			if r.Resource == resource && c.Resource == r.String() {
 				return c.Status == "complete"
 			}
