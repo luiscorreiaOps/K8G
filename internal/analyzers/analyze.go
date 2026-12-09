@@ -81,6 +81,12 @@ func Analyze(b domain.Bundle) domain.Report {
 					add("job.failed", "warning", fmt.Sprintf("Job reached a Failed condition (%s); backoffLimit or activeDeadlineSeconds was exceeded. Cause is unresolved.", c.Reason), "Inspect Pod template, container logs and backoffLimit/activeDeadlineSeconds configuration.", e)
 				}
 			}
+		case "HorizontalPodAutoscaler":
+			for _, c := range o.Conditions {
+				if c.Type == "ScalingActive" && c.Status == "False" {
+					add("hpa.scaling-inactive", "warning", fmt.Sprintf("HorizontalPodAutoscaler is not actively scaling (%s); it is not currently adjusting replicas. Cause is unresolved.", c.Reason), "Verify the target's resource requests and that a metrics source (e.g. metrics-server) is installed and reachable.", e)
+				}
+			}
 		case "Service":
 			if o.ServiceType == "ExternalName" || len(o.Selector) == 0 {
 				continue

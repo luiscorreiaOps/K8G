@@ -422,6 +422,14 @@
       "objects": 0,
       "pages": 1,
       "continuationRemaining": false
+    },
+    {
+      "resource": "autoscaling/v2, Resource=horizontalpodautoscalers",
+      "namespace": "demo",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
     }
   ]
 }

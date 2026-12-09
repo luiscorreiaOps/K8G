@@ -1,6 +1,6 @@
 {
   "schemaVersion": "k8g.io/v1alpha1",
-  "id": "ba0bdbf036a6b3000aa65e7ca45b05458416495839713afacb233388bb578cf2",
+  "id": "bc54cbe36ab2aa7362e7db2f753db84ec1031177da43e15d283edcd173a84acb",
   "operation": "deployment.scale-up",
   "policyVersion": "draft-scale-up-v1",
   "createdAt": "2026-12-07T12:01:00Z",
@@ -37,7 +37,7 @@
       "observedGeneration": 1
     }
   },
-  "sourceBundleDigest": "682adfe7d6a24a90bc13faa0a3af30d7f49e6e4de7657590044ee4ec3161f9f5",
+  "sourceBundleDigest": "7dffaad06b942f1e33738a4718d6b2b520f990751aacdbac8f61854b7f3cc57f",
   "beforeReplicas": 2,
   "afterReplicas": 3,
   "patch": [
