@@ -91,6 +91,54 @@ func TestKnownFaultsAndReplay(t *testing.T) {
 		t.Fatal("golden fixture differs; review and use -update")
 	}
 }
+func cronJobEvidence(name string, suspend bool, schedule, lastScheduleTime, lastSuccessfulTime string) domain.Evidence {
+	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "batch/v1", Kind: "CronJob", Namespace: "demo", Name: name, UID: "uid-" + name, ResourceVersion: "1"}
+	o := domain.Observation{Ref: ref, Schedule: schedule, Suspend: suspend, LastScheduleTime: lastScheduleTime, LastSuccessfulTime: lastSuccessfulTime}
+	return evidence.New(o, time.Now().UTC())
+}
+
+// TestCronJobLastRunNotSuccessful covers FALTA.md section 6's CronJob
+// staleness item without parsing cron expressions: lastScheduleTime and
+// lastSuccessfulTime are both real CronJobStatus fields the API server
+// itself maintains, so a mismatch between them is a direct, already-correct
+// signal that the most recent scheduled run has not (yet) recorded success.
+func TestCronJobLastRunNotSuccessful(t *testing.T) {
+	cases := []struct {
+		name                                           string
+		suspend                                        bool
+		schedule, lastScheduleTime, lastSuccessfulTime string
+		wantFinding                                    bool
+	}{
+		{"never-scheduled", false, "*/5 * * * *", "", "", false},
+		// Realistic success: lastSuccessfulTime is a few seconds AFTER
+		// lastScheduleTime (creation always precedes completion) --
+		// reproduces a real false positive found live against
+		// kind-k8g-lab, where an earlier version of this check compared
+		// the two timestamps for exact equality and flagged every
+		// successful run.
+		{"succeeded", false, "*/5 * * * *", "2026-12-09T00:05:00Z", "2026-12-09T00:05:04Z", false},
+		{"failed-or-running", false, "*/5 * * * *", "2026-12-09T00:05:00Z", "2026-12-09T00:00:04Z", true},
+		{"never-succeeded", false, "*/5 * * * *", "2026-12-09T00:05:00Z", "", true},
+		{"suspended-not-flagged", true, "*/5 * * * *", "2026-12-09T00:05:00Z", "", false},
+		{"no-schedule-not-flagged", false, "", "2026-12-09T00:05:00Z", "", false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{cronJobEvidence(c.name, c.suspend, c.schedule, c.lastScheduleTime, c.lastSuccessfulTime)}, Coverage: []domain.Coverage{{Resource: "cronjobs", Namespace: "demo", Status: "complete"}}}
+			r := Analyze(b)
+			found := false
+			for _, f := range r.Findings {
+				if f.Analyzer == "cronjob.last-run-not-successful" {
+					found = true
+				}
+			}
+			if found != c.wantFinding {
+				t.Fatalf("wantFinding=%v got=%v findings=%+v", c.wantFinding, found, r.Findings)
+			}
+		})
+	}
+}
+
 func TestPartialCoverageDoesNotInventMissingEndpoints(t *testing.T) {
 	b := fixture(t)
 	for i := range b.Coverage {

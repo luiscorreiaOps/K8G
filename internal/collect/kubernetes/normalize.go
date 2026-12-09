@@ -97,6 +97,12 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 				o.ReadyEndpoints++
 			}
 		}
+	case "CronJob":
+		o.Schedule = str(m, "spec", "schedule")
+		suspend, _, _ := unstructured.NestedBool(m, "spec", "suspend")
+		o.Suspend = suspend
+		o.LastScheduleTime = str(m, "status", "lastScheduleTime")
+		o.LastSuccessfulTime = str(m, "status", "lastSuccessfulTime")
 	case "PersistentVolumeClaim":
 		o.Phase = str(m, "status", "phase")
 	case "Event":

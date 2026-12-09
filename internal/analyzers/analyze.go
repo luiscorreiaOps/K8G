@@ -3,6 +3,7 @@ package analyzers
 import (
 	"fmt"
 	"sort"
+	"time"
 
 	collector "github.com/luiscorreiaOps/K8G/internal/collect/kubernetes"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
@@ -85,6 +86,33 @@ func Analyze(b domain.Bundle) domain.Report {
 			for _, c := range o.Conditions {
 				if c.Type == "ScalingActive" && c.Status == "False" {
 					add("hpa.scaling-inactive", "warning", fmt.Sprintf("HorizontalPodAutoscaler is not actively scaling (%s); it is not currently adjusting replicas. Cause is unresolved.", c.Reason), "Verify the target's resource requests and that a metrics source (e.g. metrics-server) is installed and reachable.", e)
+				}
+			}
+		case "CronJob":
+			// lastScheduleTime/lastSuccessfulTime are both real, documented
+			// CronJobStatus fields: the former is set the moment the
+			// controller creates a Job from the schedule, the latter only
+			// once one of those Jobs actually completes successfully --
+			// necessarily LATER than its own lastScheduleTime, never equal
+			// to it (creation always precedes completion). So on an
+			// ordinary success, lastSuccessfulTime ends up AFTER
+			// lastScheduleTime, not equal to it -- confirmed live against
+			// kind-k8g-lab, where an exact-equality check this analyzer
+			// initially used produced a false positive on every successful
+			// run. The correct signal is instead: has lastSuccessfulTime
+			// caught up to (or passed) the CURRENT lastScheduleTime yet? If
+			// not -- either still empty, or still referring to an older,
+			// now-superseded run -- the most recent scheduled run has not
+			// (yet) recorded success, which may simply mean it's still in
+			// progress, so this is explicitly NOT "the run failed," only
+			// "unresolved." No cron expression parsing is done here; this
+			// never claims a run was missed on schedule, only that the
+			// last one the controller did create has not succeeded yet.
+			if !o.Suspend && o.Schedule != "" && o.LastScheduleTime != "" {
+				scheduled, schedErr := time.Parse(time.RFC3339, o.LastScheduleTime)
+				succeeded, succErr := time.Parse(time.RFC3339, o.LastSuccessfulTime)
+				if schedErr == nil && (succErr != nil || !succeeded.After(scheduled)) {
+					add("cronjob.last-run-not-successful", "warning", fmt.Sprintf("CronJob's most recent scheduled run (lastScheduleTime=%s) has not recorded a success (lastSuccessfulTime=%q); it may still be in progress. Cause is unresolved.", o.LastScheduleTime, o.LastSuccessfulTime), "Inspect the most recent Job owned by this CronJob and its Pod logs before concluding the run failed.", e)
 				}
 			}
 		case "Service":

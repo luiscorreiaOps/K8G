@@ -101,6 +101,15 @@ type Observation struct {
 	EventTime            string            `json:"eventTime,omitempty"`
 	Regarding            *ResourceRef      `json:"regarding,omitempty"`
 	RiskySecurityContext bool              `json:"riskySecurityContext,omitempty"`
+	// Schedule/Suspend/LastScheduleTime/LastSuccessfulTime are CronJob-only
+	// (spec.schedule, spec.suspend, status.lastScheduleTime,
+	// status.lastSuccessfulTime). Times are RFC3339 strings straight from
+	// the API server, kept uninterpreted here -- see
+	// internal/analyzers.Analyze's "CronJob" case for how they're compared.
+	Schedule           string `json:"schedule,omitempty"`
+	Suspend            bool   `json:"suspend,omitempty"`
+	LastScheduleTime   string `json:"lastScheduleTime,omitempty"`
+	LastSuccessfulTime string `json:"lastSuccessfulTime,omitempty"`
 }
 type Evidence struct {
 	SchemaVersion string      `json:"schemaVersion"`
