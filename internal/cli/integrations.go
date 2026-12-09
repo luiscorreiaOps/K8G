@@ -12,7 +12,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// integrationsCommand is FALTA.md section 14's "integrations list/test":
+// integrationsCommand lists and tests configured notification destinations:
 // list echoes which notification destinations these flags would configure
 // (no network calls, safe to run with no credentials reachable), and test
 // actually sends one real, clearly-labeled test message to each configured

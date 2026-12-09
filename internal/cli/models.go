@@ -10,18 +10,15 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// modelsCommand is FALTA.md section 14's "models list/test". Today there is
-// exactly one provider type wired into this project: local.Advisor, a
-// loopback-only OpenAI-compatible chat/completions client -- the same wire
-// format Ollama, llama.cpp's server, LM Studio and vLLM all already speak,
-// so one adapter already covers all four without duplicating per-backend
-// code (FALTA.md section 2's "ampliar adapter local existente sem duplicar
-// implementações de endpoints compatíveis" is thereby already satisfied by
-// the existing --model-endpoint/--model flags accepting any loopback
-// origin + model name; see ROADMAP.md for why remote providers were not
-// added here). "list" is intentionally a static description of that one
-// provider's capability profile, not a live probe -- "test" is the live
-// probe.
+// modelsCommand lists and tests the configured local model provider. Today
+// there is exactly one provider type wired into this project:
+// local.Advisor, a loopback-only OpenAI-compatible chat/completions client
+// -- the same wire format Ollama, llama.cpp's server, LM Studio and vLLM
+// all already speak, so one adapter already covers all four without
+// duplicating per-backend code; the existing --model-endpoint/--model
+// flags accept any loopback origin + model name. "list" is intentionally
+// a static description of that one provider's capability profile, not a
+// live probe -- "test" is the live probe.
 func modelsCommand(out io.Writer) *cobra.Command {
 	root := &cobra.Command{Use: "models", Short: "List and test the configured local model endpoint"}
 	list := &cobra.Command{Use: "list", Short: "Describe the one supported provider type and its capabilities (no network call)", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {

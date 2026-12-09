@@ -162,9 +162,8 @@ func Run(ctx context.Context, count int, interval time.Duration, exceptions map[
 				resourceAnomaly[key] = obs
 			}
 		}
-		// Turn each anomalous resource into a real Finding (FALTA.md
-		// section 9's "transformar anomalias relevantes em incidentes
-		// investigáveis") BEFORE grouping, not after: this lets a resource
+		// Turn each anomalous resource into a real Finding BEFORE grouping,
+		// not after: this lets a resource
 		// that already has a rule-based Finding (e.g. pod.crash-loop) merge
 		// into the SAME incident as its own restart-count anomaly, instead
 		// of the anomaly being invisible to incidents/list/show and any

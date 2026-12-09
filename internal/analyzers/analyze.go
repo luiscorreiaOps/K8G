@@ -140,9 +140,8 @@ func Analyze(b domain.Bundle) domain.Report {
 		case "ResourceQuota":
 			// status.hard/status.used are both real, API-server-maintained
 			// quota accounting -- no metrics server or cAdvisor needed,
-			// unlike CPU throttling (FALTA.md section 6's other
-			// "quotas e requests/limits" item, not attempted: actual
-			// throttling events aren't visible from API objects alone).
+			// unlike CPU throttling (not attempted: actual throttling
+			// events aren't visible from API objects alone).
 			// Quantities are compared via resource.Quantity's own exact
 			// arithmetic (AsApproximateFloat64 avoided -- a Quantity's
 			// textual forms like "100m" vs "0.1" must compare correctly).

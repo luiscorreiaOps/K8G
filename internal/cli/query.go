@@ -29,10 +29,9 @@ func renderQueryResult(out io.Writer, output *string, result any) error {
 	return enc.Encode(result)
 }
 
-// queryCommand is FALTA.md section 7's "Prometheus: consultas PromQL e
-// séries temporais, não somente /metrics" -- a read-only PromQL query
-// client against an operator-configured Prometheus server, distinct from
-// this project's own metrics-serve (which EXPOSES its own scan results in
+// queryCommand is a read-only PromQL/LogQL query client against an
+// operator-configured Prometheus/Loki server, distinct from this
+// project's own metrics-serve (which EXPOSES its own scan results in
 // Prometheus format, the opposite direction). Nothing returned by a query
 // is ever executed; it is decoded into typed values and rendered.
 func queryCommand(out io.Writer, output *string) *cobra.Command {

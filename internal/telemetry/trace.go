@@ -1,12 +1,11 @@
 // Package telemetry provides opt-in OpenTelemetry tracing and metrics
 // correlating one CLI invocation's collection, analysis and investigation
-// steps (master spec section 13's OTel entry: "traces, metrics and logs to
-// correlate execution and AI/tool activity; payload redaction; no
-// secrets"). Logs were deliberately not added this pass: the OTLP logs
+// steps, with payload redaction and no secrets.
+// Logs were deliberately not added this pass: the OTLP logs
 // exporter module is still pre-1.0 (v0.24.0 at the time this was written),
 // a full major-version tier behind the traces/metrics exporters this
 // package does depend on (both at the stable v1.48.0) -- not a silent
-// scope cut, see ROADMAP.md for the full reasoning.
+// scope cut, a deliberate choice to wait for a stable release.
 //
 // Nothing is exported unless Init is explicitly called with a configured
 // endpoint. Tracer() and Meter() always return valid, working

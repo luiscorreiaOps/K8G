@@ -10,8 +10,8 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 )
 
-// This file implements the one part of the master spec's Runtime Guardian
-// (section 10.2) that genuinely cannot be built from Kubernetes API objects
+// This file implements the one part of the Runtime Guardian design
+// that genuinely cannot be built from Kubernetes API objects
 // alone: RBAC rule changes, impersonation, and exec/attach/port-forward
 // calls only ever appear in the API server's own audit log, never in any
 // object this project's read-only collector lists or watches.

@@ -1,7 +1,7 @@
-// Package prometheus is a read-only PromQL query CLIENT -- the other half
-// of FALTA.md section 7's "Prometheus: consultas PromQL e séries temporais,
-// não somente /metrics." internal/metrics already RENDERS this project's
-// own scan results as Prometheus exposition text (an output format); this
+// Package prometheus is a read-only PromQL query CLIENT -- querying real
+// time series, not just rendering this project's own /metrics.
+// internal/metrics already RENDERS this project's own scan results as
+// Prometheus exposition text (an output format); this
 // package instead QUERIES an existing, operator-configured Prometheus
 // server for its own time series, the same read-only evidence-gathering
 // posture as every other collector in this project. It never writes,

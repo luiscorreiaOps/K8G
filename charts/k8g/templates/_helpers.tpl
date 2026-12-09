@@ -14,8 +14,7 @@ Service/ServiceMonitor reach a Pod that only ever binds its own loopback
 address (confirmed for real: Linkerd's current native-sidecar inbound proxy
 does transparently reach a 127.0.0.1-only listener). For Kuma specifically,
 also validated for real, this reachability claim does NOT currently hold --
-see metrics.md's Kuma section (or ROADMAP.md) for the full real-cluster
-finding; a Kuma-meshed metrics/api/a2a Pod likely still needs
+a Kuma-meshed metrics/api/a2a Pod likely still needs
 0.0.0.0-listening to actually be reached through its sidecar, which conflicts
 with this project's loopback-only-by-default design.
 

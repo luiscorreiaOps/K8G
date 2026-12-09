@@ -40,8 +40,8 @@ type Plan struct {
 	Risk               string             `json:"risk"`
 	DryRun             string             `json:"dryRun"`
 	Execution          string             `json:"execution"`
-	// GitOpsManaged signals the master spec's "prefer GitOps when the
-	// workload is GitOps-managed" guidance (section 11.1): detected from the
+	// GitOpsManaged signals a preference for GitOps when the workload is
+	// GitOps-managed: detected from the
 	// baseline's already-hashed label KEYS (never decoding any value), same
 	// as domain.Finding.GitOpsManaged. true does not block this draft plan --
 	// it is advisory only, flagging that a direct imperative patch is likely

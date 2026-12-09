@@ -72,8 +72,8 @@ a2a:
     enabled: false
     port: 8097
 networkPolicy:
-  # Opt-in defense in depth (FALTA.md section 12's "NetworkPolicies no
-  # chart"). Disabled by default since CNI NetworkPolicy support/behavior
+  # Opt-in defense in depth (NetworkPolicies in the chart). Disabled by
+  # default since CNI NetworkPolicy support/behavior
   # varies by cluster (README already notes this for the chart generally).
   # When enabled: ingress is denied entirely except when the active mode's
   # own Service is enabled with a non-loopback listenAddress (the one case
@@ -84,7 +84,7 @@ networkPolicy:
   # you want it.
   enabled: false
 nodeInsight:
-  # Opt-in (FALTA.md section 6's "node/memory/disk/PID pressure"). Node is
+  # Opt-in (node memory/disk/PID pressure detection). Node is
   # cluster-scoped, so granting read access to it is a materially larger
   # permission footprint than every other resource this chart's Role
   # already grants (each confined to this one namespace) -- disabled by
@@ -96,9 +96,8 @@ nodeInsight:
   # resource) and simply degrades to "access-denied" partial coverage.
   enabled: false
 guardianWebhook:
-  # Opt-in ENFORCEMENT-layer admission webhook (FALTA.md section 3's
-  # Runtime Guardian, section 13's "generalizar regras do admission
-  # webhook"). Previously this chart had no Helm-native path for it at
+  # Opt-in ENFORCEMENT-layer admission webhook (Runtime Guardian).
+  # Previously this chart had no Helm-native path for it at
   # all -- only examples/lab/guardian-webhook/ (raw manifests) plus
   # scripts/lab-guardian-webhook-setup.py (an external script generating
   # certs and patching the ValidatingWebhookConfiguration's caBundle by

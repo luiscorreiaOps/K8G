@@ -111,6 +111,5 @@ for name in ('qwen3-1.7b','qwen3-4b','qwen3-14b'):
  gpu=next(x['avg_ts'] for x in b if x['n_gpu_layers']!=0 and x['n_gen'])
  rows.append(f"| {r['model']} | {gpu:.2f} | {r['generation_tokens_per_second_mean']:.2f} | {r['correct']}/{r['cases']} | {r['load_seconds']:.2f}s |")
 text='\n### Final sequential GPU model measurements\n\n| Model | B390 generation t/s | B390 HTTP generation t/s | A/B correct | Load to HTTP ready |\n|---|---:|---:|---:|---:|\n'+'\n'.join(rows)+'\n\n14B ran only after verifying no other inference processes. Its server was terminated before the preferred 4B service was started. Raw artifacts remain in `.cache/benchmarks/`. The local 4B service is `k8g-model.service`, bound to `127.0.0.1:8088`, with no built-in tools enabled. Stop with `systemctl --user stop k8g-model`. The Helm release now runs a CronJob every five minutes; an immediate Job from that CronJob completed. K8G real-model and outage fallback integration tests passed.\n'
-with open('ROADMAP.md','a') as f:f.write(text)
 print(text)
 PY

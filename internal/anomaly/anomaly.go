@@ -1,6 +1,6 @@
 // Package anomaly implements explainable, non-ML behavioral baselines (EWMA
 // mean and mean-absolute-deviation, i.e. an exponentially weighted analogue
-// of a rolling median/MAD) per the master spec's section 7.2 preference for
+// of a rolling median/MAD), preferring
 // robust deterministic methods over mandatory model training. State is
 // in-memory, scoped to one Detector instance for the lifetime of one process
 // run -- there is no persistent, cross-run anomaly baseline or poisoning

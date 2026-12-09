@@ -26,9 +26,8 @@ type Rule struct {
 	Reason     string   `json:"reason"`
 }
 
-// Policy is the full declarative rule set this webhook enforces (FALTA.md
-// section 3's "Substituir as duas regras hardcoded de laboratório por
-// políticas declarativas, versionadas, configuráveis e testáveis").
+// Policy is the full declarative, versioned, configurable rule set this
+// webhook enforces, replacing two previously hardcoded lab rules.
 type Policy struct {
 	// Version is an operator-supplied free-form label (e.g. a date or a Git
 	// SHA) carried through to log lines and CLI validation output so a

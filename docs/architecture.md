@@ -70,5 +70,4 @@ rate limits. It never imports or exposes approval keys or executor credentials.
 The OpenAPI description is `docs/openapi.json`; Helm API mode is reached by an
 authorized port-forward and has authenticated exec readiness/liveness checks.
 
-See [ADR 0001](adr/0001-read-only-core.md) for initial decisions and
-[ROADMAP.md](../ROADMAP.md) for current delivery status and validation evidence.
+See [ADR 0001](adr/0001-read-only-core.md) for initial decisions.

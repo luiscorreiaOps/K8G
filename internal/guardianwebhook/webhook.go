@@ -36,8 +36,8 @@ const (
 
 // readMode reads the current mode from path, re-evaluated on every single
 // request so a change takes effect immediately without a redeploy or
-// restart -- this is the kill switch and shadow/audit toggle the master spec
-// (10.3) asks for, independent of any model. An empty, missing or unreadable
+// restart -- this is the kill switch and shadow/audit toggle,
+// independent of any model. An empty, missing or unreadable
 // path defaults to ModeEnforce, the only behavior this handler had before
 // the mode file existed, so a deployment that never configures one keeps
 // today's validated default rather than silently going inert.
@@ -88,9 +88,9 @@ func (h *Handler) readPolicy() Policy {
 	return p
 }
 
-// Status is the real-time introspection payload served at GET /status (see
-// FALTA.md section 14's "guard status"): enough for an operator or the
-// "k8g guardian-webhook status" CLI command to confirm what a LIVE,
+// Status is the real-time introspection payload served at GET /status:
+// enough for an operator or the "k8g guardian-webhook status" CLI command
+// to confirm what a LIVE,
 // deployed webhook is actually enforcing right now -- not what a
 // ConfigMap/file is merely configured to request -- without needing direct
 // cluster access to the Pod's mounted files. Nothing here is secret: mode,

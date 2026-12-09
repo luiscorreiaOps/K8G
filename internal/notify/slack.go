@@ -12,8 +12,7 @@ import (
 
 // Slack delivers one formatted message per call to a Slack incoming
 // webhook URL -- the second concrete example built on the same bounded
-// delivery logic Webhook uses, matching the master spec's "no need to
-// promise all providers on day one" (section 6.3): this is a thin,
+// delivery logic Webhook uses: this is a thin,
 // provider-specific formatter, not a new delivery mechanism. The webhook
 // URL itself carries Slack's own secret; unlike Webhook, no
 // X-K8G-Signature header is sent (Slack's incoming webhooks neither expect

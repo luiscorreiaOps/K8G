@@ -22,11 +22,10 @@ const BaselineSchemaVersion = "k8g.monitor.baseline/v1"
 const maxBaselineBytes = 8 << 20
 
 // Baseline is the full, serializable snapshot of every anomaly.Detector Run
-// maintains for one --baseline-file path (FALTA.md section 9's "persist
-// baselines across restarts"), so a watch invocation that stops and later
-// restarts with the same flag resumes classifying against the same learned
-// mean/deviation/CUSUM state instead of silently re-warming up from scratch
-// every time the process happens to restart.
+// maintains for one --baseline-file path, so a watch invocation that stops
+// and later restarts with the same flag resumes classifying against the
+// same learned mean/deviation/CUSUM state instead of silently re-warming
+// up from scratch every time the process happens to restart.
 type Baseline struct {
 	SchemaVersion string                      `json:"schemaVersion"`
 	Detectors     map[string]anomaly.State    `json:"detectors,omitempty"`

@@ -46,8 +46,7 @@ Validated 2026-12-08 against the live `kind-k8g-lab` cluster: a real plan was
 built from live evidence, signed, dry-run validated, applied once
 (`scale-demo` 1 -> 2 replicas, independently verified over six samples), a
 replayed approval was denied with the nonce already consumed, and revocation
-left the policy disabled with a rotated digest. See `ROADMAP.md` for the exact
-artifacts and audit trail.
+left the policy disabled with a rotated digest.
 
 ## Guardian: observation layer vs. enforcement webhook
 

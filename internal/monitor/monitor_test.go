@@ -81,8 +81,8 @@ func TestPerResourceRestartAnomalyTracksAndExcludes(t *testing.T) {
 	}
 }
 
-// TestAnomalousResourceBecomesAnInvestigableFinding covers FALTA.md section
-// 9's "transformar anomalias relevantes em incidentes investigáveis": a
+// TestAnomalousResourceBecomesAnInvestigableFinding covers turning
+// anomalies into investigable findings: a
 // resource flagged anomalous in ResourceAnomaly must also appear as a real
 // domain.Finding (behavior.restart-count-anomalous) in the same sample's
 // Report, grouped into Report.Incidents like any other finding -- not only
@@ -133,8 +133,8 @@ func TestAnomalousResourceBecomesAnInvestigableFinding(t *testing.T) {
 }
 
 // TestRecreatedResourceResetsBaselineInsteadOfInheritingStaleHistory
-// reproduces FALTA.md section 9's "identify resources by UID, avoid mixing
-// up recreated Pods or restarted counters." Without the UID check, a Pod
+// reproduces identifying resources by UID, to avoid mixing
+// up recreated Pods or restarted counters. Without the UID check, a Pod
 // recreated under the same name (a new UID) would silently keep the old
 // detector's already-past-warmup baseline (mean~=10 here) and immediately
 // flag its own legitimately-reset restart count of 0 as an anomalous drop
@@ -315,8 +315,8 @@ func TestTriggerCoalescedBeforeFloorNeverExceedsRate(t *testing.T) {
 	}
 }
 
-// TestBaselinePersistsAcrossRunInvocations reproduces FALTA.md section 9's
-// "persist baselines between restarts": a second, independent Run call
+// TestBaselinePersistsAcrossRunInvocations reproduces persisting baselines
+// between restarts: a second, independent Run call
 // (standing in for a restarted process) that loads the same --baseline-file
 // a first Run call wrote must resume classifying as if it were a
 // continuation of the same series, not start back over at

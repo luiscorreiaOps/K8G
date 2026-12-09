@@ -2,8 +2,8 @@
 // current cluster's Nodes run on, using only spec.providerID and well-known
 // Node labels already reachable through the ordinary read-only Kubernetes
 // client. It NEVER calls a cloud provider API and is explicitly not a
-// validated native cloud integration -- see master spec section 12's
-// required distinction between "works via kubeconfig" and "native cloud
+// validated native cloud integration -- there is a real distinction
+// between "works via kubeconfig" and "native cloud
 // integration validated".
 package cloudcontext
 

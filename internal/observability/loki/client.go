@@ -1,6 +1,6 @@
 // Package loki is a read-only LogQL query CLIENT against an existing,
-// operator-configured Grafana Loki server (FALTA.md section 7's
-// "Loki/LogQL"). Same posture as internal/observability/prometheus: it
+// operator-configured Grafana Loki server. Same posture as
+// internal/observability/prometheus: it
 // only reads, a query result is decoded into typed values and never
 // executed, and log lines returned by the server are untrusted data, never
 // instructions -- this project's own logging/rendering never interprets

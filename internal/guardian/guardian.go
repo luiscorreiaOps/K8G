@@ -17,8 +17,7 @@
 // only ever appear in the API server's own audit log. Reading an
 // operator-supplied audit log FILE is a deliberate, narrow exception to
 // this project's "API client only" design: see audit.go's own doc comment
-// for exactly what is and is not implied by that exception. See ROADMAP.md
-// for how this was validated.
+// for exactly what is and is not implied by that exception.
 package guardian
 
 import (

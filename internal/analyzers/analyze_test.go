@@ -97,8 +97,8 @@ func cronJobEvidence(name string, suspend bool, schedule, lastScheduleTime, last
 	return evidence.New(o, time.Now().UTC())
 }
 
-// TestCronJobLastRunNotSuccessful covers FALTA.md section 6's CronJob
-// staleness item without parsing cron expressions: lastScheduleTime and
+// TestCronJobLastRunNotSuccessful covers CronJob staleness detection
+// without parsing cron expressions: lastScheduleTime and
 // lastSuccessfulTime are both real CronJobStatus fields the API server
 // itself maintains, so a mismatch between them is a direct, already-correct
 // signal that the most recent scheduled run has not (yet) recorded success.
@@ -144,8 +144,8 @@ func nodeEvidence(name string, conditions []domain.Condition) domain.Evidence {
 	return evidence.New(domain.Observation{Ref: ref, Conditions: conditions}, time.Now().UTC())
 }
 
-// TestNodePressureConditions covers FALTA.md section 6's "node/memory/
-// disk/PID pressure": MemoryPressure/DiskPressure/PIDPressure are inverted
+// TestNodePressureConditions covers node memory/disk/PID pressure
+// detection: MemoryPressure/DiskPressure/PIDPressure are inverted
 // from the usual Ready-style convention (True means a problem here), and
 // Ready itself is only a problem when NOT True.
 func TestNodePressureConditions(t *testing.T) {
@@ -193,7 +193,7 @@ func quotaEvidence(name string, hard, used map[string]string) domain.Evidence {
 	return evidence.New(domain.Observation{Ref: ref, QuotaHard: hard, QuotaUsed: used}, time.Now().UTC())
 }
 
-// TestResourceQuotaThresholds covers FALTA.md section 6's "quotas" item:
+// TestResourceQuotaThresholds covers ResourceQuota threshold detection:
 // status.hard/status.used are real API-server-maintained fields, compared
 // via resource.Quantity's own exact arithmetic (never floating point) so
 // textual forms like "100m" and "0.1" compare correctly.
@@ -248,8 +248,8 @@ func serviceEvidence(name string) domain.Evidence {
 	return evidence.New(domain.Observation{Ref: ref}, time.Now().UTC())
 }
 
-// TestIngressNoAddressAndMissingBackend covers FALTA.md section 6's
-// "Ingress/Gateway API" item: no-address uses only the Ingress's own
+// TestIngressNoAddressAndMissingBackend covers Ingress detection:
+// no-address uses only the Ingress's own
 // status (no cross-reference needed); missing-backend-service requires
 // Service collection to be complete first, mirroring how Service's own
 // no-endpoints check already requires EndpointSlice/Pod completeness.
