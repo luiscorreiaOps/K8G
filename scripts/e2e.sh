@@ -21,7 +21,7 @@ for attempt in $(seq 1 "$attempts"); do
   if python3 - <<'PYFAULT'
 import json,sys
 r=json.load(open('.cache/lab/faults.json'))
-expected={'pod.crash-loop','pod.image-pull','pod.pending','workload.unavailable','service.no-endpoints'}
+expected={'pod.crash-loop','pod.image-pull','pod.pending','workload.unavailable','service.no-endpoints','pod.oom-killed'}
 actual={f['analyzer'] for f in r['findings']}
 missing=sorted(expected-actual)
 if missing or r['status']!='complete':
@@ -76,7 +76,7 @@ assert draft['beforeReplicas']==1 and draft['afterReplicas']==2
 assert draft['execution']=='not-authorized' and draft['dryRun']=='not-performed'
 assert [op['op'] for op in draft['patch']]==['test','test','test','replace']
 assert draft['patch'][0]['value']==draft['target']['uid']
-expected={'pod.crash-loop','pod.image-pull','pod.pending','workload.unavailable','service.no-endpoints'}
+expected={'pod.crash-loop','pod.image-pull','pod.pending','workload.unavailable','service.no-endpoints','pod.oom-killed'}
 assert expected<={f['analyzer'] for f in faults['findings']}, sorted(expected-{f['analyzer'] for f in faults['findings']})
 assert faults['status']=='complete' and healthy['status']=='complete'
 assert healthy['findings']==[],healthy['findings']
