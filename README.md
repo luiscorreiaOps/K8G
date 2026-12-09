@@ -74,7 +74,7 @@ k8g replay --file evidence.json -o json
 | Diagnostics | CrashLoopBackOff, OOMKilled, image pull, scheduling, workload availability, PVC and endpoint failures |
 | Investigation | Typed runbooks, bounded probes, candidate hypotheses and topology |
 | Incident intelligence | Grouping, timelines, snapshot comparison and offline replay |
-| Monitoring | Bounded polling, EWMA/MAD, CUSUM and per-Pod anomaly detection |
+| Monitoring | Bounded polling (optionally Watch-triggered for faster reaction), EWMA/MAD, CUSUM and per-Pod anomaly detection |
 | Runtime Guardian | Risky resource changes and audit-log signals; enforcement limited to lab policies |
 | Remediation | Review-only scale plans and signed execution against a disposable lab fixture |
 | Integrations | Authenticated REST, MCP stdio, A2A JSON-RPC and optional notifications |

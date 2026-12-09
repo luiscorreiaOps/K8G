@@ -27,6 +27,11 @@ not causal proof. `internal/incidents` groups declared ownership; `internal/hist
 compares explicit snapshots without treating absence as recovery.
 
 `internal/monitor` runs sequential samples with a finite deadline and count budget.
+`watch --trigger-on-change` opens a Kubernetes Watch per tracked resource type
+(`internal/collect/kubernetes.WatchTrigger`) purely as a low-latency "something
+changed" signal -- every sample's actual evidence still comes from the same
+bounded List-based Collect; a watch failure (e.g. missing RBAC `watch` verb)
+degrades silently to plain interval polling.
 `internal/store` optionally writes validated bundles into a new private directory,
 with a byte budget and rooted filesystem operations. It provides replay files,
 not an incident database, retention engine, encrypted audit log or background agent.
