@@ -1,6 +1,7 @@
 package kubernetes
 
 import (
+	"sort"
 	"strings"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
@@ -104,6 +105,33 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 		if used, ok, _ := unstructured.NestedStringMap(m, "status", "used"); ok {
 			o.QuotaUsed = used
 		}
+	case "Ingress":
+		for _, v := range objects(m, "status", "loadBalancer", "ingress") {
+			lb := asMap(v)
+			if ip := str(lb, "ip"); ip != "" {
+				o.IngressAddresses = append(o.IngressAddresses, ip)
+			}
+			if host := str(lb, "hostname"); host != "" {
+				o.IngressAddresses = append(o.IngressAddresses, host)
+			}
+		}
+		backendNames := map[string]bool{}
+		if name := str(m, "spec", "defaultBackend", "service", "name"); name != "" {
+			backendNames[name] = true
+		}
+		for _, v := range objects(m, "spec", "rules") {
+			rule := asMap(v)
+			for _, pv := range objects(asMap(rule["http"]), "paths") {
+				path := asMap(pv)
+				if name := str(path, "backend", "service", "name"); name != "" {
+					backendNames[name] = true
+				}
+			}
+		}
+		for name := range backendNames {
+			o.IngressBackendServices = append(o.IngressBackendServices, name)
+		}
+		sort.Strings(o.IngressBackendServices)
 	case "CronJob":
 		o.Schedule = str(m, "spec", "schedule")
 		suspend, _, _ := unstructured.NestedBool(m, "spec", "suspend")

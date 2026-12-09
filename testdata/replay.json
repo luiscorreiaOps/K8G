@@ -438,6 +438,14 @@
       "objects": 0,
       "pages": 1,
       "continuationRemaining": false
+    },
+    {
+      "resource": "networking.k8s.io/v1, Resource=ingresses",
+      "namespace": "demo",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
     }
   ]
 }

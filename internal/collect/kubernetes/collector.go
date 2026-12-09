@@ -25,6 +25,7 @@ var Resources = []schema.GroupVersionResource{
 	{Group: "batch", Version: "v1", Resource: "jobs"}, {Group: "batch", Version: "v1", Resource: "cronjobs"},
 	{Group: "autoscaling", Version: "v2", Resource: "horizontalpodautoscalers"},
 	{Version: "v1", Resource: "resourcequotas"},
+	{Group: "networking.k8s.io", Version: "v1", Resource: "ingresses"},
 }
 
 // ClusterScopedResources are collected once per Collect call regardless of

@@ -238,6 +238,75 @@ func TestResourceQuotaThresholds(t *testing.T) {
 	}
 }
 
+func ingressEvidence(name string, addresses, backends []string) domain.Evidence {
+	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "networking.k8s.io/v1", Kind: "Ingress", Namespace: "demo", Name: name, UID: "uid-" + name, ResourceVersion: "1"}
+	return evidence.New(domain.Observation{Ref: ref, IngressAddresses: addresses, IngressBackendServices: backends}, time.Now().UTC())
+}
+
+func serviceEvidence(name string) domain.Evidence {
+	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "v1", Kind: "Service", Namespace: "demo", Name: name, UID: "uid-" + name, ResourceVersion: "1"}
+	return evidence.New(domain.Observation{Ref: ref}, time.Now().UTC())
+}
+
+// TestIngressNoAddressAndMissingBackend covers FALTA.md section 6's
+// "Ingress/Gateway API" item: no-address uses only the Ingress's own
+// status (no cross-reference needed); missing-backend-service requires
+// Service collection to be complete first, mirroring how Service's own
+// no-endpoints check already requires EndpointSlice/Pod completeness.
+func TestIngressNoAddressAndMissingBackend(t *testing.T) {
+	t.Run("no-address", func(t *testing.T) {
+		b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{ingressEvidence("no-addr", nil, nil)}, Coverage: []domain.Coverage{{Resource: "ingresses", Namespace: "demo", Status: "complete"}}}
+		r := Analyze(b)
+		found := false
+		for _, f := range r.Findings {
+			if f.Analyzer == "ingress.no-address" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("expected ingress.no-address, got %+v", r.Findings)
+		}
+	})
+	t.Run("has-address-no-finding", func(t *testing.T) {
+		b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{ingressEvidence("has-addr", []string{"1.2.3.4"}, nil)}, Coverage: []domain.Coverage{{Resource: "ingresses", Namespace: "demo", Status: "complete"}}}
+		r := Analyze(b)
+		if len(r.Findings) != 0 {
+			t.Fatalf("expected no findings, got %+v", r.Findings)
+		}
+	})
+	t.Run("missing-backend-when-services-complete", func(t *testing.T) {
+		b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{ingressEvidence("ing", []string{"1.2.3.4"}, []string{"ghost-service"})}, Coverage: []domain.Coverage{{Resource: "networking.k8s.io/v1, Resource=ingresses", Namespace: "demo", Status: "complete"}, {Resource: "/v1, Resource=services", Namespace: "demo", Status: "complete"}}}
+		r := Analyze(b)
+		found := false
+		for _, f := range r.Findings {
+			if f.Analyzer == "ingress.missing-backend-service" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("expected ingress.missing-backend-service, got %+v", r.Findings)
+		}
+	})
+	t.Run("existing-backend-no-finding", func(t *testing.T) {
+		b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{ingressEvidence("ing", []string{"1.2.3.4"}, []string{"real-service"}), serviceEvidence("real-service")}, Coverage: []domain.Coverage{{Resource: "networking.k8s.io/v1, Resource=ingresses", Namespace: "demo", Status: "complete"}, {Resource: "/v1, Resource=services", Namespace: "demo", Status: "complete"}}}
+		r := Analyze(b)
+		for _, f := range r.Findings {
+			if f.Analyzer == "ingress.missing-backend-service" {
+				t.Fatalf("unexpected finding for an existing backend: %+v", f)
+			}
+		}
+	})
+	t.Run("not-flagged-when-service-coverage-incomplete", func(t *testing.T) {
+		b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{ingressEvidence("ing", []string{"1.2.3.4"}, []string{"ghost-service"})}, Coverage: []domain.Coverage{{Resource: "networking.k8s.io/v1, Resource=ingresses", Namespace: "demo", Status: "complete"}, {Resource: "/v1, Resource=services", Namespace: "demo", Status: "partial", Reason: "access-denied"}}}
+		r := Analyze(b)
+		for _, f := range r.Findings {
+			if f.Analyzer == "ingress.missing-backend-service" {
+				t.Fatalf("must not infer a missing backend from incomplete Service coverage: %+v", f)
+			}
+		}
+	})
+}
+
 func TestPartialCoverageDoesNotInventMissingEndpoints(t *testing.T) {
 	b := fixture(t)
 	for i := range b.Coverage {

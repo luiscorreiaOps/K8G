@@ -172,6 +172,24 @@ func Analyze(b domain.Bundle) domain.Report {
 					add("quota.near-limit", "warning", fmt.Sprintf("ResourceQuota %q is near its hard limit (used %s / hard %s, >=90%%).", key, used.String(), hard.String()), "Review workloads in this namespace consuming the quota before it is exhausted.", e)
 				}
 			}
+		case "Ingress":
+			if len(o.IngressAddresses) == 0 {
+				add("ingress.no-address", "warning", "Ingress has no load balancer address assigned in status.loadBalancer.ingress. It is not currently reachable through any ingress controller address. Cause is unresolved (controller absent, still provisioning, or a different exposure mechanism).", "Verify an ingress controller is installed and watching this IngressClass.", e)
+			}
+			if collector.Complete(b, "services") {
+				for _, name := range o.IngressBackendServices {
+					exists := false
+					for _, sv := range b.Evidence {
+						if sv.Observation.Ref.Kind == "Service" && sv.Observation.Ref.Namespace == o.Ref.Namespace && sv.Observation.Ref.Name == name {
+							exists = true
+							break
+						}
+					}
+					if !exists {
+						add("ingress.missing-backend-service", "warning", fmt.Sprintf("Ingress references backend Service %q, which was not observed in this namespace.", name), "Verify the Service name/namespace and that it has not been deleted or renamed.", e)
+					}
+				}
+			}
 		case "Service":
 			if o.ServiceType == "ExternalName" || len(o.Selector) == 0 {
 				continue

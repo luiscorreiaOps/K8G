@@ -118,6 +118,16 @@ type Observation struct {
 	// arbitrary label value could be.
 	QuotaHard map[string]string `json:"quotaHard,omitempty"`
 	QuotaUsed map[string]string `json:"quotaUsed,omitempty"`
+	// IngressAddresses/IngressBackendServices are Ingress-only.
+	// IngressAddresses are the hostnames/IPs from
+	// status.loadBalancer.ingress (public-facing by nature, not
+	// sensitive); IngressBackendServices are the distinct Service names
+	// referenced by spec.rules[].http.paths[].backend.service.name and
+	// spec.defaultBackend.service.name, deduplicated and sorted, used to
+	// cross-check against collected Services the same way Service's own
+	// analyzer cross-checks EndpointSlices/Pods.
+	IngressAddresses       []string `json:"ingressAddresses,omitempty"`
+	IngressBackendServices []string `json:"ingressBackendServices,omitempty"`
 }
 type Evidence struct {
 	SchemaVersion string      `json:"schemaVersion"`
