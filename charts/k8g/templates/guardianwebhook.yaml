@@ -1,0 +1,159 @@
+{{- if .Values.guardianWebhook.enabled }}
+{{- $svcName := include "k8g.guardianWebhookServiceName" . }}
+{{- $cert := include "k8g.guardianWebhookCert" . | fromYaml }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $svcName }}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $svcName }}-certs
+type: Opaque
+data:
+  ca.crt: {{ $cert.caCrt }}
+  tls.crt: {{ $cert.tlsCrt }}
+  tls.key: {{ $cert.tlsKey }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $svcName }}-mode
+data:
+  # enforce (default) | shadow (log would-be-denials, always allow) |
+  # disabled (kill switch, always allow). Picked up on the webhook's next
+  # request with no restart needed (see internal/guardianwebhook.readMode).
+  mode: {{ .Values.guardianWebhook.mode }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $svcName }}-policy
+data:
+  # Declarative policy (internal/guardianwebhook/policy.go), re-read on
+  # every request -- edit .Values.guardianWebhook.policy and `helm upgrade`
+  # to roll out a new policy with no restart needed. Defaults to the exact
+  # same rules as the built-in DefaultPolicy() ("k8g guardian-webhook
+  # policy show-default"), scoped to k8g-action-lab by default purely as a
+  # safe, inert starting point -- set your own rules for your cluster.
+  policy.yaml: |
+{{ .Values.guardianWebhook.policy | indent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $svcName }}
+  labels:
+    app.kubernetes.io/name: {{ $svcName }}
+spec:
+  replicas: {{ .Values.guardianWebhook.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $svcName }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ $svcName }}
+      annotations:
+        # A plain HTTPS AdmissionReview handler never needs a mesh data
+        # plane for its own purposes; opt out unconditionally so cluster-
+        # wide auto-injection can't interfere with it the way the scan
+        # Job/CronJob already opts out (see k8g.meshOptOutAnnotationsForced).
+        {{- include "k8g.meshOptOutAnnotationsForced" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ $svcName }}
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: webhook
+          image: {{ if .Values.image.digest }}{{ printf "%s@%s" .Values.image.repository .Values.image.digest | quote }}{{ else }}{{ printf "%s:%s" .Values.image.repository .Values.image.tag | quote }}{{ end }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - guardian-webhook
+            - serve
+            - --cert=/etc/k8g-webhook-certs/tls.crt
+            - --key=/etc/k8g-webhook-certs/tls.key
+            - --listen=0.0.0.0:8443
+            - --mode-file=/etc/k8g-webhook-mode/mode
+            - --policy-file=/etc/k8g-webhook-policy/policy.yaml
+          ports:
+            - containerPort: 8443
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {cpu: 200m, memory: 64Mi}
+          readinessProbe:
+            tcpSocket: {port: 8443}
+            initialDelaySeconds: 1
+            periodSeconds: 5
+          volumeMounts:
+            - name: certs
+              mountPath: /etc/k8g-webhook-certs
+              readOnly: true
+            - name: mode
+              mountPath: /etc/k8g-webhook-mode
+              readOnly: true
+            - name: policy
+              mountPath: /etc/k8g-webhook-policy
+              readOnly: true
+      volumes:
+        - name: certs
+          secret:
+            secretName: {{ $svcName }}-certs
+            defaultMode: 0400
+        - name: mode
+          configMap:
+            name: {{ $svcName }}-mode
+        - name: policy
+          configMap:
+            name: {{ $svcName }}-policy
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $svcName }}
+spec:
+  selector:
+    app.kubernetes.io/name: {{ $svcName }}
+  ports:
+    - port: 8443
+      targetPort: 8443
+---
+# Cluster-scoped, unlike every other resource this chart creates -- an
+# admission webhook registration is inherently cluster-wide (it intercepts
+# requests for whatever its own `rules` match, regardless of which
+# namespace installed this chart). Named with both the release name AND
+# namespace baked in so multiple installs across different namespaces
+# never collide.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: {{ printf "%s-%s" $svcName .Release.Namespace | trunc 63 | trimSuffix "-" }}
+webhooks:
+  - name: {{ printf "%s.k8g.io" $svcName | trunc 63 | trimSuffix "." }}
+    admissionReviewVersions: [v1]
+    sideEffects: None
+    timeoutSeconds: {{ .Values.guardianWebhook.timeoutSeconds }}
+    failurePolicy: {{ .Values.guardianWebhook.failurePolicy }}
+    clientConfig:
+      service:
+        name: {{ $svcName }}
+        namespace: {{ .Release.Namespace }}
+        path: /validate
+        port: 8443
+      caBundle: {{ $cert.caCrt }}
+    rules:
+      {{- toYaml .Values.guardianWebhook.rules | nindent 6 }}
+{{- end }}

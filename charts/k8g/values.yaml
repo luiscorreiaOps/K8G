@@ -95,6 +95,70 @@ nodeInsight:
   # When disabled, Node collection is still attempted (same as any other
   # resource) and simply degrades to "access-denied" partial coverage.
   enabled: false
+guardianWebhook:
+  # Opt-in ENFORCEMENT-layer admission webhook (FALTA.md section 3's
+  # Runtime Guardian, section 13's "generalizar regras do admission
+  # webhook"). Previously this chart had no Helm-native path for it at
+  # all -- only examples/lab/guardian-webhook/ (raw manifests) plus
+  # scripts/lab-guardian-webhook-setup.py (an external script generating
+  # certs and patching the ValidatingWebhookConfiguration's caBundle by
+  # hand). This uses Helm's own genCA/genSignedCert instead, reused across
+  # `helm upgrade` via `lookup` (only works against a live cluster, not
+  # `helm template` -- a well-known, widely-shared Helm limitation for this
+  # exact self-signed-webhook-cert pattern).
+  #
+  # Disabled by default: a ValidatingWebhookConfiguration is cluster-scoped
+  # and a fresh install of this chart should not silently register one.
+  enabled: false
+  replicas: 1
+  # enforce (default) | shadow (log would-be-denials, always allow) |
+  # disabled (kill switch, always allow).
+  mode: enforce
+  timeoutSeconds: 3
+  # failurePolicy: Ignore means a webhook outage never blocks the
+  # Kubernetes operations its `rules` below match -- the safer default for
+  # a general-purpose chart. Set to Fail only once you have verified this
+  # webhook's own availability independently (an HA Deployment, monitoring
+  # on it, etc.), since Fail means those operations are BLOCKED whenever
+  # this webhook cannot be reached.
+  failurePolicy: Ignore
+  # Which operations the API server calls this webhook for at all --
+  # independent of what `policy` below actually denies. A real request
+  # matching none of these rules never even reaches this webhook; one
+  # matching a rule reaches it and is then evaluated against `policy`,
+  # which may still allow it.
+  rules:
+    - apiGroups: [""]
+      apiVersions: [v1]
+      operations: [DELETE]
+      resources: [namespaces]
+    - apiGroups: [apps]
+      apiVersions: [v1]
+      operations: [DELETE]
+      resources: [deployments]
+  # Declarative policy (internal/guardianwebhook/policy.go): the actual
+  # allow/deny decision for whatever `rules` above routes to this webhook.
+  # Defaults to the exact same two rules DefaultPolicy() expresses in code
+  # -- a safe, inert starting point (it matches nothing in a typical
+  # cluster) you are expected to replace with your own rules for your own
+  # cluster; see "k8g guardian-webhook policy validate/test" to check a
+  # draft before rolling it out via `helm upgrade`.
+  policy: |
+    version: "chart-default"
+    rules:
+      - name: protect-lab-namespace
+        apiGroups: [""]
+        resources: ["namespaces"]
+        operations: ["DELETE"]
+        names: ["k8g-action-lab"]
+        reason: "k8g guardian: deleting the disposable-lab namespace k8g-action-lab is denied by this scoped enforcement webhook"
+      - name: protect-lab-scale-demo
+        apiGroups: ["apps"]
+        resources: ["deployments"]
+        operations: ["DELETE"]
+        namespaces: ["k8g-action-lab"]
+        names: ["scale-demo"]
+        reason: "k8g guardian: deleting k8g-action-lab/scale-demo is denied by this scoped enforcement webhook"
 image:
   repository: k8g
   tag: dev

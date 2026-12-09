@@ -60,6 +60,51 @@ kuma.io/sidecar-injection: disabled
 kuma.io/sidecar-injection: enabled
 {{- end -}}
 {{- end -}}
+{{/*
+Guardian webhook Service/cert naming, shared between the cert Secret and
+the ValidatingWebhookConfiguration's clientConfig so they always agree.
+*/}}
+{{- define "k8g.guardianWebhookServiceName" -}}
+{{- printf "%s-guardian-webhook" (include "k8g.name" .) | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
+{{/*
+Self-signed CA/leaf certificate for the Guardian webhook Service, using
+Helm's own built-in genCA/genSignedCert (Sprig) rather than this project's
+own `k8g guardian-webhook generate-cert` CLI command (which exists for the
+examples/lab/ raw-manifest path, set up out-of-band by
+scripts/lab-guardian-webhook-setup.py) -- Helm cannot run an external
+binary during templating, so a chart-native equivalent is needed here.
+`lookup` reuses an already-deployed cert across `helm upgrade` (so the
+webhook Pod and the ValidatingWebhookConfiguration's caBundle never
+silently disagree on an upgrade that doesn't touch the cert at all) --
+`lookup` only works against a live cluster (`helm install`/`upgrade`), not
+`helm template`, which is a well-known, widely-accepted Helm limitation for
+this exact self-signed-webhook-cert pattern (shared by many popular charts
+that need one): a bare `helm template` render regenerates a fresh cert
+every time, which is fine for linting/dry-run but never actually deployed.
+Returns a dict with caCrt/tlsCrt/tlsKey, all base64-ready for a Secret's
+`data`.
+*/}}
+{{- define "k8g.guardianWebhookCert" -}}
+{{- $svcName := include "k8g.guardianWebhookServiceName" . -}}
+{{- $secretName := printf "%s-certs" $svcName -}}
+{{- $cn := printf "%s.%s.svc" $svcName .Release.Namespace -}}
+{{- $altNames := list $cn (printf "%s.%s.svc.cluster.local" $svcName .Release.Namespace) -}}
+{{- $existing := lookup "v1" "Secret" .Release.Namespace $secretName -}}
+{{- if and $existing $existing.data (index $existing.data "ca.crt") (index $existing.data "tls.crt") (index $existing.data "tls.key") -}}
+caCrt: {{ index $existing.data "ca.crt" | quote }}
+tlsCrt: {{ index $existing.data "tls.crt" | quote }}
+tlsKey: {{ index $existing.data "tls.key" | quote }}
+{{- else -}}
+{{- $ca := genCA (printf "%s-ca" $svcName) 3650 -}}
+{{- $cert := genSignedCert $cn nil $altNames 3650 $ca -}}
+caCrt: {{ $ca.Cert | b64enc | quote }}
+tlsCrt: {{ $cert.Cert | b64enc | quote }}
+tlsKey: {{ $cert.Key | b64enc | quote }}
+{{- end -}}
+{{- end -}}
+
 {{- define "k8g.pod" -}}
 metadata:
   labels:
