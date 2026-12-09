@@ -15,6 +15,30 @@ func pod(spec map[string]any) unstructured.Unstructured {
 	}}
 }
 
+func TestEventCategory(t *testing.T) {
+	cases := []struct{ message, want string }{
+		{"Unauthorized to pull image", "registry-auth"},
+		{"pull access denied for repo/image", "registry-auth"},
+		{"manifest unknown", "image-not-found"},
+		{"secret \"x\" not found", "not-found"},
+		{"dial tcp: i/o timeout", "transport-timeout"},
+		{"dial tcp: lookup registry.example.com: no such host", "dns"},
+		{"0/3 nodes are available: insufficient cpu", "insufficient-cpu"},
+		{"0/3 nodes are available: insufficient memory", "insufficient-memory"},
+		{"waiting for first consumer to be created before binding, 1 unbound immediate PersistentVolumeClaims", "unbound-pvc"},
+		{"untolerated taint {node.kubernetes.io/not-ready}", "taint"},
+		{"MountVolume.SetUp failed for volume \"x\" : FailedMount", "mount"},
+		{"Liveness probe failed: HTTP probe failed with statuscode: 500", "probe-failure"},
+		{"Readiness probe failed: dial tcp 10.0.0.1:8080: connect: connection refused", "probe-failure"},
+		{"something entirely unrelated happened", "unclassified"},
+	}
+	for _, c := range cases {
+		if got := EventCategory(c.message); got != c.want {
+			t.Errorf("EventCategory(%q) = %q, want %q", c.message, got, c.want)
+		}
+	}
+}
+
 func TestNormalizeFlagsHostNamespaceAccess(t *testing.T) {
 	o := Normalize(pod(map[string]any{"hostNetwork": true}), "c1")
 	if !o.RiskySecurityContext {

@@ -36,7 +36,13 @@ func Evaluate(b domain.Bundle, r domain.Report, steps []domain.InvestigationStep
 			events[key] = append(events[key], e)
 		}
 	}
-	candidates := map[string][]string{"pod.image-pull": {"registry-auth", "image-not-found", "transport-timeout", "dns"}, "pod.pending": {"insufficient-cpu", "insufficient-memory", "unbound-pvc", "taint"}}
+	candidates := map[string][]string{
+		"pod.image-pull":                {"registry-auth", "image-not-found", "transport-timeout", "dns"},
+		"pod.pending":                   {"insufficient-cpu", "insufficient-memory", "unbound-pvc", "taint"},
+		"pod.crash-loop":                {"probe-failure"},
+		"workload.unavailable":          {"insufficient-cpu", "insufficient-memory", "unbound-pvc", "taint", "mount", "registry-auth", "image-not-found", "probe-failure"},
+		"workload.replicas-not-created": {"insufficient-cpu", "insufficient-memory", "unbound-pvc", "taint"},
+	}
 	result := []domain.Hypothesis{}
 	seen := map[string]bool{}
 	findings := append([]domain.Finding(nil), r.Findings...)

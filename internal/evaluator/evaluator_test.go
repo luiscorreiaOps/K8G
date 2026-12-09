@@ -115,3 +115,36 @@ func TestPendingSchedulingRequiresInspectedFailedScheduling(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkloadUnavailableAndCrashLoopHypotheses(t *testing.T) {
+	b, r, steps := fixture()
+	r.Findings[0].Analyzer = "workload.unavailable"
+	b.Evidence[0].Observation.EventCategory = "probe-failure"
+	got, truncated := Evaluate(b, r, steps)
+	if truncated || len(got) != 8 {
+		t.Fatalf("expected the full workload.unavailable candidate set (8), got %d: %+v", len(got), got)
+	}
+	var sawProbeFailure bool
+	for _, h := range got {
+		if h.Category == "probe-failure" {
+			sawProbeFailure = true
+			if h.State != "supporting-event-observed" || len(h.EvidenceRefs) != 1 {
+				t.Fatalf("expected the probe-failure hypothesis to be supported by the inspected event, got %+v", h)
+			}
+		} else if h.State != "insufficient-evidence" {
+			t.Fatal("absence incorrectly refutes alternatives", h)
+		}
+	}
+	if !sawProbeFailure {
+		t.Fatal("expected a probe-failure candidate for workload.unavailable")
+	}
+
+	r.Findings[0].Analyzer = "pod.crash-loop"
+	got, truncated = Evaluate(b, r, steps)
+	if truncated || len(got) != 1 {
+		t.Fatalf("expected exactly 1 candidate (probe-failure) for pod.crash-loop, got %d: %+v", len(got), got)
+	}
+	if got[0].Category != "probe-failure" || got[0].State != "supporting-event-observed" {
+		t.Fatalf("unexpected pod.crash-loop hypothesis: %+v", got[0])
+	}
+}

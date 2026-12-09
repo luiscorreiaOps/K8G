@@ -174,7 +174,7 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 }
 func EventCategory(message string) string {
 	m := strings.ToLower(message)
-	for _, rule := range []struct{ needle, category string }{{"unauthorized", "registry-auth"}, {"pull access denied", "registry-auth"}, {"manifest unknown", "image-not-found"}, {"not found", "not-found"}, {"i/o timeout", "transport-timeout"}, {"no such host", "dns"}, {"insufficient cpu", "insufficient-cpu"}, {"insufficient memory", "insufficient-memory"}, {"unbound immediate persistentvolumeclaims", "unbound-pvc"}, {"untolerated taint", "taint"}, {"failedmount", "mount"}} {
+	for _, rule := range []struct{ needle, category string }{{"unauthorized", "registry-auth"}, {"pull access denied", "registry-auth"}, {"manifest unknown", "image-not-found"}, {"not found", "not-found"}, {"i/o timeout", "transport-timeout"}, {"no such host", "dns"}, {"insufficient cpu", "insufficient-cpu"}, {"insufficient memory", "insufficient-memory"}, {"unbound immediate persistentvolumeclaims", "unbound-pvc"}, {"untolerated taint", "taint"}, {"failedmount", "mount"}, {"probe failed", "probe-failure"}} {
 		if strings.Contains(m, rule.needle) {
 			return rule.category
 		}
