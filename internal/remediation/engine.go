@@ -109,7 +109,7 @@ func checkDeployment(d *appsv1.Deployment, p Policy, plan actionplan.Plan) error
 	if d.Labels["k8g.io/action-lab"] != "true" || len(d.OwnerReferences) != 0 || d.Spec.Paused || domain.Hash(d.Spec.Template) != p.TemplateDigest {
 		return errors.New("target ownership, template or lab opt-in rejected")
 	}
-	for _, key := range []string{"app.kubernetes.io/managed-by", "argocd.argoproj.io/instance", "kustomize.toolkit.fluxcd.io/name", "helm.toolkit.fluxcd.io/name"} {
+	for _, key := range domain.GitOpsLabelKeys {
 		if d.Labels[key] != "" {
 			return errors.New("managed workload is outside laboratory policy")
 		}

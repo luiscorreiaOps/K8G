@@ -67,29 +67,6 @@ func patch(ref domain.ResourceRef, before, after int64) []PatchOperation {
 }
 func Digest(p Plan) string { p.ID = ""; return domain.Hash(p) }
 
-// gitOpsLabelKeyHashes mirrors internal/analyzers/analyze.go's
-// isGitOpsManaged and internal/remediation/engine.go's checkDeployment --
-// three independent copies of the same well-known label-key set, kept in
-// sync deliberately rather than sharing one exported helper, matching this
-// codebase's existing convention for this exact check.
-var gitOpsLabelKeyHashes = func() map[string]bool {
-	keys := []string{"app.kubernetes.io/managed-by", "argocd.argoproj.io/instance", "kustomize.toolkit.fluxcd.io/name", "helm.toolkit.fluxcd.io/name"}
-	out := make(map[string]bool, len(keys))
-	for _, k := range keys {
-		out[domain.Hash(k)] = true
-	}
-	return out
-}()
-
-func isGitOpsManaged(labels map[string]string) bool {
-	for hashedKey := range labels {
-		if gitOpsLabelKeyHashes[hashedKey] {
-			return true
-		}
-	}
-	return false
-}
-
 // Build permits only a bounded +1 draft. Fresh complete coverage is required,
 // but never substitutes for admission, operational policy or human approval.
 func Build(b domain.Bundle, name string, replicas int64, now time.Time) (Plan, error) {
@@ -131,7 +108,7 @@ func Build(b domain.Bundle, name string, replicas int64, now time.Time) (Plan, e
 	p.BeforeReplicas = p.Baseline.Observation.Desired
 	p.AfterReplicas = replicas
 	p.Patch = patch(p.Target, p.BeforeReplicas, p.AfterReplicas)
-	p.GitOpsManaged = isGitOpsManaged(p.Baseline.Observation.Labels)
+	p.GitOpsManaged = domain.GitOpsManagedFromHashedLabels(p.Baseline.Observation.Labels)
 	p.Risk = "requires-human-review"
 	p.DryRun = "not-performed"
 	p.Execution = "not-authorized"

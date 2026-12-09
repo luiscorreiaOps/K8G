@@ -127,7 +127,19 @@ func remediateCommand(out io.Writer) *cobra.Command {
 				return fail(1, "cannot write execution report")
 			}
 			if runErr != nil {
-				return fail(3, fmt.Sprintf("lab action %s at %s: %s", result.Status, result.Stage, runErr.Error()))
+				// Status stays "denied" (its initial value) for every
+				// stage that stops before any live mutating effect was
+				// attempted -- exit 4, "denied by safety policy", per this
+				// project's own exit-code convention. Once an apply was
+				// actually attempted, Status becomes "apply-outcome-
+				// unknown"/"verification-failed" (or "audit-failed" from
+				// the deferred audit write) -- exit 5, "verification
+				// failed", since a live effect may have happened and this
+				// project never treats silence as success.
+				if result.Status == "denied" {
+					return fail(4, fmt.Sprintf("lab action denied at %s: %s", result.Stage, runErr.Error()))
+				}
+				return fail(5, fmt.Sprintf("lab action %s at %s: %s", result.Status, result.Stage, runErr.Error()))
 			}
 			return nil
 		}}

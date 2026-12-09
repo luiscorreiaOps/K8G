@@ -163,7 +163,7 @@ assert execution["observedReplicas"] == 2 and execution["availableReplicas"] == 
 assert replicas() == 2, "live target did not actually reach two replicas"
 
 replay = run(execute_args)
-assert replay.returncode != 0, "replaying a consumed approval must be denied"
+assert replay.returncode == 4, f"replaying a consumed approval must exit 4 (denied by policy), got {replay.returncode}"
 replay_result = json.loads(replay.stdout)
 assert replay_result["status"] == "denied" and replay_result["stage"] == "nonce"
 assert replicas() == 2, "denied replay must not touch the live target again"
@@ -192,7 +192,7 @@ denied_after_revoke = run(
         verifier_kc,
     ]
 )
-assert denied_after_revoke.returncode != 0, "a revoked policy must deny even a dry-run preflight"
+assert denied_after_revoke.returncode == 4, f"a revoked policy must deny (exit 4) even a dry-run preflight, got {denied_after_revoke.returncode}"
 
 print(
     "PASS: real disposable-lab remediation lifecycle on kind-k8g-lab — "

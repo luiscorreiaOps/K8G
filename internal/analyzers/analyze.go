@@ -9,29 +9,6 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/graph"
 )
 
-// gitOpsLabelKeyHashes are domain.Hash of well-known GitOps/Helm ownership
-// label KEYS (never values -- collected labels are hash(key)->hash(value)
-// pairs, so this detects presence of a key without ever decoding what it's
-// set to). Same key set internal/remediation/engine.go's checkDeployment
-// already denies execution on, kept in sync deliberately.
-var gitOpsLabelKeyHashes = func() map[string]bool {
-	keys := []string{"app.kubernetes.io/managed-by", "argocd.argoproj.io/instance", "kustomize.toolkit.fluxcd.io/name", "helm.toolkit.fluxcd.io/name"}
-	out := make(map[string]bool, len(keys))
-	for _, k := range keys {
-		out[domain.Hash(k)] = true
-	}
-	return out
-}()
-
-func isGitOpsManaged(labels map[string]string) bool {
-	for hashedKey := range labels {
-		if gitOpsLabelKeyHashes[hashedKey] {
-			return true
-		}
-	}
-	return false
-}
-
 func Analyze(b domain.Bundle) domain.Report {
 	r := domain.Report{SchemaVersion: domain.Version, Cluster: b.Cluster, Namespace: b.Namespace, Status: "complete", Findings: []domain.Finding{}, Coverage: b.Coverage, Evidence: b.Evidence, Topology: graph.Build(b), Remediation: "not_executed", Limitations: []string{"Read-only snapshot; no runtime enforcement or remediation.", "No logs, metrics, Secret data, cloud evidence or causal proof collected.", "Cluster identity hashes endpoint and CA; it is not an immutable cluster UID.", "Event history can expire; complete means requested lists completed, not complete operational visibility.", "Node edges are declared references; Node health was not collected."}}
 	r.Model.Mode = "off"
@@ -44,7 +21,7 @@ func Analyze(b domain.Bundle) domain.Report {
 		refs := []string{e.ID}
 		refs = append(refs, extra...)
 		sort.Strings(refs)
-		f := domain.Finding{ID: domain.Hash([]string{rule, e.Observation.Ref.Key(), explanation}), Analyzer: rule, AnalyzerVersion: "1", Severity: severity, Resource: e.Observation.Ref, EvidenceRefs: refs, Confidence: "high", Explanation: explanation, NextSteps: []string{next}, Completeness: r.Status, GitOpsManaged: isGitOpsManaged(e.Observation.Labels)}
+		f := domain.Finding{ID: domain.Hash([]string{rule, e.Observation.Ref.Key(), explanation}), Analyzer: rule, AnalyzerVersion: "1", Severity: severity, Resource: e.Observation.Ref, EvidenceRefs: refs, Confidence: "high", Explanation: explanation, NextSteps: []string{next}, Completeness: r.Status, GitOpsManaged: domain.GitOpsManagedFromHashedLabels(e.Observation.Labels)}
 		r.Findings = append(r.Findings, f)
 	}
 	events := map[string][]domain.Evidence{}

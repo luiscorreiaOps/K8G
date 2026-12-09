@@ -29,6 +29,41 @@ func Hash(v any) string {
 	return hex.EncodeToString(h[:])
 }
 
+// GitOpsLabelKeys is the single source of truth for the well-known GitOps/
+// Helm ownership label keys this project checks for -- previously three
+// independent, manually-kept-in-sync copies in internal/analyzers,
+// internal/actionplan and internal/remediation. The list itself now lives
+// in exactly one place; how each caller checks it still legitimately
+// differs (see GitOpsManagedFromHashedLabels below for the hashed-evidence
+// case, and internal/remediation/engine.go's checkDeployment for the
+// live-typed-object case with real string values and annotations).
+var GitOpsLabelKeys = []string{"app.kubernetes.io/managed-by", "argocd.argoproj.io/instance", "kustomize.toolkit.fluxcd.io/name", "helm.toolkit.fluxcd.io/name"}
+
+var gitOpsLabelKeyHashes = func() map[string]bool {
+	out := make(map[string]bool, len(GitOpsLabelKeys))
+	for _, k := range GitOpsLabelKeys {
+		out[Hash(k)] = true
+	}
+	return out
+}()
+
+// GitOpsManagedFromHashedLabels detects a GitOps/Helm ownership label KEY's
+// presence without ever decoding any label value: collected labels are
+// hash(key)->hash(value) pairs, and this only checks whether a well-known
+// ownership label key's hash is present among the map's keys. true means a
+// manual fix is likely to be overwritten by the owning controller on its
+// next sync, never a causal "who changed this" claim, and never proof of
+// continuous reconciliation -- a label can be present even if the owning
+// controller is no longer running or has stopped reconciling.
+func GitOpsManagedFromHashedLabels(labels map[string]string) bool {
+	for hashedKey := range labels {
+		if gitOpsLabelKeyHashes[hashedKey] {
+			return true
+		}
+	}
+	return false
+}
+
 type Container struct {
 	Name                string `json:"name"`
 	Waiting             string `json:"waiting,omitempty"`
