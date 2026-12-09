@@ -1,0 +1,35 @@
+{{- if .Values.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "k8g.name" . }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    {{- if and (eq .Values.mode "metrics") .Values.metrics.service.enabled (ne .Values.metrics.listenAddress "127.0.0.1") }}
+    - ports:
+        - port: {{ .Values.metrics.port }}
+          protocol: TCP
+    {{- else if and (eq .Values.mode "a2a") .Values.a2a.service.enabled (ne .Values.a2a.listenAddress "127.0.0.1") }}
+    - ports:
+        - port: {{ .Values.a2a.port }}
+          protocol: TCP
+    {{- end }}
+    {{/* mode=api has no configurable listenAddress/Service at all -- its
+         listener is always pod-loopback only (see charts/k8g/README.md),
+         so ingress stays denied (empty) for it unconditionally, same as
+         mode=scan's one-shot Job. */}}
+  # Egress is deliberately left unrestricted: the real Kubernetes API
+  # server's reachable address/port varies by cluster and distribution and
+  # cannot be safely guessed here without risking breaking the one thing
+  # every mode genuinely needs (reading the API server). Add your own
+  # egress NetworkPolicy alongside this one if you want to restrict it
+  # further for your specific cluster.
+  egress:
+    - {}
+{{- end }}

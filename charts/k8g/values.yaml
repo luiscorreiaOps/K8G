@@ -71,6 +71,18 @@ a2a:
   service:
     enabled: false
     port: 8097
+networkPolicy:
+  # Opt-in defense in depth (FALTA.md section 12's "NetworkPolicies no
+  # chart"). Disabled by default since CNI NetworkPolicy support/behavior
+  # varies by cluster (README already notes this for the chart generally).
+  # When enabled: ingress is denied entirely except when the active mode's
+  # own Service is enabled with a non-loopback listenAddress (the one case
+  # where legitimate in-cluster ingress is actually expected); egress is
+  # left unrestricted on purpose -- the real Kubernetes API server's port
+  # varies by cluster/distribution and cannot be safely guessed here, so
+  # restricting egress is left to your own cluster-wide NetworkPolicy if
+  # you want it.
+  enabled: false
 image:
   repository: k8g
   tag: dev
