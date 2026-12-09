@@ -71,15 +71,15 @@ k8g replay --file evidence.json -o json
 
 | Area | Current functionality |
 | --- | --- |
-| Diagnostics | CrashLoopBackOff, OOMKilled, image pull, scheduling, workload availability, PVC and endpoint failures |
-| Investigation | Typed runbooks, bounded probes, candidate hypotheses and topology |
+| Diagnostics | CrashLoopBackOff, OOMKilled, image pull, scheduling, workload availability, PVC and endpoint failures, Node pressure, ResourceQuota, Ingress, cert-manager Certificate expiry, CronJob staleness, lingering Job/Pod failures, Kyverno PolicyReport violations |
+| Investigation | Typed runbooks, bounded probes, candidate hypotheses (including a live-metrics probe-failure signal) and topology |
 | Incident intelligence | Grouping, timelines, snapshot comparison and offline replay |
 | Monitoring | Bounded polling (optionally Watch-triggered for faster reaction), EWMA/MAD, CUSUM and per-Pod anomaly detection |
-| Runtime Guardian | Risky resource changes and audit-log signals; enforcement limited to lab policies |
-| Remediation | Review-only scale plans and signed execution against a disposable lab fixture |
-| Integrations | Authenticated REST, MCP stdio, A2A JSON-RPC and optional notifications |
-| Observability | Prometheus metrics, OpenTelemetry traces and metrics, webhooks, Slack and Teams |
-| Deployment | Standalone CLI and Helm Job, CronJob, API, metrics and A2A modes |
+| Runtime Guardian | Declarative, versioned admission policy (enforce/shadow/disabled) and audit-log signals; enforcement limited to lab policies |
+| Remediation | Review-only scale plans, signed execution against a disposable lab fixture, and GitOps pull-request drafts (Gitea) for GitOps-managed targets Argo CD/Flux reconcile |
+| Integrations | Authenticated REST (optionally backed by a real Kubernetes identity via TokenReview/SubjectAccessReview, not just a shared token), MCP stdio, A2A JSON-RPC and optional notifications |
+| Observability | Read-only query clients for Prometheus, Loki, Grafana and Tempo; a live Prometheus-based CPU/memory/PVC saturation probe; an Alertmanager webhook receiver; Prometheus metrics export, OpenTelemetry traces and metrics, webhooks, Slack and Teams |
+| Deployment | Standalone CLI and Helm Job, CronJob, API, metrics, A2A and Alertmanager-webhook modes |
 | Cloud context | Provider detection from Kubernetes metadata |
 
 ## Architecture
