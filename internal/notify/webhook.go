@@ -158,3 +158,13 @@ func (d *Dedup) ShouldSend(fingerprint string, now time.Time) bool {
 	d.seen[fingerprint] = now
 	return true
 }
+
+// MarkFailed reverts a fingerprint's "sent" mark recorded by the ShouldSend
+// call that preceded a failed delivery attempt, so the next sample's
+// ShouldSend check retries it instead of silently treating a genuinely
+// undelivered notification as already handled for the rest of the TTL
+// window. Call this only when the actual delivery attempt failed, never
+// speculatively.
+func (d *Dedup) MarkFailed(fingerprint string) {
+	delete(d.seen, fingerprint)
+}

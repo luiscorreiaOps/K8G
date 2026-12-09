@@ -192,6 +192,27 @@ func TestDedupAllowsAgainAfterTTL(t *testing.T) {
 	}
 }
 
+func TestDedupMarkFailedAllowsImmediateRetry(t *testing.T) {
+	d := NewDedup(time.Minute, 10)
+	now := time.Now()
+	if !d.ShouldSend("fp1", now) {
+		t.Fatal("first send must be allowed")
+	}
+	// Simulate a failed delivery attempt: the caller must be able to undo
+	// the mark ShouldSend just made, so the SAME fingerprint is retried on
+	// the very next sample instead of being silently discarded for the
+	// rest of the TTL window just because delivery failed everywhere.
+	d.MarkFailed("fp1")
+	if !d.ShouldSend("fp1", now.Add(time.Second)) {
+		t.Fatal("a fingerprint whose only delivery attempt failed must be retried, not discarded for the rest of the TTL window")
+	}
+}
+
+func TestDedupMarkFailedOnUnknownFingerprintIsSafe(t *testing.T) {
+	d := NewDedup(time.Minute, 10)
+	d.MarkFailed("never-sent") // must not panic
+}
+
 func TestDedupBoundedBudgetRefusesNewFingerprintsWhenFull(t *testing.T) {
 	d := NewDedup(time.Hour, 2)
 	now := time.Now()

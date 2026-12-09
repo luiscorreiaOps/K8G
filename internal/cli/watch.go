@@ -64,7 +64,22 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 		if teamsWebhookURL != "" {
 			teams = &notify.Teams{WebhookURL: teamsWebhookURL}
 		}
-		dedup := notify.NewDedup(interval*time.Duration(count+1), 256)
+		// One Dedup per destination, not one shared across all of them: a
+		// fingerprint is only ever marked "sent" for the specific
+		// destination that actually accepted it. Previously a single
+		// shared Dedup marked a fingerprint as handled the moment ANY
+		// delivery attempt was made, regardless of whether it actually
+		// succeeded anywhere -- a transient failure on every configured
+		// destination in the same tick would silently discard that
+		// notification for the rest of the run's TTL window, and a
+		// destination that failed while another succeeded would never get
+		// its own retry. Per-destination Dedups fix both: each
+		// destination only ever marks success, so a genuinely undelivered
+		// notification is retried on the next sample regardless of what
+		// happened to any other destination.
+		webhookDedup := notify.NewDedup(interval*time.Duration(count+1), 256)
+		slackDedup := notify.NewDedup(interval*time.Duration(count+1), 256)
+		teamsDedup := notify.NewDedup(interval*time.Duration(count+1), 256)
 		timeout, _ := time.ParseDuration(cfg.Timeout)
 		ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 		defer cancel()
@@ -110,42 +125,42 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 			if webhook != nil || slack != nil || teams != nil {
 				now := time.Now().UTC()
 				for _, incident := range s.Report.Incidents {
-					if !dedup.ShouldSend(incident.ID, now) {
-						continue
-					}
-					if webhook != nil {
+					if webhook != nil && webhookDedup.ShouldSend(incident.ID, now) {
 						if err := webhook.Send(cmd.Context(), "incident", incident); err != nil {
 							fmt.Fprintln(cmd.ErrOrStderr(), "Warning: incident notification delivery failed:", err)
+							webhookDedup.MarkFailed(incident.ID)
 						}
 					}
-					if slack != nil {
+					if slack != nil && slackDedup.ShouldSend(incident.ID, now) {
 						if err := slack.SendIncident(cmd.Context(), incident); err != nil {
 							fmt.Fprintln(cmd.ErrOrStderr(), "Warning: Slack incident notification delivery failed:", err)
+							slackDedup.MarkFailed(incident.ID)
 						}
 					}
-					if teams != nil {
+					if teams != nil && teamsDedup.ShouldSend(incident.ID, now) {
 						if err := teams.SendIncident(cmd.Context(), incident); err != nil {
 							fmt.Fprintln(cmd.ErrOrStderr(), "Warning: Teams incident notification delivery failed:", err)
+							teamsDedup.MarkFailed(incident.ID)
 						}
 					}
 				}
 				for _, signal := range s.Guardian {
-					if !dedup.ShouldSend(signal.ID, now) {
-						continue
-					}
-					if webhook != nil {
+					if webhook != nil && webhookDedup.ShouldSend(signal.ID, now) {
 						if err := webhook.Send(cmd.Context(), "guardian-signal", signal); err != nil {
 							fmt.Fprintln(cmd.ErrOrStderr(), "Warning: guardian signal notification delivery failed:", err)
+							webhookDedup.MarkFailed(signal.ID)
 						}
 					}
-					if slack != nil {
+					if slack != nil && slackDedup.ShouldSend(signal.ID, now) {
 						if err := slack.SendGuardianSignal(cmd.Context(), signal); err != nil {
 							fmt.Fprintln(cmd.ErrOrStderr(), "Warning: Slack guardian signal notification delivery failed:", err)
+							slackDedup.MarkFailed(signal.ID)
 						}
 					}
-					if teams != nil {
+					if teams != nil && teamsDedup.ShouldSend(signal.ID, now) {
 						if err := teams.SendGuardianSignal(cmd.Context(), signal); err != nil {
 							fmt.Fprintln(cmd.ErrOrStderr(), "Warning: Teams guardian signal notification delivery failed:", err)
+							teamsDedup.MarkFailed(signal.ID)
 						}
 					}
 				}
