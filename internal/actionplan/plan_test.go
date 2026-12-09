@@ -88,7 +88,7 @@ func TestDraftRoundTrip(t *testing.T) {
 		t.Fatal("symlink accepted")
 	}
 }
-func TestBuildFlagsGitOpsManagedTarget(t *testing.T) {
+func TestBuildDeniesGitOpsManagedTarget(t *testing.T) {
 	b, now := fixture(t)
 	for i := range b.Evidence {
 		if b.Evidence[i].Observation.Ref.Kind == "Deployment" && b.Evidence[i].Observation.Ref.Name == "checkout" {
@@ -99,15 +99,8 @@ func TestBuildFlagsGitOpsManagedTarget(t *testing.T) {
 			b.Evidence[i].ID = evidence.Digest(b.Evidence[i])
 		}
 	}
-	p, err := Build(b, "checkout", 3, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !p.GitOpsManaged {
-		t.Fatal("expected a target with a GitOps/Helm ownership label key to be flagged GitOpsManaged")
-	}
-	if Validate(p, now) != nil {
-		t.Fatal("GitOpsManaged is advisory only and must not block an otherwise-valid draft")
+	if _, err := Build(b, "checkout", 3, now); err == nil {
+		t.Fatal("expected Build to deny a GitOps-managed target, not just warn")
 	}
 }
 
@@ -127,7 +120,7 @@ func TestResignedUnsafePlansStillDenied(t *testing.T) {
 		"patch-op": func(p *Plan) { p.Patch[3].Op = "remove" }, "patch-path": func(p *Plan) { p.Patch[3].Path = "/spec/template" }, "patch-value": func(p *Plan) { p.Patch[3].Value = json.RawMessage(`0`) },
 		"missing-precondition": func(p *Plan) { p.Patch = p.Patch[1:] }, "expired": func(p *Plan) { p.CreatedAt = p.CreatedAt.Add(-time.Hour); p.ExpiresAt = p.CreatedAt.Add(Lifetime) },
 		"future": func(p *Plan) { p.CreatedAt = p.CreatedAt.Add(time.Hour); p.ExpiresAt = p.CreatedAt.Add(Lifetime) }, "ttl": func(p *Plan) { p.ExpiresAt = p.ExpiresAt.Add(time.Second) },
-		"approved": func(p *Plan) { p.Execution = "approved" }, "dryrun": func(p *Plan) { p.DryRun = "passed" }, "checks": func(p *Plan) { p.RequiredChecks = nil }, "low-risk": func(p *Plan) { p.Risk = "safe" },
+		"approved": func(p *Plan) { p.Execution = "approved" }, "dryrun": func(p *Plan) { p.DryRun = "passed" }, "checks": func(p *Plan) { p.RequiredChecks = nil }, "low-risk": func(p *Plan) { p.Risk = "safe" }, "gitops-managed": func(p *Plan) { p.GitOpsManaged = true },
 		"baseline-tamper": func(p *Plan) { p.Baseline.Observation.Desired = 6 }, "digest": func(p *Plan) { p.SourceBundleDigest = "not-a-hash" },
 	}
 	for name, mutate := range mutations {

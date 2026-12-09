@@ -109,6 +109,9 @@ func Build(b domain.Bundle, name string, replicas int64, now time.Time) (Plan, e
 	p.AfterReplicas = replicas
 	p.Patch = patch(p.Target, p.BeforeReplicas, p.AfterReplicas)
 	p.GitOpsManaged = domain.GitOpsManagedFromHashedLabels(p.Baseline.Observation.Labels)
+	if p.GitOpsManaged {
+		return Plan{}, errors.New("target is GitOps-managed (matches a known GitOps/Helm ownership label key); a direct imperative draft is denied -- update the Git source and let the owning controller reconcile instead")
+	}
 	p.Risk = "requires-human-review"
 	p.DryRun = "not-performed"
 	p.Execution = "not-authorized"
@@ -120,6 +123,14 @@ func Build(b domain.Bundle, name string, replicas int64, now time.Time) (Plan, e
 func Validate(p Plan, now time.Time) error {
 	if p.SchemaVersion != domain.Version || p.PolicyVersion != Policy || p.Operation != "deployment.scale-up" || p.ID != Digest(p) {
 		return errors.New("unsupported or altered plan")
+	}
+	// Defense in depth: Build already refuses to construct a GitOps-managed
+	// draft at all, but Validate re-checks independently -- a plan loaded
+	// from disk is untrusted input, and this is the same "never trust a
+	// single check" discipline this project already applies to every other
+	// invariant in this function.
+	if p.GitOpsManaged {
+		return errors.New("GitOps-managed plans are denied, not just advisory")
 	}
 	r := p.Target
 	if r.Kind != "Deployment" || r.APIVersion != "apps/v1" || r.Cluster == "" || r.UID == "" || r.ResourceVersion == "" || len(validation.IsDNS1123Label(r.Namespace)) != 0 || len(validation.IsDNS1123Subdomain(r.Name)) != 0 {

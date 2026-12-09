@@ -82,12 +82,10 @@ func renderPlan(out io.Writer, p actionplan.Plan, format string) error {
 		_, err = out.Write(raw)
 		return err
 	}
-	if _, err := fmt.Fprintf(out, "Draft %s\nTarget: %s/%s/%s UID=%s resourceVersion=%s\nReplicas: %d -> %d\nExpires: %s\nExecution: not-authorized | server dry-run: not-performed\nRequired checks: %v\n", p.ID, evidence.Safe(p.Target.Kind), evidence.Safe(p.Target.Namespace), evidence.Safe(p.Target.Name), evidence.Safe(p.Target.UID), evidence.Safe(p.Target.ResourceVersion), p.BeforeReplicas, p.AfterReplicas, p.ExpiresAt.Format(time.RFC3339), p.RequiredChecks); err != nil {
-		return err
-	}
-	if p.GitOpsManaged {
-		_, err := fmt.Fprintln(out, "GitOps-managed: this target's labels match a known GitOps/Helm ownership key -- a direct imperative patch is likely to be reverted on the controller's next sync; prefer updating the Git source and letting it reconcile instead of applying this draft directly.")
-		return err
-	}
-	return nil
+	// A GitOps-managed target can never reach here: Build and Validate both
+	// deny it outright (see internal/actionplan/plan.go) rather than just
+	// warning, so p.GitOpsManaged is always false for any Plan this
+	// renderer is ever actually called with.
+	_, err := fmt.Fprintf(out, "Draft %s\nTarget: %s/%s/%s UID=%s resourceVersion=%s\nReplicas: %d -> %d\nExpires: %s\nExecution: not-authorized | server dry-run: not-performed\nRequired checks: %v\n", p.ID, evidence.Safe(p.Target.Kind), evidence.Safe(p.Target.Namespace), evidence.Safe(p.Target.Name), evidence.Safe(p.Target.UID), evidence.Safe(p.Target.ResourceVersion), p.BeforeReplicas, p.AfterReplicas, p.ExpiresAt.Format(time.RFC3339), p.RequiredChecks)
+	return err
 }
