@@ -19,6 +19,8 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/incidents"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/llm/local"
+	"github.com/luiscorreiaOps/K8G/internal/metricsprobe"
+	"github.com/luiscorreiaOps/K8G/internal/observability/prometheus"
 	"github.com/luiscorreiaOps/K8G/internal/planner"
 	"github.com/luiscorreiaOps/K8G/internal/telemetry"
 	"github.com/spf13/cobra"
@@ -54,9 +56,10 @@ func Execute(ctx context.Context, args []string, out, errOut io.Writer) int {
 }
 func New(out, errOut io.Writer) *cobra.Command {
 	cfg := config.Default()
-	var path, kubeconfig, output, file, export, failOn, modelEndpoint, model, otelEndpoint string
+	var path, kubeconfig, output, file, export, failOn, modelEndpoint, model, otelEndpoint, prometheusEndpoint string
 	var all, allowExec, requireComplete, inCluster, certManager bool
 	var maxSteps int
+	var prometheusThreshold float64
 	var refreshTarget bool
 	var incidentsDB string
 	root := &cobra.Command{Use: "k8g", Short: "Evidence-driven Kubernetes diagnostics and explicit controlled lab remediation", SilenceUsage: true, SilenceErrors: true}
@@ -79,6 +82,8 @@ func New(out, errOut io.Writer) *cobra.Command {
 	f.BoolVar(&requireComplete, "require-complete", false, "Exit 3 if collection is partial")
 	f.StringVar(&failOn, "fail-on", "", "Exit 6 for findings at threshold: warning or critical")
 	f.StringVar(&otelEndpoint, "otel-endpoint", "", "Optional OTLP/HTTP trace collector URL (e.g. http://127.0.0.1:4318); traces correlate this invocation's collect/analyze/investigate steps with only already-safe identifiers, never raw evidence or secrets")
+	f.StringVar(&prometheusEndpoint, "prometheus-endpoint", "", "Optional Prometheus base URL (e.g. http://prometheus.monitoring.svc:9090); adds Findings for live Pod CPU/memory and PVC capacity saturation past --prometheus-saturation-threshold, a different evidence class from the Kubernetes API collection this project otherwise relies on -- requires cAdvisor, kube-state-metrics and kubelet volume stats already scraped by that Prometheus, nothing configured by K8G itself")
+	f.Float64Var(&prometheusThreshold, "prometheus-saturation-threshold", metricsprobe.DefaultThresholdPercent, "Saturation percentage past which --prometheus-endpoint's probe adds a Finding")
 	root.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
 		if path != "" {
 			loaded, err := config.Load(path)
@@ -238,6 +243,27 @@ func New(out, errOut io.Writer) *cobra.Command {
 		analyzeSpan.End()
 		findingsHistogram, _ := telemetry.Meter().Int64Histogram("k8g.findings.count", metric.WithDescription("Findings produced by one analysis pass"))
 		findingsHistogram.Record(analyzeCtx, int64(len(r.Findings)), metric.WithAttributes(telemetry.String("status", r.Status)))
+		if prometheusEndpoint != "" && cmd.Name() != "topology" {
+			promClient, perr := prometheus.New(prometheusEndpoint, 15*time.Second)
+			if perr != nil {
+				return fail(2, "invalid --prometheus-endpoint: "+perr.Error())
+			}
+			probeNamespace := cfg.Namespace
+			if all {
+				probeNamespace = ""
+			}
+			probeCtx, probeSpan := telemetry.Tracer().Start(cmd.Context(), "k8g.metrics-probe")
+			probeFindings, perr := metricsprobe.Probe(probeCtx, promClient, r.Cluster, probeNamespace, prometheusThreshold, r.Status, time.Now().UTC())
+			probeSpan.SetAttributes(telemetry.Int("findingsCount", len(probeFindings)), telemetry.Bool("failed", perr != nil))
+			probeSpan.End()
+			if perr != nil {
+				return fail(1, "prometheus metrics probe failed: "+perr.Error())
+			}
+			if len(probeFindings) > 0 {
+				r.Findings = append(r.Findings, probeFindings...)
+				r.Limitations = append(r.Limitations, "Metrics-probe Findings (pod.cpu-saturated, pod.memory-saturated, pvc.capacity-saturated) reflect a live external Prometheus query made at report time, not the Kubernetes API; absence of such a Finding is not proof of healthy resource usage if that backend lacks cAdvisor/kube-state-metrics/kubelet-volume-stats data for a given resource.")
+			}
+		}
 		var targetEvidence domain.Evidence
 		if cmd.Name() == "incidents" {
 			r.Incidents = incidents.Group(r)
