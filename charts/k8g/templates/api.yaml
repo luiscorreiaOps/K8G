@@ -46,6 +46,9 @@ spec:
             - --timeout={{ .Values.timeout }}
             - --page-size={{ .Values.pageSize }}
             - --max-objects={{ .Values.maxObjects }}
+            {{- if .Values.api.serviceAccountAuth.enabled }}
+            - --serviceaccount-auth
+            {{- end }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

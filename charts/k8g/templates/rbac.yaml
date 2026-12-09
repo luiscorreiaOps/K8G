@@ -82,3 +82,40 @@ roleRef:
   name: {{ printf "%s-%s-node-insight" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
   apiGroup: rbac.authorization.k8s.io
 {{- end }}
+{{- if .Values.api.serviceAccountAuth.enabled }}
+---
+# Opt-in (internal/k8sauth, --serviceaccount-auth): TokenReview and
+# SubjectAccessReview are both cluster-scoped, intentionally-global
+# authentication/authorization primitives -- there is no namespaced
+# equivalent. This does NOT grant this ServiceAccount any new read access
+# to cluster resources itself; it only lets it ask the API server "is this
+# bearer token a real identity, and is that identity itself independently
+# allowed to read Pods in my own namespace" (see internal/k8sauth.Verifier
+# for why both checks are required together). Disabled by default,
+# matching nodeInsight above, since a fresh install's RBAC footprint
+# should not silently grow.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ printf "%s-%s-serviceaccount-auth" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
+rules:
+  - apiGroups: [authentication.k8s.io]
+    resources: [tokenreviews]
+    verbs: [create]
+  - apiGroups: [authorization.k8s.io]
+    resources: [subjectaccessreviews]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ printf "%s-%s-serviceaccount-auth" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "k8g.name" . }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  kind: ClusterRole
+  name: {{ printf "%s-%s-serviceaccount-auth" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
+  apiGroup: rbac.authorization.k8s.io
+{{- end }}

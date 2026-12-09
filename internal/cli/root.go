@@ -27,6 +27,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/yaml"
 )
 
@@ -175,10 +176,27 @@ func New(out, errOut io.Writer) *cobra.Command {
 		client, _, _, err := collector.Connect(collector.Options{InCluster: inCluster, Kubeconfig: kubeconfig, Context: cfg.Context, Namespace: cfg.Namespace, AllNamespaces: all, AllowExecAuth: allowExec, Timeout: timeout, PageSize: cfg.PageSize, MaxObjects: cfg.MaxObjects})
 		return client, err
 	}
+	// connectForAuth establishes a plain Kubernetes REST config for
+	// --serviceaccount-auth (internal/k8sauth): a real TokenReview/
+	// SubjectAccessReview-backed alternative to the static --token-file
+	// secret, deliberately separate from collect's own per-call Connect
+	// since it is only ever needed once at server startup, not per
+	// request. namespace mirrors collect's own AllNamespaces handling ("")
+	// so the authorization check is always scoped to exactly what this
+	// process itself can read, never anything broader.
+	connectForAuth := func() (*rest.Config, string, error) {
+		timeout, _ := time.ParseDuration(cfg.Timeout)
+		restCfg, _, err := collector.ConnectForAuthChecks(collector.Options{InCluster: inCluster, Kubeconfig: kubeconfig, Context: cfg.Context, Namespace: cfg.Namespace, AllNamespaces: all, AllowExecAuth: allowExec, Timeout: timeout, PageSize: cfg.PageSize, MaxObjects: cfg.MaxObjects})
+		namespace := cfg.Namespace
+		if all {
+			namespace = ""
+		}
+		return restCfg, namespace, err
+	}
 	root.AddCommand(watchCommand(out, &cfg, &output, &requireComplete, &failOn, &all, collect, connectForWatch))
 	root.AddCommand(planCommand(out, &output, collect))
 	root.AddCommand(remediateCommand(out, &output))
-	root.AddCommand(apiCommands(out, errOut, &cfg, collect)...)
+	root.AddCommand(apiCommands(out, errOut, &cfg, collect, connectForAuth)...)
 	root.AddCommand(mcpCommand(&cfg, collect))
 	root.AddCommand(metricsCommands(out, errOut, &cfg, collect)...)
 	root.AddCommand(alertmanagerWebhookCommands(out, errOut, &cfg, collect)...)

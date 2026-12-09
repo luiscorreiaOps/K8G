@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -467,5 +468,59 @@ func TestServeLifecycle(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("serve did not shut down")
+	}
+}
+
+func TestTokenReviewerAcceptsAFallbackCredentialWhenStaticTokenDoesNotMatch(t *testing.T) {
+	token := testToken(t)
+	var sawToken string
+	h, err := New(Options{
+		Token: token, Timeout: 5 * time.Second, Version: "test",
+		Collect: func(context.Context) (domain.Bundle, error) { return freshBundle(t, time.Now().UTC()), nil },
+		TokenReviewer: func(ctx context.Context, tok string) (string, error) {
+			sawToken = tok
+			if tok == "real-k8s-token" {
+				return "system:serviceaccount:demo:reader", nil
+			}
+			return "", errors.New("not authenticated")
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	resp := do(t, srv, http.MethodGet, "/healthz", "real-k8s-token", "")
+	if resp.StatusCode != 200 {
+		t.Fatalf("expected the TokenReviewer fallback to authenticate, got %d", resp.StatusCode)
+	}
+	if sawToken != "real-k8s-token" {
+		t.Fatalf("expected the raw bearer value forwarded to TokenReviewer, got %q", sawToken)
+	}
+
+	resp = do(t, srv, http.MethodGet, "/healthz", "some-other-garbage", "")
+	if resp.StatusCode != 401 {
+		t.Fatalf("expected a token neither matching the static secret nor accepted by TokenReviewer to be rejected, got %d", resp.StatusCode)
+	}
+
+	// The static token must keep working unchanged alongside the fallback.
+	resp = do(t, srv, http.MethodGet, "/healthz", token, "")
+	if resp.StatusCode != 200 {
+		t.Fatalf("expected the original static token to still authenticate, got %d", resp.StatusCode)
+	}
+}
+
+func TestNilTokenReviewerPreservesStaticTokenOnlyBehavior(t *testing.T) {
+	h, token := newTestHandler(t, nil)
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	resp := do(t, srv, http.MethodGet, "/healthz", "anything-else", "")
+	if resp.StatusCode != 401 {
+		t.Fatalf("expected a nil TokenReviewer to reject any non-matching token, got %d", resp.StatusCode)
+	}
+	resp = do(t, srv, http.MethodGet, "/healthz", token, "")
+	if resp.StatusCode != 200 {
+		t.Fatalf("expected the static token to still authenticate, got %d", resp.StatusCode)
 	}
 }

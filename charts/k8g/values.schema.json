@@ -201,7 +201,8 @@
       "additionalProperties": false,
       "required": [
         "existingSecret",
-        "port"
+        "port",
+        "serviceAccountAuth"
       ],
       "properties": {
         "existingSecret": {
@@ -212,6 +213,18 @@
           "type": "integer",
           "minimum": 1024,
           "maximum": 65535
+        },
+        "serviceAccountAuth": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            }
+          }
         }
       }
     },

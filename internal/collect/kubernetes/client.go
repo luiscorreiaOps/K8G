@@ -48,53 +48,83 @@ func (t getOnly) RoundTrip(r *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 func Connect(o Options) (dynamic.Interface, *rest.Config, string, error) {
+	cfg, identity, err := buildRESTConfig(o)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	cfg.Wrap(getOnlyWrapper)
+	client, err := dynamic.NewForConfig(cfg)
+	return client, cfg, identity, err
+}
+
+// ConnectForAuthChecks returns a validated rest.Config for internal/k8sauth
+// ONLY -- TokenReview/SubjectAccessReview both use Kubernetes' Create verb
+// (HTTP POST) despite being ephemeral, side-effect-free checks ("is this
+// token valid," "is this identity allowed to do X"), neither persists any
+// object, and Connect's own getOnly transport (deliberately, correctly)
+// rejects every non-GET request -- so a TokenReviewer built from Connect's
+// own rest.Config always fails with "read-only transport denied non-GET
+// request", confirmed live against kind-k8g-lab. This is NOT a weaker
+// transport-level trust boundary: the real boundary stays RBAC, exactly
+// as it does for every other request this project makes -- the
+// ServiceAccount using this rest.Config is granted create on
+// tokenreviews.authentication.k8s.io/subjectaccessreviews.authorization.k8s.io
+// and nothing else beyond whatever its own chart-granted Role/ClusterRoles
+// already allow, so it remains unable to mutate any other cluster object
+// regardless of this function's own lack of a transport-level guard.
+func ConnectForAuthChecks(o Options) (*rest.Config, string, error) {
+	return buildRESTConfig(o)
+}
+func buildRESTConfig(o Options) (*rest.Config, string, error) {
+	var cfg *rest.Config
 	if o.InCluster {
 		if o.Kubeconfig != "" || o.Context != "" {
-			return nil, nil, "", errors.New("in-cluster cannot be combined with kubeconfig or context")
+			return nil, "", errors.New("in-cluster cannot be combined with kubeconfig or context")
 		}
-		cfg, err := rest.InClusterConfig()
+		var err error
+		cfg, err = rest.InClusterConfig()
 		if err != nil {
-			return nil, nil, "", errors.New("in-cluster credentials unavailable")
+			return nil, "", errors.New("in-cluster credentials unavailable")
 		}
-		return configure(cfg, o)
-	}
-	rules := clientcmd.NewDefaultClientConfigLoadingRules()
-	rules.ExplicitPath = o.Kubeconfig
-	raw, err := rules.Load()
-	if err != nil {
-		return nil, nil, "", errors.New("cannot load kubeconfig")
-	}
-	name := o.Context
-	if name == "" {
-		name = raw.CurrentContext
-	}
-	c := raw.Contexts[name]
-	if c == nil {
-		return nil, nil, "", errors.New("kubeconfig context not found")
-	}
-	if a := raw.AuthInfos[c.AuthInfo]; a != nil {
-		if a.Exec != nil && !o.AllowExecAuth {
-			return nil, nil, "", errors.New("exec authentication requires --allow-exec-auth for a trusted kubeconfig")
+	} else {
+		rules := clientcmd.NewDefaultClientConfigLoadingRules()
+		rules.ExplicitPath = o.Kubeconfig
+		raw, err := rules.Load()
+		if err != nil {
+			return nil, "", errors.New("cannot load kubeconfig")
 		}
-		if a.AuthProvider != nil {
-			return nil, nil, "", errors.New("legacy auth-provider plugins are unsupported")
+		name := o.Context
+		if name == "" {
+			name = raw.CurrentContext
 		}
-	}
-	cluster := raw.Clusters[c.Cluster]
-	if cluster == nil || cluster.InsecureSkipTLSVerify {
-		return nil, nil, "", errors.New("missing cluster or insecure TLS configuration")
-	}
-	loader := clientcmd.NewNonInteractiveClientConfig(*raw, name, &clientcmd.ConfigOverrides{}, rules)
-	cfg, err := loader.ClientConfig()
-	if err != nil {
-		return nil, nil, "", errors.New("invalid kubeconfig credentials or certificate configuration")
+		c := raw.Contexts[name]
+		if c == nil {
+			return nil, "", errors.New("kubeconfig context not found")
+		}
+		if a := raw.AuthInfos[c.AuthInfo]; a != nil {
+			if a.Exec != nil && !o.AllowExecAuth {
+				return nil, "", errors.New("exec authentication requires --allow-exec-auth for a trusted kubeconfig")
+			}
+			if a.AuthProvider != nil {
+				return nil, "", errors.New("legacy auth-provider plugins are unsupported")
+			}
+		}
+		cluster := raw.Clusters[c.Cluster]
+		if cluster == nil || cluster.InsecureSkipTLSVerify {
+			return nil, "", errors.New("missing cluster or insecure TLS configuration")
+		}
+		loader := clientcmd.NewNonInteractiveClientConfig(*raw, name, &clientcmd.ConfigOverrides{}, rules)
+		cfg, err = loader.ClientConfig()
+		if err != nil {
+			return nil, "", errors.New("invalid kubeconfig credentials or certificate configuration")
+		}
 	}
 	return configure(cfg, o)
 }
-func configure(cfg *rest.Config, o Options) (dynamic.Interface, *rest.Config, string, error) {
+func configure(cfg *rest.Config, o Options) (*rest.Config, string, error) {
 	endpoint, err := url.Parse(cfg.Host)
 	if err != nil || endpoint.Scheme != "https" || endpoint.User != nil || endpoint.RawQuery != "" {
-		return nil, nil, "", errors.New("kubernetes endpoint must be HTTPS without userinfo or query")
+		return nil, "", errors.New("kubernetes endpoint must be HTTPS without userinfo or query")
 	}
 	cfg.Timeout = o.Timeout
 	cfg.QPS = 10
@@ -102,13 +132,11 @@ func configure(cfg *rest.Config, o Options) (dynamic.Interface, *rest.Config, st
 	cfg.UserAgent = "k8g/read-only"
 	if cfg.TLSClientConfig.CAFile != "" {
 		if err := rest.LoadTLSFiles(cfg); err != nil {
-			return nil, nil, "", errors.New("cannot load TLS trust configuration")
+			return nil, "", errors.New("cannot load TLS trust configuration")
 		}
 	}
 	identity := domain.Hash([]string{cfg.Host, string(cfg.CAData), cfg.ServerName})
-	cfg.Wrap(getOnlyWrapper)
-	client, err := dynamic.NewForConfig(cfg)
-	return client, cfg, identity, err
+	return cfg, identity, nil
 }
 func getOnlyWrapper(next http.RoundTripper) http.RoundTripper { return getOnly{next} }
 

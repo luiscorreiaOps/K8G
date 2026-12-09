@@ -19,6 +19,21 @@ meshInjection: disabled
 api:
   existingSecret: ""
   port: 8099
+  serviceAccountAuth:
+    # Opt-in (internal/k8sauth): in addition to the static
+    # --token-file secret above, also accept any bearer token that is
+    # both a real, currently-valid Kubernetes identity (TokenReview) AND
+    # independently authorized to read Pods in this release's own
+    # namespace (SubjectAccessReview) -- e.g. a caller's own projected
+    # ServiceAccount token, rather than distributing this release's
+    # static secret to every caller. Disabled by default: it requires a
+    # cluster-scoped ClusterRole/ClusterRoleBinding grant (create on
+    # tokenreviews.authentication.k8s.io and
+    # subjectaccessreviews.authorization.k8s.io) beyond every other grant
+    # this chart makes, and a fresh install's RBAC footprint should not
+    # silently grow. The static --token-file secret keeps working
+    # unchanged either way.
+    enabled: false
 metrics:
   existingSecret: ""
   port: 8098

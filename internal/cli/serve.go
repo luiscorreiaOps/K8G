@@ -8,11 +8,14 @@ import (
 
 	"github.com/luiscorreiaOps/K8G/internal/config"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/k8sauth"
 	"github.com/luiscorreiaOps/K8G/internal/localapi"
 	"github.com/spf13/cobra"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 )
 
-func apiCommands(out, errOut io.Writer, cfg *config.Config, collect func(context.Context) (domain.Bundle, error)) []*cobra.Command {
+func apiCommands(out, errOut io.Writer, cfg *config.Config, collect func(context.Context) (domain.Bundle, error), connectForAuth func() (*rest.Config, string, error)) []*cobra.Command {
 	var tokenPath string
 	token := &cobra.Command{Use: "api-token", Short: "Create a new private local API token file without printing the token", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if tokenPath == "" {
@@ -26,6 +29,7 @@ func apiCommands(out, errOut io.Writer, cfg *config.Config, collect func(context
 	}}
 	token.Flags().StringVar(&tokenPath, "file", "", "New token JSON file (0600), never overwritten")
 	var credential, address string
+	var serviceAccountAuth bool
 	serve := &cobra.Command{Use: "serve", Short: "Serve authenticated read-only diagnostics on loopback; execution is unavailable", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if credential == "" {
 			return fail(2, "serve requires explicit --token-file")
@@ -35,7 +39,23 @@ func apiCommands(out, errOut io.Writer, cfg *config.Config, collect func(context
 			return fail(2, err.Error())
 		}
 		timeout, _ := time.ParseDuration(cfg.Timeout)
-		handler, err := localapi.New(localapi.Options{Token: token, Timeout: timeout, Version: Version, Collect: collect})
+		opts := localapi.Options{Token: token, Timeout: timeout, Version: Version, Collect: collect}
+		if serviceAccountAuth {
+			restCfg, namespace, err := connectForAuth()
+			if err != nil {
+				return fail(1, "cannot connect for --serviceaccount-auth: "+err.Error())
+			}
+			clientset, err := kubernetes.NewForConfig(restCfg)
+			if err != nil {
+				return fail(1, "cannot build Kubernetes client for --serviceaccount-auth: "+err.Error())
+			}
+			verifier, err := k8sauth.New(clientset, namespace)
+			if err != nil {
+				return fail(2, err.Error())
+			}
+			opts.TokenReviewer = verifier.Verify
+		}
+		handler, err := localapi.New(opts)
 		if err != nil {
 			return fail(2, err.Error())
 		}
@@ -46,6 +66,7 @@ func apiCommands(out, errOut io.Writer, cfg *config.Config, collect func(context
 	}}
 	serve.Flags().StringVar(&credential, "token-file", "", "Private API token file")
 	serve.Flags().StringVar(&address, "listen", "127.0.0.1:8099", "Literal loopback IP and port")
+	serve.Flags().BoolVar(&serviceAccountAuth, "serviceaccount-auth", false, "Also accept any bearer token that is both a real, currently-valid Kubernetes identity (TokenReview) AND independently authorized to read Pods in this process's own namespace (SubjectAccessReview) -- e.g. a caller's own projected ServiceAccount token, instead of only this process's static --token-file secret. Requires this process's own ServiceAccount be granted create on tokenreviews.authentication.k8s.io and subjectaccessreviews.authorization.k8s.io (cluster-scoped; opt-in, not granted by default)")
 	var healthToken, healthAddress string
 	health := &cobra.Command{Use: "api-health", Short: "Check the authenticated loopback API without printing credentials", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if healthToken == "" {
