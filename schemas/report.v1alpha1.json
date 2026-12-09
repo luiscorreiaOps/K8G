@@ -171,6 +171,9 @@
         },
         "reason": {
           "type": "string"
+        },
+        "lastTransitionTime": {
+          "type": "string"
         }
       },
       "required": [
@@ -259,6 +262,63 @@
         },
         "riskySecurityContext": {
           "type": "boolean"
+        },
+        "createdReplicas": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "schedule": {
+          "type": "string"
+        },
+        "suspend": {
+          "type": "boolean"
+        },
+        "lastScheduleTime": {
+          "type": "string"
+        },
+        "lastSuccessfulTime": {
+          "type": "string"
+        },
+        "quotaHard": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "quotaUsed": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "ingressAddresses": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "ingressBackendServices": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "certNotAfter": {
+          "type": "string"
+        },
+        "certNotBefore": {
+          "type": "string"
+        },
+        "nodeUnschedulable": {
+          "type": "boolean"
+        },
+        "nodeTaints": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "required": [
@@ -411,6 +471,12 @@
         },
         "gitOpsManaged": {
           "type": "boolean"
+        },
+        "correlationQueries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CorrelationQuery"
+          }
         }
       },
       "required": [
@@ -810,6 +876,25 @@
         "evidenceRefs",
         "excludedEvidenceRefs",
         "explanation"
+      ]
+    },
+    "CorrelationQuery": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "type": "string"
+        },
+        "query": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "query"
       ]
     }
   }

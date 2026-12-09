@@ -209,6 +209,25 @@ type Finding struct {
 	// -- never which value it holds. true means a manual fix here will
 	// likely be overwritten by the owning controller, never a causal claim.
 	GitOpsManaged bool `json:"gitOpsManaged,omitempty"`
+	// CorrelationQueries are real, ready-to-run PromQL/LogQL queries scoped
+	// to this Finding's own Resource -- not a generic "go check your
+	// metrics" suggestion, a literal query an operator or an advisor (e.g.
+	// via "k8g query prometheus/loki") can run immediately. Only built from
+	// generic, near-universal conventions (the "namespace"/"pod" Loki
+	// labels essentially every Kubernetes log shipper adds via its own
+	// service discovery relabeling; kube-state-metrics' own
+	// kube_pod_container_status_restarts_total for Pod restarts) -- never a
+	// claim that a specific backend is actually configured or that the
+	// query will return data, since neither is knowable from a read-only
+	// snapshot alone.
+	CorrelationQueries []CorrelationQuery `json:"correlationQueries,omitempty"`
+}
+
+// CorrelationQuery is one suggested query alongside a Finding.
+type CorrelationQuery struct {
+	Type        string `json:"type"` // "promql" or "logql"
+	Query       string `json:"query"`
+	Description string `json:"description,omitempty"`
 }
 type Node struct {
 	ID       string      `json:"id"`

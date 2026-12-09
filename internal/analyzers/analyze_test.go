@@ -91,6 +91,55 @@ func TestKnownFaultsAndReplay(t *testing.T) {
 		t.Fatal("golden fixture differs; review and use -update")
 	}
 }
+
+// TestCorrelationQueries covers the ready-to-run PromQL/LogQL queries every
+// Finding carries, scoped to its own Resource: a Pod gets both a
+// kube-state-metrics restart-count PromQL query and a pod-scoped LogQL
+// query; any other namespaced Kind gets only a namespace-scoped LogQL
+// query (no reliable pod-label convention can be assumed for an arbitrary
+// Kind's own name); a cluster-scoped resource (no Namespace) gets none.
+func TestCorrelationQueries(t *testing.T) {
+	t.Run("pod-gets-promql-and-pod-scoped-logql", func(t *testing.T) {
+		qs := correlationQueriesFor(domain.ResourceRef{Kind: "Pod", Namespace: "demo", Name: "checkout-abc"})
+		if len(qs) != 2 {
+			t.Fatalf("expected 2 queries, got %+v", qs)
+		}
+		if qs[0].Type != "promql" || !strings.Contains(qs[0].Query, `namespace="demo"`) || !strings.Contains(qs[0].Query, `pod="checkout-abc"`) {
+			t.Fatalf("unexpected promql query: %+v", qs[0])
+		}
+		if qs[1].Type != "logql" || qs[1].Query != `{namespace="demo", pod="checkout-abc"}` {
+			t.Fatalf("unexpected logql query: %+v", qs[1])
+		}
+	})
+	t.Run("non-pod-gets-namespace-scoped-logql-only", func(t *testing.T) {
+		qs := correlationQueriesFor(domain.ResourceRef{Kind: "Deployment", Namespace: "demo", Name: "checkout"})
+		if len(qs) != 1 || qs[0].Type != "logql" || qs[0].Query != `{namespace="demo"}` {
+			t.Fatalf("unexpected queries: %+v", qs)
+		}
+	})
+	t.Run("cluster-scoped-gets-no-queries", func(t *testing.T) {
+		qs := correlationQueriesFor(domain.ResourceRef{Kind: "Node", Name: "node-1"})
+		if qs != nil {
+			t.Fatalf("expected no queries for a cluster-scoped resource, got %+v", qs)
+		}
+	})
+}
+
+// TestFindingsCarryCorrelationQueries confirms a real Analyze() call
+// actually attaches these to every Finding, not just the helper function
+// in isolation.
+func TestFindingsCarryCorrelationQueries(t *testing.T) {
+	b := fixture(t)
+	r := Analyze(b)
+	if len(r.Findings) == 0 {
+		t.Fatal("expected at least one finding from the fixture")
+	}
+	for _, f := range r.Findings {
+		if len(f.CorrelationQueries) == 0 {
+			t.Fatalf("expected %s to carry correlation queries (namespace=%q)", f.Analyzer, f.Resource.Namespace)
+		}
+	}
+}
 func jobEvidence(name string, failedTransitionTime string) domain.Evidence {
 	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "batch/v1", Kind: "Job", Namespace: "demo", Name: name, UID: "uid-" + name, ResourceVersion: "1"}
 	o := domain.Observation{Ref: ref, Conditions: []domain.Condition{{Type: "Failed", Status: "True", Reason: "BackoffLimitExceeded", LastTransitionTime: failedTransitionTime}}}

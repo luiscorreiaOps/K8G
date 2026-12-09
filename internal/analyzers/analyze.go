@@ -37,7 +37,7 @@ func Analyze(b domain.Bundle) domain.Report {
 		refs := []string{e.ID}
 		refs = append(refs, extra...)
 		sort.Strings(refs)
-		f := domain.Finding{ID: domain.Hash([]string{rule, e.Observation.Ref.Key(), explanation}), Analyzer: rule, AnalyzerVersion: "1", Severity: severity, Resource: e.Observation.Ref, EvidenceRefs: refs, Confidence: "high", Explanation: explanation, NextSteps: []string{next}, Completeness: r.Status, GitOpsManaged: domain.GitOpsManagedFromHashedLabels(e.Observation.Labels)}
+		f := domain.Finding{ID: domain.Hash([]string{rule, e.Observation.Ref.Key(), explanation}), Analyzer: rule, AnalyzerVersion: "1", Severity: severity, Resource: e.Observation.Ref, EvidenceRefs: refs, Confidence: "high", Explanation: explanation, NextSteps: []string{next}, Completeness: r.Status, GitOpsManaged: domain.GitOpsManagedFromHashedLabels(e.Observation.Labels), CorrelationQueries: correlationQueriesFor(e.Observation.Ref)}
 		r.Findings = append(r.Findings, f)
 	}
 	events := map[string][]domain.Evidence{}
@@ -311,6 +311,36 @@ func Analyze(b domain.Bundle) domain.Report {
 	correlateReplicasNotCreatedWithQuota(r.Findings)
 	sort.Slice(r.Findings, func(i, j int) bool { return r.Findings[i].ID < r.Findings[j].ID })
 	return r
+}
+
+// correlationQueriesFor builds ready-to-run PromQL/LogQL queries scoped to
+// one resource -- bridging a Finding to "k8g query prometheus/loki"
+// (internal/observability) with a literal query, not a generic "go check
+// your metrics" suggestion. Only uses conventions near-universal across
+// real Kubernetes observability setups: the "namespace"/"pod" Loki labels
+// essentially every log shipper (Promtail, Grafana Alloy, Fluent Bit)
+// adds via its own Kubernetes service-discovery relabeling, and
+// kube-state-metrics' own well-known metric names. A cluster-scoped
+// resource (empty Namespace, e.g. Node) has no reliable namespace-scoped
+// query to suggest, so it gets none.
+func correlationQueriesFor(ref domain.ResourceRef) []domain.CorrelationQuery {
+	if ref.Namespace == "" {
+		return nil
+	}
+	logql := fmt.Sprintf(`{namespace=%q}`, ref.Namespace)
+	description := "Logs across the resource's namespace."
+	var queries []domain.CorrelationQuery
+	if ref.Kind == "Pod" {
+		logql = fmt.Sprintf(`{namespace=%q, pod=%q}`, ref.Namespace, ref.Name)
+		description = "Logs for this specific Pod."
+		queries = append(queries, domain.CorrelationQuery{
+			Type:        "promql",
+			Query:       fmt.Sprintf(`kube_pod_container_status_restarts_total{namespace=%q, pod=%q}`, ref.Namespace, ref.Name),
+			Description: "Restart count for this Pod's containers over time (requires kube-state-metrics).",
+		})
+	}
+	queries = append(queries, domain.CorrelationQuery{Type: "logql", Query: logql, Description: description})
+	return queries
 }
 
 // correlateReplicasNotCreatedWithQuota makes an existing correlation
