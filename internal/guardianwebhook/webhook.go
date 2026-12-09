@@ -1,11 +1,16 @@
 // Package guardianwebhook implements the ENFORCEMENT half of the master
-// spec's Runtime Guardian (section 10), scoped to exactly one fixture: it is
-// a Kubernetes ValidatingAdmissionWebhook handler that denies deleting the
-// disposable-lab Namespace (k8g-action-lab) or its scale-demo Deployment.
-// The protected scope is fixed in code, not configurable by flags or values,
-// so a misconfigured deployment cannot widen what this enforces. It is not
-// a general admission controller, Guardian, or policy engine; everything
-// else is allowed unconditionally.
+// spec's Runtime Guardian (section 10): a Kubernetes
+// ValidatingAdmissionWebhook handler that denies requests matching a
+// declarative Policy (see policy.go) -- a versioned, file-configurable rule
+// set, re-read on every request, rather than code. A missing or invalid
+// policy file falls back to DefaultPolicy(), which reproduces exactly the
+// two hardcoded k8g-action-lab checks this package originally shipped with
+// (deleting the disposable-lab Namespace or its scale-demo Deployment), so
+// a deployment that configures nothing keeps the same protection as before
+// Policy existed, and a broken policy mount can never silently widen what
+// is enforced to "nothing." It is still not a general admission controller
+// or full Guardian policy engine -- only what Policy.Rules actually
+// expresses is denied; everything else is allowed unconditionally.
 package guardianwebhook
 
 import (
@@ -56,7 +61,31 @@ func readMode(path string) string {
 
 type Handler struct {
 	ModeFile string
-	Log      io.Writer
+	// PolicyFile, re-read on every request (same live-reload pattern as
+	// ModeFile), holds the declarative rule set to enforce. Empty, missing,
+	// or invalid falls back to DefaultPolicy() -- never to "allow
+	// everything" -- so this remains fail-closed for its covered scope
+	// regardless of a misconfigured mount.
+	PolicyFile string
+	Log        io.Writer
+}
+
+// readPolicy re-reads and validates PolicyFile on every request, exactly
+// like readMode, so an operator can roll out a new policy by updating a
+// mounted ConfigMap with no restart. Any read/parse/validation failure
+// falls back to DefaultPolicy() rather than either rejecting the request
+// outright (which could break unrelated cluster operations this webhook was
+// never meant to cover) or silently allowing everything (which would widen
+// the hole exactly when a policy file breaks).
+func (h *Handler) readPolicy() Policy {
+	if h.PolicyFile == "" {
+		return DefaultPolicy()
+	}
+	p, err := LoadPolicy(h.PolicyFile)
+	if err != nil {
+		return DefaultPolicy()
+	}
+	return p
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -76,7 +105,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mode := readMode(h.ModeFile)
-	decision := evaluate(review.Request)
+	decision := EvaluatePolicy(review.Request, h.readPolicy())
 	response := decision
 	if mode != ModeEnforce {
 		response = &admissionv1.AdmissionResponse{Allowed: true}
@@ -117,20 +146,6 @@ func (h *Handler) logDecision(mode string, req *admissionv1.AdmissionRequest, de
 		return
 	}
 	_, _ = h.Log.Write(append(raw, '\n'))
-}
-
-func evaluate(req *admissionv1.AdmissionRequest) *admissionv1.AdmissionResponse {
-	if req.Operation != admissionv1.Delete {
-		return &admissionv1.AdmissionResponse{Allowed: true}
-	}
-	switch {
-	case req.Resource.Group == "" && req.Resource.Resource == "namespaces" && req.Name == protectedNamespace:
-		return deny("k8g guardian: deleting the disposable-lab namespace k8g-action-lab is denied by this scoped enforcement webhook")
-	case req.Resource.Group == "apps" && req.Resource.Resource == "deployments" && req.Namespace == protectedNamespace && req.Name == protectedDeployment:
-		return deny("k8g guardian: deleting k8g-action-lab/scale-demo is denied by this scoped enforcement webhook")
-	default:
-		return &admissionv1.AdmissionResponse{Allowed: true}
-	}
 }
 
 func deny(reason string) *admissionv1.AdmissionResponse {
