@@ -76,31 +76,50 @@ type Condition struct {
 	Type   string `json:"type"`
 	Status string `json:"status"`
 	Reason string `json:"reason,omitempty"`
+	// LastTransitionTime (RFC3339) is whatever the API server itself last
+	// recorded as the moment this Condition's Status last changed --
+	// collected generically for every Kind alongside Type/Status/Reason,
+	// used by analyzers that need to tell a fresh transition from one that
+	// has lingered unaddressed for a long time.
+	LastTransitionTime string `json:"lastTransitionTime,omitempty"`
 }
 
 // Observation deliberately excludes raw manifests, arbitrary messages and credentials.
 type Observation struct {
-	Ref                  ResourceRef       `json:"ref"`
-	Owners               []ResourceRef     `json:"owners,omitempty"`
-	Labels               map[string]string `json:"labels,omitempty"`
-	Selector             map[string]string `json:"selector,omitempty"`
-	Node                 string            `json:"node,omitempty"`
-	Phase                string            `json:"phase,omitempty"`
-	Containers           []Container       `json:"containers,omitempty"`
-	Conditions           []Condition       `json:"conditions,omitempty"`
-	Desired              int64             `json:"desired,omitempty"`
-	Available            int64             `json:"available,omitempty"`
-	Generation           int64             `json:"generation,omitempty"`
-	ObservedGeneration   int64             `json:"observedGeneration,omitempty"`
-	ServiceType          string            `json:"serviceType,omitempty"`
-	ServiceName          string            `json:"serviceName,omitempty"`
-	ReadyEndpoints       int               `json:"readyEndpoints,omitempty"`
-	EventReason          string            `json:"eventReason,omitempty"`
-	EventCategory        string            `json:"eventCategory,omitempty"`
-	EventCount           int64             `json:"eventCount,omitempty"`
-	EventTime            string            `json:"eventTime,omitempty"`
-	Regarding            *ResourceRef      `json:"regarding,omitempty"`
-	RiskySecurityContext bool              `json:"riskySecurityContext,omitempty"`
+	Ref        ResourceRef       `json:"ref"`
+	Owners     []ResourceRef     `json:"owners,omitempty"`
+	Labels     map[string]string `json:"labels,omitempty"`
+	Selector   map[string]string `json:"selector,omitempty"`
+	Node       string            `json:"node,omitempty"`
+	Phase      string            `json:"phase,omitempty"`
+	Containers []Container       `json:"containers,omitempty"`
+	Conditions []Condition       `json:"conditions,omitempty"`
+	Desired    int64             `json:"desired,omitempty"`
+	Available  int64             `json:"available,omitempty"`
+	// CreatedReplicas is status.replicas (Deployment/StatefulSet only): how
+	// many Pods the controller actually created, as distinct from Desired
+	// (spec.replicas, what was asked for) and Available (status.
+	// availableReplicas, created AND ready). Desired > CreatedReplicas
+	// means the controller could not even CREATE the requested Pods at
+	// all -- commonly a ResourceQuota denial -- a different, earlier-stage
+	// signal than Desired > Available (created but not yet ready).
+	CreatedReplicas      int64        `json:"createdReplicas,omitempty"`
+	Generation           int64        `json:"generation,omitempty"`
+	ObservedGeneration   int64        `json:"observedGeneration,omitempty"`
+	ServiceType          string       `json:"serviceType,omitempty"`
+	ServiceName          string       `json:"serviceName,omitempty"`
+	ReadyEndpoints       int          `json:"readyEndpoints,omitempty"`
+	EventReason          string       `json:"eventReason,omitempty"`
+	EventCategory        string       `json:"eventCategory,omitempty"`
+	EventCount           int64        `json:"eventCount,omitempty"`
+	EventTime            string       `json:"eventTime,omitempty"`
+	Regarding            *ResourceRef `json:"regarding,omitempty"`
+	RiskySecurityContext bool         `json:"riskySecurityContext,omitempty"`
+	// CreatedAt (RFC3339) is metadata.creationTimestamp, collected
+	// generically for every Kind -- used by analyzers that need a
+	// resource's real age (e.g. a failed Job/Pod that has lingered
+	// uncleaned for a long time, as opposed to one that just failed).
+	CreatedAt string `json:"createdAt,omitempty"`
 	// Schedule/Suspend/LastScheduleTime/LastSuccessfulTime are CronJob-only
 	// (spec.schedule, spec.suspend, status.lastScheduleTime,
 	// status.lastSuccessfulTime). Times are RFC3339 strings straight from
@@ -135,6 +154,15 @@ type Observation struct {
 	// (cert-manager sets a "Ready" condition on every Certificate).
 	CertNotAfter  string `json:"certNotAfter,omitempty"`
 	CertNotBefore string `json:"certNotBefore,omitempty"`
+	// NodeUnschedulable/NodeTaints are Node-only (spec.unschedulable,
+	// spec.taints[].key -- only the key, never the value, since a taint's
+	// value is free-form operator text with no bound on content). Used to
+	// distinguish a deliberately drained/shutting-down Node (cordoned, or
+	// carrying a known shutdown-related taint) from a genuine Ready
+	// failure -- the former is an expected maintenance state, not an
+	// incident.
+	NodeUnschedulable bool     `json:"nodeUnschedulable,omitempty"`
+	NodeTaints        []string `json:"nodeTaints,omitempty"`
 }
 type Evidence struct {
 	SchemaVersion string      `json:"schemaVersion"`

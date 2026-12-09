@@ -3,6 +3,7 @@ package kubernetes
 import (
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
@@ -33,12 +34,15 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 	m := u.Object
 	r := domain.ResourceRef{Cluster: cluster, APIVersion: u.GetAPIVersion(), Kind: u.GetKind(), Namespace: evidence.Safe(u.GetNamespace()), Name: evidence.Safe(u.GetName()), UID: string(u.GetUID()), ResourceVersion: u.GetResourceVersion()}
 	o := domain.Observation{Ref: r, Labels: hashedMap(u.GetLabels()), Generation: u.GetGeneration(), ObservedGeneration: integer(m, "status", "observedGeneration")}
+	if ts := u.GetCreationTimestamp(); !ts.IsZero() {
+		o.CreatedAt = ts.Time.UTC().Format(time.RFC3339)
+	}
 	for _, owner := range u.GetOwnerReferences() {
 		o.Owners = append(o.Owners, domain.ResourceRef{Cluster: cluster, APIVersion: owner.APIVersion, Kind: owner.Kind, Namespace: r.Namespace, Name: owner.Name, UID: string(owner.UID)})
 	}
 	for _, v := range objects(m, "status", "conditions") {
 		c := asMap(v)
-		o.Conditions = append(o.Conditions, domain.Condition{Type: str(c, "type"), Status: str(c, "status"), Reason: str(c, "reason")})
+		o.Conditions = append(o.Conditions, domain.Condition{Type: str(c, "type"), Status: str(c, "status"), Reason: str(c, "reason"), LastTransitionTime: str(c, "lastTransitionTime")})
 	}
 	switch r.Kind {
 	case "Pod":
@@ -82,6 +86,7 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 			o.Desired = n
 		}
 		o.Available = integer(m, "status", "availableReplicas")
+		o.CreatedReplicas = integer(m, "status", "replicas")
 	case "DaemonSet":
 		o.Desired = integer(m, "status", "desiredNumberScheduled")
 		o.Available = integer(m, "status", "numberAvailable")
@@ -105,6 +110,15 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 		if used, ok, _ := unstructured.NestedStringMap(m, "status", "used"); ok {
 			o.QuotaUsed = used
 		}
+	case "Node":
+		unschedulable, _, _ := unstructured.NestedBool(m, "spec", "unschedulable")
+		o.NodeUnschedulable = unschedulable
+		for _, v := range objects(m, "spec", "taints") {
+			if key := str(asMap(v), "key"); key != "" {
+				o.NodeTaints = append(o.NodeTaints, key)
+			}
+		}
+		sort.Strings(o.NodeTaints)
 	case "Certificate":
 		o.CertNotAfter = str(m, "status", "notAfter")
 		o.CertNotBefore = str(m, "status", "notBefore")

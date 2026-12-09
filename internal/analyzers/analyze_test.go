@@ -91,6 +91,89 @@ func TestKnownFaultsAndReplay(t *testing.T) {
 		t.Fatal("golden fixture differs; review and use -update")
 	}
 }
+func jobEvidence(name string, failedTransitionTime string) domain.Evidence {
+	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "batch/v1", Kind: "Job", Namespace: "demo", Name: name, UID: "uid-" + name, ResourceVersion: "1"}
+	o := domain.Observation{Ref: ref, Conditions: []domain.Condition{{Type: "Failed", Status: "True", Reason: "BackoffLimitExceeded", LastTransitionTime: failedTransitionTime}}}
+	return evidence.New(o, time.Now().UTC())
+}
+
+// TestJobFailedLingering covers a real gap found reviewing a production
+// alerting setup: failedJobsHistoryLimit never expires old failure history
+// on its own, so a Job that failed a long time ago and was never cleaned
+// up can linger silently indefinitely. job.failed-lingering is additional
+// to (not a replacement for) job.failed, which must still fire regardless
+// of how long ago the failure happened.
+func TestJobFailedLingering(t *testing.T) {
+	now := time.Now().UTC()
+	cases := []struct {
+		name          string
+		failedAt      string
+		wantLingering bool
+	}{
+		{"just-failed", now.Add(-1 * time.Minute).Format(time.RFC3339), false},
+		{"failed-12h-ago", now.Add(-12 * time.Hour).Format(time.RFC3339), false},
+		{"failed-25h-ago", now.Add(-25 * time.Hour).Format(time.RFC3339), true},
+		{"failed-30d-ago", now.Add(-30 * 24 * time.Hour).Format(time.RFC3339), true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: now, Evidence: []domain.Evidence{jobEvidence(c.name, c.failedAt)}, Coverage: []domain.Coverage{{Resource: "jobs", Namespace: "demo", Status: "complete"}}}
+			r := Analyze(b)
+			gotFailed, gotLingering := false, false
+			for _, f := range r.Findings {
+				if f.Analyzer == "job.failed" {
+					gotFailed = true
+				}
+				if f.Analyzer == "job.failed-lingering" {
+					gotLingering = true
+				}
+			}
+			if !gotFailed {
+				t.Fatal("expected job.failed to fire regardless of how long ago the failure happened")
+			}
+			if gotLingering != c.wantLingering {
+				t.Fatalf("job.failed-lingering: want %v got %v", c.wantLingering, gotLingering)
+			}
+		})
+	}
+}
+
+func podFailedEvidence(name, createdAt string) domain.Evidence {
+	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "v1", Kind: "Pod", Namespace: "demo", Name: name, UID: "uid-" + name, ResourceVersion: "1"}
+	return evidence.New(domain.Observation{Ref: ref, Phase: "Failed", CreatedAt: createdAt}, time.Now().UTC())
+}
+
+// TestPodFailedLingering is the Pod-phase equivalent of job.failed-lingering:
+// a Pod in phase Failed (e.g. Evicted) is never cleaned up by Kubernetes
+// itself.
+func TestPodFailedLingering(t *testing.T) {
+	now := time.Now().UTC()
+	cases := []struct {
+		name string
+		age  time.Duration
+		want bool
+	}{
+		{"fresh", time.Minute, false},
+		{"12h", 12 * time.Hour, false},
+		{"25h", 25 * time.Hour, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: now, Evidence: []domain.Evidence{podFailedEvidence(c.name, now.Add(-c.age).Format(time.RFC3339))}, Coverage: []domain.Coverage{{Resource: "pods", Namespace: "demo", Status: "complete"}}}
+			r := Analyze(b)
+			got := false
+			for _, f := range r.Findings {
+				if f.Analyzer == "pod.failed-lingering" {
+					got = true
+				}
+			}
+			if got != c.want {
+				t.Fatalf("want %v got %v findings=%+v", c.want, got, r.Findings)
+			}
+		})
+	}
+}
+
 func cronJobEvidence(name string, suspend bool, schedule, lastScheduleTime, lastSuccessfulTime string) domain.Evidence {
 	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "batch/v1", Kind: "CronJob", Namespace: "demo", Name: name, UID: "uid-" + name, ResourceVersion: "1"}
 	o := domain.Observation{Ref: ref, Schedule: schedule, Suspend: suspend, LastScheduleTime: lastScheduleTime, LastSuccessfulTime: lastSuccessfulTime}
@@ -134,6 +217,41 @@ func TestCronJobLastRunNotSuccessful(t *testing.T) {
 			}
 			if found != c.wantFinding {
 				t.Fatalf("wantFinding=%v got=%v findings=%+v", c.wantFinding, found, r.Findings)
+			}
+		})
+	}
+}
+
+// TestCronJobGracePeriodSuppressesStillRunning covers the minimum-elapsed-
+// time gate added on top of TestCronJobLastRunNotSuccessful: a schedule
+// that fired only moments ago, with no success recorded yet, must not be
+// flagged -- it may simply still be running. Only once it's been longer
+// than the grace period does the exact same "not yet successful" state
+// become a real finding.
+func TestCronJobGracePeriodSuppressesStillRunning(t *testing.T) {
+	now := time.Now().UTC()
+	cases := []struct {
+		name string
+		age  time.Duration
+		want bool
+	}{
+		{"just-scheduled", time.Minute, false},
+		{"within-grace-period", 30 * time.Minute, false},
+		{"past-grace-period", 90 * time.Minute, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			scheduled := now.Add(-c.age).Format(time.RFC3339)
+			b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: now, Evidence: []domain.Evidence{cronJobEvidence(c.name, false, "*/5 * * * *", scheduled, "")}, Coverage: []domain.Coverage{{Resource: "cronjobs", Namespace: "demo", Status: "complete"}}}
+			r := Analyze(b)
+			found := false
+			for _, f := range r.Findings {
+				if f.Analyzer == "cronjob.last-run-not-successful" {
+					found = true
+				}
+			}
+			if found != c.want {
+				t.Fatalf("want %v got %v findings=%+v", c.want, found, r.Findings)
 			}
 		})
 	}
@@ -186,6 +304,112 @@ func TestNodePressureConditions(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestNodeNotReadySuppressedForDeliberatelyDrainedNodes covers a real
+// false-positive class found while reviewing a production alerting setup:
+// a Node that is cordoned or carrying a known shutdown/maintenance taint
+// is an expected state during rolling maintenance or scale-down, not an
+// incident -- node.not-ready must not fire for it, while pressure
+// conditions (which still affect any Pods actually running there) must
+// still fire regardless.
+func TestNodeNotReadySuppressedForDeliberatelyDrainedNodes(t *testing.T) {
+	notReady := []domain.Condition{{Type: "Ready", Status: "False", Reason: "KubeletNotReady"}, {Type: "MemoryPressure", Status: "True", Reason: "KubeletHasInsufficientMemory"}}
+	cases := []struct {
+		name          string
+		unschedulable bool
+		taints        []string
+		wantNotReady  bool
+	}{
+		{"ordinary-not-ready", false, nil, true},
+		{"cordoned", true, nil, false},
+		{"shutdown-taint", false, []string{"node.cloudprovider.kubernetes.io/shutdown"}, false},
+		{"unschedulable-taint", false, []string{"node.kubernetes.io/unschedulable"}, false},
+		{"out-of-service-taint", false, []string{"node.kubernetes.io/out-of-service"}, false},
+		{"unrelated-taint-still-flagged", false, []string{"dedicated=gpu:NoSchedule"}, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "v1", Kind: "Node", Name: c.name, UID: "uid-" + c.name, ResourceVersion: "1"}
+			ev := evidence.New(domain.Observation{Ref: ref, Conditions: notReady, NodeUnschedulable: c.unschedulable, NodeTaints: c.taints}, time.Now().UTC())
+			b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{ev}, Coverage: []domain.Coverage{{Resource: "nodes", Status: "complete"}}}
+			r := Analyze(b)
+			gotNotReady, gotMemoryPressure := false, false
+			for _, f := range r.Findings {
+				if f.Analyzer == "node.not-ready" {
+					gotNotReady = true
+				}
+				if f.Analyzer == "node.memory-pressure" {
+					gotMemoryPressure = true
+				}
+			}
+			if gotNotReady != c.wantNotReady {
+				t.Fatalf("node.not-ready: want %v got %v (findings=%+v)", c.wantNotReady, gotNotReady, r.Findings)
+			}
+			if !gotMemoryPressure {
+				t.Fatal("expected node.memory-pressure to still fire regardless of drain state")
+			}
+		})
+	}
+}
+
+func deploymentReplicasEvidence(name string, desired, created int64) domain.Evidence {
+	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "apps/v1", Kind: "Deployment", Namespace: "demo", Name: name, UID: "uid-" + name, ResourceVersion: "1"}
+	return evidence.New(domain.Observation{Ref: ref, Desired: desired, Available: created, CreatedReplicas: created}, time.Now().UTC())
+}
+
+// TestReplicasNotCreated covers a real gap found reviewing a production
+// alerting setup: Desired > CreatedReplicas means the controller could not
+// even CREATE the requested Pods at all (commonly a ResourceQuota denial)
+// -- a different, earlier-stage signal than the existing
+// workload.unavailable (created but not yet ready/available).
+func TestReplicasNotCreated(t *testing.T) {
+	t.Run("all-created-no-finding", func(t *testing.T) {
+		b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{deploymentReplicasEvidence("ok", 3, 3)}, Coverage: []domain.Coverage{{Resource: "deployments", Namespace: "demo", Status: "complete"}}}
+		for _, f := range Analyze(b).Findings {
+			if f.Analyzer == "workload.replicas-not-created" {
+				t.Fatalf("unexpected finding: %+v", f)
+			}
+		}
+	})
+	t.Run("some-missing-flagged-without-quota-correlation", func(t *testing.T) {
+		b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{deploymentReplicasEvidence("short", 5, 2)}, Coverage: []domain.Coverage{{Resource: "deployments", Namespace: "demo", Status: "complete"}}}
+		r := Analyze(b)
+		var found *domain.Finding
+		for i, f := range r.Findings {
+			if f.Analyzer == "workload.replicas-not-created" {
+				found = &r.Findings[i]
+			}
+		}
+		if found == nil {
+			t.Fatal("expected workload.replicas-not-created")
+		}
+		if strings.Contains(found.Explanation, "ResourceQuota finding") {
+			t.Fatalf("expected no quota correlation without an actual quota finding: %q", found.Explanation)
+		}
+	})
+	t.Run("correlated-with-quota-finding-in-same-namespace", func(t *testing.T) {
+		b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{
+			deploymentReplicasEvidence("short", 5, 2),
+			quotaEvidence("tight-quota", map[string]string{"pods": "2"}, map[string]string{"pods": "2"}),
+		}, Coverage: []domain.Coverage{{Resource: "deployments", Namespace: "demo", Status: "complete"}, {Resource: "resourcequotas", Namespace: "demo", Status: "complete"}}}
+		r := Analyze(b)
+		var found *domain.Finding
+		for i, f := range r.Findings {
+			if f.Analyzer == "workload.replicas-not-created" {
+				found = &r.Findings[i]
+			}
+		}
+		if found == nil {
+			t.Fatal("expected workload.replicas-not-created")
+		}
+		if !strings.Contains(found.Explanation, "ResourceQuota finding") {
+			t.Fatalf("expected the explanation to mention the correlated quota finding: %q", found.Explanation)
+		}
+		if found.ID != domain.Hash([]string{found.Analyzer, found.Resource.Key(), found.Explanation}) {
+			t.Fatal("expected Finding.ID to be recomputed after the explanation was enriched")
+		}
+	})
 }
 
 func quotaEvidence(name string, hard, used map[string]string) domain.Evidence {

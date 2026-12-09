@@ -11,6 +11,20 @@ import (
 	apiresource "k8s.io/apimachinery/pkg/api/resource"
 )
 
+// lingeringFailureThreshold is how long a Job's Failed condition or a
+// Pod's Failed phase must persist before it is additionally flagged as
+// "lingering" (on top of whatever finding already explains the failure
+// itself) -- long enough that it is clearly not still mid-cleanup, short
+// enough to still be a useful signal. 24h matches a commonly used
+// production threshold for exactly this kind of check.
+const lingeringFailureThreshold = 24 * time.Hour
+
+// cronJobStaleGracePeriod is how long after a CronJob's lastScheduleTime
+// to wait before considering an unsuccessful run unresolved rather than
+// still in progress. 1h matches a commonly used production threshold for
+// exactly this kind of check.
+const cronJobStaleGracePeriod = time.Hour
+
 func Analyze(b domain.Bundle) domain.Report {
 	r := domain.Report{SchemaVersion: domain.Version, Cluster: b.Cluster, Namespace: b.Namespace, Status: "complete", Findings: []domain.Finding{}, Coverage: b.Coverage, Evidence: b.Evidence, Topology: graph.Build(b), Remediation: "not_executed", Limitations: []string{"Read-only snapshot; no runtime enforcement or remediation.", "No logs, metrics, Secret data, cloud evidence or causal proof collected.", "Cluster identity hashes endpoint and CA; it is not an immutable cluster UID.", "Event history can expire; complete means requested lists completed, not complete operational visibility.", "Node objects and their Ready/MemoryPressure/DiskPressure/PIDPressure conditions are collected when RBAC permits it (cluster-scoped, opt-in in the chart -- see nodeInsight.enabled); graph edges to an unobserved Node still only ever declare a reference, never fabricated health."}}
 	r.Model.Mode = "off"
@@ -65,6 +79,15 @@ func Analyze(b domain.Bundle) domain.Report {
 				}
 				add("pod.pending", "warning", reason, "Review scheduler events, resource requests, taints and PVC binding.", e)
 			}
+			// A Pod in phase Failed (e.g. Evicted) is never cleaned up by
+			// Kubernetes itself -- one lingering a long time past its own
+			// creation is a real, separate signal from any analyzer above
+			// that already explains WHY it failed.
+			if o.Phase == "Failed" && o.CreatedAt != "" {
+				if t, err := time.Parse(time.RFC3339, o.CreatedAt); err == nil && time.Since(t) > lingeringFailureThreshold {
+					add("pod.failed-lingering", "warning", fmt.Sprintf("Pod has been in phase Failed since it was created at %s (over %s ago) and was never cleaned up.", o.CreatedAt, lingeringFailureThreshold), "Inspect the reason it failed (e.g. Evicted), then remove it once the underlying cause is addressed.", e)
+				}
+			}
 		case "Deployment", "StatefulSet", "DaemonSet":
 			if o.Desired > o.Available {
 				msg := fmt.Sprintf("%s has %d/%d available replicas; this may be a rollout in progress.", o.Ref.Kind, o.Available, o.Desired)
@@ -72,6 +95,15 @@ func Analyze(b domain.Bundle) domain.Report {
 					msg += " Controller has not observed the current generation."
 				}
 				add("workload.unavailable", "warning", msg, "Inspect owned Pods and rollout conditions; do not infer a root cause from replica counts alone.", e)
+			}
+			// A different, earlier-stage signal than workload.unavailable
+			// above: the controller could not even CREATE the requested
+			// Pods at all (not "created but not ready yet"). DaemonSet is
+			// excluded -- its "desired" (status.desiredNumberScheduled) is
+			// node-topology-driven, not a simple requested count the way
+			// spec.replicas is for Deployment/StatefulSet.
+			if o.Ref.Kind != "DaemonSet" && o.Desired > o.CreatedReplicas {
+				add("workload.replicas-not-created", "warning", fmt.Sprintf("%s requests %d replicas but only %d were created. A common cause is the namespace's ResourceQuota denying Pod creation; cause is otherwise unresolved.", o.Ref.Kind, o.Desired, o.CreatedReplicas), "Check for a FailedCreate event mentioning quota, and the namespace's ResourceQuota usage.", e)
 			}
 		case "PersistentVolumeClaim":
 			if o.Phase == "Pending" {
@@ -81,6 +113,15 @@ func Analyze(b domain.Bundle) domain.Report {
 			for _, c := range o.Conditions {
 				if c.Type == "Failed" && c.Status == "True" {
 					add("job.failed", "warning", fmt.Sprintf("Job reached a Failed condition (%s); backoffLimit or activeDeadlineSeconds was exceeded. Cause is unresolved.", c.Reason), "Inspect Pod template, container logs and backoffLimit/activeDeadlineSeconds configuration.", e)
+					// failedJobsHistoryLimit does not expire old failure
+					// history on its own -- a Job that failed a long time
+					// ago and was never cleaned up can linger silently
+					// indefinitely. A distinct, additional finding once the
+					// failure itself is stale, not a replacement for
+					// job.failed above.
+					if t, err := time.Parse(time.RFC3339, c.LastTransitionTime); err == nil && time.Since(t) > lingeringFailureThreshold {
+						add("job.failed-lingering", "warning", fmt.Sprintf("Job has been in a Failed condition since %s (over %s ago) and was never cleaned up.", c.LastTransitionTime, lingeringFailureThreshold), "Investigate the cause, then remove the Job once resolved; failedJobsHistoryLimit does not expire old failures on its own.", e)
+					}
 				}
 			}
 		case "HorizontalPodAutoscaler":
@@ -112,8 +153,15 @@ func Analyze(b domain.Bundle) domain.Report {
 			if !o.Suspend && o.Schedule != "" && o.LastScheduleTime != "" {
 				scheduled, schedErr := time.Parse(time.RFC3339, o.LastScheduleTime)
 				succeeded, succErr := time.Parse(time.RFC3339, o.LastSuccessfulTime)
-				if schedErr == nil && (succErr != nil || !succeeded.After(scheduled)) {
-					add("cronjob.last-run-not-successful", "warning", fmt.Sprintf("CronJob's most recent scheduled run (lastScheduleTime=%s) has not recorded a success (lastSuccessfulTime=%q); it may still be in progress. Cause is unresolved.", o.LastScheduleTime, o.LastSuccessfulTime), "Inspect the most recent Job owned by this CronJob and its Pod logs before concluding the run failed.", e)
+				// A minimum elapsed-time gate (not just "hasn't succeeded
+				// yet") avoids flagging a run that is simply still
+				// legitimately in progress -- most scheduled Jobs complete
+				// within minutes, so requiring at least this long since
+				// the schedule fired before considering it unresolved
+				// suppresses the still-running case almost entirely,
+				// rather than only hedging around it in the wording.
+				if schedErr == nil && (succErr != nil || !succeeded.After(scheduled)) && time.Since(scheduled) > cronJobStaleGracePeriod {
+					add("cronjob.last-run-not-successful", "warning", fmt.Sprintf("CronJob's most recent scheduled run (lastScheduleTime=%s, over %s ago) has not recorded a success (lastSuccessfulTime=%q). Cause is unresolved.", o.LastScheduleTime, cronJobStaleGracePeriod, o.LastSuccessfulTime), "Inspect the most recent Job owned by this CronJob and its Pod logs.", e)
 				}
 			}
 		case "Node":
@@ -124,7 +172,22 @@ func Analyze(b domain.Bundle) domain.Report {
 			// convention), so each needs its own check rather than reusing
 			// a generic "Status==True is bad" rule. Already collected for
 			// free by Normalize's generic Conditions extraction; no
-			// Node-specific normalize.go case was needed.
+			// Node-specific normalize.go case was needed for Conditions.
+			//
+			// deliberatelyDrained covers a Node that is intentionally
+			// cordoned (spec.unschedulable) or carrying a well-known
+			// shutdown/maintenance taint -- an expected state during
+			// rolling maintenance or scale-down, not an incident. Only
+			// node.not-ready is gated on this: MemoryPressure/DiskPressure/
+			// PIDPressure remain real problems worth surfacing even on an
+			// intentionally-drained node (existing Pods still running
+			// there are still affected).
+			deliberatelyDrained := o.NodeUnschedulable
+			for _, taint := range o.NodeTaints {
+				if taint == "node.kubernetes.io/unschedulable" || taint == "node.cloudprovider.kubernetes.io/shutdown" || taint == "node.kubernetes.io/out-of-service" {
+					deliberatelyDrained = true
+				}
+			}
 			for _, c := range o.Conditions {
 				switch {
 				case c.Type == "MemoryPressure" && c.Status == "True":
@@ -133,7 +196,7 @@ func Analyze(b domain.Bundle) domain.Report {
 					add("node.disk-pressure", "warning", fmt.Sprintf("Node is under disk pressure (%s). Image pulls or new Pods may be refused. Cause is unresolved.", c.Reason), "Inspect node-level disk usage and image/container garbage collection.", e)
 				case c.Type == "PIDPressure" && c.Status == "True":
 					add("node.pid-pressure", "warning", fmt.Sprintf("Node is under PID pressure (%s); it may be unable to start new processes. Cause is unresolved.", c.Reason), "Inspect node-level process count and any runaway workload consuming PIDs.", e)
-				case c.Type == "Ready" && c.Status != "True":
+				case c.Type == "Ready" && c.Status != "True" && !deliberatelyDrained:
 					add("node.not-ready", "critical", fmt.Sprintf("Node is not Ready (%s). Pods scheduled here may be evicted or unreachable. Cause is unresolved.", c.Reason), "Inspect kubelet health, node conditions and recent node-level events.", e)
 				}
 			}
@@ -245,6 +308,33 @@ func Analyze(b domain.Bundle) domain.Report {
 			}
 		}
 	}
+	correlateReplicasNotCreatedWithQuota(r.Findings)
 	sort.Slice(r.Findings, func(i, j int) bool { return r.Findings[i].ID < r.Findings[j].ID })
 	return r
+}
+
+// correlateReplicasNotCreatedWithQuota makes an existing correlation
+// explicit instead of leaving two disconnected findings for a human to
+// manually connect: a workload.replicas-not-created finding commonly has
+// the same root cause as a quota.exceeded/quota.near-limit finding in the
+// SAME namespace, since a ResourceQuota denial is the most common reason a
+// controller cannot create the Pods it wants to. This only annotates the
+// explanation when both already exist from the checks above -- it never
+// infers a quota problem that wasn't independently found.
+func correlateReplicasNotCreatedWithQuota(findings []domain.Finding) {
+	quotaNamespaces := map[string]bool{}
+	for _, f := range findings {
+		if f.Analyzer == "quota.exceeded" || f.Analyzer == "quota.near-limit" {
+			quotaNamespaces[f.Resource.Namespace] = true
+		}
+	}
+	for i, f := range findings {
+		if f.Analyzer == "workload.replicas-not-created" && quotaNamespaces[f.Resource.Namespace] {
+			findings[i].Explanation += " This namespace also has a ResourceQuota finding, a likely related cause."
+			// Finding.ID is a hash of (analyzer, resource, explanation);
+			// recompute it after changing Explanation so the ID never
+			// silently stops matching its own content.
+			findings[i].ID = domain.Hash([]string{findings[i].Analyzer, findings[i].Resource.Key(), findings[i].Explanation})
+		}
+	}
 }
