@@ -38,6 +38,15 @@ type Sample struct {
 
 const maxTrackedResources = 500
 
+// trackedResource pairs a per-Pod anomaly.Detector with the UID it was
+// built from, so a Pod recreated under the same "Kind/namespace/name" key
+// (a new UID) resets its own baseline instead of inheriting one that
+// belonged to a different, now-gone object.
+type trackedResource struct {
+	uid      string
+	detector *anomaly.Detector
+}
+
 // Run retains only the preceding bundle. The caller supplies a finite
 // deadline. Interval is a delay after collection/emission, never an
 // overlapping schedule. exceptions maps a "kind/namespace/name" resource key
@@ -65,7 +74,7 @@ func Run(ctx context.Context, count int, interval time.Duration, exceptions map[
 		"incidents.count":     anomaly.New(0.3, 5),
 		"pods.restarts.total": anomaly.New(0.3, 5),
 	}
-	resourceDetectors := map[string]*anomaly.Detector{}
+	resourceDetectors := map[string]*trackedResource{}
 	var previous domain.Bundle
 	var lastSampleAt time.Time
 	for n := 1; n <= count; n++ {
@@ -102,15 +111,27 @@ func Run(ctx context.Context, count int, interval time.Duration, exceptions map[
 			if _, excluded := exceptions[key]; excluded {
 				continue
 			}
-			det, tracked := resourceDetectors[key]
-			if !tracked {
+			tracked, exists := resourceDetectors[key]
+			switch {
+			case !exists:
 				if len(resourceDetectors) >= maxTrackedResources {
 					continue
 				}
-				det = anomaly.New(0.3, 5)
-				resourceDetectors[key] = det
+				tracked = &trackedResource{uid: e.Observation.Ref.UID, detector: anomaly.New(0.3, 5)}
+				resourceDetectors[key] = tracked
+			case tracked.uid != e.Observation.Ref.UID:
+				// Same "Kind/namespace/name" key but a different UID: this
+				// is a recreated resource (e.g. a Pod deleted and
+				// rescheduled under the same name), not a continuation of
+				// the one the baseline was built from. Reset rather than
+				// silently inherit stale history -- a fresh Pod's restart
+				// count legitimately starting back at zero should never
+				// itself look like an anomalous drop against a baseline
+				// that belonged to a different underlying object.
+				tracked.uid = e.Observation.Ref.UID
+				tracked.detector = anomaly.New(0.3, 5)
 			}
-			if obs := det.Observe(float64(podRestarts)); obs.Status == anomaly.StatusAnomalous {
+			if obs := tracked.detector.Observe(float64(podRestarts)); obs.Status == anomaly.StatusAnomalous {
 				resourceAnomaly[key] = obs
 			}
 		}

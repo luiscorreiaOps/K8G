@@ -42,7 +42,10 @@ func TestBoundedSampling(t *testing.T) {
 	}
 }
 func podEvidence(name string, restarts int32) domain.Evidence {
-	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "v1", Kind: "Pod", Namespace: "demo", Name: name, UID: "uid-" + name, ResourceVersion: "1"}
+	return podEvidenceWithUID(name, "uid-"+name, restarts)
+}
+func podEvidenceWithUID(name, uid string, restarts int32) domain.Evidence {
+	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "v1", Kind: "Pod", Namespace: "demo", Name: name, UID: uid, ResourceVersion: "1"}
 	return evidence.New(domain.Observation{Ref: ref, Containers: []domain.Container{{Name: "app", Restarts: restarts}}}, time.Now().UTC())
 }
 
@@ -74,6 +77,45 @@ func TestPerResourceRestartAnomalyTracksAndExcludes(t *testing.T) {
 	}
 	if reason := last.AnomalyExceptions["Pod/demo/excluded"]; reason != "known noisy batch pod" {
 		t.Fatalf("expected the configured exclusion reason to be echoed back, got %q", reason)
+	}
+}
+
+// TestRecreatedResourceResetsBaselineInsteadOfInheritingStaleHistory
+// reproduces FALTA.md section 9's "identify resources by UID, avoid mixing
+// up recreated Pods or restarted counters." Without the UID check, a Pod
+// recreated under the same name (a new UID) would silently keep the old
+// detector's already-past-warmup baseline (mean~=10 here) and immediately
+// flag its own legitimately-reset restart count of 0 as an anomalous drop
+// -- status: "anomalous" and present in the sample's ResourceAnomaly map.
+// With the fix, the new UID resets the detector, so the very first
+// post-recreation sample is "insufficient-baseline" (correctly excluded
+// from ResourceAnomaly, which only ever surfaces "anomalous" entries) --
+// the same observable distinction a stale vs. fresh baseline produces
+// through the public Sample output, with no access to monitor.Run's
+// private per-resource detector map required.
+func TestRecreatedResourceResetsBaselineInsteadOfInheritingStaleHistory(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	i := 0
+	collect := func(context.Context) (domain.Bundle, error) {
+		i++
+		var e domain.Evidence
+		if i <= 6 {
+			e = podEvidenceWithUID("noisy", "uid-original", 10)
+		} else {
+			// Same name, a different UID: a real recreation, not a
+			// continuation of the same object's history.
+			e = podEvidenceWithUID("noisy", "uid-recreated", 0)
+		}
+		return domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{e}, Coverage: []domain.Coverage{{Resource: "pods", Namespace: "demo", Status: "complete"}}}, nil
+	}
+	var last Sample
+	err := Run(ctx, 7, time.Millisecond, nil, nil, collect, func(s Sample) error { last = s; return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, flagged := last.ResourceAnomaly["Pod/demo/noisy"]; flagged {
+		t.Fatalf("a recreated Pod's reset restart count must not be flagged anomalous against the previous object's stale baseline: %+v", last.ResourceAnomaly)
 	}
 }
 
