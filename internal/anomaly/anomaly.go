@@ -120,3 +120,49 @@ func (d *Detector) Observe(value float64) Observation {
 	d.deviation += d.alpha * (math.Abs(diff) - d.deviation)
 	return result
 }
+
+// State is a serializable snapshot of a Detector's internal baseline, so it
+// can be persisted across process restarts (see internal/monitor's
+// --baseline-file) and restored later to resume classifying against the
+// exact same learned mean/deviation/CUSUM state rather than re-warming up
+// from scratch every time a watch process happens to restart.
+type State struct {
+	Alpha              float64 `json:"alpha"`
+	Warmup             int     `json:"warmup"`
+	Mean               float64 `json:"mean"`
+	Deviation          float64 `json:"deviation"`
+	CusumHigh          float64 `json:"cusumHigh"`
+	CusumLow           float64 `json:"cusumLow"`
+	ReferenceMean      float64 `json:"referenceMean"`
+	ReferenceDeviation float64 `json:"referenceDeviation"`
+	ReferenceSet       bool    `json:"referenceSet"`
+	Count              int     `json:"count"`
+	Initialized        bool    `json:"initialized"`
+}
+
+// Capture returns a serializable snapshot of the detector's current state.
+func (d *Detector) Capture() State {
+	return State{
+		Alpha: d.alpha, Warmup: d.warmup, Mean: d.mean, Deviation: d.deviation,
+		CusumHigh: d.cusumHigh, CusumLow: d.cusumLow,
+		ReferenceMean: d.referenceMean, ReferenceDeviation: d.referenceDeviation,
+		ReferenceSet: d.referenceSet, Count: d.count, Initialized: d.initialized,
+	}
+}
+
+// Restore builds a Detector from a previously Captured State. Alpha/Warmup
+// are passed back through New's own validation (rather than trusted
+// verbatim) since a State may have been round-tripped through a file an
+// operator can edit -- an out-of-range value there must fall back to the
+// same defaults a fresh New call would pick, not silently misclassify every
+// subsequent observation.
+func Restore(s State) *Detector {
+	d := New(s.Alpha, s.Warmup)
+	d.mean, d.deviation = s.Mean, s.Deviation
+	d.cusumHigh, d.cusumLow = s.CusumHigh, s.CusumLow
+	d.referenceMean, d.referenceDeviation = s.ReferenceMean, s.ReferenceDeviation
+	d.referenceSet = s.ReferenceSet
+	d.count = s.Count
+	d.initialized = s.Initialized
+	return d
+}

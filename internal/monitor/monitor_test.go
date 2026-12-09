@@ -3,6 +3,7 @@ package monitor
 import (
 	"context"
 	"errors"
+	"os"
 	"testing"
 	"time"
 
@@ -24,7 +25,7 @@ func TestBoundedSampling(t *testing.T) {
 	b := fixture(t)
 	calls := 0
 	samples := []Sample{}
-	err := Run(ctx, 3, time.Millisecond, nil, nil, func(context.Context) (domain.Bundle, error) {
+	err := Run(ctx, 3, time.Millisecond, nil, nil, "", func(context.Context) (domain.Bundle, error) {
 		calls++
 		b.CollectedAt = b.CollectedAt.Add(time.Second)
 		return b, nil
@@ -65,7 +66,7 @@ func TestPerResourceRestartAnomalyTracksAndExcludes(t *testing.T) {
 		return b, nil
 	}
 	var last Sample
-	err := Run(ctx, len(sequences), time.Millisecond, map[string]string{"Pod/demo/excluded": "known noisy batch pod"}, nil, collect, func(s Sample) error { last = s; return nil })
+	err := Run(ctx, len(sequences), time.Millisecond, map[string]string{"Pod/demo/excluded": "known noisy batch pod"}, nil, "", collect, func(s Sample) error { last = s; return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +111,7 @@ func TestRecreatedResourceResetsBaselineInsteadOfInheritingStaleHistory(t *testi
 		return domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{e}, Coverage: []domain.Coverage{{Resource: "pods", Namespace: "demo", Status: "complete"}}}, nil
 	}
 	var last Sample
-	err := Run(ctx, 7, time.Millisecond, nil, nil, collect, func(s Sample) error { last = s; return nil })
+	err := Run(ctx, 7, time.Millisecond, nil, nil, "", collect, func(s Sample) error { last = s; return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +128,7 @@ func TestStopOnCancellationAndOutputFailure(t *testing.T) {
 			calls, emitted := 0, 0
 			b := fixture(t)
 			boom := errors.New("failure")
-			err := Run(ctx, 3, time.Millisecond, nil, nil, func(context.Context) (domain.Bundle, error) {
+			err := Run(ctx, 3, time.Millisecond, nil, nil, "", func(context.Context) (domain.Bundle, error) {
 				calls++
 				switch mode {
 				case "collector":
@@ -169,7 +170,7 @@ func TestDeadlineInterruptsWait(t *testing.T) {
 	b := fixture(t)
 	calls := 0
 	start := time.Now()
-	err := Run(ctx, 2, time.Second, nil, nil, func(context.Context) (domain.Bundle, error) { calls++; return b, nil }, func(Sample) error { return nil })
+	err := Run(ctx, 2, time.Second, nil, nil, "", func(context.Context) (domain.Bundle, error) { calls++; return b, nil }, func(Sample) error { return nil })
 	if !errors.Is(err, context.DeadlineExceeded) || calls != 1 || time.Since(start) > 500*time.Millisecond {
 		t.Fatal(err, calls)
 	}
@@ -183,16 +184,16 @@ func TestInvalidBudgetsNeverCollect(t *testing.T) {
 	}
 	emit := func(Sample) error { return nil }
 	for _, count := range []int{0, 61} {
-		if Run(ctx, count, time.Second, nil, nil, collect, emit) == nil {
+		if Run(ctx, count, time.Second, nil, nil, "", collect, emit) == nil {
 			t.Fatal(count)
 		}
 	}
 	for _, delay := range []time.Duration{0, 6 * time.Minute} {
-		if Run(ctx, 1, delay, nil, nil, collect, emit) == nil {
+		if Run(ctx, 1, delay, nil, nil, "", collect, emit) == nil {
 			t.Fatal(delay)
 		}
 	}
-	if Run(context.Background(), 1, time.Second, nil, nil, collect, emit) == nil {
+	if Run(context.Background(), 1, time.Second, nil, nil, "", collect, emit) == nil {
 		t.Fatal("missing deadline accepted")
 	}
 }
@@ -208,7 +209,7 @@ func TestTriggerFiresWellBeforeALongIntervalCeiling(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 		trigger <- struct{}{}
 	}()
-	err := Run(ctx, 2, interval, nil, trigger, func(context.Context) (domain.Bundle, error) {
+	err := Run(ctx, 2, interval, nil, trigger, "", func(context.Context) (domain.Bundle, error) {
 		sampleTimes = append(sampleTimes, time.Now())
 		return b, nil
 	}, func(Sample) error { return nil })
@@ -245,7 +246,7 @@ func TestTriggerCoalescedBeforeFloorNeverExceedsRate(t *testing.T) {
 		}
 	}()
 	interval := 150 * time.Millisecond
-	err := Run(ctx, 3, interval, nil, trigger, func(context.Context) (domain.Bundle, error) {
+	err := Run(ctx, 3, interval, nil, trigger, "", func(context.Context) (domain.Bundle, error) {
 		sampleTimes = append(sampleTimes, time.Now())
 		return b, nil
 	}, func(Sample) error { return nil })
@@ -263,13 +264,140 @@ func TestTriggerCoalescedBeforeFloorNeverExceedsRate(t *testing.T) {
 	}
 }
 
+// TestBaselinePersistsAcrossRunInvocations reproduces FALTA.md section 9's
+// "persist baselines between restarts": a second, independent Run call
+// (standing in for a restarted process) that loads the same --baseline-file
+// a first Run call wrote must resume classifying as if it were a
+// continuation of the same series, not start back over at
+// insufficient-baseline.
+func TestBaselinePersistsAcrossRunInvocations(t *testing.T) {
+	path := t.TempDir() + "/baseline.json"
+	seriesA := []int32{10, 10, 10, 10, 10, 10}
+	i := 0
+	collectFlat := func(context.Context) (domain.Bundle, error) {
+		v := seriesA[i]
+		if i < len(seriesA)-1 {
+			i++
+		}
+		return domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{podEvidence("steady", v)}, Coverage: []domain.Coverage{{Resource: "pods", Namespace: "demo", Status: "complete"}}}, nil
+	}
+	ctx1, cancel1 := context.WithTimeout(context.Background(), time.Second)
+	defer cancel1()
+	if err := Run(ctx1, len(seriesA), time.Millisecond, nil, nil, path, collectFlat, func(Sample) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("expected baseline file to be written: %v", err)
+	}
+	// A fresh Run call, standing in for a restarted process: the warmup
+	// is 5, so a cold start fed exactly one sample would be
+	// insufficient-baseline; loading the persisted state instead must
+	// already be past warmup, and a value equal to the learned mean must
+	// classify "normal" (never "insufficient-baseline") right away.
+	ctx2, cancel2 := context.WithTimeout(context.Background(), time.Second)
+	defer cancel2()
+	var last Sample
+	collectOnce := func(context.Context) (domain.Bundle, error) {
+		return domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{podEvidence("steady", 10)}, Coverage: []domain.Coverage{{Resource: "pods", Namespace: "demo", Status: "complete"}}}, nil
+	}
+	if err := Run(ctx2, 1, time.Millisecond, nil, nil, path, collectOnce, func(s Sample) error { last = s; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if obs, ok := last.ResourceAnomaly["Pod/demo/steady"]; ok {
+		t.Fatalf("a value matching the persisted baseline must not be anomalous: %+v", obs)
+	}
+	// Not directly observable through ResourceAnomaly (which only surfaces
+	// "anomalous" entries), so confirm warmup was actually skipped by
+	// reading the saved file back and checking its restored count exceeds
+	// the single sample this second Run call fed it.
+	reloaded, err := LoadBaseline(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rb, ok := reloaded.Resources["Pod/demo/steady"]
+	if !ok {
+		t.Fatal("expected the resource baseline to still be present after the second run")
+	}
+	if rb.State.Count <= 1 {
+		t.Fatalf("expected the restored detector's count to reflect prior runs too, got %d", rb.State.Count)
+	}
+}
+
+// TestBaselineResetsOnResourceRecreationEvenAcrossRestart extends the
+// intra-process UID-reset behavior (TestRecreatedResourceResetsBaselineInsteadOfInheritingStaleHistory)
+// to a persisted-then-reloaded baseline: a Pod recreated (new UID) while the
+// process was stopped must not resume the old UID's stale series just
+// because the key ("Kind/namespace/name") matches.
+func TestBaselineResetsOnResourceRecreationEvenAcrossRestart(t *testing.T) {
+	path := t.TempDir() + "/baseline.json"
+	ctx1, cancel1 := context.WithTimeout(context.Background(), time.Second)
+	defer cancel1()
+	collectOriginal := func(context.Context) (domain.Bundle, error) {
+		return domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{podEvidenceWithUID("noisy", "uid-original", 10)}, Coverage: []domain.Coverage{{Resource: "pods", Namespace: "demo", Status: "complete"}}}, nil
+	}
+	if err := Run(ctx1, 6, time.Millisecond, nil, nil, path, collectOriginal, func(Sample) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	ctx2, cancel2 := context.WithTimeout(context.Background(), time.Second)
+	defer cancel2()
+	var last Sample
+	collectRecreated := func(context.Context) (domain.Bundle, error) {
+		return domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{podEvidenceWithUID("noisy", "uid-recreated", 0)}, Coverage: []domain.Coverage{{Resource: "pods", Namespace: "demo", Status: "complete"}}}, nil
+	}
+	if err := Run(ctx2, 1, time.Millisecond, nil, nil, path, collectRecreated, func(s Sample) error { last = s; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, flagged := last.ResourceAnomaly["Pod/demo/noisy"]; flagged {
+		t.Fatalf("a recreated Pod loaded from a stale persisted baseline must still reset, not flag anomalous: %+v", last.ResourceAnomaly)
+	}
+	reloaded, err := LoadBaseline(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rb := reloaded.Resources["Pod/demo/noisy"]; rb.UID != "uid-recreated" {
+		t.Fatalf("expected the persisted UID to be updated to the recreated resource's, got %q", rb.UID)
+	}
+}
+
+func TestLoadBaselineMissingFileIsNotAnError(t *testing.T) {
+	b, err := LoadBaseline(t.TempDir() + "/does-not-exist.json")
+	if err != nil || b != nil {
+		t.Fatalf("expected (nil, nil) for a missing file, got (%v, %v)", b, err)
+	}
+}
+
+func TestLoadBaselineRejectsSymlink(t *testing.T) {
+	dir := t.TempDir()
+	real := dir + "/real.json"
+	if err := os.WriteFile(real, []byte(`{"schemaVersion":"k8g.monitor.baseline/v1"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	link := dir + "/link.json"
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadBaseline(link); err == nil {
+		t.Fatal("expected symlink to be rejected")
+	}
+}
+
+func TestLoadBaselineRejectsSchemaVersionMismatch(t *testing.T) {
+	path := t.TempDir() + "/baseline.json"
+	if err := os.WriteFile(path, []byte(`{"schemaVersion":"some-other-version"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadBaseline(path); err == nil {
+		t.Fatal("expected schema version mismatch to be rejected")
+	}
+}
+
 func TestNilTriggerBehavesLikePureIntervalPolling(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	b := fixture(t)
 	var sampleTimes []time.Time
 	interval := 100 * time.Millisecond
-	err := Run(ctx, 3, interval, nil, nil, func(context.Context) (domain.Bundle, error) {
+	err := Run(ctx, 3, interval, nil, nil, "", func(context.Context) (domain.Bundle, error) {
 		sampleTimes = append(sampleTimes, time.Now())
 		return b, nil
 	}, func(Sample) error { return nil })

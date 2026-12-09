@@ -30,6 +30,7 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 	var webhookURL, webhookSecretFile, slackWebhookURL, teamsWebhookURL string
 	var anomalyExcludeFlags []string
 	var triggerOnChange bool
+	var baselineFile string
 	cmd := &cobra.Command{Use: "watch", Short: "Sample read-only snapshots within count and total time limits", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if count < 1 || count > 60 || interval < time.Second || interval > 5*time.Minute {
 			return fail(2, "samples must be 1..60 and interval must be 1s..5m")
@@ -117,7 +118,7 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 			trigger = make(chan struct{}, 1)
 			collector.WatchTrigger(ctx, client, cfg.Namespace, *allNamespaces, trigger)
 		}
-		err := monitor.Run(ctx, count, interval, anomalyExceptions, trigger, collectAndSave, func(s monitor.Sample) error {
+		err := monitor.Run(ctx, count, interval, anomalyExceptions, trigger, baselineFile, collectAndSave, func(s monitor.Sample) error {
 			s.SavedBundle = saved
 			if err := renderSample(out, s, *output); err != nil {
 				return fail(1, "cannot write watch sample")
@@ -190,6 +191,7 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 	cmd.Flags().StringVar(&teamsWebhookURL, "notify-teams-webhook", "", "Optional Microsoft Teams incoming webhook URL (classic Connector/MessageCard format); delivers one formatted message per new incident/guardian signal (no X-K8G-Signature -- the webhook URL carries its own secret)")
 	cmd.Flags().StringArrayVar(&anomalyExcludeFlags, "anomaly-exclude", nil, `Repeatable "Kind/namespace/name=reason": skip this Pod's restart-count anomaly tracking entirely, recording the reason in each sample`)
 	cmd.Flags().BoolVar(&triggerOnChange, "trigger-on-change", false, "Open a Kubernetes Watch per collected resource type and sample sooner than --interval when real cluster activity is observed (never sooner than --interval since the last sample); requires the watch RBAC verb in addition to get/list -- best-effort, falls back to plain interval polling if watch access is unavailable")
+	cmd.Flags().StringVar(&baselineFile, "baseline-file", "", "Optional path to load/persist anomaly baselines across process restarts (loaded before sample 1, rewritten after every sample); empty always starts cold, same as before this flag existed")
 	return cmd
 }
 

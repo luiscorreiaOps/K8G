@@ -61,20 +61,46 @@ type trackedResource struct {
 // configured, so a burst of real changes is still rate-limited to a fixed,
 // small worst case rather than hammering the API as fast as events arrive.
 // A nil trigger (or one that's never signaled) reproduces the exact prior
-// pure-interval-based behavior.
-func Run(ctx context.Context, count int, interval time.Duration, exceptions map[string]string, trigger <-chan struct{}, collect func(context.Context) (domain.Bundle, error), emit func(Sample) error) error {
+// pure-interval-based behavior. baselinePath, if non-empty, loads a
+// previously persisted Baseline before the first sample and rewrites it
+// after every sample (see baseline.go) so every anomaly.Detector this run
+// maintains -- the three fixed named series plus every tracked per-resource
+// detector -- survives a process restart; empty reproduces the exact prior
+// always-starts-cold behavior.
+func Run(ctx context.Context, count int, interval time.Duration, exceptions map[string]string, trigger <-chan struct{}, baselinePath string, collect func(context.Context) (domain.Bundle, error), emit func(Sample) error) error {
 	if count < 1 || count > 60 || interval < time.Millisecond || interval > 5*time.Minute {
 		return errors.New("invalid sampling count or interval")
 	}
 	if _, ok := ctx.Deadline(); !ok {
 		return errors.New("sampling requires a finite deadline")
 	}
-	detectors := map[string]*anomaly.Detector{
-		"findings.count":      anomaly.New(0.3, 5),
-		"incidents.count":     anomaly.New(0.3, 5),
-		"pods.restarts.total": anomaly.New(0.3, 5),
+	var loaded *Baseline
+	if baselinePath != "" {
+		var err error
+		loaded, err = LoadBaseline(baselinePath)
+		if err != nil {
+			return err
+		}
+	}
+	detectors := map[string]*anomaly.Detector{}
+	for _, name := range [...]string{"findings.count", "incidents.count", "pods.restarts.total"} {
+		if loaded != nil {
+			if st, ok := loaded.Detectors[name]; ok {
+				detectors[name] = anomaly.Restore(st)
+				continue
+			}
+		}
+		detectors[name] = anomaly.New(0.3, 5)
 	}
 	resourceDetectors := map[string]*trackedResource{}
+	if loaded != nil {
+		for key, rb := range loaded.Resources {
+			if len(resourceDetectors) >= maxTrackedResources {
+				break
+			}
+			resourceDetectors[key] = &trackedResource{uid: rb.UID, detector: anomaly.Restore(rb.State)}
+		}
+	}
 	var previous domain.Bundle
 	var lastSampleAt time.Time
 	for n := 1; n <= count; n++ {
@@ -154,6 +180,21 @@ func Run(ctx context.Context, count int, interval time.Duration, exceptions map[
 			sample.Comparison = &comparison
 			if signals, err := guardian.Detect(previous, b); err == nil {
 				sample.Guardian = signals
+			}
+		}
+		if baselinePath != "" {
+			toSave := Baseline{Detectors: map[string]anomaly.State{}}
+			for name, det := range detectors {
+				toSave.Detectors[name] = det.Capture()
+			}
+			if len(resourceDetectors) > 0 {
+				toSave.Resources = map[string]ResourceBaseline{}
+				for key, tracked := range resourceDetectors {
+					toSave.Resources[key] = ResourceBaseline{UID: tracked.uid, State: tracked.detector.Capture()}
+				}
+			}
+			if err := SaveBaseline(baselinePath, toSave); err != nil {
+				return err
 			}
 		}
 		if err := emit(sample); err != nil {
