@@ -166,3 +166,83 @@ func TestPruneOnlyRemovesOldResolvedRows(t *testing.T) {
 		t.Fatalf("inc-b must survive (resolved too recently): %v", err)
 	}
 }
+
+func TestUpsertAndGetRemediation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "incidents.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	started := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	rec := RemediationRecord{
+		PlanID: "plan-abc", Operation: "deployment.scale-up",
+		ResourceKind: "Deployment", ResourceNamespace: "demo", ResourceName: "checkout",
+		Status: "denied", Stage: "approval", StartedAt: started,
+		Plan:   []byte(`{"id":"plan-abc"}`),
+		Result: []byte(`{"status":"denied"}`),
+	}
+	if err := s.UpsertRemediation(ctx, rec); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetRemediation(ctx, "plan-abc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "denied" || got.FinishedAt != nil || string(got.Plan) != `{"id":"plan-abc"}` {
+		t.Fatalf("unexpected record: %+v", got)
+	}
+
+	finished := started.Add(5 * time.Second)
+	rec.Status = "applied"
+	rec.FinishedAt = &finished
+	rec.Result = []byte(`{"status":"applied"}`)
+	if err := s.UpsertRemediation(ctx, rec); err != nil {
+		t.Fatal(err)
+	}
+	got2, err := s.GetRemediation(ctx, "plan-abc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got2.Status != "applied" || got2.FinishedAt == nil || !got2.FinishedAt.Equal(finished) {
+		t.Fatalf("expected re-upsert to overwrite in place, got %+v", got2)
+	}
+
+	recs, err := s.ListRemediations(ctx, RemediationFilter{ResourceNamespace: "demo", ResourceName: "checkout"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) != 1 || recs[0].PlanID != "plan-abc" {
+		t.Fatalf("unexpected list result: %+v", recs)
+	}
+	if _, err := s.ListRemediations(ctx, RemediationFilter{ResourceName: "nonexistent"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMigratesIncrementallyFromPriorSchemaVersion(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "incidents.db")
+	// Simulate a database created by an earlier version of this package
+	// (schema version 1, no remediations table) by opening and manually
+	// rolling PRAGMA user_version back down, then confirm a fresh Open
+	// upgrades it in place rather than needing a new file.
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec("DROP TABLE remediations; PRAGMA user_version = 1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s2, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	if err := s2.UpsertRemediation(context.Background(), RemediationRecord{PlanID: "p1", Operation: "x", ResourceKind: "Pod", ResourceNamespace: "demo", ResourceName: "a", Status: "denied", Stage: "approval", StartedAt: time.Now().UTC(), Plan: []byte("{}"), Result: []byte("{}")}); err != nil {
+		t.Fatalf("expected the remediations table to exist after incremental migration: %v", err)
+	}
+}

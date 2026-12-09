@@ -1,9 +1,7 @@
 // Package incidentstore persists domain.Incident records across process
-// runs in a local embedded SQLite file (FALTA.md section 10: "SQLite ou
-// equivalente embedded, opcional para CLI" / "Histórico persistente de
-// incidentes, timeline, planos, ações e resultados" / "Lifecycle,
-// fingerprints recorrentes, dedup persistente e retenção/TTL"). It is
-// entirely optional: nothing in this project requires a Store to exist, and
+// runs in a local embedded SQLite file, tracking lifecycle, recurring
+// fingerprints, persistent dedup and retention/TTL. It is entirely
+// optional: nothing in this project requires a Store to exist, and
 // every CLI command that can write to one works identically without it.
 //
 // An Incident's ID (see internal/incidents.Group) already is a stable
@@ -29,8 +27,6 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	_ "modernc.org/sqlite"
 )
-
-const schemaVersion = 1
 
 const (
 	StatusOpen     = "open"
@@ -83,18 +79,13 @@ func Open(path string) (*Store, error) {
 
 func (s *Store) Close() error { return s.db.Close() }
 
-func (s *Store) migrate() error {
-	var version int
-	if err := s.db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
-		return err
-	}
-	if version > schemaVersion {
-		return fmt.Errorf("incidentstore: database schema version %d is newer than this binary supports (%d)", version, schemaVersion)
-	}
-	if version >= schemaVersion {
-		return nil
-	}
-	_, err := s.db.Exec(`
+// migrations[i] upgrades the database from schema version i to i+1
+// (index 0 is unused -- "migrations[1]" takes version 0 -> 1). Applied
+// incrementally from whatever PRAGMA user_version already is, not just
+// run-once-from-zero, so a database created by an earlier version of this
+// package upgrades in place rather than needing a fresh file.
+var migrations = []string{
+	1: `
 CREATE TABLE IF NOT EXISTS incidents (
 	id            TEXT PRIMARY KEY,
 	cluster       TEXT NOT NULL,
@@ -111,9 +102,45 @@ CREATE TABLE IF NOT EXISTS incidents (
 );
 CREATE INDEX IF NOT EXISTS idx_incidents_scope ON incidents(cluster, namespace, lifecycle);
 CREATE INDEX IF NOT EXISTS idx_incidents_last_seen ON incidents(last_seen);
-PRAGMA user_version = 1;
-`)
-	return err
+`,
+	2: `
+CREATE TABLE IF NOT EXISTS remediations (
+	plan_id        TEXT PRIMARY KEY,
+	operation      TEXT NOT NULL,
+	resource_kind  TEXT NOT NULL,
+	resource_namespace TEXT NOT NULL,
+	resource_name  TEXT NOT NULL,
+	status         TEXT NOT NULL,
+	stage          TEXT NOT NULL,
+	started_at     TEXT NOT NULL,
+	finished_at    TEXT,
+	plan_data      TEXT NOT NULL,
+	result_data    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_remediations_resource ON remediations(resource_kind, resource_namespace, resource_name);
+CREATE INDEX IF NOT EXISTS idx_remediations_started_at ON remediations(started_at);
+`,
+}
+
+var schemaVersion = len(migrations) - 1
+
+func (s *Store) migrate() error {
+	var version int
+	if err := s.db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+		return err
+	}
+	if version > schemaVersion {
+		return fmt.Errorf("incidentstore: database schema version %d is newer than this binary supports (%d)", version, schemaVersion)
+	}
+	for v := version + 1; v <= schemaVersion; v++ {
+		if _, err := s.db.Exec(migrations[v]); err != nil {
+			return fmt.Errorf("incidentstore: migration to version %d failed: %w", v, err)
+		}
+		if _, err := s.db.Exec(fmt.Sprintf("PRAGMA user_version = %d", v)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Upsert records one run's full set of grouped incidents for the given
@@ -268,7 +295,7 @@ func scanRecord(row rowScanner) (Record, error) {
 }
 
 // Prune permanently deletes resolved rows whose resolved_at is older than
-// now.Add(-olderThan) (FALTA.md's "retenção/TTL"); it never touches open
+// now.Add(-olderThan) (retention/TTL); it never touches open
 // rows regardless of age. Returns how many rows were removed.
 func (s *Store) Prune(ctx context.Context, olderThan time.Duration, now time.Time) (int64, error) {
 	cutoff := now.Add(-olderThan).UTC().Format(time.RFC3339Nano)
@@ -277,4 +304,118 @@ func (s *Store) Prune(ctx context.Context, olderThan time.Duration, now time.Tim
 		return 0, err
 	}
 	return res.RowsAffected()
+}
+
+// RemediationRecord is one persisted remediation attempt: the full draft
+// Plan and the Execute Result, both kept as opaque JSON -- this package
+// deliberately does not import internal/actionplan or internal/remediation
+// to avoid coupling the database schema to those packages' exact Go types;
+// a caller marshals its own Plan/Result and this package only persists and
+// returns bytes, decoded by the caller.
+type RemediationRecord struct {
+	PlanID            string          `json:"planID"`
+	Operation         string          `json:"operation"`
+	ResourceKind      string          `json:"resourceKind"`
+	ResourceNamespace string          `json:"resourceNamespace"`
+	ResourceName      string          `json:"resourceName"`
+	Status            string          `json:"status"`
+	Stage             string          `json:"stage"`
+	StartedAt         time.Time       `json:"startedAt"`
+	FinishedAt        *time.Time      `json:"finishedAt,omitempty"`
+	Plan              json.RawMessage `json:"plan"`
+	Result            json.RawMessage `json:"result"`
+}
+
+// UpsertRemediation records one remediation attempt -- its plan and
+// result, persisted alongside incident history. A plan ID is a one-shot,
+// single-use identity per this project's own approval model
+// (internal/remediation's nonce/TTL/consumed-approval design), so this is
+// always a fresh insert in practice; REPLACE is used only so re-persisting
+// the exact same plan ID (e.g. a retried CLI invocation after a transient
+// database error) overwrites rather than erroring, never silently
+// duplicating.
+func (s *Store) UpsertRemediation(ctx context.Context, r RemediationRecord) error {
+	finishedAt := sql.NullString{}
+	if r.FinishedAt != nil {
+		finishedAt = sql.NullString{String: r.FinishedAt.UTC().Format(time.RFC3339Nano), Valid: true}
+	}
+	_, err := s.db.ExecContext(ctx, `REPLACE INTO remediations (plan_id, operation, resource_kind, resource_namespace, resource_name, status, stage, started_at, finished_at, plan_data, result_data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.PlanID, r.Operation, r.ResourceKind, r.ResourceNamespace, r.ResourceName, r.Status, r.Stage, r.StartedAt.UTC().Format(time.RFC3339Nano), finishedAt, string(r.Plan), string(r.Result))
+	return err
+}
+
+// RemediationFilter narrows ListRemediations; zero-value fields mean "any".
+type RemediationFilter struct {
+	ResourceNamespace, ResourceName, Status string
+	Limit                                   int
+}
+
+// ListRemediations returns matching rows, most recently started first.
+func (s *Store) ListRemediations(ctx context.Context, f RemediationFilter) ([]RemediationRecord, error) {
+	limit := f.Limit
+	if limit <= 0 {
+		limit = 100
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	query := `SELECT plan_id, operation, resource_kind, resource_namespace, resource_name, status, stage, started_at, finished_at, plan_data, result_data FROM remediations WHERE 1=1`
+	var args []any
+	if f.ResourceNamespace != "" {
+		query += ` AND resource_namespace = ?`
+		args = append(args, f.ResourceNamespace)
+	}
+	if f.ResourceName != "" {
+		query += ` AND resource_name = ?`
+		args = append(args, f.ResourceName)
+	}
+	if f.Status != "" {
+		query += ` AND status = ?`
+		args = append(args, f.Status)
+	}
+	query += ` ORDER BY started_at DESC LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []RemediationRecord
+	for rows.Next() {
+		r, err := scanRemediationRecord(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// GetRemediation returns one record by its plan ID.
+func (s *Store) GetRemediation(ctx context.Context, planID string) (RemediationRecord, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT plan_id, operation, resource_kind, resource_namespace, resource_name, status, stage, started_at, finished_at, plan_data, result_data FROM remediations WHERE plan_id = ?`, planID)
+	return scanRemediationRecord(row)
+}
+
+func scanRemediationRecord(row rowScanner) (RemediationRecord, error) {
+	var r RemediationRecord
+	var startedAt, planData, resultData string
+	var finishedAt sql.NullString
+	if err := row.Scan(&r.PlanID, &r.Operation, &r.ResourceKind, &r.ResourceNamespace, &r.ResourceName, &r.Status, &r.Stage, &startedAt, &finishedAt, &planData, &resultData); err != nil {
+		return RemediationRecord{}, err
+	}
+	var err error
+	if r.StartedAt, err = time.Parse(time.RFC3339Nano, startedAt); err != nil {
+		return RemediationRecord{}, err
+	}
+	if finishedAt.Valid {
+		t, err := time.Parse(time.RFC3339Nano, finishedAt.String)
+		if err != nil {
+			return RemediationRecord{}, err
+		}
+		r.FinishedAt = &t
+	}
+	r.Plan = json.RawMessage(planData)
+	r.Result = json.RawMessage(resultData)
+	return r, nil
 }

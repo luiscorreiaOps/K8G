@@ -171,7 +171,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 	}
 	root.AddCommand(watchCommand(out, &cfg, &output, &requireComplete, &failOn, &all, collect, connectForWatch))
 	root.AddCommand(planCommand(out, &output, collect))
-	root.AddCommand(remediateCommand(out))
+	root.AddCommand(remediateCommand(out, &output))
 	root.AddCommand(apiCommands(out, errOut, &cfg, collect)...)
 	root.AddCommand(mcpCommand(&cfg, collect))
 	root.AddCommand(metricsCommands(out, errOut, &cfg, collect)...)

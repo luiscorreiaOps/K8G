@@ -10,12 +10,13 @@ import (
 
 	"github.com/luiscorreiaOps/K8G/internal/actionplan"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/remediation"
 	"github.com/spf13/cobra"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-func remediateCommand(out io.Writer) *cobra.Command {
+func remediateCommand(out io.Writer, output *string) *cobra.Command {
 	root := &cobra.Command{Use: "lab-remediate", Short: "Explicit signed execution for the disposable k8g-action-lab fixture only"}
 	var directory, initExecutor, initVerifier string
 	var enable bool
@@ -85,7 +86,7 @@ func remediateCommand(out io.Writer) *cobra.Command {
 	approve.Flags().StringVar(&confirm, "confirm-plan", "", "Exact reviewed plan ID")
 	approve.Flags().StringVar(&approvalOut, "out", "", "New private approval file")
 	for _, name := range []string{"preflight", "execute"} {
-		var planPath, policyPath, approvalPath, executorPath, verifierPath string
+		var planPath, policyPath, approvalPath, executorPath, verifierPath, dbPath string
 		var timeout time.Duration
 		preflight := name == "preflight"
 		command := &cobra.Command{Use: name, Short: map[bool]string{true: "Run live prechecks and server dry-run without applying", false: "Consume signed approval, apply once and verify independently"}[preflight], Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
@@ -123,6 +124,38 @@ func remediateCommand(out io.Writer) *cobra.Command {
 			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 			defer cancel()
 			result, runErr := remediation.Execute(ctx, plan, policy, approval, clients, state, reload, preflight)
+			if dbPath != "" {
+				planJSON, jerr := json.Marshal(plan)
+				if jerr != nil {
+					return fail(1, "cannot marshal plan for persistence: "+jerr.Error())
+				}
+				resultJSON, jerr := json.Marshal(result)
+				if jerr != nil {
+					return fail(1, "cannot marshal result for persistence: "+jerr.Error())
+				}
+				store, serr := incidentstore.Open(dbPath)
+				if serr != nil {
+					return fail(1, "cannot open remediation database: "+serr.Error())
+				}
+				var finishedAt *time.Time
+				if !result.FinishedAt.IsZero() {
+					t := result.FinishedAt
+					finishedAt = &t
+				}
+				uerr := store.UpsertRemediation(cmd.Context(), incidentstore.RemediationRecord{
+					PlanID: plan.ID, Operation: plan.Operation,
+					ResourceKind: plan.Target.Kind, ResourceNamespace: plan.Target.Namespace, ResourceName: plan.Target.Name,
+					Status: result.Status, Stage: result.Stage, StartedAt: result.StartedAt, FinishedAt: finishedAt,
+					Plan: planJSON, Result: resultJSON,
+				})
+				closeErr := store.Close()
+				if uerr != nil {
+					return fail(1, "cannot persist remediation record: "+uerr.Error())
+				}
+				if closeErr != nil {
+					return fail(1, "cannot close remediation database: "+closeErr.Error())
+				}
+			}
 			if err = json.NewEncoder(out).Encode(result); err != nil {
 				return fail(1, "cannot write execution report")
 			}
@@ -149,9 +182,10 @@ func remediateCommand(out io.Writer) *cobra.Command {
 		command.Flags().StringVar(&executorPath, "executor-kubeconfig", "", "Isolated executor credential file")
 		command.Flags().StringVar(&verifierPath, "verifier-kubeconfig", "", "Independent read-only verifier credential file")
 		command.Flags().DurationVar(&timeout, "execution-timeout", 45*time.Second, "Total execution/verification deadline (1s..2m)")
+		command.Flags().StringVar(&dbPath, "db", "", "Optional SQLite file: persist this plan and its result")
 		root.AddCommand(command)
 	}
-	root.AddCommand(init, approve)
+	root.AddCommand(init, approve, remediationsListCommand(out, output), remediationsShowCommand(out, output))
 	for _, name := range []string{"status", "revoke"} {
 		var policyPath string
 		command := &cobra.Command{Use: name, Short: map[string]string{"status": "Inspect bounded local audit results and consumed approvals", "revoke": "Disable the policy and invalidate outstanding approvals"}[name], Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {

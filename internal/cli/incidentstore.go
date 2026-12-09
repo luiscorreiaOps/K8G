@@ -11,11 +11,10 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// incidentsListCommand and incidentsShowCommand are FALTA.md section 14's
-// "incidentes com list/show" CLI items, backed by internal/incidentstore's
-// persisted lifecycle history -- distinct from the parent "incidents"
-// command's own one-shot snapshot grouping, which never requires a
-// database.
+// incidentsListCommand and incidentsShowCommand provide list/show access
+// to internal/incidentstore's persisted lifecycle history -- distinct from
+// the parent "incidents" command's own one-shot snapshot grouping, which
+// never requires a database.
 func incidentsListCommand(out io.Writer, output *string) *cobra.Command {
 	var dbPath, cluster, namespace, lifecycle string
 	var limit int
@@ -62,6 +61,82 @@ func incidentsShowCommand(out io.Writer, output *string) *cobra.Command {
 	cmd.Flags().StringVar(&dbPath, "db", "", "SQLite file written by 'incidents --db'")
 	cmd.Flags().StringVar(&id, "id", "", "Incident ID (from 'incidents list' or an 'incidents --db' run's own output)")
 	return cmd
+}
+
+// remediationsListCommand and remediationsShowCommand read back the
+// plans/results history internal/cli/remediate.go's --db flag persists.
+func remediationsListCommand(out io.Writer, output *string) *cobra.Command {
+	var dbPath, namespace, name, status string
+	var limit int
+	cmd := &cobra.Command{Use: "list", Short: "List persisted remediation attempts from a --db file written by 'lab-remediate preflight|execute --db'", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		if dbPath == "" {
+			return fail(2, "remediations list requires --db")
+		}
+		store, err := incidentstore.Open(dbPath)
+		if err != nil {
+			return fail(1, "cannot open remediation database: "+err.Error())
+		}
+		defer store.Close()
+		records, err := store.ListRemediations(cmd.Context(), incidentstore.RemediationFilter{ResourceNamespace: namespace, ResourceName: name, Status: status, Limit: limit})
+		if err != nil {
+			return fail(1, "cannot list remediations: "+err.Error())
+		}
+		return renderRemediationRecords(out, records, *output)
+	}}
+	cmd.Flags().StringVar(&dbPath, "db", "", "SQLite file written by 'lab-remediate preflight|execute --db'")
+	cmd.Flags().StringVar(&namespace, "namespace", "", "Filter by target resource namespace")
+	cmd.Flags().StringVar(&name, "name", "", "Filter by target resource name")
+	cmd.Flags().StringVar(&status, "status", "", "Filter by Result.Status (e.g. denied, applied, verification-failed)")
+	cmd.Flags().IntVar(&limit, "limit", 100, "Maximum rows, most recently started first (capped at 1000)")
+	return cmd
+}
+
+func remediationsShowCommand(out io.Writer, output *string) *cobra.Command {
+	var dbPath, planID string
+	cmd := &cobra.Command{Use: "show", Short: "Show one persisted remediation's full plan and result by plan ID", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		if dbPath == "" || planID == "" {
+			return fail(2, "remediations show requires --db and --plan-id")
+		}
+		store, err := incidentstore.Open(dbPath)
+		if err != nil {
+			return fail(1, "cannot open remediation database: "+err.Error())
+		}
+		defer store.Close()
+		record, err := store.GetRemediation(cmd.Context(), planID)
+		if err != nil {
+			return fail(3, "remediation not found: "+err.Error())
+		}
+		return renderRemediationRecords(out, []incidentstore.RemediationRecord{record}, *output)
+	}}
+	cmd.Flags().StringVar(&dbPath, "db", "", "SQLite file written by 'lab-remediate preflight|execute --db'")
+	cmd.Flags().StringVar(&planID, "plan-id", "", "Plan ID (from 'remediations list' or the plan's own 'id' field)")
+	return cmd
+}
+
+func renderRemediationRecords(out io.Writer, records []incidentstore.RemediationRecord, format string) error {
+	if format == "json" {
+		enc := json.NewEncoder(out)
+		enc.SetIndent("", "  ")
+		return enc.Encode(records)
+	}
+	if format == "yaml" {
+		raw, err := json.Marshal(records)
+		if err != nil {
+			return err
+		}
+		raw, err = yaml.JSONToYAML(raw)
+		if err != nil {
+			return err
+		}
+		_, err = out.Write(raw)
+		return err
+	}
+	w := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
+	fmt.Fprintln(w, "PLAN ID\tOPERATION\tRESOURCE\tSTATUS\tSTAGE\tSTARTED")
+	for _, r := range records {
+		fmt.Fprintf(w, "%s\t%s\t%s/%s\t%s\t%s\t%s\n", r.PlanID, r.Operation, r.ResourceKind, r.ResourceName, r.Status, r.Stage, r.StartedAt.Format("2006-01-02T15:04:05Z"))
+	}
+	return w.Flush()
 }
 
 func renderIncidentRecords(out io.Writer, records []incidentstore.Record, format string) error {
