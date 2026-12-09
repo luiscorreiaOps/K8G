@@ -27,6 +27,9 @@ type Options struct {
 	// (see CertManagerCertificates's own doc comment for why this is
 	// opt-in rather than always attempted).
 	CertManager bool
+	// PolicyReports opts into collecting wgpolicyk8s.io/v1alpha2
+	// PolicyReports (see PolicyReports's own doc comment).
+	PolicyReports bool
 }
 type getOnly struct{ next http.RoundTripper }
 

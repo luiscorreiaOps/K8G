@@ -747,3 +747,59 @@ func sameReport(a, b domain.Report) bool {
 	y, _ := json.Marshal(b)
 	return bytes.Equal(x, y)
 }
+
+func TestPolicyReportResultsBecomeFindingsOnTheirOwnTargetResource(t *testing.T) {
+	ref := domain.ResourceRef{Cluster: "c", APIVersion: "wgpolicyk8s.io/v1alpha2", Kind: "PolicyReport", Namespace: "demo", Name: "polr-ns-demo", UID: "polr-uid"}
+	target := domain.ResourceRef{Cluster: "c", APIVersion: "v1", Kind: "Pod", Namespace: "demo", Name: "checkout-abc", UID: "pod-uid"}
+	errorTarget := domain.ResourceRef{Cluster: "c", APIVersion: "apps/v1", Kind: "Deployment", Namespace: "demo", Name: "checkout", UID: "deploy-uid"}
+	b := domain.Bundle{
+		Cluster: "c", Namespace: "demo", CollectedAt: time.Now().UTC(),
+		Evidence: []domain.Evidence{{
+			ID: "polr-evidence",
+			Observation: domain.Observation{
+				Ref: ref,
+				PolicyResults: []domain.PolicyResult{
+					{Resource: target, Policy: "disallow-latest-tag", Rule: "require-image-tag", Result: "fail", Category: "Best Practices", Severity: "medium"},
+					{Resource: errorTarget, Policy: "require-requests-limits", Result: "error"},
+				},
+			},
+		}},
+	}
+	r := Analyze(b)
+	var found []domain.Finding
+	for _, f := range r.Findings {
+		if f.Analyzer == "policy.violation" {
+			found = append(found, f)
+		}
+	}
+	if len(found) != 2 {
+		t.Fatalf("expected 2 policy.violation findings, got %d: %+v", len(found), r.Findings)
+	}
+	byTarget := map[string]domain.Finding{}
+	for _, f := range found {
+		byTarget[f.Resource.Key()] = f
+	}
+	podFinding, ok := byTarget[target.Key()]
+	if !ok {
+		t.Fatalf("expected a finding scoped to the violating Pod itself, not the PolicyReport object: %+v", found)
+	}
+	if podFinding.Resource.Kind != "Pod" || podFinding.Severity != "warning" {
+		t.Fatalf("unexpected pod finding: %+v", podFinding)
+	}
+	if podFinding.EvidenceRefs[0] != "polr-evidence" {
+		t.Fatalf("expected the finding to cite the real PolicyReport evidence it came from: %+v", podFinding.EvidenceRefs)
+	}
+	if strings.Contains(podFinding.Explanation, "raw") {
+		t.Fatal("sanity: explanation should never claim to carry a raw message")
+	}
+	deployFinding, ok := byTarget[errorTarget.Key()]
+	if !ok {
+		t.Fatalf("expected a finding scoped to the erroring Deployment: %+v", found)
+	}
+	if deployFinding.Severity != "critical" {
+		t.Fatalf("expected an 'error' result to be severity critical, got %+v", deployFinding)
+	}
+	if len(deployFinding.CorrelationQueries) == 0 {
+		t.Fatal("expected correlation queries scoped to the violating Deployment")
+	}
+}

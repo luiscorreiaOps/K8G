@@ -19,6 +19,7 @@
     "networkPolicy",
     "nodeInsight",
     "certManager",
+    "policyReports",
     "guardianWebhook"
   ],
   "properties": {
@@ -137,6 +138,18 @@
       }
     },
     "certManager": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "policyReports": {
       "type": "object",
       "additionalProperties": false,
       "required": [

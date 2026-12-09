@@ -278,6 +278,12 @@
           "items": {
             "type": "string"
           }
+        },
+        "policyResults": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PolicyResult"
+          }
         }
       },
       "required": [
@@ -855,6 +861,35 @@
         "type",
         "query"
       ]
+    },
+    "PolicyResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "resource",
+        "policy",
+        "result"
+      ],
+      "properties": {
+        "resource": {
+          "$ref": "#/$defs/ResourceRef"
+        },
+        "policy": {
+          "type": "string"
+        },
+        "rule": {
+          "type": "string"
+        },
+        "result": {
+          "type": "string"
+        },
+        "category": {
+          "type": "string"
+        },
+        "severity": {
+          "type": "string"
+        }
+      }
     },
     "Report": {
       "type": "object",

@@ -252,6 +252,39 @@ func Analyze(b domain.Bundle) domain.Report {
 					}
 				}
 			}
+		case "PolicyReport":
+			// Each result is about a DIFFERENT resource than this
+			// Observation's own Ref (the PolicyReport object itself) --
+			// Resource/EvidenceRefs/correlation queries below are all
+			// scoped to that target, never to the PolicyReport. Only the
+			// policy's own structured name/rule/result/category/severity
+			// feed the Explanation; a PolicyReport result's free-form
+			// "message" was never collected in the first place (see
+			// Normalize's "PolicyReport" case).
+			for _, pr := range o.PolicyResults {
+				explanation := fmt.Sprintf("Kyverno policy %q", pr.Policy)
+				if pr.Rule != "" {
+					explanation += fmt.Sprintf(" (rule %q)", pr.Rule)
+				}
+				explanation += fmt.Sprintf(" reported result %q against this resource.", pr.Result)
+				if pr.Category != "" {
+					explanation += fmt.Sprintf(" Category: %s.", pr.Category)
+				}
+				if pr.Severity != "" {
+					explanation += fmt.Sprintf(" Severity (as reported by the policy engine): %s.", pr.Severity)
+				}
+				severity := "warning"
+				if pr.Result == "error" || pr.Severity == "critical" {
+					severity = "critical"
+				}
+				id := domain.Hash([]string{"policy.violation", pr.Resource.Key(), explanation})
+				r.Findings = append(r.Findings, domain.Finding{
+					ID: id, Analyzer: "policy.violation", AnalyzerVersion: "1", Severity: severity,
+					Resource: pr.Resource, EvidenceRefs: []string{e.ID}, Confidence: "high",
+					Explanation: explanation, NextSteps: []string{"Review the policy's own rule definition and this resource's current manifest before remediating; a PolicyReport result is not independently causal proof of an incident."},
+					Completeness: r.Status, CorrelationQueries: correlationQueriesFor(pr.Resource),
+				})
+			}
 		case "Ingress":
 			if len(o.IngressAddresses) == 0 {
 				add("ingress.no-address", "warning", "Ingress has no load balancer address assigned in status.loadBalancer.ingress. It is not currently reachable through any ingress controller address. Cause is unresolved (controller absent, still provisioning, or a different exposure mechanism).", "Verify an ingress controller is installed and watching this IngressClass.", e)

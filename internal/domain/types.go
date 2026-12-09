@@ -163,6 +163,32 @@ type Observation struct {
 	// incident.
 	NodeUnschedulable bool     `json:"nodeUnschedulable,omitempty"`
 	NodeTaints        []string `json:"nodeTaints,omitempty"`
+	// PolicyResults is PolicyReport-only (wgpolicyk8s.io/v1alpha2,
+	// top-level .results[], as Kyverno and other policy engines populate
+	// it): one entry per (result, target resource) pair, pass/skip already
+	// excluded at collection time. Each entry's own Resource is the
+	// resource the policy result is ABOUT, which is virtually never this
+	// Observation's own Ref (the PolicyReport object itself) -- the same
+	// "this Evidence is about a DIFFERENT resource" pattern already used
+	// by Regarding for Events, not a new one. Only the policy's own
+	// structured name/rule/result/category/severity fields are kept; a
+	// PolicyReport result's free-form "message" is never collected at
+	// all, the same minimization discipline already applied to Event
+	// messages (see EventCategory).
+	PolicyResults []PolicyResult `json:"policyResults,omitempty"`
+}
+
+// PolicyResult is one PolicyReport result entry, scoped to the one target
+// resource it is about.
+type PolicyResult struct {
+	Resource ResourceRef `json:"resource"`
+	Policy   string      `json:"policy"`
+	Rule     string      `json:"rule,omitempty"`
+	// Result is one of PolicyReport's own enum values: "fail", "warn" or
+	// "error" ("pass"/"skip" are never collected -- nothing to report).
+	Result   string `json:"result"`
+	Category string `json:"category,omitempty"`
+	Severity string `json:"severity,omitempty"`
 }
 type Evidence struct {
 	SchemaVersion string      `json:"schemaVersion"`

@@ -45,6 +45,17 @@ var Resources = []schema.GroupVersionResource{
 // attempted and left to degrade to "unavailable."
 var CertManagerCertificates = schema.GroupVersionResource{Group: "cert-manager.io", Version: "v1", Resource: "certificates"}
 
+// PolicyReportsGVR is the Kubernetes Policy WG's own namespaced
+// PolicyReport custom resource (wgpolicyk8s.io/v1alpha2), which Kyverno
+// (and other policy engines implementing the same spec) populate with
+// per-resource policy evaluation results -- see Normalize's "PolicyReport"
+// case for how a single PolicyReport's own results[] fan out to the
+// individual target resources they are each actually about. Same opt-in
+// reasoning as CertManagerCertificates: a third-party CRD that may not be
+// installed at all, so collecting it unconditionally would make
+// Report.Status "partial" on every cluster without a policy engine.
+var PolicyReportsGVR = schema.GroupVersionResource{Group: "wgpolicyk8s.io", Version: "v1alpha2", Resource: "policyreports"}
+
 // ClusterScopedResources are collected once per Collect call regardless of
 // --namespace/--all-namespaces (a Node does not belong to any namespace, so
 // "scanning namespace demo" scoping it out would make no sense -- node
@@ -98,7 +109,10 @@ func Collect(ctx context.Context, client dynamic.Interface, cfg *rest.Config, cl
 	total, bytesUsed := 0, 0
 	namespacedResources := Resources
 	if o.CertManager {
-		namespacedResources = append(append([]schema.GroupVersionResource{}, Resources...), CertManagerCertificates)
+		namespacedResources = append(append([]schema.GroupVersionResource{}, namespacedResources...), CertManagerCertificates)
+	}
+	if o.PolicyReports {
+		namespacedResources = append(append([]schema.GroupVersionResource{}, namespacedResources...), PolicyReportsGVR)
 	}
 	for _, gvr := range namespacedResources {
 		c := domain.Coverage{Resource: gvr.String(), Namespace: scope, Status: "complete"}
@@ -309,6 +323,9 @@ func Complete(b domain.Bundle, resource string) bool {
 			}
 		}
 		if CertManagerCertificates.Resource == resource && c.Resource == CertManagerCertificates.String() {
+			return c.Status == "complete"
+		}
+		if PolicyReportsGVR.Resource == resource && c.Resource == PolicyReportsGVR.String() {
 			return c.Status == "complete"
 		}
 	}

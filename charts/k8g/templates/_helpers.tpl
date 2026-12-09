@@ -138,6 +138,9 @@ spec:
         {{- if .Values.certManager.enabled }}
         - --include-cert-manager
         {{- end }}
+        {{- if .Values.policyReports.enabled }}
+        - --include-policy-reports
+        {{- end }}
         - --require-complete
       securityContext:
         allowPrivilegeEscalation: false

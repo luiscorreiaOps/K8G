@@ -35,6 +35,7 @@ helm-check:
 	$(HELM) template k8g-netpol charts/k8g -n demo --set networkPolicy.enabled=true > /tmp/k8g-chart-netpol.yaml
 	$(HELM) template k8g-nodeinsight charts/k8g -n demo --set nodeInsight.enabled=true > /tmp/k8g-chart-nodeinsight.yaml
 	$(HELM) template k8g-certmanager charts/k8g -n demo --set certManager.enabled=true > /tmp/k8g-chart-certmanager.yaml
+	$(HELM) template k8g-policyreports charts/k8g -n demo --set policyReports.enabled=true > /tmp/k8g-chart-policyreports.yaml
 	$(HELM) template k8g-guardian charts/k8g -n demo --set guardianWebhook.enabled=true > /tmp/k8g-chart-guardianwebhook.yaml
 image: build
 	docker build -t $(IMAGE) .

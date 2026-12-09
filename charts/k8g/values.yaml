@@ -122,6 +122,15 @@ certManager:
   # --include-cert-manager flag are gated together here, unlike Node
   # (always attempted, only its RBAC grant is opt-in).
   enabled: false
+policyReports:
+  # Opt-in PolicyReport correlation (policy.violation findings), read from
+  # wgpolicyk8s.io/v1alpha2 PolicyReports -- the Kubernetes Policy WG's own
+  # spec, which Kyverno (and other policy engines implementing the same
+  # spec) populate. Same reasoning as certManager above: a third-party CRD
+  # that may not be installed at all, so both RBAC and the scan's own
+  # --include-policy-reports flag are gated together here rather than
+  # collected unconditionally.
+  enabled: false
 guardianWebhook:
   # Opt-in ENFORCEMENT-layer admission webhook (Runtime Guardian).
   # Previously this chart had no Helm-native path for it at

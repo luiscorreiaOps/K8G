@@ -36,6 +36,11 @@ rules:
     resources: [certificates]
     verbs: [get, list]
   {{- end }}
+  {{- if .Values.policyReports.enabled }}
+  - apiGroups: [wgpolicyk8s.io]
+    resources: [policyreports]
+    verbs: [get, list]
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

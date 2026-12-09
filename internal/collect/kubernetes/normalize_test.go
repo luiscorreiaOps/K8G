@@ -73,3 +73,83 @@ func TestNormalizeDoesNotFlagOrdinaryPod(t *testing.T) {
 		t.Fatal("expected an ordinary Pod to not be flagged")
 	}
 }
+
+func TestNormalizePolicyReportFansOutResultsToTheirOwnTargetResources(t *testing.T) {
+	report := unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "wgpolicyk8s.io/v1alpha2", "kind": "PolicyReport",
+		"metadata": map[string]any{"name": "polr-ns-demo", "namespace": "demo"},
+		"results": []any{
+			map[string]any{
+				"policy": "disallow-latest-tag", "rule": "require-image-tag", "result": "fail",
+				"category": "Best Practices", "severity": "medium",
+				"resources": []any{
+					map[string]any{"apiVersion": "v1", "kind": "Pod", "namespace": "demo", "name": "checkout-abc", "uid": "u1"},
+				},
+			},
+			map[string]any{
+				"policy": "require-requests-limits", "rule": "check-resources", "result": "error",
+				"resources": []any{
+					map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "namespace": "demo", "name": "checkout", "uid": "u2"},
+				},
+			},
+			map[string]any{
+				"policy": "some-passing-policy", "rule": "n/a", "result": "pass",
+				"resources": []any{
+					map[string]any{"apiVersion": "v1", "kind": "Pod", "namespace": "demo", "name": "healthy-pod", "uid": "u3"},
+				},
+			},
+			map[string]any{
+				"policy": "cluster-wide-check", "result": "fail",
+				"resources": []any{},
+			},
+		},
+	}}
+	o := Normalize(report, "cluster-hash")
+	if len(o.PolicyResults) != 2 {
+		t.Fatalf("expected 2 policy results (pass and resource-less excluded), got %d: %+v", len(o.PolicyResults), o.PolicyResults)
+	}
+	first := o.PolicyResults[0]
+	if first.Policy != "disallow-latest-tag" || first.Rule != "require-image-tag" || first.Result != "fail" || first.Category != "Best Practices" || first.Severity != "medium" {
+		t.Fatalf("unexpected first result: %+v", first)
+	}
+	if first.Resource.Kind != "Pod" || first.Resource.Name != "checkout-abc" || first.Resource.Namespace != "demo" || first.Resource.Cluster != "cluster-hash" {
+		t.Fatalf("unexpected first result's target resource: %+v", first.Resource)
+	}
+	second := o.PolicyResults[1]
+	if second.Policy != "require-requests-limits" || second.Result != "error" || second.Resource.Kind != "Deployment" {
+		t.Fatalf("unexpected second result: %+v", second)
+	}
+}
+
+// TestNormalizePolicyReportFallsBackToReportScope mirrors the real shape a
+// live Kyverno v1.20 reports-controller actually emits (confirmed against
+// kind-k8g-lab): one PolicyReport per scanned resource, a report-level
+// top-level "scope" naming that resource, and results[] entries that carry
+// no per-result "resources" field at all -- unlike the synthetic,
+// spec-only "multi-resource report" shape the sibling test above covers.
+func TestNormalizePolicyReportFallsBackToReportScope(t *testing.T) {
+	report := unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "wgpolicyk8s.io/v1alpha2", "kind": "PolicyReport",
+		"metadata": map[string]any{"name": "ad030776-bac5-474c-be6c-729a67c667d9", "namespace": "demo"},
+		"scope": map[string]any{
+			"apiVersion": "v1", "kind": "Pod", "namespace": "demo", "name": "checkout-5f474c8f75-tqhlp", "uid": "ad030776-bac5-474c-be6c-729a67c667d9",
+		},
+		"results": []any{
+			map[string]any{
+				"policy": "require-team-label", "rule": "validation", "result": "fail",
+				"message": "label 'team' is required",
+			},
+		},
+	}}
+	o := Normalize(report, "cluster-hash")
+	if len(o.PolicyResults) != 1 {
+		t.Fatalf("expected 1 policy result via report-level scope fallback, got %d: %+v", len(o.PolicyResults), o.PolicyResults)
+	}
+	pr := o.PolicyResults[0]
+	if pr.Policy != "require-team-label" || pr.Result != "fail" {
+		t.Fatalf("unexpected result: %+v", pr)
+	}
+	if pr.Resource.Kind != "Pod" || pr.Resource.Name != "checkout-5f474c8f75-tqhlp" || pr.Resource.Namespace != "demo" {
+		t.Fatalf("expected the result's target to come from the report-level scope, got %+v", pr.Resource)
+	}
+}

@@ -58,7 +58,7 @@ func Execute(ctx context.Context, args []string, out, errOut io.Writer) int {
 func New(out, errOut io.Writer) *cobra.Command {
 	cfg := config.Default()
 	var path, kubeconfig, output, file, export, failOn, modelEndpoint, model, otelEndpoint, prometheusEndpoint string
-	var all, allowExec, requireComplete, inCluster, certManager bool
+	var all, allowExec, requireComplete, inCluster, certManager, policyReports bool
 	var maxSteps int
 	var prometheusThreshold float64
 	var refreshTarget bool
@@ -74,6 +74,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 	f.StringVarP(&cfg.Namespace, "namespace", "n", "default", "Namespace to collect")
 	f.BoolVarP(&all, "all-namespaces", "A", false, "Explicitly collect all namespaces")
 	f.BoolVar(&certManager, "include-cert-manager", false, "Also collect cert-manager.io/v1 Certificates (expiry detection); left off by default since cert-manager may not be installed, which would otherwise make every scan report partial coverage")
+	f.BoolVar(&policyReports, "include-policy-reports", false, "Also collect wgpolicyk8s.io/v1alpha2 PolicyReports (Kyverno and other policy engines implementing the same spec) for policy.violation findings on their own target resources; left off by default since a policy engine may not be installed, which would otherwise make every scan report partial coverage")
 	f.StringVarP(&output, "output", "o", "table", "Output: table, json or yaml")
 	f.StringVar(&cfg.Timeout, "timeout", "30s", "Total collection deadline")
 	f.Int64Var(&cfg.PageSize, "page-size", 100, "Objects per API page (1..1000)")
@@ -159,7 +160,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 		timeout, _ := time.ParseDuration(cfg.Timeout)
 		ctx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
-		opts := collector.Options{InCluster: inCluster, Kubeconfig: kubeconfig, Context: cfg.Context, Namespace: cfg.Namespace, AllNamespaces: all, AllowExecAuth: allowExec, Timeout: timeout, PageSize: cfg.PageSize, MaxObjects: cfg.MaxObjects, CertManager: certManager}
+		opts := collector.Options{InCluster: inCluster, Kubeconfig: kubeconfig, Context: cfg.Context, Namespace: cfg.Namespace, AllNamespaces: all, AllowExecAuth: allowExec, Timeout: timeout, PageSize: cfg.PageSize, MaxObjects: cfg.MaxObjects, CertManager: certManager, PolicyReports: policyReports}
 		client, restCfg, id, err := collector.Connect(opts)
 		if err != nil {
 			return domain.Bundle{}, fail(1, err.Error())

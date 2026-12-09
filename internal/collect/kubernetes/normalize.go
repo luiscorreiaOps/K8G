@@ -122,6 +122,58 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 	case "Certificate":
 		o.CertNotAfter = str(m, "status", "notAfter")
 		o.CertNotBefore = str(m, "status", "notBefore")
+	case "PolicyReport":
+		// A report-level "scope" (one target resource for every result in
+		// this report -- how Kyverno's own reports-controller emits one
+		// PolicyReport per scanned resource, confirmed live against a real
+		// Kyverno v1.20 install) is the fallback target for any result
+		// that does not specify its own "resources" -- the wgpolicyk8s.io
+		// spec supports both shapes (a per-result override for reports
+		// that genuinely cover more than one resource), so both are
+		// honored rather than assuming only one.
+		var reportScope *domain.ResourceRef
+		if s := asMap(m["scope"]); s != nil {
+			if ref := (domain.ResourceRef{Cluster: cluster, APIVersion: str(s, "apiVersion"), Kind: str(s, "kind"), Namespace: str(s, "namespace"), Name: str(s, "name"), UID: str(s, "uid")}); ref.Kind != "" && ref.Name != "" {
+				reportScope = &ref
+			}
+		}
+		for _, v := range objects(m, "results") {
+			result := asMap(v)
+			status := str(result, "result")
+			if status != "fail" && status != "warn" && status != "error" {
+				continue // pass/skip: nothing to report
+			}
+			policy := str(result, "policy")
+			if policy == "" {
+				continue
+			}
+			rule := str(result, "rule")
+			category := str(result, "category")
+			severity := str(result, "severity")
+			targets := objects(result, "resources")
+			var refs []domain.ResourceRef
+			for _, tv := range targets {
+				t := asMap(tv)
+				target := domain.ResourceRef{Cluster: cluster, APIVersion: str(t, "apiVersion"), Kind: str(t, "kind"), Namespace: str(t, "namespace"), Name: str(t, "name"), UID: str(t, "uid")}
+				if target.Kind != "" && target.Name != "" {
+					refs = append(refs, target)
+				}
+			}
+			if len(refs) == 0 && reportScope != nil {
+				refs = []domain.ResourceRef{*reportScope}
+			}
+			if len(refs) == 0 {
+				// A cluster-wide/background-scan result with no specific
+				// target resource at all (no per-result "resources", no
+				// report-level "scope") is not something this project's
+				// per-resource Finding model can attach anywhere; never
+				// invented against the PolicyReport object itself.
+				continue
+			}
+			for _, target := range refs {
+				o.PolicyResults = append(o.PolicyResults, domain.PolicyResult{Resource: target, Policy: policy, Rule: rule, Result: status, Category: category, Severity: severity})
+			}
+		}
 	case "Ingress":
 		for _, v := range objects(m, "status", "loadBalancer", "ingress") {
 			lb := asMap(v)
