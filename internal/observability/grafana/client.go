@@ -1,0 +1,218 @@
+// Package grafana is a read-only CLIENT against an existing, operator-
+// configured Grafana server -- same posture as
+// internal/observability/prometheus and internal/observability/loki: it
+// only reads two of Grafana's own stable HTTP APIs (alert rule evaluation
+// state, and dashboard search), decodes them into typed values, and never
+// executes, alerts, or writes anything. Unlike those two siblings, most
+// real Grafana deployments reject anonymous API access entirely, so this
+// client (unlike its siblings) takes an explicit bearer Token -- a Grafana
+// service account token or API key the caller already holds, never
+// something this project mints or stores.
+package grafana
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"time"
+)
+
+// maxResponseBytes mirrors the same defense-in-depth bound used by this
+// project's other observability-backend clients, independent of whatever
+// the server claims to send.
+const maxResponseBytes = 16 << 20
+
+type Client struct {
+	BaseURL    string
+	Token      string
+	HTTPClient *http.Client
+}
+
+// New validates baseURL (http/https, a host, no embedded credentials) and
+// returns a Client with a bounded default timeout if none is supplied.
+// token may be empty for a Grafana instance with anonymous Viewer access
+// enabled for these specific read endpoints; most real deployments require
+// one.
+func New(baseURL, token string, timeout time.Duration) (*Client, error) {
+	u, err := url.Parse(baseURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+		return nil, errors.New("grafana base URL must be a plain http/https origin")
+	}
+	if timeout <= 0 || timeout > 60*time.Second {
+		timeout = 15 * time.Second
+	}
+	return &Client{BaseURL: baseURL, Token: token, HTTPClient: &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect denied") }}}, nil
+}
+
+func (c *Client) get(ctx context.Context, path string, query url.Values) ([]byte, error) {
+	u, err := url.Parse(c.BaseURL)
+	if err != nil {
+		return nil, err
+	}
+	u.Path = u.Path + path
+	if query != nil {
+		u.RawQuery = query.Encode()
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+	client := c.HTTPClient
+	if client == nil {
+		client = &http.Client{Timeout: 15 * time.Second}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > maxResponseBytes {
+		return nil, errors.New("grafana response exceeded size budget")
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("grafana request failed: %s: %s", resp.Status, string(body))
+	}
+	return body, nil
+}
+
+// AlertRule is one rule's current evaluation state, decoded from
+// Grafana's own Prometheus-rules-API-compatible endpoint
+// (/api/prometheus/grafana/api/v1/rules) -- the same contract Grafana
+// exposes for its unified alerting regardless of which datasource(s) the
+// underlying rule queries. State is one of "firing", "pending" or
+// "inactive"; Health is "ok", "error" or "nodata".
+type AlertRule struct {
+	Name           string            `json:"name"`
+	Folder         string            `json:"folder"`
+	State          string            `json:"state"`
+	Health         string            `json:"health"`
+	LastError      string            `json:"lastError,omitempty"`
+	ActiveAt       string            `json:"activeAt,omitempty"`
+	Labels         map[string]string `json:"labels,omitempty"`
+	LastEvaluation string            `json:"lastEvaluation,omitempty"`
+}
+
+type rulesResponse struct {
+	Status string `json:"status"`
+	Data   struct {
+		Groups []struct {
+			Name  string `json:"name"`
+			File  string `json:"file"`
+			Rules []struct {
+				Name           string            `json:"name"`
+				State          string            `json:"state"`
+				Health         string            `json:"health"`
+				LastError      string            `json:"lastError"`
+				ActiveAt       string            `json:"activeAt"`
+				Labels         map[string]string `json:"labels"`
+				LastEvaluation string            `json:"lastEvaluation"`
+			} `json:"rules"`
+		} `json:"groups"`
+	} `json:"data"`
+}
+
+// ListAlertRules returns every alert rule's current evaluation state
+// across every folder/group Grafana's unified alerting knows about. An
+// empty result is not evidence that nothing is configured -- it may just
+// as well mean the token's role cannot see any rule group.
+func (c *Client) ListAlertRules(ctx context.Context) ([]AlertRule, error) {
+	body, err := c.get(ctx, "/api/prometheus/grafana/api/v1/rules", nil)
+	if err != nil {
+		return nil, err
+	}
+	var parsed rulesResponse
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return nil, fmt.Errorf("invalid grafana rules response: %w", err)
+	}
+	if parsed.Status != "success" {
+		return nil, fmt.Errorf("grafana rules query failed: status=%s", parsed.Status)
+	}
+	var out []AlertRule
+	for _, g := range parsed.Data.Groups {
+		folder := g.File
+		if folder == "" {
+			folder = g.Name
+		}
+		for _, r := range g.Rules {
+			out = append(out, AlertRule{
+				Name: r.Name, Folder: folder, State: r.State, Health: r.Health,
+				LastError: r.LastError, ActiveAt: r.ActiveAt, Labels: r.Labels, LastEvaluation: r.LastEvaluation,
+			})
+		}
+	}
+	return out, nil
+}
+
+// DashboardHit is one /api/search result -- a real, clickable Grafana
+// dashboard, never a claim that it covers any specific resource.
+type DashboardHit struct {
+	UID         string   `json:"uid"`
+	Title       string   `json:"title"`
+	URL         string   `json:"url"`
+	FolderTitle string   `json:"folderTitle,omitempty"`
+	Tags        []string `json:"tags,omitempty"`
+}
+
+// SearchDashboards runs a real Grafana dashboard search (the same
+// endpoint Grafana's own UI search box uses) and returns a bounded
+// (limit, default 20, capped at 100) list of matches. query may be empty
+// to list recent/starred dashboards per Grafana's own default ordering.
+func (c *Client) SearchDashboards(ctx context.Context, query string, limit int) ([]DashboardHit, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	v := url.Values{"type": {"dash-db"}, "limit": {fmt.Sprintf("%d", limit)}}
+	if query != "" {
+		v.Set("query", query)
+	}
+	body, err := c.get(ctx, "/api/search", v)
+	if err != nil {
+		return nil, err
+	}
+	var hits []struct {
+		UID         string   `json:"uid"`
+		Title       string   `json:"title"`
+		URL         string   `json:"url"`
+		FolderTitle string   `json:"folderTitle"`
+		Tags        []string `json:"tags"`
+	}
+	if err := json.Unmarshal(body, &hits); err != nil {
+		return nil, fmt.Errorf("invalid grafana search response: %w", err)
+	}
+	out := make([]DashboardHit, 0, len(hits))
+	for _, h := range hits {
+		out = append(out, DashboardHit{UID: h.UID, Title: h.Title, URL: h.URL, FolderTitle: h.FolderTitle, Tags: h.Tags})
+	}
+	return out, nil
+}
+
+// DashboardLink builds a direct link to a dashboard from its own
+// /api/search result -- no additional request, just baseURL+hit.URL
+// joined correctly regardless of a trailing slash on either side. Grafana
+// itself already returns URL as an absolute path (e.g. "/d/<uid>/<slug>"),
+// so this is never a guess at Grafana's own URL scheme.
+func DashboardLink(baseURL string, hit DashboardHit) string {
+	b := baseURL
+	for len(b) > 0 && b[len(b)-1] == '/' {
+		b = b[:len(b)-1]
+	}
+	p := hit.URL
+	if len(p) == 0 || p[0] != '/' {
+		p = "/" + p
+	}
+	return b + p
+}
