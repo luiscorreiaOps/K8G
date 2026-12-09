@@ -55,3 +55,10 @@ func (s Slack) SendGuardianSignal(ctx context.Context, signal guardian.Signal) e
 	text := fmt.Sprintf(":shield: Guardian *%s* signal on `%s`: %s", signal.Category, resource, signal.Explanation)
 	return s.send(ctx, text)
 }
+
+// SendTest delivers one real, clearly labeled message -- used by
+// "k8g integrations test" to verify connectivity end-to-end without a real
+// incident or Guardian signal existing first.
+func (s Slack) SendTest(ctx context.Context) error {
+	return s.send(ctx, ":white_check_mark: k8g integrations test: connectivity check, not a real incident or signal")
+}

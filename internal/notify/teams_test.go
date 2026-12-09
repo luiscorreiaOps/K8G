@@ -69,3 +69,18 @@ func TestTeamsRejectsInvalidURL(t *testing.T) {
 		t.Fatal("expected an invalid webhook URL to be rejected")
 	}
 }
+
+func TestTeamsSendTestDeliversRealMessage(t *testing.T) {
+	received := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	if err := (Teams{WebhookURL: srv.URL}).SendTest(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !received {
+		t.Fatal("expected the test server to receive a real delivery")
+	}
+}

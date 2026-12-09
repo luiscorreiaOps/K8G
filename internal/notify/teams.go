@@ -63,3 +63,10 @@ func (t Teams) SendGuardianSignal(ctx context.Context, signal guardian.Signal) e
 	text := fmt.Sprintf("**%s**: %s", resource, signal.Explanation)
 	return t.send(ctx, title, text, "FFA500")
 }
+
+// SendTest delivers one real, clearly labeled message -- used by
+// "k8g integrations test" to verify connectivity end-to-end without a real
+// incident or Guardian signal existing first.
+func (t Teams) SendTest(ctx context.Context) error {
+	return t.send(ctx, "k8g integrations test", "This is a connectivity check, not a real incident or signal.", "36A64F")
+}

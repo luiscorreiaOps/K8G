@@ -223,3 +223,23 @@ func TestDedupBoundedBudgetRefusesNewFingerprintsWhenFull(t *testing.T) {
 		t.Fatal("expected a third fingerprint to be refused once the bounded budget is full and nothing has expired")
 	}
 }
+
+func TestSendTestDeliversRealEventLabeledTest(t *testing.T) {
+	var gotEvent string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var decoded map[string]any
+		if err := json.Unmarshal(body, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		gotEvent, _ = decoded["event"].(string)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	if err := (Webhook{URL: srv.URL}).SendTest(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if gotEvent != "test" {
+		t.Fatalf(`expected event "test", got %q`, gotEvent)
+	}
+}

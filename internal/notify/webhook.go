@@ -59,6 +59,14 @@ func (w Webhook) Send(ctx context.Context, event string, data any) error {
 	return deliver(ctx, targetURL, w.Client, w.MaxAttempts, body, sign)
 }
 
+// SendTest delivers one real, signed "test" event with a fixed, clearly
+// labeled payload -- used by "k8g integrations test" to verify connectivity
+// and (if a secret is configured) signing end-to-end, without needing a
+// real incident to exist first.
+func (w Webhook) SendTest(ctx context.Context) error {
+	return w.Send(ctx, "test", map[string]string{"message": "k8g integrations test: connectivity check, not a real incident or guardian signal"})
+}
+
 func validWebhookURL(raw string) (string, error) {
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil {
