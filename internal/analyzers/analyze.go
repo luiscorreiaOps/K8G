@@ -75,6 +75,12 @@ func Analyze(b domain.Bundle) domain.Report {
 			if o.Phase == "Pending" {
 				add("storage.pvc-pending", "warning", "PVC is Pending; binding/provisioning cause is unresolved.", "Inspect storage class, provisioner events and consumer scheduling.", e)
 			}
+		case "Job":
+			for _, c := range o.Conditions {
+				if c.Type == "Failed" && c.Status == "True" {
+					add("job.failed", "warning", fmt.Sprintf("Job reached a Failed condition (%s); backoffLimit or activeDeadlineSeconds was exceeded. Cause is unresolved.", c.Reason), "Inspect Pod template, container logs and backoffLimit/activeDeadlineSeconds configuration.", e)
+				}
+			}
 		case "Service":
 			if o.ServiceType == "ExternalName" || len(o.Selector) == 0 {
 				continue
