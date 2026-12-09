@@ -17,6 +17,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/graph"
 	"github.com/luiscorreiaOps/K8G/internal/incidents"
+	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/llm/local"
 	"github.com/luiscorreiaOps/K8G/internal/planner"
 	"github.com/luiscorreiaOps/K8G/internal/telemetry"
@@ -57,6 +58,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 	var all, allowExec, requireComplete, inCluster bool
 	var maxSteps int
 	var refreshTarget bool
+	var incidentsDB string
 	root := &cobra.Command{Use: "k8g", Short: "Evidence-driven Kubernetes diagnostics and explicit controlled lab remediation", SilenceUsage: true, SilenceErrors: true}
 	root.SetOut(out)
 	root.SetErr(errOut)
@@ -235,6 +237,16 @@ func New(out, errOut io.Writer) *cobra.Command {
 		var targetEvidence domain.Evidence
 		if cmd.Name() == "incidents" {
 			r.Incidents = incidents.Group(r)
+			if incidentsDB != "" {
+				store, err := incidentstore.Open(incidentsDB)
+				if err != nil {
+					return fail(1, "cannot open incidents database: "+err.Error())
+				}
+				defer store.Close()
+				if err := store.Upsert(cmd.Context(), b.Cluster, b.Namespace, r.Incidents, time.Now().UTC()); err != nil {
+					return fail(1, "cannot persist incidents: "+err.Error())
+				}
+			}
 		}
 		if cmd.Name() == "diagnose" || cmd.Name() == "investigate" {
 			parts := strings.Split(args[0], "/")
@@ -342,12 +354,16 @@ func New(out, errOut io.Writer) *cobra.Command {
 			cmd.Flags().StringVar(&model, "model", "", "Model identifier served by the local endpoint")
 		}
 		if name == "incidents" {
-			cmd.Short = "Group snapshot findings by workload ownership; optional offline bundle"
+			cmd.Short = "Group snapshot findings by workload ownership; optional offline bundle and persistent history"
+			cmd.Flags().StringVar(&incidentsDB, "db", "", "Optional SQLite file: persist this run's incidents (lifecycle, occurrences, fingerprint dedup); see 'incidents list'/'incidents show'")
 		}
 		if name == "replay" || name == "incidents" {
 			cmd.Flags().StringVar(&file, "file", "", "Evidence bundle to replay")
 		} else {
 			cmd.Flags().StringVar(&export, "export", "", "Export minimized evidence to a new 0600 file")
+		}
+		if name == "incidents" {
+			cmd.AddCommand(incidentsListCommand(out, &output), incidentsShowCommand(out, &output))
 		}
 		root.AddCommand(cmd)
 	}

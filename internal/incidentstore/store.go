@@ -1,0 +1,280 @@
+// Package incidentstore persists domain.Incident records across process
+// runs in a local embedded SQLite file (FALTA.md section 10: "SQLite ou
+// equivalente embedded, opcional para CLI" / "Histórico persistente de
+// incidentes, timeline, planos, ações e resultados" / "Lifecycle,
+// fingerprints recorrentes, dedup persistente e retenção/TTL"). It is
+// entirely optional: nothing in this project requires a Store to exist, and
+// every CLI command that can write to one works identically without it.
+//
+// An Incident's ID (see internal/incidents.Group) already is a stable
+// fingerprint -- hash("ownership-v1", root-resource-key-by-UID) -- so the
+// same underlying resource produces the same row across runs until it is
+// actually deleted and recreated (a new UID), which is exactly the
+// recurring-fingerprint identity this package persists against.
+//
+// domain.Incident.Status is NOT a lifecycle field here -- it already means
+// the analysis Report's completeness ("complete"/"partial") at Group time,
+// unrelated to this package's own open/resolved lifecycle tracking, which
+// is this package's own concern.
+package incidentstore
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/luiscorreiaOps/K8G/internal/domain"
+	_ "modernc.org/sqlite"
+)
+
+const schemaVersion = 1
+
+const (
+	StatusOpen     = "open"
+	StatusResolved = "resolved"
+)
+
+// Record is one persisted incident row: the latest observed Incident
+// payload plus this package's own lifecycle bookkeeping around it.
+type Record struct {
+	ID           string          `json:"id"`
+	Cluster      string          `json:"cluster"`
+	Namespace    string          `json:"namespace"`
+	ResourceKind string          `json:"resourceKind"`
+	ResourceName string          `json:"resourceName"`
+	Severity     string          `json:"severity"`
+	Lifecycle    string          `json:"lifecycle"`
+	FirstSeen    time.Time       `json:"firstSeen"`
+	LastSeen     time.Time       `json:"lastSeen"`
+	ResolvedAt   *time.Time      `json:"resolvedAt,omitempty"`
+	Occurrences  int             `json:"occurrences"`
+	Incident     domain.Incident `json:"incident"`
+}
+
+// Store wraps one SQLite database file. A single Store is safe for
+// concurrent use (database/sql pools its own connections); SQLite itself
+// serializes concurrent writers at the file level.
+type Store struct {
+	db *sql.DB
+}
+
+// Open creates (if needed) and migrates the SQLite file at path. An empty
+// path is rejected -- callers deciding whether persistence is wanted at all
+// should simply not call Open, not pass "" expecting an in-memory no-op.
+func Open(path string) (*Store, error) {
+	if path == "" {
+		return nil, errors.New("incidentstore: path must not be empty")
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1) // SQLite: avoid concurrent-writer busy errors from this process's own pool
+	s := &Store{db: db}
+	if err := s.migrate(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Store) Close() error { return s.db.Close() }
+
+func (s *Store) migrate() error {
+	var version int
+	if err := s.db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+		return err
+	}
+	if version > schemaVersion {
+		return fmt.Errorf("incidentstore: database schema version %d is newer than this binary supports (%d)", version, schemaVersion)
+	}
+	if version >= schemaVersion {
+		return nil
+	}
+	_, err := s.db.Exec(`
+CREATE TABLE IF NOT EXISTS incidents (
+	id            TEXT PRIMARY KEY,
+	cluster       TEXT NOT NULL,
+	namespace     TEXT NOT NULL,
+	resource_kind TEXT NOT NULL,
+	resource_name TEXT NOT NULL,
+	severity      TEXT NOT NULL,
+	lifecycle     TEXT NOT NULL,
+	first_seen    TEXT NOT NULL,
+	last_seen     TEXT NOT NULL,
+	resolved_at   TEXT,
+	occurrences   INTEGER NOT NULL,
+	data          TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_incidents_scope ON incidents(cluster, namespace, lifecycle);
+CREATE INDEX IF NOT EXISTS idx_incidents_last_seen ON incidents(last_seen);
+PRAGMA user_version = 1;
+`)
+	return err
+}
+
+// Upsert records one run's full set of grouped incidents for the given
+// cluster/namespace scope (namespace "" meaning all-namespaces, matching
+// this project's own --all-namespaces convention). Every incident in
+// current either inserts a new row (lifecycle=open, occurrences=1) or
+// updates an existing one (last_seen/occurrences/severity/data refreshed,
+// lifecycle reopened to "open" if it had been resolved). Any PREVIOUSLY
+// open row in this exact scope whose ID is absent from current is marked
+// resolved with resolvedAt=observedAt -- this is the only place lifecycle
+// transitions to resolved, and it only ever happens for the same
+// cluster/namespace scope a caller actually re-observed, never globally.
+func (s *Store) Upsert(ctx context.Context, cluster, namespace string, current []domain.Incident, observedAt time.Time) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	seen := make(map[string]bool, len(current))
+	for _, inc := range current {
+		seen[inc.ID] = true
+		raw, err := json.Marshal(inc)
+		if err != nil {
+			return err
+		}
+		var exists int
+		if err := tx.QueryRowContext(ctx, `SELECT 1 FROM incidents WHERE id = ?`, inc.ID).Scan(&exists); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		} else if err == nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE incidents SET severity=?, lifecycle=?, last_seen=?, resolved_at=NULL, occurrences=occurrences+1, data=? WHERE id=?`,
+				inc.Severity, StatusOpen, observedAt.UTC().Format(time.RFC3339Nano), string(raw), inc.ID); err != nil {
+				return err
+			}
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO incidents (id, cluster, namespace, resource_kind, resource_name, severity, lifecycle, first_seen, last_seen, resolved_at, occurrences, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 1, ?)`,
+			inc.ID, cluster, namespace, inc.Resource.Kind, inc.Resource.Name, inc.Severity, StatusOpen, observedAt.UTC().Format(time.RFC3339Nano), observedAt.UTC().Format(time.RFC3339Nano), string(raw)); err != nil {
+			return err
+		}
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM incidents WHERE cluster = ? AND namespace = ? AND lifecycle = ?`, cluster, namespace, StatusOpen)
+	if err != nil {
+		return err
+	}
+	var stale []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		if !seen[id] {
+			stale = append(stale, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows.Close()
+	for _, id := range stale {
+		if _, err := tx.ExecContext(ctx, `UPDATE incidents SET lifecycle=?, resolved_at=? WHERE id=?`, StatusResolved, observedAt.UTC().Format(time.RFC3339Nano), id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// ListFilter narrows List; zero-value fields mean "any".
+type ListFilter struct {
+	Cluster, Namespace, Lifecycle string
+	Limit                         int
+}
+
+// List returns matching rows, most recently seen first. Limit <= 0 defaults
+// to 100 and is always capped at 1000, so an unbounded filter can never
+// return an unbounded result.
+func (s *Store) List(ctx context.Context, f ListFilter) ([]Record, error) {
+	limit := f.Limit
+	if limit <= 0 {
+		limit = 100
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	query := `SELECT id, cluster, namespace, resource_kind, resource_name, severity, lifecycle, first_seen, last_seen, resolved_at, occurrences, data FROM incidents WHERE 1=1`
+	var args []any
+	if f.Cluster != "" {
+		query += ` AND cluster = ?`
+		args = append(args, f.Cluster)
+	}
+	if f.Namespace != "" {
+		query += ` AND namespace = ?`
+		args = append(args, f.Namespace)
+	}
+	if f.Lifecycle != "" {
+		query += ` AND lifecycle = ?`
+		args = append(args, f.Lifecycle)
+	}
+	query += ` ORDER BY last_seen DESC LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Record
+	for rows.Next() {
+		r, err := scanRecord(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// Get returns one record by its incident ID.
+func (s *Store) Get(ctx context.Context, id string) (Record, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT id, cluster, namespace, resource_kind, resource_name, severity, lifecycle, first_seen, last_seen, resolved_at, occurrences, data FROM incidents WHERE id = ?`, id)
+	return scanRecord(row)
+}
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanRecord(row rowScanner) (Record, error) {
+	var r Record
+	var firstSeen, lastSeen, data string
+	var resolvedAt sql.NullString
+	if err := row.Scan(&r.ID, &r.Cluster, &r.Namespace, &r.ResourceKind, &r.ResourceName, &r.Severity, &r.Lifecycle, &firstSeen, &lastSeen, &resolvedAt, &r.Occurrences, &data); err != nil {
+		return Record{}, err
+	}
+	var err error
+	if r.FirstSeen, err = time.Parse(time.RFC3339Nano, firstSeen); err != nil {
+		return Record{}, err
+	}
+	if r.LastSeen, err = time.Parse(time.RFC3339Nano, lastSeen); err != nil {
+		return Record{}, err
+	}
+	if resolvedAt.Valid {
+		t, err := time.Parse(time.RFC3339Nano, resolvedAt.String)
+		if err != nil {
+			return Record{}, err
+		}
+		r.ResolvedAt = &t
+	}
+	if err := json.Unmarshal([]byte(data), &r.Incident); err != nil {
+		return Record{}, err
+	}
+	return r, nil
+}
+
+// Prune permanently deletes resolved rows whose resolved_at is older than
+// now.Add(-olderThan) (FALTA.md's "retenção/TTL"); it never touches open
+// rows regardless of age. Returns how many rows were removed.
+func (s *Store) Prune(ctx context.Context, olderThan time.Duration, now time.Time) (int64, error) {
+	cutoff := now.Add(-olderThan).UTC().Format(time.RFC3339Nano)
+	res, err := s.db.ExecContext(ctx, `DELETE FROM incidents WHERE lifecycle = ? AND resolved_at IS NOT NULL AND resolved_at < ?`, StatusResolved, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
