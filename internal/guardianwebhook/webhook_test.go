@@ -210,3 +210,42 @@ func TestGenerateCertProducesValidServiceCertAndRejectsReuse(t *testing.T) {
 		t.Fatal("expected GenerateCert to refuse reusing an existing directory")
 	}
 }
+
+func TestStatusEndpointReportsModeAndPolicy(t *testing.T) {
+	dir := t.TempDir()
+	modeFile := filepath.Join(dir, "mode")
+	if err := os.WriteFile(modeFile, []byte("shadow"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	h := &Handler{ModeFile: modeFile}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	resp, err := http.Get(srv.URL + "/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d", resp.StatusCode)
+	}
+	var s Status
+	if err := json.NewDecoder(resp.Body).Decode(&s); err != nil {
+		t.Fatal(err)
+	}
+	if s.Mode != "shadow" || s.PolicyVersion != "built-in-default" || s.RuleCount != 2 {
+		t.Fatalf("unexpected status: %+v", s)
+	}
+}
+
+func TestStatusEndpointRejectsNonGET(t *testing.T) {
+	h := &Handler{}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	resp, err := http.Post(srv.URL+"/status", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405, got %d", resp.StatusCode)
+	}
+}

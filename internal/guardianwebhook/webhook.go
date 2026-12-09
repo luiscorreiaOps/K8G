@@ -88,8 +88,32 @@ func (h *Handler) readPolicy() Policy {
 	return p
 }
 
+// Status is the real-time introspection payload served at GET /status (see
+// FALTA.md section 14's "guard status"): enough for an operator or the
+// "k8g guardian-webhook status" CLI command to confirm what a LIVE,
+// deployed webhook is actually enforcing right now -- not what a
+// ConfigMap/file is merely configured to request -- without needing direct
+// cluster access to the Pod's mounted files. Nothing here is secret: mode,
+// a policy's own declared Version label, and a rule count are the same
+// information "policy show-default"/"policy validate" already print
+// locally.
+type Status struct {
+	Mode          string `json:"mode"`
+	PolicyVersion string `json:"policyVersion"`
+	RuleCount     int    `json:"ruleCount"`
+}
+
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
+	if r.URL.Path == "/status" {
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		p := h.readPolicy()
+		_ = json.NewEncoder(w).Encode(Status{Mode: readMode(h.ModeFile), PolicyVersion: p.Version, RuleCount: len(p.Rules)})
+		return
+	}
 	if r.Method != http.MethodPost {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return

@@ -2,11 +2,17 @@ package cli
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/url"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/guardianwebhook"
@@ -124,6 +130,56 @@ func guardianWebhookCommand(out, errOut io.Writer) *cobra.Command {
 	policyTest.Flags().StringVar(&testNamespace, "namespace", "", "Request namespace (empty for a cluster-scoped resource)")
 	policyTest.Flags().StringVar(&testName, "name", "", "Request object name")
 	policy.AddCommand(policyValidate, policyShowDefault, policyTest)
-	root.AddCommand(genCert, serve, policy)
+	var statusEndpoint, statusCAFile string
+	var statusInsecure bool
+	status := &cobra.Command{Use: "status", Short: "Query a LIVE deployed webhook's GET /status for its current mode and policy (requires 'serve' to be running)", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		if statusEndpoint == "" {
+			return fail(2, "status requires --endpoint, e.g. https://k8g-guardian-webhook.k8g-action-lab.svc:8443")
+		}
+		u, err := url.Parse(statusEndpoint)
+		if err != nil || u.Scheme != "https" || u.Host == "" {
+			return fail(2, "--endpoint must be an https:// URL")
+		}
+		tlsConfig := &tls.Config{}
+		if statusCAFile != "" {
+			raw, err := os.ReadFile(statusCAFile)
+			if err != nil {
+				return fail(1, "cannot read --ca: "+err.Error())
+			}
+			pool := x509.NewCertPool()
+			if !pool.AppendCertsFromPEM(raw) {
+				return fail(2, "--ca does not contain a valid PEM certificate")
+			}
+			tlsConfig.RootCAs = pool
+		} else if statusInsecure {
+			tlsConfig.InsecureSkipVerify = true
+		} else {
+			return fail(2, "status requires --ca <file> (preferred) or the explicit --insecure-skip-verify escape hatch")
+		}
+		client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{TLSClientConfig: tlsConfig}}
+		req, err := http.NewRequestWithContext(cmd.Context(), http.MethodGet, strings.TrimRight(statusEndpoint, "/")+"/status", nil)
+		if err != nil {
+			return fail(2, "invalid --endpoint")
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return fail(1, "cannot reach webhook: "+err.Error())
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return fail(1, fmt.Sprintf("webhook returned status %d", resp.StatusCode))
+		}
+		var s guardianwebhook.Status
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&s); err != nil {
+			return fail(1, "invalid status response: "+err.Error())
+		}
+		enc := json.NewEncoder(out)
+		enc.SetIndent("", "  ")
+		return enc.Encode(s)
+	}}
+	status.Flags().StringVar(&statusEndpoint, "endpoint", "", "Webhook's https:// origin, e.g. https://k8g-guardian-webhook.k8g-action-lab.svc:8443")
+	status.Flags().StringVar(&statusCAFile, "ca", "", "CA certificate file to verify the webhook's TLS cert (e.g. the ca.crt from 'generate-cert')")
+	status.Flags().BoolVar(&statusInsecure, "insecure-skip-verify", false, "Skip TLS verification instead of supplying --ca; only for ad hoc diagnostics")
+	root.AddCommand(genCert, serve, policy, status)
 	return root
 }
