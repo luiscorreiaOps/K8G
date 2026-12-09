@@ -1,0 +1,83 @@
+package cli
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"time"
+
+	"github.com/luiscorreiaOps/K8G/internal/alertwebhook"
+	"github.com/luiscorreiaOps/K8G/internal/config"
+	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
+	"github.com/luiscorreiaOps/K8G/internal/localapi"
+	"github.com/spf13/cobra"
+)
+
+// alertmanagerWebhookCommands exposes a receiver for Alertmanager's own
+// webhook_config POST payload: a firing alert for THIS release's own
+// namespace automatically re-runs the exact same read-only collect-
+// analyze-group pipeline "k8g incidents" already runs, persisted to an
+// incidents database -- automating that existing pipeline, not a new one.
+// It never runs a bounded LLM investigation (that stays an explicit,
+// human-triggered "k8g investigate").
+func alertmanagerWebhookCommands(out, errOut io.Writer, cfg *config.Config, collect func(context.Context) (domain.Bundle, error)) []*cobra.Command {
+	var tokenPath string
+	token := &cobra.Command{Use: "alertmanager-webhook-token", Short: "Create a new private alertmanager-webhook token file without printing the token", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		if tokenPath == "" {
+			return fail(2, "alertmanager-webhook-token requires --file")
+		}
+		if err := localapi.GenerateToken(tokenPath); err != nil {
+			return fail(1, "cannot create token file: "+err.Error())
+		}
+		_, err := fmt.Fprintf(out, "Created private alertmanager-webhook token file %q\n", tokenPath)
+		return err
+	}}
+	token.Flags().StringVar(&tokenPath, "file", "", "New token JSON file (0600), never overwritten")
+	var credential, address, incidentsDB string
+	var allowNonLoopback bool
+	serve := &cobra.Command{Use: "alertmanager-webhook-serve", Short: "Receive Alertmanager's webhook_config payload and persist an automatically re-collected Incident per firing alert", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		if credential == "" {
+			return fail(2, "alertmanager-webhook-serve requires explicit --token-file")
+		}
+		if incidentsDB == "" {
+			return fail(2, "alertmanager-webhook-serve requires --incidents-db: a background receiver with nothing synchronously watching it must persist what it finds")
+		}
+		tok, err := localapi.LoadToken(credential)
+		if err != nil {
+			return fail(2, err.Error())
+		}
+		store, err := incidentstore.Open(incidentsDB)
+		if err != nil {
+			return fail(1, "cannot open incidents database: "+err.Error())
+		}
+		defer store.Close()
+		timeout, _ := time.ParseDuration(cfg.Timeout)
+		handler, err := alertwebhook.New(alertwebhook.Options{
+			Token:     tok,
+			Namespace: cfg.Namespace,
+			Timeout:   timeout,
+			Collect:   collect,
+			Store:     store,
+			Notify: func(accepted int, err error) {
+				if err != nil {
+					fmt.Fprintf(errOut, "alertmanager-webhook: %d alert(s) accepted, investigation failed: %s\n", accepted, err.Error())
+					return
+				}
+				fmt.Fprintf(errOut, "alertmanager-webhook: %d alert(s) accepted and persisted\n", accepted)
+			},
+		})
+		if err != nil {
+			return fail(2, err.Error())
+		}
+		if err = alertwebhook.Serve(cmd.Context(), address, handler, allowNonLoopback, func(a string) { fmt.Fprintln(errOut, "Authenticated Alertmanager webhook receiver listening on", a) }); err != nil {
+			return fail(1, err.Error())
+		}
+		return nil
+	}}
+	serve.Flags().StringVar(&credential, "token-file", "", "Private alertmanager-webhook token file")
+	serve.Flags().StringVar(&incidentsDB, "incidents-db", "", "SQLite incidents database to persist automatically re-collected Incidents into")
+	serve.Flags().StringVar(&address, "listen", "127.0.0.1:8096", "Literal IP and port (loopback unless --allow-nonloopback-bind)")
+	serve.Flags().BoolVar(&allowNonLoopback, "allow-nonloopback-bind", false, "Allow binding a non-loopback address; only the auth check protects it then, not unreachability -- use with a service mesh sidecar, your own NetworkPolicy, or an explicitly routable listenAddress so Alertmanager (virtually never in the same Pod) can actually reach it")
+	return []*cobra.Command{token, serve}
+}

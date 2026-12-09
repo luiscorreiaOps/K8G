@@ -1,0 +1,188 @@
+// Package alertwebhook receives Alertmanager's own webhook_config POST
+// payload (https://prometheus.io/docs/alerting/latest/configuration/#webhook_config)
+// and turns a firing alert into exactly the same read-only
+// collect-analyze-group pipeline "k8g incidents" already runs, persisted
+// to an incidentstore.Store -- automating that existing, already-validated
+// pipeline rather than inventing a new one. It deliberately does not run a
+// bounded LLM investigation (internal/planner.RunBounded): that remains an
+// explicit, human-triggered CLI action with its own cancellation/model-
+// endpoint guardrails, not something an inbound webhook payload should be
+// able to kick off on its own.
+package alertwebhook
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"time"
+
+	"github.com/luiscorreiaOps/K8G/internal/analyzers"
+	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/incidents"
+	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
+)
+
+// maxBodyBytes bounds how much of a request body this handler will ever
+// read, independent of what the caller claims to send -- the same
+// defense-in-depth already used for Prometheus/Loki query responses and
+// webhook deliveries elsewhere in this project. An Alertmanager webhook
+// batch is small JSON, never raw evidence.
+const maxBodyBytes = 1 << 20
+
+// alertmanagerPayload is the subset of Alertmanager's own webhook_config
+// payload this package reads. Only label VALUES this project already
+// treats as safe identifiers (namespace) are ever read; annotations and
+// every other field are not read at all, let alone stored or logged.
+type alertmanagerPayload struct {
+	Alerts []struct {
+		Status string            `json:"status"`
+		Labels map[string]string `json:"labels"`
+	} `json:"alerts"`
+}
+
+type Options struct {
+	Token     string
+	Namespace string
+	Timeout   time.Duration
+	Collect   func(context.Context) (domain.Bundle, error)
+	Store     *incidentstore.Store
+	// Notify, if set, is called once per request after its background
+	// investigation finishes (acceptedCount firing alerts matched this
+	// server's own namespace; err is the first failure from collection or
+	// persistence, nil on success). Optional: purely an observability hook
+	// (e.g. logging), never required for correctness.
+	Notify func(acceptedCount int, err error)
+}
+
+type Handler struct{ options Options }
+
+func New(o Options) (*Handler, error) {
+	if len(o.Token) != 64 || o.Namespace == "" || o.Timeout < time.Second || o.Timeout > 10*time.Minute || o.Collect == nil || o.Store == nil {
+		return nil, errors.New("invalid alertmanager-webhook server configuration")
+	}
+	return &Handler{options: o}, nil
+}
+
+func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	expected := "Bearer " + h.options.Token
+	if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte(expected)) != 1 {
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		http.Error(w, "authentication required", http.StatusUnauthorized)
+		return
+	}
+	if r.URL.Path != "/alertmanager-webhook" {
+		http.NotFound(w, r)
+		return
+	}
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes+1))
+	if err != nil {
+		http.Error(w, "cannot read request body", http.StatusBadRequest)
+		return
+	}
+	if len(body) > maxBodyBytes {
+		http.Error(w, "request body exceeded size budget", http.StatusRequestEntityTooLarge)
+		return
+	}
+	var payload alertmanagerPayload
+	if err := json.Unmarshal(body, &payload); err != nil {
+		http.Error(w, "invalid Alertmanager webhook payload", http.StatusBadRequest)
+		return
+	}
+	accepted := 0
+	for _, a := range payload.Alerts {
+		// A resolved alert has nothing new to collect; only a firing one
+		// warrants a fresh snapshot.
+		if a.Status != "firing" {
+			continue
+		}
+		// This server's own read-only ServiceAccount is scoped to exactly
+		// one namespace (the same single-namespace-per-release model as
+		// every other mode this chart ships) -- an alert labeled for a
+		// different namespace is never collected, regardless of how it was
+		// routed to this receiver.
+		if ns, ok := a.Labels["namespace"]; ok && ns != h.options.Namespace {
+			continue
+		}
+		accepted++
+	}
+	// The actual collect-analyze-persist work happens after responding:
+	// Alertmanager's own notifier has a short timeout budget, and this
+	// handler's job is only to accept the alert, not to block on a
+	// potentially multi-second cluster collection.
+	go h.investigate(accepted)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusAccepted)
+	_ = json.NewEncoder(w).Encode(map[string]int{"accepted": accepted})
+}
+
+func (h *Handler) investigate(accepted int) {
+	if accepted == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), h.options.Timeout)
+	defer cancel()
+	b, err := h.options.Collect(ctx)
+	if err == nil {
+		r := analyzers.Analyze(b)
+		r.Incidents = incidents.Group(r)
+		err = h.options.Store.Upsert(ctx, b.Cluster, b.Namespace, r.Incidents, time.Now().UTC())
+	}
+	if h.options.Notify != nil {
+		h.options.Notify(accepted, err)
+	}
+}
+
+// Serve binds and serves h, identical in shape to this project's other
+// per-mode Serve functions (internal/metrics, internal/a2a,
+// internal/localapi): loopback-only unless allowNonLoopback is explicitly
+// set, since a mesh sidecar or an explicitly routable listenAddress is the
+// documented, deliberate way to make this reachable from Alertmanager
+// (which is virtually never in the same Pod).
+func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback bool, ready func(string)) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return errors.New("listen address must include a literal IP and port")
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return errors.New("listen address must include a literal IP and port")
+	}
+	if !allowNonLoopback && !ip.IsLoopback() {
+		return errors.New("alertmanager-webhook server may bind only to a literal loopback IP unless --allow-nonloopback-bind is explicitly set")
+	}
+	listener, err := net.Listen("tcp", address)
+	if err != nil {
+		return err
+	}
+	server := &http.Server{Handler: h, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192, BaseContext: func(net.Listener) context.Context { return ctx }}
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-ctx.Done():
+			shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			server.Shutdown(shutdown)
+		case <-done:
+		}
+	}()
+	if ready != nil {
+		ready(listener.Addr().String())
+	}
+	err = server.Serve(listener)
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
+}

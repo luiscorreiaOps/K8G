@@ -181,6 +181,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 	root.AddCommand(apiCommands(out, errOut, &cfg, collect)...)
 	root.AddCommand(mcpCommand(&cfg, collect))
 	root.AddCommand(metricsCommands(out, errOut, &cfg, collect)...)
+	root.AddCommand(alertmanagerWebhookCommands(out, errOut, &cfg, collect)...)
 	root.AddCommand(a2aCommands(out, errOut, &cfg, collect)...)
 	root.AddCommand(guardianWebhookCommand(out, errOut))
 	root.AddCommand(integrationsCommand(out, errOut))
