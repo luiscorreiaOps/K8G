@@ -11,6 +11,8 @@ import (
 
 	"github.com/luiscorreiaOps/K8G/internal/guardianwebhook"
 	"github.com/spf13/cobra"
+	admissionv1 "k8s.io/api/admission/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/yaml"
 )
 
@@ -85,7 +87,43 @@ func guardianWebhookCommand(out, errOut io.Writer) *cobra.Command {
 		_, err = out.Write(raw)
 		return err
 	}}
-	policy.AddCommand(policyValidate, policyShowDefault)
+	var policyTestFile, testGroup, testResource, testOperation, testNamespace, testName string
+	policyTest := &cobra.Command{Use: "test", Short: "Evaluate one synthetic AdmissionRequest against a policy file (or the built-in default) and print the resulting decision", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		p := guardianwebhook.DefaultPolicy()
+		if policyTestFile != "" {
+			loaded, err := guardianwebhook.LoadPolicy(policyTestFile)
+			if err != nil {
+				return fail(3, "invalid policy: "+err.Error())
+			}
+			p = loaded
+		}
+		if testResource == "" || testOperation == "" {
+			return fail(2, "policy test requires --resource and --operation")
+		}
+		req := &admissionv1.AdmissionRequest{
+			Operation: admissionv1.Operation(testOperation),
+			Namespace: testNamespace,
+			Name:      testName,
+			Resource:  metav1.GroupVersionResource{Group: testGroup, Resource: testResource},
+		}
+		resp := guardianwebhook.EvaluatePolicy(req, p)
+		if resp.Allowed {
+			_, err := fmt.Fprintln(out, "ALLOWED")
+			return err
+		}
+		_, err := fmt.Fprintf(out, "DENIED: %s\n", resp.Result.Message)
+		if err != nil {
+			return err
+		}
+		return fail(4, "policy denies this synthetic request")
+	}}
+	policyTest.Flags().StringVar(&policyTestFile, "file", "", "Policy YAML file; omit to test against the built-in default policy")
+	policyTest.Flags().StringVar(&testGroup, "group", "", `API group, e.g. "" (core) or "apps"`)
+	policyTest.Flags().StringVar(&testResource, "resource", "", `Plural resource, e.g. "namespaces" or "deployments"`)
+	policyTest.Flags().StringVar(&testOperation, "operation", "", "CREATE, UPDATE, DELETE or CONNECT")
+	policyTest.Flags().StringVar(&testNamespace, "namespace", "", "Request namespace (empty for a cluster-scoped resource)")
+	policyTest.Flags().StringVar(&testName, "name", "", "Request object name")
+	policy.AddCommand(policyValidate, policyShowDefault, policyTest)
 	root.AddCommand(genCert, serve, policy)
 	return root
 }
