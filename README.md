@@ -4,16 +4,16 @@
 
 **Intelligent Kubernetes Operations & Runtime Protection**
 
-K8G is a local-first Kubernetes intelligence engine designed for Cloud Engineer, SRE and Platform teams. It collects evidence, diagnoses workload failures, correlates incidents and detects risky changes without requiring an LLM.
+K8G is a Kubernetes-native, LLM-agnostic intelligence engine designed for cloud engineers, SREs, and platform engineering teams. It collects evidence, diagnoses workload failures, correlates incidents, and detects risky changes without requiring an LLM.
 
-Optional local AI assists investigations, while deterministic rules and explicit policies keep operational decisions verifiable and controlled.
+Optional AI models assist investigations, while deterministic rules and explicit policies keep operational decisions verifiable and controlled.
 
 > Detect. Understand. Protect. Resolve.
 
 ## Why K8G?
 
 - **No LLM required:** deterministic diagnostics work without model inference or external AI services.
-- **Local-first AI:** even small text-only models can assist investigations through constrained A/B decisions.
+- **Flexible AI integration:** compatible text-only models can assist investigations through constrained A/B decisions; the current advisor connects only to a loopback model endpoint.
 - **Evidence-driven:** findings include resource relationships, supporting evidence and collection gaps.
 - **Runtime protection:** detect risky changes and explore policy-controlled remediation without granting execution authority to models.
 - **Kubernetes-native:** standalone Go CLI, Helm deployment and namespace-scoped access.
@@ -21,7 +21,7 @@ Optional local AI assists investigations, while deterministic rules and explicit
 
 ## Quickstart
 
-Requires Go 1.26 or later and access to a Kubernetes cluster.
+Requires Go 1.26.11 or later and access to a Kubernetes cluster.
 
 Build from the repository and add the binary to your PATH:
 
@@ -46,9 +46,9 @@ k8g incidents -n demo
 k8g topology -n demo -o json
 ```
 
-### Use a local LLM
+### Optional LLM integration
 
-With a compatible Local/On-premises  model server running:
+With a compatible model server running on the same host or in the same Pod and reachable through a loopback HTTP endpoint:
 
 ```bash
 k8g investigate deployment/checkout -n demo \
@@ -95,7 +95,7 @@ flowchart TD
     G --> H[Independent verification]
 ```
 
-The investigation engine is evolving Model output is advisory and cannot authorize mutations.
+The investigation engine is evolving. Model output is advisory and cannot authorize mutations.
 
 ## Deployment
 
@@ -103,17 +103,13 @@ K8G can run directly from your workstation or inside Kubernetes using its [Helm 
 
 The project is currently built and tested from source. Published release binaries and container images are not yet available.
 
-## Project status
+## Project Status
 
-K8G is under development. Its diagnostic CLI and bounded monitoring.
+K8G is under active development, with ongoing improvements in operational intelligence, runtime protection, automated remediation, multi-cloud integration, and protocol interoperability.
 
-- Validated platform: Linux amd64, Go 1.26 and Kubernetes 1.37.0.
-- Native AWS, Azure, GCP and OCI API integrations and a continuously reconciling operator are planned.
-- Service mesh and cloud compatibility.
-- General-purpose production remediation, persistent incident memory and advanced adaptive reasoning remain in development.
-- Slack and Teams delivery has been tested against local HTTP endpoints, and A2A against its wire protocol; live third-party interoperability remains to be validated.
+Features are introduced incrementally, with an emphasis on reliability, security, portability, and operational safety.
 
-Diagnostic commands and agent-facing interfaces are read-only. The current executor and admission enforcement are restricted to disposable laboratory scenarios.
+Diagnostic commands and agent-facing interfaces operate in read-only mode. Remediation and admission enforcement are currently limited to controlled test environments.
 
 ## Documentation
 
@@ -128,7 +124,7 @@ make check race
 make helm-check
 ```
 
-See the roadmap for local cluster setup, resilience tests, model evaluation and integration validation.
+For local cluster setup, run `make lab-up lab-apply` with kind installed. Run `make e2e` for integration tests against the dedicated `kind-k8g-lab` cluster; its kubeconfig is stored in `.cache/lab/kubeconfig`.
 
 ## License
 
