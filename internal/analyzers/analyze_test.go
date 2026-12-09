@@ -188,6 +188,56 @@ func TestNodePressureConditions(t *testing.T) {
 	}
 }
 
+func quotaEvidence(name string, hard, used map[string]string) domain.Evidence {
+	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "v1", Kind: "ResourceQuota", Namespace: "demo", Name: name, UID: "uid-" + name, ResourceVersion: "1"}
+	return evidence.New(domain.Observation{Ref: ref, QuotaHard: hard, QuotaUsed: used}, time.Now().UTC())
+}
+
+// TestResourceQuotaThresholds covers FALTA.md section 6's "quotas" item:
+// status.hard/status.used are real API-server-maintained fields, compared
+// via resource.Quantity's own exact arithmetic (never floating point) so
+// textual forms like "100m" and "0.1" compare correctly.
+func TestResourceQuotaThresholds(t *testing.T) {
+	cases := []struct {
+		name       string
+		hard, used map[string]string
+		want       string
+	}{
+		{"plenty", map[string]string{"pods": "100"}, map[string]string{"pods": "5"}, ""},
+		{"near", map[string]string{"pods": "100"}, map[string]string{"pods": "91"}, "quota.near-limit"},
+		{"exact-threshold", map[string]string{"requests.cpu": "10"}, map[string]string{"requests.cpu": "9"}, "quota.near-limit"},
+		{"exceeded", map[string]string{"pods": "10"}, map[string]string{"pods": "10"}, "quota.exceeded"},
+		{"over", map[string]string{"secrets": "5"}, map[string]string{"secrets": "7"}, "quota.exceeded"},
+		{"textual-forms-equal", map[string]string{"requests.cpu": "1"}, map[string]string{"requests.cpu": "1000m"}, "quota.exceeded"},
+		{"zero-hard-ignored", map[string]string{"pods": "0"}, map[string]string{"pods": "0"}, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{quotaEvidence(c.name, c.hard, c.used)}, Coverage: []domain.Coverage{{Resource: "resourcequotas", Namespace: "demo", Status: "complete"}}}
+			r := Analyze(b)
+			var got []string
+			for _, f := range r.Findings {
+				got = append(got, f.Analyzer)
+			}
+			if c.want == "" {
+				if len(got) != 0 {
+					t.Fatalf("expected no findings, got %v", got)
+				}
+				return
+			}
+			found := false
+			for _, a := range got {
+				if a == c.want {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("expected %q among findings, got %v", c.want, got)
+			}
+		})
+	}
+}
+
 func TestPartialCoverageDoesNotInventMissingEndpoints(t *testing.T) {
 	b := fixture(t)
 	for i := range b.Coverage {

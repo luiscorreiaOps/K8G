@@ -430,6 +430,14 @@
       "objects": 0,
       "pages": 1,
       "continuationRemaining": false
+    },
+    {
+      "resource": "/v1, Resource=resourcequotas",
+      "namespace": "demo",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
     }
   ]
 }

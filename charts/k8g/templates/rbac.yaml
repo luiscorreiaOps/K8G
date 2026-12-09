@@ -14,7 +14,7 @@ metadata:
   name: {{ include "k8g.name" . }}
 rules:
   - apiGroups: [""]
-    resources: [pods, services, events, persistentvolumeclaims]
+    resources: [pods, services, events, persistentvolumeclaims, resourcequotas]
     verbs: [get, list]
   - apiGroups: [apps]
     resources: [deployments, replicasets, statefulsets, daemonsets]

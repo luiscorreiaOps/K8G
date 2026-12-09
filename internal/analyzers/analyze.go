@@ -8,6 +8,7 @@ import (
 	collector "github.com/luiscorreiaOps/K8G/internal/collect/kubernetes"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/graph"
+	apiresource "k8s.io/apimachinery/pkg/api/resource"
 )
 
 func Analyze(b domain.Bundle) domain.Report {
@@ -134,6 +135,41 @@ func Analyze(b domain.Bundle) domain.Report {
 					add("node.pid-pressure", "warning", fmt.Sprintf("Node is under PID pressure (%s); it may be unable to start new processes. Cause is unresolved.", c.Reason), "Inspect node-level process count and any runaway workload consuming PIDs.", e)
 				case c.Type == "Ready" && c.Status != "True":
 					add("node.not-ready", "critical", fmt.Sprintf("Node is not Ready (%s). Pods scheduled here may be evicted or unreachable. Cause is unresolved.", c.Reason), "Inspect kubelet health, node conditions and recent node-level events.", e)
+				}
+			}
+		case "ResourceQuota":
+			// status.hard/status.used are both real, API-server-maintained
+			// quota accounting -- no metrics server or cAdvisor needed,
+			// unlike CPU throttling (FALTA.md section 6's other
+			// "quotas e requests/limits" item, not attempted: actual
+			// throttling events aren't visible from API objects alone).
+			// Quantities are compared via resource.Quantity's own exact
+			// arithmetic (AsApproximateFloat64 avoided -- a Quantity's
+			// textual forms like "100m" vs "0.1" must compare correctly).
+			keys := make([]string, 0, len(o.QuotaHard))
+			for k := range o.QuotaHard {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, key := range keys {
+				hardStr, usedStr := o.QuotaHard[key], o.QuotaUsed[key]
+				hard, err := apiresource.ParseQuantity(hardStr)
+				if err != nil || hard.IsZero() {
+					continue
+				}
+				used, err := apiresource.ParseQuantity(usedStr)
+				if err != nil {
+					continue
+				}
+				// Scaled-integer comparison (milli-units) rather than
+				// floating point, so "100m" vs "0.1"-style textual
+				// differences never cause a spurious mismatch.
+				usedMilli, hardMilli := used.MilliValue(), hard.MilliValue()
+				switch {
+				case usedMilli >= hardMilli:
+					add("quota.exceeded", "critical", fmt.Sprintf("ResourceQuota %q is at or over its hard limit (used %s / hard %s). New objects requiring this resource will be rejected.", key, used.String(), hard.String()), "Review workloads in this namespace consuming the quota or raise the ResourceQuota if justified.", e)
+				case usedMilli*10 >= hardMilli*9:
+					add("quota.near-limit", "warning", fmt.Sprintf("ResourceQuota %q is near its hard limit (used %s / hard %s, >=90%%).", key, used.String(), hard.String()), "Review workloads in this namespace consuming the quota before it is exhausted.", e)
 				}
 			}
 		case "Service":

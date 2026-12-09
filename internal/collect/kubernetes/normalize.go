@@ -97,6 +97,13 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 				o.ReadyEndpoints++
 			}
 		}
+	case "ResourceQuota":
+		if hard, ok, _ := unstructured.NestedStringMap(m, "status", "hard"); ok {
+			o.QuotaHard = hard
+		}
+		if used, ok, _ := unstructured.NestedStringMap(m, "status", "used"); ok {
+			o.QuotaUsed = used
+		}
 	case "CronJob":
 		o.Schedule = str(m, "spec", "schedule")
 		suspend, _, _ := unstructured.NestedBool(m, "spec", "suspend")

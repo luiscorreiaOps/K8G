@@ -110,6 +110,14 @@ type Observation struct {
 	Suspend            bool   `json:"suspend,omitempty"`
 	LastScheduleTime   string `json:"lastScheduleTime,omitempty"`
 	LastSuccessfulTime string `json:"lastSuccessfulTime,omitempty"`
+	// QuotaHard/QuotaUsed are ResourceQuota-only (status.hard/status.used):
+	// plain resource-name -> quantity-string maps, not hashed -- unlike
+	// Labels/Selector, a quota's keys are a small fixed vocabulary
+	// (requests.cpu, pods, secrets, ...) and its values are plain resource
+	// quantities, neither of which is identifying or sensitive the way an
+	// arbitrary label value could be.
+	QuotaHard map[string]string `json:"quotaHard,omitempty"`
+	QuotaUsed map[string]string `json:"quotaUsed,omitempty"`
 }
 type Evidence struct {
 	SchemaVersion string      `json:"schemaVersion"`
