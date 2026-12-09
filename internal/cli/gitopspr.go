@@ -1,0 +1,189 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+
+	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/evidence"
+	"github.com/luiscorreiaOps/K8G/internal/gitops"
+	"github.com/luiscorreiaOps/K8G/internal/gitops/gitea"
+	"github.com/spf13/cobra"
+	"sigs.k8s.io/yaml"
+)
+
+// gitopsPRResult is what this command actually reports -- deliberately
+// not internal/actionplan.Plan: that type is built for the direct
+// cluster-write path (live UID/resourceVersion pinning, a signed
+// approval, a server-side dry-run against the API server) and none of
+// that applies here. The real approval gate for this path is the Git
+// host's own pull-request review -- merging it is the human approval;
+// this project adds no separate approval step of its own on top of that.
+type gitopsPRResult struct {
+	Target domain.ResourceRef `json:"target"`
+	// BeforeReplicas/AfterReplicas are the Git manifest's OWN prior/new
+	// value (what the real diff/PR actually shows) -- deliberately not
+	// the cluster's own currently-observed replica count, which can
+	// legitimately differ (the live object may have already drifted from
+	// what Git says, itself useful operator context, not something to
+	// silently conflate with "what this PR changes").
+	BeforeReplicas int64 `json:"beforeReplicas"`
+	AfterReplicas  int64 `json:"afterReplicas"`
+	// ClusterObservedReplicas is the Bundle's own current desired replica
+	// count for this Deployment, included only for that drift comparison.
+	ClusterObservedReplicas int64  `json:"clusterObservedReplicas"`
+	RepoURL                 string `json:"repoUrl"`
+	Branch                  string `json:"branch"`
+	BaseBranch              string `json:"baseBranch"`
+	File                    string `json:"file"`
+	CommitMessage           string `json:"commitMessage"`
+	Pushed                  bool   `json:"pushed"`
+	PullRequestURL          string `json:"pullRequestUrl,omitempty"`
+	PullRequestNumber       int    `json:"pullRequestNumber,omitempty"`
+}
+
+func gitopsPRCommand(out io.Writer, output *string, collect func(context.Context) (domain.Bundle, error)) *cobra.Command {
+	var file, repoURL, repoPath, baseBranch, branch, credentialsFile, authorName, authorEmail, prOwner, prRepo, prHostURL string
+	var replicas int64
+	var dryRun bool
+	cmd := &cobra.Command{Use: "gitops-pr deployment/name", Short: "Draft a Git branch/commit, and optionally a pull request, for a GitOps-managed Deployment instead of a direct cluster patch", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		parts := strings.Split(args[0], "/")
+		if len(parts) != 2 || parts[0] != "deployment" || parts[1] == "" || !cmd.Flags().Changed("replicas") {
+			return fail(2, "use deployment/name and explicit --replicas")
+		}
+		name := parts[1]
+		if repoURL == "" || baseBranch == "" || credentialsFile == "" || authorName == "" || authorEmail == "" {
+			return fail(2, "gitops-pr requires --repo-url, --base-branch, --credentials-file, --author-name and --author-email")
+		}
+		if (prOwner == "") != (prRepo == "") || (prOwner != "" && prHostURL == "") {
+			return fail(2, "--pr-owner, --pr-repo and --pr-host-url must all be set together, or all omitted to only push the branch")
+		}
+		var b domain.Bundle
+		var err error
+		if file != "" {
+			b, err = evidence.Load(file)
+		} else {
+			b, err = collect(cmd.Context())
+		}
+		if err != nil {
+			return fail(1, "cannot obtain source evidence: "+err.Error())
+		}
+		namespace, before, labels, err := gitops.FindDeployment(b, name)
+		if err != nil {
+			return fail(3, err.Error())
+		}
+		if !domain.GitOpsManagedFromHashedLabels(labels) {
+			return fail(3, "deployment "+name+" does not match a known GitOps/Helm ownership label key; use 'plan scale' for a direct draft instead")
+		}
+		if replicas < 0 || replicas > 1000 {
+			return fail(2, "replicas must be between 0 and 1000")
+		}
+		creds, err := gitops.LoadCredentials(credentialsFile)
+		if err != nil {
+			return fail(2, "cannot load gitops credentials: "+err.Error())
+		}
+		if branch == "" {
+			branch = fmt.Sprintf("k8g/scale-%s-%d", name, time.Now().UTC().Unix())
+		}
+		repo, err := gitops.Clone(repoURL, baseBranch, creds)
+		if err != nil {
+			return fail(1, "cannot clone repository: "+err.Error())
+		}
+		defer repo.Close()
+		if err := repo.CreateBranch(branch); err != nil {
+			return fail(1, "cannot create branch: "+err.Error())
+		}
+		searchDir := repo.Dir()
+		if repoPath != "" && repoPath != "." {
+			searchDir = searchDir + "/" + strings.TrimPrefix(repoPath, "/")
+		}
+		patch, err := gitops.PatchReplicas(searchDir, "Deployment", namespace, name, replicas)
+		if err != nil {
+			return fail(3, "cannot patch manifest: "+err.Error())
+		}
+		message := fmt.Sprintf("Scale %s/%s to %d replicas", namespace, name, replicas)
+		if err := repo.CommitAll(message, gitops.CommitAuthor{Name: authorName, Email: authorEmail}, time.Now().UTC()); err != nil {
+			return fail(1, "cannot commit: "+err.Error())
+		}
+		result := gitopsPRResult{
+			Target:                  domain.ResourceRef{Kind: "Deployment", Namespace: namespace, Name: name},
+			BeforeReplicas:          patch.BeforeValue,
+			AfterReplicas:           patch.AfterValue,
+			ClusterObservedReplicas: before,
+			RepoURL:                 repoURL, Branch: branch, BaseBranch: baseBranch,
+			File: patch.File, CommitMessage: message,
+		}
+		if dryRun {
+			return renderGitOpsPR(out, result, *output)
+		}
+		if err := repo.Push(branch); err != nil {
+			return fail(1, "cannot push branch: "+err.Error())
+		}
+		result.Pushed = true
+		if prOwner != "" {
+			client, err := gitea.New(prHostURL, creds.Token, 15*time.Second)
+			if err != nil {
+				return fail(2, err.Error())
+			}
+			pr, err := client.OpenPullRequest(cmd.Context(), prOwner, prRepo, branch, baseBranch, message, "Drafted by k8g (gitops-pr): a GitOps-managed Deployment cannot be patched directly, so this PR is the reviewable alternative. Merging it is the only thing that actually changes the live cluster, once your GitOps controller reconciles it.")
+			if err != nil {
+				return fail(1, "branch pushed, but opening the pull request failed: "+err.Error())
+			}
+			result.PullRequestURL = pr.URL
+			result.PullRequestNumber = pr.Number
+		}
+		return renderGitOpsPR(out, result, *output)
+	}}
+	cmd.Flags().StringVar(&file, "file", "", "Fresh source evidence bundle; otherwise collect read-only")
+	cmd.Flags().Int64Var(&replicas, "replicas", 0, "Desired replicas")
+	cmd.Flags().StringVar(&repoURL, "repo-url", "", "Git repository URL (https://... ), the same one your GitOps controller's Application/Kustomization already points at")
+	cmd.Flags().StringVar(&repoPath, "repo-path", ".", "Subdirectory within the repo to search for the target manifest (e.g. your Argo CD Application's own spec.source.path)")
+	cmd.Flags().StringVar(&baseBranch, "base-branch", "", "Branch to base the new commit on (your GitOps controller's own targetRevision)")
+	cmd.Flags().StringVar(&branch, "branch", "", "New branch name; default k8g/scale-<name>-<unix-time>")
+	cmd.Flags().StringVar(&credentialsFile, "credentials-file", "", "Private JSON file {\"username\":...,\"token\":...}: a Git host Personal Access Token with write access to exactly this one repository -- minted by you on your Git host, never by k8g")
+	cmd.Flags().StringVar(&authorName, "author-name", "", "Real commit author name -- always you, the operator; k8g never attributes commits to itself")
+	cmd.Flags().StringVar(&authorEmail, "author-email", "", "Real commit author email")
+	cmd.Flags().StringVar(&prOwner, "pr-owner", "", "Gitea repository owner; set together with --pr-repo and --pr-host-url to also open a real pull request (otherwise only the branch is pushed)")
+	cmd.Flags().StringVar(&prRepo, "pr-repo", "", "Gitea repository name")
+	cmd.Flags().StringVar(&prHostURL, "pr-host-url", "", "Gitea server base URL, e.g. http://gitea.example.com (only Gitea's API is supported today; GitHub/GitLab use a different API and are not wired up yet)")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Patch and commit locally only; never push or open a pull request")
+	return cmd
+}
+
+func renderGitOpsPR(out io.Writer, r gitopsPRResult, format string) error {
+	if format == "json" {
+		enc := json.NewEncoder(out)
+		enc.SetIndent("", "  ")
+		return enc.Encode(r)
+	}
+	if format == "yaml" {
+		raw, err := json.Marshal(r)
+		if err != nil {
+			return err
+		}
+		raw, err = yaml.JSONToYAML(raw)
+		if err != nil {
+			return err
+		}
+		_, err = out.Write(raw)
+		return err
+	}
+	pushed := "not pushed (--dry-run)"
+	if r.Pushed {
+		pushed = "pushed"
+	}
+	pr := "none opened"
+	if r.PullRequestURL != "" {
+		pr = fmt.Sprintf("#%d %s", r.PullRequestNumber, r.PullRequestURL)
+	}
+	drift := ""
+	if r.ClusterObservedReplicas != r.BeforeReplicas {
+		drift = fmt.Sprintf(" (cluster currently observed at %d, already drifted from Git)", r.ClusterObservedReplicas)
+	}
+	_, err := fmt.Fprintf(out, "Deployment %s/%s: %d -> %d replicas in Git%s\nFile: %s\nBranch: %s (base %s), %s\nPull request: %s\n", evidence.Safe(r.Target.Namespace), evidence.Safe(r.Target.Name), r.BeforeReplicas, r.AfterReplicas, drift, r.File, r.Branch, r.BaseBranch, pushed, pr)
+	return err
+}

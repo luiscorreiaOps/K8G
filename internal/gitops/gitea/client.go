@@ -1,0 +1,109 @@
+// Package gitea is a minimal client for the one Gitea REST API call this
+// project needs: opening a pull request for a branch internal/gitops
+// already pushed. Same posture as this project's other external-backend
+// clients (internal/observability/*): a thin, explicit, bounded-response
+// HTTP client, never a general-purpose SDK. Gitea's API is also what
+// Forgejo (a Gitea fork many self-hosted instances run today) and
+// several other self-hosted Git hosts implement compatibly; GitHub/GitLab
+// each have their own, different pull/merge-request APIs and would need
+// their own sibling client here, not a shared one guessed at from this
+// one's shape.
+package gitea
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"time"
+)
+
+// maxResponseBytes mirrors the same defense-in-depth bound used by this
+// project's other external-backend clients.
+const maxResponseBytes = 1 << 20
+
+type Client struct {
+	BaseURL    string
+	Token      string
+	HTTPClient *http.Client
+}
+
+// New validates baseURL (http/https, a host, no embedded credentials) and
+// returns a Client with a bounded default timeout if none is supplied.
+func New(baseURL, token string, timeout time.Duration) (*Client, error) {
+	u, err := url.Parse(baseURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+		return nil, errors.New("gitea base URL must be a plain http/https origin")
+	}
+	if token == "" {
+		return nil, errors.New("gitea requires a token")
+	}
+	if timeout <= 0 || timeout > 60*time.Second {
+		timeout = 15 * time.Second
+	}
+	return &Client{BaseURL: baseURL, Token: token, HTTPClient: &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect denied") }}}, nil
+}
+
+// PullRequest is the subset of Gitea's own pull request response this
+// project reads back -- enough to report a real, clickable result,
+// never a claim the PR was merged or will be (that is for a human, or a
+// separate real merge call, to decide).
+type PullRequest struct {
+	Number int    `json:"number"`
+	URL    string `json:"html_url"`
+	State  string `json:"state"`
+}
+
+// OpenPullRequest opens a real pull request from head into base in
+// owner/repo, titled title with body as its description. Both head and
+// base are branch names already pushed to this same repo (Gitea's own
+// "create pull request" API does not itself push anything).
+func (c *Client) OpenPullRequest(ctx context.Context, owner, repo, head, base, title, body string) (PullRequest, error) {
+	if owner == "" || repo == "" || head == "" || base == "" || title == "" {
+		return PullRequest{}, errors.New("gitea: owner, repo, head, base and title are all required")
+	}
+	payload, err := json.Marshal(map[string]string{"head": head, "base": base, "title": title, "body": body})
+	if err != nil {
+		return PullRequest{}, err
+	}
+	path := fmt.Sprintf("/api/v1/repos/%s/%s/pulls", url.PathEscape(owner), url.PathEscape(repo))
+	u, err := url.Parse(c.BaseURL)
+	if err != nil {
+		return PullRequest{}, err
+	}
+	u.Path = u.Path + path
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(payload))
+	if err != nil {
+		return PullRequest{}, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "token "+c.Token)
+	client := c.HTTPClient
+	if client == nil {
+		client = &http.Client{Timeout: 15 * time.Second}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return PullRequest{}, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	if err != nil {
+		return PullRequest{}, err
+	}
+	if len(raw) > maxResponseBytes {
+		return PullRequest{}, errors.New("gitea response exceeded size budget")
+	}
+	if resp.StatusCode != http.StatusCreated {
+		return PullRequest{}, fmt.Errorf("gitea pull request creation failed: %s: %s", resp.Status, string(raw))
+	}
+	var pr PullRequest
+	if err := json.Unmarshal(raw, &pr); err != nil {
+		return PullRequest{}, fmt.Errorf("invalid gitea response: %w", err)
+	}
+	return pr, nil
+}

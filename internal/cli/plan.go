@@ -60,7 +60,7 @@ func planCommand(out io.Writer, output *string, collect func(context.Context) (d
 		return renderPlan(out, p, *output)
 	}}
 	validate.Flags().StringVar(&validateFile, "file", "", "Draft plan JSON file")
-	cmd.AddCommand(scale, validate)
+	cmd.AddCommand(scale, validate, gitopsPRCommand(out, output, collect))
 	return cmd
 }
 
