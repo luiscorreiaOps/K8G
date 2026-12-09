@@ -127,3 +127,23 @@ func TestRedirectIsDenied(t *testing.T) {
 		t.Fatal("expected a redirect to be denied")
 	}
 }
+
+func TestQuerySendsCustomHeaders(t *testing.T) {
+	var gotHeader string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHeader = r.Header.Get("X-Scope-OrgID")
+		w.Write([]byte(`{"status":"success","data":{"resultType":"streams","result":[]}}`))
+	}))
+	defer srv.Close()
+	c, err := New(srv.URL, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Headers = map[string]string{"X-Scope-OrgID": "tenant-a"}
+	if _, err := c.Query(context.Background(), `{app="x"}`, 10, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if gotHeader != "tenant-a" {
+		t.Fatalf("expected custom header forwarded, got %q", gotHeader)
+	}
+}

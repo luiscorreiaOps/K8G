@@ -30,6 +30,13 @@ type Client struct {
 	BaseURL    string
 	Token      string
 	HTTPClient *http.Client
+	// Headers are sent on every request after this client is constructed
+	// (set the field directly; New's signature is unchanged), applied
+	// before Token's own Authorization header so an explicit Token always
+	// wins if both are set. Exists for anything beyond the single bearer
+	// token this client already models explicitly. Values here are never
+	// logged or echoed back.
+	Headers map[string]string
 }
 
 // New validates baseURL (http/https, a host, no embedded credentials) and
@@ -60,6 +67,9 @@ func (c *Client) get(ctx context.Context, path string, query url.Values) ([]byte
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return nil, err
+	}
+	for k, v := range c.Headers {
+		req.Header.Set(k, v)
 	}
 	if c.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Token)

@@ -113,3 +113,28 @@ func TestDashboardLinkJoinsBaseURLAndPathCorrectly(t *testing.T) {
 		}
 	}
 }
+
+func TestSearchDashboardsSendsCustomHeadersAndTokenTakesPrecedence(t *testing.T) {
+	var gotCustom, gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotCustom = r.Header.Get("X-Extra-Header")
+		gotAuth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer srv.Close()
+	c, err := New(srv.URL, "sa-token", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Headers = map[string]string{"X-Extra-Header": "value", "Authorization": "Bearer should-be-overridden"}
+	if _, err := c.SearchDashboards(context.Background(), "", 10); err != nil {
+		t.Fatal(err)
+	}
+	if gotCustom != "value" {
+		t.Fatalf("expected custom header forwarded, got %q", gotCustom)
+	}
+	if gotAuth != "Bearer sa-token" {
+		t.Fatalf("expected Token to take precedence over a conflicting custom header, got %q", gotAuth)
+	}
+}

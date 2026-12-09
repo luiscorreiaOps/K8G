@@ -31,6 +31,14 @@ const maxResponseBytes = 16 << 20
 type Client struct {
 	BaseURL    string
 	HTTPClient *http.Client
+	// Headers are sent on every request after this client is constructed
+	// (set the field directly; New's signature is unchanged). Exists for
+	// multi-tenant backends that are otherwise wire-compatible with plain
+	// Prometheus but require their own scoping header -- confirmed live
+	// this session against Grafana Mimir, which rejects/misscopes a
+	// request with no "X-Scope-OrgID" the same way a real deployment
+	// would. Values here are never logged or echoed back.
+	Headers map[string]string
 }
 
 // New validates baseURL (http/https, a host, no embedded credentials) and
@@ -162,6 +170,9 @@ func (c *Client) do(ctx context.Context, path string, query url.Values) (Result,
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return Result{}, err
+	}
+	for k, v := range c.Headers {
+		req.Header.Set(k, v)
 	}
 	client := c.HTTPClient
 	if client == nil {

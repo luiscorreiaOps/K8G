@@ -29,6 +29,14 @@ const maxResponseBytes = 64 << 20
 type Client struct {
 	BaseURL    string
 	HTTPClient *http.Client
+	// Headers are sent on every request after this client is constructed
+	// (set the field directly; New's signature is unchanged). Exists for
+	// multi-tenant backends that are otherwise wire-compatible with plain
+	// Loki but require their own scoping header (e.g. Grafana Loki's own
+	// multi-tenant mode also expects "X-Scope-OrgID", the same convention
+	// confirmed live against Mimir this session). Values here are never
+	// logged or echoed back.
+	Headers map[string]string
 }
 
 func New(baseURL string, timeout time.Duration) (*Client, error) {
@@ -179,6 +187,9 @@ func (c *Client) do(ctx context.Context, path string, query url.Values) (Result,
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return Result{}, err
+	}
+	for k, v := range c.Headers {
+		req.Header.Set(k, v)
 	}
 	client := c.HTTPClient
 	if client == nil {

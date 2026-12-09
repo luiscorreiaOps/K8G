@@ -138,3 +138,24 @@ func TestTraceByIDRejectsEmptyTrace(t *testing.T) {
 		t.Fatal("expected a trace with no spans to be treated as not found")
 	}
 }
+
+func TestSearchSendsCustomHeaders(t *testing.T) {
+	var gotHeader string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHeader = r.Header.Get("X-Scope-OrgID")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"traces":[]}`))
+	}))
+	defer srv.Close()
+	c, err := New(srv.URL, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Headers = map[string]string{"X-Scope-OrgID": "tenant-a"}
+	if _, err := c.Search(context.Background(), "{}", time.Time{}, time.Time{}, 10); err != nil {
+		t.Fatal(err)
+	}
+	if gotHeader != "tenant-a" {
+		t.Fatalf("expected custom header forwarded, got %q", gotHeader)
+	}
+}

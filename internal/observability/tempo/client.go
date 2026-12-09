@@ -31,6 +31,13 @@ const maxResponseBytes = 32 << 20
 type Client struct {
 	BaseURL    string
 	HTTPClient *http.Client
+	// Headers are sent on every request after this client is constructed
+	// (set the field directly; New's signature is unchanged). Exists for
+	// multi-tenant/authenticated Tempo deployments that need their own
+	// scoping or auth header -- same convention this session confirmed
+	// live for Grafana Mimir ("X-Scope-OrgID"). Values here are never
+	// logged or echoed back.
+	Headers map[string]string
 }
 
 // New validates baseURL (http/https, a host, no embedded credentials) and
@@ -58,6 +65,9 @@ func (c *Client) get(ctx context.Context, path string, query url.Values) ([]byte
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return nil, err
+	}
+	for k, v := range c.Headers {
+		req.Header.Set(k, v)
 	}
 	client := c.HTTPClient
 	if client == nil {

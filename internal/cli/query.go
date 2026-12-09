@@ -2,7 +2,9 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/observability/grafana"
@@ -12,6 +14,31 @@ import (
 	"github.com/spf13/cobra"
 	"sigs.k8s.io/yaml"
 )
+
+// parseHeaders turns repeated "Key: Value" or "Key=Value" --header flags
+// into a map, for backends that are otherwise wire-compatible with
+// Prometheus/Loki/Tempo/Grafana but require their own scoping or auth
+// header -- e.g. Grafana Mimir/Loki's own multi-tenant "X-Scope-OrgID",
+// confirmed live this session to be otherwise unreachable from this CLI.
+func parseHeaders(raw []string) (map[string]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	headers := make(map[string]string, len(raw))
+	for _, h := range raw {
+		sep := strings.IndexAny(h, ":=")
+		if sep <= 0 {
+			return nil, errors.New("invalid --header " + h + ": expected \"Key: Value\" or \"Key=Value\"")
+		}
+		key := strings.TrimSpace(h[:sep])
+		value := strings.TrimSpace(h[sep+1:])
+		if key == "" {
+			return nil, errors.New("invalid --header " + h + ": empty key")
+		}
+		headers[key] = value
+	}
+	return headers, nil
+}
 
 func renderQueryResult(out io.Writer, output *string, result any) error {
 	if *output == "yaml" {
@@ -41,12 +68,16 @@ func queryCommand(out io.Writer, output *string) *cobra.Command {
 	var url, query, startStr, endStr string
 	var step time.Duration
 	var isRange bool
+	var headerFlags []string
 	promCmd := &cobra.Command{Use: "prometheus", Short: "Run a PromQL instant or range query", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if url == "" || query == "" {
 			return fail(2, "query prometheus requires --url and --query")
 		}
 		client, err := prometheus.New(url, 15*time.Second)
 		if err != nil {
+			return fail(2, err.Error())
+		}
+		if client.Headers, err = parseHeaders(headerFlags); err != nil {
 			return fail(2, err.Error())
 		}
 		var result prometheus.Result
@@ -90,16 +121,21 @@ func queryCommand(out io.Writer, output *string) *cobra.Command {
 	promCmd.Flags().StringVar(&startStr, "start", "", "RFC3339 timestamp: query time for an instant query, or range start for --range")
 	promCmd.Flags().StringVar(&endStr, "end", "", "RFC3339 timestamp: range end (--range only)")
 	promCmd.Flags().DurationVar(&step, "step", time.Minute, "Range query step (--range only)")
+	promCmd.Flags().StringArrayVar(&headerFlags, "header", nil, "Extra request header \"Key: Value\" (repeatable) -- e.g. a multi-tenant backend's X-Scope-OrgID")
 	var lokiURL, lokiQuery, lokiStartStr, lokiEndStr string
 	var lokiStep time.Duration
 	var lokiRange bool
 	var lokiLimit int
+	var lokiHeaderFlags []string
 	lokiCmd := &cobra.Command{Use: "loki", Short: "Run a LogQL instant or range query", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if lokiURL == "" || lokiQuery == "" {
 			return fail(2, "query loki requires --url and --query")
 		}
 		client, err := loki.New(lokiURL, 15*time.Second)
 		if err != nil {
+			return fail(2, err.Error())
+		}
+		if client.Headers, err = parseHeaders(lokiHeaderFlags); err != nil {
 			return fail(2, err.Error())
 		}
 		var result loki.Result
@@ -141,8 +177,10 @@ func queryCommand(out io.Writer, output *string) *cobra.Command {
 	lokiCmd.Flags().StringVar(&lokiEndStr, "end", "", "RFC3339 timestamp: range end (--range only)")
 	lokiCmd.Flags().DurationVar(&lokiStep, "step", 0, "Range step, for LogQL metric queries only (--range only)")
 	lokiCmd.Flags().IntVar(&lokiLimit, "limit", 100, "Maximum log entries/series to return")
+	lokiCmd.Flags().StringArrayVar(&lokiHeaderFlags, "header", nil, "Extra request header \"Key: Value\" (repeatable) -- e.g. a multi-tenant backend's X-Scope-OrgID")
 	var grafanaURL, grafanaToken, dashboardQuery string
 	var dashboardLimit int
+	var grafanaHeaderFlags []string
 	grafanaCmd := &cobra.Command{Use: "grafana", Short: "Read-only queries against an existing Grafana server (alert rule state, dashboard search)"}
 	alertRulesCmd := &cobra.Command{Use: "alert-rules", Short: "List every Grafana-managed alert rule's current evaluation state", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if grafanaURL == "" {
@@ -150,6 +188,9 @@ func queryCommand(out io.Writer, output *string) *cobra.Command {
 		}
 		client, err := grafana.New(grafanaURL, grafanaToken, 15*time.Second)
 		if err != nil {
+			return fail(2, err.Error())
+		}
+		if client.Headers, err = parseHeaders(grafanaHeaderFlags); err != nil {
 			return fail(2, err.Error())
 		}
 		rules, err := client.ListAlertRules(cmd.Context())
@@ -160,12 +201,16 @@ func queryCommand(out io.Writer, output *string) *cobra.Command {
 	}}
 	alertRulesCmd.Flags().StringVar(&grafanaURL, "url", "", "Grafana base URL, e.g. http://grafana.monitoring.svc:3000")
 	alertRulesCmd.Flags().StringVar(&grafanaToken, "token", "", "Grafana service account token or API key (most deployments require one even for read-only access)")
+	alertRulesCmd.Flags().StringArrayVar(&grafanaHeaderFlags, "header", nil, "Extra request header \"Key: Value\" (repeatable)")
 	dashboardsCmd := &cobra.Command{Use: "dashboards", Short: "Search Grafana dashboards (same search Grafana's own UI uses)", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if grafanaURL == "" {
 			return fail(2, "query grafana requires --url")
 		}
 		client, err := grafana.New(grafanaURL, grafanaToken, 15*time.Second)
 		if err != nil {
+			return fail(2, err.Error())
+		}
+		if client.Headers, err = parseHeaders(grafanaHeaderFlags); err != nil {
 			return fail(2, err.Error())
 		}
 		hits, err := client.SearchDashboards(cmd.Context(), dashboardQuery, dashboardLimit)
@@ -189,9 +234,11 @@ func queryCommand(out io.Writer, output *string) *cobra.Command {
 	dashboardsCmd.Flags().StringVar(&grafanaToken, "token", "", "Grafana service account token or API key")
 	dashboardsCmd.Flags().StringVar(&dashboardQuery, "query", "", "Dashboard title/tag search text; empty lists Grafana's own default ordering")
 	dashboardsCmd.Flags().IntVar(&dashboardLimit, "limit", 20, "Maximum dashboards to return (capped at 100)")
+	dashboardsCmd.Flags().StringArrayVar(&grafanaHeaderFlags, "header", nil, "Extra request header \"Key: Value\" (repeatable)")
 	grafanaCmd.AddCommand(alertRulesCmd, dashboardsCmd)
 	var tempoURL, traceQL, tempoStartStr, tempoEndStr, traceID string
 	var tempoLimit int
+	var tempoHeaderFlags []string
 	tempoCmd := &cobra.Command{Use: "tempo", Short: "Read-only queries against an existing Grafana Tempo server (trace search, trace by ID)"}
 	searchCmd := &cobra.Command{Use: "search", Short: "Run a TraceQL search (e.g. '{}' for everything, '{resource.service.name=\"x\"}' scoped)", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if tempoURL == "" {
@@ -199,6 +246,9 @@ func queryCommand(out io.Writer, output *string) *cobra.Command {
 		}
 		client, err := tempo.New(tempoURL, 15*time.Second)
 		if err != nil {
+			return fail(2, err.Error())
+		}
+		if client.Headers, err = parseHeaders(tempoHeaderFlags); err != nil {
 			return fail(2, err.Error())
 		}
 		var start, end time.Time
@@ -223,12 +273,16 @@ func queryCommand(out io.Writer, output *string) *cobra.Command {
 	searchCmd.Flags().StringVar(&tempoStartStr, "start", "", "RFC3339 timestamp: search window start (omit for Tempo's own default lookback)")
 	searchCmd.Flags().StringVar(&tempoEndStr, "end", "", "RFC3339 timestamp: search window end")
 	searchCmd.Flags().IntVar(&tempoLimit, "limit", 20, "Maximum traces to return (capped at 200)")
+	searchCmd.Flags().StringArrayVar(&tempoHeaderFlags, "header", nil, "Extra request header \"Key: Value\" (repeatable)")
 	traceCmd := &cobra.Command{Use: "trace", Short: "Fetch one full trace by ID", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if tempoURL == "" || traceID == "" {
 			return fail(2, "query tempo trace requires --url and --id")
 		}
 		client, err := tempo.New(tempoURL, 15*time.Second)
 		if err != nil {
+			return fail(2, err.Error())
+		}
+		if client.Headers, err = parseHeaders(tempoHeaderFlags); err != nil {
 			return fail(2, err.Error())
 		}
 		result, err := client.TraceByID(cmd.Context(), traceID)
@@ -239,6 +293,7 @@ func queryCommand(out io.Writer, output *string) *cobra.Command {
 	}}
 	traceCmd.Flags().StringVar(&tempoURL, "url", "", "Tempo base URL, e.g. http://tempo.tracing.svc:3200")
 	traceCmd.Flags().StringVar(&traceID, "id", "", "Trace ID (hex, as returned by 'search')")
+	traceCmd.Flags().StringArrayVar(&tempoHeaderFlags, "header", nil, "Extra request header \"Key: Value\" (repeatable)")
 	tempoCmd.AddCommand(searchCmd, traceCmd)
 	root.AddCommand(promCmd, lokiCmd, grafanaCmd, tempoCmd)
 	return root
