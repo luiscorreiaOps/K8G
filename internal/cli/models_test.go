@@ -1,0 +1,53 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func TestModelsListDescribesTheOneProvider(t *testing.T) {
+	var out, errOut bytes.Buffer
+	code := Execute(context.Background(), []string{"models", "list"}, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("expected exit 0, got %d: %s", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), "loopback-only") {
+		t.Fatalf("expected the output to describe the loopback-only scope, got %q", out.String())
+	}
+}
+
+func TestModelsTestRequiresEndpointAndModel(t *testing.T) {
+	var out, errOut bytes.Buffer
+	code := Execute(context.Background(), []string{"models", "test"}, &out, &errOut)
+	if code != 2 {
+		t.Fatalf("expected exit 2, got %d: %s", code, errOut.String())
+	}
+}
+
+func TestModelsTestSucceedsAgainstARealLocalEndpoint(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []map[string]any{{"message": map[string]string{"content": "A"}}}})
+	}))
+	defer srv.Close()
+	var out, errOut bytes.Buffer
+	code := Execute(context.Background(), []string{"models", "test", "--model-endpoint", srv.URL, "--model", "test-model"}, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("expected exit 0, got %d: out=%s err=%s", code, out.String(), errOut.String())
+	}
+	if !strings.Contains(out.String(), "OK") {
+		t.Fatalf("expected OK in output, got %q", out.String())
+	}
+}
+
+func TestModelsTestFailsAgainstAnUnreachableEndpoint(t *testing.T) {
+	var out, errOut bytes.Buffer
+	code := Execute(context.Background(), []string{"models", "test", "--model-endpoint", "http://127.0.0.1:1", "--model", "x"}, &out, &errOut)
+	if code != 1 {
+		t.Fatalf("expected exit 1, got %d: %s", code, errOut.String())
+	}
+}

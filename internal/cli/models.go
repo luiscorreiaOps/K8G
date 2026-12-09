@@ -1,0 +1,53 @@
+package cli
+
+import (
+	"fmt"
+	"io"
+	"text/tabwriter"
+	"time"
+
+	"github.com/luiscorreiaOps/K8G/internal/llm/local"
+	"github.com/spf13/cobra"
+)
+
+// modelsCommand is FALTA.md section 14's "models list/test". Today there is
+// exactly one provider type wired into this project: local.Advisor, a
+// loopback-only OpenAI-compatible chat/completions client -- the same wire
+// format Ollama, llama.cpp's server, LM Studio and vLLM all already speak,
+// so one adapter already covers all four without duplicating per-backend
+// code (FALTA.md section 2's "ampliar adapter local existente sem duplicar
+// implementações de endpoints compatíveis" is thereby already satisfied by
+// the existing --model-endpoint/--model flags accepting any loopback
+// origin + model name; see ROADMAP.md for why remote providers were not
+// added here). "list" is intentionally a static description of that one
+// provider's capability profile, not a live probe -- "test" is the live
+// probe.
+func modelsCommand(out io.Writer) *cobra.Command {
+	root := &cobra.Command{Use: "models", Short: "List and test the configured local model endpoint"}
+	list := &cobra.Command{Use: "list", Short: "Describe the one supported provider type and its capabilities (no network call)", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		w := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
+		fmt.Fprintln(w, "PROVIDER\tWIRE FORMAT\tSCOPE\tCAPABILITIES")
+		fmt.Fprintln(w, "local\tOpenAI-compatible /v1/chat/completions\tloopback-only (127.0.0.1)\ttext A/B choice only; no tool calling, no streaming, no JSON mode")
+		fmt.Fprintln(w, "\t\t\tCompatible local servers: Ollama, llama.cpp server, LM Studio, vLLM (any server speaking this same wire format)")
+		return w.Flush()
+	}}
+	var endpoint, model string
+	var timeout time.Duration
+	test := &cobra.Command{Use: "test", Short: "Send one real A/B choice request to --model-endpoint and report success/failure", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		if endpoint == "" || model == "" {
+			return fail(2, "models test requires --model-endpoint and --model")
+		}
+		advisor := local.Advisor{Endpoint: endpoint, Model: model, Timeout: timeout}
+		choice, err := advisor.Choose(cmd.Context(), "Connectivity test: this is not a real investigation decision. Reply with either letter.")
+		if err != nil {
+			return fail(1, "model endpoint test failed: "+err.Error())
+		}
+		_, err = fmt.Fprintf(out, "OK: endpoint responded with a valid choice (%s)\n", choice)
+		return err
+	}}
+	test.Flags().StringVar(&endpoint, "model-endpoint", "", "Explicit loopback model origin, e.g. http://127.0.0.1:8088 (same flag as 'k8g investigate')")
+	test.Flags().StringVar(&model, "model", "", "Model identifier served by the local endpoint")
+	test.Flags().DurationVar(&timeout, "timeout", 15*time.Second, "Request timeout (capped at 30s by local.Advisor regardless of this value)")
+	root.AddCommand(list, test)
+	return root
+}
