@@ -48,7 +48,7 @@ k8g topology -n demo -o json
 
 ### Use a local LLM
 
-With a compatible local model server running:
+With a compatible Local/On-premises  model server running:
 
 ```bash
 k8g investigate deployment/checkout -n demo \
@@ -109,7 +109,7 @@ K8G is under development. Its diagnostic CLI and bounded monitoring.
 
 - Validated platform: Linux amd64, Go 1.26 and Kubernetes 1.37.0.
 - Native AWS, Azure, GCP and OCI API integrations and a continuously reconciling operator are planned.
-- Service mesh and cloud compatibility beyond kind has been reviewed but not live-validated.
+- Service mesh and cloud compatibility.
 - General-purpose production remediation, persistent incident memory and advanced adaptive reasoning remain in development.
 - Slack and Teams delivery has been tested against local HTTP endpoints, and A2A against its wire protocol; live third-party interoperability remains to be validated.
 
@@ -120,7 +120,6 @@ Diagnostic commands and agent-facing interfaces are read-only. The current execu
 - [Architecture](docs/architecture.md)
 - [Helm deployment](charts/k8g/README.md)
 - [REST API contract](docs/openapi.json)
-- [Apache License 2.0](LICENSE)
 
 ## Development
 
@@ -133,7 +132,7 @@ See the roadmap for local cluster setup, resilience tests, model evaluation and 
 
 ## License
 
-[Apache 2.0](LICENSE) · maintained by [Luis Correia](https://github.com/luiscorreiaOps).
+[Apache 2.0](LICENSE) · maintained by [K8G](https://github.com/luiscorreiaOps).
 See [NOTICE](NOTICE) for attribution.
 
 ---
