@@ -18,6 +18,13 @@ type Store struct {
 	root      *os.Root
 	path      string
 	remaining int64
+	// key, if set, is this Store's own Evidence Vault AES-256 key (see
+	// vault.go/NewVaultKey) -- every Save call then writes an
+	// AES-GCM-sealed "snapshot-<nonce>.json.enc" file instead of plain
+	// JSON, and OpenVault (with the same key) is required to read it
+	// back. nil preserves this package's original plain-JSON behavior
+	// exactly.
+	key []byte
 }
 
 func New(path string, maxBytes int64) (*Store, error) {
@@ -41,6 +48,25 @@ func New(path string, maxBytes int64) (*Store, error) {
 		return nil, errors.New("store directory identity or private permissions invalid")
 	}
 	return &Store{root: root, path: path, remaining: maxBytes}, nil
+}
+
+// NewEncrypted is New plus Evidence Vault encryption: keyPath must
+// already exist (see NewVaultKey) -- this function never silently
+// generates one, so a caller always knows exactly which file protects a
+// given run's evidence. Every Save call from the returned *Store writes
+// an AES-256-GCM-sealed file; only OpenVault with this same key can read
+// it back.
+func NewEncrypted(path string, maxBytes int64, keyPath string) (*Store, error) {
+	key, err := LoadVaultKey(keyPath)
+	if err != nil {
+		return nil, err
+	}
+	s, err := New(path, maxBytes)
+	if err != nil {
+		return nil, err
+	}
+	s.key = key
+	return s, nil
 }
 func (s *Store) Close() error { return s.root.Close() }
 
@@ -74,7 +100,15 @@ func (s *Store) Save(b domain.Bundle) (string, error) {
 		return "", err
 	}
 	stem := "snapshot-" + hex.EncodeToString(nonce)
-	pending, final := "."+stem+".pending", stem+".json"
+	final := stem + ".json"
+	if s.key != nil {
+		sealed, err := seal(s.key, raw)
+		if err != nil {
+			return "", err
+		}
+		raw, final = sealed, stem+".json.enc"
+	}
+	pending := "." + stem + ".pending"
 	f, err := s.root.OpenFile(pending, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return "", err

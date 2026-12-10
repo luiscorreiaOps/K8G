@@ -25,7 +25,7 @@ import (
 func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComplete *bool, failOn *string, allNamespaces *bool, collect func(context.Context) (domain.Bundle, error), connect func() (dynamic.Interface, error)) *cobra.Command {
 	var count int
 	var interval time.Duration
-	var storeDir string
+	var storeDir, storeKeyFile string
 	var storeBytes int64
 	var webhookURL, webhookSecretFile, slackWebhookURL, teamsWebhookURL string
 	var anomalyExcludeFlags []string
@@ -87,13 +87,17 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 		var archive *store.Store
 		if storeDir != "" {
 			var err error
-			archive, err = store.New(storeDir, storeBytes)
+			if storeKeyFile != "" {
+				archive, err = store.NewEncrypted(storeDir, storeBytes, storeKeyFile)
+			} else {
+				archive, err = store.New(storeDir, storeBytes)
+			}
 			if err != nil {
 				return fail(1, "cannot create private run directory: "+err.Error())
 			}
 			defer archive.Close()
-		} else if cmd.Flags().Changed("store-max-bytes") {
-			return fail(2, "store-max-bytes requires store-dir")
+		} else if cmd.Flags().Changed("store-max-bytes") || storeKeyFile != "" {
+			return fail(2, "store-max-bytes/store-key-file require store-dir")
 		}
 		saved := ""
 		collectAndSave := func(ctx context.Context) (domain.Bundle, error) {
@@ -185,6 +189,7 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 	cmd.Flags().DurationVar(&interval, "interval", 5*time.Second, "Delay between snapshots (1s..5m); timeout bounds the entire run")
 	cmd.Flags().StringVar(&storeDir, "store-dir", "", "Create a NEW private directory for replay bundles (optional)")
 	cmd.Flags().Int64Var(&storeBytes, "store-max-bytes", 64<<20, "Run storage byte budget (1 MiB..1 GiB); never deletes old data")
+	cmd.Flags().StringVar(&storeKeyFile, "store-key-file", "", "Evidence Vault: an existing AES-256 key file (see 'k8g store new-key') -- every saved bundle is AES-GCM-sealed and requires this same key to read back ('k8g replay --decrypt-key-file')")
 	cmd.Flags().StringVar(&webhookURL, "notify-webhook", "", "Optional HTTPS/HTTP URL to POST one signed JSON notification per new incident")
 	cmd.Flags().StringVar(&webhookSecretFile, "notify-webhook-secret-file", "", "Optional file whose trimmed contents HMAC-sign notification bodies (X-K8G-Signature)")
 	cmd.Flags().StringVar(&slackWebhookURL, "notify-slack-webhook", "", "Optional Slack incoming webhook URL; delivers one formatted message per new incident/guardian signal (no X-K8G-Signature -- Slack's webhook URL carries its own secret)")

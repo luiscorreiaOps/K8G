@@ -24,6 +24,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/observability/prometheus"
 	"github.com/luiscorreiaOps/K8G/internal/observability/tempo"
 	"github.com/luiscorreiaOps/K8G/internal/planner"
+	"github.com/luiscorreiaOps/K8G/internal/store"
 	"github.com/luiscorreiaOps/K8G/internal/telemetry"
 	"github.com/spf13/cobra"
 	"go.opentelemetry.io/otel/metric"
@@ -68,6 +69,7 @@ func Execute(ctx context.Context, args []string, out, errOut io.Writer) int {
 func New(out, errOut io.Writer) *cobra.Command {
 	cfg := config.Default()
 	var path, kubeconfig, output, file, export, failOn, modelEndpoint, model, otelEndpoint, prometheusEndpoint string
+	var decryptKeyFile string
 	var all, allowExec, requireComplete, inCluster, certManager, policyReports, adaptive bool
 	var maxSteps int
 	var prometheusThreshold float64
@@ -220,6 +222,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 	root.AddCommand(guardianWebhookCommand(out, errOut))
 	root.AddCommand(integrationsCommand(out, errOut))
 	root.AddCommand(modelsCommand(out))
+	root.AddCommand(storeCommand(out))
 	root.AddCommand(queryCommand(out, &output))
 	run := func(cmd *cobra.Command, args []string) (err error) {
 		if otelEndpoint != "" {
@@ -252,7 +255,15 @@ func New(out, errOut io.Writer) *cobra.Command {
 			if file == "" {
 				return fail(2, "replay requires --file")
 			}
-			b, err = evidence.Load(file)
+			if decryptKeyFile != "" {
+				key, kerr := store.LoadVaultKey(decryptKeyFile)
+				if kerr != nil {
+					return fail(2, "cannot load vault key: "+kerr.Error())
+				}
+				b, err = store.OpenVault(file, key)
+			} else {
+				b, err = evidence.Load(file)
+			}
 			if err != nil {
 				return fail(1, "cannot read evidence bundle: "+err.Error())
 			}
@@ -503,6 +514,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 			cmd.Flags().IntVar(&maxSteps, "max-steps", 1, "Snapshot query budget (1 or 2); at most one model call")
 			cmd.Flags().BoolVar(&refreshTarget, "refresh-target", false, "Perform one additional named GET; preserve baseline and verify resource UID")
 			cmd.Flags().StringVar(&file, "file", "", "Offline evidence bundle instead of API collection")
+			cmd.Flags().StringVar(&decryptKeyFile, "decrypt-key-file", "", "Evidence Vault AES-256 key file -- required when --file is an encrypted *.json.enc bundle")
 			cmd.Flags().StringVar(&modelEndpoint, "model-endpoint", "", "Explicit loopback model origin, e.g. http://127.0.0.1:8088")
 			cmd.Flags().StringVar(&model, "model", "", "Model identifier served by the local endpoint")
 			cmd.Flags().BoolVar(&adaptive, "adaptive", false, "Re-rank hypotheses by confidence after each step and stop before spending the full --max-steps budget once the leading one is confident enough")
@@ -524,6 +536,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 		}
 		if name == "replay" || name == "incidents" {
 			cmd.Flags().StringVar(&file, "file", "", "Evidence bundle to replay")
+			cmd.Flags().StringVar(&decryptKeyFile, "decrypt-key-file", "", "Evidence Vault AES-256 key file (see 'k8g store new-key'/'k8g watch --store-key-file') -- required when --file is an encrypted *.json.enc bundle")
 		} else {
 			cmd.Flags().StringVar(&export, "export", "", "Export minimized evidence to a new 0600 file")
 		}
