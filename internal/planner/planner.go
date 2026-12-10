@@ -18,10 +18,6 @@ type Advisor interface {
 type Step = domain.InvestigationStep
 type Result = domain.Investigation
 
-// informationGain estimates how much evidence probeID would actually
-// surface for the current targets, without running it -- a cheap local
-// count over already-collected evidence, used only by RunAdaptive to
-// reorder its (always exactly two, today) candidate probes.
 // attachGraphAndBlastRadius derives HypothesisEdges from result.Hypotheses
 // (evaluator.BuildGraph) and BlastRadius for the investigation's own
 // target (r.Findings[0], the same resource the runbook/advisor prompt
@@ -36,19 +32,31 @@ func attachGraphAndBlastRadius(result Result, b domain.Bundle, r domain.Report) 
 }
 
 // informationGain estimates how much evidence probeID would actually
-// surface for the current targets, without running it -- a cheap local
-// count over already-collected evidence, used only by RunAdaptive to
-// reorder its (always exactly two, today) candidate probes.
-func informationGain(b domain.Bundle, targets map[string]bool, probeID string) int {
+// surface, without running it -- a cheap local count over already-
+// collected evidence, used only by RunAdaptive to select and order its
+// candidate probes: Events counts evidence REGARDING one of targets;
+// Topology counts non-Event evidence about one of neighbors (resources
+// topologically adjacent to the investigation's own target -- see
+// internal/graph.Neighbors -- deliberately a DIFFERENT set from targets,
+// so Topology never just re-counts what Status already would); every
+// other probe (Status) counts non-Event evidence about one of targets.
+func informationGain(b domain.Bundle, targets, neighbors map[string]bool, probeID string) int {
 	count := 0
 	for _, e := range b.Evidence {
 		o := e.Observation
-		if probeID == runbook.Events {
+		switch probeID {
+		case runbook.Events:
 			if o.Regarding != nil && targets[o.Regarding.Key()] {
 				count++
 			}
-		} else if targets[o.Ref.Key()] && o.Ref.Kind != "Event" {
-			count++
+		case runbook.Topology:
+			if neighbors[o.Ref.Key()] && o.Ref.Kind != "Event" {
+				count++
+			}
+		default:
+			if targets[o.Ref.Key()] && o.Ref.Kind != "Event" {
+				count++
+			}
 		}
 	}
 	return count
@@ -85,8 +93,9 @@ func RunBounded(ctx context.Context, b domain.Bundle, r domain.Report, advisor A
 // stops without spending the remaining step budget once the single
 // leading hypothesis is this confident (see evaluator.confidence) -- a
 // real, if modest, "replan on new evidence" loop, scoped to this
-// package's existing two fixed candidate probes rather than an open-ended
-// probe search. Deliberately the exact same bar evaluator.Rank itself
+// package's compiled candidate probes (Events/Status, plus Topology --
+// see runbook.Topology) rather than an open-ended probe search.
+// Deliberately the exact same bar evaluator.Rank itself
 // uses to classify a Hypothesis as RoleProbableCause, so this package
 // never stops early on a hypothesis Rank would not also call probable.
 const adaptiveConfidenceStopThreshold = evaluator.ProbableCauseThreshold
@@ -203,6 +212,7 @@ func run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor,
 	result := Result{Mode: "off", Selection: "A", DecisionSource: "deterministic", Steps: []Step{}, StopReason: "snapshot-query-budget-exhausted"}
 	a := Step{ID: "inspect-related-events", ReadOnly: true, Question: "Inspect observed events related to affected resource UIDs.", EvidenceRefs: []string{}, Status: "no-matching-evidence"}
 	c := Step{ID: "inspect-workload-status", ReadOnly: true, Question: "Inspect current workload and container states.", EvidenceRefs: []string{}, Status: "no-matching-evidence"}
+	t := Step{ID: runbook.Topology, ReadOnly: true, Question: "Inspect topologically related resources (owning controller, scheduling node, selecting services).", EvidenceRefs: []string{}, Status: "no-matching-evidence"}
 	if len(r.Findings) == 0 {
 		result.StopReason = "no-findings-in-available-evidence"
 		return result
@@ -278,12 +288,19 @@ func run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor,
 	if result.Selection == "B" {
 		candidates = []Step{c, a}
 	}
+	var neighbors map[string]bool
 	if adaptive {
+		// A genuine THIRD candidate, never one of a trigger's own
+		// Procedure.Steps (see runbook.Topology's own doc comment) --
+		// RunAdaptive alone explores it, so RunBounded/Run's existing,
+		// fixed two-candidate behavior is completely unaffected.
+		neighbors = graph.Neighbors(r.Topology, r.Findings[0].Resource.Key())
+		candidates = append(candidates, t)
 		// Probe selection by (estimated) information gain: reorder the
-		// runbook/model-chosen candidate order by how much NEW evidence
-		// each probe would actually surface, computed from the evidence
+		// runbook/model-chosen candidates by how much NEW evidence each
+		// probe would actually surface, computed from the evidence
 		// already collected (no extra cluster calls). Cost and risk are
-		// identical for both of this package's only two probes (both a
+		// identical for all of this package's candidate probes (all a
 		// fixed-cost, read-only local scan), so information gain is the
 		// only real differentiator available today; novelty/relevance are
 		// implicit in the count itself (a probe that would surface
@@ -296,7 +313,7 @@ func run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor,
 		}
 		scored := make([]scoredStep, len(candidates))
 		for i, s := range candidates {
-			scored[i] = scoredStep{step: s, gain: informationGain(b, targets, s.ID)}
+			scored[i] = scoredStep{step: s, gain: informationGain(b, targets, neighbors, s.ID)}
 		}
 		sort.SliceStable(scored, func(i, j int) bool { return scored[i].gain > scored[j].gain })
 		for i, s := range scored {
@@ -316,12 +333,19 @@ func run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor,
 				return result
 			}
 			o := e.Observation
-			if selected.ID == runbook.Events {
+			switch selected.ID {
+			case runbook.Events:
 				if o.Regarding != nil && targets[o.Regarding.Key()] {
 					refs[e.ID] = true
 				}
-			} else if targets[o.Ref.Key()] && o.Ref.Kind != "Event" {
-				refs[e.ID] = true
+			case runbook.Topology:
+				if neighbors[o.Ref.Key()] && o.Ref.Kind != "Event" {
+					refs[e.ID] = true
+				}
+			default:
+				if targets[o.Ref.Key()] && o.Ref.Kind != "Event" {
+					refs[e.ID] = true
+				}
 			}
 		}
 		for ref := range refs {

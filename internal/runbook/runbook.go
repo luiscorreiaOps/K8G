@@ -16,6 +16,19 @@ import (
 const Events = "inspect-related-events"
 const Status = "inspect-workload-status"
 
+// Topology is a third compiled operation, distinct from Events/Status:
+// evidence for resources topologically NEIGHBORING the investigation's
+// own target (its owning controller, the Node it is scheduled on, a
+// Service selecting it -- see internal/graph.Neighbors), never the
+// target's own evidence (Status) or Event evidence about it (Events).
+// No builtin Procedure declares it as one of its own two Steps (every
+// Procedure's Steps stay exactly {Events,Status} in either order, the
+// trigger's own PREFERRED pair) -- planner.RunAdaptive alone adds it as
+// a genuine THIRD candidate alongside a trigger's own two, so its
+// information-gain-based selection explores a real, wider candidate set
+// instead of only ever reordering the same fixed pair.
+const Topology = "inspect-related-topology"
+
 // PreconditionNoRelatedEvents is the one fixed, compiled-in precondition
 // a Procedure may declare today: "select this variant only when the
 // investigation's own target has NO related Event evidence already

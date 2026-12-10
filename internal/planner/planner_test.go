@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/graph"
+	"github.com/luiscorreiaOps/K8G/internal/runbook"
 	"testing"
 	"time"
 )
@@ -147,6 +149,44 @@ func TestRunAdaptiveReordersProbesByInformationGain(t *testing.T) {
 	if len(adaptive.Steps[0].EvidenceRefs) != 5 {
 		t.Fatalf("expected all 5 matching events to be surfaced, got %+v", adaptive.Steps[0].EvidenceRefs)
 	}
+}
+
+func TestRunAdaptiveExploresTopologyAsAGenuineThirdCandidate(t *testing.T) {
+	pod := domain.ResourceRef{Cluster: "c", Kind: "Pod", Namespace: "ns", Name: "p", UID: "p"}
+	rs := domain.ResourceRef{Cluster: "c", Kind: "ReplicaSet", Namespace: "ns", Name: "rs", UID: "rs"}
+	// The target Pod has no Event evidence and no evidence about itself
+	// beyond the owner reference -- the OWNING ReplicaSet (a topology
+	// neighbor, never in `targets`, never reachable through the Events or
+	// Status probes) has 5 separate evidence entries instead, so Topology
+	// is the only candidate with any real information gain at all.
+	b := domain.Bundle{Cluster: "c", Evidence: append([]domain.Evidence{
+		{ID: "pod", Observation: domain.Observation{Ref: pod, Owners: []domain.ResourceRef{rs}}},
+	}, rsEvidence(rs, 5)...)}
+	r := domain.Report{Findings: []domain.Finding{{Analyzer: "pod.crash-loop", Resource: pod}}, Topology: graph.Build(b)}
+
+	bounded, err := RunBounded(context.Background(), b, r, nil, 1)
+	if err != nil || len(bounded.Steps) != 1 || bounded.Steps[0].ID == runbook.Topology {
+		t.Fatalf("expected RunBounded to never consider Topology at all (RunAdaptive-only), got %+v %v", bounded, err)
+	}
+
+	adaptive, err := RunAdaptive(context.Background(), b, r, nil, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(adaptive.Steps) != 1 || adaptive.Steps[0].ID != runbook.Topology {
+		t.Fatalf("expected RunAdaptive to explore and select the higher-information-gain Topology candidate, got %+v", adaptive.Steps)
+	}
+	if len(adaptive.Steps[0].EvidenceRefs) != 5 {
+		t.Fatalf("expected all 5 neighboring ReplicaSet evidence entries surfaced, got %+v", adaptive.Steps[0].EvidenceRefs)
+	}
+}
+
+func rsEvidence(rs domain.ResourceRef, n int) []domain.Evidence {
+	out := make([]domain.Evidence, n)
+	for i := range out {
+		out[i] = domain.Evidence{ID: domain.Hash([]any{"rs", i}), Observation: domain.Observation{Ref: rs}}
+	}
+	return out
 }
 
 func TestRunAdaptiveFallsBackToApproximateRunbookMatch(t *testing.T) {

@@ -91,3 +91,28 @@ func Related(g domain.Graph, root string) map[string]bool {
 	}
 	return found
 }
+
+// Neighbors returns the resources directly connected to root by ANY edge,
+// in EITHER direction, under any known relation ("owns", "selects",
+// "routes_to", "schedules_on") -- unlike Related (which only walks a
+// fixed set of OUTGOING relations, multiple hops deep, to find
+// descendants for blast-radius purposes), Neighbors is a single-hop,
+// relation-agnostic, bidirectional "what else is directly relevant to
+// this one resource" query: an investigation's own target Pod's owning
+// ReplicaSet/Deployment, the Node it is scheduled on, and any Service
+// selecting it are all one call away, none of them reachable through
+// Related starting at that same Pod (a Pod has no outgoing "owns"/
+// "selects"/"routes_to" edges of its own). root itself is never
+// included in the result.
+func Neighbors(g domain.Graph, root string) map[string]bool {
+	out := map[string]bool{}
+	for _, e := range g.Edges {
+		if e.From == root && e.To != root {
+			out[e.To] = true
+		}
+		if e.To == root && e.From != root {
+			out[e.From] = true
+		}
+	}
+	return out
+}

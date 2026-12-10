@@ -592,7 +592,8 @@
         "id": {
           "enum": [
             "inspect-related-events",
-            "inspect-workload-status"
+            "inspect-workload-status",
+            "inspect-related-topology"
           ]
         },
         "readOnly": {
