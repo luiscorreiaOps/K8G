@@ -67,6 +67,89 @@ func withSyntheticWorkload(t *testing.T, b domain.Bundle, kind, name string, des
 	return b
 }
 
+// withSyntheticWorkloadAndContainers is withSyntheticWorkload plus a
+// real Observation.Containers slice -- used only by the "fix-probe"
+// tests, which need a baseline liveness-probe reading to build and
+// validate against (every other operation ignores Containers entirely).
+func withSyntheticWorkloadAndContainers(t *testing.T, b domain.Bundle, kind, name string, desired int64, containers []domain.Container) domain.Bundle {
+	t.Helper()
+	ref := domain.ResourceRef{Cluster: b.Cluster, APIVersion: "apps/v1", Kind: kind, Namespace: b.Namespace, Name: name, UID: "synthetic-" + name, ResourceVersion: "1"}
+	e := domain.Evidence{SchemaVersion: domain.Version, Source: "kubernetes-api", Collector: "k8g/minimized-v1", ObservedAt: b.CollectedAt, IngestedAt: b.CollectedAt, Redaction: "allowlisted-status; labels/selectors hashed; free-text omitted", Observation: domain.Observation{Ref: ref, Desired: desired, Containers: containers}}
+	e.ID = evidence.Digest(e)
+	b.Evidence = append(b.Evidence, e)
+	b.Coverage = append(b.Coverage, domain.Coverage{Resource: coverageResourceNames[kind], Namespace: b.Namespace, Status: "complete", Pages: 1})
+	return b
+}
+
+func TestBuildProbeFixIncreasesFailureThresholdByABoundedAmount(t *testing.T) {
+	b, now := fixture(t)
+	b = withSyntheticWorkloadAndContainers(t, b, "Deployment", "probe-target", 1, []domain.Container{{Name: "app", LivenessProbeFailureThreshold: 3, LivenessProbePeriodSeconds: 10}})
+	p, err := BuildProbeFix(b, "Deployment", "probe-target", "app", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Operation != "fix-probe" || p.ContainerName != "app" || p.ContainerIndex != 0 || p.BeforeFailureThreshold != 3 || p.AfterFailureThreshold != 5 {
+		t.Fatalf("unexpected plan: %+v", p)
+	}
+	if err := Validate(p, now); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBuildProbeFixRejectsContainerWithNoProbeConfigured(t *testing.T) {
+	b, now := fixture(t)
+	b = withSyntheticWorkloadAndContainers(t, b, "Deployment", "probe-target", 1, []domain.Container{{Name: "app"}})
+	if _, err := BuildProbeFix(b, "Deployment", "probe-target", "app", now); err == nil {
+		t.Fatal("expected a container with no liveness probe to be rejected")
+	}
+}
+
+func TestBuildProbeFixRejectsUnknownContainerName(t *testing.T) {
+	b, now := fixture(t)
+	b = withSyntheticWorkloadAndContainers(t, b, "Deployment", "probe-target", 1, []domain.Container{{Name: "app", LivenessProbeFailureThreshold: 3}})
+	if _, err := BuildProbeFix(b, "Deployment", "probe-target", "sidecar", now); err == nil {
+		t.Fatal("expected an unobserved container name to be rejected")
+	}
+}
+
+func TestBuildProbeFixRejectsAtOrAboveCeiling(t *testing.T) {
+	b, now := fixture(t)
+	b = withSyntheticWorkloadAndContainers(t, b, "Deployment", "probe-target", 1, []domain.Container{{Name: "app", LivenessProbeFailureThreshold: 9}})
+	if _, err := BuildProbeFix(b, "Deployment", "probe-target", "app", now); err == nil {
+		t.Fatal("expected a failureThreshold already past the safe ceiling to be rejected")
+	}
+}
+
+func TestBuildProbeFixForStatefulSetAndDaemonSet(t *testing.T) {
+	for _, kind := range []string{"StatefulSet", "DaemonSet"} {
+		t.Run(kind, func(t *testing.T) {
+			b, now := fixture(t)
+			b = withSyntheticWorkloadAndContainers(t, b, kind, "probe-target", 1, []domain.Container{{Name: "app", LivenessProbeFailureThreshold: 3}})
+			p, err := BuildProbeFix(b, kind, "probe-target", "app", now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := Validate(p, now); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestValidateRejectsTamperedProbeFixPlan(t *testing.T) {
+	b, now := fixture(t)
+	b = withSyntheticWorkloadAndContainers(t, b, "Deployment", "probe-target", 1, []domain.Container{{Name: "app", LivenessProbeFailureThreshold: 3}})
+	p, err := BuildProbeFix(b, "Deployment", "probe-target", "app", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tampered := p
+	tampered.AfterFailureThreshold = 9 // far past +probeFixFailureThresholdDelta
+	if Validate(tampered, now) == nil {
+		t.Fatal("expected a tampered AfterFailureThreshold to be rejected")
+	}
+}
+
 func valid(t *testing.T) (Plan, time.Time) {
 	t.Helper()
 	b, now := fixture(t)

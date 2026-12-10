@@ -220,6 +220,32 @@ func checkBaselineHealth(observedGeneration, generation int64, available, ready,
 	return nil
 }
 
+// checkProbeFixPrecondition re-verifies, directly against the LIVE
+// container array this run is about to patch, the exact same baseline
+// actionplan.BuildProbeFix itself required: the container still exists at
+// this exact index, under this exact name, with a liveness probe still
+// configured at this exact failureThreshold. domain.Hash(before.Spec.
+// Template) != target.TemplateDigest (checked independently, just before
+// this) already implies all of this by construction -- this is
+// deliberate defense in depth (this project's own "never trust a single
+// check" discipline), and it is also what keeps the mutate closure below
+// panic-free (an out-of-bounds index or a nil LivenessProbe would
+// otherwise be a nil-pointer/index-out-of-range panic, not a clean
+// typed-result failure).
+func checkProbeFixPrecondition(plan actionplan.Plan, containers []corev1.Container) error {
+	if plan.ContainerIndex < 0 || plan.ContainerIndex >= len(containers) {
+		return errors.New("container index no longer exists; replan required")
+	}
+	c := containers[plan.ContainerIndex]
+	if c.Name != plan.ContainerName {
+		return errors.New("container at this index no longer matches; replan required")
+	}
+	if c.LivenessProbe == nil || c.LivenessProbe.FailureThreshold != plan.BeforeFailureThreshold {
+		return errors.New("liveness probe failureThreshold changed; replan required")
+	}
+	return nil
+}
+
 // withoutKey strips one key before comparing an object's own
 // metadata.annotations: both the Deployment controller
 // (deployment.kubernetes.io/revision, bumped on every spec.template change
@@ -465,12 +491,20 @@ func runDeployment(ctx context.Context, plan actionplan.Plan, policy Policy, app
 	if err := checkBaselineHealth(before.Status.ObservedGeneration, before.Generation, before.Status.AvailableReplicas, before.Status.ReadyReplicas, before.Status.UpdatedReplicas, before.Spec.Replicas); err != nil {
 		return fail("precheck", err.Error())
 	}
+	if plan.Operation == "fix-probe" {
+		if err := checkProbeFixPrecondition(plan, before.Spec.Template.Spec.Containers); err != nil {
+			return fail("precheck", err.Error())
+		}
+	}
 	expected, err := expectedSpecHash(before.Spec.Template.Annotations, plan.RestartedAt, func() appsv1.DeploymentSpec {
 		e := *before.Spec.DeepCopy()
-		if plan.Operation == "scale-up" {
+		switch plan.Operation {
+		case "scale-up":
 			replicas := int32(plan.AfterReplicas)
 			e.Replicas = &replicas
-		} else {
+		case "fix-probe":
+			e.Template.Spec.Containers[plan.ContainerIndex].LivenessProbe.FailureThreshold = plan.AfterFailureThreshold
+		default:
 			e.Template.Annotations = map[string]string{}
 			for k, v := range before.Spec.Template.Annotations {
 				e.Template.Annotations[k] = v
@@ -586,12 +620,20 @@ func runStatefulSet(ctx context.Context, plan actionplan.Plan, policy Policy, ap
 	if err := checkBaselineHealth(before.Status.ObservedGeneration, before.Generation, before.Status.AvailableReplicas, before.Status.ReadyReplicas, before.Status.UpdatedReplicas, before.Spec.Replicas); err != nil {
 		return fail("precheck", err.Error())
 	}
+	if plan.Operation == "fix-probe" {
+		if err := checkProbeFixPrecondition(plan, before.Spec.Template.Spec.Containers); err != nil {
+			return fail("precheck", err.Error())
+		}
+	}
 	expected, err := expectedSpecHash(before.Spec.Template.Annotations, plan.RestartedAt, func() appsv1.StatefulSetSpec {
 		e := *before.Spec.DeepCopy()
-		if plan.Operation == "scale-up" {
+		switch plan.Operation {
+		case "scale-up":
 			replicas := int32(plan.AfterReplicas)
 			e.Replicas = &replicas
-		} else {
+		case "fix-probe":
+			e.Template.Spec.Containers[plan.ContainerIndex].LivenessProbe.FailureThreshold = plan.AfterFailureThreshold
+		default:
 			e.Template.Annotations = map[string]string{}
 			for k, v := range before.Spec.Template.Annotations {
 				e.Template.Annotations[k] = v
@@ -680,8 +722,8 @@ func runStatefulSet(ctx context.Context, plan actionplan.Plan, policy Policy, ap
 }
 
 func runDaemonSet(ctx context.Context, plan actionplan.Plan, policy Policy, approval Approval, target Target, patch []byte, c Clients, reload func() (Policy, error), dryRunOnly bool, envReplicas int64, result *Result, fail failFunc, state *State) (Result, error) {
-	if plan.Operation != "restart" {
-		return fail("precheck", "only restart is supported for a DaemonSet")
+	if plan.Operation != "restart" && plan.Operation != "fix-probe" {
+		return fail("precheck", "only restart or fix-probe is supported for a DaemonSet")
 	}
 	before, getErr := c.Verifier.AppsV1().DaemonSets(policy.Namespace).Get(ctx, plan.Target.Name, metav1.GetOptions{})
 	if getErr != nil {
@@ -702,8 +744,17 @@ func runDaemonSet(ctx context.Context, plan actionplan.Plan, policy Policy, appr
 	if err := checkDaemonSetHealth(before.Status, before.Generation); err != nil {
 		return fail("precheck", err.Error())
 	}
+	if plan.Operation == "fix-probe" {
+		if err := checkProbeFixPrecondition(plan, before.Spec.Template.Spec.Containers); err != nil {
+			return fail("precheck", err.Error())
+		}
+	}
 	expected, err := expectedSpecHash(before.Spec.Template.Annotations, plan.RestartedAt, func() appsv1.DaemonSetSpec {
 		e := *before.Spec.DeepCopy()
+		if plan.Operation == "fix-probe" {
+			e.Template.Spec.Containers[plan.ContainerIndex].LivenessProbe.FailureThreshold = plan.AfterFailureThreshold
+			return e
+		}
 		e.Template.Annotations = map[string]string{}
 		for k, v := range before.Spec.Template.Annotations {
 			e.Template.Annotations[k] = v

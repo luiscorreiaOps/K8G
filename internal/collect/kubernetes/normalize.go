@@ -30,6 +30,33 @@ func hashedMap(m map[string]string) map[string]string {
 	}
 	return out
 }
+
+// templateLivenessProbes reads spec.template.spec.containers[].livenessProbe
+// for a Deployment/StatefulSet/DaemonSet -- the workload's own DESIRED
+// template, not any one live Pod instance's current status (which may lag
+// a rollout, or simply not exist yet). Only Name and the three
+// LivenessProbe* fields are populated (Waiting/Terminated/Restarts/
+// MemoryLimit describe a live Pod's own runtime state, meaningless at the
+// template level) -- used by internal/remediation's "fix-probe" typed
+// operation to verify its own baseline precondition directly against the
+// same object it patches, the same "test the exact field it is about to
+// change" discipline scale/restart already apply.
+func templateLivenessProbes(m map[string]any) []domain.Container {
+	var out []domain.Container
+	for _, v := range objects(m, "spec", "template", "spec", "containers") {
+		c := asMap(v)
+		name := str(c, "name")
+		cont := domain.Container{Name: name}
+		if lp, ok := c["livenessProbe"]; ok {
+			p := asMap(lp)
+			cont.LivenessProbeFailureThreshold = int32(integer(p, "failureThreshold"))
+			cont.LivenessProbePeriodSeconds = int32(integer(p, "periodSeconds"))
+			cont.LivenessProbeInitialDelaySeconds = int32(integer(p, "initialDelaySeconds"))
+		}
+		out = append(out, cont)
+	}
+	return out
+}
 func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 	m := u.Object
 	r := domain.ResourceRef{Cluster: cluster, APIVersion: u.GetAPIVersion(), Kind: u.GetKind(), Namespace: evidence.Safe(u.GetNamespace()), Name: evidence.Safe(u.GetName()), UID: string(u.GetUID()), ResourceVersion: u.GetResourceVersion()}
@@ -58,10 +85,17 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 			}
 		}
 		limits := map[string]string{}
+		type probeSpec struct{ failureThreshold, periodSeconds, initialDelaySeconds int64 }
+		livenessProbes := map[string]probeSpec{}
 		for _, field := range []string{"containers", "initContainers"} {
 			for _, v := range objects(m, "spec", field) {
 				c := asMap(v)
-				limits[str(c, "name")] = str(c, "resources", "limits", "memory")
+				name := str(c, "name")
+				limits[name] = str(c, "resources", "limits", "memory")
+				if lp, ok := c["livenessProbe"]; ok {
+					p := asMap(lp)
+					livenessProbes[name] = probeSpec{integer(p, "failureThreshold"), integer(p, "periodSeconds"), integer(p, "initialDelaySeconds")}
+				}
 				privileged, _, _ := unstructured.NestedBool(c, "securityContext", "privileged")
 				if privileged {
 					o.RiskySecurityContext = true
@@ -77,7 +111,8 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 			for _, v := range objects(m, "status", field) {
 				c := asMap(v)
 				name := str(c, "name")
-				o.Containers = append(o.Containers, domain.Container{Name: name, Waiting: str(c, "state", "waiting", "reason"), Terminated: str(c, "state", "terminated", "reason"), PreviousTermination: str(c, "lastState", "terminated", "reason"), Restarts: int32(integer(c, "restartCount")), MemoryLimit: limits[name]})
+				lp := livenessProbes[name]
+				o.Containers = append(o.Containers, domain.Container{Name: name, Waiting: str(c, "state", "waiting", "reason"), Terminated: str(c, "state", "terminated", "reason"), PreviousTermination: str(c, "lastState", "terminated", "reason"), Restarts: int32(integer(c, "restartCount")), MemoryLimit: limits[name], LivenessProbeFailureThreshold: int32(lp.failureThreshold), LivenessProbePeriodSeconds: int32(lp.periodSeconds), LivenessProbeInitialDelaySeconds: int32(lp.initialDelaySeconds)})
 			}
 		}
 	case "Deployment", "StatefulSet", "ReplicaSet":
@@ -87,9 +122,11 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 		}
 		o.Available = integer(m, "status", "availableReplicas")
 		o.CreatedReplicas = integer(m, "status", "replicas")
+		o.Containers = templateLivenessProbes(m)
 	case "DaemonSet":
 		o.Desired = integer(m, "status", "desiredNumberScheduled")
 		o.Available = integer(m, "status", "numberAvailable")
+		o.Containers = templateLivenessProbes(m)
 	case "Service":
 		sel, _, _ := unstructured.NestedStringMap(m, "spec", "selector")
 		o.Selector = hashedMap(sel)

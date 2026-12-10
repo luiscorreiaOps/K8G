@@ -152,6 +152,18 @@
         },
         "restarts": {
           "type": "integer"
+        },
+        "livenessProbeFailureThreshold": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "livenessProbePeriodSeconds": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "livenessProbeInitialDelaySeconds": {
+          "type": "integer",
+          "minimum": 0
         }
       },
       "required": [

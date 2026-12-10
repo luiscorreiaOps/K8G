@@ -96,6 +96,36 @@ func planCommand(out io.Writer, output *string, collect func(context.Context) (d
 	}}
 	restart.Flags().StringVar(&restartFile, "file", "", "Fresh source evidence bundle; otherwise collect read-only")
 	restart.Flags().StringVar(&restartExport, "export", "", "Write draft to a new private JSON file")
+	var probeFile, probeExport, probeContainer string
+	fixProbe := &cobra.Command{Use: "fix-probe kind/name", Short: "Draft a bounded +2 liveness probe failureThreshold increase for human review", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		kind, name, perr := parseKindName(args[0])
+		if perr != nil || probeContainer == "" {
+			return fail(2, "use kind/name and explicit --container")
+		}
+		var b domain.Bundle
+		var err error
+		if probeFile != "" {
+			b, err = evidence.Load(probeFile)
+		} else {
+			b, err = collect(cmd.Context())
+		}
+		if err != nil {
+			return fail(1, "cannot obtain source evidence: "+err.Error())
+		}
+		p, err := actionplan.BuildProbeFix(b, kind, name, probeContainer, time.Now().UTC())
+		if err != nil {
+			return fail(3, "cannot draft plan: "+err.Error())
+		}
+		if probeExport != "" {
+			if err := actionplan.Save(probeExport, p, time.Now().UTC()); err != nil {
+				return fail(1, "cannot export plan: "+err.Error())
+			}
+		}
+		return renderPlan(out, p, *output)
+	}}
+	fixProbe.Flags().StringVar(&probeFile, "file", "", "Fresh source evidence bundle; otherwise collect read-only")
+	fixProbe.Flags().StringVar(&probeExport, "export", "", "Write draft to a new private JSON file")
+	fixProbe.Flags().StringVar(&probeContainer, "container", "", "Container name whose liveness probe failureThreshold to bump by +2 (up to a ceiling of 10)")
 	var validateFile string
 	validate := &cobra.Command{Use: "validate", Short: "Validate draft integrity, constraints and expiry; does not approve", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if validateFile == "" {
@@ -108,7 +138,7 @@ func planCommand(out io.Writer, output *string, collect func(context.Context) (d
 		return renderPlan(out, p, *output)
 	}}
 	validate.Flags().StringVar(&validateFile, "file", "", "Draft plan JSON file")
-	cmd.AddCommand(scale, restart, validate, gitopsPRCommand(out, output, collect))
+	cmd.AddCommand(scale, restart, fixProbe, validate, gitopsPRCommand(out, output, collect))
 	return cmd
 }
 

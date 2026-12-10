@@ -29,7 +29,8 @@
     "operation": {
       "enum": [
         "scale-up",
-        "restart"
+        "restart",
+        "fix-probe"
       ]
     },
     "policyVersion": {
@@ -66,6 +67,24 @@
     "restartedAt": {
       "type": "string",
       "format": "date-time"
+    },
+    "containerName": {
+      "type": "string",
+      "minLength": 1
+    },
+    "containerIndex": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "beforeFailureThreshold": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 8
+    },
+    "afterFailureThreshold": {
+      "type": "integer",
+      "minimum": 3,
+      "maximum": 10
     },
     "patch": {
       "type": "array",
@@ -266,6 +285,89 @@
           }
         }
       }
+    },
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "fix-probe"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "containerName",
+          "beforeFailureThreshold",
+          "afterFailureThreshold"
+        ],
+        "properties": {
+          "patch": {
+            "prefixItems": [
+              {
+                "properties": {
+                  "op": {
+                    "const": "test"
+                  },
+                  "path": {
+                    "const": "/metadata/uid"
+                  },
+                  "value": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "op": {
+                    "const": "test"
+                  },
+                  "path": {
+                    "const": "/metadata/resourceVersion"
+                  },
+                  "value": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "op": {
+                    "const": "test"
+                  },
+                  "path": {
+                    "pattern": "^/spec/template/spec/containers/[0-9]+/livenessProbe/failureThreshold$"
+                  },
+                  "value": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 8
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "op": {
+                    "const": "replace"
+                  },
+                  "path": {
+                    "pattern": "^/spec/template/spec/containers/[0-9]+/livenessProbe/failureThreshold$"
+                  },
+                  "value": {
+                    "type": "integer",
+                    "minimum": 3,
+                    "maximum": 10
+                  }
+                }
+              }
+            ],
+            "items": false,
+            "minItems": 4,
+            "maxItems": 4
+          }
+        }
+      }
     }
   ],
   "$defs": {
@@ -327,6 +429,18 @@
         },
         "restarts": {
           "type": "integer"
+        },
+        "livenessProbeFailureThreshold": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "livenessProbePeriodSeconds": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "livenessProbeInitialDelaySeconds": {
+          "type": "integer",
+          "minimum": 0
         }
       },
       "required": [

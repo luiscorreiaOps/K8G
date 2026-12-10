@@ -71,6 +71,17 @@ type Container struct {
 	PreviousTermination string `json:"previousTermination,omitempty"`
 	Restarts            int32  `json:"restarts"`
 	MemoryLimit         string `json:"memoryLimit,omitempty"`
+	// LivenessProbeFailureThreshold/PeriodSeconds/InitialDelaySeconds are
+	// this container's own spec.livenessProbe settings (0 for every field
+	// means no liveness probe is configured at all -- the Kubernetes API
+	// server always defaults a CONFIGURED probe's own unset fields at
+	// admission time, so a real probe is never actually all-zero).
+	// Collected read-only for internal/remediation's "fix-probe" typed
+	// operation to verify against (see actionplan.BuildProbeFix) -- never
+	// interpreted or acted on by any analyzer.
+	LivenessProbeFailureThreshold    int32 `json:"livenessProbeFailureThreshold,omitempty"`
+	LivenessProbePeriodSeconds       int32 `json:"livenessProbePeriodSeconds,omitempty"`
+	LivenessProbeInitialDelaySeconds int32 `json:"livenessProbeInitialDelaySeconds,omitempty"`
 }
 type Condition struct {
 	Type   string `json:"type"`

@@ -35,7 +35,7 @@ const PolicyVersion = "k8g-lab-policy-v2"
 // applied (that one hardcoded a 1..9 range).
 const maxReplicaCeiling = 50
 
-var validOperations = map[string]bool{"scale": true, "restart": true}
+var validOperations = map[string]bool{"scale": true, "restart": true, "fix-probe": true}
 var scalableKinds = map[string]bool{"Deployment": true, "StatefulSet": true}
 var restartableKinds = map[string]bool{"Deployment": true, "StatefulSet": true, "DaemonSet": true}
 var resourceNames = map[string]string{"Deployment": "deployments", "StatefulSet": "statefulsets", "DaemonSet": "daemonsets"}
@@ -44,7 +44,8 @@ var resourceNames = map[string]string{"Deployment": "deployments", "StatefulSet"
 // single Namespace -- the unit this whole package's safety model is
 // scoped to. TemplateDigest pins the exact pod template this target must
 // still match at execution time (see engine.go's checkWorkload); Operations
-// is the subset of {"scale","restart"} this specific target permits.
+// is the subset of {"scale","restart","fix-probe"} this specific target
+// permits.
 type Target struct {
 	Kind           string   `json:"kind"`
 	Name           string   `json:"name"`
@@ -72,7 +73,7 @@ func (t Target) validate() error {
 	seen := map[string]bool{}
 	for _, op := range t.Operations {
 		if !validOperations[op] || seen[op] {
-			return errors.New("target operations must be a non-empty, deduplicated subset of scale/restart")
+			return errors.New("target operations must be a non-empty, deduplicated subset of scale/restart/fix-probe")
 		}
 		seen[op] = true
 		if op == "scale" && !scalableKinds[t.Kind] {
@@ -173,6 +174,10 @@ func (p Policy) CheckPlan(plan actionplan.Plan, now time.Time) error {
 	case "restart":
 		if !containsString(t.Operations, "restart") {
 			return errors.New("target does not allow restart")
+		}
+	case "fix-probe":
+		if !containsString(t.Operations, "fix-probe") {
+			return errors.New("target does not allow fix-probe")
 		}
 	default:
 		return errors.New("unsupported operation")

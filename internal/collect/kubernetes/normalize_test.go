@@ -3,6 +3,7 @@ package kubernetes
 import (
 	"testing"
 
+	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -64,6 +65,44 @@ func TestNormalizeFlagsDangerousCapability(t *testing.T) {
 	o := Normalize(pod(map[string]any{"containers": []any{map[string]any{"name": "c", "securityContext": map[string]any{"capabilities": map[string]any{"add": []any{"NET_ADMIN"}}}}}}), "c1")
 	if !o.RiskySecurityContext {
 		t.Fatal("expected an added NET_ADMIN capability to set RiskySecurityContext")
+	}
+}
+
+func TestNormalizeCollectsLivenessProbeSettingsByContainerName(t *testing.T) {
+	u := unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "Pod",
+		"metadata": map[string]any{"name": "p", "namespace": "ns"},
+		"spec": map[string]any{
+			"containers": []any{
+				map[string]any{"name": "app", "livenessProbe": map[string]any{"failureThreshold": int64(1), "periodSeconds": int64(2), "initialDelaySeconds": int64(0)}},
+				map[string]any{"name": "sidecar"},
+			},
+		},
+		"status": map[string]any{
+			"containerStatuses": []any{
+				map[string]any{"name": "app", "restartCount": int64(9)},
+				map[string]any{"name": "sidecar", "restartCount": int64(0)},
+			},
+		},
+	}}
+	o := Normalize(u, "c1")
+	if len(o.Containers) != 2 {
+		t.Fatalf("expected 2 containers, got %+v", o.Containers)
+	}
+	var app, sidecar *domain.Container
+	for i := range o.Containers {
+		switch o.Containers[i].Name {
+		case "app":
+			app = &o.Containers[i]
+		case "sidecar":
+			sidecar = &o.Containers[i]
+		}
+	}
+	if app == nil || app.LivenessProbeFailureThreshold != 1 || app.LivenessProbePeriodSeconds != 2 {
+		t.Fatalf("expected app's real liveness probe settings collected, got %+v", app)
+	}
+	if sidecar == nil || sidecar.LivenessProbeFailureThreshold != 0 || sidecar.LivenessProbePeriodSeconds != 0 {
+		t.Fatalf("expected no probe settings for a container with no liveness probe configured, got %+v", sidecar)
 	}
 }
 

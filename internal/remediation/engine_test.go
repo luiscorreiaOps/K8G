@@ -210,3 +210,80 @@ func TestUnsafeFixtureRejected(t *testing.T) {
 		})
 	}
 }
+
+func TestExecuteFixProbeAppliesAndVerifies(t *testing.T) {
+	p, key, state := authority(t)
+	d := deploymentFixture(t)
+	p.Targets[0].TemplateDigest = domain.Hash(d.Spec.Template)
+	plan := draftProbeFix(t, p)
+	approval, err := Sign(plan, p, key, plan.ID, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Spec.Template.Spec.Containers[0].LivenessProbe == nil || d.Spec.Template.Spec.Containers[0].LivenessProbe.FailureThreshold != 3 {
+		t.Fatalf("fixture assumption broken: expected the real examples/lab/remediation.yaml liveness probe (failureThreshold 3), got %+v", d.Spec.Template.Spec.Containers[0].LivenessProbe)
+	}
+	objects := []runtime.Object{d, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: testNamespace, Labels: map[string]string{"k8g.io/action-lab": "true", "pod-security.kubernetes.io/enforce": "restricted"}}}, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "k8g-lab-control-plane", Labels: map[string]string{"kubernetes.io/hostname": "k8g-lab-control-plane"}}}}
+	verifier := fake.NewSimpleClientset(objects...)
+	executor := fake.NewSimpleClientset()
+	identity(executor, executorIdentity(testNamespace))
+	identity(verifier, verifierIdentity(testNamespace))
+	var dry, apply atomic.Int32
+	executor.PrependReactor("patch", "deployments", func(action ktesting.Action) (bool, runtime.Object, error) {
+		options := action.(interface{ GetPatchOptions() metav1.PatchOptions }).GetPatchOptions()
+		after := d.DeepCopy()
+		after.Spec.Template.Spec.Containers[0].LivenessProbe.FailureThreshold = 5
+		after.Generation = 2
+		after.ResourceVersion = "2"
+		if len(options.DryRun) > 0 {
+			dry.Add(1)
+			return true, after, nil
+		}
+		apply.Add(1)
+		after.Status = appsv1.DeploymentStatus{ObservedGeneration: 2, Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1}
+		stored := after.DeepCopy()
+		if err := verifier.Tracker().Update(appsv1.SchemeGroupVersion.WithResource("deployments"), stored, testNamespace); err != nil {
+			t.Fatal(err)
+		}
+		return true, after, nil
+	})
+	reload := func() (Policy, error) { return p, nil }
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	result, err := Execute(ctx, plan, p, approval, Clients{Executor: executor, Verifier: verifier, Cluster: p.Cluster}, state, reload, false)
+	if err != nil || result.Status != "verified" || !result.ApprovalVerified || !result.IdentitiesVerified {
+		t.Fatal(result, err)
+	}
+	if dry.Load() != 1 || apply.Load() != 1 {
+		t.Fatal("unexpected write count", dry.Load(), apply.Load())
+	}
+}
+
+func TestExecuteFixProbeRejectsStaleFailureThreshold(t *testing.T) {
+	p, key, state := authority(t)
+	d := deploymentFixture(t)
+	p.Targets[0].TemplateDigest = domain.Hash(d.Spec.Template)
+	plan := draftProbeFix(t, p)
+	approval, err := Sign(plan, p, key, plan.ID, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The live object's own failureThreshold no longer matches the
+	// baseline the plan was built against (any live drift, probe-related
+	// or not, also changes the overall template digest -- these two
+	// checks can never disagree, by construction) -- this must be
+	// rejected, not quietly re-based onto the live value.
+	d.Spec.Template.Spec.Containers[0].LivenessProbe.FailureThreshold = 4
+	objects := []runtime.Object{d, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: testNamespace, Labels: map[string]string{"k8g.io/action-lab": "true", "pod-security.kubernetes.io/enforce": "restricted"}}}, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "k8g-lab-control-plane", Labels: map[string]string{"kubernetes.io/hostname": "k8g-lab-control-plane"}}}}
+	verifier := fake.NewSimpleClientset(objects...)
+	executor := fake.NewSimpleClientset()
+	identity(executor, executorIdentity(testNamespace))
+	identity(verifier, verifierIdentity(testNamespace))
+	reload := func() (Policy, error) { return p, nil }
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	result, err := Execute(ctx, plan, p, approval, Clients{Executor: executor, Verifier: verifier, Cluster: p.Cluster}, state, reload, true)
+	if err == nil || result.Verified {
+		t.Fatal("expected a stale failureThreshold to be rejected", result)
+	}
+}

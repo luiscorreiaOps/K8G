@@ -173,6 +173,19 @@ spec:
         - name: app
           image: busybox:1.37.0
           command: [sleep, "86400"]
+          # Deliberately conservative baseline (same values Kubernetes
+          # itself defaults to when unspecified) for internal/remediation's
+          # "fix-probe" typed operation to patch -- see
+          # actionplan.BuildProbeFix. "exec: [sh,-c,exit 0]" always
+          # succeeds; this fixture never actually crash-loops, same as
+          # scale-demo/restart-demo-ds exist to exercise the typed
+          # scale/restart patch mechanism without any genuine incident.
+          livenessProbe:
+            exec:
+              command: [sh, -c, "exit 0"]
+            failureThreshold: 3
+            periodSeconds: 10
+            initialDelaySeconds: 5
           securityContext:
             allowPrivilegeEscalation: false
             runAsNonRoot: true

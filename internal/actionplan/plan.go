@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,6 +19,16 @@ import (
 const MaxBytes = 64 << 10
 const Policy = "draft-v2"
 const Lifetime = 5 * time.Minute
+
+// probeFixFailureThresholdDelta/maxLivenessFailureThreshold bound
+// "fix-probe" the same way scale-up is bounded to a fixed "+1" with a
+// ceiling: the ONLY change this operation ever proposes is increasing a
+// container's own liveness probe failureThreshold (more tolerance before
+// Kubernetes kills it for a transient slow response) by this fixed
+// amount, never decreasing it, never touching periodSeconds/
+// initialDelaySeconds/any other field, and never past the ceiling.
+const probeFixFailureThresholdDelta = 2
+const maxLivenessFailureThreshold = 10
 
 // scalableKinds/restartableKinds define which workload Kinds each operation
 // is even structurally meaningful for -- a DaemonSet has no spec.replicas
@@ -50,11 +61,22 @@ type Plan struct {
 	// plan sets -- the same mechanism `kubectl rollout restart` itself
 	// uses, bound to this plan's own CreatedAt so a stale, reused
 	// RestartedAt can never be replayed as a fresh plan.
-	RestartedAt string           `json:"restartedAt,omitempty"`
-	Patch       []PatchOperation `json:"patch"`
-	Risk        string           `json:"risk"`
-	DryRun      string           `json:"dryRun"`
-	Execution   string           `json:"execution"`
+	RestartedAt string `json:"restartedAt,omitempty"`
+	// ContainerName/ContainerIndex/Before/AfterFailureThreshold are
+	// "fix-probe"-only: the one container this plan's liveness probe
+	// patch targets (ContainerIndex resolved from the baseline's own
+	// Observation.Containers, the exact same array position the live
+	// object's spec.template.spec.containers must still have at
+	// execution time -- re-verified against the live object, same as
+	// every other precondition, never just trusted from this draft).
+	ContainerName          string           `json:"containerName,omitempty"`
+	ContainerIndex         int              `json:"containerIndex,omitempty"`
+	BeforeFailureThreshold int32            `json:"beforeFailureThreshold,omitempty"`
+	AfterFailureThreshold  int32            `json:"afterFailureThreshold,omitempty"`
+	Patch                  []PatchOperation `json:"patch"`
+	Risk                   string           `json:"risk"`
+	DryRun                 string           `json:"dryRun"`
+	Execution              string           `json:"execution"`
 	// GitOpsManaged signals a preference for GitOps when the workload is
 	// GitOps-managed: detected from the
 	// baseline's already-hashed label KEYS (never decoding any value), same
@@ -94,6 +116,21 @@ func restartPatch(ref domain.ResourceRef, restartedAt string) []PatchOperation {
 		{Op: "test", Path: "/metadata/uid", Value: rawValue(ref.UID)},
 		{Op: "test", Path: "/metadata/resourceVersion", Value: rawValue(ref.ResourceVersion)},
 		{Op: "add", Path: "/spec/template/metadata/annotations/kubectl.kubernetes.io~1restartedAt", Value: rawValue(restartedAt)},
+	}
+}
+
+// probeFixPatch targets the exact container array position the baseline
+// evidence itself resolved containerIndex from -- "test" re-verifies the
+// live object still has this failureThreshold at this position before
+// "replace" ever applies, the same defense the live executor's
+// engine.checkWorkload also performs independently right before dry-run.
+func probeFixPatch(ref domain.ResourceRef, containerIndex int, before, after int32) []PatchOperation {
+	path := "/spec/template/spec/containers/" + strconv.Itoa(containerIndex) + "/livenessProbe/failureThreshold"
+	return []PatchOperation{
+		{Op: "test", Path: "/metadata/uid", Value: rawValue(ref.UID)},
+		{Op: "test", Path: "/metadata/resourceVersion", Value: rawValue(ref.ResourceVersion)},
+		{Op: "test", Path: path, Value: rawValue(before)},
+		{Op: "replace", Path: path, Value: rawValue(after)},
 	}
 }
 func Digest(p Plan) string { p.ID = ""; return domain.Hash(p) }
@@ -199,11 +236,63 @@ func BuildRestart(b domain.Bundle, kind, name string, now time.Time) (Plan, erro
 	return p, Validate(p, now)
 }
 
+// BuildProbeFix drafts a bounded increase (+probeFixFailureThresholdDelta,
+// never past maxLivenessFailureThreshold) of one named container's own
+// liveness probe failureThreshold -- the baseline's own
+// Observation.Containers (collected from the live
+// spec.template.spec.containers, see
+// internal/collect/kubernetes.templateLivenessProbes) must already show a
+// CONFIGURED probe for that exact container name (FailureThreshold > 0);
+// there is nothing to "fix" on a container with no liveness probe at all,
+// so that is rejected rather than silently adding one.
+func BuildProbeFix(b domain.Bundle, kind, name, containerName string, now time.Time) (Plan, error) {
+	if !restartableKinds[kind] {
+		return Plan{}, errors.New("fix-probe is not a valid operation for kind " + kind)
+	}
+	if err := validateSource(b, now); err != nil {
+		return Plan{}, err
+	}
+	e, err := findTarget(b, kind, name)
+	if err != nil {
+		return Plan{}, err
+	}
+	index := -1
+	var before int32
+	for i, c := range e.Observation.Containers {
+		if c.Name == containerName {
+			index, before = i, c.LivenessProbeFailureThreshold
+			break
+		}
+	}
+	if index < 0 {
+		return Plan{}, errors.New("container " + containerName + " was not observed in this target's own template")
+	}
+	if before < 1 {
+		return Plan{}, errors.New("container " + containerName + " has no liveness probe configured; nothing to fix")
+	}
+	after := before + probeFixFailureThresholdDelta
+	if after > maxLivenessFailureThreshold {
+		return Plan{}, errors.New("liveness failureThreshold is already at or above the safe ceiling of " + strconv.Itoa(maxLivenessFailureThreshold))
+	}
+	p := commonFields(e, b, now)
+	p.Operation = "fix-probe"
+	p.ContainerName = containerName
+	p.ContainerIndex = index
+	p.BeforeFailureThreshold = before
+	p.AfterFailureThreshold = after
+	p.Patch = probeFixPatch(p.Target, index, before, after)
+	if p.GitOpsManaged {
+		return Plan{}, errors.New("target is GitOps-managed (matches a known GitOps/Helm ownership label key); a direct imperative draft is denied -- update the Git source and let the owning controller reconcile instead (see 'k8g plan gitops-pr')")
+	}
+	p.ID = Digest(p)
+	return p, Validate(p, now)
+}
+
 func Validate(p Plan, now time.Time) error {
 	if p.SchemaVersion != domain.Version || p.PolicyVersion != Policy || p.ID != Digest(p) {
 		return errors.New("unsupported or altered plan")
 	}
-	if p.Operation != "scale-up" && p.Operation != "restart" {
+	if p.Operation != "scale-up" && p.Operation != "restart" && p.Operation != "fix-probe" {
 		return errors.New("unsupported operation")
 	}
 	// Defense in depth: Build/BuildRestart already refuse to construct a
@@ -215,7 +304,7 @@ func Validate(p Plan, now time.Time) error {
 		return errors.New("GitOps-managed plans are denied, not just advisory")
 	}
 	r := p.Target
-	operationValidForKind := (p.Operation == "scale-up" && scalableKinds[r.Kind]) || (p.Operation == "restart" && restartableKinds[r.Kind])
+	operationValidForKind := (p.Operation == "scale-up" && scalableKinds[r.Kind]) || ((p.Operation == "restart" || p.Operation == "fix-probe") && restartableKinds[r.Kind])
 	if !operationValidForKind || r.APIVersion != "apps/v1" || r.Cluster == "" || r.UID == "" || r.ResourceVersion == "" || len(validation.IsDNS1123Label(r.Namespace)) != 0 || len(validation.IsDNS1123Subdomain(r.Name)) != 0 {
 		return errors.New("plan target lacks a valid identity, kind or version for this operation")
 	}
@@ -261,6 +350,29 @@ func Validate(p Plan, now time.Time) error {
 			return errors.New("restart timestamp missing or not bound to this plan's own creation time")
 		}
 		if domain.Hash(p.Patch) != domain.Hash(restartPatch(r, p.RestartedAt)) {
+			return errors.New("patch differs from typed operation or preconditions")
+		}
+	case "fix-probe":
+		if p.BeforeReplicas != 0 || p.AfterReplicas != 0 || p.RestartedAt != "" {
+			return errors.New("fix-probe plan must not carry a replica change or restart timestamp")
+		}
+		if p.ContainerName == "" || p.ContainerIndex < 0 {
+			return errors.New("fix-probe plan is missing its own container identity")
+		}
+		if p.BeforeFailureThreshold < 1 || p.AfterFailureThreshold != p.BeforeFailureThreshold+probeFixFailureThresholdDelta || p.AfterFailureThreshold > maxLivenessFailureThreshold {
+			return errors.New("draft permits only a bounded +" + strconv.Itoa(probeFixFailureThresholdDelta) + " liveness failureThreshold increase, up to " + strconv.Itoa(maxLivenessFailureThreshold))
+		}
+		found := false
+		for _, c := range p.Baseline.Observation.Containers {
+			if c.Name == p.ContainerName && c.LivenessProbeFailureThreshold == p.BeforeFailureThreshold {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return errors.New("baseline does not actually show this container with this failureThreshold")
+		}
+		if domain.Hash(p.Patch) != domain.Hash(probeFixPatch(r, p.ContainerIndex, p.BeforeFailureThreshold, p.AfterFailureThreshold)) {
 			return errors.New("patch differs from typed operation or preconditions")
 		}
 	}
