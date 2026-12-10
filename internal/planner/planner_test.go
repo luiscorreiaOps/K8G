@@ -181,6 +181,91 @@ func TestRunAdaptiveFallsBackToApproximateRunbookMatch(t *testing.T) {
 	}
 }
 
+type fakeLogProbe struct {
+	delay time.Duration
+	lines []string
+	err   error
+}
+
+func (f fakeLogProbe) Query(ctx context.Context, query string, limit int) ([]string, error) {
+	select {
+	case <-time.After(f.delay):
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return f.lines, f.err
+}
+
+func TestRunAdaptiveWithLogsFoldsInAFastConcurrentProbe(t *testing.T) {
+	ref := domain.ResourceRef{Cluster: "c", Kind: "Pod", Name: "p", UID: "p"}
+	r := domain.Report{Findings: []domain.Finding{{Analyzer: "pod.crash-loop", Resource: ref}}}
+	b := domain.Bundle{Evidence: []domain.Evidence{{ID: "status", Observation: domain.Observation{Ref: ref}}}}
+
+	got, err := RunAdaptiveWithLogs(context.Background(), b, r, nil, 2, fakeLogProbe{lines: []string{"line1", "line2"}}, `{app="p"}`, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.LogSample == nil || got.LogSample.Query != `{app="p"}` || len(got.LogSample.Lines) != 2 || got.LogSample.Err != "" {
+		t.Fatalf("expected a real log sample folded into the result, got %+v", got.LogSample)
+	}
+	// The existing, already-tested synchronous investigation behavior
+	// must be completely unaffected by the concurrent log probe.
+	if len(got.Steps) != 2 || got.StopReason != "runbook-complete" {
+		t.Fatalf("expected the existing sequential investigation to proceed exactly as before, got %+v", got)
+	}
+}
+
+func TestRunAdaptiveWithLogsRecordsAProbeFailureWithoutFailingTheInvestigation(t *testing.T) {
+	ref := domain.ResourceRef{Cluster: "c", Kind: "Pod", Name: "p", UID: "p"}
+	r := domain.Report{Findings: []domain.Finding{{Analyzer: "pod.crash-loop", Resource: ref}}}
+	b := domain.Bundle{Evidence: []domain.Evidence{{ID: "status", Observation: domain.Observation{Ref: ref}}}}
+
+	got, err := RunAdaptiveWithLogs(context.Background(), b, r, nil, 1, fakeLogProbe{err: errors.New("log backend unreachable")}, `{app="p"}`, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.LogSample == nil || got.LogSample.Err != "log backend unreachable" || len(got.LogSample.Lines) != 0 {
+		t.Fatalf("expected a disclosed probe failure, never silently treated as \"no logs\", got %+v", got.LogSample)
+	}
+}
+
+func TestRunAdaptiveWithLogsNeverBlocksOnASlowProbe(t *testing.T) {
+	ref := domain.ResourceRef{Cluster: "c", Kind: "Pod", Name: "p", UID: "p"}
+	r := domain.Report{Findings: []domain.Finding{{Analyzer: "pod.crash-loop", Resource: ref}}}
+	b := domain.Bundle{Evidence: []domain.Evidence{{ID: "status", Observation: domain.Observation{Ref: ref}}}}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	got, err := RunAdaptiveWithLogs(ctx, b, r, nil, 2, fakeLogProbe{delay: time.Hour, lines: []string{"too-late"}}, `{app="p"}`, 10)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if elapsed > time.Second {
+		t.Fatalf("expected RunAdaptiveWithLogs to return promptly once ctx expires rather than waiting on the slow probe, took %v", elapsed)
+	}
+	if got.LogSample != nil {
+		t.Fatalf("expected no log sample at all when the probe never finished in time, got %+v", got.LogSample)
+	}
+	if len(got.Steps) != 2 || got.StopReason != "runbook-complete" {
+		t.Fatalf("expected the existing sequential investigation to still complete normally despite the slow concurrent probe, got %+v", got)
+	}
+}
+
+func TestRunAdaptiveWithLogsSkipsTheProbeWhenNotConfigured(t *testing.T) {
+	ref := domain.ResourceRef{Cluster: "c", Kind: "Pod", Name: "p", UID: "p"}
+	r := domain.Report{Findings: []domain.Finding{{Analyzer: "pod.crash-loop", Resource: ref}}}
+	b := domain.Bundle{Evidence: []domain.Evidence{{ID: "status", Observation: domain.Observation{Ref: ref}}}}
+	got, err := RunAdaptiveWithLogs(context.Background(), b, r, nil, 1, nil, "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.LogSample != nil {
+		t.Fatalf("expected no log sample at all with no LogProbe configured, got %+v", got.LogSample)
+	}
+}
+
 func TestRunAdaptiveRejectsInvalidBudgetAndRespectsCancellation(t *testing.T) {
 	for _, budget := range []int{-1, 0, 3} {
 		if _, err := RunAdaptive(context.Background(), domain.Bundle{}, domain.Report{}, nil, budget); err == nil {

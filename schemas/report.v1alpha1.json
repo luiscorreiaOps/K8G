@@ -716,6 +716,9 @@
           "items": {
             "$ref": "#/$defs/ConcurrentIncident"
           }
+        },
+        "logSample": {
+          "$ref": "#/$defs/LogSample"
         }
       },
       "required": [
@@ -1078,6 +1081,27 @@
         "severity",
         "firstSeen",
         "lastSeen"
+      ]
+    },
+    "LogSample": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "query": {
+          "type": "string"
+        },
+        "lines": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "err": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "query"
       ]
     },
     "CorrelationQuery": {

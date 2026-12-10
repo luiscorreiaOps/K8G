@@ -86,10 +86,67 @@ const adaptiveConfidenceStopThreshold = evaluator.ProbableCauseThreshold
 // every existing caller of it are completely unaffected -- this is a new,
 // separate entry point, not a change to RunBounded's semantics.
 func RunAdaptive(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor, maxSteps int) (Result, error) {
+	return RunAdaptiveWithLogs(ctx, b, r, advisor, maxSteps, nil, "", 0)
+}
+
+// LogProbe is an optional REAL, network-backed probe RunAdaptiveWithLogs
+// can run as a genuine concurrent worker alongside its existing
+// sequential, purely-local snapshot-probe loop -- e.g.
+// internal/observability/loki.Client wrapped by its own caller (this
+// package has no dependency on any specific log backend). query is
+// already a complete, ready-to-run query string; building one from a
+// target Resource is this package's caller's job, not this package's
+// (keeping this package free of any one log backend's query language).
+type LogProbe interface {
+	Query(ctx context.Context, query string, limit int) ([]string, error)
+}
+
+// RunAdaptiveWithLogs is RunAdaptive plus one real concurrent worker: if
+// logs is non-nil and query is non-empty, its own log query is started
+// in its own goroutine IMMEDIATELY, sharing this call's own ctx deadline
+// as its budget too ("orçamento compartilhado") -- it runs alongside,
+// never blocking, the existing sequential snapshot-probe replanning loop
+// (which stays completely synchronous and local, exactly as before), and
+// its result (if the goroutine finished before ctx expires) is folded in
+// as LogSample only at the very end, never in the middle of the
+// already-tested early-stop decision. A log backend that is down,
+// unreachable or simply too slow (ctx expires first) never fails the
+// investigation itself -- LogSample is left nil (or has Err set, if the
+// goroutine did finish, just with an error) and every other result field
+// is completely unaffected.
+func RunAdaptiveWithLogs(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor, maxSteps int, logs LogProbe, query string, limit int) (Result, error) {
 	if maxSteps < 1 || maxSteps > 2 {
 		return Result{}, errors.New("max-steps must be 1 or 2")
 	}
-	return run(ctx, b, r, advisor, maxSteps, true, true), nil
+	var logCh chan domain.LogSample
+	if logs != nil && query != "" {
+		logCh = make(chan domain.LogSample, 1)
+		go func() {
+			lines, err := logs.Query(ctx, query, limit)
+			sample := domain.LogSample{Query: query}
+			if err != nil {
+				sample.Err = err.Error()
+			} else {
+				sample.Lines = lines
+			}
+			logCh <- sample
+		}()
+	}
+	result := run(ctx, b, r, advisor, maxSteps, true, true)
+	if logCh != nil {
+		select {
+		case sample := <-logCh:
+			result.LogSample = &sample
+		case <-ctx.Done():
+			// The concurrent log probe simply didn't finish in time (or
+			// ctx was cancelled); the investigation itself is already
+			// complete via the fully synchronous path above, which was
+			// never blocked waiting on this goroutine. It will still
+			// finish and send on logCh (buffered, size 1) -- nothing
+			// leaks, the value is just never read.
+		}
+	}
+	return result, nil
 }
 
 func run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor, maxSteps int, typed, adaptive bool) Result {

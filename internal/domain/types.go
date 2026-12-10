@@ -346,9 +346,17 @@ type Investigation struct {
 	// co-occurrence only, never a causal claim. Set only by a caller with
 	// an incidentstore.Store available, same as PriorKnowledge.
 	ConcurrentIncidents []ConcurrentIncident `json:"concurrentIncidents,omitempty"`
-	Probe               *Probe               `json:"probe,omitempty"`
-	RunbookID           string               `json:"runbookID,omitempty"`
-	RunbookVersion      string               `json:"runbookVersion,omitempty"`
+	// LogSample, if set, is planner.RunAdaptiveWithLogs's one real,
+	// network-backed concurrent worker: a bounded recent-log sample for
+	// the investigation's own target, queried in its OWN goroutine,
+	// sharing this investigation's own deadline as its budget ("shared
+	// budget") -- started immediately and run alongside (never blocking)
+	// the existing sequential snapshot-probe replanning loop, folded in
+	// only at the very end. Never set by RunAdaptive/RunBounded/Run.
+	LogSample      *LogSample `json:"logSample,omitempty"`
+	Probe          *Probe     `json:"probe,omitempty"`
+	RunbookID      string     `json:"runbookID,omitempty"`
+	RunbookVersion string     `json:"runbookVersion,omitempty"`
 	// RunbookMatchScore/RunbookMatchTrigger disclose an APPROXIMATE
 	// runbook match (internal/runbook.LookupSimilar, real local word-
 	// overlap text search, no embeddings/vector store/model) used only
@@ -442,6 +450,22 @@ type ConcurrentIncident struct {
 	Severity   string      `json:"severity"`
 	FirstSeen  time.Time   `json:"firstSeen"`
 	LastSeen   time.Time   `json:"lastSeen"`
+}
+
+// LogSample is a bounded, read-only sample of recent log lines for the
+// investigation's own target, from an operator-configured log backend
+// (e.g. internal/observability/loki.Client) -- see
+// planner.RunAdaptiveWithLogs. Lines are untrusted data straight from
+// whatever the backend returned: never interpreted as instructions,
+// never executed, only ever rendered as plain text, same discipline this
+// project already applies to every other external-system response. Err
+// records a probe failure in plain words -- a down/unreachable log
+// backend is never silently treated as "no logs exist" (Lines stays
+// empty AND Err is set).
+type LogSample struct {
+	Query string   `json:"query"`
+	Lines []string `json:"lines,omitempty"`
+	Err   string   `json:"err,omitempty"`
 }
 
 type Hypothesis struct {

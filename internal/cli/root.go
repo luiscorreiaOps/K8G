@@ -20,6 +20,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/llm/local"
 	"github.com/luiscorreiaOps/K8G/internal/metricsprobe"
+	"github.com/luiscorreiaOps/K8G/internal/observability/loki"
 	"github.com/luiscorreiaOps/K8G/internal/observability/prometheus"
 	"github.com/luiscorreiaOps/K8G/internal/planner"
 	"github.com/luiscorreiaOps/K8G/internal/telemetry"
@@ -55,6 +56,26 @@ func Execute(ctx context.Context, args []string, out, errOut io.Writer) int {
 	}
 	return 2
 }
+
+// lokiLogProbe adapts *loki.Client (a read-only LogQL query client) to
+// planner.LogProbe -- the one real, network-backed concurrent worker
+// 'k8g investigate --adaptive --loki-endpoint ...' wires in.
+type lokiLogProbe struct{ client *loki.Client }
+
+func (p lokiLogProbe) Query(ctx context.Context, query string, limit int) ([]string, error) {
+	result, err := p.client.Query(ctx, query, limit, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	var lines []string
+	for _, stream := range result.Streams {
+		for _, entry := range stream.Entries {
+			lines = append(lines, entry.Line)
+		}
+	}
+	return lines, nil
+}
+
 func New(out, errOut io.Writer) *cobra.Command {
 	cfg := config.Default()
 	var path, kubeconfig, output, file, export, failOn, modelEndpoint, model, otelEndpoint, prometheusEndpoint string
@@ -64,6 +85,8 @@ func New(out, errOut io.Writer) *cobra.Command {
 	var refreshTarget bool
 	var incidentsDB string
 	var priorIncidentMaxAge, concurrentIncidentWindow time.Duration
+	var lokiEndpoint string
+	var logLimit int
 	root := &cobra.Command{Use: "k8g", Short: "Evidence-driven Kubernetes diagnostics and explicit controlled lab remediation", SilenceUsage: true, SilenceErrors: true}
 	root.SetOut(out)
 	root.SetErr(errOut)
@@ -338,11 +361,28 @@ func New(out, errOut io.Writer) *cobra.Command {
 				advisor = local.Advisor{Endpoint: modelEndpoint, Model: model, Timeout: 15 * time.Second}
 			}
 			investigateCtx, investigateSpan := telemetry.Tracer().Start(cmd.Context(), "k8g.investigate", trace.WithAttributes(telemetry.Int("maxSteps", maxSteps), telemetry.Bool("advisor", advisor != nil), telemetry.Bool("adaptive", adaptive)))
-			run := planner.RunBounded
-			if adaptive {
-				run = planner.RunAdaptive
+			var result planner.Result
+			var err error
+			switch {
+			case adaptive && lokiEndpoint != "":
+				client, cerr := loki.New(lokiEndpoint, 15*time.Second)
+				if cerr != nil {
+					return fail(2, cerr.Error())
+				}
+				// {namespace="..."} is the one Loki/promtail label every
+				// Kubernetes log-shipping setup this project knows of
+				// actually sets -- a line filter on the target's own name
+				// is a deliberately conservative, universal heuristic
+				// (never assumes a "pod"/"container" label exists or is
+				// named that way) rather than this package committing to
+				// any one log-shipping convention's exact label schema.
+				query := fmt.Sprintf(`{namespace=%q} |= %q`, targetEvidence.Observation.Ref.Namespace, targetEvidence.Observation.Ref.Name)
+				result, err = planner.RunAdaptiveWithLogs(investigateCtx, b, r, advisor, maxSteps, lokiLogProbe{client}, query, logLimit)
+			case adaptive:
+				result, err = planner.RunAdaptive(investigateCtx, b, r, advisor, maxSteps)
+			default:
+				result, err = planner.RunBounded(investigateCtx, b, r, advisor, maxSteps)
 			}
-			result, err := run(investigateCtx, b, r, advisor, maxSteps)
 			investigateSpan.SetAttributes(telemetry.String("stopReason", result.StopReason))
 			investigateSpan.End()
 			investigateCounter, _ := telemetry.Meter().Int64Counter("k8g.investigate.runs", metric.WithDescription("Bounded investigation runs, by stop reason"))
@@ -448,6 +488,8 @@ func New(out, errOut io.Writer) *cobra.Command {
 			cmd.Flags().StringVar(&incidentsDB, "db", "", "Optional SQLite file: look up prior knowledge of a past Incident with this exact same fingerprint (same root resource UID); see 'incidents list'/'incidents show'")
 			cmd.Flags().DurationVar(&priorIncidentMaxAge, "max-prior-incident-age", 24*time.Hour, "A looked-up prior Incident older than this is still reported but marked stale")
 			cmd.Flags().DurationVar(&concurrentIncidentWindow, "concurrent-incident-window", time.Hour, "Look back this far (or further, to cover the target's own prior Incident window if longer) for OTHER incidents in the same cluster/namespace with no ownership relation to this one -- correlation, never a causal claim")
+			cmd.Flags().StringVar(&lokiEndpoint, "loki-endpoint", "", "Loki base URL (--adaptive only): run one real, concurrent recent-log query for the target alongside the existing snapshot-probe investigation, sharing the same deadline")
+			cmd.Flags().IntVar(&logLimit, "log-limit", 50, "Maximum log lines to request from --loki-endpoint")
 		}
 		if name == "incidents" {
 			cmd.Short = "Group snapshot findings by workload ownership; optional offline bundle and persistent history"
