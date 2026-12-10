@@ -153,6 +153,18 @@ type Options struct {
 	// single check exists yet). Optional: nil preserves the exact prior
 	// static-token-only behavior.
 	TokenReviewer func(ctx context.Context, token string) (string, error)
+	// Advisor, if set, is consulted by POST /v1/investigate the same way
+	// the standalone `k8g investigate --llm choice` CLI command already
+	// consults one -- a deterministic A/B fallback remains in place if it
+	// errors or returns an invalid choice. This is deliberately an
+	// operator-time startup option (wired from this process's own
+	// --model-endpoint/--model flags), never a per-request, caller-
+	// supplied endpoint: letting an API caller choose an arbitrary
+	// loopback (or worse, non-loopback) target for this process to call
+	// out to would be a real SSRF-shaped risk. Optional: nil preserves
+	// the exact prior always-deterministic behavior (capabilities reports
+	// "model": "off").
+	Advisor planner.Advisor
 }
 type Handler struct {
 	options Options
@@ -217,7 +229,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Path == "/v1/capabilities" {
-		respond(w, 200, map[string]any{"schemaVersion": domain.Version, "version": h.options.Version, "readOnly": true, "model": "off", "execution": false, "scope": "configured-at-startup", "routes": []string{"GET /v1/scan", "GET /v1/incidents", "POST /v1/investigate", "POST /v1/plan"}})
+		model := "off"
+		if h.options.Advisor != nil {
+			model = "choice"
+		}
+		respond(w, 200, map[string]any{"schemaVersion": domain.Version, "version": h.options.Version, "readOnly": true, "model": model, "execution": false, "scope": "configured-at-startup", "routes": []string{"GET /v1/scan", "GET /v1/incidents", "POST /v1/investigate", "POST /v1/plan"}})
 		return
 	}
 	if !h.limit.Allow() {
@@ -297,7 +313,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			respond(w, 422, map[string]string{"error": err.Error()})
 			return
 		}
-		investigation, err := planner.RunBounded(ctx, b, report, nil, maxSteps)
+		investigation, err := planner.RunBounded(ctx, b, report, h.options.Advisor, maxSteps)
 		if err != nil {
 			respond(w, 422, map[string]string{"error": "investigation rejected"})
 			return

@@ -9,7 +9,9 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/config"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/k8sauth"
+	"github.com/luiscorreiaOps/K8G/internal/llm/local"
 	"github.com/luiscorreiaOps/K8G/internal/localapi"
+	"github.com/luiscorreiaOps/K8G/internal/planner"
 	"github.com/spf13/cobra"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -28,11 +30,14 @@ func apiCommands(out, errOut io.Writer, cfg *config.Config, collect func(context
 		return err
 	}}
 	token.Flags().StringVar(&tokenPath, "file", "", "New token JSON file (0600), never overwritten")
-	var credential, address string
+	var credential, address, modelEndpoint, model string
 	var serviceAccountAuth bool
 	serve := &cobra.Command{Use: "serve", Short: "Serve authenticated read-only diagnostics on loopback; execution is unavailable", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if credential == "" {
 			return fail(2, "serve requires explicit --token-file")
+		}
+		if (modelEndpoint == "") != (model == "") {
+			return fail(2, "serve requires both --model-endpoint and --model, or neither")
 		}
 		token, err := localapi.LoadToken(credential)
 		if err != nil {
@@ -40,6 +45,10 @@ func apiCommands(out, errOut io.Writer, cfg *config.Config, collect func(context
 		}
 		timeout, _ := time.ParseDuration(cfg.Timeout)
 		opts := localapi.Options{Token: token, Timeout: timeout, Version: Version, Collect: collect}
+		if modelEndpoint != "" {
+			var advisor planner.Advisor = local.Advisor{Endpoint: modelEndpoint, Model: model, Timeout: 15 * time.Second}
+			opts.Advisor = advisor
+		}
 		if serviceAccountAuth {
 			restCfg, namespace, err := connectForAuth()
 			if err != nil {
@@ -67,6 +76,8 @@ func apiCommands(out, errOut io.Writer, cfg *config.Config, collect func(context
 	serve.Flags().StringVar(&credential, "token-file", "", "Private API token file")
 	serve.Flags().StringVar(&address, "listen", "127.0.0.1:8099", "Literal loopback IP and port")
 	serve.Flags().BoolVar(&serviceAccountAuth, "serviceaccount-auth", false, "Also accept any bearer token that is both a real, currently-valid Kubernetes identity (TokenReview) AND independently authorized to read Pods in this process's own namespace (SubjectAccessReview) -- e.g. a caller's own projected ServiceAccount token, instead of only this process's static --token-file secret. Requires this process's own ServiceAccount be granted create on tokenreviews.authentication.k8s.io and subjectaccessreviews.authorization.k8s.io (cluster-scoped; opt-in, not granted by default)")
+	serve.Flags().StringVar(&modelEndpoint, "model-endpoint", "", "Explicit loopback model origin, e.g. http://127.0.0.1:8088 -- an operator-time setting (never caller-supplied per request); enables the local A/B advisor for POST /v1/investigate, same fallback behavior as 'k8g investigate --llm choice'")
+	serve.Flags().StringVar(&model, "model", "", "Model identifier served by --model-endpoint")
 	var healthToken, healthAddress string
 	health := &cobra.Command{Use: "api-health", Short: "Check the authenticated loopback API without printing credentials", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if healthToken == "" {

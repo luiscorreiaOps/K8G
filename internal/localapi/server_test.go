@@ -247,6 +247,56 @@ func TestInvestigateHappyPathAndNegatives(t *testing.T) {
 	}
 }
 
+type fakeAdvisor struct {
+	calls int
+	value string
+	err   error
+}
+
+func (f *fakeAdvisor) Choose(context.Context, string) (string, error) {
+	f.calls++
+	return f.value, f.err
+}
+
+func TestAdvisorIsConsultedWhenConfiguredAndCapabilitiesReflectIt(t *testing.T) {
+	advisor := &fakeAdvisor{value: "A"}
+	h, err := New(Options{Token: testToken(t), Timeout: 5 * time.Second, Version: "test", Collect: func(context.Context) (domain.Bundle, error) { return freshBundle(t, time.Now().UTC()), nil }, Advisor: advisor})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	resp := do(t, srv, http.MethodGet, "/v1/capabilities", h.options.Token, "")
+	if body := decodeBody(t, resp); body["model"] != "choice" {
+		t.Fatalf("expected capabilities to report model=choice once an Advisor is configured, got %#v", body)
+	}
+	resp = do(t, srv, http.MethodPost, "/v1/investigate", h.options.Token, `{"target":"pod/crash","maxSteps":2}`)
+	if resp.StatusCode != 200 {
+		t.Fatalf("got %d", resp.StatusCode)
+	}
+	body := decodeBody(t, resp)
+	inv, _ := body["investigation"].(map[string]any)
+	if inv["mode"] != "choice" || inv["decisionSource"] != "local-model-advisory" || advisor.calls != 1 {
+		t.Fatalf("expected the configured Advisor to actually be consulted, got investigation=%#v calls=%d", inv, advisor.calls)
+	}
+}
+
+func TestNilAdvisorPreservesDeterministicOnlyBehavior(t *testing.T) {
+	h, token := newTestHandler(t, nil)
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	resp := do(t, srv, http.MethodGet, "/v1/capabilities", token, "")
+	if body := decodeBody(t, resp); body["model"] != "off" {
+		t.Fatalf("expected model=off with no Advisor configured, got %#v", body)
+	}
+	resp = do(t, srv, http.MethodPost, "/v1/investigate", token, `{"target":"pod/crash","maxSteps":2}`)
+	body := decodeBody(t, resp)
+	inv, _ := body["investigation"].(map[string]any)
+	if inv["mode"] != "off" || inv["decisionSource"] != "deterministic" {
+		t.Fatalf("expected a deterministic-only investigation with no Advisor configured, got %#v", inv)
+	}
+}
+
 func TestPlanHappyPathAndNegatives(t *testing.T) {
 	resp := freshRequest(t, http.MethodPost, "/v1/plan", `{"target":"deployment/checkout","replicas":3}`)
 	if resp.StatusCode != 200 {
