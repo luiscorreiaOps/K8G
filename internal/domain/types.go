@@ -461,6 +461,24 @@ type Hypothesis struct {
 	// refutes a hypothesis" still holds; a low Confidence only ever means
 	// "not enough supporting evidence seen yet", never "disproven".
 	Confidence float64 `json:"confidence,omitempty"`
+	// Role (omitted when empty/unset) is set by internal/evaluator.Rank
+	// alongside Confidence, classifying a Hypothesis into exactly one of
+	// two epistemic-strength levels this package can determine on its
+	// own evidence alone:
+	//   - "correlation": the common case -- evidence-backed (or not) but
+	//     below ProbableCauseThreshold.
+	//   - "probable-cause": Confidence at or above ProbableCauseThreshold
+	//     -- still never independently verified.
+	// Two further, stronger/weaker distinctions ("symptom",
+	// "proven-cause") are deliberately NEVER assigned here:
+	// "symptom" describes the observed Finding itself, not a candidate
+	// explanation for it (Hypothesis IS the candidate-explanation
+	// layer); "proven-cause" would require external verification (e.g. a
+	// remediation that was applied and independently confirmed to
+	// resolve the SAME incident) this evaluator has no access to -- it
+	// is never inferred from Confidence alone, which would be
+	// overclaiming certainty this project does not have.
+	Role string `json:"role,omitempty"`
 }
 
 type Probe struct {

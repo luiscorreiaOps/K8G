@@ -914,6 +914,12 @@
           "type": "number",
           "minimum": 0,
           "maximum": 1
+        },
+        "role": {
+          "enum": [
+            "correlation",
+            "probable-cause"
+          ]
         }
       },
       "required": [

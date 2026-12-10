@@ -110,15 +110,38 @@ func confidence(h domain.Hypothesis) float64 {
 	}
 }
 
-// Rank sets each hypothesis's Confidence (see confidence) and returns a new
-// slice sorted by it, descending; ties keep their original relative order
-// (sort.SliceStable) so ranking the same input twice is always identical.
-// Never mutates the input slice's backing array.
+// RoleCorrelation/RoleProbableCause are domain.Hypothesis.Role's only two
+// possible values -- see that field's own doc comment for why "symptom"
+// and "proven-cause" are deliberately never assigned here.
+const RoleCorrelation = "correlation"
+const RoleProbableCause = "probable-cause"
+
+// ProbableCauseThreshold is the Confidence a ranked Hypothesis needs to be
+// classified RoleProbableCause instead of RoleCorrelation -- deliberately
+// the same bar planner.RunAdaptive uses to decide "confident enough to
+// stop early" (it imports this constant rather than duplicating the
+// number), so Role is never inconsistent with the adaptive loop's own
+// stopping decision.
+const ProbableCauseThreshold = 0.85
+
+func role(h domain.Hypothesis) string {
+	if h.Confidence >= ProbableCauseThreshold {
+		return RoleProbableCause
+	}
+	return RoleCorrelation
+}
+
+// Rank sets each hypothesis's Confidence (see confidence) and Role (see
+// role), and returns a new slice sorted by Confidence, descending; ties
+// keep their original relative order (sort.SliceStable) so ranking the
+// same input twice is always identical. Never mutates the input slice's
+// backing array.
 func Rank(hyps []domain.Hypothesis) []domain.Hypothesis {
 	out := make([]domain.Hypothesis, len(hyps))
 	copy(out, hyps)
 	for i := range out {
 		out[i].Confidence = confidence(out[i])
+		out[i].Role = role(out[i])
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Confidence > out[j].Confidence })
 	return out

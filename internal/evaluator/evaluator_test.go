@@ -176,3 +176,26 @@ func TestRankOrdersByConfidenceAndNeverMutatesInput(t *testing.T) {
 		t.Fatal("more fresh supporting evidence must score strictly higher")
 	}
 }
+
+func TestRankAssignsRoleConsistentlyWithConfidence(t *testing.T) {
+	// 2 EvidenceRefs -> 0.55+0.15*2 = 0.85, exactly ProbableCauseThreshold.
+	confident := domain.Hypothesis{ID: "confident", EvidenceRefs: []string{"e1", "e2"}}
+	weak := domain.Hypothesis{ID: "weak", EvidenceRefs: []string{"e1"}}
+	bare := domain.Hypothesis{ID: "bare"}
+	ranked := Rank([]domain.Hypothesis{weak, bare, confident})
+	for _, h := range ranked {
+		switch h.ID {
+		case "confident":
+			if h.Role != RoleProbableCause {
+				t.Fatalf("expected a Confidence >= ProbableCauseThreshold hypothesis to be RoleProbableCause, got %+v", h)
+			}
+		case "weak", "bare":
+			if h.Role != RoleCorrelation {
+				t.Fatalf("expected a below-threshold hypothesis to be RoleCorrelation, got %+v", h)
+			}
+		}
+		if h.Role != RoleCorrelation && h.Role != RoleProbableCause {
+			t.Fatalf("Role must always be exactly one of the two known values, got %q", h.Role)
+		}
+	}
+}

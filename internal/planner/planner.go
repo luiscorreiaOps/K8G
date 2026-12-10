@@ -73,8 +73,10 @@ func RunBounded(ctx context.Context, b domain.Bundle, r domain.Report, advisor A
 // leading hypothesis is this confident (see evaluator.confidence) -- a
 // real, if modest, "replan on new evidence" loop, scoped to this
 // package's existing two fixed candidate probes rather than an open-ended
-// probe search.
-const adaptiveConfidenceStopThreshold = 0.85
+// probe search. Deliberately the exact same bar evaluator.Rank itself
+// uses to classify a Hypothesis as RoleProbableCause, so this package
+// never stops early on a hypothesis Rank would not also call probable.
+const adaptiveConfidenceStopThreshold = evaluator.ProbableCauseThreshold
 
 // RunAdaptive is RunBounded plus one additional behavior: it re-evaluates
 // and ranks hypotheses after every step instead of only once at the end,
