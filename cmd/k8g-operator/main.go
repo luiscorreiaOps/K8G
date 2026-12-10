@@ -13,6 +13,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/operator"
 	guardianv1alpha1 "github.com/luiscorreiaOps/K8G/internal/operator/v1alpha1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/klog/v2/textlogger"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
@@ -27,7 +28,13 @@ func main() {
 	flag.BoolVar(&enableLeaderElection, "leader-elect", false, "Enable leader election so only one of several replicas reconciles at a time")
 	flag.Parse()
 
-	ctrl.SetLogger(ctrl.Log)
+	// ctrl.SetLogger(ctrl.Log) is a real bug: ctrl.Log IS the delegating
+	// logger SetLogger populates, so that call sets it to itself,
+	// infinitely recursing the first time anything logs (confirmed live:
+	// a real stack overflow on startup). textlogger is a real, independent
+	// logr.Logger implementation already available transitively (klog is
+	// already an indirect client-go dependency) -- no new go.sum entries.
+	ctrl.SetLogger(textlogger.NewLogger(textlogger.NewConfig()))
 
 	scheme := runtime.NewScheme()
 	if err := guardianv1alpha1.AddToScheme(scheme); err != nil {

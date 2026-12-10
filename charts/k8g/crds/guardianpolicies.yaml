@@ -1,0 +1,93 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: guardianpolicies.guardian.k8g.io
+spec:
+  group: guardian.k8g.io
+  scope: Namespaced
+  names:
+    kind: GuardianPolicy
+    listKind: GuardianPolicyList
+    plural: guardianpolicies
+    singular: guardianpolicy
+    shortNames:
+      - gpol
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - name: Valid
+          type: boolean
+          jsonPath: .status.valid
+        - name: Rules
+          type: integer
+          jsonPath: .status.ruleCount
+        - name: Age
+          type: date
+          jsonPath: .metadata.creationTimestamp
+      schema:
+        openAPIV3Schema:
+          type: object
+          # Mirrors internal/operator/v1alpha1.GuardianPolicySpec field for
+          # field -- the reconciler (internal/operator) validates a decoded
+          # Spec with the exact same internal/guardianwebhook.ValidatePolicy
+          # the standalone admission webhook uses, so this schema only needs
+          # to bound the SHAPE (types, required fields), never duplicate
+          # that semantic validation.
+          properties:
+            spec:
+              type: object
+              required:
+                - rules
+              properties:
+                version:
+                  type: string
+                rules:
+                  type: array
+                  items:
+                    type: object
+                    required:
+                      - name
+                      - resources
+                      - operations
+                      - reason
+                    properties:
+                      name:
+                        type: string
+                      apiGroups:
+                        type: array
+                        items:
+                          type: string
+                      resources:
+                        type: array
+                        items:
+                          type: string
+                      operations:
+                        type: array
+                        items:
+                          type: string
+                      namespaces:
+                        type: array
+                        items:
+                          type: string
+                      names:
+                        type: array
+                        items:
+                          type: string
+                      reason:
+                        type: string
+            status:
+              type: object
+              properties:
+                observedGeneration:
+                  type: integer
+                  format: int64
+                valid:
+                  type: boolean
+                message:
+                  type: string
+                ruleCount:
+                  type: integer

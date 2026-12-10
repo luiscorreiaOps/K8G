@@ -67,6 +67,10 @@ the ValidatingWebhookConfiguration's clientConfig so they always agree.
 {{- printf "%s-guardian-webhook" (include "k8g.name" .) | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
+{{- define "k8g.operatorName" -}}
+{{- printf "%s-operator" (include "k8g.name" .) | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
 {{/*
 Self-signed CA/leaf certificate for the Guardian webhook Service, using
 Helm's own built-in genCA/genSignedCert (Sprig) rather than this project's

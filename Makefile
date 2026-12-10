@@ -8,6 +8,7 @@ export KUBECONFIG
 .PHONY: build test race vet fmt fmt-check check smoke helm-check image lab-up lab-apply e2e lab-down lint sbom checksums
 build:
 	CGO_ENABLED=0 $(GO) build -trimpath -o bin/k8g ./cmd/k8g
+	CGO_ENABLED=0 $(GO) build -trimpath -o bin/k8g-operator ./cmd/k8g-operator
 fmt:
 	gofmt -w cmd internal tests
 fmt-check:
@@ -44,7 +45,7 @@ sbom:
 	$(GO) run github.com/CycloneDX/cyclonedx-gomod/cmd/cyclonedx-gomod@v1.9.0 mod -json -output .cache/sbom/k8g.cdx.json .
 checksums: build sbom
 	mkdir -p .cache/release
-	sha256sum bin/k8g .cache/sbom/k8g.cdx.json > .cache/release/checksums.txt
+	sha256sum bin/k8g bin/k8g-operator .cache/sbom/k8g.cdx.json > .cache/release/checksums.txt
 	@echo "Wrote .cache/release/checksums.txt:"
 	@cat .cache/release/checksums.txt
 .PHONY: release-snapshot

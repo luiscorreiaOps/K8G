@@ -194,6 +194,26 @@ guardianWebhook:
         namespaces: ["k8g-action-lab"]
         names: ["scale-demo"]
         reason: "k8g guardian: deleting k8g-action-lab/scale-demo is denied by this scoped enforcement webhook"
+operator:
+  # Opt-in cmd/k8g-operator Deployment: a separate, optional
+  # controller-runtime process reconciling the GuardianPolicy CRD (see
+  # internal/operator) into a Status, using the EXACT SAME
+  # internal/guardianwebhook.ValidatePolicy logic the standalone
+  # admission webhook already uses -- never a second, divergent
+  # implementation. Disabled by default: a CustomResourceDefinition
+  # (charts/k8g/crds/) is always installed regardless of this flag
+  # (standard Helm crds/ convention -- inert until a GuardianPolicy
+  # object actually exists), but nothing runs to reconcile it until this
+  # is enabled. Does not change how the standalone CLI or any other
+  # chart mode runs; they have no dependency on this operator at all.
+  enabled: false
+  replicas: 1
+  # >1 replica requires leader election (only one replica reconciles at
+  # a time, avoiding duplicate/concurrent reconciles of the same object)
+  # -- forced on automatically when replicas > 1 regardless of this
+  # value; exposed here only so it can also be enabled with replicas: 1
+  # (e.g. to validate the Lease path without a second replica yet).
+  leaderElection: false
 image:
   repository: k8g
   tag: dev

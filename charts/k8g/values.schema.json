@@ -20,7 +20,8 @@
     "nodeInsight",
     "certManager",
     "policyReports",
-    "guardianWebhook"
+    "guardianWebhook",
+    "operator"
   ],
   "properties": {
     "image": {
@@ -356,6 +357,27 @@
               "maximum": 65535
             }
           }
+        }
+      }
+    },
+    "operator": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled",
+        "replicas",
+        "leaderElection"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "replicas": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "leaderElection": {
+          "type": "boolean"
         }
       }
     }
