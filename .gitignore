@@ -12,6 +12,7 @@ __pycache__/
 !/README.md
 !/CONTRIBUTING.md
 !/SECURITY.md
+!/CHANGELOG.md
 
 # Local environment variables and credentials.
 .env

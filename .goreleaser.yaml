@@ -30,12 +30,33 @@ builds:
       - -trimpath
     ldflags:
       - -s -w -X github.com/luiscorreiaOps/K8G/internal/cli.Version={{ .Version }} -X github.com/luiscorreiaOps/K8G/internal/cli.Commit={{ .ShortCommit }}
+  - id: k8g-operator
+    main: ./cmd/k8g-operator
+    binary: k8g-operator
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
 
 archives:
   - id: k8g
+    ids: [k8g]
     formats: [tar.gz]
     name_template: >-
       {{ .ProjectName }}_{{ .Os }}_{{ .Arch }}
+  - id: k8g-operator
+    ids: [k8g-operator]
+    formats: [tar.gz]
+    name_template: >-
+      {{ .ProjectName }}-operator_{{ .Os }}_{{ .Arch }}
 
 checksum:
   name_template: checksums.txt
@@ -43,8 +64,23 @@ checksum:
 snapshot:
   version_template: "{{ .Tag }}-next"
 
+# Safe to generate even with release.disable below (a changelog is a
+# local computation over git log between tags, never a publish action --
+# distinct from the GitHub Release upload that stays structurally
+# disabled). Grouped the same way most Go projects conventionally do by
+# Conventional-Commit-style prefixes; anything else falls into "Other".
 changelog:
-  disable: true
+  disable: false
+  sort: asc
+  groups:
+    - title: Features
+      regexp: '^.*?(feat|add)(\([[:word:]]+\))??!?:.+$'
+      order: 0
+    - title: "Bug fixes"
+      regexp: '^.*?fix(\([[:word:]]+\))??!?:.+$'
+      order: 1
+    - title: Other
+      order: 999
 
 release:
   disable: true
@@ -60,6 +96,7 @@ release:
 # deliberately turned on.
 homebrew_casks:
   - name: k8g
+    ids: [k8g]
     repository:
       owner: luiscorreiaOps
       name: homebrew-tap

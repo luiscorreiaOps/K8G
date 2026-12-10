@@ -13,4 +13,5 @@ enforcement. Regenerate the replay fixture with
 `go test ./internal/analyzers -update` only after reviewing changes.
 
 No pushes, releases, image publishing or cluster changes outside the local lab
-without the maintainer's explicit authorization. Licensing remains pending.
+without the maintainer's explicit authorization. Licensed under Apache 2.0
+(see [LICENSE](LICENSE)).
