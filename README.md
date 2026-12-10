@@ -14,6 +14,8 @@ Optional AI models assist investigations, while deterministic rules and explicit
 
 **Contents:** [Why K8G?](#why-k8g) · [Quickstart](#quickstart) · [Capabilities](#capabilities) · [Architecture](#architecture) · [Deployment](#deployment) · [Project Status](#project-status) · [Documentation](#documentation) · [Development](#development)
 
+---
+
 ## Why K8G?
 
 - **No LLM required:** deterministic diagnostics work without model inference or external AI services.
@@ -149,8 +151,7 @@ Run `make e2e` for integration tests against the dedicated `kind-k8g-lab`; its k
 
 ## License
 
-[Apache 2.0](LICENSE) · maintained by [Luis Correia](https://github.com/luiscorreiaOps).
-See [NOTICE](NOTICE) for attribution.
+[Apache 2.0](LICENSE) · maintained by [K8G](https://github.com/luiscorreiaOps/K8G).
 
 ---
 
