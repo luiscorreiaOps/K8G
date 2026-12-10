@@ -49,6 +49,13 @@ type Result struct {
 	// append-only write discipline (already enforced separately by
 	// State.write's O_EXCL).
 	PrevHash string `json:"prevHash,omitempty"`
+	// BreakGlass/Reason mirror the Approval this attempt consumed (see
+	// approval.go's BreakGlassSign) -- persisted into the hash-chained
+	// audit trail so a human reviewing it can immediately see which
+	// attempts bypassed the normal human-review channel and why, without
+	// needing to separately correlate a now-consumed Approval file.
+	BreakGlass bool   `json:"breakGlass,omitempty"`
+	Reason     string `json:"reason,omitempty"`
 }
 
 // SafeTemplate enforces real, generic pod-template safety properties --
@@ -401,6 +408,10 @@ func Execute(ctx context.Context, plan actionplan.Plan, policy Policy, approval 
 		}
 		if hexID(approval.Nonce, 32) {
 			result.ApprovalNonce = approval.Nonce
+		}
+		if approval.BreakGlass {
+			result.BreakGlass = true
+			result.Reason = approval.Reason
 		}
 	}
 	fail := func(stage, detail string) (Result, error) {

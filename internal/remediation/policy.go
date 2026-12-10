@@ -129,7 +129,22 @@ type Policy struct {
 	AutoCooldown     time.Duration `json:"autoCooldown,omitempty"`
 	AutoBudgetWindow time.Duration `json:"autoBudgetWindow,omitempty"`
 	AutoBudgetMax    int           `json:"autoBudgetMax,omitempty"`
+	// BreakGlassPublicKey, if set, is a SEPARATE Ed25519 public key (never
+	// ApproverPublicKey) that BreakGlassSign/VerifyApproval accept for an
+	// emergency approval -- empty (the default) disables break-glass for
+	// this policy entirely. A break-glass approval is still bound by
+	// every other check CheckPlan already applies (the plan's own target/
+	// operation must still be allowlisted; this is never a way to act
+	// outside the policy, only a differently-authenticated way to get the
+	// one Approval any execution already requires), plus a mandatory,
+	// audited Reason.
+	BreakGlassPublicKey string `json:"breakGlassPublicKey,omitempty"`
 }
+
+// minBreakGlassReasonLength bounds how little justification a break-glass
+// approval may carry -- "auditable" requires an actual reason, not an
+// empty string or a single throwaway character.
+const minBreakGlassReasonLength = 10
 
 // autoCooldownFloor/autoBudgetWindowCeiling/autoBudgetMaxCeiling bound
 // how permissive an operator's own AutoCooldown/AutoBudgetWindow/
@@ -154,6 +169,12 @@ func (p Policy) ValidateIdentity() error {
 	key, err := base64.StdEncoding.DecodeString(p.ApproverPublicKey)
 	if p.Version != PolicyVersion || !hexID(p.Revision, 32) || len(validation.IsDNS1123Label(p.Namespace)) != 0 || !hexID(p.Cluster, 64) || !hexID(p.StateID, 32) || !filepath.IsAbs(p.StateDirectory) || err != nil || len(key) != ed25519.PublicKeySize {
 		return errors.New("lab policy missing, disabled or invalid")
+	}
+	if p.BreakGlassPublicKey != "" {
+		bgKey, bgErr := base64.StdEncoding.DecodeString(p.BreakGlassPublicKey)
+		if bgErr != nil || len(bgKey) != ed25519.PublicKeySize || p.BreakGlassPublicKey == p.ApproverPublicKey {
+			return errors.New("break-glass public key invalid or identical to the normal approver key")
+		}
 	}
 	if len(p.Targets) == 0 {
 		return errors.New("lab policy must allowlist at least one target")

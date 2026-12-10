@@ -108,6 +108,13 @@
     },
     "identitiesVerified": {
       "type": "boolean"
+    },
+    "breakGlass": {
+      "type": "boolean"
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 10
     }
   }
 }

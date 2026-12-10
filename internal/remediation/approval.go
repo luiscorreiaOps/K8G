@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/actionplan"
@@ -25,6 +27,15 @@ type Approval struct {
 	ExpiresAt     time.Time `json:"expiresAt"`
 	Nonce         string    `json:"nonce"`
 	Signature     string    `json:"signature"`
+	// BreakGlass/Reason are set only by BreakGlassSign, never by Sign --
+	// BreakGlass marks that this approval was authenticated against the
+	// policy's own SEPARATE BreakGlassPublicKey rather than its normal
+	// ApproverPublicKey (ApproverKeyID still holds a hash of whichever
+	// key actually signed, so it stays independently checkable), and
+	// Reason is the mandatory, audited justification an emergency
+	// approval must carry.
+	BreakGlass bool   `json:"breakGlass,omitempty"`
+	Reason     string `json:"reason,omitempty"`
 }
 
 func randomID() (string, error) {
@@ -33,7 +44,13 @@ func randomID() (string, error) {
 	return hex.EncodeToString(raw), err
 }
 func signedBytes(a Approval) []byte { a.Signature = ""; raw, _ := json.Marshal(a); return raw }
-func Sign(plan actionplan.Plan, policy Policy, key SigningKey, confirm string, now time.Time) (Approval, error) {
+
+// sign is Sign/BreakGlassSign's shared core: authenticate key against
+// trustedPublicKey (whichever of policy's two independent public keys the
+// caller is using), then issue a short-lived, single-use, plan-and-
+// policy-bound Approval. breakGlass/reason are only ever set by
+// BreakGlassSign.
+func sign(plan actionplan.Plan, policy Policy, key SigningKey, confirm string, now time.Time, trustedPublicKey string, breakGlass bool, reason string) (Approval, error) {
 	var a Approval
 	if err := policy.CheckPlan(plan, now); err != nil {
 		return a, err
@@ -47,7 +64,7 @@ func Sign(plan actionplan.Plan, policy Policy, key SigningKey, confirm string, n
 	}
 	private := ed25519.NewKeyFromSeed(seed)
 	pub := private.Public().(ed25519.PublicKey)
-	if base64.StdEncoding.EncodeToString(pub) != policy.ApproverPublicKey {
+	if trustedPublicKey == "" || base64.StdEncoding.EncodeToString(pub) != trustedPublicKey {
 		return a, errors.New("signer is not trusted by policy")
 	}
 	nonce, err := randomID()
@@ -58,18 +75,46 @@ func Sign(plan actionplan.Plan, policy Policy, key SigningKey, confirm string, n
 	if plan.ExpiresAt.Before(expiry) {
 		expiry = plan.ExpiresAt
 	}
-	a = Approval{Version: "k8g-lab-approval-v1", PlanID: plan.ID, PolicyDigest: policy.Digest(), ApproverKeyID: domain.Hash(policy.ApproverPublicKey), IssuedAt: now.UTC(), ExpiresAt: expiry.UTC(), Nonce: nonce}
+	a = Approval{Version: "k8g-lab-approval-v1", PlanID: plan.ID, PolicyDigest: policy.Digest(), ApproverKeyID: domain.Hash(trustedPublicKey), IssuedAt: now.UTC(), ExpiresAt: expiry.UTC(), Nonce: nonce, BreakGlass: breakGlass, Reason: reason}
 	a.Signature = base64.StdEncoding.EncodeToString(ed25519.Sign(private, signedBytes(a)))
 	return a, nil
+}
+func Sign(plan actionplan.Plan, policy Policy, key SigningKey, confirm string, now time.Time) (Approval, error) {
+	return sign(plan, policy, key, confirm, now, policy.ApproverPublicKey, false, "")
+}
+
+// BreakGlassSign issues an Approval authenticated against the policy's
+// own SEPARATE BreakGlassPublicKey instead of its normal ApproverPublicKey
+// -- disabled entirely (an empty trustedPublicKey always fails `sign`'s
+// own check) unless the policy was initialized with break-glass enabled.
+// reason is mandatory (at least minBreakGlassReasonLength bytes): the
+// entire mechanism exists to grant emergency access while staying
+// authenticated, scope-limited (every other CheckPlan restriction still
+// applies in full) and auditable, and an approval with no stated reason
+// would defeat that last property outright.
+func BreakGlassSign(plan actionplan.Plan, policy Policy, key SigningKey, confirm, reason string, now time.Time) (Approval, error) {
+	if len(strings.TrimSpace(reason)) < minBreakGlassReasonLength {
+		return Approval{}, errors.New("break-glass approval requires an explicit reason of at least " + strconv.Itoa(minBreakGlassReasonLength) + " characters")
+	}
+	return sign(plan, policy, key, confirm, now, policy.BreakGlassPublicKey, true, reason)
 }
 func VerifyApproval(plan actionplan.Plan, policy Policy, a Approval, now time.Time) error {
 	if err := policy.CheckPlan(plan, now); err != nil {
 		return err
 	}
-	if a.Version != "k8g-lab-approval-v1" || a.PlanID != plan.ID || a.PolicyDigest != policy.Digest() || a.ApproverKeyID != domain.Hash(policy.ApproverPublicKey) || !hexID(a.Nonce, 32) || a.IssuedAt.Before(plan.CreatedAt) || a.IssuedAt.After(now) || !now.Before(a.ExpiresAt) || !a.ExpiresAt.After(a.IssuedAt) || a.ExpiresAt.Sub(a.IssuedAt) > 2*time.Minute || a.ExpiresAt.After(plan.ExpiresAt) {
+	trustedPublicKey := policy.ApproverPublicKey
+	if a.BreakGlass {
+		trustedPublicKey = policy.BreakGlassPublicKey
+		if trustedPublicKey == "" || len(strings.TrimSpace(a.Reason)) < minBreakGlassReasonLength {
+			return errors.New("break-glass approval rejected: disabled by policy or missing a sufficient reason")
+		}
+	} else if a.Reason != "" {
+		return errors.New("an ordinary approval must not carry a break-glass reason")
+	}
+	if a.Version != "k8g-lab-approval-v1" || a.PlanID != plan.ID || a.PolicyDigest != policy.Digest() || a.ApproverKeyID != domain.Hash(trustedPublicKey) || !hexID(a.Nonce, 32) || a.IssuedAt.Before(plan.CreatedAt) || a.IssuedAt.After(now) || !now.Before(a.ExpiresAt) || !a.ExpiresAt.After(a.IssuedAt) || a.ExpiresAt.Sub(a.IssuedAt) > 2*time.Minute || a.ExpiresAt.After(plan.ExpiresAt) {
 		return errors.New("approval binding or validity rejected")
 	}
-	public, _ := base64.StdEncoding.DecodeString(policy.ApproverPublicKey)
+	public, _ := base64.StdEncoding.DecodeString(trustedPublicKey)
 	sig, err := base64.StdEncoding.DecodeString(a.Signature)
 	if err != nil || !ed25519.Verify(ed25519.PublicKey(public), signedBytes(a), sig) {
 		return errors.New("approval signature rejected")

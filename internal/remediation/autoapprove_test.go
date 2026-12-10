@@ -18,7 +18,7 @@ func autoAuthority(t *testing.T, cooldown, budgetWindow time.Duration, budgetMax
 	t.Helper()
 	directory := filepath.Join(t.TempDir(), "authority")
 	targets := []Target{{Kind: "Deployment", Name: testDeploymentName, TemplateDigest: strings.Repeat("b", 64), Operations: []string{"scale", "restart"}, AutoRemediate: []string{"restart"}, MinReplicas: 1, MaxReplicas: 9}}
-	p, err := Initialize(directory, strings.Repeat("a", 64), testNamespace, targets, cooldown, budgetWindow, budgetMax)
+	p, err := Initialize(directory, strings.Repeat("a", 64), testNamespace, targets, cooldown, budgetWindow, budgetMax, false)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -21,7 +21,7 @@ func authority(t *testing.T) (Policy, SigningKey, *State) {
 	t.Helper()
 	directory := filepath.Join(t.TempDir(), "authority")
 	targets := []Target{{Kind: "Deployment", Name: testDeploymentName, TemplateDigest: strings.Repeat("b", 64), Operations: []string{"scale", "restart", "fix-probe", "bump-memory-limit"}, MinReplicas: 1, MaxReplicas: 9}}
-	p, err := Initialize(directory, strings.Repeat("a", 64), testNamespace, targets, 0, 0, 0)
+	p, err := Initialize(directory, strings.Repeat("a", 64), testNamespace, targets, 0, 0, 0, false)
 	if err != nil {
 		t.Fatal(err)
 	}

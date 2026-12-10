@@ -96,6 +96,7 @@ func remediateCommand(out io.Writer, output *string) *cobra.Command {
 	var targetFlags, autoFlags []string
 	var autoCooldown, autoBudgetWindow time.Duration
 	var autoBudgetMax int
+	var enableBreakGlass bool
 	init := &cobra.Command{Use: "init", Short: "Create NEW private lab approval authority and persistent state", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if !enable || directory == "" || initExecutor == "" || initVerifier == "" || namespace == "" || len(targetFlags) == 0 {
 			return fail(2, "init requires --enable-lab, --directory, --namespace, separate executor/verifier kubeconfigs and at least one --target")
@@ -128,11 +129,15 @@ func remediateCommand(out io.Writer, output *string) *cobra.Command {
 			}
 			targets = append(targets, t)
 		}
-		_, err = remediation.Initialize(directory, envClients.Cluster, namespace, targets, autoCooldown, autoBudgetWindow, autoBudgetMax)
+		_, err = remediation.Initialize(directory, envClients.Cluster, namespace, targets, autoCooldown, autoBudgetWindow, autoBudgetMax, enableBreakGlass)
 		if err != nil {
 			return fail(1, "cannot initialize new lab authority: "+err.Error())
 		}
-		return json.NewEncoder(out).Encode(map[string]string{"policy": filepath.Join(directory, "policy.json"), "signingKey": filepath.Join(directory, "approver-key.json"), "state": filepath.Join(directory, "state"), "scope": "disposable-lab-only"})
+		result := map[string]string{"policy": filepath.Join(directory, "policy.json"), "signingKey": filepath.Join(directory, "approver-key.json"), "state": filepath.Join(directory, "state"), "scope": "disposable-lab-only"}
+		if enableBreakGlass {
+			result["breakGlassKey"] = filepath.Join(directory, "breakglass-key.json")
+		}
+		return json.NewEncoder(out).Encode(result)
 	}}
 	init.Flags().StringVar(&directory, "directory", "", "New authority directory (0700), never reused or overwritten")
 	init.Flags().StringVar(&initExecutor, "executor-kubeconfig", "", "Explicit isolated executor ServiceAccount kubeconfig")
@@ -144,6 +149,7 @@ func remediateCommand(out io.Writer, output *string) *cobra.Command {
 	init.Flags().DurationVar(&autoCooldown, "auto-cooldown", 0, "Minimum time between two automatic remediation attempts for the same target; required if any --auto-remediate is set (minimum 1m)")
 	init.Flags().DurationVar(&autoBudgetWindow, "auto-budget-window", 0, "Trailing window --auto-budget-max is counted over; required if any --auto-remediate is set (maximum 168h)")
 	init.Flags().IntVar(&autoBudgetMax, "auto-budget-max", 0, "Maximum automatic attempts per target within --auto-budget-window; required if any --auto-remediate is set (maximum 20)")
+	init.Flags().BoolVar(&enableBreakGlass, "enable-break-glass", false, "Generate a SEPARATE break-glass signing key for this authority (see 'lab-remediate break-glass-approve') -- disabled by default")
 	var planFile, policyFile, keyFile, confirm, approvalOut string
 	approve := &cobra.Command{Use: "approve", Short: "Sign exact plan and policy with the trusted local approval key", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if planFile == "" || policyFile == "" || keyFile == "" || confirm == "" || approvalOut == "" {
@@ -212,6 +218,39 @@ func remediateCommand(out io.Writer, output *string) *cobra.Command {
 	autoApprove.Flags().StringVar(&autoPolicyFile, "policy", "", "Trusted private laboratory policy")
 	autoApprove.Flags().StringVar(&autoKeyFile, "key", "", "Trusted private signing key")
 	autoApprove.Flags().StringVar(&autoApprovalOut, "out", "", "New private approval file")
+	var bgPlanFile, bgPolicyFile, bgKeyFile, bgConfirm, bgReason, bgApprovalOut string
+	breakGlassApprove := &cobra.Command{Use: "break-glass-approve", Short: "Sign a plan with the SEPARATE break-glass key and a mandatory, audited reason -- an authenticated, scope-limited emergency path, never a policy bypass", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		if bgPlanFile == "" || bgPolicyFile == "" || bgKeyFile == "" || bgConfirm == "" || bgReason == "" || bgApprovalOut == "" {
+			return fail(2, "break-glass-approve requires --plan, --policy, --key, --confirm-plan, --reason and --out")
+		}
+		now := time.Now().UTC()
+		plan, err := actionplan.Load(bgPlanFile, now)
+		if err != nil {
+			return fail(3, err.Error())
+		}
+		var policy remediation.Policy
+		var key remediation.SigningKey
+		if err = remediation.ReadPrivate(bgPolicyFile, &policy); err != nil {
+			return fail(3, err.Error())
+		}
+		if err = remediation.ReadPrivate(bgKeyFile, &key); err != nil {
+			return fail(3, err.Error())
+		}
+		approval, err := remediation.BreakGlassSign(plan, policy, key, bgConfirm, bgReason, now)
+		if err != nil {
+			return fail(3, err.Error())
+		}
+		if err = remediation.WritePrivate(bgApprovalOut, approval); err != nil {
+			return fail(1, err.Error())
+		}
+		return json.NewEncoder(out).Encode(approval)
+	}}
+	breakGlassApprove.Flags().StringVar(&bgPlanFile, "plan", "", "Fresh draft plan")
+	breakGlassApprove.Flags().StringVar(&bgPolicyFile, "policy", "", "Trusted private laboratory policy")
+	breakGlassApprove.Flags().StringVar(&bgKeyFile, "key", "", "Trusted private break-glass signing key (never the normal approver key)")
+	breakGlassApprove.Flags().StringVar(&bgConfirm, "confirm-plan", "", "Exact reviewed plan ID")
+	breakGlassApprove.Flags().StringVar(&bgReason, "reason", "", "Mandatory, audited justification for bypassing the normal human-review channel")
+	breakGlassApprove.Flags().StringVar(&bgApprovalOut, "out", "", "New private approval file")
 	for _, name := range []string{"preflight", "execute"} {
 		var planPath, policyPath, approvalPath, executorPath, verifierPath, dbPath string
 		var timeout time.Duration
@@ -316,7 +355,7 @@ func remediateCommand(out io.Writer, output *string) *cobra.Command {
 		command.Flags().StringVar(&dbPath, "db", "", "Optional SQLite file: persist this plan and its result")
 		root.AddCommand(command)
 	}
-	root.AddCommand(init, approve, autoApprove, remediationsListCommand(out, output), remediationsShowCommand(out, output))
+	root.AddCommand(init, approve, autoApprove, breakGlassApprove, remediationsListCommand(out, output), remediationsShowCommand(out, output))
 	for _, name := range []string{"status", "revoke"} {
 		var policyPath string
 		command := &cobra.Command{Use: name, Short: map[string]string{"status": "Inspect bounded local audit results and consumed approvals", "revoke": "Disable the policy and invalidate outstanding approvals"}[name], Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {

@@ -25,7 +25,7 @@ type stateIdentity struct {
 	ID string `json:"id"`
 }
 
-func Initialize(directory, cluster, namespace string, targets []Target, autoCooldown, autoBudgetWindow time.Duration, autoBudgetMax int) (Policy, error) {
+func Initialize(directory, cluster, namespace string, targets []Target, autoCooldown, autoBudgetWindow time.Duration, autoBudgetMax int, enableBreakGlass bool) (Policy, error) {
 	var p Policy
 	abs, err := filepath.Abs(directory)
 	if err != nil {
@@ -47,6 +47,20 @@ func Initialize(directory, cluster, namespace string, targets []Target, autoCool
 		return p, err
 	}
 	p = Policy{Version: PolicyVersion, Revision: id, Enabled: true, Cluster: cluster, Namespace: namespace, Targets: targets, ApproverPublicKey: base64.StdEncoding.EncodeToString(pub), StateDirectory: stateDir, StateID: id, AutoCooldown: autoCooldown, AutoBudgetWindow: autoBudgetWindow, AutoBudgetMax: autoBudgetMax}
+	var breakGlassPriv ed25519.PrivateKey
+	if enableBreakGlass {
+		// A SEPARATE keypair, deliberately never the same one Sign/approve
+		// uses -- a compromised normal approver key must not also grant
+		// break-glass, and every break-glass approval must be
+		// cryptographically distinguishable (by which key verifies it)
+		// from an ordinary one, not just by a self-reported flag.
+		breakGlassPub, bgPriv, bgErr := ed25519.GenerateKey(rand.Reader)
+		if bgErr != nil {
+			return Policy{}, bgErr
+		}
+		breakGlassPriv = bgPriv
+		p.BreakGlassPublicKey = base64.StdEncoding.EncodeToString(breakGlassPub)
+	}
 	if err = p.Validate(); err != nil {
 		return Policy{}, err
 	}
@@ -55,6 +69,11 @@ func Initialize(directory, cluster, namespace string, targets []Target, autoCool
 	}
 	if err = WritePrivate(filepath.Join(abs, "approver-key.json"), SigningKey{base64.StdEncoding.EncodeToString(priv.Seed())}); err != nil {
 		return Policy{}, err
+	}
+	if enableBreakGlass {
+		if err = WritePrivate(filepath.Join(abs, "breakglass-key.json"), SigningKey{base64.StdEncoding.EncodeToString(breakGlassPriv.Seed())}); err != nil {
+			return Policy{}, err
+		}
 	}
 	if err = WritePrivate(filepath.Join(abs, "policy.json"), p); err != nil {
 		return Policy{}, err
