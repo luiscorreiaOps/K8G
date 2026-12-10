@@ -35,7 +35,7 @@ const PolicyVersion = "k8g-lab-policy-v2"
 // applied (that one hardcoded a 1..9 range).
 const maxReplicaCeiling = 50
 
-var validOperations = map[string]bool{"scale": true, "restart": true, "fix-probe": true}
+var validOperations = map[string]bool{"scale": true, "restart": true, "fix-probe": true, "bump-memory-limit": true}
 var scalableKinds = map[string]bool{"Deployment": true, "StatefulSet": true}
 var restartableKinds = map[string]bool{"Deployment": true, "StatefulSet": true, "DaemonSet": true}
 var resourceNames = map[string]string{"Deployment": "deployments", "StatefulSet": "statefulsets", "DaemonSet": "daemonsets"}
@@ -44,7 +44,7 @@ var resourceNames = map[string]string{"Deployment": "deployments", "StatefulSet"
 // single Namespace -- the unit this whole package's safety model is
 // scoped to. TemplateDigest pins the exact pod template this target must
 // still match at execution time (see engine.go's checkWorkload); Operations
-// is the subset of {"scale","restart","fix-probe"} this specific target
+// is the subset of {"scale","restart","fix-probe","bump-memory-limit"} this specific target
 // permits.
 type Target struct {
 	Kind           string   `json:"kind"`
@@ -73,7 +73,7 @@ func (t Target) validate() error {
 	seen := map[string]bool{}
 	for _, op := range t.Operations {
 		if !validOperations[op] || seen[op] {
-			return errors.New("target operations must be a non-empty, deduplicated subset of scale/restart/fix-probe")
+			return errors.New("target operations must be a non-empty, deduplicated subset of scale/restart/fix-probe/bump-memory-limit")
 		}
 		seen[op] = true
 		if op == "scale" && !scalableKinds[t.Kind] {
@@ -178,6 +178,10 @@ func (p Policy) CheckPlan(plan actionplan.Plan, now time.Time) error {
 	case "fix-probe":
 		if !containsString(t.Operations, "fix-probe") {
 			return errors.New("target does not allow fix-probe")
+		}
+	case "bump-memory-limit":
+		if !containsString(t.Operations, "bump-memory-limit") {
+			return errors.New("target does not allow bump-memory-limit")
 		}
 	default:
 		return errors.New("unsupported operation")

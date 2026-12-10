@@ -13,6 +13,7 @@ import (
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
+	apiresource "k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
@@ -29,6 +30,16 @@ const Lifetime = 5 * time.Minute
 // initialDelaySeconds/any other field, and never past the ceiling.
 const probeFixFailureThresholdDelta = 2
 const maxLivenessFailureThreshold = 10
+
+// memoryBumpNumerator/memoryBumpDenominator/maxMemoryLimitBytes bound
+// "bump-memory-limit" the same way fix-probe is bounded to a fixed delta
+// with a ceiling: the ONLY change this operation ever proposes is
+// increasing one named container's own memory limit by this fixed ratio
+// (never decreasing it, never touching any other resource field), and
+// never past the ceiling.
+const memoryBumpNumerator = 3
+const memoryBumpDenominator = 2
+const maxMemoryLimitBytes = 4 << 30 // 4Gi
 
 // scalableKinds/restartableKinds define which workload Kinds each operation
 // is even structurally meaningful for -- a DaemonSet has no spec.replicas
@@ -62,17 +73,21 @@ type Plan struct {
 	// uses, bound to this plan's own CreatedAt so a stale, reused
 	// RestartedAt can never be replayed as a fresh plan.
 	RestartedAt string `json:"restartedAt,omitempty"`
-	// ContainerName/ContainerIndex/Before/AfterFailureThreshold are
-	// "fix-probe"-only: the one container this plan's liveness probe
-	// patch targets (ContainerIndex resolved from the baseline's own
-	// Observation.Containers, the exact same array position the live
-	// object's spec.template.spec.containers must still have at
-	// execution time -- re-verified against the live object, same as
-	// every other precondition, never just trusted from this draft).
+	// ContainerName/ContainerIndex are shared by both container-targeted
+	// operations ("fix-probe" and "bump-memory-limit"): the one container
+	// this plan's patch targets (ContainerIndex resolved from the
+	// baseline's own Observation.Containers, the exact same array
+	// position the live object's spec.template.spec.containers must
+	// still have at execution time -- re-verified against the live
+	// object, same as every other precondition, never just trusted from
+	// this draft). Before/AfterFailureThreshold are "fix-probe"-only;
+	// Before/AfterMemoryLimit are "bump-memory-limit"-only.
 	ContainerName          string           `json:"containerName,omitempty"`
 	ContainerIndex         int              `json:"containerIndex,omitempty"`
 	BeforeFailureThreshold int32            `json:"beforeFailureThreshold,omitempty"`
 	AfterFailureThreshold  int32            `json:"afterFailureThreshold,omitempty"`
+	BeforeMemoryLimit      string           `json:"beforeMemoryLimit,omitempty"`
+	AfterMemoryLimit       string           `json:"afterMemoryLimit,omitempty"`
 	Patch                  []PatchOperation `json:"patch"`
 	Risk                   string           `json:"risk"`
 	DryRun                 string           `json:"dryRun"`
@@ -126,6 +141,21 @@ func restartPatch(ref domain.ResourceRef, restartedAt string) []PatchOperation {
 // engine.checkWorkload also performs independently right before dry-run.
 func probeFixPatch(ref domain.ResourceRef, containerIndex int, before, after int32) []PatchOperation {
 	path := "/spec/template/spec/containers/" + strconv.Itoa(containerIndex) + "/livenessProbe/failureThreshold"
+	return []PatchOperation{
+		{Op: "test", Path: "/metadata/uid", Value: rawValue(ref.UID)},
+		{Op: "test", Path: "/metadata/resourceVersion", Value: rawValue(ref.ResourceVersion)},
+		{Op: "test", Path: path, Value: rawValue(before)},
+		{Op: "replace", Path: path, Value: rawValue(after)},
+	}
+}
+// memoryLimitPatch targets the exact container array position the
+// baseline evidence itself resolved containerIndex from -- "test"
+// re-verifies the live object still has this memory limit at this
+// position before "replace" ever applies, the same defense
+// probeFixPatch/the live executor's checkWorkload also perform
+// independently right before dry-run.
+func memoryLimitPatch(ref domain.ResourceRef, containerIndex int, before, after string) []PatchOperation {
+	path := "/spec/template/spec/containers/" + strconv.Itoa(containerIndex) + "/resources/limits/memory"
 	return []PatchOperation{
 		{Op: "test", Path: "/metadata/uid", Value: rawValue(ref.UID)},
 		{Op: "test", Path: "/metadata/resourceVersion", Value: rawValue(ref.ResourceVersion)},
@@ -288,11 +318,71 @@ func BuildProbeFix(b domain.Bundle, kind, name, containerName string, now time.T
 	return p, Validate(p, now)
 }
 
+// BuildBumpMemoryLimit drafts a bounded increase
+// (x memoryBumpNumerator/memoryBumpDenominator, never past
+// maxMemoryLimitBytes) of one named container's own memory limit --
+// directly addresses the "pod.oom-killed" finding (see
+// internal/analyzers), the same way BuildProbeFix directly addresses a
+// probe misconfiguration. The baseline's own Observation.Containers
+// (collected from the live spec.template.spec.containers, see
+// internal/collect/kubernetes.templateContainers) must already show a
+// CONFIGURED, parseable, positive memory limit for that exact container
+// name; there is nothing bounded to increase against an unset
+// (effectively unbounded) limit, so that is rejected rather than
+// inventing one.
+func BuildBumpMemoryLimit(b domain.Bundle, kind, name, containerName string, now time.Time) (Plan, error) {
+	if !restartableKinds[kind] {
+		return Plan{}, errors.New("bump-memory-limit is not a valid operation for kind " + kind)
+	}
+	if err := validateSource(b, now); err != nil {
+		return Plan{}, err
+	}
+	e, err := findTarget(b, kind, name)
+	if err != nil {
+		return Plan{}, err
+	}
+	index := -1
+	var beforeRaw string
+	for i, c := range e.Observation.Containers {
+		if c.Name == containerName {
+			index, beforeRaw = i, c.MemoryLimit
+			break
+		}
+	}
+	if index < 0 {
+		return Plan{}, errors.New("container " + containerName + " was not observed in this target's own template")
+	}
+	before, err := apiresource.ParseQuantity(beforeRaw)
+	if err != nil || before.Sign() <= 0 {
+		return Plan{}, errors.New("container " + containerName + " has no memory limit configured; nothing to bump")
+	}
+	afterValue := before.Value() * memoryBumpNumerator / memoryBumpDenominator
+	if afterValue <= before.Value() {
+		return Plan{}, errors.New("memory limit is too small to bump by a meaningful amount")
+	}
+	if afterValue > maxMemoryLimitBytes {
+		return Plan{}, errors.New("memory limit is already at or above the safe ceiling")
+	}
+	after := apiresource.NewQuantity(afterValue, apiresource.BinarySI)
+	p := commonFields(e, b, now)
+	p.Operation = "bump-memory-limit"
+	p.ContainerName = containerName
+	p.ContainerIndex = index
+	p.BeforeMemoryLimit = before.String()
+	p.AfterMemoryLimit = after.String()
+	p.Patch = memoryLimitPatch(p.Target, index, p.BeforeMemoryLimit, p.AfterMemoryLimit)
+	if p.GitOpsManaged {
+		return Plan{}, errors.New("target is GitOps-managed (matches a known GitOps/Helm ownership label key); a direct imperative draft is denied -- update the Git source and let the owning controller reconcile instead (see 'k8g plan gitops-pr')")
+	}
+	p.ID = Digest(p)
+	return p, Validate(p, now)
+}
+
 func Validate(p Plan, now time.Time) error {
 	if p.SchemaVersion != domain.Version || p.PolicyVersion != Policy || p.ID != Digest(p) {
 		return errors.New("unsupported or altered plan")
 	}
-	if p.Operation != "scale-up" && p.Operation != "restart" && p.Operation != "fix-probe" {
+	if p.Operation != "scale-up" && p.Operation != "restart" && p.Operation != "fix-probe" && p.Operation != "bump-memory-limit" {
 		return errors.New("unsupported operation")
 	}
 	// Defense in depth: Build/BuildRestart already refuse to construct a
@@ -304,7 +394,7 @@ func Validate(p Plan, now time.Time) error {
 		return errors.New("GitOps-managed plans are denied, not just advisory")
 	}
 	r := p.Target
-	operationValidForKind := (p.Operation == "scale-up" && scalableKinds[r.Kind]) || ((p.Operation == "restart" || p.Operation == "fix-probe") && restartableKinds[r.Kind])
+	operationValidForKind := (p.Operation == "scale-up" && scalableKinds[r.Kind]) || ((p.Operation == "restart" || p.Operation == "fix-probe" || p.Operation == "bump-memory-limit") && restartableKinds[r.Kind])
 	if !operationValidForKind || r.APIVersion != "apps/v1" || r.Cluster == "" || r.UID == "" || r.ResourceVersion == "" || len(validation.IsDNS1123Label(r.Namespace)) != 0 || len(validation.IsDNS1123Subdomain(r.Name)) != 0 {
 		return errors.New("plan target lacks a valid identity, kind or version for this operation")
 	}
@@ -373,6 +463,39 @@ func Validate(p Plan, now time.Time) error {
 			return errors.New("baseline does not actually show this container with this failureThreshold")
 		}
 		if domain.Hash(p.Patch) != domain.Hash(probeFixPatch(r, p.ContainerIndex, p.BeforeFailureThreshold, p.AfterFailureThreshold)) {
+			return errors.New("patch differs from typed operation or preconditions")
+		}
+	case "bump-memory-limit":
+		if p.BeforeReplicas != 0 || p.AfterReplicas != 0 || p.RestartedAt != "" || p.BeforeFailureThreshold != 0 || p.AfterFailureThreshold != 0 {
+			return errors.New("bump-memory-limit plan must not carry a replica change, restart timestamp or probe change")
+		}
+		if p.ContainerName == "" || p.ContainerIndex < 0 {
+			return errors.New("bump-memory-limit plan is missing its own container identity")
+		}
+		before, err := apiresource.ParseQuantity(p.BeforeMemoryLimit)
+		if err != nil || before.Sign() <= 0 {
+			return errors.New("bump-memory-limit plan has no valid prior memory limit")
+		}
+		after, err := apiresource.ParseQuantity(p.AfterMemoryLimit)
+		if err != nil || after.Cmp(before) <= 0 || after.Value() != before.Value()*memoryBumpNumerator/memoryBumpDenominator {
+			return errors.New("draft permits only a bounded memory-limit increase at the fixed ratio")
+		}
+		if after.Value() > maxMemoryLimitBytes {
+			return errors.New("memory limit exceeds the safe ceiling")
+		}
+		found := false
+		for _, c := range p.Baseline.Observation.Containers {
+			if c.Name == p.ContainerName {
+				if baseline, err := apiresource.ParseQuantity(c.MemoryLimit); err == nil && baseline.Cmp(before) == 0 {
+					found = true
+				}
+				break
+			}
+		}
+		if !found {
+			return errors.New("baseline does not actually show this container with this memory limit")
+		}
+		if domain.Hash(p.Patch) != domain.Hash(memoryLimitPatch(r, p.ContainerIndex, p.BeforeMemoryLimit, p.AfterMemoryLimit)) {
 			return errors.New("patch differs from typed operation or preconditions")
 		}
 	}

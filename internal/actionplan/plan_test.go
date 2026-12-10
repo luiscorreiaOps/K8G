@@ -150,6 +150,83 @@ func TestValidateRejectsTamperedProbeFixPlan(t *testing.T) {
 	}
 }
 
+func TestBuildBumpMemoryLimitIncreasesByABoundedRatio(t *testing.T) {
+	b, now := fixture(t)
+	b = withSyntheticWorkloadAndContainers(t, b, "Deployment", "mem-target", 1, []domain.Container{{Name: "app", MemoryLimit: "512Mi"}})
+	p, err := BuildBumpMemoryLimit(b, "Deployment", "mem-target", "app", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Operation != "bump-memory-limit" || p.ContainerName != "app" || p.ContainerIndex != 0 || p.BeforeMemoryLimit != "512Mi" || p.AfterMemoryLimit != "768Mi" {
+		t.Fatalf("unexpected plan: %+v", p)
+	}
+	if err := Validate(p, now); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBuildBumpMemoryLimitRejectsContainerWithNoLimitConfigured(t *testing.T) {
+	b, now := fixture(t)
+	b = withSyntheticWorkloadAndContainers(t, b, "Deployment", "mem-target", 1, []domain.Container{{Name: "app"}})
+	if _, err := BuildBumpMemoryLimit(b, "Deployment", "mem-target", "app", now); err == nil {
+		t.Fatal("expected a container with no memory limit to be rejected")
+	}
+}
+
+func TestBuildBumpMemoryLimitRejectsUnknownContainerName(t *testing.T) {
+	b, now := fixture(t)
+	b = withSyntheticWorkloadAndContainers(t, b, "Deployment", "mem-target", 1, []domain.Container{{Name: "app", MemoryLimit: "512Mi"}})
+	if _, err := BuildBumpMemoryLimit(b, "Deployment", "mem-target", "sidecar", now); err == nil {
+		t.Fatal("expected an unobserved container name to be rejected")
+	}
+}
+
+func TestBuildBumpMemoryLimitRejectsAtOrAboveCeiling(t *testing.T) {
+	b, now := fixture(t)
+	b = withSyntheticWorkloadAndContainers(t, b, "Deployment", "mem-target", 1, []domain.Container{{Name: "app", MemoryLimit: "4Gi"}})
+	if _, err := BuildBumpMemoryLimit(b, "Deployment", "mem-target", "app", now); err == nil {
+		t.Fatal("expected a memory limit already past the safe ceiling to be rejected")
+	}
+}
+
+func TestBuildBumpMemoryLimitRejectsTooSmallToBump(t *testing.T) {
+	b, now := fixture(t)
+	b = withSyntheticWorkloadAndContainers(t, b, "Deployment", "mem-target", 1, []domain.Container{{Name: "app", MemoryLimit: "1"}})
+	if _, err := BuildBumpMemoryLimit(b, "Deployment", "mem-target", "app", now); err == nil {
+		t.Fatal("expected a memory limit too small to bump by a meaningful amount to be rejected")
+	}
+}
+
+func TestBuildBumpMemoryLimitForStatefulSetAndDaemonSet(t *testing.T) {
+	for _, kind := range []string{"StatefulSet", "DaemonSet"} {
+		t.Run(kind, func(t *testing.T) {
+			b, now := fixture(t)
+			b = withSyntheticWorkloadAndContainers(t, b, kind, "mem-target", 1, []domain.Container{{Name: "app", MemoryLimit: "512Mi"}})
+			p, err := BuildBumpMemoryLimit(b, kind, "mem-target", "app", now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := Validate(p, now); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestValidateRejectsTamperedBumpMemoryLimitPlan(t *testing.T) {
+	b, now := fixture(t)
+	b = withSyntheticWorkloadAndContainers(t, b, "Deployment", "mem-target", 1, []domain.Container{{Name: "app", MemoryLimit: "512Mi"}})
+	p, err := BuildBumpMemoryLimit(b, "Deployment", "mem-target", "app", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tampered := p
+	tampered.AfterMemoryLimit = "4Gi" // far past the fixed memoryBumpNumerator/memoryBumpDenominator ratio
+	if Validate(tampered, now) == nil {
+		t.Fatal("expected a tampered AfterMemoryLimit to be rejected")
+	}
+}
+
 func valid(t *testing.T) (Plan, time.Time) {
 	t.Helper()
 	b, now := fixture(t)

@@ -31,22 +31,23 @@ func hashedMap(m map[string]string) map[string]string {
 	return out
 }
 
-// templateLivenessProbes reads spec.template.spec.containers[].livenessProbe
-// for a Deployment/StatefulSet/DaemonSet -- the workload's own DESIRED
-// template, not any one live Pod instance's current status (which may lag
-// a rollout, or simply not exist yet). Only Name and the three
-// LivenessProbe* fields are populated (Waiting/Terminated/Restarts/
-// MemoryLimit describe a live Pod's own runtime state, meaningless at the
-// template level) -- used by internal/remediation's "fix-probe" typed
-// operation to verify its own baseline precondition directly against the
-// same object it patches, the same "test the exact field it is about to
-// change" discipline scale/restart already apply.
-func templateLivenessProbes(m map[string]any) []domain.Container {
+// templateContainers reads spec.template.spec.containers[].livenessProbe and
+// .resources.limits.memory for a Deployment/StatefulSet/DaemonSet -- the
+// workload's own DESIRED template, not any one live Pod instance's current
+// status (which may lag a rollout, or simply not exist yet). Only Name,
+// MemoryLimit and the three LivenessProbe* fields are populated (Waiting/
+// Terminated/Restarts describe a live Pod's own runtime state, meaningless
+// at the template level) -- used by internal/remediation's "fix-probe" and
+// "bump-memory-limit" typed operations to verify their own baseline
+// precondition directly against the same object they patch, the same "test
+// the exact field it is about to change" discipline scale/restart already
+// apply.
+func templateContainers(m map[string]any) []domain.Container {
 	var out []domain.Container
 	for _, v := range objects(m, "spec", "template", "spec", "containers") {
 		c := asMap(v)
 		name := str(c, "name")
-		cont := domain.Container{Name: name}
+		cont := domain.Container{Name: name, MemoryLimit: str(c, "resources", "limits", "memory")}
 		if lp, ok := c["livenessProbe"]; ok {
 			p := asMap(lp)
 			cont.LivenessProbeFailureThreshold = int32(integer(p, "failureThreshold"))
@@ -122,11 +123,11 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 		}
 		o.Available = integer(m, "status", "availableReplicas")
 		o.CreatedReplicas = integer(m, "status", "replicas")
-		o.Containers = templateLivenessProbes(m)
+		o.Containers = templateContainers(m)
 	case "DaemonSet":
 		o.Desired = integer(m, "status", "desiredNumberScheduled")
 		o.Available = integer(m, "status", "numberAvailable")
-		o.Containers = templateLivenessProbes(m)
+		o.Containers = templateContainers(m)
 	case "Service":
 		sel, _, _ := unstructured.NestedStringMap(m, "spec", "selector")
 		o.Selector = hashedMap(sel)

@@ -20,7 +20,7 @@ const testDeploymentName = "scale-demo"
 func authority(t *testing.T) (Policy, SigningKey, *State) {
 	t.Helper()
 	directory := filepath.Join(t.TempDir(), "authority")
-	targets := []Target{{Kind: "Deployment", Name: testDeploymentName, TemplateDigest: strings.Repeat("b", 64), Operations: []string{"scale", "restart", "fix-probe"}, MinReplicas: 1, MaxReplicas: 9}}
+	targets := []Target{{Kind: "Deployment", Name: testDeploymentName, TemplateDigest: strings.Repeat("b", 64), Operations: []string{"scale", "restart", "fix-probe", "bump-memory-limit"}, MinReplicas: 1, MaxReplicas: 9}}
 	p, err := Initialize(directory, strings.Repeat("a", 64), testNamespace, targets)
 	if err != nil {
 		t.Fatal(err)
@@ -63,6 +63,25 @@ func draftProbeFix(t *testing.T, p Policy) actionplan.Plan {
 	containers := []domain.Container{{Name: "app", LivenessProbeFailureThreshold: 3, LivenessProbePeriodSeconds: 10, LivenessProbeInitialDelaySeconds: 5}}
 	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: p.Cluster, Namespace: p.Namespace, CollectedAt: now.Add(-time.Second), Evidence: []domain.Evidence{evidence.New(domain.Observation{Ref: ref, Desired: 1, Containers: containers}, now.Add(-time.Second))}, Coverage: []domain.Coverage{{Resource: "deployments", Namespace: p.Namespace, Status: "complete"}}}
 	plan, err := actionplan.BuildProbeFix(b, "Deployment", name, "app", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return plan
+}
+// draftBumpMemory mirrors draftProbeFix but for the "bump-memory-limit"
+// operation -- the memory limit here must match
+// examples/lab/remediation.yaml's own scale-demo container resources
+// exactly (deploymentFixture in engine_test.go reads that same file),
+// since the real engine precheck re-verifies this baseline against the
+// live Deployment's own spec.template.
+func draftBumpMemory(t *testing.T, p Policy) actionplan.Plan {
+	t.Helper()
+	now := time.Now().UTC()
+	name := p.Targets[0].Name
+	ref := domain.ResourceRef{Cluster: p.Cluster, APIVersion: "apps/v1", Kind: "Deployment", Namespace: p.Namespace, Name: name, UID: "uid", ResourceVersion: "1"}
+	containers := []domain.Container{{Name: "app", MemoryLimit: "32Mi"}}
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: p.Cluster, Namespace: p.Namespace, CollectedAt: now.Add(-time.Second), Evidence: []domain.Evidence{evidence.New(domain.Observation{Ref: ref, Desired: 1, Containers: containers}, now.Add(-time.Second))}, Coverage: []domain.Coverage{{Resource: "deployments", Namespace: p.Namespace, Status: "complete"}}}
+	plan, err := actionplan.BuildBumpMemoryLimit(b, "Deployment", name, "app", now)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -15,6 +15,7 @@ import (
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	apiresource "k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
@@ -285,5 +286,83 @@ func TestExecuteFixProbeRejectsStaleFailureThreshold(t *testing.T) {
 	result, err := Execute(ctx, plan, p, approval, Clients{Executor: executor, Verifier: verifier, Cluster: p.Cluster}, state, reload, true)
 	if err == nil || result.Verified {
 		t.Fatal("expected a stale failureThreshold to be rejected", result)
+	}
+}
+
+func TestExecuteBumpMemoryLimitAppliesAndVerifies(t *testing.T) {
+	p, key, state := authority(t)
+	d := deploymentFixture(t)
+	p.Targets[0].TemplateDigest = domain.Hash(d.Spec.Template)
+	plan := draftBumpMemory(t, p)
+	approval, err := Sign(plan, p, key, plan.ID, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	liveLimit := d.Spec.Template.Spec.Containers[0].Resources.Limits[corev1.ResourceMemory]
+	if liveLimit.String() != "32Mi" {
+		t.Fatalf("fixture assumption broken: expected the real examples/lab/remediation.yaml memory limit (32Mi), got %s", liveLimit.String())
+	}
+	objects := []runtime.Object{d, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: testNamespace, Labels: map[string]string{"k8g.io/action-lab": "true", "pod-security.kubernetes.io/enforce": "restricted"}}}, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "k8g-lab-control-plane", Labels: map[string]string{"kubernetes.io/hostname": "k8g-lab-control-plane"}}}}
+	verifier := fake.NewSimpleClientset(objects...)
+	executor := fake.NewSimpleClientset()
+	identity(executor, executorIdentity(testNamespace))
+	identity(verifier, verifierIdentity(testNamespace))
+	var dry, apply atomic.Int32
+	executor.PrependReactor("patch", "deployments", func(action ktesting.Action) (bool, runtime.Object, error) {
+		options := action.(interface{ GetPatchOptions() metav1.PatchOptions }).GetPatchOptions()
+		after := d.DeepCopy()
+		after.Spec.Template.Spec.Containers[0].Resources.Limits[corev1.ResourceMemory] = apiresource.MustParse("48Mi")
+		after.Generation = 2
+		after.ResourceVersion = "2"
+		if len(options.DryRun) > 0 {
+			dry.Add(1)
+			return true, after, nil
+		}
+		apply.Add(1)
+		after.Status = appsv1.DeploymentStatus{ObservedGeneration: 2, Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1}
+		stored := after.DeepCopy()
+		if err := verifier.Tracker().Update(appsv1.SchemeGroupVersion.WithResource("deployments"), stored, testNamespace); err != nil {
+			t.Fatal(err)
+		}
+		return true, after, nil
+	})
+	reload := func() (Policy, error) { return p, nil }
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	result, err := Execute(ctx, plan, p, approval, Clients{Executor: executor, Verifier: verifier, Cluster: p.Cluster}, state, reload, false)
+	if err != nil || result.Status != "verified" || !result.ApprovalVerified || !result.IdentitiesVerified {
+		t.Fatal(result, err)
+	}
+	if dry.Load() != 1 || apply.Load() != 1 {
+		t.Fatal("unexpected write count", dry.Load(), apply.Load())
+	}
+}
+
+func TestExecuteBumpMemoryLimitRejectsStaleLimit(t *testing.T) {
+	p, key, state := authority(t)
+	d := deploymentFixture(t)
+	p.Targets[0].TemplateDigest = domain.Hash(d.Spec.Template)
+	plan := draftBumpMemory(t, p)
+	approval, err := Sign(plan, p, key, plan.ID, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The live object's own memory limit no longer matches the baseline
+	// the plan was built against (any live drift also changes the
+	// overall template digest -- these two checks can never disagree, by
+	// construction) -- this must be rejected, not quietly re-based onto
+	// the live value.
+	d.Spec.Template.Spec.Containers[0].Resources.Limits[corev1.ResourceMemory] = apiresource.MustParse("64Mi")
+	objects := []runtime.Object{d, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: testNamespace, Labels: map[string]string{"k8g.io/action-lab": "true", "pod-security.kubernetes.io/enforce": "restricted"}}}, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "k8g-lab-control-plane", Labels: map[string]string{"kubernetes.io/hostname": "k8g-lab-control-plane"}}}}
+	verifier := fake.NewSimpleClientset(objects...)
+	executor := fake.NewSimpleClientset()
+	identity(executor, executorIdentity(testNamespace))
+	identity(verifier, verifierIdentity(testNamespace))
+	reload := func() (Policy, error) { return p, nil }
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	result, err := Execute(ctx, plan, p, approval, Clients{Executor: executor, Verifier: verifier, Cluster: p.Cluster}, state, reload, true)
+	if err == nil || result.Verified {
+		t.Fatal("expected a stale memory limit to be rejected", result)
 	}
 }

@@ -30,7 +30,8 @@
       "enum": [
         "scale-up",
         "restart",
-        "fix-probe"
+        "fix-probe",
+        "bump-memory-limit"
       ]
     },
     "policyVersion": {
@@ -85,6 +86,14 @@
       "type": "integer",
       "minimum": 3,
       "maximum": 10
+    },
+    "beforeMemoryLimit": {
+      "type": "string",
+      "minLength": 1
+    },
+    "afterMemoryLimit": {
+      "type": "string",
+      "minLength": 1
     },
     "patch": {
       "type": "array",
@@ -358,6 +367,87 @@
                     "type": "integer",
                     "minimum": 3,
                     "maximum": 10
+                  }
+                }
+              }
+            ],
+            "items": false,
+            "minItems": 4,
+            "maxItems": 4
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "bump-memory-limit"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "containerName",
+          "beforeMemoryLimit",
+          "afterMemoryLimit"
+        ],
+        "properties": {
+          "patch": {
+            "prefixItems": [
+              {
+                "properties": {
+                  "op": {
+                    "const": "test"
+                  },
+                  "path": {
+                    "const": "/metadata/uid"
+                  },
+                  "value": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "op": {
+                    "const": "test"
+                  },
+                  "path": {
+                    "const": "/metadata/resourceVersion"
+                  },
+                  "value": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "op": {
+                    "const": "test"
+                  },
+                  "path": {
+                    "pattern": "^/spec/template/spec/containers/[0-9]+/resources/limits/memory$"
+                  },
+                  "value": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "op": {
+                    "const": "replace"
+                  },
+                  "path": {
+                    "pattern": "^/spec/template/spec/containers/[0-9]+/resources/limits/memory$"
+                  },
+                  "value": {
+                    "type": "string",
+                    "minLength": 1
                   }
                 }
               }
