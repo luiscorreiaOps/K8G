@@ -338,9 +338,17 @@ type Investigation struct {
 	// --incidents-db); planner.RunAdaptive/RunBounded never set it
 	// themselves (the planner package has no persistence dependency).
 	PriorKnowledge *PriorIncidentKnowledge `json:"priorKnowledge,omitempty"`
-	Probe          *Probe                  `json:"probe,omitempty"`
-	RunbookID      string                  `json:"runbookID,omitempty"`
-	RunbookVersion string                  `json:"runbookVersion,omitempty"`
+	// ConcurrentIncidents are OTHER incidents (no ownership relation to
+	// this investigation's own target at all) whose own observation
+	// window overlapped it in the same cluster/namespace -- see
+	// internal/incidentstore.Store.ConcurrentIncidents. Cross-service/
+	// cross-dependency correlation BEYOND ownership, temporal
+	// co-occurrence only, never a causal claim. Set only by a caller with
+	// an incidentstore.Store available, same as PriorKnowledge.
+	ConcurrentIncidents []ConcurrentIncident `json:"concurrentIncidents,omitempty"`
+	Probe               *Probe               `json:"probe,omitempty"`
+	RunbookID           string               `json:"runbookID,omitempty"`
+	RunbookVersion      string               `json:"runbookVersion,omitempty"`
 	// RunbookMatchScore/RunbookMatchTrigger disclose an APPROXIMATE
 	// runbook match (internal/runbook.LookupSimilar, real local word-
 	// overlap text search, no embeddings/vector store/model) used only
@@ -418,6 +426,22 @@ type PriorIncidentKnowledge struct {
 	// without its UID changing (e.g. a rolling update), so a stale record
 	// is surfaced for visibility but should not be trusted as current.
 	Stale bool `json:"stale"`
+}
+
+// ConcurrentIncident is one OTHER persisted Incident (see
+// internal/incidentstore.Store.ConcurrentIncidents) found via temporal
+// overlap in the same cluster/namespace -- deliberately not called
+// "Correlated" or "Caused-by": no ownership edge connects it to this
+// investigation's own target at all, so this is co-occurrence only, the
+// same "shared-declared-owner-not-causal-proof" discipline every other
+// Incident/Hypothesis in this project already applies, just without even
+// the shared-owner part.
+type ConcurrentIncident struct {
+	IncidentID string      `json:"incidentID"`
+	Resource   ResourceRef `json:"resource"`
+	Severity   string      `json:"severity"`
+	FirstSeen  time.Time   `json:"firstSeen"`
+	LastSeen   time.Time   `json:"lastSeen"`
 }
 
 type Hypothesis struct {

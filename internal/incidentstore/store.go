@@ -291,6 +291,44 @@ func (s *Store) PriorKnowledge(ctx context.Context, incidentID string, now time.
 	}, nil
 }
 
+// ConcurrentIncidents finds OTHER incidents in the same cluster and
+// namespace whose own [FirstSeen,LastSeen] window overlaps window --
+// cross-service/cross-dependency correlation BEYOND ownership (this
+// project's existing topology graph only ever relates resources that are
+// actually owned by/selected by/routed to one another). Two resources
+// with no ownership relation at all can still genuinely share an
+// external cause (a Node problem, a shared dependency neither owns the
+// other) -- having no owner edge between them is not evidence that they
+// are unrelated, only that this project cannot establish a causal link.
+// Deliberately named "Concurrent", not "Correlated" or "Caused-by": this
+// is temporal co-occurrence only, exactly as uncertain as any other
+// correlation-not-causation signal elsewhere in this project. excludeID
+// is always omitted from the result (never correlate an incident with
+// itself); results are ordered by FirstSeen, most recent overlap first.
+func (s *Store) ConcurrentIncidents(ctx context.Context, cluster, namespace, excludeID string, window [2]time.Time, limit int) ([]Record, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id, cluster, namespace, resource_kind, resource_name, severity, lifecycle, first_seen, last_seen, resolved_at, occurrences, data FROM incidents WHERE cluster = ? AND namespace = ? AND id != ? AND first_seen <= ? AND last_seen >= ? ORDER BY first_seen DESC LIMIT ?`,
+		cluster, namespace, excludeID, window[1].UTC().Format(time.RFC3339Nano), window[0].UTC().Format(time.RFC3339Nano), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Record
+	for rows.Next() {
+		r, err := scanRecord(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 type rowScanner interface {
 	Scan(dest ...any) error
 }

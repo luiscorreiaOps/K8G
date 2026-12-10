@@ -63,7 +63,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 	var prometheusThreshold float64
 	var refreshTarget bool
 	var incidentsDB string
-	var priorIncidentMaxAge time.Duration
+	var priorIncidentMaxAge, concurrentIncidentWindow time.Duration
 	root := &cobra.Command{Use: "k8g", Short: "Evidence-driven Kubernetes diagnostics and explicit controlled lab remediation", SilenceUsage: true, SilenceErrors: true}
 	root.SetOut(out)
 	root.SetErr(errOut)
@@ -364,12 +364,25 @@ func New(out, errOut io.Writer) *cobra.Command {
 				// whichever single group comes back rather than matching on
 				// Resource.Key().
 				if groups := incidents.Group(r); len(groups) > 0 {
-					pk, err := store.PriorKnowledge(cmd.Context(), groups[0].ID, time.Now().UTC(), priorIncidentMaxAge)
+					now := time.Now().UTC()
+					pk, err := store.PriorKnowledge(cmd.Context(), groups[0].ID, now, priorIncidentMaxAge)
 					if err != nil {
 						store.Close()
 						return fail(1, "cannot look up prior incident knowledge: "+err.Error())
 					}
 					r.Investigation.PriorKnowledge = pk
+					windowStart := now.Add(-concurrentIncidentWindow)
+					if pk != nil && pk.FirstSeen.Before(windowStart) {
+						windowStart = pk.FirstSeen
+					}
+					others, err := store.ConcurrentIncidents(cmd.Context(), b.Cluster, b.Namespace, groups[0].ID, [2]time.Time{windowStart, now}, 20)
+					if err != nil {
+						store.Close()
+						return fail(1, "cannot look up concurrent incidents: "+err.Error())
+					}
+					for _, o := range others {
+						r.Investigation.ConcurrentIncidents = append(r.Investigation.ConcurrentIncidents, domain.ConcurrentIncident{IncidentID: o.ID, Resource: o.Incident.Resource, Severity: o.Severity, FirstSeen: o.FirstSeen, LastSeen: o.LastSeen})
+					}
 				}
 				if err := store.Close(); err != nil {
 					return fail(1, "cannot close incidents database: "+err.Error())
@@ -434,6 +447,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 			cmd.Flags().BoolVar(&adaptive, "adaptive", false, "Re-rank hypotheses by confidence after each step and stop before spending the full --max-steps budget once the leading one is confident enough")
 			cmd.Flags().StringVar(&incidentsDB, "db", "", "Optional SQLite file: look up prior knowledge of a past Incident with this exact same fingerprint (same root resource UID); see 'incidents list'/'incidents show'")
 			cmd.Flags().DurationVar(&priorIncidentMaxAge, "max-prior-incident-age", 24*time.Hour, "A looked-up prior Incident older than this is still reported but marked stale")
+			cmd.Flags().DurationVar(&concurrentIncidentWindow, "concurrent-incident-window", time.Hour, "Look back this far (or further, to cover the target's own prior Incident window if longer) for OTHER incidents in the same cluster/namespace with no ownership relation to this one -- correlation, never a causal claim")
 		}
 		if name == "incidents" {
 			cmd.Short = "Group snapshot findings by workload ownership; optional offline bundle and persistent history"

@@ -319,3 +319,48 @@ func TestPriorKnowledgeReportsFreshAndStale(t *testing.T) {
 		t.Fatalf("expected a resolved lifecycle once the incident stops being seen, got %+v", pk)
 	}
 }
+
+func TestConcurrentIncidentsFindsOverlappingWindowExcludesSelfAndOtherScopes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "incidents.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+
+	target := domain.Incident{ID: "inc-target", Resource: domain.ResourceRef{Kind: "Deployment", Name: "checkout"}, Severity: "warning"}
+	overlapping := domain.Incident{ID: "inc-overlap", Resource: domain.ResourceRef{Kind: "Node", Name: "node-1"}, Severity: "critical"}
+	if err := s.Upsert(ctx, "c1", "demo", []domain.Incident{target, overlapping}, t0); err != nil {
+		t.Fatal(err)
+	}
+
+	// Different namespace: must never be returned regardless of window.
+	otherNamespace := domain.Incident{ID: "inc-other-ns", Resource: domain.ResourceRef{Kind: "Pod", Name: "x"}, Severity: "critical"}
+	if err := s.Upsert(ctx, "c1", "other-ns", []domain.Incident{otherNamespace}, t0); err != nil {
+		t.Fatal(err)
+	}
+	// Different cluster: must never be returned regardless of window.
+	otherCluster := domain.Incident{ID: "inc-other-cluster", Resource: domain.ResourceRef{Kind: "Pod", Name: "y"}, Severity: "critical"}
+	if err := s.Upsert(ctx, "c2", "demo", []domain.Incident{otherCluster}, t0); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := s.ConcurrentIncidents(ctx, "c1", "demo", "inc-target", [2]time.Time{t0.Add(-time.Hour), t0.Add(time.Hour)}, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].ID != "inc-overlap" {
+		t.Fatalf("expected exactly the one overlapping same-cluster/namespace incident (excluding the target itself), got %+v", got)
+	}
+
+	// A window entirely before anything was ever seen: no overlap.
+	none, err := s.ConcurrentIncidents(ctx, "c1", "demo", "inc-target", [2]time.Time{t0.Add(-48 * time.Hour), t0.Add(-24 * time.Hour)}, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(none) != 0 {
+		t.Fatalf("expected no overlap for a window entirely in the past, got %+v", none)
+	}
+}

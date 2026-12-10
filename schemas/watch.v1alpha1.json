@@ -669,6 +669,12 @@
         },
         "priorKnowledge": {
           "$ref": "#/$defs/PriorIncidentKnowledge"
+        },
+        "concurrentIncidents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ConcurrentIncident"
+          }
         }
       },
       "required": [
@@ -990,6 +996,41 @@
         "severity",
         "lifecycle",
         "stale"
+      ]
+    },
+    "ConcurrentIncident": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "incidentID": {
+          "type": "string",
+          "minLength": 1
+        },
+        "resource": {
+          "$ref": "#/$defs/ResourceRef"
+        },
+        "severity": {
+          "enum": [
+            "info",
+            "warning",
+            "critical"
+          ]
+        },
+        "firstSeen": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastSeen": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "incidentID",
+        "resource",
+        "severity",
+        "firstSeen",
+        "lastSeen"
       ]
     },
     "CorrelationQuery": {
