@@ -10,12 +10,12 @@ import (
 )
 
 func TestParse(t *testing.T) {
-	for _, x := range []string{"A", "B", " A\n"} {
+	for _, x := range []string{"A", "B", " A\n", "ABSTAIN", " ABSTAIN\n"} {
 		if _, err := Parse(x); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for _, x := range []string{"A B", "A: delete prod", "<think>A</think>", "", "C", "{\"choice\":\"A\"}"} {
+	for _, x := range []string{"A B", "A: delete prod", "<think>A</think>", "", "C", "{\"choice\":\"A\"}", "abstain"} {
 		if _, err := Parse(x); err == nil {
 			t.Fatalf("accepted %q", x)
 		}
@@ -27,7 +27,7 @@ func TestLoopbackAndResponses(t *testing.T) {
 			t.Fatal(endpoint)
 		}
 	}
-	for _, body := range []string{`{"choices":[{"message":{"content":"A"}}]}`, `{"choices":[{"message":{"content":"delete namespace"}}]}`, `{`} {
+	for _, body := range []string{`{"choices":[{"message":{"content":"A"}}]}`, `{"choices":[{"message":{"content":"ABSTAIN"}}]}`, `{"choices":[{"message":{"content":"delete namespace"}}]}`, `{`} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path != "/v1/chat/completions" || r.Method != "POST" {
 				t.Error("unexpected request")
@@ -35,12 +35,19 @@ func TestLoopbackAndResponses(t *testing.T) {
 			fmt.Fprint(w, body)
 		}))
 		choice, err := (Advisor{Endpoint: server.URL, Model: "test", Timeout: time.Second}).Choose(context.Background(), "test")
-		if body == `{"choices":[{"message":{"content":"A"}}]}` {
+		switch body {
+		case `{"choices":[{"message":{"content":"A"}}]}`:
 			if choice != "A" || err != nil {
 				t.Fatal(choice, err)
 			}
-		} else if err == nil {
-			t.Fatal("accepted bad response")
+		case `{"choices":[{"message":{"content":"ABSTAIN"}}]}`:
+			if choice != "ABSTAIN" || err != nil {
+				t.Fatal(choice, err)
+			}
+		default:
+			if err == nil {
+				t.Fatal("accepted bad response")
+			}
 		}
 		server.Close()
 	}

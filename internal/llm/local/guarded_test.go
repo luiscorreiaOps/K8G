@@ -1,0 +1,156 @@
+package local
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+type counting struct {
+	calls int32
+	value string
+	err   error
+	delay time.Duration
+}
+
+func (c *counting) Choose(ctx context.Context, prompt string) (string, error) {
+	atomic.AddInt32(&c.calls, 1)
+	if c.delay > 0 {
+		select {
+		case <-time.After(c.delay):
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	return c.value, c.err
+}
+
+func TestGuardedCachesIdenticalPromptsWithinTTL(t *testing.T) {
+	inner := &counting{value: "A"}
+	g := NewGuarded(inner, "test-model", time.Minute, 0, 0, 0)
+	for i := 0; i < 3; i++ {
+		choice, err := g.Choose(context.Background(), "same prompt")
+		if err != nil || choice != "A" {
+			t.Fatalf("call %d: got %q %v", i, choice, err)
+		}
+	}
+	if atomic.LoadInt32(&inner.calls) != 1 {
+		t.Fatalf("expected the underlying advisor to be called exactly once (cache hits for the rest), got %d calls", inner.calls)
+	}
+	if _, err := g.Choose(context.Background(), "a different prompt"); err != nil {
+		t.Fatal(err)
+	}
+	if atomic.LoadInt32(&inner.calls) != 2 {
+		t.Fatalf("expected a different prompt to miss the cache, got %d calls", inner.calls)
+	}
+}
+
+func TestGuardedCacheExpiresAfterTTL(t *testing.T) {
+	inner := &counting{value: "A"}
+	g := NewGuarded(inner, "test-model", 10*time.Millisecond, 0, 0, 0)
+	if _, err := g.Choose(context.Background(), "p"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(30 * time.Millisecond)
+	if _, err := g.Choose(context.Background(), "p"); err != nil {
+		t.Fatal(err)
+	}
+	if atomic.LoadInt32(&inner.calls) != 2 {
+		t.Fatalf("expected the expired cache entry to be refreshed with a real call, got %d calls", inner.calls)
+	}
+}
+
+func TestGuardedCircuitBreakerOpensAfterConsecutiveFailuresAndResetsAfterCooldown(t *testing.T) {
+	inner := &counting{err: errors.New("endpoint down")}
+	g := NewGuarded(inner, "test-model", 0, 2, 20*time.Millisecond, 0)
+	for i := 0; i < 2; i++ {
+		if _, err := g.Choose(context.Background(), "p"); err == nil {
+			t.Fatal("expected the underlying failure to propagate")
+		}
+	}
+	if atomic.LoadInt32(&inner.calls) != 2 {
+		t.Fatalf("expected exactly 2 real calls before the breaker opens, got %d", inner.calls)
+	}
+	if _, err := g.Choose(context.Background(), "p"); !errors.Is(err, ErrCircuitOpen) {
+		t.Fatalf("expected the breaker to be open (no further real call), got %v", err)
+	}
+	if atomic.LoadInt32(&inner.calls) != 2 {
+		t.Fatalf("expected no additional real call while the breaker is open, got %d", inner.calls)
+	}
+	time.Sleep(30 * time.Millisecond)
+	inner.err = nil
+	inner.value = "A"
+	choice, err := g.Choose(context.Background(), "p")
+	if err != nil || choice != "A" {
+		t.Fatalf("expected the breaker to close after its cooldown and allow a real call through, got %q %v", choice, err)
+	}
+	if atomic.LoadInt32(&inner.calls) != 3 {
+		t.Fatalf("expected exactly one real call after the cooldown, got %d", inner.calls)
+	}
+}
+
+func TestGuardedSuccessResetsTheFailureCounter(t *testing.T) {
+	inner := &counting{err: errors.New("flaky")}
+	g := NewGuarded(inner, "test-model", 0, 2, time.Hour, 0)
+	if _, err := g.Choose(context.Background(), "p"); err == nil {
+		t.Fatal("expected a failure")
+	}
+	inner.err = nil
+	inner.value = "A"
+	if _, err := g.Choose(context.Background(), "p2"); err != nil {
+		t.Fatal(err)
+	}
+	inner.err = errors.New("flaky again")
+	if _, err := g.Choose(context.Background(), "p3"); err == nil {
+		t.Fatal("expected a failure")
+	}
+	// Only 2 consecutive failures ever happened (1, success, 1) -- the
+	// breaker (threshold 2) must still be closed.
+	inner.err = nil
+	inner.value = "B"
+	if choice, err := g.Choose(context.Background(), "p4"); err != nil || choice != "B" {
+		t.Fatalf("expected the breaker to still be closed after a non-consecutive pair of failures, got %q %v", choice, err)
+	}
+}
+
+func TestGuardedBoundsConcurrency(t *testing.T) {
+	inner := &counting{value: "A", delay: 50 * time.Millisecond}
+	g := NewGuarded(inner, "test-model", 0, 0, 0, 1)
+	var wg sync.WaitGroup
+	results := make(chan error, 2)
+	wg.Add(2)
+	for i := 0; i < 2; i++ {
+		i := i
+		go func() {
+			defer wg.Done()
+			_, err := g.Choose(context.Background(), "distinct-prompt-"+string(rune('a'+i)))
+			results <- err
+		}()
+	}
+	wg.Wait()
+	close(results)
+	sawBudgetExhausted := false
+	for err := range results {
+		if errors.Is(err, ErrConcurrencyBudgetExhausted) {
+			sawBudgetExhausted = true
+		}
+	}
+	if !sawBudgetExhausted {
+		t.Fatal("expected the second concurrent call to be rejected by the concurrency budget")
+	}
+}
+
+func TestGuardedRejectsImmediatelyWhenConcurrencyBudgetIsFull(t *testing.T) {
+	// Choose never queues for a free slot (which would let callers pile up
+	// unboundedly on a stuck advisor) -- a full budget is rejected right
+	// away, a distinct, cheap failure a caller can retry or give up on.
+	inner := &counting{value: "A"}
+	g := NewGuarded(inner, "test-model", 0, 0, 0, 1)
+	g.sem <- struct{}{} // occupy the one slot directly
+	if _, err := g.Choose(context.Background(), "p"); !errors.Is(err, ErrConcurrencyBudgetExhausted) {
+		t.Fatalf("expected an immediate concurrency-budget rejection, got %v", err)
+	}
+}

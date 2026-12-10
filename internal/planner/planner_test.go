@@ -70,6 +70,27 @@ func TestTypedBudgetAndProvenance(t *testing.T) {
 	}
 }
 
+func TestAdvisorAbstentionIsDisclosedDistinctlyFromInvalidOrUnavailable(t *testing.T) {
+	ref := domain.ResourceRef{Cluster: "c", Kind: "Pod", Name: "p", UID: "p"}
+	b := domain.Bundle{Evidence: []domain.Evidence{{ID: "status", Observation: domain.Observation{Ref: ref}}}}
+	r := domain.Report{Findings: []domain.Finding{{Analyzer: "pod.crash-loop", Resource: ref}}}
+
+	abstained, err := RunBounded(context.Background(), b, r, fake{"ABSTAIN", nil}, 1)
+	if err != nil || abstained.FallbackReason != "model-abstained" || abstained.DecisionSource != "deterministic" {
+		t.Fatalf("expected a distinctly disclosed abstention falling back to the deterministic default, got %+v %v", abstained, err)
+	}
+
+	invalid, err := RunBounded(context.Background(), b, r, fake{"garbage", nil}, 1)
+	if err != nil || invalid.FallbackReason != "invalid-choice" {
+		t.Fatalf("expected garbage output to stay in the invalid-choice bucket, got %+v %v", invalid, err)
+	}
+
+	unavailable, err := RunBounded(context.Background(), b, r, fake{"", errors.New("offline")}, 1)
+	if err != nil || unavailable.FallbackReason != "local-model-unavailable-or-invalid-output" {
+		t.Fatalf("expected a transport error to stay in the unavailable bucket, got %+v %v", unavailable, err)
+	}
+}
+
 func TestRunAdaptiveStopsEarlyOnceConfident(t *testing.T) {
 	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
 	ref := domain.ResourceRef{Cluster: "c", Kind: "Pod", Name: "p", UID: "p"}

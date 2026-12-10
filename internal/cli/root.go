@@ -76,6 +76,8 @@ func New(out, errOut io.Writer) *cobra.Command {
 	var priorIncidentMaxAge, concurrentIncidentWindow time.Duration
 	var lokiEndpoint, tempoEndpoint string
 	var logLimit, traceLimit int
+	var modelCacheTTL, modelCircuitCooldown time.Duration
+	var modelMaxConsecutiveFailures, modelMaxConcurrent int
 	root := &cobra.Command{Use: "k8g", Short: "Evidence-driven Kubernetes diagnostics and explicit controlled lab remediation", SilenceUsage: true, SilenceErrors: true}
 	root.SetOut(out)
 	root.SetErr(errOut)
@@ -347,7 +349,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 		if cmd.Name() == "investigate" {
 			var advisor planner.Advisor
 			if cfg.LLM == "choice" {
-				advisor = local.Advisor{Endpoint: modelEndpoint, Model: model, Timeout: 15 * time.Second}
+				advisor = local.NewGuarded(local.Advisor{Endpoint: modelEndpoint, Model: model, Timeout: 15 * time.Second}, model, modelCacheTTL, modelMaxConsecutiveFailures, modelCircuitCooldown, modelMaxConcurrent)
 			}
 			investigateCtx, investigateSpan := telemetry.Tracer().Start(cmd.Context(), "k8g.investigate", trace.WithAttributes(telemetry.Int("maxSteps", maxSteps), telemetry.Bool("advisor", advisor != nil), telemetry.Bool("adaptive", adaptive)))
 			var result planner.Result
@@ -511,6 +513,10 @@ func New(out, errOut io.Writer) *cobra.Command {
 			cmd.Flags().IntVar(&logLimit, "log-limit", 50, "Maximum log lines to request from --loki-endpoint")
 			cmd.Flags().StringVar(&tempoEndpoint, "tempo-endpoint", "", "Tempo base URL (--adaptive only): run one real, concurrent recent-trace search for the target alongside the existing snapshot-probe investigation, sharing the same deadline")
 			cmd.Flags().IntVar(&traceLimit, "trace-limit", 20, "Maximum traces to request from --tempo-endpoint")
+			cmd.Flags().DurationVar(&modelCacheTTL, "model-cache-ttl", 0, "Cache the advisor's A/B/ABSTAIN answer for this long per (model, exact prompt text); 0 disables caching")
+			cmd.Flags().IntVar(&modelMaxConsecutiveFailures, "model-max-consecutive-failures", 0, "Open a circuit breaker (stop calling the endpoint) after this many consecutive advisor failures; 0 disables the breaker")
+			cmd.Flags().DurationVar(&modelCircuitCooldown, "model-circuit-cooldown", 30*time.Second, "How long the circuit breaker stays open before allowing another real call through")
+			cmd.Flags().IntVar(&modelMaxConcurrent, "model-max-concurrent", 0, "Reject (not queue) an advisor call past this many concurrent in-flight calls; 0 leaves concurrency unbounded")
 		}
 		if name == "incidents" {
 			cmd.Short = "Group snapshot findings by workload ownership; optional offline bundle and persistent history"

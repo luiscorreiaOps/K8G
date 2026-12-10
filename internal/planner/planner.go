@@ -251,12 +251,20 @@ func run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor,
 	if advisor != nil {
 		result.Mode = "choice"
 		result.Calls = 1
-		choice, err := advisor.Choose(ctx, "Observed symptom class: "+r.Findings[0].Analyzer+"\nA: "+a.Question+"\nB: "+c.Question+"\nReply with exactly A or B.")
+		choice, err := advisor.Choose(ctx, "Observed symptom class: "+r.Findings[0].Analyzer+"\nA: "+a.Question+"\nB: "+c.Question+"\nReply with exactly A, B, or ABSTAIN if genuinely uncertain.")
 		if err != nil {
 			result.FallbackReason = "local-model-unavailable-or-invalid-output"
 		} else if choice == "A" || choice == "B" {
 			result.Selection = choice
 			result.DecisionSource = "local-model-advisory"
+		} else if choice == "ABSTAIN" {
+			// A real, honestly-disclosed third outcome, distinct from both
+			// "unavailable" (a network/transport failure) and "invalid"
+			// (a response this package could not even parse) -- the model
+			// was reachable and understood the question, and chose not to
+			// guess. The deterministic default Selection computed above is
+			// used unchanged, same as every other fallback path.
+			result.FallbackReason = "model-abstained"
 		} else {
 			result.FallbackReason = "invalid-choice"
 		}

@@ -20,10 +20,14 @@ type Advisor struct {
 	Timeout         time.Duration
 }
 
+// Parse accepts exactly "A", "B" or "ABSTAIN" (the model explicitly
+// declining to choose, rather than being forced to guess) -- anything
+// else, including a correct answer with extra text, is rejected rather
+// than guessed at.
 func Parse(text string) (string, error) {
 	s := strings.TrimSpace(text)
-	if s != "A" && s != "B" {
-		return "", errors.New("model response is not exactly A or B")
+	if s != "A" && s != "B" && s != "ABSTAIN" {
+		return "", errors.New("model response is not exactly A, B or ABSTAIN")
 	}
 	return s, nil
 }
@@ -45,7 +49,7 @@ func (a Advisor) Choose(ctx context.Context, prompt string) (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	payload := map[string]any{"model": a.Model, "messages": []map[string]string{{"role": "system", "content": "You choose between two read-only evidence queries. Reply exactly A or B. Do not provide commands or explanations."}, {"role": "user", "content": prompt}}, "temperature": 0, "max_tokens": 8, "stream": false, "chat_template_kwargs": map[string]any{"enable_thinking": false}}
+	payload := map[string]any{"model": a.Model, "messages": []map[string]string{{"role": "system", "content": "You choose between two read-only evidence queries. Reply exactly A or B, or ABSTAIN if you are genuinely uncertain which is more useful. Do not provide commands or explanations."}, {"role": "user", "content": prompt}}, "temperature": 0, "max_tokens": 10, "stream": false, "chat_template_kwargs": map[string]any{"enable_thinking": false}}
 	raw, _ := json.Marshal(payload)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(a.Endpoint, "/")+"/v1/chat/completions", bytes.NewReader(raw))
 	if err != nil {

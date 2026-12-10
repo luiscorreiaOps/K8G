@@ -24,8 +24,9 @@ func modelsCommand(out io.Writer) *cobra.Command {
 	list := &cobra.Command{Use: "list", Short: "Describe the one supported provider type and its capabilities (no network call)", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		w := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
 		fmt.Fprintln(w, "PROVIDER\tWIRE FORMAT\tSCOPE\tCAPABILITIES")
-		fmt.Fprintln(w, "local\tOpenAI-compatible /v1/chat/completions\tloopback-only (127.0.0.1)\ttext A/B choice only; no tool calling, no streaming, no JSON mode")
+		fmt.Fprintln(w, "local\tOpenAI-compatible /v1/chat/completions\tloopback-only (127.0.0.1)\ttext A/B/ABSTAIN choice only; no tool calling, no streaming, no JSON mode")
 		fmt.Fprintln(w, "\t\t\tCompatible local servers: Ollama, llama.cpp server, LM Studio, vLLM (any server speaking this same wire format)")
+		fmt.Fprintln(w, "\t\t\tOptional resilience wrapper (investigate/serve --model-cache-ttl/--model-max-consecutive-failures/--model-circuit-cooldown/--model-max-concurrent): response cache, circuit breaker, bounded concurrency -- all off by default")
 		return w.Flush()
 	}}
 	var endpoint, model string
