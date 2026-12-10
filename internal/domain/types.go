@@ -321,19 +321,65 @@ type InvestigationStep struct {
 	Status       string   `json:"status"`
 }
 type Investigation struct {
-	Hypotheses          []Hypothesis        `json:"hypotheses,omitempty"`
-	HypothesesTruncated bool                `json:"hypothesesTruncated,omitempty"`
-	Probe               *Probe              `json:"probe,omitempty"`
-	RunbookID           string              `json:"runbookID,omitempty"`
-	RunbookVersion      string              `json:"runbookVersion,omitempty"`
-	MaxSteps            int                 `json:"maxSteps,omitempty"`
-	Mode                string              `json:"mode"`
-	Calls               int                 `json:"calls"`
-	Selection           string              `json:"selection"`
-	DecisionSource      string              `json:"decisionSource"`
-	FallbackReason      string              `json:"fallbackReason,omitempty"`
-	Steps               []InvestigationStep `json:"steps"`
-	StopReason          string              `json:"stopReason"`
+	Hypotheses          []Hypothesis `json:"hypotheses,omitempty"`
+	HypothesesTruncated bool         `json:"hypothesesTruncated,omitempty"`
+	// HypothesisEdges relates entries of Hypotheses to each other
+	// (internal/evaluator.BuildGraph) -- set only by planner.RunAdaptive,
+	// never by Run/RunBounded. Always empty unless Hypotheses is also set.
+	HypothesisEdges []HypothesisEdge `json:"hypothesisEdges,omitempty"`
+	// BlastRadius is the investigation target's own descendant set
+	// (internal/graph.CalculateBlastRadius) -- set only by
+	// planner.RunAdaptive, never by Run/RunBounded.
+	BlastRadius    *BlastRadius        `json:"blastRadius,omitempty"`
+	Probe          *Probe              `json:"probe,omitempty"`
+	RunbookID      string              `json:"runbookID,omitempty"`
+	RunbookVersion string              `json:"runbookVersion,omitempty"`
+	MaxSteps       int                 `json:"maxSteps,omitempty"`
+	Mode           string              `json:"mode"`
+	Calls          int                 `json:"calls"`
+	Selection      string              `json:"selection"`
+	DecisionSource string              `json:"decisionSource"`
+	FallbackReason string              `json:"fallbackReason,omitempty"`
+	Steps          []InvestigationStep `json:"steps"`
+	StopReason     string              `json:"stopReason"`
+}
+
+// HypothesisEdge relates two Hypotheses produced for the SAME
+// investigation. Both relations are structural, derived only from what was
+// actually observed -- never an inferred causal claim, same discipline as
+// every Hypothesis itself ("absence never refutes a hypothesis").
+//
+//   - "same-resource": both hypotheses explain the same Resource -- these
+//     can coexist, this is a co-location signal, not a contradiction.
+//   - "shares-evidence": both hypotheses have at least one EvidenceRef in
+//     common.
+type HypothesisEdge struct {
+	From     string `json:"from"`
+	To       string `json:"to"`
+	Relation string `json:"relation"`
+}
+
+// BlastRadius is Related's own descendant set (internal/graph.Related),
+// annotated with how much of it was ever actually observed (not just
+// inferred as an edge endpoint) and whether any touched resource type's
+// own collection coverage was incomplete -- so a caller can distinguish
+// "this is the full blast radius" from "this is the blast radius as far
+// as we could see".
+type BlastRadius struct {
+	Root          string   `json:"root"`
+	Related       []string `json:"related"`
+	ObservedCount int      `json:"observedCount"`
+	TotalCount    int      `json:"totalCount"`
+	// Coverage is ObservedCount/TotalCount, 1 when TotalCount is 0 (an
+	// isolated root with no related resources is fully covered by
+	// definition).
+	Coverage float64 `json:"coverage"`
+	// Uncertain is true when the real blast radius could be larger than
+	// Related: either a related node was only ever referenced (an owner
+	// or selector target, say) and never independently observed, or the
+	// source Bundle's own Coverage reports an incomplete listing for a
+	// resource kind this traversal actually touched.
+	Uncertain bool `json:"uncertain"`
 }
 
 type Hypothesis struct {

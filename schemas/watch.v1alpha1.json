@@ -640,6 +640,15 @@
         },
         "hypothesesTruncated": {
           "type": "boolean"
+        },
+        "hypothesisEdges": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HypothesisEdge"
+          }
+        },
+        "blastRadius": {
+          "$ref": "#/$defs/BlastRadius"
         }
       },
       "required": [
@@ -848,6 +857,72 @@
         "evidenceRefs",
         "excludedEvidenceRefs",
         "explanation"
+      ]
+    },
+    "HypothesisEdge": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "to": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "relation": {
+          "enum": [
+            "same-resource",
+            "shares-evidence"
+          ]
+        }
+      },
+      "required": [
+        "from",
+        "to",
+        "relation"
+      ]
+    },
+    "BlastRadius": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "root": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "related": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        },
+        "observedCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "totalCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "coverage": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "uncertain": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "root",
+        "related",
+        "observedCount",
+        "totalCount",
+        "coverage",
+        "uncertain"
       ]
     },
     "CorrelationQuery": {

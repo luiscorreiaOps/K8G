@@ -93,6 +93,12 @@ func TestRunAdaptiveStopsEarlyOnceConfident(t *testing.T) {
 	if len(got.Hypotheses) == 0 || got.Hypotheses[0].Confidence < adaptiveConfidenceStopThreshold {
 		t.Fatalf("expected a confidently ranked leading hypothesis, got %+v", got.Hypotheses)
 	}
+	if len(got.HypothesisEdges) == 0 {
+		t.Fatal("expected same-resource edges among the multiple candidate hypotheses for this one Pod")
+	}
+	if got.BlastRadius == nil || got.BlastRadius.Root != ref.Key() || got.BlastRadius.Coverage != 1 || got.BlastRadius.Uncertain {
+		t.Fatalf("expected a BlastRadius rooted at the investigation target with no related resources, got %+v", got.BlastRadius)
+	}
 
 	// The same fixture through RunBounded must be completely unaffected: it
 	// always spends its full budget and never ranks or stops early.
@@ -105,6 +111,41 @@ func TestRunAdaptiveStopsEarlyOnceConfident(t *testing.T) {
 	}
 	if bounded.Hypotheses[0].Confidence != 0 {
 		t.Fatal("RunBounded must never set Confidence (that is RunAdaptive-only)")
+	}
+	if bounded.HypothesisEdges != nil || bounded.BlastRadius != nil {
+		t.Fatalf("RunBounded must never set HypothesisEdges/BlastRadius (that is RunAdaptive-only), got %+v", bounded)
+	}
+}
+
+func TestRunAdaptiveReordersProbesByInformationGain(t *testing.T) {
+	ref := domain.ResourceRef{Cluster: "c", Kind: "Pod", Name: "p", UID: "p"}
+	event := func(id string) domain.Evidence {
+		return domain.Evidence{ID: id, Observation: domain.Observation{Ref: domain.ResourceRef{Kind: "Event"}, Regarding: &ref}}
+	}
+	// pod-lifecycle's own Steps are ["inspect-workload-status",
+	// "inspect-related-events"], so RunBounded (and the unmodified
+	// model-chosen order) always tries workload-status FIRST for this
+	// analyzer -- but this fixture gives "events" far more available
+	// evidence (5 matching Events) than workload-status (0 non-Event
+	// evidence for the target at all), so RunAdaptive's information-gain
+	// reorder should run "events" first instead.
+	b := domain.Bundle{Evidence: []domain.Evidence{event("e1"), event("e2"), event("e3"), event("e4"), event("e5")}}
+	r := domain.Report{Findings: []domain.Finding{{Analyzer: "pod.crash-loop", Resource: ref}}}
+
+	bounded, err := RunBounded(context.Background(), b, r, nil, 1)
+	if err != nil || bounded.Selection != "B" || len(bounded.Steps) != 1 || bounded.Steps[0].ID != "inspect-workload-status" {
+		t.Fatalf("expected RunBounded's existing, unreordered behavior (workload-status first, per the runbook), got %+v %v", bounded, err)
+	}
+
+	adaptive, err := RunAdaptive(context.Background(), b, r, nil, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(adaptive.Steps) != 1 || adaptive.Steps[0].ID != "inspect-related-events" {
+		t.Fatalf("expected RunAdaptive to reorder to the higher-information-gain probe (events, 5 matches vs 0), got %+v", adaptive.Steps)
+	}
+	if len(adaptive.Steps[0].EvidenceRefs) != 5 {
+		t.Fatalf("expected all 5 matching events to be surfaced, got %+v", adaptive.Steps[0].EvidenceRefs)
 	}
 }
 

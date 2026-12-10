@@ -8,6 +8,7 @@ import (
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evaluator"
+	"github.com/luiscorreiaOps/K8G/internal/graph"
 	"github.com/luiscorreiaOps/K8G/internal/runbook"
 )
 
@@ -16,6 +17,42 @@ type Advisor interface {
 }
 type Step = domain.InvestigationStep
 type Result = domain.Investigation
+
+// informationGain estimates how much evidence probeID would actually
+// surface for the current targets, without running it -- a cheap local
+// count over already-collected evidence, used only by RunAdaptive to
+// reorder its (always exactly two, today) candidate probes.
+// attachGraphAndBlastRadius derives HypothesisEdges from result.Hypotheses
+// (evaluator.BuildGraph) and BlastRadius for the investigation's own
+// target (r.Findings[0], the same resource the runbook/advisor prompt
+// already single out) -- called only from RunAdaptive's two return paths,
+// never by RunBounded/Run.
+func attachGraphAndBlastRadius(result Result, b domain.Bundle, r domain.Report) Result {
+	result.HypothesisEdges = evaluator.BuildGraph(result.Hypotheses)
+	g := graph.Build(b)
+	br := graph.CalculateBlastRadius(g, r.Findings[0].Resource.Key(), b.Coverage)
+	result.BlastRadius = &br
+	return result
+}
+
+// informationGain estimates how much evidence probeID would actually
+// surface for the current targets, without running it -- a cheap local
+// count over already-collected evidence, used only by RunAdaptive to
+// reorder its (always exactly two, today) candidate probes.
+func informationGain(b domain.Bundle, targets map[string]bool, probeID string) int {
+	count := 0
+	for _, e := range b.Evidence {
+		o := e.Observation
+		if probeID == runbook.Events {
+			if o.Regarding != nil && targets[o.Regarding.Key()] {
+				count++
+			}
+		} else if targets[o.Ref.Key()] && o.Ref.Kind != "Event" {
+			count++
+		}
+	}
+	return count
+}
 
 func Run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor) Result {
 	return run(ctx, b, r, advisor, 1, false, false)
@@ -118,6 +155,31 @@ func run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor,
 	if result.Selection == "B" {
 		candidates = []Step{c, a}
 	}
+	if adaptive {
+		// Probe selection by (estimated) information gain: reorder the
+		// runbook/model-chosen candidate order by how much NEW evidence
+		// each probe would actually surface, computed from the evidence
+		// already collected (no extra cluster calls). Cost and risk are
+		// identical for both of this package's only two probes (both a
+		// fixed-cost, read-only local scan), so information gain is the
+		// only real differentiator available today; novelty/relevance are
+		// implicit in the count itself (a probe that would surface
+		// nothing new sorts last). Ties keep the runbook/model's own
+		// order (sort.SliceStable), so a genuine tie never overrides that
+		// otherwise-meaningful signal for no reason.
+		type scoredStep struct {
+			step Step
+			gain int
+		}
+		scored := make([]scoredStep, len(candidates))
+		for i, s := range candidates {
+			scored[i] = scoredStep{step: s, gain: informationGain(b, targets, s.ID)}
+		}
+		sort.SliceStable(scored, func(i, j int) bool { return scored[i].gain > scored[j].gain })
+		for i, s := range scored {
+			candidates[i] = s.step
+		}
+	}
 	activeCandidates := candidates[:maxSteps]
 	for i, selected := range activeCandidates {
 		if ctx.Err() != nil {
@@ -153,7 +215,7 @@ func run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor,
 			if len(ranked) > 0 && ranked[0].Confidence >= adaptiveConfidenceStopThreshold {
 				result.Hypotheses, result.HypothesesTruncated = ranked, truncated
 				result.StopReason = "hypothesis-confirmed-early-stop"
-				return result
+				return attachGraphAndBlastRadius(result, b, r)
 			}
 		}
 	}
@@ -164,6 +226,7 @@ func run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor,
 		result.Hypotheses, result.HypothesesTruncated = evaluator.Evaluate(b, r, result.Steps)
 		if adaptive {
 			result.Hypotheses = evaluator.Rank(result.Hypotheses)
+			result = attachGraphAndBlastRadius(result, b, r)
 		}
 	}
 	return result
