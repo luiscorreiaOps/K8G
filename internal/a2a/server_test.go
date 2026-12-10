@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -75,6 +76,55 @@ func sendMessageParams(skill string, arguments any) map[string]any {
 		"messageId": "msg-1", "role": RoleUser,
 		"parts": []map[string]any{{"data": json.RawMessage(data)}},
 	}}
+}
+
+func TestTokenReviewerAcceptsAFallbackCredentialWhenStaticTokenDoesNotMatch(t *testing.T) {
+	var sawToken string
+	h, err := New(Options{
+		Token: testToken(), Timeout: 5 * time.Second, Version: "test", PublicURL: "http://127.0.0.1:0/a2a",
+		Collect: func(context.Context) (domain.Bundle, error) { return freshBundle(t), nil },
+		TokenReviewer: func(ctx context.Context, tok string) (string, error) {
+			sawToken = tok
+			if tok == "real-k8s-token" {
+				return "system:serviceaccount:demo:reader", nil
+			}
+			return "", errors.New("not authenticated")
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "message/send", "params": sendMessageParams("scan", map[string]any{})})
+
+	req := httptest.NewRequest(http.MethodPost, "/a2a", bytes.NewReader(raw))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer real-k8s-token")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected the TokenReviewer fallback to authenticate, got %d", rec.Code)
+	}
+	if sawToken != "real-k8s-token" {
+		t.Fatalf("expected the raw bearer value forwarded to TokenReviewer, got %q", sawToken)
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/a2a", bytes.NewReader(raw))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer some-other-garbage")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected a token neither matching the static secret nor accepted by TokenReviewer to be rejected, got %d", rec.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/a2a", bytes.NewReader(raw))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+testToken())
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected the original static token to still authenticate, got %d", rec.Code)
+	}
 }
 
 func TestAgentCardServedUnauthenticated(t *testing.T) {

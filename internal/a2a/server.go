@@ -93,6 +93,11 @@ type Options struct {
 	Version   string
 	PublicURL string
 	Collect   func(context.Context) (domain.Bundle, error)
+	// TokenReviewer, if set, is an additional accepted credential alongside
+	// the static Token above -- see internal/localapi.Options.TokenReviewer
+	// for the full rationale (typically internal/k8sauth.Verifier.Verify).
+	// Optional: nil preserves the exact prior static-token-only behavior.
+	TokenReviewer func(ctx context.Context, token string) (string, error)
 }
 
 type Handler struct {
@@ -133,6 +138,25 @@ func New(o Options) (*Handler, error) {
 	h := &Handler{options: o, store: newTaskStore()}
 	h.card = agentCard(o)
 	return h, nil
+}
+
+func (h *Handler) authenticate(r *http.Request) bool {
+	expected := "Bearer " + h.options.Token
+	if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte(expected)) == 1 {
+		return true
+	}
+	if h.options.TokenReviewer == nil {
+		return false
+	}
+	const prefix = "Bearer "
+	header := r.Header.Get("Authorization")
+	if len(header) <= len(prefix) || header[:len(prefix)] != prefix {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	_, err := h.options.TokenReviewer(ctx, header[len(prefix):])
+	return err == nil
 }
 
 // skillRequest is this server's contract for a Message's one meaningful
@@ -247,8 +271,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	expected := "Bearer " + h.options.Token
-	if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte(expected)) != 1 {
+	if !h.authenticate(r) {
 		w.Header().Set("WWW-Authenticate", "Bearer")
 		http.Error(w, "authentication required", http.StatusUnauthorized)
 		return

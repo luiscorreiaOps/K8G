@@ -10,8 +10,11 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/config"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
+	"github.com/luiscorreiaOps/K8G/internal/k8sauth"
 	"github.com/luiscorreiaOps/K8G/internal/localapi"
 	"github.com/spf13/cobra"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 )
 
 // alertmanagerWebhookCommands exposes a receiver for Alertmanager's own
@@ -21,7 +24,7 @@ import (
 // incidents database -- automating that existing pipeline, not a new one.
 // It never runs a bounded LLM investigation (that stays an explicit,
 // human-triggered "k8g investigate").
-func alertmanagerWebhookCommands(out, errOut io.Writer, cfg *config.Config, collect func(context.Context) (domain.Bundle, error)) []*cobra.Command {
+func alertmanagerWebhookCommands(out, errOut io.Writer, cfg *config.Config, collect func(context.Context) (domain.Bundle, error), connectForAuth func() (*rest.Config, string, error)) []*cobra.Command {
 	var tokenPath string
 	token := &cobra.Command{Use: "alertmanager-webhook-token", Short: "Create a new private alertmanager-webhook token file without printing the token", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if tokenPath == "" {
@@ -35,7 +38,7 @@ func alertmanagerWebhookCommands(out, errOut io.Writer, cfg *config.Config, coll
 	}}
 	token.Flags().StringVar(&tokenPath, "file", "", "New token JSON file (0600), never overwritten")
 	var credential, address, incidentsDB string
-	var allowNonLoopback bool
+	var allowNonLoopback, serviceAccountAuth bool
 	serve := &cobra.Command{Use: "alertmanager-webhook-serve", Short: "Receive Alertmanager's webhook_config payload and persist an automatically re-collected Incident per firing alert", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if credential == "" {
 			return fail(2, "alertmanager-webhook-serve requires explicit --token-file")
@@ -53,7 +56,7 @@ func alertmanagerWebhookCommands(out, errOut io.Writer, cfg *config.Config, coll
 		}
 		defer store.Close()
 		timeout, _ := time.ParseDuration(cfg.Timeout)
-		handler, err := alertwebhook.New(alertwebhook.Options{
+		opts := alertwebhook.Options{
 			Token:     tok,
 			Namespace: cfg.Namespace,
 			Timeout:   timeout,
@@ -66,7 +69,23 @@ func alertmanagerWebhookCommands(out, errOut io.Writer, cfg *config.Config, coll
 				}
 				fmt.Fprintf(errOut, "alertmanager-webhook: %d alert(s) accepted and persisted\n", accepted)
 			},
-		})
+		}
+		if serviceAccountAuth {
+			restCfg, namespace, err := connectForAuth()
+			if err != nil {
+				return fail(1, "cannot connect for --serviceaccount-auth: "+err.Error())
+			}
+			clientset, err := kubernetes.NewForConfig(restCfg)
+			if err != nil {
+				return fail(1, "cannot build Kubernetes client for --serviceaccount-auth: "+err.Error())
+			}
+			verifier, err := k8sauth.New(clientset, namespace)
+			if err != nil {
+				return fail(2, err.Error())
+			}
+			opts.TokenReviewer = verifier.Verify
+		}
+		handler, err := alertwebhook.New(opts)
 		if err != nil {
 			return fail(2, err.Error())
 		}
@@ -79,5 +98,6 @@ func alertmanagerWebhookCommands(out, errOut io.Writer, cfg *config.Config, coll
 	serve.Flags().StringVar(&incidentsDB, "incidents-db", "", "SQLite incidents database to persist automatically re-collected Incidents into")
 	serve.Flags().StringVar(&address, "listen", "127.0.0.1:8096", "Literal IP and port (loopback unless --allow-nonloopback-bind)")
 	serve.Flags().BoolVar(&allowNonLoopback, "allow-nonloopback-bind", false, "Allow binding a non-loopback address; only the auth check protects it then, not unreachability -- use with a service mesh sidecar, your own NetworkPolicy, or an explicitly routable listenAddress so Alertmanager (virtually never in the same Pod) can actually reach it")
+	serve.Flags().BoolVar(&serviceAccountAuth, "serviceaccount-auth", false, "Also accept any bearer token that is both a real, currently-valid Kubernetes identity (TokenReview) AND independently authorized to read Pods in this process's own namespace (SubjectAccessReview), instead of only this process's static --token-file secret")
 	return []*cobra.Command{token, serve}
 }

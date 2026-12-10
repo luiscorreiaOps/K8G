@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -75,6 +76,60 @@ func newTestHandler(t *testing.T, notify func(int, error)) (*Handler, string, *i
 		t.Fatal(err)
 	}
 	return h, token, store
+}
+
+func TestTokenReviewerAcceptsAFallbackCredentialWhenStaticTokenDoesNotMatch(t *testing.T) {
+	token := testToken()
+	store := openTestStore(t)
+	var sawToken string
+	h, err := New(Options{
+		Token: token, Namespace: "demo", Timeout: 5 * time.Second, Collect: okCollect, Store: store,
+		TokenReviewer: func(ctx context.Context, tok string) (string, error) {
+			sawToken = tok
+			if tok == "real-k8s-token" {
+				return "system:serviceaccount:demo:reader", nil
+			}
+			return "", errors.New("not authenticated")
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/alertmanager-webhook", bytes.NewReader([]byte(`{"alerts":[]}`)))
+	req.Header.Set("Authorization", "Bearer real-k8s-token")
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("expected the TokenReviewer fallback to authenticate, got %d", resp.StatusCode)
+	}
+	if sawToken != "real-k8s-token" {
+		t.Fatalf("expected the raw bearer value forwarded to TokenReviewer, got %q", sawToken)
+	}
+
+	req, _ = http.NewRequest(http.MethodPost, srv.URL+"/alertmanager-webhook", bytes.NewReader([]byte(`{"alerts":[]}`)))
+	req.Header.Set("Authorization", "Bearer some-other-garbage")
+	resp, err = srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != 401 {
+		t.Fatalf("expected a token neither matching the static secret nor accepted by TokenReviewer to be rejected, got %d", resp.StatusCode)
+	}
+
+	req, _ = http.NewRequest(http.MethodPost, srv.URL+"/alertmanager-webhook", bytes.NewReader([]byte(`{"alerts":[]}`)))
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err = srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("expected the original static token to still authenticate, got %d", resp.StatusCode)
+	}
 }
 
 func TestServeHTTPRequiresAuth(t *testing.T) {

@@ -56,6 +56,11 @@ type Options struct {
 	// persistence, nil on success). Optional: purely an observability hook
 	// (e.g. logging), never required for correctness.
 	Notify func(acceptedCount int, err error)
+	// TokenReviewer, if set, is an additional accepted credential alongside
+	// the static Token above -- see internal/localapi.Options.TokenReviewer
+	// for the full rationale (typically internal/k8sauth.Verifier.Verify).
+	// Optional: nil preserves the exact prior static-token-only behavior.
+	TokenReviewer func(ctx context.Context, token string) (string, error)
 }
 
 type Handler struct{ options Options }
@@ -67,11 +72,29 @@ func New(o Options) (*Handler, error) {
 	return &Handler{options: o}, nil
 }
 
+func (h *Handler) authenticate(r *http.Request) bool {
+	expected := "Bearer " + h.options.Token
+	if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte(expected)) == 1 {
+		return true
+	}
+	if h.options.TokenReviewer == nil {
+		return false
+	}
+	const prefix = "Bearer "
+	header := r.Header.Get("Authorization")
+	if len(header) <= len(prefix) || header[:len(prefix)] != prefix {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	_, err := h.options.TokenReviewer(ctx, header[len(prefix):])
+	return err == nil
+}
+
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	expected := "Bearer " + h.options.Token
-	if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte(expected)) != 1 {
+	if !h.authenticate(r) {
 		w.Header().Set("WWW-Authenticate", "Bearer")
 		http.Error(w, "authentication required", http.StatusUnauthorized)
 		return

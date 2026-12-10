@@ -3,6 +3,7 @@ package metrics
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -45,6 +46,59 @@ func newTestHandler(t *testing.T) (*Handler, string) {
 		t.Fatal(err)
 	}
 	return h, token
+}
+
+func TestTokenReviewerAcceptsAFallbackCredentialWhenStaticTokenDoesNotMatch(t *testing.T) {
+	token := testToken()
+	var sawToken string
+	h, err := New(Options{
+		Token: token, Timeout: 5 * time.Second, Collect: okCollect, Analyze: okAnalyze,
+		TokenReviewer: func(ctx context.Context, tok string) (string, error) {
+			sawToken = tok
+			if tok == "real-k8s-token" {
+				return "system:serviceaccount:demo:reader", nil
+			}
+			return "", errors.New("not authenticated")
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/metrics", nil)
+	req.Header.Set("Authorization", "Bearer real-k8s-token")
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != 200 {
+		t.Fatalf("expected the TokenReviewer fallback to authenticate, got %d", resp.StatusCode)
+	}
+	if sawToken != "real-k8s-token" {
+		t.Fatalf("expected the raw bearer value forwarded to TokenReviewer, got %q", sawToken)
+	}
+
+	req, _ = http.NewRequest(http.MethodGet, srv.URL+"/metrics", nil)
+	req.Header.Set("Authorization", "Bearer some-other-garbage")
+	resp, err = srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != 401 {
+		t.Fatalf("expected a token neither matching the static secret nor accepted by TokenReviewer to be rejected, got %d", resp.StatusCode)
+	}
+
+	req, _ = http.NewRequest(http.MethodGet, srv.URL+"/metrics", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err = srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != 200 {
+		t.Fatalf("expected the original static token to still authenticate, got %d", resp.StatusCode)
+	}
 }
 
 func TestServeHTTPRequiresAuth(t *testing.T) {
