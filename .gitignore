@@ -7,9 +7,11 @@
 __pycache__/
 *.pyc
 
-# Keep root Markdown documents local, except the public README.
+# Keep root Markdown documents local, except these public ones.
 /*.[mM][dD]
 !/README.md
+!/CONTRIBUTING.md
+!/SECURITY.md
 
 # Local environment variables and credentials.
 .env

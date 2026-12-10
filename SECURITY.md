@@ -1,0 +1,37 @@
+# Security policy
+
+This is pre-release software. Report vulnerabilities privately to the repository
+maintainer through GitHub's private vulnerability reporting if enabled; otherwise
+request a private contact without posting credentials or exploit data publicly.
+There is no established response SLA yet.
+
+Diagnostic commands and the REST API collect read-only scoped Kubernetes data.
+The separate `lab-remediate` flow can execute one signed, policy-bound scale-up
+only on the disposable fixture, with separate identities and verification. It does not prevent
+other programs using their own credentials from changing a cluster. The optional
+local model cannot authorize or execute actions. Do not interpret this release as
+a deployed Runtime Guardian.
+
+Use a minimal read-only ServiceAccount, trusted kubeconfig and verified TLS.
+`--allow-exec-auth` permits the configured credential executable to run with your
+OS privileges; only enable it for configurations you trust. Local host compromise
+and compromised Kubernetes API servers are outside the enforcement boundary.
+
+Evidence includes resource names and status. Raw logs, Event messages, manifests
+and Secret data are omitted, but allowlisting is not universal secret detection.
+Bundles use restrictive creation permissions and integrity hashes, not encryption,
+signatures or tamper-proof audit storage. Protect parent directories and delete
+exports when no longer needed. The lab executor fsyncs private intent, nonce and
+result records, but these are local trusted-owner files, not WORM or encrypted
+audit storage. Deleting or replacing trusted local state can invalidate replay
+protection; the OS owner must protect the policy, key and state directory. No
+automated retention is performed. Never share the approval key with models or
+mount it in the diagnostic API pod.
+
+`make sbom` generates a CycloneDX 1.6 software bill of materials
+(`.cache/sbom/k8g.cdx.json`) from the actual `go.mod`/`go.sum` module graph via
+`cyclonedx-gomod`; it is not yet published with releases (there is no release
+process yet) and is not independently signed. `go run golang.org/x/vuln/cmd/govulncheck`
+is run on every `make check`/CI pass; see the CI workflow for the exact command.
+
+See [threat model](docs/security/threat-model.md).
