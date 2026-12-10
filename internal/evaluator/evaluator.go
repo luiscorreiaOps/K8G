@@ -84,3 +84,42 @@ func Evaluate(b domain.Bundle, r domain.Report, steps []domain.InvestigationStep
 	}
 	return result, false
 }
+
+// confidence is a bounded, deterministic function of how much fresh
+// supporting evidence a hypothesis has: never a claim of proof, and never
+// pushed toward zero by the absence of evidence or by stale
+// (ExcludedEvidenceRefs) events -- that would contradict this package's
+// own "absence never refutes a hypothesis" rule. A hypothesis with no
+// evidence at all stays at a neutral, non-zero floor (there is simply not
+// yet enough information to judge it either way); one with only stale
+// events scores a little higher (a real signal was raised, even if we
+// cannot trust its timing); each additional fresh supporting event raises
+// confidence further, saturating at 1.
+func confidence(h domain.Hypothesis) float64 {
+	switch {
+	case len(h.EvidenceRefs) > 0:
+		c := 0.55 + 0.15*float64(len(h.EvidenceRefs))
+		if c > 1 {
+			c = 1
+		}
+		return c
+	case len(h.ExcludedEvidenceRefs) > 0:
+		return 0.25
+	default:
+		return 0.1
+	}
+}
+
+// Rank sets each hypothesis's Confidence (see confidence) and returns a new
+// slice sorted by it, descending; ties keep their original relative order
+// (sort.SliceStable) so ranking the same input twice is always identical.
+// Never mutates the input slice's backing array.
+func Rank(hyps []domain.Hypothesis) []domain.Hypothesis {
+	out := make([]domain.Hypothesis, len(hyps))
+	copy(out, hyps)
+	for i := range out {
+		out[i].Confidence = confidence(out[i])
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Confidence > out[j].Confidence })
+	return out
+}

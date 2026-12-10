@@ -18,7 +18,7 @@ type Step = domain.InvestigationStep
 type Result = domain.Investigation
 
 func Run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor) Result {
-	return run(ctx, b, r, advisor, 1, false)
+	return run(ctx, b, r, advisor, 1, false, false)
 }
 
 // RunBounded executes at most two compiled snapshot queries with one optional model call.
@@ -26,10 +26,34 @@ func RunBounded(ctx context.Context, b domain.Bundle, r domain.Report, advisor A
 	if maxSteps < 1 || maxSteps > 2 {
 		return Result{}, errors.New("max-steps must be 1 or 2")
 	}
-	return run(ctx, b, r, advisor, maxSteps, true), nil
+	return run(ctx, b, r, advisor, maxSteps, true, false), nil
 }
 
-func run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor, maxSteps int, typed bool) Result {
+// adaptiveConfidenceStopThreshold is the one new decision RunAdaptive adds
+// on top of RunBounded: after EACH step (not just once at the end), it
+// re-evaluates and ranks hypotheses from the evidence gathered so far, and
+// stops without spending the remaining step budget once the single
+// leading hypothesis is this confident (see evaluator.confidence) -- a
+// real, if modest, "replan on new evidence" loop, scoped to this
+// package's existing two fixed candidate probes rather than an open-ended
+// probe search.
+const adaptiveConfidenceStopThreshold = 0.85
+
+// RunAdaptive is RunBounded plus one additional behavior: it re-evaluates
+// and ranks hypotheses after every step instead of only once at the end,
+// and stops early (before spending its full maxSteps budget) once the
+// leading hypothesis is confident enough that another compiled snapshot
+// query is unlikely to change the ranking. RunBounded's own behavior and
+// every existing caller of it are completely unaffected -- this is a new,
+// separate entry point, not a change to RunBounded's semantics.
+func RunAdaptive(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor, maxSteps int) (Result, error) {
+	if maxSteps < 1 || maxSteps > 2 {
+		return Result{}, errors.New("max-steps must be 1 or 2")
+	}
+	return run(ctx, b, r, advisor, maxSteps, true, true), nil
+}
+
+func run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor, maxSteps int, typed, adaptive bool) Result {
 	result := Result{Mode: "off", Selection: "A", DecisionSource: "deterministic", Steps: []Step{}, StopReason: "snapshot-query-budget-exhausted"}
 	a := Step{ID: "inspect-related-events", ReadOnly: true, Question: "Inspect observed events related to affected resource UIDs.", EvidenceRefs: []string{}, Status: "no-matching-evidence"}
 	c := Step{ID: "inspect-workload-status", ReadOnly: true, Question: "Inspect current workload and container states.", EvidenceRefs: []string{}, Status: "no-matching-evidence"}
@@ -94,7 +118,8 @@ func run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor,
 	if result.Selection == "B" {
 		candidates = []Step{c, a}
 	}
-	for _, selected := range candidates[:maxSteps] {
+	activeCandidates := candidates[:maxSteps]
+	for i, selected := range activeCandidates {
 		if ctx.Err() != nil {
 			result.StopReason = "cancelled"
 			return result
@@ -122,12 +147,24 @@ func run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor,
 			selected.Status = "snapshot-evidence-found"
 		}
 		result.Steps = append(result.Steps, selected)
+		if adaptive && i < len(activeCandidates)-1 {
+			hyps, truncated := evaluator.Evaluate(b, r, result.Steps)
+			ranked := evaluator.Rank(hyps)
+			if len(ranked) > 0 && ranked[0].Confidence >= adaptiveConfidenceStopThreshold {
+				result.Hypotheses, result.HypothesesTruncated = ranked, truncated
+				result.StopReason = "hypothesis-confirmed-early-stop"
+				return result
+			}
+		}
 	}
 	if maxSteps == 2 {
 		result.StopReason = "runbook-complete"
 	}
 	if typed {
 		result.Hypotheses, result.HypothesesTruncated = evaluator.Evaluate(b, r, result.Steps)
+		if adaptive {
+			result.Hypotheses = evaluator.Rank(result.Hypotheses)
+		}
 	}
 	return result
 }

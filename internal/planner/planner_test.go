@@ -5,6 +5,7 @@ import (
 	"errors"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"testing"
+	"time"
 )
 
 type fake struct {
@@ -64,5 +65,61 @@ func TestTypedBudgetAndProvenance(t *testing.T) {
 	got, _ = RunBounded(context.Background(), b, r, fake{"A", nil}, 2)
 	if got.Calls != 0 || len(got.Steps) != 0 || got.StopReason != "no-matching-runbook" {
 		t.Fatal(got)
+	}
+}
+
+func TestRunAdaptiveStopsEarlyOnceConfident(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	ref := domain.ResourceRef{Cluster: "c", Kind: "Pod", Name: "p", UID: "p"}
+	event := func(id string) domain.Evidence {
+		return domain.Evidence{ID: id, Observation: domain.Observation{Ref: domain.ResourceRef{Kind: "Event"}, Regarding: &ref, EventCategory: "registry-auth", EventTime: now.Add(-time.Minute).Format(time.RFC3339)}}
+	}
+	b := domain.Bundle{CollectedAt: now, Evidence: []domain.Evidence{event("e1"), event("e2"), {ID: "status", Observation: domain.Observation{Ref: ref}}}}
+	r := domain.Report{Findings: []domain.Finding{{Analyzer: "pod.image-pull", Resource: ref}}}
+
+	got, err := RunAdaptive(context.Background(), b, r, nil, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Selection != "A" || got.RunbookID != "image-pull" {
+		t.Fatalf("unexpected runbook selection: %+v", got)
+	}
+	if len(got.Steps) != 1 || got.Steps[0].ID != "inspect-related-events" {
+		t.Fatalf("expected adaptive to stop after exactly the first (confirming) step, got %+v", got.Steps)
+	}
+	if got.StopReason != "hypothesis-confirmed-early-stop" {
+		t.Fatalf("expected an early-stop reason, got %q", got.StopReason)
+	}
+	if len(got.Hypotheses) == 0 || got.Hypotheses[0].Confidence < adaptiveConfidenceStopThreshold {
+		t.Fatalf("expected a confidently ranked leading hypothesis, got %+v", got.Hypotheses)
+	}
+
+	// The same fixture through RunBounded must be completely unaffected: it
+	// always spends its full budget and never ranks or stops early.
+	bounded, err := RunBounded(context.Background(), b, r, nil, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bounded.Steps) != 2 || bounded.StopReason != "runbook-complete" {
+		t.Fatalf("RunBounded's existing behavior must be unaffected by RunAdaptive, got %+v", bounded)
+	}
+	if bounded.Hypotheses[0].Confidence != 0 {
+		t.Fatal("RunBounded must never set Confidence (that is RunAdaptive-only)")
+	}
+}
+
+func TestRunAdaptiveRejectsInvalidBudgetAndRespectsCancellation(t *testing.T) {
+	for _, budget := range []int{-1, 0, 3} {
+		if _, err := RunAdaptive(context.Background(), domain.Bundle{}, domain.Report{}, nil, budget); err == nil {
+			t.Fatal("invalid budget")
+		}
+	}
+	ref := domain.ResourceRef{Cluster: "c", Kind: "Pod", Name: "p", UID: "p"}
+	r := domain.Report{Findings: []domain.Finding{{Analyzer: "pod.crash-loop", Resource: ref}}}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	got, err := RunAdaptive(ctx, domain.Bundle{}, r, nil, 2)
+	if err != nil || len(got.Steps) != 0 || got.StopReason != "cancelled" {
+		t.Fatalf("%+v %v", got, err)
 	}
 }

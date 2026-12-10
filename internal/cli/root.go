@@ -58,7 +58,7 @@ func Execute(ctx context.Context, args []string, out, errOut io.Writer) int {
 func New(out, errOut io.Writer) *cobra.Command {
 	cfg := config.Default()
 	var path, kubeconfig, output, file, export, failOn, modelEndpoint, model, otelEndpoint, prometheusEndpoint string
-	var all, allowExec, requireComplete, inCluster, certManager, policyReports bool
+	var all, allowExec, requireComplete, inCluster, certManager, policyReports, adaptive bool
 	var maxSteps int
 	var prometheusThreshold float64
 	var refreshTarget bool
@@ -336,8 +336,12 @@ func New(out, errOut io.Writer) *cobra.Command {
 			if cfg.LLM == "choice" {
 				advisor = local.Advisor{Endpoint: modelEndpoint, Model: model, Timeout: 15 * time.Second}
 			}
-			investigateCtx, investigateSpan := telemetry.Tracer().Start(cmd.Context(), "k8g.investigate", trace.WithAttributes(telemetry.Int("maxSteps", maxSteps), telemetry.Bool("advisor", advisor != nil)))
-			result, err := planner.RunBounded(investigateCtx, b, r, advisor, maxSteps)
+			investigateCtx, investigateSpan := telemetry.Tracer().Start(cmd.Context(), "k8g.investigate", trace.WithAttributes(telemetry.Int("maxSteps", maxSteps), telemetry.Bool("advisor", advisor != nil), telemetry.Bool("adaptive", adaptive)))
+			run := planner.RunBounded
+			if adaptive {
+				run = planner.RunAdaptive
+			}
+			result, err := run(investigateCtx, b, r, advisor, maxSteps)
 			investigateSpan.SetAttributes(telemetry.String("stopReason", result.StopReason))
 			investigateSpan.End()
 			investigateCounter, _ := telemetry.Meter().Int64Counter("k8g.investigate.runs", metric.WithDescription("Bounded investigation runs, by stop reason"))
@@ -402,6 +406,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 			cmd.Flags().StringVar(&file, "file", "", "Offline evidence bundle instead of API collection")
 			cmd.Flags().StringVar(&modelEndpoint, "model-endpoint", "", "Explicit loopback model origin, e.g. http://127.0.0.1:8088")
 			cmd.Flags().StringVar(&model, "model", "", "Model identifier served by the local endpoint")
+			cmd.Flags().BoolVar(&adaptive, "adaptive", false, "Re-rank hypotheses by confidence after each step and stop before spending the full --max-steps budget once the leading one is confident enough")
 		}
 		if name == "incidents" {
 			cmd.Short = "Group snapshot findings by workload ownership; optional offline bundle and persistent history"

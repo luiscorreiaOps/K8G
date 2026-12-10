@@ -344,6 +344,15 @@ type Hypothesis struct {
 	EvidenceRefs         []string    `json:"evidenceRefs"`
 	ExcludedEvidenceRefs []string    `json:"excludedEvidenceRefs"`
 	Explanation          string      `json:"explanation"`
+	// Confidence (0..1, omitted when zero/unset) is set by
+	// internal/evaluator.Rank, never by Evaluate itself: a bounded,
+	// deterministic function of how much fresh supporting evidence a
+	// hypothesis has, used to rank hypotheses and to decide whether an
+	// adaptive investigation (internal/planner.RunAdaptive) can stop
+	// early. It is never a claim of certainty or proof -- "absence never
+	// refutes a hypothesis" still holds; a low Confidence only ever means
+	// "not enough supporting evidence seen yet", never "disproven".
+	Confidence float64 `json:"confidence,omitempty"`
 }
 
 type Probe struct {

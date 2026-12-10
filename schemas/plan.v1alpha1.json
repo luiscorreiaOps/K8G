@@ -27,7 +27,10 @@
       "pattern": "^[a-f0-9]{64}$"
     },
     "operation": {
-      "enum": ["scale-up", "restart"]
+      "enum": [
+        "scale-up",
+        "restart"
+      ]
     },
     "policyVersion": {
       "const": "draft-v2"
@@ -76,7 +79,11 @@
         ],
         "properties": {
           "op": {
-            "enum": ["test", "replace", "add"]
+            "enum": [
+              "test",
+              "replace",
+              "add"
+            ]
           },
           "path": {
             "type": "string",
@@ -115,39 +122,76 @@
   "allOf": [
     {
       "if": {
-        "properties": { "operation": { "const": "scale-up" } }
+        "properties": {
+          "operation": {
+            "const": "scale-up"
+          }
+        }
       },
       "then": {
-        "required": ["beforeReplicas", "afterReplicas"],
+        "required": [
+          "beforeReplicas",
+          "afterReplicas"
+        ],
         "properties": {
           "patch": {
             "prefixItems": [
               {
                 "properties": {
-                  "op": { "const": "test" },
-                  "path": { "const": "/metadata/uid" },
-                  "value": { "type": "string", "minLength": 1 }
+                  "op": {
+                    "const": "test"
+                  },
+                  "path": {
+                    "const": "/metadata/uid"
+                  },
+                  "value": {
+                    "type": "string",
+                    "minLength": 1
+                  }
                 }
               },
               {
                 "properties": {
-                  "op": { "const": "test" },
-                  "path": { "const": "/metadata/resourceVersion" },
-                  "value": { "type": "string", "minLength": 1 }
+                  "op": {
+                    "const": "test"
+                  },
+                  "path": {
+                    "const": "/metadata/resourceVersion"
+                  },
+                  "value": {
+                    "type": "string",
+                    "minLength": 1
+                  }
                 }
               },
               {
                 "properties": {
-                  "op": { "const": "test" },
-                  "path": { "const": "/spec/replicas" },
-                  "value": { "type": "integer", "minimum": 1, "maximum": 9 }
+                  "op": {
+                    "const": "test"
+                  },
+                  "path": {
+                    "const": "/spec/replicas"
+                  },
+                  "value": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9
+                  }
                 }
               },
               {
                 "properties": {
-                  "op": { "const": "replace" },
-                  "path": { "const": "/spec/replicas" },
-                  "value": { "type": "integer", "minimum": 2, "maximum": 10 }
+                  "op": {
+                    "const": "replace"
+                  },
+                  "path": {
+                    "const": "/spec/replicas"
+                  },
+                  "value": {
+                    "type": "integer",
+                    "minimum": 2,
+                    "maximum": 10
+                  }
                 }
               }
             ],
@@ -160,32 +204,59 @@
     },
     {
       "if": {
-        "properties": { "operation": { "const": "restart" } }
+        "properties": {
+          "operation": {
+            "const": "restart"
+          }
+        }
       },
       "then": {
-        "required": ["restartedAt"],
+        "required": [
+          "restartedAt"
+        ],
         "properties": {
           "patch": {
             "prefixItems": [
               {
                 "properties": {
-                  "op": { "const": "test" },
-                  "path": { "const": "/metadata/uid" },
-                  "value": { "type": "string", "minLength": 1 }
+                  "op": {
+                    "const": "test"
+                  },
+                  "path": {
+                    "const": "/metadata/uid"
+                  },
+                  "value": {
+                    "type": "string",
+                    "minLength": 1
+                  }
                 }
               },
               {
                 "properties": {
-                  "op": { "const": "test" },
-                  "path": { "const": "/metadata/resourceVersion" },
-                  "value": { "type": "string", "minLength": 1 }
+                  "op": {
+                    "const": "test"
+                  },
+                  "path": {
+                    "const": "/metadata/resourceVersion"
+                  },
+                  "value": {
+                    "type": "string",
+                    "minLength": 1
+                  }
                 }
               },
               {
                 "properties": {
-                  "op": { "const": "add" },
-                  "path": { "const": "/spec/template/metadata/annotations/kubectl.kubernetes.io~1restartedAt" },
-                  "value": { "type": "string", "format": "date-time" }
+                  "op": {
+                    "const": "add"
+                  },
+                  "path": {
+                    "const": "/spec/template/metadata/annotations/kubectl.kubernetes.io~1restartedAt"
+                  },
+                  "value": {
+                    "type": "string",
+                    "format": "date-time"
+                  }
                 }
               }
             ],

@@ -148,3 +148,31 @@ func TestWorkloadUnavailableAndCrashLoopHypotheses(t *testing.T) {
 		t.Fatalf("unexpected pod.crash-loop hypothesis: %+v", got[0])
 	}
 }
+
+func TestRankOrdersByConfidenceAndNeverMutatesInput(t *testing.T) {
+	supported := domain.Hypothesis{ID: "a", EvidenceRefs: []string{"e1"}}
+	stale := domain.Hypothesis{ID: "b", ExcludedEvidenceRefs: []string{"e2"}}
+	bare := domain.Hypothesis{ID: "c"}
+	input := []domain.Hypothesis{bare, supported, stale}
+	ranked := Rank(input)
+	if len(ranked) != 3 || ranked[0].ID != "a" || ranked[1].ID != "b" || ranked[2].ID != "c" {
+		t.Fatalf("expected supported > stale > bare ordering, got %+v", ranked)
+	}
+	if ranked[0].Confidence <= ranked[1].Confidence || ranked[1].Confidence <= ranked[2].Confidence {
+		t.Fatalf("expected strictly decreasing confidence, got %+v", ranked)
+	}
+	if ranked[2].Confidence <= 0 {
+		t.Fatal("a hypothesis with no evidence either way must never be scored at or below zero confidence")
+	}
+	if input[0].Confidence != 0 || input[1].Confidence != 0 || input[2].Confidence != 0 {
+		t.Fatal("Rank must not mutate its input slice")
+	}
+	more := domain.Hypothesis{ID: "d", EvidenceRefs: []string{"e1", "e2", "e3", "e4", "e5"}}
+	rankedMore := Rank([]domain.Hypothesis{supported, more})
+	if rankedMore[0].ID != "d" || rankedMore[0].Confidence != 1 {
+		t.Fatalf("expected more supporting evidence to rank higher and saturate at 1, got %+v", rankedMore)
+	}
+	if rankedMore[0].Confidence <= rankedMore[1].Confidence {
+		t.Fatal("more fresh supporting evidence must score strictly higher")
+	}
+}
