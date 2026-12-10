@@ -40,6 +40,15 @@ type Result struct {
 	ObservedReplicas    int32     `json:"observedReplicas"`
 	AvailableReplicas   int32     `json:"availableReplicas"`
 	Detail              string    `json:"detail,omitempty"`
+	// PrevHash chains this audit record to the exact bytes of whichever
+	// audit-*.json record was written immediately before it in this same
+	// State's own directory (sha256 hex, empty only for the very first
+	// record ever written to a fresh state) -- see State.Audit. Altering
+	// or removing any one historical file breaks the NEXT record's own
+	// PrevHash match, a real tamper-evidence property, not just an
+	// append-only write discipline (already enforced separately by
+	// State.write's O_EXCL).
+	PrevHash string `json:"prevHash,omitempty"`
 }
 
 // SafeTemplate enforces real, generic pod-template safety properties --

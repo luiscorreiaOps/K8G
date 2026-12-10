@@ -3,12 +3,15 @@ package remediation
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
@@ -143,6 +146,59 @@ func (s *State) Lock(cluster, kind, namespace, name string) (func(), error) {
 	}
 	return func() { s.root.Remove(lockName) }, nil
 }
+
+// lastAuditHash returns the sha256 hex digest of the most recently
+// (by file modification time) written audit-*.json record in this
+// State's own directory, or "" if none exists yet (this State's first
+// ever audit record, the chain's genesis). Hashes the exact bytes on
+// disk, not a re-marshaled struct, so verification never depends on Go's
+// own JSON field-ordering staying stable across versions.
+func (s *State) lastAuditHash() (string, error) {
+	dir, err := s.root.Open(".")
+	if err != nil {
+		return "", err
+	}
+	defer dir.Close()
+	entries, err := dir.ReadDir(-1)
+	if err != nil {
+		return "", err
+	}
+	var latestName string
+	var latestMod time.Time
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasPrefix(e.Name(), "audit-") || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			return "", err
+		}
+		if latestName == "" || info.ModTime().After(latestMod) {
+			latestMod = info.ModTime()
+			latestName = e.Name()
+		}
+	}
+	if latestName == "" {
+		return "", nil
+	}
+	f, err := s.root.Open(latestName)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(f)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
+}
+
 func (s *State) Audit(result Result, stage string) error {
+	prevHash, err := s.lastAuditHash()
+	if err != nil {
+		return errors.New("cannot compute audit hash chain: " + err.Error())
+	}
+	result.PrevHash = prevHash
 	return s.write("audit-"+result.AttemptID+"-"+stage+".json", result)
 }
