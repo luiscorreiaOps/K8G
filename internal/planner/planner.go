@@ -8,6 +8,7 @@ import (
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evaluator"
+	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/graph"
 	"github.com/luiscorreiaOps/K8G/internal/runbook"
 )
@@ -174,7 +175,13 @@ func RunAdaptiveWithProbes(ctx context.Context, b domain.Bundle, r domain.Report
 				if err != nil {
 					res.Err = err.Error()
 				} else {
-					res.Lines = lines
+					// External probe lines are untrusted free text from
+					// whatever backend answered (an application's own log
+					// lines, say) -- never collected/allowlisted the way
+					// every other evidence field is, so a real secret/PII
+					// redaction pass runs here before they ever leave this
+					// package.
+					res.Lines = evidence.RedactLines(lines)
 				}
 				ch <- outcome{index: i, probe: res}
 			}(i, p)
