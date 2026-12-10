@@ -1,6 +1,8 @@
 # KubeGuardrail (K8G)
 
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
+[![CI](https://github.com/luiscorreiaOps/K8G/actions/workflows/ci.yaml/badge.svg)](https://github.com/luiscorreiaOps/K8G/actions/workflows/ci.yaml)
+[![Go](https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white)](go.mod)
 
 **Intelligent Kubernetes Operations & Runtime Protection**
 
@@ -9,6 +11,8 @@ K8G is a Kubernetes-native, LLM-agnostic intelligence engine designed for cloud 
 Optional AI models assist investigations, while deterministic rules and explicit policies keep operational decisions verifiable and controlled.
 
 > Detect. Understand. Protect. Resolve.
+
+**Contents:** [Why K8G?](#why-k8g) · [Quickstart](#quickstart) · [Capabilities](#capabilities) · [Architecture](#architecture) · [Deployment](#deployment) · [Project Status](#project-status) · [Documentation](#documentation) · [Development](#development)
 
 ## Why K8G?
 
@@ -61,24 +65,23 @@ The current experimental advisor accepts text-only A/B responses and falls back 
 
 ### Adaptive investigation
 
-`--adaptive` re-evaluates and ranks candidate hypotheses after every step instead of only once at the end, stopping before spending the full `--max-steps` budget once the leading hypothesis is confident enough. It also explores a wider candidate set than the plain deterministic mode: besides the two typed runbook probes (events, workload status), it adds a third topology probe (owning controller, scheduling Node, selecting Service) and picks among all three by real information gain, and it can select a different conditional runbook variant when the collected evidence already satisfies (or doesn't) a known precondition (e.g. no related Events collected yet).
+`--adaptive` ranks hypotheses by confidence after each step, stops early once the leading one is confident enough, and explores a wider probe set (including topology) — all from evidence already collected, no extra cluster calls:
 
 ```bash
 k8g investigate deployment/checkout -n demo --adaptive --max-steps 2
 ```
 
-The adaptive result additionally reports a hypothesis graph (same-resource/shares-evidence relations) and the target's own blast radius, both derived only from already-collected evidence.
-
-Three optional, operator-configured real concurrent probes can run alongside the adaptive investigation's own sequential loop, sharing its deadline, each independently disclosing a failure (e.g. an unreachable backend) without failing the investigation itself:
+It can also run real concurrent probes against Loki, Prometheus and Tempo, and reuse prior-incident knowledge from a local SQLite store:
 
 ```bash
 k8g investigate deployment/checkout -n demo --adaptive \
   --loki-endpoint http://loki.logging.svc:3100 \
   --prometheus-endpoint http://prometheus.monitoring.svc:9090 \
-  --tempo-endpoint http://tempo.tracing.svc:3200
+  --tempo-endpoint http://tempo.tracing.svc:3200 \
+  --db incidents.db
 ```
 
-Pass `--db <sqlite-file>` to also look up prior knowledge of a past Incident with the exact same fingerprint and any other, unrelated incidents that overlapped it in time (`--max-prior-incident-age`, `--concurrent-incident-window`).
+See [Architecture](docs/architecture.md) for how hypothesis ranking, topology probing and the runbook variant selection actually work.
 
 ### Monitor and replay
 
@@ -93,12 +96,12 @@ k8g replay --file evidence.json -o json
 | Area | Current functionality |
 | --- | --- |
 | Diagnostics | CrashLoopBackOff, OOMKilled, image pull, scheduling, workload availability, PVC and endpoint failures, Node pressure, ResourceQuota, Ingress, cert-manager Certificate expiry, CronJob staleness, lingering Job/Pod failures, Kyverno PolicyReport violations |
-| Investigation | Typed runbooks with conditional variants, bounded or adaptive (confidence-ranked, early-stop) probes, a topology candidate probe, candidate hypotheses (including a live-metrics probe-failure signal), hypothesis graph, blast radius, prior-incident reuse and cross-service correlation, and real concurrent log/metric/trace probes |
+| Investigation | Typed runbooks with conditional variants; deterministic or adaptive mode (confidence-ranked hypotheses, early stop, topology probing, hypothesis graph, blast radius); real concurrent log/metric/trace probes; prior-incident reuse and cross-service correlation |
 | Incident intelligence | Grouping, timelines, snapshot comparison and offline replay |
 | Monitoring | Bounded polling (optionally Watch-triggered for faster reaction), EWMA/MAD, CUSUM and per-Pod anomaly detection |
 | Runtime Guardian | Declarative, versioned admission policy (enforce/shadow/disabled) and audit-log signals; enforcement limited to lab policies |
 | Remediation | Review-only scale plans, signed execution against a disposable lab fixture, and GitOps pull-request drafts (Gitea) for GitOps-managed targets Argo CD/Flux reconcile |
-| Integrations | Authenticated REST (optionally backed by a real Kubernetes identity via TokenReview/SubjectAccessReview, not just a shared token), MCP stdio, A2A JSON-RPC and optional notifications; REST additionally accepts operator-configured adaptive investigation (external probes, prior-incident store), MCP/A2A accept adaptive mode itself (no external probes) |
+| Integrations | Authenticated REST, MCP stdio and A2A JSON-RPC — all three support adaptive investigation; REST alone exposes the operator-configured external probes and incident store, and optionally a real Kubernetes identity via TokenReview/SubjectAccessReview instead of a shared token |
 | Observability | Read-only query clients for Prometheus, Loki, Grafana and Tempo; a live Prometheus-based CPU/memory/PVC saturation probe; an Alertmanager webhook receiver; Prometheus metrics export, OpenTelemetry traces and metrics, webhooks, Slack and Teams |
 | Deployment | Standalone CLI and Helm Job, CronJob, API, metrics, A2A and Alertmanager-webhook modes |
 | Cloud context | Provider detection from Kubernetes metadata |
@@ -126,11 +129,7 @@ The project is currently built and tested from source. Published release binarie
 
 ## Project Status
 
-K8G is under active development, with ongoing improvements in operational intelligence, runtime protection, automated remediation, multi-cloud integration, and protocol interoperability.
-
-Features are introduced incrementally, with an emphasis on reliability, security, portability, and operational safety.
-
-Diagnostic commands and agent-facing interfaces operate in read-only mode. Remediation and admission enforcement are currently limited to controlled test environments.
+K8G is under active development. Diagnostic commands and agent-facing interfaces (REST, MCP, A2A) operate read-only. Remediation and admission enforcement are currently limited to controlled test environments — a disposable lab cluster, never a production target — pending broader field validation.
 
 ## Documentation
 
@@ -150,7 +149,7 @@ Run `make e2e` for integration tests against the dedicated `kind-k8g-lab`; its k
 
 ## License
 
-[Apache 2.0](LICENSE) · maintained by [K8G](https://github.com/luiscorreiaOps).
+[Apache 2.0](LICENSE) · maintained by [Luis Correia](https://github.com/luiscorreiaOps).
 See [NOTICE](NOTICE) for attribution.
 
 ---
