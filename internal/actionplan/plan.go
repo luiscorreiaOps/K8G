@@ -148,6 +148,7 @@ func probeFixPatch(ref domain.ResourceRef, containerIndex int, before, after int
 		{Op: "replace", Path: path, Value: rawValue(after)},
 	}
 }
+
 // memoryLimitPatch targets the exact container array position the
 // baseline evidence itself resolved containerIndex from -- "test"
 // re-verifies the live object still has this memory limit at this

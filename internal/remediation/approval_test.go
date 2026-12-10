@@ -82,6 +82,7 @@ func draftProbeFix(t *testing.T, p Policy) actionplan.Plan {
 	}
 	return plan
 }
+
 // draftBumpMemory mirrors draftProbeFix but for the "bump-memory-limit"
 // operation -- the memory limit here must match
 // examples/lab/remediation.yaml's own scale-demo container resources
