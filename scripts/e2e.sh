@@ -24,8 +24,15 @@ r=json.load(open('.cache/lab/faults.json'))
 expected={'pod.crash-loop','pod.image-pull','pod.pending','workload.unavailable','service.no-endpoints','pod.oom-killed'}
 actual={f['analyzer'] for f in r['findings']}
 missing=sorted(expected-actual)
-if missing or r['status']!='complete':
-    print(f"Waiting for fault fixtures: missing={missing}, status={r['status']}, observed={sorted(actual)}", file=sys.stderr)
+checkout_crash_loop=any(
+    f['analyzer']=='pod.crash-loop' and f['resource']['name'].startswith('checkout-')
+    for f in r['findings']
+)
+if missing or not checkout_crash_loop or r['status']!='complete':
+    print(
+        f"Waiting for fault fixtures: missing={missing}, checkout_crash_loop={checkout_crash_loop}, "
+        f"status={r['status']}, observed={sorted(actual)}", file=sys.stderr
+    )
     sys.exit(1)
 PYFAULT
   then

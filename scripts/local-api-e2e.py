@@ -70,6 +70,8 @@ helm(
     "--set",
     "mode=api",
     f"--set=api.existingSecret={secret_name}",
+    # The plan endpoint requires complete coverage, including Nodes.
+    "--set=nodeInsight.enabled=true",
     "--wait",
     "--timeout",
     "90s",
@@ -124,7 +126,15 @@ try:
     assert not any("execute" in r.lower() or "approve" in r.lower() for r in body["routes"])
 
     status, body = call("/v1/scan")
-    assert status == 200 and body["status"] == "complete" and "findings" in body, body
+    assert status == 200, (status, body.get("error"))
+    incomplete = [entry for entry in body["coverage"] if entry["status"] != "complete"]
+    assert body["status"] == "complete" and not incomplete and "findings" in body, (
+        body["status"], incomplete
+    )
+    assert any(
+        entry["resource"] == "/v1, Resource=nodes" and entry["objects"] > 0
+        for entry in body["coverage"]
+    ), "scan did not collect the lab Node"
 
     status, body = call("/v1/incidents")
     assert status == 200 and "incidents" in body, body

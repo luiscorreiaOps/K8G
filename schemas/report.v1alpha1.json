@@ -846,7 +846,9 @@
             "insufficient-cpu",
             "insufficient-memory",
             "unbound-pvc",
-            "taint"
+            "taint",
+            "mount",
+            "probe-failure"
           ]
         },
         "state": {
