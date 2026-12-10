@@ -1,0 +1,65 @@
+// k8g-operator is a separate, optional controller-runtime process: today
+// it only reconciles the GuardianPolicy CRD (see internal/operator), and
+// nothing about the standalone CLI or any of its server modes depends on
+// it running. --leader-elect enables controller-runtime's own leader
+// election (a Lease object in the configured namespace) so more than one
+// replica can run for HA without two leaders reconciling at once.
+package main
+
+import (
+	"flag"
+	"os"
+
+	"github.com/luiscorreiaOps/K8G/internal/operator"
+	guardianv1alpha1 "github.com/luiscorreiaOps/K8G/internal/operator/v1alpha1"
+	"k8s.io/apimachinery/pkg/runtime"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/healthz"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+)
+
+func main() {
+	var metricsAddr, healthAddr, leaderElectionNamespace string
+	var enableLeaderElection bool
+	flag.StringVar(&metricsAddr, "metrics-bind-address", "127.0.0.1:8080", "Literal address for the controller-runtime metrics endpoint")
+	flag.StringVar(&healthAddr, "health-probe-bind-address", "127.0.0.1:8081", "Literal address for the liveness/readiness probe endpoint")
+	flag.StringVar(&leaderElectionNamespace, "leader-election-namespace", "", "Namespace for the leader election Lease; empty uses this Pod's own namespace")
+	flag.BoolVar(&enableLeaderElection, "leader-elect", false, "Enable leader election so only one of several replicas reconciles at a time")
+	flag.Parse()
+
+	ctrl.SetLogger(ctrl.Log)
+
+	scheme := runtime.NewScheme()
+	if err := guardianv1alpha1.AddToScheme(scheme); err != nil {
+		ctrl.Log.Error(err, "unable to register GuardianPolicy scheme")
+		os.Exit(1)
+	}
+
+	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
+		Scheme:                  scheme,
+		Metrics:                 metricsserver.Options{BindAddress: metricsAddr},
+		HealthProbeBindAddress:  healthAddr,
+		LeaderElection:          enableLeaderElection,
+		LeaderElectionID:        "k8g-operator-leader",
+		LeaderElectionNamespace: leaderElectionNamespace,
+	})
+	if err != nil {
+		ctrl.Log.Error(err, "unable to start manager")
+		os.Exit(1)
+	}
+
+	if err := (&operator.GuardianPolicyReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+		ctrl.Log.Error(err, "unable to create GuardianPolicy controller")
+		os.Exit(1)
+	}
+
+	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
+		ctrl.Log.Error(err, "unable to register health check")
+		os.Exit(1)
+	}
+
+	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
+		ctrl.Log.Error(err, "problem running manager")
+		os.Exit(1)
+	}
+}
