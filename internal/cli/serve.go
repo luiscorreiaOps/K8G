@@ -12,6 +12,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/k8sauth"
 	"github.com/luiscorreiaOps/K8G/internal/llm/local"
 	"github.com/luiscorreiaOps/K8G/internal/localapi"
+	"github.com/luiscorreiaOps/K8G/internal/oidc"
 	"github.com/luiscorreiaOps/K8G/internal/observability/loki"
 	"github.com/luiscorreiaOps/K8G/internal/observability/prometheus"
 	"github.com/luiscorreiaOps/K8G/internal/observability/tempo"
@@ -36,6 +37,7 @@ func apiCommands(out, errOut io.Writer, cfg *config.Config, collect func(context
 	token.Flags().StringVar(&tokenPath, "file", "", "New token JSON file (0600), never overwritten")
 	var credential, address, modelEndpoint, model string
 	var serviceAccountAuth bool
+	var oidcOpts oidcFlags
 	var lokiEndpoint, prometheusEndpoint, tempoEndpoint, incidentsDB string
 	var logLimit, traceLimit int
 	var maxPriorIncidentAge, concurrentIncidentWindow time.Duration
@@ -92,6 +94,7 @@ func apiCommands(out, errOut io.Writer, cfg *config.Config, collect func(context
 			defer store.Close()
 			opts.IncidentStore = store
 		}
+		var reviewers []func(context.Context, string) (string, error)
 		if serviceAccountAuth {
 			restCfg, namespace, err := connectForAuth()
 			if err != nil {
@@ -105,7 +108,17 @@ func apiCommands(out, errOut io.Writer, cfg *config.Config, collect func(context
 			if err != nil {
 				return fail(2, err.Error())
 			}
-			opts.TokenReviewer = verifier.Verify
+			reviewers = append(reviewers, verifier.Verify)
+		}
+		oidcReviewer, err := oidcOpts.reviewer()
+		if err != nil {
+			return fail(2, err.Error())
+		}
+		if oidcReviewer != nil {
+			reviewers = append(reviewers, oidcReviewer)
+		}
+		if len(reviewers) > 0 {
+			opts.TokenReviewer = oidc.Chain(reviewers...)
 		}
 		handler, err := localapi.New(opts)
 		if err != nil {
@@ -129,6 +142,8 @@ func apiCommands(out, errOut io.Writer, cfg *config.Config, collect func(context
 	serve.Flags().IntVar(&logLimit, "log-limit", 50, "Maximum log lines to request from --loki-endpoint")
 	serve.Flags().StringVar(&prometheusEndpoint, "prometheus-endpoint", "", "Prometheus base URL -- an operator-time setting (never caller-supplied per request); enables the real concurrent metrics probe for POST /v1/investigate's {\"adaptive\":true} mode, same as 'k8g investigate --adaptive --prometheus-endpoint'")
 	serve.Flags().StringVar(&tempoEndpoint, "tempo-endpoint", "", "Tempo base URL -- an operator-time setting (never caller-supplied per request); enables the real concurrent traces probe for POST /v1/investigate's {\"adaptive\":true} mode, same as 'k8g investigate --adaptive --tempo-endpoint'")
+	serve.Flags().StringVar(&oidcOpts.issuerURL, "oidc-issuer-url", "", "Also accept any bearer token that is a valid OIDC identity token from this issuer (enables real OIDC verification alongside --token-file/--serviceaccount-auth)")
+	serve.Flags().StringVar(&oidcOpts.audience, "oidc-audience", "", "Required token audience when --oidc-issuer-url is set")
 	serve.Flags().IntVar(&traceLimit, "trace-limit", 20, "Maximum traces to request from --tempo-endpoint")
 	serve.Flags().StringVar(&incidentsDB, "incidents-db", "", "Optional SQLite file: look up prior knowledge of a past Incident with this exact same fingerprint and OTHER concurrent incidents for POST /v1/investigate's {\"adaptive\":true} mode, same as 'k8g investigate --adaptive --db'; held open for this process's entire lifetime, read-only, never written to by this API")
 	serve.Flags().DurationVar(&maxPriorIncidentAge, "max-prior-incident-age", 24*time.Hour, "A looked-up prior Incident older than this is still reported but marked stale")

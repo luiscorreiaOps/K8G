@@ -11,6 +11,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/k8sauth"
 	"github.com/luiscorreiaOps/K8G/internal/localapi"
+	"github.com/luiscorreiaOps/K8G/internal/oidc"
 	"github.com/spf13/cobra"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -31,6 +32,7 @@ func a2aCommands(out, errOut io.Writer, cfg *config.Config, collect func(context
 	token.Flags().StringVar(&tokenPath, "file", "", "New token JSON file (0600), never overwritten")
 	var credential, address, publicURL string
 	var allowNonLoopback, serviceAccountAuth bool
+	var oidcOpts oidcFlags
 	serve := &cobra.Command{Use: "a2a-serve", Short: "Serve read-only diagnostics (scan, incidents, investigate, plan) over the Agent2Agent (A2A) protocol v1.0 JSON-RPC binding; no execution/approval capability exists", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if credential == "" {
 			return fail(2, "a2a-serve requires explicit --token-file")
@@ -44,6 +46,7 @@ func a2aCommands(out, errOut io.Writer, cfg *config.Config, collect func(context
 		}
 		timeout, _ := time.ParseDuration(cfg.Timeout)
 		opts := a2a.Options{Token: tok, Timeout: timeout, Version: Version, PublicURL: publicURL, Collect: collect}
+		var reviewers []func(context.Context, string) (string, error)
 		if serviceAccountAuth {
 			restCfg, namespace, err := connectForAuth()
 			if err != nil {
@@ -57,7 +60,17 @@ func a2aCommands(out, errOut io.Writer, cfg *config.Config, collect func(context
 			if err != nil {
 				return fail(2, err.Error())
 			}
-			opts.TokenReviewer = verifier.Verify
+			reviewers = append(reviewers, verifier.Verify)
+		}
+		oidcReviewer, err := oidcOpts.reviewer()
+		if err != nil {
+			return fail(2, err.Error())
+		}
+		if oidcReviewer != nil {
+			reviewers = append(reviewers, oidcReviewer)
+		}
+		if len(reviewers) > 0 {
+			opts.TokenReviewer = oidc.Chain(reviewers...)
 		}
 		handler, err := a2a.New(opts)
 		if err != nil {
@@ -73,6 +86,8 @@ func a2aCommands(out, errOut io.Writer, cfg *config.Config, collect func(context
 	serve.Flags().StringVar(&publicURL, "public-url", "", "Externally reachable /a2a URL advertised in this server's Agent Card (e.g. https://k8g.example.com/a2a)")
 	serve.Flags().BoolVar(&allowNonLoopback, "allow-nonloopback-bind", false, "Allow binding a non-loopback address; only the auth/rate-limit checks protect it then, not unreachability")
 	serve.Flags().BoolVar(&serviceAccountAuth, "serviceaccount-auth", false, "Also accept any bearer token that is both a real, currently-valid Kubernetes identity (TokenReview) AND independently authorized to read Pods in this process's own namespace (SubjectAccessReview), instead of only this process's static --token-file secret")
+	serve.Flags().StringVar(&oidcOpts.issuerURL, "oidc-issuer-url", "", "Also accept any bearer token that is a valid OIDC identity token from this issuer (enables real OIDC verification alongside --token-file/--serviceaccount-auth)")
+	serve.Flags().StringVar(&oidcOpts.audience, "oidc-audience", "", "Required token audience when --oidc-issuer-url is set")
 	var healthAddress string
 	health := &cobra.Command{Use: "a2a-health", Short: "Check the A2A server's public Agent Card endpoint is listening and answering", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if err := a2a.Health(cmd.Context(), healthAddress); err != nil {
