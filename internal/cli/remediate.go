@@ -12,7 +12,9 @@ import (
 
 	"github.com/luiscorreiaOps/K8G/internal/actionplan"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/execgateway"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
+	"github.com/luiscorreiaOps/K8G/internal/localapi"
 	"github.com/luiscorreiaOps/K8G/internal/remediation"
 	"github.com/spf13/cobra"
 	corev1 "k8s.io/api/core/v1"
@@ -386,5 +388,37 @@ func remediateCommand(out io.Writer, output *string) *cobra.Command {
 		command.Flags().StringVar(&policyPath, "policy", "", "Private lab policy file")
 		root.AddCommand(command)
 	}
+	var gwToken, gwPolicy, gwExecutor, gwVerifier, gwAutoKey, gwAddress string
+	var gwTimeout time.Duration
+	var gwAllowNonLoopback bool
+	gateway := &cobra.Command{Use: "serve-gateway", Short: "Serve POST /execute (and, with --auto-approve-key, POST /auto-execute) as an authenticated HTTP execution gateway for external agents -- a transport only, in front of the exact same Execute/AutoApprove this package's CLI commands already use", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		if gwToken == "" || gwPolicy == "" || gwExecutor == "" || gwVerifier == "" {
+			return fail(2, "serve-gateway requires --token-file, --policy, --executor-kubeconfig and --verifier-kubeconfig")
+		}
+		token, err := localapi.LoadToken(gwToken)
+		if err != nil {
+			return fail(2, err.Error())
+		}
+		connect := func(scope remediation.TargetScope) (remediation.Clients, error) {
+			return remediation.Connect(gwExecutor, gwVerifier, scope)
+		}
+		handler, err := execgateway.New(execgateway.Options{Token: token, PolicyPath: gwPolicy, Connect: connect, Timeout: gwTimeout, AutoApproveKeyPath: gwAutoKey})
+		if err != nil {
+			return fail(2, err.Error())
+		}
+		if err = execgateway.Serve(cmd.Context(), gwAddress, handler, gwAllowNonLoopback, func(a string) { fmt.Fprintln(out, "Authenticated execution gateway listening on", a) }); err != nil {
+			return fail(1, err.Error())
+		}
+		return nil
+	}}
+	gateway.Flags().StringVar(&gwToken, "token-file", "", "Private gateway token file (same format as 'k8g api-token')")
+	gateway.Flags().StringVar(&gwPolicy, "policy", "", "Trusted private lab policy (re-read fresh on every request)")
+	gateway.Flags().StringVar(&gwExecutor, "executor-kubeconfig", "", "Isolated executor credential file")
+	gateway.Flags().StringVar(&gwVerifier, "verifier-kubeconfig", "", "Independent read-only verifier credential file")
+	gateway.Flags().StringVar(&gwAutoKey, "auto-approve-key", "", "Enable POST /auto-execute, signing with this auto-approve key (held server-side only, never returned to a caller) -- omit to serve /execute only")
+	gateway.Flags().StringVar(&gwAddress, "listen", "127.0.0.1:8096", "Literal loopback IP and port")
+	gateway.Flags().DurationVar(&gwTimeout, "execution-timeout", 45*time.Second, "Total execution/verification deadline per request (1s..2m)")
+	gateway.Flags().BoolVar(&gwAllowNonLoopback, "allow-nonloopback-bind", false, "Allow binding a non-loopback address; only the auth/rate-limit checks protect it then, not unreachability")
+	root.AddCommand(gateway)
 	return root
 }
