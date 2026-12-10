@@ -54,6 +54,19 @@ func informationGain(b domain.Bundle, targets map[string]bool, probeID string) i
 	return count
 }
 
+// hasRelatedEvents reports whether b already has at least one Event
+// observation regarding target -- the one fact
+// runbook.PreconditionNoRelatedEvents checks, computed from evidence
+// already collected, never a new query.
+func hasRelatedEvents(b domain.Bundle, target string) bool {
+	for _, e := range b.Evidence {
+		if e.Observation.Regarding != nil && e.Observation.Regarding.Key() == target {
+			return true
+		}
+	}
+	return false
+}
+
 func Run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor) Result {
 	return run(ctx, b, r, advisor, 1, false, false)
 }
@@ -199,7 +212,8 @@ func run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor,
 		return result
 	}
 	if typed {
-		procedure, ok := runbook.Lookup(r.Findings[0].Analyzer)
+		facts := runbook.Facts{HasRelatedEvents: hasRelatedEvents(b, r.Findings[0].Resource.Key())}
+		procedure, variant, ok := runbook.SelectVariant(r.Findings[0].Analyzer, facts)
 		if !ok && adaptive {
 			// Local, real "RAG local com busca textual" fallback (see
 			// runbook.LookupSimilar's own doc comment): only in adaptive
@@ -207,7 +221,7 @@ func run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor,
 			// always tell an approximate match from an exact one via
 			// RunbookMatchScore/RunbookMatchTrigger.
 			if approx, trigger, score, found := runbook.LookupSimilar(r.Findings[0].Analyzer); found {
-				procedure, ok = approx, true
+				procedure, variant, ok = approx, "", true
 				result.RunbookMatchScore = score
 				result.RunbookMatchTrigger = trigger
 			}
@@ -218,6 +232,7 @@ func run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor,
 		}
 		result.RunbookID = procedure.ID
 		result.RunbookVersion = procedure.Version
+		result.RunbookVariant = variant
 		result.MaxSteps = maxSteps
 		if procedure.Steps[0] == runbook.Status {
 			result.Selection = "B"

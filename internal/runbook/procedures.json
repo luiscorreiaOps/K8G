@@ -1,5 +1,6 @@
 [
   {"id":"pod-lifecycle","version":"1","triggers":["pod.crash-loop","pod.oom-killed"],"steps":["inspect-workload-status","inspect-related-events"]},
+  {"id":"pod-lifecycle-events-first","version":"1","triggers":["pod.crash-loop","pod.oom-killed"],"steps":["inspect-related-events","inspect-workload-status"],"precondition":"no-related-events"},
   {"id":"image-pull","version":"1","triggers":["pod.image-pull"],"steps":["inspect-related-events","inspect-workload-status"]},
   {"id":"scheduling-storage","version":"1","triggers":["pod.pending","storage.pvc-pending"],"steps":["inspect-related-events","inspect-workload-status"]},
   {"id":"workload-availability","version":"1","triggers":["workload.unavailable","service.no-endpoints"],"steps":["inspect-workload-status","inspect-related-events"]},

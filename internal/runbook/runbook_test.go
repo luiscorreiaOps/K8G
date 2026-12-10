@@ -13,6 +13,13 @@ func TestBuiltins(t *testing.T) {
 	count := 0
 	for _, p := range list {
 		for _, trigger := range p.Triggers {
+			if p.Precondition != "" {
+				// A conditional variant is never Lookup's own result (that
+				// stays the trigger's default procedure) -- see
+				// TestSelectVariantChoosesTheConditionalVariant below.
+				count++
+				continue
+			}
 			got, ok := Lookup(trigger)
 			if !ok || got.ID != p.ID {
 				t.Fatal(trigger)
@@ -20,11 +27,49 @@ func TestBuiltins(t *testing.T) {
 			count++
 		}
 	}
-	if count != 8 {
+	if count != 10 {
 		t.Fatal(count)
 	}
 	if _, ok := Lookup("delete-everything"); ok {
 		t.Fatal("unknown trigger accepted")
+	}
+}
+
+func TestSelectVariantChoosesTheConditionalVariant(t *testing.T) {
+	p, precondition, ok := SelectVariant("pod.crash-loop", Facts{HasRelatedEvents: false})
+	if !ok || p.ID != "pod-lifecycle-events-first" || precondition != PreconditionNoRelatedEvents {
+		t.Fatalf("expected the no-related-events variant when no related events were collected, got %+v %q %v", p, precondition, ok)
+	}
+	if p.Steps[0] != Events {
+		t.Fatalf("expected the variant to probe events first, got %+v", p.Steps)
+	}
+}
+
+func TestSelectVariantFallsBackToTheDefaultProcedure(t *testing.T) {
+	p, precondition, ok := SelectVariant("pod.crash-loop", Facts{HasRelatedEvents: true})
+	if !ok || p.ID != "pod-lifecycle" || precondition != "" {
+		t.Fatalf("expected the plain default procedure when related events already exist, got %+v %q %v", p, precondition, ok)
+	}
+	exact, exactOK := Lookup("pod.crash-loop")
+	if !exactOK || p.ID != exact.ID {
+		t.Fatal("SelectVariant's default-fallback result must match Lookup's own result")
+	}
+}
+
+func TestSelectVariantRejectsUnknownTrigger(t *testing.T) {
+	if _, _, ok := SelectVariant("delete-everything", Facts{}); ok {
+		t.Fatal("unknown trigger accepted")
+	}
+}
+
+func TestDecodeAcceptsAConditionalVariantAlongsideItsDefault(t *testing.T) {
+	doc := `[` +
+		`{"id":"safe","version":"1","triggers":["pod.image-pull"],"steps":["inspect-related-events","inspect-workload-status"]},` +
+		`{"id":"safe-events-first","version":"1","triggers":["pod.image-pull"],"steps":["inspect-related-events","inspect-workload-status"],"precondition":"no-related-events"}` +
+		`]`
+	list, err := Decode([]byte(doc))
+	if err != nil || len(list) != 2 {
+		t.Fatalf("expected a default procedure plus its conditional variant to be accepted, got %+v %v", list, err)
 	}
 }
 
@@ -93,6 +138,11 @@ func TestRejectUnsafeProcedures(t *testing.T) {
 		strings.Replace(valid, `inspect-workload-status`, `delete-pod`, 1),
 		strings.Replace(valid, `inspect-workload-status`, `inspect-related-events`, 1),
 		valid[:len(valid)-1] + `,` + strings.Replace(valid[1:], `"safe"`, `"other"`, 1),
+		strings.Replace(valid, `"triggers"`, `"precondition":"nonsense","triggers"`, 1),
+		// A trigger with ONLY a conditional variant and no default
+		// procedure at all is rejected -- Lookup must always have a
+		// guaranteed fallback for any known trigger.
+		strings.Replace(valid, `"triggers"`, `"precondition":"no-related-events","triggers"`, 1),
 	}
 	for i, raw := range cases {
 		if _, err := Decode([]byte(raw)); err == nil {

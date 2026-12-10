@@ -664,6 +664,9 @@
         "runbookVersion": {
           "const": "1"
         },
+        "runbookVariant": {
+          "const": "no-related-events"
+        },
         "runbookMatchScore": {
           "type": "number",
           "minimum": 0,

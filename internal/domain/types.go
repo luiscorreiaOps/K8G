@@ -357,8 +357,19 @@ type Investigation struct {
 	// a partial/zero-value entry). Never set by RunAdaptive/RunBounded/Run.
 	ExternalProbes []ExternalProbeResult `json:"externalProbes,omitempty"`
 	Probe          *Probe                `json:"probe,omitempty"`
-	RunbookID      string     `json:"runbookID,omitempty"`
-	RunbookVersion string     `json:"runbookVersion,omitempty"`
+	RunbookID      string                `json:"runbookID,omitempty"`
+	RunbookVersion string                `json:"runbookVersion,omitempty"`
+	// RunbookVariant discloses which conditional variant of RunbookID's
+	// own trigger was actually selected (internal/runbook.SelectVariant,
+	// a real, deterministic, evidence-based precondition over the
+	// ALREADY-collected bundle -- e.g. "no-related-events") -- empty
+	// means the trigger's own plain default procedure was used, the
+	// exact same procedure a caller would have gotten before this field
+	// existed. Set by Run/RunBounded/RunAdaptive alike (unlike
+	// RunbookMatchScore/RunbookMatchTrigger below, this is never an
+	// approximation: it only ever chooses among procedures that already
+	// declared themselves variants of the SAME exact trigger).
+	RunbookVariant string `json:"runbookVariant,omitempty"`
 	// RunbookMatchScore/RunbookMatchTrigger disclose an APPROXIMATE
 	// runbook match (internal/runbook.LookupSimilar, real local word-
 	// overlap text search, no embeddings/vector store/model) used only

@@ -7,6 +7,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
@@ -15,11 +16,49 @@ import (
 const Events = "inspect-related-events"
 const Status = "inspect-workload-status"
 
+// PreconditionNoRelatedEvents is the one fixed, compiled-in precondition
+// a Procedure may declare today: "select this variant only when the
+// investigation's own target has NO related Event evidence already
+// collected" -- a real, if narrow, deterministic fact about the
+// ALREADY-collected evidence bundle (never a new query), used by
+// SelectVariant to choose a more useful step order for a trigger's first
+// probe without needing the adaptive information-gain reorder or any
+// model call at all. Exactly one other value is valid: "" (no
+// precondition -- the trigger's own default/fallback procedure).
+const PreconditionNoRelatedEvents = "no-related-events"
+
 type Procedure struct {
 	ID       string   `json:"id"`
 	Version  string   `json:"version"`
 	Triggers []string `json:"triggers"`
 	Steps    []string `json:"steps"`
+	// Precondition (omitempty) distinguishes multiple procedures sharing
+	// the SAME trigger as conditional variants of one another -- see
+	// SelectVariant. Empty means "the trigger's own default procedure",
+	// Lookup's exact same behavior as before this field existed. Only a
+	// fixed, compiled-in vocabulary is accepted (PreconditionNoRelatedEvents
+	// today); an unrecognized value is rejected by Decode, same "only the
+	// compiled operation registry can interpret" discipline as Steps.
+	Precondition string `json:"precondition,omitempty"`
+}
+
+// Facts are deterministic properties of an investigation's ALREADY
+// collected evidence bundle, computed once by the caller (see
+// planner.run) and passed to SelectVariant -- never derived from a new
+// probe, never from a model.
+type Facts struct {
+	// HasRelatedEvents is true when the bundle already has at least one
+	// Event observation regarding the investigation's own target.
+	HasRelatedEvents bool
+}
+
+func satisfies(precondition string, facts Facts) bool {
+	switch precondition {
+	case PreconditionNoRelatedEvents:
+		return !facts.HasRelatedEvents
+	default:
+		return false
+	}
 }
 
 //go:embed procedures.json
@@ -46,10 +85,19 @@ func Decode(raw []byte) ([]Procedure, error) {
 	if len(list) == 0 || len(list) > 32 {
 		return nil, errors.New("invalid runbook count")
 	}
-	ids, triggers := map[string]bool{}, map[string]bool{}
+	ids := map[string]bool{}
+	// triggerPreconditions tracks, per trigger, which Precondition values
+	// have already claimed it -- a trigger MAY be shared by more than one
+	// Procedure now (conditional variants), but never by two with the
+	// SAME Precondition (that would be a genuinely ambiguous selection,
+	// not a real variant), and a plain duplicate trigger entry with no
+	// Precondition at all (the old, pre-variant shape) stays rejected
+	// exactly as before.
+	triggerPreconditions := map[string]map[string]bool{}
 	allowed := map[string]bool{"pod.crash-loop": true, "pod.oom-killed": true, "pod.image-pull": true, "pod.pending": true, "workload.unavailable": true, "storage.pvc-pending": true, "service.no-endpoints": true, "event.warning": true}
+	allowedPreconditions := map[string]bool{"": true, PreconditionNoRelatedEvents: true}
 	for _, p := range list {
-		if p.Version != "1" || p.ID == "" || len(p.ID) > 64 || ids[p.ID] || len(p.Triggers) == 0 || len(p.Steps) != 2 {
+		if p.Version != "1" || p.ID == "" || len(p.ID) > 64 || ids[p.ID] || len(p.Triggers) == 0 || len(p.Steps) != 2 || !allowedPreconditions[p.Precondition] {
 			return nil, errors.New("invalid runbook identity or shape")
 		}
 		for _, r := range p.ID {
@@ -59,24 +107,43 @@ func Decode(raw []byte) ([]Procedure, error) {
 		}
 		ids[p.ID] = true
 		for _, trigger := range p.Triggers {
-			if !allowed[trigger] || triggers[trigger] {
+			if !allowed[trigger] {
 				return nil, errors.New("unknown or ambiguous trigger")
 			}
-			triggers[trigger] = true
+			if triggerPreconditions[trigger] == nil {
+				triggerPreconditions[trigger] = map[string]bool{}
+			}
+			if triggerPreconditions[trigger][p.Precondition] {
+				return nil, errors.New("unknown or ambiguous trigger")
+			}
+			triggerPreconditions[trigger][p.Precondition] = true
 		}
 		if !((p.Steps[0] == Events && p.Steps[1] == Status) || (p.Steps[0] == Status && p.Steps[1] == Events)) {
 			return nil, errors.New("unknown or repeated operation")
 		}
 	}
+	for trigger, preconditions := range triggerPreconditions {
+		if !preconditions[""] {
+			return nil, fmt.Errorf("trigger %q has no default procedure", trigger)
+		}
+	}
 	return list, nil
 }
 
+// Lookup returns the trigger's own default procedure (Precondition == "")
+// -- a conditional variant (see SelectVariant) is never returned here,
+// regardless of its position in the embedded registry, so every existing
+// caller of Lookup keeps the exact same behavior it always had, whether
+// or not a trigger has gained variants since.
 func Lookup(rule string) (Procedure, bool) {
 	list, err := Decode(builtins)
 	if err != nil {
 		return Procedure{}, false
 	}
 	for _, p := range list {
+		if p.Precondition != "" {
+			continue
+		}
 		for _, trigger := range p.Triggers {
 			if trigger == rule {
 				return p, true
@@ -84,6 +151,42 @@ func Lookup(rule string) (Procedure, bool) {
 		}
 	}
 	return Procedure{}, false
+}
+
+// SelectVariant is Lookup plus real, deterministic, evidence-based
+// variant selection: if any OTHER procedure shares rule as a trigger with
+// a non-empty Precondition that facts satisfies, that variant is
+// returned instead of the trigger's own default procedure -- precondition
+// discloses which one (empty string means the default was used, same
+// procedure Lookup itself would have returned). Never an approximate
+// match (see LookupSimilar for that, a wholly separate, explicitly-
+// fuzzy fallback); an exact trigger with no matching variant still
+// falls back to the plain default, same as Lookup.
+func SelectVariant(rule string, facts Facts) (p Procedure, precondition string, ok bool) {
+	list, err := Decode(builtins)
+	if err != nil {
+		return Procedure{}, "", false
+	}
+	var def Procedure
+	haveDefault := false
+	for _, cand := range list {
+		for _, trigger := range cand.Triggers {
+			if trigger != rule {
+				continue
+			}
+			if cand.Precondition == "" {
+				def, haveDefault = cand, true
+				continue
+			}
+			if satisfies(cand.Precondition, facts) {
+				return cand, cand.Precondition, true
+			}
+		}
+	}
+	if haveDefault {
+		return def, "", true
+	}
+	return Procedure{}, "", false
 }
 
 // MinSimilarityScore is LookupSimilar's own minimum word-overlap score to
