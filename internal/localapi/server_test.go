@@ -17,6 +17,8 @@ import (
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
+	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
+	"github.com/luiscorreiaOps/K8G/internal/observability/loki"
 )
 
 func freshBundle(t *testing.T, now time.Time) domain.Bundle {
@@ -278,6 +280,130 @@ func TestAdvisorIsConsultedWhenConfiguredAndCapabilitiesReflectIt(t *testing.T) 
 	inv, _ := body["investigation"].(map[string]any)
 	if inv["mode"] != "choice" || inv["decisionSource"] != "local-model-advisory" || advisor.calls != 1 {
 		t.Fatalf("expected the configured Advisor to actually be consulted, got investigation=%#v calls=%d", inv, advisor.calls)
+	}
+}
+
+func TestAdaptiveRequestRunsRunAdaptiveWithNoOperatorConfiguration(t *testing.T) {
+	h, token := newTestHandler(t, nil)
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	resp := do(t, srv, http.MethodGet, "/v1/capabilities", token, "")
+	body := decodeBody(t, resp)
+	if body["adaptive"] != true {
+		t.Fatalf("expected capabilities to always report adaptive=true (needs no operator config), got %#v", body)
+	}
+	if probes, _ := body["externalProbes"].([]any); len(probes) != 0 {
+		t.Fatalf("expected no externalProbes with nothing configured, got %#v", probes)
+	}
+	if body["incidentStore"] != false {
+		t.Fatalf("expected incidentStore=false with nothing configured, got %#v", body)
+	}
+	resp = do(t, srv, http.MethodPost, "/v1/investigate", token, `{"target":"pod/crash","maxSteps":2,"adaptive":true}`)
+	if resp.StatusCode != 200 {
+		t.Fatalf("got %d", resp.StatusCode)
+	}
+	inv, _ := decodeBody(t, resp)["investigation"].(map[string]any)
+	if inv["blastRadius"] == nil {
+		t.Fatalf("expected adaptive-only BlastRadius to be set, got %#v", inv)
+	}
+	hyps, _ := inv["hypotheses"].([]any)
+	if len(hyps) == 0 {
+		t.Fatal("expected at least one hypothesis")
+	}
+	first, _ := hyps[0].(map[string]any)
+	if first["confidence"] == nil {
+		t.Fatalf("expected adaptive-only Confidence/Role set on the leading hypothesis, got %#v", first)
+	}
+}
+
+func TestNonAdaptiveRequestStillBehavesExactlyLikeBefore(t *testing.T) {
+	h, token := newTestHandler(t, nil)
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	resp := do(t, srv, http.MethodPost, "/v1/investigate", token, `{"target":"pod/crash","maxSteps":2}`)
+	inv, _ := decodeBody(t, resp)["investigation"].(map[string]any)
+	if inv["blastRadius"] != nil {
+		t.Fatalf("expected no BlastRadius without {\"adaptive\":true}, got %#v", inv)
+	}
+	hyps, _ := inv["hypotheses"].([]any)
+	if len(hyps) > 0 {
+		if first, _ := hyps[0].(map[string]any); first["confidence"] != nil {
+			t.Fatalf("expected no Confidence/Role without {\"adaptive\":true}, got %#v", first)
+		}
+	}
+}
+
+func TestAdaptiveWithConfiguredExternalProbesFoldsThemIntoTheResponse(t *testing.T) {
+	lokiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"streams","result":[{"stream":{"namespace":"demo"},"values":[["1700000000000000000","boom"]]}]}}`))
+	}))
+	defer lokiSrv.Close()
+	lokiClient, err := loki.New(lokiSrv.URL, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := New(Options{Token: testToken(t), Timeout: 5 * time.Second, Version: "test", Collect: func(context.Context) (domain.Bundle, error) { return freshBundle(t, time.Now().UTC()), nil }, LokiClient: lokiClient})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	resp := do(t, srv, http.MethodGet, "/v1/capabilities", h.options.Token, "")
+	body := decodeBody(t, resp)
+	probes, _ := body["externalProbes"].([]any)
+	if len(probes) != 1 || probes[0] != "logs" {
+		t.Fatalf("expected capabilities to disclose the configured logs probe, got %#v", probes)
+	}
+	resp = do(t, srv, http.MethodPost, "/v1/investigate", h.options.Token, `{"target":"pod/crash","maxSteps":2,"adaptive":true}`)
+	if resp.StatusCode != 200 {
+		t.Fatalf("got %d", resp.StatusCode)
+	}
+	inv, _ := decodeBody(t, resp)["investigation"].(map[string]any)
+	external, _ := inv["externalProbes"].([]any)
+	if len(external) != 1 {
+		t.Fatalf("expected the configured Loki probe folded into the response, got %#v", inv)
+	}
+	entry, _ := external[0].(map[string]any)
+	if entry["probe"] != "logs" || entry["lines"] == nil {
+		t.Fatalf("expected a real logs probe result, got %#v", entry)
+	}
+}
+
+func TestAdaptiveWithConfiguredIncidentStoreDisclosesPriorKnowledgeField(t *testing.T) {
+	store, err := incidentstore.Open(filepath.Join(t.TempDir(), "incidents.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	h, err := New(Options{Token: testToken(t), Timeout: 5 * time.Second, Version: "test", Collect: func(context.Context) (domain.Bundle, error) { return freshBundle(t, time.Now().UTC()), nil }, IncidentStore: store, MaxPriorIncidentAge: time.Hour, ConcurrentIncidentWindow: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	resp := do(t, srv, http.MethodGet, "/v1/capabilities", h.options.Token, "")
+	if body := decodeBody(t, resp); body["incidentStore"] != true {
+		t.Fatalf("expected capabilities to disclose the configured incident store, got %#v", body)
+	}
+	resp = do(t, srv, http.MethodPost, "/v1/investigate", h.options.Token, `{"target":"pod/crash","maxSteps":2,"adaptive":true}`)
+	if resp.StatusCode != 200 {
+		t.Fatalf("got %d", resp.StatusCode)
+	}
+	inv, _ := decodeBody(t, resp)["investigation"].(map[string]any)
+	if _, ok := inv["priorKnowledge"]; ok && inv["priorKnowledge"] != nil {
+		t.Fatalf("expected no prior knowledge for a never-before-seen fingerprint in a fresh store, got %#v", inv["priorKnowledge"])
+	}
+}
+
+func TestAdaptiveWithoutOperatorConfigurationNeverRunsExternalProbes(t *testing.T) {
+	h, token := newTestHandler(t, nil)
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	resp := do(t, srv, http.MethodPost, "/v1/investigate", token, `{"target":"pod/crash","maxSteps":2,"adaptive":true}`)
+	inv, _ := decodeBody(t, resp)["investigation"].(map[string]any)
+	if inv["externalProbes"] != nil {
+		t.Fatalf("expected no externalProbes with nothing configured at startup, got %#v", inv)
 	}
 }
 

@@ -170,6 +170,43 @@ func TestToolsCallInvestigateHappyPathAndNegatives(t *testing.T) {
 	}
 }
 
+func TestToolsCallInvestigateAdaptiveModeAddsRankedHypothesesAndBlastRadius(t *testing.T) {
+	resp := run(t, testOptions(t), []string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"investigate","arguments":{"target":"deployment/checkout","maxSteps":2,"adaptive":true}}}`,
+	})
+	var result CallResult
+	if err := json.Unmarshal(resp[0].Result, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.IsError {
+		t.Fatalf("expected adaptive investigate to succeed: %+v", result)
+	}
+	var report domain.Report
+	if err := json.Unmarshal([]byte(result.Content[0].Text), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Investigation == nil || report.Investigation.BlastRadius == nil {
+		t.Fatalf("expected adaptive-only BlastRadius set, got %+v", report.Investigation)
+	}
+}
+
+func TestToolsCallInvestigateWithoutAdaptiveNeverSetsBlastRadius(t *testing.T) {
+	resp := run(t, testOptions(t), []string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"investigate","arguments":{"target":"deployment/checkout","maxSteps":2}}}`,
+	})
+	var result CallResult
+	if err := json.Unmarshal(resp[0].Result, &result); err != nil {
+		t.Fatal(err)
+	}
+	var report domain.Report
+	if err := json.Unmarshal([]byte(result.Content[0].Text), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Investigation == nil || report.Investigation.BlastRadius != nil {
+		t.Fatalf("expected no BlastRadius without adaptive:true, got %+v", report.Investigation)
+	}
+}
+
 func TestToolsCallPlanHappyPathAndNegatives(t *testing.T) {
 	ok := run(t, testOptions(t), []string{
 		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"plan","arguments":{"target":"deployment/checkout","replicas":3}}}`,

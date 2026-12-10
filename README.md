@@ -59,6 +59,27 @@ k8g investigate deployment/checkout -n demo \
 
 The current experimental advisor accepts text-only A/B responses and falls back to deterministic investigation if the model is unavailable or returns an invalid answer.
 
+### Adaptive investigation
+
+`--adaptive` re-evaluates and ranks candidate hypotheses after every step instead of only once at the end, stopping before spending the full `--max-steps` budget once the leading hypothesis is confident enough. It also explores a wider candidate set than the plain deterministic mode: besides the two typed runbook probes (events, workload status), it adds a third topology probe (owning controller, scheduling Node, selecting Service) and picks among all three by real information gain, and it can select a different conditional runbook variant when the collected evidence already satisfies (or doesn't) a known precondition (e.g. no related Events collected yet).
+
+```bash
+k8g investigate deployment/checkout -n demo --adaptive --max-steps 2
+```
+
+The adaptive result additionally reports a hypothesis graph (same-resource/shares-evidence relations) and the target's own blast radius, both derived only from already-collected evidence.
+
+Three optional, operator-configured real concurrent probes can run alongside the adaptive investigation's own sequential loop, sharing its deadline, each independently disclosing a failure (e.g. an unreachable backend) without failing the investigation itself:
+
+```bash
+k8g investigate deployment/checkout -n demo --adaptive \
+  --loki-endpoint http://loki.logging.svc:3100 \
+  --prometheus-endpoint http://prometheus.monitoring.svc:9090 \
+  --tempo-endpoint http://tempo.tracing.svc:3200
+```
+
+Pass `--db <sqlite-file>` to also look up prior knowledge of a past Incident with the exact same fingerprint and any other, unrelated incidents that overlapped it in time (`--max-prior-incident-age`, `--concurrent-incident-window`).
+
 ### Monitor and replay
 
 ```bash
@@ -72,12 +93,12 @@ k8g replay --file evidence.json -o json
 | Area | Current functionality |
 | --- | --- |
 | Diagnostics | CrashLoopBackOff, OOMKilled, image pull, scheduling, workload availability, PVC and endpoint failures, Node pressure, ResourceQuota, Ingress, cert-manager Certificate expiry, CronJob staleness, lingering Job/Pod failures, Kyverno PolicyReport violations |
-| Investigation | Typed runbooks, bounded probes, candidate hypotheses (including a live-metrics probe-failure signal) and topology |
+| Investigation | Typed runbooks with conditional variants, bounded or adaptive (confidence-ranked, early-stop) probes, a topology candidate probe, candidate hypotheses (including a live-metrics probe-failure signal), hypothesis graph, blast radius, prior-incident reuse and cross-service correlation, and real concurrent log/metric/trace probes |
 | Incident intelligence | Grouping, timelines, snapshot comparison and offline replay |
 | Monitoring | Bounded polling (optionally Watch-triggered for faster reaction), EWMA/MAD, CUSUM and per-Pod anomaly detection |
 | Runtime Guardian | Declarative, versioned admission policy (enforce/shadow/disabled) and audit-log signals; enforcement limited to lab policies |
 | Remediation | Review-only scale plans, signed execution against a disposable lab fixture, and GitOps pull-request drafts (Gitea) for GitOps-managed targets Argo CD/Flux reconcile |
-| Integrations | Authenticated REST (optionally backed by a real Kubernetes identity via TokenReview/SubjectAccessReview, not just a shared token), MCP stdio, A2A JSON-RPC and optional notifications |
+| Integrations | Authenticated REST (optionally backed by a real Kubernetes identity via TokenReview/SubjectAccessReview, not just a shared token), MCP stdio, A2A JSON-RPC and optional notifications; REST additionally accepts operator-configured adaptive investigation (external probes, prior-incident store), MCP/A2A accept adaptive mode itself (no external probes) |
 | Observability | Read-only query clients for Prometheus, Loki, Grafana and Tempo; a live Prometheus-based CPU/memory/PVC saturation probe; an Alertmanager webhook receiver; Prometheus metrics export, OpenTelemetry traces and metrics, webhooks, Slack and Teams |
 | Deployment | Standalone CLI and Helm Job, CronJob, API, metrics, A2A and Alertmanager-webhook modes |
 | Cloud context | Provider detection from Kubernetes metadata |

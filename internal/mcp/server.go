@@ -74,6 +74,7 @@ var investigateSchema = map[string]any{
 	"properties": map[string]any{
 		"target":   map[string]any{"type": "string", "description": "kind/name, e.g. deployment/checkout"},
 		"maxSteps": map[string]any{"type": "integer", "minimum": 1, "maximum": 2},
+		"adaptive": map[string]any{"type": "boolean", "description": "Re-rank hypotheses by confidence after each step and stop before spending the full maxSteps budget once the leading one is confident enough; also adds HypothesisEdges, BlastRadius and a third (topology) candidate probe. Never runs external network probes or consults a model -- those remain CLI/authenticated-API-only."},
 	},
 }
 var planSchema = map[string]any{
@@ -90,7 +91,7 @@ var planSchema = map[string]any{
 var Tools = []Tool{
 	{Name: "scan", Description: "Collect and analyze the configured cluster/namespace scope; read-only.", InputSchema: emptySchema},
 	{Name: "incidents", Description: "Scan, then group correlated findings into incidents; read-only.", InputSchema: emptySchema},
-	{Name: "investigate", Description: "Scan, then run a bounded deterministic investigation scoped to one target; read-only.", InputSchema: investigateSchema},
+	{Name: "investigate", Description: "Scan, then run a bounded investigation scoped to one target (deterministic by default, or adaptive: true for confidence-ranked hypotheses with early stop, topology exploration and blast radius); read-only.", InputSchema: investigateSchema},
 	{Name: "plan", Description: "Draft a reviewed, unauthorized Deployment scale-up plan; never applies anything.", InputSchema: planSchema},
 }
 
@@ -179,6 +180,7 @@ func CallTool(ctx context.Context, o Options, name string, arguments json.RawMes
 		request := struct {
 			Target   string `json:"target"`
 			MaxSteps int    `json:"maxSteps"`
+			Adaptive bool   `json:"adaptive"`
 		}{MaxSteps: 1}
 		if decode(arguments, &request) != nil || request.MaxSteps < 1 || request.MaxSteps > 2 {
 			return errResult("invalid investigation request")
@@ -195,7 +197,12 @@ func CallTool(ctx context.Context, o Options, name string, arguments json.RawMes
 		if err != nil {
 			return errResult(err.Error())
 		}
-		investigation, err := planner.RunBounded(ctx, b, r, nil, request.MaxSteps)
+		var investigation planner.Result
+		if request.Adaptive {
+			investigation, err = planner.RunAdaptive(ctx, b, r, nil, request.MaxSteps)
+		} else {
+			investigation, err = planner.RunBounded(ctx, b, r, nil, request.MaxSteps)
+		}
 		if err != nil {
 			return errResult("investigation rejected")
 		}

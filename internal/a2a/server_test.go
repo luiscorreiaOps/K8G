@@ -201,6 +201,24 @@ func TestSendMessageScanReturnsRealFindings(t *testing.T) {
 	}
 }
 
+func TestSendMessageInvestigateAdaptiveModeAddsBlastRadius(t *testing.T) {
+	h := testHandler(t)
+	resp := call(t, h, true, "SendMessage", sendMessageParams("investigate", map[string]any{"target": "deployment/checkout", "maxSteps": 2, "adaptive": true}))
+	if resp.Error != nil {
+		t.Fatalf("expected SendMessage to succeed, got %+v", resp.Error)
+	}
+	var result SendMessageResult
+	if err := json.Unmarshal(resp.Result, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Task == nil || result.Task.Status.State != TaskStateCompleted {
+		t.Fatalf("expected a completed task, got %+v", result.Task)
+	}
+	if !strings.Contains(string(result.Task.Artifacts[0].Parts[0].Data), "blastRadius") {
+		t.Fatalf("expected adaptive mode's BlastRadius in the response, got %s", result.Task.Artifacts[0].Parts[0].Data)
+	}
+}
+
 func TestSendMessageUnknownSkillIsFailedTaskNotProtocolError(t *testing.T) {
 	h := testHandler(t)
 	resp := call(t, h, true, "SendMessage", sendMessageParams("execute", map[string]any{}))

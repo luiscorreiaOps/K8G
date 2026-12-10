@@ -172,3 +172,41 @@ func TestQuerySendsCustomHeaders(t *testing.T) {
 		t.Fatalf("expected custom header forwarded, got %q", gotHeader)
 	}
 }
+
+func TestProbeRendersEachVectorSeriesAsOnePlainLine(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[{"metric":{"pod":"p","namespace":"demo"},"value":[1700000000,"134217728"]}]}}`))
+	}))
+	defer srv.Close()
+	c, err := New(srv.URL, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines, err := (Probe{Client: c}).Query(context.Background(), `container_memory_working_set_bytes{pod="p"}`, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lines) != 1 || lines[0] == "" {
+		t.Fatalf("expected one rendered line, got %+v", lines)
+	}
+}
+
+func TestProbeBoundsLinesByLimit(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[{"metric":{"pod":"a"},"value":[1700000000,"1"]},{"metric":{"pod":"b"},"value":[1700000000,"2"]}]}}`))
+	}))
+	defer srv.Close()
+	c, err := New(srv.URL, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines, err := (Probe{Client: c}).Query(context.Background(), "up", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lines) != 1 {
+		t.Fatalf("expected the limit to bound rendered lines, got %+v", lines)
+	}
+}

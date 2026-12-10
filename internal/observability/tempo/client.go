@@ -111,6 +111,34 @@ type searchResponse struct {
 	} `json:"traces"`
 }
 
+// probeSearchWindow bounds Probe's own Search call to a fixed, bounded
+// recent window ending now -- same "bounded, read-only, recent" posture
+// as this project's other probe adapters.
+const probeSearchWindow = 15 * time.Minute
+
+// Probe adapts *Client (a TraceQL search) to the shape every caller
+// running it as a real, network-backed concurrent worker alongside a
+// sequential snapshot-probe loop expects (query, limit) -> (lines,
+// error) -- e.g. internal/planner.ExternalProbe, satisfied structurally
+// with no import of that package needed here. Shared by every caller
+// that wires a real Tempo backend into an investigation this way (the
+// k8g CLI's own `investigate --adaptive --tempo-endpoint`, and the
+// authenticated local API's equivalent operator-configured option).
+type Probe struct{ Client *Client }
+
+func (p Probe) Query(ctx context.Context, query string, limit int) ([]string, error) {
+	now := time.Now()
+	summaries, err := p.Client.Search(ctx, query, now.Add(-probeSearchWindow), now, limit)
+	if err != nil {
+		return nil, err
+	}
+	lines := make([]string, 0, len(summaries))
+	for _, s := range summaries {
+		lines = append(lines, fmt.Sprintf("%s %s/%s %dms %s", s.TraceID, s.RootServiceName, s.RootTraceName, s.DurationMs, s.Start.Format(time.RFC3339)))
+	}
+	return lines, nil
+}
+
 // Search runs a real TraceQL query (Tempo's own query language, e.g.
 // `{resource.service.name="k8g"}` or `{}` for everything) and returns a
 // bounded (limit, default 20, capped at 200) list of matching traces,

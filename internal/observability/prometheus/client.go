@@ -18,7 +18,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -208,6 +210,57 @@ func (c *Client) Query(ctx context.Context, query string, at time.Time) (Result,
 		v.Set("time", strconv.FormatInt(at.Unix(), 10))
 	}
 	return c.do(ctx, "/api/v1/query", v)
+}
+
+// Probe adapts *Client (an instant PromQL query) to the shape every
+// caller running it as a real, network-backed concurrent worker
+// alongside a sequential snapshot-probe loop expects (query, limit) ->
+// (lines, error) -- e.g. internal/planner.ExternalProbe, satisfied
+// structurally with no import of that package needed here. Renders each
+// returned series/sample as one plain-text line: a query result is
+// untrusted structured data from whatever Prometheus server answered
+// it, never interpreted as instructions. Shared by every caller that
+// wires a real Prometheus backend into an investigation this way (the
+// k8g CLI's own `investigate --adaptive --prometheus-endpoint`, and the
+// authenticated local API's equivalent operator-configured option).
+type Probe struct{ Client *Client }
+
+func (p Probe) Query(ctx context.Context, query string, limit int) ([]string, error) {
+	result, err := p.Client.Query(ctx, query, time.Time{})
+	if err != nil {
+		return nil, err
+	}
+	var lines []string
+	switch {
+	case result.Scalar != nil:
+		lines = append(lines, fmt.Sprintf("%s %s", result.Scalar.Timestamp.Format(time.RFC3339), result.Scalar.Value))
+	case result.StringValue != nil:
+		lines = append(lines, fmt.Sprintf("%s %s", result.StringValue.Timestamp.Format(time.RFC3339), result.StringValue.Value))
+	default:
+	seriesLoop:
+		for _, series := range result.Series {
+			for _, sample := range series.Samples {
+				if limit > 0 && len(lines) >= limit {
+					break seriesLoop
+				}
+				lines = append(lines, fmt.Sprintf("%s %s %s", formatLabels(series.Metric), sample.Timestamp.Format(time.RFC3339), sample.Value))
+			}
+		}
+	}
+	return lines, nil
+}
+
+func formatLabels(labels map[string]string) string {
+	keys := make([]string, 0, len(labels))
+	for k := range labels {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, fmt.Sprintf("%s=%q", k, labels[k]))
+	}
+	return "{" + strings.Join(parts, ",") + "}"
 }
 
 // QueryRange runs a ranged PromQL query, returning real time series

@@ -147,3 +147,35 @@ func TestQuerySendsCustomHeaders(t *testing.T) {
 		t.Fatalf("expected custom header forwarded, got %q", gotHeader)
 	}
 }
+
+func TestProbeFlattensStreamsIntoPlainLines(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"status":"success","data":{"resultType":"streams","result":[{"stream":{"app":"checkout"},"values":[["1700000000000000000","line one"],["1700000000500000000","line two"]]}]}}`))
+	}))
+	defer srv.Close()
+	c, err := New(srv.URL, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines, err := (Probe{Client: c}).Query(context.Background(), `{app="checkout"}`, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lines) != 2 || lines[0] != "line one" || lines[1] != "line two" {
+		t.Fatalf("expected both log lines flattened in order, got %+v", lines)
+	}
+}
+
+func TestProbePropagatesQueryErrors(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+	c, err := New(srv.URL, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (Probe{Client: c}).Query(context.Background(), `{app="x"}`, 10); err == nil {
+		t.Fatal("expected the probe to disclose the backend error rather than swallow it")
+	}
+}

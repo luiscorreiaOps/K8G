@@ -966,7 +966,7 @@
     },
     "/v1/investigate": {
       "post": {
-        "summary": "Bounded deterministic snapshot investigation",
+        "summary": "Investigation scoped to one target (deterministic by default, or adaptive with confidence-ranked hypotheses, topology exploration and blast radius)",
         "responses": {
           "200": {
             "description": "Completed; inspect collection coverage and explicit result states",
@@ -1215,6 +1215,11 @@
                     "minimum": 1,
                     "maximum": 2,
                     "default": 1
+                  },
+                  "adaptive": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Re-rank hypotheses by confidence after each step and stop before spending the full maxSteps budget once the leading one is confident enough; also adds HypothesisEdges, BlastRadius and a third (topology) candidate probe. Real external log/metric/trace probes and prior-incident lookups activate automatically when the server was started with the matching operator-configured option (--loki-endpoint/--prometheus-endpoint/--tempo-endpoint/--incidents-db); see GET /v1/capabilities."
                   }
                 }
               }

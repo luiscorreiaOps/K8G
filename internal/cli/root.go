@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"sort"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -59,94 +58,12 @@ func Execute(ctx context.Context, args []string, out, errOut io.Writer) int {
 	return 2
 }
 
-// lokiLogProbe adapts *loki.Client (a read-only LogQL query client) to
-// planner.ExternalProbe -- one of the real, network-backed concurrent
-// workers 'k8g investigate --adaptive --loki-endpoint ...' wires in.
-type lokiLogProbe struct{ client *loki.Client }
-
-func (p lokiLogProbe) Query(ctx context.Context, query string, limit int) ([]string, error) {
-	result, err := p.client.Query(ctx, query, limit, time.Now())
-	if err != nil {
-		return nil, err
-	}
-	var lines []string
-	for _, stream := range result.Streams {
-		for _, entry := range stream.Entries {
-			lines = append(lines, entry.Line)
-		}
-	}
-	return lines, nil
-}
-
-// prometheusMetricsProbe adapts *prometheus.Client (an instant PromQL
-// query client) to planner.ExternalProbe -- the concurrent worker
-// 'k8g investigate --adaptive --prometheus-endpoint ...' wires in
-// alongside the existing (unrelated) saturation-Finding use of that same
-// flag. A query result is untrusted structured data from whatever
-// Prometheus server answered it; rendering it as plain lines here never
-// interprets it as instructions, same discipline as every other probe
-// adapter in this file.
-type prometheusMetricsProbe struct{ client *prometheus.Client }
-
-func (p prometheusMetricsProbe) Query(ctx context.Context, query string, limit int) ([]string, error) {
-	result, err := p.client.Query(ctx, query, time.Time{})
-	if err != nil {
-		return nil, err
-	}
-	var lines []string
-	switch {
-	case result.Scalar != nil:
-		lines = append(lines, fmt.Sprintf("%s %s", result.Scalar.Timestamp.Format(time.RFC3339), result.Scalar.Value))
-	case result.StringValue != nil:
-		lines = append(lines, fmt.Sprintf("%s %s", result.StringValue.Timestamp.Format(time.RFC3339), result.StringValue.Value))
-	default:
-	seriesLoop:
-		for _, series := range result.Series {
-			for _, sample := range series.Samples {
-				if limit > 0 && len(lines) >= limit {
-					break seriesLoop
-				}
-				lines = append(lines, fmt.Sprintf("%s %s %s", formatPromLabels(series.Metric), sample.Timestamp.Format(time.RFC3339), sample.Value))
-			}
-		}
-	}
-	return lines, nil
-}
-
-func formatPromLabels(labels map[string]string) string {
-	keys := make([]string, 0, len(labels))
-	for k := range labels {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	parts := make([]string, 0, len(keys))
-	for _, k := range keys {
-		parts = append(parts, fmt.Sprintf("%s=%q", k, labels[k]))
-	}
-	return "{" + strings.Join(parts, ",") + "}"
-}
-
-// tempoTraceProbe adapts *tempo.Client (a read-only TraceQL search client)
-// to planner.ExternalProbe -- the concurrent worker
-// 'k8g investigate --adaptive --tempo-endpoint ...' wires in. Searches a
-// bounded recent window (tempoSearchWindow) ending now, same
-// "bounded, read-only, recent" posture as the Loki/Prometheus probes.
-type tempoTraceProbe struct{ client *tempo.Client }
-
-const tempoSearchWindow = 15 * time.Minute
-
-func (p tempoTraceProbe) Query(ctx context.Context, query string, limit int) ([]string, error) {
-	now := time.Now()
-	summaries, err := p.client.Search(ctx, query, now.Add(-tempoSearchWindow), now, limit)
-	if err != nil {
-		return nil, err
-	}
-	lines := make([]string, 0, len(summaries))
-	for _, s := range summaries {
-		lines = append(lines, fmt.Sprintf("%s %s/%s %dms %s", s.TraceID, s.RootServiceName, s.RootTraceName, s.DurationMs, s.Start.Format(time.RFC3339)))
-	}
-	return lines, nil
-}
+// The real, network-backed concurrent probe adapters
+// 'k8g investigate --adaptive --loki-endpoint/--prometheus-endpoint/
+// --tempo-endpoint ...' wires in (loki.Probe/prometheus.Probe/
+// tempo.Probe) are shared with internal/localapi's equivalent
+// operator-configured option -- see each observability client
+// package's own Probe type.
 
 func New(out, errOut io.Writer) *cobra.Command {
 	cfg := config.Default()
@@ -451,7 +368,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 					// named that way) rather than this package committing to
 					// any one log-shipping convention's exact label schema.
 					query := fmt.Sprintf(`{namespace=%q} |= %q`, targetEvidence.Observation.Ref.Namespace, targetEvidence.Observation.Ref.Name)
-					probes = append(probes, planner.NamedProbe{Name: "logs", Probe: lokiLogProbe{client}, Query: query, Limit: logLimit})
+					probes = append(probes, planner.NamedProbe{Name: "logs", Probe: loki.Probe{Client: client}, Query: query, Limit: logLimit})
 				}
 				if prometheusEndpoint != "" {
 					client, cerr := prometheus.New(prometheusEndpoint, 15*time.Second)
@@ -465,7 +382,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 					// probe meaningful with no extra backend requirement
 					// beyond what --prometheus-endpoint already needs.
 					query := fmt.Sprintf(`container_memory_working_set_bytes{namespace=%q,pod=%q}`, targetEvidence.Observation.Ref.Namespace, targetEvidence.Observation.Ref.Name)
-					probes = append(probes, planner.NamedProbe{Name: "metrics", Probe: prometheusMetricsProbe{client}, Query: query})
+					probes = append(probes, planner.NamedProbe{Name: "metrics", Probe: prometheus.Probe{Client: client}, Query: query})
 				}
 				if tempoEndpoint != "" {
 					client, cerr := tempo.New(tempoEndpoint, 15*time.Second)
@@ -477,7 +394,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 					// filters above -- deliberately conservative, same
 					// "never assume a backend-specific schema" posture.
 					query := fmt.Sprintf(`{resource.k8s.pod.name=%q}`, targetEvidence.Observation.Ref.Name)
-					probes = append(probes, planner.NamedProbe{Name: "traces", Probe: tempoTraceProbe{client}, Query: query, Limit: traceLimit})
+					probes = append(probes, planner.NamedProbe{Name: "traces", Probe: tempo.Probe{Client: client}, Query: query, Limit: traceLimit})
 				}
 				result, err = planner.RunAdaptiveWithProbes(investigateCtx, b, r, advisor, maxSteps, probes)
 			case adaptive:

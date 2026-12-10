@@ -235,6 +235,31 @@ func (c *Client) Query(ctx context.Context, logql string, limit int, at time.Tim
 	return c.do(ctx, "/loki/api/v1/query", v)
 }
 
+// Probe adapts *Client to the shape every caller running it as a real,
+// network-backed concurrent worker alongside a sequential snapshot-probe
+// loop expects (query, limit) -> (lines, error) -- e.g.
+// internal/planner.ExternalProbe, satisfied structurally with no import
+// of that package needed here. Shared by every caller that wires a real
+// Loki backend into an investigation this way (the k8g CLI's own
+// `investigate --adaptive --loki-endpoint`, and the authenticated local
+// API's equivalent operator-configured option), so the one real,
+// previously CLI-only adapter is not duplicated per caller.
+type Probe struct{ Client *Client }
+
+func (p Probe) Query(ctx context.Context, query string, limit int) ([]string, error) {
+	result, err := p.Client.Query(ctx, query, limit, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	var lines []string
+	for _, stream := range result.Streams {
+		for _, entry := range stream.Entries {
+			lines = append(lines, entry.Line)
+		}
+	}
+	return lines, nil
+}
+
 // QueryRange runs a ranged LogQL query across real log/time-series data.
 func (c *Client) QueryRange(ctx context.Context, logql string, start, end time.Time, limit int, step time.Duration) (Result, error) {
 	if !end.After(start) {

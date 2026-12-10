@@ -21,10 +21,35 @@ in `internal/collect/kubernetes`; analyzers never inspect arbitrary manifests or
 execute strings. `internal/evidence` handles bounded strict JSON and exports.
 `internal/graph` labels declaration-based relationships. `internal/planner` and
 `internal/llm/local` implement the optional advisory investigation slice.
-`internal/runbook` embeds strict typed procedures; `internal/evaluator` considers
-only evidence inspected by those procedures. Hypotheses are supporting signals,
-not causal proof. `internal/incidents` groups declared ownership; `internal/history`
-compares explicit snapshots without treating absence as recovery.
+`internal/runbook` embeds strict typed procedures (optionally with precondition-
+selected conditional variants of the same trigger, chosen from already-collected
+evidence, never a model); `internal/evaluator` considers only evidence inspected
+by those procedures. Hypotheses are supporting signals, not causal proof.
+`internal/incidents` groups declared ownership; `internal/history` compares
+explicit snapshots without treating absence as recovery.
+
+`planner.RunAdaptive` (`investigate --adaptive`) re-ranks hypotheses after every
+step and stops before spending the full step budget once the leading one is
+confident enough; it widens the candidate probe set from the two typed runbook
+steps (events, workload status) to three by adding a topology probe
+(`internal/graph.Neighbors`: owning controller, scheduling Node, selecting
+Service) and selects among them by real information gain over evidence already
+collected. It also attaches a hypothesis graph (`internal/evaluator.BuildGraph`)
+and the target's own blast radius (`internal/graph.CalculateBlastRadius`).
+`planner.RunAdaptiveWithProbes` additionally runs any number of real,
+network-backed concurrent probes (Loki/Prometheus/Tempo, see each client
+package's own `Probe` adapter) alongside the sequential loop, sharing its
+deadline; `internal/incidentstore` optionally supplies prior-incident knowledge
+for the same fingerprint and concurrent, ownership-unrelated incidents in the
+same cluster/namespace window. None of this reaches a model: the three real
+backend clients and the incident store are strictly operator-configured
+(CLI flags or `k8g serve` startup options), never a per-request, caller-supplied
+endpoint. REST's `POST /v1/investigate` accepts the same `adaptive` request flag
+plus these operator-configured options one-to-one (`k8g serve --loki-endpoint/
+--prometheus-endpoint/--tempo-endpoint/--incidents-db`); MCP and A2A (which
+reuses MCP's own tool registry) accept only the `adaptive` flag itself -- no
+external probes, advisor or incident store, a deliberately narrower surface for
+automated/external callers.
 
 `internal/monitor` runs sequential samples with a finite deadline and count budget.
 `watch --trigger-on-change` opens a Kubernetes Watch per tracked resource type

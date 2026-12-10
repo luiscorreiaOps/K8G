@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -24,6 +25,10 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/graph"
 	"github.com/luiscorreiaOps/K8G/internal/incidents"
+	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
+	"github.com/luiscorreiaOps/K8G/internal/observability/loki"
+	"github.com/luiscorreiaOps/K8G/internal/observability/prometheus"
+	"github.com/luiscorreiaOps/K8G/internal/observability/tempo"
 	"github.com/luiscorreiaOps/K8G/internal/planner"
 	"golang.org/x/time/rate"
 )
@@ -165,6 +170,31 @@ type Options struct {
 	// the exact prior always-deterministic behavior (capabilities reports
 	// "model": "off").
 	Advisor planner.Advisor
+	// LokiClient/PrometheusClient/TempoClient, if set, enable the matching
+	// real concurrent probe (see internal/planner.RunAdaptiveWithProbes)
+	// for POST /v1/investigate's {"adaptive":true} mode -- the exact same
+	// SSRF reasoning as Advisor above applies: these wrap operator-time
+	// startup endpoints (`k8g serve --loki-endpoint/--prometheus-endpoint/
+	// --tempo-endpoint`), never a caller-supplied target. Optional: nil
+	// simply omits that probe, same as the CLI's own --adaptive without
+	// the matching --*-endpoint flag.
+	LokiClient       *loki.Client
+	PrometheusClient *prometheus.Client
+	TempoClient      *tempo.Client
+	// LogLimit/TraceLimit bound LokiClient's/TempoClient's own probe the
+	// same way the CLI's --log-limit/--trace-limit do. Zero uses each
+	// client's own default.
+	LogLimit, TraceLimit int
+	// IncidentStore, if set, enables PriorKnowledge/ConcurrentIncidents
+	// disclosure on POST /v1/investigate's {"adaptive":true} mode (see
+	// internal/incidentstore.Store) -- an operator-time startup option
+	// (`k8g serve --incidents-db`), held open for this process's entire
+	// lifetime (SQLite's own *sql.DB is already safe for concurrent
+	// use), never a per-request path. Optional: nil omits
+	// PriorKnowledge/ConcurrentIncidents entirely, same as the CLI's own
+	// --adaptive without --db.
+	IncidentStore                                 *incidentstore.Store
+	MaxPriorIncidentAge, ConcurrentIncidentWindow time.Duration
 }
 type Handler struct {
 	options Options
@@ -233,7 +263,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if h.options.Advisor != nil {
 			model = "choice"
 		}
-		respond(w, 200, map[string]any{"schemaVersion": domain.Version, "version": h.options.Version, "readOnly": true, "model": model, "execution": false, "scope": "configured-at-startup", "routes": []string{"GET /v1/scan", "GET /v1/incidents", "POST /v1/investigate", "POST /v1/plan"}})
+		var externalProbes []string
+		if h.options.LokiClient != nil {
+			externalProbes = append(externalProbes, "logs")
+		}
+		if h.options.PrometheusClient != nil {
+			externalProbes = append(externalProbes, "metrics")
+		}
+		if h.options.TempoClient != nil {
+			externalProbes = append(externalProbes, "traces")
+		}
+		respond(w, 200, map[string]any{"schemaVersion": domain.Version, "version": h.options.Version, "readOnly": true, "model": model, "execution": false, "scope": "configured-at-startup", "adaptive": true, "externalProbes": externalProbes, "incidentStore": h.options.IncidentStore != nil, "routes": []string{"GET /v1/scan", "GET /v1/incidents", "POST /v1/investigate", "POST /v1/plan"}})
 		return
 	}
 	if !h.limit.Allow() {
@@ -252,6 +292,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	var target string
 	maxSteps := 1
+	var adaptive bool
 	var replicas int64
 	if method == "POST" {
 		if r.Header.Get("Content-Type") != "application/json" {
@@ -267,12 +308,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			request := struct {
 				Target   string `json:"target"`
 				MaxSteps int    `json:"maxSteps"`
+				Adaptive bool   `json:"adaptive"`
 			}{MaxSteps: 1}
 			if decode(raw, &request) != nil || request.MaxSteps < 1 || request.MaxSteps > 2 {
 				respond(w, 400, map[string]string{"error": "invalid investigation request"})
 				return
 			}
-			target, maxSteps = request.Target, request.MaxSteps
+			target, maxSteps, adaptive = request.Target, request.MaxSteps, request.Adaptive
 		} else {
 			var request struct {
 				Target   string `json:"target"`
@@ -308,17 +350,70 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/v1/incidents":
 		report.Incidents = incidents.Group(report)
 	case "/v1/investigate":
-		report, err = scope(report, target)
+		var targetRef domain.ResourceRef
+		report, targetRef, err = scope(report, target)
 		if err != nil {
 			respond(w, 422, map[string]string{"error": err.Error()})
 			return
 		}
-		investigation, err := planner.RunBounded(ctx, b, report, h.options.Advisor, maxSteps)
+		var investigation planner.Result
+		switch {
+		case adaptive && (h.options.LokiClient != nil || h.options.PrometheusClient != nil || h.options.TempoClient != nil):
+			var probes []planner.NamedProbe
+			if h.options.LokiClient != nil {
+				// {namespace="..."} is the one Loki/promtail label every
+				// Kubernetes log-shipping setup this project knows of
+				// actually sets -- same conservative heuristic as the CLI's
+				// own --loki-endpoint wiring.
+				query := fmt.Sprintf(`{namespace=%q} |= %q`, targetRef.Namespace, targetRef.Name)
+				probes = append(probes, planner.NamedProbe{Name: "logs", Probe: loki.Probe{Client: h.options.LokiClient}, Query: query, Limit: h.options.LogLimit})
+			}
+			if h.options.PrometheusClient != nil {
+				query := fmt.Sprintf(`container_memory_working_set_bytes{namespace=%q,pod=%q}`, targetRef.Namespace, targetRef.Name)
+				probes = append(probes, planner.NamedProbe{Name: "metrics", Probe: prometheus.Probe{Client: h.options.PrometheusClient}, Query: query})
+			}
+			if h.options.TempoClient != nil {
+				query := fmt.Sprintf(`{resource.k8s.pod.name=%q}`, targetRef.Name)
+				probes = append(probes, planner.NamedProbe{Name: "traces", Probe: tempo.Probe{Client: h.options.TempoClient}, Query: query, Limit: h.options.TraceLimit})
+			}
+			investigation, err = planner.RunAdaptiveWithProbes(ctx, b, report, h.options.Advisor, maxSteps, probes)
+		case adaptive:
+			investigation, err = planner.RunAdaptive(ctx, b, report, h.options.Advisor, maxSteps)
+		default:
+			investigation, err = planner.RunBounded(ctx, b, report, h.options.Advisor, maxSteps)
+		}
 		if err != nil {
 			respond(w, 422, map[string]string{"error": "investigation rejected"})
 			return
 		}
 		report.Investigation = &investigation
+		if adaptive && h.options.IncidentStore != nil {
+			// report.Findings was already filtered to exactly this
+			// target's own related set (see scope above), so Group(report)
+			// here produces at most one Incident -- same reasoning as the
+			// CLI's own equivalent --db wiring.
+			if groups := incidents.Group(report); len(groups) > 0 {
+				now := time.Now().UTC()
+				pk, err := h.options.IncidentStore.PriorKnowledge(ctx, groups[0].ID, now, h.options.MaxPriorIncidentAge)
+				if err != nil {
+					respond(w, 500, map[string]string{"error": "cannot look up prior incident knowledge"})
+					return
+				}
+				report.Investigation.PriorKnowledge = pk
+				windowStart := now.Add(-h.options.ConcurrentIncidentWindow)
+				if pk != nil && pk.FirstSeen.Before(windowStart) {
+					windowStart = pk.FirstSeen
+				}
+				others, err := h.options.IncidentStore.ConcurrentIncidents(ctx, b.Cluster, b.Namespace, groups[0].ID, [2]time.Time{windowStart, now}, 20)
+				if err != nil {
+					respond(w, 500, map[string]string{"error": "cannot look up concurrent incidents"})
+					return
+				}
+				for _, o := range others {
+					report.Investigation.ConcurrentIncidents = append(report.Investigation.ConcurrentIncidents, domain.ConcurrentIncident{IncidentID: o.ID, Resource: o.Incident.Resource, Severity: o.Severity, FirstSeen: o.FirstSeen, LastSeen: o.LastSeen})
+				}
+			}
+		}
 	case "/v1/plan":
 		plan, err := actionplan.Build(b, "Deployment", strings.Split(target, "/")[1], replicas, time.Now().UTC())
 		if err != nil {
@@ -353,19 +448,19 @@ func respond(w http.ResponseWriter, status int, value any) {
 	w.WriteHeader(status)
 	w.Write(append(raw, '\n'))
 }
-func scope(r domain.Report, target string) (domain.Report, error) {
+func scope(r domain.Report, target string) (domain.Report, domain.ResourceRef, error) {
 	parts := strings.Split(target, "/")
-	id := ""
+	id, ref := "", domain.ResourceRef{}
 	for _, n := range r.Topology.Nodes {
 		if n.Observed && strings.EqualFold(n.Resource.Kind, parts[0]) && n.Resource.Name == parts[1] {
 			if id != "" {
-				return r, errors.New("ambiguous target; configure one namespace")
+				return r, ref, errors.New("ambiguous target; configure one namespace")
 			}
-			id = n.ID
+			id, ref = n.ID, n.Resource
 		}
 	}
 	if id == "" {
-		return r, errors.New("target not observed in available evidence")
+		return r, ref, errors.New("target not observed in available evidence")
 	}
 	related := graph.Related(r.Topology, id)
 	findings := []domain.Finding{}
@@ -375,7 +470,7 @@ func scope(r domain.Report, target string) (domain.Report, error) {
 		}
 	}
 	r.Findings = findings
-	return r, nil
+	return r, ref, nil
 }
 
 func Serve(ctx context.Context, address string, h *Handler, ready func(string)) error {

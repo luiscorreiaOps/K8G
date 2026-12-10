@@ -159,3 +159,22 @@ func TestSearchSendsCustomHeaders(t *testing.T) {
 		t.Fatalf("expected custom header forwarded, got %q", gotHeader)
 	}
 }
+
+func TestProbeRendersEachTraceSummaryAsOnePlainLine(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"traces":[{"traceID":"abc123","rootServiceName":"checkout","rootTraceName":"GET /cart","startTimeUnixNano":"1700000000000000000","durationMs":842}]}`))
+	}))
+	defer srv.Close()
+	c, err := New(srv.URL, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines, err := (Probe{Client: c}).Query(context.Background(), "{}", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lines) != 1 || lines[0] == "" {
+		t.Fatalf("expected one rendered line, got %+v", lines)
+	}
+}
