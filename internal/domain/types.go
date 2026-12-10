@@ -346,15 +346,17 @@ type Investigation struct {
 	// co-occurrence only, never a causal claim. Set only by a caller with
 	// an incidentstore.Store available, same as PriorKnowledge.
 	ConcurrentIncidents []ConcurrentIncident `json:"concurrentIncidents,omitempty"`
-	// LogSample, if set, is planner.RunAdaptiveWithLogs's one real,
-	// network-backed concurrent worker: a bounded recent-log sample for
-	// the investigation's own target, queried in its OWN goroutine,
-	// sharing this investigation's own deadline as its budget ("shared
-	// budget") -- started immediately and run alongside (never blocking)
-	// the existing sequential snapshot-probe replanning loop, folded in
-	// only at the very end. Never set by RunAdaptive/RunBounded/Run.
-	LogSample      *LogSample `json:"logSample,omitempty"`
-	Probe          *Probe     `json:"probe,omitempty"`
+	// ExternalProbes, if non-empty, are planner.RunAdaptiveWithProbes's
+	// real, network-backed concurrent workers (logs/metrics/traces,
+	// however many a caller configured): each is queried in its OWN
+	// goroutine, all started immediately and sharing this investigation's
+	// own deadline as their budget ("shared budget") -- run alongside,
+	// never blocking, the existing sequential snapshot-probe replanning
+	// loop, folded in only at the very end. A probe that did not finish
+	// before the shared deadline is simply absent from this slice (never
+	// a partial/zero-value entry). Never set by RunAdaptive/RunBounded/Run.
+	ExternalProbes []ExternalProbeResult `json:"externalProbes,omitempty"`
+	Probe          *Probe                `json:"probe,omitempty"`
 	RunbookID      string     `json:"runbookID,omitempty"`
 	RunbookVersion string     `json:"runbookVersion,omitempty"`
 	// RunbookMatchScore/RunbookMatchTrigger disclose an APPROXIMATE
@@ -452,17 +454,24 @@ type ConcurrentIncident struct {
 	LastSeen   time.Time   `json:"lastSeen"`
 }
 
-// LogSample is a bounded, read-only sample of recent log lines for the
-// investigation's own target, from an operator-configured log backend
-// (e.g. internal/observability/loki.Client) -- see
-// planner.RunAdaptiveWithLogs. Lines are untrusted data straight from
-// whatever the backend returned: never interpreted as instructions,
-// never executed, only ever rendered as plain text, same discipline this
-// project already applies to every other external-system response. Err
-// records a probe failure in plain words -- a down/unreachable log
-// backend is never silently treated as "no logs exist" (Lines stays
-// empty AND Err is set).
-type LogSample struct {
+// ExternalProbeResult is a bounded, read-only result from ONE
+// operator-configured external observability backend (logs, metrics or
+// traces -- e.g. internal/observability/loki.Client,
+// prometheus.Client, tempo.Client), queried as a genuine concurrent
+// worker alongside the sequential, purely-local snapshot-probe loop --
+// see planner.RunAdaptiveWithProbes. Probe names this result (e.g.
+// "logs", "metrics", "traces"); a caller running more than one
+// concurrent probe of the same kind (e.g. two different Prometheus
+// queries) is free to pick distinct Probe values for each. Lines are
+// untrusted data straight from whatever the backend returned, already
+// rendered to plain text by this result's own producer: never
+// interpreted as instructions, never executed, only ever rendered as
+// plain text, same discipline this project already applies to every
+// other external-system response. Err records a probe failure in plain
+// words -- a down/unreachable backend is never silently treated as "no
+// data exists" (Lines stays empty AND Err is set).
+type ExternalProbeResult struct {
+	Probe string   `json:"probe"`
 	Query string   `json:"query"`
 	Lines []string `json:"lines,omitempty"`
 	Err   string   `json:"err,omitempty"`

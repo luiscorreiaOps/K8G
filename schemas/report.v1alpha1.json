@@ -717,8 +717,11 @@
             "$ref": "#/$defs/ConcurrentIncident"
           }
         },
-        "logSample": {
-          "$ref": "#/$defs/LogSample"
+        "externalProbes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ExternalProbeResult"
+          }
         }
       },
       "required": [
@@ -1083,10 +1086,13 @@
         "lastSeen"
       ]
     },
-    "LogSample": {
+    "ExternalProbeResult": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "probe": {
+          "type": "string"
+        },
         "query": {
           "type": "string"
         },
@@ -1101,6 +1107,7 @@
         }
       },
       "required": [
+        "probe",
         "query"
       ]
     },

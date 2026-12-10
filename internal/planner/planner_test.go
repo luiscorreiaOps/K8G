@@ -196,40 +196,81 @@ func (f fakeLogProbe) Query(ctx context.Context, query string, limit int) ([]str
 	return f.lines, f.err
 }
 
-func TestRunAdaptiveWithLogsFoldsInAFastConcurrentProbe(t *testing.T) {
+func externalProbe(result domain.Investigation, name string) *domain.ExternalProbeResult {
+	for i := range result.ExternalProbes {
+		if result.ExternalProbes[i].Probe == name {
+			return &result.ExternalProbes[i]
+		}
+	}
+	return nil
+}
+
+func TestRunAdaptiveWithProbesFoldsInAFastConcurrentProbe(t *testing.T) {
 	ref := domain.ResourceRef{Cluster: "c", Kind: "Pod", Name: "p", UID: "p"}
 	r := domain.Report{Findings: []domain.Finding{{Analyzer: "pod.crash-loop", Resource: ref}}}
 	b := domain.Bundle{Evidence: []domain.Evidence{{ID: "status", Observation: domain.Observation{Ref: ref}}}}
 
-	got, err := RunAdaptiveWithLogs(context.Background(), b, r, nil, 2, fakeLogProbe{lines: []string{"line1", "line2"}}, `{app="p"}`, 10)
+	probes := []NamedProbe{{Name: "logs", Probe: fakeLogProbe{lines: []string{"line1", "line2"}}, Query: `{app="p"}`, Limit: 10}}
+	got, err := RunAdaptiveWithProbes(context.Background(), b, r, nil, 2, probes)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.LogSample == nil || got.LogSample.Query != `{app="p"}` || len(got.LogSample.Lines) != 2 || got.LogSample.Err != "" {
-		t.Fatalf("expected a real log sample folded into the result, got %+v", got.LogSample)
+	logs := externalProbe(got, "logs")
+	if logs == nil || logs.Query != `{app="p"}` || len(logs.Lines) != 2 || logs.Err != "" {
+		t.Fatalf("expected a real log sample folded into the result, got %+v", got.ExternalProbes)
 	}
 	// The existing, already-tested synchronous investigation behavior
-	// must be completely unaffected by the concurrent log probe.
+	// must be completely unaffected by the concurrent probe.
 	if len(got.Steps) != 2 || got.StopReason != "runbook-complete" {
 		t.Fatalf("expected the existing sequential investigation to proceed exactly as before, got %+v", got)
 	}
 }
 
-func TestRunAdaptiveWithLogsRecordsAProbeFailureWithoutFailingTheInvestigation(t *testing.T) {
+func TestRunAdaptiveWithProbesFoldsInMultipleNamedProbesConcurrently(t *testing.T) {
 	ref := domain.ResourceRef{Cluster: "c", Kind: "Pod", Name: "p", UID: "p"}
 	r := domain.Report{Findings: []domain.Finding{{Analyzer: "pod.crash-loop", Resource: ref}}}
 	b := domain.Bundle{Evidence: []domain.Evidence{{ID: "status", Observation: domain.Observation{Ref: ref}}}}
 
-	got, err := RunAdaptiveWithLogs(context.Background(), b, r, nil, 1, fakeLogProbe{err: errors.New("log backend unreachable")}, `{app="p"}`, 10)
+	probes := []NamedProbe{
+		{Name: "logs", Probe: fakeLogProbe{lines: []string{"l1"}, delay: 5 * time.Millisecond}, Query: `{app="p"}`, Limit: 10},
+		{Name: "metrics", Probe: fakeLogProbe{lines: []string{"m1", "m2"}}, Query: `up{pod="p"}`},
+		{Name: "traces", Probe: fakeLogProbe{err: errors.New("tempo unreachable")}, Query: `{}`},
+	}
+	got, err := RunAdaptiveWithProbes(context.Background(), b, r, nil, 2, probes)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.LogSample == nil || got.LogSample.Err != "log backend unreachable" || len(got.LogSample.Lines) != 0 {
-		t.Fatalf("expected a disclosed probe failure, never silently treated as \"no logs\", got %+v", got.LogSample)
+	if len(got.ExternalProbes) != 3 {
+		t.Fatalf("expected all three concurrent probes folded in, got %+v", got.ExternalProbes)
+	}
+	if logs := externalProbe(got, "logs"); logs == nil || len(logs.Lines) != 1 {
+		t.Fatalf("expected the logs probe result, got %+v", got.ExternalProbes)
+	}
+	if metrics := externalProbe(got, "metrics"); metrics == nil || len(metrics.Lines) != 2 {
+		t.Fatalf("expected the metrics probe result, got %+v", got.ExternalProbes)
+	}
+	if traces := externalProbe(got, "traces"); traces == nil || traces.Err != "tempo unreachable" {
+		t.Fatalf("expected the traces probe's disclosed failure, got %+v", got.ExternalProbes)
 	}
 }
 
-func TestRunAdaptiveWithLogsNeverBlocksOnASlowProbe(t *testing.T) {
+func TestRunAdaptiveWithProbesRecordsAProbeFailureWithoutFailingTheInvestigation(t *testing.T) {
+	ref := domain.ResourceRef{Cluster: "c", Kind: "Pod", Name: "p", UID: "p"}
+	r := domain.Report{Findings: []domain.Finding{{Analyzer: "pod.crash-loop", Resource: ref}}}
+	b := domain.Bundle{Evidence: []domain.Evidence{{ID: "status", Observation: domain.Observation{Ref: ref}}}}
+
+	probes := []NamedProbe{{Name: "logs", Probe: fakeLogProbe{err: errors.New("log backend unreachable")}, Query: `{app="p"}`, Limit: 10}}
+	got, err := RunAdaptiveWithProbes(context.Background(), b, r, nil, 1, probes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := externalProbe(got, "logs")
+	if logs == nil || logs.Err != "log backend unreachable" || len(logs.Lines) != 0 {
+		t.Fatalf("expected a disclosed probe failure, never silently treated as \"no logs\", got %+v", got.ExternalProbes)
+	}
+}
+
+func TestRunAdaptiveWithProbesNeverBlocksOnASlowProbe(t *testing.T) {
 	ref := domain.ResourceRef{Cluster: "c", Kind: "Pod", Name: "p", UID: "p"}
 	r := domain.Report{Findings: []domain.Finding{{Analyzer: "pod.crash-loop", Resource: ref}}}
 	b := domain.Bundle{Evidence: []domain.Evidence{{ID: "status", Observation: domain.Observation{Ref: ref}}}}
@@ -237,32 +278,33 @@ func TestRunAdaptiveWithLogsNeverBlocksOnASlowProbe(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	got, err := RunAdaptiveWithLogs(ctx, b, r, nil, 2, fakeLogProbe{delay: time.Hour, lines: []string{"too-late"}}, `{app="p"}`, 10)
+	probes := []NamedProbe{{Name: "logs", Probe: fakeLogProbe{delay: time.Hour, lines: []string{"too-late"}}, Query: `{app="p"}`, Limit: 10}}
+	got, err := RunAdaptiveWithProbes(ctx, b, r, nil, 2, probes)
 	elapsed := time.Since(start)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if elapsed > time.Second {
-		t.Fatalf("expected RunAdaptiveWithLogs to return promptly once ctx expires rather than waiting on the slow probe, took %v", elapsed)
+		t.Fatalf("expected RunAdaptiveWithProbes to return promptly once ctx expires rather than waiting on the slow probe, took %v", elapsed)
 	}
-	if got.LogSample != nil {
-		t.Fatalf("expected no log sample at all when the probe never finished in time, got %+v", got.LogSample)
+	if len(got.ExternalProbes) != 0 {
+		t.Fatalf("expected no probe result at all when the probe never finished in time, got %+v", got.ExternalProbes)
 	}
 	if len(got.Steps) != 2 || got.StopReason != "runbook-complete" {
 		t.Fatalf("expected the existing sequential investigation to still complete normally despite the slow concurrent probe, got %+v", got)
 	}
 }
 
-func TestRunAdaptiveWithLogsSkipsTheProbeWhenNotConfigured(t *testing.T) {
+func TestRunAdaptiveWithProbesSkipsWhenNotConfigured(t *testing.T) {
 	ref := domain.ResourceRef{Cluster: "c", Kind: "Pod", Name: "p", UID: "p"}
 	r := domain.Report{Findings: []domain.Finding{{Analyzer: "pod.crash-loop", Resource: ref}}}
 	b := domain.Bundle{Evidence: []domain.Evidence{{ID: "status", Observation: domain.Observation{Ref: ref}}}}
-	got, err := RunAdaptiveWithLogs(context.Background(), b, r, nil, 1, nil, "", 0)
+	got, err := RunAdaptiveWithProbes(context.Background(), b, r, nil, 1, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.LogSample != nil {
-		t.Fatalf("expected no log sample at all with no LogProbe configured, got %+v", got.LogSample)
+	if len(got.ExternalProbes) != 0 {
+		t.Fatalf("expected no probe results at all with no probes configured, got %+v", got.ExternalProbes)
 	}
 }
 
