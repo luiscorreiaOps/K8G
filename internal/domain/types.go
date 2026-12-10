@@ -330,18 +330,36 @@ type Investigation struct {
 	// BlastRadius is the investigation target's own descendant set
 	// (internal/graph.CalculateBlastRadius) -- set only by
 	// planner.RunAdaptive, never by Run/RunBounded.
-	BlastRadius    *BlastRadius        `json:"blastRadius,omitempty"`
-	Probe          *Probe              `json:"probe,omitempty"`
-	RunbookID      string              `json:"runbookID,omitempty"`
-	RunbookVersion string              `json:"runbookVersion,omitempty"`
-	MaxSteps       int                 `json:"maxSteps,omitempty"`
-	Mode           string              `json:"mode"`
-	Calls          int                 `json:"calls"`
-	Selection      string              `json:"selection"`
-	DecisionSource string              `json:"decisionSource"`
-	FallbackReason string              `json:"fallbackReason,omitempty"`
-	Steps          []InvestigationStep `json:"steps"`
-	StopReason     string              `json:"stopReason"`
+	BlastRadius *BlastRadius `json:"blastRadius,omitempty"`
+	// PriorKnowledge, if set, is what a past, persisted Incident with the
+	// SAME fingerprint (same root resource UID) can tell this
+	// investigation -- see internal/incidentstore.PriorKnowledge. Set only
+	// by a caller that has an incidentstore.Store available (e.g. the CLI's
+	// --incidents-db); planner.RunAdaptive/RunBounded never set it
+	// themselves (the planner package has no persistence dependency).
+	PriorKnowledge *PriorIncidentKnowledge `json:"priorKnowledge,omitempty"`
+	Probe          *Probe                  `json:"probe,omitempty"`
+	RunbookID      string                  `json:"runbookID,omitempty"`
+	RunbookVersion string                  `json:"runbookVersion,omitempty"`
+	// RunbookMatchScore/RunbookMatchTrigger disclose an APPROXIMATE
+	// runbook match (internal/runbook.LookupSimilar, real local word-
+	// overlap text search, no embeddings/vector store/model) used only
+	// when no Finding analyzer had an exact trigger -- set only by
+	// planner.RunAdaptive, never by Run/RunBounded (those only ever use
+	// an exact Lookup, same as before). 1 would mean an exact match, but
+	// RunAdaptive only ever sets these two fields for a genuinely
+	// approximate one (omitted/zero whenever RunbookID came from an exact
+	// Lookup, including every RunBounded/Run result).
+	RunbookMatchScore   float64             `json:"runbookMatchScore,omitempty"`
+	RunbookMatchTrigger string              `json:"runbookMatchTrigger,omitempty"`
+	MaxSteps            int                 `json:"maxSteps,omitempty"`
+	Mode                string              `json:"mode"`
+	Calls               int                 `json:"calls"`
+	Selection           string              `json:"selection"`
+	DecisionSource      string              `json:"decisionSource"`
+	FallbackReason      string              `json:"fallbackReason,omitempty"`
+	Steps               []InvestigationStep `json:"steps"`
+	StopReason          string              `json:"stopReason"`
 }
 
 // HypothesisEdge relates two Hypotheses produced for the SAME
@@ -380,6 +398,26 @@ type BlastRadius struct {
 	// source Bundle's own Coverage reports an incomplete listing for a
 	// resource kind this traversal actually touched.
 	Uncertain bool `json:"uncertain"`
+}
+
+// PriorIncidentKnowledge is what internal/incidentstore.Store.PriorKnowledge
+// returns: recognized identity with a past, persisted Incident sharing this
+// investigation's own fingerprint (same root resource UID, via the exact
+// hash internal/incidents.Group already computes) -- never causal proof,
+// and never reused once it is Stale.
+type PriorIncidentKnowledge struct {
+	IncidentID  string    `json:"incidentID"`
+	FirstSeen   time.Time `json:"firstSeen"`
+	LastSeen    time.Time `json:"lastSeen"`
+	Occurrences int       `json:"occurrences"`
+	Severity    string    `json:"severity"`
+	// Lifecycle is "open" (still unresolved as of LastSeen) or "resolved".
+	Lifecycle string `json:"lifecycle"`
+	// Stale is true when LastSeen is older than the caller's own maxAge --
+	// the underlying root resource could easily have changed state since
+	// without its UID changing (e.g. a rolling update), so a stale record
+	// is surfaced for visibility but should not be trusted as current.
+	Stale bool `json:"stale"`
 }
 
 type Hypothesis struct {

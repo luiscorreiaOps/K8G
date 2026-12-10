@@ -63,6 +63,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 	var prometheusThreshold float64
 	var refreshTarget bool
 	var incidentsDB string
+	var priorIncidentMaxAge time.Duration
 	root := &cobra.Command{Use: "k8g", Short: "Evidence-driven Kubernetes diagnostics and explicit controlled lab remediation", SilenceUsage: true, SilenceErrors: true}
 	root.SetOut(out)
 	root.SetErr(errOut)
@@ -350,6 +351,30 @@ func New(out, errOut io.Writer) *cobra.Command {
 				return fail(2, err.Error())
 			}
 			r.Investigation = &result
+			if incidentsDB != "" {
+				store, err := incidentstore.Open(incidentsDB)
+				if err != nil {
+					return fail(1, "cannot open incidents database: "+err.Error())
+				}
+				// r.Findings was already filtered to exactly this target's own
+				// related set (see graph.Related above), so Group(r) here
+				// produces at most one Incident -- its own Resource is the
+				// common ownership root (e.g. a Pod's owning Deployment),
+				// which need not equal targetKey itself, so this takes
+				// whichever single group comes back rather than matching on
+				// Resource.Key().
+				if groups := incidents.Group(r); len(groups) > 0 {
+					pk, err := store.PriorKnowledge(cmd.Context(), groups[0].ID, time.Now().UTC(), priorIncidentMaxAge)
+					if err != nil {
+						store.Close()
+						return fail(1, "cannot look up prior incident knowledge: "+err.Error())
+					}
+					r.Investigation.PriorKnowledge = pk
+				}
+				if err := store.Close(); err != nil {
+					return fail(1, "cannot close incidents database: "+err.Error())
+				}
+			}
 			if refreshTarget && cmd.Context().Err() == nil {
 				timeout, _ := time.ParseDuration(cfg.Timeout)
 				_, restCfg, cluster, err := collector.Connect(collector.Options{InCluster: inCluster, Kubeconfig: kubeconfig, Context: cfg.Context, AllowExecAuth: allowExec, Timeout: timeout})
@@ -407,6 +432,8 @@ func New(out, errOut io.Writer) *cobra.Command {
 			cmd.Flags().StringVar(&modelEndpoint, "model-endpoint", "", "Explicit loopback model origin, e.g. http://127.0.0.1:8088")
 			cmd.Flags().StringVar(&model, "model", "", "Model identifier served by the local endpoint")
 			cmd.Flags().BoolVar(&adaptive, "adaptive", false, "Re-rank hypotheses by confidence after each step and stop before spending the full --max-steps budget once the leading one is confident enough")
+			cmd.Flags().StringVar(&incidentsDB, "db", "", "Optional SQLite file: look up prior knowledge of a past Incident with this exact same fingerprint (same root resource UID); see 'incidents list'/'incidents show'")
+			cmd.Flags().DurationVar(&priorIncidentMaxAge, "max-prior-incident-age", 24*time.Hour, "A looked-up prior Incident older than this is still reported but marked stale")
 		}
 		if name == "incidents" {
 			cmd.Short = "Group snapshot findings by workload ownership; optional offline bundle and persistent history"

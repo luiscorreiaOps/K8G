@@ -149,6 +149,38 @@ func TestRunAdaptiveReordersProbesByInformationGain(t *testing.T) {
 	}
 }
 
+func TestRunAdaptiveFallsBackToApproximateRunbookMatch(t *testing.T) {
+	ref := domain.ResourceRef{Cluster: "c", Kind: "Deployment", Name: "checkout", UID: "u"}
+	// "workload.replicas-not-created" has no exact runbook trigger (same
+	// real gap this project found live earlier), but shares the
+	// "workload" token with "workload.unavailable" (workload-availability
+	// procedure).
+	r := domain.Report{Findings: []domain.Finding{{Analyzer: "workload.replicas-not-created", Resource: ref}}}
+	b := domain.Bundle{Evidence: []domain.Evidence{{ID: "status", Observation: domain.Observation{Ref: ref}}}}
+
+	bounded, err := RunBounded(context.Background(), b, r, nil, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bounded.StopReason != "no-matching-runbook" || bounded.RunbookID != "" {
+		t.Fatalf("RunBounded's existing exact-match-only behavior must be unaffected, got %+v", bounded)
+	}
+
+	adaptive, err := RunAdaptive(context.Background(), b, r, nil, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if adaptive.RunbookID != "workload-availability" {
+		t.Fatalf("expected RunAdaptive to fall back to the approximately-matched runbook, got %+v", adaptive)
+	}
+	if adaptive.RunbookMatchTrigger != "workload.unavailable" {
+		t.Fatalf("expected the actual matched trigger to be disclosed, got %q", adaptive.RunbookMatchTrigger)
+	}
+	if adaptive.RunbookMatchScore <= 0 || adaptive.RunbookMatchScore >= 1 {
+		t.Fatalf("expected a real approximate (not exact, not zero) score disclosed, got %v", adaptive.RunbookMatchScore)
+	}
+}
+
 func TestRunAdaptiveRejectsInvalidBudgetAndRespectsCancellation(t *testing.T) {
 	for _, budget := range []int{-1, 0, 3} {
 		if _, err := RunAdaptive(context.Background(), domain.Bundle{}, domain.Report{}, nil, budget); err == nil {

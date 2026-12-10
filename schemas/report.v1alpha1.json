@@ -664,6 +664,23 @@
         "runbookVersion": {
           "const": "1"
         },
+        "runbookMatchScore": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "runbookMatchTrigger": {
+          "enum": [
+            "pod.crash-loop",
+            "pod.oom-killed",
+            "pod.image-pull",
+            "pod.pending",
+            "workload.unavailable",
+            "storage.pvc-pending",
+            "service.no-endpoints",
+            "event.warning"
+          ]
+        },
         "maxSteps": {
           "type": "integer",
           "minimum": 1,
@@ -690,6 +707,9 @@
         },
         "blastRadius": {
           "$ref": "#/$defs/BlastRadius"
+        },
+        "priorKnowledge": {
+          "$ref": "#/$defs/PriorIncidentKnowledge"
         }
       },
       "required": [
@@ -964,6 +984,53 @@
         "totalCount",
         "coverage",
         "uncertain"
+      ]
+    },
+    "PriorIncidentKnowledge": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "incidentID": {
+          "type": "string",
+          "minLength": 1
+        },
+        "firstSeen": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastSeen": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "occurrences": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "severity": {
+          "enum": [
+            "info",
+            "warning",
+            "critical"
+          ]
+        },
+        "lifecycle": {
+          "enum": [
+            "open",
+            "resolved"
+          ]
+        },
+        "stale": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "incidentID",
+        "firstSeen",
+        "lastSeen",
+        "occurrences",
+        "severity",
+        "lifecycle",
+        "stale"
       ]
     },
     "CorrelationQuery": {

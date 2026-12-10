@@ -246,3 +246,76 @@ func TestMigratesIncrementallyFromPriorSchemaVersion(t *testing.T) {
 		t.Fatalf("expected the remediations table to exist after incremental migration: %v", err)
 	}
 }
+
+func TestPriorKnowledgeNilForUnseenFingerprint(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "incidents.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	pk, err := s.PriorKnowledge(context.Background(), "never-seen", time.Now().UTC(), 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pk != nil {
+		t.Fatalf("expected nil, nil for an unseen fingerprint (not an error -- this is the common case), got %+v", pk)
+	}
+}
+
+func TestPriorKnowledgeReportsFreshAndStale(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "incidents.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	inc := domain.Incident{ID: "inc-fp", Resource: domain.ResourceRef{Kind: "Deployment", Name: "checkout"}, Severity: "warning"}
+	if err := s.Upsert(ctx, "c1", "demo", []domain.Incident{inc}, t0); err != nil {
+		t.Fatal(err)
+	}
+
+	pk, err := s.PriorKnowledge(ctx, "inc-fp", t0.Add(time.Hour), 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pk == nil || pk.Stale || pk.Occurrences != 1 || pk.Lifecycle != StatusOpen || pk.Severity != "warning" {
+		t.Fatalf("expected a fresh, open prior-knowledge record, got %+v", pk)
+	}
+
+	// Seen again later: occurrences increments, still the same fingerprint.
+	if err := s.Upsert(ctx, "c1", "demo", []domain.Incident{inc}, t0.Add(2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	pk, err = s.PriorKnowledge(ctx, "inc-fp", t0.Add(3*time.Hour), 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pk == nil || pk.Occurrences != 2 {
+		t.Fatalf("expected occurrences to accumulate across separate sightings, got %+v", pk)
+	}
+
+	// Now far enough in the future that maxAge is exceeded: same record,
+	// but reported stale.
+	pk, err = s.PriorKnowledge(ctx, "inc-fp", t0.Add(48*time.Hour), 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pk == nil || !pk.Stale {
+		t.Fatalf("expected a prior-knowledge record older than maxAge to be reported stale, got %+v", pk)
+	}
+
+	// Resolved (no longer seen in a subsequent Upsert run): lifecycle flips.
+	if err := s.Upsert(ctx, "c1", "demo", []domain.Incident{}, t0.Add(4*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	pk, err = s.PriorKnowledge(ctx, "inc-fp", t0.Add(4*time.Hour+time.Minute), 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pk == nil || pk.Lifecycle != StatusResolved {
+		t.Fatalf("expected a resolved lifecycle once the incident stops being seen, got %+v", pk)
+	}
+}

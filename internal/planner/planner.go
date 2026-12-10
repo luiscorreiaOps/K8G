@@ -104,6 +104,18 @@ func run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor,
 	}
 	if typed {
 		procedure, ok := runbook.Lookup(r.Findings[0].Analyzer)
+		if !ok && adaptive {
+			// Local, real "RAG local com busca textual" fallback (see
+			// runbook.LookupSimilar's own doc comment): only in adaptive
+			// mode, and only ever disclosed, never silent -- a caller can
+			// always tell an approximate match from an exact one via
+			// RunbookMatchScore/RunbookMatchTrigger.
+			if approx, trigger, score, found := runbook.LookupSimilar(r.Findings[0].Analyzer); found {
+				procedure, ok = approx, true
+				result.RunbookMatchScore = score
+				result.RunbookMatchTrigger = trigger
+			}
+		}
 		if !ok {
 			result.StopReason = "no-matching-runbook"
 			return result

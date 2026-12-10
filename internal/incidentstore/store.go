@@ -263,6 +263,34 @@ func (s *Store) Get(ctx context.Context, id string) (Record, error) {
 	return scanRecord(row)
 }
 
+// PriorKnowledge looks up a past, persisted Incident sharing incidentID
+// (the SAME fingerprint -- same root resource UID, per
+// internal/incidents.Group) and reports it with real invalidation
+// bookkeeping: nil, nil when nothing is on record (not an error -- "no
+// prior knowledge" is the common, expected case for a resource seen for
+// the first time); otherwise Stale is set whenever the record's own
+// LastSeen is older than maxAge, since the underlying root resource/state
+// could easily have changed since without its UID (and thus this exact
+// fingerprint) ever changing.
+func (s *Store) PriorKnowledge(ctx context.Context, incidentID string, now time.Time, maxAge time.Duration) (*domain.PriorIncidentKnowledge, error) {
+	r, err := s.Get(ctx, incidentID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &domain.PriorIncidentKnowledge{
+		IncidentID:  r.ID,
+		FirstSeen:   r.FirstSeen,
+		LastSeen:    r.LastSeen,
+		Occurrences: r.Occurrences,
+		Severity:    r.Severity,
+		Lifecycle:   r.Lifecycle,
+		Stale:       now.Sub(r.LastSeen) > maxAge,
+	}, nil
+}
+
 type rowScanner interface {
 	Scan(dest ...any) error
 }

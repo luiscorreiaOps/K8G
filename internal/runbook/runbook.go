@@ -85,3 +85,87 @@ func Lookup(rule string) (Procedure, bool) {
 	}
 	return Procedure{}, false
 }
+
+// MinSimilarityScore is LookupSimilar's own minimum word-overlap score to
+// consider an approximate match trustworthy enough to return at all (a
+// plain Jaccard index over "."/"-"-separated tokens, e.g.
+// "workload.replicas-not-created" vs "workload.unavailable" share the
+// token "workload" out of 5 distinct tokens total: 1/5 = 0.2). Below this,
+// LookupSimilar reports no match, same as Lookup.
+const MinSimilarityScore = 0.2
+
+// LookupSimilar is this package's own local, real "RAG local com busca
+// textual" piece: a plain deterministic word-overlap score over known
+// trigger names, no embeddings, no vector store, no model required. It
+// is Lookup's EXACT behavior for an exact trigger match (score 1); for
+// anything else, it is a new, separate, explicitly-approximate fallback
+// -- it never silently substitutes for Lookup (every existing caller of
+// Lookup is unaffected; only a caller that explicitly wants this
+// approximate fallback, see planner.RunAdaptive, uses it at all).
+// matchedTrigger is the known trigger that actually scored highest (NOT
+// necessarily rule itself), so a caller can disclose exactly what was
+// substituted.
+func LookupSimilar(rule string) (p Procedure, matchedTrigger string, score float64, ok bool) {
+	if p, ok := Lookup(rule); ok {
+		return p, rule, 1, true
+	}
+	list, err := Decode(builtins)
+	if err != nil {
+		return Procedure{}, "", 0, false
+	}
+	ruleTokens := tokenize(rule)
+	var best Procedure
+	var bestTrigger string
+	var bestScore float64
+	for _, candidate := range list {
+		for _, trigger := range candidate.Triggers {
+			if s := jaccard(ruleTokens, tokenize(trigger)); s > bestScore {
+				bestScore, best, bestTrigger = s, candidate, trigger
+			}
+		}
+	}
+	if bestScore < MinSimilarityScore {
+		return Procedure{}, "", 0, false
+	}
+	return best, bestTrigger, bestScore, true
+}
+
+// tokenize splits an analyzer rule name like "pod.crash-loop" into its
+// component words (["pod","crash","loop"]) on "." and "-" -- the only
+// separators this project's own analyzer names ever use.
+func tokenize(rule string) map[string]bool {
+	out := map[string]bool{}
+	var word []rune
+	flush := func() {
+		if len(word) > 0 {
+			out[string(word)] = true
+			word = word[:0]
+		}
+	}
+	for _, r := range rule {
+		if r == '.' || r == '-' {
+			flush()
+			continue
+		}
+		word = append(word, r)
+	}
+	flush()
+	return out
+}
+
+func jaccard(a, b map[string]bool) float64 {
+	if len(a) == 0 || len(b) == 0 {
+		return 0
+	}
+	intersection := 0
+	for w := range a {
+		if b[w] {
+			intersection++
+		}
+	}
+	union := len(a) + len(b) - intersection
+	if union == 0 {
+		return 0
+	}
+	return float64(intersection) / float64(union)
+}
