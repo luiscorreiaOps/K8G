@@ -58,6 +58,16 @@ type Target struct {
 	// [MinReplicas, MaxReplicas].
 	MinReplicas int64 `json:"minReplicas,omitempty"`
 	MaxReplicas int64 `json:"maxReplicas,omitempty"`
+	// AutoRemediate is an explicit, operator-configured, opt-in SUBSET of
+	// this target's own already-allowlisted Operations that may be
+	// signed and executed automatically (see AutoApprove), without a
+	// human running `lab-remediate approve` each time. Empty (the
+	// default) disables automatic remediation for this target entirely
+	// -- every operation still requires the exact same human-signed
+	// approval it always has. A target that opts any operation in here
+	// is additionally bound by its Policy's own AutoCooldown/
+	// AutoBudgetWindow/AutoBudgetMax.
+	AutoRemediate []string `json:"autoRemediate,omitempty"`
 }
 
 func (t Target) validate() error {
@@ -87,6 +97,13 @@ func (t Target) validate() error {
 	} else if t.MinReplicas != 0 || t.MaxReplicas != 0 {
 		return errors.New("target without scale must not carry replica bounds")
 	}
+	seenAuto := map[string]bool{}
+	for _, op := range t.AutoRemediate {
+		if !seen[op] || seenAuto[op] {
+			return errors.New("target autoRemediate must be a deduplicated subset of its own already-allowed operations")
+		}
+		seenAuto[op] = true
+	}
 	return nil
 }
 
@@ -100,7 +117,28 @@ type Policy struct {
 	ApproverPublicKey string   `json:"approverPublicKey"`
 	StateDirectory    string   `json:"stateDirectory"`
 	StateID           string   `json:"stateID"`
+	// AutoCooldown/AutoBudgetWindow/AutoBudgetMax bound EVERY target's own
+	// AutoRemediate, policy-wide: the minimum time between two automatic
+	// attempts for the SAME target (AutoCooldown), and the maximum
+	// number of automatic attempts any one target may have in the
+	// trailing AutoBudgetWindow (AutoBudgetMax) -- both enforced from
+	// durable State (see State.autoAttempts), never an in-memory counter
+	// a process restart would silently reset. Required (and bounded) only
+	// when at least one target actually declares a non-empty
+	// AutoRemediate; left zero otherwise.
+	AutoCooldown     time.Duration `json:"autoCooldown,omitempty"`
+	AutoBudgetWindow time.Duration `json:"autoBudgetWindow,omitempty"`
+	AutoBudgetMax    int           `json:"autoBudgetMax,omitempty"`
 }
+
+// autoCooldownFloor/autoBudgetWindowCeiling/autoBudgetMaxCeiling bound
+// how permissive an operator's own AutoCooldown/AutoBudgetWindow/
+// AutoBudgetMax may ever be -- the same "small, bounded blast radius"
+// reasoning maxReplicaCeiling already applies, so a misconfigured policy
+// can never grant effectively-unlimited automatic remediation.
+const autoCooldownFloor = time.Minute
+const autoBudgetWindowCeiling = 7 * 24 * time.Hour
+const autoBudgetMaxCeiling = 20
 
 func (p Policy) Digest() string { return domain.Hash(p) }
 func (p Policy) Validate() error {
@@ -121,6 +159,7 @@ func (p Policy) ValidateIdentity() error {
 		return errors.New("lab policy must allowlist at least one target")
 	}
 	seen := map[string]bool{}
+	anyAuto := false
 	for _, t := range p.Targets {
 		if err := t.validate(); err != nil {
 			return err
@@ -130,6 +169,16 @@ func (p Policy) ValidateIdentity() error {
 			return errors.New("duplicate target in policy: " + key)
 		}
 		seen[key] = true
+		if len(t.AutoRemediate) > 0 {
+			anyAuto = true
+		}
+	}
+	if anyAuto {
+		if p.AutoCooldown < autoCooldownFloor || p.AutoBudgetWindow <= 0 || p.AutoBudgetWindow > autoBudgetWindowCeiling || p.AutoBudgetMax < 1 || p.AutoBudgetMax > autoBudgetMaxCeiling {
+			return errors.New("policy declares autoRemediate targets but has no valid, bounded autoCooldown/autoBudgetWindow/autoBudgetMax")
+		}
+	} else if p.AutoCooldown != 0 || p.AutoBudgetWindow != 0 || p.AutoBudgetMax != 0 {
+		return errors.New("policy must not carry automatic-remediation bounds with no autoRemediate target")
 	}
 	return nil
 }

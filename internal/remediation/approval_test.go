@@ -21,7 +21,7 @@ func authority(t *testing.T) (Policy, SigningKey, *State) {
 	t.Helper()
 	directory := filepath.Join(t.TempDir(), "authority")
 	targets := []Target{{Kind: "Deployment", Name: testDeploymentName, TemplateDigest: strings.Repeat("b", 64), Operations: []string{"scale", "restart", "fix-probe", "bump-memory-limit"}, MinReplicas: 1, MaxReplicas: 9}}
-	p, err := Initialize(directory, strings.Repeat("a", 64), testNamespace, targets)
+	p, err := Initialize(directory, strings.Repeat("a", 64), testNamespace, targets, 0, 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,6 +43,20 @@ func draft(t *testing.T, p Policy) actionplan.Plan {
 	ref := domain.ResourceRef{Cluster: p.Cluster, APIVersion: "apps/v1", Kind: "Deployment", Namespace: p.Namespace, Name: name, UID: "uid", ResourceVersion: "1"}
 	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: p.Cluster, Namespace: p.Namespace, CollectedAt: now.Add(-time.Second), Evidence: []domain.Evidence{evidence.New(domain.Observation{Ref: ref, Desired: 1}, now.Add(-time.Second))}, Coverage: []domain.Coverage{{Resource: "deployments", Namespace: p.Namespace, Status: "complete"}}}
 	plan, err := actionplan.Build(b, "Deployment", name, 2, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return plan
+}
+
+// draftRestart mirrors draft() but for the "restart" operation.
+func draftRestart(t *testing.T, p Policy) actionplan.Plan {
+	t.Helper()
+	now := time.Now().UTC()
+	name := p.Targets[0].Name
+	ref := domain.ResourceRef{Cluster: p.Cluster, APIVersion: "apps/v1", Kind: "Deployment", Namespace: p.Namespace, Name: name, UID: "uid", ResourceVersion: "1"}
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: p.Cluster, Namespace: p.Namespace, CollectedAt: now.Add(-time.Second), Evidence: []domain.Evidence{evidence.New(domain.Observation{Ref: ref, Desired: 1}, now.Add(-time.Second))}, Coverage: []domain.Coverage{{Resource: "deployments", Namespace: p.Namespace, Status: "complete"}}}
+	plan, err := actionplan.BuildRestart(b, "Deployment", name, now)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -25,7 +25,7 @@ type stateIdentity struct {
 	ID string `json:"id"`
 }
 
-func Initialize(directory, cluster, namespace string, targets []Target) (Policy, error) {
+func Initialize(directory, cluster, namespace string, targets []Target, autoCooldown, autoBudgetWindow time.Duration, autoBudgetMax int) (Policy, error) {
 	var p Policy
 	abs, err := filepath.Abs(directory)
 	if err != nil {
@@ -46,7 +46,7 @@ func Initialize(directory, cluster, namespace string, targets []Target) (Policy,
 	if err = os.Mkdir(stateDir, 0700); err != nil {
 		return p, err
 	}
-	p = Policy{Version: PolicyVersion, Revision: id, Enabled: true, Cluster: cluster, Namespace: namespace, Targets: targets, ApproverPublicKey: base64.StdEncoding.EncodeToString(pub), StateDirectory: stateDir, StateID: id}
+	p = Policy{Version: PolicyVersion, Revision: id, Enabled: true, Cluster: cluster, Namespace: namespace, Targets: targets, ApproverPublicKey: base64.StdEncoding.EncodeToString(pub), StateDirectory: stateDir, StateID: id, AutoCooldown: autoCooldown, AutoBudgetWindow: autoBudgetWindow, AutoBudgetMax: autoBudgetMax}
 	if err = p.Validate(); err != nil {
 		return Policy{}, err
 	}
@@ -192,6 +192,68 @@ func (s *State) lastAuditHash() (string, error) {
 	}
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:]), nil
+}
+
+// recordAutoAttempt persists a durable, append-only marker that an
+// automatic sign-and-execute (see AutoApprove) was attempted for this
+// exact (cluster,kind,namespace,name) target at now -- autoAttemptsSince
+// scans these same markers to enforce cooldown/budget purely from
+// already-persisted state, never an in-memory counter a process restart
+// would silently reset. Never overwritten, exactly like every other
+// record this package writes.
+func (s *State) recordAutoAttempt(cluster, kind, namespace, name string, now time.Time) error {
+	id, err := randomID()
+	if err != nil {
+		return err
+	}
+	fileName := "auto-" + domain.Hash([]string{cluster, kind, namespace, name}) + "-" + now.UTC().Format("20060102T150405.000000000Z") + "-" + id[:16] + ".json"
+	return s.write(fileName, struct {
+		At time.Time `json:"at"`
+	}{now.UTC()})
+}
+
+// autoAttemptsSince returns every recordAutoAttempt timestamp for this
+// exact target at or after since, and the most recent one (zero if
+// none) -- AutoApprove uses the count against AutoBudgetMax and the most
+// recent timestamp against AutoCooldown.
+func (s *State) autoAttemptsSince(cluster, kind, namespace, name string, since time.Time) (count int, last time.Time, err error) {
+	prefix := "auto-" + domain.Hash([]string{cluster, kind, namespace, name}) + "-"
+	dir, err := s.root.Open(".")
+	if err != nil {
+		return 0, time.Time{}, err
+	}
+	defer dir.Close()
+	entries, err := dir.ReadDir(-1)
+	if err != nil {
+		return 0, time.Time{}, err
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasPrefix(e.Name(), prefix) || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		f, err := s.root.Open(e.Name())
+		if err != nil {
+			return 0, time.Time{}, err
+		}
+		raw, readErr := io.ReadAll(io.LimitReader(f, 1025))
+		f.Close()
+		if readErr != nil || len(raw) > 1024 {
+			return 0, time.Time{}, errors.New("cannot read automatic-remediation attempt record")
+		}
+		var marker struct {
+			At time.Time `json:"at"`
+		}
+		if json.Unmarshal(raw, &marker) != nil || marker.At.IsZero() {
+			return 0, time.Time{}, errors.New("corrupt automatic-remediation attempt record")
+		}
+		if marker.At.After(last) {
+			last = marker.At
+		}
+		if !marker.At.Before(since) {
+			count++
+		}
+	}
+	return count, last, nil
 }
 
 func (s *State) Audit(result Result, stage string) error {
