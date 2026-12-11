@@ -1,9 +1,14 @@
 // Package alertwebhook receives Alertmanager's own webhook_config POST
 // payload (https://prometheus.io/docs/alerting/latest/configuration/#webhook_config)
-// and turns a firing alert into exactly the same read-only
+// and turns a firing OR resolved alert into exactly the same read-only
 // collect-analyze-group pipeline "k8g incidents" already runs, persisted
 // to an incidentstore.Store -- automating that existing, already-validated
-// pipeline rather than inventing a new one. It deliberately does not run a
+// pipeline rather than inventing a new one. A resolved alert triggers the
+// exact same fresh re-scan a firing one does: it carries no new evidence
+// of its own, but the re-scan is what lets Store.Upsert's own lifecycle
+// logic actually reflect the resolution in the persisted incident
+// promptly, rather than waiting on some later, unrelated firing alert.
+// It deliberately does not run a
 // bounded LLM investigation (internal/planner.RunBounded): that remains an
 // explicit, human-triggered CLI action with its own cancellation/model-
 // endpoint guardrails, not something an inbound webhook payload should be
@@ -124,9 +129,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	accepted := 0
 	for _, a := range payload.Alerts {
-		// A resolved alert has nothing new to collect; only a firing one
-		// warrants a fresh snapshot.
-		if a.Status != "firing" {
+		// A resolved alert carries no new evidence of its own, but it
+		// still warrants a fresh collect-analyze-persist pass: that is
+		// what lets incidentstore.Store.Upsert's own already-correct
+		// lifecycle logic (a complete snapshot's absence of a prior
+		// incident resolves it) actually reflect the resolution
+		// promptly, instead of the persisted incident silently staying
+		// "open" until some unrelated LATER firing alert happens to
+		// trigger the next re-scan. Both firing and resolved are
+		// accepted identically; only an unrecognized status (neither)
+		// is skipped.
+		if a.Status != "firing" && a.Status != "resolved" {
 			continue
 		}
 		// This server's own read-only ServiceAccount is scoped to exactly

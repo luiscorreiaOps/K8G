@@ -280,8 +280,16 @@ func TestFiringAlertInOwnNamespaceTriggersPersistedIncident(t *testing.T) {
 	}
 }
 
-func TestResolvedAlertNeverTriggersAnInvestigation(t *testing.T) {
-	wait, notify := waitForNotify(t, 500*time.Millisecond)
+// TestResolvedAlertAlsoTriggersAFreshInvestigation reproduces a real
+// gap: a resolved-only batch used to be silently dropped before the
+// namespace check even ran (accepted stayed 0, Notify/investigate never
+// called at all) -- so a resolved alert could never promptly update the
+// persisted incidentstore; only some LATER, unrelated firing alert's own
+// re-scan would eventually catch up to reality. A resolved alert in this
+// server's own namespace must trigger the exact same fresh
+// collect-analyze-persist pass a firing one does.
+func TestResolvedAlertAlsoTriggersAFreshInvestigation(t *testing.T) {
+	wait, notify := waitForNotify(t, 5*time.Second)
 	h, token, store := newTestHandler(t, notify)
 	srv := httptest.NewServer(h)
 	defer srv.Close()
@@ -295,19 +303,50 @@ func TestResolvedAlertNeverTriggersAnInvestigation(t *testing.T) {
 	}
 	var out map[string]int
 	_ = json.NewDecoder(resp.Body).Decode(&out)
-	if out["accepted"] != 0 {
-		t.Fatalf("expected 0 accepted (resolved, not firing), got %d", out["accepted"])
+	if out["accepted"] != 1 {
+		t.Fatalf("expected a resolved alert in this server's own namespace to be accepted, got %d", out["accepted"])
 	}
 
-	if _, _, called := wait(); called {
-		t.Fatal("a resolved-only batch (accepted=0) must never invoke the investigation/Notify path at all")
+	accepted, notifyErr, called := wait()
+	if !called {
+		t.Fatal("expected Notify to be called after the background investigation finished for a resolved alert too")
 	}
+	if accepted != 1 || notifyErr != nil {
+		t.Fatalf("expected accepted=1 and no error, got accepted=%d err=%v", accepted, notifyErr)
+	}
+
 	records, err := store.List(context.Background(), incidentstore.ListFilter{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(records) != 0 {
-		t.Fatalf("expected no persisted incidents for a resolved-only batch, got %d", len(records))
+	if len(records) != 1 || records[0].Namespace != "demo" || records[0].ResourceName != "checkout" {
+		t.Fatalf("expected the same fresh re-scan a firing alert would trigger, got %+v", records)
+	}
+}
+
+// TestAlertWithUnrecognizedStatusIsIgnored confirms status filtering
+// still exists for a value that is neither "firing" nor "resolved" --
+// the fix is "accept firing AND resolved," not "accept everything."
+func TestAlertWithUnrecognizedStatusIsIgnored(t *testing.T) {
+	wait, notify := waitForNotify(t, 500*time.Millisecond)
+	h, token, _ := newTestHandler(t, notify)
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	body := `{"alerts":[{"status":"suppressed","labels":{"namespace":"demo","pod":"checkout"}}]}`
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/alertmanager-webhook", bytes.NewReader([]byte(body)))
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out map[string]int
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	if out["accepted"] != 0 {
+		t.Fatalf("expected an unrecognized alert status to never be accepted, got %d", out["accepted"])
+	}
+	if _, _, called := wait(); called {
+		t.Fatal("an unrecognized-status-only batch (accepted=0) must never invoke the investigation/Notify path at all")
 	}
 }
 
