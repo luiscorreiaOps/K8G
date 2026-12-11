@@ -5,11 +5,14 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
@@ -127,4 +130,171 @@ func OpenVault(path string, key []byte) (domain.Bundle, error) {
 		return domain.Bundle{}, errors.New("cannot decrypt bundle: wrong key or tampered/corrupted file")
 	}
 	return evidence.Decode(bytes.NewReader(raw))
+}
+
+const vaultSealedSuffix = ".json.enc"
+
+// RotateVaultKey re-encrypts every sealed bundle in dir from oldKey to
+// newKey: each file is fully decrypted under oldKey and re-sealed under
+// newKey (a fresh random nonce, same as a normal Save) before anything
+// on disk is touched, then replaced in place via a same-directory
+// temp-file-plus-rename -- exactly Store.Save's own write discipline, so
+// a crash mid-rotation leaves every untouched file exactly as it was and
+// every rotated file either fully old or fully new, never a half-written
+// one. A failure decrypting or re-encrypting any single file aborts
+// immediately, before that file (or any later one) is modified.
+// oldKey/newKey must differ, so an operator mistake pointing both flags
+// at the same key file is rejected rather than silently doing nothing
+// while reporting success.
+func RotateVaultKey(dir string, oldKey, newKey []byte) (int, error) {
+	if subtle.ConstantTimeCompare(oldKey, newKey) == 1 {
+		return 0, errors.New("new vault key must differ from the old key")
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return 0, err
+	}
+	defer root.Close()
+	d, err := root.Open(".")
+	if err != nil {
+		return 0, err
+	}
+	entries, err := d.ReadDir(-1)
+	d.Close()
+	if err != nil {
+		return 0, err
+	}
+	rotated := 0
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, vaultSealedSuffix) {
+			continue
+		}
+		sealed, err := root.ReadFile(name)
+		if err != nil {
+			return rotated, err
+		}
+		raw, err := unseal(oldKey, sealed)
+		if err != nil {
+			return rotated, fmt.Errorf("cannot decrypt %q under the old key: wrong key or tampered/corrupted file", name)
+		}
+		resealed, err := seal(newKey, raw)
+		if err != nil {
+			return rotated, err
+		}
+		tmp := "." + name + ".rotating"
+		f, err := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err != nil {
+			return rotated, err
+		}
+		_, err = f.Write(resealed)
+		if err == nil {
+			err = f.Sync()
+		}
+		closeErr := f.Close()
+		if err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			root.Remove(tmp)
+			return rotated, err
+		}
+		if err := root.Rename(tmp, name); err != nil {
+			root.Remove(tmp)
+			return rotated, err
+		}
+		rotated++
+	}
+	return rotated, nil
+}
+
+// VerifyVault attempts to decrypt and decode every sealed bundle in dir
+// under key, without modifying anything, and reports which ones are
+// healthy versus which failed and why. AES-GCM authentication means a
+// corrupted, truncated or wrong-key file is always caught here rather
+// than silently accepted -- but authenticated encryption also means a
+// file that fails this check has no partial-recovery path: the only
+// available remedies are restoring it from a backup taken outside this
+// project, or removing it (see Prune/CLI "store prune"). There is no
+// vault-internal redundancy to "recover" from, by design.
+func VerifyVault(dir string, key []byte) (healthy []string, corrupt map[string]string, err error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer root.Close()
+	d, err := root.Open(".")
+	if err != nil {
+		return nil, nil, err
+	}
+	entries, err := d.ReadDir(-1)
+	d.Close()
+	if err != nil {
+		return nil, nil, err
+	}
+	corrupt = map[string]string{}
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, vaultSealedSuffix) {
+			continue
+		}
+		sealed, err := root.ReadFile(name)
+		if err != nil {
+			corrupt[name] = err.Error()
+			continue
+		}
+		raw, err := unseal(key, sealed)
+		if err != nil {
+			corrupt[name] = "cannot decrypt: wrong key or tampered/corrupted file"
+			continue
+		}
+		if _, err := evidence.Decode(bytes.NewReader(raw)); err != nil {
+			corrupt[name] = "decrypted but invalid bundle: " + err.Error()
+			continue
+		}
+		healthy = append(healthy, name)
+	}
+	return healthy, corrupt, nil
+}
+
+// PruneVault removes sealed AND plain snapshot files in dir whose
+// modification time is older than olderThan relative to now, returning
+// how many were removed. This is retention cleanup only -- it never
+// verifies a file before deleting it, so run VerifyVault first if the
+// goal is distinguishing "old" from "corrupt."
+func PruneVault(dir string, olderThan time.Duration, now time.Time) (int, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return 0, err
+	}
+	defer root.Close()
+	d, err := root.Open(".")
+	if err != nil {
+		return 0, err
+	}
+	entries, err := d.ReadDir(-1)
+	d.Close()
+	if err != nil {
+		return 0, err
+	}
+	cutoff := now.Add(-olderThan)
+	removed := 0
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || (!strings.HasSuffix(name, vaultSealedSuffix) && !strings.HasSuffix(name, ".json")) {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			return removed, err
+		}
+		if info.ModTime().After(cutoff) {
+			continue
+		}
+		if err := root.Remove(name); err != nil {
+			return removed, err
+		}
+		removed++
+	}
+	return removed, nil
 }
