@@ -55,10 +55,20 @@ func (r *GuardianPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, err
 	}
 	problems := guardianwebhook.ValidatePolicy(toWebhookPolicy(policy.Spec))
-	policy.Status.ObservedGeneration = policy.Generation
-	policy.Status.RuleCount = len(policy.Spec.Rules)
-	policy.Status.Valid = len(problems) == 0
-	policy.Status.Message = strings.Join(problems, "; ")
+	next := policy.Status
+	next.ObservedGeneration = policy.Generation
+	next.RuleCount = len(policy.Spec.Rules)
+	next.Valid = len(problems) == 0
+	next.Message = strings.Join(problems, "; ")
+	if next == policy.Status {
+		// Nothing actually changed -- a Status().Update here would still
+		// write (bumping ResourceVersion), which re-triggers this exact
+		// Reconcile through the very watch that is supposed to be
+		// reacting to real changes, forever reconciling a GuardianPolicy
+		// that nothing is touching.
+		return ctrl.Result{}, nil
+	}
+	policy.Status = next
 	if err := r.Client.Status().Update(ctx, &policy); err != nil {
 		return ctrl.Result{}, err
 	}

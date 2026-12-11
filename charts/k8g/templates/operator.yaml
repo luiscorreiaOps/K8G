@@ -17,15 +17,6 @@ rules:
   - apiGroups: [guardian.k8g.io]
     resources: [guardianpolicies/status]
     verbs: [get, update, patch]
-  # Leader election Lease, scoped to whatever namespace this Deployment
-  # itself runs in (controller-runtime defaults LeaderElectionNamespace
-  # to the Pod's own namespace when unset -- see cmd/k8g-operator).
-  - apiGroups: [coordination.k8s.io]
-    resources: [leases]
-    verbs: [get, list, watch, create, update, patch, delete]
-  - apiGroups: [""]
-    resources: [events]
-    verbs: [create, patch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -38,6 +29,40 @@ subjects:
 roleRef:
   kind: ClusterRole
   name: {{ $opName }}
+  apiGroup: rbac.authorization.k8s.io
+---
+# Leader election Lease (and the Events controller-runtime's leader
+# election emits about it) only ever exist in whatever namespace this
+# Deployment itself runs in (controller-runtime defaults
+# LeaderElectionNamespace to the Pod's own namespace when unset -- see
+# cmd/k8g-operator) -- a namespaced Role, never the ClusterRole above,
+# which otherwise grants create/update/patch/delete on every Lease and
+# Event in the cluster for no reason this operator ever exercises.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $opName }}-leader-election
+  namespace: {{ .Release.Namespace }}
+rules:
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [create, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $opName }}-leader-election
+  namespace: {{ .Release.Namespace }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $opName }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  kind: Role
+  name: {{ $opName }}-leader-election
   apiGroup: rbac.authorization.k8s.io
 ---
 apiVersion: apps/v1

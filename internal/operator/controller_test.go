@@ -70,6 +70,44 @@ func TestReconcileMissingObjectIsNotAnError(t *testing.T) {
 	}
 }
 
+func TestReconcileSkipsStatusUpdateWhenNothingChanged(t *testing.T) {
+	policy := &guardianv1alpha1.GuardianPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "stable", Generation: 1},
+		Spec: guardianv1alpha1.GuardianPolicySpec{
+			Version: "v1",
+			Rules:   []guardianv1alpha1.RuleSpec{{Name: "deny-exec", Resources: []string{"pods/exec"}, Operations: []string{"CONNECT"}, Reason: "exec denied"}},
+		},
+	}
+	cl := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(policy).WithStatusSubresource(&guardianv1alpha1.GuardianPolicy{}).Build()
+	r := &GuardianPolicyReconciler{Client: cl}
+	ctx := context.Background()
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: "stable"}}
+
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	var afterFirst guardianv1alpha1.GuardianPolicy
+	if err := cl.Get(ctx, types.NamespacedName{Name: "stable"}, &afterFirst); err != nil {
+		t.Fatal(err)
+	}
+
+	// A second Reconcile of the exact same, already-correctly-reported
+	// object must not write Status again -- otherwise the resulting
+	// ResourceVersion bump would re-trigger this same Reconcile forever
+	// through the watch that is reacting to it, even though nothing
+	// about the policy or its validity actually changed.
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	var afterSecond guardianv1alpha1.GuardianPolicy
+	if err := cl.Get(ctx, types.NamespacedName{Name: "stable"}, &afterSecond); err != nil {
+		t.Fatal(err)
+	}
+	if afterSecond.ResourceVersion != afterFirst.ResourceVersion {
+		t.Fatalf("expected no status write (ResourceVersion unchanged) on a no-op reconcile, got %q -> %q", afterFirst.ResourceVersion, afterSecond.ResourceVersion)
+	}
+}
+
 func TestReconcileClearsStaleMessageOnceFixed(t *testing.T) {
 	policy := &guardianv1alpha1.GuardianPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: "fixed"},
