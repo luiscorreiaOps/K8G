@@ -192,7 +192,9 @@ func TestHealthRequiresLoopbackAndAuth(t *testing.T) {
 	defer cancel()
 	readyCh := make(chan string, 1)
 	done := make(chan error, 1)
-	go func() { done <- Serve(ctx, "127.0.0.1:0", h, false, servetls.Config{}, func(addr string) { readyCh <- addr }) }()
+	go func() {
+		done <- Serve(ctx, "127.0.0.1:0", h, false, servetls.Config{}, func(addr string) { readyCh <- addr })
+	}()
 	var addr string
 	select {
 	case addr = <-readyCh:
@@ -231,7 +233,9 @@ func TestServeAllowsNonLoopbackWhenExplicitlyOptedIn(t *testing.T) {
 	defer cancel()
 	readyCh := make(chan string, 1)
 	done := make(chan error, 1)
-	go func() { done <- Serve(ctx, "0.0.0.0:0", h, true, servetls.Config{}, func(addr string) { readyCh <- addr }) }()
+	go func() {
+		done <- Serve(ctx, "0.0.0.0:0", h, true, servetls.Config{}, func(addr string) { readyCh <- addr })
+	}()
 	select {
 	case <-readyCh:
 	case <-time.After(3 * time.Second):

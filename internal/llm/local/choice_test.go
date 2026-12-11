@@ -55,6 +55,7 @@ func TestLoopbackAndResponses(t *testing.T) {
 		server.Close()
 	}
 }
+
 // TestValidateEndpointNonLoopback exercises every branch of the
 // non-loopback decision directly -- deliberately with no real network
 // dial, since whether an endpoint is even reachable is irrelevant to

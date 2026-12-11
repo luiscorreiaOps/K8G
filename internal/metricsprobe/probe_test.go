@@ -86,7 +86,7 @@ func TestProbeFlagsSaturatedResourcesPastThreshold(t *testing.T) {
 
 func TestProbeFindingIDIsStableAndResourceScoped(t *testing.T) {
 	srv := fakePrometheus(t, map[string]string{
-		"container_cpu_usage_seconds_total":  `{"status":"success","data":{"resultType":"vector","result":[{"metric":{"pod":"checkout-abc","namespace":"demo"},"value":[1700000000,"99"]}]}}`,
+		"container_cpu_usage_seconds_total":         `{"status":"success","data":{"resultType":"vector","result":[{"metric":{"pod":"checkout-abc","namespace":"demo"},"value":[1700000000,"99"]}]}}`,
 		"container_memory_working_set_bytes":        `{"status":"success","data":{"resultType":"vector","result":[]}}`,
 		"kubelet_volume_stats_used_bytes":           `{"status":"success","data":{"resultType":"vector","result":[]}}`,
 		"container_cpu_cfs_throttled_periods_total": `{"status":"success","data":{"resultType":"vector","result":[]}}`,

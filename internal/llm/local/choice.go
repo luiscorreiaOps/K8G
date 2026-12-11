@@ -61,6 +61,7 @@ func Parse(text string) (string, error) {
 	}
 	return s, nil
 }
+
 // validateEndpoint is Choose's entire access-control decision, pulled
 // out on its own so it can be tested without any real network dial:
 // whether a.Endpoint is even reachable at all is irrelevant to whether

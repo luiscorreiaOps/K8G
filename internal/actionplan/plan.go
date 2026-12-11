@@ -210,6 +210,7 @@ var clusterScopedCoverage = func() map[string]bool {
 	}
 	return m
 }()
+
 func findTarget(b domain.Bundle, kind, name string) (domain.Evidence, error) {
 	var found *domain.Evidence
 	for i := range b.Evidence {
