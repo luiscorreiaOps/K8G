@@ -679,6 +679,51 @@ func TestPVCMissingStorageClass(t *testing.T) {
 	})
 }
 
+func hpaEvidence(name string, conditions []domain.Condition) domain.Evidence {
+	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "autoscaling/v2", Kind: "HorizontalPodAutoscaler", Namespace: "demo", Name: name, UID: "uid-" + name, ResourceVersion: "1"}
+	return evidence.New(domain.Observation{Ref: ref, Conditions: conditions}, time.Now().UTC())
+}
+
+func TestHPAConditions(t *testing.T) {
+	cases := []struct {
+		name       string
+		conditions []domain.Condition
+		want       string
+	}{
+		{"scaling-active-false", []domain.Condition{{Type: "ScalingActive", Status: "False", Reason: "FailedGetResourceMetric"}}, "hpa.scaling-inactive"},
+		{"able-to-scale-false", []domain.Condition{{Type: "AbleToScale", Status: "False", Reason: "FailedGetScale"}}, "hpa.unable-to-scale"},
+		{"scaling-limited-true", []domain.Condition{{Type: "ScalingLimited", Status: "True", Reason: "TooFewReplicas"}}, "hpa.scaling-limited"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{hpaEvidence("web", c.conditions)}, Coverage: []domain.Coverage{{Resource: "horizontalpodautoscalers", Namespace: "demo", Status: "complete"}}}
+			r := Analyze(b)
+			found := false
+			for _, f := range r.Findings {
+				if f.Analyzer == c.want {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("expected %s, got %+v", c.want, r.Findings)
+			}
+		})
+	}
+}
+
+func TestHPAHealthyConditionsProduceNoFindings(t *testing.T) {
+	healthy := []domain.Condition{
+		{Type: "AbleToScale", Status: "True", Reason: "ReadyForNewScale"},
+		{Type: "ScalingActive", Status: "True", Reason: "ValidMetricFound"},
+		{Type: "ScalingLimited", Status: "False", Reason: "DesiredWithinRange"},
+	}
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{hpaEvidence("web", healthy)}, Coverage: []domain.Coverage{{Resource: "horizontalpodautoscalers", Namespace: "demo", Status: "complete"}}}
+	r := Analyze(b)
+	if len(r.Findings) != 0 {
+		t.Fatalf("expected no findings for a fully healthy HPA, got %+v", r.Findings)
+	}
+}
+
 func TestPersistentVolumeFailed(t *testing.T) {
 	ref := domain.ResourceRef{Cluster: "fixture-cluster", Kind: "PersistentVolume", Name: "pv-1", UID: "pv-1"}
 	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{evidence.New(domain.Observation{Ref: ref, Phase: "Failed"}, time.Now().UTC())}, Coverage: []domain.Coverage{{Resource: "/v1, Resource=persistentvolumes", Status: "complete"}}}
