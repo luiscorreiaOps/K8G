@@ -169,12 +169,13 @@ trivyReports:
   enabled: false
 gatewayAPI:
   # Opt-in gatewayclass.not-accepted/gateway.not-programmed/
-  # gateway.not-accepted/httproute.not-accepted/httproute.unresolved-refs
-  # finding correlation, read from gateway.networking.k8s.io/v1
-  # GatewayClasses/Gateways/HTTPRoutes. Same reasoning as certManager/
-  # policyReports/trivyReports above: a CRD-based API that may not be
-  # installed at all, so both RBAC (a namespaced Role grant for
-  # Gateway/HTTPRoute, plus a separate cluster-scoped ClusterRole for
+  # gateway.not-accepted/httproute.not-accepted/httproute.unresolved-refs/
+  # grpcroute.not-accepted/grpcroute.unresolved-refs finding correlation,
+  # read from gateway.networking.k8s.io/v1 GatewayClasses/Gateways/
+  # HTTPRoutes/GRPCRoutes. Same reasoning as certManager/policyReports/
+  # trivyReports above: a CRD-based API that may not be installed at
+  # all, so both RBAC (a namespaced Role grant for Gateway/HTTPRoute/
+  # GRPCRoute, plus a separate cluster-scoped ClusterRole for
   # GatewayClass) and the scan's own --include-gateway-api flag are
   # gated together here.
   enabled: false

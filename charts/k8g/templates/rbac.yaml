@@ -48,7 +48,7 @@ rules:
   {{- end }}
   {{- if .Values.gatewayAPI.enabled }}
   - apiGroups: [gateway.networking.k8s.io]
-    resources: [gateways, httproutes]
+    resources: [gateways, httproutes, grpcroutes]
     verbs: [get, list]
   {{- end }}
 ---

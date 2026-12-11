@@ -921,16 +921,18 @@ func TestGatewayAPIConditionsBecomeFindings(t *testing.T) {
 	gcRef := domain.ResourceRef{Cluster: "c", APIVersion: "gateway.networking.k8s.io/v1", Kind: "GatewayClass", Name: "example-gc", UID: "gc-uid"}
 	gwRef := domain.ResourceRef{Cluster: "c", APIVersion: "gateway.networking.k8s.io/v1", Kind: "Gateway", Namespace: "demo", Name: "main-gateway", UID: "gw-uid"}
 	routeRef := domain.ResourceRef{Cluster: "c", APIVersion: "gateway.networking.k8s.io/v1", Kind: "HTTPRoute", Namespace: "demo", Name: "checkout-route", UID: "route-uid"}
+	grpcRouteRef := domain.ResourceRef{Cluster: "c", APIVersion: "gateway.networking.k8s.io/v1", Kind: "GRPCRoute", Namespace: "demo", Name: "checkout-grpc-route", UID: "grpc-route-uid"}
 	b := domain.Bundle{
 		Cluster: "c", Namespace: "demo", CollectedAt: time.Now().UTC(),
 		Evidence: []domain.Evidence{
 			{ID: "gc-ev", Observation: domain.Observation{Ref: gcRef, Conditions: []domain.Condition{{Type: "Accepted", Status: "False", Reason: "InvalidParameters"}}}},
 			{ID: "gw-ev", Observation: domain.Observation{Ref: gwRef, Conditions: []domain.Condition{{Type: "Programmed", Status: "False", Reason: "NoReadyListeners"}}}},
 			{ID: "route-ev", Observation: domain.Observation{Ref: routeRef, Conditions: []domain.Condition{{Type: "ResolvedRefs", Status: "False", Reason: "BackendNotFound"}}}},
+			{ID: "grpc-route-ev", Observation: domain.Observation{Ref: grpcRouteRef, Conditions: []domain.Condition{{Type: "Accepted", Status: "False", Reason: "NoMatchingParent"}}}},
 		},
 	}
 	r := Analyze(b)
-	want := map[string]bool{"gatewayclass.not-accepted": false, "gateway.not-programmed": false, "httproute.unresolved-refs": false}
+	want := map[string]bool{"gatewayclass.not-accepted": false, "gateway.not-programmed": false, "httproute.unresolved-refs": false, "grpcroute.not-accepted": false}
 	for _, f := range r.Findings {
 		if _, ok := want[f.Analyzer]; ok {
 			want[f.Analyzer] = true

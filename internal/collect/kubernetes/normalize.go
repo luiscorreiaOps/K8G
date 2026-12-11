@@ -270,16 +270,18 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 				LowCount:      int(integer(m, "report", "summary", "lowCount")),
 			}
 		}
-	case "HTTPRoute":
+	case "HTTPRoute", "GRPCRoute":
 		// Unlike GatewayClass/Gateway (whose own top-level
 		// status.conditions is already collected generically, above),
-		// an HTTPRoute's real readiness lives under
+		// an HTTPRoute/GRPCRoute's real readiness lives under
 		// status.parents[].conditions -- one entry per parent Gateway
 		// this route attaches to. Flattened into the same o.Conditions
 		// every other Kind already uses; which parent a given condition
 		// came from is not tracked separately (Type names -- "Accepted,"
 		// "ResolvedRefs" -- are specific enough for this project's
-		// per-Kind Finding rules without it).
+		// per-Kind Finding rules without it). GRPCRoute uses the exact
+		// same status.parents[].conditions shape as HTTPRoute (both
+		// implement the Gateway API's RouteStatus).
 		for _, v := range objects(m, "status", "parents") {
 			parent := asMap(v)
 			for _, cv := range objects(parent, "conditions") {

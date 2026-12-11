@@ -231,6 +231,33 @@ func TestNormalizeHTTPRouteFlattensPerParentConditions(t *testing.T) {
 	}
 }
 
+func TestNormalizeGRPCRouteFlattensPerParentConditions(t *testing.T) {
+	route := unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "gateway.networking.k8s.io/v1", "kind": "GRPCRoute",
+		"metadata": map[string]any{"name": "checkout-grpc-route", "namespace": "demo"},
+		"status": map[string]any{
+			"parents": []any{
+				map[string]any{
+					"parentRef": map[string]any{"name": "main-gateway"},
+					"conditions": []any{
+						map[string]any{"type": "Accepted", "status": "False", "reason": "NoMatchingParent"},
+					},
+				},
+			},
+		},
+	}}
+	o := Normalize(route, "cluster-hash")
+	var sawAcceptedFalse bool
+	for _, c := range o.Conditions {
+		if c.Type == "Accepted" && c.Status == "False" && c.Reason == "NoMatchingParent" {
+			sawAcceptedFalse = true
+		}
+	}
+	if !sawAcceptedFalse {
+		t.Fatalf("expected the Accepted=False parent condition to be flattened, got %+v", o.Conditions)
+	}
+}
+
 func TestNormalizeGatewayClassUsesGenericTopLevelConditions(t *testing.T) {
 	// GatewayClass needs no dedicated Normalize case at all: its own
 	// top-level status.conditions is already collected generically for

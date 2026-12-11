@@ -77,6 +77,11 @@ var TrivyVulnerabilityReportsGVR = schema.GroupVersionResource{Group: "aquasecur
 var GatewaysGVR = schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "gateways"}
 var HTTPRoutesGVR = schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"}
 
+// GRPCRoutesGVR is the Gateway API's gRPC route Kind -- same opt-in
+// reasoning and same status.parents[].conditions shape as HTTPRoutesGVR
+// above (see Normalize's shared "HTTPRoute", "GRPCRoute" case).
+var GRPCRoutesGVR = schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "grpcroutes"}
+
 // GatewayClassesGVR is the Gateway API's one CLUSTER-SCOPED resource --
 // unlike Gateway/HTTPRoute above, so it is appended to
 // ClusterScopedResources only when Options.GatewayAPI opts in, never to
@@ -154,7 +159,7 @@ func Collect(ctx context.Context, client dynamic.Interface, cfg *rest.Config, cl
 		namespacedResources = append(append([]schema.GroupVersionResource{}, namespacedResources...), TrivyVulnerabilityReportsGVR)
 	}
 	if o.GatewayAPI {
-		namespacedResources = append(append([]schema.GroupVersionResource{}, namespacedResources...), GatewaysGVR, HTTPRoutesGVR)
+		namespacedResources = append(append([]schema.GroupVersionResource{}, namespacedResources...), GatewaysGVR, HTTPRoutesGVR, GRPCRoutesGVR)
 	}
 	for _, gvr := range namespacedResources {
 		c := domain.Coverage{Resource: gvr.String(), Namespace: scope, Status: "complete"}
@@ -377,7 +382,7 @@ func Complete(b domain.Bundle, resource string) bool {
 		if TrivyVulnerabilityReportsGVR.Resource == resource && c.Resource == TrivyVulnerabilityReportsGVR.String() {
 			return c.Status == "complete"
 		}
-		for _, r := range []schema.GroupVersionResource{GatewaysGVR, HTTPRoutesGVR, GatewayClassesGVR} {
+		for _, r := range []schema.GroupVersionResource{GatewaysGVR, HTTPRoutesGVR, GRPCRoutesGVR, GatewayClassesGVR} {
 			if r.Resource == resource && c.Resource == r.String() {
 				return c.Status == "complete"
 			}

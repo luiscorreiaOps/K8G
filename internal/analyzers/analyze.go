@@ -384,6 +384,15 @@ func Analyze(b domain.Bundle) domain.Report {
 					add("httproute.unresolved-refs", "warning", fmt.Sprintf("HTTPRoute has unresolved backend references (%s); at least one rule's backendRefs could not be resolved. Cause is unresolved.", c.Reason), "Verify every backendRefs Service/port referenced by this HTTPRoute exists in this namespace.", e)
 				}
 			}
+		case "GRPCRoute":
+			for _, c := range o.Conditions {
+				if c.Type == "Accepted" && c.Status == "False" {
+					add("grpcroute.not-accepted", "warning", fmt.Sprintf("GRPCRoute is not Accepted by a parent Gateway (%s). Cause is unresolved.", c.Reason), "Inspect this GRPCRoute's own parentRefs and hostnames against its parent Gateway's listeners.", e)
+				}
+				if c.Type == "ResolvedRefs" && c.Status == "False" {
+					add("grpcroute.unresolved-refs", "warning", fmt.Sprintf("GRPCRoute has unresolved backend references (%s); at least one rule's backendRefs could not be resolved. Cause is unresolved.", c.Reason), "Verify every backendRefs Service/port referenced by this GRPCRoute exists in this namespace.", e)
+				}
+			}
 		case "Ingress":
 			if len(o.IngressAddresses) == 0 {
 				add("ingress.no-address", "warning", "Ingress has no load balancer address assigned in status.loadBalancer.ingress. It is not currently reachable through any ingress controller address. Cause is unresolved (controller absent, still provisioning, or a different exposure mechanism).", "Verify an ingress controller is installed and watching this IngressClass.", e)
