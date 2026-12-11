@@ -176,6 +176,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 	root.AddCommand(compareCommand(out, &output, &requireComplete, &failOn))
 	root.AddCommand(guardianCommand(out, &output))
 	root.AddCommand(cloudContextCommand(out, &cfg, &kubeconfig, &inCluster, &allowExec, &output))
+	root.AddCommand(logsCommand(out, &cfg, &kubeconfig, &inCluster, &allowExec))
 	collect := func(ctx context.Context) (domain.Bundle, error) {
 		timeout, _ := time.ParseDuration(cfg.Timeout)
 		ctx, cancel := context.WithTimeout(ctx, timeout)
