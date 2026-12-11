@@ -319,7 +319,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 					return fail(1, "cannot open incidents database: "+err.Error())
 				}
 				defer store.Close()
-				if err := store.Upsert(cmd.Context(), b.Cluster, b.Namespace, r.Incidents, time.Now().UTC()); err != nil {
+				if err := store.Upsert(cmd.Context(), b.Cluster, b.Namespace, r.Incidents, time.Now().UTC(), r.Status != "partial"); err != nil {
 					return fail(1, "cannot persist incidents: "+err.Error())
 				}
 			}

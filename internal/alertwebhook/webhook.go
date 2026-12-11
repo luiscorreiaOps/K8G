@@ -159,7 +159,7 @@ func (h *Handler) investigate(accepted int) {
 	if err == nil {
 		r := analyzers.Analyze(b)
 		r.Incidents = incidents.Group(r)
-		err = h.options.Store.Upsert(ctx, b.Cluster, b.Namespace, r.Incidents, time.Now().UTC())
+		err = h.options.Store.Upsert(ctx, b.Cluster, b.Namespace, r.Incidents, time.Now().UTC(), r.Status != "partial")
 	}
 	if h.options.Notify != nil {
 		h.options.Notify(accepted, err)

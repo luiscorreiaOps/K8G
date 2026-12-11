@@ -153,7 +153,14 @@ func (s *Store) migrate() error {
 // resolved with resolvedAt=observedAt -- this is the only place lifecycle
 // transitions to resolved, and it only ever happens for the same
 // cluster/namespace scope a caller actually re-observed, never globally.
-func (s *Store) Upsert(ctx context.Context, cluster, namespace string, current []domain.Incident, observedAt time.Time) error {
+//
+// complete must be false whenever the snapshot that produced current is
+// known partial (missing permissions, a failed collector, etc) -- e.g.
+// analyzers.Report.Status == "partial". A partial snapshot upserts/reopens
+// every incident it did observe exactly as a complete one would, but never
+// resolves a previously open row just because that run's collection could
+// not see it.
+func (s *Store) Upsert(ctx context.Context, cluster, namespace string, current []domain.Incident, observedAt time.Time, complete bool) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -181,28 +188,30 @@ func (s *Store) Upsert(ctx context.Context, cluster, namespace string, current [
 			return err
 		}
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT id FROM incidents WHERE cluster = ? AND namespace = ? AND lifecycle = ?`, cluster, namespace, StatusOpen)
-	if err != nil {
-		return err
-	}
-	var stale []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
+	if complete {
+		rows, err := tx.QueryContext(ctx, `SELECT id FROM incidents WHERE cluster = ? AND namespace = ? AND lifecycle = ?`, cluster, namespace, StatusOpen)
+		if err != nil {
 			return err
 		}
-		if !seen[id] {
-			stale = append(stale, id)
+		var stale []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return err
+			}
+			if !seen[id] {
+				stale = append(stale, id)
+			}
 		}
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	rows.Close()
-	for _, id := range stale {
-		if _, err := tx.ExecContext(ctx, `UPDATE incidents SET lifecycle=?, resolved_at=? WHERE id=?`, StatusResolved, observedAt.UTC().Format(time.RFC3339Nano), id); err != nil {
+		if err := rows.Err(); err != nil {
 			return err
+		}
+		rows.Close()
+		for _, id := range stale {
+			if _, err := tx.ExecContext(ctx, `UPDATE incidents SET lifecycle=?, resolved_at=? WHERE id=?`, StatusResolved, observedAt.UTC().Format(time.RFC3339Nano), id); err != nil {
+				return err
+			}
 		}
 	}
 	return tx.Commit()
