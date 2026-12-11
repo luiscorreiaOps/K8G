@@ -1074,3 +1074,61 @@ func TestPodWaitingContainerDoesNotAlsoReportNotReady(t *testing.T) {
 		}
 	}
 }
+
+func daemonSetEvidence(name string, desired, available, misscheduled int64) domain.Evidence {
+	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "apps/v1", Kind: "DaemonSet", Namespace: "demo", Name: name, UID: "uid-" + name, ResourceVersion: "1"}
+	return evidence.New(domain.Observation{Ref: ref, Desired: desired, Available: available, Misscheduled: misscheduled}, time.Now().UTC())
+}
+
+func TestDaemonSetMisscheduled(t *testing.T) {
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{daemonSetEvidence("agent", 3, 3, 1)}, Coverage: []domain.Coverage{{Resource: "daemonsets", Namespace: "demo", Status: "complete"}}}
+	r := Analyze(b)
+	found := false
+	for _, f := range r.Findings {
+		if f.Analyzer == "daemonset.misscheduled" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected daemonset.misscheduled, got %+v", r.Findings)
+	}
+}
+
+func TestDaemonSetNoMisscheduledProducesNoFinding(t *testing.T) {
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{daemonSetEvidence("agent", 3, 3, 0)}, Coverage: []domain.Coverage{{Resource: "daemonsets", Namespace: "demo", Status: "complete"}}}
+	r := Analyze(b)
+	for _, f := range r.Findings {
+		if f.Analyzer == "daemonset.misscheduled" {
+			t.Fatalf("expected no finding when numberMisscheduled is 0, got %+v", f)
+		}
+	}
+}
+
+func statefulSetEvidence(name string, desired, available, updated int64, currentRevision, updateRevision string) domain.Evidence {
+	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "apps/v1", Kind: "StatefulSet", Namespace: "demo", Name: name, UID: "uid-" + name, ResourceVersion: "1"}
+	return evidence.New(domain.Observation{Ref: ref, Desired: desired, Available: available, CreatedReplicas: desired, UpdatedReplicas: updated, CurrentRevision: currentRevision, UpdateRevision: updateRevision}, time.Now().UTC())
+}
+
+func TestStatefulSetOutdatedRevision(t *testing.T) {
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{statefulSetEvidence("db", 3, 3, 1, "db-5f8c", "db-7a1e")}, Coverage: []domain.Coverage{{Resource: "statefulsets", Namespace: "demo", Status: "complete"}}}
+	r := Analyze(b)
+	found := false
+	for _, f := range r.Findings {
+		if f.Analyzer == "statefulset.outdated-revision" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected statefulset.outdated-revision, got %+v", r.Findings)
+	}
+}
+
+func TestStatefulSetFullyUpdatedRevisionProducesNoFinding(t *testing.T) {
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{statefulSetEvidence("db", 3, 3, 3, "db-7a1e", "db-7a1e")}, Coverage: []domain.Coverage{{Resource: "statefulsets", Namespace: "demo", Status: "complete"}}}
+	r := Analyze(b)
+	for _, f := range r.Findings {
+		if f.Analyzer == "statefulset.outdated-revision" {
+			t.Fatalf("expected no finding once currentRevision == updateRevision, got %+v", f)
+		}
+	}
+}

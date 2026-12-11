@@ -153,11 +153,18 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 		}
 		o.Available = integer(m, "status", "availableReplicas")
 		o.CreatedReplicas = integer(m, "status", "replicas")
+		o.UpdatedReplicas = integer(m, "status", "updatedReplicas")
 		o.Containers = templateContainers(m)
 		o.RiskySecurityContext = riskySecurityContext(m, "spec", "template", "spec")
+		if r.Kind == "StatefulSet" {
+			o.CurrentRevision = str(m, "status", "currentRevision")
+			o.UpdateRevision = str(m, "status", "updateRevision")
+		}
 	case "DaemonSet":
 		o.Desired = integer(m, "status", "desiredNumberScheduled")
 		o.Available = integer(m, "status", "numberAvailable")
+		o.UpdatedReplicas = integer(m, "status", "updatedNumberScheduled")
+		o.Misscheduled = integer(m, "status", "numberMisscheduled")
 		o.Containers = templateContainers(m)
 		o.RiskySecurityContext = riskySecurityContext(m, "spec", "template", "spec")
 	case "Service":

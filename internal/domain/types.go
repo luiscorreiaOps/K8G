@@ -214,6 +214,23 @@ type Observation struct {
 	// potentially hundreds of entries per image) is never collected at
 	// all.
 	VulnerabilitySummary *VulnerabilitySummary `json:"vulnerabilitySummary,omitempty"`
+	// Misscheduled is a DaemonSet-only status.numberMisscheduled: the
+	// number of Pods the controller itself reports running on a Node that
+	// no longer matches this DaemonSet's current nodeSelector/affinity
+	// (e.g. after an in-place scheduling constraint change) -- a
+	// server-computed, objective count, not a heuristic.
+	Misscheduled int64 `json:"misscheduled,omitempty"`
+	// CurrentRevision/UpdateRevision are StatefulSet-only
+	// (status.currentRevision/status.updateRevision): when they differ,
+	// at least one Pod is still running the previous ControllerRevision.
+	// Only compared, never dereferenced to actual revision content.
+	CurrentRevision string `json:"currentRevision,omitempty"`
+	UpdateRevision  string `json:"updateRevision,omitempty"`
+	// UpdatedReplicas is Deployment/StatefulSet/DaemonSet status.updated
+	// Replicas (DaemonSet's own field is updatedNumberScheduled): how many
+	// replicas are on the CURRENT revision, as distinct from Available
+	// (ready, on any revision) and Desired/CreatedReplicas.
+	UpdatedReplicas int64 `json:"updatedReplicas,omitempty"`
 }
 
 // PolicyResult is one PolicyReport result entry, scoped to the one target

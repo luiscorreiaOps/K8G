@@ -117,6 +117,22 @@ func Analyze(b domain.Bundle) domain.Report {
 			if o.Ref.Kind != "DaemonSet" && o.Desired > o.CreatedReplicas {
 				add("workload.replicas-not-created", "warning", fmt.Sprintf("%s requests %d replicas but only %d were created. A common cause is the namespace's ResourceQuota denying Pod creation; cause is otherwise unresolved.", o.Ref.Kind, o.Desired, o.CreatedReplicas), "Check for a FailedCreate event mentioning quota, and the namespace's ResourceQuota usage.", e)
 			}
+			// A DaemonSet reporting Pods scheduled onto a Node that no
+			// longer matches its own current nodeSelector/affinity -- a
+			// server-computed count, not inferred from replica math.
+			if o.Ref.Kind == "DaemonSet" && o.Misscheduled > 0 {
+				add("daemonset.misscheduled", "warning", fmt.Sprintf("DaemonSet reports %d Pod(s) running on a Node that no longer matches its current nodeSelector/affinity (status.numberMisscheduled). These Pods will be removed by the controller; cause of the mismatch (e.g. a recent spec or Node label change) is unresolved.", o.Misscheduled), "Compare this DaemonSet's spec.template.spec.nodeSelector/affinity against the Node labels of the misscheduled Pod(s).", e)
+			}
+			// A StatefulSet whose currentRevision/updateRevision differ
+			// while fewer than the desired count are on the new revision:
+			// at least one Pod is still running the previous
+			// ControllerRevision. This is a different, more specific
+			// signal than workload.unavailable above (which only compares
+			// ready vs desired, blind to which revision a ready Pod is
+			// actually running).
+			if o.Ref.Kind == "StatefulSet" && o.CurrentRevision != "" && o.UpdateRevision != "" && o.CurrentRevision != o.UpdateRevision && o.UpdatedReplicas < o.Desired {
+				add("statefulset.outdated-revision", "warning", fmt.Sprintf("StatefulSet has only %d/%d replicas on its current update revision; at least one Pod is still running the previous revision. This may be a rollout in progress or a stuck rollout (e.g. OrderedReady waiting on an unready predecessor).", o.UpdatedReplicas, o.Desired), "Inspect the Pod(s) still on the previous controller-revision-hash and whether the rollout is actively progressing.", e)
+			}
 		case "PersistentVolumeClaim":
 			if o.Phase == "Pending" {
 				add("storage.pvc-pending", "warning", "PVC is Pending; binding/provisioning cause is unresolved.", "Inspect storage class, provisioner events and consumer scheduling.", e)
