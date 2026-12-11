@@ -84,25 +84,19 @@ func Run(ctx context.Context, count int, interval time.Duration, exceptions map[
 			return err
 		}
 	}
+	// Every detector starts cold; a loaded baseline's state is only
+	// spliced in once the first sample's real cluster identity has been
+	// checked against it, below -- restoring eagerly here, before
+	// collect() has ever run, would mean applying one cluster's learned
+	// mean/deviation/CUSUM history to a DIFFERENT cluster's resources
+	// whenever baselinePath is reused across contexts (e.g. two kind
+	// clusters sharing the exact same lab fixture names), with no check
+	// at all.
 	detectors := map[string]*anomaly.Detector{}
 	for _, name := range [...]string{"findings.count", "incidents.count", "pods.restarts.total"} {
-		if loaded != nil {
-			if st, ok := loaded.Detectors[name]; ok {
-				detectors[name] = anomaly.Restore(st)
-				continue
-			}
-		}
 		detectors[name] = anomaly.New(0.3, 5)
 	}
 	resourceDetectors := map[string]*trackedResource{}
-	if loaded != nil {
-		for key, rb := range loaded.Resources {
-			if len(resourceDetectors) >= maxTrackedResources {
-				break
-			}
-			resourceDetectors[key] = &trackedResource{uid: rb.UID, detector: anomaly.Restore(rb.State)}
-		}
-	}
 	var previous domain.Bundle
 	var lastSampleAt time.Time
 	for n := 1; n <= count; n++ {
@@ -122,9 +116,30 @@ func Run(ctx context.Context, count int, interval time.Duration, exceptions map[
 		if err := evidence.Validate(b); err != nil {
 			return err
 		}
+		if n == 1 && loaded != nil {
+			if loaded.Cluster != b.Cluster {
+				reason := "belongs to a different cluster identity"
+				if loaded.Cluster == "" {
+					reason = "predates cluster-identity tracking and cannot be verified safe to reuse"
+				}
+				return fmt.Errorf("baseline file %s: refusing to reuse its learned history for cluster %q -- delete it to start a fresh baseline for this cluster", reason, b.Cluster)
+			}
+			for name, st := range loaded.Detectors {
+				if _, ok := detectors[name]; ok {
+					detectors[name] = anomaly.Restore(st)
+				}
+			}
+			for key, rb := range loaded.Resources {
+				if len(resourceDetectors) >= maxTrackedResources {
+					break
+				}
+				resourceDetectors[key] = &trackedResource{uid: rb.UID, detector: anomaly.Restore(rb.State)}
+			}
+		}
 		report := analyzers.Analyze(b)
 		restarts := 0
 		resourceAnomaly := map[string]anomaly.Observation{}
+		seen := map[string]bool{}
 		for _, e := range b.Evidence {
 			var podRestarts int
 			for _, c := range e.Observation.Containers {
@@ -135,6 +150,7 @@ func Run(ctx context.Context, count int, interval time.Duration, exceptions map[
 				continue
 			}
 			key := e.Observation.Ref.Kind + "/" + e.Observation.Ref.Namespace + "/" + e.Observation.Ref.Name
+			seen[key] = true
 			if _, excluded := exceptions[key]; excluded {
 				continue
 			}
@@ -160,6 +176,23 @@ func Run(ctx context.Context, count int, interval time.Duration, exceptions map[
 			}
 			if obs := tracked.detector.Observe(float64(podRestarts)); obs.Status == anomaly.StatusAnomalous {
 				resourceAnomaly[key] = obs
+			}
+		}
+		if report.Status == "complete" {
+			// Only a COMPLETE sample's absence of a key is trustworthy
+			// proof the underlying Pod is actually gone, not merely
+			// unobserved this round because of a missing permission or a
+			// failed collector (the same reasoning incidentstore.Upsert
+			// relies on for its own lifecycle transitions). Pruning here
+			// is also what keeps maxTrackedResources from permanently
+			// saturating: without it, once 500 distinct keys had ever
+			// been seen, every genuinely new resource from then on was
+			// silently never tracked again, forever, even as old Pods
+			// were deleted and their slots never freed.
+			for key := range resourceDetectors {
+				if !seen[key] {
+					delete(resourceDetectors, key)
+				}
 			}
 		}
 		// Turn each anomalous resource into a real Finding BEFORE grouping,
@@ -220,7 +253,7 @@ func Run(ctx context.Context, count int, interval time.Duration, exceptions map[
 			}
 		}
 		if baselinePath != "" {
-			toSave := Baseline{Detectors: map[string]anomaly.State{}}
+			toSave := Baseline{Cluster: b.Cluster, Detectors: map[string]anomaly.State{}}
 			for name, det := range detectors {
 				toSave.Detectors[name] = det.Capture()
 			}

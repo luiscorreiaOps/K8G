@@ -27,9 +27,20 @@ const maxBaselineBytes = 8 << 20
 // same learned mean/deviation/CUSUM state instead of silently re-warming
 // up from scratch every time the process happens to restart.
 type Baseline struct {
-	SchemaVersion string                      `json:"schemaVersion"`
-	Detectors     map[string]anomaly.State    `json:"detectors,omitempty"`
-	Resources     map[string]ResourceBaseline `json:"resources,omitempty"`
+	SchemaVersion string `json:"schemaVersion"`
+	// Cluster is the domain.Bundle.Cluster identity this baseline's
+	// learned detector state was built from. Run refuses to reuse a
+	// baseline file whose Cluster does not match the cluster actually
+	// being sampled -- without this, --baseline-file pointed at the same
+	// path across two different clusters (e.g. two kind clusters sharing
+	// the same lab fixture resource names) would silently apply one
+	// cluster's mean/deviation/CUSUM history to a different cluster's
+	// resources, matched purely by coincidental "Kind/namespace/name" key
+	// collision. Empty only for a file written before this field existed;
+	// treated the same as a mismatch, since it cannot be verified.
+	Cluster   string                      `json:"cluster,omitempty"`
+	Detectors map[string]anomaly.State    `json:"detectors,omitempty"`
+	Resources map[string]ResourceBaseline `json:"resources,omitempty"`
 }
 
 // ResourceBaseline pairs one per-resource anomaly.State with the UID it was

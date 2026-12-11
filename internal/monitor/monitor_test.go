@@ -410,6 +410,121 @@ func TestBaselineResetsOnResourceRecreationEvenAcrossRestart(t *testing.T) {
 	}
 }
 
+// TestRunRejectsABaselineFromADifferentCluster reproduces a real gap: a
+// --baseline-file path reused across two different clusters (e.g. two
+// kind clusters sharing identical lab fixture resource names) would
+// otherwise silently apply one cluster's learned mean/deviation/CUSUM
+// history to a different cluster's resources, matched purely by
+// coincidental "Kind/namespace/name" key collision.
+func TestRunRejectsABaselineFromADifferentCluster(t *testing.T) {
+	path := t.TempDir() + "/baseline.json"
+	podEvidenceInCluster := func(cluster, name string, restarts int32) domain.Evidence {
+		ref := domain.ResourceRef{Cluster: cluster, APIVersion: "v1", Kind: "Pod", Namespace: "demo", Name: name, UID: "uid-" + name, ResourceVersion: "1"}
+		return evidence.New(domain.Observation{Ref: ref, Containers: []domain.Container{{Name: "app", Restarts: restarts}}}, time.Now().UTC())
+	}
+	collectClusterA := func(context.Context) (domain.Bundle, error) {
+		return domain.Bundle{SchemaVersion: domain.Version, Cluster: "cluster-a", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{podEvidenceInCluster("cluster-a", "steady", 10)}, Coverage: []domain.Coverage{{Resource: "pods", Namespace: "demo", Status: "complete"}}}, nil
+	}
+	ctx1, cancel1 := context.WithTimeout(context.Background(), time.Second)
+	defer cancel1()
+	if err := Run(ctx1, 3, time.Millisecond, nil, nil, path, collectClusterA, func(Sample) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	collectClusterB := func(context.Context) (domain.Bundle, error) {
+		return domain.Bundle{SchemaVersion: domain.Version, Cluster: "cluster-b", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{podEvidenceInCluster("cluster-b", "steady", 10)}, Coverage: []domain.Coverage{{Resource: "pods", Namespace: "demo", Status: "complete"}}}, nil
+	}
+	ctx2, cancel2 := context.WithTimeout(context.Background(), time.Second)
+	defer cancel2()
+	if err := Run(ctx2, 1, time.Millisecond, nil, nil, path, collectClusterB, func(Sample) error { return nil }); err == nil {
+		t.Fatal("expected Run to refuse a baseline file recorded against a different cluster")
+	}
+}
+
+// TestRunRejectsALegacyBaselineWithNoRecordedClusterIdentity covers a
+// baseline file written before Baseline.Cluster existed: it cannot be
+// verified safe to reuse, so it is treated the same as a mismatch rather
+// than silently trusted.
+func TestRunRejectsALegacyBaselineWithNoRecordedClusterIdentity(t *testing.T) {
+	path := t.TempDir() + "/baseline.json"
+	if err := os.WriteFile(path, []byte(`{"schemaVersion":"k8g.monitor.baseline/v1","detectors":{"findings.count":{}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	collect := func(context.Context) (domain.Bundle, error) {
+		return domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{podEvidence("steady", 10)}, Coverage: []domain.Coverage{{Resource: "pods", Namespace: "demo", Status: "complete"}}}, nil
+	}
+	if err := Run(context.Background(), 1, time.Millisecond, nil, nil, path, collect, func(Sample) error { return nil }); err == nil {
+		t.Fatal("expected Run to refuse a legacy baseline with no recorded cluster identity")
+	}
+}
+
+// TestResourceDetectorsExpireWhenGoneOnACompleteSample reproduces the
+// other real gap: once maxTrackedResources distinct keys had ever been
+// seen, a genuinely new resource was silently never tracked again,
+// forever, even after old Pods were deleted and their slots never freed.
+func TestResourceDetectorsExpireWhenGoneOnACompleteSample(t *testing.T) {
+	path := t.TempDir() + "/baseline.json"
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	i := 0
+	collect := func(context.Context) (domain.Bundle, error) {
+		i++
+		if i == 1 {
+			// Sample 1: only "old" exists.
+			return domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{podEvidence("old", 0)}, Coverage: []domain.Coverage{{Resource: "pods", Namespace: "demo", Status: "complete"}}}, nil
+		}
+		// Sample 2: "old" is gone (a complete sample), "new" has
+		// appeared instead.
+		return domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{podEvidence("new", 0)}, Coverage: []domain.Coverage{{Resource: "pods", Namespace: "demo", Status: "complete"}}}, nil
+	}
+	if err := Run(ctx, 2, time.Millisecond, nil, nil, path, collect, func(Sample) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := LoadBaseline(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := reloaded.Resources["Pod/demo/old"]; ok {
+		t.Fatal("expected the baseline for a resource gone from a COMPLETE sample to be pruned")
+	}
+	if _, ok := reloaded.Resources["Pod/demo/new"]; !ok {
+		t.Fatal("expected the newly appeared resource to be tracked")
+	}
+}
+
+// TestResourceDetectorsDoNotExpireOnAPartialSample mirrors the
+// incidentstore.Upsert fix: a resource's absence from a PARTIAL sample
+// (missing permissions, a failed collector) must never be trusted as
+// proof it is actually gone, so its learned baseline must survive.
+func TestResourceDetectorsDoNotExpireOnAPartialSample(t *testing.T) {
+	path := t.TempDir() + "/baseline.json"
+	ctx1, cancel1 := context.WithTimeout(context.Background(), time.Second)
+	defer cancel1()
+	collectComplete := func(context.Context) (domain.Bundle, error) {
+		return domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{podEvidence("steady", 10)}, Coverage: []domain.Coverage{{Resource: "pods", Namespace: "demo", Status: "complete"}}}, nil
+	}
+	if err := Run(ctx1, 6, time.Millisecond, nil, nil, path, collectComplete, func(Sample) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	ctx2, cancel2 := context.WithTimeout(context.Background(), time.Second)
+	defer cancel2()
+	// A single partial sample that does not mention "steady" at all --
+	// its own baseline must not be pruned just because this round's
+	// collection could not see it.
+	collectPartial := func(context.Context) (domain.Bundle, error) {
+		return domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: nil, Coverage: []domain.Coverage{{Resource: "pods", Namespace: "demo", Status: "partial"}}}, nil
+	}
+	if err := Run(ctx2, 1, time.Millisecond, nil, nil, path, collectPartial, func(Sample) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := LoadBaseline(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := reloaded.Resources["Pod/demo/steady"]; !ok {
+		t.Fatal("expected the baseline for a resource absent only from a PARTIAL sample to survive")
+	}
+}
+
 func TestLoadBaselineMissingFileIsNotAnError(t *testing.T) {
 	b, err := LoadBaseline(t.TempDir() + "/does-not-exist.json")
 	if err != nil || b != nil {
