@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/luiscorreiaOps/K8G/internal/guardianwebhook"
 )
 
 func TestParse(t *testing.T) {
@@ -52,6 +55,47 @@ func TestLoopbackAndResponses(t *testing.T) {
 		server.Close()
 	}
 }
+// TestValidateEndpointNonLoopback exercises every branch of the
+// non-loopback decision directly -- deliberately with no real network
+// dial, since whether an endpoint is even reachable is irrelevant to
+// whether Choose should be willing to try it at all. "model.internal"
+// is not a literal IP, so net.ParseIP rejects it and this always takes
+// the non-loopback branch, exactly like a real on-premises hostname
+// would.
+func TestValidateEndpointNonLoopback(t *testing.T) {
+	certDir := filepath.Join(t.TempDir(), "certs")
+	if err := guardianwebhook.GenerateCert(certDir, "model", "internal"); err != nil {
+		t.Fatal(err)
+	}
+	caFile := filepath.Join(certDir, "ca.crt")
+
+	cases := []struct {
+		name string
+		a    Advisor
+		ok   bool
+	}{
+		{"rejected without AllowNonLoopback", Advisor{Endpoint: "https://model.internal:8443", AllowedHosts: []string{"model.internal:8443"}}, false},
+		{"rejected without HTTPS", Advisor{Endpoint: "http://model.internal:8443", AllowNonLoopback: true, AllowedHosts: []string{"model.internal:8443"}}, false},
+		{"rejected when host absent from allowlist", Advisor{Endpoint: "https://model.internal:8443", AllowNonLoopback: true, AllowedHosts: []string{"some-other-host:9999"}}, false},
+		{"rejected when allowlist is empty", Advisor{Endpoint: "https://model.internal:8443", AllowNonLoopback: true}, false},
+		{"accepted when allowlisted, no custom trust", Advisor{Endpoint: "https://model.internal:8443", AllowNonLoopback: true, AllowedHosts: []string{"model.internal:8443"}}, true},
+		{"accepted when allowlisted with a trusted CA file", Advisor{Endpoint: "https://model.internal:8443", AllowNonLoopback: true, AllowedHosts: []string{"model.internal:8443"}, TLSTrustFile: caFile}, true},
+		{"rejected when TLSTrustFile does not exist", Advisor{Endpoint: "https://model.internal:8443", AllowNonLoopback: true, AllowedHosts: []string{"model.internal:8443"}, TLSTrustFile: "/does/not/exist.crt"}, false},
+		{"allowlist match is case-insensitive", Advisor{Endpoint: "https://model.internal:8443", AllowNonLoopback: true, AllowedHosts: []string{"MODEL.INTERNAL:8443"}}, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			_, _, err := c.a.validateEndpoint()
+			if c.ok && err != nil {
+				t.Fatalf("expected success, got %v", err)
+			}
+			if !c.ok && err == nil {
+				t.Fatal("expected rejection, got success")
+			}
+		})
+	}
+}
+
 func TestNoRedirect(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "http://example.com", http.StatusFound)

@@ -1,10 +1,15 @@
-// Package local implements an optional loopback-only, text A/B model advisor.
-// It never receives credentials or provides operations to an executor.
+// Package local implements an optional, text A/B model advisor --
+// loopback-only and plain HTTP by default, or an explicitly configured
+// on-premises HTTPS endpoint from a fixed allowlist (see Advisor's
+// AllowNonLoopback/AllowedHosts/TLSTrustFile) -- never an arbitrary URL
+// a caller supplies per request. It never receives credentials or
+// provides operations to an executor.
 package local
 
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"io"
@@ -13,11 +18,36 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/luiscorreiaOps/K8G/internal/servetls"
 )
 
 type Advisor struct {
 	Endpoint, Model string
 	Timeout         time.Duration
+	// AllowNonLoopback, AllowedHosts and TLSTrustFile are all false/empty
+	// by default, which preserves this package's original behavior
+	// exactly: only a literal loopback, plain-HTTP endpoint is ever
+	// permitted. Set AllowNonLoopback to true to allow an on-premises
+	// endpoint instead -- an operator-time configuration choice (a CLI
+	// flag at process startup), never something a caller can request
+	// per call, same as Endpoint itself already is. Doing so additionally
+	// REQUIRES https (plain http is never permitted once off loopback)
+	// and that the endpoint's host:port matches one entry of
+	// AllowedHosts exactly -- there is no "any host over TLS" option,
+	// since that would just be a differently-shaped version of
+	// "accept arbitrary URLs," the exact risk this package's original
+	// loopback-only design existed to avoid.
+	AllowNonLoopback bool
+	AllowedHosts     []string
+	// TLSTrustFile, if set, is a CA/certificate (PEM) to trust for the
+	// non-loopback HTTPS connection instead of the OS's default trust
+	// store -- for an on-premises endpoint whose certificate is signed
+	// by a private/internal CA. Ignored when AllowNonLoopback is false;
+	// empty with AllowNonLoopback true means ordinary system trust-store
+	// verification (never InsecureSkipVerify -- there is no setting in
+	// this package that weakens certificate verification).
+	TLSTrustFile string
 }
 
 // Parse accepts exactly "A", "B" or "ABSTAIN" (the model explicitly
@@ -31,14 +61,50 @@ func Parse(text string) (string, error) {
 	}
 	return s, nil
 }
-func (a Advisor) Choose(ctx context.Context, prompt string) (string, error) {
+// validateEndpoint is Choose's entire access-control decision, pulled
+// out on its own so it can be tested without any real network dial:
+// whether a.Endpoint is even reachable at all is irrelevant to whether
+// it SHOULD be, by this package's own rules. Returns the parsed URL and
+// (for the non-loopback case) a TLS client config to dial with -- nil
+// for loopback (plain HTTP) or non-loopback with no TLSTrustFile
+// configured (ordinary system trust-store verification).
+func (a Advisor) validateEndpoint() (*url.URL, *tls.Config, error) {
 	u, err := url.Parse(a.Endpoint)
-	if err != nil || u.Scheme != "http" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
-		return "", errors.New("model endpoint must be a plain loopback HTTP origin")
+	if err != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		return nil, nil, errors.New("invalid model endpoint")
 	}
 	ip := net.ParseIP(u.Hostname())
-	if ip == nil || !ip.IsLoopback() {
-		return "", errors.New("only literal loopback model endpoints are permitted")
+	loopback := ip != nil && ip.IsLoopback()
+	switch {
+	case loopback:
+		if u.Scheme != "http" {
+			return nil, nil, errors.New("a loopback model endpoint must be a plain HTTP origin")
+		}
+		return u, nil, nil
+	case a.AllowNonLoopback:
+		if u.Scheme != "https" {
+			return nil, nil, errors.New("a non-loopback model endpoint requires HTTPS")
+		}
+		if !allowedModelHost(a.AllowedHosts, u.Host) {
+			return nil, nil, errors.New("model endpoint host is not in the configured allowlist")
+		}
+		if a.TLSTrustFile == "" {
+			return u, nil, nil
+		}
+		tlsClientConfig, err := servetls.TrustConfig(a.TLSTrustFile)
+		if err != nil {
+			return nil, nil, err
+		}
+		return u, tlsClientConfig, nil
+	default:
+		return nil, nil, errors.New("only literal loopback model endpoints are permitted unless explicitly configured otherwise")
+	}
+}
+
+func (a Advisor) Choose(ctx context.Context, prompt string) (string, error) {
+	_, tlsClientConfig, err := a.validateEndpoint()
+	if err != nil {
+		return "", err
 	}
 	if a.Model == "" || len(a.Model) > 128 || len(prompt) > 4096 {
 		return "", errors.New("invalid model name or prompt budget")
@@ -56,7 +122,7 @@ func (a Advisor) Choose(ctx context.Context, prompt string) (string, error) {
 		return "", errors.New("invalid model request")
 	}
 	req.Header.Set("Content-Type", "application/json")
-	tr := &http.Transport{Proxy: nil, DialContext: (&net.Dialer{Timeout: timeout}).DialContext}
+	tr := &http.Transport{Proxy: nil, DialContext: (&net.Dialer{Timeout: timeout}).DialContext, TLSClientConfig: tlsClientConfig}
 	defer tr.CloseIdleConnections()
 	client := http.Client{Transport: tr, Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("model redirect denied") }}
 	resp, err := client.Do(req)
@@ -82,4 +148,18 @@ func (a Advisor) Choose(ctx context.Context, prompt string) (string, error) {
 		return "", errors.New("invalid model response envelope")
 	}
 	return Parse(result.Choices[0].Message.Content)
+}
+
+// allowedModelHost reports whether host (url.URL.Host: "hostname:port")
+// exactly matches one entry of allowed, case-insensitively. No wildcards,
+// no prefix/suffix matching -- an allowlist entry names one specific
+// on-premises endpoint an operator has already decided to trust, not a
+// pattern a caller-influenced host could satisfy unexpectedly.
+func allowedModelHost(allowed []string, host string) bool {
+	for _, h := range allowed {
+		if strings.EqualFold(h, host) {
+			return true
+		}
+	}
+	return false
 }

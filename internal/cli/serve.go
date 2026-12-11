@@ -43,6 +43,9 @@ func apiCommands(out, errOut io.Writer, cfg *config.Config, collect func(context
 	var maxPriorIncidentAge, concurrentIncidentWindow time.Duration
 	var modelCacheTTL, modelCircuitCooldown time.Duration
 	var modelMaxConsecutiveFailures, modelMaxConcurrent int
+	var modelAllowNonLoopback bool
+	var modelAllowedHosts []string
+	var modelTLSTrustFile string
 	serve := &cobra.Command{Use: "serve", Short: "Serve authenticated read-only diagnostics on loopback; execution is unavailable", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if credential == "" {
 			return fail(2, "serve requires explicit --token-file")
@@ -62,7 +65,7 @@ func apiCommands(out, errOut io.Writer, cfg *config.Config, collect func(context
 			// cache/circuit-breaker/concurrency-limit state is genuinely
 			// shared across every POST /v1/investigate request this
 			// process ever answers, not just within one call.
-			var advisor planner.Advisor = local.NewGuarded(local.Advisor{Endpoint: modelEndpoint, Model: model, Timeout: 15 * time.Second}, model, modelCacheTTL, modelMaxConsecutiveFailures, modelCircuitCooldown, modelMaxConcurrent)
+			var advisor planner.Advisor = local.NewGuarded(local.Advisor{Endpoint: modelEndpoint, Model: model, Timeout: 15 * time.Second, AllowNonLoopback: modelAllowNonLoopback, AllowedHosts: modelAllowedHosts, TLSTrustFile: modelTLSTrustFile}, model, modelCacheTTL, modelMaxConsecutiveFailures, modelCircuitCooldown, modelMaxConcurrent)
 			opts.Advisor = advisor
 		}
 		if lokiEndpoint != "" {
@@ -138,6 +141,9 @@ func apiCommands(out, errOut io.Writer, cfg *config.Config, collect func(context
 	serve.Flags().IntVar(&modelMaxConsecutiveFailures, "model-max-consecutive-failures", 0, "Open a circuit breaker (stop calling the endpoint) after this many consecutive advisor failures; 0 disables the breaker")
 	serve.Flags().DurationVar(&modelCircuitCooldown, "model-circuit-cooldown", 30*time.Second, "How long the circuit breaker stays open before allowing another real call through")
 	serve.Flags().IntVar(&modelMaxConcurrent, "model-max-concurrent", 0, "Reject (not queue) an advisor call past this many concurrent in-flight calls across all requests this process is answering; 0 leaves concurrency unbounded")
+	serve.Flags().BoolVar(&modelAllowNonLoopback, "model-allow-nonloopback", false, "Allow --model-endpoint to be an on-premises HTTPS origin instead of a literal loopback one -- requires --model-allowed-host naming it explicitly")
+	serve.Flags().StringArrayVar(&modelAllowedHosts, "model-allowed-host", nil, "Repeatable: an exact host:port --model-endpoint is permitted to be when --model-allow-nonloopback is set; no wildcards")
+	serve.Flags().StringVar(&modelTLSTrustFile, "model-tls-trust-file", "", "Optional CA/certificate (PEM) to trust for --model-endpoint instead of the OS trust store; requires --model-allow-nonloopback")
 	serve.Flags().StringVar(&lokiEndpoint, "loki-endpoint", "", "Loki base URL -- an operator-time setting (never caller-supplied per request); enables the real concurrent logs probe for POST /v1/investigate's {\"adaptive\":true} mode, same as 'k8g investigate --adaptive --loki-endpoint'")
 	serve.Flags().IntVar(&logLimit, "log-limit", 50, "Maximum log lines to request from --loki-endpoint")
 	serve.Flags().StringVar(&prometheusEndpoint, "prometheus-endpoint", "", "Prometheus base URL -- an operator-time setting (never caller-supplied per request); enables the real concurrent metrics probe for POST /v1/investigate's {\"adaptive\":true} mode, same as 'k8g investigate --adaptive --prometheus-endpoint'")

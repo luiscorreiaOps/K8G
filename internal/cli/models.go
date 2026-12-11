@@ -31,11 +31,14 @@ func modelsCommand(out io.Writer) *cobra.Command {
 	}}
 	var endpoint, model string
 	var timeout time.Duration
+	var allowNonLoopback bool
+	var allowedHosts []string
+	var tlsTrustFile string
 	test := &cobra.Command{Use: "test", Short: "Send one real A/B choice request to --model-endpoint and report success/failure", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if endpoint == "" || model == "" {
 			return fail(2, "models test requires --model-endpoint and --model")
 		}
-		advisor := local.Advisor{Endpoint: endpoint, Model: model, Timeout: timeout}
+		advisor := local.Advisor{Endpoint: endpoint, Model: model, Timeout: timeout, AllowNonLoopback: allowNonLoopback, AllowedHosts: allowedHosts, TLSTrustFile: tlsTrustFile}
 		choice, err := advisor.Choose(cmd.Context(), "Connectivity test: this is not a real investigation decision. Reply with either letter.")
 		if err != nil {
 			return fail(1, "model endpoint test failed: "+err.Error())
@@ -46,6 +49,9 @@ func modelsCommand(out io.Writer) *cobra.Command {
 	test.Flags().StringVar(&endpoint, "model-endpoint", "", "Explicit loopback model origin, e.g. http://127.0.0.1:8088 (same flag as 'k8g investigate')")
 	test.Flags().StringVar(&model, "model", "", "Model identifier served by the local endpoint")
 	test.Flags().DurationVar(&timeout, "timeout", 15*time.Second, "Request timeout (capped at 30s by local.Advisor regardless of this value)")
+	test.Flags().BoolVar(&allowNonLoopback, "model-allow-nonloopback", false, "Allow --model-endpoint to be an on-premises HTTPS origin instead of a literal loopback one -- requires --model-allowed-host naming it explicitly")
+	test.Flags().StringArrayVar(&allowedHosts, "model-allowed-host", nil, "Repeatable: an exact host:port --model-endpoint is permitted to be when --model-allow-nonloopback is set; no wildcards")
+	test.Flags().StringVar(&tlsTrustFile, "model-tls-trust-file", "", "Optional CA/certificate (PEM) to trust for --model-endpoint instead of the OS trust store; requires --model-allow-nonloopback")
 	root.AddCommand(list, test)
 	return root
 }
