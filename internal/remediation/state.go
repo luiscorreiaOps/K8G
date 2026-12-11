@@ -8,9 +8,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -166,51 +170,166 @@ func (s *State) Lock(cluster, kind, namespace, name string) (func(), error) {
 	return func() { s.root.Remove(lockName) }, nil
 }
 
-// lastAuditHash returns the sha256 hex digest of the most recently
-// (by file modification time) written audit-*.json record in this
-// State's own directory, or "" if none exists yet (this State's first
-// ever audit record, the chain's genesis). Hashes the exact bytes on
-// disk, not a re-marshaled struct, so verification never depends on Go's
-// own JSON field-ordering staying stable across versions.
-func (s *State) lastAuditHash() (string, error) {
+// auditFilePattern matches an audit record's on-disk name, capturing its
+// monotonic chain sequence number (always 12 zero-padded digits, assigned
+// once by Audit under auditChainLock and never reused). Ordering the
+// chain by this captured, caller-assigned sequence -- instead of
+// filesystem modification time -- is deliberate: mtime resolution varies
+// by filesystem and clock, and under concurrent writers (several targets'
+// executions, or several replicas sharing this State directory) it is not
+// guaranteed to agree with write order at all.
+var auditFilePattern = regexp.MustCompile(`^audit-(\d{12})-.*\.json$`)
+
+const auditChainLockName = "audit-chain.lock"
+
+// lockChainAppend serializes the read-tip/compute-next-seq/write sequence
+// in Audit against every other caller of this exact State directory,
+// including a different OS process (a separate replica sharing the same
+// directory) -- OpenFile's O_EXCL is filesystem-atomic, the same property
+// Lock already relies on for cross-process target mutual exclusion.
+// Contention here is routine (two different targets' executions racing to
+// append to the same shared chain), unlike Lock's single-target case, so
+// this retries for a bounded window instead of failing on first contact;
+// only a lock that is still held after that window is treated as
+// possibly stale, surfaced for explicit operator investigation rather
+// than silently broken through.
+func (s *State) lockChainAppend() (func(), error) {
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		f, err := s.root.OpenFile(auditChainLockName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err == nil {
+			f.Close()
+			return func() { s.root.Remove(auditChainLockName) }, nil
+		}
+		if !os.IsExist(err) {
+			return nil, err
+		}
+		if time.Now().After(deadline) {
+			return nil, errors.New("audit hash chain lock held; stale lock requires explicit operator investigation if no attempt is genuinely in flight")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+// chainTip returns the highest chain sequence number written so far (-1
+// if this State has no audit record yet) and the sha256 hex digest of
+// that exact record's bytes on disk, hashed raw rather than re-marshaled
+// so verification never depends on Go's own JSON field-ordering staying
+// stable across versions. Callers appending a new record must hold
+// lockChainAppend while reading this and writing the next file, or two
+// concurrent callers could compute the same tip and produce two sibling
+// records claiming the same PrevHash/sequence.
+func (s *State) chainTip() (seq int, hash string, err error) {
 	dir, err := s.root.Open(".")
 	if err != nil {
-		return "", err
+		return 0, "", err
 	}
 	defer dir.Close()
 	entries, err := dir.ReadDir(-1)
 	if err != nil {
-		return "", err
+		return 0, "", err
 	}
+	latestSeq := -1
 	var latestName string
-	var latestMod time.Time
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasPrefix(e.Name(), "audit-") || !strings.HasSuffix(e.Name(), ".json") {
+		m := auditFilePattern.FindStringSubmatch(e.Name())
+		if m == nil {
 			continue
 		}
-		info, err := e.Info()
-		if err != nil {
-			return "", err
+		n, convErr := strconv.Atoi(m[1])
+		if convErr != nil {
+			continue
 		}
-		if latestName == "" || info.ModTime().After(latestMod) {
-			latestMod = info.ModTime()
+		if n > latestSeq {
+			latestSeq = n
 			latestName = e.Name()
 		}
 	}
 	if latestName == "" {
-		return "", nil
+		return -1, "", nil
 	}
 	f, err := s.root.Open(latestName)
 	if err != nil {
-		return "", err
+		return 0, "", err
 	}
 	defer f.Close()
 	raw, err := io.ReadAll(f)
 	if err != nil {
-		return "", err
+		return 0, "", err
 	}
 	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:]), nil
+	return latestSeq, hex.EncodeToString(sum[:]), nil
+}
+
+// lastAuditHash returns chainTip's hash alone; kept for callers (and
+// tests) that only ever cared about the hash, never the sequence number.
+func (s *State) lastAuditHash() (string, error) {
+	_, hash, err := s.chainTip()
+	return hash, err
+}
+
+// VerifyChain re-derives the entire audit hash chain from the raw bytes
+// of every audit-*.json record still on disk and confirms it is genuinely
+// unbroken: sequence numbers are contiguous from 0 with no gap, no
+// duplicate, and no reordering, and each record's own PrevHash equals the
+// real sha256 of whichever record immediately precedes it (the genesis
+// record must have PrevHash ""). It returns the count of records
+// verified, or an error identifying exactly where the chain breaks --
+// a deleted, reordered, or edited-in-place historical file, or a
+// corrupted/non-JSON record. Independent of Audit/lockChainAppend: it
+// only ever reads, so it is safe to run against a live State.
+func (s *State) VerifyChain() (int, error) {
+	dir, err := s.root.Open(".")
+	if err != nil {
+		return 0, err
+	}
+	defer dir.Close()
+	entries, err := dir.ReadDir(-1)
+	if err != nil {
+		return 0, err
+	}
+	type file struct {
+		seq  int
+		name string
+	}
+	var files []file
+	for _, e := range entries {
+		m := auditFilePattern.FindStringSubmatch(e.Name())
+		if m == nil {
+			continue
+		}
+		n, convErr := strconv.Atoi(m[1])
+		if convErr != nil {
+			continue
+		}
+		files = append(files, file{n, e.Name()})
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].seq < files[j].seq })
+	expectedPrevHash := ""
+	for i, fl := range files {
+		if fl.seq != i {
+			return i, fmt.Errorf("audit hash chain has a gap or duplicate sequence: expected seq %d, found %q with seq %d", i, fl.name, fl.seq)
+		}
+		f, err := s.root.Open(fl.name)
+		if err != nil {
+			return i, err
+		}
+		raw, err := io.ReadAll(f)
+		f.Close()
+		if err != nil {
+			return i, err
+		}
+		var record Result
+		if json.Unmarshal(raw, &record) != nil {
+			return i, fmt.Errorf("audit record %q is not valid JSON", fl.name)
+		}
+		if record.PrevHash != expectedPrevHash {
+			return i, fmt.Errorf("audit hash chain broken at %q: recorded prevHash %q does not match the real hash of the prior record %q", fl.name, record.PrevHash, expectedPrevHash)
+		}
+		sum := sha256.Sum256(raw)
+		expectedPrevHash = hex.EncodeToString(sum[:])
+	}
+	return len(files), nil
 }
 
 // recordAutoAttempt persists a durable, append-only marker that an
@@ -276,10 +395,16 @@ func (s *State) autoAttemptsSince(cluster, kind, namespace, name string, since t
 }
 
 func (s *State) Audit(result Result, stage string) error {
-	prevHash, err := s.lastAuditHash()
+	release, err := s.lockChainAppend()
+	if err != nil {
+		return err
+	}
+	defer release()
+	seq, prevHash, err := s.chainTip()
 	if err != nil {
 		return errors.New("cannot compute audit hash chain: " + err.Error())
 	}
 	result.PrevHash = prevHash
-	return s.write("audit-"+result.AttemptID+"-"+stage+".json", result)
+	name := fmt.Sprintf("audit-%012d-%s-%s.json", seq+1, result.AttemptID, stage)
+	return s.write(name, result)
 }

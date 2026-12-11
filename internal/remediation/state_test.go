@@ -3,6 +3,8 @@ package remediation
 import (
 	"encoding/json"
 	"io"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -35,7 +37,25 @@ func TestAuditChainsEachRecordToThePriorOnesExactBytes(t *testing.T) {
 		t.Fatalf("expected a different, real hash after the second record, got %q (first was %q) %v", hash2, hash1, err)
 	}
 
-	f, err := s.root.Open("audit-attempt-1-apply.json")
+	dir, err := s.root.Open(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := dir.ReadDir(-1)
+	dir.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var secondRecordName string
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), "-attempt-1-apply.json") {
+			secondRecordName = e.Name()
+		}
+	}
+	if secondRecordName == "" {
+		t.Fatal("expected to find the second audit record's file on disk")
+	}
+	f, err := s.root.Open(secondRecordName)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,6 +131,102 @@ func TestConcurrentReplicasRaceForTheSameTargetLockExactlyOneWins(t *testing.T) 
 	defer fresh.Close()
 	if _, err := fresh.Lock(p.Cluster, "Deployment", p.Namespace, p.Targets[0].Name); err != nil {
 		t.Fatalf("expected the lock to be acquirable again after release, got %v", err)
+	}
+}
+
+// TestConcurrentAuditWritesFromSeparateReplicasProduceAnUnbrokenChain
+// simulates several independent executor replicas (separate State
+// handles, exactly as separate processes sharing one State directory
+// would) each writing an audit record at the same instant. Before the
+// chain-append lock existed, every one of them could read the same
+// "latest" record and write a sibling claiming the same PrevHash/
+// sequence; this proves the chain that actually lands on disk is total
+// (same count as attempts) and passes VerifyChain.
+func TestConcurrentAuditWritesFromSeparateReplicasProduceAnUnbrokenChain(t *testing.T) {
+	p, _, _ := authority(t)
+	const replicas = 10
+	var wg sync.WaitGroup
+	var failures atomic.Int32
+	for i := 0; i < replicas; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			replica, err := OpenState(p)
+			if err != nil {
+				failures.Add(1)
+				return
+			}
+			defer replica.Close()
+			result := Result{Version: "1", AttemptID: "attempt-" + strconv.Itoa(i), PlanID: "plan-1", Status: "succeeded", StartedAt: time.Now().UTC()}
+			if err := replica.Audit(result, "apply"); err != nil {
+				failures.Add(1)
+			}
+		}(i)
+	}
+	wg.Wait()
+	if failures.Load() != 0 {
+		t.Fatalf("expected every concurrent Audit call to succeed, got %d failures", failures.Load())
+	}
+
+	s, err := OpenState(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	count, err := s.VerifyChain()
+	if err != nil {
+		t.Fatalf("expected an unbroken chain after %d concurrent writers, got error at index %d: %v", replicas, count, err)
+	}
+	if count != replicas {
+		t.Fatalf("expected exactly %d chained records, got %d", replicas, count)
+	}
+}
+
+func TestVerifyChainDetectsATamperedRecord(t *testing.T) {
+	_, _, s := authority(t)
+	for i := 0; i < 3; i++ {
+		result := Result{Version: "1", AttemptID: "attempt-" + strconv.Itoa(i), PlanID: "plan-1", Status: "succeeded", StartedAt: time.Now().UTC()}
+		if err := s.Audit(result, "apply"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := s.VerifyChain(); err != nil || n != 3 {
+		t.Fatalf("expected a clean 3-record chain before tampering, got %d %v", n, err)
+	}
+
+	dir, err := s.root.Open(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := dir.ReadDir(-1)
+	dir.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var middle string
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), "-attempt-1-apply.json") {
+			middle = e.Name()
+		}
+	}
+	if middle == "" {
+		t.Fatal("expected to find the middle record's file")
+	}
+	// Replace the middle record's content (its filename, and so its chain
+	// position, kept identical) -- exactly what an attacker editing a
+	// historical file in place looks like: the NEXT record's PrevHash was
+	// computed over the ORIGINAL bytes, so it can no longer match this
+	// file's new hash.
+	if err := s.root.Remove(middle); err != nil {
+		t.Fatal(err)
+	}
+	tamperedResult := Result{Version: "1", AttemptID: "attempt-1", PlanID: "plan-1", Status: "TAMPERED", StartedAt: time.Now().UTC()}
+	if err := s.write(middle, tamperedResult); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := s.VerifyChain(); err == nil {
+		t.Fatal("expected VerifyChain to detect the tampered middle record")
 	}
 }
 

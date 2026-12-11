@@ -388,6 +388,29 @@ func remediateCommand(out io.Writer, output *string) *cobra.Command {
 		command.Flags().StringVar(&policyPath, "policy", "", "Private lab policy file")
 		root.AddCommand(command)
 	}
+	var verifyAuditPolicyPath string
+	verifyAudit := &cobra.Command{Use: "verify-audit", Short: "Re-derive the entire audit hash chain from disk and confirm it is unbroken: no gap, no duplicate sequence, no tampered historical record", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		if verifyAuditPolicyPath == "" {
+			return fail(2, "explicit --policy required")
+		}
+		var policy remediation.Policy
+		if err := remediation.ReadPrivate(verifyAuditPolicyPath, &policy); err != nil {
+			return fail(3, err.Error())
+		}
+		state, err := remediation.OpenState(policy)
+		if err != nil {
+			return fail(3, err.Error())
+		}
+		defer state.Close()
+		count, verr := state.VerifyChain()
+		if verr != nil {
+			_ = json.NewEncoder(out).Encode(map[string]any{"ok": false, "verifiedRecords": count, "error": verr.Error()})
+			return fail(5, "audit hash chain verification failed: "+verr.Error())
+		}
+		return json.NewEncoder(out).Encode(map[string]any{"ok": true, "verifiedRecords": count})
+	}}
+	verifyAudit.Flags().StringVar(&verifyAuditPolicyPath, "policy", "", "Private lab policy file")
+	root.AddCommand(verifyAudit)
 	var gwToken, gwPolicy, gwExecutor, gwVerifier, gwAutoKey, gwAddress string
 	var gwTimeout time.Duration
 	var gwAllowNonLoopback bool
