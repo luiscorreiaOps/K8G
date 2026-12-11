@@ -1132,3 +1132,34 @@ func TestStatefulSetFullyUpdatedRevisionProducesNoFinding(t *testing.T) {
 		}
 	}
 }
+
+func waitingContainerPodEvidence(name, containerName, waiting string) domain.Evidence {
+	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "v1", Kind: "Pod", Namespace: "demo", Name: name, UID: "uid-" + name, ResourceVersion: "1"}
+	return evidence.New(domain.Observation{Ref: ref, Phase: "Pending", Containers: []domain.Container{{Name: containerName, Waiting: waiting}}}, time.Now().UTC())
+}
+
+func TestPodContainerConfigAndCreateErrors(t *testing.T) {
+	cases := []struct {
+		name    string
+		waiting string
+		want    string
+	}{
+		{"missing-configmap", "CreateContainerConfigError", "pod.container-config-error"},
+		{"runtime-create-failure", "CreateContainerError", "pod.container-create-error"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{waitingContainerPodEvidence("web", "app", c.waiting)}, Coverage: []domain.Coverage{{Resource: "pods", Namespace: "demo", Status: "complete"}}}
+			r := Analyze(b)
+			found := false
+			for _, f := range r.Findings {
+				if f.Analyzer == c.want {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("expected %s, got %+v", c.want, r.Findings)
+			}
+		})
+	}
+}

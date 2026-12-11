@@ -70,6 +70,23 @@ func Analyze(b domain.Bundle) domain.Report {
 					}
 					add("pod.image-pull", "warning", explanation, "Verify image reference, registry connectivity and credential configuration without exposing secrets.", e, refs...)
 				}
+				// CreateContainerConfigError is the kubelet's own waiting
+				// reason when a referenced ConfigMap/Secret (envFrom, a
+				// specific key, or a projected volume) does not exist or
+				// is missing the referenced key -- distinct from
+				// CrashLoopBackOff/ImagePullBackOff: the container has
+				// never even started once.
+				if c.Waiting == "CreateContainerConfigError" {
+					add("pod.container-config-error", "warning", fmt.Sprintf("Container %s has never started: the kubelet reports CreateContainerConfigError, typically a referenced ConfigMap/Secret (or one of its keys) that does not exist. Cause is unresolved.", c.Name), "Verify every ConfigMap/Secret this container's envFrom, env[].valueFrom and volumes actually reference exists in this namespace with the expected keys.", e)
+				}
+				// CreateContainerError is a distinct, later-stage kubelet
+				// waiting reason: the container runtime itself failed
+				// while creating the container (e.g. an invalid volume
+				// mount or device request), after config resolution
+				// already succeeded.
+				if c.Waiting == "CreateContainerError" {
+					add("pod.container-create-error", "warning", fmt.Sprintf("Container %s has never started: the kubelet reports CreateContainerError, a container runtime failure distinct from a missing ConfigMap/Secret. Cause is unresolved.", c.Name), "Inspect this container's volumeMounts, devices and runtime-specific requirements for a real mismatch.", e)
+				}
 			}
 			if o.Phase == "Running" {
 				var notReady []string
