@@ -237,6 +237,87 @@ func TestStatusEndpointReportsModeAndPolicy(t *testing.T) {
 	}
 }
 
+// TestReadPolicyKeepsLastGoodPolicyWhenFileBreaks reproduces a real,
+// confirmed-live gap: before this test, a custom policy that had already
+// loaded successfully (protecting far more than the two built-in lab
+// rules) would be silently REPLACED by DefaultPolicy the moment its file
+// next failed to read/parse/validate -- e.g. a typo'd edit, or an unlucky
+// read mid-ConfigMap-rollout. That is a severe, silent narrowing of what
+// this webhook actually protects, triggered by nothing more than a
+// transient or operator mistake. readPolicy must instead keep enforcing
+// the last known-good policy and only report the failure via
+// Status.PolicyLoadFailing.
+func TestReadPolicyKeepsLastGoodPolicyWhenFileBreaks(t *testing.T) {
+	dir := t.TempDir()
+	path := writePolicy(t, dir, `
+version: "custom-1"
+rules:
+  - name: deny-all-secrets-delete
+    apiGroups: [""]
+    resources: ["secrets"]
+    operations: ["DELETE"]
+    reason: "secrets may not be deleted"
+`)
+	h := &Handler{PolicyFile: path}
+
+	good := h.readPolicy()
+	if good.Version != "custom-1" || len(good.Rules) != 1 {
+		t.Fatalf("expected the real custom policy to load, got %+v", good)
+	}
+	h.mu.Lock()
+	failingAfterGoodLoad := h.policyFailing
+	h.mu.Unlock()
+	if failingAfterGoodLoad {
+		t.Fatal("expected no failure recorded after a successful load")
+	}
+
+	// Simulate the file breaking (a typo'd edit, or a ConfigMap rollout
+	// caught mid-write) -- it must still fail LoadPolicy's own validation.
+	if err := os.WriteFile(path, []byte("rules: [this is not valid"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	stale := h.readPolicy()
+	if stale.Version != "custom-1" || len(stale.Rules) != 1 {
+		t.Fatalf("expected the LAST KNOWN-GOOD custom policy to still be enforced, not DefaultPolicy, got %+v", stale)
+	}
+	h.mu.Lock()
+	failingAfterBreak := h.policyFailing
+	h.mu.Unlock()
+	if !failingAfterBreak {
+		t.Fatal("expected the broken read to be recorded as failing")
+	}
+
+	// Fixing the file must resume serving its real, current content.
+	if err := os.WriteFile(path, []byte("version: \"custom-2\"\nrules: []\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	recovered := h.readPolicy()
+	if recovered.Version != "custom-2" {
+		t.Fatalf("expected recovery to serve the fixed file's real content, got %+v", recovered)
+	}
+}
+
+// TestReadPolicyFallsBackToDefaultWhenNeverLoadedSuccessfully covers the
+// other half: a PolicyFile that is configured but has NEVER once loaded
+// (e.g. misconfigured from first deployment) has no last-known-good
+// policy to fall back to, so DefaultPolicy remains the correct fail-closed
+// choice -- nothing was ever silently narrowed, since nothing valid was
+// ever actually enforced.
+func TestReadPolicyFallsBackToDefaultWhenNeverLoadedSuccessfully(t *testing.T) {
+	h := &Handler{PolicyFile: filepath.Join(t.TempDir(), "does-not-exist.yaml")}
+	p := h.readPolicy()
+	if p.Version != "built-in-default" || len(p.Rules) != 2 {
+		t.Fatalf("expected DefaultPolicy when nothing ever loaded successfully, got %+v", p)
+	}
+	h.mu.Lock()
+	failing := h.policyFailing
+	h.mu.Unlock()
+	if !failing {
+		t.Fatal("expected the failed read to be recorded")
+	}
+}
+
 func TestStatusEndpointRejectsNonGET(t *testing.T) {
 	h := &Handler{}
 	srv := httptest.NewServer(h)

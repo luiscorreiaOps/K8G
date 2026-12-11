@@ -38,15 +38,64 @@ rules:
 	}
 }
 
-func TestLoadPolicyRejectsSymlink(t *testing.T) {
+// TestLoadPolicyFollowsASymlinkChainToARegularFile reproduces a real,
+// confirmed-live bug: this chart's own ConfigMap volume mount represents
+// policy.yaml as a TWO-level symlink chain (key -> ..data/key -> a
+// timestamped directory's real file) -- the standard, kubelet-managed way
+// every ConfigMap/Secret volume supports atomic updates. LoadPolicy used
+// to reject any symlink outright, which meant a custom policy deployed
+// through this project's own Helm chart NEVER actually loaded -- every
+// real deployment silently served DefaultPolicy's two lab-only rules
+// regardless of what .Values.guardianWebhook.policy configured.
+func TestLoadPolicyFollowsASymlinkChainToARegularFile(t *testing.T) {
 	dir := t.TempDir()
-	real := writePolicy(t, dir, "rules: []\n")
-	link := filepath.Join(dir, "link.yaml")
-	if err := os.Symlink(real, link); err != nil {
+	real := writePolicy(t, dir, `
+version: "via-symlink"
+rules:
+  - name: deny-all-secrets-delete
+    apiGroups: [""]
+    resources: ["secrets"]
+    operations: ["DELETE"]
+    reason: "secrets may not be deleted"
+`)
+	// Mirror kubelet's own two-level ConfigMap-mount chain exactly:
+	// link1 -> dataDir/real-file, then link2 -> link1.
+	dataDir := filepath.Join(dir, "..data")
+	if err := os.Mkdir(dataDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	inner := filepath.Join(dataDir, "policy.yaml")
+	if err := os.Rename(real, inner); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "policy.yaml")
+	if err := os.Symlink(inner, link); err != nil {
+		t.Fatal(err)
+	}
+	p, err := LoadPolicy(link)
+	if err != nil {
+		t.Fatalf("expected a symlink chain resolving to a real regular file to load, got %v", err)
+	}
+	if p.Version != "via-symlink" || len(p.Rules) != 1 {
+		t.Fatalf("unexpected policy: %+v", p)
+	}
+}
+
+func TestLoadPolicyRejectsADirectory(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := LoadPolicy(dir); err == nil {
+		t.Fatal("expected a directory to be rejected")
+	}
+}
+
+func TestLoadPolicyRejectsABrokenSymlink(t *testing.T) {
+	dir := t.TempDir()
+	link := filepath.Join(dir, "broken.yaml")
+	if err := os.Symlink(filepath.Join(dir, "does-not-exist"), link); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := LoadPolicy(link); err == nil {
-		t.Fatal("expected symlink to be rejected")
+		t.Fatal("expected a broken symlink to be rejected")
 	}
 }
 

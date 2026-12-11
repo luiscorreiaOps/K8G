@@ -76,17 +76,26 @@ func ValidatePolicy(p Policy) []string {
 }
 
 // LoadPolicy reads and strictly decodes a YAML policy file, then validates
-// it. A symlink is rejected (mirrors evidence.Load's and loadAuditLog's
-// pattern: a file path supplied via a flag/mount is never followed through
-// a symlink in this project).
+// it. Unlike evidence.Load/loadAuditLog (which reject ANY symlink in a
+// path an operator points a flag at directly), this follows symlinks via
+// os.Stat and only requires that whatever the chain ultimately resolves
+// to is a regular file -- a directory, device, FIFO or similar is still
+// rejected. This specifically has to tolerate symlinks because PolicyFile
+// is, in this project's own Helm chart, always a Kubernetes ConfigMap
+// volume mount: kubelet represents every key in it as a symlink chain
+// (key -> "..data/key" -> a timestamped directory's real file) so that
+// updates land atomically, by design, not as an attack surface -- that
+// mechanism IS this policy's entire "helm upgrade rolls out a new policy
+// with no restart" story (see package doc), so rejecting it here would
+// make every real deployment's custom policy silently never load at all.
 func LoadPolicy(path string) (Policy, error) {
 	var p Policy
-	st, err := os.Lstat(path)
+	st, err := os.Stat(path)
 	if err != nil {
 		return p, err
 	}
 	if !st.Mode().IsRegular() {
-		return p, errors.New("policy file must be a regular file, not a symlink")
+		return p, errors.New("policy file must resolve to a regular file")
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {

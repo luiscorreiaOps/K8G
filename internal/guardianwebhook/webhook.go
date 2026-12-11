@@ -2,15 +2,20 @@
 // spec's Runtime Guardian (section 10): a Kubernetes
 // ValidatingAdmissionWebhook handler that denies requests matching a
 // declarative Policy (see policy.go) -- a versioned, file-configurable rule
-// set, re-read on every request, rather than code. A missing or invalid
-// policy file falls back to DefaultPolicy(), which reproduces exactly the
-// two hardcoded k8g-action-lab checks this package originally shipped with
-// (deleting the disposable-lab Namespace or its scale-demo Deployment), so
-// a deployment that configures nothing keeps the same protection as before
-// Policy existed, and a broken policy mount can never silently widen what
-// is enforced to "nothing." It is still not a general admission controller
-// or full Guardian policy engine -- only what Policy.Rules actually
-// expresses is denied; everything else is allowed unconditionally.
+// set, re-read on every request, rather than code. A deployment that never
+// configures a policy file falls back to DefaultPolicy(), which reproduces
+// exactly the two hardcoded k8g-action-lab checks this package originally
+// shipped with (deleting the disposable-lab Namespace or its scale-demo
+// Deployment). Once a real custom policy HAS loaded successfully at least
+// once, a later missing/invalid read of it keeps enforcing that last
+// known-good policy rather than silently narrowing protection down to
+// DefaultPolicy's two lab-only rules (see Handler.readPolicy) -- a broken
+// policy mount can widen what is enforced neither to "nothing" nor,
+// just as dangerously, to "only the lab-only default" when something much
+// broader was actually configured and working a moment ago. It is still
+// not a general admission controller or full Guardian policy engine --
+// only what Policy.Rules actually expresses is denied; everything else is
+// allowed unconditionally.
 package guardianwebhook
 
 import (
@@ -19,6 +24,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	admissionv1 "k8s.io/api/admission/v1"
@@ -62,30 +68,61 @@ func readMode(path string) string {
 type Handler struct {
 	ModeFile string
 	// PolicyFile, re-read on every request (same live-reload pattern as
-	// ModeFile), holds the declarative rule set to enforce. Empty, missing,
-	// or invalid falls back to DefaultPolicy() -- never to "allow
-	// everything" -- so this remains fail-closed for its covered scope
-	// regardless of a misconfigured mount.
+	// ModeFile), holds the declarative rule set to enforce. Empty means no
+	// custom policy was ever configured, which falls back to
+	// DefaultPolicy() -- but once a real custom policy has been loaded
+	// successfully at least once, a LATER read/parse/validation failure
+	// (a mid-write ConfigMap, a typo'd edit, a transient read error) keeps
+	// enforcing that last known-good policy instead of silently narrowing
+	// protection down to DefaultPolicy's two lab-only rules; see
+	// readPolicy and lastGoodPolicy.
 	PolicyFile string
 	Log        io.Writer
+
+	mu             sync.Mutex
+	lastGoodPolicy *Policy
+	lastGoodAt     time.Time
+	policyFailing  bool
 }
 
 // readPolicy re-reads and validates PolicyFile on every request, exactly
 // like readMode, so an operator can roll out a new policy by updating a
-// mounted ConfigMap with no restart. Any read/parse/validation failure
-// falls back to DefaultPolicy() rather than either rejecting the request
-// outright (which could break unrelated cluster operations this webhook was
-// never meant to cover) or silently allowing everything (which would widen
-// the hole exactly when a policy file breaks).
+// mounted ConfigMap with no restart.
+//
+// A read/parse/validation failure never falls back to "allow everything"
+// (which would widen the hole exactly when a policy file breaks), but it
+// also must never silently REPLACE an operator's already-working, likely
+// much broader custom policy with DefaultPolicy's two lab-only rules --
+// that would be a silent, severe narrowing of what this webhook actually
+// protects, triggered by nothing more than a bad edit or an unlucky read
+// during a ConfigMap rollout. So a failure instead keeps serving the most
+// recently loaded GOOD policy (lastGoodPolicy) if one exists; only when
+// PolicyFile has never once loaded successfully does it fall back to
+// DefaultPolicy, since there is no better reference point to protect yet.
+// Either way, policyFailing is recorded for Status to surface the
+// condition -- a stale-but-correct policy still needs an operator's
+// attention to find out why PolicyFile stopped loading.
 func (h *Handler) readPolicy() Policy {
 	if h.PolicyFile == "" {
 		return DefaultPolicy()
 	}
 	p, err := LoadPolicy(h.PolicyFile)
-	if err != nil {
-		return DefaultPolicy()
+	if err == nil {
+		h.mu.Lock()
+		h.lastGoodPolicy = &p
+		h.lastGoodAt = time.Now().UTC()
+		h.policyFailing = false
+		h.mu.Unlock()
+		return p
 	}
-	return p
+	h.mu.Lock()
+	cached := h.lastGoodPolicy
+	h.policyFailing = true
+	h.mu.Unlock()
+	if cached != nil {
+		return *cached
+	}
+	return DefaultPolicy()
 }
 
 // Status is the real-time introspection payload served at GET /status:
@@ -101,6 +138,13 @@ type Status struct {
 	Mode          string `json:"mode"`
 	PolicyVersion string `json:"policyVersion"`
 	RuleCount     int    `json:"ruleCount"`
+	// PolicyLoadFailing is true when the most recent read of PolicyFile
+	// failed (missing, unreadable or invalid), meaning PolicyVersion/
+	// RuleCount above reflect either a STALE last known-good policy (if
+	// one was ever loaded) or DefaultPolicy (if not) -- never the
+	// currently-mounted file's real contents. Always false when
+	// PolicyFile is unset, since there is nothing to fail to load.
+	PolicyLoadFailing bool `json:"policyLoadFailing"`
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -111,7 +155,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		p := h.readPolicy()
-		_ = json.NewEncoder(w).Encode(Status{Mode: readMode(h.ModeFile), PolicyVersion: p.Version, RuleCount: len(p.Rules)})
+		h.mu.Lock()
+		failing := h.policyFailing
+		h.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(Status{Mode: readMode(h.ModeFile), PolicyVersion: p.Version, RuleCount: len(p.Rules), PolicyLoadFailing: failing})
 		return
 	}
 	if r.Method != http.MethodPost {
