@@ -34,6 +34,10 @@ type Options struct {
 	// aquasecurity.github.io/v1alpha1 VulnerabilityReports (see
 	// TrivyVulnerabilityReportsGVR's own doc comment).
 	TrivyReports bool
+	// GatewayAPI opts into collecting gateway.networking.k8s.io/v1
+	// GatewayClasses/Gateways/HTTPRoutes (see GatewaysGVR's own doc
+	// comment).
+	GatewayAPI bool
 }
 type getOnly struct{ next http.RoundTripper }
 

@@ -66,6 +66,26 @@ var PolicyReportsGVR = schema.GroupVersionResource{Group: "wgpolicyk8s.io", Vers
 // not be installed at all.
 var TrivyVulnerabilityReportsGVR = schema.GroupVersionResource{Group: "aquasecurity.github.io", Version: "v1alpha1", Resource: "vulnerabilityreports"}
 
+// GatewaysGVR/HTTPRoutesGVR are the Gateway API's (gateway.networking.k8s.io/v1)
+// own namespaced resources -- see Normalize's "HTTPRoute" case for how a
+// route's own per-parent-Gateway status.parents[].conditions are flattened
+// into the one Conditions this project already extracts generically for
+// every other Kind's top-level status.conditions (Gateway's own top-level
+// conditions need no such case). Same opt-in reasoning as
+// CertManagerCertificates/PolicyReportsGVR/TrivyVulnerabilityReportsGVR: a
+// CRD-based API that may not be installed at all.
+var GatewaysGVR = schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "gateways"}
+var HTTPRoutesGVR = schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"}
+
+// GatewayClassesGVR is the Gateway API's one CLUSTER-SCOPED resource --
+// unlike Gateway/HTTPRoute above, so it is appended to
+// ClusterScopedResources only when Options.GatewayAPI opts in, never to
+// the always-on Node that's genuinely a core, always-present schema in
+// every real cluster (only its RBAC grant is opt-in there) -- a CRD that
+// may not be INSTALLED at all gets the same opt-in-to-attempting-it
+// treatment every other third-party CRD in this file already gets.
+var GatewayClassesGVR = schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "gatewayclasses"}
+
 // ClusterScopedResources are collected once per Collect call regardless of
 // --namespace/--all-namespaces (a Node does not belong to any namespace, so
 // "scanning namespace demo" scoping it out would make no sense -- node
@@ -126,6 +146,9 @@ func Collect(ctx context.Context, client dynamic.Interface, cfg *rest.Config, cl
 	}
 	if o.TrivyReports {
 		namespacedResources = append(append([]schema.GroupVersionResource{}, namespacedResources...), TrivyVulnerabilityReportsGVR)
+	}
+	if o.GatewayAPI {
+		namespacedResources = append(append([]schema.GroupVersionResource{}, namespacedResources...), GatewaysGVR, HTTPRoutesGVR)
 	}
 	for _, gvr := range namespacedResources {
 		c := domain.Coverage{Resource: gvr.String(), Namespace: scope, Status: "complete"}
@@ -230,7 +253,11 @@ func Collect(ctx context.Context, client dynamic.Interface, cfg *rest.Config, cl
 		}
 		b.Coverage = append(b.Coverage, c)
 	}
-	for _, gvr := range ClusterScopedResources {
+	clusterScopedResources := ClusterScopedResources
+	if o.GatewayAPI {
+		clusterScopedResources = append(append([]schema.GroupVersionResource{}, clusterScopedResources...), GatewayClassesGVR)
+	}
+	for _, gvr := range clusterScopedResources {
 		c := domain.Coverage{Resource: gvr.String(), Namespace: scope, Status: "complete"}
 		gv := gvr.GroupVersion().String()
 		if discover != nil {
@@ -343,6 +370,11 @@ func Complete(b domain.Bundle, resource string) bool {
 		}
 		if TrivyVulnerabilityReportsGVR.Resource == resource && c.Resource == TrivyVulnerabilityReportsGVR.String() {
 			return c.Status == "complete"
+		}
+		for _, r := range []schema.GroupVersionResource{GatewaysGVR, HTTPRoutesGVR, GatewayClassesGVR} {
+			if r.Resource == resource && c.Resource == r.String() {
+				return c.Status == "complete"
+			}
 		}
 	}
 	return false

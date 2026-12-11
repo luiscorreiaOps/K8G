@@ -176,6 +176,9 @@ spec:
         {{- if .Values.trivyReports.enabled }}
         - --include-trivy-reports
         {{- end }}
+        {{- if .Values.gatewayAPI.enabled }}
+        - --include-gateway-api
+        {{- end }}
         - --require-complete
       securityContext:
         allowPrivilegeEscalation: false

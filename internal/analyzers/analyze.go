@@ -304,6 +304,30 @@ func Analyze(b domain.Bundle) domain.Report {
 					Completeness: r.Status, CorrelationQueries: correlationQueriesFor(vs.Resource),
 				})
 			}
+		case "GatewayClass":
+			for _, c := range o.Conditions {
+				if c.Type == "Accepted" && c.Status == "False" {
+					add("gatewayclass.not-accepted", "warning", fmt.Sprintf("GatewayClass is not Accepted (%s); no Gateway using it can be programmed by its controller. Cause is unresolved.", c.Reason), "Verify the GatewayClass's own controllerName and that its controller is installed and watching it.", e)
+				}
+			}
+		case "Gateway":
+			for _, c := range o.Conditions {
+				if c.Type == "Programmed" && c.Status == "False" {
+					add("gateway.not-programmed", "warning", fmt.Sprintf("Gateway is not Programmed (%s); its listeners are not currently being served by any controller. Cause is unresolved.", c.Reason), "Verify its GatewayClass is Accepted and inspect this Gateway's own per-listener conditions.", e)
+				}
+				if c.Type == "Accepted" && c.Status == "False" {
+					add("gateway.not-accepted", "warning", fmt.Sprintf("Gateway is not Accepted (%s). Cause is unresolved.", c.Reason), "Inspect this Gateway's own spec (listeners, GatewayClass reference) for the rejection reason.", e)
+				}
+			}
+		case "HTTPRoute":
+			for _, c := range o.Conditions {
+				if c.Type == "Accepted" && c.Status == "False" {
+					add("httproute.not-accepted", "warning", fmt.Sprintf("HTTPRoute is not Accepted by a parent Gateway (%s). Cause is unresolved.", c.Reason), "Inspect this HTTPRoute's own parentRefs and hostnames against its parent Gateway's listeners.", e)
+				}
+				if c.Type == "ResolvedRefs" && c.Status == "False" {
+					add("httproute.unresolved-refs", "warning", fmt.Sprintf("HTTPRoute has unresolved backend references (%s); at least one rule's backendRefs could not be resolved. Cause is unresolved.", c.Reason), "Verify every backendRefs Service/port referenced by this HTTPRoute exists in this namespace.", e)
+				}
+			}
 		case "Ingress":
 			if len(o.IngressAddresses) == 0 {
 				add("ingress.no-address", "warning", "Ingress has no load balancer address assigned in status.loadBalancer.ingress. It is not currently reachable through any ingress controller address. Cause is unresolved (controller absent, still provisioning, or a different exposure mechanism).", "Verify an ingress controller is installed and watching this IngressClass.", e)

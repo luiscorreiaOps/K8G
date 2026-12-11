@@ -262,6 +262,23 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 				LowCount:      int(integer(m, "report", "summary", "lowCount")),
 			}
 		}
+	case "HTTPRoute":
+		// Unlike GatewayClass/Gateway (whose own top-level
+		// status.conditions is already collected generically, above),
+		// an HTTPRoute's real readiness lives under
+		// status.parents[].conditions -- one entry per parent Gateway
+		// this route attaches to. Flattened into the same o.Conditions
+		// every other Kind already uses; which parent a given condition
+		// came from is not tracked separately (Type names -- "Accepted,"
+		// "ResolvedRefs" -- are specific enough for this project's
+		// per-Kind Finding rules without it).
+		for _, v := range objects(m, "status", "parents") {
+			parent := asMap(v)
+			for _, cv := range objects(parent, "conditions") {
+				c := asMap(cv)
+				o.Conditions = append(o.Conditions, domain.Condition{Type: str(c, "type"), Status: str(c, "status"), Reason: str(c, "reason"), LastTransitionTime: str(c, "lastTransitionTime")})
+			}
+		}
 	case "Ingress":
 		for _, v := range objects(m, "status", "loadBalancer", "ingress") {
 			lb := asMap(v)

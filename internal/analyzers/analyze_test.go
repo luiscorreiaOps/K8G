@@ -804,6 +804,48 @@ func TestPolicyReportResultsBecomeFindingsOnTheirOwnTargetResource(t *testing.T)
 	}
 }
 
+func TestGatewayAPIConditionsBecomeFindings(t *testing.T) {
+	gcRef := domain.ResourceRef{Cluster: "c", APIVersion: "gateway.networking.k8s.io/v1", Kind: "GatewayClass", Name: "example-gc", UID: "gc-uid"}
+	gwRef := domain.ResourceRef{Cluster: "c", APIVersion: "gateway.networking.k8s.io/v1", Kind: "Gateway", Namespace: "demo", Name: "main-gateway", UID: "gw-uid"}
+	routeRef := domain.ResourceRef{Cluster: "c", APIVersion: "gateway.networking.k8s.io/v1", Kind: "HTTPRoute", Namespace: "demo", Name: "checkout-route", UID: "route-uid"}
+	b := domain.Bundle{
+		Cluster: "c", Namespace: "demo", CollectedAt: time.Now().UTC(),
+		Evidence: []domain.Evidence{
+			{ID: "gc-ev", Observation: domain.Observation{Ref: gcRef, Conditions: []domain.Condition{{Type: "Accepted", Status: "False", Reason: "InvalidParameters"}}}},
+			{ID: "gw-ev", Observation: domain.Observation{Ref: gwRef, Conditions: []domain.Condition{{Type: "Programmed", Status: "False", Reason: "NoReadyListeners"}}}},
+			{ID: "route-ev", Observation: domain.Observation{Ref: routeRef, Conditions: []domain.Condition{{Type: "ResolvedRefs", Status: "False", Reason: "BackendNotFound"}}}},
+		},
+	}
+	r := Analyze(b)
+	want := map[string]bool{"gatewayclass.not-accepted": false, "gateway.not-programmed": false, "httproute.unresolved-refs": false}
+	for _, f := range r.Findings {
+		if _, ok := want[f.Analyzer]; ok {
+			want[f.Analyzer] = true
+		}
+	}
+	for analyzer, found := range want {
+		if !found {
+			t.Fatalf("expected a %s finding, got findings: %+v", analyzer, r.Findings)
+		}
+	}
+}
+
+func TestGatewayAPIAcceptedConditionsDoNotBecomeFindings(t *testing.T) {
+	gwRef := domain.ResourceRef{Cluster: "c", APIVersion: "gateway.networking.k8s.io/v1", Kind: "Gateway", Namespace: "demo", Name: "main-gateway", UID: "gw-uid"}
+	b := domain.Bundle{
+		Cluster: "c", Namespace: "demo", CollectedAt: time.Now().UTC(),
+		Evidence: []domain.Evidence{
+			{ID: "gw-ev", Observation: domain.Observation{Ref: gwRef, Conditions: []domain.Condition{{Type: "Programmed", Status: "True", Reason: "Programmed"}, {Type: "Accepted", Status: "True", Reason: "Accepted"}}}},
+		},
+	}
+	r := Analyze(b)
+	for _, f := range r.Findings {
+		if f.Analyzer == "gateway.not-programmed" || f.Analyzer == "gateway.not-accepted" {
+			t.Fatalf("expected no finding for a healthy, Programmed/Accepted Gateway, got %+v", f)
+		}
+	}
+}
+
 func TestVulnerabilityReportBecomesFindingOnItsOwnTargetResource(t *testing.T) {
 	reportRef := domain.ResourceRef{Cluster: "c", APIVersion: "aquasecurity.github.io/v1alpha1", Kind: "VulnerabilityReport", Namespace: "demo", Name: "replicaset-checkout-app", UID: "report-uid"}
 	target := domain.ResourceRef{Cluster: "c", Kind: "Deployment", Namespace: "demo", Name: "checkout"}

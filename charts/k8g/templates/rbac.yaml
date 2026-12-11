@@ -46,6 +46,11 @@ rules:
     resources: [vulnerabilityreports]
     verbs: [get, list]
   {{- end }}
+  {{- if .Values.gatewayAPI.enabled }}
+  - apiGroups: [gateway.networking.k8s.io]
+    resources: [gateways, httproutes]
+    verbs: [get, list]
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -90,6 +95,34 @@ subjects:
 roleRef:
   kind: ClusterRole
   name: {{ printf "%s-%s-node-insight" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
+  apiGroup: rbac.authorization.k8s.io
+{{- end }}
+{{- if .Values.gatewayAPI.enabled }}
+---
+# Opt-in, deliberately separate from the Role above: GatewayClass
+# (unlike Gateway/HTTPRoute, granted in the Role above) is cluster-
+# scoped, same reasoning as nodeInsight's own ClusterRole/
+# ClusterRoleBinding above.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ printf "%s-%s-gateway-api" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
+rules:
+  - apiGroups: [gateway.networking.k8s.io]
+    resources: [gatewayclasses]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ printf "%s-%s-gateway-api" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "k8g.name" . }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  kind: ClusterRole
+  name: {{ printf "%s-%s-gateway-api" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
   apiGroup: rbac.authorization.k8s.io
 {{- end }}
 {{- if .Values.api.serviceAccountAuth.enabled }}

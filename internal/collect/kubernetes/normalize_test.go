@@ -200,6 +200,56 @@ func TestNormalizeVulnerabilityReportWithoutTargetLabelsIsNotAttributed(t *testi
 	}
 }
 
+func TestNormalizeHTTPRouteFlattensPerParentConditions(t *testing.T) {
+	route := unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "gateway.networking.k8s.io/v1", "kind": "HTTPRoute",
+		"metadata": map[string]any{"name": "checkout-route", "namespace": "demo"},
+		"status": map[string]any{
+			"parents": []any{
+				map[string]any{
+					"parentRef": map[string]any{"name": "main-gateway"},
+					"conditions": []any{
+						map[string]any{"type": "Accepted", "status": "True", "reason": "Accepted"},
+						map[string]any{"type": "ResolvedRefs", "status": "False", "reason": "BackendNotFound"},
+					},
+				},
+			},
+		},
+	}}
+	o := Normalize(route, "cluster-hash")
+	if len(o.Conditions) != 2 {
+		t.Fatalf("expected both parent conditions flattened, got %+v", o.Conditions)
+	}
+	var sawResolvedRefsFalse bool
+	for _, c := range o.Conditions {
+		if c.Type == "ResolvedRefs" && c.Status == "False" && c.Reason == "BackendNotFound" {
+			sawResolvedRefsFalse = true
+		}
+	}
+	if !sawResolvedRefsFalse {
+		t.Fatalf("expected the ResolvedRefs=False condition to be flattened, got %+v", o.Conditions)
+	}
+}
+
+func TestNormalizeGatewayClassUsesGenericTopLevelConditions(t *testing.T) {
+	// GatewayClass needs no dedicated Normalize case at all: its own
+	// top-level status.conditions is already collected generically for
+	// every Kind, the same path Node/Job/HPA already rely on.
+	gc := unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "gateway.networking.k8s.io/v1", "kind": "GatewayClass",
+		"metadata": map[string]any{"name": "example-gateway-class"},
+		"status": map[string]any{
+			"conditions": []any{
+				map[string]any{"type": "Accepted", "status": "False", "reason": "InvalidParameters"},
+			},
+		},
+	}}
+	o := Normalize(gc, "cluster-hash")
+	if len(o.Conditions) != 1 || o.Conditions[0].Type != "Accepted" || o.Conditions[0].Status != "False" {
+		t.Fatalf("expected the generic top-level Conditions path to collect this, got %+v", o.Conditions)
+	}
+}
+
 func TestNormalizePolicyReportFansOutResultsToTheirOwnTargetResources(t *testing.T) {
 	report := unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "wgpolicyk8s.io/v1alpha2", "kind": "PolicyReport",
