@@ -52,6 +52,7 @@ func TestProbeFlagsSaturatedResourcesPastThreshold(t *testing.T) {
 		"kubelet_volume_stats_used_bytes": `{"status":"success","data":{"resultType":"vector","result":[
 			{"metric":{"persistentvolumeclaim":"data-pvc","namespace":"demo"},"value":[1700000000,"91.2"]}
 		]}}`,
+		"container_cpu_cfs_throttled_periods_total": `{"status":"success","data":{"resultType":"vector","result":[]}}`,
 	})
 	defer srv.Close()
 	client, err := prometheus.New(srv.URL, time.Second)
@@ -86,8 +87,9 @@ func TestProbeFlagsSaturatedResourcesPastThreshold(t *testing.T) {
 func TestProbeFindingIDIsStableAndResourceScoped(t *testing.T) {
 	srv := fakePrometheus(t, map[string]string{
 		"container_cpu_usage_seconds_total":  `{"status":"success","data":{"resultType":"vector","result":[{"metric":{"pod":"checkout-abc","namespace":"demo"},"value":[1700000000,"99"]}]}}`,
-		"container_memory_working_set_bytes": `{"status":"success","data":{"resultType":"vector","result":[]}}`,
-		"kubelet_volume_stats_used_bytes":    `{"status":"success","data":{"resultType":"vector","result":[]}}`,
+		"container_memory_working_set_bytes":        `{"status":"success","data":{"resultType":"vector","result":[]}}`,
+		"kubelet_volume_stats_used_bytes":           `{"status":"success","data":{"resultType":"vector","result":[]}}`,
+		"container_cpu_cfs_throttled_periods_total": `{"status":"success","data":{"resultType":"vector","result":[]}}`,
 	})
 	defer srv.Close()
 	client, err := prometheus.New(srv.URL, time.Second)
@@ -188,5 +190,42 @@ func TestProbeEmptyNamespaceMeansClusterWideAndUsesPerSeriesNamespaceLabel(t *te
 	}
 	if len(findings) != 1 || findings[0].Resource.Namespace != "team-a" {
 		t.Fatalf("expected the single finding's namespace to come from its own series label, got %+v", findings)
+	}
+}
+
+// TestProbeCPUThrottlingUsesItsOwnFixedThresholdNotTheCallersSaturationOne
+// reproduces why cpu-throttled cannot share --prometheus-saturation-
+// threshold with the other specs: a 45% throttled-periods ratio is a
+// real, well-known performance problem, but it would never fire if
+// forced through the other specs' typical ~90% saturation threshold.
+func TestProbeCPUThrottlingUsesItsOwnFixedThresholdNotTheCallersSaturationOne(t *testing.T) {
+	srv := fakePrometheus(t, map[string]string{
+		"container_cpu_usage_seconds_total":  `{"status":"success","data":{"resultType":"vector","result":[]}}`,
+		"container_memory_working_set_bytes": `{"status":"success","data":{"resultType":"vector","result":[]}}`,
+		"kubelet_volume_stats_used_bytes":    `{"status":"success","data":{"resultType":"vector","result":[]}}`,
+		"container_cpu_cfs_throttled_periods_total": `{"status":"success","data":{"resultType":"vector","result":[
+			{"metric":{"pod":"bursty-abc","namespace":"demo"},"value":[1700000000,"45"]},
+			{"metric":{"pod":"calm-xyz","namespace":"demo"},"value":[1700000000,"2"]}
+		]}}`,
+	})
+	defer srv.Close()
+	client, err := prometheus.New(srv.URL, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A high generic --prometheus-saturation-threshold (90%, the
+	// project's own default) would never let a 45% throttling ratio
+	// through if cpu-throttled shared it -- fixedThreshold must still
+	// catch it.
+	findings, err := Probe(context.Background(), client, "cluster-hash", "demo", DefaultThresholdPercent, "complete", time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(findings) != 1 {
+		t.Fatalf("expected exactly 1 finding (bursty-abc past the fixed 25%% threshold; calm-xyz below it), got %d: %+v", len(findings), findings)
+	}
+	f := findings[0]
+	if f.Analyzer != "pod.cpu-throttled" || f.Resource.Name != "bursty-abc" {
+		t.Fatalf("unexpected finding: %+v", f)
 	}
 }

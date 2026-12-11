@@ -33,7 +33,24 @@ type spec struct {
 	queryFmt    string
 	description string
 	explain     func(name string, pct float64) string
+	// fixedThreshold overrides the caller's thresholdPercent for this one
+	// spec when non-zero. CPU throttling is a different metric on a
+	// different severity scale than the saturation/capacity percentages
+	// the other specs share (a CPU limit's own saturation and PVC
+	// capacity are commonly tolerated right up near 90%; a Pod spending
+	// even 25% of its CFS periods throttled is already a widely-cited
+	// real performance problem, well below that), so forcing it onto the
+	// same operator-configured --prometheus-saturation-threshold would
+	// make this spec fire only in extreme cases or never at all,
+	// depending on what that flag happens to be set to for the other
+	// three.
+	fixedThreshold float64
 }
+
+// cpuThrottledThresholdPercent is CPU throttling's own fixed severity
+// threshold -- see spec.fixedThreshold's doc for why this does not share
+// --prometheus-saturation-threshold with the other specs.
+const cpuThrottledThresholdPercent = 25.0
 
 var specs = []spec{
 	{
@@ -55,6 +72,17 @@ var specs = []spec{
 		explain: func(name string, pct float64) string {
 			return fmt.Sprintf("Pod %s is using %.1f%% of its configured memory limit, per a live Prometheus query (not the Kubernetes API itself). Memory approaching its limit risks an OOM kill.", name, pct)
 		},
+	},
+	{
+		analyzer:    "pod.cpu-throttled",
+		kind:        "Pod",
+		labelKey:    "pod",
+		queryFmt:    `100 * sum by (namespace, pod) (rate(container_cpu_cfs_throttled_periods_total{%scontainer!="", container!="POD"}[5m])) / sum by (namespace, pod) (rate(container_cpu_cfs_periods_total{%scontainer!="", container!="POD"}[5m]))`,
+		description: "Percentage of CPU scheduling periods (5m rate) this Pod spent CFS-throttled, per cAdvisor (requires a configured CPU limit -- without one there is no quota to be throttled against, so this is near-0%, not missing data). Distinct from pod.cpu-saturated: a Pod can be throttled well before its average usage looks saturated, because throttling reacts to short bursts within each 100ms accounting period, not the 5m average.",
+		explain: func(name string, pct float64) string {
+			return fmt.Sprintf("Pod %s spent %.1f%% of its CPU scheduling periods throttled by the CFS quota, per a live Prometheus query (not the Kubernetes API itself). This can cause real latency/slowness even while average CPU usage looks comfortably under the limit.", name, pct)
+		},
+		fixedThreshold: cpuThrottledThresholdPercent,
 	},
 	{
 		analyzer:    "pvc.capacity-saturated",
@@ -89,6 +117,10 @@ func Probe(ctx context.Context, client *prometheus.Client, cluster, namespace st
 	}
 	var findings []domain.Finding
 	for _, s := range specs {
+		effectiveThreshold := thresholdPercent
+		if s.fixedThreshold > 0 {
+			effectiveThreshold = s.fixedThreshold
+		}
 		query := fmt.Sprintf(s.queryFmt, nsMatcher, nsMatcher)
 		result, err := client.Query(ctx, query, at)
 		if err != nil {
@@ -99,7 +131,7 @@ func Probe(ctx context.Context, client *prometheus.Client, cluster, namespace st
 				continue
 			}
 			sample := series.Samples[len(series.Samples)-1]
-			if math.IsNaN(sample.Float) || math.IsInf(sample.Float, 0) || sample.Float < thresholdPercent {
+			if math.IsNaN(sample.Float) || math.IsInf(sample.Float, 0) || sample.Float < effectiveThreshold {
 				continue
 			}
 			name := evidence.Safe(series.Metric[s.labelKey])
