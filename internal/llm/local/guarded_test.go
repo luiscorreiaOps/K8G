@@ -63,6 +63,56 @@ func TestGuardedCacheExpiresAfterTTL(t *testing.T) {
 	}
 }
 
+// TestGuardedCacheRemovesExpiredEntryOnLookup reproduces a real gap: an
+// expired entry used to be merely skipped-over at lookup time, never
+// actually deleted, so a key that expired and was never looked up again
+// stayed in the map forever.
+func TestGuardedCacheRemovesExpiredEntryOnLookup(t *testing.T) {
+	inner := &counting{value: "A"}
+	g := NewGuarded(inner, "test-model", 10*time.Millisecond, 0, 0, 0)
+	if _, err := g.Choose(context.Background(), "p"); err != nil {
+		t.Fatal(err)
+	}
+	g.mu.Lock()
+	sizeBeforeExpiry := len(g.cache)
+	g.mu.Unlock()
+	if sizeBeforeExpiry != 1 {
+		t.Fatalf("expected exactly 1 cached entry, got %d", sizeBeforeExpiry)
+	}
+	time.Sleep(30 * time.Millisecond)
+	if _, err := g.Choose(context.Background(), "p"); err != nil {
+		t.Fatal(err)
+	}
+	g.mu.Lock()
+	sizeAfterRefresh := len(g.cache)
+	g.mu.Unlock()
+	if sizeAfterRefresh != 1 {
+		t.Fatalf("expected the expired entry to be replaced, not kept alongside a new one, got %d entries", sizeAfterRefresh)
+	}
+}
+
+// TestGuardedCacheNeverGrowsPastItsBound reproduces the real unbounded-
+// growth gap: before this fix, one map entry accumulated per distinct
+// prompt forever, with nothing in this package ever removing one. Every
+// prompt here is genuinely distinct and never looked up twice, which is
+// exactly the pattern that used to grow the map without limit.
+func TestGuardedCacheNeverGrowsPastItsBound(t *testing.T) {
+	inner := &counting{value: "A"}
+	g := NewGuarded(inner, "test-model", time.Hour, 0, 0, 0)
+	for i := 0; i < maxCacheEntries*3; i++ {
+		prompt := "distinct-prompt-" + string(rune('a'+(i%26))) + string(rune('A'+((i/26)%26))) + string(rune('0'+(i/(26*26))%10))
+		if _, err := g.Choose(context.Background(), prompt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g.mu.Lock()
+	size := len(g.cache)
+	g.mu.Unlock()
+	if size > maxCacheEntries {
+		t.Fatalf("expected the cache to stay bounded at %d entries, got %d", maxCacheEntries, size)
+	}
+}
+
 func TestGuardedCircuitBreakerOpensAfterConsecutiveFailuresAndResetsAfterCooldown(t *testing.T) {
 	inner := &counting{err: errors.New("endpoint down")}
 	g := NewGuarded(inner, "test-model", 0, 2, 20*time.Millisecond, 0)

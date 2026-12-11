@@ -33,6 +33,16 @@ type cacheEntry struct {
 	expiresAt time.Time
 }
 
+// maxCacheEntries bounds Guarded.cache the same way this project bounds
+// every other long-lived in-memory map (e.g. monitor's
+// maxTrackedResources, a2a's taskStore maxTasks): an entry was only ever
+// skipped-over at lookup time once past its own expiresAt, never
+// actually removed, so a long-running watch/serve process accumulated
+// one map entry per distinct (model, prompt) pair forever, bounded only
+// by how many distinct prompts it ever happened to see -- never by
+// anything this package itself enforced.
+const maxCacheEntries = 256
+
 // Guarded wraps any Chooser with three real resilience behaviors this
 // project's own local model integration otherwise lacked entirely: a
 // circuit breaker (stop calling an endpoint that just failed
@@ -99,9 +109,15 @@ func (g *Guarded) Choose(ctx context.Context, prompt string) (string, error) {
 		return "", ErrCircuitOpen
 	}
 	if g.cacheTTL > 0 {
-		if entry, ok := g.cache[key]; ok && now.Before(entry.expiresAt) {
-			g.mu.Unlock()
-			return entry.value, nil
+		if entry, ok := g.cache[key]; ok {
+			if now.Before(entry.expiresAt) {
+				g.mu.Unlock()
+				return entry.value, nil
+			}
+			// Expired: remove it now rather than leaving it to linger
+			// forever as dead weight the next write-side eviction scan
+			// would otherwise have to rediscover.
+			delete(g.cache, key)
 		}
 	}
 	g.mu.Unlock()
@@ -132,7 +148,35 @@ func (g *Guarded) Choose(ctx context.Context, prompt string) (string, error) {
 	}
 	g.consecutiveFailures = 0
 	if g.cacheTTL > 0 {
-		g.cache[key] = cacheEntry{value: choice, expiresAt: time.Now().Add(g.cacheTTL)}
+		g.setCache(key, choice, time.Now().Add(g.cacheTTL))
 	}
 	return choice, nil
+}
+
+// setCache inserts, first making room if the map is already at its
+// bound: every already-expired entry is swept out (cheap and often
+// enough on its own), and if that still is not enough, the single
+// entry closest to expiring is evicted -- a real, bounded map size
+// regardless of how many distinct (model, prompt) pairs this process
+// ever sees over its lifetime. Caller must hold g.mu.
+func (g *Guarded) setCache(key, value string, expiresAt time.Time) {
+	if len(g.cache) >= maxCacheEntries {
+		now := time.Now()
+		for k, e := range g.cache {
+			if !now.Before(e.expiresAt) {
+				delete(g.cache, k)
+			}
+		}
+	}
+	if len(g.cache) >= maxCacheEntries {
+		var oldestKey string
+		var oldestAt time.Time
+		for k, e := range g.cache {
+			if oldestKey == "" || e.expiresAt.Before(oldestAt) {
+				oldestKey, oldestAt = k, e.expiresAt
+			}
+		}
+		delete(g.cache, oldestKey)
+	}
+	g.cache[key] = cacheEntry{value: value, expiresAt: expiresAt}
 }
