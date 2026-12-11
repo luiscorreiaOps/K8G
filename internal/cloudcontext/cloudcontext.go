@@ -58,37 +58,60 @@ func detectFromProviderID(providerID string) string {
 	return "unrecognized"
 }
 
-const maxNodes = 200
+// pageSize is the per-request Limit -- unrelated to maxTotalNodes below,
+// which bounds the whole paginated walk, not any one page.
+const pageSize = 200
+
+// maxTotalNodes bounds the entire paginated walk Detect performs: a
+// single List call used to silently truncate at this exact number (via
+// Limit) and merely NOTE the truncation (Partial, from a leftover
+// Continue token) without ever actually fetching the rest. Real
+// clusters/simulated local Node counts beyond one page now get every
+// page fetched, up to this much higher ceiling -- Partial is now true
+// only if a cluster genuinely has more Nodes than even that.
+const maxTotalNodes = 20000
 const disclaimer = "Detected from kubeconfig/node metadata only (providerID prefix and well-known labels); this is NOT a validated native cloud integration. No cloud provider API was called."
 
-// Detect lists Nodes (one bounded, read-only, cluster-scoped call) and
-// classifies each by its spec.providerID prefix and common topology/instance
-// labels.
+// Detect lists every Node (paginated via the API server's own Continue
+// token, bounded by maxTotalNodes -- never an unbounded walk) and
+// classifies each by its spec.providerID prefix and common topology/
+// instance labels.
 func Detect(ctx context.Context, client dynamic.Interface) (Report, error) {
 	gvr := schema.GroupVersionResource{Group: "", Version: "v1", Resource: "nodes"}
-	list, err := client.Resource(gvr).List(ctx, metav1.ListOptions{Limit: maxNodes})
-	if err != nil {
-		return Report{}, errors.New("cannot list nodes; read-only cluster-scoped node permission required")
-	}
-	report := Report{Disclaimer: disclaimer, Partial: list.GetContinue() != ""}
+	report := Report{Disclaimer: disclaimer}
 	seen := map[string]bool{}
-	for _, item := range list.Items {
-		providerID, _, _ := unstructured.NestedString(item.Object, "spec", "providerID")
-		labels := item.GetLabels()
-		region := labels["topology.kubernetes.io/region"]
-		if region == "" {
-			region = labels["failure-domain.beta.kubernetes.io/region"]
+	var continueToken string
+	for {
+		list, err := client.Resource(gvr).List(ctx, metav1.ListOptions{Limit: pageSize, Continue: continueToken})
+		if err != nil {
+			return Report{}, errors.New("cannot list nodes; read-only cluster-scoped node permission required")
 		}
-		instanceType := labels["node.kubernetes.io/instance-type"]
-		if instanceType == "" {
-			instanceType = labels["beta.kubernetes.io/instance-type"]
+		for _, item := range list.Items {
+			providerID, _, _ := unstructured.NestedString(item.Object, "spec", "providerID")
+			labels := item.GetLabels()
+			region := labels["topology.kubernetes.io/region"]
+			if region == "" {
+				region = labels["failure-domain.beta.kubernetes.io/region"]
+			}
+			instanceType := labels["node.kubernetes.io/instance-type"]
+			if instanceType == "" {
+				instanceType = labels["beta.kubernetes.io/instance-type"]
+			}
+			provider := detectFromProviderID(providerID)
+			if !seen[provider] {
+				report.Detected = append(report.Detected, provider)
+				seen[provider] = true
+			}
+			report.Nodes = append(report.Nodes, NodeContext{Name: item.GetName(), ProviderID: providerID, Provider: provider, Region: region, InstanceType: instanceType, Architecture: labels["kubernetes.io/arch"]})
 		}
-		provider := detectFromProviderID(providerID)
-		if !seen[provider] {
-			report.Detected = append(report.Detected, provider)
-			seen[provider] = true
+		continueToken = list.GetContinue()
+		if continueToken == "" {
+			break
 		}
-		report.Nodes = append(report.Nodes, NodeContext{Name: item.GetName(), ProviderID: providerID, Provider: provider, Region: region, InstanceType: instanceType, Architecture: labels["kubernetes.io/arch"]})
+		if len(report.Nodes) >= maxTotalNodes {
+			report.Partial = true
+			break
+		}
 	}
 	sort.Strings(report.Detected)
 	sort.Slice(report.Nodes, func(i, j int) bool { return report.Nodes[i].Name < report.Nodes[j].Name })

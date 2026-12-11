@@ -2,8 +2,10 @@ package cloudcontext
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"k8s.io/client-go/dynamic"
@@ -126,6 +128,56 @@ func TestDetectAlwaysDisclaimsNoCloudAPICall(t *testing.T) {
 	}
 	if report.Disclaimer == "" {
 		t.Fatal("expected a non-empty disclaimer on every report")
+	}
+}
+
+// TestDetectPaginatesPastASinglePage reproduces a real gap: Detect used
+// to make exactly one List call bounded by Limit, and simply NOTED a
+// leftover Continue token as Partial without ever fetching the rest --
+// so a cluster (or, here, a local simulation) with more Nodes than one
+// page silently lost every Node past the first. 450 synthetic Nodes
+// (more than two full pageSize=200 pages) are served across three real
+// paginated requests, entirely locally -- no cloud API involved.
+func TestDetectPaginatesPastASinglePage(t *testing.T) {
+	const total = 450
+	requests := 0
+	client := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		limit := 200
+		if l := r.URL.Query().Get("limit"); l != "" {
+			fmt.Sscanf(l, "%d", &limit)
+		}
+		offset := 0
+		if c := r.URL.Query().Get("continue"); c != "" {
+			fmt.Sscanf(c, "offset-%d", &offset)
+		}
+		end := offset + limit
+		if end > total {
+			end = total
+		}
+		var items []string
+		for i := offset; i < end; i++ {
+			items = append(items, node(fmt.Sprintf("n%04d", i), "kind://docker/cluster/node", ""))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		metadata := ""
+		if end < total {
+			metadata = fmt.Sprintf(`,"metadata":{"continue":"offset-%d"}`, end)
+		}
+		fmt.Fprintf(w, `{"apiVersion":"v1","kind":"NodeList","items":[%s]%s}`, strings.Join(items, ","), metadata)
+	})
+	report, err := Detect(context.Background(), client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Nodes) != total {
+		t.Fatalf("expected all %d Nodes across every page, got %d", total, len(report.Nodes))
+	}
+	if report.Partial {
+		t.Fatalf("expected a fully-paginated walk under maxTotalNodes to NOT be marked partial, got %+v", report)
+	}
+	if requests < 3 {
+		t.Fatalf("expected at least 3 real paginated requests for %d Nodes at pageSize=200, got %d", total, requests)
 	}
 }
 
