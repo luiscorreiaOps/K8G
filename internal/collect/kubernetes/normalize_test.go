@@ -159,6 +159,47 @@ func TestNormalizeDoesNotFlagOrdinaryDeploymentTemplate(t *testing.T) {
 	}
 }
 
+func TestNormalizeVulnerabilityReportAttributesToItsOwnTargetViaLabels(t *testing.T) {
+	report := unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "aquasecurity.github.io/v1alpha1", "kind": "VulnerabilityReport",
+		"metadata": map[string]any{
+			"name": "replicaset-checkout-abc123-app", "namespace": "demo",
+			"labels": map[string]any{
+				"trivy-operator.resource.kind":      "Deployment",
+				"trivy-operator.resource.name":      "checkout",
+				"trivy-operator.resource.namespace": "demo",
+				"trivy-operator.container.name":     "app",
+			},
+		},
+		"report": map[string]any{
+			"summary": map[string]any{"criticalCount": int64(2), "highCount": int64(5), "mediumCount": int64(10), "lowCount": int64(20)},
+		},
+	}}
+	o := Normalize(report, "cluster-hash")
+	vs := o.VulnerabilitySummary
+	if vs == nil {
+		t.Fatal("expected a VulnerabilitySummary to be set")
+	}
+	if vs.Resource.Kind != "Deployment" || vs.Resource.Name != "checkout" || vs.Resource.Namespace != "demo" || vs.Resource.Cluster != "cluster-hash" {
+		t.Fatalf("unexpected target resource: %+v", vs.Resource)
+	}
+	if vs.Container != "app" || vs.CriticalCount != 2 || vs.HighCount != 5 || vs.MediumCount != 10 || vs.LowCount != 20 {
+		t.Fatalf("unexpected summary: %+v", vs)
+	}
+}
+
+func TestNormalizeVulnerabilityReportWithoutTargetLabelsIsNotAttributed(t *testing.T) {
+	report := unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "aquasecurity.github.io/v1alpha1", "kind": "VulnerabilityReport",
+		"metadata": map[string]any{"name": "orphan-report", "namespace": "demo"},
+		"report":   map[string]any{"summary": map[string]any{"criticalCount": int64(1)}},
+	}}
+	o := Normalize(report, "cluster-hash")
+	if o.VulnerabilitySummary != nil {
+		t.Fatalf("expected no attribution without trivy-operator.resource.* labels, got %+v", o.VulnerabilitySummary)
+	}
+}
+
 func TestNormalizePolicyReportFansOutResultsToTheirOwnTargetResources(t *testing.T) {
 	report := unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "wgpolicyk8s.io/v1alpha2", "kind": "PolicyReport",

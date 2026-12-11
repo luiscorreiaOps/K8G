@@ -285,6 +285,25 @@ func Analyze(b domain.Bundle) domain.Report {
 					Completeness: r.Status, CorrelationQueries: correlationQueriesFor(pr.Resource),
 				})
 			}
+		case "VulnerabilityReport":
+			if vs := o.VulnerabilitySummary; vs != nil && (vs.CriticalCount > 0 || vs.HighCount > 0) {
+				severity := "warning"
+				if vs.CriticalCount > 0 {
+					severity = "critical"
+				}
+				container := vs.Container
+				if container == "" {
+					container = "its container"
+				}
+				explanation := fmt.Sprintf("Trivy Operator reports %d critical and %d high severity vulnerabilities for %s's image (%s), per a VulnerabilityReport scan.", vs.CriticalCount, vs.HighCount, vs.Resource.Name, container)
+				id := domain.Hash([]string{"image.vulnerable", vs.Resource.Key(), explanation})
+				r.Findings = append(r.Findings, domain.Finding{
+					ID: id, Analyzer: "image.vulnerable", AnalyzerVersion: "1", Severity: severity,
+					Resource: vs.Resource, EvidenceRefs: []string{e.ID}, Confidence: "high",
+					Explanation: explanation, NextSteps: []string{"Review the full VulnerabilityReport (CVE list, fixed versions) before acting; a vulnerability count alone is not proof of active exploitation, and this project never collects the per-CVE free-text detail."},
+					Completeness: r.Status, CorrelationQueries: correlationQueriesFor(vs.Resource),
+				})
+			}
 		case "Ingress":
 			if len(o.IngressAddresses) == 0 {
 				add("ingress.no-address", "warning", "Ingress has no load balancer address assigned in status.loadBalancer.ingress. It is not currently reachable through any ingress controller address. Cause is unresolved (controller absent, still provisioning, or a different exposure mechanism).", "Verify an ingress controller is installed and watching this IngressClass.", e)

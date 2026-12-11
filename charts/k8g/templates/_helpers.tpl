@@ -173,6 +173,9 @@ spec:
         {{- if .Values.policyReports.enabled }}
         - --include-policy-reports
         {{- end }}
+        {{- if .Values.trivyReports.enabled }}
+        - --include-trivy-reports
+        {{- end }}
         - --require-complete
       securityContext:
         allowPrivilegeEscalation: false

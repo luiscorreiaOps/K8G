@@ -236,6 +236,32 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 				o.PolicyResults = append(o.PolicyResults, domain.PolicyResult{Resource: target, Policy: policy, Rule: rule, Result: status, Category: category, Severity: severity})
 			}
 		}
+	case "VulnerabilityReport":
+		// Trivy Operator's reports-controller labels every
+		// VulnerabilityReport with the real workload it scanned --
+		// trivy-operator.resource.kind/name/namespace (no UID; a
+		// weaker identity than PolicyResult's Kyverno-sourced targets
+		// get). Missing kind/name means this report cannot be
+		// attributed anywhere, same "never invented against the
+		// report object itself" rule PolicyReport's own report-scope
+		// fallback follows.
+		labels := u.GetLabels()
+		targetKind := labels["trivy-operator.resource.kind"]
+		targetName := labels["trivy-operator.resource.name"]
+		targetNamespace := labels["trivy-operator.resource.namespace"]
+		if targetNamespace == "" {
+			targetNamespace = r.Namespace
+		}
+		if targetKind != "" && targetName != "" {
+			o.VulnerabilitySummary = &domain.VulnerabilitySummary{
+				Resource:      domain.ResourceRef{Cluster: cluster, Kind: targetKind, Namespace: targetNamespace, Name: targetName},
+				Container:     labels["trivy-operator.container.name"],
+				CriticalCount: int(integer(m, "report", "summary", "criticalCount")),
+				HighCount:     int(integer(m, "report", "summary", "highCount")),
+				MediumCount:   int(integer(m, "report", "summary", "mediumCount")),
+				LowCount:      int(integer(m, "report", "summary", "lowCount")),
+			}
+		}
 	case "Ingress":
 		for _, v := range objects(m, "status", "loadBalancer", "ingress") {
 			lb := asMap(v)

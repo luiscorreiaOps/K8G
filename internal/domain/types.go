@@ -187,6 +187,16 @@ type Observation struct {
 	// all, the same minimization discipline already applied to Event
 	// messages (see EventCategory).
 	PolicyResults []PolicyResult `json:"policyResults,omitempty"`
+	// VulnerabilitySummary is set only for a Trivy Operator
+	// VulnerabilityReport (aquasecurity.github.io/v1alpha1) that could be
+	// attributed to a real target resource via its own well-known
+	// trivy-operator.resource.* labels -- never set for any other Kind.
+	// Only the report's own structured summary COUNTS are kept, the same
+	// minimization discipline PolicyResult already applies: the full
+	// per-CVE vulnerabilities[] list (free-text titles/descriptions, and
+	// potentially hundreds of entries per image) is never collected at
+	// all.
+	VulnerabilitySummary *VulnerabilitySummary `json:"vulnerabilitySummary,omitempty"`
 }
 
 // PolicyResult is one PolicyReport result entry, scoped to the one target
@@ -200,6 +210,20 @@ type PolicyResult struct {
 	Result   string `json:"result"`
 	Category string `json:"category,omitempty"`
 	Severity string `json:"severity,omitempty"`
+}
+
+// VulnerabilitySummary is one Trivy Operator VulnerabilityReport's own
+// structured severity counts, attributed to the real workload resource
+// it scanned (via that report's own trivy-operator.resource.* labels --
+// which carry no UID, a weaker identity than PolicyResult's own target
+// refs get from Kyverno's result.resources[].uid).
+type VulnerabilitySummary struct {
+	Resource      ResourceRef `json:"resource"`
+	Container     string      `json:"container,omitempty"`
+	CriticalCount int         `json:"criticalCount"`
+	HighCount     int         `json:"highCount"`
+	MediumCount   int         `json:"mediumCount"`
+	LowCount      int         `json:"lowCount"`
 }
 type Evidence struct {
 	SchemaVersion string      `json:"schemaVersion"`

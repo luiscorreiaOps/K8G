@@ -803,3 +803,62 @@ func TestPolicyReportResultsBecomeFindingsOnTheirOwnTargetResource(t *testing.T)
 		t.Fatal("expected correlation queries scoped to the violating Deployment")
 	}
 }
+
+func TestVulnerabilityReportBecomesFindingOnItsOwnTargetResource(t *testing.T) {
+	reportRef := domain.ResourceRef{Cluster: "c", APIVersion: "aquasecurity.github.io/v1alpha1", Kind: "VulnerabilityReport", Namespace: "demo", Name: "replicaset-checkout-app", UID: "report-uid"}
+	target := domain.ResourceRef{Cluster: "c", Kind: "Deployment", Namespace: "demo", Name: "checkout"}
+	b := domain.Bundle{
+		Cluster: "c", Namespace: "demo", CollectedAt: time.Now().UTC(),
+		Evidence: []domain.Evidence{{
+			ID: "trivy-evidence",
+			Observation: domain.Observation{
+				Ref:                  reportRef,
+				VulnerabilitySummary: &domain.VulnerabilitySummary{Resource: target, Container: "app", CriticalCount: 2, HighCount: 5, MediumCount: 10, LowCount: 20},
+			},
+		}},
+	}
+	r := Analyze(b)
+	var found []domain.Finding
+	for _, f := range r.Findings {
+		if f.Analyzer == "image.vulnerable" {
+			found = append(found, f)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("expected exactly 1 image.vulnerable finding, got %d: %+v", len(found), r.Findings)
+	}
+	f := found[0]
+	if f.Resource.Key() != target.Key() {
+		t.Fatalf("expected the finding scoped to the scanned Deployment, not the VulnerabilityReport object: %+v", f.Resource)
+	}
+	if f.Severity != "critical" {
+		t.Fatalf("expected a non-zero criticalCount to be severity critical, got %+v", f)
+	}
+	if f.EvidenceRefs[0] != "trivy-evidence" {
+		t.Fatalf("expected the finding to cite the real VulnerabilityReport evidence it came from: %+v", f.EvidenceRefs)
+	}
+	if len(f.CorrelationQueries) == 0 {
+		t.Fatal("expected correlation queries scoped to the scanned Deployment")
+	}
+}
+
+func TestVulnerabilityReportWithOnlyLowSeverityDoesNotBecomeAFinding(t *testing.T) {
+	reportRef := domain.ResourceRef{Cluster: "c", APIVersion: "aquasecurity.github.io/v1alpha1", Kind: "VulnerabilityReport", Namespace: "demo", Name: "replicaset-checkout-app", UID: "report-uid"}
+	target := domain.ResourceRef{Cluster: "c", Kind: "Deployment", Namespace: "demo", Name: "checkout"}
+	b := domain.Bundle{
+		Cluster: "c", Namespace: "demo", CollectedAt: time.Now().UTC(),
+		Evidence: []domain.Evidence{{
+			ID: "trivy-evidence",
+			Observation: domain.Observation{
+				Ref:                  reportRef,
+				VulnerabilitySummary: &domain.VulnerabilitySummary{Resource: target, MediumCount: 10, LowCount: 20},
+			},
+		}},
+	}
+	r := Analyze(b)
+	for _, f := range r.Findings {
+		if f.Analyzer == "image.vulnerable" {
+			t.Fatalf("expected no finding when only medium/low vulnerabilities are present, got %+v", f)
+		}
+	}
+}

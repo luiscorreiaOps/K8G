@@ -56,6 +56,16 @@ var CertManagerCertificates = schema.GroupVersionResource{Group: "cert-manager.i
 // Report.Status "partial" on every cluster without a policy engine.
 var PolicyReportsGVR = schema.GroupVersionResource{Group: "wgpolicyk8s.io", Version: "v1alpha2", Resource: "policyreports"}
 
+// TrivyVulnerabilityReportsGVR is Trivy Operator's own namespaced
+// VulnerabilityReport custom resource (aquasecurity.github.io/v1alpha1),
+// which carries one report per scanned container image, attributed to
+// its real target workload via that report's own well-known
+// trivy-operator.resource.* labels -- see Normalize's
+// "VulnerabilityReport" case. Same opt-in reasoning as
+// CertManagerCertificates/PolicyReportsGVR: a third-party CRD that may
+// not be installed at all.
+var TrivyVulnerabilityReportsGVR = schema.GroupVersionResource{Group: "aquasecurity.github.io", Version: "v1alpha1", Resource: "vulnerabilityreports"}
+
 // ClusterScopedResources are collected once per Collect call regardless of
 // --namespace/--all-namespaces (a Node does not belong to any namespace, so
 // "scanning namespace demo" scoping it out would make no sense -- node
@@ -113,6 +123,9 @@ func Collect(ctx context.Context, client dynamic.Interface, cfg *rest.Config, cl
 	}
 	if o.PolicyReports {
 		namespacedResources = append(append([]schema.GroupVersionResource{}, namespacedResources...), PolicyReportsGVR)
+	}
+	if o.TrivyReports {
+		namespacedResources = append(append([]schema.GroupVersionResource{}, namespacedResources...), TrivyVulnerabilityReportsGVR)
 	}
 	for _, gvr := range namespacedResources {
 		c := domain.Coverage{Resource: gvr.String(), Namespace: scope, Status: "complete"}
@@ -326,6 +339,9 @@ func Complete(b domain.Bundle, resource string) bool {
 			return c.Status == "complete"
 		}
 		if PolicyReportsGVR.Resource == resource && c.Resource == PolicyReportsGVR.String() {
+			return c.Status == "complete"
+		}
+		if TrivyVulnerabilityReportsGVR.Resource == resource && c.Resource == TrivyVulnerabilityReportsGVR.String() {
 			return c.Status == "complete"
 		}
 	}

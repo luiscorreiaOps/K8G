@@ -149,6 +149,16 @@ policyReports:
   # --include-policy-reports flag are gated together here rather than
   # collected unconditionally.
   enabled: false
+trivyReports:
+  # Opt-in image.vulnerable finding correlation, read from
+  # aquasecurity.github.io/v1alpha1 VulnerabilityReports -- Trivy
+  # Operator's own CRD, attributed to the real scanned workload via that
+  # report's own trivy-operator.resource.* labels. Same reasoning as
+  # certManager/policyReports above: a third-party CRD that may not be
+  # installed at all, so both RBAC and the scan's own
+  # --include-trivy-reports flag are gated together here rather than
+  # collected unconditionally.
+  enabled: false
 guardianWebhook:
   # Opt-in ENFORCEMENT-layer admission webhook (Runtime Guardian).
   # Previously this chart had no Helm-native path for it at

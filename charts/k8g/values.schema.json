@@ -20,6 +20,7 @@
     "nodeInsight",
     "certManager",
     "policyReports",
+    "trivyReports",
     "guardianWebhook",
     "operator"
   ],
@@ -151,6 +152,18 @@
       }
     },
     "policyReports": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "trivyReports": {
       "type": "object",
       "additionalProperties": false,
       "required": [

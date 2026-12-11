@@ -30,6 +30,10 @@ type Options struct {
 	// PolicyReports opts into collecting wgpolicyk8s.io/v1alpha2
 	// PolicyReports (see PolicyReports's own doc comment).
 	PolicyReports bool
+	// TrivyReports opts into collecting Trivy Operator's
+	// aquasecurity.github.io/v1alpha1 VulnerabilityReports (see
+	// TrivyVulnerabilityReportsGVR's own doc comment).
+	TrivyReports bool
 }
 type getOnly struct{ next http.RoundTripper }
 
