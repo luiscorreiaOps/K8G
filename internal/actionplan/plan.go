@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	collector "github.com/luiscorreiaOps/K8G/internal/collect/kubernetes"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	apiresource "k8s.io/apimachinery/pkg/api/resource"
@@ -177,12 +178,38 @@ func validateSource(b domain.Bundle, now time.Time) error {
 		return errors.New("source snapshot is future-dated or older than five minutes")
 	}
 	for _, c := range b.Coverage {
+		if clusterScopedCoverage[c.Resource] {
+			// collector.ClusterScopedResources (Node) is collected
+			// regardless of whether the caller's RBAC actually grants it,
+			// and the chart's own default Role deliberately does not
+			// (see collector.go's own comment: an under-permissioned
+			// Node collection "degrades to partial coverage, never a
+			// hard error"). A Deployment/StatefulSet/Pod scale, restart
+			// or probe/memory draft reads none of that evidence, so
+			// treating it as a reason to refuse every draft plan from
+			// any standard installation would make this safety check
+			// strictly worse than useless -- it would never actually
+			// pass against real, complete evidence about the target
+			// itself.
+			continue
+		}
 		if c.Status != "complete" {
 			return errors.New("plan requires complete available collection coverage")
 		}
 	}
 	return nil
 }
+
+// clusterScopedCoverage is collector.ClusterScopedResources's own GVR
+// strings, precomputed once so validateSource can recognize them by the
+// exact same Coverage.Resource string Collect itself records.
+var clusterScopedCoverage = func() map[string]bool {
+	m := make(map[string]bool, len(collector.ClusterScopedResources))
+	for _, gvr := range collector.ClusterScopedResources {
+		m[gvr.String()] = true
+	}
+	return m
+}()
 func findTarget(b domain.Bundle, kind, name string) (domain.Evidence, error) {
 	var found *domain.Evidence
 	for i := range b.Evidence {

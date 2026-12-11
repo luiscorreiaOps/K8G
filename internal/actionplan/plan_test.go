@@ -396,6 +396,24 @@ func TestResignedUnsafeRestartPlansStillDenied(t *testing.T) {
 	}
 }
 
+// TestClusterScopedCoverageGapDoesNotBlockADraft reproduces a real,
+// confirmed-live bug: the chart's own default Role never grants read
+// access to Node (nodeInsight is opt-in, see collector.go), so a Deployment
+// scale plan drafted through any standard installation's own
+// ServiceAccount -- A2A, MCP, API mode, the operator -- always had a
+// "nodes" Coverage entry sitting at "partial" even though every piece of
+// evidence this draft actually depends on (the Deployment itself) was
+// collected completely. Before the cluster-scoped exemption in
+// validateSource, that alone made Build reject every draft from a
+// standard deployment, unconditionally.
+func TestClusterScopedCoverageGapDoesNotBlockADraft(t *testing.T) {
+	b, now := fixture(t)
+	b.Coverage = append(b.Coverage, domain.Coverage{Resource: "/v1, Resource=nodes", Namespace: b.Namespace, Status: "partial", Reason: "access-denied"})
+	if _, err := Build(b, "Deployment", "checkout", 3, now); err != nil {
+		t.Fatalf("expected a partial, opt-in cluster-scoped coverage gap not to block an otherwise-complete draft, got %v", err)
+	}
+}
+
 func TestInvalidSourceAndFreshness(t *testing.T) {
 	for _, mode := range []string{"partial", "stale", "future", "missing", "wildcard", "replicas", "uid", "rv"} {
 		t.Run(mode, func(t *testing.T) {

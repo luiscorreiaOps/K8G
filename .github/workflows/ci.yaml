@@ -71,6 +71,18 @@ jobs:
           KIND: ${{ github.workspace }}/kind
           HELM: ${{ github.workspace }}/linux-amd64/helm
         run: python3 scripts/local-api-e2e.py
+      - name: Real Helm A2A mode deployment
+        env:
+          KUBECONFIG: ${{ github.workspace }}/.cache/lab/kubeconfig
+          KIND: ${{ github.workspace }}/kind
+          HELM: ${{ github.workspace }}/linux-amd64/helm
+        run: python3 scripts/a2a-e2e.py
+      - name: Real Helm guardianWebhook mode deployment
+        env:
+          KUBECONFIG: ${{ github.workspace }}/.cache/lab/kubeconfig
+          KIND: ${{ github.workspace }}/kind
+          HELM: ${{ github.workspace }}/linux-amd64/helm
+        run: python3 scripts/guardian-webhook-e2e.py
       - name: Validate live report, comparison and watch contracts
         run: |
           python3 -m pip install -r scripts/requirements-validation.txt
