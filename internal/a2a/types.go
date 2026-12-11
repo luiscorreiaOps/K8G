@@ -135,6 +135,18 @@ type Task struct {
 	Status    TaskStatus `json:"status"`
 	Artifacts []Artifact `json:"artifacts,omitempty"`
 	History   []Message  `json:"history,omitempty"`
+	// Owner is the authenticated identity (see Handler.authenticate) that
+	// created this task via SendMessage -- "" for the shared static
+	// Token credential, since that credential has exactly one trust
+	// domain by definition, or whatever string a configured
+	// TokenReviewer returned otherwise. Never serialized: it is this
+	// server's own access-control bookkeeping, not part of the A2A wire
+	// format. GetTask/CancelTask only ever return a task to the same
+	// identity that created it (see server.go's ownerMatches) -- without
+	// this, any authenticated caller could read or cancel any OTHER
+	// caller's task just by knowing its ID, including one created by a
+	// different ServiceAccount/OIDC subject sharing this same server.
+	Owner string `json:"-"`
 }
 
 type SendMessageRequest struct {

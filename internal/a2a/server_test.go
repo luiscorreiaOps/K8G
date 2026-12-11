@@ -201,6 +201,95 @@ func TestSendMessageScanReturnsRealFindings(t *testing.T) {
 	}
 }
 
+// callAs sends an authenticated RPC using tok as the literal bearer value
+// (unlike call, which always uses the shared static testToken), so tests
+// can exercise two DISTINCT TokenReviewer-verified identities against the
+// same Handler/taskStore.
+func callAs(t *testing.T, h *Handler, tok, method string, params any) rpcMsg {
+	t.Helper()
+	raw, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/a2a", bytes.NewReader(raw))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	var m rpcMsg
+	if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil {
+		t.Fatalf("invalid JSON-RPC response body %q: %v", rec.Body.String(), err)
+	}
+	return m
+}
+
+// TestTaskOwnershipIsolatesDistinctTokenReviewerIdentities reproduces a
+// real gap: GetTask/CancelTask never checked WHO was asking, only that
+// SOME valid credential was presented -- so any authenticated caller
+// could read or cancel any other caller's task, including one created by
+// a completely different ServiceAccount/OIDC subject sharing this same
+// server. Two distinct TokenReviewer-verified identities must not be
+// able to see each other's tasks, while each can still see its own.
+func TestTaskOwnershipIsolatesDistinctTokenReviewerIdentities(t *testing.T) {
+	h, err := New(Options{
+		Token: testToken(), Timeout: 5 * time.Second, Version: "test", PublicURL: "http://127.0.0.1:0/a2a",
+		Collect: func(context.Context) (domain.Bundle, error) { return freshBundle(t), nil },
+		TokenReviewer: func(ctx context.Context, tok string) (string, error) {
+			switch tok {
+			case "tenant-a-token":
+				return "system:serviceaccount:demo:tenant-a", nil
+			case "tenant-b-token":
+				return "system:serviceaccount:demo:tenant-b", nil
+			}
+			return "", errors.New("not authenticated")
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sendResp := callAs(t, h, "tenant-a-token", "SendMessage", sendMessageParams("scan", map[string]any{}))
+	if sendResp.Error != nil {
+		t.Fatalf("expected tenant-a's SendMessage to succeed, got %+v", sendResp.Error)
+	}
+	var result SendMessageResult
+	if err := json.Unmarshal(sendResp.Result, &result); err != nil {
+		t.Fatal(err)
+	}
+	taskID := result.Task.ID
+
+	// The owner itself can retrieve and (fail to usefully, but
+	// legitimately) cancel its own already-terminal task.
+	ownGet := callAs(t, h, "tenant-a-token", "GetTask", GetTaskRequest{ID: taskID})
+	if ownGet.Error != nil {
+		t.Fatalf("expected tenant-a to retrieve its own task, got %+v", ownGet.Error)
+	}
+	ownCancel := callAs(t, h, "tenant-a-token", "CancelTask", CancelTaskRequest{ID: taskID})
+	if ownCancel.Error == nil || ownCancel.Error.Code != errTaskNotCancelable {
+		t.Fatalf("expected tenant-a's own cancel to reach the terminal-task check, got %+v", ownCancel.Error)
+	}
+
+	// A DIFFERENT identity must see neither: both must look exactly like
+	// the task never existed, never a distinct "forbidden" response that
+	// would itself confirm the ID belongs to someone else.
+	otherGet := callAs(t, h, "tenant-b-token", "GetTask", GetTaskRequest{ID: taskID})
+	if otherGet.Error == nil || otherGet.Error.Code != errTaskNotFound {
+		t.Fatalf("expected tenant-b to get TaskNotFound for tenant-a's task, got %+v", otherGet.Error)
+	}
+	otherCancel := callAs(t, h, "tenant-b-token", "CancelTask", CancelTaskRequest{ID: taskID})
+	if otherCancel.Error == nil || otherCancel.Error.Code != errTaskNotFound {
+		t.Fatalf("expected tenant-b to get TaskNotFound canceling tenant-a's task, got %+v", otherCancel.Error)
+	}
+
+	// The shared static Token credential is its own single trust domain,
+	// distinct from either TokenReviewer identity -- it must not see
+	// tenant-a's task either.
+	staticGet := call(t, h, true, "GetTask", GetTaskRequest{ID: taskID})
+	if staticGet.Error == nil || staticGet.Error.Code != errTaskNotFound {
+		t.Fatalf("expected the static-token identity to get TaskNotFound for a TokenReviewer identity's task, got %+v", staticGet.Error)
+	}
+}
+
 func TestSendMessageInvestigateAdaptiveModeAddsBlastRadius(t *testing.T) {
 	h := testHandler(t)
 	resp := call(t, h, true, "SendMessage", sendMessageParams("investigate", map[string]any{"target": "deployment/checkout", "maxSteps": 2, "adaptive": true}))

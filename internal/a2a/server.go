@@ -140,24 +140,44 @@ func New(o Options) (*Handler, error) {
 	return h, nil
 }
 
-func (h *Handler) authenticate(r *http.Request) bool {
+// authenticate returns the caller's identity alongside whether it is
+// accepted at all. The shared static Token has exactly one trust domain
+// by construction (anyone holding it is, by definition, the same single
+// caller this project's single-shared-secret deployments have always
+// assumed), so it maps to the "" sentinel identity; a TokenReviewer-
+// verified credential maps to whatever distinct identity string it
+// returns, letting callers who share one server but hold different
+// credentials be told apart for task ownership (see ownerMatches).
+func (h *Handler) authenticate(r *http.Request) (identity string, ok bool) {
 	expected := "Bearer " + h.options.Token
 	if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte(expected)) == 1 {
-		return true
+		return "", true
 	}
 	if h.options.TokenReviewer == nil {
-		return false
+		return "", false
 	}
 	const prefix = "Bearer "
 	header := r.Header.Get("Authorization")
 	if len(header) <= len(prefix) || header[:len(prefix)] != prefix {
-		return false
+		return "", false
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	_, err := h.options.TokenReviewer(ctx, header[len(prefix):])
-	return err == nil
+	reviewed, err := h.options.TokenReviewer(ctx, header[len(prefix):])
+	if err != nil {
+		return "", false
+	}
+	return reviewed, true
 }
+
+// ownerMatches is the single access-control check GetTask/CancelTask both
+// apply before returning anything about a stored Task: the identity that
+// made THIS request must be the same one that created it via SendMessage.
+// A mismatch is treated identically to the task never having existed
+// (errTaskNotFound), never a distinct "forbidden" response, so a caller
+// probing another tenant's task IDs cannot even learn whether a given ID
+// is valid for someone else.
+func ownerMatches(task Task, identity string) bool { return task.Owner == identity }
 
 // skillRequest is this server's contract for a Message's one meaningful
 // Part: a structured "data" Part shaped exactly like an MCP tools/call
@@ -184,7 +204,7 @@ func extractSkillRequest(m Message) (skillRequest, error) {
 	return skillRequest{}, errors.New("message must contain exactly one data Part naming a skill")
 }
 
-func (h *Handler) sendMessage(ctx context.Context, req SendMessageRequest) (Task, *rpcError) {
+func (h *Handler) sendMessage(ctx context.Context, identity string, req SendMessageRequest) (Task, *rpcError) {
 	skillReq, err := extractSkillRequest(req.Message)
 	if err != nil {
 		return Task{}, &rpcError{Code: errInvalidParams, Message: err.Error()}
@@ -193,7 +213,7 @@ func (h *Handler) sendMessage(ctx context.Context, req SendMessageRequest) (Task
 	defer cancel()
 	result := mcp.CallTool(callCtx, mcp.Options{Version: h.options.Version, Timeout: h.options.Timeout, Collect: h.options.Collect}, skillReq.Skill, skillReq.Arguments)
 	now := time.Now().UTC().Format(time.RFC3339)
-	task := Task{ID: newID(), ContextID: req.Message.ContextID, History: []Message{req.Message}}
+	task := Task{ID: newID(), ContextID: req.Message.ContextID, History: []Message{req.Message}, Owner: identity}
 	if result.IsError {
 		text := "tool call failed"
 		if len(result.Content) > 0 {
@@ -213,7 +233,7 @@ func (h *Handler) sendMessage(ctx context.Context, req SendMessageRequest) (Task
 	return task, nil
 }
 
-func (h *Handler) handle(ctx context.Context, method string, params json.RawMessage) (any, *rpcError) {
+func (h *Handler) handle(ctx context.Context, identity string, method string, params json.RawMessage) (any, *rpcError) {
 	switch method {
 	case "SendMessage":
 		var req SendMessageRequest
@@ -222,7 +242,7 @@ func (h *Handler) handle(ctx context.Context, method string, params json.RawMess
 		if err := d.Decode(&req); err != nil || req.Message.MessageID == "" || len(req.Message.Parts) == 0 {
 			return nil, &rpcError{Code: errInvalidParams, Message: "invalid params"}
 		}
-		task, rpcErr := h.sendMessage(ctx, req)
+		task, rpcErr := h.sendMessage(ctx, identity, req)
 		if rpcErr != nil {
 			return nil, rpcErr
 		}
@@ -233,7 +253,7 @@ func (h *Handler) handle(ctx context.Context, method string, params json.RawMess
 			return nil, &rpcError{Code: errInvalidParams, Message: "invalid params"}
 		}
 		task, ok := h.store.get(req.ID)
-		if !ok {
+		if !ok || !ownerMatches(task, identity) {
 			return nil, &rpcError{Code: errTaskNotFound, Message: "task not found"}
 		}
 		return task, nil
@@ -242,7 +262,8 @@ func (h *Handler) handle(ctx context.Context, method string, params json.RawMess
 		if json.Unmarshal(params, &req) != nil || req.ID == "" {
 			return nil, &rpcError{Code: errInvalidParams, Message: "invalid params"}
 		}
-		if _, ok := h.store.get(req.ID); !ok {
+		task, ok := h.store.get(req.ID)
+		if !ok || !ownerMatches(task, identity) {
 			return nil, &rpcError{Code: errTaskNotFound, Message: "task not found"}
 		}
 		// Every task recorded by this server is already terminal (see the
@@ -271,7 +292,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if !h.authenticate(r) {
+	identity, authed := h.authenticate(r)
+	if !authed {
 		w.Header().Set("WWW-Authenticate", "Bearer")
 		http.Error(w, "authentication required", http.StatusUnauthorized)
 		return
@@ -306,7 +328,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), h.options.Timeout)
 	defer cancel()
-	result, rpcErr := h.handle(ctx, req.Method, req.Params)
+	result, rpcErr := h.handle(ctx, identity, req.Method, req.Params)
 	write(http.StatusOK, rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: result, Error: rpcErr})
 }
 
