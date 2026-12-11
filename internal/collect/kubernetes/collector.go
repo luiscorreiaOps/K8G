@@ -87,17 +87,23 @@ var HTTPRoutesGVR = schema.GroupVersionResource{Group: "gateway.networking.k8s.i
 var GatewayClassesGVR = schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "gatewayclasses"}
 
 // ClusterScopedResources are collected once per Collect call regardless of
-// --namespace/--all-namespaces (a Node does not belong to any namespace, so
-// "scanning namespace demo" scoping it out would make no sense -- node
-// health affects every namespace equally). Unlike Resources, the chart's
-// own RBAC does NOT grant read access to these by default (see
-// charts/k8g/values.yaml's nodeInsight.enabled) since cluster-scoped read
-// is a materially larger permission footprint than this project's
-// otherwise strictly namespace-Role-scoped default; an unprivileged
-// ServiceAccount degrades to the same "access-denied" partial coverage any
-// other under-permissioned resource already produces, never a hard error.
+// --namespace/--all-namespaces (none of these belong to any one namespace,
+// so "scanning namespace demo" scoping them out would make no sense --
+// Node/PV/StorageClass health affects every namespace equally). Unlike
+// Resources, the chart's own RBAC does NOT grant read access to these by
+// default (see charts/k8g/values.yaml's nodeInsight.enabled/
+// storageInsight.enabled) since cluster-scoped read is a materially larger
+// permission footprint than this project's otherwise strictly namespace-
+// Role-scoped default; an unprivileged ServiceAccount degrades to the same
+// "access-denied" partial coverage any other under-permissioned resource
+// already produces, never a hard error. PersistentVolume/StorageClass are
+// core, always-present API schema (same reasoning as Node), unlike the
+// opt-in-to-ATTEMPTING-at-all third-party CRDs above (CertManager/
+// PolicyReports/Trivy/Gateway API): only the RBAC grant is opt-in here.
 var ClusterScopedResources = []schema.GroupVersionResource{
 	{Version: "v1", Resource: "nodes"},
+	{Version: "v1", Resource: "persistentvolumes"},
+	{Group: "storage.k8s.io", Version: "v1", Resource: "storageclasses"},
 }
 
 func ErrorReason(err error) string {

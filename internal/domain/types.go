@@ -126,6 +126,13 @@ type Observation struct {
 	EventTime            string       `json:"eventTime,omitempty"`
 	Regarding            *ResourceRef `json:"regarding,omitempty"`
 	RiskySecurityContext bool         `json:"riskySecurityContext,omitempty"`
+	// StorageClassName is a PersistentVolumeClaim's own spec.storageClassName
+	// (an explicit empty string is distinct from never set: this project's
+	// minimization already drops true-zero-value omitempty fields, so an
+	// explicitly-empty StorageClassName -- "use the cluster default" -- and
+	// "field truly absent" cannot be told apart here; the storage.missing-
+	// storageclass analyzer below only ever acts on a non-empty name).
+	StorageClassName string `json:"storageClassName,omitempty"`
 	// CreatedAt (RFC3339) is metadata.creationTimestamp, collected
 	// generically for every Kind -- used by analyzers that need a
 	// resource's real age (e.g. a failed Job/Pod that has lingered

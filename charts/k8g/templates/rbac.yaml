@@ -97,6 +97,39 @@ roleRef:
   name: {{ printf "%s-%s-node-insight" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
   apiGroup: rbac.authorization.k8s.io
 {{- end }}
+{{- if .Values.storageInsight.enabled }}
+---
+# Opt-in, deliberately separate from the Role above: PersistentVolume and
+# StorageClass are both cluster-scoped, same reasoning as nodeInsight
+# above. Enabling this trades the same fresh-install blast-radius cost
+# for pv.failed/storage.missing-storageclass findings (see
+# internal/analyzers/analyze.go's "PersistentVolume"/
+# "PersistentVolumeClaim" cases).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ printf "%s-%s-storage-insight" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
+rules:
+  - apiGroups: [""]
+    resources: [persistentvolumes]
+    verbs: [get, list]
+  - apiGroups: [storage.k8s.io]
+    resources: [storageclasses]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ printf "%s-%s-storage-insight" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "k8g.name" . }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  kind: ClusterRole
+  name: {{ printf "%s-%s-storage-insight" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
+  apiGroup: rbac.authorization.k8s.io
+{{- end }}
 {{- if .Values.gatewayAPI.enabled }}
 ---
 # Opt-in, deliberately separate from the Role above: GatewayClass

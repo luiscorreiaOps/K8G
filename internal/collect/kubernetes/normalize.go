@@ -314,6 +314,9 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 		o.LastSuccessfulTime = str(m, "status", "lastSuccessfulTime")
 	case "PersistentVolumeClaim":
 		o.Phase = str(m, "status", "phase")
+		o.StorageClassName = str(m, "spec", "storageClassName")
+	case "PersistentVolume":
+		o.Phase = str(m, "status", "phase")
 	case "Event":
 		o.EventReason = str(m, "reason")
 		o.EventCount = integer(m, "count")

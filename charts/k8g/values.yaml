@@ -128,6 +128,14 @@ nodeInsight:
   # When disabled, Node collection is still attempted (same as any other
   # resource) and simply degrades to "access-denied" partial coverage.
   enabled: false
+storageInsight:
+  # Opt-in (PersistentVolume Failed phase, PVC-references-unknown-
+  # StorageClass detection). PersistentVolume/StorageClass are both
+  # cluster-scoped, core API schema -- same reasoning and same always-
+  # attempted-only-RBAC-is-opt-in trade-off as nodeInsight above, not the
+  # "CRD that may not be installed" reasoning certManager/policyReports/
+  # trivyReports/gatewayAPI below have.
+  enabled: false
 certManager:
   # Opt-in cert-manager Certificate expiry detection (cert.expired/
   # cert.expiring-soon), read from status.notAfter -- no Secret access

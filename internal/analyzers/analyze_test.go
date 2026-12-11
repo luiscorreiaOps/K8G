@@ -626,6 +626,74 @@ func TestIngressNoAddressAndMissingBackend(t *testing.T) {
 	})
 }
 
+func pvcEvidence(name, storageClassName, phase string) domain.Evidence {
+	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "v1", Kind: "PersistentVolumeClaim", Namespace: "demo", Name: name, UID: "uid-" + name, ResourceVersion: "1"}
+	return evidence.New(domain.Observation{Ref: ref, Phase: phase, StorageClassName: storageClassName}, time.Now().UTC())
+}
+
+func storageClassEvidence(name string) domain.Evidence {
+	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "storage.k8s.io/v1", Kind: "StorageClass", Name: name, UID: "uid-" + name, ResourceVersion: "1"}
+	return evidence.New(domain.Observation{Ref: ref}, time.Now().UTC())
+}
+
+func TestPVCMissingStorageClass(t *testing.T) {
+	t.Run("missing-when-storageclass-coverage-complete", func(t *testing.T) {
+		b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{pvcEvidence("data", "ghost-class", "Pending")}, Coverage: []domain.Coverage{{Resource: "/v1, Resource=persistentvolumeclaims", Namespace: "demo", Status: "complete"}, {Resource: "storage.k8s.io/v1, Resource=storageclasses", Namespace: "demo", Status: "complete"}}}
+		r := Analyze(b)
+		found := false
+		for _, f := range r.Findings {
+			if f.Analyzer == "storage.missing-storageclass" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("expected storage.missing-storageclass, got %+v", r.Findings)
+		}
+	})
+	t.Run("existing-storageclass-no-finding", func(t *testing.T) {
+		b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{pvcEvidence("data", "real-class", "Bound"), storageClassEvidence("real-class")}, Coverage: []domain.Coverage{{Resource: "/v1, Resource=persistentvolumeclaims", Namespace: "demo", Status: "complete"}, {Resource: "storage.k8s.io/v1, Resource=storageclasses", Namespace: "demo", Status: "complete"}}}
+		r := Analyze(b)
+		for _, f := range r.Findings {
+			if f.Analyzer == "storage.missing-storageclass" {
+				t.Fatalf("unexpected finding for an existing StorageClass: %+v", f)
+			}
+		}
+	})
+	t.Run("not-flagged-when-storageclass-coverage-incomplete", func(t *testing.T) {
+		b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{pvcEvidence("data", "ghost-class", "Pending")}, Coverage: []domain.Coverage{{Resource: "/v1, Resource=persistentvolumeclaims", Namespace: "demo", Status: "complete"}, {Resource: "storage.k8s.io/v1, Resource=storageclasses", Namespace: "demo", Status: "partial", Reason: "access-denied"}}}
+		r := Analyze(b)
+		for _, f := range r.Findings {
+			if f.Analyzer == "storage.missing-storageclass" {
+				t.Fatalf("must not infer a missing StorageClass from incomplete coverage: %+v", f)
+			}
+		}
+	})
+	t.Run("no-finding-without-a-storageclass-name", func(t *testing.T) {
+		b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{pvcEvidence("data", "", "Bound")}, Coverage: []domain.Coverage{{Resource: "/v1, Resource=persistentvolumeclaims", Namespace: "demo", Status: "complete"}, {Resource: "storage.k8s.io/v1, Resource=storageclasses", Namespace: "demo", Status: "complete"}}}
+		r := Analyze(b)
+		for _, f := range r.Findings {
+			if f.Analyzer == "storage.missing-storageclass" {
+				t.Fatalf("unexpected finding with no StorageClassName at all (cluster default): %+v", f)
+			}
+		}
+	})
+}
+
+func TestPersistentVolumeFailed(t *testing.T) {
+	ref := domain.ResourceRef{Cluster: "fixture-cluster", Kind: "PersistentVolume", Name: "pv-1", UID: "pv-1"}
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{evidence.New(domain.Observation{Ref: ref, Phase: "Failed"}, time.Now().UTC())}, Coverage: []domain.Coverage{{Resource: "/v1, Resource=persistentvolumes", Status: "complete"}}}
+	r := Analyze(b)
+	found := false
+	for _, f := range r.Findings {
+		if f.Analyzer == "pv.failed" && f.Severity == "critical" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected pv.failed (critical), got %+v", r.Findings)
+	}
+}
+
 func TestPartialCoverageDoesNotInventMissingEndpoints(t *testing.T) {
 	b := fixture(t)
 	for i := range b.Coverage {

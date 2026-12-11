@@ -18,6 +18,7 @@
     "meshInjection",
     "networkPolicy",
     "nodeInsight",
+    "storageInsight",
     "certManager",
     "policyReports",
     "trivyReports",
@@ -129,6 +130,18 @@
       }
     },
     "nodeInsight": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "storageInsight": {
       "type": "object",
       "additionalProperties": false,
       "required": [

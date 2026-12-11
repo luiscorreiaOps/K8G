@@ -109,6 +109,30 @@ func Analyze(b domain.Bundle) domain.Report {
 			if o.Phase == "Pending" {
 				add("storage.pvc-pending", "warning", "PVC is Pending; binding/provisioning cause is unresolved.", "Inspect storage class, provisioner events and consumer scheduling.", e)
 			}
+			// A different, earlier/more-specific signal than
+			// storage.pvc-pending's own "cause is unresolved": the
+			// referenced StorageClass itself was never observed at all,
+			// a common real typo/renamed-class cause -- only asserted
+			// once StorageClass coverage is actually complete, same
+			// "absence means something only once the list itself is
+			// trustworthy" rule Ingress's own missing-backend-service
+			// check already follows.
+			if o.StorageClassName != "" && collector.Complete(b, "storageclasses") {
+				exists := false
+				for _, sv := range b.Evidence {
+					if sv.Observation.Ref.Kind == "StorageClass" && sv.Observation.Ref.Name == o.StorageClassName {
+						exists = true
+						break
+					}
+				}
+				if !exists {
+					add("storage.missing-storageclass", "warning", fmt.Sprintf("PersistentVolumeClaim references StorageClass %q, which was not observed in this cluster.", o.StorageClassName), "Verify the StorageClass name and that it has not been deleted or renamed.", e)
+				}
+			}
+		case "PersistentVolume":
+			if o.Phase == "Failed" {
+				add("pv.failed", "critical", "PersistentVolume is in phase Failed; the volume's own backing storage reported an error (e.g. a failed recycle/delete operation). Cause is unresolved.", "Inspect this PersistentVolume's own status.message/reason and its underlying storage backend/CSI driver.", e)
+			}
 		case "Job":
 			for _, c := range o.Conditions {
 				if c.Type == "Failed" && c.Status == "True" {
