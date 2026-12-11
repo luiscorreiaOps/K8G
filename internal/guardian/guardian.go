@@ -41,6 +41,13 @@ type Signal struct {
 var scalableKinds = map[string]bool{"deployment": true, "statefulset": true}
 var trackedKinds = map[string]bool{"pod": true, "deployment": true, "statefulset": true, "daemonset": true, "service": true}
 
+// templatedWorkloadKinds are the controller kinds whose own pod template
+// (collect/kubernetes.Normalize's "spec.template.spec") can itself be
+// edited to request host namespace access, a hostPath volume, privileged
+// mode or a dangerous added capability -- the "workload-template-
+// security-escalated" check below.
+var templatedWorkloadKinds = map[string]bool{"deployment": true, "statefulset": true, "daemonset": true}
+
 // Detect compares two bundles of the same cluster/namespace scope. Both must
 // already be validated evidence (callers already validate before analysis
 // elsewhere in this codebase); Detect does not re-collect or re-authorize
@@ -93,6 +100,31 @@ func Detect(before, after domain.Bundle) ([]Signal, error) {
 			Resource:     &a.Observation.Ref,
 			Explanation:  fmt.Sprintf("newly observed Pod %s requests host namespace access, a hostPath volume, privileged mode or a dangerous added capability -- could be a legitimate system/CNI/monitoring workload or an unauthorized escalation; inspect before treating as either", a.Observation.Ref.Name),
 			EvidenceRefs: []string{a.ID},
+		})
+	}
+	// Unlike privileged-pod-appeared (a genuinely NEW Pod, new UID), this
+	// compares the SAME Deployment/StatefulSet/DaemonSet object (key
+	// includes UID) across both snapshots: its own pod template going
+	// from safe to risky is detected the moment it is edited, not only
+	// once new Pods eventually roll out from it -- which might never
+	// happen at all (0 replicas, a paused or stuck rollout) while the
+	// dangerous template already sits declared and ready to spawn one
+	// the instant it can.
+	for key, a := range afterByKey {
+		if !templatedWorkloadKinds[strings.ToLower(a.Observation.Ref.Kind)] || !a.Observation.RiskySecurityContext {
+			continue
+		}
+		b, existedBefore := beforeByKey[key]
+		if !existedBefore || b.Observation.RiskySecurityContext {
+			continue
+		}
+		signals = append(signals, Signal{
+			ID:           domain.Hash([]string{"guardian", "workload-template-security-escalated", key}),
+			Category:     "workload-template-security-escalated",
+			Status:       "detected",
+			Resource:     &a.Observation.Ref,
+			Explanation:  fmt.Sprintf("%s %s's own pod template now requests host namespace access, a hostPath volume, privileged mode or a dangerous added capability, which it did not at the prior snapshot -- could be a legitimate change or an unauthorized escalation; inspect before treating as either. Detected from the template itself, independent of whether any Pod has rolled out from it yet.", a.Observation.Ref.Kind, a.Observation.Ref.Name),
+			EvidenceRefs: []string{b.ID, a.ID},
 		})
 	}
 	disappeared, trackedBefore := 0, 0

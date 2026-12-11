@@ -42,6 +42,45 @@ func hashedMap(m map[string]string) map[string]string {
 // precondition directly against the same object they patch, the same "test
 // the exact field it is about to change" discipline scale/restart already
 // apply.
+// riskySecurityContext applies the exact same hostNetwork/hostPID/
+// hostIPC/hostPath-volume/privileged/dangerous-added-capability checks a
+// bare Pod's own spec gets, to whatever map sits at podSpecPath --
+// "spec" for a Pod, "spec", "template", "spec" for a Deployment/
+// StatefulSet/DaemonSet's pod template. Without this, editing a
+// controller's OWN pod template to add one of these was invisible to
+// internal/guardian.Detect until a new, actually-risky Pod eventually
+// rolled out (which might never happen at all -- 0 replicas, a paused
+// or stuck rollout -- while the dangerous template already sat
+// declared and ready to spawn one the moment it could).
+func riskySecurityContext(m map[string]any, podSpecPath ...string) bool {
+	hostNS, _, _ := unstructured.NestedBool(m, append(append([]string{}, podSpecPath...), "hostNetwork")...)
+	hostPID, _, _ := unstructured.NestedBool(m, append(append([]string{}, podSpecPath...), "hostPID")...)
+	hostIPC, _, _ := unstructured.NestedBool(m, append(append([]string{}, podSpecPath...), "hostIPC")...)
+	if hostNS || hostPID || hostIPC {
+		return true
+	}
+	for _, v := range objects(m, append(append([]string{}, podSpecPath...), "volumes")...) {
+		if _, ok := asMap(v)["hostPath"]; ok {
+			return true
+		}
+	}
+	for _, field := range []string{"containers", "initContainers"} {
+		for _, v := range objects(m, append(append([]string{}, podSpecPath...), field)...) {
+			c := asMap(v)
+			privileged, _, _ := unstructured.NestedBool(c, "securityContext", "privileged")
+			if privileged {
+				return true
+			}
+			for _, cap := range objects(c, "securityContext", "capabilities", "add") {
+				if s, ok := cap.(string); ok && (s == "ALL" || s == "SYS_ADMIN" || s == "NET_ADMIN") {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 func templateContainers(m map[string]any) []domain.Container {
 	var out []domain.Container
 	for _, v := range objects(m, "spec", "template", "spec", "containers") {
@@ -76,15 +115,7 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 	case "Pod":
 		o.Phase = str(m, "status", "phase")
 		o.Node = str(m, "spec", "nodeName")
-		hostNS, _, _ := unstructured.NestedBool(m, "spec", "hostNetwork")
-		hostPID, _, _ := unstructured.NestedBool(m, "spec", "hostPID")
-		hostIPC, _, _ := unstructured.NestedBool(m, "spec", "hostIPC")
-		o.RiskySecurityContext = hostNS || hostPID || hostIPC
-		for _, v := range objects(m, "spec", "volumes") {
-			if _, ok := asMap(v)["hostPath"]; ok {
-				o.RiskySecurityContext = true
-			}
-		}
+		o.RiskySecurityContext = riskySecurityContext(m, "spec")
 		limits := map[string]string{}
 		type probeSpec struct{ failureThreshold, periodSeconds, initialDelaySeconds int64 }
 		livenessProbes := map[string]probeSpec{}
@@ -96,15 +127,6 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 				if lp, ok := c["livenessProbe"]; ok {
 					p := asMap(lp)
 					livenessProbes[name] = probeSpec{integer(p, "failureThreshold"), integer(p, "periodSeconds"), integer(p, "initialDelaySeconds")}
-				}
-				privileged, _, _ := unstructured.NestedBool(c, "securityContext", "privileged")
-				if privileged {
-					o.RiskySecurityContext = true
-				}
-				for _, cap := range objects(c, "securityContext", "capabilities", "add") {
-					if s, ok := cap.(string); ok && (s == "ALL" || s == "SYS_ADMIN" || s == "NET_ADMIN") {
-						o.RiskySecurityContext = true
-					}
 				}
 			}
 		}
@@ -124,10 +146,12 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 		o.Available = integer(m, "status", "availableReplicas")
 		o.CreatedReplicas = integer(m, "status", "replicas")
 		o.Containers = templateContainers(m)
+		o.RiskySecurityContext = riskySecurityContext(m, "spec", "template", "spec")
 	case "DaemonSet":
 		o.Desired = integer(m, "status", "desiredNumberScheduled")
 		o.Available = integer(m, "status", "numberAvailable")
 		o.Containers = templateContainers(m)
+		o.RiskySecurityContext = riskySecurityContext(m, "spec", "template", "spec")
 	case "Service":
 		sel, _, _ := unstructured.NestedStringMap(m, "spec", "selector")
 		o.Selector = hashedMap(sel)

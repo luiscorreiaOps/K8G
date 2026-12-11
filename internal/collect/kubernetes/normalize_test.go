@@ -16,6 +16,18 @@ func pod(spec map[string]any) unstructured.Unstructured {
 	}}
 }
 
+// deployment builds a minimal Deployment whose pod template's own spec
+// is podSpec -- used to prove riskySecurityContext is also applied at
+// "spec.template.spec", not only a bare Pod's "spec".
+func deployment(podSpec map[string]any) unstructured.Unstructured {
+	return unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "apps/v1", "kind": "Deployment",
+		"metadata": map[string]any{"name": "d", "namespace": "ns"},
+		"spec":     map[string]any{"template": map[string]any{"spec": podSpec}},
+		"status":   map[string]any{},
+	}}
+}
+
 func TestEventCategory(t *testing.T) {
 	cases := []struct{ message, want string }{
 		{"Unauthorized to pull image", "registry-auth"},
@@ -110,6 +122,40 @@ func TestNormalizeDoesNotFlagOrdinaryPod(t *testing.T) {
 	o := Normalize(pod(map[string]any{"containers": []any{map[string]any{"name": "c"}}}), "c1")
 	if o.RiskySecurityContext {
 		t.Fatal("expected an ordinary Pod to not be flagged")
+	}
+}
+
+// TestNormalizeFlagsRiskyDeploymentTemplate reproduces a real gap:
+// riskySecurityContext was only ever applied to a bare Pod's own
+// "spec", never to a Deployment/StatefulSet/DaemonSet's OWN pod
+// template ("spec.template.spec") -- so editing a controller's template
+// to add hostNetwork/privileged/a dangerous capability was invisible
+// until a new, actually-risky Pod eventually rolled out, which might
+// never happen at all (0 replicas, a paused or stuck rollout).
+func TestNormalizeFlagsRiskyDeploymentTemplate(t *testing.T) {
+	cases := []struct {
+		name string
+		spec map[string]any
+	}{
+		{"hostNetwork", map[string]any{"hostNetwork": true}},
+		{"hostPath volume", map[string]any{"volumes": []any{map[string]any{"name": "v", "hostPath": map[string]any{"path": "/"}}}}},
+		{"privileged container", map[string]any{"containers": []any{map[string]any{"name": "c", "securityContext": map[string]any{"privileged": true}}}}},
+		{"dangerous capability", map[string]any{"containers": []any{map[string]any{"name": "c", "securityContext": map[string]any{"capabilities": map[string]any{"add": []any{"SYS_ADMIN"}}}}}}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			o := Normalize(deployment(c.spec), "c1")
+			if !o.RiskySecurityContext {
+				t.Fatalf("expected the Deployment's own template (%s) to set RiskySecurityContext", c.name)
+			}
+		})
+	}
+}
+
+func TestNormalizeDoesNotFlagOrdinaryDeploymentTemplate(t *testing.T) {
+	o := Normalize(deployment(map[string]any{"containers": []any{map[string]any{"name": "c"}}}), "c1")
+	if o.RiskySecurityContext {
+		t.Fatal("expected an ordinary Deployment template to not be flagged")
 	}
 }
 

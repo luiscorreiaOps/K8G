@@ -25,6 +25,12 @@ func riskyPodEvidence(cluster, namespace, name, uid string) domain.Evidence {
 	return domain.Evidence{SchemaVersion: domain.Version, ID: domain.Hash(obs), Source: "kubernetes-api", Collector: "test", ObservedAt: time.Now().UTC(), IngestedAt: time.Now().UTC(), Observation: obs}
 }
 
+func riskyDeploymentEvidence(cluster, namespace, name, uid string) domain.Evidence {
+	ref := domain.ResourceRef{Cluster: cluster, APIVersion: "apps/v1", Kind: "Deployment", Namespace: namespace, Name: name, UID: uid, ResourceVersion: "1"}
+	obs := domain.Observation{Ref: ref, Desired: 1, RiskySecurityContext: true}
+	return domain.Evidence{SchemaVersion: domain.Version, ID: domain.Hash(obs), Source: "kubernetes-api", Collector: "test", ObservedAt: time.Now().UTC(), IngestedAt: time.Now().UTC(), Observation: obs}
+}
+
 func bundle(cluster, namespace string, at time.Time, evidence ...domain.Evidence) domain.Bundle {
 	return domain.Bundle{SchemaVersion: domain.Version, Cluster: cluster, ClusterIdentity: cluster, Namespace: namespace, CollectedAt: at, Evidence: evidence}
 }
@@ -151,6 +157,59 @@ func TestDetectFlagsPrivilegedPodAppeared(t *testing.T) {
 	}
 	if signals[0].Resource == nil || signals[0].Resource.Name != "new-privileged" {
 		t.Fatalf("expected the signal to reference the new Pod, got %+v", signals[0].Resource)
+	}
+}
+
+// TestDetectFlagsWorkloadTemplateSecurityEscalation reproduces a real
+// gap: a Deployment/StatefulSet/DaemonSet's OWN pod template going from
+// safe to risky was invisible to Detect entirely, since
+// privileged-pod-appeared only ever fires for a genuinely NEW Pod (new
+// UID) -- so editing an existing Deployment's template to add
+// hostNetwork/privileged/a dangerous capability went undetected until
+// (if ever) a new Pod actually rolled out from it.
+func TestDetectFlagsWorkloadTemplateSecurityEscalation(t *testing.T) {
+	now := time.Now().UTC()
+	before := bundle("c1", "ns", now, deploymentEvidence("c1", "ns", "app", "uid-a", 1))
+	after := bundle("c1", "ns", now.Add(time.Minute), riskyDeploymentEvidence("c1", "ns", "app", "uid-a"))
+	signals, err := Detect(before, after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(signals) != 1 || signals[0].Category != "workload-template-security-escalated" {
+		t.Fatalf("expected exactly 1 workload-template-security-escalated signal, got %+v", signals)
+	}
+	if signals[0].Resource == nil || signals[0].Resource.Name != "app" {
+		t.Fatalf("expected the signal to reference the Deployment itself, got %+v", signals[0].Resource)
+	}
+}
+
+func TestDetectDoesNotFlagPreexistingRiskyWorkloadTemplate(t *testing.T) {
+	now := time.Now().UTC()
+	before := bundle("c1", "ns", now, riskyDeploymentEvidence("c1", "ns", "app", "uid-a"))
+	after := bundle("c1", "ns", now.Add(time.Minute), riskyDeploymentEvidence("c1", "ns", "app", "uid-a"))
+	signals, err := Detect(before, after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range signals {
+		if s.Category == "workload-template-security-escalated" {
+			t.Fatalf("a Deployment already risky in both snapshots should not re-trigger every sample: %+v", signals)
+		}
+	}
+}
+
+func TestDetectDoesNotFlagAWorkloadWithNoTemplateChange(t *testing.T) {
+	now := time.Now().UTC()
+	before := bundle("c1", "ns", now, deploymentEvidence("c1", "ns", "app", "uid-a", 1))
+	after := bundle("c1", "ns", now.Add(time.Minute), deploymentEvidence("c1", "ns", "app", "uid-a", 1))
+	signals, err := Detect(before, after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range signals {
+		if s.Category == "workload-template-security-escalated" {
+			t.Fatalf("an ordinary, unchanged Deployment should never trigger this signal: %+v", signals)
+		}
 	}
 }
 
