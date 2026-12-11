@@ -1,6 +1,21 @@
 {{- if eq .Values.mode "metrics" }}
 {{- if .Values.schedule }}{{ fail "metrics mode cannot have a scan schedule" }}{{- end }}
 {{- $secret := required "metrics.existingSecret is required in metrics mode" .Values.metrics.existingSecret }}
+{{- $svcName := printf "%s-metrics" (include "k8g.name" .) }}
+{{- if .Values.metrics.tls.enabled }}
+{{- $cert := include "k8g.serviceCert" (dict "root" . "serviceName" $svcName) | fromYaml }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $svcName }}-tls
+type: kubernetes.io/tls
+data:
+  ca.crt: {{ $cert.caCrt }}
+  tls.crt: {{ $cert.tlsCrt }}
+  tls.key: {{ $cert.tlsKey }}
+{{- end }}
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -49,6 +64,10 @@ spec:
             - --timeout={{ .Values.timeout }}
             - --page-size={{ .Values.pageSize }}
             - --max-objects={{ .Values.maxObjects }}
+            {{- if .Values.metrics.tls.enabled }}
+            - --tls-cert-file=/etc/k8g-metrics-tls/tls.crt
+            - --tls-key-file=/etc/k8g-metrics-tls/tls.key
+            {{- end }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -58,13 +77,13 @@ spec:
             {{- toYaml .Values.resources | nindent 12 }}
           readinessProbe:
             exec:
-              command: [/k8g, metrics-health, --token-file=/var/run/k8g-metrics/token.json, "--address=127.0.0.1:{{ .Values.metrics.port }}"]
+              command: [/k8g, metrics-health, --token-file=/var/run/k8g-metrics/token.json, "--address=127.0.0.1:{{ .Values.metrics.port }}"{{ if .Values.metrics.tls.enabled }}, "--tls-trust-file=/etc/k8g-metrics-tls/ca.crt", "--tls-server-name={{ $svcName }}.{{ .Release.Namespace }}.svc"{{ end }}]
             initialDelaySeconds: 2
             periodSeconds: 10
             timeoutSeconds: 3
           livenessProbe:
             exec:
-              command: [/k8g, metrics-health, --token-file=/var/run/k8g-metrics/token.json, "--address=127.0.0.1:{{ .Values.metrics.port }}"]
+              command: [/k8g, metrics-health, --token-file=/var/run/k8g-metrics/token.json, "--address=127.0.0.1:{{ .Values.metrics.port }}"{{ if .Values.metrics.tls.enabled }}, "--tls-trust-file=/etc/k8g-metrics-tls/ca.crt", "--tls-server-name={{ $svcName }}.{{ .Release.Namespace }}.svc"{{ end }}]
             initialDelaySeconds: 15
             periodSeconds: 20
             timeoutSeconds: 3
@@ -72,6 +91,11 @@ spec:
             - name: metrics-token
               mountPath: /var/run/k8g-metrics
               readOnly: true
+            {{- if .Values.metrics.tls.enabled }}
+            - name: metrics-tls
+              mountPath: /etc/k8g-metrics-tls
+              readOnly: true
+            {{- end }}
       volumes:
         - name: metrics-token
           secret:
@@ -80,4 +104,10 @@ spec:
             items:
               - key: token.json
                 path: token.json
+        {{- if .Values.metrics.tls.enabled }}
+        - name: metrics-tls
+          secret:
+            secretName: {{ $svcName }}-tls
+            defaultMode: 288
+        {{- end }}
 {{- end }}

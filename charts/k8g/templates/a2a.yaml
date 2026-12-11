@@ -2,6 +2,21 @@
 {{- if .Values.schedule }}{{ fail "A2A mode cannot have a scan schedule" }}{{- end }}
 {{- $secret := required "a2a.existingSecret is required in a2a mode" .Values.a2a.existingSecret }}
 {{- $publicURL := required "a2a.publicURL is required in a2a mode (the externally reachable /a2a URL advertised in this server's Agent Card)" .Values.a2a.publicURL }}
+{{- $svcName := printf "%s-a2a" (include "k8g.name" .) }}
+{{- if .Values.a2a.tls.enabled }}
+{{- $cert := include "k8g.serviceCert" (dict "root" . "serviceName" $svcName) | fromYaml }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $svcName }}-tls
+type: kubernetes.io/tls
+data:
+  ca.crt: {{ $cert.caCrt }}
+  tls.crt: {{ $cert.tlsCrt }}
+  tls.key: {{ $cert.tlsKey }}
+{{- end }}
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -51,6 +66,10 @@ spec:
             - --timeout={{ .Values.timeout }}
             - --page-size={{ .Values.pageSize }}
             - --max-objects={{ .Values.maxObjects }}
+            {{- if .Values.a2a.tls.enabled }}
+            - --tls-cert-file=/etc/k8g-a2a-tls/tls.crt
+            - --tls-key-file=/etc/k8g-a2a-tls/tls.key
+            {{- end }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -60,13 +79,13 @@ spec:
             {{- toYaml .Values.resources | nindent 12 }}
           readinessProbe:
             exec:
-              command: [/k8g, a2a-health, "--address=127.0.0.1:{{ .Values.a2a.port }}"]
+              command: [/k8g, a2a-health, "--address=127.0.0.1:{{ .Values.a2a.port }}"{{ if .Values.a2a.tls.enabled }}, "--tls-trust-file=/etc/k8g-a2a-tls/ca.crt", "--tls-server-name={{ $svcName }}.{{ .Release.Namespace }}.svc"{{ end }}]
             initialDelaySeconds: 2
             periodSeconds: 10
             timeoutSeconds: 3
           livenessProbe:
             exec:
-              command: [/k8g, a2a-health, "--address=127.0.0.1:{{ .Values.a2a.port }}"]
+              command: [/k8g, a2a-health, "--address=127.0.0.1:{{ .Values.a2a.port }}"{{ if .Values.a2a.tls.enabled }}, "--tls-trust-file=/etc/k8g-a2a-tls/ca.crt", "--tls-server-name={{ $svcName }}.{{ .Release.Namespace }}.svc"{{ end }}]
             initialDelaySeconds: 15
             periodSeconds: 20
             timeoutSeconds: 3
@@ -74,6 +93,11 @@ spec:
             - name: a2a-token
               mountPath: /var/run/k8g-a2a
               readOnly: true
+            {{- if .Values.a2a.tls.enabled }}
+            - name: a2a-tls
+              mountPath: /etc/k8g-a2a-tls
+              readOnly: true
+            {{- end }}
       volumes:
         - name: a2a-token
           secret:
@@ -82,4 +106,10 @@ spec:
             items:
               - key: token.json
                 path: token.json
+        {{- if .Values.a2a.tls.enabled }}
+        - name: a2a-tls
+          secret:
+            secretName: {{ $svcName }}-tls
+            defaultMode: 288
+        {{- end }}
 {{- end }}

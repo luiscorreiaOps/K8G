@@ -12,6 +12,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/k8sauth"
 	"github.com/luiscorreiaOps/K8G/internal/localapi"
 	"github.com/luiscorreiaOps/K8G/internal/oidc"
+	"github.com/luiscorreiaOps/K8G/internal/servetls"
 	"github.com/spf13/cobra"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -32,6 +33,7 @@ func a2aCommands(out, errOut io.Writer, cfg *config.Config, collect func(context
 	token.Flags().StringVar(&tokenPath, "file", "", "New token JSON file (0600), never overwritten")
 	var credential, address, publicURL string
 	var allowNonLoopback, serviceAccountAuth bool
+	var tlsCertFile, tlsKeyFile, tlsClientCAFile string
 	var oidcOpts oidcFlags
 	serve := &cobra.Command{Use: "a2a-serve", Short: "Serve read-only diagnostics (scan, incidents, investigate, plan) over the Agent2Agent (A2A) protocol v1.0 JSON-RPC binding; no execution/approval capability exists", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if credential == "" {
@@ -76,7 +78,8 @@ func a2aCommands(out, errOut io.Writer, cfg *config.Config, collect func(context
 		if err != nil {
 			return fail(2, err.Error())
 		}
-		if err = a2a.Serve(cmd.Context(), address, handler, allowNonLoopback, func(a string) { fmt.Fprintln(errOut, "A2A (Agent2Agent protocol) server listening on", a) }); err != nil {
+		tlsConfig := servetls.Config{CertFile: tlsCertFile, KeyFile: tlsKeyFile, ClientCAFile: tlsClientCAFile}
+		if err = a2a.Serve(cmd.Context(), address, handler, allowNonLoopback, tlsConfig, func(a string) { fmt.Fprintln(errOut, "A2A (Agent2Agent protocol) server listening on", a) }); err != nil {
 			return fail(1, err.Error())
 		}
 		return nil
@@ -88,13 +91,18 @@ func a2aCommands(out, errOut io.Writer, cfg *config.Config, collect func(context
 	serve.Flags().BoolVar(&serviceAccountAuth, "serviceaccount-auth", false, "Also accept any bearer token that is both a real, currently-valid Kubernetes identity (TokenReview) AND independently authorized to read Pods in this process's own namespace (SubjectAccessReview), instead of only this process's static --token-file secret")
 	serve.Flags().StringVar(&oidcOpts.issuerURL, "oidc-issuer-url", "", "Also accept any bearer token that is a valid OIDC identity token from this issuer (enables real OIDC verification alongside --token-file/--serviceaccount-auth)")
 	serve.Flags().StringVar(&oidcOpts.audience, "oidc-audience", "", "Required token audience when --oidc-issuer-url is set")
-	var healthAddress string
+	serve.Flags().StringVar(&tlsCertFile, "tls-cert-file", "", "Terminate TLS directly with this certificate (PEM) instead of plain HTTP -- a third option alongside a mesh sidecar's own mTLS or accepting plaintext; requires --tls-key-file")
+	serve.Flags().StringVar(&tlsKeyFile, "tls-key-file", "", "Private key (PEM) for --tls-cert-file")
+	serve.Flags().StringVar(&tlsClientCAFile, "tls-client-ca-file", "", "Optional: require and verify a client certificate signed by this CA (mutual TLS) -- requires --tls-cert-file/--tls-key-file")
+	var healthAddress, healthTLSTrustFile, healthTLSServerName string
 	health := &cobra.Command{Use: "a2a-health", Short: "Check the A2A server's public Agent Card endpoint is listening and answering", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
-		if err := a2a.Health(cmd.Context(), healthAddress); err != nil {
+		if err := a2a.Health(cmd.Context(), healthAddress, healthTLSTrustFile, healthTLSServerName); err != nil {
 			return fail(3, "A2A health check failed")
 		}
 		return nil
 	}}
 	health.Flags().StringVar(&healthAddress, "address", "127.0.0.1:8097", "Literal loopback A2A address")
+	health.Flags().StringVar(&healthTLSTrustFile, "tls-trust-file", "", "Set alongside --tls-server-name when a2a-serve was given --tls-cert-file: the CA/certificate (PEM) to trust")
+	health.Flags().StringVar(&healthTLSServerName, "tls-server-name", "", "DNS name the server's TLS certificate was issued for (required alongside --tls-trust-file)")
 	return []*cobra.Command{token, serve, health}
 }

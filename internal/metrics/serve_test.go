@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/guardianwebhook"
+	"github.com/luiscorreiaOps/K8G/internal/servetls"
 )
 
 func testToken() string {
@@ -190,20 +192,20 @@ func TestHealthRequiresLoopbackAndAuth(t *testing.T) {
 	defer cancel()
 	readyCh := make(chan string, 1)
 	done := make(chan error, 1)
-	go func() { done <- Serve(ctx, "127.0.0.1:0", h, false, func(addr string) { readyCh <- addr }) }()
+	go func() { done <- Serve(ctx, "127.0.0.1:0", h, false, servetls.Config{}, func(addr string) { readyCh <- addr }) }()
 	var addr string
 	select {
 	case addr = <-readyCh:
 	case <-time.After(3 * time.Second):
 		t.Fatal("server never became ready")
 	}
-	if err := Health(context.Background(), addr, token); err != nil {
+	if err := Health(context.Background(), addr, token, "", ""); err != nil {
 		t.Fatalf("expected healthy: %v", err)
 	}
-	if err := Health(context.Background(), addr, "wrong"); err == nil {
+	if err := Health(context.Background(), addr, "wrong", "", ""); err == nil {
 		t.Fatal("health succeeded with wrong token")
 	}
-	if err := Health(context.Background(), "example.com:80", token); err == nil {
+	if err := Health(context.Background(), "example.com:80", token, "", ""); err == nil {
 		t.Fatal("expected non-loopback health target to be rejected")
 	}
 	cancel()
@@ -217,7 +219,7 @@ func TestHealthRequiresLoopbackAndAuth(t *testing.T) {
 func TestServeBindsLoopbackOnlyByDefault(t *testing.T) {
 	h, _ := newTestHandler(t)
 	for _, addr := range []string{"example.com:0", "0.0.0.0:0", "::0"} {
-		if err := Serve(context.Background(), addr, h, false, nil); err == nil {
+		if err := Serve(context.Background(), addr, h, false, servetls.Config{}, nil); err == nil {
 			t.Fatalf("non-loopback bind accepted without --allow-nonloopback-bind: %s", addr)
 		}
 	}
@@ -229,7 +231,7 @@ func TestServeAllowsNonLoopbackWhenExplicitlyOptedIn(t *testing.T) {
 	defer cancel()
 	readyCh := make(chan string, 1)
 	done := make(chan error, 1)
-	go func() { done <- Serve(ctx, "0.0.0.0:0", h, true, func(addr string) { readyCh <- addr }) }()
+	go func() { done <- Serve(ctx, "0.0.0.0:0", h, true, servetls.Config{}, func(addr string) { readyCh <- addr }) }()
 	select {
 	case <-readyCh:
 	case <-time.After(3 * time.Second):
@@ -243,9 +245,53 @@ func TestServeAllowsNonLoopbackWhenExplicitlyOptedIn(t *testing.T) {
 	}
 }
 
+// TestServeAndHealthOverRealTLS proves metrics.Serve/Health actually
+// terminate and verify real TLS end to end (not just that servetls's own
+// unit tests do, in isolation) once --tls-cert-file/--tls-key-file (and
+// Health's matching --tls-trust-file/--tls-server-name) are set.
+func TestServeAndHealthOverRealTLS(t *testing.T) {
+	h, token := newTestHandler(t)
+	dir := t.TempDir() + "/certs"
+	if err := guardianwebhook.GenerateCert(dir, "k8g-metrics", "demo"); err != nil {
+		t.Fatal(err)
+	}
+	certFile, keyFile, caFile := dir+"/tls.crt", dir+"/tls.key", dir+"/ca.crt"
+	serverName := "k8g-metrics.demo.svc"
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	readyCh := make(chan string, 1)
+	done := make(chan error, 1)
+	tlsConfig := servetls.Config{CertFile: certFile, KeyFile: keyFile}
+	go func() { done <- Serve(ctx, "127.0.0.1:0", h, false, tlsConfig, func(addr string) { readyCh <- addr }) }()
+	var addr string
+	select {
+	case addr = <-readyCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("server never became ready")
+	}
+
+	if err := Health(context.Background(), addr, token, caFile, serverName); err != nil {
+		t.Fatalf("expected a trusted TLS health check to succeed, got %v", err)
+	}
+	// Missing tlsTrustFile means Health tries plain HTTP against a TLS
+	// listener -- must fail, never silently "succeed" against the wrong
+	// transport.
+	if err := Health(context.Background(), addr, token, "", ""); err == nil {
+		t.Fatal("expected a plain-HTTP health check against a TLS listener to fail")
+	}
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("serve did not shut down")
+	}
+}
+
 func TestServeStillRejectsUnparsableAddressEvenWhenAllowed(t *testing.T) {
 	h, _ := newTestHandler(t)
-	if err := Serve(context.Background(), "not-an-address", h, true, nil); err == nil {
+	if err := Serve(context.Background(), "not-an-address", h, true, servetls.Config{}, nil); err == nil {
 		t.Fatal("expected an unparsable address to be rejected even with allowNonLoopback=true")
 	}
 }

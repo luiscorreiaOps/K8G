@@ -3,16 +3,21 @@ package metrics
 import (
 	"context"
 	"crypto/subtle"
+	"crypto/tls"
 	"errors"
 	"net"
 	"net/http"
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/servetls"
 )
 
 // Health performs one authenticated GET /metrics and requires a 200.
-func Health(ctx context.Context, address, token string) error {
+// tlsTrustFile/tlsServerName are both empty by default (plain HTTP,
+// unchanged); set both when Serve was given a non-zero servetls.Config
+// -- see a2a.Health's identical rationale.
+func Health(ctx context.Context, address, token, tlsTrustFile, tlsServerName string) error {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
 		return err
@@ -21,12 +26,25 @@ func Health(ctx context.Context, address, token string) error {
 	if ip == nil || !ip.IsLoopback() {
 		return errors.New("health target must be literal loopback")
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+address+"/metrics", nil)
+	scheme := "http"
+	var tlsClientConfig *tls.Config
+	if tlsTrustFile != "" {
+		if tlsServerName == "" {
+			return errors.New("tlsServerName is required alongside tlsTrustFile")
+		}
+		tlsClientConfig, err = servetls.TrustConfig(tlsTrustFile)
+		if err != nil {
+			return err
+		}
+		tlsClientConfig.ServerName = tlsServerName
+		scheme = "https"
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, scheme+"://"+address+"/metrics", nil)
 	if err != nil {
 		return err
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
-	client := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect denied") }}
+	client := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true, TLSClientConfig: tlsClientConfig}, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect denied") }}
 	response, err := client.Do(request)
 	if err != nil {
 		return err
@@ -124,7 +142,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // package. One request is handled at a time by net/http's own
 // per-connection goroutine; a slow scrape only blocks concurrent scrapers of
 // this one process, not the cluster.
-func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback bool, ready func(string)) error {
+// tlsConfig is the zero value by default (plain HTTP, unchanged); set it
+// to terminate TLS directly instead of relying on a mesh sidecar -- see
+// internal/servetls's package doc for how the two relate.
+func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback bool, tlsConfig servetls.Config, ready func(string)) error {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
 		return errors.New("listen address must include a literal IP and port")
@@ -155,7 +176,7 @@ func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback boo
 	if ready != nil {
 		ready(listener.Addr().String())
 	}
-	err = server.Serve(listener)
+	err = tlsConfig.Serve(server, listener)
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}

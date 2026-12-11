@@ -108,6 +108,34 @@ tlsKey: {{ $cert.Key | b64enc | quote }}
 {{- end -}}
 {{- end -}}
 
+{{/*
+General-purpose version of k8g.guardianWebhookCert for any OTHER mode's
+own Service (A2A, metrics) that opts into terminating TLS directly
+instead of relying on a mesh sidecar's own mTLS -- same genCA/
+genSignedCert-plus-lookup pattern, parametrized by service name instead
+of hardcoded to the Guardian webhook's. Call as
+`include "k8g.serviceCert" (dict "root" . "serviceName" $svcName)`.
+*/}}
+{{- define "k8g.serviceCert" -}}
+{{- $svcName := .serviceName -}}
+{{- $root := .root -}}
+{{- $secretName := printf "%s-tls" $svcName -}}
+{{- $cn := printf "%s.%s.svc" $svcName $root.Release.Namespace -}}
+{{- $altNames := list $cn (printf "%s.%s.svc.cluster.local" $svcName $root.Release.Namespace) -}}
+{{- $existing := lookup "v1" "Secret" $root.Release.Namespace $secretName -}}
+{{- if and $existing $existing.data (index $existing.data "ca.crt") (index $existing.data "tls.crt") (index $existing.data "tls.key") -}}
+caCrt: {{ index $existing.data "ca.crt" | quote }}
+tlsCrt: {{ index $existing.data "tls.crt" | quote }}
+tlsKey: {{ index $existing.data "tls.key" | quote }}
+{{- else -}}
+{{- $ca := genCA (printf "%s-ca" $svcName) 3650 -}}
+{{- $cert := genSignedCert $cn nil $altNames 3650 $ca -}}
+caCrt: {{ $ca.Cert | b64enc | quote }}
+tlsCrt: {{ $cert.Cert | b64enc | quote }}
+tlsKey: {{ $cert.Key | b64enc | quote }}
+{{- end -}}
+{{- end -}}
+
 {{- define "k8g.pod" -}}
 metadata:
   labels:

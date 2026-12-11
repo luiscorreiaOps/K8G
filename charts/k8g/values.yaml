@@ -69,6 +69,17 @@ metrics:
     interval: 30s
     scrapeTimeout: 10s
     labels: {}
+  tls:
+    # Opt-in: terminate TLS directly on the metrics listener (Helm-
+    # generated self-signed CA/leaf, same genCA/genSignedCert pattern as
+    # guardianWebhook) instead of relying on a mesh sidecar's own mTLS
+    # or accepting plaintext over the cluster network -- a third option
+    # for listenAddress: "0.0.0.0" deployments with neither of those.
+    # Prometheus's own scrape config then needs tls_config.ca_file (or
+    # insecure_skip_verify, not recommended) pointed at this Secret's
+    # ca.crt. Readiness/liveness probes are updated to speak TLS
+    # automatically; no change needed if left disabled.
+    enabled: false
 a2a:
   existingSecret: ""
   port: 8097
@@ -86,6 +97,13 @@ a2a:
   service:
     enabled: false
     port: 8097
+  tls:
+    # Opt-in: terminate TLS directly (Helm-generated self-signed CA/leaf)
+    # instead of relying on a mesh sidecar's own mTLS or accepting
+    # plaintext over the cluster network -- see metrics.tls's identical
+    # rationale. publicURL above should then use "https://" and this
+    # Secret's ca.crt is what a remote A2A client needs to trust.
+    enabled: false
 networkPolicy:
   # Opt-in defense in depth (NetworkPolicies in the chart). Disabled by
   # default since CNI NetworkPolicy support/behavior

@@ -13,6 +13,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/k8sauth"
 	"github.com/luiscorreiaOps/K8G/internal/localapi"
 	"github.com/luiscorreiaOps/K8G/internal/metrics"
+	"github.com/luiscorreiaOps/K8G/internal/servetls"
 	"github.com/spf13/cobra"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -39,6 +40,7 @@ func metricsCommands(out, errOut io.Writer, cfg *config.Config, collect func(con
 	token.Flags().StringVar(&tokenPath, "file", "", "New token JSON file (0600), never overwritten; a \"<file>.raw\" sibling is also created")
 	var credential, address string
 	var allowNonLoopback, serviceAccountAuth bool
+	var tlsCertFile, tlsKeyFile, tlsClientCAFile string
 	serve := &cobra.Command{Use: "metrics-serve", Short: "Serve authenticated Prometheus-format /metrics on loopback", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if credential == "" {
 			return fail(2, "metrics-serve requires explicit --token-file")
@@ -68,7 +70,8 @@ func metricsCommands(out, errOut io.Writer, cfg *config.Config, collect func(con
 		if err != nil {
 			return fail(2, err.Error())
 		}
-		if err = metrics.Serve(cmd.Context(), address, handler, allowNonLoopback, func(a string) { fmt.Fprintln(errOut, "Authenticated Prometheus metrics listening on", a) }); err != nil {
+		tlsConfig := servetls.Config{CertFile: tlsCertFile, KeyFile: tlsKeyFile, ClientCAFile: tlsClientCAFile}
+		if err = metrics.Serve(cmd.Context(), address, handler, allowNonLoopback, tlsConfig, func(a string) { fmt.Fprintln(errOut, "Authenticated Prometheus metrics listening on", a) }); err != nil {
 			return fail(1, err.Error())
 		}
 		return nil
@@ -77,7 +80,10 @@ func metricsCommands(out, errOut io.Writer, cfg *config.Config, collect func(con
 	serve.Flags().StringVar(&address, "listen", "127.0.0.1:8098", "Literal IP and port (loopback unless --allow-nonloopback-bind)")
 	serve.Flags().BoolVar(&allowNonLoopback, "allow-nonloopback-bind", false, "Allow binding a non-loopback address; only the auth/rate-limit checks protect it then, not unreachability -- use with a service mesh sidecar or your own NetworkPolicy")
 	serve.Flags().BoolVar(&serviceAccountAuth, "serviceaccount-auth", false, "Also accept any bearer token that is both a real, currently-valid Kubernetes identity (TokenReview) AND independently authorized to read Pods in this process's own namespace (SubjectAccessReview), instead of only this process's static --token-file secret")
-	var healthToken, healthAddress string
+	serve.Flags().StringVar(&tlsCertFile, "tls-cert-file", "", "Terminate TLS directly with this certificate (PEM) instead of plain HTTP -- a third option alongside a mesh sidecar's own mTLS or accepting plaintext; requires --tls-key-file")
+	serve.Flags().StringVar(&tlsKeyFile, "tls-key-file", "", "Private key (PEM) for --tls-cert-file")
+	serve.Flags().StringVar(&tlsClientCAFile, "tls-client-ca-file", "", "Optional: require and verify a client certificate signed by this CA (mutual TLS, e.g. a Prometheus with a client cert) -- requires --tls-cert-file/--tls-key-file")
+	var healthToken, healthAddress, healthTLSTrustFile, healthTLSServerName string
 	health := &cobra.Command{Use: "metrics-health", Short: "Check the authenticated loopback metrics endpoint without printing credentials", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if healthToken == "" {
 			return fail(2, "metrics-health requires --token-file")
@@ -86,12 +92,14 @@ func metricsCommands(out, errOut io.Writer, cfg *config.Config, collect func(con
 		if err != nil {
 			return fail(2, err.Error())
 		}
-		if err = metrics.Health(cmd.Context(), healthAddress, tok); err != nil {
+		if err = metrics.Health(cmd.Context(), healthAddress, tok, healthTLSTrustFile, healthTLSServerName); err != nil {
 			return fail(3, "metrics health check failed")
 		}
 		return nil
 	}}
 	health.Flags().StringVar(&healthToken, "token-file", "", "Private metrics token file")
 	health.Flags().StringVar(&healthAddress, "address", "127.0.0.1:8098", "Literal loopback metrics address")
+	health.Flags().StringVar(&healthTLSTrustFile, "tls-trust-file", "", "Set alongside --tls-server-name when metrics-serve was given --tls-cert-file: the CA/certificate (PEM) to trust")
+	health.Flags().StringVar(&healthTLSServerName, "tls-server-name", "", "DNS name the server's TLS certificate was issued for (required alongside --tls-trust-file)")
 	return []*cobra.Command{token, serve, health}
 }

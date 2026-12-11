@@ -14,6 +14,8 @@ import (
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
+	"github.com/luiscorreiaOps/K8G/internal/guardianwebhook"
+	"github.com/luiscorreiaOps/K8G/internal/servetls"
 )
 
 func freshBundle(t *testing.T) domain.Bundle {
@@ -380,6 +382,48 @@ func TestNewRejectsInvalidConfiguration(t *testing.T) {
 		if _, err := New(o); err == nil {
 			t.Fatalf("case %d: expected invalid configuration to be rejected", i)
 		}
+	}
+}
+
+// TestServeAndHealthOverRealTLS proves a2a.Serve/Health actually
+// terminate and verify real TLS end to end once --tls-cert-file/
+// --tls-key-file (and Health's matching --tls-trust-file/
+// --tls-server-name) are set -- the same mechanism metrics.Serve uses,
+// exercised here through A2A's own Serve/Health.
+func TestServeAndHealthOverRealTLS(t *testing.T) {
+	h := testHandler(t)
+	dir := t.TempDir() + "/certs"
+	if err := guardianwebhook.GenerateCert(dir, "k8g-a2a", "demo"); err != nil {
+		t.Fatal(err)
+	}
+	certFile, keyFile, caFile := dir+"/tls.crt", dir+"/tls.key", dir+"/ca.crt"
+	serverName := "k8g-a2a.demo.svc"
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	readyCh := make(chan string, 1)
+	done := make(chan error, 1)
+	tlsConfig := servetls.Config{CertFile: certFile, KeyFile: keyFile}
+	go func() { done <- Serve(ctx, "127.0.0.1:0", h, false, tlsConfig, func(addr string) { readyCh <- addr }) }()
+	var addr string
+	select {
+	case addr = <-readyCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("server never became ready")
+	}
+
+	if err := Health(context.Background(), addr, caFile, serverName); err != nil {
+		t.Fatalf("expected a trusted TLS health check to succeed, got %v", err)
+	}
+	if err := Health(context.Background(), addr, "", ""); err == nil {
+		t.Fatal("expected a plain-HTTP health check against a TLS listener to fail")
+	}
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("serve did not shut down")
 	}
 }
 

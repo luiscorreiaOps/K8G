@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/mcp"
+	"github.com/luiscorreiaOps/K8G/internal/servetls"
 )
 
 const (
@@ -334,7 +336,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // Serve binds a literal loopback address by default, matching every other
 // authenticated server in this codebase (internal/localapi, internal/metrics).
-func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback bool, ready func(string)) error {
+// tlsConfig is the zero value by default (plain HTTP, unchanged); set it
+// to terminate TLS (optionally mutual TLS) directly -- a THIRD option
+// alongside a service mesh sidecar's own mTLS or accepting plaintext via
+// allowNonLoopback, see internal/servetls's package doc.
+func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback bool, tlsConfig servetls.Config, ready func(string)) error {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
 		return errors.New("listen address must include a literal IP and port")
@@ -365,7 +371,7 @@ func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback boo
 	if ready != nil {
 		ready(listener.Addr().String())
 	}
-	err = server.Serve(listener)
+	err = tlsConfig.Serve(server, listener)
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
@@ -375,7 +381,14 @@ func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback boo
 // Health performs one unauthenticated agent-card fetch -- the public
 // endpoint by design -- confirming the process is actually listening and
 // answering without spending a collection budget on every health check.
-func Health(ctx context.Context, address string) error {
+// tlsTrustFile/tlsServerName are both empty by default (plain HTTP,
+// unchanged); set both when Serve was given a non-zero servetls.Config,
+// since the listener then requires TLS for every connection, including
+// this loopback one -- tlsServerName must match a DNS name the server's
+// own certificate was actually issued for (its literal loopback IP
+// never is), and tlsTrustFile is checked, never skipped, so this never
+// degrades into an unauthenticated TLS connection.
+func Health(ctx context.Context, address, tlsTrustFile, tlsServerName string) error {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
 		return err
@@ -384,11 +397,24 @@ func Health(ctx context.Context, address string) error {
 	if ip == nil || !ip.IsLoopback() {
 		return errors.New("health target must be literal loopback")
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+address+"/.well-known/agent-card.json", nil)
+	scheme := "http"
+	var tlsClientConfig *tls.Config
+	if tlsTrustFile != "" {
+		if tlsServerName == "" {
+			return errors.New("tlsServerName is required alongside tlsTrustFile")
+		}
+		tlsClientConfig, err = servetls.TrustConfig(tlsTrustFile)
+		if err != nil {
+			return err
+		}
+		tlsClientConfig.ServerName = tlsServerName
+		scheme = "https"
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, scheme+"://"+address+"/.well-known/agent-card.json", nil)
 	if err != nil {
 		return err
 	}
-	client := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect denied") }}
+	client := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true, TLSClientConfig: tlsClientConfig}, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect denied") }}
 	response, err := client.Do(request)
 	if err != nil {
 		return err

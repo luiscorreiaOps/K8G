@@ -250,7 +250,8 @@
         "port",
         "listenAddress",
         "service",
-        "serviceMonitor"
+        "serviceMonitor",
+        "tls"
       ],
       "properties": {
         "existingSecret": {
@@ -309,6 +310,18 @@
               "type": "object"
             }
           }
+        },
+        "tls": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            }
+          }
         }
       }
     },
@@ -320,7 +333,8 @@
         "port",
         "publicURL",
         "listenAddress",
-        "service"
+        "service",
+        "tls"
       ],
       "properties": {
         "existingSecret": {
@@ -355,6 +369,18 @@
               "type": "integer",
               "minimum": 1024,
               "maximum": 65535
+            }
+          }
+        },
+        "tls": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
             }
           }
         }
