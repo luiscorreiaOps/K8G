@@ -14,6 +14,8 @@ import (
 	collector "github.com/luiscorreiaOps/K8G/internal/collect/kubernetes"
 	"github.com/luiscorreiaOps/K8G/internal/config"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/guardian"
+	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/monitor"
 	"github.com/luiscorreiaOps/K8G/internal/notify"
 	"github.com/luiscorreiaOps/K8G/internal/store"
@@ -21,6 +23,91 @@ import (
 	"k8s.io/client-go/dynamic"
 	"sigs.k8s.io/yaml"
 )
+
+// outboxMaxAttempts bounds how many DrainOutbox attempts a pending
+// notification gets (across however many watch samples/process restarts
+// it takes) before it is dead-lettered -- deliberately larger than
+// notify.deliver's own in-process retry budget (5), since the whole
+// point of the durable outbox is surviving failures longer than one
+// process's own in-memory retries can.
+const outboxMaxAttempts = 10
+
+// outboxSender dispatches one durably-enqueued notification to the
+// concrete destination it was enqueued for, decoding payload back into
+// the typed domain.Incident/guardian.Signal Slack/Teams need to format a
+// human-readable message (the webhook destination forwards the same
+// bytes as opaque JSON, exactly as it always sent incident/signal data).
+func outboxSender(ctx context.Context, webhook *notify.Webhook, slack *notify.Slack, teams *notify.Teams) func(destination, event string, payload []byte) error {
+	// Each destination's own MaxAttempts is forced to 1 for every call
+	// made through the durable outbox: notify.deliver already retries
+	// in-process with backoff on its own, which is redundant work (and,
+	// at the default of 3, up to 3x slower per drain) once the OUTBOX
+	// itself is providing retry-with-backoff ACROSS samples/restarts --
+	// the two retry layers would otherwise compound instead of adding
+	// anything. One real HTTP attempt per DrainOutbox call is all this
+	// path needs; outboxMaxAttempts bounds the outer retry count.
+	if webhook != nil {
+		single := *webhook
+		single.MaxAttempts = 1
+		webhook = &single
+	}
+	if slack != nil {
+		single := *slack
+		single.MaxAttempts = 1
+		slack = &single
+	}
+	if teams != nil {
+		single := *teams
+		single.MaxAttempts = 1
+		teams = &single
+	}
+	return func(destination, event string, payload []byte) error {
+		switch destination {
+		case "webhook":
+			if webhook == nil {
+				return errors.New("webhook destination no longer configured")
+			}
+			return webhook.Send(ctx, event, json.RawMessage(payload))
+		case "slack":
+			if slack == nil {
+				return errors.New("slack destination no longer configured")
+			}
+			switch event {
+			case "incident":
+				var incident domain.Incident
+				if err := json.Unmarshal(payload, &incident); err != nil {
+					return err
+				}
+				return slack.SendIncident(ctx, incident)
+			case "guardian-signal":
+				var signal guardian.Signal
+				if err := json.Unmarshal(payload, &signal); err != nil {
+					return err
+				}
+				return slack.SendGuardianSignal(ctx, signal)
+			}
+		case "teams":
+			if teams == nil {
+				return errors.New("teams destination no longer configured")
+			}
+			switch event {
+			case "incident":
+				var incident domain.Incident
+				if err := json.Unmarshal(payload, &incident); err != nil {
+					return err
+				}
+				return teams.SendIncident(ctx, incident)
+			case "guardian-signal":
+				var signal guardian.Signal
+				if err := json.Unmarshal(payload, &signal); err != nil {
+					return err
+				}
+				return teams.SendGuardianSignal(ctx, signal)
+			}
+		}
+		return fmt.Errorf("unknown outbox destination/event %q/%q", destination, event)
+	}
+}
 
 func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComplete *bool, failOn *string, allNamespaces *bool, collect func(context.Context) (domain.Bundle, error), connect func() (dynamic.Interface, error)) *cobra.Command {
 	var count int
@@ -31,6 +118,7 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 	var anomalyExcludeFlags []string
 	var triggerOnChange bool
 	var baselineFile string
+	var outboxDB string
 	cmd := &cobra.Command{Use: "watch", Short: "Sample read-only snapshots within count and total time limits", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if count < 1 || count > 60 || interval < time.Second || interval > 5*time.Minute {
 			return fail(2, "samples must be 1..60 and interval must be 1s..5m")
@@ -99,6 +187,15 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 		} else if cmd.Flags().Changed("store-max-bytes") || storeKeyFile != "" {
 			return fail(2, "store-max-bytes/store-key-file require store-dir")
 		}
+		var outbox *incidentstore.Store
+		if outboxDB != "" {
+			var err error
+			outbox, err = incidentstore.Open(outboxDB)
+			if err != nil {
+				return fail(1, "cannot open outbox database: "+err.Error())
+			}
+			defer outbox.Close()
+		}
 		saved := ""
 		collectAndSave := func(ctx context.Context) (domain.Bundle, error) {
 			b, err := collect(ctx)
@@ -127,7 +224,48 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 			if err := renderSample(out, s, *output); err != nil {
 				return fail(1, "cannot write watch sample")
 			}
-			if webhook != nil || slack != nil || teams != nil {
+			if outbox != nil {
+				// Durable path: every incident/signal is enqueued for
+				// each configured destination (EnqueueNotification skips
+				// a destination/fingerprint pair that is already
+				// Pending, and always starts a fresh row once a prior
+				// one reached a terminal state -- see outbox.go), then
+				// DrainOutbox attempts delivery of everything pending,
+				// including anything left over from an EARLIER sample or
+				// process run that failed to send. Unlike the in-memory
+				// Dedup path below, this survives a crash or restart:
+				// nothing enqueued here is ever silently lost, only
+				// eventually dead-lettered after outboxMaxAttempts.
+				now := time.Now().UTC()
+				enqueue := func(destination string, configured bool, fingerprint, event string, data any) {
+					if !configured {
+						return
+					}
+					raw, err := json.Marshal(data)
+					if err != nil {
+						return
+					}
+					if err := outbox.EnqueueNotification(cmd.Context(), destination, fingerprint, event, raw, now); err != nil {
+						fmt.Fprintln(cmd.ErrOrStderr(), "Warning: cannot enqueue outbox notification:", err)
+					}
+				}
+				for _, incident := range s.Report.Incidents {
+					enqueue("webhook", webhook != nil, incident.ID, "incident", incident)
+					enqueue("slack", slack != nil, incident.ID, "incident", incident)
+					enqueue("teams", teams != nil, incident.ID, "incident", incident)
+				}
+				for _, signal := range s.Guardian {
+					enqueue("webhook", webhook != nil, signal.ID, "guardian-signal", signal)
+					enqueue("slack", slack != nil, signal.ID, "guardian-signal", signal)
+					enqueue("teams", teams != nil, signal.ID, "guardian-signal", signal)
+				}
+				_, dead, err := outbox.DrainOutbox(cmd.Context(), outboxMaxAttempts, now, outboxSender(cmd.Context(), webhook, slack, teams))
+				if err != nil {
+					fmt.Fprintln(cmd.ErrOrStderr(), "Warning: outbox drain failed:", err)
+				} else if dead > 0 {
+					fmt.Fprintf(cmd.ErrOrStderr(), "Warning: %d notification(s) dead-lettered after %d attempts; see 'k8g outbox list --db %s --status dead'\n", dead, outboxMaxAttempts, outboxDB)
+				}
+			} else if webhook != nil || slack != nil || teams != nil {
 				now := time.Now().UTC()
 				for _, incident := range s.Report.Incidents {
 					if webhook != nil && webhookDedup.ShouldSend(incident.ID, now) {
@@ -197,6 +335,7 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 	cmd.Flags().StringArrayVar(&anomalyExcludeFlags, "anomaly-exclude", nil, `Repeatable "Kind/namespace/name=reason": skip this Pod's restart-count anomaly tracking entirely, recording the reason in each sample`)
 	cmd.Flags().BoolVar(&triggerOnChange, "trigger-on-change", false, "Open a Kubernetes Watch per collected resource type and sample sooner than --interval when real cluster activity is observed (never sooner than --interval since the last sample); requires the watch RBAC verb in addition to get/list -- best-effort, falls back to plain interval polling if watch access is unavailable")
 	cmd.Flags().StringVar(&baselineFile, "baseline-file", "", "Optional path to load/persist anomaly baselines across process restarts (loaded before sample 1, rewritten after every sample); empty always starts cold, same as before this flag existed")
+	cmd.Flags().StringVar(&outboxDB, "db", "", "Optional SQLite file: route notifications through a durable outbox (persists pending/dead-lettered deliveries across restarts, resends a recurring incident once its prior delivery is terminal) instead of the in-memory, per-run dedup; see 'k8g outbox list/retry'")
 	return cmd
 }
 

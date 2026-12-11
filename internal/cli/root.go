@@ -223,6 +223,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 	root.AddCommand(integrationsCommand(out, errOut))
 	root.AddCommand(modelsCommand(out))
 	root.AddCommand(storeCommand(out))
+	root.AddCommand(outboxCommand(out, &output))
 	root.AddCommand(queryCommand(out, &output))
 	run := func(cmd *cobra.Command, args []string) (err error) {
 		if otelEndpoint != "" {

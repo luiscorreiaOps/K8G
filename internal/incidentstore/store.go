@@ -120,6 +120,22 @@ CREATE TABLE IF NOT EXISTS remediations (
 CREATE INDEX IF NOT EXISTS idx_remediations_resource ON remediations(resource_kind, resource_namespace, resource_name);
 CREATE INDEX IF NOT EXISTS idx_remediations_started_at ON remediations(started_at);
 `,
+	3: `
+CREATE TABLE IF NOT EXISTS outbox (
+	id            TEXT PRIMARY KEY,
+	destination   TEXT NOT NULL,
+	fingerprint   TEXT NOT NULL,
+	event         TEXT NOT NULL,
+	payload       TEXT NOT NULL,
+	status        TEXT NOT NULL,
+	attempts      INTEGER NOT NULL,
+	last_error    TEXT,
+	created_at    TEXT NOT NULL,
+	updated_at    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_outbox_status ON outbox(status);
+CREATE INDEX IF NOT EXISTS idx_outbox_dest_fingerprint ON outbox(destination, fingerprint);
+`,
 }
 
 var schemaVersion = len(migrations) - 1
