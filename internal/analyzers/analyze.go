@@ -3,6 +3,7 @@ package analyzers
 import (
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	collector "github.com/luiscorreiaOps/K8G/internal/collect/kubernetes"
@@ -68,6 +69,17 @@ func Analyze(b domain.Bundle) domain.Report {
 						}
 					}
 					add("pod.image-pull", "warning", explanation, "Verify image reference, registry connectivity and credential configuration without exposing secrets.", e, refs...)
+				}
+			}
+			if o.Phase == "Running" {
+				var notReady []string
+				for _, c := range o.Containers {
+					if c.Ready == "False" && c.Waiting == "" && c.Terminated == "" {
+						notReady = append(notReady, c.Name)
+					}
+				}
+				if len(notReady) > 0 {
+					add("pod.not-ready", "warning", fmt.Sprintf("Pod is Running but container(s) %s report Ready: false with no waiting or terminated state -- a common cause is a failing readiness probe. This Pod will not receive Service traffic. Cause is unresolved.", strings.Join(notReady, ", ")), "Inspect this container's readiness probe configuration, recent probe failure events and application startup behavior.", e)
 				}
 			}
 			if o.Phase == "Pending" {

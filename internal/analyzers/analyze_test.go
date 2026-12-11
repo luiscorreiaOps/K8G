@@ -1017,3 +1017,58 @@ func TestVulnerabilityReportWithOnlyLowSeverityDoesNotBecomeAFinding(t *testing.
 		}
 	}
 }
+
+func runningPodEvidence(name string, containers []domain.Container) domain.Evidence {
+	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "v1", Kind: "Pod", Namespace: "demo", Name: name, UID: "uid-" + name, ResourceVersion: "1"}
+	return evidence.New(domain.Observation{Ref: ref, Phase: "Running", Containers: containers}, time.Now().UTC())
+}
+
+func TestPodRunningButNotReady(t *testing.T) {
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{runningPodEvidence("web", []domain.Container{{Name: "app", Ready: "False"}})}, Coverage: []domain.Coverage{{Resource: "pods", Namespace: "demo", Status: "complete"}}}
+	r := Analyze(b)
+	found := false
+	for _, f := range r.Findings {
+		if f.Analyzer == "pod.not-ready" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected pod.not-ready for a Running container reporting Ready: false, got %+v", r.Findings)
+	}
+}
+
+// A Container whose Ready was never collected at all (e.g. a bundle replayed
+// from before this field existed) must never be treated as "not ready" --
+// absence is not evidence of a failing probe.
+func TestPodRunningWithUnknownReadinessProducesNoFinding(t *testing.T) {
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{runningPodEvidence("web", []domain.Container{{Name: "app"}})}, Coverage: []domain.Coverage{{Resource: "pods", Namespace: "demo", Status: "complete"}}}
+	r := Analyze(b)
+	for _, f := range r.Findings {
+		if f.Analyzer == "pod.not-ready" {
+			t.Fatalf("expected no finding when readiness was never collected, got %+v", f)
+		}
+	}
+}
+
+func TestPodRunningAndReadyProducesNoFinding(t *testing.T) {
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{runningPodEvidence("web", []domain.Container{{Name: "app", Ready: "True"}})}, Coverage: []domain.Coverage{{Resource: "pods", Namespace: "demo", Status: "complete"}}}
+	r := Analyze(b)
+	for _, f := range r.Findings {
+		if f.Analyzer == "pod.not-ready" {
+			t.Fatalf("expected no finding for a Ready container, got %+v", f)
+		}
+	}
+}
+
+// A container that is Waiting (e.g. CrashLoopBackOff) is already covered by
+// pod.crash-loop; it must not also double-report as pod.not-ready just
+// because Ready happens to be false too in that same state.
+func TestPodWaitingContainerDoesNotAlsoReportNotReady(t *testing.T) {
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{runningPodEvidence("web", []domain.Container{{Name: "app", Ready: "False", Waiting: "CrashLoopBackOff", Restarts: 5}})}, Coverage: []domain.Coverage{{Resource: "pods", Namespace: "demo", Status: "complete"}}}
+	r := Analyze(b)
+	for _, f := range r.Findings {
+		if f.Analyzer == "pod.not-ready" {
+			t.Fatalf("expected no pod.not-ready when the container is already Waiting, got %+v", f)
+		}
+	}
+}

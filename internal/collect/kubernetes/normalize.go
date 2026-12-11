@@ -135,7 +135,15 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 				c := asMap(v)
 				name := str(c, "name")
 				lp := livenessProbes[name]
-				o.Containers = append(o.Containers, domain.Container{Name: name, Waiting: str(c, "state", "waiting", "reason"), Terminated: str(c, "state", "terminated", "reason"), PreviousTermination: str(c, "lastState", "terminated", "reason"), Restarts: int32(integer(c, "restartCount")), MemoryLimit: limits[name], LivenessProbeFailureThreshold: int32(lp.failureThreshold), LivenessProbePeriodSeconds: int32(lp.periodSeconds), LivenessProbeInitialDelaySeconds: int32(lp.initialDelaySeconds)})
+				ready := ""
+				if v, found, _ := unstructured.NestedBool(c, "ready"); found {
+					if v {
+						ready = "True"
+					} else {
+						ready = "False"
+					}
+				}
+				o.Containers = append(o.Containers, domain.Container{Name: name, Waiting: str(c, "state", "waiting", "reason"), Terminated: str(c, "state", "terminated", "reason"), PreviousTermination: str(c, "lastState", "terminated", "reason"), Restarts: int32(integer(c, "restartCount")), MemoryLimit: limits[name], Ready: ready, LivenessProbeFailureThreshold: int32(lp.failureThreshold), LivenessProbePeriodSeconds: int32(lp.periodSeconds), LivenessProbeInitialDelaySeconds: int32(lp.initialDelaySeconds)})
 			}
 		}
 	case "Deployment", "StatefulSet", "ReplicaSet":

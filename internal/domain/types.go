@@ -71,6 +71,16 @@ type Container struct {
 	PreviousTermination string `json:"previousTermination,omitempty"`
 	Restarts            int32  `json:"restarts"`
 	MemoryLimit         string `json:"memoryLimit,omitempty"`
+	// Ready mirrors this container's own status.containerStatuses[].ready as
+	// "True"/"False", left "" when not collected at all (e.g. a bundle
+	// replayed from before this field existed) -- distinct from Waiting/
+	// Terminated being empty: a container can be actually Running (no
+	// waiting or terminated reason, no restart) yet still Ready: false,
+	// which is exactly a failing readiness probe with no other visible
+	// symptom. Deliberately a tri-state string, not a bool: absence must
+	// never be silently read as "not ready" (this project's evidence never
+	// treats an unobserved field as a negative result).
+	Ready string `json:"ready,omitempty"`
 	// LivenessProbeFailureThreshold/PeriodSeconds/InitialDelaySeconds are
 	// this container's own spec.livenessProbe settings (0 for every field
 	// means no liveness probe is configured at all -- the Kubernetes API
