@@ -39,6 +39,51 @@ func TestNeighborsFindsOwnerAndSchedulingAndSelectorEdgesInEitherDirection(t *te
 	}
 }
 
+func TestBuildLinksPodToTheRealCollectedNodeWhenPresent(t *testing.T) {
+	pod := domain.ResourceRef{Cluster: "c", Kind: "Pod", Namespace: "ns", Name: "p", UID: "p"}
+	realNode := domain.ResourceRef{Cluster: "c", APIVersion: "v1", Kind: "Node", Name: "n1", UID: "node-uid-1"}
+	syntheticNode := domain.ResourceRef{Cluster: "c", APIVersion: "v1", Kind: "Node", Name: "n1"}
+
+	b := domain.Bundle{Cluster: "c", Evidence: []domain.Evidence{
+		{ID: "node", Observation: domain.Observation{Ref: realNode}},
+		{ID: "pod", Observation: domain.Observation{Ref: pod, Node: "n1"}},
+	}}
+	g := Build(b)
+
+	if realNode.Key() == syntheticNode.Key() {
+		t.Fatal("test setup invalid: real and synthetic Node refs must hash differently (UID vs no UID)")
+	}
+
+	foundReal := false
+	for _, n := range g.Nodes {
+		if n.ID == realNode.Key() {
+			foundReal = true
+			if !n.Observed {
+				t.Fatalf("expected the real Node to be marked Observed, got %+v", n)
+			}
+		}
+		if n.ID == syntheticNode.Key() {
+			t.Fatalf("expected no UID-less synthetic Node node in the graph when the real Node was collected, got %+v", n)
+		}
+	}
+	if !foundReal {
+		t.Fatal("expected the real collected Node to be present in the graph")
+	}
+
+	schedulesOn := false
+	for _, e := range g.Edges {
+		if e.Relation == "schedules_on" && e.From == pod.Key() {
+			if e.To != realNode.Key() {
+				t.Fatalf("expected schedules_on edge to point at the real Node's key, got %q want %q", e.To, realNode.Key())
+			}
+			schedulesOn = true
+		}
+	}
+	if !schedulesOn {
+		t.Fatal("expected a schedules_on edge from the Pod")
+	}
+}
+
 func TestNeighborsIsEmptyForAnIsolatedResource(t *testing.T) {
 	ref := domain.ResourceRef{Cluster: "c", Kind: "Pod", Namespace: "ns", Name: "lonely", UID: "lonely"}
 	b := domain.Bundle{Cluster: "c", Evidence: []domain.Evidence{{ID: "pod", Observation: domain.Observation{Ref: ref}}}}

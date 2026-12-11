@@ -40,13 +40,27 @@ func Build(b domain.Bundle) domain.Graph {
 	for _, e := range b.Evidence {
 		add(e.Observation.Ref, true)
 	}
+	// Node name -> its real collected ResourceRef (with UID), so a Pod's
+	// schedules_on edge lands on the same graph node as the Node's own
+	// evidence instead of a UID-less synthetic stand-in that Key() treats
+	// as a different node entirely.
+	nodeRefByName := map[string]domain.ResourceRef{}
+	for _, e := range b.Evidence {
+		if r := e.Observation.Ref; r.Kind == "Node" {
+			nodeRefByName[r.Name] = r
+		}
+	}
 	for _, e := range b.Evidence {
 		o := e.Observation
 		for _, owner := range o.Owners {
 			edge(owner, o.Ref, "owns", e)
 		}
 		if o.Ref.Kind == "Pod" && o.Node != "" {
-			edge(o.Ref, domain.ResourceRef{Cluster: b.Cluster, APIVersion: "v1", Kind: "Node", Name: o.Node}, "schedules_on", e)
+			nodeRef, ok := nodeRefByName[o.Node]
+			if !ok {
+				nodeRef = domain.ResourceRef{Cluster: b.Cluster, APIVersion: "v1", Kind: "Node", Name: o.Node}
+			}
+			edge(o.Ref, nodeRef, "schedules_on", e)
 		}
 		if o.Ref.Kind == "Service" {
 			for _, p := range b.Evidence {
