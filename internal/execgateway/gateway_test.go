@@ -30,6 +30,7 @@ import (
 const testCluster = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 const testNamespace = "k8g-action-lab"
 const testDeployment = "scale-demo"
+const testNode = "k8g-lab-control-plane"
 
 func randomToken(t *testing.T) string {
 	t.Helper()
@@ -82,7 +83,7 @@ func testAuthority(t *testing.T, d *appsv1.Deployment, autoCooldown, autoBudgetW
 	t.Helper()
 	directory := filepath.Join(t.TempDir(), "authority")
 	target := remediation.Target{Kind: "Deployment", Name: testDeployment, TemplateDigest: domain.Hash(d.Spec.Template), Operations: []string{"restart"}, AutoRemediate: autoOps}
-	p, err := remediation.Initialize(directory, testCluster, testNamespace, []remediation.Target{target}, autoCooldown, autoBudgetWindow, autoBudgetMax, false)
+	p, err := remediation.Initialize(directory, testCluster, testNamespace, testNode, []remediation.Target{target}, autoCooldown, autoBudgetWindow, autoBudgetMax, false)
 	if err != nil {
 		t.Fatal(err)
 	}

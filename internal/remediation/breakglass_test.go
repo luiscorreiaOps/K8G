@@ -13,7 +13,7 @@ func breakGlassAuthority(t *testing.T) (Policy, SigningKey, SigningKey) {
 	t.Helper()
 	directory := filepath.Join(t.TempDir(), "authority")
 	targets := []Target{{Kind: "Deployment", Name: testDeploymentName, TemplateDigest: strings.Repeat("b", 64), Operations: []string{"scale", "restart"}, MinReplicas: 1, MaxReplicas: 9}}
-	p, err := Initialize(directory, strings.Repeat("a", 64), testNamespace, targets, 0, 0, 0, true)
+	p, err := Initialize(directory, strings.Repeat("a", 64), testNamespace, "k8g-lab-control-plane", targets, 0, 0, 0, true)
 	if err != nil {
 		t.Fatal(err)
 	}

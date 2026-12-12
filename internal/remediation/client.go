@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -47,6 +48,13 @@ type TargetScope struct {
 	Kind      string
 	Name      string
 	Patch     []byte
+	// Node is the one Node name a non-executor (verifier) connection's
+	// read-only GET is additionally allowed against -- see guard.RoundTrip.
+	// Callers that only need namespace-scoped resources (every Connect
+	// call site except the "lab init" environment check) may leave this
+	// empty: an empty Node never matches any real request path (see the
+	// resourcePath comment below for why the same reasoning applies here).
+	Node string
 }
 
 func (s TargetScope) resourcePath() string {
@@ -132,7 +140,7 @@ func (g *guard) RoundTrip(r *http.Request) (*http.Response, error) {
 	if !g.executor && r.Method == http.MethodGet {
 		ns := g.scope.Namespace
 		switch r.URL.Path {
-		case resourcePath, "/api/v1/namespaces/" + ns, "/api/v1/nodes/k8g-lab-control-plane":
+		case resourcePath, "/api/v1/namespaces/" + ns, "/api/v1/nodes/" + g.scope.Node:
 			// resourcePath == "" (an env-check-only/template-digest-only
 			// connection with no specific Kind/Name in scope) never
 			// matches a real request path (a Go switch case value of ""
@@ -161,7 +169,7 @@ func (g *guard) RoundTrip(r *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
-func config(path string) (*rest.Config, string, error) {
+func config(path, kubeContext string) (*rest.Config, string, error) {
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
 		return nil, "", errors.New("lab credentials must be a private regular file")
@@ -183,16 +191,16 @@ func config(path string) (*rest.Config, string, error) {
 	if err != nil {
 		return nil, "", errors.New("cannot load explicit lab credentials")
 	}
-	c := raw.Contexts["kind-k8g-lab"]
-	if c == nil || raw.CurrentContext != "kind-k8g-lab" {
-		return nil, "", errors.New("lab context must be kind-k8g-lab")
+	c := raw.Contexts[kubeContext]
+	if c == nil || raw.CurrentContext != kubeContext {
+		return nil, "", fmt.Errorf("lab context must be %q", kubeContext)
 	}
 	auth := raw.AuthInfos[c.AuthInfo]
 	cluster := raw.Clusters[c.Cluster]
 	if auth == nil || cluster == nil || auth.Token == "" || auth.TokenFile != "" || auth.Exec != nil || auth.AuthProvider != nil || auth.Username != "" || auth.Password != "" || auth.ClientCertificate != "" || len(auth.ClientCertificateData) > 0 || auth.ClientKey != "" || len(auth.ClientKeyData) > 0 || auth.Impersonate != "" || auth.ImpersonateUID != "" || len(auth.ImpersonateGroups) > 0 || len(auth.ImpersonateUserExtra) > 0 || cluster.InsecureSkipTLSVerify {
 		return nil, "", errors.New("lab requires explicit non-impersonated ServiceAccount bearer credentials and verified TLS")
 	}
-	cfg, err := clientcmd.NewNonInteractiveClientConfig(*raw, "kind-k8g-lab", &clientcmd.ConfigOverrides{}, nil).ClientConfig()
+	cfg, err := clientcmd.NewNonInteractiveClientConfig(*raw, kubeContext, &clientcmd.ConfigOverrides{}, nil).ClientConfig()
 	if err != nil {
 		return nil, "", errors.New("invalid lab credential configuration")
 	}
@@ -225,17 +233,20 @@ func config(path string) (*rest.Config, string, error) {
 // Connect establishes isolated executor/verifier clients transport-guarded
 // to exactly scope (see TargetScope) -- the real, second, independent
 // defense-in-depth layer on top of whatever Kubernetes RBAC the two
-// ServiceAccounts are actually granted.
-func Connect(executorFile, verifierFile string, scope TargetScope) (Clients, error) {
+// ServiceAccounts are actually granted. kubeContext is the one kubeconfig
+// context (within executorFile/verifierFile) this connection is explicitly
+// authorized to use -- an operator-supplied value, never a fixed literal,
+// so two different disposable clusters can each use their own context name.
+func Connect(executorFile, verifierFile, kubeContext string, scope TargetScope) (Clients, error) {
 	var clients Clients
 	if len(validation.IsDNS1123Label(scope.Namespace)) != 0 {
 		return clients, errors.New("target scope requires a valid namespace")
 	}
-	ec, eid, err := config(executorFile)
+	ec, eid, err := config(executorFile, kubeContext)
 	if err != nil {
 		return clients, err
 	}
-	vc, vid, err := config(verifierFile)
+	vc, vid, err := config(verifierFile, kubeContext)
 	if err != nil {
 		return clients, err
 	}

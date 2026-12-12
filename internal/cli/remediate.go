@@ -28,7 +28,7 @@ import (
 // verifier later run under), never a broader one. autoRemediate maps
 // "Kind/Name" to that same target's own --auto-remediate operations, if
 // any were given.
-func parseTarget(ctx context.Context, raw, namespace, executorPath, verifierPath string, autoRemediate map[string][]string) (remediation.Target, error) {
+func parseTarget(ctx context.Context, raw, namespace, executorPath, verifierPath, kubeContext string, autoRemediate map[string][]string) (remediation.Target, error) {
 	fields := strings.Split(raw, ":")
 	if len(fields) != 2 && len(fields) != 4 {
 		return remediation.Target{}, fmt.Errorf("invalid --target %q: expected Kind/Name:operations[:min:max]", raw)
@@ -50,7 +50,7 @@ func parseTarget(ctx context.Context, raw, namespace, executorPath, verifierPath
 		}
 		t.MinReplicas, t.MaxReplicas = min, max
 	}
-	c, err := remediation.Connect(executorPath, verifierPath, remediation.TargetScope{Namespace: namespace, Kind: kind, Name: name})
+	c, err := remediation.Connect(executorPath, verifierPath, kubeContext, remediation.TargetScope{Namespace: namespace, Kind: kind, Name: name})
 	if err != nil {
 		return remediation.Target{}, err
 	}
@@ -93,6 +93,9 @@ func parseTarget(ctx context.Context, raw, namespace, executorPath, verifierPath
 
 func remediateCommand(out io.Writer, output *string) *cobra.Command {
 	root := &cobra.Command{Use: "lab-remediate", Short: "Explicit signed execution for an operator-allowlisted set of disposable lab targets only"}
+	var labContext, labNode string
+	root.PersistentFlags().StringVar(&labContext, "lab-context", "kind-k8g-lab", "Kubeconfig context the executor/verifier credential files must use -- an explicit, operator-set scope authorization (never a hardcoded literal), so a differently-named disposable cluster works identically")
+	root.PersistentFlags().StringVar(&labNode, "lab-node", "k8g-lab-control-plane", "Node name 'init' verifies as live-cluster identity confirmation and persists into the resulting policy for every later execute/preflight -- an explicit, operator-set scope authorization (never a hardcoded literal), so a differently-named disposable cluster works identically")
 	var directory, initExecutor, initVerifier, namespace string
 	var enable bool
 	var targetFlags, autoFlags []string
@@ -113,25 +116,25 @@ func remediateCommand(out io.Writer, output *string) *cobra.Command {
 		}
 		ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Second)
 		defer cancel()
-		envClients, err := remediation.Connect(initExecutor, initVerifier, remediation.TargetScope{Namespace: namespace})
+		envClients, err := remediation.Connect(initExecutor, initVerifier, labContext, remediation.TargetScope{Namespace: namespace, Node: labNode})
 		if err != nil {
 			return fail(3, err.Error())
 		}
 		if err = envClients.VerifyIdentities(ctx, namespace); err != nil {
 			return fail(3, err.Error())
 		}
-		if err = remediation.CheckEnvironment(ctx, envClients, namespace, 0, nil, nil); err != nil {
+		if err = remediation.CheckEnvironment(ctx, envClients, namespace, 0, nil, nil, labNode); err != nil {
 			return fail(3, err.Error())
 		}
 		targets := make([]remediation.Target, 0, len(targetFlags))
 		for _, raw := range targetFlags {
-			t, terr := parseTarget(ctx, raw, namespace, initExecutor, initVerifier, autoRemediate)
+			t, terr := parseTarget(ctx, raw, namespace, initExecutor, initVerifier, labContext, autoRemediate)
 			if terr != nil {
 				return fail(3, terr.Error())
 			}
 			targets = append(targets, t)
 		}
-		_, err = remediation.Initialize(directory, envClients.Cluster, namespace, targets, autoCooldown, autoBudgetWindow, autoBudgetMax, enableBreakGlass)
+		_, err = remediation.Initialize(directory, envClients.Cluster, namespace, labNode, targets, autoCooldown, autoBudgetWindow, autoBudgetMax, enableBreakGlass)
 		if err != nil {
 			return fail(1, "cannot initialize new lab authority: "+err.Error())
 		}
@@ -289,7 +292,7 @@ func remediateCommand(out io.Writer, output *string) *cobra.Command {
 			if err != nil {
 				return fail(3, err.Error())
 			}
-			clients, err := remediation.Connect(executorPath, verifierPath, scope)
+			clients, err := remediation.Connect(executorPath, verifierPath, labContext, scope)
 			if err != nil {
 				return fail(3, err.Error())
 			}
@@ -423,7 +426,7 @@ func remediateCommand(out io.Writer, output *string) *cobra.Command {
 			return fail(2, err.Error())
 		}
 		connect := func(scope remediation.TargetScope) (remediation.Clients, error) {
-			return remediation.Connect(gwExecutor, gwVerifier, scope)
+			return remediation.Connect(gwExecutor, gwVerifier, labContext, scope)
 		}
 		handler, err := execgateway.New(execgateway.Options{Token: token, PolicyPath: gwPolicy, Connect: connect, Timeout: gwTimeout, AutoApproveKeyPath: gwAutoKey})
 		if err != nil {

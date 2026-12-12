@@ -18,7 +18,7 @@ func autoAuthority(t *testing.T, cooldown, budgetWindow time.Duration, budgetMax
 	t.Helper()
 	directory := filepath.Join(t.TempDir(), "authority")
 	targets := []Target{{Kind: "Deployment", Name: testDeploymentName, TemplateDigest: strings.Repeat("b", 64), Operations: []string{"scale", "restart"}, AutoRemediate: []string{"restart"}, MinReplicas: 1, MaxReplicas: 9}}
-	p, err := Initialize(directory, strings.Repeat("a", 64), testNamespace, targets, cooldown, budgetWindow, budgetMax, false)
+	p, err := Initialize(directory, strings.Repeat("a", 64), testNamespace, "k8g-lab-control-plane", targets, cooldown, budgetWindow, budgetMax, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +50,7 @@ func TestTargetValidateRejectsDuplicateAutoRemediate(t *testing.T) {
 }
 
 func TestPolicyValidateRequiresBoundedAutoCooldownBudget(t *testing.T) {
-	base := Policy{Version: PolicyVersion, Revision: strings.Repeat("c", 32), Enabled: true, Cluster: strings.Repeat("a", 64), Namespace: testNamespace, StateID: strings.Repeat("d", 32), StateDirectory: "/tmp/x", ApproverPublicKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", Targets: []Target{{Kind: "Deployment", Name: "x", TemplateDigest: strings.Repeat("b", 64), Operations: []string{"restart"}, AutoRemediate: []string{"restart"}}}}
+	base := Policy{Version: PolicyVersion, Revision: strings.Repeat("c", 32), Enabled: true, Cluster: strings.Repeat("a", 64), Namespace: testNamespace, Node: "k8g-lab-control-plane", StateID: strings.Repeat("d", 32), StateDirectory: "/tmp/x", ApproverPublicKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", Targets: []Target{{Kind: "Deployment", Name: "x", TemplateDigest: strings.Repeat("b", 64), Operations: []string{"restart"}, AutoRemediate: []string{"restart"}}}}
 	for _, mode := range []string{"zero", "cooldown-too-short", "window-too-long", "budget-too-high", "budget-zero"} {
 		t.Run(mode, func(t *testing.T) {
 			p := base

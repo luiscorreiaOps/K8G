@@ -124,7 +124,7 @@ func TestGuardExecutorPatchAllowlist(t *testing.T) {
 
 func TestGuardVerifierGetAllowlist(t *testing.T) {
 	host := "127.0.0.1:6443"
-	scope := TargetScope{Namespace: testNamespace, Kind: "Deployment", Name: testDeploymentName}
+	scope := TargetScope{Namespace: testNamespace, Kind: "Deployment", Name: testDeploymentName, Node: "k8g-lab-control-plane"}
 	g := &guard{next: fakeNext(t, []byte("{}"), 2), host: host, scope: scope}
 	allowed := []string{
 		"https://" + host + scope.resourcePath(),
@@ -222,7 +222,7 @@ func writeKubeconfig(t *testing.T, mutate func(*clientcmdapi.Config)) string {
 
 func TestConfigBaselineSucceeds(t *testing.T) {
 	path := writeKubeconfig(t, nil)
-	cfg, id, err := config(path)
+	cfg, id, err := config(path, "kind-k8g-lab")
 	if err != nil {
 		t.Fatalf("baseline kubeconfig rejected: %v", err)
 	}
@@ -267,7 +267,7 @@ func TestConfigRejectsUntrustedCredentials(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := writeKubeconfig(t, mutate)
-			if _, _, err := config(path); err == nil {
+			if _, _, err := config(path, "kind-k8g-lab"); err == nil {
 				t.Fatalf("%s: untrusted credential accepted", name)
 			}
 		})
@@ -279,14 +279,37 @@ func TestConfigRejectsInsecureFilePermissions(t *testing.T) {
 	if err := os.Chmod(path, 0644); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := config(path); err == nil {
+	if _, _, err := config(path, "kind-k8g-lab"); err == nil {
 		t.Fatal("world-readable kubeconfig accepted")
+	}
+}
+
+// TestConfigAcceptsOperatorChosenContextName proves the kubeconfig
+// context is a genuine parameter, not the fixed "kind-k8g-lab" literal:
+// a kubeconfig whose one context is named differently -- as a second,
+// independently-provisioned disposable cluster's kubeconfig would be --
+// is accepted when named correctly, and the exact same file is rejected
+// once the caller names a context that is not actually its current one.
+func TestConfigAcceptsOperatorChosenContextName(t *testing.T) {
+	const altContext = "second-lab-cluster"
+	path := writeKubeconfig(t, func(c *clientcmdapi.Config) {
+		c.Clusters[altContext] = c.Clusters["kind-k8g-lab"]
+		delete(c.Clusters, "kind-k8g-lab")
+		c.Contexts[altContext] = &clientcmdapi.Context{Cluster: altContext, AuthInfo: "executor"}
+		delete(c.Contexts, "kind-k8g-lab")
+		c.CurrentContext = altContext
+	})
+	if _, _, err := config(path, altContext); err != nil {
+		t.Fatalf("operator-chosen context name rejected: %v", err)
+	}
+	if _, _, err := config(path, "kind-k8g-lab"); err == nil {
+		t.Fatal("the default literal context name was accepted even though it is absent from this kubeconfig")
 	}
 }
 
 func TestConnectRequiresDistinctIdentities(t *testing.T) {
 	path := writeKubeconfig(t, nil)
-	if _, err := Connect(path, path, TargetScope{Namespace: testNamespace}); err == nil {
+	if _, err := Connect(path, path, "kind-k8g-lab", TargetScope{Namespace: testNamespace}); err == nil {
 		t.Fatal("identical executor and verifier credentials accepted")
 	}
 }

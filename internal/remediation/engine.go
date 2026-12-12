@@ -125,13 +125,13 @@ func SafeTemplate(spec corev1.PodTemplateSpec) error {
 //     additional projected requests (this target's own existing per-Pod
 //     requests, summed from containers) must fit within its remaining
 //     requests.cpu/requests.memory headroom.
-func CheckEnvironment(ctx context.Context, c Clients, namespace string, afterReplicas int64, podLabels map[string]string, containers []corev1.Container) error {
+func CheckEnvironment(ctx context.Context, c Clients, namespace string, afterReplicas int64, podLabels map[string]string, containers []corev1.Container, nodeName string) error {
 	ns, err := c.Verifier.CoreV1().Namespaces().Get(ctx, namespace, metav1.GetOptions{})
 	if err != nil || ns.Labels["k8g.io/action-lab"] != "true" || ns.Labels["pod-security.kubernetes.io/enforce"] != "restricted" {
 		return errors.New("dedicated action-lab namespace not verified")
 	}
-	node, err := c.Verifier.CoreV1().Nodes().Get(ctx, "k8g-lab-control-plane", metav1.GetOptions{})
-	if err != nil || node.Labels["kubernetes.io/hostname"] != "k8g-lab-control-plane" {
+	node, err := c.Verifier.CoreV1().Nodes().Get(ctx, nodeName, metav1.GetOptions{})
+	if err != nil || node.Labels["kubernetes.io/hostname"] != nodeName {
 		return errors.New("dedicated kind lab node not verified")
 	}
 	opts := metav1.ListOptions{}
@@ -532,7 +532,7 @@ func revalidate(ctx context.Context, c Clients, policy Policy, reload func() (Po
 	if err := checkPolicyStillValid(policy, reload); err != nil {
 		return err
 	}
-	return CheckEnvironment(ctx, c, policy.Namespace, afterReplicas, podLabels, containers)
+	return CheckEnvironment(ctx, c, policy.Namespace, afterReplicas, podLabels, containers, policy.Node)
 }
 
 // checkPolicyStillValid is the cheap half of revalidate, with no API calls

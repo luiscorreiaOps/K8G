@@ -391,6 +391,28 @@ func labNamespaceAndNode() []runtime.Object {
 	}
 }
 
+// TestCheckEnvironmentNodeIsOperatorChosen proves the dedicated lab Node
+// is a genuine parameter, not the fixed "k8g-lab-control-plane" literal:
+// a differently-named, differently-labelled Node is accepted when it is
+// the one named by the caller, and the exact same cluster is rejected
+// once the caller names a Node that is not actually present -- exactly
+// the scenario a second, differently-provisioned disposable cluster
+// would exercise.
+func TestCheckEnvironmentNodeIsOperatorChosen(t *testing.T) {
+	const altNode = "second-lab-worker-7f3"
+	objects := []runtime.Object{
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: testNamespace, Labels: map[string]string{"k8g.io/action-lab": "true", "pod-security.kubernetes.io/enforce": "restricted"}}},
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: altNode, Labels: map[string]string{"kubernetes.io/hostname": altNode}}},
+	}
+	verifier := fake.NewSimpleClientset(objects...)
+	if err := CheckEnvironment(context.Background(), Clients{Verifier: verifier}, testNamespace, 0, map[string]string{"app": "scale-demo"}, []corev1.Container{{Name: "app"}}, altNode); err != nil {
+		t.Fatalf("operator-chosen node name rejected: %v", err)
+	}
+	if err := CheckEnvironment(context.Background(), Clients{Verifier: verifier}, testNamespace, 0, map[string]string{"app": "scale-demo"}, []corev1.Container{{Name: "app"}}, "k8g-lab-control-plane"); err == nil {
+		t.Fatal("the default literal node name was accepted even though it is absent from this cluster")
+	}
+}
+
 func TestCheckEnvironmentPDB(t *testing.T) {
 	podLabels := map[string]string{"app": "scale-demo"}
 	zeroSlackPDB := &policyv1.PodDisruptionBudget{
@@ -418,7 +440,7 @@ func TestCheckEnvironmentPDB(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			verifier := fake.NewSimpleClientset(tc.objects...)
-			err := CheckEnvironment(context.Background(), Clients{Verifier: verifier}, testNamespace, tc.afterReplicas, tc.podLabels, []corev1.Container{{Name: "app"}})
+			err := CheckEnvironment(context.Background(), Clients{Verifier: verifier}, testNamespace, tc.afterReplicas, tc.podLabels, []corev1.Container{{Name: "app"}}, "k8g-lab-control-plane")
 			if tc.wantErr && err == nil {
 				t.Fatal("expected denial, got nil")
 			}
@@ -477,7 +499,7 @@ func TestCheckEnvironmentLimitRange(t *testing.T) {
 			if !tc.nilContainers && containers == nil {
 				containers = []corev1.Container{}
 			}
-			err := CheckEnvironment(context.Background(), Clients{Verifier: verifier}, testNamespace, 0, map[string]string{"app": "scale-demo"}, containers)
+			err := CheckEnvironment(context.Background(), Clients{Verifier: verifier}, testNamespace, 0, map[string]string{"app": "scale-demo"}, containers, "k8g-lab-control-plane")
 			if tc.wantErr && err == nil {
 				t.Fatal("expected denial, got nil")
 			}
@@ -525,7 +547,7 @@ func TestCheckEnvironmentQuotaFootprint(t *testing.T) {
 			objects := append(labNamespaceAndNode(), tc.quota)
 			verifier := fake.NewSimpleClientset(objects...)
 			containers := []corev1.Container{{Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: apiresource.MustParse("10m")}}}}
-			err := CheckEnvironment(context.Background(), Clients{Verifier: verifier}, testNamespace, 2, map[string]string{"app": "scale-demo"}, containers)
+			err := CheckEnvironment(context.Background(), Clients{Verifier: verifier}, testNamespace, 2, map[string]string{"app": "scale-demo"}, containers, "k8g-lab-control-plane")
 			if tc.wantErr && err == nil {
 				t.Fatal("expected denial, got nil")
 			}

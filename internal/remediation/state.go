@@ -29,7 +29,7 @@ type stateIdentity struct {
 	ID string `json:"id"`
 }
 
-func Initialize(directory, cluster, namespace string, targets []Target, autoCooldown, autoBudgetWindow time.Duration, autoBudgetMax int, enableBreakGlass bool) (Policy, error) {
+func Initialize(directory, cluster, namespace, node string, targets []Target, autoCooldown, autoBudgetWindow time.Duration, autoBudgetMax int, enableBreakGlass bool) (Policy, error) {
 	var p Policy
 	abs, err := filepath.Abs(directory)
 	if err != nil {
@@ -50,7 +50,7 @@ func Initialize(directory, cluster, namespace string, targets []Target, autoCool
 	if err = os.Mkdir(stateDir, 0700); err != nil {
 		return p, err
 	}
-	p = Policy{Version: PolicyVersion, Revision: id, Enabled: true, Cluster: cluster, Namespace: namespace, Targets: targets, ApproverPublicKey: base64.StdEncoding.EncodeToString(pub), StateDirectory: stateDir, StateID: id, AutoCooldown: autoCooldown, AutoBudgetWindow: autoBudgetWindow, AutoBudgetMax: autoBudgetMax}
+	p = Policy{Version: PolicyVersion, Revision: id, Enabled: true, Cluster: cluster, Namespace: namespace, Node: node, Targets: targets, ApproverPublicKey: base64.StdEncoding.EncodeToString(pub), StateDirectory: stateDir, StateID: id, AutoCooldown: autoCooldown, AutoBudgetWindow: autoBudgetWindow, AutoBudgetMax: autoBudgetMax}
 	var breakGlassPriv ed25519.PrivateKey
 	if enableBreakGlass {
 		// A SEPARATE keypair, deliberately never the same one Sign/approve

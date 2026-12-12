@@ -35,7 +35,7 @@ const maxBodyBytes = actionplan.MaxBytes + 4<<10
 // Options configures one gateway instance. Connect returns fresh,
 // narrowly-scoped Clients for exactly one plan's own target -- normally
 // a small closure around remediation.Connect(executorPath, verifierPath,
-// scope) built by the CLI, never one broad, long-lived privileged client
+// kubeContext, scope) built by the CLI, never one broad, long-lived privileged client
 // shared across requests (exactly like internal/cli/remediate.go's own
 // preflight/execute commands already reconnect per invocation). Tests
 // substitute a fake-clientset-backed implementation directly, the same

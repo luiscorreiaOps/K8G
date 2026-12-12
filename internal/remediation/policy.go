@@ -26,7 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
-const PolicyVersion = "k8g-lab-policy-v2"
+const PolicyVersion = "k8g-lab-policy-v3"
 
 // maxReplicaCeiling bounds every Target's own MaxReplicas -- independent
 // of whatever an operator configures, the disposable-lab executor never
@@ -108,11 +108,20 @@ func (t Target) validate() error {
 }
 
 type Policy struct {
-	Revision          string   `json:"revision"`
-	Version           string   `json:"version"`
-	Enabled           bool     `json:"enabled"`
-	Cluster           string   `json:"cluster"`
-	Namespace         string   `json:"namespace"`
+	Revision  string `json:"revision"`
+	Version   string `json:"version"`
+	Enabled   bool   `json:"enabled"`
+	Cluster   string `json:"cluster"`
+	Namespace string `json:"namespace"`
+	// Node is the operator-designated control-plane (or other
+	// representative) Node this policy's CheckEnvironment confirms live on
+	// every call, in place of a single fixed literal -- two different
+	// disposable clusters, each with their own Node name, can each run
+	// their own policy with no code change. Set once at "lab-remediate
+	// init" time (see Initialize) and never changed afterward: like
+	// Cluster/Namespace, it is part of this policy's own pinned, explicitly
+	// authorized scope, not a per-request parameter a caller can vary.
+	Node              string   `json:"node"`
 	Targets           []Target `json:"targets"`
 	ApproverPublicKey string   `json:"approverPublicKey"`
 	StateDirectory    string   `json:"stateDirectory"`
@@ -167,7 +176,7 @@ func (p Policy) Validate() error {
 }
 func (p Policy) ValidateIdentity() error {
 	key, err := base64.StdEncoding.DecodeString(p.ApproverPublicKey)
-	if p.Version != PolicyVersion || !hexID(p.Revision, 32) || len(validation.IsDNS1123Label(p.Namespace)) != 0 || !hexID(p.Cluster, 64) || !hexID(p.StateID, 32) || !filepath.IsAbs(p.StateDirectory) || err != nil || len(key) != ed25519.PublicKeySize {
+	if p.Version != PolicyVersion || !hexID(p.Revision, 32) || len(validation.IsDNS1123Label(p.Namespace)) != 0 || len(validation.IsDNS1123Subdomain(p.Node)) != 0 || !hexID(p.Cluster, 64) || !hexID(p.StateID, 32) || !filepath.IsAbs(p.StateDirectory) || err != nil || len(key) != ed25519.PublicKeySize {
 		return errors.New("lab policy missing, disabled or invalid")
 	}
 	if p.BreakGlassPublicKey != "" {
