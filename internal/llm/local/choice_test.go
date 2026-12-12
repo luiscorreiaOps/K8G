@@ -13,20 +13,37 @@ import (
 )
 
 func TestParse(t *testing.T) {
+	ab := []string{"A", "B"}
 	for _, x := range []string{"A", "B", " A\n", "ABSTAIN", " ABSTAIN\n"} {
-		if _, err := Parse(x); err != nil {
+		if _, err := Parse(x, ab); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for _, x := range []string{"A B", "A: delete prod", "<think>A</think>", "", "C", "{\"choice\":\"A\"}", "abstain"} {
-		if _, err := Parse(x); err == nil {
+		if _, err := Parse(x, ab); err == nil {
 			t.Fatalf("accepted %q", x)
 		}
 	}
 }
+
+func TestParseAcceptsAThirdOrFourthCandidateLabel(t *testing.T) {
+	abc := []string{"A", "B", "C"}
+	for _, x := range []string{"A", "B", "C", "ABSTAIN"} {
+		if _, err := Parse(x, abc); err != nil {
+			t.Fatalf("expected %q to be accepted among A/B/C, got %v", x, err)
+		}
+	}
+	if _, err := Parse("D", abc); err == nil {
+		t.Fatal("expected D to be rejected when only A/B/C were offered")
+	}
+	abcd := []string{"A", "B", "C", "D"}
+	if _, err := Parse("D", abcd); err != nil {
+		t.Fatalf("expected D to be accepted among A/B/C/D, got %v", err)
+	}
+}
 func TestLoopbackAndResponses(t *testing.T) {
 	for _, endpoint := range []string{"http://example.com", "http://localhost:1234", "https://127.0.0.1", "http://127.0.0.1/path", "http://user@127.0.0.1"} {
-		if _, err := (Advisor{Endpoint: endpoint, Model: "test"}).Choose(context.Background(), "test"); err == nil {
+		if _, err := (Advisor{Endpoint: endpoint, Model: "test"}).Choose(context.Background(), "test", []string{"A", "B"}); err == nil {
 			t.Fatal(endpoint)
 		}
 	}
@@ -37,7 +54,7 @@ func TestLoopbackAndResponses(t *testing.T) {
 			}
 			fmt.Fprint(w, body)
 		}))
-		choice, err := (Advisor{Endpoint: server.URL, Model: "test", Timeout: time.Second}).Choose(context.Background(), "test")
+		choice, err := (Advisor{Endpoint: server.URL, Model: "test", Timeout: time.Second}).Choose(context.Background(), "test", []string{"A", "B"})
 		switch body {
 		case `{"choices":[{"message":{"content":"A"}}]}`:
 			if choice != "A" || err != nil {
@@ -102,7 +119,7 @@ func TestNoRedirect(t *testing.T) {
 		http.Redirect(w, r, "http://example.com", http.StatusFound)
 	}))
 	defer server.Close()
-	if _, err := (Advisor{Endpoint: server.URL, Model: "test"}).Choose(context.Background(), "test"); err == nil {
+	if _, err := (Advisor{Endpoint: server.URL, Model: "test"}).Choose(context.Background(), "test", []string{"A", "B"}); err == nil {
 		t.Fatal("followed redirect")
 	}
 }

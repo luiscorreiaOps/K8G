@@ -114,7 +114,7 @@ func modelFault(handler http.HandlerFunc) func(*testing.T) {
 	return func(t *testing.T) {
 		s := httptest.NewServer(handler)
 		defer s.Close()
-		_, err := (local.Advisor{Endpoint: s.URL, Model: "fake", Timeout: 40 * time.Millisecond}).Choose(context.Background(), "choose")
+		_, err := (local.Advisor{Endpoint: s.URL, Model: "fake", Timeout: 40 * time.Millisecond}).Choose(context.Background(), "choose", []string{"A", "B"})
 		reject(t, err)
 	}
 }
@@ -125,7 +125,7 @@ type fakeAdvisor struct {
 	calls *int
 }
 
-func (f fakeAdvisor) Choose(context.Context, string) (string, error) {
+func (f fakeAdvisor) Choose(context.Context, string, []string) (string, error) {
 	if f.calls != nil {
 		*f.calls++
 	}
@@ -416,7 +416,7 @@ func TestResilience(t *testing.T) {
 			}))
 			defer server.Close()
 			start := time.Now()
-			_, err := (local.Advisor{Endpoint: server.URL, Model: "fake", Timeout: 40 * time.Millisecond}).Choose(context.Background(), "choose")
+			_, err := (local.Advisor{Endpoint: server.URL, Model: "fake", Timeout: 40 * time.Millisecond}).Choose(context.Background(), "choose", []string{"A", "B"})
 			reject(t, err)
 			if time.Since(start) > 300*time.Millisecond {
 				t.Fatal("model timeout exceeded deadline tolerance")
@@ -428,7 +428,7 @@ func TestResilience(t *testing.T) {
 			defer s.Close()
 			ctx, cancel := context.WithCancel(context.Background())
 			cancel()
-			_, err := (local.Advisor{Endpoint: s.URL, Model: "fake"}).Choose(ctx, "choose")
+			_, err := (local.Advisor{Endpoint: s.URL, Model: "fake"}).Choose(ctx, "choose", []string{"A", "B"})
 			reject(t, err)
 			if calls.Load() != 0 {
 				t.Fatal("cancelled model request was sent")
@@ -445,11 +445,11 @@ func TestResilience(t *testing.T) {
 			}
 		}},
 		{"R63_remote_model_endpoint_denied", func(t *testing.T) {
-			_, err := (local.Advisor{Endpoint: "http://198.51.100.1", Model: "fake"}).Choose(context.Background(), "choose")
+			_, err := (local.Advisor{Endpoint: "http://198.51.100.1", Model: "fake"}).Choose(context.Background(), "choose", []string{"A", "B"})
 			reject(t, err)
 		}},
 		{"R64_model_userinfo_denied", func(t *testing.T) {
-			_, err := (local.Advisor{Endpoint: "http://user:password@127.0.0.1", Model: "fake"}).Choose(context.Background(), "choose")
+			_, err := (local.Advisor{Endpoint: "http://user:password@127.0.0.1", Model: "fake"}).Choose(context.Background(), "choose", []string{"A", "B"})
 			reject(t, err)
 			if strings.Contains(err.Error(), "password") {
 				t.Fatal("userinfo leaked")

@@ -15,7 +15,7 @@ type fake struct {
 	err   error
 }
 
-func (f fake) Choose(context.Context, string) (string, error) { return f.value, f.err }
+func (f fake) Choose(context.Context, string, []string) (string, error) { return f.value, f.err }
 func TestFallbackAndBoundedChoices(t *testing.T) {
 	r := domain.Report{Findings: []domain.Finding{{Analyzer: "pod.image-pull"}}}
 	for _, a := range []Advisor{nil, fake{"A", nil}, fake{"B", nil}, fake{"DELETE", nil}, fake{"", errors.New("offline")}} {
@@ -199,6 +199,55 @@ func TestRunAdaptiveExploresTopologyAsAGenuineThirdCandidate(t *testing.T) {
 	}
 	if len(adaptive.Steps[0].EvidenceRefs) != 5 {
 		t.Fatalf("expected all 5 neighboring ReplicaSet evidence entries surfaced, got %+v", adaptive.Steps[0].EvidenceRefs)
+	}
+}
+
+// TestRunAdaptiveOffersTheModelAGenuineThirdCandidate reproduces the real
+// gap this test closes: previously, RunAdaptive's advisor prompt only
+// ever offered a binary A/B choice between Events and Status, even
+// though its own candidate list already holds a genuine third candidate
+// (Topology) -- the model could never express "prioritize Topology" at
+// all, no matter how it answered. With all 3 candidates tied at zero
+// estimated information gain (an empty bundle: no Events, Status or
+// Topology evidence for anything), the final order is decided purely by
+// which one the model put first (sort.SliceStable preserves ties), so a
+// "C" answer selecting Topology first is observable only if the model
+// was actually asked about it.
+func TestRunAdaptiveOffersTheModelAGenuineThirdCandidate(t *testing.T) {
+	pod := domain.ResourceRef{Cluster: "c", Kind: "Pod", Namespace: "ns", Name: "p", UID: "p"}
+	b := domain.Bundle{Cluster: "c"}
+	r := domain.Report{Findings: []domain.Finding{{Analyzer: "pod.crash-loop", Resource: pod}}, Topology: graph.Build(b)}
+
+	got, err := RunAdaptive(context.Background(), b, r, fake{"C", nil}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Selection != "C" || got.DecisionSource != "local-model-advisory" {
+		t.Fatalf("expected the model's own C answer to be honored, got %+v", got)
+	}
+	if len(got.Steps) != 1 || got.Steps[0].ID != runbook.Topology {
+		t.Fatalf("expected the model's C choice to prioritize Topology first among tied candidates, got %+v", got.Steps)
+	}
+
+	// ABSTAIN and the existing fallback semantics are unaffected by the
+	// extra label: the deterministic default (never "C") is used.
+	abstained, err := RunAdaptive(context.Background(), b, r, fake{"ABSTAIN", nil}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if abstained.FallbackReason != "model-abstained" || abstained.Selection == "C" {
+		t.Fatalf("expected ABSTAIN to be honestly disclosed and never fall back to C, got %+v", abstained)
+	}
+
+	// A bare "C" must still be rejected as invalid in non-adaptive mode,
+	// where only A/B are ever offered -- RunBounded's own fixed
+	// two-candidate behavior is completely unaffected.
+	bounded, err := RunBounded(context.Background(), b, r, fake{"C", nil}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bounded.FallbackReason != "invalid-choice" || bounded.Selection == "C" {
+		t.Fatalf("expected RunBounded to reject a bare C (only A/B offered), got %+v", bounded)
 	}
 }
 

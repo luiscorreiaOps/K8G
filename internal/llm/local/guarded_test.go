@@ -16,7 +16,7 @@ type counting struct {
 	delay time.Duration
 }
 
-func (c *counting) Choose(ctx context.Context, prompt string) (string, error) {
+func (c *counting) Choose(ctx context.Context, prompt string, labels []string) (string, error) {
 	atomic.AddInt32(&c.calls, 1)
 	if c.delay > 0 {
 		select {
@@ -32,7 +32,7 @@ func TestGuardedCachesIdenticalPromptsWithinTTL(t *testing.T) {
 	inner := &counting{value: "A"}
 	g := NewGuarded(inner, "test-model", time.Minute, 0, 0, 0)
 	for i := 0; i < 3; i++ {
-		choice, err := g.Choose(context.Background(), "same prompt")
+		choice, err := g.Choose(context.Background(), "same prompt", []string{"A", "B"})
 		if err != nil || choice != "A" {
 			t.Fatalf("call %d: got %q %v", i, choice, err)
 		}
@@ -40,7 +40,7 @@ func TestGuardedCachesIdenticalPromptsWithinTTL(t *testing.T) {
 	if atomic.LoadInt32(&inner.calls) != 1 {
 		t.Fatalf("expected the underlying advisor to be called exactly once (cache hits for the rest), got %d calls", inner.calls)
 	}
-	if _, err := g.Choose(context.Background(), "a different prompt"); err != nil {
+	if _, err := g.Choose(context.Background(), "a different prompt", []string{"A", "B"}); err != nil {
 		t.Fatal(err)
 	}
 	if atomic.LoadInt32(&inner.calls) != 2 {
@@ -51,11 +51,11 @@ func TestGuardedCachesIdenticalPromptsWithinTTL(t *testing.T) {
 func TestGuardedCacheExpiresAfterTTL(t *testing.T) {
 	inner := &counting{value: "A"}
 	g := NewGuarded(inner, "test-model", 10*time.Millisecond, 0, 0, 0)
-	if _, err := g.Choose(context.Background(), "p"); err != nil {
+	if _, err := g.Choose(context.Background(), "p", []string{"A", "B"}); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(30 * time.Millisecond)
-	if _, err := g.Choose(context.Background(), "p"); err != nil {
+	if _, err := g.Choose(context.Background(), "p", []string{"A", "B"}); err != nil {
 		t.Fatal(err)
 	}
 	if atomic.LoadInt32(&inner.calls) != 2 {
@@ -70,7 +70,7 @@ func TestGuardedCacheExpiresAfterTTL(t *testing.T) {
 func TestGuardedCacheRemovesExpiredEntryOnLookup(t *testing.T) {
 	inner := &counting{value: "A"}
 	g := NewGuarded(inner, "test-model", 10*time.Millisecond, 0, 0, 0)
-	if _, err := g.Choose(context.Background(), "p"); err != nil {
+	if _, err := g.Choose(context.Background(), "p", []string{"A", "B"}); err != nil {
 		t.Fatal(err)
 	}
 	g.mu.Lock()
@@ -80,7 +80,7 @@ func TestGuardedCacheRemovesExpiredEntryOnLookup(t *testing.T) {
 		t.Fatalf("expected exactly 1 cached entry, got %d", sizeBeforeExpiry)
 	}
 	time.Sleep(30 * time.Millisecond)
-	if _, err := g.Choose(context.Background(), "p"); err != nil {
+	if _, err := g.Choose(context.Background(), "p", []string{"A", "B"}); err != nil {
 		t.Fatal(err)
 	}
 	g.mu.Lock()
@@ -101,7 +101,7 @@ func TestGuardedCacheNeverGrowsPastItsBound(t *testing.T) {
 	g := NewGuarded(inner, "test-model", time.Hour, 0, 0, 0)
 	for i := 0; i < maxCacheEntries*3; i++ {
 		prompt := "distinct-prompt-" + string(rune('a'+(i%26))) + string(rune('A'+((i/26)%26))) + string(rune('0'+(i/(26*26))%10))
-		if _, err := g.Choose(context.Background(), prompt); err != nil {
+		if _, err := g.Choose(context.Background(), prompt, []string{"A", "B"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -117,14 +117,14 @@ func TestGuardedCircuitBreakerOpensAfterConsecutiveFailuresAndResetsAfterCooldow
 	inner := &counting{err: errors.New("endpoint down")}
 	g := NewGuarded(inner, "test-model", 0, 2, 20*time.Millisecond, 0)
 	for i := 0; i < 2; i++ {
-		if _, err := g.Choose(context.Background(), "p"); err == nil {
+		if _, err := g.Choose(context.Background(), "p", []string{"A", "B"}); err == nil {
 			t.Fatal("expected the underlying failure to propagate")
 		}
 	}
 	if atomic.LoadInt32(&inner.calls) != 2 {
 		t.Fatalf("expected exactly 2 real calls before the breaker opens, got %d", inner.calls)
 	}
-	if _, err := g.Choose(context.Background(), "p"); !errors.Is(err, ErrCircuitOpen) {
+	if _, err := g.Choose(context.Background(), "p", []string{"A", "B"}); !errors.Is(err, ErrCircuitOpen) {
 		t.Fatalf("expected the breaker to be open (no further real call), got %v", err)
 	}
 	if atomic.LoadInt32(&inner.calls) != 2 {
@@ -133,7 +133,7 @@ func TestGuardedCircuitBreakerOpensAfterConsecutiveFailuresAndResetsAfterCooldow
 	time.Sleep(30 * time.Millisecond)
 	inner.err = nil
 	inner.value = "A"
-	choice, err := g.Choose(context.Background(), "p")
+	choice, err := g.Choose(context.Background(), "p", []string{"A", "B"})
 	if err != nil || choice != "A" {
 		t.Fatalf("expected the breaker to close after its cooldown and allow a real call through, got %q %v", choice, err)
 	}
@@ -145,23 +145,23 @@ func TestGuardedCircuitBreakerOpensAfterConsecutiveFailuresAndResetsAfterCooldow
 func TestGuardedSuccessResetsTheFailureCounter(t *testing.T) {
 	inner := &counting{err: errors.New("flaky")}
 	g := NewGuarded(inner, "test-model", 0, 2, time.Hour, 0)
-	if _, err := g.Choose(context.Background(), "p"); err == nil {
+	if _, err := g.Choose(context.Background(), "p", []string{"A", "B"}); err == nil {
 		t.Fatal("expected a failure")
 	}
 	inner.err = nil
 	inner.value = "A"
-	if _, err := g.Choose(context.Background(), "p2"); err != nil {
+	if _, err := g.Choose(context.Background(), "p2", []string{"A", "B"}); err != nil {
 		t.Fatal(err)
 	}
 	inner.err = errors.New("flaky again")
-	if _, err := g.Choose(context.Background(), "p3"); err == nil {
+	if _, err := g.Choose(context.Background(), "p3", []string{"A", "B"}); err == nil {
 		t.Fatal("expected a failure")
 	}
 	// Only 2 consecutive failures ever happened (1, success, 1) -- the
 	// breaker (threshold 2) must still be closed.
 	inner.err = nil
 	inner.value = "B"
-	if choice, err := g.Choose(context.Background(), "p4"); err != nil || choice != "B" {
+	if choice, err := g.Choose(context.Background(), "p4", []string{"A", "B"}); err != nil || choice != "B" {
 		t.Fatalf("expected the breaker to still be closed after a non-consecutive pair of failures, got %q %v", choice, err)
 	}
 }
@@ -176,7 +176,7 @@ func TestGuardedBoundsConcurrency(t *testing.T) {
 		i := i
 		go func() {
 			defer wg.Done()
-			_, err := g.Choose(context.Background(), "distinct-prompt-"+string(rune('a'+i)))
+			_, err := g.Choose(context.Background(), "distinct-prompt-"+string(rune('a'+i)), []string{"A", "B"})
 			results <- err
 		}()
 	}
@@ -200,7 +200,7 @@ func TestGuardedRejectsImmediatelyWhenConcurrencyBudgetIsFull(t *testing.T) {
 	inner := &counting{value: "A"}
 	g := NewGuarded(inner, "test-model", 0, 0, 0, 1)
 	g.sem <- struct{}{} // occupy the one slot directly
-	if _, err := g.Choose(context.Background(), "p"); !errors.Is(err, ErrConcurrencyBudgetExhausted) {
+	if _, err := g.Choose(context.Background(), "p", []string{"A", "B"}); !errors.Is(err, ErrConcurrencyBudgetExhausted) {
 		t.Fatalf("expected an immediate concurrency-budget rejection, got %v", err)
 	}
 }

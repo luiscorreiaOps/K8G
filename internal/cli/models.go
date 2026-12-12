@@ -39,7 +39,7 @@ func modelsCommand(out io.Writer) *cobra.Command {
 			return fail(2, "models test requires --model-endpoint and --model")
 		}
 		advisor := local.Advisor{Endpoint: endpoint, Model: model, Timeout: timeout, AllowNonLoopback: allowNonLoopback, AllowedHosts: allowedHosts, TLSTrustFile: tlsTrustFile}
-		choice, err := advisor.Choose(cmd.Context(), "Connectivity test: this is not a real investigation decision. Reply with either letter.")
+		choice, err := advisor.Choose(cmd.Context(), "Connectivity test: this is not a real investigation decision. Reply with either letter.", []string{"A", "B"})
 		if err != nil {
 			return fail(1, "model endpoint test failed: "+err.Error())
 		}

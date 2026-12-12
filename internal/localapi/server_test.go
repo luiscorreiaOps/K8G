@@ -255,7 +255,7 @@ type fakeAdvisor struct {
 	err   error
 }
 
-func (f *fakeAdvisor) Choose(context.Context, string) (string, error) {
+func (f *fakeAdvisor) Choose(context.Context, string, []string) (string, error) {
 	f.calls++
 	return f.value, f.err
 }

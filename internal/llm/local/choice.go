@@ -12,6 +12,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -50,16 +51,39 @@ type Advisor struct {
 	TLSTrustFile string
 }
 
-// Parse accepts exactly "A", "B" or "ABSTAIN" (the model explicitly
-// declining to choose, rather than being forced to guess) -- anything
-// else, including a correct answer with extra text, is rejected rather
-// than guessed at.
-func Parse(text string) (string, error) {
-	s := strings.TrimSpace(text)
-	if s != "A" && s != "B" && s != "ABSTAIN" {
-		return "", errors.New("model response is not exactly A, B or ABSTAIN")
+// candidateLabels is every label shape Choose is ever willing to ask a
+// model to decide between -- always "A", "B", ... in order, starting at
+// two (a real choice) and never exceeding four (this package's own
+// callers -- see internal/planner -- never compile more than three
+// candidate probes today; four is headroom for a genuine fourth
+// candidate, never a reason to invent one).
+func validLabels(labels []string) bool {
+	if len(labels) < 2 || len(labels) > 4 {
+		return false
 	}
-	return s, nil
+	for i, l := range labels {
+		if l != string(rune('A'+i)) {
+			return false
+		}
+	}
+	return true
+}
+
+// Parse accepts exactly one of labels (e.g. "A", "B", "C") or "ABSTAIN"
+// (the model explicitly declining to choose, rather than being forced to
+// guess) -- anything else, including a correct answer with extra text,
+// is rejected rather than guessed at.
+func Parse(text string, labels []string) (string, error) {
+	s := strings.TrimSpace(text)
+	if s == "ABSTAIN" {
+		return s, nil
+	}
+	for _, l := range labels {
+		if s == l {
+			return s, nil
+		}
+	}
+	return "", fmt.Errorf("model response is not exactly one of %s or ABSTAIN", strings.Join(labels, ", "))
 }
 
 // validateEndpoint is Choose's entire access-control decision, pulled
@@ -102,7 +126,18 @@ func (a Advisor) validateEndpoint() (*url.URL, *tls.Config, error) {
 	}
 }
 
-func (a Advisor) Choose(ctx context.Context, prompt string) (string, error) {
+// Choose asks the model to decide between len(labels) read-only evidence
+// queries (2 to 4, always "A", "B", ... in order -- see validLabels),
+// described by prompt in that same order. Multiple sequential A/B
+// decisions, and A/B/C/D once a caller (see internal/planner) compiles
+// more than two real candidates, are both just a different labels slice
+// here -- the system prompt, and the set of answers Parse accepts,
+// adapt to however many labels are actually in play rather than ever
+// hardcoding "two".
+func (a Advisor) Choose(ctx context.Context, prompt string, labels []string) (string, error) {
+	if !validLabels(labels) {
+		return "", errors.New("choose requires 2 to 4 candidate labels, exactly A, B, C, D in order")
+	}
 	_, tlsClientConfig, err := a.validateEndpoint()
 	if err != nil {
 		return "", err
@@ -116,7 +151,9 @@ func (a Advisor) Choose(ctx context.Context, prompt string) (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	payload := map[string]any{"model": a.Model, "messages": []map[string]string{{"role": "system", "content": "You choose between two read-only evidence queries. Reply exactly A or B, or ABSTAIN if you are genuinely uncertain which is more useful. Do not provide commands or explanations."}, {"role": "user", "content": prompt}}, "temperature": 0, "max_tokens": 10, "stream": false, "chat_template_kwargs": map[string]any{"enable_thinking": false}}
+	joined := strings.Join(labels, ", ")
+	system := fmt.Sprintf("You choose between %d read-only evidence queries, labeled %s. Reply with exactly one of %s, or ABSTAIN if you are genuinely uncertain which is more useful. Do not provide commands or explanations.", len(labels), joined, joined)
+	payload := map[string]any{"model": a.Model, "messages": []map[string]string{{"role": "system", "content": system}, {"role": "user", "content": prompt}}, "temperature": 0, "max_tokens": 10, "stream": false, "chat_template_kwargs": map[string]any{"enable_thinking": false}}
 	raw, _ := json.Marshal(payload)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(a.Endpoint, "/")+"/v1/chat/completions", bytes.NewReader(raw))
 	if err != nil {
@@ -148,7 +185,7 @@ func (a Advisor) Choose(ctx context.Context, prompt string) (string, error) {
 	if err = json.Unmarshal(body, &result); err != nil || len(result.Choices) != 1 {
 		return "", errors.New("invalid model response envelope")
 	}
-	return Parse(result.Choices[0].Message.Content)
+	return Parse(result.Choices[0].Message.Content, labels)
 }
 
 // allowedModelHost reports whether host (url.URL.Host: "hostname:port")

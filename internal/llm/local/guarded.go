@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 )
@@ -15,7 +16,7 @@ import (
 // that package needed here (same pattern already used by this project's
 // observability-client Probe adapters).
 type Chooser interface {
-	Choose(ctx context.Context, prompt string) (string, error)
+	Choose(ctx context.Context, prompt string, labels []string) (string, error)
 }
 
 // ErrCircuitOpen is returned by Guarded.Choose while its circuit breaker
@@ -94,13 +95,18 @@ func NewGuarded(advisor Chooser, model string, cacheTTL time.Duration, maxConsec
 	return g
 }
 
-func (g *Guarded) cacheKey(prompt string) string {
-	sum := sha256.Sum256([]byte(g.model + "\x00" + prompt))
+// cacheKey folds labels in alongside model/prompt: today's planner always
+// sends the same label count for a given prompt shape, so this never
+// changes an existing cache hit in practice, but it keeps a cached
+// A-or-B answer from ever being replayed for what is actually an
+// A-or-B-or-C question (or vice versa) if that ever stopped being true.
+func (g *Guarded) cacheKey(prompt string, labels []string) string {
+	sum := sha256.Sum256([]byte(g.model + "\x00" + strings.Join(labels, ",") + "\x00" + prompt))
 	return hex.EncodeToString(sum[:])
 }
 
-func (g *Guarded) Choose(ctx context.Context, prompt string) (string, error) {
-	key := g.cacheKey(prompt)
+func (g *Guarded) Choose(ctx context.Context, prompt string, labels []string) (string, error) {
+	key := g.cacheKey(prompt, labels)
 	now := time.Now()
 
 	g.mu.Lock()
@@ -133,7 +139,7 @@ func (g *Guarded) Choose(ctx context.Context, prompt string) (string, error) {
 		}
 	}
 
-	choice, err := g.advisor.Choose(ctx, prompt)
+	choice, err := g.advisor.Choose(ctx, prompt, labels)
 
 	g.mu.Lock()
 	defer g.mu.Unlock()

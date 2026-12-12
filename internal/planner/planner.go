@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evaluator"
@@ -14,7 +15,7 @@ import (
 )
 
 type Advisor interface {
-	Choose(context.Context, string) (string, error)
+	Choose(context.Context, string, []string) (string, error)
 }
 type Step = domain.InvestigationStep
 type Result = domain.Investigation
@@ -272,13 +273,25 @@ func run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor,
 			result.Selection = "B"
 		}
 	}
+	// labels/prompt grow from a plain A/B decision to A/B/C the moment a
+	// genuine third candidate (Topology, adaptive-only -- see below)
+	// exists to ask about at all: Choose never hardcodes "two", so this
+	// is the one place that decides how many real candidates there are
+	// to put in front of the model.
+	labels := []string{"A", "B"}
+	prompt := "Observed symptom class: " + r.Findings[0].Analyzer + "\nA: " + a.Question + "\nB: " + c.Question
+	if adaptive {
+		labels = []string{"A", "B", "C"}
+		prompt += "\nC: " + t.Question
+	}
+	prompt += "\nReply with exactly " + strings.Join(labels, ", ") + ", or ABSTAIN if genuinely uncertain."
 	if advisor != nil {
 		result.Mode = "choice"
 		result.Calls = 1
-		choice, err := advisor.Choose(ctx, "Observed symptom class: "+r.Findings[0].Analyzer+"\nA: "+a.Question+"\nB: "+c.Question+"\nReply with exactly A, B, or ABSTAIN if genuinely uncertain.")
+		choice, err := advisor.Choose(ctx, prompt, labels)
 		if err != nil {
 			result.FallbackReason = "local-model-unavailable-or-invalid-output"
-		} else if choice == "A" || choice == "B" {
+		} else if choice == "A" || choice == "B" || (adaptive && choice == "C") {
 			result.Selection = choice
 			result.DecisionSource = "local-model-advisory"
 		} else if choice == "ABSTAIN" {
@@ -316,18 +329,42 @@ func run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor,
 			targets[ref.Key()] = true
 		}
 	}
-	candidates := []Step{a, c}
-	if result.Selection == "B" {
-		candidates = []Step{c, a}
+	// prioritize rotates the model/runbook-chosen label to the front,
+	// keeping the rest in their original relative order -- the same
+	// "swap A and B" this package always did, generalized to however
+	// many labels/candidates are actually in play.
+	prioritize := func(steps []Step, labels []string, selection string) []Step {
+		idx := -1
+		for i, l := range labels {
+			if l == selection {
+				idx = i
+				break
+			}
+		}
+		if idx <= 0 {
+			return steps
+		}
+		ordered := make([]Step, 0, len(steps))
+		ordered = append(ordered, steps[idx])
+		for i, s := range steps {
+			if i != idx {
+				ordered = append(ordered, s)
+			}
+		}
+		return ordered
 	}
+	candidates := prioritize([]Step{a, c}, []string{"A", "B"}, result.Selection)
 	var neighbors map[string]bool
 	if adaptive {
 		// A genuine THIRD candidate, never one of a trigger's own
 		// Procedure.Steps (see runbook.Topology's own doc comment) --
 		// RunAdaptive alone explores it, so RunBounded/Run's existing,
-		// fixed two-candidate behavior is completely unaffected.
+		// fixed two-candidate behavior is completely unaffected. Now that
+		// the model/runbook decision itself is already A/B/C-aware (see
+		// labels above), Topology is prioritized alongside Events/Status
+		// rather than only ever being appended after a fixed A/B order.
 		neighbors = graph.Neighbors(r.Topology, r.Findings[0].Resource.Key())
-		candidates = append(candidates, t)
+		candidates = prioritize([]Step{a, c, t}, []string{"A", "B", "C"}, result.Selection)
 		// Probe selection by (estimated) information gain: reorder the
 		// runbook/model-chosen candidates by how much NEW evidence each
 		// probe would actually surface, computed from the evidence
