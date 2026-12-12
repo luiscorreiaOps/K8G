@@ -149,6 +149,19 @@ type Observation struct {
 	// "field truly absent" cannot be told apart here; the storage.missing-
 	// storageclass analyzer below only ever acts on a non-empty name).
 	StorageClassName string `json:"storageClassName,omitempty"`
+	// VolumeName is a PersistentVolumeClaim's own spec.volumeName -- the
+	// name of the PersistentVolume it is bound to (empty while unbound,
+	// cluster-scoped like the PersistentVolume itself). Used only to draw
+	// the PVC -> PersistentVolume storage-dependency graph edge; never
+	// interpreted as a health signal on its own (storage.pvc-pending
+	// already covers an unbound PVC from the PVC's own phase).
+	VolumeName string `json:"volumeName,omitempty"`
+	// PVCNames is a Pod-only list of the distinct PersistentVolumeClaim
+	// names referenced by spec.volumes[].persistentVolumeClaim.claimName,
+	// deduplicated and sorted -- used only to draw the Pod -> PVC
+	// storage-dependency graph edge (mirrors how IngressBackendServices
+	// is collected for the same purpose, below).
+	PVCNames []string `json:"pvcNames,omitempty"`
 	// CreatedAt (RFC3339) is metadata.creationTimestamp, collected
 	// generically for every Kind -- used by analyzers that need a
 	// resource's real age (e.g. a failed Job/Pod that has lingered

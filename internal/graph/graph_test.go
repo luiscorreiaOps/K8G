@@ -92,3 +92,81 @@ func TestNeighborsIsEmptyForAnIsolatedResource(t *testing.T) {
 		t.Fatalf("expected no neighbors for a resource with no edges at all, got %+v", neighbors)
 	}
 }
+
+func TestBuildLinksIngressToItsBackendServices(t *testing.T) {
+	ingress := domain.ResourceRef{Cluster: "c", Kind: "Ingress", Namespace: "ns", Name: "web", UID: "ingress"}
+	svc := domain.ResourceRef{Cluster: "c", Kind: "Service", Namespace: "ns", Name: "backend", UID: "svc"}
+	other := domain.ResourceRef{Cluster: "c", Kind: "Service", Namespace: "ns", Name: "unrelated", UID: "other-svc"}
+
+	b := domain.Bundle{Cluster: "c", Evidence: []domain.Evidence{
+		{ID: "ingress", Observation: domain.Observation{Ref: ingress, IngressBackendServices: []string{"backend"}}},
+		{ID: "svc", Observation: domain.Observation{Ref: svc}},
+		{ID: "other", Observation: domain.Observation{Ref: other}},
+	}}
+	g := Build(b)
+
+	found := false
+	for _, e := range g.Edges {
+		if e.Relation == "routes_to" && e.From == ingress.Key() {
+			if e.To != svc.Key() {
+				t.Fatalf("expected routes_to edge to point at the backend Service, got %q", e.To)
+			}
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("expected a routes_to edge from the Ingress to its backend Service")
+	}
+	if Neighbors(g, ingress.Key())[other.Key()] {
+		t.Fatal("expected the unrelated Service NOT to be linked from the Ingress")
+	}
+}
+
+func TestBuildLinksPodToItsPVCAndPVCToItsBoundVolume(t *testing.T) {
+	pod := domain.ResourceRef{Cluster: "c", Kind: "Pod", Namespace: "ns", Name: "writer", UID: "pod"}
+	pvc := domain.ResourceRef{Cluster: "c", Kind: "PersistentVolumeClaim", Namespace: "ns", Name: "data", UID: "pvc"}
+	pv := domain.ResourceRef{Cluster: "c", APIVersion: "v1", Kind: "PersistentVolume", Name: "pv-1", UID: "pv"}
+
+	b := domain.Bundle{Cluster: "c", Evidence: []domain.Evidence{
+		{ID: "pod", Observation: domain.Observation{Ref: pod, PVCNames: []string{"data"}}},
+		{ID: "pvc", Observation: domain.Observation{Ref: pvc, VolumeName: "pv-1"}},
+		{ID: "pv", Observation: domain.Observation{Ref: pv}},
+	}}
+	g := Build(b)
+
+	mounts, binds := false, false
+	for _, e := range g.Edges {
+		if e.Relation == "mounts" && e.From == pod.Key() && e.To == pvc.Key() {
+			mounts = true
+		}
+		if e.Relation == "binds" && e.From == pvc.Key() && e.To == pv.Key() {
+			binds = true
+		}
+	}
+	if !mounts {
+		t.Fatal("expected a mounts edge from the Pod to its referenced PVC")
+	}
+	if !binds {
+		t.Fatal("expected a binds edge from the PVC to the real collected PersistentVolume it is bound to")
+	}
+}
+
+func TestBuildLinksPVCToSyntheticVolumeWhenNotCollected(t *testing.T) {
+	pvc := domain.ResourceRef{Cluster: "c", Kind: "PersistentVolumeClaim", Namespace: "ns", Name: "data", UID: "pvc"}
+	b := domain.Bundle{Cluster: "c", Evidence: []domain.Evidence{
+		{ID: "pvc", Observation: domain.Observation{Ref: pvc, VolumeName: "pv-uncollected"}},
+	}}
+	g := Build(b)
+	found := false
+	for _, e := range g.Edges {
+		if e.Relation == "binds" && e.From == pvc.Key() {
+			found = true
+			if e.To == "" {
+				t.Fatal("expected a non-empty synthetic PersistentVolume key")
+			}
+		}
+	}
+	if !found {
+		t.Fatal("expected a binds edge even when the bound PersistentVolume itself was never collected")
+	}
+}

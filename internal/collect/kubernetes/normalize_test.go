@@ -176,6 +176,33 @@ func TestNormalizeMarksInitContainerStatusesDistinctlyFromRegular(t *testing.T) 
 	}
 }
 
+func TestNormalizeCollectsPodPVCNamesAndPVCVolumeName(t *testing.T) {
+	pod := unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "Pod",
+		"metadata": map[string]any{"name": "p", "namespace": "ns"},
+		"spec": map[string]any{
+			"volumes": []any{
+				map[string]any{"name": "data", "persistentVolumeClaim": map[string]any{"claimName": "data-pvc"}},
+				map[string]any{"name": "cfg", "configMap": map[string]any{"name": "cfg"}},
+			},
+		},
+	}}
+	o := Normalize(pod, "c1")
+	if len(o.PVCNames) != 1 || o.PVCNames[0] != "data-pvc" {
+		t.Fatalf("expected PVCNames=[data-pvc], got %+v", o.PVCNames)
+	}
+
+	pvc := unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "PersistentVolumeClaim",
+		"metadata": map[string]any{"name": "data-pvc", "namespace": "ns"},
+		"spec":     map[string]any{"volumeName": "pv-1"},
+	}}
+	op := Normalize(pvc, "c1")
+	if op.VolumeName != "pv-1" {
+		t.Fatalf("expected VolumeName=pv-1, got %q", op.VolumeName)
+	}
+}
+
 func TestNormalizeDoesNotFlagOrdinaryPod(t *testing.T) {
 	o := Normalize(pod(map[string]any{"containers": []any{map[string]any{"name": "c"}}}), "c1")
 	if o.RiskySecurityContext {

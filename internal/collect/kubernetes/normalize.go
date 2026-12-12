@@ -116,6 +116,16 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 		o.Phase = str(m, "status", "phase")
 		o.Node = str(m, "spec", "nodeName")
 		o.RiskySecurityContext = riskySecurityContext(m, "spec")
+		pvcNames := map[string]bool{}
+		for _, v := range objects(m, "spec", "volumes") {
+			if name := str(asMap(v), "persistentVolumeClaim", "claimName"); name != "" {
+				pvcNames[name] = true
+			}
+		}
+		for name := range pvcNames {
+			o.PVCNames = append(o.PVCNames, name)
+		}
+		sort.Strings(o.PVCNames)
 		limits := map[string]string{}
 		type probeSpec struct{ failureThreshold, periodSeconds, initialDelaySeconds int64 }
 		livenessProbes := map[string]probeSpec{}
@@ -338,6 +348,7 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 	case "PersistentVolumeClaim":
 		o.Phase = str(m, "status", "phase")
 		o.StorageClassName = str(m, "spec", "storageClassName")
+		o.VolumeName = str(m, "spec", "volumeName")
 	case "PersistentVolume":
 		o.Phase = str(m, "status", "phase")
 	case "Event":

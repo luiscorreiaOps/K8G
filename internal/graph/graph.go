@@ -50,6 +50,15 @@ func Build(b domain.Bundle) domain.Graph {
 			nodeRefByName[r.Name] = r
 		}
 	}
+	// Same idea as nodeRefByName, for PersistentVolume -- also
+	// cluster-scoped, also referenced by name only (PVC's own
+	// spec.volumeName) from a namespaced resource.
+	pvRefByName := map[string]domain.ResourceRef{}
+	for _, e := range b.Evidence {
+		if r := e.Observation.Ref; r.Kind == "PersistentVolume" {
+			pvRefByName[r.Name] = r
+		}
+	}
 	for _, e := range b.Evidence {
 		o := e.Observation
 		for _, owner := range o.Owners {
@@ -76,6 +85,38 @@ func Build(b domain.Bundle) domain.Graph {
 					edge(r, o.Ref, "routes_to", e)
 				}
 			}
+		}
+		if o.Ref.Kind == "Ingress" {
+			for _, s := range b.Evidence {
+				r := s.Observation.Ref
+				if r.Kind != "Service" || r.Namespace != o.Ref.Namespace {
+					continue
+				}
+				for _, name := range o.IngressBackendServices {
+					if r.Name == name {
+						edge(o.Ref, r, "routes_to", e)
+					}
+				}
+			}
+		}
+		if o.Ref.Kind == "Pod" {
+			for _, name := range o.PVCNames {
+				pvcRef := domain.ResourceRef{Cluster: b.Cluster, APIVersion: "v1", Kind: "PersistentVolumeClaim", Namespace: o.Ref.Namespace, Name: name}
+				for _, s := range b.Evidence {
+					if r := s.Observation.Ref; r.Kind == "PersistentVolumeClaim" && r.Namespace == o.Ref.Namespace && r.Name == name {
+						pvcRef = r
+						break
+					}
+				}
+				edge(o.Ref, pvcRef, "mounts", e)
+			}
+		}
+		if o.Ref.Kind == "PersistentVolumeClaim" && o.VolumeName != "" {
+			pvRef, ok := pvRefByName[o.VolumeName]
+			if !ok {
+				pvRef = domain.ResourceRef{Cluster: b.Cluster, APIVersion: "v1", Kind: "PersistentVolume", Name: o.VolumeName}
+			}
+			edge(o.Ref, pvRef, "binds", e)
 		}
 	}
 	for _, n := range nodes {
