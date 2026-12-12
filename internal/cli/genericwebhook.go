@@ -76,7 +76,7 @@ func genericWebhookCommands(out, errOut io.Writer, cfg *config.Config, collect f
 			}
 			r := analyzers.Analyze(b)
 			r.Incidents = incidents.Group(r)
-			if err := store.Upsert(ctx, b.Cluster, b.Namespace, r.Incidents, time.Now().UTC(), r.Status != "partial"); err != nil {
+			if err := store.Upsert(ctx, b.Cluster, b.Namespace, r.Incidents, time.Now().UTC(), r.Status != "partial", ""); err != nil {
 				fmt.Fprintf(errOut, "generic-webhook: event %q accepted, persistence failed: %s\n", event, err.Error())
 				return err
 			}

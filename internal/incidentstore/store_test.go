@@ -23,7 +23,7 @@ func TestUpsertLifecycleTransitions(t *testing.T) {
 	incA := domain.Incident{ID: "inc-a", Resource: domain.ResourceRef{Kind: "Deployment", Name: "checkout"}, Severity: "warning"}
 	incB := domain.Incident{ID: "inc-b", Resource: domain.ResourceRef{Kind: "Pod", Name: "crash"}, Severity: "critical"}
 
-	if err := s.Upsert(ctx, "c1", "demo", []domain.Incident{incA, incB}, t0, true); err != nil {
+	if err := s.Upsert(ctx, "c1", "demo", []domain.Incident{incA, incB}, t0, true, ""); err != nil {
 		t.Fatal(err)
 	}
 	recs, err := s.List(ctx, ListFilter{Cluster: "c1", Namespace: "demo"})
@@ -40,7 +40,7 @@ func TestUpsertLifecycleTransitions(t *testing.T) {
 	}
 
 	t1 := t0.Add(5 * time.Minute)
-	if err := s.Upsert(ctx, "c1", "demo", []domain.Incident{incA}, t1, true); err != nil {
+	if err := s.Upsert(ctx, "c1", "demo", []domain.Incident{incA}, t1, true, ""); err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.Get(ctx, "inc-a")
@@ -70,7 +70,7 @@ func TestUpsertLifecycleTransitions(t *testing.T) {
 	}
 
 	t2 := t1.Add(5 * time.Minute)
-	if err := s.Upsert(ctx, "c1", "demo", []domain.Incident{incA, incB}, t2, true); err != nil {
+	if err := s.Upsert(ctx, "c1", "demo", []domain.Incident{incA, incB}, t2, true, ""); err != nil {
 		t.Fatal(err)
 	}
 	reopened, err := s.Get(ctx, "inc-b")
@@ -82,7 +82,7 @@ func TestUpsertLifecycleTransitions(t *testing.T) {
 	}
 
 	// A different cluster/namespace scope must never resolve rows outside it.
-	if err := s.Upsert(ctx, "c2", "other", []domain.Incident{}, t2, true); err != nil {
+	if err := s.Upsert(ctx, "c2", "other", []domain.Incident{}, t2, true, ""); err != nil {
 		t.Fatal(err)
 	}
 	stillOpen, err := s.Get(ctx, "inc-a")
@@ -91,6 +91,67 @@ func TestUpsertLifecycleTransitions(t *testing.T) {
 	}
 	if stillOpen.Lifecycle != StatusOpen {
 		t.Fatalf("an unrelated scope's empty Upsert must not resolve this scope's rows: %+v", stillOpen)
+	}
+}
+
+func TestUpsertSnapshotPathIsPreservedUnlessExplicitlyOverwritten(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "incidents.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+
+	inc := domain.Incident{ID: "inc-a", Resource: domain.ResourceRef{Kind: "Deployment", Name: "checkout"}, Severity: "warning"}
+
+	if err := s.Upsert(ctx, "c1", "demo", []domain.Incident{inc}, t0, true, "/evidence/run1.json"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Get(ctx, "inc-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.SnapshotPath != "/evidence/run1.json" {
+		t.Fatalf("expected snapshot path set on insert, got %q", got.SnapshotPath)
+	}
+
+	// A later re-observation with an empty path must preserve the previously
+	// recorded snapshot rather than clearing it -- most callers (webhooks,
+	// non-exporting CLI runs) never save a bundle at all, and an empty ""
+	// Upsert from one of those must not erase evidence another run recorded.
+	t1 := t0.Add(5 * time.Minute)
+	if err := s.Upsert(ctx, "c1", "demo", []domain.Incident{inc}, t1, true, ""); err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.Get(ctx, "inc-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.SnapshotPath != "/evidence/run1.json" {
+		t.Fatalf("expected snapshot path preserved across an empty-path Upsert, got %q", got.SnapshotPath)
+	}
+
+	// A later re-observation with a non-empty path must overwrite it.
+	t2 := t1.Add(5 * time.Minute)
+	if err := s.Upsert(ctx, "c1", "demo", []domain.Incident{inc}, t2, true, "/evidence/run2.json"); err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.Get(ctx, "inc-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.SnapshotPath != "/evidence/run2.json" {
+		t.Fatalf("expected snapshot path overwritten by a later non-empty Upsert, got %q", got.SnapshotPath)
+	}
+
+	listed, err := s.List(ctx, ListFilter{Cluster: "c1", Namespace: "demo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listed) != 1 || listed[0].SnapshotPath != "/evidence/run2.json" {
+		t.Fatalf("expected List to surface the snapshot path too, got %+v", listed)
 	}
 }
 
@@ -107,7 +168,7 @@ func TestUpsertPartialSnapshotDoesNotResolveMissingIncidents(t *testing.T) {
 	incA := domain.Incident{ID: "inc-a", Resource: domain.ResourceRef{Kind: "Deployment", Name: "checkout"}, Severity: "warning"}
 	incB := domain.Incident{ID: "inc-b", Resource: domain.ResourceRef{Kind: "Pod", Name: "crash"}, Severity: "critical"}
 
-	if err := s.Upsert(ctx, "c1", "demo", []domain.Incident{incA, incB}, t0, true); err != nil {
+	if err := s.Upsert(ctx, "c1", "demo", []domain.Incident{incA, incB}, t0, true, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -115,7 +176,7 @@ func TestUpsertPartialSnapshotDoesNotResolveMissingIncidents(t *testing.T) {
 	// permissions, a failed collector) must not resolve inc-b just
 	// because it could not see it this time.
 	t1 := t0.Add(5 * time.Minute)
-	if err := s.Upsert(ctx, "c1", "demo", []domain.Incident{incA}, t1, false); err != nil {
+	if err := s.Upsert(ctx, "c1", "demo", []domain.Incident{incA}, t1, false, ""); err != nil {
 		t.Fatal(err)
 	}
 	gotA, err := s.Get(ctx, "inc-a")
@@ -135,7 +196,7 @@ func TestUpsertPartialSnapshotDoesNotResolveMissingIncidents(t *testing.T) {
 
 	// A subsequent complete run that still doesn't see inc-b must resolve it.
 	t2 := t1.Add(5 * time.Minute)
-	if err := s.Upsert(ctx, "c1", "demo", []domain.Incident{incA}, t2, true); err != nil {
+	if err := s.Upsert(ctx, "c1", "demo", []domain.Incident{incA}, t2, true, ""); err != nil {
 		t.Fatal(err)
 	}
 	resolvedB, err := s.Get(ctx, "inc-b")
@@ -165,7 +226,7 @@ func TestListLimitIsBoundedAndDefaulted(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		batch = append(batch, domain.Incident{ID: string(rune('a' + i)), Resource: domain.ResourceRef{Kind: "Pod", Name: string(rune('a' + i))}, Severity: "warning"})
 	}
-	if err := s.Upsert(ctx, "c1", "demo", batch, time.Now().UTC(), true); err != nil {
+	if err := s.Upsert(ctx, "c1", "demo", batch, time.Now().UTC(), true, ""); err != nil {
 		t.Fatal(err)
 	}
 	recs, err := s.List(ctx, ListFilter{Cluster: "c1", Namespace: "demo", Limit: 2})
@@ -195,14 +256,14 @@ func TestPruneOnlyRemovesOldResolvedRows(t *testing.T) {
 	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	incA := domain.Incident{ID: "inc-a", Resource: domain.ResourceRef{Kind: "Pod", Name: "a"}, Severity: "warning"}
 	incB := domain.Incident{ID: "inc-b", Resource: domain.ResourceRef{Kind: "Pod", Name: "b"}, Severity: "warning"}
-	if err := s.Upsert(ctx, "c1", "demo", []domain.Incident{incA, incB}, t0, true); err != nil {
+	if err := s.Upsert(ctx, "c1", "demo", []domain.Incident{incA, incB}, t0, true, ""); err != nil {
 		t.Fatal(err)
 	}
 	// Resolve both, but at different times.
-	if err := s.Upsert(ctx, "c1", "demo", []domain.Incident{incB}, t0.Add(time.Hour), true); err != nil {
+	if err := s.Upsert(ctx, "c1", "demo", []domain.Incident{incB}, t0.Add(time.Hour), true, ""); err != nil {
 		t.Fatal(err) // resolves incA at t0+1h
 	}
-	if err := s.Upsert(ctx, "c1", "demo", []domain.Incident{}, t0.Add(48*time.Hour), true); err != nil {
+	if err := s.Upsert(ctx, "c1", "demo", []domain.Incident{}, t0.Add(48*time.Hour), true, ""); err != nil {
 		t.Fatal(err) // resolves incB at t0+48h
 	}
 	// Prune anything resolved more than 24h before "now" = t0+49h: only incA (resolved at t0+1h) qualifies.
@@ -336,7 +397,7 @@ func TestIdentityNoProgressTrueOnlyWhileIncidentStaysOpenAndAttemptsMeetTheThres
 	ctx := context.Background()
 	inc := domain.Incident{ID: "inc-loop", Resource: domain.ResourceRef{Kind: "Deployment", Name: "checkout"}, Severity: "warning"}
 	t0 := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
-	if err := s.Upsert(ctx, "c1", "demo", []domain.Incident{inc}, t0, true); err != nil {
+	if err := s.Upsert(ctx, "c1", "demo", []domain.Incident{inc}, t0, true, ""); err != nil {
 		t.Fatal(err)
 	}
 	since := t0.Add(-time.Hour)
@@ -366,7 +427,7 @@ func TestIdentityNoProgressTrueOnlyWhileIncidentStaysOpenAndAttemptsMeetTheThres
 	}
 	// Once the incident actually resolves (re-observed absent), no-progress
 	// must report false even though the SAME attempt history remains.
-	if err := s.Upsert(ctx, "c1", "demo", []domain.Incident{}, t0.Add(10*time.Minute), true); err != nil {
+	if err := s.Upsert(ctx, "c1", "demo", []domain.Incident{}, t0.Add(10*time.Minute), true, ""); err != nil {
 		t.Fatal(err)
 	}
 	if noProgress, err := s.IdentityNoProgress(ctx, "inc-loop", "agent-a", since, 3); err != nil || noProgress {
@@ -384,7 +445,7 @@ func TestMigratesIncrementallyFromPriorSchemaVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.db.Exec("DROP TABLE remediations; PRAGMA user_version = 1"); err != nil {
+	if _, err := s.db.Exec("DROP TABLE remediations; ALTER TABLE incidents DROP COLUMN snapshot_path; PRAGMA user_version = 1"); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Close(); err != nil {
@@ -412,7 +473,7 @@ func TestMigratesIncidentIDColumnIntoExistingRemediationsTable(t *testing.T) {
 	if err := s.UpsertRemediation(context.Background(), RemediationRecord{PlanID: "pre-migration", Operation: "x", ResourceKind: "Pod", ResourceNamespace: "demo", ResourceName: "a", Status: "denied", Stage: "approval", StartedAt: time.Now().UTC(), Plan: []byte("{}"), Result: []byte("{}")}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.db.Exec("ALTER TABLE remediations RENAME TO remediations_v3; CREATE TABLE remediations AS SELECT plan_id, operation, resource_kind, resource_namespace, resource_name, status, stage, started_at, finished_at, plan_data, result_data FROM remediations_v3; DROP TABLE remediations_v3; PRAGMA user_version = 3"); err != nil {
+	if _, err := s.db.Exec("ALTER TABLE remediations RENAME TO remediations_v3; CREATE TABLE remediations AS SELECT plan_id, operation, resource_kind, resource_namespace, resource_name, status, stage, started_at, finished_at, plan_data, result_data FROM remediations_v3; DROP TABLE remediations_v3; ALTER TABLE incidents DROP COLUMN snapshot_path; PRAGMA user_version = 3"); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Close(); err != nil {
@@ -502,7 +563,7 @@ func TestMigratesPendingInvestigationsTableIntoExistingDatabase(t *testing.T) {
 	// every migration once above, so without this the on-disk schema
 	// would physically have a column that user_version=4 claims does not
 	// exist yet, a state no real database could ever actually be in.
-	if _, err := s.db.Exec("DROP TABLE pending_investigations; DROP INDEX idx_remediations_identity; ALTER TABLE remediations DROP COLUMN identity; PRAGMA user_version = 4"); err != nil {
+	if _, err := s.db.Exec("DROP TABLE pending_investigations; DROP INDEX idx_remediations_identity; ALTER TABLE remediations DROP COLUMN identity; ALTER TABLE incidents DROP COLUMN snapshot_path; PRAGMA user_version = 4"); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Close(); err != nil {
@@ -547,7 +608,7 @@ func TestPriorKnowledgeReportsFreshAndStale(t *testing.T) {
 	ctx := context.Background()
 	t0 := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
 	inc := domain.Incident{ID: "inc-fp", Resource: domain.ResourceRef{Kind: "Deployment", Name: "checkout"}, Severity: "warning"}
-	if err := s.Upsert(ctx, "c1", "demo", []domain.Incident{inc}, t0, true); err != nil {
+	if err := s.Upsert(ctx, "c1", "demo", []domain.Incident{inc}, t0, true, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -560,7 +621,7 @@ func TestPriorKnowledgeReportsFreshAndStale(t *testing.T) {
 	}
 
 	// Seen again later: occurrences increments, still the same fingerprint.
-	if err := s.Upsert(ctx, "c1", "demo", []domain.Incident{inc}, t0.Add(2*time.Hour), true); err != nil {
+	if err := s.Upsert(ctx, "c1", "demo", []domain.Incident{inc}, t0.Add(2*time.Hour), true, ""); err != nil {
 		t.Fatal(err)
 	}
 	pk, err = s.PriorKnowledge(ctx, "inc-fp", t0.Add(3*time.Hour), 24*time.Hour)
@@ -582,7 +643,7 @@ func TestPriorKnowledgeReportsFreshAndStale(t *testing.T) {
 	}
 
 	// Resolved (no longer seen in a subsequent Upsert run): lifecycle flips.
-	if err := s.Upsert(ctx, "c1", "demo", []domain.Incident{}, t0.Add(4*time.Hour), true); err != nil {
+	if err := s.Upsert(ctx, "c1", "demo", []domain.Incident{}, t0.Add(4*time.Hour), true, ""); err != nil {
 		t.Fatal(err)
 	}
 	pk, err = s.PriorKnowledge(ctx, "inc-fp", t0.Add(4*time.Hour+time.Minute), 24*time.Hour)
@@ -606,18 +667,18 @@ func TestConcurrentIncidentsFindsOverlappingWindowExcludesSelfAndOtherScopes(t *
 
 	target := domain.Incident{ID: "inc-target", Resource: domain.ResourceRef{Kind: "Deployment", Name: "checkout"}, Severity: "warning"}
 	overlapping := domain.Incident{ID: "inc-overlap", Resource: domain.ResourceRef{Kind: "Node", Name: "node-1"}, Severity: "critical"}
-	if err := s.Upsert(ctx, "c1", "demo", []domain.Incident{target, overlapping}, t0, true); err != nil {
+	if err := s.Upsert(ctx, "c1", "demo", []domain.Incident{target, overlapping}, t0, true, ""); err != nil {
 		t.Fatal(err)
 	}
 
 	// Different namespace: must never be returned regardless of window.
 	otherNamespace := domain.Incident{ID: "inc-other-ns", Resource: domain.ResourceRef{Kind: "Pod", Name: "x"}, Severity: "critical"}
-	if err := s.Upsert(ctx, "c1", "other-ns", []domain.Incident{otherNamespace}, t0, true); err != nil {
+	if err := s.Upsert(ctx, "c1", "other-ns", []domain.Incident{otherNamespace}, t0, true, ""); err != nil {
 		t.Fatal(err)
 	}
 	// Different cluster: must never be returned regardless of window.
 	otherCluster := domain.Incident{ID: "inc-other-cluster", Resource: domain.ResourceRef{Kind: "Pod", Name: "y"}, Severity: "critical"}
-	if err := s.Upsert(ctx, "c2", "demo", []domain.Incident{otherCluster}, t0, true); err != nil {
+	if err := s.Upsert(ctx, "c2", "demo", []domain.Incident{otherCluster}, t0, true, ""); err != nil {
 		t.Fatal(err)
 	}
 

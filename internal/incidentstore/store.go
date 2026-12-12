@@ -48,6 +48,13 @@ type Record struct {
 	ResolvedAt   *time.Time      `json:"resolvedAt,omitempty"`
 	Occurrences  int             `json:"occurrences"`
 	Incident     domain.Incident `json:"incident"`
+	// SnapshotPath is the most recent non-empty path a caller passed to
+	// Upsert for this incident ID -- typically a store.Store.Save result,
+	// i.e. the Evidence Vault bundle (plain or *.json.enc) that produced
+	// this row's latest observation. Empty when no caller ever saved one
+	// (e.g. 'incidents --db' without '--store-dir', or a webhook path
+	// that never persists bundles at all).
+	SnapshotPath string `json:"snapshotPath,omitempty"`
 }
 
 // Store wraps one SQLite database file. A single Store is safe for
@@ -164,6 +171,9 @@ CREATE TABLE IF NOT EXISTS investigation_history (
 );
 CREATE INDEX IF NOT EXISTS idx_investigation_history_incident_id ON investigation_history(incident_id, started_at);
 `,
+	8: `
+ALTER TABLE incidents ADD COLUMN snapshot_path TEXT NOT NULL DEFAULT '';
+`,
 }
 
 var schemaVersion = len(migrations) - 1
@@ -204,7 +214,14 @@ func (s *Store) migrate() error {
 // every incident it did observe exactly as a complete one would, but never
 // resolves a previously open row just because that run's collection could
 // not see it.
-func (s *Store) Upsert(ctx context.Context, cluster, namespace string, current []domain.Incident, observedAt time.Time, complete bool) error {
+//
+// snapshotPath, when non-empty, is recorded on every row in current as its
+// SnapshotPath (see Record) -- the Evidence Vault bundle path that produced
+// this exact observation, if a caller saved one for this run. Passing ""
+// leaves any existing SnapshotPath on an already-present row untouched,
+// since "" only ever means "this caller did not save a bundle this time",
+// never "clear the previously known one".
+func (s *Store) Upsert(ctx context.Context, cluster, namespace string, current []domain.Incident, observedAt time.Time, complete bool, snapshotPath string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -221,14 +238,14 @@ func (s *Store) Upsert(ctx context.Context, cluster, namespace string, current [
 		if err := tx.QueryRowContext(ctx, `SELECT 1 FROM incidents WHERE id = ?`, inc.ID).Scan(&exists); err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		} else if err == nil {
-			if _, err := tx.ExecContext(ctx, `UPDATE incidents SET severity=?, lifecycle=?, last_seen=?, resolved_at=NULL, occurrences=occurrences+1, data=? WHERE id=?`,
-				inc.Severity, StatusOpen, observedAt.UTC().Format(time.RFC3339Nano), string(raw), inc.ID); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE incidents SET severity=?, lifecycle=?, last_seen=?, resolved_at=NULL, occurrences=occurrences+1, data=?, snapshot_path=CASE WHEN ?<>'' THEN ? ELSE snapshot_path END WHERE id=?`,
+				inc.Severity, StatusOpen, observedAt.UTC().Format(time.RFC3339Nano), string(raw), snapshotPath, snapshotPath, inc.ID); err != nil {
 				return err
 			}
 			continue
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO incidents (id, cluster, namespace, resource_kind, resource_name, severity, lifecycle, first_seen, last_seen, resolved_at, occurrences, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 1, ?)`,
-			inc.ID, cluster, namespace, inc.Resource.Kind, inc.Resource.Name, inc.Severity, StatusOpen, observedAt.UTC().Format(time.RFC3339Nano), observedAt.UTC().Format(time.RFC3339Nano), string(raw)); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO incidents (id, cluster, namespace, resource_kind, resource_name, severity, lifecycle, first_seen, last_seen, resolved_at, occurrences, data, snapshot_path) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 1, ?, ?)`,
+			inc.ID, cluster, namespace, inc.Resource.Kind, inc.Resource.Name, inc.Severity, StatusOpen, observedAt.UTC().Format(time.RFC3339Nano), observedAt.UTC().Format(time.RFC3339Nano), string(raw), snapshotPath); err != nil {
 			return err
 		}
 	}
@@ -278,7 +295,7 @@ func (s *Store) List(ctx context.Context, f ListFilter) ([]Record, error) {
 	if limit > 1000 {
 		limit = 1000
 	}
-	query := `SELECT id, cluster, namespace, resource_kind, resource_name, severity, lifecycle, first_seen, last_seen, resolved_at, occurrences, data FROM incidents WHERE 1=1`
+	query := `SELECT id, cluster, namespace, resource_kind, resource_name, severity, lifecycle, first_seen, last_seen, resolved_at, occurrences, data, snapshot_path FROM incidents WHERE 1=1`
 	var args []any
 	if f.Cluster != "" {
 		query += ` AND cluster = ?`
@@ -312,7 +329,7 @@ func (s *Store) List(ctx context.Context, f ListFilter) ([]Record, error) {
 
 // Get returns one record by its incident ID.
 func (s *Store) Get(ctx context.Context, id string) (Record, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT id, cluster, namespace, resource_kind, resource_name, severity, lifecycle, first_seen, last_seen, resolved_at, occurrences, data FROM incidents WHERE id = ?`, id)
+	row := s.db.QueryRowContext(ctx, `SELECT id, cluster, namespace, resource_kind, resource_name, severity, lifecycle, first_seen, last_seen, resolved_at, occurrences, data, snapshot_path FROM incidents WHERE id = ?`, id)
 	return scanRecord(row)
 }
 
@@ -365,7 +382,7 @@ func (s *Store) ConcurrentIncidents(ctx context.Context, cluster, namespace, exc
 	if limit > 100 {
 		limit = 100
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id, cluster, namespace, resource_kind, resource_name, severity, lifecycle, first_seen, last_seen, resolved_at, occurrences, data FROM incidents WHERE cluster = ? AND namespace = ? AND id != ? AND first_seen <= ? AND last_seen >= ? ORDER BY first_seen DESC LIMIT ?`,
+	rows, err := s.db.QueryContext(ctx, `SELECT id, cluster, namespace, resource_kind, resource_name, severity, lifecycle, first_seen, last_seen, resolved_at, occurrences, data, snapshot_path FROM incidents WHERE cluster = ? AND namespace = ? AND id != ? AND first_seen <= ? AND last_seen >= ? ORDER BY first_seen DESC LIMIT ?`,
 		cluster, namespace, excludeID, window[1].UTC().Format(time.RFC3339Nano), window[0].UTC().Format(time.RFC3339Nano), limit)
 	if err != nil {
 		return nil, err
@@ -390,7 +407,7 @@ func scanRecord(row rowScanner) (Record, error) {
 	var r Record
 	var firstSeen, lastSeen, data string
 	var resolvedAt sql.NullString
-	if err := row.Scan(&r.ID, &r.Cluster, &r.Namespace, &r.ResourceKind, &r.ResourceName, &r.Severity, &r.Lifecycle, &firstSeen, &lastSeen, &resolvedAt, &r.Occurrences, &data); err != nil {
+	if err := row.Scan(&r.ID, &r.Cluster, &r.Namespace, &r.ResourceKind, &r.ResourceName, &r.Severity, &r.Lifecycle, &firstSeen, &lastSeen, &resolvedAt, &r.Occurrences, &data, &r.SnapshotPath); err != nil {
 		return Record{}, err
 	}
 	var err error

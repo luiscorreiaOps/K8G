@@ -462,7 +462,7 @@ func TestGatewayPersistsAttemptsAndAutoSuspendsOnRepeatedNoProgress(t *testing.T
 	now := time.Now().UTC()
 	incidentID := domain.Hash([]string{"inc-1"})
 	inc := domain.Incident{ID: incidentID, Resource: domain.ResourceRef{Kind: "Deployment", Name: testDeployment}, Severity: "warning"}
-	if err := store.Upsert(ctx, policy.Cluster, policy.Namespace, []domain.Incident{inc}, now, true); err != nil {
+	if err := store.Upsert(ctx, policy.Cluster, policy.Namespace, []domain.Incident{inc}, now, true, ""); err != nil {
 		t.Fatal(err)
 	}
 	token := randomToken(t)

@@ -4,9 +4,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"text/tabwriter"
 
+	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
+	"github.com/luiscorreiaOps/K8G/internal/store"
 	"github.com/spf13/cobra"
 	"sigs.k8s.io/yaml"
 )
@@ -60,6 +64,64 @@ func incidentsShowCommand(out io.Writer, output *string) *cobra.Command {
 	}}
 	cmd.Flags().StringVar(&dbPath, "db", "", "SQLite file written by 'incidents --db'")
 	cmd.Flags().StringVar(&id, "id", "", "Incident ID (from 'incidents list' or an 'incidents --db' run's own output)")
+	return cmd
+}
+
+// incidentsExportCommand reads back the Evidence Vault bundle that
+// produced an incident's latest observation -- the path recorded as
+// Record.SnapshotPath by 'incidents --db --export' or 'watch --db
+// --store-dir' (see incidentstore.Store.Upsert) -- and writes the full
+// domain.Bundle it names. Nothing here re-derives or filters evidence:
+// this is exactly the same bundle 'replay'/'incidents --file' would read,
+// just located by incident ID instead of a path the operator already
+// has to hand.
+func incidentsExportCommand(out io.Writer) *cobra.Command {
+	var dbPath, id, vaultKeyFile, expectCluster, outFile string
+	cmd := &cobra.Command{Use: "export", Short: "Export the Evidence Vault bundle recorded for one persisted incident's latest observation", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		if dbPath == "" || id == "" {
+			return fail(2, "incidents export requires --db and --id")
+		}
+		db, err := incidentstore.Open(dbPath)
+		if err != nil {
+			return fail(1, "cannot open incidents database: "+err.Error())
+		}
+		defer db.Close()
+		record, err := db.Get(cmd.Context(), id)
+		if err != nil {
+			return fail(3, "incident not found: "+err.Error())
+		}
+		if record.SnapshotPath == "" {
+			return fail(3, "no evidence snapshot was ever recorded for this incident; re-run its collection with 'incidents --db --export' or 'watch --db --store-dir'")
+		}
+		var b domain.Bundle
+		if vaultKeyFile != "" {
+			key, kerr := store.LoadVaultKey(vaultKeyFile)
+			if kerr != nil {
+				return fail(2, "cannot load vault key: "+kerr.Error())
+			}
+			b, err = store.OpenVault(record.SnapshotPath, key, expectCluster)
+		} else {
+			b, err = evidence.Load(record.SnapshotPath)
+		}
+		if err != nil {
+			return fail(1, "cannot read evidence snapshot "+record.SnapshotPath+": "+err.Error())
+		}
+		raw, err := json.MarshalIndent(b, "", "  ")
+		if err != nil {
+			return fail(1, "cannot encode evidence bundle")
+		}
+		raw = append(raw, '\n')
+		if outFile == "" {
+			_, err = out.Write(raw)
+			return err
+		}
+		return os.WriteFile(outFile, raw, 0600)
+	}}
+	cmd.Flags().StringVar(&dbPath, "db", "", "SQLite file written by 'incidents --db'/'watch --db'")
+	cmd.Flags().StringVar(&id, "id", "", "Incident ID (from 'incidents list' or an 'incidents --db' run's own output)")
+	cmd.Flags().StringVar(&vaultKeyFile, "vault-key-file", "", "Evidence Vault AES-256 key file -- required when the recorded snapshot is an encrypted *.json.enc bundle")
+	cmd.Flags().StringVar(&expectCluster, "expect-cluster", "", "Reject a decrypted snapshot whose own Cluster does not match this; empty skips this extra scope check")
+	cmd.Flags().StringVar(&outFile, "out", "", "Write the bundle to this file instead of stdout")
 	return cmd
 }
 
@@ -159,9 +221,13 @@ func renderIncidentRecords(out io.Writer, records []incidentstore.Record, format
 		return err
 	}
 	w := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(w, "ID\tLIFECYCLE\tSEVERITY\tRESOURCE\tOCCURRENCES\tFIRST SEEN\tLAST SEEN")
+	fmt.Fprintln(w, "ID\tLIFECYCLE\tSEVERITY\tRESOURCE\tOCCURRENCES\tFIRST SEEN\tLAST SEEN\tSNAPSHOT")
 	for _, r := range records {
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s/%s\t%d\t%s\t%s\n", r.ID, r.Lifecycle, r.Severity, r.ResourceKind, r.ResourceName, r.Occurrences, r.FirstSeen.Format("2006-01-02T15:04:05Z"), r.LastSeen.Format("2006-01-02T15:04:05Z"))
+		snapshot := r.SnapshotPath
+		if snapshot == "" {
+			snapshot = "-"
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s/%s\t%d\t%s\t%s\t%s\n", r.ID, r.Lifecycle, r.Severity, r.ResourceKind, r.ResourceName, r.Occurrences, r.FirstSeen.Format("2006-01-02T15:04:05Z"), r.LastSeen.Format("2006-01-02T15:04:05Z"), snapshot)
 	}
 	return w.Flush()
 }

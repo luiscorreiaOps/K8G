@@ -332,7 +332,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 					return fail(1, "cannot open incidents database: "+err.Error())
 				}
 				defer store.Close()
-				if err := store.Upsert(cmd.Context(), b.Cluster, b.Namespace, r.Incidents, time.Now().UTC(), r.Status != "partial"); err != nil {
+				if err := store.Upsert(cmd.Context(), b.Cluster, b.Namespace, r.Incidents, time.Now().UTC(), r.Status != "partial", export); err != nil {
 					return fail(1, "cannot persist incidents: "+err.Error())
 				}
 			}
@@ -561,11 +561,16 @@ func New(out, errOut io.Writer) *cobra.Command {
 			cmd.Flags().StringVar(&file, "file", "", "Evidence bundle to replay")
 			cmd.Flags().StringVar(&decryptKeyFile, "decrypt-key-file", "", "Evidence Vault AES-256 key file (see 'k8g store new-key'/'k8g watch --store-key-file') -- required when --file is an encrypted *.json.enc bundle")
 			cmd.Flags().StringVar(&decryptExpectCluster, "expect-cluster", "", "Reject a decrypted --file bundle whose own Cluster does not match this -- catches a key or file pointed at the wrong cluster's evidence; empty replays without this extra scope check")
-		} else {
-			cmd.Flags().StringVar(&export, "export", "", "Export minimized evidence to a new 0600 file")
+		}
+		if name != "replay" {
+			exportHelp := "Export minimized evidence to a new 0600 file"
+			if name == "incidents" {
+				exportHelp += "; with --db, this path is also recorded against every incident observed this run, retrievable later via 'incidents export --id'"
+			}
+			cmd.Flags().StringVar(&export, "export", "", exportHelp)
 		}
 		if name == "incidents" {
-			cmd.AddCommand(incidentsListCommand(out, &output), incidentsShowCommand(out, &output))
+			cmd.AddCommand(incidentsListCommand(out, &output), incidentsShowCommand(out, &output), incidentsExportCommand(out))
 		}
 		root.AddCommand(cmd)
 	}
