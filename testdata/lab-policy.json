@@ -1,9 +1,10 @@
 {
   "revision": "a2c3972f07a45e038b51215a870f1bbe",
-  "version": "k8g-lab-policy-v2",
+  "version": "k8g-lab-policy-v3",
   "enabled": true,
   "cluster": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   "namespace": "k8g-action-lab",
+  "node": "k8g-lab-control-plane",
   "targets": [
     {
       "kind": "Deployment",

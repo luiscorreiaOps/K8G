@@ -373,6 +373,66 @@
         },
         "roleRefName": {
           "type": "string"
+        },
+        "volumeName": {
+          "type": "string"
+        },
+        "pvcNames": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "pdbDisruptionsAllowed": {
+          "type": "integer"
+        },
+        "pdbExpectedPods": {
+          "type": "integer"
+        },
+        "pdbCurrentHealthy": {
+          "type": "integer"
+        },
+        "pdbDesiredHealthy": {
+          "type": "integer"
+        },
+        "netPolPolicyTypes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "netPolEgressRuleCount": {
+          "type": "integer"
+        },
+        "netPolEgressMayAllowDns": {
+          "type": "boolean"
+        },
+        "routeParentRefs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ResourceRef"
+          }
+        },
+        "routeBackendRefs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ResourceRef"
+          }
+        },
+        "rules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PolicyRule"
+          }
+        },
+        "subjects": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Subject"
+          }
+        },
+        "serviceAccountName": {
+          "type": "string"
         }
       },
       "required": [
@@ -1241,6 +1301,55 @@
           "type": "integer"
         }
       }
+    },
+    "PolicyRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "apiGroups": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "resources": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "resourceNames": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "verbs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "Subject": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "namespace": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "name"
+      ]
     }
   }
 }
