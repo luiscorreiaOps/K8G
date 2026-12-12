@@ -74,7 +74,11 @@ func guardianWebhookCommand(out, errOut io.Writer) *cobra.Command {
 			}
 			handler.PolicyCRDClient = cl
 		}
-		server := &http.Server{Addr: address, Handler: handler, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192}
+		reloader := &guardianwebhook.CertReloader{CertFile: certFile, KeyFile: keyFile}
+		if _, err := reloader.GetCertificate(nil); err != nil {
+			return fail(1, "cannot load TLS certificate: "+err.Error())
+		}
+		server := &http.Server{Addr: address, Handler: handler, TLSConfig: &tls.Config{GetCertificate: reloader.GetCertificate}, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192}
 		done := make(chan struct{})
 		defer close(done)
 		go func() {
@@ -87,7 +91,7 @@ func guardianWebhookCommand(out, errOut io.Writer) *cobra.Command {
 			}
 		}()
 		fmt.Fprintln(errOut, "Scoped Guardian enforcement webhook listening on", address)
-		if err := server.ListenAndServeTLS(certFile, keyFile); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := server.ListenAndServeTLS("", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			return fail(1, err.Error())
 		}
 		return nil
