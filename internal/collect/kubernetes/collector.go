@@ -108,6 +108,37 @@ var GatewayClassesGVR = schema.GroupVersionResource{Group: "gateway.networking.k
 // GatewaysGVR above.
 var VerticalPodAutoscalersGVR = schema.GroupVersionResource{Group: "autoscaling.k8s.io", Version: "v1", Resource: "verticalpodautoscalers"}
 
+// KustomizationsGVR/HelmReleasesGVR are Flux CD's own namespaced custom
+// resources (kustomize.toolkit.fluxcd.io/v1, helm.toolkit.fluxcd.io/v2)
+// -- collecting them is how this project confirms GitOps reconciliation
+// via the owning controller's OWN real status, not only the presence of
+// a well-known ownership label key (see domain.GitOpsManagedFromHashedLabels's
+// own doc comment: a label can be present even if the controller that
+// set it is no longer running or has stopped reconciling). Both Kinds
+// report a top-level "Ready" status.conditions entry per Flux's/
+// kstatus's own convention, so Normalize's existing generic status.
+// conditions extraction already covers them with no special case needed
+// -- see Normalize's "VerticalPodAutoscaler" case's own comment for the
+// precedent. This project deliberately never attempts to correlate a
+// specific Deployment/StatefulSet back to the exact Kustomization/
+// HelmRelease that owns it (that would require decoding the hashed
+// label VALUE this project's evidence intentionally never keeps, see
+// GitOpsManagedFromHashedLabels) -- it only ever surfaces the
+// controller's OWN reconciliation health as its own, independent
+// Finding in the same investigation bundle, for a human or LLM reader to
+// correlate by hand alongside the resource(s) they are actually
+// investigating. Same opt-in reasoning as CertManagerCertificates/
+// PolicyReportsGVR/TrivyVulnerabilityReportsGVR/GatewaysGVR/
+// VerticalPodAutoscalersGVR above: a third-party CRD that may not be
+// installed at all. Argo CD's own Application CRD is deliberately NOT
+// included here: its primary health/sync signal
+// (status.health.status/status.sync.status) is a materially different,
+// non-generic shape that would need its own dedicated Observation
+// fields and Normalize case, not this same zero-special-casing
+// generic-Conditions path.
+var KustomizationsGVR = schema.GroupVersionResource{Group: "kustomize.toolkit.fluxcd.io", Version: "v1", Resource: "kustomizations"}
+var HelmReleasesGVR = schema.GroupVersionResource{Group: "helm.toolkit.fluxcd.io", Version: "v2", Resource: "helmreleases"}
+
 // ClusterScopedResources are collected once per Collect call regardless of
 // --namespace/--all-namespaces (none of these belong to any one namespace,
 // so "scanning namespace demo" scoping them out would make no sense --
@@ -191,6 +222,9 @@ func Collect(ctx context.Context, client dynamic.Interface, cfg *rest.Config, cl
 	}
 	if o.VPA {
 		namespacedResources = append(append([]schema.GroupVersionResource{}, namespacedResources...), VerticalPodAutoscalersGVR)
+	}
+	if o.FluxCD {
+		namespacedResources = append(append([]schema.GroupVersionResource{}, namespacedResources...), KustomizationsGVR, HelmReleasesGVR)
 	}
 	for _, gvr := range namespacedResources {
 		c := domain.Coverage{Resource: gvr.String(), Namespace: scope, Status: "complete"}
@@ -414,6 +448,11 @@ func Complete(b domain.Bundle, resource string) bool {
 			return c.Status == "complete"
 		}
 		for _, r := range []schema.GroupVersionResource{GatewaysGVR, HTTPRoutesGVR, GRPCRoutesGVR, GatewayClassesGVR} {
+			if r.Resource == resource && c.Resource == r.String() {
+				return c.Status == "complete"
+			}
+		}
+		for _, r := range []schema.GroupVersionResource{KustomizationsGVR, HelmReleasesGVR} {
 			if r.Resource == resource && c.Resource == r.String() {
 				return c.Status == "complete"
 			}

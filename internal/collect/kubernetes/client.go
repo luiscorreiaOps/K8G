@@ -42,6 +42,12 @@ type Options struct {
 	// VerticalPodAutoscalers (see VerticalPodAutoscalersGVR's own doc
 	// comment).
 	VPA bool
+	// FluxCD opts into collecting kustomize.toolkit.fluxcd.io/v1
+	// Kustomizations and helm.toolkit.fluxcd.io/v2 HelmReleases, to
+	// confirm GitOps reconciliation health from the controller's own
+	// status rather than only a well-known ownership label's presence
+	// (see KustomizationsGVR's own doc comment).
+	FluxCD bool
 }
 type getOnly struct{ next http.RoundTripper }
 

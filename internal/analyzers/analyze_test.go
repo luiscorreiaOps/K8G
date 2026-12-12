@@ -770,6 +770,59 @@ func TestVPAHealthyConditionsProduceNoFindings(t *testing.T) {
 	}
 }
 
+func fluxEvidence(kind, apiVersion, name string, conditions []domain.Condition) domain.Evidence {
+	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: apiVersion, Kind: kind, Namespace: "demo", Name: name, UID: "uid-" + name, ResourceVersion: "1"}
+	return evidence.New(domain.Observation{Ref: ref, Conditions: conditions}, time.Now().UTC())
+}
+
+func TestKustomizationNotReady(t *testing.T) {
+	notReady := []domain.Condition{{Type: "Ready", Status: "False", Reason: "BuildFailed"}}
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{fluxEvidence("Kustomization", "kustomize.toolkit.fluxcd.io/v1", "web", notReady)}, Coverage: []domain.Coverage{{Resource: "kustomizations", Namespace: "demo", Status: "complete"}}}
+	r := Analyze(b)
+	found := false
+	for _, f := range r.Findings {
+		if f.Analyzer == "gitops.kustomization-not-ready" && strings.Contains(f.Explanation, "BuildFailed") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected gitops.kustomization-not-ready citing BuildFailed, got %+v", r.Findings)
+	}
+}
+
+func TestKustomizationReadyProducesNoFindings(t *testing.T) {
+	ready := []domain.Condition{{Type: "Ready", Status: "True", Reason: "ReconciliationSucceeded"}}
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{fluxEvidence("Kustomization", "kustomize.toolkit.fluxcd.io/v1", "web", ready)}, Coverage: []domain.Coverage{{Resource: "kustomizations", Namespace: "demo", Status: "complete"}}}
+	r := Analyze(b)
+	if len(r.Findings) != 0 {
+		t.Fatalf("expected no findings for a Ready Kustomization, got %+v", r.Findings)
+	}
+}
+
+func TestHelmReleaseNotReady(t *testing.T) {
+	notReady := []domain.Condition{{Type: "Ready", Status: "False", Reason: "UpgradeFailed"}}
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{fluxEvidence("HelmRelease", "helm.toolkit.fluxcd.io/v2", "web", notReady)}, Coverage: []domain.Coverage{{Resource: "helmreleases", Namespace: "demo", Status: "complete"}}}
+	r := Analyze(b)
+	found := false
+	for _, f := range r.Findings {
+		if f.Analyzer == "gitops.helmrelease-not-ready" && strings.Contains(f.Explanation, "UpgradeFailed") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected gitops.helmrelease-not-ready citing UpgradeFailed, got %+v", r.Findings)
+	}
+}
+
+func TestHelmReleaseReadyProducesNoFindings(t *testing.T) {
+	ready := []domain.Condition{{Type: "Ready", Status: "True", Reason: "InstallSucceeded"}}
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{fluxEvidence("HelmRelease", "helm.toolkit.fluxcd.io/v2", "web", ready)}, Coverage: []domain.Coverage{{Resource: "helmreleases", Namespace: "demo", Status: "complete"}}}
+	r := Analyze(b)
+	if len(r.Findings) != 0 {
+		t.Fatalf("expected no findings for a Ready HelmRelease, got %+v", r.Findings)
+	}
+}
+
 func TestPersistentVolumeFailed(t *testing.T) {
 	ref := domain.ResourceRef{Cluster: "fixture-cluster", Kind: "PersistentVolume", Name: "pv-1", UID: "pv-1"}
 	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{evidence.New(domain.Observation{Ref: ref, Phase: "Failed"}, time.Now().UTC())}, Coverage: []domain.Coverage{{Resource: "/v1, Resource=persistentvolumes", Status: "complete"}}}

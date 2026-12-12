@@ -245,3 +245,63 @@ func TestCertManagerCertificatesAreOptIn(t *testing.T) {
 		t.Fatal("expected certificates coverage to be complete when explicitly requested")
 	}
 }
+
+// TestFluxCDIsOptInAndSurfacesControllerReadyCondition confirms the same
+// opt-in-only-when-requested discipline as TestCertManagerCertificatesAreOptIn
+// for Flux's own Kustomization/HelmRelease CRDs, and that a Kustomization's
+// real Ready=False condition flows through Normalize's existing generic
+// status.conditions extraction into the collected Observation -- the real,
+// controller-reported signal domain.GitOpsManagedFromHashedLabels
+// deliberately cannot provide on its own (see KustomizationsGVR's own doc
+// comment).
+func TestFluxCDIsOptInAndSurfacesControllerReadyCondition(t *testing.T) {
+	var sawFluxRequest bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.Contains(r.URL.Path, "kustomize.toolkit.fluxcd.io"):
+			sawFluxRequest = true
+			fmt.Fprint(w, `{"apiVersion":"kustomize.toolkit.fluxcd.io/v1","kind":"KustomizationList","items":[
+				{"apiVersion":"kustomize.toolkit.fluxcd.io/v1","kind":"Kustomization","metadata":{"name":"web","namespace":"demo","uid":"ks-1"},
+				 "status":{"conditions":[{"type":"Ready","status":"False","reason":"BuildFailed"}]}}
+			]}`)
+		case strings.Contains(r.URL.Path, "helm.toolkit.fluxcd.io"):
+			sawFluxRequest = true
+			fmt.Fprint(w, `{"apiVersion":"helm.toolkit.fluxcd.io/v2","kind":"HelmReleaseList","items":[]}`)
+		default:
+			fmt.Fprint(w, `{"apiVersion":"v1","kind":"List","items":[]}`)
+		}
+	}))
+	defer server.Close()
+	client, err := dynamic.NewForConfig(&rest.Config{Host: server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	Collect(context.Background(), client, nil, "test", Options{Namespace: "demo", PageSize: 50, MaxObjects: 200})
+	if sawFluxRequest {
+		t.Fatal("default collection must never request Flux CD resources")
+	}
+
+	sawFluxRequest = false
+	b2 := Collect(context.Background(), client, nil, "test", Options{Namespace: "demo", PageSize: 50, MaxObjects: 200, FluxCD: true})
+	if !sawFluxRequest {
+		t.Fatal("expected --include-fluxcd to actually request Kustomizations/HelmReleases")
+	}
+	if !Complete(b2, "kustomizations") || !Complete(b2, "helmreleases") {
+		t.Fatal("expected Flux coverage to be complete when explicitly requested")
+	}
+	var found bool
+	for _, e := range b2.Evidence {
+		if e.Observation.Ref.Kind != "Kustomization" {
+			continue
+		}
+		for _, c := range e.Observation.Conditions {
+			if c.Type == "Ready" && c.Status == "False" && c.Reason == "BuildFailed" {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatal("expected the Kustomization's real Ready=False/BuildFailed condition to survive collection")
+	}
+}

@@ -378,6 +378,32 @@ func Analyze(b domain.Bundle) domain.Report {
 					add("vpa.config-unsupported", "warning", fmt.Sprintf("VerticalPodAutoscaler's own configuration is unsupported (%s); it cannot act on it as configured.", c.Reason), "Review this VerticalPodAutoscaler's spec against the installed VPA component's supported configuration.", e)
 				}
 			}
+		case "Kustomization":
+			// Flux's own Ready condition on a Kustomization directly
+			// confirms (or refutes) real, current reconciliation --
+			// unlike GitOpsManagedFromHashedLabels, which only ever
+			// detects a well-known ownership label KEY's presence and
+			// is silent on whether the owning controller is actually
+			// still reconciling. Flux's own Reason vocabulary for a
+			// failed reconciliation (BuildFailed, ReconciliationFailed,
+			// HealthCheckFailed, ArtifactFailed, DependencyNotReady,
+			// ...) is large and version-dependent, so it is surfaced
+			// verbatim rather than enumerated here -- same reasoning as
+			// hpa.scaling-inactive/hpa.unable-to-scale above, which
+			// embed c.Reason directly instead of branching on it.
+			for _, c := range o.Conditions {
+				if c.Type == "Ready" && c.Status == "False" {
+					add("gitops.kustomization-not-ready", "warning", fmt.Sprintf("Flux Kustomization is not Ready (%s); its managed resources may be out of sync with source control.", c.Reason), "Inspect this Kustomization's own events and its sourceRef's last fetch status.", e)
+				}
+			}
+		case "HelmRelease":
+			// Same reasoning as the Kustomization case above, for Flux's
+			// other primary GitOps controller Kind.
+			for _, c := range o.Conditions {
+				if c.Type == "Ready" && c.Status == "False" {
+					add("gitops.helmrelease-not-ready", "warning", fmt.Sprintf("Flux HelmRelease is not Ready (%s); its release may be out of sync with source control.", c.Reason), "Inspect this HelmRelease's own events and its chart source's last fetch status.", e)
+				}
+			}
 		case "CronJob":
 			// lastScheduleTime/lastSuccessfulTime are both real, documented
 			// CronJobStatus fields: the former is set the moment the
