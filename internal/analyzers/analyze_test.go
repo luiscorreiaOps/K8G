@@ -1463,3 +1463,90 @@ func TestEventWarningStillCoversUncorrelatedReasons(t *testing.T) {
 		t.Fatalf("expected event.warning for a reason with no dedicated analyzer, got %+v", r.Findings)
 	}
 }
+
+func TestCrashLoopMessageDistinguishesInitContainer(t *testing.T) {
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{
+		runningPodEvidence("web", []domain.Container{{Name: "setup", Waiting: "CrashLoopBackOff", Restarts: 5, IsInit: true}}),
+	}}
+	r := Analyze(b)
+	found := false
+	for _, f := range r.Findings {
+		if f.Analyzer == "pod.crash-loop" {
+			found = true
+			if !strings.Contains(f.Explanation, "Init container setup") {
+				t.Fatalf("expected explanation to call out an init container, got %q", f.Explanation)
+			}
+			if !strings.Contains(f.NextSteps[0], "regular containers will never start") {
+				t.Fatalf("expected next steps to explain the Pod-startup impact, got %q", f.NextSteps[0])
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected pod.crash-loop, got %+v", r.Findings)
+	}
+}
+
+func TestCrashLoopMessageForRegularContainerDoesNotMentionInit(t *testing.T) {
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{
+		runningPodEvidence("web", []domain.Container{{Name: "app", Waiting: "CrashLoopBackOff", Restarts: 5}}),
+	}}
+	r := Analyze(b)
+	found := false
+	for _, f := range r.Findings {
+		if f.Analyzer == "pod.crash-loop" {
+			found = true
+			if !strings.HasPrefix(f.Explanation, "Container app") {
+				t.Fatalf("expected a regular-container explanation, got %q", f.Explanation)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected pod.crash-loop, got %+v", r.Findings)
+	}
+}
+
+func TestOOMKilledMessageDistinguishesInitContainer(t *testing.T) {
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{
+		runningPodEvidence("web", []domain.Container{{Name: "migrate", Terminated: "OOMKilled", MemoryLimit: "128Mi", IsInit: true}}),
+	}}
+	r := Analyze(b)
+	found := false
+	for _, f := range r.Findings {
+		if f.Analyzer == "pod.oom-killed" {
+			found = true
+			if !strings.Contains(f.Explanation, "Init container migrate") {
+				t.Fatalf("expected explanation to call out an init container, got %q", f.Explanation)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected pod.oom-killed, got %+v", r.Findings)
+	}
+}
+
+func TestUnhealthyEventCorrelatesToProbeFailingFindingWithProbeConfig(t *testing.T) {
+	pod := runningPodEvidence("api", []domain.Container{{Name: "app", LivenessProbeFailureThreshold: 3, LivenessProbePeriodSeconds: 10, LivenessProbeInitialDelaySeconds: 5}})
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{
+		pod,
+		eventEvidence("Unhealthy", pod.Observation.Ref),
+	}}
+	r := Analyze(b)
+	found := false
+	for _, f := range r.Findings {
+		if f.Analyzer == "pod.probe-failing" {
+			found = true
+			if f.Resource.Name != "api" {
+				t.Fatalf("expected pod.probe-failing to be on the Pod, got resource %+v", f.Resource)
+			}
+			if !strings.Contains(f.Explanation, "failureThreshold=3") || !strings.Contains(f.Explanation, "periodSeconds=10") || !strings.Contains(f.Explanation, "initialDelaySeconds=5") {
+				t.Fatalf("expected explanation to cite the configured probe values, got %q", f.Explanation)
+			}
+		}
+		if f.Analyzer == "event.warning" {
+			t.Fatalf("Unhealthy must not also fall into the generic event.warning bucket, got %+v", f)
+		}
+	}
+	if !found {
+		t.Fatalf("expected pod.probe-failing, got %+v", r.Findings)
+	}
+}

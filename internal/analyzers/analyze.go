@@ -53,11 +53,23 @@ func Analyze(b domain.Bundle) domain.Report {
 		switch o.Ref.Kind {
 		case "Pod":
 			for _, c := range o.Containers {
+				kind := "Container"
+				if c.IsInit {
+					kind = "Init container"
+				}
 				if c.Waiting == "CrashLoopBackOff" {
-					add("pod.crash-loop", "warning", fmt.Sprintf("Container %s is in CrashLoopBackOff (%d restarts). Cause is unresolved.", c.Name, c.Restarts), "Inspect authorized previous container logs, probes and recent changes.", e)
+					next := "Inspect authorized previous container logs, probes and recent changes."
+					if c.IsInit {
+						next = "Inspect authorized previous init container logs and recent changes; the Pod's regular containers will never start while this init container keeps failing."
+					}
+					add("pod.crash-loop", "warning", fmt.Sprintf("%s %s is in CrashLoopBackOff (%d restarts). Cause is unresolved.", kind, c.Name, c.Restarts), next, e)
 				}
 				if c.Terminated == "OOMKilled" || c.PreviousTermination == "OOMKilled" {
-					add("pod.oom-killed", "warning", fmt.Sprintf("Container %s has an OOMKilled termination; memory limit: %s. This does not establish a memory leak.", c.Name, c.MemoryLimit), "Compare memory usage and limits before proposing resource changes.", e)
+					next := "Compare memory usage and limits before proposing resource changes."
+					if c.IsInit {
+						next = "Compare memory usage and limits before proposing resource changes; the Pod's regular containers will never start while this init container keeps being OOMKilled."
+					}
+					add("pod.oom-killed", "warning", fmt.Sprintf("%s %s has an OOMKilled termination; memory limit: %s. This does not establish a memory leak.", kind, c.Name, c.MemoryLimit), next, e)
 				}
 				if c.Waiting == "ImagePullBackOff" || c.Waiting == "ErrImagePull" {
 					explanation := fmt.Sprintf("Container %s cannot pull its image; registry cause is unresolved.", c.Name)
@@ -120,6 +132,26 @@ func Analyze(b domain.Bundle) domain.Report {
 					add("volume.failed-mount", "warning", "Kubelet failed to mount a volume for this Pod (FailedMount). Cause is unresolved.", "Inspect the kubelet and CSI node plugin on this Pod's node, and whether the referenced volume/subPath actually exists.", e, ev.ID)
 				case "FailedAttachVolume":
 					add("volume.failed-attach", "warning", "The attach-detach controller failed to attach a volume for this Pod to its node (FailedAttachVolume). Cause is unresolved.", "Inspect the CSI controller plugin, the node's volume attachment limit, and whether the volume is already attached elsewhere (common with ReadWriteOnce).", e, ev.ID)
+				case "Unhealthy":
+					// Unhealthy is the kubelet's own event reason for a
+					// failing liveness/readiness/startup probe -- a more
+					// specific, actionable signal than the generic
+					// event.warning bucket below. The probe's own
+					// configured failureThreshold/periodSeconds/
+					// initialDelaySeconds (collected but otherwise unused
+					// by any analyzer) turn this into a concrete check
+					// instead of a bare "a probe failed".
+					var probes []string
+					for _, c := range o.Containers {
+						if c.LivenessProbeFailureThreshold > 0 || c.LivenessProbePeriodSeconds > 0 {
+							probes = append(probes, fmt.Sprintf("%s (liveness probe: failureThreshold=%d, periodSeconds=%d, initialDelaySeconds=%d)", c.Name, c.LivenessProbeFailureThreshold, c.LivenessProbePeriodSeconds, c.LivenessProbeInitialDelaySeconds))
+						}
+					}
+					explanation := "The kubelet reported an Unhealthy event for this Pod (a liveness, readiness or startup probe failed). Cause is unresolved."
+					if len(probes) > 0 {
+						explanation += " Configured liveness probe(s): " + strings.Join(probes, "; ") + "."
+					}
+					add("pod.probe-failing", "warning", explanation, "Inspect the probe's path/port/command against what the application actually serves, and whether failureThreshold/periodSeconds/initialDelaySeconds leave enough margin for slow startup or load.", e, ev.ID)
 				}
 			}
 			// A Pod in phase Failed (e.g. Evicted) is never cleaned up by
@@ -591,12 +623,13 @@ func Analyze(b domain.Bundle) domain.Report {
 			}
 		case "Event":
 			switch o.EventReason {
-			// FailedMount, FailedAttachVolume and ProvisioningFailed get
-			// their own specific, resource-correlated findings above
-			// (volume.failed-mount/volume.failed-attach on the Pod,
+			// FailedMount, FailedAttachVolume, Unhealthy and
+			// ProvisioningFailed get their own specific, resource-
+			// correlated findings above (volume.failed-mount/
+			// volume.failed-attach/pod.probe-failing on the Pod,
 			// storage.provisioning-failed on the PVC); this generic
 			// bucket is for reasons that do not yet have one.
-			case "FailedScheduling", "FailedCreate", "Unhealthy", "FailedBinding":
+			case "FailedScheduling", "FailedCreate", "FailedBinding":
 				add("event.warning", "warning", "Observed "+o.EventReason+" event; category: "+o.EventCategory+". Historical evidence may no longer describe current health.", "Correlate event time and target UID with current workload status.", e)
 			}
 		}

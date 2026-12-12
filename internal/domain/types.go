@@ -92,6 +92,12 @@ type Container struct {
 	LivenessProbeFailureThreshold    int32 `json:"livenessProbeFailureThreshold,omitempty"`
 	LivenessProbePeriodSeconds       int32 `json:"livenessProbePeriodSeconds,omitempty"`
 	LivenessProbeInitialDelaySeconds int32 `json:"livenessProbeInitialDelaySeconds,omitempty"`
+	// IsInit distinguishes an init container (spec.initContainers, from
+	// status.initContainerStatuses) from a regular container -- an init
+	// container crash-looping or OOM-killed blocks the Pod from ever
+	// starting its regular containers at all, which is a materially
+	// different situation from the same symptom in a regular container.
+	IsInit bool `json:"isInit,omitempty"`
 }
 type Condition struct {
 	Type   string `json:"type"`

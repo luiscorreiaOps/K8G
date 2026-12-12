@@ -142,6 +142,40 @@ func TestNormalizeCollectsLivenessProbeSettingsByContainerName(t *testing.T) {
 	}
 }
 
+func TestNormalizeMarksInitContainerStatusesDistinctlyFromRegular(t *testing.T) {
+	u := unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "Pod",
+		"metadata": map[string]any{"name": "p", "namespace": "ns"},
+		"spec": map[string]any{
+			"initContainers": []any{map[string]any{"name": "setup"}},
+			"containers":     []any{map[string]any{"name": "app"}},
+		},
+		"status": map[string]any{
+			"initContainerStatuses": []any{map[string]any{"name": "setup", "restartCount": int64(2)}},
+			"containerStatuses":     []any{map[string]any{"name": "app", "restartCount": int64(0)}},
+		},
+	}}
+	o := Normalize(u, "c1")
+	if len(o.Containers) != 2 {
+		t.Fatalf("expected 2 containers, got %+v", o.Containers)
+	}
+	var setup, app *domain.Container
+	for i := range o.Containers {
+		switch o.Containers[i].Name {
+		case "setup":
+			setup = &o.Containers[i]
+		case "app":
+			app = &o.Containers[i]
+		}
+	}
+	if setup == nil || !setup.IsInit {
+		t.Fatalf("expected the init container status to be marked IsInit, got %+v", setup)
+	}
+	if app == nil || app.IsInit {
+		t.Fatalf("expected the regular container status to NOT be marked IsInit, got %+v", app)
+	}
+}
+
 func TestNormalizeDoesNotFlagOrdinaryPod(t *testing.T) {
 	o := Normalize(pod(map[string]any{"containers": []any{map[string]any{"name": "c"}}}), "c1")
 	if o.RiskySecurityContext {
