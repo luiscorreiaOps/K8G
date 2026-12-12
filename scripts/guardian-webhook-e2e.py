@@ -152,10 +152,26 @@ try:
     }
     kubectl("apply", "-f", "-", input=json.dumps(crd_policy_manifest))
 
+    # guardianWebhook.rules controls which requests the API server sends to
+    # this webhook AT ALL, independent of what the active policy (here, the
+    # GuardianPolicy CRD above) actually denies -- see values.yaml's own
+    # comment on this field. The chart's default rules only cover the two
+    # DefaultPolicy resource/operation pairs (namespaces/deployments
+    # delete); a CRD policy protecting anything else -- configmaps delete,
+    # here -- is a silent total bypass unless this is widened to match. A
+    # prior version of this script omitted this and the assertion below
+    # timed out: the delete was never even being forwarded to the webhook.
+    crd_vwc_rules = json.dumps([
+        {"apiGroups": [""], "apiVersions": ["v1"], "operations": ["DELETE"], "resources": ["namespaces"]},
+        {"apiGroups": ["apps"], "apiVersions": ["v1"], "operations": ["DELETE"], "resources": ["deployments"]},
+        {"apiGroups": [""], "apiVersions": ["v1"], "operations": ["DELETE"], "resources": ["configmaps"]},
+    ])
+
     helm(
         "upgrade", "--install", release, "charts/k8g", "-n", namespace,
         "--kube-context", context,
         "--set", "guardianWebhook.enabled=true",
+        "--set-json", f"guardianWebhook.rules={crd_vwc_rules}",
         "--set", "guardianWebhook.policyCRD.enabled=true",
         "--set", f"guardianWebhook.policyCRD.namespace={namespace}",
         "--set", "guardianWebhook.policyCRD.name=e2e-default",
@@ -203,7 +219,7 @@ try:
         # the exact opposite of what correct sticky fallback requires here.
         kubectl(
             "-n", namespace, "patch", "guardianpolicy", "e2e-default", "--type=merge",
-            "-p", json.dumps({"spec": {"rules": [{"resources": [], "operations": [], "reason": ""}]}}),
+            "-p", json.dumps({"spec": {"rules": [{"name": "broken", "resources": [], "operations": [], "reason": ""}]}}),
         )
         wait_for_status(lambda s: s.get("valid") is False)
 
