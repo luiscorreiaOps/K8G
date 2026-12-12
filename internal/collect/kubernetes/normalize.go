@@ -188,6 +188,51 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 	case "NetworkPolicy":
 		sel, _, _ := unstructured.NestedStringMap(m, "spec", "podSelector", "matchLabels")
 		o.Selector = hashedMap(sel)
+		types, _, _ := unstructured.NestedStringSlice(m, "spec", "policyTypes")
+		o.NetPolPolicyTypes = types
+		egress := objects(m, "spec", "egress")
+		o.NetPolEgressRuleCount = int64(len(egress))
+		for _, v := range egress {
+			rule := asMap(v)
+			ports, hasPorts, _ := unstructured.NestedSlice(rule, "ports")
+			if !hasPorts || len(ports) == 0 {
+				// No ports restriction on this rule at all: it allows
+				// every port (including 53) to whatever it targets.
+				o.NetPolEgressMayAllowDNS = true
+				continue
+			}
+			for _, pv := range ports {
+				p := asMap(pv)
+				proto := str(p, "protocol")
+				if proto == "" {
+					proto = "TCP"
+				}
+				if proto != "TCP" && proto != "UDP" {
+					continue
+				}
+				portRaw, has := p["port"]
+				if !has {
+					// Protocol restricted but no port restricted: every
+					// port of this protocol is allowed, including 53.
+					o.NetPolEgressMayAllowDNS = true
+					continue
+				}
+				switch pv := portRaw.(type) {
+				case int64:
+					if pv == 53 {
+						o.NetPolEgressMayAllowDNS = true
+					}
+				case float64:
+					if pv == 53 {
+						o.NetPolEgressMayAllowDNS = true
+					}
+				case string:
+					if pv == "53" {
+						o.NetPolEgressMayAllowDNS = true
+					}
+				}
+			}
+		}
 	case "RoleBinding", "ClusterRoleBinding":
 		o.RoleRefKind = str(m, "roleRef", "kind")
 		o.RoleRefName = str(m, "roleRef", "name")

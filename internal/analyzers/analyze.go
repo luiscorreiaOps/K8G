@@ -638,6 +638,20 @@ func Analyze(b domain.Bundle) domain.Report {
 				}
 				if matches == 0 {
 					add("networkpolicy.selects-no-pods", "info", "NetworkPolicy's spec.podSelector currently matches zero observed Pods in this namespace; it has no effect right now. This does not establish whether any other NetworkPolicy already permits or denies the intended traffic.", "Verify this NetworkPolicy's podSelector still matches the labels of the Pod(s) it was meant to protect.", e, refs...)
+				} else if hasPolicyType(o.NetPolPolicyTypes, "Egress") {
+					// Only asserted once this policy actually selects real
+					// Pods (matches>0 above) and is genuinely restricting
+					// egress (Egress declared in policyTypes) -- see
+					// domain.Observation.NetPolEgressMayAllowDNS for why
+					// this check is conservative: it only fires when DNS
+					// is unambiguously unreachable, never on a rule this
+					// project cannot fully evaluate (e.g. one restricted
+					// to a specific destination it did not enumerate).
+					if o.NetPolEgressRuleCount == 0 {
+						add("networkpolicy.blocks-dns-egress", "warning", fmt.Sprintf("NetworkPolicy declares Egress with no egress rules at all, denying ALL outbound traffic (including DNS) from the %d Pod(s) it selects.", matches), "Add an egress rule allowing UDP/TCP port 53 to kube-dns/CoreDNS if these Pods need to resolve any name, plus whatever other egress they actually need.", e, refs...)
+					} else if !o.NetPolEgressMayAllowDNS {
+						add("networkpolicy.blocks-dns-egress", "warning", fmt.Sprintf("NetworkPolicy declares Egress rules that enumerate specific ports, none of them 53 (DNS), for the %d Pod(s) it selects. These Pods cannot resolve any name.", matches), "Add an egress rule allowing UDP/TCP port 53 to kube-dns/CoreDNS alongside the existing rules.", e, refs...)
+					}
 				}
 			}
 		case "RoleBinding":
@@ -730,6 +744,15 @@ func Analyze(b domain.Bundle) domain.Report {
 // kube-state-metrics' own well-known metric names. A cluster-scoped
 // resource (empty Namespace, e.g. Node) has no reliable namespace-scoped
 // query to suggest, so it gets none.
+func hasPolicyType(types []string, want string) bool {
+	for _, t := range types {
+		if t == want {
+			return true
+		}
+	}
+	return false
+}
+
 func correlationQueriesFor(ref domain.ResourceRef) []domain.CorrelationQuery {
 	if ref.Namespace == "" {
 		return nil

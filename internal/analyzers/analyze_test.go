@@ -1270,6 +1270,80 @@ func TestNetworkPolicyEmptySelectorNeverFlagged(t *testing.T) {
 	}
 }
 
+func TestNetworkPolicyBlocksDNSWhenEgressDeniedEntirely(t *testing.T) {
+	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "networking.k8s.io/v1", Kind: "NetworkPolicy", Namespace: "demo", Name: "deny-all-egress", UID: "uid-deny-all-egress", ResourceVersion: "1"}
+	np := evidence.New(domain.Observation{Ref: ref, Selector: hashSelectorForTest(map[string]string{"app": "web"}), NetPolPolicyTypes: []string{"Egress"}, NetPolEgressRuleCount: 0}, time.Now().UTC())
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{
+		np,
+		podWithLabelsEvidence("web-1", map[string]string{"app": "web"}),
+	}, Coverage: []domain.Coverage{{Resource: "networking.k8s.io/v1, Resource=networkpolicies", Namespace: "demo", Status: "complete"}, {Resource: "/v1, Resource=pods", Namespace: "demo", Status: "complete"}}}
+	r := Analyze(b)
+	found := false
+	for _, f := range r.Findings {
+		if f.Analyzer == "networkpolicy.blocks-dns-egress" {
+			found = true
+			if !strings.Contains(f.Explanation, "no egress rules at all") {
+				t.Fatalf("expected deny-all explanation, got %q", f.Explanation)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected networkpolicy.blocks-dns-egress, got %+v", r.Findings)
+	}
+}
+
+func TestNetworkPolicyBlocksDNSWhenRulesOmitPort53(t *testing.T) {
+	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "networking.k8s.io/v1", Kind: "NetworkPolicy", Namespace: "demo", Name: "allow-https-only", UID: "uid-allow-https-only", ResourceVersion: "1"}
+	np := evidence.New(domain.Observation{Ref: ref, Selector: hashSelectorForTest(map[string]string{"app": "web"}), NetPolPolicyTypes: []string{"Egress"}, NetPolEgressRuleCount: 1, NetPolEgressMayAllowDNS: false}, time.Now().UTC())
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{
+		np,
+		podWithLabelsEvidence("web-1", map[string]string{"app": "web"}),
+	}, Coverage: []domain.Coverage{{Resource: "networking.k8s.io/v1, Resource=networkpolicies", Namespace: "demo", Status: "complete"}, {Resource: "/v1, Resource=pods", Namespace: "demo", Status: "complete"}}}
+	r := Analyze(b)
+	found := false
+	for _, f := range r.Findings {
+		if f.Analyzer == "networkpolicy.blocks-dns-egress" {
+			found = true
+			if !strings.Contains(f.Explanation, "none of them 53") {
+				t.Fatalf("expected port-53-missing explanation, got %q", f.Explanation)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected networkpolicy.blocks-dns-egress, got %+v", r.Findings)
+	}
+}
+
+func TestNetworkPolicyDoesNotFlagDNSWhenRulesMayAllowIt(t *testing.T) {
+	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "networking.k8s.io/v1", Kind: "NetworkPolicy", Namespace: "demo", Name: "allow-dns-and-https", UID: "uid-allow-dns-and-https", ResourceVersion: "1"}
+	np := evidence.New(domain.Observation{Ref: ref, Selector: hashSelectorForTest(map[string]string{"app": "web"}), NetPolPolicyTypes: []string{"Egress"}, NetPolEgressRuleCount: 1, NetPolEgressMayAllowDNS: true}, time.Now().UTC())
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{
+		np,
+		podWithLabelsEvidence("web-1", map[string]string{"app": "web"}),
+	}, Coverage: []domain.Coverage{{Resource: "networking.k8s.io/v1, Resource=networkpolicies", Namespace: "demo", Status: "complete"}, {Resource: "/v1, Resource=pods", Namespace: "demo", Status: "complete"}}}
+	r := Analyze(b)
+	for _, f := range r.Findings {
+		if f.Analyzer == "networkpolicy.blocks-dns-egress" {
+			t.Fatalf("expected no finding when a rule may allow DNS, got %+v", f)
+		}
+	}
+}
+
+func TestNetworkPolicyIngressOnlyNeverFlaggedForDNS(t *testing.T) {
+	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "networking.k8s.io/v1", Kind: "NetworkPolicy", Namespace: "demo", Name: "ingress-only", UID: "uid-ingress-only", ResourceVersion: "1"}
+	np := evidence.New(domain.Observation{Ref: ref, Selector: hashSelectorForTest(map[string]string{"app": "web"}), NetPolPolicyTypes: []string{"Ingress"}}, time.Now().UTC())
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{
+		np,
+		podWithLabelsEvidence("web-1", map[string]string{"app": "web"}),
+	}, Coverage: []domain.Coverage{{Resource: "networking.k8s.io/v1, Resource=networkpolicies", Namespace: "demo", Status: "complete"}, {Resource: "/v1, Resource=pods", Namespace: "demo", Status: "complete"}}}
+	r := Analyze(b)
+	for _, f := range r.Findings {
+		if f.Analyzer == "networkpolicy.blocks-dns-egress" {
+			t.Fatalf("expected no finding for an Ingress-only policy, got %+v", f)
+		}
+	}
+}
+
 func roleBindingEvidence(name, roleRefKind, roleRefName string) domain.Evidence {
 	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "rbac.authorization.k8s.io/v1", Kind: "RoleBinding", Namespace: "demo", Name: name, UID: "uid-" + name, ResourceVersion: "1"}
 	return evidence.New(domain.Observation{Ref: ref, RoleRefKind: roleRefKind, RoleRefName: roleRefName}, time.Now().UTC())

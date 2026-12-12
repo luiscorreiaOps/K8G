@@ -224,6 +224,21 @@ type Observation struct {
 	PDBExpectedPods       int64 `json:"pdbExpectedPods,omitempty"`
 	PDBCurrentHealthy     int64 `json:"pdbCurrentHealthy,omitempty"`
 	PDBDesiredHealthy     int64 `json:"pdbDesiredHealthy,omitempty"`
+	// NetPolPolicyTypes/NetPolEgressRuleCount/NetPolEgressMayAllowDNS are
+	// NetworkPolicy-only (spec.policyTypes/spec.egress). RuleCount==0 while
+	// policyTypes includes "Egress" means ALL egress is denied (an absent
+	// or empty spec.egress list under an Egress policyType is Kubernetes'
+	// own deny-all semantics, not "unset"). MayAllowDNS is a conservative
+	// derived signal, not a full policy evaluation: true the moment ANY
+	// egress rule either has no ports restriction at all (so it allows
+	// all ports, including 53, to whatever it targets) or explicitly
+	// allows TCP/UDP port 53 -- so false only when every rule enumerates
+	// specific ports and none of them is 53, the one case genuinely safe
+	// to flag without knowing which real destination each rule's `to`
+	// resolves to.
+	NetPolPolicyTypes       []string `json:"netPolPolicyTypes,omitempty"`
+	NetPolEgressRuleCount   int64    `json:"netPolEgressRuleCount,omitempty"`
+	NetPolEgressMayAllowDNS bool     `json:"netPolEgressMayAllowDns,omitempty"`
 	// NodeUnschedulable/NodeTaints are Node-only (spec.unschedulable,
 	// spec.taints[].key -- only the key, never the value, since a taint's
 	// value is free-form operator text with no bound on content). Used to

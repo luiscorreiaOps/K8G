@@ -476,3 +476,63 @@ func TestNormalizePolicyReportFallsBackToReportScope(t *testing.T) {
 		t.Fatalf("expected the result's target to come from the report-level scope, got %+v", pr.Resource)
 	}
 }
+
+func networkPolicy(spec map[string]any) unstructured.Unstructured {
+	return unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
+		"metadata": map[string]any{"name": "np", "namespace": "ns"},
+		"spec":     spec,
+	}}
+}
+
+func TestNormalizeNetworkPolicyNoEgressRulesMeansDenyAll(t *testing.T) {
+	o := Normalize(networkPolicy(map[string]any{"policyTypes": []any{"Egress"}}), "c1")
+	if o.NetPolEgressRuleCount != 0 {
+		t.Fatalf("expected 0 egress rules, got %d", o.NetPolEgressRuleCount)
+	}
+	if o.NetPolEgressMayAllowDNS {
+		t.Fatalf("expected MayAllowDNS false with zero egress rules")
+	}
+	if len(o.NetPolPolicyTypes) != 1 || o.NetPolPolicyTypes[0] != "Egress" {
+		t.Fatalf("expected policyTypes=[Egress], got %+v", o.NetPolPolicyTypes)
+	}
+}
+
+func TestNormalizeNetworkPolicyRuleWithNoPortsAllowsDNS(t *testing.T) {
+	o := Normalize(networkPolicy(map[string]any{
+		"policyTypes": []any{"Egress"},
+		"egress":      []any{map[string]any{"to": []any{map[string]any{"ipBlock": map[string]any{"cidr": "10.0.0.0/8"}}}}},
+	}), "c1")
+	if o.NetPolEgressRuleCount != 1 {
+		t.Fatalf("expected 1 egress rule, got %d", o.NetPolEgressRuleCount)
+	}
+	if !o.NetPolEgressMayAllowDNS {
+		t.Fatalf("expected MayAllowDNS true for a rule with no ports restriction")
+	}
+}
+
+func TestNormalizeNetworkPolicyRuleWithOnlyHTTPSPortDoesNotAllowDNS(t *testing.T) {
+	o := Normalize(networkPolicy(map[string]any{
+		"policyTypes": []any{"Egress"},
+		"egress":      []any{map[string]any{"ports": []any{map[string]any{"protocol": "TCP", "port": int64(443)}}}},
+	}), "c1")
+	if o.NetPolEgressRuleCount != 1 {
+		t.Fatalf("expected 1 egress rule, got %d", o.NetPolEgressRuleCount)
+	}
+	if o.NetPolEgressMayAllowDNS {
+		t.Fatalf("expected MayAllowDNS false when the only port allowed is 443")
+	}
+}
+
+func TestNormalizeNetworkPolicyRuleWithPort53AllowsDNS(t *testing.T) {
+	o := Normalize(networkPolicy(map[string]any{
+		"policyTypes": []any{"Egress"},
+		"egress": []any{map[string]any{"ports": []any{
+			map[string]any{"protocol": "TCP", "port": int64(443)},
+			map[string]any{"protocol": "UDP", "port": int64(53)},
+		}}},
+	}), "c1")
+	if !o.NetPolEgressMayAllowDNS {
+		t.Fatalf("expected MayAllowDNS true when one rule's ports include UDP 53")
+	}
+}
