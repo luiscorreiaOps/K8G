@@ -11,11 +11,12 @@
 // container privileged mode and a small deny-list of dangerous added
 // capabilities.
 //
-// DetectFromAudit (audit.go) covers the remaining three signals from spec
-// 10.2 -- RBAC rule changes, impersonation, and exec/attach/port-forward --
-// which genuinely cannot be built from Kubernetes API objects alone; they
-// only ever appear in the API server's own audit log. Reading an
-// operator-supplied audit log FILE is a deliberate, narrow exception to
+// DetectFromAudit (audit.go) covers the signals from spec 10.2 that
+// genuinely cannot be built from Kubernetes API objects alone -- RBAC rule
+// changes, impersonation, exec/attach/port-forward, sensitive Secret access
+// and ServiceAccount token issuance -- plus denied attempts at any of them,
+// since those only ever appear in the API server's own audit log. Reading
+// an operator-supplied audit log FILE is a deliberate, narrow exception to
 // this project's "API client only" design: see audit.go's own doc comment
 // for exactly what is and is not implied by that exception.
 package guardian

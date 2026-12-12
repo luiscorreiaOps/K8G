@@ -108,16 +108,44 @@ const rbacAPIGroup = "rbac.authorization.k8s.io"
 
 var mutatingVerbs = map[string]bool{"create": true, "update": true, "patch": true, "delete": true, "deletecollection": true}
 var subresourceCategory = map[string]string{"exec": "exec-attach-portforward", "attach": "exec-attach-portforward", "portforward": "exec-attach-portforward"}
+var sensitiveReadVerbs = map[string]bool{"get": true, "list": true, "watch": true}
 
-// DetectFromAudit reports OBSERVATION-only signals for the three audit-log-
-// only categories: "rbac-rule-change", "impersonation-detected" and
-// "exec-attach-portforward". Like Detect, it never blocks, denies or
-// mutates anything -- it can only ever report "detected". For
-// "rbac-rule-change" and "exec-attach-portforward", only responses that
-// actually succeeded (status code < 300) produce a signal: a denied attempt
-// was already stopped by RBAC itself and is not, on its own, evidence of a
-// successful change. "impersonation-detected" is the one exception -- see
-// its own comment below for why status is deliberately not checked there.
+// classifyPrivilegedAction reports which action category, if any, an audit
+// event matches -- independent of whether the request ultimately succeeded.
+// Called for both outcomes in DetectFromAudit below, so a denied attempt at
+// one of these actions is still recognized as the same category of
+// sensitive/privileged behavior, not silently dropped.
+func classifyPrivilegedAction(e AuditEvent) (category string, matched bool) {
+	if e.ObjectRef == nil {
+		return "", false
+	}
+	switch {
+	case e.ObjectRef.APIGroup == rbacAPIGroup && mutatingVerbs[e.Verb]:
+		return "rbac-rule-change", true
+	case subresourceCategory[e.ObjectRef.Subresource] != "":
+		return subresourceCategory[e.ObjectRef.Subresource], true
+	case e.ObjectRef.APIGroup == "" && e.ObjectRef.Resource == "secrets" && sensitiveReadVerbs[e.Verb]:
+		return "sensitive-secret-access", true
+	case e.ObjectRef.Resource == "serviceaccounts" && e.ObjectRef.Subresource == "token" && e.Verb == "create":
+		return "serviceaccount-token-issued", true
+	}
+	return "", false
+}
+
+// DetectFromAudit reports OBSERVATION-only signals for audit-log-only
+// categories that genuinely cannot be built from Kubernetes API objects
+// alone: "rbac-rule-change", "impersonation-detected",
+// "exec-attach-portforward", "sensitive-secret-access" and
+// "serviceaccount-token-issued". Like Detect, it never blocks, denies or
+// mutates anything -- it can only ever report "detected".
+//
+// A request that matched one of these categories but was denied by RBAC
+// (status code >= 300) still produces a signal, in the same category name
+// with a "-denied" suffix, rather than being dropped: the action never
+// happened, so it is not evidence of a successful change, but a denied
+// attempt at a privileged or sensitive action is itself worth surfacing --
+// exactly the same reasoning this file already applies to impersonation
+// (see below), extended to every category instead of just that one.
 func DetectFromAudit(events []AuditEvent) []Signal {
 	var signals []Signal
 	seen := map[string]bool{}
@@ -138,31 +166,25 @@ func DetectFromAudit(events []AuditEvent) []Signal {
 		// whether the impersonated identity could then actually perform the
 		// requested action -- a denied follow-up action is still evidence
 		// someone used impersonation, arguably more suspicious (probing for
-		// permissions), not less. Caught by validating against a real
-		// cluster: a kubernetes-admin-impersonating-a-ServiceAccount
-		// request that the SA's own RBAC then denied (403) would otherwise
-		// have been silently dropped by the success-only filter below,
-		// which is correct for rbac-rule-change/exec-attach-portforward
-		// (a denied mutation or denied exec genuinely didn't happen) but
-		// was wrong for this category.
+		// permissions), not less.
 		if e.ImpersonatedUser != nil {
 			add("impersonation-detected",
 				fmt.Sprintf("%s impersonated %s (verb %s) at %s -- could be a legitimate break-glass or automation identity, or a credential compromise; inspect before treating as either", e.User.Username, e.ImpersonatedUser.Username, e.Verb, e.RequestReceivedTimestamp),
 				e.User.Username, e.ImpersonatedUser.Username, e.Verb, e.RequestReceivedTimestamp)
 		}
-		if !succeeded || e.ObjectRef == nil {
+		category, matched := classifyPrivilegedAction(e)
+		if !matched {
 			continue
 		}
-		if e.ObjectRef.APIGroup == rbacAPIGroup && mutatingVerbs[e.Verb] {
-			add("rbac-rule-change",
-				fmt.Sprintf("%s %s %s %s/%s at %s -- could be routine access administration or an unauthorized privilege change; inspect before treating as either", e.User.Username, e.Verb, e.ObjectRef.Resource, e.ObjectRef.Namespace, e.ObjectRef.Name, e.RequestReceivedTimestamp),
-				e.User.Username, e.Verb, e.ObjectRef.Resource, e.ObjectRef.Namespace, e.ObjectRef.Name, e.RequestReceivedTimestamp)
-		}
-		if category, ok := subresourceCategory[e.ObjectRef.Subresource]; ok {
+		if succeeded {
 			add(category,
-				fmt.Sprintf("%s %s on Pod %s/%s at %s -- could be legitimate operator debugging or unauthorized interactive access; inspect before treating as either", e.User.Username, e.ObjectRef.Subresource, e.ObjectRef.Namespace, e.ObjectRef.Name, e.RequestReceivedTimestamp),
-				e.User.Username, e.ObjectRef.Subresource, e.ObjectRef.Namespace, e.ObjectRef.Name, e.RequestReceivedTimestamp)
+				fmt.Sprintf("%s %s %s %s/%s at %s (%s) -- could be routine administration or an unauthorized action; inspect before treating as either", e.User.Username, e.Verb, e.ObjectRef.Resource, e.ObjectRef.Namespace, e.ObjectRef.Name, e.RequestReceivedTimestamp, category),
+				e.User.Username, e.Verb, e.ObjectRef.Resource, e.ObjectRef.Namespace, e.ObjectRef.Name, e.RequestReceivedTimestamp, category)
+			continue
 		}
+		add(category+"-denied",
+			fmt.Sprintf("%s's %s %s %s/%s at %s (%s) was denied -- a denied attempt alone is not evidence the action happened, but a sustained pattern of denials in this category can indicate probing or credential misuse; inspect before dismissing", e.User.Username, e.Verb, e.ObjectRef.Resource, e.ObjectRef.Namespace, e.ObjectRef.Name, e.RequestReceivedTimestamp, category),
+			e.User.Username, e.Verb, e.ObjectRef.Resource, e.ObjectRef.Namespace, e.ObjectRef.Name, e.RequestReceivedTimestamp, category)
 	}
 	sort.Slice(signals, func(i, j int) bool { return signals[i].ID < signals[j].ID })
 	return signals
