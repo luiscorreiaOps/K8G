@@ -1,0 +1,85 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/luiscorreiaOps/K8G/internal/remediation"
+)
+
+func remediationAuthorityFixture(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "authority")
+	target := remediation.Target{Kind: "Deployment", Name: "demo", TemplateDigest: strings.Repeat("a", 64), Operations: []string{"restart"}}
+	if _, err := remediation.Initialize(dir, strings.Repeat("a", 64), "k8g-action-lab", "k8g-lab-control-plane", []remediation.Target{target}, 0, 0, 0, false); err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(dir, "policy.json")
+}
+
+func TestRemediateSuspendRequiresAReason(t *testing.T) {
+	policyPath := remediationAuthorityFixture(t)
+	var out, errOut bytes.Buffer
+	code := Execute(context.Background(), []string{"lab-remediate", "suspend", "--policy", policyPath, "--identity", "agent-a"}, &out, &errOut)
+	if code != 2 {
+		t.Fatalf("expected exit 2 without --reason, got %d: %s", code, errOut.String())
+	}
+}
+
+func TestRemediateSuspendResumeSuspendedRoundTrip(t *testing.T) {
+	policyPath := remediationAuthorityFixture(t)
+	var out, errOut bytes.Buffer
+
+	if code := Execute(context.Background(), []string{"lab-remediate", "suspended", "--policy", policyPath, "--identity", "agent-a"}, &out, &errOut); code != 0 {
+		t.Fatalf("expected exit 0 before any suspension, got %d: %s", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), `"suspended":false`) {
+		t.Fatalf("expected a never-suspended identity to report suspended:false, got %s", out.String())
+	}
+
+	out.Reset()
+	if code := Execute(context.Background(), []string{"lab-remediate", "suspend", "--policy", policyPath, "--identity", "agent-a", "--reason", "burst of attempts without progress"}, &out, &errOut); code != 0 {
+		t.Fatalf("expected exit 0 on suspend, got %d: %s", code, errOut.String())
+	}
+
+	out.Reset()
+	if code := Execute(context.Background(), []string{"lab-remediate", "suspended", "--policy", policyPath, "--identity", "agent-a"}, &out, &errOut); code != 0 {
+		t.Fatalf("expected exit 0 after suspension, got %d: %s", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), `"suspended":true`) {
+		t.Fatalf("expected agent-a to report suspended:true, got %s", out.String())
+	}
+
+	// A DIFFERENT identity must be entirely unaffected by agent-a's suspension.
+	out.Reset()
+	if code := Execute(context.Background(), []string{"lab-remediate", "suspended", "--policy", policyPath, "--identity", "agent-b"}, &out, &errOut); code != 0 {
+		t.Fatalf("expected exit 0 for an unrelated identity, got %d: %s", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), `"suspended":false`) {
+		t.Fatalf("expected agent-b to be unaffected by agent-a's suspension, got %s", out.String())
+	}
+
+	out.Reset()
+	if code := Execute(context.Background(), []string{"lab-remediate", "resume", "--policy", policyPath, "--identity", "agent-a"}, &out, &errOut); code != 0 {
+		t.Fatalf("expected exit 0 on resume, got %d: %s", code, errOut.String())
+	}
+
+	out.Reset()
+	if code := Execute(context.Background(), []string{"lab-remediate", "suspended", "--policy", policyPath, "--identity", "agent-a"}, &out, &errOut); code != 0 {
+		t.Fatalf("expected exit 0 after resume, got %d: %s", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), `"suspended":false`) {
+		t.Fatalf("expected agent-a to report suspended:false after resume, got %s", out.String())
+	}
+}
+
+func TestRemediateResumeOfNeverSuspendedIdentityIsNotAnError(t *testing.T) {
+	policyPath := remediationAuthorityFixture(t)
+	var out, errOut bytes.Buffer
+	if code := Execute(context.Background(), []string{"lab-remediate", "resume", "--policy", policyPath, "--identity", "never-suspended"}, &out, &errOut); code != 0 {
+		t.Fatalf("expected exit 0, got %d: %s", code, errOut.String())
+	}
+}

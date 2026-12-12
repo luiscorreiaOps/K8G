@@ -146,6 +146,10 @@ CREATE TABLE IF NOT EXISTS pending_investigations (
 	accepted_at TEXT NOT NULL
 );
 `,
+	6: `
+ALTER TABLE remediations ADD COLUMN identity TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS idx_remediations_identity ON remediations(identity, incident_id);
+`,
 }
 
 var schemaVersion = len(migrations) - 1
@@ -433,6 +437,14 @@ type RemediationRecord struct {
 	// Get/List on the incidents table (populated by Upsert's own
 	// independent re-observation), never by this record's own Status.
 	IncidentID string `json:"incidentID,omitempty"`
+	// Identity is the authenticated caller this attempt's own request was
+	// attributed to -- "" for the shared static-token sentinel (see
+	// internal/execgateway's own TokenReviewer-based authenticate), a
+	// stable per-credential subject string otherwise. Purely advisory
+	// bookkeeping like IncidentID, but it is what IdentityNoProgress reads
+	// to decide whether ONE identity has kept retrying the SAME incident
+	// without it ever reaching StatusResolved.
+	Identity string `json:"identity,omitempty"`
 }
 
 // UpsertRemediation records one remediation attempt -- its plan and
@@ -448,15 +460,15 @@ func (s *Store) UpsertRemediation(ctx context.Context, r RemediationRecord) erro
 	if r.FinishedAt != nil {
 		finishedAt = sql.NullString{String: r.FinishedAt.UTC().Format(time.RFC3339Nano), Valid: true}
 	}
-	_, err := s.db.ExecContext(ctx, `REPLACE INTO remediations (plan_id, operation, resource_kind, resource_namespace, resource_name, status, stage, started_at, finished_at, plan_data, result_data, incident_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		r.PlanID, r.Operation, r.ResourceKind, r.ResourceNamespace, r.ResourceName, r.Status, r.Stage, r.StartedAt.UTC().Format(time.RFC3339Nano), finishedAt, string(r.Plan), string(r.Result), r.IncidentID)
+	_, err := s.db.ExecContext(ctx, `REPLACE INTO remediations (plan_id, operation, resource_kind, resource_namespace, resource_name, status, stage, started_at, finished_at, plan_data, result_data, incident_id, identity) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.PlanID, r.Operation, r.ResourceKind, r.ResourceNamespace, r.ResourceName, r.Status, r.Stage, r.StartedAt.UTC().Format(time.RFC3339Nano), finishedAt, string(r.Plan), string(r.Result), r.IncidentID, r.Identity)
 	return err
 }
 
 // RemediationFilter narrows ListRemediations; zero-value fields mean "any".
 type RemediationFilter struct {
-	ResourceNamespace, ResourceName, Status, IncidentID string
-	Limit                                               int
+	ResourceNamespace, ResourceName, Status, IncidentID, Identity string
+	Limit                                                         int
 }
 
 // ListRemediations returns matching rows, most recently started first.
@@ -468,7 +480,7 @@ func (s *Store) ListRemediations(ctx context.Context, f RemediationFilter) ([]Re
 	if limit > 1000 {
 		limit = 1000
 	}
-	query := `SELECT plan_id, operation, resource_kind, resource_namespace, resource_name, status, stage, started_at, finished_at, plan_data, result_data, incident_id FROM remediations WHERE 1=1`
+	query := `SELECT plan_id, operation, resource_kind, resource_namespace, resource_name, status, stage, started_at, finished_at, plan_data, result_data, incident_id, identity FROM remediations WHERE 1=1`
 	var args []any
 	if f.ResourceNamespace != "" {
 		query += ` AND resource_namespace = ?`
@@ -485,6 +497,10 @@ func (s *Store) ListRemediations(ctx context.Context, f RemediationFilter) ([]Re
 	if f.IncidentID != "" {
 		query += ` AND incident_id = ?`
 		args = append(args, f.IncidentID)
+	}
+	if f.Identity != "" {
+		query += ` AND identity = ?`
+		args = append(args, f.Identity)
 	}
 	query += ` ORDER BY started_at DESC LIMIT ?`
 	args = append(args, limit)
@@ -506,8 +522,39 @@ func (s *Store) ListRemediations(ctx context.Context, f RemediationFilter) ([]Re
 
 // GetRemediation returns one record by its plan ID.
 func (s *Store) GetRemediation(ctx context.Context, planID string) (RemediationRecord, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT plan_id, operation, resource_kind, resource_namespace, resource_name, status, stage, started_at, finished_at, plan_data, result_data, incident_id FROM remediations WHERE plan_id = ?`, planID)
+	row := s.db.QueryRowContext(ctx, `SELECT plan_id, operation, resource_kind, resource_namespace, resource_name, status, stage, started_at, finished_at, plan_data, result_data, incident_id, identity FROM remediations WHERE plan_id = ?`, planID)
 	return scanRemediationRecord(row)
+}
+
+// IdentityNoProgress reports whether identity has attempted remediation
+// on incidentID at least minAttempts times at or after since, while that
+// incident's own lifecycle (populated independently by Upsert's own
+// re-observation on every fresh collection pass, never by a
+// RemediationRecord's own reported Status) has never reached
+// StatusResolved. This is the "repeated remediation without progress"
+// signal: callers (execgateway) use a true result to trip that
+// identity's kill switch (State.Suspend) automatically. It is
+// deliberately silent on WHY progress stalled -- that diagnosis is for a
+// human, this is only the trigger.
+func (s *Store) IdentityNoProgress(ctx context.Context, incidentID, identity string, since time.Time, minAttempts int) (bool, error) {
+	if incidentID == "" || minAttempts < 1 {
+		return false, nil
+	}
+	var count int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM remediations WHERE incident_id = ? AND identity = ? AND started_at >= ?`, incidentID, identity, since.UTC().Format(time.RFC3339Nano)).Scan(&count); err != nil {
+		return false, err
+	}
+	if count < minAttempts {
+		return false, nil
+	}
+	inc, err := s.Get(ctx, incidentID)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return false, nil
+		}
+		return false, err
+	}
+	return inc.Lifecycle != StatusResolved, nil
 }
 
 // pendingInvestigationID is the fixed row key for the single durable
@@ -557,7 +604,7 @@ func scanRemediationRecord(row rowScanner) (RemediationRecord, error) {
 	var r RemediationRecord
 	var startedAt, planData, resultData string
 	var finishedAt sql.NullString
-	if err := row.Scan(&r.PlanID, &r.Operation, &r.ResourceKind, &r.ResourceNamespace, &r.ResourceName, &r.Status, &r.Stage, &startedAt, &finishedAt, &planData, &resultData, &r.IncidentID); err != nil {
+	if err := row.Scan(&r.PlanID, &r.Operation, &r.ResourceKind, &r.ResourceNamespace, &r.ResourceName, &r.Status, &r.Stage, &startedAt, &finishedAt, &planData, &resultData, &r.IncidentID, &r.Identity); err != nil {
 		return RemediationRecord{}, err
 	}
 	var err error

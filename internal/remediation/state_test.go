@@ -298,3 +298,96 @@ func TestAuditGenesisRecordHasNoPrevHash(t *testing.T) {
 		t.Fatalf("expected no prior audit record in a fresh state, got %q %v", hash, err)
 	}
 }
+
+func TestSuspendedIsFalseForAnIdentityThatWasNeverSuspended(t *testing.T) {
+	_, _, s := authority(t)
+	suspended, _, err := s.Suspended("agent-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if suspended {
+		t.Fatal("expected an identity nobody ever suspended to report false")
+	}
+}
+
+func TestSuspendBlocksAndResumeUnblocksExactlyTheNamedIdentity(t *testing.T) {
+	_, _, s := authority(t)
+	now := time.Now().UTC()
+	if err := s.Suspend("agent-a", "repeated remediation without progress", now); err != nil {
+		t.Fatal(err)
+	}
+	suspended, rec, err := s.Suspended("agent-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !suspended || rec.Reason != "repeated remediation without progress" || rec.Identity != "agent-a" {
+		t.Fatalf("expected agent-a suspended with the given reason, got suspended=%v rec=%+v", suspended, rec)
+	}
+	if other, _, err := s.Suspended("agent-b"); err != nil || other {
+		t.Fatalf("expected a DIFFERENT identity to remain unaffected, got suspended=%v err=%v", other, err)
+	}
+	if err := s.Resume("agent-a"); err != nil {
+		t.Fatal(err)
+	}
+	if suspended, _, err := s.Suspended("agent-a"); err != nil || suspended {
+		t.Fatalf("expected agent-a to no longer be suspended after Resume, got suspended=%v err=%v", suspended, err)
+	}
+}
+
+func TestResumeOfAnIdentityNeverSuspendedIsNotAnError(t *testing.T) {
+	_, _, s := authority(t)
+	if err := s.Resume("agent-never-suspended"); err != nil {
+		t.Fatalf("expected Resume on a never-suspended identity to be a harmless no-op, got %v", err)
+	}
+}
+
+func TestSuspendIsIdempotentAndReplacesTheReason(t *testing.T) {
+	_, _, s := authority(t)
+	now := time.Now().UTC()
+	if err := s.Suspend("agent-a", "first reason", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Suspend("agent-a", "second reason", now.Add(time.Minute)); err != nil {
+		t.Fatalf("expected re-suspending an already-suspended identity to succeed, got %v", err)
+	}
+	_, rec, err := s.Suspended("agent-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Reason != "second reason" {
+		t.Fatalf("expected the LATEST reason to win, got %q", rec.Reason)
+	}
+}
+
+func TestIdentityAttemptsSinceCountsOnlyThisIdentityAcrossAllTargets(t *testing.T) {
+	_, _, s := authority(t)
+	now := time.Now().UTC()
+	for i := 0; i < 3; i++ {
+		if err := s.RecordIdentityAttempt("agent-a", now.Add(time.Duration(i)*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.RecordIdentityAttempt("agent-b", now); err != nil {
+		t.Fatal(err)
+	}
+	count, last, err := s.IdentityAttemptsSince("agent-a", now.Add(-time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count != 3 {
+		t.Fatalf("expected agent-a's own 3 attempts, got %d (agent-b's own attempt must not be counted)", count)
+	}
+	if last.Before(now) {
+		t.Fatalf("expected the most recent attempt timestamp, got %v", last)
+	}
+	countB, _, err := s.IdentityAttemptsSince("agent-b", now.Add(-time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if countB != 1 {
+		t.Fatalf("expected agent-b's own single attempt, got %d", countB)
+	}
+	if countSince, _, err := s.IdentityAttemptsSince("agent-a", now.Add(time.Hour)); err != nil || countSince != 0 {
+		t.Fatalf("expected no attempts in a future-only window, got %d %v", countSince, err)
+	}
+}

@@ -446,6 +446,123 @@ func (s *State) autoAttemptsSince(cluster, kind, namespace, name string, since t
 	return count, last, nil
 }
 
+// SuspendRecord is the durable kill-switch marker Suspend writes: an
+// operator-facing "this identity is blocked" state, independent of and
+// orthogonal to the hash-chained Audit trail (a suspension can be lifted;
+// an audit record never changes).
+type SuspendRecord struct {
+	Identity    string    `json:"identity"`
+	Reason      string    `json:"reason"`
+	SuspendedAt time.Time `json:"suspendedAt"`
+}
+
+func suspendFileName(identity string) string {
+	return "suspend-" + domain.Hash([]string{identity}) + ".json"
+}
+
+// Suspend durably kill-switches identity: execgateway's ServeHTTP checks
+// Suspended for the caller's own identity before admitting /execute or
+// /auto-execute, so every subsequent request from this identity is
+// refused until an operator calls Resume. Idempotent -- re-suspending an
+// already-suspended identity just replaces the reason/timestamp, it
+// never errors.
+func (s *State) Suspend(identity, reason string, now time.Time) error {
+	name := suspendFileName(identity)
+	s.root.Remove(name)
+	return s.write(name, SuspendRecord{Identity: identity, Reason: reason, SuspendedAt: now.UTC()})
+}
+
+// Resume reverses Suspend. Resuming an identity that was never suspended
+// is not an error -- it is the correct steady state.
+func (s *State) Resume(identity string) error {
+	if err := s.root.Remove(suspendFileName(identity)); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
+// Suspended reports whether identity is currently kill-switched.
+func (s *State) Suspended(identity string) (bool, SuspendRecord, error) {
+	f, err := s.root.Open(suspendFileName(identity))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, SuspendRecord{}, nil
+		}
+		return false, SuspendRecord{}, err
+	}
+	raw, readErr := io.ReadAll(io.LimitReader(f, 1025))
+	f.Close()
+	if readErr != nil || len(raw) > 1024 {
+		return false, SuspendRecord{}, errors.New("cannot read suspension record")
+	}
+	var rec SuspendRecord
+	if json.Unmarshal(raw, &rec) != nil || rec.SuspendedAt.IsZero() {
+		return false, SuspendRecord{}, errors.New("corrupt suspension record")
+	}
+	return true, rec, nil
+}
+
+// RecordIdentityAttempt durably marks that identity attempted an
+// execution at now, independent of and in addition to the per-TARGET
+// recordAutoAttempt tracking above -- this is the per-IDENTITY, cross-
+// target history IdentityAttemptsSince reads back, letting a caller
+// detect a single identity bursting attempts across many different
+// targets (recordAutoAttempt alone would never see that: it is keyed by
+// target, not caller).
+func (s *State) RecordIdentityAttempt(identity string, now time.Time) error {
+	id, err := randomID()
+	if err != nil {
+		return err
+	}
+	fileName := "identity-" + domain.Hash([]string{identity}) + "-" + now.UTC().Format("20060102T150405.000000000Z") + "-" + id[:16] + ".json"
+	return s.write(fileName, struct {
+		At time.Time `json:"at"`
+	}{now.UTC()})
+}
+
+// IdentityAttemptsSince returns how many RecordIdentityAttempt markers
+// exist for identity at or after since, and the most recent one (zero if
+// none).
+func (s *State) IdentityAttemptsSince(identity string, since time.Time) (count int, last time.Time, err error) {
+	prefix := "identity-" + domain.Hash([]string{identity}) + "-"
+	dir, err := s.root.Open(".")
+	if err != nil {
+		return 0, time.Time{}, err
+	}
+	defer dir.Close()
+	entries, err := dir.ReadDir(-1)
+	if err != nil {
+		return 0, time.Time{}, err
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasPrefix(e.Name(), prefix) || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		f, err := s.root.Open(e.Name())
+		if err != nil {
+			return 0, time.Time{}, err
+		}
+		raw, readErr := io.ReadAll(io.LimitReader(f, 1025))
+		f.Close()
+		if readErr != nil || len(raw) > 1024 {
+			return 0, time.Time{}, errors.New("cannot read identity attempt record")
+		}
+		var marker struct {
+			At time.Time `json:"at"`
+		}
+		if json.Unmarshal(raw, &marker) != nil || marker.At.IsZero() {
+			return 0, time.Time{}, errors.New("corrupt identity attempt record")
+		}
+		if marker.At.After(last) {
+			last = marker.At
+		}
+		if !marker.At.Before(since) {
+			count++
+		}
+	}
+	return count, last, nil
+}
+
 func (s *State) Audit(result Result, stage string) error {
 	release, err := s.lockChainAppend()
 	if err != nil {

@@ -2,9 +2,11 @@ package execgateway
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,6 +18,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/actionplan"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
+	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/remediation"
 	appsv1 "k8s.io/api/apps/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
@@ -300,5 +303,217 @@ func TestGatewayRejectsOversizedBody(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != 413 {
 		t.Fatalf("expected 413 for an oversized body, got %d", resp.StatusCode)
+	}
+}
+
+func TestGatewaySuspendedIdentityIsRefused(t *testing.T) {
+	d := deploymentFixture(t)
+	policy, policyPath, keyPath := testAuthority(t, d, 0, 0, 0, nil)
+	var key remediation.SigningKey
+	if err := remediation.ReadPrivate(keyPath, &key); err != nil {
+		t.Fatal(err)
+	}
+	state, err := remediation.OpenState(policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := state.Suspend("", "operator kill switch for test", time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	state.Close()
+	token := randomToken(t)
+	now := time.Now().UTC()
+	plan := restartPlan(t, policy, now)
+	approval, err := remediation.Sign(plan, policy, key, plan.ID, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := New(Options{Token: token, PolicyPath: policyPath, Connect: fakeConnect(d, plan.RestartedAt), Timeout: 10 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	planJSON, _ := json.Marshal(plan)
+	body, _ := json.Marshal(map[string]any{"plan": json.RawMessage(planJSON), "approval": approval})
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/execute", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 403 {
+		t.Fatalf("expected a suspended identity to be refused with 403, got %d", resp.StatusCode)
+	}
+}
+
+func TestGatewayTokenReviewerIdentityIsDistinctAndIndependentlySuspendable(t *testing.T) {
+	d := deploymentFixture(t)
+	policy, policyPath, keyPath := testAuthority(t, d, 0, 0, 0, nil)
+	var key remediation.SigningKey
+	if err := remediation.ReadPrivate(keyPath, &key); err != nil {
+		t.Fatal(err)
+	}
+	state, err := remediation.OpenState(policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := state.Suspend("agent-a", "test suspension", time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	state.Close()
+	reviewer := func(ctx context.Context, token string) (string, error) {
+		if token == "agent-a-credential" {
+			return "agent-a", nil
+		}
+		return "", errors.New("unknown credential")
+	}
+	token := randomToken(t)
+	tryWith := func(bearer string) int {
+		plan := restartPlan(t, policy, time.Now().UTC())
+		approval, err := remediation.Sign(plan, policy, key, plan.ID, time.Now().UTC())
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, err := New(Options{Token: token, PolicyPath: policyPath, Connect: fakeConnect(d, plan.RestartedAt), Timeout: 10 * time.Second, TokenReviewer: reviewer})
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := httptest.NewServer(h)
+		defer srv.Close()
+		planJSON, _ := json.Marshal(plan)
+		body, _ := json.Marshal(map[string]any{"plan": json.RawMessage(planJSON), "approval": approval})
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/execute", bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+bearer)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if got := tryWith("agent-a-credential"); got != 403 {
+		t.Fatalf("expected the TokenReviewer-mapped suspended identity to be refused with 403, got %d", got)
+	}
+	if got := tryWith(token); got == 403 {
+		t.Fatalf("expected the static-token sentinel identity to be unaffected by agent-a's suspension, got 403")
+	}
+}
+
+func TestGatewayIdentityBudgetBlocksBurstAcrossAllTargets(t *testing.T) {
+	d := deploymentFixture(t)
+	policy, policyPath, keyPath := testAuthority(t, d, 0, 0, 0, nil)
+	var key remediation.SigningKey
+	if err := remediation.ReadPrivate(keyPath, &key); err != nil {
+		t.Fatal(err)
+	}
+	token := randomToken(t)
+	// Each attempt builds its OWN Handler (New creates a fresh, independent
+	// rate limiter) sharing the same on-disk policy/state directory, so
+	// the per-identity BUDGET under test -- which is durable, on disk --
+	// is what gets exercised here, never this gateway's own separate,
+	// in-memory per-Handler request-rate limiter.
+	attempt := func() int {
+		plan := restartPlan(t, policy, time.Now().UTC())
+		approval, err := remediation.Sign(plan, policy, key, plan.ID, time.Now().UTC())
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, err := New(Options{Token: token, PolicyPath: policyPath, Connect: fakeConnect(d, plan.RestartedAt), Timeout: 10 * time.Second, IdentityBudgetMax: 1, IdentityBudgetWindow: time.Hour})
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := httptest.NewServer(h)
+		defer srv.Close()
+		planJSON, _ := json.Marshal(plan)
+		body, _ := json.Marshal(map[string]any{"plan": json.RawMessage(planJSON), "approval": approval})
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/execute", bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if got := attempt(); got == 429 {
+		t.Fatalf("expected the FIRST request within the identity budget to be admitted, got 429")
+	}
+	if got := attempt(); got != 429 {
+		t.Fatalf("expected the SECOND request to exceed the identity execution budget, got %d", got)
+	}
+}
+
+func TestGatewayPersistsAttemptsAndAutoSuspendsOnRepeatedNoProgress(t *testing.T) {
+	d := deploymentFixture(t)
+	policy, policyPath, keyPath := testAuthority(t, d, 0, 0, 0, nil)
+	var key remediation.SigningKey
+	if err := remediation.ReadPrivate(keyPath, &key); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(t.TempDir(), "incidents.db")
+	store, err := incidentstore.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	ctx := context.Background()
+	now := time.Now().UTC()
+	incidentID := domain.Hash([]string{"inc-1"})
+	inc := domain.Incident{ID: incidentID, Resource: domain.ResourceRef{Kind: "Deployment", Name: testDeployment}, Severity: "warning"}
+	if err := store.Upsert(ctx, policy.Cluster, policy.Namespace, []domain.Incident{inc}, now, true); err != nil {
+		t.Fatal(err)
+	}
+	token := randomToken(t)
+	attempt := func() int {
+		plan := actionplan.WithIncidentID(restartPlan(t, policy, time.Now().UTC()), incidentID)
+		approval, err := remediation.Sign(plan, policy, key, plan.ID, time.Now().UTC())
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, err := New(Options{
+			Token: token, PolicyPath: policyPath, Connect: fakeConnect(d, plan.RestartedAt), Timeout: 10 * time.Second,
+			IncidentStore: store, NoProgressMinAttempts: 2, NoProgressWindow: time.Hour,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := httptest.NewServer(h)
+		defer srv.Close()
+		planJSON, _ := json.Marshal(plan)
+		body, _ := json.Marshal(map[string]any{"plan": json.RawMessage(planJSON), "approval": approval})
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/execute", bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	attempt()
+	attempt()
+	state, err := remediation.OpenState(policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+	suspended, rec, err := state.Suspended("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !suspended {
+		t.Fatalf("expected the sentinel identity to be auto-suspended after 2 remediation attempts without progress on inc-1")
+	}
+	if !strings.Contains(rec.Reason, incidentID) {
+		t.Fatalf("expected the suspension reason to name the incident, got %q", rec.Reason)
+	}
+	recs, err := store.ListRemediations(ctx, incidentstore.RemediationFilter{Identity: ""})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) != 2 {
+		t.Fatalf("expected both attempts to be persisted with the sentinel identity, got %d records", len(recs))
 	}
 }

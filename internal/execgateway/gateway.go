@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/actionplan"
+	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/remediation"
 	"golang.org/x/time/rate"
 )
@@ -53,6 +54,40 @@ type Options struct {
 	// read fresh for every request from this path (never cached in
 	// memory across requests) and never returned to any caller.
 	AutoApproveKeyPath string
+	// TokenReviewer, if set, is an additional accepted credential
+	// alongside the static Token above -- see internal/a2a.Options'
+	// identical field. The shared static Token has exactly one trust
+	// domain by construction and maps to the "" sentinel identity; a
+	// TokenReviewer-verified credential maps to whatever distinct
+	// identity string it returns, letting external agents that share one
+	// gateway but hold different credentials be told apart for the
+	// kill-switch/budget/no-progress checks below.
+	TokenReviewer func(ctx context.Context, token string) (string, error)
+	// IdentityBudgetMax/IdentityBudgetWindow, if both set, bound how many
+	// /execute or /auto-execute requests ONE identity may make across ALL
+	// targets in the trailing IdentityBudgetWindow -- a burst/loop guard
+	// distinct from remediation.Policy's own AutoBudgetMax (which is
+	// per-TARGET, not per-caller, and only applies to /auto-execute).
+	// Exceeding it refuses the request with 429, before it ever reaches
+	// Connect/Execute. Zero (either field) disables this check.
+	IdentityBudgetMax    int
+	IdentityBudgetWindow time.Duration
+	// IncidentStore, if set, persists every execution attempt (mirroring
+	// internal/cli/remediate.go's own optional --db path) with the
+	// caller's identity attached, and enables the NoProgress* fields
+	// below.
+	IncidentStore *incidentstore.Store
+	// NoProgressMinAttempts/NoProgressWindow, if both set (and
+	// IncidentStore is configured), automatically suspend an identity
+	// (remediation.State.Suspend) the moment it has made at least
+	// NoProgressMinAttempts remediation attempts against the SAME
+	// actionplan.Plan.IncidentID within the trailing NoProgressWindow
+	// while that incident's own lifecycle has never reached resolved --
+	// see incidentstore.Store.IdentityNoProgress. Zero (either field)
+	// disables this automatic kill switch; the manual one (State.Suspend/
+	// Resume via the CLI) always applies regardless.
+	NoProgressMinAttempts int
+	NoProgressWindow      time.Duration
 }
 
 func (o Options) reload() (remediation.Policy, error) {
@@ -77,10 +112,30 @@ func New(o Options) (*Handler, error) {
 	return &Handler{options: o, limit: rate.NewLimiter(rate.Every(2*time.Second), 1), slots: make(chan struct{}, 1)}, nil
 }
 
-func (h *Handler) authenticate(r *http.Request) bool {
+// authenticate returns the caller's identity alongside whether it is
+// accepted at all -- see internal/a2a.Handler.authenticate, mirrored here
+// exactly: the shared static Token maps to the "" sentinel identity, a
+// TokenReviewer-verified credential maps to its own distinct identity
+// string.
+func (h *Handler) authenticate(r *http.Request) (identity string, ok bool) {
 	const prefix = "Bearer "
 	header := r.Header.Get("Authorization")
-	return len(header) == len(prefix)+64 && header[:len(prefix)] == prefix && subtle.ConstantTimeCompare([]byte(header[len(prefix):]), []byte(h.options.Token)) == 1
+	if len(header) == len(prefix)+64 && header[:len(prefix)] == prefix && subtle.ConstantTimeCompare([]byte(header[len(prefix):]), []byte(h.options.Token)) == 1 {
+		return "", true
+	}
+	if h.options.TokenReviewer == nil {
+		return "", false
+	}
+	if len(header) <= len(prefix) || header[:len(prefix)] != prefix {
+		return "", false
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	reviewed, err := h.options.TokenReviewer(ctx, header[len(prefix):])
+	if err != nil {
+		return "", false
+	}
+	return reviewed, true
 }
 
 // executeRequest's Plan is decoded via actionplan.Decode (the exact same
@@ -106,7 +161,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if !h.authenticate(r) {
+	identity, authed := h.authenticate(r)
+	if !authed {
 		w.Header().Set("WWW-Authenticate", "Bearer")
 		writeError(w, 401, "authentication required")
 		return
@@ -164,6 +220,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "cannot read policy")
 		return
 	}
+	if refused, status, message := h.admitIdentity(identity, policy, now); refused {
+		writeError(w, status, message)
+		return
+	}
 	approval := req.Approval
 	if autoExecute {
 		var key remediation.SigningKey
@@ -210,7 +270,99 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			status = 500
 		}
 	}
+	h.persistAttempt(plan, policy, identity, result)
 	writeJSON(w, status, result)
+}
+
+// admitIdentity is the kill-switch/budget gate every /execute and
+// /auto-execute request passes through before Connect/Execute ever runs:
+// a manually (CLI) or automatically (persistAttempt's own no-progress
+// check) suspended identity is refused outright; otherwise, if
+// IdentityBudgetMax/Window are configured, exceeding the cross-target
+// attempt budget in the trailing window is refused too. A successful
+// pass through this gate durably records the attempt (RecordIdentityAttempt)
+// before returning, so the budget is consumed even if the request later
+// fails authorization/precheck/apply -- exactly the same "record before
+// signing" discipline remediation.AutoApprove already applies to its own,
+// per-target budget.
+func (h *Handler) admitIdentity(identity string, policy remediation.Policy, now time.Time) (refused bool, status int, message string) {
+	state, err := remediation.OpenState(policy)
+	if err != nil {
+		return true, 500, "cannot open state"
+	}
+	defer state.Close()
+	suspended, rec, err := state.Suspended(identity)
+	if err != nil {
+		return true, 500, "cannot read suspension state"
+	}
+	if suspended {
+		return true, 403, "identity is suspended: " + rec.Reason
+	}
+	if h.options.IdentityBudgetMax > 0 && h.options.IdentityBudgetWindow > 0 {
+		count, _, err := state.IdentityAttemptsSince(identity, now.Add(-h.options.IdentityBudgetWindow))
+		if err != nil {
+			return true, 500, "cannot read identity attempt history"
+		}
+		if count >= h.options.IdentityBudgetMax {
+			return true, 429, "identity execution budget exhausted for the current window"
+		}
+		if err := state.RecordIdentityAttempt(identity, now); err != nil {
+			return true, 500, "cannot durably record identity attempt"
+		}
+	}
+	return false, 0, ""
+}
+
+// persistAttempt mirrors internal/cli/remediate.go's own optional --db
+// persistence (never performed before this gateway existed) and, when
+// IncidentStore is configured, additionally checks IdentityNoProgress and
+// trips the automatic kill switch (State.Suspend) the moment it fires --
+// closing FALTA's "repeated remediation without progress" requirement
+// end to end, not just detecting it. Persistence failures are
+// deliberately non-fatal to the already-decided HTTP response: a caller
+// who successfully executed (or was correctly denied) must still see
+// that real outcome even if the store write itself fails.
+func (h *Handler) persistAttempt(plan actionplan.Plan, policy remediation.Policy, identity string, result remediation.Result) {
+	if h.options.IncidentStore == nil {
+		return
+	}
+	planJSON, err := json.Marshal(plan)
+	if err != nil {
+		return
+	}
+	resultJSON, err := json.Marshal(result)
+	if err != nil {
+		return
+	}
+	rec := incidentstore.RemediationRecord{
+		PlanID: plan.ID, Operation: plan.Operation, ResourceKind: plan.Target.Kind,
+		ResourceNamespace: policy.Namespace, ResourceName: plan.Target.Name,
+		Status: result.Status, Stage: result.Stage, StartedAt: result.StartedAt,
+		Plan: planJSON, Result: resultJSON, IncidentID: plan.IncidentID, Identity: identity,
+	}
+	if !result.FinishedAt.IsZero() {
+		finishedAt := result.FinishedAt
+		rec.FinishedAt = &finishedAt
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := h.options.IncidentStore.UpsertRemediation(ctx, rec); err != nil {
+		return
+	}
+	if plan.IncidentID == "" || h.options.NoProgressMinAttempts <= 0 || h.options.NoProgressWindow <= 0 {
+		return
+	}
+	now := time.Now().UTC()
+	noProgress, err := h.options.IncidentStore.IdentityNoProgress(ctx, plan.IncidentID, identity, now.Add(-h.options.NoProgressWindow), h.options.NoProgressMinAttempts)
+	if err != nil || !noProgress {
+		return
+	}
+	state, err := remediation.OpenState(policy)
+	if err != nil {
+		return
+	}
+	defer state.Close()
+	_ = state.Suspend(identity, "repeated remediation without progress on incident "+plan.IncidentID, now)
 }
 
 // Serve binds a literal loopback address (unless allowNonLoopback is

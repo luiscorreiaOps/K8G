@@ -14,11 +14,15 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/execgateway"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
+	"github.com/luiscorreiaOps/K8G/internal/k8sauth"
 	"github.com/luiscorreiaOps/K8G/internal/localapi"
+	"github.com/luiscorreiaOps/K8G/internal/oidc"
 	"github.com/luiscorreiaOps/K8G/internal/remediation"
 	"github.com/spf13/cobra"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 )
 
 // parseTarget fetches and validates the live state of one --target entry,
@@ -91,7 +95,7 @@ func parseTarget(ctx context.Context, raw, namespace, executorPath, verifierPath
 	return t, nil
 }
 
-func remediateCommand(out io.Writer, output *string) *cobra.Command {
+func remediateCommand(out io.Writer, output *string, connectForAuth func() (*rest.Config, string, error)) *cobra.Command {
 	root := &cobra.Command{Use: "lab-remediate", Short: "Explicit signed execution for an operator-allowlisted set of disposable lab targets only"}
 	var labContext, labNode string
 	root.PersistentFlags().StringVar(&labContext, "lab-context", "kind-k8g-lab", "Kubeconfig context the executor/verifier credential files must use -- an explicit, operator-set scope authorization (never a hardcoded literal), so a differently-named disposable cluster works identically")
@@ -414,9 +418,11 @@ func remediateCommand(out io.Writer, output *string) *cobra.Command {
 	}}
 	verifyAudit.Flags().StringVar(&verifyAuditPolicyPath, "policy", "", "Private lab policy file")
 	root.AddCommand(verifyAudit)
-	var gwToken, gwPolicy, gwExecutor, gwVerifier, gwAutoKey, gwAddress string
-	var gwTimeout time.Duration
-	var gwAllowNonLoopback bool
+	var gwToken, gwPolicy, gwExecutor, gwVerifier, gwAutoKey, gwAddress, gwDB string
+	var gwTimeout, gwIdentityBudgetWindow, gwNoProgressWindow time.Duration
+	var gwAllowNonLoopback, gwServiceAccountAuth bool
+	var gwIdentityBudgetMax, gwNoProgressMinAttempts int
+	var gwOIDC oidcFlags
 	gateway := &cobra.Command{Use: "serve-gateway", Short: "Serve POST /execute (and, with --auto-approve-key, POST /auto-execute) as an authenticated HTTP execution gateway for external agents -- a transport only, in front of the exact same Execute/AutoApprove this package's CLI commands already use", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if gwToken == "" || gwPolicy == "" || gwExecutor == "" || gwVerifier == "" {
 			return fail(2, "serve-gateway requires --token-file, --policy, --executor-kubeconfig and --verifier-kubeconfig")
@@ -428,7 +434,46 @@ func remediateCommand(out io.Writer, output *string) *cobra.Command {
 		connect := func(scope remediation.TargetScope) (remediation.Clients, error) {
 			return remediation.Connect(gwExecutor, gwVerifier, labContext, scope)
 		}
-		handler, err := execgateway.New(execgateway.Options{Token: token, PolicyPath: gwPolicy, Connect: connect, Timeout: gwTimeout, AutoApproveKeyPath: gwAutoKey})
+		opts := execgateway.Options{
+			Token: token, PolicyPath: gwPolicy, Connect: connect, Timeout: gwTimeout, AutoApproveKeyPath: gwAutoKey,
+			IdentityBudgetMax: gwIdentityBudgetMax, IdentityBudgetWindow: gwIdentityBudgetWindow,
+			NoProgressMinAttempts: gwNoProgressMinAttempts, NoProgressWindow: gwNoProgressWindow,
+		}
+		if gwDB != "" {
+			store, err := incidentstore.Open(gwDB)
+			if err != nil {
+				return fail(2, "cannot open --db: "+err.Error())
+			}
+			defer store.Close()
+			opts.IncidentStore = store
+		}
+		var reviewers []func(context.Context, string) (string, error)
+		if gwServiceAccountAuth {
+			restCfg, namespace, err := connectForAuth()
+			if err != nil {
+				return fail(1, "cannot connect for --serviceaccount-auth: "+err.Error())
+			}
+			clientset, err := kubernetes.NewForConfig(restCfg)
+			if err != nil {
+				return fail(1, "cannot build Kubernetes client for --serviceaccount-auth: "+err.Error())
+			}
+			verifier, err := k8sauth.New(clientset, namespace)
+			if err != nil {
+				return fail(2, err.Error())
+			}
+			reviewers = append(reviewers, verifier.Verify)
+		}
+		oidcReviewer, err := gwOIDC.reviewer()
+		if err != nil {
+			return fail(2, err.Error())
+		}
+		if oidcReviewer != nil {
+			reviewers = append(reviewers, oidcReviewer)
+		}
+		if len(reviewers) > 0 {
+			opts.TokenReviewer = oidc.Chain(reviewers...)
+		}
+		handler, err := execgateway.New(opts)
 		if err != nil {
 			return fail(2, err.Error())
 		}
@@ -445,6 +490,87 @@ func remediateCommand(out io.Writer, output *string) *cobra.Command {
 	gateway.Flags().StringVar(&gwAddress, "listen", "127.0.0.1:8096", "Literal loopback IP and port")
 	gateway.Flags().DurationVar(&gwTimeout, "execution-timeout", 45*time.Second, "Total execution/verification deadline per request (1s..2m)")
 	gateway.Flags().BoolVar(&gwAllowNonLoopback, "allow-nonloopback-bind", false, "Allow binding a non-loopback address; only the auth/rate-limit checks protect it then, not unreachability")
+	gateway.Flags().BoolVar(&gwServiceAccountAuth, "serviceaccount-auth", false, "Additionally accept Kubernetes ServiceAccount tokens (TokenReview-verified), each mapped to its own distinct identity for the kill-switch/budget checks below -- alongside, never instead of, --token-file")
+	gateway.Flags().StringVar(&gwOIDC.issuerURL, "oidc-issuer-url", "", "Additionally accept OIDC ID tokens from this issuer, each mapped to its own distinct identity -- alongside, never instead of, --token-file")
+	gateway.Flags().StringVar(&gwOIDC.audience, "oidc-audience", "", "Required OIDC audience claim (with --oidc-issuer-url)")
+	gateway.Flags().StringVar(&gwDB, "db", "", "Optional SQLite file: persist every execution attempt (plan, result, identity) and enable --no-progress-* automatic suspension")
+	gateway.Flags().IntVar(&gwIdentityBudgetMax, "identity-budget-max", 0, "Maximum /execute or /auto-execute requests one identity may make across ALL targets within --identity-budget-window; 0 disables this check")
+	gateway.Flags().DurationVar(&gwIdentityBudgetWindow, "identity-budget-window", 0, "Trailing window --identity-budget-max is measured over; 0 disables this check")
+	gateway.Flags().IntVar(&gwNoProgressMinAttempts, "no-progress-min-attempts", 0, "Automatically suspend (kill-switch) an identity once it has made this many remediation attempts against the same still-unresolved incident within --no-progress-window; requires --db; 0 disables this check")
+	gateway.Flags().DurationVar(&gwNoProgressWindow, "no-progress-window", 0, "Trailing window --no-progress-min-attempts is measured over; requires --db; 0 disables this check")
 	root.AddCommand(gateway)
+	var suspendPolicy, suspendIdentity, suspendReason string
+	suspend := &cobra.Command{Use: "suspend", Short: "Kill-switch: durably suspend an identity so every subsequent execgateway /execute and /auto-execute request from it is refused until 'resume'", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		if suspendPolicy == "" {
+			return fail(2, "explicit --policy required")
+		}
+		if suspendReason == "" {
+			return fail(2, "explicit --reason required -- a kill switch without an audited reason is not reviewable later")
+		}
+		var policy remediation.Policy
+		if err := remediation.ReadPrivate(suspendPolicy, &policy); err != nil {
+			return fail(3, err.Error())
+		}
+		state, err := remediation.OpenState(policy)
+		if err != nil {
+			return fail(3, err.Error())
+		}
+		defer state.Close()
+		if err := state.Suspend(suspendIdentity, suspendReason, time.Now().UTC()); err != nil {
+			return fail(3, err.Error())
+		}
+		_, err = fmt.Fprintf(out, "Suspended identity %q\n", suspendIdentity)
+		return err
+	}}
+	suspend.Flags().StringVar(&suspendPolicy, "policy", "", "Private lab policy file")
+	suspend.Flags().StringVar(&suspendIdentity, "identity", "", "Identity to suspend (\"\" is the shared static-token sentinel used when no TokenReviewer is configured)")
+	suspend.Flags().StringVar(&suspendReason, "reason", "", "Mandatory, audited reason this identity is being suspended")
+	root.AddCommand(suspend)
+	var resumePolicy, resumeIdentity string
+	resume := &cobra.Command{Use: "resume", Short: "Reverse 'suspend': let a previously kill-switched identity execute again", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		if resumePolicy == "" {
+			return fail(2, "explicit --policy required")
+		}
+		var policy remediation.Policy
+		if err := remediation.ReadPrivate(resumePolicy, &policy); err != nil {
+			return fail(3, err.Error())
+		}
+		state, err := remediation.OpenState(policy)
+		if err != nil {
+			return fail(3, err.Error())
+		}
+		defer state.Close()
+		if err := state.Resume(resumeIdentity); err != nil {
+			return fail(3, err.Error())
+		}
+		_, err = fmt.Fprintf(out, "Resumed identity %q\n", resumeIdentity)
+		return err
+	}}
+	resume.Flags().StringVar(&resumePolicy, "policy", "", "Private lab policy file")
+	resume.Flags().StringVar(&resumeIdentity, "identity", "", "Identity to resume")
+	root.AddCommand(resume)
+	var suspendedPolicy, suspendedIdentity string
+	suspended := &cobra.Command{Use: "suspended", Short: "Report whether one identity is currently kill-switched", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		if suspendedPolicy == "" {
+			return fail(2, "explicit --policy required")
+		}
+		var policy remediation.Policy
+		if err := remediation.ReadPrivate(suspendedPolicy, &policy); err != nil {
+			return fail(3, err.Error())
+		}
+		state, err := remediation.OpenState(policy)
+		if err != nil {
+			return fail(3, err.Error())
+		}
+		defer state.Close()
+		isSuspended, rec, err := state.Suspended(suspendedIdentity)
+		if err != nil {
+			return fail(3, err.Error())
+		}
+		return json.NewEncoder(out).Encode(map[string]any{"suspended": isSuspended, "record": rec})
+	}}
+	suspended.Flags().StringVar(&suspendedPolicy, "policy", "", "Private lab policy file")
+	suspended.Flags().StringVar(&suspendedIdentity, "identity", "", "Identity to check")
+	root.AddCommand(suspended)
 	return root
 }

@@ -3,6 +3,7 @@ package incidentstore
 import (
 	"context"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -325,6 +326,54 @@ func TestRemediationIncidentIDRoundTripsAndFilters(t *testing.T) {
 	}
 }
 
+func TestIdentityNoProgressTrueOnlyWhileIncidentStaysOpenAndAttemptsMeetTheThreshold(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "incidents.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	inc := domain.Incident{ID: "inc-loop", Resource: domain.ResourceRef{Kind: "Deployment", Name: "checkout"}, Severity: "warning"}
+	t0 := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	if err := s.Upsert(ctx, "c1", "demo", []domain.Incident{inc}, t0, true); err != nil {
+		t.Fatal(err)
+	}
+	since := t0.Add(-time.Hour)
+	// Below the threshold: only 1 attempt on record.
+	if err := s.UpsertRemediation(ctx, RemediationRecord{PlanID: "p1", Operation: "x", ResourceKind: "Deployment", ResourceNamespace: "demo", ResourceName: "checkout", Status: "succeeded", Stage: "verify", StartedAt: t0, Plan: []byte("{}"), Result: []byte("{}"), IncidentID: "inc-loop", Identity: "agent-a"}); err != nil {
+		t.Fatal(err)
+	}
+	if noProgress, err := s.IdentityNoProgress(ctx, "inc-loop", "agent-a", since, 3); err != nil || noProgress {
+		t.Fatalf("expected false below the attempt threshold, got %v %v", noProgress, err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := s.UpsertRemediation(ctx, RemediationRecord{PlanID: "p" + strconv.Itoa(i+2), Operation: "x", ResourceKind: "Deployment", ResourceNamespace: "demo", ResourceName: "checkout", Status: "succeeded", Stage: "verify", StartedAt: t0.Add(time.Duration(i+1) * time.Minute), Plan: []byte("{}"), Result: []byte("{}"), IncidentID: "inc-loop", Identity: "agent-a"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Threshold met (3 attempts) and the incident is still open.
+	noProgress, err := s.IdentityNoProgress(ctx, "inc-loop", "agent-a", since, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !noProgress {
+		t.Fatal("expected true once the attempt threshold is met while the incident stays open")
+	}
+	// A DIFFERENT identity's own attempts on the same incident must not count.
+	if noProgress, err := s.IdentityNoProgress(ctx, "inc-loop", "agent-b", since, 3); err != nil || noProgress {
+		t.Fatalf("expected a different identity's own check to be unaffected, got %v %v", noProgress, err)
+	}
+	// Once the incident actually resolves (re-observed absent), no-progress
+	// must report false even though the SAME attempt history remains.
+	if err := s.Upsert(ctx, "c1", "demo", []domain.Incident{}, t0.Add(10*time.Minute), true); err != nil {
+		t.Fatal(err)
+	}
+	if noProgress, err := s.IdentityNoProgress(ctx, "inc-loop", "agent-a", since, 3); err != nil || noProgress {
+		t.Fatalf("expected false once the incident is resolved, got %v %v", noProgress, err)
+	}
+}
+
 func TestMigratesIncrementallyFromPriorSchemaVersion(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "incidents.db")
 	// Simulate a database created by an earlier version of this package
@@ -449,7 +498,11 @@ func TestMigratesPendingInvestigationsTableIntoExistingDatabase(t *testing.T) {
 	if err := s.UpsertRemediation(context.Background(), RemediationRecord{PlanID: "pre-migration", Operation: "x", ResourceKind: "Pod", ResourceNamespace: "demo", ResourceName: "a", Status: "denied", Stage: "approval", StartedAt: time.Now().UTC(), Plan: []byte("{}"), Result: []byte("{}")}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.db.Exec("DROP TABLE pending_investigations; PRAGMA user_version = 4"); err != nil {
+	// Also drop the identity column migration 6 adds -- Open already ran
+	// every migration once above, so without this the on-disk schema
+	// would physically have a column that user_version=4 claims does not
+	// exist yet, a state no real database could ever actually be in.
+	if _, err := s.db.Exec("DROP TABLE pending_investigations; DROP INDEX idx_remediations_identity; ALTER TABLE remediations DROP COLUMN identity; PRAGMA user_version = 4"); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Close(); err != nil {
