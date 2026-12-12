@@ -457,16 +457,25 @@ type Investigation struct {
 	// RunAdaptive only ever sets these two fields for a genuinely
 	// approximate one (omitted/zero whenever RunbookID came from an exact
 	// Lookup, including every RunBounded/Run result).
-	RunbookMatchScore   float64             `json:"runbookMatchScore,omitempty"`
-	RunbookMatchTrigger string              `json:"runbookMatchTrigger,omitempty"`
-	MaxSteps            int                 `json:"maxSteps,omitempty"`
-	Mode                string              `json:"mode"`
-	Calls               int                 `json:"calls"`
-	Selection           string              `json:"selection"`
-	DecisionSource      string              `json:"decisionSource"`
-	FallbackReason      string              `json:"fallbackReason,omitempty"`
-	Steps               []InvestigationStep `json:"steps"`
-	StopReason          string              `json:"stopReason"`
+	RunbookMatchScore   float64 `json:"runbookMatchScore,omitempty"`
+	RunbookMatchTrigger string  `json:"runbookMatchTrigger,omitempty"`
+	// RunbookGenericFallback is true when planner.RunAdaptive found no
+	// runbook match at all -- not even LookupSimilar's approximate one
+	// (RunbookMatchScore/RunbookMatchTrigger stay zero/empty, same as
+	// RunbookID itself) -- and proceeded anyway with the universal,
+	// runbook-independent Events/Status/Topology candidates rather than
+	// stopping with zero evidence collected. Never set by Run/RunBounded,
+	// which still stop with StopReason "no-matching-runbook" for an
+	// unmatched trigger, same as before this field existed.
+	RunbookGenericFallback bool                `json:"runbookGenericFallback,omitempty"`
+	MaxSteps               int                 `json:"maxSteps,omitempty"`
+	Mode                   string              `json:"mode"`
+	Calls                  int                 `json:"calls"`
+	Selection              string              `json:"selection"`
+	DecisionSource         string              `json:"decisionSource"`
+	FallbackReason         string              `json:"fallbackReason,omitempty"`
+	Steps                  []InvestigationStep `json:"steps"`
+	StopReason             string              `json:"stopReason"`
 }
 
 // HypothesisEdge relates two Hypotheses produced for the SAME

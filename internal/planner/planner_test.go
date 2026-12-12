@@ -327,6 +327,42 @@ func TestRunAdaptiveFallsBackToApproximateRunbookMatch(t *testing.T) {
 	}
 }
 
+// TestRunAdaptiveFallsBackToGenericProbesForATrulyUnknownFailure covers the
+// real remaining gap this test closes: even runbook.LookupSimilar's own
+// fuzzy fallback (TestRunAdaptiveFallsBackToApproximateRunbookMatch above)
+// still gives up on a genuinely novel failure mode sharing zero tokens with
+// every known trigger -- RunAdaptive used to stop immediately with zero
+// evidence collected in that case. Events/Status/Topology are universal,
+// runbook-independent reads, always safe to run regardless of which
+// failure mode this is, so RunAdaptive must fall back to them instead.
+func TestRunAdaptiveFallsBackToGenericProbesForATrulyUnknownFailure(t *testing.T) {
+	ref := domain.ResourceRef{Cluster: "c", Kind: "Deployment", Name: "api", UID: "u"}
+	// Shares zero tokens ("network","dns","resolution","failure") with any
+	// compiled trigger (runbook.Decode's allowed set) -- LookupSimilar's
+	// own score for this is exactly 0, below MinSimilarityScore.
+	r := domain.Report{Findings: []domain.Finding{{Analyzer: "network.dns-resolution-failure", Resource: ref}}}
+	b := domain.Bundle{Evidence: []domain.Evidence{{ID: "status", Observation: domain.Observation{Ref: ref}}}}
+
+	bounded, err := RunBounded(context.Background(), b, r, nil, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bounded.StopReason != "no-matching-runbook" || bounded.RunbookGenericFallback {
+		t.Fatalf("RunBounded must still stop rather than guess at a genuinely unknown failure, got %+v", bounded)
+	}
+
+	adaptive, err := RunAdaptive(context.Background(), b, r, nil, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !adaptive.RunbookGenericFallback || adaptive.RunbookID != "" || adaptive.RunbookMatchScore != 0 || adaptive.RunbookMatchTrigger != "" {
+		t.Fatalf("expected RunAdaptive to disclose a generic fallback with no runbook identity at all, got %+v", adaptive)
+	}
+	if len(adaptive.Steps) != 1 || !adaptive.Steps[0].ReadOnly {
+		t.Fatalf("expected the universal probes to still run despite no runbook match, got %+v", adaptive.Steps)
+	}
+}
+
 type fakeLogProbe struct {
 	delay time.Duration
 	lines []string

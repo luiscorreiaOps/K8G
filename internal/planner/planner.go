@@ -261,16 +261,30 @@ func run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor,
 				result.RunbookMatchTrigger = trigger
 			}
 		}
-		if !ok {
-			result.StopReason = "no-matching-runbook"
-			return result
-		}
-		result.RunbookID = procedure.ID
-		result.RunbookVersion = procedure.Version
-		result.RunbookVariant = variant
 		result.MaxSteps = maxSteps
-		if procedure.Steps[0] == runbook.Status {
-			result.Selection = "B"
+		if !ok {
+			if !adaptive {
+				result.StopReason = "no-matching-runbook"
+				return result
+			}
+			// Adaptive mode never depends on a matching trigger at all,
+			// exact or approximate: Events/Status/Topology are universal,
+			// runbook-independent reads, always safe to run regardless of
+			// which failure mode this is. Fall through to them with no
+			// runbook identity at all (RunbookID/Version/Variant stay
+			// empty, same disclosed "no runbook governed this" already
+			// meaningful via their own omitempty) rather than stopping
+			// with zero evidence collected just because this analyzer rule
+			// is genuinely novel. Disclosed, never silent, via
+			// RunbookGenericFallback.
+			result.RunbookGenericFallback = true
+		} else {
+			result.RunbookID = procedure.ID
+			result.RunbookVersion = procedure.Version
+			result.RunbookVariant = variant
+			if procedure.Steps[0] == runbook.Status {
+				result.Selection = "B"
+			}
 		}
 	}
 	// labels/prompt grow from a plain A/B decision to A/B/C the moment a
