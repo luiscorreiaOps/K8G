@@ -378,6 +378,46 @@ func TestNormalizeGRPCRouteFlattensPerParentConditions(t *testing.T) {
 	}
 }
 
+func TestNormalizeHTTPRouteCollectsParentAndBackendRefsDefaultingNamespaceAndKind(t *testing.T) {
+	route := unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "gateway.networking.k8s.io/v1", "kind": "HTTPRoute",
+		"metadata": map[string]any{"name": "checkout-route", "namespace": "demo"},
+		"spec": map[string]any{
+			"parentRefs": []any{
+				map[string]any{"name": "main-gateway"},
+				map[string]any{"name": "infra-gateway", "namespace": "infra"},
+				map[string]any{"name": "not-a-gateway", "kind": "Service"},
+			},
+			"rules": []any{
+				map[string]any{"backendRefs": []any{
+					map[string]any{"name": "checkout-svc"},
+					map[string]any{"name": "shared-svc", "namespace": "shared"},
+					map[string]any{"name": "not-a-service", "kind": "ConfigMap"},
+				}},
+			},
+		},
+	}}
+	o := Normalize(route, "cluster-hash")
+	if len(o.RouteParentRefs) != 2 {
+		t.Fatalf("expected exactly 2 Gateway parentRefs (non-Gateway kind skipped), got %+v", o.RouteParentRefs)
+	}
+	if o.RouteParentRefs[0] != (domain.ResourceRef{Cluster: "cluster-hash", Kind: "Gateway", Namespace: "demo", Name: "main-gateway"}) {
+		t.Fatalf("expected first parentRef to default namespace to the Route's own, got %+v", o.RouteParentRefs[0])
+	}
+	if o.RouteParentRefs[1] != (domain.ResourceRef{Cluster: "cluster-hash", Kind: "Gateway", Namespace: "infra", Name: "infra-gateway"}) {
+		t.Fatalf("expected second parentRef to keep its explicit cross-namespace ref, got %+v", o.RouteParentRefs[1])
+	}
+	if len(o.RouteBackendRefs) != 2 {
+		t.Fatalf("expected exactly 2 Service backendRefs (non-Service kind skipped), got %+v", o.RouteBackendRefs)
+	}
+	if o.RouteBackendRefs[0] != (domain.ResourceRef{Cluster: "cluster-hash", Kind: "Service", Namespace: "demo", Name: "checkout-svc"}) {
+		t.Fatalf("expected first backendRef to default namespace to the Route's own, got %+v", o.RouteBackendRefs[0])
+	}
+	if o.RouteBackendRefs[1] != (domain.ResourceRef{Cluster: "cluster-hash", Kind: "Service", Namespace: "shared", Name: "shared-svc"}) {
+		t.Fatalf("expected second backendRef to keep its explicit cross-namespace ref, got %+v", o.RouteBackendRefs[1])
+	}
+}
+
 func TestNormalizeGatewayClassUsesGenericTopLevelConditions(t *testing.T) {
 	// GatewayClass needs no dedicated Normalize case at all: its own
 	// top-level status.conditions is already collected generically for

@@ -366,6 +366,48 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 				o.Conditions = append(o.Conditions, domain.Condition{Type: str(c, "type"), Status: str(c, "status"), Reason: str(c, "reason"), LastTransitionTime: str(c, "lastTransitionTime")})
 			}
 		}
+		seenParents := map[domain.ResourceRef]bool{}
+		for _, v := range objects(m, "spec", "parentRefs") {
+			ref := asMap(v)
+			if kind := str(ref, "kind"); kind != "" && kind != "Gateway" {
+				continue
+			}
+			name := str(ref, "name")
+			if name == "" {
+				continue
+			}
+			ns := str(ref, "namespace")
+			if ns == "" {
+				ns = r.Namespace
+			}
+			pr := domain.ResourceRef{Cluster: cluster, Kind: "Gateway", Namespace: ns, Name: name}
+			if !seenParents[pr] {
+				seenParents[pr] = true
+				o.RouteParentRefs = append(o.RouteParentRefs, pr)
+			}
+		}
+		seenBackends := map[domain.ResourceRef]bool{}
+		for _, rv := range objects(m, "spec", "rules") {
+			for _, bv := range objects(asMap(rv), "backendRefs") {
+				ref := asMap(bv)
+				if kind := str(ref, "kind"); kind != "" && kind != "Service" {
+					continue
+				}
+				name := str(ref, "name")
+				if name == "" {
+					continue
+				}
+				ns := str(ref, "namespace")
+				if ns == "" {
+					ns = r.Namespace
+				}
+				br := domain.ResourceRef{Cluster: cluster, Kind: "Service", Namespace: ns, Name: name}
+				if !seenBackends[br] {
+					seenBackends[br] = true
+					o.RouteBackendRefs = append(o.RouteBackendRefs, br)
+				}
+			}
+		}
 	case "Ingress":
 		for _, v := range objects(m, "status", "loadBalancer", "ingress") {
 			lb := asMap(v)

@@ -239,6 +239,17 @@ type Observation struct {
 	NetPolPolicyTypes       []string `json:"netPolPolicyTypes,omitempty"`
 	NetPolEgressRuleCount   int64    `json:"netPolEgressRuleCount,omitempty"`
 	NetPolEgressMayAllowDNS bool     `json:"netPolEgressMayAllowDns,omitempty"`
+	// RouteParentRefs/RouteBackendRefs are HTTPRoute/GRPCRoute-only
+	// (spec.parentRefs[]/spec.rules[].backendRefs[]), used only to draw
+	// dependency graph edges (same purpose as IngressBackendServices
+	// above). Namespace defaults to the Route's own namespace when a ref
+	// omits one, and Kind defaults to "Gateway" (parentRefs) / "Service"
+	// (backendRefs) when omitted -- all per the Gateway API's own
+	// defaulting rules. A ref naming any other Kind is skipped: this
+	// project only models Gateway/Service dependency edges today, not
+	// every possible custom parentRef/backendRef target.
+	RouteParentRefs  []ResourceRef `json:"routeParentRefs,omitempty"`
+	RouteBackendRefs []ResourceRef `json:"routeBackendRefs,omitempty"`
 	// NodeUnschedulable/NodeTaints are Node-only (spec.unschedulable,
 	// spec.taints[].key -- only the key, never the value, since a taint's
 	// value is free-form operator text with no bound on content). Used to

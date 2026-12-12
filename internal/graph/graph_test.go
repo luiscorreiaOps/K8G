@@ -170,3 +170,54 @@ func TestBuildLinksPVCToSyntheticVolumeWhenNotCollected(t *testing.T) {
 		t.Fatal("expected a binds edge even when the bound PersistentVolume itself was never collected")
 	}
 }
+
+func TestBuildLinksHTTPRouteToItsParentGatewayAndBackendService(t *testing.T) {
+	route := domain.ResourceRef{Cluster: "c", Kind: "HTTPRoute", Namespace: "ns", Name: "checkout-route", UID: "route"}
+	gw := domain.ResourceRef{Cluster: "c", Kind: "Gateway", Namespace: "infra", Name: "main-gateway", UID: "gw"}
+	svc := domain.ResourceRef{Cluster: "c", Kind: "Service", Namespace: "ns", Name: "checkout-svc", UID: "svc"}
+
+	b := domain.Bundle{Cluster: "c", Evidence: []domain.Evidence{
+		{ID: "route", Observation: domain.Observation{Ref: route,
+			RouteParentRefs:  []domain.ResourceRef{{Cluster: "c", Kind: "Gateway", Namespace: "infra", Name: "main-gateway"}},
+			RouteBackendRefs: []domain.ResourceRef{{Cluster: "c", Kind: "Service", Namespace: "ns", Name: "checkout-svc"}},
+		}},
+		{ID: "gw", Observation: domain.Observation{Ref: gw}},
+		{ID: "svc", Observation: domain.Observation{Ref: svc}},
+	}}
+	g := Build(b)
+
+	attaches, routes := false, false
+	for _, e := range g.Edges {
+		if e.Relation == "attaches_to" && e.From == route.Key() && e.To == gw.Key() {
+			attaches = true
+		}
+		if e.Relation == "routes_to" && e.From == route.Key() && e.To == svc.Key() {
+			routes = true
+		}
+	}
+	if !attaches {
+		t.Fatal("expected an attaches_to edge from the HTTPRoute to its cross-namespace parent Gateway")
+	}
+	if !routes {
+		t.Fatal("expected a routes_to edge from the HTTPRoute to its backend Service")
+	}
+}
+
+func TestBuildLinksGRPCRouteToSyntheticGatewayWhenNotCollected(t *testing.T) {
+	route := domain.ResourceRef{Cluster: "c", Kind: "GRPCRoute", Namespace: "ns", Name: "checkout-grpc", UID: "route"}
+	b := domain.Bundle{Cluster: "c", Evidence: []domain.Evidence{
+		{ID: "route", Observation: domain.Observation{Ref: route,
+			RouteParentRefs: []domain.ResourceRef{{Cluster: "c", Kind: "Gateway", Namespace: "infra", Name: "uncollected-gateway"}},
+		}},
+	}}
+	g := Build(b)
+	found := false
+	for _, e := range g.Edges {
+		if e.Relation == "attaches_to" && e.From == route.Key() {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("expected an attaches_to edge even when the parent Gateway itself was never collected")
+	}
+}

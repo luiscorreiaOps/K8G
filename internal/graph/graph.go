@@ -111,6 +111,28 @@ func Build(b domain.Bundle) domain.Graph {
 				edge(o.Ref, pvcRef, "mounts", e)
 			}
 		}
+		if o.Ref.Kind == "HTTPRoute" || o.Ref.Kind == "GRPCRoute" {
+			for _, pr := range o.RouteParentRefs {
+				gwRef := pr
+				for _, s := range b.Evidence {
+					if r := s.Observation.Ref; r.Kind == "Gateway" && r.Namespace == pr.Namespace && r.Name == pr.Name {
+						gwRef = r
+						break
+					}
+				}
+				edge(o.Ref, gwRef, "attaches_to", e)
+			}
+			for _, br := range o.RouteBackendRefs {
+				svcRef := br
+				for _, s := range b.Evidence {
+					if r := s.Observation.Ref; r.Kind == "Service" && r.Namespace == br.Namespace && r.Name == br.Name {
+						svcRef = r
+						break
+					}
+				}
+				edge(o.Ref, svcRef, "routes_to", e)
+			}
+		}
 		if o.Ref.Kind == "PersistentVolumeClaim" && o.VolumeName != "" {
 			pvRef, ok := pvRefByName[o.VolumeName]
 			if !ok {
