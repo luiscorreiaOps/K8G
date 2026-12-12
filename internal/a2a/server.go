@@ -16,7 +16,12 @@ import (
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/mcp"
+	"github.com/luiscorreiaOps/K8G/internal/observability/loki"
+	"github.com/luiscorreiaOps/K8G/internal/observability/prometheus"
+	"github.com/luiscorreiaOps/K8G/internal/observability/tempo"
+	"github.com/luiscorreiaOps/K8G/internal/planner"
 	"github.com/luiscorreiaOps/K8G/internal/servetls"
 )
 
@@ -100,6 +105,20 @@ type Options struct {
 	// for the full rationale (typically internal/k8sauth.Verifier.Verify).
 	// Optional: nil preserves the exact prior static-token-only behavior.
 	TokenReviewer func(ctx context.Context, token string) (string, error)
+	// Advisor, LokiClient/PrometheusClient/TempoClient and IncidentStore are
+	// passed straight through to mcp.CallTool (see internal/mcp.Options'
+	// own doc comment for the full rationale, identical here): operator-
+	// time startup options only, never a per-call, caller-supplied
+	// endpoint. Optional: leaving all of them unset preserves the exact
+	// prior behavior.
+	Advisor                  planner.Advisor
+	LokiClient               *loki.Client
+	PrometheusClient         *prometheus.Client
+	TempoClient              *tempo.Client
+	LogLimit, TraceLimit     int
+	IncidentStore            *incidentstore.Store
+	MaxPriorIncidentAge      time.Duration
+	ConcurrentIncidentWindow time.Duration
 }
 
 type Handler struct {
@@ -213,7 +232,13 @@ func (h *Handler) sendMessage(ctx context.Context, identity string, req SendMess
 	}
 	callCtx, cancel := context.WithTimeout(ctx, h.options.Timeout)
 	defer cancel()
-	result := mcp.CallTool(callCtx, mcp.Options{Version: h.options.Version, Timeout: h.options.Timeout, Collect: h.options.Collect}, skillReq.Skill, skillReq.Arguments)
+	mcpOpts := mcp.Options{
+		Version: h.options.Version, Timeout: h.options.Timeout, Collect: h.options.Collect,
+		Advisor: h.options.Advisor, LokiClient: h.options.LokiClient, PrometheusClient: h.options.PrometheusClient, TempoClient: h.options.TempoClient,
+		LogLimit: h.options.LogLimit, TraceLimit: h.options.TraceLimit,
+		IncidentStore: h.options.IncidentStore, MaxPriorIncidentAge: h.options.MaxPriorIncidentAge, ConcurrentIncidentWindow: h.options.ConcurrentIncidentWindow,
+	}
+	result := mcp.CallTool(callCtx, mcpOpts, skillReq.Skill, skillReq.Arguments)
 	now := time.Now().UTC().Format(time.RFC3339)
 	task := Task{ID: newID(), ContextID: req.Message.ContextID, History: []Message{req.Message}, Owner: identity}
 	if result.IsError {

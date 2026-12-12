@@ -310,6 +310,40 @@ func TestSendMessageInvestigateAdaptiveModeAddsBlastRadius(t *testing.T) {
 	}
 }
 
+type fakeAdvisor struct{ calls int }
+
+func (f *fakeAdvisor) Choose(context.Context, string, []string) (string, error) {
+	f.calls++
+	return "A", nil
+}
+
+// TestSendMessageInvestigateConsultsConfiguredAdvisor covers FALTA.md's
+// "expor ... advisor ... também pelo ... A2A" gap: an Options.Advisor
+// configured by this server's own operator (never by the skill call) must
+// actually reach mcp.CallTool, the same way internal/mcp's own equivalent
+// Options.Advisor wiring already does.
+func TestSendMessageInvestigateConsultsConfiguredAdvisor(t *testing.T) {
+	advisor := &fakeAdvisor{}
+	h, err := New(Options{Token: testToken(), Timeout: 5 * time.Second, Version: "test", PublicURL: "http://127.0.0.1:0/a2a", Collect: func(context.Context) (domain.Bundle, error) { return freshBundle(t), nil }, Advisor: advisor})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp := call(t, h, true, "SendMessage", sendMessageParams("investigate", map[string]any{"target": "pod/crash", "maxSteps": 2}))
+	if resp.Error != nil {
+		t.Fatalf("expected SendMessage to succeed, got %+v", resp.Error)
+	}
+	var result SendMessageResult
+	if err := json.Unmarshal(resp.Result, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Task == nil || result.Task.Status.State != TaskStateCompleted {
+		t.Fatalf("expected a completed task, got %+v", result.Task)
+	}
+	if !strings.Contains(string(result.Task.Artifacts[0].Parts[0].Data), `"decisionSource":"local-model-advisory"`) || advisor.calls != 1 {
+		t.Fatalf("expected the configured Advisor to actually be consulted, got %s calls=%d", result.Task.Artifacts[0].Parts[0].Data, advisor.calls)
+	}
+}
+
 func TestSendMessageUnknownSkillIsFailedTaskNotProtocolError(t *testing.T) {
 	h := testHandler(t)
 	resp := call(t, h, true, "SendMessage", sendMessageParams("execute", map[string]any{}))

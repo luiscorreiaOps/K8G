@@ -5,12 +5,17 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
+	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
+	"github.com/luiscorreiaOps/K8G/internal/observability/loki"
 )
 
 func freshBundle(t *testing.T) domain.Bundle {
@@ -204,6 +209,132 @@ func TestToolsCallInvestigateWithoutAdaptiveNeverSetsBlastRadius(t *testing.T) {
 	}
 	if report.Investigation == nil || report.Investigation.BlastRadius != nil {
 		t.Fatalf("expected no BlastRadius without adaptive:true, got %+v", report.Investigation)
+	}
+}
+
+type fakeAdvisor struct {
+	calls int
+	value string
+}
+
+func (f *fakeAdvisor) Choose(context.Context, string, []string) (string, error) {
+	f.calls++
+	return f.value, nil
+}
+
+// TestInvestigateConsultsConfiguredAdvisor covers FALTA.md's "expor
+// advisor ... pelo MCP" gap: an Options.Advisor configured by the server's
+// own operator (never by the tool call) must actually be consulted, the
+// same way internal/localapi's own equivalent Advisor wiring already is.
+func TestInvestigateConsultsConfiguredAdvisor(t *testing.T) {
+	advisor := &fakeAdvisor{value: "A"}
+	o := testOptions(t)
+	o.Advisor = advisor
+	resp := run(t, o, []string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"investigate","arguments":{"target":"pod/crash","maxSteps":2}}}`,
+	})
+	var result CallResult
+	if err := json.Unmarshal(resp[0].Result, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.IsError {
+		t.Fatalf("expected investigate to succeed: %+v", result)
+	}
+	var report domain.Report
+	if err := json.Unmarshal([]byte(result.Content[0].Text), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Investigation.Mode != "choice" || report.Investigation.DecisionSource != "local-model-advisory" || advisor.calls != 1 {
+		t.Fatalf("expected the configured Advisor to actually be consulted, got %+v calls=%d", report.Investigation, advisor.calls)
+	}
+}
+
+// TestInvestigateAdaptiveWithConfiguredExternalProbesFoldsThemIntoTheResponse
+// covers FALTA.md's "expor probes externos ... pelo MCP" gap, mirroring
+// internal/localapi's TestAdaptiveWithConfiguredExternalProbesFoldsThemIntoTheResponse.
+func TestInvestigateAdaptiveWithConfiguredExternalProbesFoldsThemIntoTheResponse(t *testing.T) {
+	lokiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"streams","result":[{"stream":{"namespace":"demo"},"values":[["1700000000000000000","boom"]]}]}}`))
+	}))
+	defer lokiSrv.Close()
+	lokiClient, err := loki.New(lokiSrv.URL, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := testOptions(t)
+	o.LokiClient = lokiClient
+	resp := run(t, o, []string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"investigate","arguments":{"target":"deployment/checkout","maxSteps":2,"adaptive":true}}}`,
+	})
+	var result CallResult
+	if err := json.Unmarshal(resp[0].Result, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.IsError {
+		t.Fatalf("expected investigate to succeed: %+v", result)
+	}
+	var report domain.Report
+	if err := json.Unmarshal([]byte(result.Content[0].Text), &report); err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Investigation.ExternalProbes) != 1 || report.Investigation.ExternalProbes[0].Probe != "logs" {
+		t.Fatalf("expected the configured Loki probe folded into the response, got %+v", report.Investigation)
+	}
+}
+
+// TestInvestigateAdaptiveWithConfiguredIncidentStoreDisclosesPriorKnowledgeField
+// covers FALTA.md's "expor ... memória operacional pelo MCP" gap, mirroring
+// internal/localapi's TestAdaptiveWithConfiguredIncidentStoreDisclosesPriorKnowledgeField.
+func TestInvestigateAdaptiveWithConfiguredIncidentStoreDisclosesPriorKnowledgeField(t *testing.T) {
+	store, err := incidentstore.Open(filepath.Join(t.TempDir(), "incidents.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	o := testOptions(t)
+	o.IncidentStore = store
+	o.MaxPriorIncidentAge = time.Hour
+	o.ConcurrentIncidentWindow = time.Hour
+	resp := run(t, o, []string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"investigate","arguments":{"target":"deployment/checkout","maxSteps":2,"adaptive":true}}}`,
+	})
+	var result CallResult
+	if err := json.Unmarshal(resp[0].Result, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.IsError {
+		t.Fatalf("expected investigate to succeed: %+v", result)
+	}
+	var report domain.Report
+	if err := json.Unmarshal([]byte(result.Content[0].Text), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Investigation.PriorKnowledge != nil {
+		t.Fatalf("expected no prior knowledge for a never-before-seen fingerprint in a fresh store, got %+v", report.Investigation.PriorKnowledge)
+	}
+}
+
+// TestInvestigateWithoutOperatorConfigurationNeverConsultsAdvisorOrProbes
+// confirms leaving every new Options field unset (testOptions' own default)
+// preserves the exact prior always-deterministic, never-probing behavior.
+func TestInvestigateWithoutOperatorConfigurationNeverConsultsAdvisorOrProbes(t *testing.T) {
+	resp := run(t, testOptions(t), []string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"investigate","arguments":{"target":"deployment/checkout","maxSteps":2,"adaptive":true}}}`,
+	})
+	var result CallResult
+	if err := json.Unmarshal(resp[0].Result, &result); err != nil {
+		t.Fatal(err)
+	}
+	var report domain.Report
+	if err := json.Unmarshal([]byte(result.Content[0].Text), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Investigation.Mode != "off" || report.Investigation.DecisionSource != "deterministic" {
+		t.Fatalf("expected a deterministic-only investigation with no Advisor configured, got %+v", report.Investigation)
+	}
+	if report.Investigation.ExternalProbes != nil || report.Investigation.PriorKnowledge != nil {
+		t.Fatalf("expected no external probes or prior knowledge with nothing configured at startup, got %+v", report.Investigation)
 	}
 }
 

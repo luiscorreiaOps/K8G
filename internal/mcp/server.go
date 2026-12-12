@@ -20,6 +20,10 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/graph"
 	"github.com/luiscorreiaOps/K8G/internal/incidents"
+	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
+	"github.com/luiscorreiaOps/K8G/internal/observability/loki"
+	"github.com/luiscorreiaOps/K8G/internal/observability/prometheus"
+	"github.com/luiscorreiaOps/K8G/internal/observability/tempo"
 	"github.com/luiscorreiaOps/K8G/internal/planner"
 )
 
@@ -32,6 +36,25 @@ type Options struct {
 	Version string
 	Timeout time.Duration
 	Collect func(context.Context) (domain.Bundle, error)
+	// Advisor, LokiClient/PrometheusClient/TempoClient and IncidentStore
+	// mirror internal/localapi.Options's own fields of the same names
+	// exactly, with the exact same SSRF reasoning: every one of these wraps
+	// an operator-time startup setting (this process's own --model-endpoint/
+	// --loki-endpoint/--prometheus-endpoint/--tempo-endpoint/--incidents-db
+	// flags), never a per-call, caller-supplied endpoint -- an MCP/A2A
+	// client only ever says {"adaptive": true}, never which model or probe
+	// endpoint to use. Optional: leaving all of them unset preserves the
+	// exact prior behavior (investigate always uses a deterministic A/B
+	// fallback via RunBounded/RunAdaptive, never RunAdaptiveWithProbes, and
+	// never discloses PriorKnowledge/ConcurrentIncidents).
+	Advisor                  planner.Advisor
+	LokiClient               *loki.Client
+	PrometheusClient         *prometheus.Client
+	TempoClient              *tempo.Client
+	LogLimit, TraceLimit     int
+	IncidentStore            *incidentstore.Store
+	MaxPriorIncidentAge      time.Duration
+	ConcurrentIncidentWindow time.Duration
 }
 
 type rpcRequest struct {
@@ -74,7 +97,7 @@ var investigateSchema = map[string]any{
 	"properties": map[string]any{
 		"target":   map[string]any{"type": "string", "description": "kind/name, e.g. deployment/checkout"},
 		"maxSteps": map[string]any{"type": "integer", "minimum": 1, "maximum": 2},
-		"adaptive": map[string]any{"type": "boolean", "description": "Re-rank hypotheses by confidence after each step and stop before spending the full maxSteps budget once the leading one is confident enough; also adds HypothesisEdges, BlastRadius and a third (topology) candidate probe. Never runs external network probes or consults a model -- those remain CLI/authenticated-API-only."},
+		"adaptive": map[string]any{"type": "boolean", "description": "Re-rank hypotheses by confidence after each step and stop before spending the full maxSteps budget once the leading one is confident enough; also adds HypothesisEdges, BlastRadius and a third (topology) candidate probe. Whether this also consults a model, runs external network probes (logs/metrics/traces), or discloses prior/concurrent incident knowledge depends entirely on this server's own startup configuration (--model-endpoint, --loki/--prometheus/--tempo-endpoint, --incidents-db) -- never on anything this call can request."},
 	},
 }
 var planSchema = map[string]any{
@@ -110,19 +133,19 @@ func decode(raw []byte, out any) error {
 	return nil
 }
 
-func scope(r domain.Report, target string) (domain.Report, error) {
+func scope(r domain.Report, target string) (domain.Report, domain.ResourceRef, error) {
 	parts := strings.Split(target, "/")
-	id := ""
+	id, ref := "", domain.ResourceRef{}
 	for _, n := range r.Topology.Nodes {
 		if n.Observed && strings.EqualFold(n.Resource.Kind, parts[0]) && n.Resource.Name == parts[1] {
 			if id != "" {
-				return r, errors.New("ambiguous target; configure one namespace")
+				return r, ref, errors.New("ambiguous target; configure one namespace")
 			}
-			id = n.ID
+			id, ref = n.ID, n.Resource
 		}
 	}
 	if id == "" {
-		return r, errors.New("target not observed in available evidence")
+		return r, ref, errors.New("target not observed in available evidence")
 	}
 	related := graph.Related(r.Topology, id)
 	findings := []domain.Finding{}
@@ -132,7 +155,7 @@ func scope(r domain.Report, target string) (domain.Report, error) {
 		}
 	}
 	r.Findings = findings
-	return r, nil
+	return r, ref, nil
 }
 
 func targetParts(target string) ([]string, error) {
@@ -193,20 +216,61 @@ func CallTool(ctx context.Context, o Options, name string, arguments json.RawMes
 			return errResult("collection failed")
 		}
 		r := analyzers.Analyze(b)
-		r, err = scope(r, request.Target)
+		r, targetRef, err := scope(r, request.Target)
 		if err != nil {
 			return errResult(err.Error())
 		}
 		var investigation planner.Result
-		if request.Adaptive {
-			investigation, err = planner.RunAdaptive(ctx, b, r, nil, request.MaxSteps)
-		} else {
-			investigation, err = planner.RunBounded(ctx, b, r, nil, request.MaxSteps)
+		switch {
+		case request.Adaptive && (o.LokiClient != nil || o.PrometheusClient != nil || o.TempoClient != nil):
+			var probes []planner.NamedProbe
+			if o.LokiClient != nil {
+				query := fmt.Sprintf(`{namespace=%q} |= %q`, targetRef.Namespace, targetRef.Name)
+				probes = append(probes, planner.NamedProbe{Name: "logs", Probe: loki.Probe{Client: o.LokiClient}, Query: query, Limit: o.LogLimit})
+			}
+			if o.PrometheusClient != nil {
+				query := fmt.Sprintf(`container_memory_working_set_bytes{namespace=%q,pod=%q}`, targetRef.Namespace, targetRef.Name)
+				probes = append(probes, planner.NamedProbe{Name: "metrics", Probe: prometheus.Probe{Client: o.PrometheusClient}, Query: query})
+			}
+			if o.TempoClient != nil {
+				query := fmt.Sprintf(`{resource.k8s.pod.name=%q}`, targetRef.Name)
+				probes = append(probes, planner.NamedProbe{Name: "traces", Probe: tempo.Probe{Client: o.TempoClient}, Query: query, Limit: o.TraceLimit})
+			}
+			investigation, err = planner.RunAdaptiveWithProbes(ctx, b, r, o.Advisor, request.MaxSteps, probes)
+		case request.Adaptive:
+			investigation, err = planner.RunAdaptive(ctx, b, r, o.Advisor, request.MaxSteps)
+		default:
+			investigation, err = planner.RunBounded(ctx, b, r, o.Advisor, request.MaxSteps)
 		}
 		if err != nil {
 			return errResult("investigation rejected")
 		}
 		r.Investigation = &investigation
+		if request.Adaptive && o.IncidentStore != nil {
+			// r.Findings was already filtered to exactly this target's own
+			// related set (see scope above), so Group(r) here produces at
+			// most one Incident -- same reasoning as internal/localapi's
+			// own equivalent wiring.
+			if groups := incidents.Group(r); len(groups) > 0 {
+				now := time.Now().UTC()
+				pk, err := o.IncidentStore.PriorKnowledge(ctx, groups[0].ID, now, o.MaxPriorIncidentAge)
+				if err != nil {
+					return errResult("cannot look up prior incident knowledge")
+				}
+				r.Investigation.PriorKnowledge = pk
+				windowStart := now.Add(-o.ConcurrentIncidentWindow)
+				if pk != nil && pk.FirstSeen.Before(windowStart) {
+					windowStart = pk.FirstSeen
+				}
+				others, err := o.IncidentStore.ConcurrentIncidents(ctx, b.Cluster, b.Namespace, groups[0].ID, [2]time.Time{windowStart, now}, 20)
+				if err != nil {
+					return errResult("cannot look up concurrent incidents")
+				}
+				for _, oth := range others {
+					r.Investigation.ConcurrentIncidents = append(r.Investigation.ConcurrentIncidents, domain.ConcurrentIncident{IncidentID: oth.ID, Resource: oth.Incident.Resource, Severity: oth.Severity, FirstSeen: oth.FirstSeen, LastSeen: oth.LastSeen})
+				}
+			}
+		}
 		return textResult(r)
 	case "plan":
 		request := struct {
