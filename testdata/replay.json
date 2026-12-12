@@ -177,7 +177,7 @@
     },
     {
       "schemaVersion": "k8g.io/v1alpha1",
-      "id": "37ed5be241e5f4b2bdaaa88d16fad0107059382782eb604b48537b73bf4bd7ff",
+      "id": "8e25f742a5eb33ec8c01ced479fd042977961ad00099dd113b75fe098c22ae0e",
       "source": "kubernetes-api",
       "collector": "k8g/minimized-v1",
       "observedAt": "2026-12-07T12:00:00Z",
@@ -202,7 +202,9 @@
           {
             "name": "app",
             "restarts": 3,
-            "memoryLimit": "64Mi"
+            "memoryLimit": "64Mi",
+            "cpuRequest": "100m",
+            "memoryRequest": "64Mi"
           }
         ]
       }

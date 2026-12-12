@@ -98,6 +98,16 @@ type Container struct {
 	// starting its regular containers at all, which is a materially
 	// different situation from the same symptom in a regular container.
 	IsInit bool `json:"isInit,omitempty"`
+	// CPURequest/MemoryRequest are this container's own spec.resources.
+	// requests.cpu/memory (empty when not set at all -- a real, common,
+	// and distinct state from "set to a tiny value": an empty request
+	// means the scheduler reserved nothing for this container and the
+	// kubelet gives it no priority protection under node pressure).
+	// Collected for Pod containers only (mirrors how Ready/Waiting/
+	// Terminated/Restarts are meaningless at the Deployment/StatefulSet/
+	// DaemonSet template level and so are also left empty there).
+	CPURequest    string `json:"cpuRequest,omitempty"`
+	MemoryRequest string `json:"memoryRequest,omitempty"`
 }
 type Condition struct {
 	Type   string `json:"type"`

@@ -203,6 +203,41 @@ func TestNormalizeCollectsPodPVCNamesAndPVCVolumeName(t *testing.T) {
 	}
 }
 
+func TestNormalizeCollectsContainerResourceRequestsByName(t *testing.T) {
+	u := unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "Pod",
+		"metadata": map[string]any{"name": "p", "namespace": "ns"},
+		"spec": map[string]any{
+			"containers": []any{
+				map[string]any{"name": "app", "resources": map[string]any{"requests": map[string]any{"cpu": "100m", "memory": "128Mi"}}},
+				map[string]any{"name": "sidecar"},
+			},
+		},
+		"status": map[string]any{
+			"containerStatuses": []any{
+				map[string]any{"name": "app", "restartCount": int64(0)},
+				map[string]any{"name": "sidecar", "restartCount": int64(0)},
+			},
+		},
+	}}
+	o := Normalize(u, "c1")
+	var app, sidecar *domain.Container
+	for i := range o.Containers {
+		switch o.Containers[i].Name {
+		case "app":
+			app = &o.Containers[i]
+		case "sidecar":
+			sidecar = &o.Containers[i]
+		}
+	}
+	if app == nil || app.CPURequest != "100m" || app.MemoryRequest != "128Mi" {
+		t.Fatalf("expected app's real resource requests collected, got %+v", app)
+	}
+	if sidecar == nil || sidecar.CPURequest != "" || sidecar.MemoryRequest != "" {
+		t.Fatalf("expected no requests for a container with none configured, got %+v", sidecar)
+	}
+}
+
 func TestNormalizeDoesNotFlagOrdinaryPod(t *testing.T) {
 	o := Normalize(pod(map[string]any{"containers": []any{map[string]any{"name": "c"}}}), "c1")
 	if o.RiskySecurityContext {

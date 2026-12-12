@@ -1550,3 +1550,72 @@ func TestUnhealthyEventCorrelatesToProbeFailingFindingWithProbeConfig(t *testing
 		t.Fatalf("expected pod.probe-failing, got %+v", r.Findings)
 	}
 }
+
+func TestMissingResourceRequestsFlagsEachAbsentKind(t *testing.T) {
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{
+		runningPodEvidence("web", []domain.Container{
+			{Name: "no-requests-at-all"},
+			{Name: "cpu-only", MemoryRequest: "128Mi"},
+			{Name: "fully-configured", CPURequest: "100m", MemoryRequest: "128Mi"},
+		}),
+	}}
+	r := Analyze(b)
+	byContainer := map[string]string{}
+	for _, f := range r.Findings {
+		if f.Analyzer == "pod.missing-resource-requests" {
+			byContainer[f.Explanation] = f.Explanation
+		}
+	}
+	foundBoth, foundCPUOnly := false, false
+	for _, exp := range byContainer {
+		if strings.Contains(exp, "no-requests-at-all") && strings.Contains(exp, "CPU/memory") {
+			foundBoth = true
+		}
+		if strings.Contains(exp, "cpu-only") && strings.Contains(exp, "CPU request(s)") {
+			foundCPUOnly = true
+		}
+		if strings.Contains(exp, "fully-configured") {
+			t.Fatalf("expected no finding for a container with both requests set, got %q", exp)
+		}
+	}
+	if !foundBoth {
+		t.Fatalf("expected a finding naming both CPU and memory missing for no-requests-at-all, got %+v", r.Findings)
+	}
+	if !foundCPUOnly {
+		t.Fatalf("expected a finding naming only CPU missing for cpu-only, got %+v", r.Findings)
+	}
+}
+
+func TestFindingsSortBySeverityBeforeID(t *testing.T) {
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{
+		runningPodEvidence("web", []domain.Container{{Name: "app", Waiting: "CrashLoopBackOff", Restarts: 5}}),
+	}}
+	r := Analyze(b)
+	var crashLoopIdx, missingReqIdx = -1, -1
+	for i, f := range r.Findings {
+		if f.Analyzer == "pod.crash-loop" {
+			crashLoopIdx = i
+		}
+		if f.Analyzer == "pod.missing-resource-requests" {
+			missingReqIdx = i
+		}
+	}
+	if crashLoopIdx == -1 || missingReqIdx == -1 {
+		t.Fatalf("expected both pod.crash-loop and pod.missing-resource-requests, got %+v", r.Findings)
+	}
+	if crashLoopIdx > missingReqIdx {
+		t.Fatalf("expected the warning pod.crash-loop finding to sort before the info pod.missing-resource-requests finding regardless of hash, got order %+v", r.Findings)
+	}
+}
+
+func TestMissingResourceRequestsNotCheckedForSucceededPod(t *testing.T) {
+	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "v1", Kind: "Pod", Namespace: "demo", Name: "job-pod", UID: "uid-job-pod", ResourceVersion: "1"}
+	e := evidence.New(domain.Observation{Ref: ref, Phase: "Succeeded", Containers: []domain.Container{{Name: "app"}}}, time.Now().UTC())
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{e}}
+	r := Analyze(b)
+	for _, f := range r.Findings {
+		if f.Analyzer == "pod.missing-resource-requests" {
+			t.Fatalf("expected no pod.missing-resource-requests finding for a Succeeded Pod, got %+v", f)
+		}
+	}
+}

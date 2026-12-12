@@ -127,6 +127,8 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 		}
 		sort.Strings(o.PVCNames)
 		limits := map[string]string{}
+		cpuRequests := map[string]string{}
+		memRequests := map[string]string{}
 		type probeSpec struct{ failureThreshold, periodSeconds, initialDelaySeconds int64 }
 		livenessProbes := map[string]probeSpec{}
 		for _, field := range []string{"containers", "initContainers"} {
@@ -134,6 +136,8 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 				c := asMap(v)
 				name := str(c, "name")
 				limits[name] = str(c, "resources", "limits", "memory")
+				cpuRequests[name] = str(c, "resources", "requests", "cpu")
+				memRequests[name] = str(c, "resources", "requests", "memory")
 				if lp, ok := c["livenessProbe"]; ok {
 					p := asMap(lp)
 					livenessProbes[name] = probeSpec{integer(p, "failureThreshold"), integer(p, "periodSeconds"), integer(p, "initialDelaySeconds")}
@@ -153,7 +157,7 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 						ready = "False"
 					}
 				}
-				o.Containers = append(o.Containers, domain.Container{Name: name, Waiting: str(c, "state", "waiting", "reason"), Terminated: str(c, "state", "terminated", "reason"), PreviousTermination: str(c, "lastState", "terminated", "reason"), Restarts: int32(integer(c, "restartCount")), MemoryLimit: limits[name], Ready: ready, LivenessProbeFailureThreshold: int32(lp.failureThreshold), LivenessProbePeriodSeconds: int32(lp.periodSeconds), LivenessProbeInitialDelaySeconds: int32(lp.initialDelaySeconds), IsInit: field == "initContainerStatuses"})
+				o.Containers = append(o.Containers, domain.Container{Name: name, Waiting: str(c, "state", "waiting", "reason"), Terminated: str(c, "state", "terminated", "reason"), PreviousTermination: str(c, "lastState", "terminated", "reason"), Restarts: int32(integer(c, "restartCount")), MemoryLimit: limits[name], Ready: ready, LivenessProbeFailureThreshold: int32(lp.failureThreshold), LivenessProbePeriodSeconds: int32(lp.periodSeconds), LivenessProbeInitialDelaySeconds: int32(lp.initialDelaySeconds), IsInit: field == "initContainerStatuses", CPURequest: cpuRequests[name], MemoryRequest: memRequests[name]})
 			}
 		}
 	case "Deployment", "StatefulSet", "ReplicaSet":

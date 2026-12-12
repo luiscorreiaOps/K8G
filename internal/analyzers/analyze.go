@@ -120,6 +120,36 @@ func Analyze(b domain.Bundle) domain.Report {
 				}
 				add("pod.pending", "warning", reason, "Review scheduler events, resource requests, taints and PVC binding.", e)
 			}
+			// A container with no CPU and/or memory request configured at
+			// all is a distinct, static config fact from any live
+			// saturation signal (internal/metricsprobe's pod.cpu-saturated/
+			// pod.memory-saturated, which require a configured LIMIT and a
+			// running Prometheus, and say nothing about requests): the
+			// scheduler reserves no capacity for this container and the
+			// kubelet gives it no priority protection under node memory
+			// pressure, regardless of whether it is currently under strain.
+			// Only checked for a Pod still actually running or pending --
+			// a Succeeded/Failed Pod's own template is not itself
+			// actionable (the fix belongs in its owning controller's
+			// spec, not this one Pod instance).
+			if o.Phase == "Running" || o.Phase == "Pending" {
+				for _, c := range o.Containers {
+					var missing []string
+					if c.CPURequest == "" {
+						missing = append(missing, "CPU")
+					}
+					if c.MemoryRequest == "" {
+						missing = append(missing, "memory")
+					}
+					if len(missing) > 0 {
+						kind := "Container"
+						if c.IsInit {
+							kind = "Init container"
+						}
+						add("pod.missing-resource-requests", "info", fmt.Sprintf("%s %s has no %s request(s) configured.", kind, c.Name, strings.Join(missing, "/")), "Set resources.requests for this container based on observed real usage, not a guess; an absent request is not itself proof of current resource strain.", e)
+					}
+				}
+			}
 			// FailedMount (kubelet, mount stage) and FailedAttachVolume
 			// (attach-detach controller, attach stage) are two distinct
 			// CSI lifecycle stages reported against this Pod -- a more
@@ -635,7 +665,22 @@ func Analyze(b domain.Bundle) domain.Report {
 		}
 	}
 	correlateReplicasNotCreatedWithQuota(r.Findings)
-	sort.Slice(r.Findings, func(i, j int) bool { return r.Findings[i].ID < r.Findings[j].ID })
+	// Severity first, then ID as the stable tie-break within the same
+	// severity (unchanged from before this ranking existed) -- an
+	// advisory "info" finding (e.g. pod.missing-resource-requests) must
+	// never win Findings[0] over an actual "warning"/"critical" symptom
+	// on the same resource just because its hash happens to sort lower;
+	// callers (internal/planner, internal/localapi's scope()) treat
+	// Findings[0] as THE primary finding to investigate for a
+	// single-resource target.
+	severityRank := map[string]int{"critical": 0, "warning": 1, "info": 2}
+	sort.Slice(r.Findings, func(i, j int) bool {
+		si, sj := severityRank[r.Findings[i].Severity], severityRank[r.Findings[j].Severity]
+		if si != sj {
+			return si < sj
+		}
+		return r.Findings[i].ID < r.Findings[j].ID
+	})
 	return r
 }
 
