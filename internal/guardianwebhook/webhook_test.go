@@ -2,6 +2,7 @@ package guardianwebhook
 
 import (
 	"bytes"
+	"context"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
@@ -260,7 +261,7 @@ rules:
 `)
 	h := &Handler{PolicyFile: path}
 
-	good := h.readPolicy()
+	good := h.readPolicy(context.Background())
 	if good.Version != "custom-1" || len(good.Rules) != 1 {
 		t.Fatalf("expected the real custom policy to load, got %+v", good)
 	}
@@ -277,7 +278,7 @@ rules:
 		t.Fatal(err)
 	}
 
-	stale := h.readPolicy()
+	stale := h.readPolicy(context.Background())
 	if stale.Version != "custom-1" || len(stale.Rules) != 1 {
 		t.Fatalf("expected the LAST KNOWN-GOOD custom policy to still be enforced, not DefaultPolicy, got %+v", stale)
 	}
@@ -292,7 +293,7 @@ rules:
 	if err := os.WriteFile(path, []byte("version: \"custom-2\"\nrules: []\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	recovered := h.readPolicy()
+	recovered := h.readPolicy(context.Background())
 	if recovered.Version != "custom-2" {
 		t.Fatalf("expected recovery to serve the fixed file's real content, got %+v", recovered)
 	}
@@ -306,7 +307,7 @@ rules:
 // ever actually enforced.
 func TestReadPolicyFallsBackToDefaultWhenNeverLoadedSuccessfully(t *testing.T) {
 	h := &Handler{PolicyFile: filepath.Join(t.TempDir(), "does-not-exist.yaml")}
-	p := h.readPolicy()
+	p := h.readPolicy(context.Background())
 	if p.Version != "built-in-default" || len(p.Rules) != 2 {
 		t.Fatalf("expected DefaultPolicy when nothing ever loaded successfully, got %+v", p)
 	}

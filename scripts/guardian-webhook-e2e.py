@@ -128,6 +128,93 @@ try:
     kubectl("-n", namespace, "patch", "configmap", f"{webhook_name}-mode", "--type=merge", "-p", json.dumps({"data": {"mode": "enforce"}}))
     wait_for(lambda code, stderr: code != 0 and "k8g guardian" in stderr, protected_deploy)
 
+    # Phase 2: GuardianPolicy CRD as the live policy source (policyCRD),
+    # connected end to end -- the operator's Status and the webhook's
+    # actual enforcement both read the SAME GuardianPolicy object instead
+    # of only ever agreeing by coincidence (see
+    # internal/guardianwebhook/policy_crd.go).
+    crd_policy_manifest = {
+        "apiVersion": "guardian.k8g.io/v1alpha1",
+        "kind": "GuardianPolicy",
+        "metadata": {"name": "e2e-default", "namespace": namespace},
+        "spec": {
+            "version": "crd-e2e-1",
+            "rules": [{
+                "name": "deny-crd-protected-configmap-delete",
+                "apiGroups": [""],
+                "resources": ["configmaps"],
+                "operations": ["DELETE"],
+                "namespaces": [namespace],
+                "names": ["k8g-guardian-crd-protected"],
+                "reason": "k8g guardian (CRD policy): this configmap is protected",
+            }],
+        },
+    }
+    kubectl("apply", "-f", "-", input=json.dumps(crd_policy_manifest))
+
+    helm(
+        "upgrade", "--install", release, "charts/k8g", "-n", namespace,
+        "--kube-context", context,
+        "--set", "guardianWebhook.enabled=true",
+        "--set", "guardianWebhook.policyCRD.enabled=true",
+        "--set", f"guardianWebhook.policyCRD.namespace={namespace}",
+        "--set", "guardianWebhook.policyCRD.name=e2e-default",
+        "--set", "operator.enabled=true",
+        "--wait", "--timeout", "90s",
+    )
+    kubectl("-n", namespace, "rollout", "status", f"deployment/{deployment}", "--timeout=60s")
+    operator_deployment = f"{release}-k8g-operator"
+    kubectl("-n", namespace, "rollout", "status", f"deployment/{operator_deployment}", "--timeout=60s")
+
+    kubectl("-n", namespace, "create", "configmap", "k8g-guardian-crd-protected", "--from-literal=x=1")
+    try:
+        protected_cm = ["configmap/k8g-guardian-crd-protected", "-n", namespace]
+
+        def get_status():
+            raw = kubectl("-n", namespace, "get", "guardianpolicy", "e2e-default", "-o", "json")
+            return json.loads(raw).get("status", {})
+
+        def wait_for_status(predicate, timeout=60, interval=2):
+            deadline = time.time() + timeout
+            last = {}
+            while time.time() < deadline:
+                last = get_status()
+                if predicate(last):
+                    return last
+                time.sleep(interval)
+            raise AssertionError(f"timed out waiting for expected GuardianPolicy status: last={last}")
+
+        wait_for(lambda code, stderr: code != 0 and "protected" in stderr, protected_cm)
+
+        # Something the CRD policy does NOT mention must be allowed --
+        # proves this is really enforcing the CRD's own rules, not merely
+        # coinciding with the static chart-default two lab-only rules.
+        code, stderr = dry_run_delete(protected_ns)
+        assert code == 0, ("CRD-sourced policy must REPLACE the default, not add to it", code, stderr)
+
+        status = wait_for_status(lambda s: s.get("observedGeneration"))
+        assert status.get("valid") is True and status.get("ruleCount") == 1, status
+
+        # Sticky last-known-good: break the CRD's Spec in place (an
+        # operator applying garbage directly, bypassing the webhook
+        # admission chain entirely) and confirm the webhook keeps
+        # enforcing the LAST GOOD policy rather than silently reverting to
+        # DefaultPolicy -- which would newly deny deleting k8g-action-lab,
+        # the exact opposite of what correct sticky fallback requires here.
+        kubectl(
+            "-n", namespace, "patch", "guardianpolicy", "e2e-default", "--type=merge",
+            "-p", json.dumps({"spec": {"rules": [{"resources": [], "operations": [], "reason": ""}]}}),
+        )
+        wait_for_status(lambda s: s.get("valid") is False)
+
+        code, stderr = dry_run_delete(protected_cm)
+        assert code != 0 and "protected" in stderr, ("sticky fallback lost the last-known-good CRD policy", code, stderr)
+        code, stderr = dry_run_delete(protected_ns)
+        assert code == 0, ("sticky fallback must not silently widen enforcement to DefaultPolicy", code, stderr)
+    finally:
+        run(["kubectl", "--context", context, "-n", namespace, "delete", "configmap", "k8g-guardian-crd-protected", "--ignore-not-found"])
+        run(["kubectl", "--context", context, "-n", namespace, "delete", "guardianpolicy", "e2e-default", "--ignore-not-found"])
+
     print(
         "PASS: real Helm guardianWebhook deployment on kind-k8g-lab -- the "
         "live ValidatingWebhookConfiguration denied a protected namespace "
@@ -135,9 +222,15 @@ try:
         "Deployment delete through the same rule, allowed both protected "
         "deletes once shadow/disabled modes were rolled out via a "
         "ConfigMap patch with no restart, and denied them again once "
-        "switched back to enforce -- all through --dry-run=server against "
-        "the real API server and the real deployed cert/policy, with no "
-        "lab fixture actually mutated."
+        "switched back to enforce; then, with guardianWebhook.policyCRD "
+        "and operator both enabled, the webhook enforced a GuardianPolicy "
+        "CRD object's own rules (replacing, not adding to, the chart "
+        "default), the operator's Status on that same object reported "
+        "valid, and breaking the object's Spec in place kept the webhook "
+        "enforcing the last known-good policy (never silently reverting "
+        "to DefaultPolicy) while the operator's Status independently "
+        "flipped to invalid -- all through --dry-run=server against the "
+        "real API server, with no lab fixture actually mutated."
     )
 finally:
     run([helm_bin, "uninstall", release, "-n", namespace, "--kube-context", context])

@@ -1,0 +1,137 @@
+package guardianwebhook
+
+import (
+	"context"
+	"testing"
+
+	guardianv1alpha1 "github.com/luiscorreiaOps/K8G/internal/operator/v1alpha1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+)
+
+func crdScheme(t *testing.T) *runtime.Scheme {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	if err := guardianv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	return scheme
+}
+
+func TestLoadPolicyFromCRDConvertsValidSpec(t *testing.T) {
+	obj := &guardianv1alpha1.GuardianPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "k8g-system"},
+		Spec: guardianv1alpha1.GuardianPolicySpec{
+			Version: "crd-1",
+			Rules:   []guardianv1alpha1.RuleSpec{{Name: "deny-exec", Resources: []string{"pods/exec"}, Operations: []string{"CONNECT"}, Reason: "exec denied"}},
+		},
+	}
+	cl := fake.NewClientBuilder().WithScheme(crdScheme(t)).WithObjects(obj).Build()
+	p, err := LoadPolicyFromCRD(context.Background(), cl, "k8g-system", "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Version != "crd-1" || len(p.Rules) != 1 || p.Rules[0].Name != "deny-exec" {
+		t.Fatalf("expected the CRD spec converted field for field, got %+v", p)
+	}
+}
+
+func TestLoadPolicyFromCRDRejectsInvalidSpec(t *testing.T) {
+	obj := &guardianv1alpha1.GuardianPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "broken", Namespace: "k8g-system"},
+		Spec:       guardianv1alpha1.GuardianPolicySpec{Rules: []guardianv1alpha1.RuleSpec{{Name: "", Resources: nil, Operations: nil, Reason: ""}}},
+	}
+	cl := fake.NewClientBuilder().WithScheme(crdScheme(t)).WithObjects(obj).Build()
+	if _, err := LoadPolicyFromCRD(context.Background(), cl, "k8g-system", "broken"); err == nil {
+		t.Fatal("expected an invalid rule spec to be rejected, same as LoadPolicy does for a file")
+	}
+}
+
+func TestLoadPolicyFromCRDErrorsWhenObjectMissing(t *testing.T) {
+	cl := fake.NewClientBuilder().WithScheme(crdScheme(t)).Build()
+	if _, err := LoadPolicyFromCRD(context.Background(), cl, "k8g-system", "does-not-exist"); err == nil {
+		t.Fatal("expected a missing GuardianPolicy object to error")
+	}
+}
+
+// TestReadPolicyCRDKeepsLastGoodPolicyWhenCRDBreaks mirrors
+// TestReadPolicyKeepsLastGoodPolicyWhenFileBreaks exactly, but for the CRD
+// source: the sticky last-known-good fallback must apply identically
+// regardless of which source readPolicy is reading from.
+func TestReadPolicyCRDKeepsLastGoodPolicyWhenCRDBreaks(t *testing.T) {
+	scheme := crdScheme(t)
+	good := &guardianv1alpha1.GuardianPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "k8g-system"},
+		Spec: guardianv1alpha1.GuardianPolicySpec{
+			Version: "crd-1",
+			Rules:   []guardianv1alpha1.RuleSpec{{Name: "deny-all-secrets-delete", Resources: []string{"secrets"}, Operations: []string{"DELETE"}, Reason: "secrets may not be deleted"}},
+		},
+	}
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(good).Build()
+	h := &Handler{PolicyCRDClient: cl, PolicyCRDNamespace: "k8g-system", PolicyCRDName: "default"}
+
+	loaded := h.readPolicy(context.Background())
+	if loaded.Version != "crd-1" || len(loaded.Rules) != 1 {
+		t.Fatalf("expected the real CRD policy to load, got %+v", loaded)
+	}
+	h.mu.Lock()
+	failingAfterGoodLoad := h.policyFailing
+	h.mu.Unlock()
+	if failingAfterGoodLoad {
+		t.Fatal("expected no failure recorded after a successful load")
+	}
+
+	// Simulate the object breaking (an operator applies an invalid Spec
+	// directly, bypassing the webhook admission chain entirely) --
+	// LoadPolicyFromCRD's own ValidatePolicy call must reject it.
+	var broken guardianv1alpha1.GuardianPolicy
+	if err := cl.Get(context.Background(), client.ObjectKey{Namespace: "k8g-system", Name: "default"}, &broken); err != nil {
+		t.Fatal(err)
+	}
+	broken.Spec.Rules = []guardianv1alpha1.RuleSpec{{Name: "", Resources: nil, Operations: nil, Reason: ""}}
+	if err := cl.Update(context.Background(), &broken); err != nil {
+		t.Fatal(err)
+	}
+
+	stale := h.readPolicy(context.Background())
+	if stale.Version != "crd-1" || len(stale.Rules) != 1 {
+		t.Fatalf("expected the LAST KNOWN-GOOD CRD policy to still be enforced, not DefaultPolicy, got %+v", stale)
+	}
+	h.mu.Lock()
+	failingAfterBreak := h.policyFailing
+	h.mu.Unlock()
+	if !failingAfterBreak {
+		t.Fatal("expected the broken read to be recorded as failing")
+	}
+
+	// Fixing the object must resume serving its real, current content.
+	broken.Spec = guardianv1alpha1.GuardianPolicySpec{Version: "crd-2", Rules: nil}
+	if err := cl.Update(context.Background(), &broken); err != nil {
+		t.Fatal(err)
+	}
+	recovered := h.readPolicy(context.Background())
+	if recovered.Version != "crd-2" {
+		t.Fatalf("expected recovery to serve the fixed object's real content, got %+v", recovered)
+	}
+}
+
+// TestReadPolicyCRDFallsBackToDefaultWhenNeverLoadedSuccessfully mirrors
+// TestReadPolicyFallsBackToDefaultWhenNeverLoadedSuccessfully for the CRD
+// source: a configured GuardianPolicy reference that never once resolved
+// has no last-known-good policy to fall back to.
+func TestReadPolicyCRDFallsBackToDefaultWhenNeverLoadedSuccessfully(t *testing.T) {
+	cl := fake.NewClientBuilder().WithScheme(crdScheme(t)).Build()
+	h := &Handler{PolicyCRDClient: cl, PolicyCRDNamespace: "k8g-system", PolicyCRDName: "does-not-exist"}
+	p := h.readPolicy(context.Background())
+	if p.Version != "built-in-default" || len(p.Rules) != 2 {
+		t.Fatalf("expected DefaultPolicy when nothing ever loaded successfully, got %+v", p)
+	}
+	h.mu.Lock()
+	failing := h.policyFailing
+	h.mu.Unlock()
+	if !failing {
+		t.Fatal("expected the failed read to be recorded")
+	}
+}

@@ -61,6 +61,28 @@ func TestPolicyTestRejectsInvalidPolicyFile(t *testing.T) {
 	}
 }
 
+func TestServeRejectsPolicyFileAndPolicyCRDTogether(t *testing.T) {
+	var out, errOut bytes.Buffer
+	code := Execute(context.Background(), []string{"guardian-webhook", "serve", "--cert", "/nonexistent-cert", "--key", "/nonexistent-key", "--policy-file", "/nonexistent-policy.yaml", "--policy-crd-namespace", "k8g-system", "--policy-crd-name", "default"}, &out, &errOut)
+	if code != 2 {
+		t.Fatalf("expected exit 2 (mutually exclusive policy sources), got %d: %s", code, errOut.String())
+	}
+	if !strings.Contains(errOut.String(), "mutually exclusive") {
+		t.Fatalf("expected a mutually-exclusive error, got %q", errOut.String())
+	}
+}
+
+func TestServeRejectsPolicyCRDNamespaceWithoutName(t *testing.T) {
+	var out, errOut bytes.Buffer
+	code := Execute(context.Background(), []string{"guardian-webhook", "serve", "--cert", "/nonexistent-cert", "--key", "/nonexistent-key", "--policy-crd-namespace", "k8g-system"}, &out, &errOut)
+	if code != 2 {
+		t.Fatalf("expected exit 2 (--policy-crd-namespace without --policy-crd-name), got %d: %s", code, errOut.String())
+	}
+	if !strings.Contains(errOut.String(), "set together") {
+		t.Fatalf("expected a 'must be set together' error, got %q", errOut.String())
+	}
+}
+
 func TestPolicyTestRequiresResourceAndOperation(t *testing.T) {
 	var out, errOut bytes.Buffer
 	code := Execute(context.Background(), []string{"guardian-webhook", "policy", "test"}, &out, &errOut)

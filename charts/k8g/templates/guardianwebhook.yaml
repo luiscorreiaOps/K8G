@@ -5,8 +5,49 @@ apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: {{ $svcName }}
-automountServiceAccountToken: false
+# Only true when policyCRD is enabled: the in-cluster client built by
+# "guardian-webhook serve" to read its one GuardianPolicy object (see
+# internal/cli/guardianwebhook.go) needs this ServiceAccount's token to
+# authenticate to the API server. Otherwise this webhook only ever reads a
+# mounted ConfigMap/Secret and never talks to the API server itself.
+automountServiceAccountToken: {{ .Values.guardianWebhook.policyCRD.enabled }}
 ---
+{{- if .Values.guardianWebhook.policyCRD.enabled }}
+# Deliberately namespaced (never a ClusterRole) and scoped by resourceNames
+# to the single GuardianPolicy object this webhook is configured to
+# enforce: this ServiceAccount has no business reading, let alone writing,
+# any OTHER GuardianPolicy in the cluster. Read-only "get" only (never
+# list/watch: RBAC resourceNames cannot restrict those verbs to a single
+# object, and LoadPolicyFromCRD only ever calls Get -- see
+# internal/guardianwebhook/policy_crd.go), and never the write access
+# internal/operator's own ClusterRole grants to itself for Status -- this
+# webhook only ever consumes the object, never updates it.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $svcName }}-policy-reader
+  namespace: {{ .Values.guardianWebhook.policyCRD.namespace }}
+rules:
+  - apiGroups: [guardian.k8g.io]
+    resources: [guardianpolicies]
+    resourceNames: [{{ .Values.guardianWebhook.policyCRD.name }}]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $svcName }}-policy-reader
+  namespace: {{ .Values.guardianWebhook.policyCRD.namespace }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $svcName }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  kind: Role
+  name: {{ $svcName }}-policy-reader
+  apiGroup: rbac.authorization.k8s.io
+---
+{{- end }}
 apiVersion: v1
 kind: Secret
 metadata:
@@ -27,6 +68,7 @@ data:
   # request with no restart needed (see internal/guardianwebhook.readMode).
   mode: {{ .Values.guardianWebhook.mode }}
 ---
+{{- if not .Values.guardianWebhook.policyCRD.enabled }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -41,6 +83,7 @@ data:
   policy.yaml: |
 {{ .Values.guardianWebhook.policy | indent 4 }}
 ---
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -64,7 +107,7 @@ spec:
         {{- include "k8g.meshOptOutAnnotationsForced" . | nindent 8 }}
     spec:
       serviceAccountName: {{ $svcName }}
-      automountServiceAccountToken: false
+      automountServiceAccountToken: {{ .Values.guardianWebhook.policyCRD.enabled }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -83,7 +126,12 @@ spec:
             - --key=/etc/k8g-webhook-certs/tls.key
             - --listen=0.0.0.0:8443
             - --mode-file=/etc/k8g-webhook-mode/mode
+            {{- if .Values.guardianWebhook.policyCRD.enabled }}
+            - --policy-crd-namespace={{ .Values.guardianWebhook.policyCRD.namespace }}
+            - --policy-crd-name={{ .Values.guardianWebhook.policyCRD.name }}
+            {{- else }}
             - --policy-file=/etc/k8g-webhook-policy/policy.yaml
+            {{- end }}
           ports:
             - containerPort: 8443
           securityContext:
@@ -105,9 +153,11 @@ spec:
             - name: mode
               mountPath: /etc/k8g-webhook-mode
               readOnly: true
+            {{- if not .Values.guardianWebhook.policyCRD.enabled }}
             - name: policy
               mountPath: /etc/k8g-webhook-policy
               readOnly: true
+            {{- end }}
       volumes:
         - name: certs
           secret:
@@ -116,9 +166,11 @@ spec:
         - name: mode
           configMap:
             name: {{ $svcName }}-mode
+        {{- if not .Values.guardianWebhook.policyCRD.enabled }}
         - name: policy
           configMap:
             name: {{ $svcName }}-policy
+        {{- end }}
 ---
 apiVersion: v1
 kind: Service

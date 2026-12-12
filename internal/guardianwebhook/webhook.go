@@ -3,7 +3,8 @@
 // ValidatingAdmissionWebhook handler that denies requests matching a
 // declarative Policy (see policy.go) -- a versioned, file-configurable rule
 // set, re-read on every request, rather than code. A deployment that never
-// configures a policy file falls back to DefaultPolicy(), which reproduces
+// configures a policy source (a file or a GuardianPolicy CRD, see
+// policy_crd.go) falls back to DefaultPolicy(), which reproduces
 // exactly the two hardcoded k8g-action-lab checks this package originally
 // shipped with (deleting the disposable-lab Namespace or its scale-demo
 // Deployment). Once a real custom policy HAS loaded successfully at least
@@ -19,6 +20,7 @@
 package guardianwebhook
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -77,7 +79,17 @@ type Handler struct {
 	// protection down to DefaultPolicy's two lab-only rules; see
 	// readPolicy and lastGoodPolicy.
 	PolicyFile string
-	Log        io.Writer
+	// PolicyCRDClient, PolicyCRDNamespace and PolicyCRDName are the
+	// alternative to PolicyFile: when PolicyCRDClient is set, the policy
+	// actually enforced is read fresh from that one named GuardianPolicy
+	// object on every request (via LoadPolicyFromCRD) instead of a file.
+	// The CLI layer rejects configuring both at once. Takes the exact same
+	// last-known-good fallback path as PolicyFile on a read/validation
+	// failure.
+	PolicyCRDClient    PolicyCRDReader
+	PolicyCRDNamespace string
+	PolicyCRDName      string
+	Log                io.Writer
 
 	mu             sync.Mutex
 	lastGoodPolicy *Policy
@@ -102,11 +114,17 @@ type Handler struct {
 // Either way, policyFailing is recorded for Status to surface the
 // condition -- a stale-but-correct policy still needs an operator's
 // attention to find out why PolicyFile stopped loading.
-func (h *Handler) readPolicy() Policy {
-	if h.PolicyFile == "" {
+func (h *Handler) readPolicy(ctx context.Context) Policy {
+	var p Policy
+	var err error
+	switch {
+	case h.PolicyCRDClient != nil:
+		p, err = LoadPolicyFromCRD(ctx, h.PolicyCRDClient, h.PolicyCRDNamespace, h.PolicyCRDName)
+	case h.PolicyFile != "":
+		p, err = LoadPolicy(h.PolicyFile)
+	default:
 		return DefaultPolicy()
 	}
-	p, err := LoadPolicy(h.PolicyFile)
 	if err == nil {
 		h.mu.Lock()
 		h.lastGoodPolicy = &p
@@ -154,7 +172,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		p := h.readPolicy()
+		p := h.readPolicy(r.Context())
 		h.mu.Lock()
 		failing := h.policyFailing
 		h.mu.Unlock()
@@ -176,7 +194,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mode := readMode(h.ModeFile)
-	decision := EvaluatePolicy(review.Request, h.readPolicy())
+	decision := EvaluatePolicy(review.Request, h.readPolicy(r.Context()))
 	response := decision
 	if mode != ModeEnforce {
 		response = &admissionv1.AdmissionResponse{Allowed: true}

@@ -224,7 +224,8 @@
         "timeoutSeconds",
         "failurePolicy",
         "rules",
-        "policy"
+        "policy",
+        "policyCRD"
       ],
       "properties": {
         "enabled": {
@@ -259,6 +260,26 @@
         "policy": {
           "type": "string",
           "minLength": 1
+        },
+        "policyCRD": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled",
+            "namespace",
+            "name"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "namespace": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          }
         }
       }
     },

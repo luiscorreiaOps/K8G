@@ -255,6 +255,24 @@ guardianWebhook:
         namespaces: ["k8g-action-lab"]
         names: ["scale-demo"]
         reason: "k8g guardian: deleting k8g-action-lab/scale-demo is denied by this scoped enforcement webhook"
+  # policyCRD is the alternative to the static `policy` value above: instead
+  # of a ConfigMap requiring `helm upgrade` to change, this webhook reads
+  # its policy live from one named GuardianPolicy object (the same CRD
+  # internal/operator reconciles into a Status -- see operator.enabled
+  # below) on every request, via a narrowly-scoped, read-only (get-only, by
+  # resourceNames) in-cluster client. A read/validation failure keeps
+  # enforcing the last successfully loaded policy rather than silently
+  # narrowing to DefaultPolicy (see internal/guardianwebhook.readPolicy) --
+  # the same fallback discipline `policy` above already gets. Disabled by
+  # default: when disabled, `policy`/`policyCRD` have no interaction and
+  # the static ConfigMap above is used exactly as before.
+  policyCRD:
+    enabled: false
+    # Namespace and name of the single GuardianPolicy object to enforce;
+    # both required when enabled. The webhook's ServiceAccount is granted
+    # get-only RBAC scoped to exactly this one object, nothing else.
+    namespace: ""
+    name: ""
 operator:
   # Opt-in cmd/k8g-operator Deployment: a separate, optional
   # controller-runtime process reconciling the GuardianPolicy CRD (see
