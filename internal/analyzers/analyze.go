@@ -182,6 +182,32 @@ func Analyze(b domain.Bundle) domain.Report {
 						explanation += " Configured liveness probe(s): " + strings.Join(probes, "; ") + "."
 					}
 					add("pod.probe-failing", "warning", explanation, "Inspect the probe's path/port/command against what the application actually serves, and whether failureThreshold/periodSeconds/initialDelaySeconds leave enough margin for slow startup or load.", e, ev.ID)
+				case "FailedScheduling":
+					// The scheduler's own FailedScheduling message already
+					// names the exact predicate it could not satisfy;
+					// EventCategory (internal/collect/kubernetes.EventCategory)
+					// turns that into a stable category this analyzer can
+					// switch on, so affinity/anti-affinity/taint/topology-
+					// spread causes each get their own specific, actionable
+					// finding. FailedScheduling is handled here, not in the
+					// generic event.warning bucket below, so every such
+					// event produces exactly one finding (the default case
+					// below covers any category this analyzer does not yet
+					// name specifically, e.g. insufficient CPU/memory).
+					switch ev.Observation.EventCategory {
+					case "node-affinity":
+						add("pod.unschedulable", "warning", "Scheduler could not place this Pod: no node currently matches its required node affinity/selector (FailedScheduling). Cause is unresolved.", "Check this Pod's spec.affinity.nodeAffinity/nodeSelector against the labels actually present on candidate nodes.", e, ev.ID)
+					case "pod-affinity":
+						add("pod.unschedulable", "warning", "Scheduler could not place this Pod: no node currently satisfies its required pod affinity rules (FailedScheduling). Cause is unresolved.", "Check this Pod's spec.affinity.podAffinity against the Pods and topology key it depends on being colocated with.", e, ev.ID)
+					case "pod-anti-affinity":
+						add("pod.unschedulable", "warning", "Scheduler could not place this Pod: placing it on any candidate node would violate a pod anti-affinity rule (FailedScheduling). Cause is unresolved.", "Check this Pod's (or its peers') spec.affinity.podAntiAffinity against how many replicas are being spread and how many nodes/zones are actually available.", e, ev.ID)
+					case "topology-spread":
+						add("pod.unschedulable", "warning", "Scheduler could not place this Pod: no node satisfies its topology spread constraints (FailedScheduling). Cause is unresolved.", "Check this Pod's spec.topologySpreadConstraints (maxSkew/whenUnsatisfiable) against the number of zones/nodes actually available.", e, ev.ID)
+					case "taint":
+						add("pod.unschedulable", "warning", "Scheduler could not place this Pod: every candidate node carries a taint this Pod does not tolerate (FailedScheduling). Cause is unresolved.", "Check candidate nodes' taints against this Pod's spec.tolerations, and whether the taint is itself intentional (e.g. a dedicated-node or drain taint).", e, ev.ID)
+					default:
+						add("pod.unschedulable", "warning", "Scheduler could not place this Pod (FailedScheduling); category: "+ev.Observation.EventCategory+". Historical evidence may no longer describe current health.", "Inspect the FailedScheduling event's own message for the scheduler's exact reason (e.g. insufficient CPU/memory, volume topology) and correlate event time and target UID with current Pod status.", e, ev.ID)
+					}
 				}
 			}
 			// A Pod in phase Failed (e.g. Evicted) is never cleaned up by
@@ -225,6 +251,16 @@ func Analyze(b domain.Bundle) domain.Report {
 			// actually running).
 			if o.Ref.Kind == "StatefulSet" && o.CurrentRevision != "" && o.UpdateRevision != "" && o.CurrentRevision != o.UpdateRevision && o.UpdatedReplicas < o.Desired {
 				add("statefulset.outdated-revision", "warning", fmt.Sprintf("StatefulSet has only %d/%d replicas on its current update revision; at least one Pod is still running the previous revision. This may be a rollout in progress or a stuck rollout (e.g. OrderedReady waiting on an unready predecessor).", o.UpdatedReplicas, o.Desired), "Inspect the Pod(s) still on the previous controller-revision-hash and whether the rollout is actively progressing.", e)
+			}
+		case "PodDisruptionBudget":
+			// disruptionsAllowed==0 only means something once the
+			// controller has actually observed current spec (otherwise a
+			// brand-new PDB reads as 0 before its first reconcile) AND it
+			// currently matches at least one Pod (expectedPods>0) --
+			// otherwise 0 just means "no Pods match this selector yet",
+			// not "voluntary disruption is blocked."
+			if o.ObservedGeneration >= o.Generation && o.PDBExpectedPods > 0 && o.PDBDisruptionsAllowed == 0 {
+				add("poddisruptionbudget.blocking-disruptions", "warning", fmt.Sprintf("PodDisruptionBudget allows 0 disruptions right now (%d/%d Pods healthy, %d expected). Any voluntary disruption (node drain, eviction) of a matching Pod will be rejected until this recovers.", o.PDBCurrentHealthy, o.PDBDesiredHealthy, o.PDBExpectedPods), "Inspect why fewer Pods are healthy than desired before attempting a drain/rollout that touches a matching Pod; do not bypass the PDB without authorization.", e)
 			}
 		case "PersistentVolumeClaim":
 			if o.Phase == "Pending" {
@@ -653,13 +689,13 @@ func Analyze(b domain.Bundle) domain.Report {
 			}
 		case "Event":
 			switch o.EventReason {
-			// FailedMount, FailedAttachVolume, Unhealthy and
-			// ProvisioningFailed get their own specific, resource-
+			// FailedMount, FailedAttachVolume, Unhealthy, FailedScheduling
+			// and ProvisioningFailed get their own specific, resource-
 			// correlated findings above (volume.failed-mount/
-			// volume.failed-attach/pod.probe-failing on the Pod,
-			// storage.provisioning-failed on the PVC); this generic
-			// bucket is for reasons that do not yet have one.
-			case "FailedScheduling", "FailedCreate", "FailedBinding":
+			// volume.failed-attach/pod.probe-failing/pod.unschedulable on
+			// the Pod, storage.provisioning-failed on the PVC); this
+			// generic bucket is for reasons that do not yet have one.
+			case "FailedCreate", "FailedBinding":
 				add("event.warning", "warning", "Observed "+o.EventReason+" event; category: "+o.EventCategory+". Historical evidence may no longer describe current health.", "Correlate event time and target UID with current workload status.", e)
 			}
 		}

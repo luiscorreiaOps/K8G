@@ -1447,10 +1447,14 @@ func TestStorageProvisioningFailedCorrelatesToThePVC(t *testing.T) {
 }
 
 func TestEventWarningStillCoversUncorrelatedReasons(t *testing.T) {
+	// FailedScheduling now has its own dedicated, categorized finding
+	// (pod.unschedulable -- see TestUnschedulableCategorizesSchedulerReason
+	// below), so it no longer exercises this generic fallback; FailedBinding
+	// still has no dedicated analyzer.
 	pod := plainPodEvidence("scheduler-starved")
 	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{
 		pod,
-		eventEvidence("FailedScheduling", pod.Observation.Ref),
+		eventEvidence("FailedBinding", pod.Observation.Ref),
 	}}
 	r := Analyze(b)
 	found := false
@@ -1616,6 +1620,91 @@ func TestMissingResourceRequestsNotCheckedForSucceededPod(t *testing.T) {
 	for _, f := range r.Findings {
 		if f.Analyzer == "pod.missing-resource-requests" {
 			t.Fatalf("expected no pod.missing-resource-requests finding for a Succeeded Pod, got %+v", f)
+		}
+	}
+}
+
+func eventEvidenceCategory(reason, category string, regarding domain.ResourceRef) domain.Evidence {
+	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "v1", Kind: "Event", Namespace: regarding.Namespace, Name: "evt-" + reason + "-" + category, UID: "uid-evt-" + reason + "-" + category, ResourceVersion: "1"}
+	return evidence.New(domain.Observation{Ref: ref, EventReason: reason, EventCategory: category, Regarding: &regarding}, time.Now().UTC())
+}
+
+func TestUnschedulableCategorizesSchedulerReason(t *testing.T) {
+	for _, tc := range []struct {
+		category string
+		want     string
+	}{
+		{"node-affinity", "node affinity/selector"},
+		{"pod-affinity", "pod affinity rules"},
+		{"pod-anti-affinity", "pod anti-affinity rule"},
+		{"topology-spread", "topology spread constraints"},
+		{"taint", "does not tolerate"},
+	} {
+		t.Run(tc.category, func(t *testing.T) {
+			pod := plainPodEvidence("starved-" + tc.category)
+			b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{
+				pod,
+				eventEvidenceCategory("FailedScheduling", tc.category, pod.Observation.Ref),
+			}}
+			r := Analyze(b)
+			var found *domain.Finding
+			for i, f := range r.Findings {
+				if f.Analyzer == "pod.unschedulable" {
+					found = &r.Findings[i]
+				}
+				if f.Analyzer == "event.warning" {
+					t.Fatalf("FailedScheduling must not also fall into the generic event.warning bucket, got %+v", f)
+				}
+			}
+			if found == nil {
+				t.Fatalf("expected pod.unschedulable, got %+v", r.Findings)
+			}
+			if !strings.Contains(found.Explanation, tc.want) {
+				t.Fatalf("expected explanation to mention %q, got %q", tc.want, found.Explanation)
+			}
+		})
+	}
+}
+
+func TestPodDisruptionBudgetBlockingDisruptions(t *testing.T) {
+	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "policy/v1", Kind: "PodDisruptionBudget", Namespace: "demo", Name: "pdb", UID: "uid-pdb", ResourceVersion: "1"}
+	e := evidence.New(domain.Observation{Ref: ref, PDBExpectedPods: 3, PDBCurrentHealthy: 2, PDBDesiredHealthy: 3, PDBDisruptionsAllowed: 0}, time.Now().UTC())
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{e}}
+	r := Analyze(b)
+	found := false
+	for _, f := range r.Findings {
+		if f.Analyzer == "poddisruptionbudget.blocking-disruptions" {
+			found = true
+			if !strings.Contains(f.Explanation, "2/3 Pods healthy") {
+				t.Fatalf("expected explanation to cite healthy/desired counts, got %q", f.Explanation)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected poddisruptionbudget.blocking-disruptions, got %+v", r.Findings)
+	}
+}
+
+func TestPodDisruptionBudgetNotBlockingWhenNoPodsMatchYet(t *testing.T) {
+	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "policy/v1", Kind: "PodDisruptionBudget", Namespace: "demo", Name: "pdb-empty", UID: "uid-pdb-empty", ResourceVersion: "1"}
+	e := evidence.New(domain.Observation{Ref: ref, PDBExpectedPods: 0, PDBDisruptionsAllowed: 0}, time.Now().UTC())
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{e}}
+	r := Analyze(b)
+	for _, f := range r.Findings {
+		if f.Analyzer == "poddisruptionbudget.blocking-disruptions" {
+			t.Fatalf("expected no finding when the PDB matches no Pods yet, got %+v", f)
+		}
+	}
+}
+
+func TestPodDisruptionBudgetNotBlockingWhenStatusStale(t *testing.T) {
+	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "policy/v1", Kind: "PodDisruptionBudget", Namespace: "demo", Name: "pdb-stale", UID: "uid-pdb-stale", ResourceVersion: "1"}
+	e := evidence.New(domain.Observation{Ref: ref, Generation: 2, ObservedGeneration: 1, PDBExpectedPods: 3, PDBDisruptionsAllowed: 0}, time.Now().UTC())
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{e}}
+	r := Analyze(b)
+	for _, f := range r.Findings {
+		if f.Analyzer == "poddisruptionbudget.blocking-disruptions" {
+			t.Fatalf("expected no finding while the controller has not observed the current generation, got %+v", f)
 		}
 	}
 }

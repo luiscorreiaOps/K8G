@@ -211,6 +211,19 @@ type Observation struct {
 	// (cert-manager sets a "Ready" condition on every Certificate).
 	CertNotAfter  string `json:"certNotAfter,omitempty"`
 	CertNotBefore string `json:"certNotBefore,omitempty"`
+	// PDBDisruptionsAllowed/PDBExpectedPods/PDBCurrentHealthy/
+	// PDBDesiredHealthy are PodDisruptionBudget-only (status.disruptionsAllowed/
+	// expectedPods/currentHealthy/desiredHealthy): plain non-sensitive
+	// counters. PDBExpectedPods is kept alongside PDBDisruptionsAllowed
+	// because disruptionsAllowed==0 is only a real "blocking voluntary
+	// disruption" signal when the PDB actually matches pods right now
+	// (expectedPods>0); a selector matching nothing yet (new PDB, scaled
+	// to zero) also reports disruptionsAllowed==0 but means something
+	// completely different.
+	PDBDisruptionsAllowed int64 `json:"pdbDisruptionsAllowed,omitempty"`
+	PDBExpectedPods       int64 `json:"pdbExpectedPods,omitempty"`
+	PDBCurrentHealthy     int64 `json:"pdbCurrentHealthy,omitempty"`
+	PDBDesiredHealthy     int64 `json:"pdbDesiredHealthy,omitempty"`
 	// NodeUnschedulable/NodeTaints are Node-only (spec.unschedulable,
 	// spec.taints[].key -- only the key, never the value, since a taint's
 	// value is free-form operator text with no bound on content). Used to

@@ -219,6 +219,11 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 	case "Certificate":
 		o.CertNotAfter = str(m, "status", "notAfter")
 		o.CertNotBefore = str(m, "status", "notBefore")
+	case "PodDisruptionBudget":
+		o.PDBDisruptionsAllowed = integer(m, "status", "disruptionsAllowed")
+		o.PDBExpectedPods = integer(m, "status", "expectedPods")
+		o.PDBCurrentHealthy = integer(m, "status", "currentHealthy")
+		o.PDBDesiredHealthy = integer(m, "status", "desiredHealthy")
 	case "PolicyReport":
 		// A report-level "scope" (one target resource for every result in
 		// this report -- how Kyverno's own reports-controller emits one
@@ -372,7 +377,7 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 }
 func EventCategory(message string) string {
 	m := strings.ToLower(message)
-	for _, rule := range []struct{ needle, category string }{{"unauthorized", "registry-auth"}, {"pull access denied", "registry-auth"}, {"manifest unknown", "image-not-found"}, {"not found", "not-found"}, {"i/o timeout", "transport-timeout"}, {"no such host", "dns"}, {"insufficient cpu", "insufficient-cpu"}, {"insufficient memory", "insufficient-memory"}, {"unbound immediate persistentvolumeclaims", "unbound-pvc"}, {"untolerated taint", "taint"}, {"failedmount", "mount"}, {"probe failed", "probe-failure"}} {
+	for _, rule := range []struct{ needle, category string }{{"unauthorized", "registry-auth"}, {"pull access denied", "registry-auth"}, {"manifest unknown", "image-not-found"}, {"not found", "not-found"}, {"i/o timeout", "transport-timeout"}, {"no such host", "dns"}, {"insufficient cpu", "insufficient-cpu"}, {"insufficient memory", "insufficient-memory"}, {"unbound immediate persistentvolumeclaims", "unbound-pvc"}, {"didn't match pod's node affinity", "node-affinity"}, {"node affinity/selector", "node-affinity"}, {"didn't match pod anti-affinity rules", "pod-anti-affinity"}, {"didn't satisfy existing pods anti-affinity rules", "pod-anti-affinity"}, {"didn't match pod affinity rules", "pod-affinity"}, {"didn't match pod topology spread constraints", "topology-spread"}, {"untolerated taint", "taint"}, {"taint that the pod didn't tolerate", "taint"}, {"failedmount", "mount"}, {"probe failed", "probe-failure"}} {
 		if strings.Contains(m, rule.needle) {
 			return rule.category
 		}
