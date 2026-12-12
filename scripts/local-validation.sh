@@ -13,6 +13,7 @@ case "$mode" in
     scripts/local-validation.sh check
     scripts/e2e.sh
     python3 scripts/model-integration-e2e.py
+    python3 scripts/guardian-audit-log-e2e.py
     python3 scripts/rbac-pagination-e2e.py
     python3 scripts/remediation-e2e.py
     python3 scripts/local-api-e2e.py

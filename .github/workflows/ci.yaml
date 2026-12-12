@@ -57,6 +57,8 @@ jobs:
           chmod +x kind
       - name: Real cluster end-to-end tests
         run: make lab-up lab-apply e2e KIND=./kind
+      - name: Real guardian continuous audit log ingestion
+        run: python3 scripts/guardian-audit-log-e2e.py
       - name: Real RBAC and pagination
         env:
           KUBECONFIG: ${{ github.workspace }}/.cache/lab/kubeconfig
