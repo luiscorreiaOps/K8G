@@ -150,6 +150,20 @@ CREATE TABLE IF NOT EXISTS pending_investigations (
 ALTER TABLE remediations ADD COLUMN identity TEXT NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS idx_remediations_identity ON remediations(identity, incident_id);
 `,
+	7: `
+CREATE TABLE IF NOT EXISTS investigation_history (
+	id            TEXT PRIMARY KEY,
+	incident_id   TEXT NOT NULL,
+	cluster       TEXT NOT NULL,
+	namespace     TEXT NOT NULL,
+	resource_kind TEXT NOT NULL,
+	resource_name TEXT NOT NULL,
+	started_at    TEXT NOT NULL,
+	stop_reason   TEXT NOT NULL,
+	data          TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_investigation_history_incident_id ON investigation_history(incident_id, started_at);
+`,
 }
 
 var schemaVersion = len(migrations) - 1
@@ -598,6 +612,71 @@ func (s *Store) HasPendingInvestigation(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 	return err == nil, err
+}
+
+// InvestigationRecord is one persisted domain.Investigation run, kept
+// associated with the incidentID it was performed for.
+type InvestigationRecord struct {
+	ID            string
+	IncidentID    string
+	Cluster       string
+	Namespace     string
+	ResourceKind  string
+	ResourceName  string
+	StartedAt     time.Time
+	Investigation domain.Investigation
+}
+
+// SaveInvestigation records one investigation run against incidentID.
+// Unlike Upsert on incidents (which overwrites the latest snapshot of a
+// recurring fingerprint), this always INSERTs a new row: the whole point
+// of this table is answering "every hypothesis/plan this incident has
+// ever been investigated with", not just the latest one, mirroring how
+// ListRemediations already preserves one row per attempt rather than
+// collapsing them. id is derived from incidentID and startedAt (at
+// nanosecond precision) rather than a caller-supplied identity, since a
+// planner.Result carries no identity of its own.
+func (s *Store) SaveInvestigation(ctx context.Context, incidentID, cluster, namespace, resourceKind, resourceName string, startedAt time.Time, inv domain.Investigation) error {
+	data, err := json.Marshal(inv)
+	if err != nil {
+		return err
+	}
+	id := incidentID + "@" + startedAt.UTC().Format(time.RFC3339Nano)
+	_, err = s.db.ExecContext(ctx, `INSERT INTO investigation_history (id, incident_id, cluster, namespace, resource_kind, resource_name, started_at, stop_reason, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, incidentID, cluster, namespace, resourceKind, resourceName, startedAt.UTC().Format(time.RFC3339Nano), inv.StopReason, string(data))
+	return err
+}
+
+// InvestigationHistory returns up to limit past investigations recorded
+// for incidentID, most recently started first.
+func (s *Store) InvestigationHistory(ctx context.Context, incidentID string, limit int) ([]InvestigationRecord, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id, incident_id, cluster, namespace, resource_kind, resource_name, started_at, data FROM investigation_history WHERE incident_id = ? ORDER BY started_at DESC LIMIT ?`, incidentID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []InvestigationRecord
+	for rows.Next() {
+		var r InvestigationRecord
+		var startedAt, data string
+		if err := rows.Scan(&r.ID, &r.IncidentID, &r.Cluster, &r.Namespace, &r.ResourceKind, &r.ResourceName, &startedAt, &data); err != nil {
+			return nil, err
+		}
+		if r.StartedAt, err = time.Parse(time.RFC3339Nano, startedAt); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(data), &r.Investigation); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }
 
 func scanRemediationRecord(row rowScanner) (RemediationRecord, error) {

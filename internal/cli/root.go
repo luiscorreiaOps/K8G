@@ -233,6 +233,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 	root.AddCommand(modelsCommand(out))
 	root.AddCommand(storeCommand(out))
 	root.AddCommand(outboxCommand(out, &output))
+	root.AddCommand(investigationsCommand(out, &output))
 	root.AddCommand(queryCommand(out, &output))
 	root.AddCommand(rbacCommand(out, &output, collect))
 	run := func(cmd *cobra.Command, args []string) (err error) {
@@ -469,6 +470,16 @@ func New(out, errOut io.Writer) *cobra.Command {
 					}
 					for _, o := range others {
 						r.Investigation.ConcurrentIncidents = append(r.Investigation.ConcurrentIncidents, domain.ConcurrentIncident{IncidentID: o.ID, Resource: o.Incident.Resource, Severity: o.Severity, FirstSeen: o.FirstSeen, LastSeen: o.LastSeen})
+					}
+					// Appends this run to the incident's own investigation
+					// history rather than overwriting anything -- a later
+					// run against the same recurring fingerprint (e.g. the
+					// issue resurfaced after being marked resolved) must
+					// still find every PAST hypothesis/plan, not just its
+					// most recent one.
+					if err := store.SaveInvestigation(cmd.Context(), groups[0].ID, b.Cluster, b.Namespace, groups[0].Resource.Kind, groups[0].Resource.Name, now, result); err != nil {
+						store.Close()
+						return fail(1, "cannot persist investigation history: "+err.Error())
 					}
 				}
 				if err := store.Close(); err != nil {

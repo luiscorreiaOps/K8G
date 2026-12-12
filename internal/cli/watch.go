@@ -14,10 +14,12 @@ import (
 	collector "github.com/luiscorreiaOps/K8G/internal/collect/kubernetes"
 	"github.com/luiscorreiaOps/K8G/internal/config"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/graph"
 	"github.com/luiscorreiaOps/K8G/internal/guardian"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/monitor"
 	"github.com/luiscorreiaOps/K8G/internal/notify"
+	"github.com/luiscorreiaOps/K8G/internal/planner"
 	"github.com/luiscorreiaOps/K8G/internal/store"
 	"github.com/spf13/cobra"
 	"k8s.io/client-go/dynamic"
@@ -119,9 +121,13 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 	var triggerOnChange bool
 	var baselineFile string
 	var outboxDB string
+	var investigate bool
 	cmd := &cobra.Command{Use: "watch", Short: "Sample read-only snapshots within count and total time limits", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if count < 1 || count > 60 || interval < time.Second || interval > 5*time.Minute {
 			return fail(2, "samples must be 1..60 and interval must be 1s..5m")
+		}
+		if investigate && outboxDB == "" {
+			return fail(2, "--investigate requires --db (its own hypotheses/plans are persisted there, by incident ID)")
 		}
 		anomalyExceptions := map[string]string{}
 		for _, entry := range anomalyExcludeFlags {
@@ -197,11 +203,13 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 			defer outbox.Close()
 		}
 		saved := ""
+		var lastBundle domain.Bundle
 		collectAndSave := func(ctx context.Context) (domain.Bundle, error) {
 			b, err := collect(ctx)
 			if err != nil {
 				return b, err
 			}
+			lastBundle = b
 			if archive != nil {
 				saved, err = archive.Save(b)
 				if err != nil {
@@ -210,6 +218,18 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 			}
 			return b, nil
 		}
+		// investigatedIncidents bounds automatic --investigate runs to once
+		// per incident ID per watch PROCESS invocation, not once per
+		// sample: without it, a long-lived incident still present on every
+		// 5s-interval sample across a 60-sample run would be
+		// re-investigated 60 times for no new information, swamping
+		// investigation_history with duplicate rows. A genuinely new
+		// occurrence of the same fingerprint (after a process restart, or
+		// after it recurs following a resolved gap) is still investigated
+		// again, since this set is never persisted across restarts --
+		// exactly mirroring how the (unrelated) notify Dedup instances
+		// above are also scoped to this one process run.
+		investigatedIncidents := map[string]bool{}
 		var trigger chan struct{}
 		if triggerOnChange {
 			client, err := connect()
@@ -311,6 +331,40 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 					}
 				}
 			}
+			if outbox != nil && investigate {
+				for _, incident := range s.Report.Incidents {
+					if investigatedIncidents[incident.ID] {
+						continue
+					}
+					investigatedIncidents[incident.ID] = true
+					target := incident.Resource.Key()
+					related := graph.Related(s.Report.Topology, target)
+					scoped := s.Report
+					scoped.Findings = nil
+					for _, finding := range s.Report.Findings {
+						if related[finding.Resource.Key()] {
+							scoped.Findings = append(scoped.Findings, finding)
+						}
+					}
+					if len(scoped.Findings) == 0 {
+						continue
+					}
+					// RunBounded with maxSteps=1 and no advisor: this
+					// automatic per-incident pass stays a single
+					// deterministic, rule-based snapshot query, exactly as
+					// cheap as the watch loop's own sampling cadence
+					// demands -- never a model call, and never the
+					// --adaptive family's extra Topology probe.
+					result, err := planner.RunBounded(cmd.Context(), lastBundle, scoped, nil, 1)
+					if err != nil {
+						fmt.Fprintln(cmd.ErrOrStderr(), "Warning: automatic investigation failed:", err)
+						continue
+					}
+					if err := outbox.SaveInvestigation(cmd.Context(), incident.ID, s.Report.Cluster, s.Report.Namespace, incident.Resource.Kind, incident.Resource.Name, time.Now().UTC(), result); err != nil {
+						fmt.Fprintln(cmd.ErrOrStderr(), "Warning: cannot persist investigation history:", err)
+					}
+				}
+			}
 			if *requireComplete && s.Report.Status != "complete" {
 				return fail(3, "watch sample has partial coverage")
 			}
@@ -339,6 +393,7 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 	cmd.Flags().BoolVar(&triggerOnChange, "trigger-on-change", false, "Open a Kubernetes Watch per collected resource type and sample sooner than --interval when real cluster activity is observed (never sooner than --interval since the last sample); requires the watch RBAC verb in addition to get/list -- best-effort, falls back to plain interval polling if watch access is unavailable")
 	cmd.Flags().StringVar(&baselineFile, "baseline-file", "", "Optional path to load/persist anomaly baselines across process restarts (loaded before sample 1, rewritten after every sample); empty always starts cold, same as before this flag existed")
 	cmd.Flags().StringVar(&outboxDB, "db", "", "Optional SQLite file: route notifications through a durable outbox (persists pending/dead-lettered deliveries across restarts, resends a recurring incident once its prior delivery is terminal) instead of the in-memory, per-run dedup; see 'k8g outbox list/retry'")
+	cmd.Flags().BoolVar(&investigate, "investigate", false, "Automatically run one bounded, deterministic investigation (max-steps=1, no model call) per newly observed incident ID and persist its hypotheses to --db, preserving every past run's history; requires --db")
 	return cmd
 }
 

@@ -638,3 +638,63 @@ func TestConcurrentIncidentsFindsOverlappingWindowExcludesSelfAndOtherScopes(t *
 		t.Fatalf("expected no overlap for a window entirely in the past, got %+v", none)
 	}
 }
+
+func TestSaveInvestigationAppendsRatherThanOverwritesAndHistoryOrdersMostRecentFirst(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "incidents.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+
+	first := domain.Investigation{Hypotheses: []domain.Hypothesis{{ID: "h1", Explanation: "OOMKilled"}}, StopReason: "exhausted"}
+	if err := s.SaveInvestigation(ctx, "inc-1", "c1", "demo", "Deployment", "checkout", t0, first); err != nil {
+		t.Fatal(err)
+	}
+	second := domain.Investigation{Hypotheses: []domain.Hypothesis{{ID: "h2", Explanation: "CrashLoopBackOff"}}, StopReason: "confident"}
+	if err := s.SaveInvestigation(ctx, "inc-1", "c1", "demo", "Deployment", "checkout", t0.Add(time.Minute), second); err != nil {
+		t.Fatal(err)
+	}
+	// A different incident's own history must never leak into inc-1's.
+	if err := s.SaveInvestigation(ctx, "inc-2", "c1", "demo", "Deployment", "other", t0, domain.Investigation{StopReason: "exhausted"}); err != nil {
+		t.Fatal(err)
+	}
+
+	history, err := s.InvestigationHistory(ctx, "inc-1", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(history) != 2 {
+		t.Fatalf("expected both past runs preserved (append-only, never overwritten), got %d: %+v", len(history), history)
+	}
+	if history[0].StartedAt.Equal(history[1].StartedAt) || !history[0].StartedAt.After(history[1].StartedAt) {
+		t.Fatalf("expected most-recent-first ordering, got %+v", history)
+	}
+	if history[0].Investigation.StopReason != "confident" || history[1].Investigation.StopReason != "exhausted" {
+		t.Fatalf("unexpected investigation payloads in history: %+v", history)
+	}
+	if history[0].Investigation.Hypotheses[0].ID != "h2" {
+		t.Fatalf("expected hypotheses to round-trip through JSON, got %+v", history[0].Investigation.Hypotheses)
+	}
+	if history[0].ResourceKind != "Deployment" || history[0].ResourceName != "checkout" {
+		t.Fatalf("unexpected resource identity in history row: %+v", history[0])
+	}
+}
+
+func TestInvestigationHistoryEmptyForUnknownIncident(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "incidents.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	history, err := s.InvestigationHistory(context.Background(), "never-seen", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(history) != 0 {
+		t.Fatalf("expected no rows for an incident ID with no saved investigation, got %+v", history)
+	}
+}
