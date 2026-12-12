@@ -235,7 +235,83 @@ func queryCommand(out io.Writer, output *string) *cobra.Command {
 	dashboardsCmd.Flags().StringVar(&dashboardQuery, "query", "", "Dashboard title/tag search text; empty lists Grafana's own default ordering")
 	dashboardsCmd.Flags().IntVar(&dashboardLimit, "limit", 20, "Maximum dashboards to return (capped at 100)")
 	dashboardsCmd.Flags().StringArrayVar(&grafanaHeaderFlags, "header", nil, "Extra request header \"Key: Value\" (repeatable)")
-	grafanaCmd.AddCommand(alertRulesCmd, dashboardsCmd)
+	datasourcesCmd := &cobra.Command{Use: "datasources", Short: "List every datasource Grafana itself knows about (UID, name, type)", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		if grafanaURL == "" {
+			return fail(2, "query grafana requires --url")
+		}
+		client, err := grafana.New(grafanaURL, grafanaToken, 15*time.Second)
+		if err != nil {
+			return fail(2, err.Error())
+		}
+		if client.Headers, err = parseHeaders(grafanaHeaderFlags); err != nil {
+			return fail(2, err.Error())
+		}
+		datasources, err := client.ListDatasources(cmd.Context())
+		if err != nil {
+			return fail(1, "query failed: "+err.Error())
+		}
+		return renderQueryResult(out, output, datasources)
+	}}
+	datasourcesCmd.Flags().StringVar(&grafanaURL, "url", "", "Grafana base URL, e.g. http://grafana.monitoring.svc:3000")
+	datasourcesCmd.Flags().StringVar(&grafanaToken, "token", "", "Grafana service account token or API key")
+	datasourcesCmd.Flags().StringArrayVar(&grafanaHeaderFlags, "header", nil, "Extra request header \"Key: Value\" (repeatable)")
+	var dsUID, dsType, dsQuery string
+	var dsLimit int
+	queryDatasourceCmd := &cobra.Command{Use: "query-datasource", Short: "Run a query against one Grafana-managed datasource through Grafana's own datasource-proxy API, when the datasource is not otherwise directly reachable", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		if grafanaURL == "" || dsUID == "" || dsQuery == "" {
+			return fail(2, "query grafana query-datasource requires --url, --uid and --query")
+		}
+		gClient, err := grafana.New(grafanaURL, grafanaToken, 15*time.Second)
+		if err != nil {
+			return fail(2, err.Error())
+		}
+		extraHeaders, err := parseHeaders(grafanaHeaderFlags)
+		if err != nil {
+			return fail(2, err.Error())
+		}
+		proxyURL := gClient.ProxyURL(dsUID)
+		headers := map[string]string{}
+		for k, v := range extraHeaders {
+			headers[k] = v
+		}
+		if grafanaToken != "" {
+			headers["Authorization"] = "Bearer " + grafanaToken
+		}
+		switch dsType {
+		case "loki":
+			client, err := loki.New(proxyURL, 15*time.Second)
+			if err != nil {
+				return fail(2, err.Error())
+			}
+			client.Headers = headers
+			result, err := client.Query(cmd.Context(), dsQuery, dsLimit, time.Time{})
+			if err != nil {
+				return fail(1, "query failed: "+err.Error())
+			}
+			return renderQueryResult(out, output, result)
+		case "prometheus":
+			client, err := prometheus.New(proxyURL, 15*time.Second)
+			if err != nil {
+				return fail(2, err.Error())
+			}
+			client.Headers = headers
+			result, err := client.Query(cmd.Context(), dsQuery, time.Time{})
+			if err != nil {
+				return fail(1, "query failed: "+err.Error())
+			}
+			return renderQueryResult(out, output, result)
+		default:
+			return fail(2, "query grafana query-datasource requires --type loki or --type prometheus (see 'query grafana datasources' for each configured datasource's own type; no other type has a decoder in this project)")
+		}
+	}}
+	queryDatasourceCmd.Flags().StringVar(&grafanaURL, "url", "", "Grafana base URL, e.g. http://grafana.monitoring.svc:3000")
+	queryDatasourceCmd.Flags().StringVar(&grafanaToken, "token", "", "Grafana service account token or API key")
+	queryDatasourceCmd.Flags().StringVar(&dsUID, "uid", "", "Target datasource UID, from 'query grafana datasources'")
+	queryDatasourceCmd.Flags().StringVar(&dsType, "type", "", "Target datasource's own Grafana type: \"loki\" or \"prometheus\" (only these two have a decoder in this project)")
+	queryDatasourceCmd.Flags().StringVar(&dsQuery, "query", "", "LogQL or PromQL expression, matching --type")
+	queryDatasourceCmd.Flags().IntVar(&dsLimit, "limit", 100, "Maximum log entries/series to return (--type loki only)")
+	queryDatasourceCmd.Flags().StringArrayVar(&grafanaHeaderFlags, "header", nil, "Extra request header \"Key: Value\" (repeatable)")
+	grafanaCmd.AddCommand(alertRulesCmd, dashboardsCmd, datasourcesCmd, queryDatasourceCmd)
 	var tempoURL, traceQL, tempoStartStr, tempoEndStr, traceID string
 	var tempoLimit int
 	var tempoHeaderFlags []string

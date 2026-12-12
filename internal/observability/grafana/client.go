@@ -210,19 +210,78 @@ func (c *Client) SearchDashboards(ctx context.Context, query string, limit int) 
 	return out, nil
 }
 
+// joinPath joins baseURL and p (an absolute "/..." path) correctly
+// regardless of a trailing slash on baseURL -- shared by DashboardLink
+// and (*Client).ProxyURL so both build a URL the exact same way.
+func joinPath(baseURL, p string) string {
+	b := baseURL
+	for len(b) > 0 && b[len(b)-1] == '/' {
+		b = b[:len(b)-1]
+	}
+	if len(p) == 0 || p[0] != '/' {
+		p = "/" + p
+	}
+	return b + p
+}
+
 // DashboardLink builds a direct link to a dashboard from its own
 // /api/search result -- no additional request, just baseURL+hit.URL
 // joined correctly regardless of a trailing slash on either side. Grafana
 // itself already returns URL as an absolute path (e.g. "/d/<uid>/<slug>"),
 // so this is never a guess at Grafana's own URL scheme.
 func DashboardLink(baseURL string, hit DashboardHit) string {
-	b := baseURL
-	for len(b) > 0 && b[len(b)-1] == '/' {
-		b = b[:len(b)-1]
+	return joinPath(baseURL, hit.URL)
+}
+
+// Datasource is one Grafana-configured datasource, decoded from
+// /api/datasources -- enough to know what UID to pass ProxyURL and which
+// wire format (Type) it actually speaks, never a claim that the
+// datasource is reachable or correctly provisioned.
+type Datasource struct {
+	UID  string `json:"uid"`
+	Name string `json:"name"`
+	// Type is Grafana's own datasource plugin ID, e.g. "loki",
+	// "prometheus", "tempo" -- whatever the operator configured Grafana
+	// with, not something this project infers.
+	Type string `json:"type"`
+}
+
+// ListDatasources returns every datasource this token's role can see,
+// exactly as Grafana's own datasource list shows it. An empty result is
+// not evidence that nothing is configured -- the token's role may simply
+// lack permission to list datasources.
+func (c *Client) ListDatasources(ctx context.Context) ([]Datasource, error) {
+	body, err := c.get(ctx, "/api/datasources", nil)
+	if err != nil {
+		return nil, err
 	}
-	p := hit.URL
-	if len(p) == 0 || p[0] != '/' {
-		p = "/" + p
+	var raw []struct {
+		UID  string `json:"uid"`
+		Name string `json:"name"`
+		Type string `json:"type"`
 	}
-	return b + p
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil, fmt.Errorf("invalid grafana datasources response: %w", err)
+	}
+	out := make([]Datasource, 0, len(raw))
+	for _, d := range raw {
+		out = append(out, Datasource{UID: d.UID, Name: d.Name, Type: d.Type})
+	}
+	return out, nil
+}
+
+// ProxyURL builds the base URL of Grafana's own datasource-proxy API for
+// one datasource UID (/api/datasources/proxy/uid/<uid>): Grafana forwards
+// everything under this prefix byte-for-byte to the underlying
+// datasource's own native API, unmodified. This project never
+// reimplements a second decoder for a wire format it already has one
+// for -- passing this URL (plus this Client's own Authorization header)
+// as the base URL of internal/observability/loki.New or
+// internal/observability/prometheus.New reuses that exact, already-tested
+// decode logic to query a Grafana-managed Loki/Prometheus datasource
+// instead of talking to it directly. Any other Grafana datasource Type
+// (Elasticsearch, InfluxDB, CloudWatch, ...) has no such decoder in this
+// project and is deliberately never guessed at.
+func (c *Client) ProxyURL(uid string) string {
+	return joinPath(c.BaseURL, "/api/datasources/proxy/uid/"+uid)
 }

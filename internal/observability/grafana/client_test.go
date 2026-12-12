@@ -114,6 +114,62 @@ func TestDashboardLinkJoinsBaseURLAndPathCorrectly(t *testing.T) {
 	}
 }
 
+func TestListDatasourcesDecodesUIDNameAndType(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/datasources" {
+			t.Fatalf("unexpected path %s", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[
+			{"id":1,"uid":"loki-uid","name":"Loki","type":"loki"},
+			{"id":2,"uid":"prom-uid","name":"Prometheus","type":"prometheus"}
+		]`))
+	}))
+	defer srv.Close()
+	c, err := New(srv.URL, "sa-token", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ds, err := c.ListDatasources(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ds) != 2 || ds[0] != (Datasource{UID: "loki-uid", Name: "Loki", Type: "loki"}) || ds[1] != (Datasource{UID: "prom-uid", Name: "Prometheus", Type: "prometheus"}) {
+		t.Fatalf("unexpected datasources: %+v", ds)
+	}
+}
+
+func TestListDatasourcesPropagatesServerError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte("forbidden"))
+	}))
+	defer srv.Close()
+	c, err := New(srv.URL, "bad-token", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ListDatasources(context.Background()); err == nil {
+		t.Fatal("expected a non-200 response to surface as an error")
+	}
+}
+
+func TestProxyURLJoinsBaseURLAndUIDCorrectly(t *testing.T) {
+	cases := []struct{ base, want string }{
+		{"http://grafana.monitoring.svc:3000", "http://grafana.monitoring.svc:3000/api/datasources/proxy/uid/loki-uid"},
+		{"http://grafana.monitoring.svc:3000/", "http://grafana.monitoring.svc:3000/api/datasources/proxy/uid/loki-uid"},
+	}
+	for _, c := range cases {
+		client, err := New(c.base, "", time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := client.ProxyURL("loki-uid"); got != c.want {
+			t.Fatalf("base=%q: got %q, want %q", c.base, got, c.want)
+		}
+	}
+}
+
 func TestSearchDashboardsSendsCustomHeadersAndTokenTakesPrecedence(t *testing.T) {
 	var gotCustom, gotAuth string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
