@@ -1542,6 +1542,51 @@ func TestEventWarningStillCoversUncorrelatedReasons(t *testing.T) {
 	}
 }
 
+func TestPodDNSResolutionFailureCorrelatesToItsPod(t *testing.T) {
+	pod := plainPodEvidence("dns-caller")
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{
+		pod,
+		eventEvidenceCategory("Failed", "dns", pod.Observation.Ref),
+	}}
+	r := Analyze(b)
+	var found *domain.Finding
+	for i := range r.Findings {
+		if r.Findings[i].Analyzer == "pod.dns-resolution-failure" {
+			found = &r.Findings[i]
+		}
+	}
+	if found == nil {
+		t.Fatalf("expected pod.dns-resolution-failure for a non-image-pull DNS lookup failure event, got %+v", r.Findings)
+	}
+	if found.Severity != "warning" {
+		t.Fatalf("expected warning severity, got %q", found.Severity)
+	}
+}
+
+func TestPodDNSResolutionFailureNotDoubleFiredWithGenericEventWarning(t *testing.T) {
+	pod := plainPodEvidence("dns-caller-2")
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{
+		pod,
+		eventEvidenceCategory("FailedCreate", "dns", pod.Observation.Ref),
+	}}
+	r := Analyze(b)
+	var sawDNSFinding, sawEventWarning bool
+	for _, f := range r.Findings {
+		if f.Analyzer == "pod.dns-resolution-failure" {
+			sawDNSFinding = true
+		}
+		if f.Analyzer == "event.warning" {
+			sawEventWarning = true
+		}
+	}
+	if sawDNSFinding {
+		t.Fatalf("expected FailedCreate to stay in the generic event.warning bucket, not also fire pod.dns-resolution-failure, got %+v", r.Findings)
+	}
+	if !sawEventWarning {
+		t.Fatalf("expected the generic event.warning bucket to still cover FailedCreate, got %+v", r.Findings)
+	}
+}
+
 func TestCrashLoopMessageDistinguishesInitContainer(t *testing.T) {
 	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{
 		runningPodEvidence("web", []domain.Container{{Name: "setup", Waiting: "CrashLoopBackOff", Restarts: 5, IsInit: true}}),

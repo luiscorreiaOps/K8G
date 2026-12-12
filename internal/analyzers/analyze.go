@@ -208,6 +208,22 @@ func Analyze(b domain.Bundle) domain.Report {
 					default:
 						add("pod.unschedulable", "warning", "Scheduler could not place this Pod (FailedScheduling); category: "+ev.Observation.EventCategory+". Historical evidence may no longer describe current health.", "Inspect the FailedScheduling event's own message for the scheduler's exact reason (e.g. insufficient CPU/memory, volume topology) and correlate event time and target UID with current Pod status.", e, ev.ID)
 					}
+				default:
+					// EventCategory "dns" ("no such host" in the raw message)
+					// is a cross-cutting signal, not tied to one EventReason
+					// the way FailedMount/Unhealthy/FailedScheduling above
+					// are -- today it only ever surfaces as free text inside
+					// pod.image-pull's own explanation (see that case above),
+					// so any OTHER DNS failure (e.g. an application's own
+					// lookup failing, reported via a generic "Failed" event)
+					// produced no finding at all. FailedCreate/FailedBinding
+					// are excluded here even though they fall into this
+					// default case, since the generic event.warning bucket
+					// below already covers them regardless of category --
+					// this avoids ever double-firing on the same event.
+					if ev.Observation.EventCategory == "dns" && ev.Observation.EventReason != "FailedCreate" && ev.Observation.EventReason != "FailedBinding" {
+						add("pod.dns-resolution-failure", "warning", fmt.Sprintf("Kubelet reported a %s event for this Pod indicating a DNS lookup failure (no such host). Cause is unresolved.", ev.Observation.EventReason), "Verify this Pod's dnsPolicy/dnsConfig, CoreDNS's own health and reachability from this Pod's node, and that the hostname being resolved is correct.", e, ev.ID)
+					}
 				}
 			}
 			// A Pod in phase Failed (e.g. Evicted) is never cleaned up by
