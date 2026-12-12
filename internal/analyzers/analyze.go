@@ -108,6 +108,20 @@ func Analyze(b domain.Bundle) domain.Report {
 				}
 				add("pod.pending", "warning", reason, "Review scheduler events, resource requests, taints and PVC binding.", e)
 			}
+			// FailedMount (kubelet, mount stage) and FailedAttachVolume
+			// (attach-detach controller, attach stage) are two distinct
+			// CSI lifecycle stages reported against this Pod -- a more
+			// specific, actionable signal than the generic event.warning
+			// bucket below, and distinguished from each other since their
+			// likely causes and the component to inspect differ.
+			for _, ev := range events[o.Ref.Key()] {
+				switch ev.Observation.EventReason {
+				case "FailedMount":
+					add("volume.failed-mount", "warning", "Kubelet failed to mount a volume for this Pod (FailedMount). Cause is unresolved.", "Inspect the kubelet and CSI node plugin on this Pod's node, and whether the referenced volume/subPath actually exists.", e, ev.ID)
+				case "FailedAttachVolume":
+					add("volume.failed-attach", "warning", "The attach-detach controller failed to attach a volume for this Pod to its node (FailedAttachVolume). Cause is unresolved.", "Inspect the CSI controller plugin, the node's volume attachment limit, and whether the volume is already attached elsewhere (common with ReadWriteOnce).", e, ev.ID)
+				}
+			}
 			// A Pod in phase Failed (e.g. Evicted) is never cleaned up by
 			// Kubernetes itself -- one lingering a long time past its own
 			// creation is a real, separate signal from any analyzer above
@@ -153,6 +167,16 @@ func Analyze(b domain.Bundle) domain.Report {
 		case "PersistentVolumeClaim":
 			if o.Phase == "Pending" {
 				add("storage.pvc-pending", "warning", "PVC is Pending; binding/provisioning cause is unresolved.", "Inspect storage class, provisioner events and consumer scheduling.", e)
+			}
+			// ProvisioningFailed is the external-provisioner sidecar's own
+			// event, reported against the PVC it is trying to satisfy --
+			// a more specific, actionable signal than the generic
+			// storage.pvc-pending above (dynamic provisioning was actually
+			// attempted and rejected, not merely unbound).
+			for _, ev := range events[o.Ref.Key()] {
+				if ev.Observation.EventReason == "ProvisioningFailed" {
+					add("storage.provisioning-failed", "warning", "Dynamic provisioning for this PersistentVolumeClaim was attempted and failed (ProvisioningFailed). Cause is unresolved.", "Inspect the CSI external-provisioner Pod's own logs and this PVC's StorageClass parameters, reclaimPolicy and any provisioner-side quota.", e, ev.ID)
+				}
 			}
 			// A different, earlier/more-specific signal than
 			// storage.pvc-pending's own "cause is unresolved": the
@@ -567,7 +591,12 @@ func Analyze(b domain.Bundle) domain.Report {
 			}
 		case "Event":
 			switch o.EventReason {
-			case "FailedScheduling", "FailedMount", "FailedAttachVolume", "FailedCreate", "Unhealthy", "FailedBinding", "ProvisioningFailed":
+			// FailedMount, FailedAttachVolume and ProvisioningFailed get
+			// their own specific, resource-correlated findings above
+			// (volume.failed-mount/volume.failed-attach on the Pod,
+			// storage.provisioning-failed on the PVC); this generic
+			// bucket is for reasons that do not yet have one.
+			case "FailedScheduling", "FailedCreate", "Unhealthy", "FailedBinding":
 				add("event.warning", "warning", "Observed "+o.EventReason+" event; category: "+o.EventCategory+". Historical evidence may no longer describe current health.", "Correlate event time and target UID with current workload status.", e)
 			}
 		}

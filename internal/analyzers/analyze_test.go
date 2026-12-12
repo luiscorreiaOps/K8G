@@ -1383,3 +1383,83 @@ func TestClusterRoleBindingMatchingClusterRoleProducesNoFinding(t *testing.T) {
 		}
 	}
 }
+
+func plainPodEvidence(name string) domain.Evidence {
+	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "v1", Kind: "Pod", Namespace: "demo", Name: name, UID: "uid-" + name, ResourceVersion: "1"}
+	return evidence.New(domain.Observation{Ref: ref, Phase: "Pending"}, time.Now().UTC())
+}
+
+func eventEvidence(reason string, regarding domain.ResourceRef) domain.Evidence {
+	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "v1", Kind: "Event", Namespace: regarding.Namespace, Name: "evt-" + reason, UID: "uid-evt-" + reason, ResourceVersion: "1"}
+	return evidence.New(domain.Observation{Ref: ref, EventReason: reason, EventCategory: "unclassified", Regarding: &regarding}, time.Now().UTC())
+}
+
+func TestVolumeFailedMountAndAttachCorrelateToTheirPod(t *testing.T) {
+	pod := plainPodEvidence("writer")
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{
+		pod,
+		eventEvidence("FailedMount", pod.Observation.Ref),
+		eventEvidence("FailedAttachVolume", pod.Observation.Ref),
+	}}
+	r := Analyze(b)
+	rules := map[string]int{}
+	for _, f := range r.Findings {
+		rules[f.Analyzer]++
+		if f.Analyzer == "volume.failed-mount" || f.Analyzer == "volume.failed-attach" {
+			if f.Resource.Name != "writer" {
+				t.Fatalf("expected finding %s to be on the Pod, got resource %+v", f.Analyzer, f.Resource)
+			}
+		}
+		if f.Analyzer == "event.warning" {
+			t.Fatalf("FailedMount/FailedAttachVolume must not also fall into the generic event.warning bucket, got %+v", f)
+		}
+	}
+	if rules["volume.failed-mount"] != 1 {
+		t.Errorf("volume.failed-mount count=%d", rules["volume.failed-mount"])
+	}
+	if rules["volume.failed-attach"] != 1 {
+		t.Errorf("volume.failed-attach count=%d", rules["volume.failed-attach"])
+	}
+}
+
+func TestStorageProvisioningFailedCorrelatesToThePVC(t *testing.T) {
+	pvc := pvcEvidence("data", "slow-class", "Pending")
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{
+		pvc,
+		eventEvidence("ProvisioningFailed", pvc.Observation.Ref),
+	}}
+	r := Analyze(b)
+	found := false
+	for _, f := range r.Findings {
+		if f.Analyzer == "storage.provisioning-failed" {
+			found = true
+			if f.Resource.Name != "data" {
+				t.Fatalf("expected storage.provisioning-failed to be on the PVC, got resource %+v", f.Resource)
+			}
+		}
+		if f.Analyzer == "event.warning" {
+			t.Fatalf("ProvisioningFailed must not also fall into the generic event.warning bucket, got %+v", f)
+		}
+	}
+	if !found {
+		t.Fatalf("expected storage.provisioning-failed, got %+v", r.Findings)
+	}
+}
+
+func TestEventWarningStillCoversUncorrelatedReasons(t *testing.T) {
+	pod := plainPodEvidence("scheduler-starved")
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{
+		pod,
+		eventEvidence("FailedScheduling", pod.Observation.Ref),
+	}}
+	r := Analyze(b)
+	found := false
+	for _, f := range r.Findings {
+		if f.Analyzer == "event.warning" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected event.warning for a reason with no dedicated analyzer, got %+v", r.Findings)
+	}
+}
