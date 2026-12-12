@@ -10,13 +10,11 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/k8sauth"
-	"github.com/luiscorreiaOps/K8G/internal/llm/local"
 	"github.com/luiscorreiaOps/K8G/internal/localapi"
 	"github.com/luiscorreiaOps/K8G/internal/observability/loki"
 	"github.com/luiscorreiaOps/K8G/internal/observability/prometheus"
 	"github.com/luiscorreiaOps/K8G/internal/observability/tempo"
 	"github.com/luiscorreiaOps/K8G/internal/oidc"
-	"github.com/luiscorreiaOps/K8G/internal/planner"
 	"github.com/spf13/cobra"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -35,22 +33,18 @@ func apiCommands(out, errOut io.Writer, cfg *config.Config, collect func(context
 		return err
 	}}
 	token.Flags().StringVar(&tokenPath, "file", "", "New token JSON file (0600), never overwritten")
-	var credential, address, modelEndpoint, model string
+	var credential, address string
 	var serviceAccountAuth bool
 	var oidcOpts oidcFlags
 	var lokiEndpoint, prometheusEndpoint, tempoEndpoint, incidentsDB string
 	var logLimit, traceLimit int
 	var maxPriorIncidentAge, concurrentIncidentWindow time.Duration
-	var modelCacheTTL, modelCircuitCooldown time.Duration
-	var modelMaxConsecutiveFailures, modelMaxConcurrent int
-	var modelAllowNonLoopback bool
-	var modelAllowedHosts []string
-	var modelTLSTrustFile string
+	mf := &modelFlags{}
 	serve := &cobra.Command{Use: "serve", Short: "Serve authenticated read-only diagnostics on loopback; execution is unavailable", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if credential == "" {
 			return fail(2, "serve requires explicit --token-file")
 		}
-		if (modelEndpoint == "") != (model == "") {
+		if (mf.endpoint == "") != (mf.model == "") {
 			return fail(2, "serve requires both --model-endpoint and --model, or neither")
 		}
 		token, err := localapi.LoadToken(credential)
@@ -59,15 +53,17 @@ func apiCommands(out, errOut io.Writer, cfg *config.Config, collect func(context
 		}
 		timeout, _ := time.ParseDuration(cfg.Timeout)
 		opts := localapi.Options{Token: token, Timeout: timeout, Version: Version, Collect: collect, LogLimit: logLimit, TraceLimit: traceLimit, MaxPriorIncidentAge: maxPriorIncidentAge, ConcurrentIncidentWindow: concurrentIncidentWindow}
-		if modelEndpoint != "" {
-			// A --serve process stays up for its own entire lifetime,
-			// unlike one `k8g investigate` invocation -- Guarded's
-			// cache/circuit-breaker/concurrency-limit state is genuinely
-			// shared across every POST /v1/investigate request this
-			// process ever answers, not just within one call.
-			var advisor planner.Advisor = local.NewGuarded(local.Advisor{Endpoint: modelEndpoint, Model: model, Timeout: 15 * time.Second, AllowNonLoopback: modelAllowNonLoopback, AllowedHosts: modelAllowedHosts, TLSTrustFile: modelTLSTrustFile}, model, modelCacheTTL, modelMaxConsecutiveFailures, modelCircuitCooldown, modelMaxConcurrent)
-			opts.Advisor = advisor
+		// A --serve process stays up for its own entire lifetime, unlike
+		// one `k8g investigate` invocation -- each profile's own Guarded
+		// cache/circuit-breaker/concurrency-limit state (and, with more
+		// than one profile, the Router's latency tracking) is genuinely
+		// shared across every POST /v1/investigate request this process
+		// ever answers, not just within one call.
+		advisor, err := mf.build()
+		if err != nil {
+			return fail(2, err.Error())
 		}
+		opts.Advisor = advisor
 		if lokiEndpoint != "" {
 			client, err := loki.New(lokiEndpoint, 15*time.Second)
 			if err != nil {
@@ -135,15 +131,7 @@ func apiCommands(out, errOut io.Writer, cfg *config.Config, collect func(context
 	serve.Flags().StringVar(&credential, "token-file", "", "Private API token file")
 	serve.Flags().StringVar(&address, "listen", "127.0.0.1:8099", "Literal loopback IP and port")
 	serve.Flags().BoolVar(&serviceAccountAuth, "serviceaccount-auth", false, "Also accept any bearer token that is both a real, currently-valid Kubernetes identity (TokenReview) AND independently authorized to read Pods in this process's own namespace (SubjectAccessReview) -- e.g. a caller's own projected ServiceAccount token, instead of only this process's static --token-file secret. Requires this process's own ServiceAccount be granted create on tokenreviews.authentication.k8s.io and subjectaccessreviews.authorization.k8s.io (cluster-scoped; opt-in, not granted by default)")
-	serve.Flags().StringVar(&modelEndpoint, "model-endpoint", "", "Explicit loopback model origin, e.g. http://127.0.0.1:8088 -- an operator-time setting (never caller-supplied per request); enables the local A/B advisor for POST /v1/investigate, same fallback behavior as 'k8g investigate --llm choice'")
-	serve.Flags().StringVar(&model, "model", "", "Model identifier served by --model-endpoint")
-	serve.Flags().DurationVar(&modelCacheTTL, "model-cache-ttl", 0, "Cache the advisor's A/B/ABSTAIN answer for this long per (model, exact prompt text), shared across every request this process answers; 0 disables caching")
-	serve.Flags().IntVar(&modelMaxConsecutiveFailures, "model-max-consecutive-failures", 0, "Open a circuit breaker (stop calling the endpoint) after this many consecutive advisor failures; 0 disables the breaker")
-	serve.Flags().DurationVar(&modelCircuitCooldown, "model-circuit-cooldown", 30*time.Second, "How long the circuit breaker stays open before allowing another real call through")
-	serve.Flags().IntVar(&modelMaxConcurrent, "model-max-concurrent", 0, "Reject (not queue) an advisor call past this many concurrent in-flight calls across all requests this process is answering; 0 leaves concurrency unbounded")
-	serve.Flags().BoolVar(&modelAllowNonLoopback, "model-allow-nonloopback", false, "Allow --model-endpoint to be an on-premises HTTPS origin instead of a literal loopback one -- requires --model-allowed-host naming it explicitly")
-	serve.Flags().StringArrayVar(&modelAllowedHosts, "model-allowed-host", nil, "Repeatable: an exact host:port --model-endpoint is permitted to be when --model-allow-nonloopback is set; no wildcards")
-	serve.Flags().StringVar(&modelTLSTrustFile, "model-tls-trust-file", "", "Optional CA/certificate (PEM) to trust for --model-endpoint instead of the OS trust store; requires --model-allow-nonloopback")
+	mf.register(serve, "Explicit loopback model origin, e.g. http://127.0.0.1:8088 -- an operator-time setting (never caller-supplied per request); enables the local advisor for POST /v1/investigate, same fallback behavior as 'k8g investigate --llm choice'", "Model identifier served by --model-endpoint")
 	serve.Flags().StringVar(&lokiEndpoint, "loki-endpoint", "", "Loki base URL -- an operator-time setting (never caller-supplied per request); enables the real concurrent logs probe for POST /v1/investigate's {\"adaptive\":true} mode, same as 'k8g investigate --adaptive --loki-endpoint'")
 	serve.Flags().IntVar(&logLimit, "log-limit", 50, "Maximum log lines to request from --loki-endpoint")
 	serve.Flags().StringVar(&prometheusEndpoint, "prometheus-endpoint", "", "Prometheus base URL -- an operator-time setting (never caller-supplied per request); enables the real concurrent metrics probe for POST /v1/investigate's {\"adaptive\":true} mode, same as 'k8g investigate --adaptive --prometheus-endpoint'")

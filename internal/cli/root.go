@@ -18,7 +18,6 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/graph"
 	"github.com/luiscorreiaOps/K8G/internal/incidents"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
-	"github.com/luiscorreiaOps/K8G/internal/llm/local"
 	"github.com/luiscorreiaOps/K8G/internal/metricsprobe"
 	"github.com/luiscorreiaOps/K8G/internal/observability/loki"
 	"github.com/luiscorreiaOps/K8G/internal/observability/prometheus"
@@ -68,7 +67,7 @@ func Execute(ctx context.Context, args []string, out, errOut io.Writer) int {
 
 func New(out, errOut io.Writer) *cobra.Command {
 	cfg := config.Default()
-	var path, kubeconfig, output, file, export, failOn, modelEndpoint, model, otelEndpoint, prometheusEndpoint string
+	var path, kubeconfig, output, file, export, failOn, otelEndpoint, prometheusEndpoint string
 	var decryptKeyFile, decryptExpectCluster string
 	var all, allowExec, requireComplete, inCluster, certManager, policyReports, trivyReports, gatewayAPI, vpa, adaptive bool
 	var maxSteps int
@@ -78,11 +77,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 	var priorIncidentMaxAge, concurrentIncidentWindow time.Duration
 	var lokiEndpoint, tempoEndpoint string
 	var logLimit, traceLimit int
-	var modelCacheTTL, modelCircuitCooldown time.Duration
-	var modelMaxConsecutiveFailures, modelMaxConcurrent int
-	var modelAllowNonLoopback bool
-	var modelAllowedHosts []string
-	var modelTLSTrustFile string
+	mf := &modelFlags{}
 	root := &cobra.Command{Use: "k8g", Short: "Evidence-driven Kubernetes diagnostics and explicit controlled lab remediation", SilenceUsage: true, SilenceErrors: true}
 	root.SetOut(out)
 	root.SetErr(errOut)
@@ -152,7 +147,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 		if refreshTarget && file != "" {
 			return fail(2, "refresh-target cannot be used with an offline bundle")
 		}
-		if cfg.LLM == "choice" && (modelEndpoint == "" || model == "") {
+		if cfg.LLM == "choice" && (mf.endpoint == "" || mf.model == "") {
 			return fail(2, "choice requires explicit --model-endpoint and --model")
 		}
 		if output != "table" && output != "json" && output != "yaml" {
@@ -375,7 +370,11 @@ func New(out, errOut io.Writer) *cobra.Command {
 		if cmd.Name() == "investigate" {
 			var advisor planner.Advisor
 			if cfg.LLM == "choice" {
-				advisor = local.NewGuarded(local.Advisor{Endpoint: modelEndpoint, Model: model, Timeout: 15 * time.Second, AllowNonLoopback: modelAllowNonLoopback, AllowedHosts: modelAllowedHosts, TLSTrustFile: modelTLSTrustFile}, model, modelCacheTTL, modelMaxConsecutiveFailures, modelCircuitCooldown, modelMaxConcurrent)
+				built, berr := mf.build()
+				if berr != nil {
+					return fail(2, berr.Error())
+				}
+				advisor = built
 			}
 			investigateCtx, investigateSpan := telemetry.Tracer().Start(cmd.Context(), "k8g.investigate", trace.WithAttributes(telemetry.Int("maxSteps", maxSteps), telemetry.Bool("advisor", advisor != nil), telemetry.Bool("adaptive", adaptive)))
 			var result planner.Result
@@ -531,8 +530,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 			cmd.Flags().StringVar(&file, "file", "", "Offline evidence bundle instead of API collection")
 			cmd.Flags().StringVar(&decryptKeyFile, "decrypt-key-file", "", "Evidence Vault AES-256 key file -- required when --file is an encrypted *.json.enc bundle")
 			cmd.Flags().StringVar(&decryptExpectCluster, "expect-cluster", "", "Reject a decrypted --file bundle whose own Cluster does not match this -- catches a key or file pointed at the wrong cluster's evidence; empty replays without this extra scope check")
-			cmd.Flags().StringVar(&modelEndpoint, "model-endpoint", "", "Explicit loopback model origin, e.g. http://127.0.0.1:8088")
-			cmd.Flags().StringVar(&model, "model", "", "Model identifier served by the local endpoint")
+			mf.register(cmd, "Explicit loopback model origin, e.g. http://127.0.0.1:8088", "Model identifier served by the local endpoint")
 			cmd.Flags().BoolVar(&adaptive, "adaptive", false, "Re-rank hypotheses by confidence after each step and stop before spending the full --max-steps budget once the leading one is confident enough")
 			cmd.Flags().StringVar(&incidentsDB, "db", "", "Optional SQLite file: look up prior knowledge of a past Incident with this exact same fingerprint (same root resource UID); see 'incidents list'/'incidents show'")
 			cmd.Flags().DurationVar(&priorIncidentMaxAge, "max-prior-incident-age", 24*time.Hour, "A looked-up prior Incident older than this is still reported but marked stale")
@@ -541,13 +539,6 @@ func New(out, errOut io.Writer) *cobra.Command {
 			cmd.Flags().IntVar(&logLimit, "log-limit", 50, "Maximum log lines to request from --loki-endpoint")
 			cmd.Flags().StringVar(&tempoEndpoint, "tempo-endpoint", "", "Tempo base URL (--adaptive only): run one real, concurrent recent-trace search for the target alongside the existing snapshot-probe investigation, sharing the same deadline")
 			cmd.Flags().IntVar(&traceLimit, "trace-limit", 20, "Maximum traces to request from --tempo-endpoint")
-			cmd.Flags().DurationVar(&modelCacheTTL, "model-cache-ttl", 0, "Cache the advisor's A/B/ABSTAIN answer for this long per (model, exact prompt text); 0 disables caching")
-			cmd.Flags().IntVar(&modelMaxConsecutiveFailures, "model-max-consecutive-failures", 0, "Open a circuit breaker (stop calling the endpoint) after this many consecutive advisor failures; 0 disables the breaker")
-			cmd.Flags().DurationVar(&modelCircuitCooldown, "model-circuit-cooldown", 30*time.Second, "How long the circuit breaker stays open before allowing another real call through")
-			cmd.Flags().IntVar(&modelMaxConcurrent, "model-max-concurrent", 0, "Reject (not queue) an advisor call past this many concurrent in-flight calls; 0 leaves concurrency unbounded")
-			cmd.Flags().BoolVar(&modelAllowNonLoopback, "model-allow-nonloopback", false, "Allow --model-endpoint to be an on-premises HTTPS origin instead of a literal loopback one -- requires --model-allowed-host naming it explicitly; an operator-time choice, never satisfied by any endpoint a caller supplies")
-			cmd.Flags().StringArrayVar(&modelAllowedHosts, "model-allowed-host", nil, "Repeatable: an exact host:port --model-endpoint is permitted to be when --model-allow-nonloopback is set; no wildcards")
-			cmd.Flags().StringVar(&modelTLSTrustFile, "model-tls-trust-file", "", "Optional CA/certificate (PEM) to trust for --model-endpoint instead of the OS trust store, e.g. for a private internal CA; requires --model-allow-nonloopback")
 		}
 		if name == "incidents" {
 			cmd.Short = "Group snapshot findings by workload ownership; optional offline bundle and persistent history"
