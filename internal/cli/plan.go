@@ -172,6 +172,40 @@ func planCommand(out io.Writer, output *string, collect func(context.Context) (d
 	bumpMemory.Flags().StringVar(&memExport, "export", "", "Write draft to a new private JSON file")
 	bumpMemory.Flags().StringVar(&memContainer, "container", "", "Container name whose memory limit to bump by 1.5x (up to a ceiling of 4Gi)")
 	bumpMemory.Flags().StringVar(&memIncidentID, "incident-id", "", "Optional incidentstore incident ID this plan is meant to help resolve (advisory bookkeeping only)")
+	var cpuFile, cpuExport, cpuContainer, cpuIncidentID string
+	bumpCPU := &cobra.Command{Use: "bump-cpu-request kind/name", Short: "Draft a bounded 1.5x CPU-request increase for human review (addresses CPU throttling/starvation)", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		kind, name, perr := parseKindName(args[0])
+		if perr != nil || cpuContainer == "" {
+			return fail(2, "use kind/name and explicit --container")
+		}
+		var b domain.Bundle
+		var err error
+		if cpuFile != "" {
+			b, err = evidence.Load(cpuFile)
+		} else {
+			b, err = collect(cmd.Context())
+		}
+		if err != nil {
+			return fail(1, "cannot obtain source evidence: "+err.Error())
+		}
+		p, err := actionplan.BuildBumpCPURequest(b, kind, name, cpuContainer, time.Now().UTC())
+		if err != nil {
+			return fail(3, "cannot draft plan: "+err.Error())
+		}
+		if cpuIncidentID != "" {
+			p = actionplan.WithIncidentID(p, cpuIncidentID)
+		}
+		if cpuExport != "" {
+			if err := actionplan.Save(cpuExport, p, time.Now().UTC()); err != nil {
+				return fail(1, "cannot export plan: "+err.Error())
+			}
+		}
+		return renderPlan(out, p, *output)
+	}}
+	bumpCPU.Flags().StringVar(&cpuFile, "file", "", "Fresh source evidence bundle; otherwise collect read-only")
+	bumpCPU.Flags().StringVar(&cpuExport, "export", "", "Write draft to a new private JSON file")
+	bumpCPU.Flags().StringVar(&cpuContainer, "container", "", "Container name whose CPU request to bump by 1.5x (up to a ceiling of 8 cores)")
+	bumpCPU.Flags().StringVar(&cpuIncidentID, "incident-id", "", "Optional incidentstore incident ID this plan is meant to help resolve (advisory bookkeeping only)")
 	var validateFile string
 	validate := &cobra.Command{Use: "validate", Short: "Validate draft integrity, constraints and expiry; does not approve", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if validateFile == "" {
@@ -184,7 +218,7 @@ func planCommand(out io.Writer, output *string, collect func(context.Context) (d
 		return renderPlan(out, p, *output)
 	}}
 	validate.Flags().StringVar(&validateFile, "file", "", "Draft plan JSON file")
-	cmd.AddCommand(scale, restart, fixProbe, bumpMemory, validate, gitopsPRCommand(out, output, collect))
+	cmd.AddCommand(scale, restart, fixProbe, bumpMemory, bumpCPU, validate, gitopsPRCommand(out, output, collect))
 	return cmd
 }
 
@@ -218,6 +252,8 @@ func renderPlan(out io.Writer, p actionplan.Plan, format string) error {
 		effect = fmt.Sprintf("Container %s liveness failureThreshold: %d -> %d", p.ContainerName, p.BeforeFailureThreshold, p.AfterFailureThreshold)
 	case "bump-memory-limit":
 		effect = fmt.Sprintf("Container %s memory limit: %s -> %s", p.ContainerName, p.BeforeMemoryLimit, p.AfterMemoryLimit)
+	case "bump-cpu-request":
+		effect = fmt.Sprintf("Container %s CPU request: %s -> %s", p.ContainerName, p.BeforeCPURequest, p.AfterCPURequest)
 	}
 	_, err := fmt.Fprintf(out, "Draft %s (%s)\nTarget: %s/%s/%s UID=%s resourceVersion=%s\n%s\nExpires: %s\nExecution: not-authorized | server dry-run: not-performed\nRequired checks: %v\n", p.ID, p.Operation, evidence.Safe(p.Target.Kind), evidence.Safe(p.Target.Namespace), evidence.Safe(p.Target.Name), evidence.Safe(p.Target.UID), evidence.Safe(p.Target.ResourceVersion), effect, p.ExpiresAt.Format(time.RFC3339), p.RequiredChecks)
 	return err

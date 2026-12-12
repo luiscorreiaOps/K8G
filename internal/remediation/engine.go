@@ -452,6 +452,33 @@ func checkMemoryBumpPrecondition(plan actionplan.Plan, containers []corev1.Conta
 	return nil
 }
 
+// checkCPUBumpPrecondition is checkMemoryBumpPrecondition's exact
+// counterpart for "bump-cpu-request": re-verifies, directly against the
+// LIVE container array this run is about to patch, that the container
+// still exists at this exact index, under this exact name, with a CPU
+// request still numerically equal (Cmp, not string equality -- "500m" and
+// "0.5" are the same quantity) to the baseline this plan was built
+// against. Kept panic-free for the exact same reason
+// checkMemoryBumpPrecondition is.
+func checkCPUBumpPrecondition(plan actionplan.Plan, containers []corev1.Container) error {
+	if plan.ContainerIndex < 0 || plan.ContainerIndex >= len(containers) {
+		return errors.New("container index no longer exists; replan required")
+	}
+	c := containers[plan.ContainerIndex]
+	if c.Name != plan.ContainerName {
+		return errors.New("container at this index no longer matches; replan required")
+	}
+	before, err := apiresource.ParseQuantity(plan.BeforeCPURequest)
+	if err != nil {
+		return errors.New("plan has no valid prior CPU request")
+	}
+	live, ok := c.Resources.Requests[corev1.ResourceCPU]
+	if !ok || live.Cmp(before) != 0 {
+		return errors.New("CPU request changed; replan required")
+	}
+	return nil
+}
+
 // withoutKey strips one key before comparing an object's own
 // metadata.annotations: both the Deployment controller
 // (deployment.kubernetes.io/revision, bumped on every spec.template change
@@ -724,6 +751,11 @@ func runDeployment(ctx context.Context, plan actionplan.Plan, policy Policy, app
 			return fail("precheck", err.Error())
 		}
 	}
+	if plan.Operation == "bump-cpu-request" {
+		if err := checkCPUBumpPrecondition(plan, before.Spec.Template.Spec.Containers); err != nil {
+			return fail("precheck", err.Error())
+		}
+	}
 	expected, err := expectedSpecHash(before.Spec.Template.Annotations, plan.RestartedAt, func() appsv1.DeploymentSpec {
 		e := *before.Spec.DeepCopy()
 		switch plan.Operation {
@@ -734,6 +766,8 @@ func runDeployment(ctx context.Context, plan actionplan.Plan, policy Policy, app
 			e.Template.Spec.Containers[plan.ContainerIndex].LivenessProbe.FailureThreshold = plan.AfterFailureThreshold
 		case "bump-memory-limit":
 			e.Template.Spec.Containers[plan.ContainerIndex].Resources.Limits[corev1.ResourceMemory] = apiresource.MustParse(plan.AfterMemoryLimit)
+		case "bump-cpu-request":
+			e.Template.Spec.Containers[plan.ContainerIndex].Resources.Requests[corev1.ResourceCPU] = apiresource.MustParse(plan.AfterCPURequest)
 		default:
 			e.Template.Annotations = map[string]string{}
 			for k, v := range before.Spec.Template.Annotations {
@@ -860,6 +894,11 @@ func runStatefulSet(ctx context.Context, plan actionplan.Plan, policy Policy, ap
 			return fail("precheck", err.Error())
 		}
 	}
+	if plan.Operation == "bump-cpu-request" {
+		if err := checkCPUBumpPrecondition(plan, before.Spec.Template.Spec.Containers); err != nil {
+			return fail("precheck", err.Error())
+		}
+	}
 	expected, err := expectedSpecHash(before.Spec.Template.Annotations, plan.RestartedAt, func() appsv1.StatefulSetSpec {
 		e := *before.Spec.DeepCopy()
 		switch plan.Operation {
@@ -870,6 +909,8 @@ func runStatefulSet(ctx context.Context, plan actionplan.Plan, policy Policy, ap
 			e.Template.Spec.Containers[plan.ContainerIndex].LivenessProbe.FailureThreshold = plan.AfterFailureThreshold
 		case "bump-memory-limit":
 			e.Template.Spec.Containers[plan.ContainerIndex].Resources.Limits[corev1.ResourceMemory] = apiresource.MustParse(plan.AfterMemoryLimit)
+		case "bump-cpu-request":
+			e.Template.Spec.Containers[plan.ContainerIndex].Resources.Requests[corev1.ResourceCPU] = apiresource.MustParse(plan.AfterCPURequest)
 		default:
 			e.Template.Annotations = map[string]string{}
 			for k, v := range before.Spec.Template.Annotations {
@@ -959,8 +1000,8 @@ func runStatefulSet(ctx context.Context, plan actionplan.Plan, policy Policy, ap
 }
 
 func runDaemonSet(ctx context.Context, plan actionplan.Plan, policy Policy, approval Approval, target Target, patch []byte, c Clients, reload func() (Policy, error), dryRunOnly bool, envReplicas int64, result *Result, fail failFunc, state *State) (Result, error) {
-	if plan.Operation != "restart" && plan.Operation != "fix-probe" && plan.Operation != "bump-memory-limit" {
-		return fail("precheck", "only restart, fix-probe or bump-memory-limit is supported for a DaemonSet")
+	if plan.Operation != "restart" && plan.Operation != "fix-probe" && plan.Operation != "bump-memory-limit" && plan.Operation != "bump-cpu-request" {
+		return fail("precheck", "only restart, fix-probe, bump-memory-limit or bump-cpu-request is supported for a DaemonSet")
 	}
 	before, getErr := c.Verifier.AppsV1().DaemonSets(policy.Namespace).Get(ctx, plan.Target.Name, metav1.GetOptions{})
 	if getErr != nil {
@@ -991,6 +1032,11 @@ func runDaemonSet(ctx context.Context, plan actionplan.Plan, policy Policy, appr
 			return fail("precheck", err.Error())
 		}
 	}
+	if plan.Operation == "bump-cpu-request" {
+		if err := checkCPUBumpPrecondition(plan, before.Spec.Template.Spec.Containers); err != nil {
+			return fail("precheck", err.Error())
+		}
+	}
 	expected, err := expectedSpecHash(before.Spec.Template.Annotations, plan.RestartedAt, func() appsv1.DaemonSetSpec {
 		e := *before.Spec.DeepCopy()
 		if plan.Operation == "fix-probe" {
@@ -999,6 +1045,10 @@ func runDaemonSet(ctx context.Context, plan actionplan.Plan, policy Policy, appr
 		}
 		if plan.Operation == "bump-memory-limit" {
 			e.Template.Spec.Containers[plan.ContainerIndex].Resources.Limits[corev1.ResourceMemory] = apiresource.MustParse(plan.AfterMemoryLimit)
+			return e
+		}
+		if plan.Operation == "bump-cpu-request" {
+			e.Template.Spec.Containers[plan.ContainerIndex].Resources.Requests[corev1.ResourceCPU] = apiresource.MustParse(plan.AfterCPURequest)
 			return e
 		}
 		e.Template.Annotations = map[string]string{}

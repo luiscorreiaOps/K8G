@@ -42,6 +42,19 @@ const memoryBumpNumerator = 3
 const memoryBumpDenominator = 2
 const maxMemoryLimitBytes = 4 << 30 // 4Gi
 
+// cpuRequestBumpNumerator/cpuRequestBumpDenominator/maxCPURequestMillis
+// bound "bump-cpu-request" the same way bump-memory-limit is bounded to a
+// fixed ratio with a ceiling: the ONLY change this operation ever proposes
+// is increasing one named container's own CPU *request* by this fixed
+// ratio (never decreasing it, never touching any limit or any other
+// resource field), and never past the ceiling. CPU quantities are
+// milli-scale (e.g. "100m"), unlike memory's byte-scale, so this
+// operation's arithmetic and ceiling are expressed in millicores via
+// MilliValue/NewMilliQuantity, never Value/NewQuantity.
+const cpuRequestBumpNumerator = 3
+const cpuRequestBumpDenominator = 2
+const maxCPURequestMillis = 8000 // 8 cores
+
 // scalableKinds/restartableKinds define which workload Kinds each operation
 // is even structurally meaningful for -- a DaemonSet has no spec.replicas
 // at all (one Pod per matching Node, not a replica count), so "scale-up"
@@ -89,6 +102,8 @@ type Plan struct {
 	AfterFailureThreshold  int32            `json:"afterFailureThreshold,omitempty"`
 	BeforeMemoryLimit      string           `json:"beforeMemoryLimit,omitempty"`
 	AfterMemoryLimit       string           `json:"afterMemoryLimit,omitempty"`
+	BeforeCPURequest       string           `json:"beforeCpuRequest,omitempty"`
+	AfterCPURequest        string           `json:"afterCpuRequest,omitempty"`
 	Patch                  []PatchOperation `json:"patch"`
 	Risk                   string           `json:"risk"`
 	DryRun                 string           `json:"dryRun"`
@@ -181,6 +196,22 @@ func probeFixPatch(ref domain.ResourceRef, containerIndex int, before, after int
 // independently right before dry-run.
 func memoryLimitPatch(ref domain.ResourceRef, containerIndex int, before, after string) []PatchOperation {
 	path := "/spec/template/spec/containers/" + strconv.Itoa(containerIndex) + "/resources/limits/memory"
+	return []PatchOperation{
+		{Op: "test", Path: "/metadata/uid", Value: rawValue(ref.UID)},
+		{Op: "test", Path: "/metadata/resourceVersion", Value: rawValue(ref.ResourceVersion)},
+		{Op: "test", Path: path, Value: rawValue(before)},
+		{Op: "replace", Path: path, Value: rawValue(after)},
+	}
+}
+
+// cpuRequestPatch targets the exact container array position the baseline
+// evidence itself resolved containerIndex from -- "test" re-verifies the
+// live object still has this CPU request at this position before
+// "replace" ever applies, the same defense memoryLimitPatch/the live
+// executor's checkWorkload also perform independently right before
+// dry-run.
+func cpuRequestPatch(ref domain.ResourceRef, containerIndex int, before, after string) []PatchOperation {
+	path := "/spec/template/spec/containers/" + strconv.Itoa(containerIndex) + "/resources/requests/cpu"
 	return []PatchOperation{
 		{Op: "test", Path: "/metadata/uid", Value: rawValue(ref.UID)},
 		{Op: "test", Path: "/metadata/resourceVersion", Value: rawValue(ref.ResourceVersion)},
@@ -430,11 +461,74 @@ func BuildBumpMemoryLimit(b domain.Bundle, kind, name, containerName string, now
 	return p, Validate(p, now)
 }
 
+// BuildBumpCPURequest drafts a bounded increase
+// (x cpuRequestBumpNumerator/cpuRequestBumpDenominator, never past
+// maxCPURequestMillis) of one named container's own CPU *request* --
+// mirrors BuildBumpMemoryLimit exactly, except CPU quantities are
+// milli-scale, so the ratio arithmetic and ceiling use
+// MilliValue/NewMilliQuantity rather than Value/NewQuantity. The
+// baseline's own Observation.Containers (collected from the live
+// spec.template.spec.containers, see
+// internal/collect/kubernetes.templateContainers) must already show a
+// CONFIGURED, parseable, positive CPU request for that exact container
+// name; there is nothing bounded to increase against an unset
+// (best-effort/burstable-without-a-floor) request, so that is rejected
+// rather than inventing one. This operation never touches any CPU or
+// memory *limit* -- CPU limit collection does not exist in this codebase
+// today, and that is out of scope here.
+func BuildBumpCPURequest(b domain.Bundle, kind, name, containerName string, now time.Time) (Plan, error) {
+	if !restartableKinds[kind] {
+		return Plan{}, errors.New("bump-cpu-request is not a valid operation for kind " + kind)
+	}
+	if err := validateSource(b, now); err != nil {
+		return Plan{}, err
+	}
+	e, err := findTarget(b, kind, name)
+	if err != nil {
+		return Plan{}, err
+	}
+	index := -1
+	var beforeRaw string
+	for i, c := range e.Observation.Containers {
+		if c.Name == containerName {
+			index, beforeRaw = i, c.CPURequest
+			break
+		}
+	}
+	if index < 0 {
+		return Plan{}, errors.New("container " + containerName + " was not observed in this target's own template")
+	}
+	before, err := apiresource.ParseQuantity(beforeRaw)
+	if err != nil || before.Sign() <= 0 {
+		return Plan{}, errors.New("container " + containerName + " has no CPU request configured; nothing to bump")
+	}
+	afterValue := before.MilliValue() * cpuRequestBumpNumerator / cpuRequestBumpDenominator
+	if afterValue <= before.MilliValue() {
+		return Plan{}, errors.New("CPU request is too small to bump by a meaningful amount")
+	}
+	if afterValue > maxCPURequestMillis {
+		return Plan{}, errors.New("CPU request is already at or above the safe ceiling")
+	}
+	after := apiresource.NewMilliQuantity(afterValue, apiresource.DecimalSI)
+	p := commonFields(e, b, now)
+	p.Operation = "bump-cpu-request"
+	p.ContainerName = containerName
+	p.ContainerIndex = index
+	p.BeforeCPURequest = before.String()
+	p.AfterCPURequest = after.String()
+	p.Patch = cpuRequestPatch(p.Target, index, p.BeforeCPURequest, p.AfterCPURequest)
+	if p.GitOpsManaged {
+		return Plan{}, errors.New("target is GitOps-managed (matches a known GitOps/Helm ownership label key); a direct imperative draft is denied -- update the Git source and let the owning controller reconcile instead (see 'k8g plan gitops-pr')")
+	}
+	p.ID = Digest(p)
+	return p, Validate(p, now)
+}
+
 func Validate(p Plan, now time.Time) error {
 	if p.SchemaVersion != domain.Version || p.PolicyVersion != Policy || p.ID != Digest(p) {
 		return errors.New("unsupported or altered plan")
 	}
-	if p.Operation != "scale-up" && p.Operation != "restart" && p.Operation != "fix-probe" && p.Operation != "bump-memory-limit" {
+	if p.Operation != "scale-up" && p.Operation != "restart" && p.Operation != "fix-probe" && p.Operation != "bump-memory-limit" && p.Operation != "bump-cpu-request" {
 		return errors.New("unsupported operation")
 	}
 	// Defense in depth: Build/BuildRestart already refuse to construct a
@@ -446,7 +540,7 @@ func Validate(p Plan, now time.Time) error {
 		return errors.New("GitOps-managed plans are denied, not just advisory")
 	}
 	r := p.Target
-	operationValidForKind := (p.Operation == "scale-up" && scalableKinds[r.Kind]) || ((p.Operation == "restart" || p.Operation == "fix-probe" || p.Operation == "bump-memory-limit") && restartableKinds[r.Kind])
+	operationValidForKind := (p.Operation == "scale-up" && scalableKinds[r.Kind]) || ((p.Operation == "restart" || p.Operation == "fix-probe" || p.Operation == "bump-memory-limit" || p.Operation == "bump-cpu-request") && restartableKinds[r.Kind])
 	if !operationValidForKind || r.APIVersion != "apps/v1" || r.Cluster == "" || r.UID == "" || r.ResourceVersion == "" || len(validation.IsDNS1123Label(r.Namespace)) != 0 || len(validation.IsDNS1123Subdomain(r.Name)) != 0 {
 		return errors.New("plan target lacks a valid identity, kind or version for this operation")
 	}
@@ -532,8 +626,8 @@ func Validate(p Plan, now time.Time) error {
 			return errors.New("patch differs from typed operation or preconditions")
 		}
 	case "bump-memory-limit":
-		if p.BeforeReplicas != 0 || p.AfterReplicas != 0 || p.RestartedAt != "" || p.BeforeFailureThreshold != 0 || p.AfterFailureThreshold != 0 {
-			return errors.New("bump-memory-limit plan must not carry a replica change, restart timestamp or probe change")
+		if p.BeforeReplicas != 0 || p.AfterReplicas != 0 || p.RestartedAt != "" || p.BeforeFailureThreshold != 0 || p.AfterFailureThreshold != 0 || p.BeforeCPURequest != "" || p.AfterCPURequest != "" {
+			return errors.New("bump-memory-limit plan must not carry a replica change, restart timestamp, probe change or CPU-request change")
 		}
 		if p.ContainerName == "" || p.ContainerIndex < 0 {
 			return errors.New("bump-memory-limit plan is missing its own container identity")
@@ -562,6 +656,39 @@ func Validate(p Plan, now time.Time) error {
 			return errors.New("baseline does not actually show this container with this memory limit")
 		}
 		if domain.Hash(p.Patch) != domain.Hash(memoryLimitPatch(r, p.ContainerIndex, p.BeforeMemoryLimit, p.AfterMemoryLimit)) {
+			return errors.New("patch differs from typed operation or preconditions")
+		}
+	case "bump-cpu-request":
+		if p.BeforeReplicas != 0 || p.AfterReplicas != 0 || p.RestartedAt != "" || p.BeforeFailureThreshold != 0 || p.AfterFailureThreshold != 0 || p.BeforeMemoryLimit != "" || p.AfterMemoryLimit != "" {
+			return errors.New("bump-cpu-request plan must not carry a replica change, restart timestamp, probe change or memory-limit change")
+		}
+		if p.ContainerName == "" || p.ContainerIndex < 0 {
+			return errors.New("bump-cpu-request plan is missing its own container identity")
+		}
+		before, err := apiresource.ParseQuantity(p.BeforeCPURequest)
+		if err != nil || before.Sign() <= 0 {
+			return errors.New("bump-cpu-request plan has no valid prior CPU request")
+		}
+		after, err := apiresource.ParseQuantity(p.AfterCPURequest)
+		if err != nil || after.Cmp(before) <= 0 || after.MilliValue() != before.MilliValue()*cpuRequestBumpNumerator/cpuRequestBumpDenominator {
+			return errors.New("draft permits only a bounded CPU-request increase at the fixed ratio")
+		}
+		if after.MilliValue() > maxCPURequestMillis {
+			return errors.New("CPU request exceeds the safe ceiling")
+		}
+		found := false
+		for _, c := range p.Baseline.Observation.Containers {
+			if c.Name == p.ContainerName {
+				if baseline, err := apiresource.ParseQuantity(c.CPURequest); err == nil && baseline.Cmp(before) == 0 {
+					found = true
+				}
+				break
+			}
+		}
+		if !found {
+			return errors.New("baseline does not actually show this container with this CPU request")
+		}
+		if domain.Hash(p.Patch) != domain.Hash(cpuRequestPatch(r, p.ContainerIndex, p.BeforeCPURequest, p.AfterCPURequest)) {
 			return errors.New("patch differs from typed operation or preconditions")
 		}
 	}
