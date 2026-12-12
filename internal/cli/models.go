@@ -39,17 +39,58 @@ func modelsCommand(out io.Writer) *cobra.Command {
 	var allowNonLoopback bool
 	var allowedHosts []string
 	var tlsTrustFile string
-	test := &cobra.Command{Use: "test", Short: "Send one real A/B choice request to --model-endpoint and report success/failure", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
-		if endpoint == "" || model == "" {
-			return fail(2, "models test requires --model-endpoint and --model")
+	var profiles []string
+	test := &cobra.Command{Use: "test", Short: "Send one real A/B choice request to --model-endpoint (or every --model-profile) and report success/failure", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		if endpoint == "" && model == "" && len(profiles) == 0 {
+			return fail(2, "models test requires --model-endpoint and --model, and/or --model-profile")
 		}
-		advisor := local.Advisor{Endpoint: endpoint, Model: model, Timeout: timeout, AllowNonLoopback: allowNonLoopback, AllowedHosts: allowedHosts, TLSTrustFile: tlsTrustFile}
-		choice, err := advisor.Choose(cmd.Context(), "Connectivity test: this is not a real investigation decision. Reply with either letter.", []string{"A", "B"})
-		if err != nil {
-			return fail(1, "model endpoint test failed: "+err.Error())
+		if (endpoint == "") != (model == "") {
+			return fail(2, "models test requires both --model-endpoint and --model, or neither")
 		}
-		_, err = fmt.Fprintf(out, "OK: endpoint responded with a valid choice (%s)\n", choice)
-		return err
+		guard := func(ep, mdl string) local.Advisor {
+			return local.Advisor{Endpoint: ep, Model: mdl, Timeout: timeout, AllowNonLoopback: allowNonLoopback, AllowedHosts: allowedHosts, TLSTrustFile: tlsTrustFile}
+		}
+		if len(profiles) == 0 {
+			// Preserve today's exact single-endpoint output -- no
+			// health-check table involved for the common case.
+			advisor := guard(endpoint, model)
+			choice, err := advisor.Choose(cmd.Context(), "Connectivity test: this is not a real investigation decision. Reply with either letter.", []string{"A", "B"})
+			if err != nil {
+				return fail(1, "model endpoint test failed: "+err.Error())
+			}
+			_, err = fmt.Fprintf(out, "OK: endpoint responded with a valid choice (%s)\n", choice)
+			return err
+		}
+		var router []local.Profile
+		if endpoint != "" {
+			router = append(router, local.Profile{Name: "primary", Chooser: guard(endpoint, model)})
+		}
+		for i, raw := range profiles {
+			p, err := parseProfile(raw, i+1)
+			if err != nil {
+				return fail(2, err.Error())
+			}
+			router = append(router, local.Profile{Name: p.name, Chooser: guard(p.endpoint, p.model)})
+		}
+		results := local.NewRouter(router, false).HealthCheck(cmd.Context())
+		w := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
+		fmt.Fprintln(w, "PROFILE\tSTATUS")
+		failed := false
+		for _, p := range router {
+			if err := results[p.Name]; err != nil {
+				fmt.Fprintf(w, "%s\tFAIL: %s\n", p.Name, err.Error())
+				failed = true
+			} else {
+				fmt.Fprintf(w, "%s\tOK\n", p.Name)
+			}
+		}
+		if err := w.Flush(); err != nil {
+			return err
+		}
+		if failed {
+			return fail(1, "one or more model profiles failed their health check")
+		}
+		return nil
 	}}
 	test.Flags().StringVar(&endpoint, "model-endpoint", "", "Explicit loopback model origin, e.g. http://127.0.0.1:8088 (same flag as 'k8g investigate')")
 	test.Flags().StringVar(&model, "model", "", "Model identifier served by the local endpoint")
@@ -57,6 +98,7 @@ func modelsCommand(out io.Writer) *cobra.Command {
 	test.Flags().BoolVar(&allowNonLoopback, "model-allow-nonloopback", false, "Allow --model-endpoint to be an on-premises HTTPS origin instead of a literal loopback one -- requires --model-allowed-host naming it explicitly")
 	test.Flags().StringArrayVar(&allowedHosts, "model-allowed-host", nil, "Repeatable: an exact host:port --model-endpoint is permitted to be when --model-allow-nonloopback is set; no wildcards")
 	test.Flags().StringVar(&tlsTrustFile, "model-tls-trust-file", "", "Optional CA/certificate (PEM) to trust for --model-endpoint instead of the OS trust store; requires --model-allow-nonloopback")
+	test.Flags().StringArrayVar(&profiles, "model-profile", nil, `Repeatable: also (or instead) health-check an additional profile, as "name=...,endpoint=...,model=..." (same syntax as 'k8g investigate --model-profile', tier/rate/ratewindow keys are accepted but irrelevant here). Any number of these turns the single OK line into a per-profile health-check table and exit code 1 if any profile fails`)
 	root.AddCommand(list, test)
 	return root
 }

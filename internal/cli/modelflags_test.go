@@ -8,27 +8,28 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/llm/local"
 )
 
 func TestParseProfileParsesEveryKnownKey(t *testing.T) {
-	name, endpoint, model, tier, err := parseProfile("name=big,endpoint=http://127.0.0.1:9,model=m,tier=2", 1)
+	p, err := parseProfile("name=big,endpoint=http://127.0.0.1:9,model=m,tier=2,rate=5,ratewindow=1m", 1)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if name != "big" || endpoint != "http://127.0.0.1:9" || model != "m" || tier != 2 {
-		t.Fatalf("got name=%q endpoint=%q model=%q tier=%d", name, endpoint, model, tier)
+	if p.name != "big" || p.endpoint != "http://127.0.0.1:9" || p.model != "m" || p.tier != 2 || p.rate != 5 || p.rateWindow != time.Minute {
+		t.Fatalf("got %+v", p)
 	}
 }
 
 func TestParseProfileDefaultsNameFromPosition(t *testing.T) {
-	name, _, _, _, err := parseProfile("endpoint=http://127.0.0.1:9,model=m", 3)
+	p, err := parseProfile("endpoint=http://127.0.0.1:9,model=m", 3)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if name != "profile-3" {
-		t.Fatalf("expected default name profile-3, got %q", name)
+	if p.name != "profile-3" {
+		t.Fatalf("expected default name profile-3, got %q", p.name)
 	}
 }
 
@@ -36,12 +37,14 @@ func TestParseProfileRejectsMalformedEntries(t *testing.T) {
 	cases := []string{
 		"endpoint=http://127.0.0.1:9,model=m,tier=notanumber",
 		"endpoint=http://127.0.0.1:9,model=m,bogus=x",
+		"endpoint=http://127.0.0.1:9,model=m,rate=notanumber",
+		"endpoint=http://127.0.0.1:9,model=m,ratewindow=notaduration",
 		"justastring",
 		"endpoint=http://127.0.0.1:9",
 		"model=m",
 	}
 	for _, raw := range cases {
-		if _, _, _, _, err := parseProfile(raw, 1); err == nil {
+		if _, err := parseProfile(raw, 1); err == nil {
 			t.Fatalf("expected an error for %q", raw)
 		}
 	}
@@ -80,6 +83,24 @@ func TestModelFlagsBuildReturnsAPlainGuardedForExactlyOneProfile(t *testing.T) {
 	}
 	if _, ok := adv.(*local.Guarded); !ok {
 		t.Fatalf("expected a *local.Guarded, got %T", adv)
+	}
+}
+
+func TestModelFlagsBuildAppliesTheGlobalRateLimitToThePrimaryProfileOnly(t *testing.T) {
+	m := &modelFlags{endpoint: "http://127.0.0.1:9", model: "m", rateLimit: 3, rateWindow: time.Minute, profiles: []string{"endpoint=http://127.0.0.1:10,model=big,tier=1"}}
+	adv, err := m.build()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	router, ok := adv.(*local.Router)
+	if !ok {
+		t.Fatalf("expected a *local.Router, got %T", adv)
+	}
+	if router.Profiles()[0].RateLimit != 3 || router.Profiles()[0].RateWindow != time.Minute {
+		t.Fatalf("expected the primary profile to carry the global rate limit, got %+v", router.Profiles()[0])
+	}
+	if router.Profiles()[1].RateLimit != 0 {
+		t.Fatalf("expected the additional profile to stay unlimited absent its own rate=..., got %+v", router.Profiles()[1])
 	}
 }
 

@@ -186,6 +186,79 @@ func TestRouterPrefersTheLowerObservedLatencyAmongTiedTiers(t *testing.T) {
 	}
 }
 
+// TestRouterSkipsAProfileOverItsOwnRateLimit reproduces FALTA.md's
+// remaining gap on "rate limiting dedicated to the router": a profile
+// with a configured RateLimit must stop receiving calls once that
+// limit is hit within the current window, falling back to the next
+// eligible profile exactly like an unavailable one.
+func TestRouterSkipsAProfileOverItsOwnRateLimit(t *testing.T) {
+	limited := &fakeChooser{value: "A"}
+	fallback := &fakeChooser{value: "B"}
+	r := NewRouter([]Profile{
+		{Name: "limited", Tier: 0, Chooser: limited, RateLimit: 1, RateWindow: time.Hour},
+		{Name: "fallback", Tier: 0, Chooser: fallback},
+	}, false)
+
+	choice, err := r.Choose(context.Background(), "p", []string{"A", "B"})
+	if err != nil || choice != "A" {
+		t.Fatalf("expected the first call to use the rate-limited profile, got %q %v", choice, err)
+	}
+	choice, err = r.Choose(context.Background(), "p", []string{"A", "B"})
+	if err != nil || choice != "B" {
+		t.Fatalf("expected the second call to skip the now-rate-limited profile, got %q %v", choice, err)
+	}
+	if limited.calls != 1 || fallback.calls != 1 {
+		t.Fatalf("expected exactly one call to each profile, got limited=%d fallback=%d", limited.calls, fallback.calls)
+	}
+}
+
+func TestRouterRateLimitResetsAfterItsWindowElapses(t *testing.T) {
+	limited := &fakeChooser{value: "A"}
+	r := NewRouter([]Profile{{Name: "limited", Tier: 0, Chooser: limited, RateLimit: 1, RateWindow: 10 * time.Millisecond}}, false)
+
+	if _, err := r.Choose(context.Background(), "p", []string{"A", "B"}); err != nil {
+		t.Fatalf("unexpected error on first call: %v", err)
+	}
+	if _, err := r.Choose(context.Background(), "p", []string{"A", "B"}); err == nil {
+		t.Fatal("expected the second call within the same window to be rejected (no other profile configured)")
+	}
+	time.Sleep(15 * time.Millisecond)
+	if _, err := r.Choose(context.Background(), "p", []string{"A", "B"}); err != nil {
+		t.Fatalf("expected the rate limit to have reset after its window elapsed, got %v", err)
+	}
+	if limited.calls != 2 {
+		t.Fatalf("expected exactly 2 real calls (the rejected one made no call), got %d", limited.calls)
+	}
+}
+
+func TestRouterHealthCheckReportsEveryProfileIndependentlyOfEligibility(t *testing.T) {
+	healthy := &fakeChooser{value: "A"}
+	broken := &fakeChooser{err: errors.New("endpoint unreachable")}
+	down := &unavailableChooser{fakeChooser{value: "A"}}
+	r := NewRouter([]Profile{
+		{Name: "healthy", Tier: 0, Chooser: healthy},
+		{Name: "broken", Tier: 1, Chooser: broken},
+		{Name: "down", Tier: 2, Chooser: down},
+	}, false)
+
+	results := r.HealthCheck(context.Background())
+	if len(results) != 3 {
+		t.Fatalf("expected a result for every configured profile, got %+v", results)
+	}
+	if results["healthy"] != nil {
+		t.Fatalf("expected the healthy profile to report no error, got %v", results["healthy"])
+	}
+	if results["broken"] == nil {
+		t.Fatal("expected the broken profile's error to be reported")
+	}
+	// "down" is unavailable (its breaker would make it ineligible for
+	// a real request), but HealthCheck still calls it directly to find
+	// out whether it has in fact recovered.
+	if results["down"] != nil {
+		t.Fatalf("expected the fake's Choose to still succeed when called directly, got %v", results["down"])
+	}
+}
+
 func TestNewRouterSortsProfilesByTierRegardlessOfConfigOrder(t *testing.T) {
 	r := NewRouter([]Profile{{Name: "big", Tier: 2}, {Name: "small", Tier: 0}, {Name: "mid", Tier: 1}}, false)
 	idxs := r.eligible(0)

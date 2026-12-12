@@ -51,3 +51,26 @@ func TestModelsTestFailsAgainstAnUnreachableEndpoint(t *testing.T) {
 		t.Fatalf("expected exit 1, got %d: %s", code, errOut.String())
 	}
 }
+
+func TestModelsTestWithProfilesReportsAPerProfileHealthTable(t *testing.T) {
+	healthy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []map[string]any{{"message": map[string]string{"content": "A"}}}})
+	}))
+	defer healthy.Close()
+
+	var out, errOut bytes.Buffer
+	code := Execute(context.Background(), []string{
+		"models", "test",
+		"--model-profile", "name=small,endpoint=" + healthy.URL + ",model=small-model",
+		"--model-profile", "name=big,endpoint=http://127.0.0.1:1,model=big-model",
+	}, &out, &errOut)
+	if code != 1 {
+		t.Fatalf("expected exit 1 (one of two profiles unreachable), got %d: out=%s err=%s", code, out.String(), errOut.String())
+	}
+	if !strings.Contains(out.String(), "small") || !strings.Contains(out.String(), "OK") {
+		t.Fatalf("expected the healthy profile to report OK, got %q", out.String())
+	}
+	if !strings.Contains(out.String(), "big") || !strings.Contains(out.String(), "FAIL") {
+		t.Fatalf("expected the unreachable profile to report FAIL, got %q", out.String())
+	}
+}
