@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -297,5 +298,121 @@ func TestServeStillRejectsUnparsableAddressEvenWhenAllowed(t *testing.T) {
 	h, _ := newTestHandler(t)
 	if err := Serve(context.Background(), "not-an-address", h, true, servetls.Config{}, nil); err == nil {
 		t.Fatal("expected an unparsable address to be rejected even with allowNonLoopback=true")
+	}
+}
+
+// countingCollect returns a Collect func that increments count on every
+// call and otherwise behaves like okCollect.
+func countingCollect(count *int32) func(context.Context) (domain.Bundle, error) {
+	return func(context.Context) (domain.Bundle, error) {
+		atomic.AddInt32(count, 1)
+		return domain.Bundle{}, nil
+	}
+}
+
+func authedGet(t *testing.T, client *http.Client, url, token string) *http.Response {
+	t.Helper()
+	req, _ := http.NewRequest(http.MethodGet, url, nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp
+}
+
+// TestServeHTTPServesFromCacheWithoutRecollecting proves a second scrape
+// within RefreshInterval is answered from the cache -- Collect is called
+// exactly once for two requests -- which is the actual gap this feature
+// closes: a scrape must never force a fresh cluster collection.
+func TestServeHTTPServesFromCacheWithoutRecollecting(t *testing.T) {
+	token := testToken()
+	var calls int32
+	h, err := New(Options{Token: token, Timeout: 5 * time.Second, RefreshInterval: time.Minute, Collect: countingCollect(&calls), Analyze: okAnalyze})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	for i := 0; i < 2; i++ {
+		if resp := authedGet(t, srv.Client(), srv.URL+"/metrics", token); resp.StatusCode != http.StatusOK {
+			t.Fatalf("request %d: got %d", i, resp.StatusCode)
+		}
+	}
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("expected exactly one Collect call across two requests within RefreshInterval, got %d", got)
+	}
+}
+
+// TestServeHTTPRefreshesStaleCacheInBackground proves a scrape after
+// RefreshInterval still gets an immediate (not blocked) response from the
+// old cache, and that a background refresh eventually brings a fresh
+// Collect call -- the cache self-heals without ever blocking a scraper on
+// cluster collection.
+func TestServeHTTPRefreshesStaleCacheInBackground(t *testing.T) {
+	token := testToken()
+	var calls int32
+	h, err := New(Options{Token: token, Timeout: 5 * time.Second, RefreshInterval: 100 * time.Millisecond, Collect: countingCollect(&calls), Analyze: okAnalyze})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	if resp := authedGet(t, srv.Client(), srv.URL+"/metrics", token); resp.StatusCode != http.StatusOK {
+		t.Fatalf("first request: got %d", resp.StatusCode)
+	}
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("expected exactly one Collect call for the first request, got %d", got)
+	}
+
+	time.Sleep(150 * time.Millisecond)
+	if resp := authedGet(t, srv.Client(), srv.URL+"/metrics", token); resp.StatusCode != http.StatusOK {
+		t.Fatalf("stale-cache request: got %d", resp.StatusCode)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for atomic.LoadInt32(&calls) < 2 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := atomic.LoadInt32(&calls); got != 2 {
+		t.Fatalf("expected the stale cache to trigger exactly one background refresh (2 total Collect calls), got %d", got)
+	}
+}
+
+// TestServeHTTPKeepsServingStaleCacheWhenRefreshFails proves a cache that
+// was warmed by a prior success keeps being served -- never regressing to
+// 503 -- even once Collect starts failing on every later background
+// refresh attempt.
+func TestServeHTTPKeepsServingStaleCacheWhenRefreshFails(t *testing.T) {
+	token := testToken()
+	var calls int32
+	var fail atomic.Bool
+	collect := func(context.Context) (domain.Bundle, error) {
+		atomic.AddInt32(&calls, 1)
+		if fail.Load() {
+			return domain.Bundle{}, errors.New("collection failed")
+		}
+		return domain.Bundle{}, nil
+	}
+	h, err := New(Options{Token: token, Timeout: 5 * time.Second, RefreshInterval: 100 * time.Millisecond, Collect: collect, Analyze: okAnalyze})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	if resp := authedGet(t, srv.Client(), srv.URL+"/metrics", token); resp.StatusCode != http.StatusOK {
+		t.Fatalf("first (warming) request: got %d", resp.StatusCode)
+	}
+	fail.Store(true)
+	time.Sleep(150 * time.Millisecond)
+
+	for i := 0; i < 3; i++ {
+		if resp := authedGet(t, srv.Client(), srv.URL+"/metrics", token); resp.StatusCode != http.StatusOK {
+			t.Fatalf("request %d after refresh started failing: expected the still-warm cache to keep serving 200, got %d", i, resp.StatusCode)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }

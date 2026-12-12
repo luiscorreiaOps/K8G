@@ -7,11 +7,20 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/servetls"
 )
+
+// defaultRefreshInterval is used whenever Options.RefreshInterval is left
+// at its zero value -- a sensible default close to a typical Prometheus
+// scrape_interval, so an operator who does not think about this knob at
+// all still gets a bounded, non-trivial cache lifetime rather than an
+// accidental synchronous collection on every single scrape.
+const defaultRefreshInterval = 15 * time.Second
 
 // Health performs one authenticated GET /metrics and requires a 200.
 // tlsTrustFile/tlsServerName are both empty by default (plain HTTP,
@@ -66,15 +75,103 @@ type Options struct {
 	// for the full rationale (typically internal/k8sauth.Verifier.Verify).
 	// Optional: nil preserves the exact prior static-token-only behavior.
 	TokenReviewer func(ctx context.Context, token string) (string, error)
+	// RefreshInterval bounds how old a cached render may get before a
+	// scrape request triggers a background refresh instead of serving the
+	// cache as-is. Zero defaults to defaultRefreshInterval. A scrape never
+	// blocks on cluster collection once the cache is warm: a stale cache is
+	// served immediately while a single background refresh (never more
+	// than one concurrently) brings it up to date for the next scrape.
+	RefreshInterval time.Duration
 }
 
-type Handler struct{ options Options }
+type Handler struct {
+	options         Options
+	refreshInterval time.Duration
+
+	// cacheMu guards cached/cachedAt. collectMu serializes the actual
+	// Collect+Analyze+Render work so concurrent requests arriving while
+	// the cache is cold or being refreshed coalesce into one collection
+	// instead of each starting their own.
+	cacheMu  sync.RWMutex
+	cached   []byte
+	cachedAt time.Time
+
+	collectMu  sync.Mutex
+	refreshing int32
+}
 
 func New(o Options) (*Handler, error) {
 	if len(o.Token) != 64 || o.Timeout < time.Second || o.Timeout > 10*time.Minute || o.Collect == nil || o.Analyze == nil {
 		return nil, errors.New("invalid metrics server configuration")
 	}
-	return &Handler{options: o}, nil
+	refreshInterval := o.RefreshInterval
+	if refreshInterval == 0 {
+		refreshInterval = defaultRefreshInterval
+	}
+	if refreshInterval < 100*time.Millisecond || refreshInterval > 10*time.Minute {
+		return nil, errors.New("invalid metrics server configuration")
+	}
+	return &Handler{options: o, refreshInterval: refreshInterval}, nil
+}
+
+// collectAndCache runs Collect+Analyze+Render and stores the result as the
+// new cache, unless another caller already refreshed it recently enough
+// (within refreshInterval) while this one was waiting on collectMu -- that
+// coalesces concurrent cold-start or simultaneously-triggered-refresh
+// requests into a single underlying collection. On a Collect error the
+// cache is left exactly as it was (a previously-successful cache keeps
+// serving stale data rather than being wiped by a transient failure).
+func (h *Handler) collectAndCache(ctx context.Context) ([]byte, error) {
+	h.collectMu.Lock()
+	defer h.collectMu.Unlock()
+	h.cacheMu.RLock()
+	cached, fresh := h.cached, h.cached != nil && time.Since(h.cachedAt) < h.refreshInterval
+	h.cacheMu.RUnlock()
+	if fresh {
+		return cached, nil
+	}
+	b, err := h.options.Collect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	body := []byte(Render(h.options.Analyze(b)))
+	h.cacheMu.Lock()
+	h.cached, h.cachedAt = body, time.Now()
+	h.cacheMu.Unlock()
+	return body, nil
+}
+
+// triggerBackgroundRefresh starts at most one background collectAndCache
+// at a time; a scrape that finds the cache already being refreshed just
+// serves the still-cached (stale) body and does not pile up another
+// goroutine behind collectMu.
+func (h *Handler) triggerBackgroundRefresh() {
+	if !atomic.CompareAndSwapInt32(&h.refreshing, 0, 1) {
+		return
+	}
+	go func() {
+		defer atomic.StoreInt32(&h.refreshing, 0)
+		ctx, cancel := context.WithTimeout(context.Background(), h.options.Timeout)
+		defer cancel()
+		_, _ = h.collectAndCache(ctx)
+	}()
+}
+
+// bodyForRequest serves the warm cache immediately (kicking off a
+// background refresh first if it is stale), or -- only when there is no
+// cache at all yet, i.e. the very first request this process ever
+// handles -- collects synchronously, since there is nothing else to serve.
+func (h *Handler) bodyForRequest(ctx context.Context) ([]byte, error) {
+	h.cacheMu.RLock()
+	cached, age := h.cached, time.Since(h.cachedAt)
+	h.cacheMu.RUnlock()
+	if cached == nil {
+		return h.collectAndCache(ctx)
+	}
+	if age >= h.refreshInterval {
+		h.triggerBackgroundRefresh()
+	}
+	return cached, nil
 }
 
 func (h *Handler) authenticate(r *http.Request) bool {
@@ -119,15 +216,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), h.options.Timeout)
 	defer cancel()
-	b, err := h.options.Collect(ctx)
+	body, err := h.bodyForRequest(ctx)
 	if err != nil {
 		http.Error(w, "collection failed", http.StatusServiceUnavailable)
 		return
 	}
-	report := h.options.Analyze(b)
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte(Render(report)))
+	_, _ = w.Write(body)
 }
 
 // Serve binds a literal loopback address by default, matching the local
@@ -139,9 +235,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // deliberate, explicit opt-out for operators who accept that trade-off
 // another way (their own NetworkPolicy, a trusted cluster network): it does
 // not relax authentication, rate limiting or any other check in this
-// package. One request is handled at a time by net/http's own
-// per-connection goroutine; a slow scrape only blocks concurrent scrapers of
-// this one process, not the cluster.
+// package. A scrape is served from Handler's own cached render once warm
+// (see bodyForRequest/collectAndCache): only the very first request this
+// process ever handles, or a request arriving while the cache is cold
+// after a prior collection failure, actually waits on a synchronous
+// cluster collection -- every other scrape gets an immediate response
+// while at most one background refresh keeps the cache current.
 // tlsConfig is the zero value by default (plain HTTP, unchanged); set it
 // to terminate TLS directly instead of relying on a mesh sidecar -- see
 // internal/servetls's package doc for how the two relate.

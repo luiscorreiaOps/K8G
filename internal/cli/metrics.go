@@ -41,6 +41,7 @@ func metricsCommands(out, errOut io.Writer, cfg *config.Config, collect func(con
 	var credential, address string
 	var allowNonLoopback, serviceAccountAuth bool
 	var tlsCertFile, tlsKeyFile, tlsClientCAFile string
+	var refreshInterval time.Duration
 	serve := &cobra.Command{Use: "metrics-serve", Short: "Serve authenticated Prometheus-format /metrics on loopback", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if credential == "" {
 			return fail(2, "metrics-serve requires explicit --token-file")
@@ -50,7 +51,7 @@ func metricsCommands(out, errOut io.Writer, cfg *config.Config, collect func(con
 			return fail(2, err.Error())
 		}
 		timeout, _ := time.ParseDuration(cfg.Timeout)
-		opts := metrics.Options{Token: tok, Timeout: timeout, Collect: collect, Analyze: analyzeWithIncidents}
+		opts := metrics.Options{Token: tok, Timeout: timeout, Collect: collect, Analyze: analyzeWithIncidents, RefreshInterval: refreshInterval}
 		if serviceAccountAuth {
 			restCfg, namespace, err := connectForAuth()
 			if err != nil {
@@ -83,6 +84,7 @@ func metricsCommands(out, errOut io.Writer, cfg *config.Config, collect func(con
 	serve.Flags().StringVar(&tlsCertFile, "tls-cert-file", "", "Terminate TLS directly with this certificate (PEM) instead of plain HTTP -- a third option alongside a mesh sidecar's own mTLS or accepting plaintext; requires --tls-key-file")
 	serve.Flags().StringVar(&tlsKeyFile, "tls-key-file", "", "Private key (PEM) for --tls-cert-file")
 	serve.Flags().StringVar(&tlsClientCAFile, "tls-client-ca-file", "", "Optional: require and verify a client certificate signed by this CA (mutual TLS, e.g. a Prometheus with a client cert) -- requires --tls-cert-file/--tls-key-file")
+	serve.Flags().DurationVar(&refreshInterval, "refresh-interval", 0, "How old a cached render may get before a scrape triggers a background refresh instead of collecting the cluster synchronously; 0 defaults to 15s. A scrape is never blocked on cluster collection once the cache is warm")
 	var healthToken, healthAddress, healthTLSTrustFile, healthTLSServerName string
 	health := &cobra.Command{Use: "metrics-health", Short: "Check the authenticated loopback metrics endpoint without printing credentials", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if healthToken == "" {
