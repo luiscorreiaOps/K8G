@@ -234,6 +234,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 	root.AddCommand(storeCommand(out))
 	root.AddCommand(outboxCommand(out, &output))
 	root.AddCommand(queryCommand(out, &output))
+	root.AddCommand(rbacCommand(out, &output, collect))
 	run := func(cmd *cobra.Command, args []string) (err error) {
 		if otelEndpoint != "" {
 			shutdown, initErr := telemetry.Init(cmd.Context(), otelEndpoint, Version)

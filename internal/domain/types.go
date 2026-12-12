@@ -308,6 +308,46 @@ type Observation struct {
 	// collected at all since this feature has no use for them.
 	RoleRefKind string `json:"roleRefKind,omitempty"`
 	RoleRefName string `json:"roleRefName,omitempty"`
+	// Rules is Role/ClusterRole-only: this exact object's own granted
+	// rules (rbacv1.PolicyRule), never resolved against any binding here.
+	// Verbs/apiGroups/resources are RBAC's own fixed vocabulary, not
+	// business data, so (unlike Labels/Selector) they are collected in
+	// plaintext -- the same treatment already given to RoleRefName above
+	// and to every other ResourceRef.Name in this struct. Used only by
+	// internal/rbacauth to compute one subject's effective permission
+	// from already-collected evidence; never to enforce or deny anything
+	// itself, and never a live SubjectAccessReview against the apiserver.
+	Rules []PolicyRule `json:"rules,omitempty"`
+	// Subjects is RoleBinding/ClusterRoleBinding-only: who this binding
+	// grants its RoleRefKind/RoleRefName to (rbacv1.Subject). See Rules.
+	Subjects []Subject `json:"subjects,omitempty"`
+	// ServiceAccountName is a Pod-only spec.serviceAccountName: the real
+	// identity this specific live Pod actually runs as, as distinct from
+	// a Deployment/StatefulSet/DaemonSet's own template (which could
+	// still differ before the next rollout). Used by internal/rbacauth
+	// to resolve "this Pod's own effective permission" without requiring
+	// the caller to already know or guess the subject name.
+	ServiceAccountName string `json:"serviceAccountName,omitempty"`
+}
+
+// PolicyRule is one Role/ClusterRole rule. See Observation.Rules.
+type PolicyRule struct {
+	APIGroups     []string `json:"apiGroups,omitempty"`
+	Resources     []string `json:"resources,omitempty"`
+	ResourceNames []string `json:"resourceNames,omitempty"`
+	Verbs         []string `json:"verbs,omitempty"`
+}
+
+// Subject is one RoleBinding/ClusterRoleBinding subject. See
+// Observation.Subjects. Namespace is empty for Kind "User"/"Group" (never
+// namespaced) and for a ServiceAccount subject that omits it, which
+// Kubernetes itself resolves to the binding's own namespace -- callers
+// matching against this field must apply that same default, never treat
+// an empty Namespace here as "matches no namespace".
+type Subject struct {
+	Kind      string `json:"kind"`
+	Name      string `json:"name"`
+	Namespace string `json:"namespace,omitempty"`
 }
 
 // PolicyResult is one PolicyReport result entry, scoped to the one target

@@ -23,6 +23,10 @@ func objects(m map[string]any, p ...string) []any {
 	return v
 }
 func asMap(v any) map[string]any { m, _ := v.(map[string]any); return m }
+func stringSlice(m map[string]any, p ...string) []string {
+	s, _, _ := unstructured.NestedStringSlice(m, p...)
+	return s
+}
 func hashedMap(m map[string]string) map[string]string {
 	out := map[string]string{}
 	for k, v := range m {
@@ -115,6 +119,7 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 	case "Pod":
 		o.Phase = str(m, "status", "phase")
 		o.Node = str(m, "spec", "nodeName")
+		o.ServiceAccountName = str(m, "spec", "serviceAccountName")
 		o.RiskySecurityContext = riskySecurityContext(m, "spec")
 		pvcNames := map[string]bool{}
 		for _, v := range objects(m, "spec", "volumes") {
@@ -236,6 +241,15 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 	case "RoleBinding", "ClusterRoleBinding":
 		o.RoleRefKind = str(m, "roleRef", "kind")
 		o.RoleRefName = str(m, "roleRef", "name")
+		for _, v := range objects(m, "subjects") {
+			s := asMap(v)
+			o.Subjects = append(o.Subjects, domain.Subject{Kind: str(s, "kind"), Name: str(s, "name"), Namespace: str(s, "namespace")})
+		}
+	case "Role", "ClusterRole":
+		for _, v := range objects(m, "rules") {
+			r := asMap(v)
+			o.Rules = append(o.Rules, domain.PolicyRule{APIGroups: stringSlice(r, "apiGroups"), Resources: stringSlice(r, "resources"), ResourceNames: stringSlice(r, "resourceNames"), Verbs: stringSlice(r, "verbs")})
+		}
 	case "EndpointSlice":
 		o.ServiceName = evidence.Safe(u.GetLabels()["kubernetes.io/service-name"])
 		for _, v := range objects(m, "endpoints") {

@@ -57,10 +57,32 @@ func TestNormalizeRoleBindingExtractsRoleRef(t *testing.T) {
 		"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "RoleBinding",
 		"metadata": map[string]any{"name": "rb", "namespace": "ns"},
 		"roleRef":  map[string]any{"kind": "Role", "name": "reader", "apiGroup": "rbac.authorization.k8s.io"},
+		"subjects": []any{map[string]any{"kind": "ServiceAccount", "name": "app", "namespace": "ns"}},
 	}}
 	o := Normalize(rb, "c1")
 	if o.RoleRefKind != "Role" || o.RoleRefName != "reader" {
 		t.Fatalf("expected RoleRefKind=Role RoleRefName=reader, got %q/%q", o.RoleRefKind, o.RoleRefName)
+	}
+	if len(o.Subjects) != 1 || o.Subjects[0] != (domain.Subject{Kind: "ServiceAccount", Name: "app", Namespace: "ns"}) {
+		t.Fatalf("expected one ServiceAccount subject app/ns, got %+v", o.Subjects)
+	}
+}
+
+func TestNormalizeRoleExtractsRules(t *testing.T) {
+	r := unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "Role",
+		"metadata": map[string]any{"name": "reader", "namespace": "ns"},
+		"rules": []any{map[string]any{
+			"apiGroups": []any{""}, "resources": []any{"pods"}, "verbs": []any{"get", "list"},
+		}},
+	}}
+	o := Normalize(r, "c1")
+	if len(o.Rules) != 1 {
+		t.Fatalf("expected one rule, got %+v", o.Rules)
+	}
+	rule := o.Rules[0]
+	if len(rule.APIGroups) != 1 || rule.APIGroups[0] != "" || len(rule.Resources) != 1 || rule.Resources[0] != "pods" || len(rule.Verbs) != 2 {
+		t.Fatalf("unexpected rule contents: %+v", rule)
 	}
 }
 
@@ -73,6 +95,13 @@ func TestNormalizeClusterRoleBindingExtractsRoleRef(t *testing.T) {
 	o := Normalize(crb, "c1")
 	if o.RoleRefKind != "ClusterRole" || o.RoleRefName != "view" {
 		t.Fatalf("expected RoleRefKind=ClusterRole RoleRefName=view, got %q/%q", o.RoleRefKind, o.RoleRefName)
+	}
+}
+
+func TestNormalizePodExtractsServiceAccountName(t *testing.T) {
+	o := Normalize(pod(map[string]any{"serviceAccountName": "app"}), "c1")
+	if o.ServiceAccountName != "app" {
+		t.Fatalf("expected ServiceAccountName=app, got %q", o.ServiceAccountName)
 	}
 }
 
