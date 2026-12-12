@@ -179,6 +179,57 @@ func TestTickDetectsRotationAndStartsOver(t *testing.T) {
 	}
 }
 
+func TestTickDetectsRotationByIdentityEvenWhenReplacementIsNotSmaller(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.log")
+	writeFile(t, path, rbacAuditLine("alice", "create", "admin", "t1")+"\n")
+	_, c, err := Tick(path, Checkpoint{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Dev == 0 && c.Ino == 0 {
+		t.Skip("file identity unavailable on this platform")
+	}
+	// Simulate a log rotator's rename+recreate: the ORIGINAL file is moved
+	// aside and a brand new file is put in its place at the same path,
+	// padded so it is NOT smaller than the checkpoint's offset -- the one
+	// case a size-only heuristic cannot tell apart from "more lines
+	// appended to the same file".
+	rotated := path + ".1"
+	if err := os.Rename(path, rotated); err != nil {
+		t.Fatal(err)
+	}
+	replacement := rbacAuditLine("carol", "create", "view", "t3") + "\n"
+	for int64(len(replacement)) < c.Offset {
+		replacement += rbacAuditLine("carol", "create", "view", "t3") + "\n"
+	}
+	writeFile(t, path, replacement)
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() < c.Offset {
+		t.Fatalf("test setup bug: replacement must be >= the old offset, got %d < %d", info.Size(), c.Offset)
+	}
+	signals, next, err := Tick(path, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(signals) == 0 {
+		t.Fatalf("expected the new file to be read fresh from byte 0 despite being >= the old offset in size, got no signals")
+	}
+	if next.Offset <= 0 || next.Offset > info.Size() {
+		t.Fatalf("expected the checkpoint to reflect a fresh read of the new file, got %+v (new file size %d)", next, info.Size())
+	}
+	if next.Dev != c.Dev {
+		// Same filesystem, so Dev should be unchanged; Ino must differ
+		// since it is a genuinely different file.
+		t.Fatalf("expected the same device, got old %d new %d", c.Dev, next.Dev)
+	}
+	if next.Ino == c.Ino {
+		t.Fatalf("expected a different inode after rename+recreate, got the same one: %d", next.Ino)
+	}
+}
+
 func TestCheckpointPathForIsDeterministicAndHidden(t *testing.T) {
 	got := CheckpointPathFor("/var/log/k8s/audit.log")
 	if filepath.Dir(got) != "/var/log/k8s" || filepath.Base(got)[0] != '.' {

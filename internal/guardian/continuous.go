@@ -30,6 +30,17 @@ type Checkpoint struct {
 	// partial line is never counted toward Offset, so it is naturally
 	// re-read complete on the next Tick rather than lost or duplicated.
 	Offset int64 `json:"offset"`
+	// Dev and Ino identify the actual file this Offset belongs to (see
+	// fileIdentity), so Tick can tell a rename/copytruncate replacement
+	// apart from the original file it started reading even when the
+	// replacement happens to already be >= Offset in size -- the one
+	// case the size-only heuristic alone cannot catch. Zero/zero means
+	// "unknown" (a checkpoint persisted before this field existed, or a
+	// platform fileIdentity has no implementation for): Tick then falls
+	// back to the size-only heuristic for that one Tick and starts
+	// recording real identity from then on.
+	Dev uint64 `json:"dev,omitempty"`
+	Ino uint64 `json:"ino,omitempty"`
 }
 
 // LoadCheckpoint is tolerant of a missing file (a fresh install's first
@@ -96,15 +107,14 @@ func lastNewline(raw []byte) int {
 // read already is (MaxAuditBytes per Tick, MaxAuditEvents), and returns
 // the Signals those lines produce plus the Checkpoint to persist next.
 //
-// Rotation is detected with the same simple, honest heuristic a
-// best-effort log tailer uses: if the file at path is now SMALLER than
-// checkpoint.Offset, it was truncated or replaced (log rotation,
-// "copytruncate" or a fresh file), so this Tick starts over from byte 0
-// of whatever is there now instead of either erroring out or trying to
-// seek past the end of a shorter file. This does not detect every
-// possible rotation strategy (e.g. a replaced file that happens to
-// already be >= the old offset in size before this process ever reads
-// it) -- a narrow, acknowledged limitation, not a silent one.
+// Rotation is detected two ways: if the file at path is now SMALLER than
+// checkpoint.Offset (truncated or replaced by a shorter file), or if its
+// (device, inode) identity no longer matches the checkpoint's recorded
+// one (renamed away and replaced -- "rename", "copytruncate", or a fresh
+// file -- even when the replacement happens to already be >= Offset in
+// size, the one case size alone cannot catch). Either way this Tick
+// starts over from byte 0 of whatever is at path now instead of either
+// erroring out or trying to seek past the end of a shorter file.
 func Tick(path string, checkpoint Checkpoint) ([]Signal, Checkpoint, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -115,8 +125,14 @@ func Tick(path string, checkpoint Checkpoint) ([]Signal, Checkpoint, error) {
 	if err != nil {
 		return nil, checkpoint, err
 	}
+	dev, ino, idOK := fileIdentity(info)
+	identityKnown := checkpoint.Dev != 0 || checkpoint.Ino != 0
+	rotated := info.Size() < checkpoint.Offset
+	if idOK && identityKnown && (dev != checkpoint.Dev || ino != checkpoint.Ino) {
+		rotated = true
+	}
 	offset := checkpoint.Offset
-	if info.Size() < offset {
+	if rotated {
 		offset = 0 // rotated/truncated: start over from the new file's beginning
 	}
 	if offset > 0 {
@@ -155,6 +171,11 @@ func Tick(path string, checkpoint Checkpoint) ([]Signal, Checkpoint, error) {
 		return nil, checkpoint, err
 	}
 	next := Checkpoint{Offset: offset + int64(completeThrough)}
+	if idOK {
+		next.Dev, next.Ino = dev, ino
+	} else {
+		next.Dev, next.Ino = checkpoint.Dev, checkpoint.Ino
+	}
 	return DetectFromAudit(events), next, nil
 }
 

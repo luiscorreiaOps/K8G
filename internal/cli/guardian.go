@@ -160,12 +160,16 @@ func guardianWatchAuditLogCommand(out io.Writer) *cobra.Command {
 			if err != nil {
 				return fail(1, "cannot tick audit log: "+err.Error())
 			}
-			if next != checkpoint {
-				if err := guardian.SaveCheckpoint(checkpointPath, next); err != nil {
-					return fail(1, "cannot persist checkpoint: "+err.Error())
-				}
-				checkpoint = next
-			}
+			// The checkpoint is only persisted AFTER every signal from this
+			// tick has at least been attempted for delivery below, never
+			// before: Tick's own semantics mean a checkpoint saved first
+			// and then a crash (before the signals it covers are even
+			// written out) permanently loses those signals -- the next
+			// restart's Tick call starts strictly after the already-
+			// advanced offset and never re-reads the bytes that produced
+			// them. Saving last instead makes a crash mid-tick re-emit
+			// (safe: deterministic signal IDs, and dedup below is a
+			// courtesy, not a correctness requirement) rather than lose.
 			now := time.Now().UTC()
 			for _, s := range signals {
 				if err := enc.Encode(s); err != nil {
@@ -189,6 +193,12 @@ func guardianWatchAuditLogCommand(out io.Writer) *cobra.Command {
 						teamsDedup.MarkFailed(s.ID)
 					}
 				}
+			}
+			if next != checkpoint {
+				if err := guardian.SaveCheckpoint(checkpointPath, next); err != nil {
+					return fail(1, "cannot persist checkpoint: "+err.Error())
+				}
+				checkpoint = next
 			}
 			if samples != 0 && tick == samples-1 {
 				break
