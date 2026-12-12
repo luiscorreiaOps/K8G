@@ -277,12 +277,20 @@ func Connect(executorFile, verifierFile, kubeContext string, scope TargetScope) 
 
 // ScopeForPlan builds the TargetScope a specific plan's own
 // preflight/execute connection must be guarded to.
-func ScopeForPlan(plan actionplan.Plan) (TargetScope, error) {
+// ScopeForPlan builds the TargetScope for the full dry-run/revalidate/apply
+// flow around one plan -- node must be the owning Policy's own Node
+// (policy.Node), never a caller-supplied literal, so the guard permits the
+// live Node GET that CheckEnvironment's revalidate step always performs
+// (see guard.RoundTrip and CheckEnvironment). Omitting it here is the exact
+// shape of a real bug found running the real lab-remediate flow end to end:
+// every "dedicated kind lab node not verified" failure during preflight/
+// execute traced back to this scope never carrying a Node at all.
+func ScopeForPlan(plan actionplan.Plan, node string) (TargetScope, error) {
 	patch, err := json.Marshal(plan.Patch)
 	if err != nil {
 		return TargetScope{}, err
 	}
-	return TargetScope{Namespace: plan.Target.Namespace, Kind: plan.Target.Kind, Name: plan.Target.Name, Patch: patch}, nil
+	return TargetScope{Namespace: plan.Target.Namespace, Kind: plan.Target.Kind, Name: plan.Target.Name, Patch: patch, Node: node}, nil
 }
 func (c Clients) VerifyIdentities(ctx context.Context, namespace string) error {
 	for _, item := range []struct {

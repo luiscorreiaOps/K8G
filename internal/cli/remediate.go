@@ -292,7 +292,7 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 					return fail(3, err.Error())
 				}
 			}
-			scope, err := remediation.ScopeForPlan(plan)
+			scope, err := remediation.ScopeForPlan(plan, policy.Node)
 			if err != nil {
 				return fail(3, err.Error())
 			}

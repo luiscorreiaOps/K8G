@@ -243,7 +243,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	scope, err := remediation.ScopeForPlan(plan)
+	scope, err := remediation.ScopeForPlan(plan, policy.Node)
 	if err != nil {
 		writeError(w, 400, err.Error())
 		return

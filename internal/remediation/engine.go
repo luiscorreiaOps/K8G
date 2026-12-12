@@ -134,7 +134,14 @@ func CheckEnvironment(ctx context.Context, c Clients, namespace string, afterRep
 	if err != nil || node.Labels["kubernetes.io/hostname"] != nodeName {
 		return errors.New("dedicated kind lab node not verified")
 	}
-	opts := metav1.ListOptions{}
+	// opts carries Limit: 1 for every one of these namespace-scoped
+	// precheck lists (PDB/LimitRange/ResourceQuota below, HPA already did)
+	// because the lab transport guard (client.go's guard.RoundTrip) only
+	// ever allows a GET against these four paths when the query is
+	// exactly "limit=1" -- any List call here that omits it is denied
+	// outright by the guard in the real lab-remediate flow, independent
+	// of RBAC.
+	opts := metav1.ListOptions{Limit: 1}
 	pdb, err := c.Verifier.PolicyV1().PodDisruptionBudgets(namespace).List(ctx, opts)
 	if err != nil || pdb.Continue != "" {
 		return errors.New("PDB coverage unavailable; laboratory policy denies")
