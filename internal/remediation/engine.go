@@ -13,8 +13,10 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	apiresource "k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 )
 
@@ -94,24 +96,36 @@ func SafeTemplate(spec corev1.PodTemplateSpec) error {
 
 // CheckEnvironment evaluates real policy health signals in namespace,
 // scoped to a plan whose requested effect is captured by afterReplicas
-// (0 for a non-scale operation, i.e. restart):
-//   - PodDisruptionBudgets, and HorizontalPodAutoscalers for a non-scale
-//     operation, are still denied outright (evaluating whether a specific
-//     PDB interaction is actually safe requires reasoning about pod
-//     selectors and live counts this project does not yet implement with
-//     full confidence -- staying conservative here is deliberate, not an
-//     oversight).
+// (0 for a non-scale operation, i.e. restart) and, when known, the exact
+// pod template (podLabels/containers, containers covering both init and
+// regular containers) this plan's patch produces:
 //   - A HorizontalPodAutoscaler present during a scale-up is evaluated
 //     for real: the requested replica count must fall within that HPA's
 //     own [min,max] bounds, not just "no HPA may exist at all."
-//   - LimitRange presence is still denied outright (this project does not
-//     yet compute a template's effective defaulted requests against an
-//     arbitrary LimitRange).
+//   - PodDisruptionBudget is evaluated for real when podLabels is known:
+//     scale-up never reduces availability so PDBs are never a blocker for
+//     it; for any other operation, only a PDB whose own selector actually
+//     matches this target's pods can block it, and only when that PDB
+//     currently allows zero further disruptions (see checkPDBSafety).
+//     When podLabels is nil (no live target data yet -- the generic,
+//     pre-target-read precheck call sites), any PDB presence is still
+//     denied outright: this is the one place that conservative fallback
+//     remains, and deliberately so, not an oversight.
+//   - LimitRange is evaluated for real when containers is known: every
+//     applicable namespace LimitRange item must be a Container-scoped
+//     cpu/memory min/max this project can check against explicit
+//     requests/limits on every container (see checkLimitRangeSafety);
+//     anything it cannot confidently evaluate (a Pod-scoped item, a
+//     limit/request ratio, a resource it doesn't model, or a container
+//     missing an explicit value a bound applies to) is denied outright
+//     rather than guessed at. When containers is nil, any LimitRange
+//     presence is denied outright, the same conservative fallback as PDB
+//     above.
 //   - ResourceQuota is evaluated for real: if one applies, a scale-up's
-//     additional projected requests (estimatedPodCPU/estimatedPodMemory,
-//     the target's own existing per-Pod requests) must fit within its
-//     remaining requests.cpu/requests.memory headroom.
-func CheckEnvironment(ctx context.Context, c Clients, namespace string, afterReplicas int64, estimatedPodCPU, estimatedPodMemory string) error {
+//     additional projected requests (this target's own existing per-Pod
+//     requests, summed from containers) must fit within its remaining
+//     requests.cpu/requests.memory headroom.
+func CheckEnvironment(ctx context.Context, c Clients, namespace string, afterReplicas int64, podLabels map[string]string, containers []corev1.Container) error {
 	ns, err := c.Verifier.CoreV1().Namespaces().Get(ctx, namespace, metav1.GetOptions{})
 	if err != nil || ns.Labels["k8g.io/action-lab"] != "true" || ns.Labels["pod-security.kubernetes.io/enforce"] != "restricted" {
 		return errors.New("dedicated action-lab namespace not verified")
@@ -120,12 +134,20 @@ func CheckEnvironment(ctx context.Context, c Clients, namespace string, afterRep
 	if err != nil || node.Labels["kubernetes.io/hostname"] != "k8g-lab-control-plane" {
 		return errors.New("dedicated kind lab node not verified")
 	}
-	opts := metav1.ListOptions{Limit: 1}
+	opts := metav1.ListOptions{}
 	pdb, err := c.Verifier.PolicyV1().PodDisruptionBudgets(namespace).List(ctx, opts)
-	if err != nil || len(pdb.Items) != 0 || pdb.Continue != "" {
-		return errors.New("PDB coverage unavailable or nonempty; laboratory policy denies")
+	if err != nil || pdb.Continue != "" {
+		return errors.New("PDB coverage unavailable; laboratory policy denies")
 	}
-	hpa, err := c.Verifier.AutoscalingV2().HorizontalPodAutoscalers(namespace).List(ctx, opts)
+	if len(pdb.Items) != 0 {
+		if podLabels == nil {
+			return errors.New("PDB coverage unavailable or nonempty; laboratory policy denies")
+		}
+		if err := checkPDBSafety(pdb.Items, podLabels, afterReplicas); err != nil {
+			return err
+		}
+	}
+	hpa, err := c.Verifier.AutoscalingV2().HorizontalPodAutoscalers(namespace).List(ctx, metav1.ListOptions{Limit: 1})
 	if err != nil || hpa.Continue != "" {
 		return errors.New("HPA coverage unavailable; laboratory policy denies")
 	}
@@ -140,8 +162,16 @@ func CheckEnvironment(ctx context.Context, c Clients, namespace string, afterRep
 		}
 	}
 	limits, err := c.Verifier.CoreV1().LimitRanges(namespace).List(ctx, opts)
-	if err != nil || len(limits.Items) != 0 || limits.Continue != "" {
-		return errors.New("LimitRange coverage unavailable or nonempty; laboratory policy denies")
+	if err != nil || limits.Continue != "" {
+		return errors.New("LimitRange coverage unavailable; laboratory policy denies")
+	}
+	if len(limits.Items) != 0 {
+		if containers == nil {
+			return errors.New("LimitRange coverage unavailable or nonempty; laboratory policy denies")
+		}
+		if err := checkLimitRangeSafety(limits.Items, containers); err != nil {
+			return err
+		}
 	}
 	quotas, err := c.Verifier.CoreV1().ResourceQuotas(namespace).List(ctx, opts)
 	if err != nil || quotas.Continue != "" {
@@ -151,6 +181,7 @@ func CheckEnvironment(ctx context.Context, c Clients, namespace string, afterRep
 		if afterReplicas <= 0 {
 			return errors.New("a ResourceQuota governs this namespace; laboratory policy denies non-scale operations alongside it")
 		}
+		estimatedPodCPU, estimatedPodMemory := podRequestsFootprint(containers)
 		if estimatedPodCPU == "" && estimatedPodMemory == "" {
 			return errors.New("ResourceQuota coverage present; laboratory policy denies without an estimated resource footprint")
 		}
@@ -159,6 +190,145 @@ func CheckEnvironment(ctx context.Context, c Clients, namespace string, afterRep
 		}
 	}
 	return nil
+}
+
+// checkPDBSafety denies an operation if a PodDisruptionBudget whose own
+// selector matches this target's pods currently allows zero further
+// disruptions. A scale-up never reduces availability, so it is never
+// denied here regardless of what PDBs exist; every other operation
+// (restart, fix-probe, bump-memory-limit, scale-down) replaces or removes
+// pods and so is denied when a matching PDB has no disruption slack left.
+// A PDB whose selector does not match this target's pods at all is
+// irrelevant and never considered. An unparsable or absent selector
+// matches nothing (labels.Nothing() semantics), the same as a genuinely
+// irrelevant PDB -- not treated as an error.
+func checkPDBSafety(pdbs []policyv1.PodDisruptionBudget, podLabels map[string]string, afterReplicas int64) error {
+	if afterReplicas > 0 {
+		return nil
+	}
+	set := labels.Set(podLabels)
+	for _, p := range pdbs {
+		sel, err := metav1.LabelSelectorAsSelector(p.Spec.Selector)
+		if err != nil {
+			return fmt.Errorf("PodDisruptionBudget %q has an unparsable selector; laboratory policy denies", p.Name)
+		}
+		if !sel.Matches(set) {
+			continue
+		}
+		if p.Status.DisruptionsAllowed <= 0 {
+			return fmt.Errorf("PodDisruptionBudget %q allows zero further disruptions for this target's pods", p.Name)
+		}
+	}
+	return nil
+}
+
+// checkLimitRangeSafety denies an operation unless every LimitRange item
+// in the namespace is one this project can confidently evaluate (a
+// Container-scoped cpu/memory min/max, nothing else) and every container
+// genuinely satisfies it. Pod-scoped items, limit/request-ratio bounds,
+// and any resource name other than cpu/memory are denied outright --
+// correctly evaluating those requires replicating apiserver admission
+// defaulting logic this project does not implement. containers is
+// expected to cover both init and regular containers -- a Container-
+// scoped LimitRange item applies to each of them individually.
+func checkLimitRangeSafety(limitRanges []corev1.LimitRange, containers []corev1.Container) error {
+	for _, lr := range limitRanges {
+		for _, item := range lr.Spec.Limits {
+			if item.Type != corev1.LimitTypeContainer {
+				return fmt.Errorf("LimitRange %q scopes a limit outside Container; laboratory policy denies", lr.Name)
+			}
+			if len(item.MaxLimitRequestRatio) != 0 {
+				return fmt.Errorf("LimitRange %q sets a limit/request ratio bound; laboratory policy denies", lr.Name)
+			}
+			for name := range item.Min {
+				if name != corev1.ResourceCPU && name != corev1.ResourceMemory {
+					return fmt.Errorf("LimitRange %q bounds %s, which laboratory policy does not evaluate", lr.Name, name)
+				}
+			}
+			for name := range item.Max {
+				if name != corev1.ResourceCPU && name != corev1.ResourceMemory {
+					return fmt.Errorf("LimitRange %q bounds %s, which laboratory policy does not evaluate", lr.Name, name)
+				}
+			}
+			for _, c := range containers {
+				if err := checkContainerAgainstLimitRangeItem(c, item); err != nil {
+					return fmt.Errorf("LimitRange %q: %w", lr.Name, err)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// checkContainerAgainstLimitRangeItem denies unless the container has an
+// EXPLICIT request/limit to compare against every Min/Max this item
+// bounds -- a missing explicit value would only be resolved by apiserver
+// defaulting (item.Default/DefaultRequest, or request-from-limit and
+// vice versa), which this project does not replicate; denying outright
+// there keeps this check honest about what it actually verified rather
+// than guessing at a default it never computed.
+func checkContainerAgainstLimitRangeItem(c corev1.Container, item corev1.LimitRangeItem) error {
+	for _, res := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
+		min, hasMin := item.Min[res]
+		max, hasMax := item.Max[res]
+		if !hasMin && !hasMax {
+			continue
+		}
+		req, hasReq := c.Resources.Requests[res]
+		lim, hasLim := c.Resources.Limits[res]
+		if hasMin {
+			if !hasReq {
+				return fmt.Errorf("container %q has no explicit %s request to evaluate against a minimum", c.Name, res)
+			}
+			if req.Cmp(min) < 0 {
+				return fmt.Errorf("container %q requests %s below minimum %s", c.Name, res, min.String())
+			}
+			if hasLim && lim.Cmp(min) < 0 {
+				return fmt.Errorf("container %q limits %s below minimum %s", c.Name, res, min.String())
+			}
+		}
+		if hasMax {
+			if !hasLim {
+				return fmt.Errorf("container %q has no explicit %s limit to evaluate against a maximum", c.Name, res)
+			}
+			if lim.Cmp(max) > 0 {
+				return fmt.Errorf("container %q limits %s above maximum %s", c.Name, res, max.String())
+			}
+		}
+	}
+	return nil
+}
+
+// podRequestsFootprint sums every container's own requests.cpu and
+// requests.memory into the real, current per-Pod footprint one more
+// replica of this exact template would add -- replacing a caller-guessed
+// estimate with the target's own live data. Passing both init and
+// regular containers sums both together, a deliberate overestimate of
+// the real Kubernetes scheduling formula (effectively
+// max(sum(regular), max(init))): safe because it only makes this check
+// MORE likely to deny, never less. A resource nobody in containers
+// requests at all comes back "" (nothing to compare), the same signal
+// checkQuotaHeadroom already treats as "skip this resource."
+func podRequestsFootprint(containers []corev1.Container) (cpu, memory string) {
+	var totalCPU, totalMemory apiresource.Quantity
+	var sawCPU, sawMemory bool
+	for _, c := range containers {
+		if q, ok := c.Resources.Requests[corev1.ResourceCPU]; ok {
+			totalCPU.Add(q)
+			sawCPU = true
+		}
+		if q, ok := c.Resources.Requests[corev1.ResourceMemory]; ok {
+			totalMemory.Add(q)
+			sawMemory = true
+		}
+	}
+	if sawCPU {
+		cpu = totalCPU.String()
+	}
+	if sawMemory {
+		memory = totalMemory.String()
+	}
+	return cpu, memory
 }
 
 // checkHPABounds denies a scale-up whose requested replica count falls
@@ -308,6 +478,15 @@ func withoutKey(m map[string]string, key string) map[string]string {
 	}
 	return out
 }
+
+// allContainers returns a template's init and regular containers
+// combined, the "containers" shape CheckEnvironment/checkLimitRangeSafety/
+// podRequestsFootprint expect (see their own doc comments for why both
+// kinds matter to each).
+func allContainers(t corev1.PodTemplateSpec) []corev1.Container {
+	return append(append([]corev1.Container{}, t.Spec.InitContainers...), t.Spec.Containers...)
+}
+
 func checkDaemonSetHealth(s appsv1.DaemonSetStatus, generation int64) error {
 	if s.ObservedGeneration < generation {
 		return errors.New("baseline workload is not fully observed")
@@ -349,11 +528,11 @@ func checkOwnershipAndGitOps(labels, annotations map[string]string, owners []met
 // node), exactly mirroring the dry-run-time checks -- this is the same
 // "never trust a single check, especially across two separate API calls"
 // discipline the rest of this package already applies.
-func revalidate(ctx context.Context, c Clients, policy Policy, reload func() (Policy, error), afterReplicas int64) error {
+func revalidate(ctx context.Context, c Clients, policy Policy, reload func() (Policy, error), afterReplicas int64, podLabels map[string]string, containers []corev1.Container) error {
 	if err := checkPolicyStillValid(policy, reload); err != nil {
 		return err
 	}
-	return CheckEnvironment(ctx, c, policy.Namespace, afterReplicas, "", "")
+	return CheckEnvironment(ctx, c, policy.Namespace, afterReplicas, podLabels, containers)
 }
 
 // checkPolicyStillValid is the cheap half of revalidate, with no API calls
@@ -471,9 +650,13 @@ func Execute(ctx context.Context, plan actionplan.Plan, policy Policy, approval 
 	if plan.Operation == "restart" {
 		envReplicas = 0
 	}
-	if err = CheckEnvironment(ctx, c, policy.Namespace, envReplicas, "", ""); err != nil {
-		return fail("precheck", err.Error())
-	}
+	// No generic, data-less environment precheck runs here (unlike the
+	// one-time "lab init" command's own CheckEnvironment(..., nil, nil)
+	// call, which has no later real check to defer to): a data-less call
+	// here would deny PDB/LimitRange presence outright before this
+	// target's own live pod template is ever read, permanently shadowing
+	// the real, selector/value-aware evaluation CheckEnvironment is
+	// capable of once revalidate (below, inside each runXXX) supplies it.
 	patch, _ := json.Marshal(plan.Patch)
 	run := executeFuncs[plan.Target.Kind]
 	if run == nil {
@@ -575,7 +758,7 @@ func runDeployment(ctx context.Context, plan actionplan.Plan, policy Policy, app
 		return fail("dry-run", "server dry-run failed or returned an unexpected change")
 	}
 	result.DryRunPassed = true
-	if err := revalidate(ctx, c, policy, reload, envReplicas); err != nil {
+	if err := revalidate(ctx, c, policy, reload, envReplicas, expected.Template.Labels, allContainers(expected.Template)); err != nil {
 		return fail("revalidation", err.Error())
 	}
 	current, getErr := c.Verifier.AppsV1().Deployments(policy.Namespace).Get(ctx, plan.Target.Name, metav1.GetOptions{})
@@ -710,7 +893,7 @@ func runStatefulSet(ctx context.Context, plan actionplan.Plan, policy Policy, ap
 		return fail("dry-run", "server dry-run failed or returned an unexpected change")
 	}
 	result.DryRunPassed = true
-	if err := revalidate(ctx, c, policy, reload, envReplicas); err != nil {
+	if err := revalidate(ctx, c, policy, reload, envReplicas, expected.Template.Labels, allContainers(expected.Template)); err != nil {
 		return fail("revalidation", err.Error())
 	}
 	current, getErr := c.Verifier.AppsV1().StatefulSets(policy.Namespace).Get(ctx, plan.Target.Name, metav1.GetOptions{})
@@ -840,7 +1023,7 @@ func runDaemonSet(ctx context.Context, plan actionplan.Plan, policy Policy, appr
 		return fail("dry-run", "server dry-run failed or returned an unexpected change")
 	}
 	result.DryRunPassed = true
-	if err := revalidate(ctx, c, policy, reload, envReplicas); err != nil {
+	if err := revalidate(ctx, c, policy, reload, envReplicas, expected.Template.Labels, allContainers(expected.Template)); err != nil {
 		return fail("revalidation", err.Error())
 	}
 	current, getErr := c.Verifier.AppsV1().DaemonSets(policy.Namespace).Get(ctx, plan.Target.Name, metav1.GetOptions{})

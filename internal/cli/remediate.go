@@ -120,7 +120,7 @@ func remediateCommand(out io.Writer, output *string) *cobra.Command {
 		if err = envClients.VerifyIdentities(ctx, namespace); err != nil {
 			return fail(3, err.Error())
 		}
-		if err = remediation.CheckEnvironment(ctx, envClients, namespace, 0, "", ""); err != nil {
+		if err = remediation.CheckEnvironment(ctx, envClients, namespace, 0, nil, nil); err != nil {
 			return fail(3, err.Error())
 		}
 		targets := make([]remediation.Target, 0, len(targetFlags))

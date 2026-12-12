@@ -53,7 +53,7 @@ func identity(client *fake.Clientset, username string) {
 }
 
 func TestExecutionStateMachine(t *testing.T) {
-	for _, mode := range []string{"success", "dry-run-only", "wrong-identity", "changed-uid", "changed-version", "unhealthy", "pdb", "hpa", "quota", "limits", "denied-list", "dry-run-denied", "dry-run-extra-change", "policy-changed", "apply-unknown", "verify-recreated", "verify-timeout", "revoked-after-apply", "audit-unavailable"} {
+	for _, mode := range []string{"success", "dry-run-only", "wrong-identity", "changed-uid", "changed-version", "unhealthy", "hpa", "quota", "limits", "denied-list", "dry-run-denied", "dry-run-extra-change", "policy-changed", "apply-unknown", "verify-recreated", "verify-timeout", "revoked-after-apply", "audit-unavailable"} {
 		t.Run(mode, func(t *testing.T) {
 			p, key, state := authority(t)
 			d := deploymentFixture(t)
@@ -74,14 +74,28 @@ func TestExecutionStateMachine(t *testing.T) {
 			objects := []runtime.Object{d, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: testNamespace, Labels: map[string]string{"k8g.io/action-lab": "true", "pod-security.kubernetes.io/enforce": "restricted"}}}, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "k8g-lab-control-plane", Labels: map[string]string{"kubernetes.io/hostname": "k8g-lab-control-plane"}}}}
 			meta := metav1.ObjectMeta{Name: "deny", Namespace: testNamespace}
 			switch mode {
-			case "pdb":
-				objects = append(objects, &policyv1.PodDisruptionBudget{ObjectMeta: meta})
 			case "hpa":
 				objects = append(objects, &autoscalingv2.HorizontalPodAutoscaler{ObjectMeta: meta})
 			case "quota":
-				objects = append(objects, &corev1.ResourceQuota{ObjectMeta: meta})
+				// Real headroom math (checkQuotaHeadroom): the fixture's
+				// own container already requests cpu:10m; Used:10m plus
+				// this scale-up's projected +10m leaves no room under a
+				// Hard of 10m, a genuine violation rather than a bare
+				// presence check.
+				objects = append(objects, &corev1.ResourceQuota{ObjectMeta: meta, Status: corev1.ResourceQuotaStatus{
+					Hard: corev1.ResourceList{corev1.ResourceRequestsCPU: apiresource.MustParse("10m")},
+					Used: corev1.ResourceList{corev1.ResourceRequestsCPU: apiresource.MustParse("10m")},
+				}})
 			case "limits":
-				objects = append(objects, &corev1.LimitRange{ObjectMeta: meta})
+				// Real per-container min/max math
+				// (checkContainerAgainstLimitRangeItem): the fixture's
+				// own container requests cpu:10m, below this Min of
+				// 50m, a genuine violation rather than a bare presence
+				// check.
+				objects = append(objects, &corev1.LimitRange{ObjectMeta: meta, Spec: corev1.LimitRangeSpec{Limits: []corev1.LimitRangeItem{{
+					Type: corev1.LimitTypeContainer,
+					Min:  corev1.ResourceList{corev1.ResourceCPU: apiresource.MustParse("50m")},
+				}}}})
 			}
 			verifier := fake.NewSimpleClientset(objects...)
 			executor := fake.NewSimpleClientset()
@@ -364,5 +378,160 @@ func TestExecuteBumpMemoryLimitRejectsStaleLimit(t *testing.T) {
 	result, err := Execute(ctx, plan, p, approval, Clients{Executor: executor, Verifier: verifier, Cluster: p.Cluster}, state, reload, true)
 	if err == nil || result.Verified {
 		t.Fatal("expected a stale memory limit to be rejected", result)
+	}
+}
+
+// labNamespaceAndNode builds the two objects CheckEnvironment demands
+// before it ever looks at PDB/LimitRange/Quota/HPA: the dedicated
+// action-lab namespace and the dedicated kind lab node.
+func labNamespaceAndNode() []runtime.Object {
+	return []runtime.Object{
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: testNamespace, Labels: map[string]string{"k8g.io/action-lab": "true", "pod-security.kubernetes.io/enforce": "restricted"}}},
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "k8g-lab-control-plane", Labels: map[string]string{"kubernetes.io/hostname": "k8g-lab-control-plane"}}},
+	}
+}
+
+func TestCheckEnvironmentPDB(t *testing.T) {
+	podLabels := map[string]string{"app": "scale-demo"}
+	zeroSlackPDB := &policyv1.PodDisruptionBudget{
+		ObjectMeta: metav1.ObjectMeta{Name: "pdb", Namespace: testNamespace},
+		Spec:       policyv1.PodDisruptionBudgetSpec{Selector: &metav1.LabelSelector{MatchLabels: podLabels}},
+		Status:     policyv1.PodDisruptionBudgetStatus{DisruptionsAllowed: 0},
+	}
+	slackPDB := zeroSlackPDB.DeepCopy()
+	slackPDB.Status.DisruptionsAllowed = 1
+	nonMatchingPDB := zeroSlackPDB.DeepCopy()
+	nonMatchingPDB.Spec.Selector = &metav1.LabelSelector{MatchLabels: map[string]string{"app": "other"}}
+
+	for _, tc := range []struct {
+		name          string
+		objects       []runtime.Object
+		afterReplicas int64
+		podLabels     map[string]string
+		wantErr       bool
+	}{
+		{"matching PDB with zero slack denies a restart", append(labNamespaceAndNode(), zeroSlackPDB), 0, podLabels, true},
+		{"matching PDB with slack allows a restart", append(labNamespaceAndNode(), slackPDB), 0, podLabels, false},
+		{"non-matching PDB never blocks", append(labNamespaceAndNode(), nonMatchingPDB), 0, podLabels, false},
+		{"scale-up always skips PDB checking, even with zero slack", append(labNamespaceAndNode(), zeroSlackPDB), 2, podLabels, false},
+		{"nil pod labels fall back to deny-outright", append(labNamespaceAndNode(), zeroSlackPDB), 0, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			verifier := fake.NewSimpleClientset(tc.objects...)
+			err := CheckEnvironment(context.Background(), Clients{Verifier: verifier}, testNamespace, tc.afterReplicas, tc.podLabels, []corev1.Container{{Name: "app"}})
+			if tc.wantErr && err == nil {
+				t.Fatal("expected denial, got nil")
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatal("expected allow, got", err)
+			}
+		})
+	}
+}
+
+func TestCheckEnvironmentLimitRange(t *testing.T) {
+	satisfying := corev1.Container{Name: "app", Resources: corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{corev1.ResourceCPU: apiresource.MustParse("100m")},
+		Limits:   corev1.ResourceList{corev1.ResourceCPU: apiresource.MustParse("200m")},
+	}}
+	belowMin := corev1.Container{Name: "app", Resources: corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{corev1.ResourceCPU: apiresource.MustParse("10m")},
+	}}
+	missingExplicit := corev1.Container{Name: "app"}
+
+	cpuBounded := &corev1.LimitRange{ObjectMeta: metav1.ObjectMeta{Name: "lr", Namespace: testNamespace}, Spec: corev1.LimitRangeSpec{Limits: []corev1.LimitRangeItem{{
+		Type: corev1.LimitTypeContainer,
+		Min:  corev1.ResourceList{corev1.ResourceCPU: apiresource.MustParse("50m")},
+	}}}}
+	podScoped := &corev1.LimitRange{ObjectMeta: metav1.ObjectMeta{Name: "lr", Namespace: testNamespace}, Spec: corev1.LimitRangeSpec{Limits: []corev1.LimitRangeItem{{
+		Type: corev1.LimitTypePod,
+	}}}}
+	ratioBounded := &corev1.LimitRange{ObjectMeta: metav1.ObjectMeta{Name: "lr", Namespace: testNamespace}, Spec: corev1.LimitRangeSpec{Limits: []corev1.LimitRangeItem{{
+		Type:                 corev1.LimitTypeContainer,
+		MaxLimitRequestRatio: corev1.ResourceList{corev1.ResourceCPU: apiresource.MustParse("4")},
+	}}}}
+	storageBounded := &corev1.LimitRange{ObjectMeta: metav1.ObjectMeta{Name: "lr", Namespace: testNamespace}, Spec: corev1.LimitRangeSpec{Limits: []corev1.LimitRangeItem{{
+		Type: corev1.LimitTypeContainer,
+		Min:  corev1.ResourceList{corev1.ResourceEphemeralStorage: apiresource.MustParse("1Gi")},
+	}}}}
+
+	for _, tc := range []struct {
+		name          string
+		limitRange    *corev1.LimitRange
+		containers    []corev1.Container
+		nilContainers bool
+		wantErr       bool
+	}{
+		{"satisfying container allowed", cpuBounded, []corev1.Container{satisfying}, false, false},
+		{"below-minimum container denied", cpuBounded, []corev1.Container{belowMin}, false, true},
+		{"container missing an explicit value is denied, not defaulted", cpuBounded, []corev1.Container{missingExplicit}, false, true},
+		{"Pod-scoped item denied outright regardless of containers", podScoped, []corev1.Container{satisfying}, false, true},
+		{"limit/request ratio bound denied outright", ratioBounded, []corev1.Container{satisfying}, false, true},
+		{"non-cpu/memory resource bound denied outright", storageBounded, []corev1.Container{satisfying}, false, true},
+		{"nil containers fall back to deny-outright", cpuBounded, nil, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			objects := append(labNamespaceAndNode(), tc.limitRange)
+			verifier := fake.NewSimpleClientset(objects...)
+			containers := tc.containers
+			if !tc.nilContainers && containers == nil {
+				containers = []corev1.Container{}
+			}
+			err := CheckEnvironment(context.Background(), Clients{Verifier: verifier}, testNamespace, 0, map[string]string{"app": "scale-demo"}, containers)
+			if tc.wantErr && err == nil {
+				t.Fatal("expected denial, got nil")
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatal("expected allow, got", err)
+			}
+		})
+	}
+}
+
+func TestPodRequestsFootprint(t *testing.T) {
+	cpu, mem := podRequestsFootprint([]corev1.Container{
+		{Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: apiresource.MustParse("10m"), corev1.ResourceMemory: apiresource.MustParse("8Mi")}}},
+		{Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: apiresource.MustParse("5m")}}},
+	})
+	if cpu != "15m" {
+		t.Fatal("expected summed cpu requests, got", cpu)
+	}
+	if mem != "8Mi" {
+		t.Fatal("expected single memory request carried through, got", mem)
+	}
+	cpu, mem = podRequestsFootprint([]corev1.Container{{}})
+	if cpu != "" || mem != "" {
+		t.Fatal("expected empty footprint when nothing is requested, got", cpu, mem)
+	}
+}
+
+func TestCheckEnvironmentQuotaFootprint(t *testing.T) {
+	tightQuota := &corev1.ResourceQuota{ObjectMeta: metav1.ObjectMeta{Name: "q", Namespace: testNamespace}, Status: corev1.ResourceQuotaStatus{
+		Hard: corev1.ResourceList{corev1.ResourceRequestsCPU: apiresource.MustParse("10m")},
+		Used: corev1.ResourceList{corev1.ResourceRequestsCPU: apiresource.MustParse("10m")},
+	}}
+	roomyQuota := tightQuota.DeepCopy()
+	roomyQuota.Status.Hard[corev1.ResourceRequestsCPU] = apiresource.MustParse("1")
+
+	for _, tc := range []struct {
+		name    string
+		quota   *corev1.ResourceQuota
+		wantErr bool
+	}{
+		{"no headroom left for this target's real footprint denies", tightQuota, true},
+		{"ample headroom allows", roomyQuota, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			objects := append(labNamespaceAndNode(), tc.quota)
+			verifier := fake.NewSimpleClientset(objects...)
+			containers := []corev1.Container{{Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: apiresource.MustParse("10m")}}}}
+			err := CheckEnvironment(context.Background(), Clients{Verifier: verifier}, testNamespace, 2, map[string]string{"app": "scale-demo"}, containers)
+			if tc.wantErr && err == nil {
+				t.Fatal("expected denial, got nil")
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatal("expected allow, got", err)
+			}
+		})
 	}
 }
