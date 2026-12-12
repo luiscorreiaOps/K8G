@@ -38,6 +38,10 @@ type Options struct {
 	// GatewayClasses/Gateways/HTTPRoutes (see GatewaysGVR's own doc
 	// comment).
 	GatewayAPI bool
+	// VPA opts into collecting autoscaling.k8s.io/v1
+	// VerticalPodAutoscalers (see VerticalPodAutoscalersGVR's own doc
+	// comment).
+	VPA bool
 }
 type getOnly struct{ next http.RoundTripper }
 

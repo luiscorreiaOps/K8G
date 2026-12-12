@@ -54,6 +54,11 @@ rules:
     resources: [gateways, httproutes, grpcroutes]
     verbs: [get, list]
   {{- end }}
+  {{- if .Values.vpa.enabled }}
+  - apiGroups: [autoscaling.k8s.io]
+    resources: [verticalpodautoscalers]
+    verbs: [get, list]
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

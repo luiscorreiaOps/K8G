@@ -724,6 +724,52 @@ func TestHPAHealthyConditionsProduceNoFindings(t *testing.T) {
 	}
 }
 
+func vpaEvidence(name string, conditions []domain.Condition) domain.Evidence {
+	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "autoscaling.k8s.io/v1", Kind: "VerticalPodAutoscaler", Namespace: "demo", Name: name, UID: "uid-" + name, ResourceVersion: "1"}
+	return evidence.New(domain.Observation{Ref: ref, Conditions: conditions}, time.Now().UTC())
+}
+
+func TestVPAConditions(t *testing.T) {
+	cases := []struct {
+		name       string
+		conditions []domain.Condition
+		want       string
+	}{
+		{"recommendation-provided-false", []domain.Condition{{Type: "RecommendationProvided", Status: "False", Reason: "NoPodsMatched"}}, "vpa.recommendation-unavailable"},
+		{"low-confidence-true", []domain.Condition{{Type: "LowConfidence", Status: "True", Reason: "NotEnoughHistory"}}, "vpa.low-confidence"},
+		{"no-pods-matched-true", []domain.Condition{{Type: "NoPodsMatched", Status: "True", Reason: "NoPodsMatched"}}, "vpa.no-pods-matched"},
+		{"fetching-history-true", []domain.Condition{{Type: "FetchingHistory", Status: "True", Reason: "FetchingHistory"}}, "vpa.fetching-history"},
+		{"config-deprecated-true", []domain.Condition{{Type: "ConfigDeprecated", Status: "True", Reason: "DeprecatedField"}}, "vpa.config-deprecated"},
+		{"config-unsupported-true", []domain.Condition{{Type: "ConfigUnsupported", Status: "True", Reason: "UnsupportedUpdateMode"}}, "vpa.config-unsupported"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{vpaEvidence("web", c.conditions)}, Coverage: []domain.Coverage{{Resource: "verticalpodautoscalers", Namespace: "demo", Status: "complete"}}}
+			r := Analyze(b)
+			found := false
+			for _, f := range r.Findings {
+				if f.Analyzer == c.want {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("expected %s, got %+v", c.want, r.Findings)
+			}
+		})
+	}
+}
+
+func TestVPAHealthyConditionsProduceNoFindings(t *testing.T) {
+	healthy := []domain.Condition{
+		{Type: "RecommendationProvided", Status: "True", Reason: "RecommendationProvided"},
+	}
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{vpaEvidence("web", healthy)}, Coverage: []domain.Coverage{{Resource: "verticalpodautoscalers", Namespace: "demo", Status: "complete"}}}
+	r := Analyze(b)
+	if len(r.Findings) != 0 {
+		t.Fatalf("expected no findings for a fully healthy VPA, got %+v", r.Findings)
+	}
+}
+
 func TestPersistentVolumeFailed(t *testing.T) {
 	ref := domain.ResourceRef{Cluster: "fixture-cluster", Kind: "PersistentVolume", Name: "pv-1", UID: "pv-1"}
 	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{evidence.New(domain.Observation{Ref: ref, Phase: "Failed"}, time.Now().UTC())}, Coverage: []domain.Coverage{{Resource: "/v1, Resource=persistentvolumes", Status: "complete"}}}

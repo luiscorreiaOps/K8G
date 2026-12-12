@@ -43,6 +43,7 @@ helm-check:
 	$(HELM) template k8g-policyreports charts/k8g -n demo --set policyReports.enabled=true > /tmp/k8g-chart-policyreports.yaml
 	$(HELM) template k8g-trivyreports charts/k8g -n demo --set trivyReports.enabled=true > /tmp/k8g-chart-trivyreports.yaml
 	$(HELM) template k8g-gatewayapi charts/k8g -n demo --set gatewayAPI.enabled=true > /tmp/k8g-chart-gatewayapi.yaml
+	$(HELM) template k8g-vpa charts/k8g -n demo --set vpa.enabled=true > /tmp/k8g-chart-vpa.yaml
 	$(HELM) template k8g-guardian charts/k8g -n demo --set guardianWebhook.enabled=true > /tmp/k8g-chart-guardianwebhook.yaml
 	$(HELM) template k8g-guardian-crd charts/k8g -n demo --set guardianWebhook.enabled=true --set guardianWebhook.policyCRD.enabled=true --set guardianWebhook.policyCRD.namespace=demo --set guardianWebhook.policyCRD.name=default > /tmp/k8g-chart-guardianwebhook-crd.yaml
 image: build

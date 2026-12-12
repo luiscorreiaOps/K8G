@@ -192,6 +192,19 @@ gatewayAPI:
   # GatewayClass) and the scan's own --include-gateway-api flag are
   # gated together here.
   enabled: false
+vpa:
+  # Opt-in vpa.recommendation-unavailable/vpa.low-confidence/
+  # vpa.no-pods-matched/vpa.fetching-history/vpa.config-deprecated/
+  # vpa.config-unsupported finding correlation, read from
+  # autoscaling.k8s.io/v1 VerticalPodAutoscalers' own status.conditions
+  # (the same generic condition extraction every other Kind's top-level
+  # status.conditions already gets). Same reasoning as certManager/
+  # policyReports/trivyReports/gatewayAPI above: a third-party CRD (the
+  # VPA component is not installed on every cluster, unlike the built-in
+  # HorizontalPodAutoscaler) that may not be installed at all, so both
+  # RBAC and the scan's own --include-vpa flag are gated together here
+  # rather than collected unconditionally.
+  enabled: false
 guardianWebhook:
   # Opt-in ENFORCEMENT-layer admission webhook (Runtime Guardian).
   # Previously this chart had no Helm-native path for it at

@@ -94,6 +94,19 @@ var GRPCRoutesGVR = schema.GroupVersionResource{Group: "gateway.networking.k8s.i
 // treatment every other third-party CRD in this file already gets.
 var GatewayClassesGVR = schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "gatewayclasses"}
 
+// VerticalPodAutoscalersGVR is the VPA component's own namespaced custom
+// resource (autoscaling.k8s.io/v1), which reports CPU/memory sizing
+// recommendations and status conditions (RecommendationProvided,
+// LowConfidence, NoPodsMatched, FetchingHistory, ConfigDeprecated,
+// ConfigUnsupported) -- see Normalize's generic status.conditions
+// extraction, which already covers this Kind with no special case needed.
+// Unlike HorizontalPodAutoscaler (a built-in, always-present API on every
+// real cluster), the VPA component is a separate installation that may
+// genuinely not be present at all -- same opt-in reasoning as
+// CertManagerCertificates/PolicyReportsGVR/TrivyVulnerabilityReportsGVR/
+// GatewaysGVR above.
+var VerticalPodAutoscalersGVR = schema.GroupVersionResource{Group: "autoscaling.k8s.io", Version: "v1", Resource: "verticalpodautoscalers"}
+
 // ClusterScopedResources are collected once per Collect call regardless of
 // --namespace/--all-namespaces (none of these belong to any one namespace,
 // so "scanning namespace demo" scoping them out would make no sense --
@@ -174,6 +187,9 @@ func Collect(ctx context.Context, client dynamic.Interface, cfg *rest.Config, cl
 	}
 	if o.GatewayAPI {
 		namespacedResources = append(append([]schema.GroupVersionResource{}, namespacedResources...), GatewaysGVR, HTTPRoutesGVR, GRPCRoutesGVR)
+	}
+	if o.VPA {
+		namespacedResources = append(append([]schema.GroupVersionResource{}, namespacedResources...), VerticalPodAutoscalersGVR)
 	}
 	for _, gvr := range namespacedResources {
 		c := domain.Coverage{Resource: gvr.String(), Namespace: scope, Status: "complete"}

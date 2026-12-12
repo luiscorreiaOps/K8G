@@ -179,6 +179,9 @@ spec:
         {{- if .Values.gatewayAPI.enabled }}
         - --include-gateway-api
         {{- end }}
+        {{- if .Values.vpa.enabled }}
+        - --include-vpa
+        {{- end }}
         - --require-complete
       securityContext:
         allowPrivilegeEscalation: false

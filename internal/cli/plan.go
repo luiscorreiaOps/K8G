@@ -103,6 +103,7 @@ func planCommand(out io.Writer, output *string, collect func(context.Context) (d
 	}}
 	restart.Flags().StringVar(&restartFile, "file", "", "Fresh source evidence bundle; otherwise collect read-only")
 	restart.Flags().StringVar(&restartExport, "export", "", "Write draft to a new private JSON file")
+	restart.Flags().StringVar(&restartIncidentID, "incident-id", "", "Optional incidentstore incident ID this plan is meant to help resolve (advisory bookkeeping only)")
 	var probeFile, probeExport, probeContainer, probeIncidentID string
 	fixProbe := &cobra.Command{Use: "fix-probe kind/name", Short: "Draft a bounded +2 liveness probe failureThreshold increase for human review", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		kind, name, perr := parseKindName(args[0])

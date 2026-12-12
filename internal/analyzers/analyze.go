@@ -219,6 +219,27 @@ func Analyze(b domain.Bundle) domain.Report {
 					add("hpa.scaling-limited", "warning", fmt.Sprintf("HorizontalPodAutoscaler's desired replica count is being clamped by its own minReplicas/maxReplicas bounds (%s); it would scale further if allowed to.", c.Reason), "Review whether this HPA's own minReplicas/maxReplicas still match real demand.", e)
 				}
 			}
+		case "VerticalPodAutoscaler":
+			for _, c := range o.Conditions {
+				if c.Type == "RecommendationProvided" && c.Status == "False" {
+					add("vpa.recommendation-unavailable", "warning", fmt.Sprintf("VerticalPodAutoscaler has no sizing recommendation yet (%s); CPU/memory requests cannot be right-sized from it until this clears.", c.Reason), "Verify the VPA's own targetRef matches running pods and that the VPA recommender component is healthy.", e)
+				}
+				if c.Type == "LowConfidence" && c.Status == "True" {
+					add("vpa.low-confidence", "warning", fmt.Sprintf("VerticalPodAutoscaler's recommendation is low-confidence (%s), typically from too little history; treat its sizing numbers cautiously.", c.Reason), "Allow more observation time, or check for frequent pod restarts/recreations that keep resetting its usage history.", e)
+				}
+				if c.Type == "NoPodsMatched" && c.Status == "True" {
+					add("vpa.no-pods-matched", "warning", fmt.Sprintf("VerticalPodAutoscaler's targetRef selector matches no running pods (%s); it cannot observe usage or recommend sizing.", c.Reason), "Verify the VPA's targetRef points at a real, currently-running workload in this namespace.", e)
+				}
+				if c.Type == "FetchingHistory" && c.Status == "True" {
+					add("vpa.fetching-history", "info", fmt.Sprintf("VerticalPodAutoscaler is still fetching historical usage data (%s); recommendations are not yet stable.", c.Reason), "No action needed yet; re-check once this condition clears.", e)
+				}
+				if c.Type == "ConfigDeprecated" && c.Status == "True" {
+					add("vpa.config-deprecated", "warning", fmt.Sprintf("VerticalPodAutoscaler's own configuration uses a deprecated field or value (%s).", c.Reason), "Update this VerticalPodAutoscaler's spec to the currently supported configuration shape.", e)
+				}
+				if c.Type == "ConfigUnsupported" && c.Status == "True" {
+					add("vpa.config-unsupported", "warning", fmt.Sprintf("VerticalPodAutoscaler's own configuration is unsupported (%s); it cannot act on it as configured.", c.Reason), "Review this VerticalPodAutoscaler's spec against the installed VPA component's supported configuration.", e)
+				}
+			}
 		case "CronJob":
 			// lastScheduleTime/lastSuccessfulTime are both real, documented
 			// CronJobStatus fields: the former is set the moment the
