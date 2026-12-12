@@ -23,6 +23,17 @@ import (
 // human-approved plan -- there is no separate, weaker execution path for
 // automatic attempts, only a different, more constrained way of
 // obtaining the one Approval both paths require.
+//
+// The budget/cooldown check-then-record sequence below runs under this
+// exact target's own State.Lock -- the SAME per-(cluster,kind,namespace,
+// name) lock Execute itself holds for the whole of a real execution --
+// held only for this brief read-then-write, not across Sign/Execute. Two
+// concurrent AutoApprove calls for the same target (two CLI invocations,
+// or two requests through execgateway) would otherwise both read the same
+// attempt history before either records theirs, and both could pass a
+// budget or cooldown check that should have let only one through. Sharing
+// Execute's own lock also means AutoApprove correctly refuses to run at
+// all while that exact target already has a real execution in flight.
 func AutoApprove(plan actionplan.Plan, policy Policy, key SigningKey, state *State, now time.Time) (Approval, error) {
 	var zero Approval
 	if err := policy.Validate(); err != nil {
@@ -41,17 +52,26 @@ func AutoApprove(plan actionplan.Plan, policy Policy, key SigningKey, state *Sta
 	if policy.AutoCooldown < autoCooldownFloor || policy.AutoBudgetWindow <= 0 || policy.AutoBudgetMax < 1 {
 		return zero, errors.New("policy has no valid automatic-remediation cooldown/budget configured")
 	}
+	unlock, err := state.Lock(policy.Cluster, plan.Target.Kind, policy.Namespace, plan.Target.Name)
+	if err != nil {
+		return zero, errors.New("cannot reserve automatic-remediation budget: " + err.Error())
+	}
 	count, last, err := state.autoAttemptsSince(policy.Cluster, plan.Target.Kind, policy.Namespace, plan.Target.Name, now.Add(-policy.AutoBudgetWindow))
 	if err != nil {
+		unlock()
 		return zero, errors.New("cannot read automatic-remediation attempt history: " + err.Error())
 	}
 	if !last.IsZero() && now.Sub(last) < policy.AutoCooldown {
+		unlock()
 		return zero, errors.New("automatic remediation cooldown has not elapsed for this target")
 	}
 	if count >= policy.AutoBudgetMax {
+		unlock()
 		return zero, errors.New("automatic remediation budget exhausted for this target in the current window")
 	}
-	if err := state.recordAutoAttempt(policy.Cluster, plan.Target.Kind, policy.Namespace, plan.Target.Name, now); err != nil {
+	err = state.recordAutoAttempt(policy.Cluster, plan.Target.Kind, policy.Namespace, plan.Target.Name, now)
+	unlock()
+	if err != nil {
 		return zero, errors.New("cannot durably record automatic remediation attempt; refusing to sign")
 	}
 	return Sign(plan, policy, key, plan.ID, now)

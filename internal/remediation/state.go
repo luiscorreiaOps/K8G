@@ -160,14 +160,66 @@ func (s *State) Consume(a Approval) error {
 	}
 	return nil
 }
+
+type lockRecord struct {
+	PID int `json:"pid"`
+}
+
+// Lock is crash-recoverable: if the existing lock file's recorded PID is
+// no longer a running process (pidAlive), it is a crash leftover, not a
+// still-active execution, and is reclaimed automatically instead of
+// permanently stranding the target locked for a human to clear by hand.
+// A lock whose PID IS alive -- a genuinely in-flight execution, whether in
+// this process or another -- is never touched, regardless of caller or
+// restart. See acquireLock/staleLock for the mechanics.
 func (s *State) Lock(cluster, kind, namespace, name string) (func(), error) {
 	lockName := "lock-" + domain.Hash([]string{cluster, kind, namespace, name}) + ".json"
-	if err := s.write(lockName, struct {
-		PID int `json:"pid"`
-	}{os.Getpid()}); err != nil {
-		return nil, errors.New("target is locked; stale locks require explicit operator investigation")
+	if err := s.acquireLock(lockName); err != nil {
+		return nil, err
 	}
 	return func() { s.root.Remove(lockName) }, nil
+}
+
+func (s *State) acquireLock(lockName string) error {
+	if err := s.write(lockName, lockRecord{PID: os.Getpid()}); err != nil {
+		if !os.IsExist(err) {
+			return errors.New("cannot persist target lock: " + err.Error())
+		}
+		if !s.staleLock(lockName) {
+			return errors.New("target is locked; stale locks require explicit operator investigation")
+		}
+		// Reclaim: remove the crash-stale lock and retry exactly once. If
+		// a concurrent caller wins the recreate race, O_EXCL fails again
+		// and that is reported as a genuine (new, live) lock -- this never
+		// loops, so a real race never silently resolves itself quietly.
+		s.root.Remove(lockName)
+		if err := s.write(lockName, lockRecord{PID: os.Getpid()}); err != nil {
+			return errors.New("target is locked; stale locks require explicit operator investigation")
+		}
+	}
+	return nil
+}
+
+// staleLock reports whether lockName's recorded holder PID is definitely
+// not running right now -- the only condition Lock ever reclaims
+// automatically on. Any read/parse failure, or a platform where liveness
+// cannot be determined at all (pidAlive's own !unix fallback), reports
+// "not stale" rather than guessing.
+func (s *State) staleLock(lockName string) bool {
+	f, err := s.root.Open(lockName)
+	if err != nil {
+		return false
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, 1024))
+	f.Close()
+	if err != nil {
+		return false
+	}
+	var rec lockRecord
+	if json.Unmarshal(raw, &rec) != nil || rec.PID <= 0 {
+		return false
+	}
+	return !pidAlive(rec.PID)
 }
 
 // auditFilePattern matches an audit record's on-disk name, capturing its

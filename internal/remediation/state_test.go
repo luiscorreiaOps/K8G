@@ -3,12 +3,16 @@ package remediation
 import (
 	"encoding/json"
 	"io"
+	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/luiscorreiaOps/K8G/internal/domain"
 )
 
 func TestAuditChainsEachRecordToThePriorOnesExactBytes(t *testing.T) {
@@ -109,11 +113,9 @@ func TestConcurrentReplicasRaceForTheSameTargetLockExactlyOneWins(t *testing.T) 
 			// Released here, while this replica's own State is still
 			// open -- the exact same order engine.Execute itself uses
 			// (defer unlock() runs before the caller ever closes the
-			// State it was given). Releasing after this replica's own
-			// State closed would itself leave a stale lock (the same
-			// symptom a crashed replica leaves, by design -- see Lock's
-			// own "stale locks require explicit operator investigation"
-			// error), which is not what this test is checking.
+			// State it was given). This test is about ordinary release,
+			// not the crash-recovery path the Lock reclaim tests below
+			// exercise separately.
 			release()
 		}()
 	}
@@ -132,6 +134,65 @@ func TestConcurrentReplicasRaceForTheSameTargetLockExactlyOneWins(t *testing.T) 
 	if _, err := fresh.Lock(p.Cluster, "Deployment", p.Namespace, p.Targets[0].Name); err != nil {
 		t.Fatalf("expected the lock to be acquirable again after release, got %v", err)
 	}
+}
+
+// TestLockReclaimsALockLeftByAProcessThatNoLongerExists simulates exactly
+// what a crashed replica leaves behind: a lock file on disk whose
+// recorded PID belongs to a process that is simply not running anymore.
+// Before Lock could tell the difference between that and a still-active
+// execution, this situation required a human to delete the lock file by
+// hand; now a fresh Lock call must reclaim it automatically.
+func TestLockReclaimsALockLeftByAProcessThatNoLongerExists(t *testing.T) {
+	p, _, s := authority(t)
+	deadPID := spawnAndWaitForExit(t)
+	if err := s.write("lock-"+hashTarget(p), lockRecord{PID: deadPID}); err != nil {
+		t.Fatal(err)
+	}
+	release, err := s.Lock(p.Cluster, "Deployment", p.Namespace, p.Targets[0].Name)
+	if err != nil {
+		if !pidAlive(deadPID) {
+			t.Fatalf("expected a lock held by a dead PID to be reclaimed, got %v", err)
+		}
+		t.Skipf("PID %d was reassigned to a live process by the OS before this check ran; cannot exercise reclaim reliably here", deadPID)
+	}
+	release()
+}
+
+// TestLockNeverReclaimsAWhileItsOwnerIsStillAlive is the other half of the
+// same property: a lock recorded under a PID that genuinely IS still
+// running (this test process itself) must never be silently taken away,
+// crash or no crash -- only Lock's normal release function may free it.
+func TestLockNeverReclaimsAWhileItsOwnerIsStillAlive(t *testing.T) {
+	p, _, s := authority(t)
+	if err := s.write("lock-"+hashTarget(p), lockRecord{PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Lock(p.Cluster, "Deployment", p.Namespace, p.Targets[0].Name); err == nil {
+		t.Fatal("expected Lock to refuse a target whose recorded holder PID is still alive")
+	}
+}
+
+// hashTarget reproduces Lock's own lock file naming for the FIRST
+// configured target, so these tests can plant a lock file directly
+// without duplicating Lock's internals beyond this one line.
+func hashTarget(p Policy) string {
+	return domain.Hash([]string{p.Cluster, "Deployment", p.Namespace, p.Targets[0].Name}) + ".json"
+}
+
+// spawnAndWaitForExit starts and fully reaps a trivial child process,
+// returning its PID -- a PID the OS guarantees is no longer in use by
+// that process the instant Wait returns (though the kernel is always free
+// to recycle the PID number itself for an unrelated process at any later
+// point, which is exactly the residual risk pidAlive's own doc comment
+// already calls out; the test below treats that outcome as inconclusive,
+// not a failure).
+func spawnAndWaitForExit(t *testing.T) int {
+	t.Helper()
+	cmd := exec.Command("true")
+	if err := cmd.Run(); err != nil {
+		t.Skipf("cannot spawn a short-lived process to test with: %v", err)
+	}
+	return cmd.Process.Pid
 }
 
 // TestConcurrentAuditWritesFromSeparateReplicasProduceAnUnbrokenChain
