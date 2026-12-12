@@ -33,6 +33,10 @@ type Detector struct {
 	referenceSet                      bool
 	count                             int
 	initialized                       bool
+	// consecutiveAnomalous counts the current unbroken run of Anomalous
+	// classifications. It resets to 0 on any Normal/insufficient-baseline
+	// observation. See Observe's own comment for why this exists.
+	consecutiveAnomalous int
 }
 
 // New creates a detector. alpha is the EWMA smoothing factor (0,1), default
@@ -61,6 +65,12 @@ type Observation struct {
 	// spike check rather than replacing it -- a gradual degradation that
 	// never has one big jump still shows up here.
 	TrendShift bool `json:"trendShift,omitempty"`
+	// Recalibrated is true exactly on the observation that triggered a
+	// controlled baseline reset after a sustained anomalous run (see
+	// Observe) -- a one-off incident spike never sets this, since the
+	// mean/deviation/CUSUM state is left untouched for any anomalous run
+	// shorter than a full warmup's worth of consecutive observations.
+	Recalibrated bool `json:"recalibrated,omitempty"`
 }
 
 const (
@@ -72,6 +82,19 @@ const (
 // Observe classifies value against the baseline as it stood BEFORE this
 // observation, then updates the baseline. A value can never normalize
 // itself into looking fine by shifting the mean first.
+//
+// The baseline is deliberately NOT updated from an Anomalous observation,
+// unless an unbroken run of them has persisted for a full warmup's worth
+// of consecutive observations: a single incident sample (a real spike, or
+// a sustained-drift tick CUSUM just flagged) must never quietly shift the
+// mean/deviation/CUSUM reference toward itself one observation at a time,
+// which would let the very incident this detector exists to catch get
+// silently absorbed as the new normal. A run that persists that long IS
+// treated as genuine evidence of a real, sustained regime change -- but
+// even then the recalibration is a deliberate, visible reset (Recalibrated
+// becomes true on the observation that triggers it, and classification
+// returns to insufficient-baseline for a fresh warmup period after it),
+// never a quiet drift.
 func (d *Detector) Observe(value float64) Observation {
 	d.count++
 	result := Observation{Value: value}
@@ -115,9 +138,29 @@ func (d *Detector) Observe(value float64) Observation {
 			d.cusumHigh, d.cusumLow = 0, 0
 		}
 	}
-	diff := value - d.mean
-	d.mean += d.alpha * diff
-	d.deviation += d.alpha * (math.Abs(diff) - d.deviation)
+
+	if result.Status != StatusAnomalous || d.count <= d.warmup {
+		// Normal, insufficient-baseline, or still within initial warmup:
+		// learn as usual. This observation's own non-anomalous status is
+		// also proof that any prior anomalous run did not pan out into a
+		// sustained shift.
+		d.consecutiveAnomalous = 0
+		diff := value - d.mean
+		d.mean += d.alpha * diff
+		d.deviation += d.alpha * (math.Abs(diff) - d.deviation)
+		return result
+	}
+
+	d.consecutiveAnomalous++
+	if d.consecutiveAnomalous >= d.warmup {
+		d.mean = value
+		d.deviation = 0
+		d.cusumHigh, d.cusumLow = 0, 0
+		d.referenceSet = false
+		d.consecutiveAnomalous = 0
+		d.count = 1
+		result.Recalibrated = true
+	}
 	return result
 }
 
@@ -138,6 +181,12 @@ type State struct {
 	ReferenceSet       bool    `json:"referenceSet"`
 	Count              int     `json:"count"`
 	Initialized        bool    `json:"initialized"`
+	// ConsecutiveAnomalous is omitted (zero) in a file written before this
+	// field existed, which only ever under-counts a run already in
+	// progress at save time -- it can delay a controlled recalibration by
+	// a few observations after a restart, never cause one to trigger
+	// early or spuriously.
+	ConsecutiveAnomalous int `json:"consecutiveAnomalous,omitempty"`
 }
 
 // Capture returns a serializable snapshot of the detector's current state.
@@ -147,6 +196,7 @@ func (d *Detector) Capture() State {
 		CusumHigh: d.cusumHigh, CusumLow: d.cusumLow,
 		ReferenceMean: d.referenceMean, ReferenceDeviation: d.referenceDeviation,
 		ReferenceSet: d.referenceSet, Count: d.count, Initialized: d.initialized,
+		ConsecutiveAnomalous: d.consecutiveAnomalous,
 	}
 }
 
@@ -164,5 +214,6 @@ func Restore(s State) *Detector {
 	d.referenceSet = s.ReferenceSet
 	d.count = s.Count
 	d.initialized = s.Initialized
+	d.consecutiveAnomalous = s.ConsecutiveAnomalous
 	return d
 }

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/luiscorreiaOps/K8G/internal/anomaly"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 )
@@ -522,6 +523,63 @@ func TestResourceDetectorsDoNotExpireOnAPartialSample(t *testing.T) {
 	}
 	if _, ok := reloaded.Resources["Pod/demo/steady"]; !ok {
 		t.Fatal("expected the baseline for a resource absent only from a PARTIAL sample to survive")
+	}
+}
+
+// TestPartialSampleNeverTrainsAnomalyDetectors confirms a PARTIAL sample's
+// own numbers (restart counts, findings/incidents counts) never reach
+// anomaly.Detector.Observe at all: a wildly outlying value reported only
+// during a partial collection must leave every detector's learned
+// baseline completely untouched, so a later COMPLETE sample at the real,
+// steady value still classifies as normal -- and the partial sample
+// itself must carry no anomaly classification whatsoever, for either the
+// per-resource or the three sample-level detectors.
+func TestPartialSampleNeverTrainsAnomalyDetectors(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	i := 0
+	var samples []Sample
+	collect := func(context.Context) (domain.Bundle, error) {
+		i++
+		switch {
+		case i <= 7:
+			return domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{podEvidence("steady", 0)}, Coverage: []domain.Coverage{{Resource: "pods", Namespace: "demo", Status: "complete"}}}, nil
+		case i == 8:
+			// A partial round reporting a massive restart-count outlier
+			// for the SAME pod.
+			return domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{podEvidence("steady", 999)}, Coverage: []domain.Coverage{{Resource: "pods", Namespace: "demo", Status: "partial", Reason: "rbac"}}}, nil
+		default:
+			return domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{podEvidence("steady", 0)}, Coverage: []domain.Coverage{{Resource: "pods", Namespace: "demo", Status: "complete"}}}, nil
+		}
+	}
+	if err := Run(ctx, 9, time.Millisecond, nil, nil, "", collect, func(s Sample) error {
+		samples = append(samples, s)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(samples) != 9 {
+		t.Fatalf("expected 9 samples, got %d", len(samples))
+	}
+	partial := samples[7] // sequence 8, index 7
+	if partial.Report.Status != "partial" {
+		t.Fatalf("expected sample 8 to be partial, got %q", partial.Report.Status)
+	}
+	if len(partial.Anomaly) != 0 {
+		t.Fatalf("expected a partial sample to carry no sample-level anomaly classification, got %v", partial.Anomaly)
+	}
+	if len(partial.ResourceAnomaly) != 0 {
+		t.Fatalf("expected a partial sample to carry no per-resource anomaly classification, got %v", partial.ResourceAnomaly)
+	}
+	final := samples[8] // the complete sample right after the partial outlier
+	if final.Report.Status != "complete" {
+		t.Fatalf("expected the final sample to be complete, got %q", final.Report.Status)
+	}
+	if obs, ok := final.Anomaly["pods.restarts.total"]; !ok || obs.Status == anomaly.StatusAnomalous {
+		t.Fatalf("expected the restart-count detector's baseline to be untouched by the partial outlier, got %+v (present=%v)", obs, ok)
+	}
+	if len(final.ResourceAnomaly) != 0 {
+		t.Fatalf("expected the steady pod to classify as normal (not anomalous) right after the ignored partial outlier, got %v", final.ResourceAnomaly)
 	}
 }
 

@@ -174,8 +174,15 @@ func Run(ctx context.Context, count int, interval time.Duration, exceptions map[
 				tracked.uid = e.Observation.Ref.UID
 				tracked.detector = anomaly.New(0.3, 5)
 			}
-			if obs := tracked.detector.Observe(float64(podRestarts)); obs.Status == anomaly.StatusAnomalous {
-				resourceAnomaly[key] = obs
+			// A partial sample's restart count is itself untrustworthy --
+			// the same reasoning that already gates baseline pruning
+			// below on report.Status == "complete" -- so it must never
+			// train this detector's mean/deviation/CUSUM state, nor be
+			// reported as a classified anomaly against the real baseline.
+			if report.Status == "complete" {
+				if obs := tracked.detector.Observe(float64(podRestarts)); obs.Status == anomaly.StatusAnomalous {
+					resourceAnomaly[key] = obs
+				}
 			}
 		}
 		if report.Status == "complete" {
@@ -231,11 +238,22 @@ func Run(ctx context.Context, count int, interval time.Duration, exceptions map[
 		}
 		sort.Slice(report.Findings, func(i, j int) bool { return report.Findings[i].ID < report.Findings[j].ID })
 		report.Incidents = incidents.Group(report)
-		sample := Sample{SchemaVersion: domain.Version, Sequence: n, Report: report, Anomaly: map[string]anomaly.Observation{
-			"findings.count":      detectors["findings.count"].Observe(float64(len(report.Findings))),
-			"incidents.count":     detectors["incidents.count"].Observe(float64(len(report.Incidents))),
-			"pods.restarts.total": detectors["pods.restarts.total"].Observe(float64(restarts)),
-		}}
+		sample := Sample{SchemaVersion: domain.Version, Sequence: n, Report: report}
+		// A partial sample's own counts (findings/incidents/restarts) are
+		// computed from an incomplete collection and must not train these
+		// detectors either -- the exact same reasoning as the per-resource
+		// restart-count detector above. The underlying anomaly.Detector
+		// state for each of these three is simply left alone this round;
+		// Sample.Anomaly stays empty rather than report a classification
+		// against data that could itself be an artifact of the partial
+		// collection, not a real signal.
+		if report.Status == "complete" {
+			sample.Anomaly = map[string]anomaly.Observation{
+				"findings.count":      detectors["findings.count"].Observe(float64(len(report.Findings))),
+				"incidents.count":     detectors["incidents.count"].Observe(float64(len(report.Incidents))),
+				"pods.restarts.total": detectors["pods.restarts.total"].Observe(float64(restarts)),
+			}
+		}
 		if len(resourceAnomaly) > 0 {
 			sample.ResourceAnomaly = resourceAnomaly
 		}
