@@ -54,7 +54,7 @@ func storeCommand(out io.Writer) *cobra.Command {
 	rotate.Flags().StringVar(&rotateNew, "new-key", "", "New vault key file (see 'store new-key')")
 	root.AddCommand(rotate)
 
-	var verifyDir, verifyKey string
+	var verifyDir, verifyKey, verifyExpectCluster string
 	verify := &cobra.Command{Use: "verify", Short: "Decrypt and validate every sealed bundle in a vault directory without modifying anything", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if verifyDir == "" || verifyKey == "" {
 			return fail(2, "verify requires --dir and --key")
@@ -63,7 +63,7 @@ func storeCommand(out io.Writer) *cobra.Command {
 		if err != nil {
 			return fail(1, "cannot load --key: "+err.Error())
 		}
-		healthy, corrupt, err := store.VerifyVault(verifyDir, key)
+		healthy, corrupt, err := store.VerifyVault(verifyDir, key, verifyExpectCluster)
 		if err != nil {
 			return fail(1, "cannot verify vault: "+err.Error())
 		}
@@ -77,6 +77,7 @@ func storeCommand(out io.Writer) *cobra.Command {
 	}}
 	verify.Flags().StringVar(&verifyDir, "dir", "", "Vault directory to verify")
 	verify.Flags().StringVar(&verifyKey, "key", "", "Vault key file")
+	verify.Flags().StringVar(&verifyExpectCluster, "expect-cluster", "", "Reject (as corrupt, not healthy) any bundle whose own Cluster does not match this -- catches a key pointed at the wrong directory; empty verifies without this extra scope check")
 	root.AddCommand(verify)
 
 	var pruneDir string

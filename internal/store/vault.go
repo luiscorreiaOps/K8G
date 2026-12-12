@@ -115,7 +115,20 @@ func unseal(key, sealed []byte) ([]byte, error) {
 // corrupted, truncated or wrong-key ciphertext fails to authenticate (an
 // explicit error), it is never silently accepted as empty/garbage
 // evidence.
-func OpenVault(path string, key []byte) (domain.Bundle, error) {
+//
+// expectCluster, when non-empty, is the caller's own explicitly-declared
+// authorized scope (e.g. a CLI operator's --expect-cluster flag): the
+// decrypted bundle's own Bundle.Cluster must match it exactly, or this
+// call fails rather than returning evidence for a different cluster than
+// the one the caller actually asked for. This is deliberately NOT a
+// multi-tenant ACL layer -- the key itself remains the sole real access
+// control, by design (see NewVaultKey's own doc comment) -- it is a
+// second, independent check against the narrower and much more common
+// mistake of pointing a trusted key at the wrong file or directory
+// (an operator working across more than one cluster's evidence). An
+// empty expectCluster preserves this function's original, unrestricted
+// behavior exactly.
+func OpenVault(path string, key []byte, expectCluster string) (domain.Bundle, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return domain.Bundle{}, err
@@ -129,7 +142,14 @@ func OpenVault(path string, key []byte) (domain.Bundle, error) {
 	if err != nil {
 		return domain.Bundle{}, errors.New("cannot decrypt bundle: wrong key or tampered/corrupted file")
 	}
-	return evidence.Decode(bytes.NewReader(raw))
+	b, err := evidence.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return domain.Bundle{}, err
+	}
+	if expectCluster != "" && b.Cluster != expectCluster {
+		return domain.Bundle{}, fmt.Errorf("bundle cluster %q does not match the authorized scope %q", b.Cluster, expectCluster)
+	}
+	return b, nil
 }
 
 const vaultSealedSuffix = ".json.enc"
@@ -217,7 +237,16 @@ func RotateVaultKey(dir string, oldKey, newKey []byte) (int, error) {
 // available remedies are restoring it from a backup taken outside this
 // project, or removing it (see Prune/CLI "store prune"). There is no
 // vault-internal redundancy to "recover" from, by design.
-func VerifyVault(dir string, key []byte) (healthy []string, corrupt map[string]string, err error) {
+//
+// expectCluster, like OpenVault's own parameter of the same name, is the
+// caller's explicitly-declared authorized scope: a bundle that decrypts
+// and decodes perfectly well but whose own Cluster does not match it is
+// reported in corrupt (with a message distinguishing it from genuine
+// corruption), not in healthy -- the same catch against a key pointed at
+// the wrong directory, surfaced across the whole directory at once
+// rather than one file at a time. Empty expectCluster preserves this
+// function's original, unrestricted behavior exactly.
+func VerifyVault(dir string, key []byte, expectCluster string) (healthy []string, corrupt map[string]string, err error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, nil, err
@@ -248,8 +277,13 @@ func VerifyVault(dir string, key []byte) (healthy []string, corrupt map[string]s
 			corrupt[name] = "cannot decrypt: wrong key or tampered/corrupted file"
 			continue
 		}
-		if _, err := evidence.Decode(bytes.NewReader(raw)); err != nil {
+		b, err := evidence.Decode(bytes.NewReader(raw))
+		if err != nil {
 			corrupt[name] = "decrypted but invalid bundle: " + err.Error()
+			continue
+		}
+		if expectCluster != "" && b.Cluster != expectCluster {
+			corrupt[name] = fmt.Sprintf("decrypted and valid, but cluster %q does not match the authorized scope %q", b.Cluster, expectCluster)
 			continue
 		}
 		healthy = append(healthy, name)

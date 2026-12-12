@@ -72,7 +72,7 @@ func TestEncryptedStoreRoundTripsAndRejectsWrongKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := OpenVault(path, key)
+	got, err := OpenVault(path, key, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,8 +80,35 @@ func TestEncryptedStoreRoundTripsAndRejectsWrongKey(t *testing.T) {
 		t.Fatal("round-tripped bundle differs from the original")
 	}
 	wrongKey := make([]byte, vaultKeySize)
-	if _, err := OpenVault(path, wrongKey); err == nil {
+	if _, err := OpenVault(path, wrongKey, ""); err == nil {
 		t.Fatal("expected the wrong key to fail to decrypt, not silently return garbage")
+	}
+}
+
+func TestOpenVaultEnforcesExpectClusterScope(t *testing.T) {
+	dir := t.TempDir()
+	keyPath := filepath.Join(dir, "vault.key")
+	if err := NewVaultKey(keyPath); err != nil {
+		t.Fatal(err)
+	}
+	s, err := NewEncrypted(filepath.Join(dir, "store"), 1<<20, keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	path, err := s.Save(testBundle(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := LoadVaultKey(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenVault(path, key, "fixture-cluster"); err != nil {
+		t.Fatalf("expected the matching --expect-cluster to succeed, got %v", err)
+	}
+	if _, err := OpenVault(path, key, "some-other-cluster"); err == nil {
+		t.Fatal("expected a mismatched --expect-cluster to be rejected")
 	}
 }
 
@@ -176,10 +203,10 @@ func TestRotateVaultKeyReencryptsEveryBundleUnderTheNewKey(t *testing.T) {
 		t.Fatalf("expected 3 bundles rotated, got %d", n)
 	}
 	for _, p := range paths {
-		if _, err := OpenVault(p, oldKey); err == nil {
+		if _, err := OpenVault(p, oldKey, ""); err == nil {
 			t.Fatalf("expected %q to no longer decrypt under the OLD key after rotation", p)
 		}
-		got, err := OpenVault(p, newKey)
+		got, err := OpenVault(p, newKey, "")
 		if err != nil {
 			t.Fatalf("expected %q to decrypt under the NEW key after rotation, got %v", p, err)
 		}
@@ -226,7 +253,7 @@ func TestRotateVaultKeyAbortsWithoutTouchingFilesOnWrongOldKey(t *testing.T) {
 	}
 	// The file must still be readable under its real, original key --
 	// nothing was partially rewritten.
-	if _, err := OpenVault(paths[0], realKey); err != nil {
+	if _, err := OpenVault(paths[0], realKey, ""); err != nil {
 		t.Fatalf("expected the bundle untouched after a failed rotation, got %v", err)
 	}
 }
@@ -240,7 +267,7 @@ func TestVerifyVaultReportsHealthyAndCorrupt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	healthy, corrupt, err := VerifyVault(storeDir, key)
+	healthy, corrupt, err := VerifyVault(storeDir, key, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,12 +283,37 @@ func TestVerifyVaultReportsHealthyAndCorrupt(t *testing.T) {
 	if err := os.WriteFile(paths[0], raw, 0600); err != nil {
 		t.Fatal(err)
 	}
-	healthy, corrupt, err = VerifyVault(storeDir, key)
+	healthy, corrupt, err = VerifyVault(storeDir, key, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(healthy) != 1 || len(corrupt) != 1 {
 		t.Fatalf("expected 1 healthy, 1 corrupt after tampering, got healthy=%v corrupt=%v", healthy, corrupt)
+	}
+}
+
+func TestVerifyVaultReportsExpectClusterMismatchAsCorrupt(t *testing.T) {
+	dir := t.TempDir()
+	keyPath := filepath.Join(dir, "vault.key")
+	storeDir := filepath.Join(dir, "store")
+	newEncryptedStoreWithNBundles(t, storeDir, keyPath, 2)
+	key, err := LoadVaultKey(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	healthy, corrupt, err := VerifyVault(storeDir, key, "fixture-cluster")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(healthy) != 2 || len(corrupt) != 0 {
+		t.Fatalf("expected 2 healthy, 0 corrupt for the matching scope, got healthy=%v corrupt=%v", healthy, corrupt)
+	}
+	healthy, corrupt, err = VerifyVault(storeDir, key, "some-other-cluster")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(healthy) != 0 || len(corrupt) != 2 {
+		t.Fatalf("expected 0 healthy, 2 corrupt for a mismatched scope, got healthy=%v corrupt=%v", healthy, corrupt)
 	}
 }
 

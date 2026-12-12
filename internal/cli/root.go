@@ -69,7 +69,7 @@ func Execute(ctx context.Context, args []string, out, errOut io.Writer) int {
 func New(out, errOut io.Writer) *cobra.Command {
 	cfg := config.Default()
 	var path, kubeconfig, output, file, export, failOn, modelEndpoint, model, otelEndpoint, prometheusEndpoint string
-	var decryptKeyFile string
+	var decryptKeyFile, decryptExpectCluster string
 	var all, allowExec, requireComplete, inCluster, certManager, policyReports, trivyReports, gatewayAPI, vpa, adaptive bool
 	var maxSteps int
 	var prometheusThreshold float64
@@ -274,7 +274,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 				if kerr != nil {
 					return fail(2, "cannot load vault key: "+kerr.Error())
 				}
-				b, err = store.OpenVault(file, key)
+				b, err = store.OpenVault(file, key, decryptExpectCluster)
 			} else {
 				b, err = evidence.Load(file)
 			}
@@ -529,6 +529,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 			cmd.Flags().BoolVar(&refreshTarget, "refresh-target", false, "Perform one additional named GET; preserve baseline and verify resource UID")
 			cmd.Flags().StringVar(&file, "file", "", "Offline evidence bundle instead of API collection")
 			cmd.Flags().StringVar(&decryptKeyFile, "decrypt-key-file", "", "Evidence Vault AES-256 key file -- required when --file is an encrypted *.json.enc bundle")
+			cmd.Flags().StringVar(&decryptExpectCluster, "expect-cluster", "", "Reject a decrypted --file bundle whose own Cluster does not match this -- catches a key or file pointed at the wrong cluster's evidence; empty replays without this extra scope check")
 			cmd.Flags().StringVar(&modelEndpoint, "model-endpoint", "", "Explicit loopback model origin, e.g. http://127.0.0.1:8088")
 			cmd.Flags().StringVar(&model, "model", "", "Model identifier served by the local endpoint")
 			cmd.Flags().BoolVar(&adaptive, "adaptive", false, "Re-rank hypotheses by confidence after each step and stop before spending the full --max-steps budget once the leading one is confident enough")
@@ -554,6 +555,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 		if name == "replay" || name == "incidents" {
 			cmd.Flags().StringVar(&file, "file", "", "Evidence bundle to replay")
 			cmd.Flags().StringVar(&decryptKeyFile, "decrypt-key-file", "", "Evidence Vault AES-256 key file (see 'k8g store new-key'/'k8g watch --store-key-file') -- required when --file is an encrypted *.json.enc bundle")
+			cmd.Flags().StringVar(&decryptExpectCluster, "expect-cluster", "", "Reject a decrypted --file bundle whose own Cluster does not match this -- catches a key or file pointed at the wrong cluster's evidence; empty replays without this extra scope check")
 		} else {
 			cmd.Flags().StringVar(&export, "export", "", "Export minimized evidence to a new 0600 file")
 		}
