@@ -310,7 +310,21 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				MaxSteps int    `json:"maxSteps"`
 				Adaptive bool   `json:"adaptive"`
 			}{MaxSteps: 1}
-			if decode(raw, &request) != nil || request.MaxSteps < 1 || request.MaxSteps > 2 {
+			if decode(raw, &request) != nil {
+				respond(w, 400, map[string]string{"error": "invalid investigation request"})
+				return
+			}
+			// --adaptive's one extra compiled candidate probe (Topology,
+			// see internal/planner) raises its own step budget by one over
+			// the non-adaptive maximum -- see planner.maxBoundedSteps/
+			// maxAdaptiveSteps, mirrored here rather than imported since
+			// this package already validates maxSteps itself before ever
+			// calling into planner.
+			maxStepsLimit := 2
+			if request.Adaptive {
+				maxStepsLimit = 3
+			}
+			if request.MaxSteps < 1 || request.MaxSteps > maxStepsLimit {
 				respond(w, 400, map[string]string{"error": "invalid investigation request"})
 				return
 			}

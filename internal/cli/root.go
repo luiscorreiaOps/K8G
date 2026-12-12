@@ -139,8 +139,14 @@ func New(out, errOut io.Writer) *cobra.Command {
 		if cfg.LLM == "choice" && cmd.Name() != "investigate" {
 			return fail(2, "choice mode is supported only by investigate")
 		}
-		if cmd.Name() == "investigate" && (maxSteps < 1 || maxSteps > 2) {
-			return fail(2, "max-steps must be 1 or 2")
+		if cmd.Name() == "investigate" {
+			limit := 2
+			if adaptive {
+				limit = 3
+			}
+			if maxSteps < 1 || maxSteps > limit {
+				return fail(2, fmt.Sprintf("max-steps must be between 1 and %d", limit))
+			}
 		}
 		if refreshTarget && file != "" {
 			return fail(2, "refresh-target cannot be used with an offline bundle")
@@ -518,7 +524,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 		}
 		if name == "investigate" {
 			cmd.Short = "Run typed snapshot queries within a step budget; optional local A/B advisor"
-			cmd.Flags().IntVar(&maxSteps, "max-steps", 1, "Snapshot query budget (1 or 2); at most one model call")
+			cmd.Flags().IntVar(&maxSteps, "max-steps", 1, "Snapshot query budget: 1-2, or 1-3 with --adaptive (its extra Topology probe); at most one model call")
 			cmd.Flags().BoolVar(&refreshTarget, "refresh-target", false, "Perform one additional named GET; preserve baseline and verify resource UID")
 			cmd.Flags().StringVar(&file, "file", "", "Offline evidence bundle instead of API collection")
 			cmd.Flags().StringVar(&decryptKeyFile, "decrypt-key-file", "", "Evidence Vault AES-256 key file -- required when --file is an encrypted *.json.enc bundle")

@@ -3,7 +3,7 @@ package planner
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"sort"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
@@ -80,10 +80,27 @@ func Run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor)
 	return run(ctx, b, r, advisor, 1, false, false)
 }
 
-// RunBounded executes at most two compiled snapshot queries with one optional model call.
+// maxBoundedSteps is the number of compiled candidate probes RunBounded's
+// (non-adaptive) candidate list ever holds -- Events and Status, exactly
+// the two steps any runbook.Procedure declares (see runbook package) --
+// so this is already the real, full budget for that mode, not an
+// arbitrary round number.
+const maxBoundedSteps = 2
+
+// maxAdaptiveSteps is maxBoundedSteps plus the one additional compiled
+// probe (Topology) the adaptive family alone explores -- see run's own
+// "adaptive" branch below. Raising either bound further requires adding
+// another compiled candidate probe, not just changing a number: a
+// genuinely open-ended, dynamically-selected probe budget is separate,
+// larger work (see internal/planner's own doc comment on
+// adaptiveConfidenceStopThreshold).
+const maxAdaptiveSteps = maxBoundedSteps + 1
+
+// RunBounded executes at most maxBoundedSteps compiled snapshot queries
+// with one optional model call.
 func RunBounded(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor, maxSteps int) (Result, error) {
-	if maxSteps < 1 || maxSteps > 2 {
-		return Result{}, errors.New("max-steps must be 1 or 2")
+	if maxSteps < 1 || maxSteps > maxBoundedSteps {
+		return Result{}, fmt.Errorf("max-steps must be between 1 and %d", maxBoundedSteps)
 	}
 	return run(ctx, b, r, advisor, maxSteps, true, false), nil
 }
@@ -149,8 +166,8 @@ type NamedProbe struct {
 // just with an error) and every other result field, including every
 // OTHER probe's own outcome, is completely unaffected.
 func RunAdaptiveWithProbes(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor, maxSteps int, probes []NamedProbe) (Result, error) {
-	if maxSteps < 1 || maxSteps > 2 {
-		return Result{}, errors.New("max-steps must be 1 or 2")
+	if maxSteps < 1 || maxSteps > maxAdaptiveSteps {
+		return Result{}, fmt.Errorf("max-steps must be between 1 and %d in adaptive mode", maxAdaptiveSteps)
 	}
 	type outcome struct {
 		index int
@@ -381,7 +398,13 @@ func run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor,
 			}
 		}
 	}
-	if maxSteps == 2 {
+	// "runbook-complete" means every compiled candidate this mode offers
+	// was run without an early stop -- maxSteps==2 for RunBounded (its
+	// candidates list only ever holds 2) or maxSteps==3 for the adaptive
+	// family (3, once Topology is appended above), never a literal "2"
+	// that would silently stay true even once adaptive mode's budget was
+	// raised to include its third compiled candidate.
+	if len(activeCandidates) == len(candidates) {
 		result.StopReason = "runbook-complete"
 	}
 	if typed {

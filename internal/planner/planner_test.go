@@ -202,6 +202,42 @@ func TestRunAdaptiveExploresTopologyAsAGenuineThirdCandidate(t *testing.T) {
 	}
 }
 
+// RunAdaptive's own step budget is one higher than RunBounded's
+// (maxAdaptiveSteps vs maxBoundedSteps): its candidate list holds a third
+// compiled probe, Topology, that RunBounded never considers at all. A
+// budget of 3 must be accepted and spend all three candidates when no
+// early stop fires.
+func TestRunAdaptiveAcceptsAThirdStepBudgetForItsOwnExtraTopologyCandidate(t *testing.T) {
+	pod := domain.ResourceRef{Cluster: "c", Kind: "Pod", Namespace: "ns", Name: "p", UID: "p"}
+	rs := domain.ResourceRef{Cluster: "c", Kind: "ReplicaSet", Namespace: "ns", Name: "rs", UID: "rs"}
+	b := domain.Bundle{Cluster: "c", Evidence: append([]domain.Evidence{
+		{ID: "status", Observation: domain.Observation{Ref: pod, Owners: []domain.ResourceRef{rs}}},
+		{ID: "event", Observation: domain.Observation{Ref: domain.ResourceRef{Kind: "Event"}, Regarding: &pod}},
+	}, rsEvidence(rs, 2)...)}
+	r := domain.Report{Findings: []domain.Finding{{Analyzer: "pod.crash-loop", Resource: pod}}, Topology: graph.Build(b)}
+
+	got, err := RunAdaptive(context.Background(), b, r, nil, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Steps) != 3 || got.StopReason != "runbook-complete" {
+		t.Fatalf("expected all 3 compiled adaptive candidates to run (Events, Status and Topology) with no early stop, got %+v", got)
+	}
+	seen := map[string]bool{}
+	for _, s := range got.Steps {
+		seen[s.ID] = true
+	}
+	if !seen["inspect-related-events"] || !seen["inspect-workload-status"] || !seen[runbook.Topology] {
+		t.Fatalf("expected exactly the 3 known compiled candidates, got %+v", got.Steps)
+	}
+
+	// RunBounded must still reject the same budget: its own candidate
+	// list never grows a 3rd entry, Topology or otherwise.
+	if _, err := RunBounded(context.Background(), b, r, nil, 3); err == nil {
+		t.Fatal("expected RunBounded to still reject a 3-step budget")
+	}
+}
+
 func rsEvidence(rs domain.ResourceRef, n int) []domain.Evidence {
 	out := make([]domain.Evidence, n)
 	for i := range out {
@@ -281,8 +317,11 @@ func TestRunAdaptiveWithProbesFoldsInAFastConcurrentProbe(t *testing.T) {
 		t.Fatalf("expected a real log sample folded into the result, got %+v", got.ExternalProbes)
 	}
 	// The existing, already-tested synchronous investigation behavior
-	// must be completely unaffected by the concurrent probe.
-	if len(got.Steps) != 2 || got.StopReason != "runbook-complete" {
+	// must be completely unaffected by the concurrent probe. StopReason is
+	// "snapshot-query-budget-exhausted", not "runbook-complete": adaptive
+	// mode's 3rd compiled candidate (Topology) is still left unexplored by
+	// this budget of 2.
+	if len(got.Steps) != 2 || got.StopReason != "snapshot-query-budget-exhausted" {
 		t.Fatalf("expected the existing sequential investigation to proceed exactly as before, got %+v", got)
 	}
 }
@@ -351,7 +390,7 @@ func TestRunAdaptiveWithProbesNeverBlocksOnASlowProbe(t *testing.T) {
 	if len(got.ExternalProbes) != 0 {
 		t.Fatalf("expected no probe result at all when the probe never finished in time, got %+v", got.ExternalProbes)
 	}
-	if len(got.Steps) != 2 || got.StopReason != "runbook-complete" {
+	if len(got.Steps) != 2 || got.StopReason != "snapshot-query-budget-exhausted" {
 		t.Fatalf("expected the existing sequential investigation to still complete normally despite the slow concurrent probe, got %+v", got)
 	}
 }
@@ -370,7 +409,7 @@ func TestRunAdaptiveWithProbesSkipsWhenNotConfigured(t *testing.T) {
 }
 
 func TestRunAdaptiveRejectsInvalidBudgetAndRespectsCancellation(t *testing.T) {
-	for _, budget := range []int{-1, 0, 3} {
+	for _, budget := range []int{-1, 0, 4, 100} {
 		if _, err := RunAdaptive(context.Background(), domain.Bundle{}, domain.Report{}, nil, budget); err == nil {
 			t.Fatal("invalid budget")
 		}
