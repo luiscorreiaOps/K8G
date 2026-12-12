@@ -44,12 +44,22 @@ func Validate(b domain.Bundle) error {
 	seen := map[string]bool{}
 	for _, e := range b.Evidence {
 		r := e.Observation.Ref
-		// Node is the one Kind this project collects cluster-scoped (see
-		// internal/collect/kubernetes.ClusterScopedResources): its Ref.Namespace
-		// is always "" regardless of the bundle's own --namespace/--all-namespaces
-		// scope, since a Node does not belong to any namespace -- this is
-		// not a cross-scope leak, it is the correct shape for that one Kind.
-		clusterScopedRef := r.Namespace == "" && r.Kind == "Node"
+		// clusterScopedKinds mirrors every Kind
+		// internal/collect/kubernetes.ClusterScopedResources collects
+		// regardless of --namespace/--all-namespaces (Node, PersistentVolume,
+		// StorageClass, ClusterRole, ClusterRoleBinding): none of these
+		// belong to any one namespace, so their Ref.Namespace is always ""
+		// no matter what namespace scope the rest of the bundle was
+		// collected under -- that is the correct shape for these Kinds,
+		// not a cross-scope leak. A real cluster with RBAC broad enough to
+		// read any of them (the common case for an admin kubeconfig) was
+		// otherwise rejected by Validate/Save/Load for every bundle that
+		// actually collected one, which is a real gap this literal set
+		// closes: only "Node" was recognized before, so StorageClass/
+		// PersistentVolume/ClusterRole/ClusterRoleBinding evidence always
+		// failed validation despite being collected and exported correctly.
+		clusterScopedKinds := map[string]bool{"Node": true, "PersistentVolume": true, "StorageClass": true, "ClusterRole": true, "ClusterRoleBinding": true}
+		clusterScopedRef := r.Namespace == "" && clusterScopedKinds[r.Kind]
 		if e.SchemaVersion != domain.Version || e.ID != Digest(e) || seen[e.ID] || r.Cluster != b.Cluster || r.Kind == "" || r.Name == "" || r.APIVersion == "" || e.ObservedAt.IsZero() || e.IngestedAt.IsZero() || (b.Namespace != "*" && r.Namespace != b.Namespace && !clusterScopedRef) {
 			return errors.New("invalid evidence hash, duplicate, identity or scope")
 		}
@@ -58,7 +68,7 @@ func Validate(b domain.Bundle) error {
 				return errors.New("cross-scope owner reference")
 			}
 		}
-		if x := e.Observation.Regarding; x != nil && (x.Cluster != b.Cluster || (x.Namespace != r.Namespace && !(x.Namespace == "" && x.Kind == "Node"))) {
+		if x := e.Observation.Regarding; x != nil && (x.Cluster != b.Cluster || (x.Namespace != r.Namespace && !(x.Namespace == "" && clusterScopedKinds[x.Kind]))) {
 			return errors.New("cross-scope event reference")
 		}
 		seen[e.ID] = true

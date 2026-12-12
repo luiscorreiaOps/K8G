@@ -121,3 +121,26 @@ func TestClusterScopedNodeRefAcceptedRegardlessOfBundleNamespace(t *testing.T) {
 		t.Fatal("the empty-namespace carve-out must be Node-specific, not a general exemption")
 	}
 }
+
+// TestAllClusterScopedKindsAcceptedRegardlessOfBundleNamespace covers a real
+// bug found running the real-cluster e2e: internal/collect/kubernetes.
+// ClusterScopedResources always collects Node, PersistentVolume,
+// StorageClass, ClusterRole and ClusterRoleBinding regardless of
+// --namespace, but Validate's empty-namespace carve-out only recognized
+// "Node" -- so any bundle collected against a real cluster with RBAC broad
+// enough to read one of the other four (the common case for an admin
+// kubeconfig) failed export/replay with "invalid evidence hash, duplicate,
+// identity or scope" despite being collected correctly.
+func TestAllClusterScopedKindsAcceptedRegardlessOfBundleNamespace(t *testing.T) {
+	for _, kind := range []string{"Node", "PersistentVolume", "StorageClass", "ClusterRole", "ClusterRoleBinding"} {
+		t.Run(kind, func(t *testing.T) {
+			b := sample() // Namespace: "demo", not "*"
+			e := New(domain.Observation{Ref: domain.ResourceRef{Cluster: "test", APIVersion: "v1", Kind: kind, Name: "x"}}, time.Now().UTC())
+			b.Evidence = append(b.Evidence, e)
+			b.Coverage = append(b.Coverage, domain.Coverage{Resource: kind, Namespace: "demo", Status: "complete"})
+			if err := Validate(b); err != nil {
+				t.Fatalf("%s's empty namespace must be accepted even in a single-namespace-scoped bundle: %v", kind, err)
+			}
+		})
+	}
+}
