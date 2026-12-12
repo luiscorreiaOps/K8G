@@ -136,6 +136,10 @@ CREATE TABLE IF NOT EXISTS outbox (
 CREATE INDEX IF NOT EXISTS idx_outbox_status ON outbox(status);
 CREATE INDEX IF NOT EXISTS idx_outbox_dest_fingerprint ON outbox(destination, fingerprint);
 `,
+	4: `
+ALTER TABLE remediations ADD COLUMN incident_id TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS idx_remediations_incident_id ON remediations(incident_id);
+`,
 }
 
 var schemaVersion = len(migrations) - 1
@@ -415,6 +419,14 @@ type RemediationRecord struct {
 	FinishedAt        *time.Time      `json:"finishedAt,omitempty"`
 	Plan              json.RawMessage `json:"plan"`
 	Result            json.RawMessage `json:"result"`
+	// IncidentID optionally carries the actionplan.Plan.IncidentID this
+	// attempt's own plan was drafted with ("" when the plan was not
+	// associated with one) -- pure bookkeeping, exactly as advisory here as
+	// it is on the plan itself. Whether the named incident actually
+	// resolved is answered ONLY by looking up its current lifecycle via
+	// Get/List on the incidents table (populated by Upsert's own
+	// independent re-observation), never by this record's own Status.
+	IncidentID string `json:"incidentID,omitempty"`
 }
 
 // UpsertRemediation records one remediation attempt -- its plan and
@@ -430,15 +442,15 @@ func (s *Store) UpsertRemediation(ctx context.Context, r RemediationRecord) erro
 	if r.FinishedAt != nil {
 		finishedAt = sql.NullString{String: r.FinishedAt.UTC().Format(time.RFC3339Nano), Valid: true}
 	}
-	_, err := s.db.ExecContext(ctx, `REPLACE INTO remediations (plan_id, operation, resource_kind, resource_namespace, resource_name, status, stage, started_at, finished_at, plan_data, result_data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		r.PlanID, r.Operation, r.ResourceKind, r.ResourceNamespace, r.ResourceName, r.Status, r.Stage, r.StartedAt.UTC().Format(time.RFC3339Nano), finishedAt, string(r.Plan), string(r.Result))
+	_, err := s.db.ExecContext(ctx, `REPLACE INTO remediations (plan_id, operation, resource_kind, resource_namespace, resource_name, status, stage, started_at, finished_at, plan_data, result_data, incident_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.PlanID, r.Operation, r.ResourceKind, r.ResourceNamespace, r.ResourceName, r.Status, r.Stage, r.StartedAt.UTC().Format(time.RFC3339Nano), finishedAt, string(r.Plan), string(r.Result), r.IncidentID)
 	return err
 }
 
 // RemediationFilter narrows ListRemediations; zero-value fields mean "any".
 type RemediationFilter struct {
-	ResourceNamespace, ResourceName, Status string
-	Limit                                   int
+	ResourceNamespace, ResourceName, Status, IncidentID string
+	Limit                                               int
 }
 
 // ListRemediations returns matching rows, most recently started first.
@@ -450,7 +462,7 @@ func (s *Store) ListRemediations(ctx context.Context, f RemediationFilter) ([]Re
 	if limit > 1000 {
 		limit = 1000
 	}
-	query := `SELECT plan_id, operation, resource_kind, resource_namespace, resource_name, status, stage, started_at, finished_at, plan_data, result_data FROM remediations WHERE 1=1`
+	query := `SELECT plan_id, operation, resource_kind, resource_namespace, resource_name, status, stage, started_at, finished_at, plan_data, result_data, incident_id FROM remediations WHERE 1=1`
 	var args []any
 	if f.ResourceNamespace != "" {
 		query += ` AND resource_namespace = ?`
@@ -463,6 +475,10 @@ func (s *Store) ListRemediations(ctx context.Context, f RemediationFilter) ([]Re
 	if f.Status != "" {
 		query += ` AND status = ?`
 		args = append(args, f.Status)
+	}
+	if f.IncidentID != "" {
+		query += ` AND incident_id = ?`
+		args = append(args, f.IncidentID)
 	}
 	query += ` ORDER BY started_at DESC LIMIT ?`
 	args = append(args, limit)
@@ -484,7 +500,7 @@ func (s *Store) ListRemediations(ctx context.Context, f RemediationFilter) ([]Re
 
 // GetRemediation returns one record by its plan ID.
 func (s *Store) GetRemediation(ctx context.Context, planID string) (RemediationRecord, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT plan_id, operation, resource_kind, resource_namespace, resource_name, status, stage, started_at, finished_at, plan_data, result_data FROM remediations WHERE plan_id = ?`, planID)
+	row := s.db.QueryRowContext(ctx, `SELECT plan_id, operation, resource_kind, resource_namespace, resource_name, status, stage, started_at, finished_at, plan_data, result_data, incident_id FROM remediations WHERE plan_id = ?`, planID)
 	return scanRemediationRecord(row)
 }
 
@@ -492,7 +508,7 @@ func scanRemediationRecord(row rowScanner) (RemediationRecord, error) {
 	var r RemediationRecord
 	var startedAt, planData, resultData string
 	var finishedAt sql.NullString
-	if err := row.Scan(&r.PlanID, &r.Operation, &r.ResourceKind, &r.ResourceNamespace, &r.ResourceName, &r.Status, &r.Stage, &startedAt, &finishedAt, &planData, &resultData); err != nil {
+	if err := row.Scan(&r.PlanID, &r.Operation, &r.ResourceKind, &r.ResourceNamespace, &r.ResourceName, &r.Status, &r.Stage, &startedAt, &finishedAt, &planData, &resultData, &r.IncidentID); err != nil {
 		return RemediationRecord{}, err
 	}
 	var err error

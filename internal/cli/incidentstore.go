@@ -66,7 +66,7 @@ func incidentsShowCommand(out io.Writer, output *string) *cobra.Command {
 // remediationsListCommand and remediationsShowCommand read back the
 // plans/results history internal/cli/remediate.go's --db flag persists.
 func remediationsListCommand(out io.Writer, output *string) *cobra.Command {
-	var dbPath, namespace, name, status string
+	var dbPath, namespace, name, status, incidentID string
 	var limit int
 	cmd := &cobra.Command{Use: "list", Short: "List persisted remediation attempts from a --db file written by 'lab-remediate preflight|execute --db'", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if dbPath == "" {
@@ -77,7 +77,7 @@ func remediationsListCommand(out io.Writer, output *string) *cobra.Command {
 			return fail(1, "cannot open remediation database: "+err.Error())
 		}
 		defer store.Close()
-		records, err := store.ListRemediations(cmd.Context(), incidentstore.RemediationFilter{ResourceNamespace: namespace, ResourceName: name, Status: status, Limit: limit})
+		records, err := store.ListRemediations(cmd.Context(), incidentstore.RemediationFilter{ResourceNamespace: namespace, ResourceName: name, Status: status, IncidentID: incidentID, Limit: limit})
 		if err != nil {
 			return fail(1, "cannot list remediations: "+err.Error())
 		}
@@ -87,6 +87,7 @@ func remediationsListCommand(out io.Writer, output *string) *cobra.Command {
 	cmd.Flags().StringVar(&namespace, "namespace", "", "Filter by target resource namespace")
 	cmd.Flags().StringVar(&name, "name", "", "Filter by target resource name")
 	cmd.Flags().StringVar(&status, "status", "", "Filter by Result.Status (e.g. denied, applied, verification-failed)")
+	cmd.Flags().StringVar(&incidentID, "incident-id", "", "Filter by the incident ID the remediation plan was drafted against (advisory bookkeeping, set via 'plan ... --incident-id')")
 	cmd.Flags().IntVar(&limit, "limit", 100, "Maximum rows, most recently started first (capped at 1000)")
 	return cmd
 }
@@ -132,9 +133,9 @@ func renderRemediationRecords(out io.Writer, records []incidentstore.Remediation
 		return err
 	}
 	w := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(w, "PLAN ID\tOPERATION\tRESOURCE\tSTATUS\tSTAGE\tSTARTED")
+	fmt.Fprintln(w, "PLAN ID\tOPERATION\tRESOURCE\tSTATUS\tSTAGE\tSTARTED\tINCIDENT ID")
 	for _, r := range records {
-		fmt.Fprintf(w, "%s\t%s\t%s/%s\t%s\t%s\t%s\n", r.PlanID, r.Operation, r.ResourceKind, r.ResourceName, r.Status, r.Stage, r.StartedAt.Format("2006-01-02T15:04:05Z"))
+		fmt.Fprintf(w, "%s\t%s\t%s/%s\t%s\t%s\t%s\t%s\n", r.PlanID, r.Operation, r.ResourceKind, r.ResourceName, r.Status, r.Stage, r.StartedAt.Format("2006-01-02T15:04:05Z"), r.IncidentID)
 	}
 	return w.Flush()
 }

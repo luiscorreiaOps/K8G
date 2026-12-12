@@ -103,6 +103,29 @@ type Plan struct {
 	// path for this target.
 	GitOpsManaged  bool     `json:"gitOpsManaged,omitempty"`
 	RequiredChecks []string `json:"requiredChecks"`
+	// IncidentID optionally names the internal/incidentstore incident (a
+	// domain.Hash digest, same 64-hex-char shape as SourceBundleDigest)
+	// this plan is meant to help address -- set via WithIncidentID, never
+	// a precondition or safety check of its own, just bookkeeping
+	// propagated into incidentstore.RemediationRecord at persistence time.
+	// Whether the named incident actually resolved is decided ONLY by that
+	// incident's own lifecycle in the incidents table (Store.Upsert's
+	// independent re-observation on a later fresh collection), never by
+	// this plan's own execution outcome -- a successful PATCH is not,
+	// on its own, evidence of resolution.
+	IncidentID string `json:"incidentId,omitempty"`
+}
+
+// WithIncidentID returns a copy of p carrying incidentID as advisory
+// bookkeeping (see Plan.IncidentID) and recomputes p.ID to match, since
+// Digest covers the whole plan including this field. Call it right after
+// a Build*/BuildRestart/BuildProbeFix/BuildBumpMemoryLimit call and before
+// Save -- those constructors never set IncidentID themselves, so every
+// existing caller is unaffected by this field's existence.
+func WithIncidentID(p Plan, incidentID string) Plan {
+	p.IncidentID = incidentID
+	p.ID = Digest(p)
+	return p
 }
 
 func checks() []string {
@@ -447,6 +470,20 @@ func Validate(p Plan, now time.Time) error {
 	for _, c := range p.SourceBundleDigest {
 		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
 			return errors.New("invalid source digest")
+		}
+	}
+	// IncidentID is optional (""), but when set it must already be a
+	// well-formed incident digest -- the same defense-in-depth already
+	// applied to SourceBundleDigest above, since this is untrusted input
+	// once a plan is loaded from disk.
+	if p.IncidentID != "" {
+		if len(p.IncidentID) != 64 {
+			return errors.New("invalid incident id")
+		}
+		for _, c := range p.IncidentID {
+			if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+				return errors.New("invalid incident id")
+			}
 		}
 	}
 	switch p.Operation {

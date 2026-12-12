@@ -36,7 +36,7 @@ func parseKindName(arg string) (kind, name string, err error) {
 
 func planCommand(out io.Writer, output *string, collect func(context.Context) (domain.Bundle, error)) *cobra.Command {
 	cmd := &cobra.Command{Use: "plan", Short: "Create and inspect typed review drafts; never applies changes"}
-	var file, export string
+	var file, export, incidentID string
 	var replicas int64
 	scale := &cobra.Command{Use: "scale kind/name", Short: "Draft a bounded +1 replica change for human review", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		kind, name, perr := parseKindName(args[0])
@@ -57,6 +57,9 @@ func planCommand(out io.Writer, output *string, collect func(context.Context) (d
 		if err != nil {
 			return fail(3, "cannot draft plan: "+err.Error())
 		}
+		if incidentID != "" {
+			p = actionplan.WithIncidentID(p, incidentID)
+		}
 		if export != "" {
 			if err := actionplan.Save(export, p, time.Now().UTC()); err != nil {
 				return fail(1, "cannot export plan: "+err.Error())
@@ -67,7 +70,8 @@ func planCommand(out io.Writer, output *string, collect func(context.Context) (d
 	scale.Flags().StringVar(&file, "file", "", "Fresh source evidence bundle; otherwise collect read-only")
 	scale.Flags().StringVar(&export, "export", "", "Write draft to a new private JSON file")
 	scale.Flags().Int64Var(&replicas, "replicas", 0, "Desired replicas; only current +1, up to 10")
-	var restartFile, restartExport string
+	scale.Flags().StringVar(&incidentID, "incident-id", "", "Optional incidentstore incident ID this plan is meant to help resolve (advisory bookkeeping only)")
+	var restartFile, restartExport, restartIncidentID string
 	restart := &cobra.Command{Use: "restart kind/name", Short: "Draft a rolling-restart annotation bump for human review", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		kind, name, perr := parseKindName(args[0])
 		if perr != nil {
@@ -87,6 +91,9 @@ func planCommand(out io.Writer, output *string, collect func(context.Context) (d
 		if err != nil {
 			return fail(3, "cannot draft plan: "+err.Error())
 		}
+		if restartIncidentID != "" {
+			p = actionplan.WithIncidentID(p, restartIncidentID)
+		}
 		if restartExport != "" {
 			if err := actionplan.Save(restartExport, p, time.Now().UTC()); err != nil {
 				return fail(1, "cannot export plan: "+err.Error())
@@ -96,7 +103,7 @@ func planCommand(out io.Writer, output *string, collect func(context.Context) (d
 	}}
 	restart.Flags().StringVar(&restartFile, "file", "", "Fresh source evidence bundle; otherwise collect read-only")
 	restart.Flags().StringVar(&restartExport, "export", "", "Write draft to a new private JSON file")
-	var probeFile, probeExport, probeContainer string
+	var probeFile, probeExport, probeContainer, probeIncidentID string
 	fixProbe := &cobra.Command{Use: "fix-probe kind/name", Short: "Draft a bounded +2 liveness probe failureThreshold increase for human review", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		kind, name, perr := parseKindName(args[0])
 		if perr != nil || probeContainer == "" {
@@ -116,6 +123,9 @@ func planCommand(out io.Writer, output *string, collect func(context.Context) (d
 		if err != nil {
 			return fail(3, "cannot draft plan: "+err.Error())
 		}
+		if probeIncidentID != "" {
+			p = actionplan.WithIncidentID(p, probeIncidentID)
+		}
 		if probeExport != "" {
 			if err := actionplan.Save(probeExport, p, time.Now().UTC()); err != nil {
 				return fail(1, "cannot export plan: "+err.Error())
@@ -126,7 +136,8 @@ func planCommand(out io.Writer, output *string, collect func(context.Context) (d
 	fixProbe.Flags().StringVar(&probeFile, "file", "", "Fresh source evidence bundle; otherwise collect read-only")
 	fixProbe.Flags().StringVar(&probeExport, "export", "", "Write draft to a new private JSON file")
 	fixProbe.Flags().StringVar(&probeContainer, "container", "", "Container name whose liveness probe failureThreshold to bump by +2 (up to a ceiling of 10)")
-	var memFile, memExport, memContainer string
+	fixProbe.Flags().StringVar(&probeIncidentID, "incident-id", "", "Optional incidentstore incident ID this plan is meant to help resolve (advisory bookkeeping only)")
+	var memFile, memExport, memContainer, memIncidentID string
 	bumpMemory := &cobra.Command{Use: "bump-memory-limit kind/name", Short: "Draft a bounded 1.5x memory-limit increase for human review (addresses an OOMKilled container)", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		kind, name, perr := parseKindName(args[0])
 		if perr != nil || memContainer == "" {
@@ -146,6 +157,9 @@ func planCommand(out io.Writer, output *string, collect func(context.Context) (d
 		if err != nil {
 			return fail(3, "cannot draft plan: "+err.Error())
 		}
+		if memIncidentID != "" {
+			p = actionplan.WithIncidentID(p, memIncidentID)
+		}
 		if memExport != "" {
 			if err := actionplan.Save(memExport, p, time.Now().UTC()); err != nil {
 				return fail(1, "cannot export plan: "+err.Error())
@@ -156,6 +170,7 @@ func planCommand(out io.Writer, output *string, collect func(context.Context) (d
 	bumpMemory.Flags().StringVar(&memFile, "file", "", "Fresh source evidence bundle; otherwise collect read-only")
 	bumpMemory.Flags().StringVar(&memExport, "export", "", "Write draft to a new private JSON file")
 	bumpMemory.Flags().StringVar(&memContainer, "container", "", "Container name whose memory limit to bump by 1.5x (up to a ceiling of 4Gi)")
+	bumpMemory.Flags().StringVar(&memIncidentID, "incident-id", "", "Optional incidentstore incident ID this plan is meant to help resolve (advisory bookkeeping only)")
 	var validateFile string
 	validate := &cobra.Command{Use: "validate", Short: "Validate draft integrity, constraints and expiry; does not approve", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if validateFile == "" {

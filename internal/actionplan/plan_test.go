@@ -266,6 +266,41 @@ func TestDraftRoundTrip(t *testing.T) {
 		t.Fatal("symlink accepted")
 	}
 }
+func TestWithIncidentIDRecomputesDigestAndRoundTrips(t *testing.T) {
+	p, now := valid(t)
+	incidentID := domain.Hash("some-incident")
+	withID := WithIncidentID(p, incidentID)
+	if withID.IncidentID != incidentID {
+		t.Fatalf("expected IncidentID to be set, got %q", withID.IncidentID)
+	}
+	if withID.ID == p.ID {
+		t.Fatal("expected ID to change once IncidentID is covered by the digest")
+	}
+	if withID.ID != Digest(withID) {
+		t.Fatal("expected ID to match Digest(withID)")
+	}
+	if err := Validate(withID, now); err != nil {
+		t.Fatalf("expected a plan carrying a well-formed IncidentID to validate: %v", err)
+	}
+	raw, err := json.Marshal(withID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Decode(bytes.NewReader(raw), now)
+	if err != nil || got.ID != withID.ID || got.IncidentID != incidentID {
+		t.Fatal(got, err)
+	}
+}
+
+func TestValidateRejectsMalformedIncidentID(t *testing.T) {
+	p, now := valid(t)
+	p.IncidentID = "not-a-hex-digest"
+	p.ID = Digest(p)
+	if err := Validate(p, now); err == nil {
+		t.Fatal("expected Validate to reject a malformed IncidentID")
+	}
+}
+
 func TestBuildDeniesGitOpsManagedTarget(t *testing.T) {
 	b, now := fixture(t)
 	for i := range b.Evidence {

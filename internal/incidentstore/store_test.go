@@ -274,6 +274,57 @@ func TestUpsertAndGetRemediation(t *testing.T) {
 	}
 }
 
+func TestRemediationIncidentIDRoundTripsAndFilters(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "incidents.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	started := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	withIncident := RemediationRecord{
+		PlanID: "plan-with-incident", Operation: "deployment.scale-up",
+		ResourceKind: "Deployment", ResourceNamespace: "demo", ResourceName: "checkout",
+		Status: "denied", Stage: "approval", StartedAt: started,
+		Plan: []byte(`{}`), Result: []byte(`{}`),
+		IncidentID: "abc123",
+	}
+	withoutIncident := RemediationRecord{
+		PlanID: "plan-without-incident", Operation: "deployment.scale-up",
+		ResourceKind: "Deployment", ResourceNamespace: "demo", ResourceName: "checkout",
+		Status: "denied", Stage: "approval", StartedAt: started,
+		Plan: []byte(`{}`), Result: []byte(`{}`),
+	}
+	if err := s.UpsertRemediation(ctx, withIncident); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpsertRemediation(ctx, withoutIncident); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetRemediation(ctx, "plan-with-incident")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.IncidentID != "abc123" {
+		t.Fatalf("expected IncidentID to round-trip, got %q", got.IncidentID)
+	}
+	gotNone, err := s.GetRemediation(ctx, "plan-without-incident")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotNone.IncidentID != "" {
+		t.Fatalf("expected empty IncidentID, got %q", gotNone.IncidentID)
+	}
+	filtered, err := s.ListRemediations(ctx, RemediationFilter{IncidentID: "abc123"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(filtered) != 1 || filtered[0].PlanID != "plan-with-incident" {
+		t.Fatalf("unexpected filtered result: %+v", filtered)
+	}
+}
+
 func TestMigratesIncrementallyFromPriorSchemaVersion(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "incidents.db")
 	// Simulate a database created by an earlier version of this package
@@ -297,6 +348,41 @@ func TestMigratesIncrementallyFromPriorSchemaVersion(t *testing.T) {
 	defer s2.Close()
 	if err := s2.UpsertRemediation(context.Background(), RemediationRecord{PlanID: "p1", Operation: "x", ResourceKind: "Pod", ResourceNamespace: "demo", ResourceName: "a", Status: "denied", Stage: "approval", StartedAt: time.Now().UTC(), Plan: []byte("{}"), Result: []byte("{}")}); err != nil {
 		t.Fatalf("expected the remediations table to exist after incremental migration: %v", err)
+	}
+}
+
+func TestMigratesIncidentIDColumnIntoExistingRemediationsTable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "incidents.db")
+	// Simulate a database created by schema version 3 (remediations table
+	// exists, with real rows, but no incident_id column yet) and confirm a
+	// fresh Open adds the column via ALTER TABLE without losing data.
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpsertRemediation(context.Background(), RemediationRecord{PlanID: "pre-migration", Operation: "x", ResourceKind: "Pod", ResourceNamespace: "demo", ResourceName: "a", Status: "denied", Stage: "approval", StartedAt: time.Now().UTC(), Plan: []byte("{}"), Result: []byte("{}")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec("ALTER TABLE remediations RENAME TO remediations_v3; CREATE TABLE remediations AS SELECT plan_id, operation, resource_kind, resource_namespace, resource_name, status, stage, started_at, finished_at, plan_data, result_data FROM remediations_v3; DROP TABLE remediations_v3; PRAGMA user_version = 3"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s2, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	got, err := s2.GetRemediation(context.Background(), "pre-migration")
+	if err != nil {
+		t.Fatalf("expected the pre-existing row to survive the migration: %v", err)
+	}
+	if got.IncidentID != "" {
+		t.Fatalf("expected a backfilled empty IncidentID, got %q", got.IncidentID)
+	}
+	if err := s2.UpsertRemediation(context.Background(), RemediationRecord{PlanID: "post-migration", Operation: "x", ResourceKind: "Pod", ResourceNamespace: "demo", ResourceName: "a", Status: "denied", Stage: "approval", StartedAt: time.Now().UTC(), Plan: []byte("{}"), Result: []byte("{}"), IncidentID: "abc123"}); err != nil {
+		t.Fatalf("expected the incident_id column to be usable after migration: %v", err)
 	}
 }
 

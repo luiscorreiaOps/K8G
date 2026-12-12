@@ -318,7 +318,7 @@ func remediateCommand(out io.Writer, output *string) *cobra.Command {
 					PlanID: plan.ID, Operation: plan.Operation,
 					ResourceKind: plan.Target.Kind, ResourceNamespace: plan.Target.Namespace, ResourceName: plan.Target.Name,
 					Status: result.Status, Stage: result.Stage, StartedAt: result.StartedAt, FinishedAt: finishedAt,
-					Plan: planJSON, Result: resultJSON,
+					Plan: planJSON, Result: resultJSON, IncidentID: plan.IncidentID,
 				})
 				closeErr := store.Close()
 				if uerr != nil {
