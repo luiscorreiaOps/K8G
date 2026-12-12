@@ -718,6 +718,19 @@ type Hypothesis struct {
 	// is never inferred from Confidence alone, which would be
 	// overclaiming certainty this project does not have.
 	Role string `json:"role,omitempty"`
+	// ExternalProbeRefs (omitted when empty) are the names (see
+	// ExternalProbeResult.Probe, e.g. "logs", "metrics", "traces") of
+	// external probes whose returned lines literally mention this
+	// hypothesis's own Resource.Name -- set by
+	// internal/evaluator.AttachExternalProbes, called from
+	// planner.RunAdaptiveWithProbes once its concurrent probes finish.
+	// Deliberately a disclosed, literal substring match, never a
+	// category classifier guessing root cause from free-text log/metric/
+	// trace lines (which would risk exactly the "quase certo seria
+	// incorreto" approximation this project avoids elsewhere) -- it
+	// never changes Confidence/Role, only discloses which external
+	// signal, if any, also talks about this same resource.
+	ExternalProbeRefs []string `json:"externalProbeRefs,omitempty"`
 }
 
 type Probe struct {

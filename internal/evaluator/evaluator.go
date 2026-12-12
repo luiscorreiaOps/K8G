@@ -4,6 +4,7 @@ package evaluator
 
 import (
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
@@ -129,6 +130,58 @@ func role(h domain.Hypothesis) string {
 		return RoleProbableCause
 	}
 	return RoleCorrelation
+}
+
+// AttachExternalProbes records, on each hypothesis, which external probes
+// (planner.RunAdaptiveWithProbes's own concurrent logs/metrics/traces
+// queries, see domain.Investigation.ExternalProbes) returned at least one
+// line that literally mentions the hypothesis's own Resource.Name --
+// incorporating those results into the evaluator itself, instead of only
+// ever appending them to the report after the planner already concluded
+// (the previous behavior: ExternalProbes sat on the Result, completely
+// disconnected from Hypotheses). A plain, deterministic, disclosed
+// substring check is the only correlation checked without inventing a
+// category classifier for arbitrary free-text probe lines -- mapping
+// "OOMKilled" or a stack trace to one of this package's own fixed
+// categories (insufficient-memory, registry-auth, ...) would be exactly
+// the kind of approximate reimplementation this project avoids elsewhere
+// ("quase certo seria incorreto"). Never touches Confidence/Role: an
+// external probe only discloses relevance, never new proof. A probe with
+// Err set is skipped (its Lines are meaningless). Returns a new slice;
+// hyps is never mutated.
+func AttachExternalProbes(hyps []domain.Hypothesis, probes []domain.ExternalProbeResult) []domain.Hypothesis {
+	if len(probes) == 0 {
+		return hyps
+	}
+	out := make([]domain.Hypothesis, len(hyps))
+	copy(out, hyps)
+	for i := range out {
+		name := out[i].Resource.Name
+		if name == "" {
+			continue
+		}
+		refs := map[string]bool{}
+		for _, p := range probes {
+			if p.Err != "" {
+				continue
+			}
+			for _, line := range p.Lines {
+				if strings.Contains(line, name) {
+					refs[p.Probe] = true
+					break
+				}
+			}
+		}
+		if len(refs) == 0 {
+			continue
+		}
+		out[i].ExternalProbeRefs = make([]string, 0, len(refs))
+		for probe := range refs {
+			out[i].ExternalProbeRefs = append(out[i].ExternalProbeRefs, probe)
+		}
+		sort.Strings(out[i].ExternalProbeRefs)
+	}
+	return out
 }
 
 // Rank sets each hypothesis's Confidence (see confidence) and Role (see

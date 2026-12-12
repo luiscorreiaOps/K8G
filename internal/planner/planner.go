@@ -229,6 +229,14 @@ func RunAdaptiveWithProbes(ctx context.Context, b domain.Bundle, r domain.Report
 				result.ExternalProbes = append(result.ExternalProbes, res)
 			}
 		}
+		// Incorporates whatever probes actually finished into the
+		// evaluator's own Hypotheses (see evaluator.AttachExternalProbes)
+		// instead of leaving ExternalProbes a dead end only the Report
+		// ever sees -- still never blocks: this only runs over probes
+		// already collected above, never waits on anything new.
+		if len(result.ExternalProbes) > 0 {
+			result.Hypotheses = evaluator.AttachExternalProbes(result.Hypotheses, result.ExternalProbes)
+		}
 	}
 	return result, nil
 }

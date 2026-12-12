@@ -439,6 +439,33 @@ func TestRunAdaptiveWithProbesFoldsInMultipleNamedProbesConcurrently(t *testing.
 	}
 }
 
+// TestRunAdaptiveWithProbesIncorporatesResultsIntoHypothesesNotJustTheReport
+// confirms external probe results are incorporated into the evaluator's own
+// Hypotheses (see evaluator.AttachExternalProbes), not merely appended to
+// ExternalProbes as a disconnected report attachment.
+func TestRunAdaptiveWithProbesIncorporatesResultsIntoHypothesesNotJustTheReport(t *testing.T) {
+	ref := domain.ResourceRef{Cluster: "c", Kind: "Pod", Name: "checkout-abc123", UID: "checkout-abc123"}
+	r := domain.Report{Findings: []domain.Finding{{Analyzer: "pod.crash-loop", Resource: ref}}}
+	b := domain.Bundle{Evidence: []domain.Evidence{{ID: "status", Observation: domain.Observation{Ref: ref}}}}
+
+	probes := []NamedProbe{
+		{Name: "logs", Probe: fakeLogProbe{lines: []string{"OOMKilled for checkout-abc123"}}, Query: `{app="checkout"}`, Limit: 10},
+		{Name: "metrics", Probe: fakeLogProbe{lines: []string{"unrelated series"}}, Query: `up{}`},
+	}
+	got, err := RunAdaptiveWithProbes(context.Background(), b, r, nil, 2, probes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Hypotheses) == 0 {
+		t.Fatalf("expected pod.crash-loop to yield at least one hypothesis, got %+v", got)
+	}
+	for _, h := range got.Hypotheses {
+		if len(h.ExternalProbeRefs) != 1 || h.ExternalProbeRefs[0] != "logs" {
+			t.Fatalf("expected each hypothesis for checkout-abc123 to record the logs probe (the only one mentioning it) and not metrics, got %+v", h)
+		}
+	}
+}
+
 func TestRunAdaptiveWithProbesRecordsAProbeFailureWithoutFailingTheInvestigation(t *testing.T) {
 	ref := domain.ResourceRef{Cluster: "c", Kind: "Pod", Name: "p", UID: "p"}
 	r := domain.Report{Findings: []domain.Finding{{Analyzer: "pod.crash-loop", Resource: ref}}}

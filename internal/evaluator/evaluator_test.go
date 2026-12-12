@@ -199,3 +199,37 @@ func TestRankAssignsRoleConsistentlyWithConfidence(t *testing.T) {
 		}
 	}
 }
+
+func TestAttachExternalProbesRecordsOnlyProbesMentioningTheHypothesisResource(t *testing.T) {
+	match := domain.Hypothesis{ID: "match", Resource: domain.ResourceRef{Name: "checkout-7f8b"}}
+	noMatch := domain.Hypothesis{ID: "no-match", Resource: domain.ResourceRef{Name: "unrelated-pod"}}
+	probes := []domain.ExternalProbeResult{
+		{Probe: "logs", Lines: []string{"OOMKilled for checkout-7f8b"}},
+		{Probe: "metrics", Lines: []string{"no relevant series here"}},
+		{Probe: "traces", Err: "backend unreachable", Lines: []string{"checkout-7f8b"}},
+	}
+	got := AttachExternalProbes([]domain.Hypothesis{match, noMatch}, probes)
+	for _, h := range got {
+		switch h.ID {
+		case "match":
+			if len(h.ExternalProbeRefs) != 1 || h.ExternalProbeRefs[0] != "logs" {
+				t.Fatalf("expected only the logs probe recorded (metrics has no mention, traces errored), got %+v", h)
+			}
+		case "no-match":
+			if len(h.ExternalProbeRefs) != 0 {
+				t.Fatalf("expected no probe refs for a hypothesis never mentioned by any successful probe, got %+v", h)
+			}
+		}
+	}
+	if match.ExternalProbeRefs != nil {
+		t.Fatal("expected the input slice to never be mutated")
+	}
+}
+
+func TestAttachExternalProbesIsANoOpWithoutProbes(t *testing.T) {
+	hyps := []domain.Hypothesis{{ID: "h", Resource: domain.ResourceRef{Name: "p"}}}
+	got := AttachExternalProbes(hyps, nil)
+	if len(got) != 1 || len(got[0].ExternalProbeRefs) != 0 {
+		t.Fatalf("expected an unchanged slice with no probes, got %+v", got)
+	}
+}
