@@ -242,6 +242,17 @@ func Analyze(b domain.Bundle) domain.Report {
 					msg += " Controller has not observed the current generation."
 				}
 				add("workload.unavailable", "warning", msg, "Inspect owned Pods and rollout conditions; do not infer a root cause from replica counts alone.", e)
+				// CoreDNS (or its GKE predecessor kube-dns) is the single
+				// cluster-wide DNS resolver almost every other workload
+				// depends on -- unlike an arbitrary Deployment's own
+				// unavailability, this one has a blast radius spanning the
+				// whole cluster, so it deserves a named, specifically-
+				// addressed finding alongside the generic one above rather
+				// than making a reader infer that from the Deployment's
+				// name alone.
+				if o.Ref.Kind == "Deployment" && (o.Ref.Name == "coredns" || o.Ref.Name == "kube-dns") {
+					add("coredns.unavailable", "warning", fmt.Sprintf("CoreDNS has only %d/%d available replicas; cluster-wide DNS resolution may be degraded or unavailable for every other workload. Cause is unresolved.", o.Available, o.Desired), "Treat this as cluster-wide impact, not a single workload issue: inspect CoreDNS's own Pods/logs for crash-looping or config errors (e.g. a malformed Corefile) before investigating any Pod reporting DNS failures as a separate, unrelated problem.", e)
+				}
 			}
 			// A different, earlier-stage signal than workload.unavailable
 			// above: the controller could not even CREATE the requested

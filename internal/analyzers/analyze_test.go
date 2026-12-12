@@ -1880,3 +1880,52 @@ func TestPodDisruptionBudgetNotBlockingWhenStatusStale(t *testing.T) {
 		}
 	}
 }
+
+// TestCoreDNSUnavailableGetsANamedFinding covers a real gap: an unavailable
+// CoreDNS Deployment previously only produced the generic
+// workload.unavailable finding, giving a reader no signal that THIS
+// Deployment's unavailability has cluster-wide DNS blast radius, unlike any
+// other Deployment's.
+func TestCoreDNSUnavailableGetsANamedFinding(t *testing.T) {
+	for _, name := range []string{"coredns", "kube-dns"} {
+		t.Run(name, func(t *testing.T) {
+			ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "apps/v1", Kind: "Deployment", Namespace: "kube-system", Name: name, UID: "uid-" + name, ResourceVersion: "1"}
+			e := evidence.New(domain.Observation{Ref: ref, Desired: 2, Available: 0, CreatedReplicas: 2}, time.Now().UTC())
+			b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "kube-system", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{e}}
+			r := Analyze(b)
+			var found bool
+			for _, f := range r.Findings {
+				if f.Analyzer == "coredns.unavailable" {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("expected coredns.unavailable for Deployment %q, got %+v", name, r.Findings)
+			}
+		})
+	}
+}
+
+func TestCoreDNSAvailableProducesNoDedicatedFinding(t *testing.T) {
+	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "apps/v1", Kind: "Deployment", Namespace: "kube-system", Name: "coredns", UID: "uid-coredns-ok", ResourceVersion: "1"}
+	e := evidence.New(domain.Observation{Ref: ref, Desired: 2, Available: 2, CreatedReplicas: 2}, time.Now().UTC())
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "kube-system", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{e}}
+	r := Analyze(b)
+	for _, f := range r.Findings {
+		if f.Analyzer == "coredns.unavailable" {
+			t.Fatalf("expected no finding when CoreDNS is fully available, got %+v", f)
+		}
+	}
+}
+
+func TestOtherDeploymentUnavailableDoesNotGetCoreDNSFinding(t *testing.T) {
+	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "apps/v1", Kind: "Deployment", Namespace: "demo", Name: "unrelated-app", UID: "uid-unrelated", ResourceVersion: "1"}
+	e := evidence.New(domain.Observation{Ref: ref, Desired: 2, Available: 0, CreatedReplicas: 2}, time.Now().UTC())
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{e}}
+	r := Analyze(b)
+	for _, f := range r.Findings {
+		if f.Analyzer == "coredns.unavailable" {
+			t.Fatalf("expected coredns.unavailable to never fire for an unrelated Deployment name, got %+v", f)
+		}
+	}
+}
