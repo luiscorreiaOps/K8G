@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -377,6 +378,166 @@ func TestAlertForAnotherNamespaceIsFilteredOut(t *testing.T) {
 	}
 	if len(records) != 0 {
 		t.Fatalf("this server's own namespace-scoped ServiceAccount must never collect outside its namespace, got %d persisted records", len(records))
+	}
+}
+
+// countingNotify returns a Notify callback that records every call
+// (unlike waitForNotify, which assumes exactly one), plus a poll helper
+// that waits until at least n calls have landed or the timeout expires.
+func countingNotify() (notify func(int, error), count func() int, waitForAtLeast func(n int, timeout time.Duration) bool) {
+	var mu sync.Mutex
+	var calls []struct {
+		accepted int
+		err      error
+	}
+	notify = func(a int, e error) {
+		mu.Lock()
+		calls = append(calls, struct {
+			accepted int
+			err      error
+		}{a, e})
+		mu.Unlock()
+	}
+	count = func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(calls)
+	}
+	waitForAtLeast = func(n int, timeout time.Duration) bool {
+		deadline := time.Now().Add(timeout)
+		for time.Now().Before(deadline) {
+			if count() >= n {
+				return true
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		return count() >= n
+	}
+	return notify, count, waitForAtLeast
+}
+
+func postAlert(t *testing.T, srv *httptest.Server, token, body string) int {
+	t.Helper()
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/alertmanager-webhook", bytes.NewReader([]byte(body)))
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp.StatusCode
+}
+
+// TestDuplicateFingerprintWithinWindowIsNotReinvestigated reproduces the
+// gap this project's own FALTA review found: Alertmanager routinely
+// re-POSTs the exact same still-firing alert (group_interval,
+// repeat_interval, or an unrelated alert in the same group changing)
+// without anything new to report, and each delivery used to kick off a
+// brand new full-cluster collection. An exact repeat of the same
+// (fingerprint, status) within dedupWindow must only trigger one
+// investigation, even though every delivery is still "accepted" in the
+// HTTP response.
+func TestDuplicateFingerprintWithinWindowIsNotReinvestigated(t *testing.T) {
+	notify, count, waitForAtLeast := countingNotify()
+	h, token, _ := newTestHandler(t, notify)
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	body := `{"alerts":[{"status":"firing","fingerprint":"fp-1","labels":{"namespace":"demo","pod":"checkout"}}]}`
+	if status := postAlert(t, srv, token, body); status != http.StatusAccepted {
+		t.Fatalf("first delivery: got %d", status)
+	}
+	if !waitForAtLeast(1, 5*time.Second) {
+		t.Fatal("expected the first delivery to trigger exactly one investigation")
+	}
+	if status := postAlert(t, srv, token, body); status != http.StatusAccepted {
+		t.Fatalf("duplicate delivery: got %d", status)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if n := count(); n != 1 {
+		t.Fatalf("expected the duplicate (same fingerprint+status, within dedupWindow) to trigger no additional investigation, got %d total", n)
+	}
+}
+
+// TestStatusTransitionAlwaysTriggersEvenForSameFingerprint confirms the
+// dedup key includes status: a real firing->resolved transition for the
+// exact same alert must never be swallowed by the duplicate-suppression
+// meant only for exact repeats.
+func TestStatusTransitionAlwaysTriggersEvenForSameFingerprint(t *testing.T) {
+	notify, _, waitForAtLeast := countingNotify()
+	h, token, _ := newTestHandler(t, notify)
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	firing := `{"alerts":[{"status":"firing","fingerprint":"fp-2","labels":{"namespace":"demo","pod":"checkout"}}]}`
+	resolved := `{"alerts":[{"status":"resolved","fingerprint":"fp-2","labels":{"namespace":"demo","pod":"checkout"}}]}`
+	if status := postAlert(t, srv, token, firing); status != http.StatusAccepted {
+		t.Fatalf("firing delivery: got %d", status)
+	}
+	if !waitForAtLeast(1, 5*time.Second) {
+		t.Fatal("expected the firing delivery to trigger an investigation")
+	}
+	if status := postAlert(t, srv, token, resolved); status != http.StatusAccepted {
+		t.Fatalf("resolved delivery: got %d", status)
+	}
+	if !waitForAtLeast(2, 5*time.Second) {
+		t.Fatal("expected the resolved transition for the same fingerprint to still trigger a second, independent investigation")
+	}
+}
+
+// TestConcurrentInvestigationsAreCoalesced reproduces the other half of
+// the same gap: a burst of webhook deliveries arriving while a
+// collect-analyze-persist pass is still in flight used to spawn an
+// unbounded number of concurrent full-cluster collections. A second
+// delivery arriving mid-investigation must be coalesced (dropped, not
+// queued) rather than starting a second concurrent collection.
+func TestConcurrentInvestigationsAreCoalesced(t *testing.T) {
+	var calls int32
+	release := make(chan struct{})
+	entered := make(chan struct{}, 1)
+	collect := func(context.Context) (domain.Bundle, error) {
+		n := atomic.AddInt32(&calls, 1)
+		if n == 1 {
+			entered <- struct{}{}
+			<-release
+		}
+		return testBundle(), nil
+	}
+	notify, count, waitForAtLeast := countingNotify()
+	token := testToken()
+	store := openTestStore(t)
+	h, err := New(Options{Token: token, Namespace: "demo", Timeout: 5 * time.Second, Collect: collect, Store: store, Notify: notify})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	bodyA := `{"alerts":[{"status":"firing","fingerprint":"fp-a","labels":{"namespace":"demo","pod":"checkout"}}]}`
+	if status := postAlert(t, srv, token, bodyA); status != http.StatusAccepted {
+		t.Fatalf("first delivery: got %d", status)
+	}
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("expected the first investigation to start collecting")
+	}
+
+	bodyB := `{"alerts":[{"status":"firing","fingerprint":"fp-b","labels":{"namespace":"demo","pod":"checkout"}}]}`
+	if status := postAlert(t, srv, token, bodyB); status != http.StatusAccepted {
+		t.Fatalf("second delivery (different fingerprint, concurrent): got %d", status)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if n := atomic.LoadInt32(&calls); n != 1 {
+		t.Fatalf("expected the concurrent second delivery to be coalesced (no second Collect call) while the first is in flight, got %d Collect calls", n)
+	}
+
+	close(release)
+	if !waitForAtLeast(1, 5*time.Second) {
+		t.Fatal("expected the first investigation to eventually finish and Notify")
+	}
+	time.Sleep(100 * time.Millisecond)
+	if n := count(); n != 1 {
+		t.Fatalf("expected exactly one investigation to have run end-to-end (the coalesced one never called Notify), got %d", n)
 	}
 }
 

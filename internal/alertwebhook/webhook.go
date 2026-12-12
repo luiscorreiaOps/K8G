@@ -23,6 +23,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/analyzers"
@@ -38,14 +39,34 @@ import (
 // batch is small JSON, never raw evidence.
 const maxBodyBytes = 1 << 20
 
+// dedupWindow bounds how often an unchanged (fingerprint, status) pair is
+// allowed to trigger a fresh investigation: Alertmanager re-POSTs a batch
+// on group_interval, repeat_interval, or any unrelated alert in the same
+// group changing, routinely re-delivering an alert that itself carries no
+// new evidence at all. A real status transition (firing -> resolved, or
+// vice versa after flapping) always triggers regardless of this window --
+// only an exact repeat is deduplicated.
+const dedupWindow = 2 * time.Minute
+
+// maxInFlightInvestigations bounds concurrent investigate() goroutines to
+// exactly one: a second investigation request arriving while one is
+// already collecting/analyzing/persisting adds no value (the in-flight
+// one already reflects the latest cluster state it can see) and would
+// otherwise let a burst of webhook deliveries spawn unbounded concurrent
+// full-cluster collections.
+const maxInFlightInvestigations = 1
+
 // alertmanagerPayload is the subset of Alertmanager's own webhook_config
 // payload this package reads. Only label VALUES this project already
-// treats as safe identifiers (namespace) are ever read; annotations and
-// every other field are not read at all, let alone stored or logged.
+// treats as safe identifiers (namespace) and the alert's own fingerprint
+// (an opaque Alertmanager-assigned identifier, never attacker-influenced
+// evidence) are ever read; annotations and every other field are not read
+// at all, let alone stored or logged.
 type alertmanagerPayload struct {
 	Alerts []struct {
-		Status string            `json:"status"`
-		Labels map[string]string `json:"labels"`
+		Status      string            `json:"status"`
+		Labels      map[string]string `json:"labels"`
+		Fingerprint string            `json:"fingerprint"`
 	} `json:"alerts"`
 }
 
@@ -68,13 +89,46 @@ type Options struct {
 	TokenReviewer func(ctx context.Context, token string) (string, error)
 }
 
-type Handler struct{ options Options }
+type Handler struct {
+	options  Options
+	mu       sync.Mutex
+	lastSeen map[string]time.Time
+	inFlight chan struct{}
+}
 
 func New(o Options) (*Handler, error) {
 	if len(o.Token) != 64 || o.Namespace == "" || o.Timeout < time.Second || o.Timeout > 10*time.Minute || o.Collect == nil || o.Store == nil {
 		return nil, errors.New("invalid alertmanager-webhook server configuration")
 	}
-	return &Handler{options: o}, nil
+	return &Handler{options: o, lastSeen: map[string]time.Time{}, inFlight: make(chan struct{}, maxInFlightInvestigations)}, nil
+}
+
+// shouldTrigger reports whether (fingerprint, status) is new enough to
+// warrant a fresh investigation -- false for an exact repeat seen within
+// dedupWindow. An alert with no fingerprint (a malformed or unusually old
+// Alertmanager payload) is never deduplicated: there is nothing safe to
+// key on, so it always triggers, the same as before this change existed.
+// Opportunistically sweeps every entry older than dedupWindow on each
+// call, keeping the map bounded by the number of currently-distinct
+// (fingerprint, status) pairs rather than growing for the life of the
+// process.
+func (h *Handler) shouldTrigger(fingerprint, status string, now time.Time) bool {
+	if fingerprint == "" {
+		return true
+	}
+	key := fingerprint + "\x00" + status
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for k, seen := range h.lastSeen {
+		if now.Sub(seen) > dedupWindow {
+			delete(h.lastSeen, k)
+		}
+	}
+	if seen, ok := h.lastSeen[key]; ok && now.Sub(seen) <= dedupWindow {
+		return false
+	}
+	h.lastSeen[key] = now
+	return true
 }
 
 func (h *Handler) authenticate(r *http.Request) bool {
@@ -128,6 +182,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	accepted := 0
+	trigger := false
+	now := time.Now()
 	for _, a := range payload.Alerts {
 		// A resolved alert carries no new evidence of its own, but it
 		// still warrants a fresh collect-analyze-persist pass: that is
@@ -151,12 +207,22 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		accepted++
+		// An exact repeat of the same (fingerprint, status) within
+		// dedupWindow is Alertmanager re-delivering, not new information;
+		// it is still counted as accepted (the response honestly reflects
+		// what matched this namespace) but does not, on its own, warrant
+		// another fresh collection.
+		if h.shouldTrigger(a.Fingerprint, a.Status, now) {
+			trigger = true
+		}
 	}
 	// The actual collect-analyze-persist work happens after responding:
 	// Alertmanager's own notifier has a short timeout budget, and this
 	// handler's job is only to accept the alert, not to block on a
 	// potentially multi-second cluster collection.
-	go h.investigate(accepted)
+	if trigger {
+		go h.investigate(accepted)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
 	_ = json.NewEncoder(w).Encode(map[string]int{"accepted": accepted})
@@ -164,6 +230,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) investigate(accepted int) {
 	if accepted == 0 {
+		return
+	}
+	select {
+	case h.inFlight <- struct{}{}:
+		defer func() { <-h.inFlight }()
+	default:
+		// An investigation is already in flight; it will already reflect
+		// whatever prompted this one, so this request is coalesced into
+		// it rather than piling up a second concurrent full-cluster
+		// collection.
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), h.options.Timeout)
