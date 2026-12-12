@@ -534,6 +534,15 @@
         "livenessProbeInitialDelaySeconds": {
           "type": "integer",
           "minimum": 0
+        },
+        "isInit": {
+          "type": "boolean"
+        },
+        "cpuRequest": {
+          "type": "string"
+        },
+        "memoryRequest": {
+          "type": "string"
         }
       },
       "required": [
