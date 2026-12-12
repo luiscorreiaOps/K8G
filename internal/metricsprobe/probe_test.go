@@ -2,6 +2,7 @@ package metricsprobe
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -42,17 +43,25 @@ func contains(s, substr string) bool {
 
 func TestProbeFlagsSaturatedResourcesPastThreshold(t *testing.T) {
 	srv := fakePrometheus(t, map[string]string{
-		"container_cpu_usage_seconds_total": `{"status":"success","data":{"resultType":"vector","result":[
+		// Keyed by the denominator (resource_limits vs resource_requests),
+		// not the shared usage numerator: pod.cpu-overprovisioned and
+		// pod.cpu-underprovisioned below reuse this same
+		// container_cpu_usage_seconds_total numerator against a
+		// different denominator, so a numerator-only key would
+		// ambiguously match both this query and theirs.
+		`kube_pod_container_resource_limits{namespace="demo", resource="cpu"}`: `{"status":"success","data":{"resultType":"vector","result":[
 			{"metric":{"pod":"checkout-abc","namespace":"demo"},"value":[1700000000,"95.5"]},
 			{"metric":{"pod":"healthy-xyz","namespace":"demo"},"value":[1700000000,"10"]}
 		]}}`,
-		"container_memory_working_set_bytes": `{"status":"success","data":{"resultType":"vector","result":[
+		`kube_pod_container_resource_limits{namespace="demo", resource="memory"}`: `{"status":"success","data":{"resultType":"vector","result":[
 			{"metric":{"pod":"checkout-abc","namespace":"demo"},"value":[1700000000,"NaN"]}
 		]}}`,
 		"kubelet_volume_stats_used_bytes": `{"status":"success","data":{"resultType":"vector","result":[
 			{"metric":{"persistentvolumeclaim":"data-pvc","namespace":"demo"},"value":[1700000000,"91.2"]}
 		]}}`,
-		"container_cpu_cfs_throttled_periods_total": `{"status":"success","data":{"resultType":"vector","result":[]}}`,
+		"container_cpu_cfs_throttled_periods_total":                                 `{"status":"success","data":{"resultType":"vector","result":[]}}`,
+		`kube_pod_container_resource_requests{namespace="demo", resource="cpu"}`:    `{"status":"success","data":{"resultType":"vector","result":[]}}`,
+		`kube_pod_container_resource_requests{namespace="demo", resource="memory"}`: `{"status":"success","data":{"resultType":"vector","result":[]}}`,
 	})
 	defer srv.Close()
 	client, err := prometheus.New(srv.URL, time.Second)
@@ -86,10 +95,12 @@ func TestProbeFlagsSaturatedResourcesPastThreshold(t *testing.T) {
 
 func TestProbeFindingIDIsStableAndResourceScoped(t *testing.T) {
 	srv := fakePrometheus(t, map[string]string{
-		"container_cpu_usage_seconds_total":         `{"status":"success","data":{"resultType":"vector","result":[{"metric":{"pod":"checkout-abc","namespace":"demo"},"value":[1700000000,"99"]}]}}`,
-		"container_memory_working_set_bytes":        `{"status":"success","data":{"resultType":"vector","result":[]}}`,
-		"kubelet_volume_stats_used_bytes":           `{"status":"success","data":{"resultType":"vector","result":[]}}`,
-		"container_cpu_cfs_throttled_periods_total": `{"status":"success","data":{"resultType":"vector","result":[]}}`,
+		`kube_pod_container_resource_limits{namespace="demo", resource="cpu"}`:      `{"status":"success","data":{"resultType":"vector","result":[{"metric":{"pod":"checkout-abc","namespace":"demo"},"value":[1700000000,"99"]}]}}`,
+		`kube_pod_container_resource_limits{namespace="demo", resource="memory"}`:   `{"status":"success","data":{"resultType":"vector","result":[]}}`,
+		"kubelet_volume_stats_used_bytes":                                           `{"status":"success","data":{"resultType":"vector","result":[]}}`,
+		"container_cpu_cfs_throttled_periods_total":                                 `{"status":"success","data":{"resultType":"vector","result":[]}}`,
+		`kube_pod_container_resource_requests{namespace="demo", resource="cpu"}`:    `{"status":"success","data":{"resultType":"vector","result":[]}}`,
+		`kube_pod_container_resource_requests{namespace="demo", resource="memory"}`: `{"status":"success","data":{"resultType":"vector","result":[]}}`,
 	})
 	defer srv.Close()
 	client, err := prometheus.New(srv.URL, time.Second)
@@ -142,8 +153,16 @@ func TestProbeSendsNamespaceScopedQueries(t *testing.T) {
 	if _, err := Probe(context.Background(), client, "cluster-hash", "demo", DefaultThresholdPercent, "complete", time.Time{}); err != nil {
 		t.Fatal(err)
 	}
-	if len(sawQueries) != len(specs) {
-		t.Fatalf("expected %d queries (one per spec), got %d: %v", len(specs), len(sawQueries), sawQueries)
+	// Probe dedupes identical formatted query text (the over/under-
+	// provisioned spec pairs above share one query each), so the
+	// expected count is the number of DISTINCT formatted queries, not
+	// len(specs).
+	distinct := map[string]bool{}
+	for _, s := range specs {
+		distinct[fmt.Sprintf(s.queryFmt, `namespace="demo", `, `namespace="demo", `)] = true
+	}
+	if len(sawQueries) != len(distinct) {
+		t.Fatalf("expected %d distinct queries, got %d: %v", len(distinct), len(sawQueries), sawQueries)
 	}
 	for _, q := range sawQueries {
 		unescaped, err := url.QueryUnescape(q)
@@ -227,5 +246,100 @@ func TestProbeCPUThrottlingUsesItsOwnFixedThresholdNotTheCallersSaturationOne(t 
 	f := findings[0]
 	if f.Analyzer != "pod.cpu-throttled" || f.Resource.Name != "bursty-abc" {
 		t.Fatalf("unexpected finding: %+v", f)
+	}
+}
+
+// TestProbeFlagsCPURequestOverAndUnderProvisioningAndDedupesTheSharedQuery
+// covers pod.cpu-overprovisioned/pod.cpu-underprovisioned: both read the
+// same usage-vs-CPU-request query but fire on opposite ends of it, and
+// Probe must issue that shared query only once even though two specs
+// consume it.
+func TestProbeFlagsCPURequestOverAndUnderProvisioningAndDedupesTheSharedQuery(t *testing.T) {
+	var requestsQueryHits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q, _ := url.QueryUnescape(r.URL.Query().Get("query"))
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case contains(q, "resource_requests") && contains(q, `resource="cpu"`):
+			requestsQueryHits++
+			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[
+				{"metric":{"pod":"wasteful-abc","namespace":"demo"},"value":[1700000000,"3"]},
+				{"metric":{"pod":"starved-xyz","namespace":"demo"},"value":[1700000000,"200"]},
+				{"metric":{"pod":"sized-right","namespace":"demo"},"value":[1700000000,"50"]}
+			]}}`))
+		default:
+			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[]}}`))
+		}
+	}))
+	defer srv.Close()
+	client, err := prometheus.New(srv.URL, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	findings, err := Probe(context.Background(), client, "cluster-hash", "demo", DefaultThresholdPercent, "complete", time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if requestsQueryHits != 1 {
+		t.Fatalf("expected the shared CPU-request query to be issued exactly once (deduped across the two specs reading it), got %d hits", requestsQueryHits)
+	}
+	byAnalyzerName := map[string]string{}
+	for _, f := range findings {
+		if f.Analyzer == "pod.cpu-overprovisioned" || f.Analyzer == "pod.cpu-underprovisioned" {
+			byAnalyzerName[f.Analyzer] = f.Resource.Name
+		}
+	}
+	if byAnalyzerName["pod.cpu-overprovisioned"] != "wasteful-abc" {
+		t.Fatalf("expected pod.cpu-overprovisioned on wasteful-abc (3%% of its request), got %+v", byAnalyzerName)
+	}
+	if byAnalyzerName["pod.cpu-underprovisioned"] != "starved-xyz" {
+		t.Fatalf("expected pod.cpu-underprovisioned on starved-xyz (200%% of its request), got %+v", byAnalyzerName)
+	}
+	for _, f := range findings {
+		if f.Resource.Name == "sized-right" {
+			t.Fatalf("a Pod at 50%% of its request (neither extreme) must not produce any finding, got %+v", f)
+		}
+		if f.Analyzer == "pod.cpu-overprovisioned" && f.Severity != "info" {
+			t.Fatalf("expected pod.cpu-overprovisioned to be severity info (efficiency, not an operational risk), got %q", f.Severity)
+		}
+		if f.Analyzer == "pod.cpu-underprovisioned" && f.Severity != "warning" {
+			t.Fatalf("expected pod.cpu-underprovisioned to be severity warning (operational risk), got %q", f.Severity)
+		}
+	}
+}
+
+// TestProbeFlagsMemoryRequestOverAndUnderProvisioning mirrors the CPU test
+// above for pod.memory-overprovisioned/pod.memory-underprovisioned.
+func TestProbeFlagsMemoryRequestOverAndUnderProvisioning(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q, _ := url.QueryUnescape(r.URL.Query().Get("query"))
+		w.Header().Set("Content-Type", "application/json")
+		if contains(q, "resource_requests") && contains(q, `resource="memory"`) {
+			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[
+				{"metric":{"pod":"wasteful-abc","namespace":"demo"},"value":[1700000000,"5"]},
+				{"metric":{"pod":"starved-xyz","namespace":"demo"},"value":[1700000000,"300"]}
+			]}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[]}}`))
+	}))
+	defer srv.Close()
+	client, err := prometheus.New(srv.URL, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	findings, err := Probe(context.Background(), client, "cluster-hash", "demo", DefaultThresholdPercent, "complete", time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	byAnalyzerName := map[string]string{}
+	for _, f := range findings {
+		byAnalyzerName[f.Analyzer] = f.Resource.Name
+	}
+	if byAnalyzerName["pod.memory-overprovisioned"] != "wasteful-abc" {
+		t.Fatalf("expected pod.memory-overprovisioned on wasteful-abc, got %+v", byAnalyzerName)
+	}
+	if byAnalyzerName["pod.memory-underprovisioned"] != "starved-xyz" {
+		t.Fatalf("expected pod.memory-underprovisioned on starved-xyz, got %+v", byAnalyzerName)
 	}
 }

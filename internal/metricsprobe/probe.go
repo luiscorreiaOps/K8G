@@ -32,6 +32,7 @@ type spec struct {
 	labelKey    string
 	queryFmt    string
 	description string
+	severity    string
 	explain     func(name string, pct float64) string
 	// fixedThreshold overrides the caller's thresholdPercent for this one
 	// spec when non-zero. CPU throttling is a different metric on a
@@ -45,12 +46,30 @@ type spec struct {
 	// depending on what that flag happens to be set to for the other
 	// three.
 	fixedThreshold float64
+	// invert makes this spec fire when its sample is AT OR BELOW
+	// fixedThreshold instead of at or above it -- used by the
+	// over-provisioned specs below, where a LOW usage-vs-request
+	// percentage (not a high one) is the problem being detected.
+	invert bool
 }
 
 // cpuThrottledThresholdPercent is CPU throttling's own fixed severity
 // threshold -- see spec.fixedThreshold's doc for why this does not share
 // --prometheus-saturation-threshold with the other specs.
 const cpuThrottledThresholdPercent = 25.0
+
+// overprovisionedThresholdPercent and underprovisionedThresholdPercent are
+// the request-vs-usage specs' own fixed thresholds -- same reasoning as
+// cpuThrottledThresholdPercent above: these compare live usage against the
+// Pod's own configured REQUEST (never probed anywhere else in this
+// package), not its limit, so they share neither the operator-configured
+// --prometheus-saturation-threshold nor each other's threshold. A request
+// sized sanely usually leaves usage somewhere in the broad middle of these
+// two values; drifting near either edge is the actual signal.
+const (
+	overprovisionedThresholdPercent  = 10.0
+	underprovisionedThresholdPercent = 150.0
+)
 
 var specs = []spec{
 	{
@@ -59,6 +78,7 @@ var specs = []spec{
 		labelKey:    "pod",
 		queryFmt:    `100 * sum by (namespace, pod) (rate(container_cpu_usage_seconds_total{%scontainer!="", container!="POD"}[5m])) / sum by (namespace, pod) (kube_pod_container_resource_limits{%sresource="cpu"})`,
 		description: "Live CPU usage as a percentage of this Pod's own configured CPU limit (requires cAdvisor and kube-state-metrics); a Pod with no CPU limit set has no result here, not a 0%.",
+		severity:    "warning",
 		explain: func(name string, pct float64) string {
 			return fmt.Sprintf("Pod %s is using %.1f%% of its configured CPU limit, per a live Prometheus query (not the Kubernetes API itself). This reflects a point-in-time 5m rate, not a sustained trend.", name, pct)
 		},
@@ -69,6 +89,7 @@ var specs = []spec{
 		labelKey:    "pod",
 		queryFmt:    `100 * sum by (namespace, pod) (container_memory_working_set_bytes{%scontainer!="", container!="POD"}) / sum by (namespace, pod) (kube_pod_container_resource_limits{%sresource="memory"})`,
 		description: "Live memory working set as a percentage of this Pod's own configured memory limit (requires cAdvisor and kube-state-metrics); a Pod with no memory limit set has no result here, not a 0%.",
+		severity:    "warning",
 		explain: func(name string, pct float64) string {
 			return fmt.Sprintf("Pod %s is using %.1f%% of its configured memory limit, per a live Prometheus query (not the Kubernetes API itself). Memory approaching its limit risks an OOM kill.", name, pct)
 		},
@@ -79,6 +100,7 @@ var specs = []spec{
 		labelKey:    "pod",
 		queryFmt:    `100 * sum by (namespace, pod) (rate(container_cpu_cfs_throttled_periods_total{%scontainer!="", container!="POD"}[5m])) / sum by (namespace, pod) (rate(container_cpu_cfs_periods_total{%scontainer!="", container!="POD"}[5m]))`,
 		description: "Percentage of CPU scheduling periods (5m rate) this Pod spent CFS-throttled, per cAdvisor (requires a configured CPU limit -- without one there is no quota to be throttled against, so this is near-0%, not missing data). Distinct from pod.cpu-saturated: a Pod can be throttled well before its average usage looks saturated, because throttling reacts to short bursts within each 100ms accounting period, not the 5m average.",
+		severity:    "warning",
 		explain: func(name string, pct float64) string {
 			return fmt.Sprintf("Pod %s spent %.1f%% of its CPU scheduling periods throttled by the CFS quota, per a live Prometheus query (not the Kubernetes API itself). This can cause real latency/slowness even while average CPU usage looks comfortably under the limit.", name, pct)
 		},
@@ -90,9 +112,60 @@ var specs = []spec{
 		labelKey:    "persistentvolumeclaim",
 		queryFmt:    `100 * kubelet_volume_stats_used_bytes{%s} / kubelet_volume_stats_capacity_bytes{%s}`,
 		description: "Live used-vs-capacity percentage for this PersistentVolumeClaim's bound volume (requires kubelet volume stats); a PVC with no mounting Pod currently scheduled has no result here, not a 0%.",
+		severity:    "warning",
 		explain: func(name string, pct float64) string {
 			return fmt.Sprintf("PersistentVolumeClaim %s is %.1f%% full, per a live Prometheus query (not the Kubernetes API itself). Running out of space can crash whatever writes to it with no Kubernetes-level warning beforehand.", name, pct)
 		},
+	},
+	{
+		analyzer:    "pod.cpu-overprovisioned",
+		kind:        "Pod",
+		labelKey:    "pod",
+		queryFmt:    `100 * sum by (namespace, pod) (rate(container_cpu_usage_seconds_total{%scontainer!="", container!="POD"}[5m])) / sum by (namespace, pod) (kube_pod_container_resource_requests{%sresource="cpu"})`,
+		description: "Live CPU usage as a percentage of this Pod's own configured CPU request (requires cAdvisor and kube-state-metrics); a Pod with no CPU request set has no result here, not a 0%. Distinct from pod.cpu-saturated: this is the same usage measured against the REQUEST (what the scheduler reserved on its node), not the LIMIT.",
+		severity:    "info",
+		explain: func(name string, pct float64) string {
+			return fmt.Sprintf("Pod %s is using only %.1f%% of its configured CPU request, per a live Prometheus query (not the Kubernetes API itself). Its CPU request may be sized far above real usage, reserving schedulable node capacity it never uses.", name, pct)
+		},
+		fixedThreshold: overprovisionedThresholdPercent,
+		invert:         true,
+	},
+	{
+		analyzer:    "pod.cpu-underprovisioned",
+		kind:        "Pod",
+		labelKey:    "pod",
+		queryFmt:    `100 * sum by (namespace, pod) (rate(container_cpu_usage_seconds_total{%scontainer!="", container!="POD"}[5m])) / sum by (namespace, pod) (kube_pod_container_resource_requests{%sresource="cpu"})`,
+		description: "Live CPU usage as a percentage of this Pod's own configured CPU request (requires cAdvisor and kube-state-metrics); a Pod with no CPU request set has no result here, not a 0%. Distinct from pod.cpu-saturated: this is the same usage measured against the REQUEST (what the scheduler reserved on its node), not the LIMIT -- a Pod can run well under its limit while still using far more than it requested.",
+		severity:    "warning",
+		explain: func(name string, pct float64) string {
+			return fmt.Sprintf("Pod %s is using %.1f%% of its configured CPU request, per a live Prometheus query (not the Kubernetes API itself). Its CPU request may be sized far below real usage, risking contention or eviction priority under node pressure even while its own CPU limit is not saturated.", name, pct)
+		},
+		fixedThreshold: underprovisionedThresholdPercent,
+	},
+	{
+		analyzer:    "pod.memory-overprovisioned",
+		kind:        "Pod",
+		labelKey:    "pod",
+		queryFmt:    `100 * sum by (namespace, pod) (container_memory_working_set_bytes{%scontainer!="", container!="POD"}) / sum by (namespace, pod) (kube_pod_container_resource_requests{%sresource="memory"})`,
+		description: "Live memory working set as a percentage of this Pod's own configured memory request (requires cAdvisor and kube-state-metrics); a Pod with no memory request set has no result here, not a 0%. Distinct from pod.memory-saturated: this is the same usage measured against the REQUEST, not the LIMIT.",
+		severity:    "info",
+		explain: func(name string, pct float64) string {
+			return fmt.Sprintf("Pod %s is using only %.1f%% of its configured memory request, per a live Prometheus query (not the Kubernetes API itself). Its memory request may be sized far above real usage, reserving schedulable node capacity it never uses.", name, pct)
+		},
+		fixedThreshold: overprovisionedThresholdPercent,
+		invert:         true,
+	},
+	{
+		analyzer:    "pod.memory-underprovisioned",
+		kind:        "Pod",
+		labelKey:    "pod",
+		queryFmt:    `100 * sum by (namespace, pod) (container_memory_working_set_bytes{%scontainer!="", container!="POD"}) / sum by (namespace, pod) (kube_pod_container_resource_requests{%sresource="memory"})`,
+		description: "Live memory working set as a percentage of this Pod's own configured memory request (requires cAdvisor and kube-state-metrics); a Pod with no memory request set has no result here, not a 0%. Distinct from pod.memory-saturated: this is the same usage measured against the REQUEST, not the LIMIT -- a Pod can run well under its limit while still using far more than it requested.",
+		severity:    "warning",
+		explain: func(name string, pct float64) string {
+			return fmt.Sprintf("Pod %s is using %.1f%% of its configured memory request, per a live Prometheus query (not the Kubernetes API itself). Its memory request may be sized far below real usage, risking contention or eviction priority under node pressure even while its own memory limit is not saturated.", name, pct)
+		},
+		fixedThreshold: underprovisionedThresholdPercent,
 	},
 }
 
@@ -116,22 +189,40 @@ func Probe(ctx context.Context, client *prometheus.Client, cluster, namespace st
 		nsMatcher = fmt.Sprintf("namespace=%q, ", namespace)
 	}
 	var findings []domain.Finding
+	// Cached by formatted query text: the over/under-provisioned pairs
+	// above share the identical usage-vs-request query for a given
+	// resource type, differing only in which direction of that same
+	// result each fires on -- without this cache every probe run would
+	// issue that query to the Prometheus endpoint twice for no reason.
+	results := map[string]*prometheus.Result{}
 	for _, s := range specs {
 		effectiveThreshold := thresholdPercent
 		if s.fixedThreshold > 0 {
 			effectiveThreshold = s.fixedThreshold
 		}
 		query := fmt.Sprintf(s.queryFmt, nsMatcher, nsMatcher)
-		result, err := client.Query(ctx, query, at)
-		if err != nil {
-			return nil, fmt.Errorf("prometheus query for %s failed: %w", s.analyzer, err)
+		result, cached := results[query]
+		if !cached {
+			r, err := client.Query(ctx, query, at)
+			if err != nil {
+				return nil, fmt.Errorf("prometheus query for %s failed: %w", s.analyzer, err)
+			}
+			result = &r
+			results[query] = result
 		}
 		for _, series := range result.Series {
 			if len(series.Samples) == 0 {
 				continue
 			}
 			sample := series.Samples[len(series.Samples)-1]
-			if math.IsNaN(sample.Float) || math.IsInf(sample.Float, 0) || sample.Float < effectiveThreshold {
+			if math.IsNaN(sample.Float) || math.IsInf(sample.Float, 0) {
+				continue
+			}
+			if s.invert {
+				if sample.Float > effectiveThreshold {
+					continue
+				}
+			} else if sample.Float < effectiveThreshold {
 				continue
 			}
 			name := evidence.Safe(series.Metric[s.labelKey])
@@ -145,7 +236,7 @@ func Probe(ctx context.Context, client *prometheus.Client, cluster, namespace st
 				ID:              domain.Hash([]string{s.analyzer, ref.Key(), explanation}),
 				Analyzer:        s.analyzer,
 				AnalyzerVersion: "1",
-				Severity:        "warning",
+				Severity:        s.severity,
 				Resource:        ref,
 				Confidence:      "high",
 				Explanation:     explanation,
