@@ -1163,3 +1163,63 @@ func TestPodContainerConfigAndCreateErrors(t *testing.T) {
 		})
 	}
 }
+
+func networkPolicyEvidence(name string, selector map[string]string) domain.Evidence {
+	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "networking.k8s.io/v1", Kind: "NetworkPolicy", Namespace: "demo", Name: name, UID: "uid-" + name, ResourceVersion: "1"}
+	return evidence.New(domain.Observation{Ref: ref, Selector: hashSelectorForTest(selector)}, time.Now().UTC())
+}
+
+// hashSelectorForTest mirrors the collector's own hashedMap, since
+// Observation.Selector is always stored hashed, never plain label text.
+func hashSelectorForTest(sel map[string]string) map[string]string {
+	out := map[string]string{}
+	for k, v := range sel {
+		out[domain.Hash(k)] = domain.Hash(v)
+	}
+	return out
+}
+
+func podWithLabelsEvidence(name string, labels map[string]string) domain.Evidence {
+	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "v1", Kind: "Pod", Namespace: "demo", Name: name, UID: "uid-" + name, ResourceVersion: "1"}
+	return evidence.New(domain.Observation{Ref: ref, Labels: hashSelectorForTest(labels)}, time.Now().UTC())
+}
+
+func TestNetworkPolicySelectsNoPods(t *testing.T) {
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{networkPolicyEvidence("deny-legacy", map[string]string{"app": "legacy"})}, Coverage: []domain.Coverage{{Resource: "networking.k8s.io/v1, Resource=networkpolicies", Namespace: "demo", Status: "complete"}, {Resource: "/v1, Resource=pods", Namespace: "demo", Status: "complete"}}}
+	r := Analyze(b)
+	found := false
+	for _, f := range r.Findings {
+		if f.Analyzer == "networkpolicy.selects-no-pods" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected networkpolicy.selects-no-pods, got %+v", r.Findings)
+	}
+}
+
+func TestNetworkPolicyMatchingAPodProducesNoFinding(t *testing.T) {
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{
+		networkPolicyEvidence("allow-web", map[string]string{"app": "web"}),
+		podWithLabelsEvidence("web-1", map[string]string{"app": "web"}),
+	}, Coverage: []domain.Coverage{{Resource: "networking.k8s.io/v1, Resource=networkpolicies", Namespace: "demo", Status: "complete"}, {Resource: "/v1, Resource=pods", Namespace: "demo", Status: "complete"}}}
+	r := Analyze(b)
+	for _, f := range r.Findings {
+		if f.Analyzer == "networkpolicy.selects-no-pods" {
+			t.Fatalf("expected no finding when a real Pod matches the selector, got %+v", f)
+		}
+	}
+}
+
+// An empty podSelector ("{}") deliberately selects every Pod in the
+// namespace -- it must never be treated as "selects no pods" just because
+// Observation.Selector itself is empty.
+func TestNetworkPolicyEmptySelectorNeverFlagged(t *testing.T) {
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{networkPolicyEvidence("deny-all", nil)}, Coverage: []domain.Coverage{{Resource: "networking.k8s.io/v1, Resource=networkpolicies", Namespace: "demo", Status: "complete"}, {Resource: "/v1, Resource=pods", Namespace: "demo", Status: "complete"}}}
+	r := Analyze(b)
+	for _, f := range r.Findings {
+		if f.Analyzer == "networkpolicy.selects-no-pods" {
+			t.Fatalf("expected no finding for an empty (select-all) podSelector, got %+v", f)
+		}
+	}
+}

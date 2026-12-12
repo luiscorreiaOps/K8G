@@ -171,6 +171,9 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 		sel, _, _ := unstructured.NestedStringMap(m, "spec", "selector")
 		o.Selector = hashedMap(sel)
 		o.ServiceType = str(m, "spec", "type")
+	case "NetworkPolicy":
+		sel, _, _ := unstructured.NestedStringMap(m, "spec", "podSelector", "matchLabels")
+		o.Selector = hashedMap(sel)
 	case "EndpointSlice":
 		o.ServiceName = evidence.Safe(u.GetLabels()["kubernetes.io/service-name"])
 		for _, v := range objects(m, "endpoints") {

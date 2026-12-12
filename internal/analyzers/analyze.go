@@ -475,6 +475,28 @@ func Analyze(b domain.Bundle) domain.Report {
 				}
 				add("service.no-endpoints", "warning", msg, "Verify selectors and readiness; missing endpoints alone do not prove a network failure.", e, refs...)
 			}
+		case "NetworkPolicy":
+			// A non-empty spec.podSelector (a specific label subset, as
+			// distinct from "{}" which deliberately selects every Pod in
+			// the namespace and is never flagged here) that currently
+			// matches zero observed Pods: this security control has no
+			// effect right now, a purely structural fact independent of
+			// any one Pod's traffic actually being blocked or allowed
+			// (NetworkPolicies are additive; this project never claims to
+			// evaluate the combined effect of multiple policies).
+			if len(o.Selector) > 0 && collector.Complete(b, "pods") {
+				matches := 0
+				refs := []string{}
+				for _, p := range b.Evidence {
+					if p.Observation.Ref.Kind == "Pod" && p.Observation.Ref.Namespace == o.Ref.Namespace && graph.Matches(o.Selector, p.Observation.Labels) {
+						matches++
+						refs = append(refs, p.ID)
+					}
+				}
+				if matches == 0 {
+					add("networkpolicy.selects-no-pods", "info", "NetworkPolicy's spec.podSelector currently matches zero observed Pods in this namespace; it has no effect right now. This does not establish whether any other NetworkPolicy already permits or denies the intended traffic.", "Verify this NetworkPolicy's podSelector still matches the labels of the Pod(s) it was meant to protect.", e, refs...)
+				}
+			}
 		case "Event":
 			switch o.EventReason {
 			case "FailedScheduling", "FailedMount", "FailedAttachVolume", "FailedCreate", "Unhealthy", "FailedBinding", "ProvisioningFailed":

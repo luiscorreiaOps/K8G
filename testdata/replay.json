@@ -446,6 +446,14 @@
       "objects": 0,
       "pages": 1,
       "continuationRemaining": false
+    },
+    {
+      "resource": "networking.k8s.io/v1, Resource=networkpolicies",
+      "namespace": "demo",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
     }
   ]
 }
