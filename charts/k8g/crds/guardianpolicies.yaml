@@ -89,6 +89,10 @@ spec:
                         type: array
                         items:
                           type: string
+                      diffPredicates:
+                        type: array
+                        items:
+                          type: string
                       reason:
                         type: string
             status:

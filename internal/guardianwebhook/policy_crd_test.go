@@ -26,13 +26,14 @@ func TestLoadPolicyFromCRDConvertsValidSpec(t *testing.T) {
 		Spec: guardianv1alpha1.GuardianPolicySpec{
 			Version: "crd-1",
 			Rules: []guardianv1alpha1.RuleSpec{{
-				Name:         "deny-exec",
-				Resources:    []string{"pods/exec"},
-				Operations:   []string{"CONNECT"},
-				Subresources: []string{"exec"},
-				Users:        []string{"carol"},
-				Groups:       []string{"system:masters"},
-				Reason:       "exec denied",
+				Name:           "deny-exec",
+				Resources:      []string{"pods/exec"},
+				Operations:     []string{"CONNECT"},
+				Subresources:   []string{"exec"},
+				Users:          []string{"carol"},
+				Groups:         []string{"system:masters"},
+				DiffPredicates: []string{"scale-to-zero"},
+				Reason:         "exec denied",
 			}},
 		},
 	}
@@ -53,6 +54,9 @@ func TestLoadPolicyFromCRDConvertsValidSpec(t *testing.T) {
 	}
 	if len(r.Groups) != 1 || r.Groups[0] != "system:masters" {
 		t.Fatalf("expected Groups to survive CRD conversion, got %+v", r.Groups)
+	}
+	if len(r.DiffPredicates) != 1 || r.DiffPredicates[0] != "scale-to-zero" {
+		t.Fatalf("expected DiffPredicates to survive CRD conversion, got %+v", r.DiffPredicates)
 	}
 }
 

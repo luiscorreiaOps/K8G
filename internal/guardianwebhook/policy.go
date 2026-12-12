@@ -25,20 +25,29 @@ import (
 // an empty Subresources list means "any subresource AND the main
 // resource", exactly like every other unset field, so existing rules
 // that never set it keep matching subresource requests exactly as before
-// this field was added. The first matching Rule (in file order) wins and
-// its Reason is returned as the denial message; everything not matched
-// by any Rule is allowed, same as the hardcoded version this replaces.
+// this field was added. DiffPredicates names zero or more checks (see
+// diffpredicates.go for the full registry and rationale) that compare the
+// request's old and new object; when set, the Rule only matches an UPDATE
+// whose old/new pair is decodable AND for which at least one named check
+// fires -- CREATE/DELETE/CONNECT requests, or an UPDATE this webhook
+// cannot decode, never match a DiffPredicates-bearing Rule, since there is
+// no diff to evaluate. An empty DiffPredicates list means "no diff
+// requirement," exactly like every other unset field. The first matching
+// Rule (in file order) wins and its Reason is returned as the denial
+// message; everything not matched by any Rule is allowed, same as the
+// hardcoded version this replaces.
 type Rule struct {
-	Name         string   `json:"name"`
-	APIGroups    []string `json:"apiGroups"`
-	Resources    []string `json:"resources"`
-	Operations   []string `json:"operations"`
-	Namespaces   []string `json:"namespaces,omitempty"`
-	Names        []string `json:"names,omitempty"`
-	Subresources []string `json:"subresources,omitempty"`
-	Users        []string `json:"users,omitempty"`
-	Groups       []string `json:"groups,omitempty"`
-	Reason       string   `json:"reason"`
+	Name           string   `json:"name"`
+	APIGroups      []string `json:"apiGroups"`
+	Resources      []string `json:"resources"`
+	Operations     []string `json:"operations"`
+	Namespaces     []string `json:"namespaces,omitempty"`
+	Names          []string `json:"names,omitempty"`
+	Subresources   []string `json:"subresources,omitempty"`
+	Users          []string `json:"users,omitempty"`
+	Groups         []string `json:"groups,omitempty"`
+	DiffPredicates []string `json:"diffPredicates,omitempty"`
+	Reason         string   `json:"reason"`
 }
 
 // Policy is the full declarative, versioned, configurable rule set this
@@ -85,6 +94,11 @@ func ValidatePolicy(p Policy) []string {
 		}
 		if r.Reason == "" {
 			problems = append(problems, label+": reason is required (shown to the denied caller)")
+		}
+		for _, name := range r.DiffPredicates {
+			if diffPredicates[name] == nil {
+				problems = append(problems, label+": unknown diff predicate "+fmt.Sprintf("%q", name))
+			}
 		}
 	}
 	return problems
@@ -175,12 +189,12 @@ func matchesAny(allowed []string, values []string) bool {
 
 // EvaluatePolicy is the generalized replacement for the old hardcoded
 // evaluate(): the first Rule (in Policy.Rules order) whose group, resource,
-// operation, namespace, name, subresource, requesting user and requesting
-// group all match the request denies it; anything not matched by any Rule
-// is allowed.
+// operation, namespace, name, subresource, requesting user, requesting
+// group and diff predicates all match the request denies it; anything not
+// matched by any Rule is allowed.
 func EvaluatePolicy(req *admissionv1.AdmissionRequest, p Policy) *admissionv1.AdmissionResponse {
 	for _, r := range p.Rules {
-		if matches(r.APIGroups, req.Resource.Group) && matches(r.Resources, req.Resource.Resource) && matches(r.Operations, string(req.Operation)) && matches(r.Namespaces, req.Namespace) && matches(r.Names, req.Name) && matches(r.Subresources, req.SubResource) && matches(r.Users, req.UserInfo.Username) && matchesAny(r.Groups, req.UserInfo.Groups) {
+		if matches(r.APIGroups, req.Resource.Group) && matches(r.Resources, req.Resource.Resource) && matches(r.Operations, string(req.Operation)) && matches(r.Namespaces, req.Namespace) && matches(r.Names, req.Name) && matches(r.Subresources, req.SubResource) && matches(r.Users, req.UserInfo.Username) && matchesAny(r.Groups, req.UserInfo.Groups) && matchesDiffPredicates(r.DiffPredicates, req) {
 			return deny(r.Reason)
 		}
 	}

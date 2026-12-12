@@ -9,6 +9,7 @@ import (
 	admissionv1 "k8s.io/api/admission/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 )
 
 func writePolicy(t *testing.T, dir, content string) string {
@@ -205,6 +206,115 @@ func TestEvaluatePolicyMatchesOnUserAndGroup(t *testing.T) {
 	daveReq := &admissionv1.AdmissionRequest{Operation: admissionv1.Delete, Resource: metav1.GroupVersionResource{Resource: "secrets"}, UserInfo: authenticationv1.UserInfo{Username: "dave"}}
 	if resp := EvaluatePolicy(daveReq, userScoped); !resp.Allowed {
 		t.Fatal("expected a different Username not to match")
+	}
+}
+
+func updateReq(gvr metav1.GroupVersionResource, oldJSON, newJSON string) *admissionv1.AdmissionRequest {
+	return &admissionv1.AdmissionRequest{
+		Operation: admissionv1.Update,
+		Resource:  gvr,
+		OldObject: runtime.RawExtension{Raw: []byte(oldJSON)},
+		Object:    runtime.RawExtension{Raw: []byte(newJSON)},
+	}
+}
+
+// TestEvaluatePolicyScaleToZeroDiffPredicate proves a DiffPredicates rule
+// fires only on the specific risky sub-change (replicas dropping to 0),
+// not on every update of the same Deployment -- an unrelated spec/replica
+// change, or a CREATE of an already-zero-replica Deployment (no old
+// object to diff against), must both be allowed.
+func TestEvaluatePolicyScaleToZeroDiffPredicate(t *testing.T) {
+	p := Policy{Rules: []Rule{
+		{Name: "review-scale-to-zero", APIGroups: []string{"apps"}, Resources: []string{"deployments"}, Operations: []string{"UPDATE"}, DiffPredicates: []string{"scale-to-zero"}, Reason: "scaling to zero requires review"},
+	}}
+	gvr := metav1.GroupVersionResource{Group: "apps", Resource: "deployments"}
+
+	toZero := updateReq(gvr, `{"spec":{"replicas":3}}`, `{"spec":{"replicas":0}}`)
+	if resp := EvaluatePolicy(toZero, p); resp.Allowed {
+		t.Fatal("expected a 3->0 replica update to be denied")
+	}
+
+	unrelated := updateReq(gvr, `{"spec":{"replicas":3}}`, `{"spec":{"replicas":5}}`)
+	if resp := EvaluatePolicy(unrelated, p); !resp.Allowed {
+		t.Fatal("expected a 3->5 replica update NOT to match a scale-to-zero rule")
+	}
+
+	create := &admissionv1.AdmissionRequest{Operation: admissionv1.Create, Resource: gvr, Object: runtime.RawExtension{Raw: []byte(`{"spec":{"replicas":0}}`)}}
+	if resp := EvaluatePolicy(create, p); !resp.Allowed {
+		t.Fatal("expected a CREATE (no old object to diff) NOT to match a DiffPredicates rule")
+	}
+}
+
+// TestEvaluatePolicyRBACAndSecretAndNetworkPolicyAndPVCDiffPredicates
+// exercises the remaining named predicates together: each must fire on
+// its specific sub-change and allow an unrelated (e.g. metadata-only)
+// update to the same object.
+func TestEvaluatePolicyRBACAndSecretAndNetworkPolicyAndPVCDiffPredicates(t *testing.T) {
+	cases := []struct {
+		name          string
+		predicate     string
+		gvr           metav1.GroupVersionResource
+		oldJSON       string
+		riskyNewJSON  string
+		benignNewJSON string
+	}{
+		{
+			name:          "rbac-changed",
+			predicate:     "rbac-changed",
+			gvr:           metav1.GroupVersionResource{Group: "rbac.authorization.k8s.io", Resource: "roles"},
+			oldJSON:       `{"metadata":{"labels":{"a":"1"}},"rules":[{"apiGroups":[""],"resources":["pods"],"verbs":["get"]}]}`,
+			riskyNewJSON:  `{"metadata":{"labels":{"a":"1"}},"rules":[{"apiGroups":[""],"resources":["secrets"],"verbs":["get","list"]}]}`,
+			benignNewJSON: `{"metadata":{"labels":{"a":"2"}},"rules":[{"apiGroups":[""],"resources":["pods"],"verbs":["get"]}]}`,
+		},
+		{
+			name:          "networkpolicy-changed",
+			predicate:     "networkpolicy-changed",
+			gvr:           metav1.GroupVersionResource{Group: "networking.k8s.io", Resource: "networkpolicies"},
+			oldJSON:       `{"metadata":{"labels":{"a":"1"}},"spec":{"podSelector":{}}}`,
+			riskyNewJSON:  `{"metadata":{"labels":{"a":"1"}},"spec":{"podSelector":{},"ingress":[{}]}}`,
+			benignNewJSON: `{"metadata":{"labels":{"a":"2"}},"spec":{"podSelector":{}}}`,
+		},
+		{
+			name:          "secret-data-changed",
+			predicate:     "secret-data-changed",
+			gvr:           metav1.GroupVersionResource{Resource: "secrets"},
+			oldJSON:       `{"metadata":{"labels":{"a":"1"}},"data":{"k":"v1"}}`,
+			riskyNewJSON:  `{"metadata":{"labels":{"a":"1"}},"data":{"k":"v2"}}`,
+			benignNewJSON: `{"metadata":{"labels":{"a":"2"}},"data":{"k":"v1"}}`,
+		},
+		{
+			name:          "pvc-storage-changed",
+			predicate:     "pvc-storage-changed",
+			gvr:           metav1.GroupVersionResource{Resource: "persistentvolumeclaims"},
+			oldJSON:       `{"metadata":{"labels":{"a":"1"}},"spec":{"resources":{"requests":{"storage":"10Gi"}}}}`,
+			riskyNewJSON:  `{"metadata":{"labels":{"a":"1"}},"spec":{"resources":{"requests":{"storage":"20Gi"}}}}`,
+			benignNewJSON: `{"metadata":{"labels":{"a":"2"}},"spec":{"resources":{"requests":{"storage":"10Gi"}}}}`,
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			p := Policy{Rules: []Rule{
+				{Name: "review-" + c.name, APIGroups: []string{c.gvr.Group}, Resources: []string{c.gvr.Resource}, Operations: []string{"UPDATE"}, DiffPredicates: []string{c.predicate}, Reason: "risky change requires review"},
+			}}
+			risky := updateReq(c.gvr, c.oldJSON, c.riskyNewJSON)
+			if resp := EvaluatePolicy(risky, p); resp.Allowed {
+				t.Fatalf("%s: expected the risky change to be denied", c.name)
+			}
+			benign := updateReq(c.gvr, c.oldJSON, c.benignNewJSON)
+			if resp := EvaluatePolicy(benign, p); !resp.Allowed {
+				t.Fatalf("%s: expected the unrelated/metadata-only change to be allowed", c.name)
+			}
+		})
+	}
+}
+
+func TestValidatePolicyRejectsUnknownDiffPredicate(t *testing.T) {
+	p := Policy{Rules: []Rule{
+		{Name: "bad", Resources: []string{"secrets"}, Operations: []string{"UPDATE"}, DiffPredicates: []string{"not-a-real-predicate"}, Reason: "x"},
+	}}
+	problems := ValidatePolicy(p)
+	if len(problems) == 0 {
+		t.Fatal("expected an unknown diff predicate name to be a validation problem")
 	}
 }
 

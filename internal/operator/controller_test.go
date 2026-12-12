@@ -51,13 +51,14 @@ func TestReconcileValidPolicySetsStatus(t *testing.T) {
 func TestToWebhookPolicyCarriesIdentityAndSubresourceFields(t *testing.T) {
 	spec := guardianv1alpha1.GuardianPolicySpec{
 		Rules: []guardianv1alpha1.RuleSpec{{
-			Name:         "deny-exec",
-			Resources:    []string{"pods/exec"},
-			Operations:   []string{"CONNECT"},
-			Subresources: []string{"exec"},
-			Users:        []string{"carol"},
-			Groups:       []string{"system:masters"},
-			Reason:       "exec denied",
+			Name:           "deny-exec",
+			Resources:      []string{"pods/exec"},
+			Operations:     []string{"CONNECT"},
+			Subresources:   []string{"exec"},
+			Users:          []string{"carol"},
+			Groups:         []string{"system:masters"},
+			DiffPredicates: []string{"scale-to-zero"},
+			Reason:         "exec denied",
 		}},
 	}
 	p := toWebhookPolicy(spec)
@@ -73,6 +74,9 @@ func TestToWebhookPolicyCarriesIdentityAndSubresourceFields(t *testing.T) {
 	}
 	if len(r.Groups) != 1 || r.Groups[0] != "system:masters" {
 		t.Fatalf("expected Groups to survive conversion, got %+v", r.Groups)
+	}
+	if len(r.DiffPredicates) != 1 || r.DiffPredicates[0] != "scale-to-zero" {
+		t.Fatalf("expected DiffPredicates to survive conversion, got %+v", r.DiffPredicates)
 	}
 }
 

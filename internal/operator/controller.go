@@ -30,16 +30,17 @@ func toWebhookPolicy(spec guardianv1alpha1.GuardianPolicySpec) guardianwebhook.P
 	rules := make([]guardianwebhook.Rule, len(spec.Rules))
 	for i, r := range spec.Rules {
 		rules[i] = guardianwebhook.Rule{
-			Name:         r.Name,
-			APIGroups:    r.APIGroups,
-			Resources:    r.Resources,
-			Operations:   r.Operations,
-			Namespaces:   r.Namespaces,
-			Names:        r.Names,
-			Subresources: r.Subresources,
-			Users:        r.Users,
-			Groups:       r.Groups,
-			Reason:       r.Reason,
+			Name:           r.Name,
+			APIGroups:      r.APIGroups,
+			Resources:      r.Resources,
+			Operations:     r.Operations,
+			Namespaces:     r.Namespaces,
+			Names:          r.Names,
+			Subresources:   r.Subresources,
+			Users:          r.Users,
+			Groups:         r.Groups,
+			DiffPredicates: r.DiffPredicates,
+			Reason:         r.Reason,
 		}
 	}
 	return guardianwebhook.Policy{Version: spec.Version, Rules: rules}
