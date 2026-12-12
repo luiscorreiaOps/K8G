@@ -231,6 +231,15 @@ type Observation struct {
 	// replicas are on the CURRENT revision, as distinct from Available
 	// (ready, on any revision) and Desired/CreatedReplicas.
 	UpdatedReplicas int64 `json:"updatedReplicas,omitempty"`
+	// RoleRefKind/RoleRefName are RoleBinding/ClusterRoleBinding-only
+	// (spec.roleRef.kind/.name): which Role or ClusterRole this binding
+	// grants. Used only to check that the referenced Role/ClusterRole
+	// still exists among collected evidence (a dangling reference grants
+	// nothing) -- never to resolve or report any subject's actual
+	// effective permissions, and subjects[] themselves are never
+	// collected at all since this feature has no use for them.
+	RoleRefKind string `json:"roleRefKind,omitempty"`
+	RoleRefName string `json:"roleRefName,omitempty"`
 }
 
 // PolicyResult is one PolicyReport result entry, scoped to the one target

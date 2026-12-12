@@ -31,6 +31,9 @@ rules:
   - apiGroups: [networking.k8s.io]
     resources: [ingresses, networkpolicies]
     verbs: [get, list]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [roles, rolebindings]
+    verbs: [get, list]
   {{- if .Values.certManager.enabled }}
   - apiGroups: [cert-manager.io]
     resources: [certificates]
@@ -95,6 +98,37 @@ subjects:
 roleRef:
   kind: ClusterRole
   name: {{ printf "%s-%s-node-insight" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
+  apiGroup: rbac.authorization.k8s.io
+{{- end }}
+{{- if .Values.rbacInsight.enabled }}
+---
+# Opt-in, deliberately separate from the Role above: ClusterRole and
+# ClusterRoleBinding are both cluster-scoped, same reasoning as
+# nodeInsight's own ClusterRole/ClusterRoleBinding above. Enabling this
+# trades the same fresh-install blast-radius cost for
+# rolebinding.dangling-clusterrole-ref/clusterrolebinding.dangling-role-ref
+# findings (see internal/analyzers/analyze.go's "RoleBinding"/
+# "ClusterRoleBinding" cases).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ printf "%s-%s-rbac-insight" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
+rules:
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [clusterroles, clusterrolebindings]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ printf "%s-%s-rbac-insight" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "k8g.name" . }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  kind: ClusterRole
+  name: {{ printf "%s-%s-rbac-insight" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
   apiGroup: rbac.authorization.k8s.io
 {{- end }}
 {{- if .Values.storageInsight.enabled }}

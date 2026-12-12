@@ -112,6 +112,9 @@
         "restarts": {
           "type": "integer"
         },
+        "ready": {
+          "type": "string"
+        },
         "livenessProbeFailureThreshold": {
           "type": "integer",
           "minimum": 0
@@ -234,6 +237,9 @@
         "riskySecurityContext": {
           "type": "boolean"
         },
+        "storageClassName": {
+          "type": "string"
+        },
         "createdReplicas": {
           "type": "integer"
         },
@@ -296,6 +302,27 @@
           "items": {
             "$ref": "#/$defs/PolicyResult"
           }
+        },
+        "vulnerabilitySummary": {
+          "$ref": "#/$defs/VulnerabilitySummary"
+        },
+        "misscheduled": {
+          "type": "integer"
+        },
+        "currentRevision": {
+          "type": "string"
+        },
+        "updateRevision": {
+          "type": "string"
+        },
+        "updatedReplicas": {
+          "type": "integer"
+        },
+        "roleRefKind": {
+          "type": "string"
+        },
+        "roleRefName": {
+          "type": "string"
         }
       },
       "required": [
@@ -1131,6 +1158,37 @@
         },
         "severity": {
           "type": "string"
+        }
+      }
+    },
+    "VulnerabilitySummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "resource",
+        "criticalCount",
+        "highCount",
+        "mediumCount",
+        "lowCount"
+      ],
+      "properties": {
+        "resource": {
+          "$ref": "#/$defs/ResourceRef"
+        },
+        "container": {
+          "type": "string"
+        },
+        "criticalCount": {
+          "type": "integer"
+        },
+        "highCount": {
+          "type": "integer"
+        },
+        "mediumCount": {
+          "type": "integer"
+        },
+        "lowCount": {
+          "type": "integer"
         }
       }
     },

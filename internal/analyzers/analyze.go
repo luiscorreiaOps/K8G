@@ -497,6 +497,53 @@ func Analyze(b domain.Bundle) domain.Report {
 					add("networkpolicy.selects-no-pods", "info", "NetworkPolicy's spec.podSelector currently matches zero observed Pods in this namespace; it has no effect right now. This does not establish whether any other NetworkPolicy already permits or denies the intended traffic.", "Verify this NetworkPolicy's podSelector still matches the labels of the Pod(s) it was meant to protect.", e, refs...)
 				}
 			}
+		case "RoleBinding":
+			// A purely structural fact, independent of any subject's actual
+			// effective permissions: this RoleBinding's own roleRef no
+			// longer resolves to a real Role/ClusterRole, so it currently
+			// grants nothing to any of its subjects. ClusterRole existence
+			// is only checked when ClusterRole collection is itself
+			// complete (rbacInsight.enabled) -- never treated as "unknown
+			// therefore dangling".
+			if o.RoleRefKind == "Role" && collector.Complete(b, "roles") {
+				found := false
+				for _, p := range b.Evidence {
+					if p.Observation.Ref.Kind == "Role" && p.Observation.Ref.Namespace == o.Ref.Namespace && p.Observation.Ref.Name == o.RoleRefName {
+						found = true
+						break
+					}
+				}
+				if !found {
+					add("rolebinding.dangling-role-ref", "warning", fmt.Sprintf("RoleBinding references Role %q, which does not exist in this namespace. This binding currently grants nothing to any of its subjects.", o.RoleRefName), "Verify the referenced Role was not renamed or deleted; recreate it or repoint this RoleBinding's roleRef.", e)
+				}
+			} else if o.RoleRefKind == "ClusterRole" && collector.Complete(b, "clusterroles") {
+				found := false
+				for _, p := range b.Evidence {
+					if p.Observation.Ref.Kind == "ClusterRole" && p.Observation.Ref.Name == o.RoleRefName {
+						found = true
+						break
+					}
+				}
+				if !found {
+					add("rolebinding.dangling-clusterrole-ref", "warning", fmt.Sprintf("RoleBinding references ClusterRole %q, which does not exist. This binding currently grants nothing to any of its subjects.", o.RoleRefName), "Verify the referenced ClusterRole was not renamed or deleted; recreate it or repoint this RoleBinding's roleRef.", e)
+				}
+			}
+		case "ClusterRoleBinding":
+			// ClusterRoleBinding's own roleRef.kind is always ClusterRole
+			// (the Kubernetes API rejects any other value at admission),
+			// same structural reasoning as RoleBinding above.
+			if collector.Complete(b, "clusterroles") {
+				found := false
+				for _, p := range b.Evidence {
+					if p.Observation.Ref.Kind == "ClusterRole" && p.Observation.Ref.Name == o.RoleRefName {
+						found = true
+						break
+					}
+				}
+				if !found {
+					add("clusterrolebinding.dangling-role-ref", "warning", fmt.Sprintf("ClusterRoleBinding references ClusterRole %q, which does not exist. This binding currently grants nothing to any of its subjects.", o.RoleRefName), "Verify the referenced ClusterRole was not renamed or deleted; recreate it or repoint this ClusterRoleBinding's roleRef.", e)
+				}
+			}
 		case "Event":
 			switch o.EventReason {
 			case "FailedScheduling", "FailedMount", "FailedAttachVolume", "FailedCreate", "Unhealthy", "FailedBinding", "ProvisioningFailed":

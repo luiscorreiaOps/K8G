@@ -102,6 +102,9 @@
         "restarts": {
           "type": "integer"
         },
+        "ready": {
+          "type": "string"
+        },
         "livenessProbeFailureThreshold": {
           "type": "integer",
           "minimum": 0
@@ -131,6 +134,9 @@
           "type": "string"
         },
         "reason": {
+          "type": "string"
+        },
+        "lastTransitionTime": {
           "type": "string"
         }
       },
@@ -220,6 +226,93 @@
         },
         "riskySecurityContext": {
           "type": "boolean"
+        },
+        "storageClassName": {
+          "type": "string"
+        },
+        "createdReplicas": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "schedule": {
+          "type": "string"
+        },
+        "suspend": {
+          "type": "boolean"
+        },
+        "lastScheduleTime": {
+          "type": "string"
+        },
+        "lastSuccessfulTime": {
+          "type": "string"
+        },
+        "quotaHard": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "quotaUsed": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "ingressAddresses": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "ingressBackendServices": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "certNotAfter": {
+          "type": "string"
+        },
+        "certNotBefore": {
+          "type": "string"
+        },
+        "nodeUnschedulable": {
+          "type": "boolean"
+        },
+        "nodeTaints": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "policyResults": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PolicyResult"
+          }
+        },
+        "vulnerabilitySummary": {
+          "$ref": "#/$defs/VulnerabilitySummary"
+        },
+        "misscheduled": {
+          "type": "integer"
+        },
+        "currentRevision": {
+          "type": "string"
+        },
+        "updateRevision": {
+          "type": "string"
+        },
+        "updatedReplicas": {
+          "type": "integer"
+        },
+        "roleRefKind": {
+          "type": "string"
+        },
+        "roleRefName": {
+          "type": "string"
         }
       },
       "required": [
@@ -551,6 +644,66 @@
         "steps",
         "stopReason"
       ]
+    },
+    "PolicyResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "resource",
+        "policy",
+        "result"
+      ],
+      "properties": {
+        "resource": {
+          "$ref": "#/$defs/ResourceRef"
+        },
+        "policy": {
+          "type": "string"
+        },
+        "rule": {
+          "type": "string"
+        },
+        "result": {
+          "type": "string"
+        },
+        "category": {
+          "type": "string"
+        },
+        "severity": {
+          "type": "string"
+        }
+      }
+    },
+    "VulnerabilitySummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "resource",
+        "criticalCount",
+        "highCount",
+        "mediumCount",
+        "lowCount"
+      ],
+      "properties": {
+        "resource": {
+          "$ref": "#/$defs/ResourceRef"
+        },
+        "container": {
+          "type": "string"
+        },
+        "criticalCount": {
+          "type": "integer"
+        },
+        "highCount": {
+          "type": "integer"
+        },
+        "mediumCount": {
+          "type": "integer"
+        },
+        "lowCount": {
+          "type": "integer"
+        }
+      }
     }
   }
 }

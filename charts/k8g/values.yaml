@@ -136,6 +136,19 @@ storageInsight:
   # "CRD that may not be installed" reasoning certManager/policyReports/
   # trivyReports/gatewayAPI below have.
   enabled: false
+rbacInsight:
+  # Opt-in (RoleBinding/ClusterRoleBinding dangling-roleRef detection).
+  # ClusterRole/ClusterRoleBinding are both cluster-scoped -- same
+  # reasoning and same always-attempted-only-RBAC-is-opt-in trade-off as
+  # nodeInsight/storageInsight above. Role/RoleBinding themselves are
+  # namespaced, core API schema already granted unconditionally in this
+  # chart's base Role (same tier as ingresses/networkpolicies). When
+  # enabled, a ClusterRole/ClusterRoleBinding grant get/list on
+  # clusterroles/clusterrolebindings and k8g starts surfacing
+  # rolebinding.dangling-clusterrole-ref/clusterrolebinding.dangling-
+  # role-ref findings for a roleRef that no longer resolves to a real
+  # Role/ClusterRole.
+  enabled: false
 certManager:
   # Opt-in cert-manager Certificate expiry detection (cert.expired/
   # cert.expiring-soon), read from status.notAfter -- no Secret access

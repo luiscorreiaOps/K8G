@@ -38,6 +38,7 @@ helm-check:
 	$(HELM) template k8g-netpol charts/k8g -n demo --set networkPolicy.enabled=true > /tmp/k8g-chart-netpol.yaml
 	$(HELM) template k8g-nodeinsight charts/k8g -n demo --set nodeInsight.enabled=true > /tmp/k8g-chart-nodeinsight.yaml
 	$(HELM) template k8g-storageinsight charts/k8g -n demo --set storageInsight.enabled=true > /tmp/k8g-chart-storageinsight.yaml
+	$(HELM) template k8g-rbacinsight charts/k8g -n demo --set rbacInsight.enabled=true > /tmp/k8g-chart-rbacinsight.yaml
 	$(HELM) template k8g-certmanager charts/k8g -n demo --set certManager.enabled=true > /tmp/k8g-chart-certmanager.yaml
 	$(HELM) template k8g-policyreports charts/k8g -n demo --set policyReports.enabled=true > /tmp/k8g-chart-policyreports.yaml
 	$(HELM) template k8g-trivyreports charts/k8g -n demo --set trivyReports.enabled=true > /tmp/k8g-chart-trivyreports.yaml

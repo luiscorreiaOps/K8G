@@ -52,6 +52,30 @@ func TestEventCategory(t *testing.T) {
 	}
 }
 
+func TestNormalizeRoleBindingExtractsRoleRef(t *testing.T) {
+	rb := unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "RoleBinding",
+		"metadata": map[string]any{"name": "rb", "namespace": "ns"},
+		"roleRef":  map[string]any{"kind": "Role", "name": "reader", "apiGroup": "rbac.authorization.k8s.io"},
+	}}
+	o := Normalize(rb, "c1")
+	if o.RoleRefKind != "Role" || o.RoleRefName != "reader" {
+		t.Fatalf("expected RoleRefKind=Role RoleRefName=reader, got %q/%q", o.RoleRefKind, o.RoleRefName)
+	}
+}
+
+func TestNormalizeClusterRoleBindingExtractsRoleRef(t *testing.T) {
+	crb := unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRoleBinding",
+		"metadata": map[string]any{"name": "crb"},
+		"roleRef":  map[string]any{"kind": "ClusterRole", "name": "view", "apiGroup": "rbac.authorization.k8s.io"},
+	}}
+	o := Normalize(crb, "c1")
+	if o.RoleRefKind != "ClusterRole" || o.RoleRefName != "view" {
+		t.Fatalf("expected RoleRefKind=ClusterRole RoleRefName=view, got %q/%q", o.RoleRefKind, o.RoleRefName)
+	}
+}
+
 func TestNormalizeFlagsHostNamespaceAccess(t *testing.T) {
 	o := Normalize(pod(map[string]any{"hostNetwork": true}), "c1")
 	if !o.RiskySecurityContext {

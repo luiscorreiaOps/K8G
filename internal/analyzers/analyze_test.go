@@ -1223,3 +1223,117 @@ func TestNetworkPolicyEmptySelectorNeverFlagged(t *testing.T) {
 		}
 	}
 }
+
+func roleBindingEvidence(name, roleRefKind, roleRefName string) domain.Evidence {
+	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "rbac.authorization.k8s.io/v1", Kind: "RoleBinding", Namespace: "demo", Name: name, UID: "uid-" + name, ResourceVersion: "1"}
+	return evidence.New(domain.Observation{Ref: ref, RoleRefKind: roleRefKind, RoleRefName: roleRefName}, time.Now().UTC())
+}
+
+func clusterRoleBindingEvidence(name, roleRefName string) domain.Evidence {
+	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "rbac.authorization.k8s.io/v1", Kind: "ClusterRoleBinding", Name: name, UID: "uid-" + name, ResourceVersion: "1"}
+	return evidence.New(domain.Observation{Ref: ref, RoleRefKind: "ClusterRole", RoleRefName: roleRefName}, time.Now().UTC())
+}
+
+func roleEvidence(name string) domain.Evidence {
+	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "rbac.authorization.k8s.io/v1", Kind: "Role", Namespace: "demo", Name: name, UID: "uid-" + name, ResourceVersion: "1"}
+	return evidence.New(domain.Observation{Ref: ref}, time.Now().UTC())
+}
+
+func clusterRoleEvidence(name string) domain.Evidence {
+	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "rbac.authorization.k8s.io/v1", Kind: "ClusterRole", Name: name, UID: "uid-" + name, ResourceVersion: "1"}
+	return evidence.New(domain.Observation{Ref: ref}, time.Now().UTC())
+}
+
+func TestRoleBindingDanglingRoleRef(t *testing.T) {
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{roleBindingEvidence("app-binding", "Role", "missing-role")}, Coverage: []domain.Coverage{{Resource: "rbac.authorization.k8s.io/v1, Resource=roles", Namespace: "demo", Status: "complete"}}}
+	r := Analyze(b)
+	found := false
+	for _, f := range r.Findings {
+		if f.Analyzer == "rolebinding.dangling-role-ref" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected rolebinding.dangling-role-ref, got %+v", r.Findings)
+	}
+}
+
+func TestRoleBindingMatchingRoleProducesNoFinding(t *testing.T) {
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{
+		roleBindingEvidence("app-binding", "Role", "reader"),
+		roleEvidence("reader"),
+	}, Coverage: []domain.Coverage{{Resource: "rbac.authorization.k8s.io/v1, Resource=roles", Namespace: "demo", Status: "complete"}}}
+	r := Analyze(b)
+	for _, f := range r.Findings {
+		if f.Analyzer == "rolebinding.dangling-role-ref" {
+			t.Fatalf("expected no finding when the referenced Role exists, got %+v", f)
+		}
+	}
+}
+
+// ClusterRole existence must never be checked when its own collection is
+// incomplete (e.g. rbacInsight disabled) -- "unknown" must never be reported
+// as "dangling".
+func TestRoleBindingClusterRoleRefSkippedWhenClusterRolesIncomplete(t *testing.T) {
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{roleBindingEvidence("app-binding", "ClusterRole", "missing-clusterrole")}}
+	r := Analyze(b)
+	for _, f := range r.Findings {
+		if f.Analyzer == "rolebinding.dangling-clusterrole-ref" {
+			t.Fatalf("expected no finding when ClusterRole collection is incomplete, got %+v", f)
+		}
+	}
+}
+
+func TestRoleBindingDanglingClusterRoleRef(t *testing.T) {
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{roleBindingEvidence("app-binding", "ClusterRole", "missing-clusterrole")}, Coverage: []domain.Coverage{{Resource: "rbac.authorization.k8s.io/v1, Resource=clusterroles", Status: "complete"}}}
+	r := Analyze(b)
+	found := false
+	for _, f := range r.Findings {
+		if f.Analyzer == "rolebinding.dangling-clusterrole-ref" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected rolebinding.dangling-clusterrole-ref, got %+v", r.Findings)
+	}
+}
+
+func TestRoleBindingMatchingClusterRoleProducesNoFinding(t *testing.T) {
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{
+		roleBindingEvidence("app-binding", "ClusterRole", "view"),
+		clusterRoleEvidence("view"),
+	}, Coverage: []domain.Coverage{{Resource: "rbac.authorization.k8s.io/v1, Resource=clusterroles", Status: "complete"}}}
+	r := Analyze(b)
+	for _, f := range r.Findings {
+		if f.Analyzer == "rolebinding.dangling-clusterrole-ref" {
+			t.Fatalf("expected no finding when the referenced ClusterRole exists, got %+v", f)
+		}
+	}
+}
+
+func TestClusterRoleBindingDanglingRoleRef(t *testing.T) {
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{clusterRoleBindingEvidence("app-binding", "missing-clusterrole")}, Coverage: []domain.Coverage{{Resource: "rbac.authorization.k8s.io/v1, Resource=clusterroles", Status: "complete"}}}
+	r := Analyze(b)
+	found := false
+	for _, f := range r.Findings {
+		if f.Analyzer == "clusterrolebinding.dangling-role-ref" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected clusterrolebinding.dangling-role-ref, got %+v", r.Findings)
+	}
+}
+
+func TestClusterRoleBindingMatchingClusterRoleProducesNoFinding(t *testing.T) {
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{
+		clusterRoleBindingEvidence("app-binding", "cluster-admin"),
+		clusterRoleEvidence("cluster-admin"),
+	}, Coverage: []domain.Coverage{{Resource: "rbac.authorization.k8s.io/v1, Resource=clusterroles", Status: "complete"}}}
+	r := Analyze(b)
+	for _, f := range r.Findings {
+		if f.Analyzer == "clusterrolebinding.dangling-role-ref" {
+			t.Fatalf("expected no finding when the referenced ClusterRole exists, got %+v", f)
+		}
+	}
+}

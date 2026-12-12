@@ -27,6 +27,8 @@ var Resources = []schema.GroupVersionResource{
 	{Version: "v1", Resource: "resourcequotas"},
 	{Group: "networking.k8s.io", Version: "v1", Resource: "ingresses"},
 	{Group: "networking.k8s.io", Version: "v1", Resource: "networkpolicies"},
+	{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "roles"},
+	{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "rolebindings"},
 }
 
 // CertManagerCertificates is cert-manager's own Certificate custom
@@ -110,6 +112,17 @@ var ClusterScopedResources = []schema.GroupVersionResource{
 	{Version: "v1", Resource: "nodes"},
 	{Version: "v1", Resource: "persistentvolumes"},
 	{Group: "storage.k8s.io", Version: "v1", Resource: "storageclasses"},
+	// ClusterRole/ClusterRoleBinding: same always-attempted-only-RBAC-is-
+	// opt-in reasoning as Node/PersistentVolume/StorageClass above --
+	// core, always-present API schema, cluster-scoped so read access
+	// cannot be confined to one namespace. See charts/k8g/values.yaml's
+	// rbacInsight.enabled: disabled by default so a fresh install's RBAC
+	// footprint does not silently grow; enabling it trades that for
+	// rolebinding.dangling-clusterrole-ref/clusterrolebinding.dangling-
+	// role-ref findings (see internal/analyzers/analyze.go's
+	// "RoleBinding"/"ClusterRoleBinding" cases).
+	{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterroles"},
+	{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterrolebindings"},
 }
 
 func ErrorReason(err error) string {
