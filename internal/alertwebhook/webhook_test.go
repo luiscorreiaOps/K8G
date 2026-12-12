@@ -541,6 +541,105 @@ func TestConcurrentInvestigationsAreCoalesced(t *testing.T) {
 	}
 }
 
+// TestPendingInvestigationClearedAfterSuccess confirms the durable marker
+// set before an investigation starts is gone once it returns -- it must
+// not accumulate forever, or every restart would re-trigger a stale,
+// already-handled investigation.
+func TestPendingInvestigationClearedAfterSuccess(t *testing.T) {
+	wait, notify := waitForNotify(t, 5*time.Second)
+	h, token, store := newTestHandler(t, notify)
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	body := `{"alerts":[{"status":"firing","labels":{"namespace":"demo","pod":"checkout"}}]}`
+	if status := postAlert(t, srv, token, body); status != http.StatusAccepted {
+		t.Fatalf("expected 202, got %d", status)
+	}
+	if _, _, called := wait(); !called {
+		t.Fatal("expected Notify to be called after the background investigation finished")
+	}
+
+	pending, err := store.HasPendingInvestigation(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pending {
+		t.Fatal("expected the durable pending-investigation marker to be cleared once the investigation returned")
+	}
+}
+
+// TestResumeReinvestigatesAfterSimulatedRestart reproduces the gap this
+// feature closes: a process killed between accepting a webhook and its
+// spawned investigation returning used to lose that investigation forever
+// (the in-memory inFlight guard and lastSeen dedup map do not survive a
+// restart). Opening a fresh Store against the same on-disk file a second
+// Handler instance is built against simulates exactly that restart.
+func TestResumeReinvestigatesAfterSimulatedRestart(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "incidents.db")
+	store1, err := incidentstore.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulates the process being killed after accepting a webhook (which
+	// durably marks an investigation owed) but before that investigation
+	// ever ran to completion -- store1 is closed with the marker still set,
+	// exactly as an unclean process exit would leave it.
+	if err := store1.SetPendingInvestigation(context.Background(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := store1.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	store2, err := incidentstore.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store2.Close() })
+	wait, notify := waitForNotify(t, 5*time.Second)
+	h, err := New(Options{Token: testToken(), Namespace: "demo", Timeout: 5 * time.Second, Collect: okCollect, Store: store2, Notify: notify})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := h.Resume(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	accepted, notifyErr, called := wait()
+	if !called {
+		t.Fatal("expected Resume to re-trigger the investigation left pending by the simulated prior run")
+	}
+	if accepted != 1 {
+		t.Fatalf("expected Resume's catch-up investigation to report 1, got %d", accepted)
+	}
+	if notifyErr != nil {
+		t.Fatalf("expected no error, got %v", notifyErr)
+	}
+
+	pending, err := store2.HasPendingInvestigation(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pending {
+		t.Fatal("expected Resume's own investigation to clear the marker once it returned")
+	}
+}
+
+// TestResumeIsNoopWhenNothingPending confirms the common case (a clean
+// shutdown, or a process that has never had a webhook delivered) never
+// spuriously re-triggers an investigation on startup.
+func TestResumeIsNoopWhenNothingPending(t *testing.T) {
+	notify, count, _ := countingNotify()
+	h, _, _ := newTestHandler(t, notify)
+	if err := h.Resume(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if n := count(); n != 0 {
+		t.Fatalf("expected Resume to be a no-op with nothing pending, got %d investigation(s)", n)
+	}
+}
+
 func TestServeRejectsNonLoopbackByDefault(t *testing.T) {
 	h, _, _ := newTestHandler(t, nil)
 	if err := Serve(context.Background(), "0.0.0.0:0", h, false, nil); err == nil {

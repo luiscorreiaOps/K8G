@@ -386,6 +386,88 @@ func TestMigratesIncidentIDColumnIntoExistingRemediationsTable(t *testing.T) {
 	}
 }
 
+func TestPendingInvestigationRoundTrips(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "incidents.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+
+	pending, err := s.HasPendingInvestigation(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pending {
+		t.Fatal("expected no pending investigation on a fresh database")
+	}
+
+	if err := s.SetPendingInvestigation(ctx, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	pending, err = s.HasPendingInvestigation(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !pending {
+		t.Fatal("expected a pending investigation after SetPendingInvestigation")
+	}
+
+	// Setting it again while already pending must stay a harmless no-op,
+	// not fail with a duplicate-key error.
+	if err := s.SetPendingInvestigation(ctx, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.ClearPendingInvestigation(ctx); err != nil {
+		t.Fatal(err)
+	}
+	pending, err = s.HasPendingInvestigation(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pending {
+		t.Fatal("expected no pending investigation after ClearPendingInvestigation")
+	}
+
+	// Clearing an already-clear marker must also stay a harmless no-op.
+	if err := s.ClearPendingInvestigation(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMigratesPendingInvestigationsTableIntoExistingDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "incidents.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a database created by schema version 4 (no
+	// pending_investigations table yet) and confirm a fresh Open creates it
+	// without disturbing any pre-existing data.
+	if err := s.UpsertRemediation(context.Background(), RemediationRecord{PlanID: "pre-migration", Operation: "x", ResourceKind: "Pod", ResourceNamespace: "demo", ResourceName: "a", Status: "denied", Stage: "approval", StartedAt: time.Now().UTC(), Plan: []byte("{}"), Result: []byte("{}")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec("DROP TABLE pending_investigations; PRAGMA user_version = 4"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s2, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	if _, err := s2.GetRemediation(context.Background(), "pre-migration"); err != nil {
+		t.Fatalf("expected the pre-existing row to survive the migration: %v", err)
+	}
+	if err := s2.SetPendingInvestigation(context.Background(), time.Now()); err != nil {
+		t.Fatalf("expected the pending_investigations table to be usable after migration: %v", err)
+	}
+}
+
 func TestPriorKnowledgeNilForUnseenFingerprint(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "incidents.db")
 	s, err := Open(path)

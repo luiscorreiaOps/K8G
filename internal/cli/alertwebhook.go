@@ -89,6 +89,9 @@ func alertmanagerWebhookCommands(out, errOut io.Writer, cfg *config.Config, coll
 		if err != nil {
 			return fail(2, err.Error())
 		}
+		if err := handler.Resume(cmd.Context()); err != nil {
+			return fail(1, "cannot resume a pending investigation left by a prior run: "+err.Error())
+		}
 		if err = alertwebhook.Serve(cmd.Context(), address, handler, allowNonLoopback, func(a string) { fmt.Fprintln(errOut, "Authenticated Alertmanager webhook receiver listening on", a) }); err != nil {
 			return fail(1, err.Error())
 		}

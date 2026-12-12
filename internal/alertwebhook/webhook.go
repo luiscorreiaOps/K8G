@@ -221,6 +221,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// handler's job is only to accept the alert, not to block on a
 	// potentially multi-second cluster collection.
 	if trigger {
+		// Durably record that an investigation is owed BEFORE spawning it,
+		// so a process killed anytime between now and investigate()
+		// returning still resumes it on next startup via Resume -- the
+		// in-memory inFlight guard alone does not survive a restart.
+		// Best-effort: a transient failure here still lets this request's
+		// investigation run exactly as it always has, it only loses the
+		// restart-durability guarantee for this one request.
+		_ = h.options.Store.SetPendingInvestigation(context.Background(), now)
 		go h.investigate(accepted)
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -244,6 +252,11 @@ func (h *Handler) investigate(accepted int) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), h.options.Timeout)
 	defer cancel()
+	// Cleared once this investigation returns, regardless of outcome: an
+	// error already surfaces through Notify below, and this marker's only
+	// job is restart durability for the window before this point, not
+	// automatic retry of a failed collection.
+	defer func() { _ = h.options.Store.ClearPendingInvestigation(context.Background()) }()
 	b, err := h.options.Collect(ctx)
 	if err == nil {
 		r := analyzers.Analyze(b)
@@ -253,6 +266,23 @@ func (h *Handler) investigate(accepted int) {
 	if h.options.Notify != nil {
 		h.options.Notify(accepted, err)
 	}
+}
+
+// Resume re-triggers exactly one investigation if a prior process run left
+// one durably marked owed (internal/incidentstore.Store.SetPendingInvestigation)
+// but never cleared it -- e.g. the process was killed between accepting a
+// webhook and the investigation it spawned returning. Call once right
+// after New, before Serve starts accepting new requests; a no-op when
+// nothing was left pending.
+func (h *Handler) Resume(ctx context.Context) error {
+	pending, err := h.options.Store.HasPendingInvestigation(ctx)
+	if err != nil {
+		return err
+	}
+	if pending {
+		go h.investigate(1)
+	}
+	return nil
 }
 
 // Serve binds and serves h, identical in shape to this project's other

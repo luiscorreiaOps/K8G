@@ -140,6 +140,12 @@ CREATE INDEX IF NOT EXISTS idx_outbox_dest_fingerprint ON outbox(destination, fi
 ALTER TABLE remediations ADD COLUMN incident_id TEXT NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS idx_remediations_incident_id ON remediations(incident_id);
 `,
+	5: `
+CREATE TABLE IF NOT EXISTS pending_investigations (
+	id          TEXT PRIMARY KEY,
+	accepted_at TEXT NOT NULL
+);
+`,
 }
 
 var schemaVersion = len(migrations) - 1
@@ -502,6 +508,49 @@ func (s *Store) ListRemediations(ctx context.Context, f RemediationFilter) ([]Re
 func (s *Store) GetRemediation(ctx context.Context, planID string) (RemediationRecord, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT plan_id, operation, resource_kind, resource_namespace, resource_name, status, stage, started_at, finished_at, plan_data, result_data, incident_id FROM remediations WHERE plan_id = ?`, planID)
 	return scanRemediationRecord(row)
+}
+
+// pendingInvestigationID is the fixed row key for the single durable
+// "an investigation is owed" marker this package tracks for
+// internal/alertwebhook. There is exactly one logical unit of pending work
+// at a time (a fresh collect-analyze-persist pass over this process's own
+// configured cluster/namespace scope, not per-alert evidence), so a single
+// fixed-id row -- set before the work starts, cleared once it returns,
+// regardless of success or failure -- is enough to let a process that was
+// killed mid-investigation (or between accepting a webhook and starting
+// one) resume that one outstanding pass on its next startup, matching the
+// in-memory inFlight guard's own one-at-a-time semantics.
+const pendingInvestigationID = "webhook"
+
+// SetPendingInvestigation durably records that a fresh investigation is
+// owed, before the caller starts running one. Idempotent: calling it again
+// while already pending is a harmless no-op (the accepted_at timestamp is
+// refreshed, nothing else changes).
+func (s *Store) SetPendingInvestigation(ctx context.Context, now time.Time) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO pending_investigations (id, accepted_at) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET accepted_at = excluded.accepted_at`, pendingInvestigationID, now.UTC().Format(time.RFC3339Nano))
+	return err
+}
+
+// ClearPendingInvestigation removes the durable marker once the
+// investigation it recorded has returned (regardless of outcome -- an
+// error there already surfaces through the caller's own Notify hook, and
+// retrying automatically is not this method's concern, only restart
+// durability is).
+func (s *Store) ClearPendingInvestigation(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM pending_investigations WHERE id = ?`, pendingInvestigationID)
+	return err
+}
+
+// HasPendingInvestigation reports whether an investigation was left owed
+// by a previous process run that never cleared it (e.g. killed between
+// accepting a webhook and the investigation returning).
+func (s *Store) HasPendingInvestigation(ctx context.Context) (bool, error) {
+	var id string
+	err := s.db.QueryRowContext(ctx, `SELECT id FROM pending_investigations WHERE id = ?`, pendingInvestigationID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func scanRemediationRecord(row rowScanner) (RemediationRecord, error) {
