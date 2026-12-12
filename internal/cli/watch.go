@@ -237,6 +237,9 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 				// nothing enqueued here is ever silently lost, only
 				// eventually dead-lettered after outboxMaxAttempts.
 				now := time.Now().UTC()
+				if err := outbox.Upsert(cmd.Context(), s.Report.Cluster, s.Report.Namespace, s.Report.Incidents, now, s.Report.Status != "partial"); err != nil {
+					fmt.Fprintln(cmd.ErrOrStderr(), "Warning: cannot persist incidents:", err)
+				}
 				enqueue := func(destination string, configured bool, fingerprint, event string, data any) {
 					if !configured {
 						return
