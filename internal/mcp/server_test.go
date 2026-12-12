@@ -222,9 +222,9 @@ func (f *fakeAdvisor) Choose(context.Context, string, []string) (string, error) 
 	return f.value, nil
 }
 
-// TestInvestigateConsultsConfiguredAdvisor covers FALTA.md's "expor
-// advisor ... pelo MCP" gap: an Options.Advisor configured by the server's
-// own operator (never by the tool call) must actually be consulted, the
+// TestInvestigateConsultsConfiguredAdvisor covers exposing the advisor
+// over MCP too: an Options.Advisor configured by the server's own
+// operator (never by the tool call) must actually be consulted, the
 // same way internal/localapi's own equivalent Advisor wiring already is.
 func TestInvestigateConsultsConfiguredAdvisor(t *testing.T) {
 	advisor := &fakeAdvisor{value: "A"}
@@ -250,7 +250,7 @@ func TestInvestigateConsultsConfiguredAdvisor(t *testing.T) {
 }
 
 // TestInvestigateAdaptiveWithConfiguredExternalProbesFoldsThemIntoTheResponse
-// covers FALTA.md's "expor probes externos ... pelo MCP" gap, mirroring
+// covers exposing external probes over MCP too, mirroring
 // internal/localapi's TestAdaptiveWithConfiguredExternalProbesFoldsThemIntoTheResponse.
 func TestInvestigateAdaptiveWithConfiguredExternalProbesFoldsThemIntoTheResponse(t *testing.T) {
 	lokiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -284,7 +284,7 @@ func TestInvestigateAdaptiveWithConfiguredExternalProbesFoldsThemIntoTheResponse
 }
 
 // TestInvestigateAdaptiveWithConfiguredIncidentStoreDisclosesPriorKnowledgeField
-// covers FALTA.md's "expor ... memória operacional pelo MCP" gap, mirroring
+// covers exposing operational incident memory over MCP too, mirroring
 // internal/localapi's TestAdaptiveWithConfiguredIncidentStoreDisclosesPriorKnowledgeField.
 func TestInvestigateAdaptiveWithConfiguredIncidentStoreDisclosesPriorKnowledgeField(t *testing.T) {
 	store, err := incidentstore.Open(filepath.Join(t.TempDir(), "incidents.db"))

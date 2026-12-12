@@ -16,8 +16,8 @@ import (
 // (serve.go) each register the full set of local-model flags and build
 // the resulting Advisor from them -- previously duplicated between the
 // two call sites, and now also the home of the optional multi-profile
-// router (FALTA.md P0 "Router para múltiplos modelos locais"): the
-// original --model-endpoint/--model stay the one required, tier-0
+// router across local models: the original --model-endpoint/--model
+// stay the one required, tier-0
 // profile; any --model-profile entries are additional profiles a
 // local.Router selects between by case complexity, availability and
 // observed latency. Configuring none keeps investigate/serve advisor-

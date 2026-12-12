@@ -18,13 +18,13 @@ type PolicyCRDReader interface {
 	Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error
 }
 
-// LoadPolicyFromCRD reads one specific, named GuardianPolicy object --
-// this is the connection FALTA.md's "the CRD is only ever validated and
-// given a status" gap calls for: the exact same object
-// internal/operator's GuardianPolicyReconciler already validates and
-// reports Status for, now also readable as the LIVE policy this webhook
-// actually enforces, instead of those two systems only ever agreeing by
-// coincidence. Converts GuardianPolicySpec to Policy field for field (the
+// LoadPolicyFromCRD reads one specific, named GuardianPolicy object,
+// closing a prior gap where the CRD was only ever validated and given a
+// status: the exact same object internal/operator's
+// GuardianPolicyReconciler already validates and reports Status for is
+// now also readable as the LIVE policy this webhook actually enforces,
+// instead of those two systems only ever agreeing by coincidence.
+// Converts GuardianPolicySpec to Policy field for field (the
 // same mapping internal/operator/controller.go's unexported
 // toWebhookPolicy does for Status purposes; duplicated here rather than
 // imported because internal/operator already imports this package, so

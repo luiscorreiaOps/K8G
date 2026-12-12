@@ -13,13 +13,13 @@ import (
 // specific sub-change happened -- deliberately narrow and purely
 // structural (field-equality, never semantic classification of e.g.
 // "broader" vs "narrower") so a Rule can target exactly the risky change
-// FALTA.md calls for (scale-to-zero, RBAC rule/binding edits, NetworkPolicy
+// in question (scale-to-zero, RBAC rule/binding edits, NetworkPolicy
 // spec edits, Secret data edits, PVC capacity edits) without denying every
 // other update to the same resource, and without the "quase certo é
 // incorreto" risk of reimplementing semantics (e.g. NetworkPolicy
 // direction, RBAC escalation vs narrowing) this project has already
-// deliberately avoided elsewhere (see FALTA.md's CoreDNS/scheduler/mesh
-// notes).
+// deliberately avoided elsewhere (e.g. CoreDNS Corefile parsing, the
+// scheduler's own predicates, service mesh semantics).
 var diffPredicates = map[string]func(oldObj, newObj map[string]interface{}) bool{
 	// scale-to-zero: Deployment/StatefulSet/ReplicaSet spec.replicas going
 	// from a positive number to exactly 0. A missing/non-numeric replicas

@@ -9,9 +9,9 @@
 // predicates (deliberately left unreplicated elsewhere in this project for
 // exactly that reason).
 //
-// The one question this package is built to answer correctly is the one
-// FALTA.md calls out: distinguishing a genuine, evidence-backed "denied"
-// from "unknown" (the relevant Role/ClusterRole/RoleBinding/
+// The one question this package is built to answer correctly is
+// distinguishing a genuine, evidence-backed "denied" from "unknown" (the
+// relevant Role/ClusterRole/RoleBinding/
 // ClusterRoleBinding collection was incomplete -- commonly because
 // chart's rbacInsight.enabled is off, or the collecting identity itself
 // lacks read access to Roles/Bindings). RBAC is purely additive: finding

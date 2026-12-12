@@ -317,9 +317,9 @@ func (f *fakeAdvisor) Choose(context.Context, string, []string) (string, error) 
 	return "A", nil
 }
 
-// TestSendMessageInvestigateConsultsConfiguredAdvisor covers FALTA.md's
-// "expor ... advisor ... também pelo ... A2A" gap: an Options.Advisor
-// configured by this server's own operator (never by the skill call) must
+// TestSendMessageInvestigateConsultsConfiguredAdvisor covers exposing the
+// advisor over A2A too: an Options.Advisor configured by this server's
+// own operator (never by the skill call) must
 // actually reach mcp.CallTool, the same way internal/mcp's own equivalent
 // Options.Advisor wiring already does.
 func TestSendMessageInvestigateConsultsConfiguredAdvisor(t *testing.T) {

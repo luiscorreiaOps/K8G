@@ -125,7 +125,7 @@ func TestRouterFallsBackToTheNextEligibleProfileOnHardError(t *testing.T) {
 	}
 }
 
-// TestRouterEscalatesOnAbstainWhenEnabled proves FALTA.md's optional
+// TestRouterEscalatesOnAbstainWhenEnabled proves the optional
 // small-to-large escalation: a genuine ABSTAIN from the smallest
 // eligible profile gets one retry against a strictly more capable one.
 func TestRouterEscalatesOnAbstainWhenEnabled(t *testing.T) {
@@ -186,10 +186,10 @@ func TestRouterPrefersTheLowerObservedLatencyAmongTiedTiers(t *testing.T) {
 	}
 }
 
-// TestRouterSkipsAProfileOverItsOwnRateLimit reproduces FALTA.md's
-// remaining gap on "rate limiting dedicated to the router": a profile
-// with a configured RateLimit must stop receiving calls once that
-// limit is hit within the current window, falling back to the next
+// TestRouterSkipsAProfileOverItsOwnRateLimit covers rate limiting
+// dedicated to the router: a profile with a configured RateLimit must
+// stop receiving calls once that limit is hit within the current
+// window, falling back to the next
 // eligible profile exactly like an unavailable one.
 func TestRouterSkipsAProfileOverItsOwnRateLimit(t *testing.T) {
 	limited := &fakeChooser{value: "A"}
