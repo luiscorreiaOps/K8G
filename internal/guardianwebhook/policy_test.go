@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	admissionv1 "k8s.io/api/admission/v1"
+	authenticationv1 "k8s.io/api/authentication/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -156,6 +157,54 @@ func TestEvaluatePolicyEmptyRulesAllowsEverything(t *testing.T) {
 	resp := EvaluatePolicy(req, Policy{})
 	if !resp.Allowed {
 		t.Fatalf("expected an empty rule set to allow everything, got %+v", resp)
+	}
+}
+
+// TestEvaluatePolicyMatchesOnSubresource proves Subresources lets a Rule
+// target e.g. "scale" without also matching requests against the main
+// resource -- a request with an empty SubResource (the ordinary case)
+// must never match a rule that explicitly requires one.
+func TestEvaluatePolicyMatchesOnSubresource(t *testing.T) {
+	p := Policy{Rules: []Rule{
+		{Name: "deny-scale", APIGroups: []string{"apps"}, Resources: []string{"deployments"}, Operations: []string{"UPDATE"}, Subresources: []string{"scale"}, Reason: "scaling is denied"},
+	}}
+	scaleReq := &admissionv1.AdmissionRequest{Operation: admissionv1.Update, Resource: metav1.GroupVersionResource{Group: "apps", Resource: "deployments"}, SubResource: "scale"}
+	if resp := EvaluatePolicy(scaleReq, p); resp.Allowed {
+		t.Fatal("expected the scale subresource request to be denied")
+	}
+	mainReq := &admissionv1.AdmissionRequest{Operation: admissionv1.Update, Resource: metav1.GroupVersionResource{Group: "apps", Resource: "deployments"}}
+	if resp := EvaluatePolicy(mainReq, p); !resp.Allowed {
+		t.Fatal("expected an ordinary (non-subresource) update NOT to match a rule scoped to the scale subresource")
+	}
+}
+
+// TestEvaluatePolicyMatchesOnUserAndGroup proves Users requires an exact
+// UserInfo.Username match while Groups matches if ANY of the requester's
+// groups intersects the rule's allowed list (set membership, not equality
+// -- a requester is commonly in several groups at once).
+func TestEvaluatePolicyMatchesOnUserAndGroup(t *testing.T) {
+	p := Policy{Rules: []Rule{
+		{Name: "deny-for-group", APIGroups: []string{""}, Resources: []string{"secrets"}, Operations: []string{"DELETE"}, Groups: []string{"system:masters"}, Reason: "only masters may delete secrets"},
+	}}
+	masterReq := &admissionv1.AdmissionRequest{Operation: admissionv1.Delete, Resource: metav1.GroupVersionResource{Resource: "secrets"}, UserInfo: authenticationv1.UserInfo{Username: "alice", Groups: []string{"developers", "system:masters"}}}
+	if resp := EvaluatePolicy(masterReq, p); resp.Allowed {
+		t.Fatal("expected a requester who IS in system:masters (among other groups) to match")
+	}
+	otherReq := &admissionv1.AdmissionRequest{Operation: admissionv1.Delete, Resource: metav1.GroupVersionResource{Resource: "secrets"}, UserInfo: authenticationv1.UserInfo{Username: "bob", Groups: []string{"developers"}}}
+	if resp := EvaluatePolicy(otherReq, p); !resp.Allowed {
+		t.Fatal("expected a requester who is NOT in system:masters to be allowed (rule does not match)")
+	}
+
+	userScoped := Policy{Rules: []Rule{
+		{Name: "deny-for-user", APIGroups: []string{""}, Resources: []string{"secrets"}, Operations: []string{"DELETE"}, Users: []string{"carol"}, Reason: "carol may not delete secrets"},
+	}}
+	carolReq := &admissionv1.AdmissionRequest{Operation: admissionv1.Delete, Resource: metav1.GroupVersionResource{Resource: "secrets"}, UserInfo: authenticationv1.UserInfo{Username: "carol"}}
+	if resp := EvaluatePolicy(carolReq, userScoped); resp.Allowed {
+		t.Fatal("expected an exact Username match to deny")
+	}
+	daveReq := &admissionv1.AdmissionRequest{Operation: admissionv1.Delete, Resource: metav1.GroupVersionResource{Resource: "secrets"}, UserInfo: authenticationv1.UserInfo{Username: "dave"}}
+	if resp := EvaluatePolicy(daveReq, userScoped); !resp.Allowed {
+		t.Fatal("expected a different Username not to match")
 	}
 }
 

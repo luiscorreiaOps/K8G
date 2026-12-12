@@ -30,13 +30,16 @@ func AddToScheme(scheme *runtime.Scheme) error {
 // package never redefines matching semantics, only how the same rule
 // shape is expressed as a Kubernetes object instead of a YAML file.
 type RuleSpec struct {
-	Name       string   `json:"name"`
-	APIGroups  []string `json:"apiGroups,omitempty"`
-	Resources  []string `json:"resources"`
-	Operations []string `json:"operations"`
-	Namespaces []string `json:"namespaces,omitempty"`
-	Names      []string `json:"names,omitempty"`
-	Reason     string   `json:"reason"`
+	Name         string   `json:"name"`
+	APIGroups    []string `json:"apiGroups,omitempty"`
+	Resources    []string `json:"resources"`
+	Operations   []string `json:"operations"`
+	Namespaces   []string `json:"namespaces,omitempty"`
+	Names        []string `json:"names,omitempty"`
+	Subresources []string `json:"subresources,omitempty"`
+	Users        []string `json:"users,omitempty"`
+	Groups       []string `json:"groups,omitempty"`
+	Reason       string   `json:"reason"`
 }
 
 type GuardianPolicySpec struct {
@@ -86,6 +89,15 @@ func (in *RuleSpec) DeepCopyInto(out *RuleSpec) {
 	}
 	if in.Names != nil {
 		out.Names = append([]string(nil), in.Names...)
+	}
+	if in.Subresources != nil {
+		out.Subresources = append([]string(nil), in.Subresources...)
+	}
+	if in.Users != nil {
+		out.Users = append([]string(nil), in.Users...)
+	}
+	if in.Groups != nil {
+		out.Groups = append([]string(nil), in.Groups...)
 	}
 }
 

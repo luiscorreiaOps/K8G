@@ -43,6 +43,39 @@ func TestReconcileValidPolicySetsStatus(t *testing.T) {
 	}
 }
 
+// TestToWebhookPolicyCarriesIdentityAndSubresourceFields guards against the
+// new RuleSpec fields silently being dropped when a GuardianPolicy CRD
+// object is converted to the guardianwebhook.Policy this reconciler
+// validates -- Reconcile only checks Valid/RuleCount, which would stay
+// green even if Subresources/Users/Groups were lost in conversion.
+func TestToWebhookPolicyCarriesIdentityAndSubresourceFields(t *testing.T) {
+	spec := guardianv1alpha1.GuardianPolicySpec{
+		Rules: []guardianv1alpha1.RuleSpec{{
+			Name:         "deny-exec",
+			Resources:    []string{"pods/exec"},
+			Operations:   []string{"CONNECT"},
+			Subresources: []string{"exec"},
+			Users:        []string{"carol"},
+			Groups:       []string{"system:masters"},
+			Reason:       "exec denied",
+		}},
+	}
+	p := toWebhookPolicy(spec)
+	if len(p.Rules) != 1 {
+		t.Fatalf("expected 1 rule, got %+v", p.Rules)
+	}
+	r := p.Rules[0]
+	if len(r.Subresources) != 1 || r.Subresources[0] != "exec" {
+		t.Fatalf("expected Subresources to survive conversion, got %+v", r.Subresources)
+	}
+	if len(r.Users) != 1 || r.Users[0] != "carol" {
+		t.Fatalf("expected Users to survive conversion, got %+v", r.Users)
+	}
+	if len(r.Groups) != 1 || r.Groups[0] != "system:masters" {
+		t.Fatalf("expected Groups to survive conversion, got %+v", r.Groups)
+	}
+}
+
 func TestReconcileInvalidPolicyRecordsProblems(t *testing.T) {
 	policy := &guardianv1alpha1.GuardianPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: "broken"},

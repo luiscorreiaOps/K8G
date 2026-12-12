@@ -77,6 +77,18 @@ spec:
                         type: array
                         items:
                           type: string
+                      subresources:
+                        type: array
+                        items:
+                          type: string
+                      users:
+                        type: array
+                        items:
+                          type: string
+                      groups:
+                        type: array
+                        items:
+                          type: string
                       reason:
                         type: string
             status:

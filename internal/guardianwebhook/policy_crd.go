@@ -41,13 +41,16 @@ func LoadPolicyFromCRD(ctx context.Context, c PolicyCRDReader, namespace, name s
 	rules := make([]Rule, len(obj.Spec.Rules))
 	for i, r := range obj.Spec.Rules {
 		rules[i] = Rule{
-			Name:       r.Name,
-			APIGroups:  r.APIGroups,
-			Resources:  r.Resources,
-			Operations: r.Operations,
-			Namespaces: r.Namespaces,
-			Names:      r.Names,
-			Reason:     r.Reason,
+			Name:         r.Name,
+			APIGroups:    r.APIGroups,
+			Resources:    r.Resources,
+			Operations:   r.Operations,
+			Namespaces:   r.Namespaces,
+			Names:        r.Names,
+			Subresources: r.Subresources,
+			Users:        r.Users,
+			Groups:       r.Groups,
+			Reason:       r.Reason,
 		}
 	}
 	p := Policy{Version: obj.Spec.Version, Rules: rules}

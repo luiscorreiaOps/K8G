@@ -11,19 +11,34 @@ import (
 )
 
 // Rule is one declarative deny rule. A request matches a Rule when its
-// group/resource/operation (and, if set, namespace/name) all match --
-// wildcard "*" entries and empty Namespaces/Names both mean "any". The
-// first matching Rule (in file order) wins and its Reason is returned as
-// the denial message; everything not matched by any Rule is allowed, same
-// as the hardcoded version this replaces.
+// group/resource/operation (and, if set, namespace/name/subresource/
+// requesting user/requesting group) all match -- wildcard "*" entries and
+// every empty list both mean "any". Users and Groups match the request's
+// own admissionv1.AdmissionRequest.UserInfo (the authenticated identity
+// Kubernetes itself attached to the request, not anything this webhook
+// derives on its own): Users requires an exact match on UserInfo.Username,
+// while Groups matches if ANY of UserInfo.Groups is in the allowed list
+// (a user is commonly a member of several groups at once, so this is a
+// set-intersection check, unlike every other field here which compares a
+// single value). Subresources matches AdmissionRequest.SubResource (e.g.
+// "scale", "status") the same way Resources matches Resource.Resource;
+// an empty Subresources list means "any subresource AND the main
+// resource", exactly like every other unset field, so existing rules
+// that never set it keep matching subresource requests exactly as before
+// this field was added. The first matching Rule (in file order) wins and
+// its Reason is returned as the denial message; everything not matched
+// by any Rule is allowed, same as the hardcoded version this replaces.
 type Rule struct {
-	Name       string   `json:"name"`
-	APIGroups  []string `json:"apiGroups"`
-	Resources  []string `json:"resources"`
-	Operations []string `json:"operations"`
-	Namespaces []string `json:"namespaces,omitempty"`
-	Names      []string `json:"names,omitempty"`
-	Reason     string   `json:"reason"`
+	Name         string   `json:"name"`
+	APIGroups    []string `json:"apiGroups"`
+	Resources    []string `json:"resources"`
+	Operations   []string `json:"operations"`
+	Namespaces   []string `json:"namespaces,omitempty"`
+	Names        []string `json:"names,omitempty"`
+	Subresources []string `json:"subresources,omitempty"`
+	Users        []string `json:"users,omitempty"`
+	Groups       []string `json:"groups,omitempty"`
+	Reason       string   `json:"reason"`
 }
 
 // Policy is the full declarative, versioned, configurable rule set this
@@ -137,13 +152,35 @@ func matches(allowed []string, value string) bool {
 	return false
 }
 
+// matchesAny is matches' set-intersection counterpart, for Rule.Groups
+// against the request's own UserInfo.Groups: a user is commonly a member
+// of several groups simultaneously, so this reports a match as soon as
+// ANY one of values is in allowed, rather than comparing a single value.
+func matchesAny(allowed []string, values []string) bool {
+	if len(allowed) == 0 {
+		return true
+	}
+	for _, a := range allowed {
+		if a == "*" {
+			return true
+		}
+		for _, v := range values {
+			if a == v {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // EvaluatePolicy is the generalized replacement for the old hardcoded
 // evaluate(): the first Rule (in Policy.Rules order) whose group, resource,
-// operation, namespace and name all match the request denies it; anything
-// not matched by any Rule is allowed.
+// operation, namespace, name, subresource, requesting user and requesting
+// group all match the request denies it; anything not matched by any Rule
+// is allowed.
 func EvaluatePolicy(req *admissionv1.AdmissionRequest, p Policy) *admissionv1.AdmissionResponse {
 	for _, r := range p.Rules {
-		if matches(r.APIGroups, req.Resource.Group) && matches(r.Resources, req.Resource.Resource) && matches(r.Operations, string(req.Operation)) && matches(r.Namespaces, req.Namespace) && matches(r.Names, req.Name) {
+		if matches(r.APIGroups, req.Resource.Group) && matches(r.Resources, req.Resource.Resource) && matches(r.Operations, string(req.Operation)) && matches(r.Namespaces, req.Namespace) && matches(r.Names, req.Name) && matches(r.Subresources, req.SubResource) && matches(r.Users, req.UserInfo.Username) && matchesAny(r.Groups, req.UserInfo.Groups) {
 			return deny(r.Reason)
 		}
 	}

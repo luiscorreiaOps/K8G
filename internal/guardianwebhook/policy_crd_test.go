@@ -25,7 +25,15 @@ func TestLoadPolicyFromCRDConvertsValidSpec(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "k8g-system"},
 		Spec: guardianv1alpha1.GuardianPolicySpec{
 			Version: "crd-1",
-			Rules:   []guardianv1alpha1.RuleSpec{{Name: "deny-exec", Resources: []string{"pods/exec"}, Operations: []string{"CONNECT"}, Reason: "exec denied"}},
+			Rules: []guardianv1alpha1.RuleSpec{{
+				Name:         "deny-exec",
+				Resources:    []string{"pods/exec"},
+				Operations:   []string{"CONNECT"},
+				Subresources: []string{"exec"},
+				Users:        []string{"carol"},
+				Groups:       []string{"system:masters"},
+				Reason:       "exec denied",
+			}},
 		},
 	}
 	cl := fake.NewClientBuilder().WithScheme(crdScheme(t)).WithObjects(obj).Build()
@@ -35,6 +43,16 @@ func TestLoadPolicyFromCRDConvertsValidSpec(t *testing.T) {
 	}
 	if p.Version != "crd-1" || len(p.Rules) != 1 || p.Rules[0].Name != "deny-exec" {
 		t.Fatalf("expected the CRD spec converted field for field, got %+v", p)
+	}
+	r := p.Rules[0]
+	if len(r.Subresources) != 1 || r.Subresources[0] != "exec" {
+		t.Fatalf("expected Subresources to survive CRD conversion, got %+v", r.Subresources)
+	}
+	if len(r.Users) != 1 || r.Users[0] != "carol" {
+		t.Fatalf("expected Users to survive CRD conversion, got %+v", r.Users)
+	}
+	if len(r.Groups) != 1 || r.Groups[0] != "system:masters" {
+		t.Fatalf("expected Groups to survive CRD conversion, got %+v", r.Groups)
 	}
 }
 
