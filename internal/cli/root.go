@@ -569,21 +569,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 		}
 		root.AddCommand(cmd)
 	}
-	root.AddCommand(&cobra.Command{Use: "doctor", Short: "Check configuration, API discovery and read coverage", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
-		b, err := collect(cmd.Context())
-		if err != nil {
-			return err
-		}
-		r := analyzers.Analyze(b)
-		r.Findings = []domain.Finding{}
-		if err := render(out, r, output, false); err != nil {
-			return fail(1, "cannot write output")
-		}
-		if r.Status != "complete" {
-			return fail(3, "doctor found incomplete API collection coverage")
-		}
-		return nil
-	}})
+	root.AddCommand(doctorCommand(out, &output, collect))
 	return root
 }
 func render(out io.Writer, r domain.Report, format string, topology bool) error {
