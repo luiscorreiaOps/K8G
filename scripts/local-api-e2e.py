@@ -70,8 +70,14 @@ helm(
     "--set",
     "mode=api",
     f"--set=api.existingSecret={secret_name}",
-    # The plan endpoint requires complete coverage, including Nodes.
+    # The plan endpoint requires complete coverage, including every
+    # cluster-scoped resource internal/collect/kubernetes.
+    # ClusterScopedResources always collects (Nodes, PersistentVolumes,
+    # StorageClasses, ClusterRoles, ClusterRoleBindings) -- all three
+    # opt-in RBAC flags are required together, not just nodeInsight.
     "--set=nodeInsight.enabled=true",
+    "--set=storageInsight.enabled=true",
+    "--set=rbacInsight.enabled=true",
     "--wait",
     "--timeout",
     "90s",
