@@ -105,6 +105,10 @@ jobs:
         env:
           KUBECONFIG: ${{ github.workspace }}/.cache/lab/kubeconfig
         run: python3 scripts/oidc-e2e.py
+      - name: Real webhook adapters (Alertmanager, generic HMAC)
+        env:
+          KUBECONFIG: ${{ github.workspace }}/.cache/lab/kubeconfig
+        run: python3 scripts/webhook-adapters-e2e.py
       - name: Validate live report, comparison and watch contracts
         run: |
           python3 -m pip install -r scripts/requirements-validation.txt
