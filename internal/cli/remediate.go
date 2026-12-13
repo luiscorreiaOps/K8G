@@ -160,6 +160,7 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 	init.Flags().IntVar(&autoBudgetMax, "auto-budget-max", 0, "Maximum automatic attempts per target within --auto-budget-window; required if any --auto-remediate is set (maximum 20)")
 	init.Flags().BoolVar(&enableBreakGlass, "enable-break-glass", false, "Generate a SEPARATE break-glass signing key for this authority (see 'lab-remediate break-glass-approve') -- disabled by default")
 	var planFile, policyFile, keyFile, confirm, approvalOut string
+	var allowRollback bool
 	approve := &cobra.Command{Use: "approve", Short: "Sign exact plan and policy with the trusted local approval key", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if planFile == "" || policyFile == "" || keyFile == "" || confirm == "" || approvalOut == "" {
 			return fail(2, "approve requires --plan, --policy, --key, --confirm-plan and --out")
@@ -177,7 +178,11 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 		if err = remediation.ReadPrivate(keyFile, &key); err != nil {
 			return fail(3, err.Error())
 		}
-		approval, err := remediation.Sign(plan, policy, key, confirm, now)
+		sign := remediation.Sign
+		if allowRollback {
+			sign = remediation.SignAllowRollback
+		}
+		approval, err := sign(plan, policy, key, confirm, now)
 		if err != nil {
 			return fail(3, err.Error())
 		}
@@ -191,6 +196,7 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 	approve.Flags().StringVar(&keyFile, "key", "", "Trusted private signing key; never needed by execute")
 	approve.Flags().StringVar(&confirm, "confirm-plan", "", "Exact reviewed plan ID")
 	approve.Flags().StringVar(&approvalOut, "out", "", "New private approval file")
+	approve.Flags().BoolVar(&allowRollback, "allow-rollback", false, "Pre-authorize execute's own recovery path to roll this plan back if its apply outcome is unknown and, once independently re-observed, turns out to have diverged from both the expected and the prior state; has no effect on any other outcome")
 	var autoPlanFile, autoPolicyFile, autoKeyFile, autoApprovalOut string
 	autoApprove := &cobra.Command{Use: "auto-approve", Short: "Sign a plan automatically (no human review step) if and only if its target's own policy explicitly opted that operation into AutoRemediate, within its own cooldown/budget", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if autoPlanFile == "" || autoPolicyFile == "" || autoKeyFile == "" || autoApprovalOut == "" {

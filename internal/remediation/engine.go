@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strconv"
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/actionplan"
@@ -58,6 +59,20 @@ type Result struct {
 	// needing to separately correlate a now-consumed Approval file.
 	BreakGlass bool   `json:"breakGlass,omitempty"`
 	Reason     string `json:"reason,omitempty"`
+	// RecoveryStatus/RolledBack are set only when an apply's outcome could
+	// not be confirmed from the apply call's own response and the engine
+	// had to independently re-observe the target before taking any new
+	// action (see runDeployment/runStatefulSet/runDaemonSet's own recovery
+	// branch): "confirmed-applied" (the write had in fact already
+	// succeeded; execution proceeds into the normal verification loop as
+	// if nothing had gone wrong), "confirmed-not-applied" (the write never
+	// took effect; the target is still byte-identical to the pre-apply
+	// baseline, nothing to roll back) or "divergent" (the target matches
+	// neither the expected nor the prior state -- the one case a rollback
+	// is even considered, and only if Approval.AllowRollback was already
+	// true before this apply was ever attempted).
+	RecoveryStatus string `json:"recoveryStatus,omitempty"`
+	RolledBack     bool   `json:"rolledBack,omitempty"`
 }
 
 // SafeTemplate enforces real, generic pod-template safety properties --
@@ -725,6 +740,48 @@ func expectedSpecHash[T any](templateAnnotations map[string]string, restartedAt 
 	return mutate(), nil
 }
 
+// rollbackOperation is a minimal JSON Patch (RFC 6902) operation, kept
+// local to this package rather than reusing actionplan's own unexported,
+// draft-time-only patch builders -- this one instead targets whichever
+// uid/resourceVersion the recovery path just independently re-observed on
+// the LIVE object, never a stale draft-time value.
+type rollbackOperation struct {
+	Op    string `json:"op"`
+	Path  string `json:"path"`
+	Value any    `json:"value"`
+}
+
+// buildRollbackPatch is the exact inverse of whichever single bounded
+// change this plan's own forward patch made, built only from the plan's
+// own recorded Before* value -- never a guess, never a full-object revert,
+// and never touching any field the forward patch itself did not touch.
+// "restart" has no meaningful inverse (pods that already rolled do not
+// un-roll by reverting a pod-template annotation) and is deliberately
+// never offered for rollback here, independent of any approval's own
+// AllowRollback.
+func buildRollbackPatch(plan actionplan.Plan, uid, resourceVersion string) ([]byte, error) {
+	ops := []rollbackOperation{
+		{Op: "test", Path: "/metadata/uid", Value: uid},
+		{Op: "test", Path: "/metadata/resourceVersion", Value: resourceVersion},
+	}
+	switch plan.Operation {
+	case "scale-up":
+		ops = append(ops, rollbackOperation{Op: "test", Path: "/spec/replicas", Value: plan.AfterReplicas}, rollbackOperation{Op: "replace", Path: "/spec/replicas", Value: plan.BeforeReplicas})
+	case "fix-probe":
+		path := "/spec/template/spec/containers/" + strconv.Itoa(plan.ContainerIndex) + "/livenessProbe/failureThreshold"
+		ops = append(ops, rollbackOperation{Op: "test", Path: path, Value: plan.AfterFailureThreshold}, rollbackOperation{Op: "replace", Path: path, Value: plan.BeforeFailureThreshold})
+	case "bump-memory-limit":
+		path := "/spec/template/spec/containers/" + strconv.Itoa(plan.ContainerIndex) + "/resources/limits/memory"
+		ops = append(ops, rollbackOperation{Op: "test", Path: path, Value: plan.AfterMemoryLimit}, rollbackOperation{Op: "replace", Path: path, Value: plan.BeforeMemoryLimit})
+	case "bump-cpu-request":
+		path := "/spec/template/spec/containers/" + strconv.Itoa(plan.ContainerIndex) + "/resources/requests/cpu"
+		ops = append(ops, rollbackOperation{Op: "test", Path: path, Value: plan.AfterCPURequest}, rollbackOperation{Op: "replace", Path: path, Value: plan.BeforeCPURequest})
+	default:
+		return nil, errors.New("operation " + plan.Operation + " has no supported rollback")
+	}
+	return json.Marshal(ops)
+}
+
 func runDeployment(ctx context.Context, plan actionplan.Plan, policy Policy, approval Approval, target Target, patch []byte, c Clients, reload func() (Policy, error), dryRunOnly bool, envReplicas int64, result *Result, fail failFunc, state *State) (Result, error) {
 	before, getErr := c.Verifier.AppsV1().Deployments(policy.Namespace).Get(ctx, plan.Target.Name, metav1.GetOptions{})
 	if getErr != nil {
@@ -794,6 +851,12 @@ func runDeployment(ctx context.Context, plan actionplan.Plan, policy Policy, app
 			domain.Hash(after.Spec) == expectedHash && domain.Hash(after.Labels) == domain.Hash(before.Labels) &&
 			domain.Hash(withoutKey(after.Annotations, "deployment.kubernetes.io/revision")) == beforeAnnotations && domain.Hash(after.OwnerReferences) == domain.Hash(before.OwnerReferences)
 	}
+	beforeSpecHash := domain.Hash(before.Spec)
+	beforeMatches := func(after *appsv1.Deployment) bool {
+		return after != nil && after.Namespace == before.Namespace && after.Name == before.Name && after.UID == before.UID && after.DeletionTimestamp == nil &&
+			domain.Hash(after.Spec) == beforeSpecHash && domain.Hash(after.Labels) == domain.Hash(before.Labels) &&
+			domain.Hash(withoutKey(after.Annotations, "deployment.kubernetes.io/revision")) == beforeAnnotations && domain.Hash(after.OwnerReferences) == domain.Hash(before.OwnerReferences)
+	}
 	simulated, patchErr := c.Executor.AppsV1().Deployments(policy.Namespace).Patch(ctx, plan.Target.Name, types.JSONPatchType, patch, dryRunOptions())
 	if patchErr != nil || !matches(simulated) {
 		return fail("dry-run", "server dry-run failed or returned an unexpected change")
@@ -830,7 +893,67 @@ func runDeployment(ctx context.Context, plan actionplan.Plan, policy Policy, app
 	applied, patchErr := c.Executor.AppsV1().Deployments(policy.Namespace).Patch(ctx, plan.Target.Name, types.JSONPatchType, patch, applyOptions())
 	if patchErr != nil || !matches(applied) {
 		result.Status = "apply-outcome-unknown"
-		return fail("apply", "write result uncertain; do not retry or roll back automatically")
+		observed, verifyErr := c.Verifier.AppsV1().Deployments(policy.Namespace).Get(ctx, plan.Target.Name, metav1.GetOptions{})
+		if verifyErr != nil {
+			return fail("recovery", "independent re-observation failed; outcome remains unknown, no new action taken")
+		}
+		switch {
+		case matches(observed):
+			result.RecoveryStatus = "confirmed-applied"
+			applied = observed
+		case beforeMatches(observed):
+			result.RecoveryStatus = "confirmed-not-applied"
+			return fail("recovery", "write never took effect; target unchanged, draft a fresh plan")
+		default:
+			result.RecoveryStatus = "divergent"
+			if !approval.AllowRollback {
+				return fail("recovery", "target diverged from both the expected and prior state; rollback requires a pre-authorized approval")
+			}
+			if observed.UID != before.UID || observed.DeletionTimestamp != nil {
+				return fail("recovery", "same object no longer live; rollback denied")
+			}
+			if err := checkOwnershipAndGitOps(observed.Labels, observed.Annotations, observed.OwnerReferences); err != nil {
+				return fail("recovery", "rollback denied: "+err.Error())
+			}
+			rollback, rollbackErr := buildRollbackPatch(plan, string(observed.UID), observed.ResourceVersion)
+			if rollbackErr != nil {
+				return fail("recovery", rollbackErr.Error())
+			}
+			rolledBack, rbErr := c.Executor.AppsV1().Deployments(policy.Namespace).Patch(ctx, plan.Target.Name, types.JSONPatchType, rollback, applyOptions())
+			if rbErr != nil || !beforeMatches(rolledBack) {
+				return fail("recovery", "rollback attempt failed or produced an unexpected result; do not retry automatically")
+			}
+			result.Stage = "rollback-verification"
+			rbStable := 0
+			for attempts := 0; attempts < 60; attempts++ {
+				if err := checkPolicyStillValid(policy, reload); err != nil {
+					return fail("rollback-verification", err.Error())
+				}
+				rb, rbVerifyErr := c.Verifier.AppsV1().Deployments(policy.Namespace).Get(ctx, plan.Target.Name, metav1.GetOptions{})
+				if rbVerifyErr != nil {
+					return fail("rollback-verification", "independent read failed after rollback")
+				}
+				if !beforeMatches(rb) || rb.Generation != rolledBack.Generation {
+					return fail("rollback-verification", "target changed externally during rollback verification")
+				}
+				want := rb.Spec.Replicas
+				if rb.Status.ObservedGeneration >= rolledBack.Generation && want != nil && rb.Status.Replicas == *want && rb.Status.UpdatedReplicas == *want && rb.Status.ReadyReplicas == *want && rb.Status.AvailableReplicas == *want && rb.DeletionTimestamp == nil {
+					rbStable++
+					if rbStable >= 3 {
+						result.RolledBack = true
+						result.Status = "rolled-back"
+						result.Stage = "complete"
+						return *result, nil
+					}
+				} else {
+					rbStable = 0
+				}
+				if err := waitTick(ctx); err != nil {
+					return fail("rollback-verification", err.Error())
+				}
+			}
+			return fail("rollback-verification", "rollback verification request budget exhausted after 60 observations")
+		}
 	}
 	result.Status = "verification-failed"
 	result.Stage = "verification"
@@ -936,6 +1059,12 @@ func runStatefulSet(ctx context.Context, plan actionplan.Plan, policy Policy, ap
 			domain.Hash(after.Spec) == expectedHash && domain.Hash(after.Labels) == domain.Hash(before.Labels) &&
 			domain.Hash(after.Annotations) == domain.Hash(before.Annotations) && domain.Hash(after.OwnerReferences) == domain.Hash(before.OwnerReferences)
 	}
+	beforeSpecHash := domain.Hash(before.Spec)
+	beforeMatches := func(after *appsv1.StatefulSet) bool {
+		return after != nil && after.Namespace == before.Namespace && after.Name == before.Name && after.UID == before.UID && after.DeletionTimestamp == nil &&
+			domain.Hash(after.Spec) == beforeSpecHash && domain.Hash(after.Labels) == domain.Hash(before.Labels) &&
+			domain.Hash(after.Annotations) == domain.Hash(before.Annotations) && domain.Hash(after.OwnerReferences) == domain.Hash(before.OwnerReferences)
+	}
 	simulated, patchErr := c.Executor.AppsV1().StatefulSets(policy.Namespace).Patch(ctx, plan.Target.Name, types.JSONPatchType, patch, dryRunOptions())
 	if patchErr != nil || !matches(simulated) {
 		return fail("dry-run", "server dry-run failed or returned an unexpected change")
@@ -968,7 +1097,67 @@ func runStatefulSet(ctx context.Context, plan actionplan.Plan, policy Policy, ap
 	applied, patchErr := c.Executor.AppsV1().StatefulSets(policy.Namespace).Patch(ctx, plan.Target.Name, types.JSONPatchType, patch, applyOptions())
 	if patchErr != nil || !matches(applied) {
 		result.Status = "apply-outcome-unknown"
-		return fail("apply", "write result uncertain; do not retry or roll back automatically")
+		observed, verifyErr := c.Verifier.AppsV1().StatefulSets(policy.Namespace).Get(ctx, plan.Target.Name, metav1.GetOptions{})
+		if verifyErr != nil {
+			return fail("recovery", "independent re-observation failed; outcome remains unknown, no new action taken")
+		}
+		switch {
+		case matches(observed):
+			result.RecoveryStatus = "confirmed-applied"
+			applied = observed
+		case beforeMatches(observed):
+			result.RecoveryStatus = "confirmed-not-applied"
+			return fail("recovery", "write never took effect; target unchanged, draft a fresh plan")
+		default:
+			result.RecoveryStatus = "divergent"
+			if !approval.AllowRollback {
+				return fail("recovery", "target diverged from both the expected and prior state; rollback requires a pre-authorized approval")
+			}
+			if observed.UID != before.UID || observed.DeletionTimestamp != nil {
+				return fail("recovery", "same object no longer live; rollback denied")
+			}
+			if err := checkOwnershipAndGitOps(observed.Labels, observed.Annotations, observed.OwnerReferences); err != nil {
+				return fail("recovery", "rollback denied: "+err.Error())
+			}
+			rollback, rollbackErr := buildRollbackPatch(plan, string(observed.UID), observed.ResourceVersion)
+			if rollbackErr != nil {
+				return fail("recovery", rollbackErr.Error())
+			}
+			rolledBack, rbErr := c.Executor.AppsV1().StatefulSets(policy.Namespace).Patch(ctx, plan.Target.Name, types.JSONPatchType, rollback, applyOptions())
+			if rbErr != nil || !beforeMatches(rolledBack) {
+				return fail("recovery", "rollback attempt failed or produced an unexpected result; do not retry automatically")
+			}
+			result.Stage = "rollback-verification"
+			rbStable := 0
+			for attempts := 0; attempts < 60; attempts++ {
+				if err := checkPolicyStillValid(policy, reload); err != nil {
+					return fail("rollback-verification", err.Error())
+				}
+				rb, rbVerifyErr := c.Verifier.AppsV1().StatefulSets(policy.Namespace).Get(ctx, plan.Target.Name, metav1.GetOptions{})
+				if rbVerifyErr != nil {
+					return fail("rollback-verification", "independent read failed after rollback")
+				}
+				if !beforeMatches(rb) || rb.Generation != rolledBack.Generation {
+					return fail("rollback-verification", "target changed externally during rollback verification")
+				}
+				want := rb.Spec.Replicas
+				if rb.Status.ObservedGeneration >= rolledBack.Generation && want != nil && rb.Status.Replicas == *want && rb.Status.UpdatedReplicas == *want && rb.Status.ReadyReplicas == *want && rb.Status.AvailableReplicas == *want && rb.DeletionTimestamp == nil {
+					rbStable++
+					if rbStable >= 3 {
+						result.RolledBack = true
+						result.Status = "rolled-back"
+						result.Stage = "complete"
+						return *result, nil
+					}
+				} else {
+					rbStable = 0
+				}
+				if err := waitTick(ctx); err != nil {
+					return fail("rollback-verification", err.Error())
+				}
+			}
+			return fail("rollback-verification", "rollback verification request budget exhausted after 60 observations")
+		}
 	}
 	result.Status = "verification-failed"
 	result.Stage = "verification"
@@ -1075,6 +1264,12 @@ func runDaemonSet(ctx context.Context, plan actionplan.Plan, policy Policy, appr
 			domain.Hash(after.Spec) == expectedHash && domain.Hash(after.Labels) == domain.Hash(before.Labels) &&
 			domain.Hash(withoutKey(after.Annotations, "deprecated.daemonset.template.generation")) == beforeAnnotations && domain.Hash(after.OwnerReferences) == domain.Hash(before.OwnerReferences)
 	}
+	beforeSpecHash := domain.Hash(before.Spec)
+	beforeMatches := func(after *appsv1.DaemonSet) bool {
+		return after != nil && after.Namespace == before.Namespace && after.Name == before.Name && after.UID == before.UID && after.DeletionTimestamp == nil &&
+			domain.Hash(after.Spec) == beforeSpecHash && domain.Hash(after.Labels) == domain.Hash(before.Labels) &&
+			domain.Hash(withoutKey(after.Annotations, "deprecated.daemonset.template.generation")) == beforeAnnotations && domain.Hash(after.OwnerReferences) == domain.Hash(before.OwnerReferences)
+	}
 	simulated, patchErr := c.Executor.AppsV1().DaemonSets(policy.Namespace).Patch(ctx, plan.Target.Name, types.JSONPatchType, patch, dryRunOptions())
 	if patchErr != nil || !matches(simulated) {
 		return fail("dry-run", "server dry-run failed or returned an unexpected change")
@@ -1107,7 +1302,66 @@ func runDaemonSet(ctx context.Context, plan actionplan.Plan, policy Policy, appr
 	applied, patchErr := c.Executor.AppsV1().DaemonSets(policy.Namespace).Patch(ctx, plan.Target.Name, types.JSONPatchType, patch, applyOptions())
 	if patchErr != nil || !matches(applied) {
 		result.Status = "apply-outcome-unknown"
-		return fail("apply", "write result uncertain; do not retry or roll back automatically")
+		observed, verifyErr := c.Verifier.AppsV1().DaemonSets(policy.Namespace).Get(ctx, plan.Target.Name, metav1.GetOptions{})
+		if verifyErr != nil {
+			return fail("recovery", "independent re-observation failed; outcome remains unknown, no new action taken")
+		}
+		switch {
+		case matches(observed):
+			result.RecoveryStatus = "confirmed-applied"
+			applied = observed
+		case beforeMatches(observed):
+			result.RecoveryStatus = "confirmed-not-applied"
+			return fail("recovery", "write never took effect; target unchanged, draft a fresh plan")
+		default:
+			result.RecoveryStatus = "divergent"
+			if !approval.AllowRollback {
+				return fail("recovery", "target diverged from both the expected and prior state; rollback requires a pre-authorized approval")
+			}
+			if observed.UID != before.UID || observed.DeletionTimestamp != nil {
+				return fail("recovery", "same object no longer live; rollback denied")
+			}
+			if err := checkOwnershipAndGitOps(observed.Labels, observed.Annotations, observed.OwnerReferences); err != nil {
+				return fail("recovery", "rollback denied: "+err.Error())
+			}
+			rollback, rollbackErr := buildRollbackPatch(plan, string(observed.UID), observed.ResourceVersion)
+			if rollbackErr != nil {
+				return fail("recovery", rollbackErr.Error())
+			}
+			rolledBack, rbErr := c.Executor.AppsV1().DaemonSets(policy.Namespace).Patch(ctx, plan.Target.Name, types.JSONPatchType, rollback, applyOptions())
+			if rbErr != nil || !beforeMatches(rolledBack) {
+				return fail("recovery", "rollback attempt failed or produced an unexpected result; do not retry automatically")
+			}
+			result.Stage = "rollback-verification"
+			rbStable := 0
+			for attempts := 0; attempts < 60; attempts++ {
+				if err := checkPolicyStillValid(policy, reload); err != nil {
+					return fail("rollback-verification", err.Error())
+				}
+				rb, rbVerifyErr := c.Verifier.AppsV1().DaemonSets(policy.Namespace).Get(ctx, plan.Target.Name, metav1.GetOptions{})
+				if rbVerifyErr != nil {
+					return fail("rollback-verification", "independent read failed after rollback")
+				}
+				if !beforeMatches(rb) || rb.Generation != rolledBack.Generation {
+					return fail("rollback-verification", "target changed externally during rollback verification")
+				}
+				if rb.Status.ObservedGeneration >= rolledBack.Generation && rb.Status.UpdatedNumberScheduled == rb.Status.DesiredNumberScheduled && rb.Status.NumberReady == rb.Status.DesiredNumberScheduled && rb.Status.NumberAvailable == rb.Status.DesiredNumberScheduled && rb.DeletionTimestamp == nil {
+					rbStable++
+					if rbStable >= 3 {
+						result.RolledBack = true
+						result.Status = "rolled-back"
+						result.Stage = "complete"
+						return *result, nil
+					}
+				} else {
+					rbStable = 0
+				}
+				if err := waitTick(ctx); err != nil {
+					return fail("rollback-verification", err.Error())
+				}
+			}
+			return fail("rollback-verification", "rollback verification request budget exhausted after 60 observations")
+		}
 	}
 	result.Status = "verification-failed"
 	result.Stage = "verification"

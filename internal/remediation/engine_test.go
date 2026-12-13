@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/luiscorreiaOps/K8G/internal/actionplan"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	appsv1 "k8s.io/api/apps/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
@@ -162,9 +163,12 @@ func TestExecutionStateMachine(t *testing.T) {
 				state.Close()
 			}
 			result, err := Execute(ctx, plan, p, approval, Clients{Executor: executor, Verifier: verifier, Cluster: p.Cluster}, state, reload, mode == "dry-run-only")
-			if mode == "success" {
+			if mode == "success" || mode == "apply-unknown" {
 				if err != nil || result.Status != "verified" || !result.ApprovalVerified || !result.IdentitiesVerified || result.VerificationSamples < 3 {
 					t.Fatal(result, err)
+				}
+				if mode == "apply-unknown" && result.RecoveryStatus != "confirmed-applied" {
+					t.Fatal("expected recovery to confirm the apply actually took effect", result)
 				}
 			} else if mode == "dry-run-only" {
 				if err != nil || result.Status != "dry-run-passed" || result.ApplyAttempted || result.ApprovalVerified {
@@ -180,9 +184,6 @@ func TestExecutionStateMachine(t *testing.T) {
 			if liveExpected != (apply.Load() == 1) {
 				t.Fatal("unexpected live write", mode, apply.Load(), result)
 			}
-			if mode == "apply-unknown" && result.Status != "apply-outcome-unknown" {
-				t.Fatal(result)
-			}
 			if mode != "dry-run-only" && mode != "audit-unavailable" {
 				if state.Consume(approval) == nil {
 					t.Fatal("failed/successful attempt did not consume nonce")
@@ -190,6 +191,136 @@ func TestExecutionStateMachine(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestRecoverUnknownOutcome exercises Execute's recovery path for an apply
+// whose outcome the Executor could not confirm (a client-visible error on
+// the apply patch), covering the three ways an independent re-observation
+// via the Verifier can resolve: the write never actually took effect
+// ("lost-write"), the write landed in neither the expected nor the prior
+// state and no pre-authorization allows a rollback ("divergent-denied"),
+// and the same divergence but with a pre-signed AllowRollback approval,
+// which must drive an inverse patch back to the prior state and verify it
+// ("divergent-rollback"). TestExecutionStateMachine's own "apply-unknown"
+// mode already covers the fourth case, confirmed-applied.
+func TestRecoverUnknownOutcome(t *testing.T) {
+	for _, mode := range []string{"lost-write", "divergent-denied", "divergent-rollback"} {
+		t.Run(mode, func(t *testing.T) {
+			p, key, state := authority(t)
+			d := deploymentFixture(t)
+			p.Targets[0].TemplateDigest = domain.Hash(d.Spec.Template)
+			plan := draft(t, p)
+			var approval Approval
+			var err error
+			if mode == "divergent-rollback" {
+				approval, err = SignAllowRollback(plan, p, key, plan.ID, time.Now().UTC())
+			} else {
+				approval, err = Sign(plan, p, key, plan.ID, time.Now().UTC())
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			objects := []runtime.Object{d, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: testNamespace, Labels: map[string]string{"k8g.io/action-lab": "true", "pod-security.kubernetes.io/enforce": "restricted"}}}, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "k8g-lab-control-plane", Labels: map[string]string{"kubernetes.io/hostname": "k8g-lab-control-plane"}}}}
+			verifier := fake.NewSimpleClientset(objects...)
+			executor := fake.NewSimpleClientset()
+			identity(executor, executorIdentity(testNamespace))
+			identity(verifier, verifierIdentity(testNamespace))
+			var apply atomic.Int32
+			executor.PrependReactor("patch", "deployments", func(action ktesting.Action) (bool, runtime.Object, error) {
+				options := action.(interface{ GetPatchOptions() metav1.PatchOptions }).GetPatchOptions()
+				if len(options.DryRun) > 0 {
+					after := d.DeepCopy()
+					replicas := int32(2)
+					after.Spec.Replicas = &replicas
+					after.Generation = 2
+					after.ResourceVersion = "2"
+					return true, after, nil
+				}
+				n := apply.Add(1)
+				if n == 1 {
+					if mode == "divergent-denied" || mode == "divergent-rollback" {
+						divergent := d.DeepCopy()
+						weird := int32(5)
+						divergent.Spec.Replicas = &weird
+						divergent.Generation = 2
+						divergent.ResourceVersion = "2"
+						divergent.Status = appsv1.DeploymentStatus{ObservedGeneration: 2, Replicas: 5, UpdatedReplicas: 5, ReadyReplicas: 5, AvailableReplicas: 5}
+						if err := verifier.Tracker().Update(appsv1.SchemeGroupVersion.WithResource("deployments"), divergent, testNamespace); err != nil {
+							t.Fatal(err)
+						}
+					}
+					return true, nil, errors.New("connection lost after possible apply")
+				}
+				restored := d.DeepCopy()
+				restored.Generation = 3
+				restored.ResourceVersion = "3"
+				restored.Status = appsv1.DeploymentStatus{ObservedGeneration: 3, Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1}
+				if err := verifier.Tracker().Update(appsv1.SchemeGroupVersion.WithResource("deployments"), restored, testNamespace); err != nil {
+					t.Fatal(err)
+				}
+				return true, restored, nil
+			})
+			reload := func() (Policy, error) { return p, nil }
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			result, err := Execute(ctx, plan, p, approval, Clients{Executor: executor, Verifier: verifier, Cluster: p.Cluster}, state, reload, false)
+			switch mode {
+			case "lost-write":
+				if err == nil || result.Status != "apply-outcome-unknown" || result.RecoveryStatus != "confirmed-not-applied" {
+					t.Fatal(result, err)
+				}
+				if apply.Load() != 1 {
+					t.Fatal("expected no rollback attempt for a confirmed-not-applied outcome", apply.Load())
+				}
+			case "divergent-denied":
+				if err == nil || result.Status != "apply-outcome-unknown" || result.RecoveryStatus != "divergent" || result.RolledBack {
+					t.Fatal(result, err)
+				}
+				if apply.Load() != 1 {
+					t.Fatal("expected no rollback attempt without a pre-authorized approval", apply.Load())
+				}
+			case "divergent-rollback":
+				if err != nil || result.Status != "rolled-back" || result.RecoveryStatus != "divergent" || !result.RolledBack {
+					t.Fatal(result, err)
+				}
+				if apply.Load() != 2 {
+					t.Fatal("expected exactly one forward and one rollback patch call", apply.Load())
+				}
+			}
+			if state.Consume(approval) == nil {
+				t.Fatal("recovery attempt did not consume nonce")
+			}
+		})
+	}
+}
+
+func TestBuildRollbackPatch(t *testing.T) {
+	p, _, _ := authority(t)
+	cases := []struct {
+		name string
+		plan actionplan.Plan
+	}{
+		{"scale-up", draft(t, p)},
+		{"fix-probe", draftProbeFix(t, p)},
+		{"bump-memory-limit", draftBumpMemory(t, p)},
+		{"bump-cpu-request", draftBumpCPU(t, p)},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			raw, err := buildRollbackPatch(c.plan, "uid", "1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(raw) == 0 {
+				t.Fatal("expected a non-empty rollback patch")
+			}
+		})
+	}
+	t.Run("restart", func(t *testing.T) {
+		if _, err := buildRollbackPatch(draftRestart(t, p), "uid", "1"); err == nil {
+			t.Fatal("expected restart to have no supported rollback")
+		}
+	})
 }
 
 func TestUnsafeFixtureRejected(t *testing.T) {

@@ -36,6 +36,16 @@ type Approval struct {
 	// approval must carry.
 	BreakGlass bool   `json:"breakGlass,omitempty"`
 	Reason     string `json:"reason,omitempty"`
+	// AllowRollback is decided and signed together with the rest of this
+	// Approval, before the apply it authorizes is ever attempted -- never
+	// added after the fact. It is the one and only thing that can make
+	// Execute's recovery path revert an apply whose outcome it could not
+	// confirm and that it independently re-observed to have diverged from
+	// both the expected and the prior state (see
+	// engine.go's buildRollbackPatch); it has no effect on a confirmed or
+	// cleanly-unapplied outcome, which never attempt a rollback regardless
+	// of this flag.
+	AllowRollback bool `json:"allowRollback,omitempty"`
 }
 
 func randomID() (string, error) {
@@ -50,7 +60,7 @@ func signedBytes(a Approval) []byte { a.Signature = ""; raw, _ := json.Marshal(a
 // caller is using), then issue a short-lived, single-use, plan-and-
 // policy-bound Approval. breakGlass/reason are only ever set by
 // BreakGlassSign.
-func sign(plan actionplan.Plan, policy Policy, key SigningKey, confirm string, now time.Time, trustedPublicKey string, breakGlass bool, reason string) (Approval, error) {
+func sign(plan actionplan.Plan, policy Policy, key SigningKey, confirm string, now time.Time, trustedPublicKey string, breakGlass bool, reason string, allowRollback bool) (Approval, error) {
 	var a Approval
 	if err := policy.CheckPlan(plan, now); err != nil {
 		return a, err
@@ -75,12 +85,27 @@ func sign(plan actionplan.Plan, policy Policy, key SigningKey, confirm string, n
 	if plan.ExpiresAt.Before(expiry) {
 		expiry = plan.ExpiresAt
 	}
-	a = Approval{Version: "k8g-lab-approval-v1", PlanID: plan.ID, PolicyDigest: policy.Digest(), ApproverKeyID: domain.Hash(trustedPublicKey), IssuedAt: now.UTC(), ExpiresAt: expiry.UTC(), Nonce: nonce, BreakGlass: breakGlass, Reason: reason}
+	a = Approval{Version: "k8g-lab-approval-v1", PlanID: plan.ID, PolicyDigest: policy.Digest(), ApproverKeyID: domain.Hash(trustedPublicKey), IssuedAt: now.UTC(), ExpiresAt: expiry.UTC(), Nonce: nonce, BreakGlass: breakGlass, Reason: reason, AllowRollback: allowRollback}
 	a.Signature = base64.StdEncoding.EncodeToString(ed25519.Sign(private, signedBytes(a)))
 	return a, nil
 }
 func Sign(plan actionplan.Plan, policy Policy, key SigningKey, confirm string, now time.Time) (Approval, error) {
-	return sign(plan, policy, key, confirm, now, policy.ApproverPublicKey, false, "")
+	return sign(plan, policy, key, confirm, now, policy.ApproverPublicKey, false, "", false)
+}
+
+// SignAllowRollback mirrors Sign exactly, except the issued Approval also
+// pre-authorizes Execute's own recovery path to roll this specific plan
+// back -- but only in the one case that path ever considers a rollback at
+// all: an apply whose outcome could not be confirmed and that, once
+// independently re-observed, turns out to have diverged from both the
+// expected and the prior state (see engine.go's buildRollbackPatch). A
+// confirmed-applied or cleanly-unapplied outcome never rolls back,
+// regardless of this flag. There is deliberately no equivalent for
+// BreakGlassSign: an emergency approval already bypasses the normal
+// human-review channel, and compounding that with a standing rollback
+// authorization would widen, not limit, its blast radius.
+func SignAllowRollback(plan actionplan.Plan, policy Policy, key SigningKey, confirm string, now time.Time) (Approval, error) {
+	return sign(plan, policy, key, confirm, now, policy.ApproverPublicKey, false, "", true)
 }
 
 // BreakGlassSign issues an Approval authenticated against the policy's
@@ -96,7 +121,7 @@ func BreakGlassSign(plan actionplan.Plan, policy Policy, key SigningKey, confirm
 	if len(strings.TrimSpace(reason)) < minBreakGlassReasonLength {
 		return Approval{}, errors.New("break-glass approval requires an explicit reason of at least " + strconv.Itoa(minBreakGlassReasonLength) + " characters")
 	}
-	return sign(plan, policy, key, confirm, now, policy.BreakGlassPublicKey, true, reason)
+	return sign(plan, policy, key, confirm, now, policy.BreakGlassPublicKey, true, reason, false)
 }
 func VerifyApproval(plan actionplan.Plan, policy Policy, a Approval, now time.Time) error {
 	if err := policy.CheckPlan(plan, now); err != nil {
