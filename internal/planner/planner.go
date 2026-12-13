@@ -83,19 +83,21 @@ func Run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor)
 }
 
 // maxBoundedSteps is the number of compiled candidate probes RunBounded's
-// (non-adaptive) candidate list ever holds -- Events and Status, exactly
-// the two steps any runbook.Procedure declares (see runbook package) --
-// so this is already the real, full budget for that mode, not an
-// arbitrary round number.
+// (non-adaptive) candidate list ever holds -- exactly the two steps any
+// runbook.Procedure declares, any two of the three compiled Events/
+// Status/Topology probes (see runbook package) -- so this is already the
+// real, full budget for that mode, not an arbitrary round number.
 const maxBoundedSteps = 2
 
 // maxAdaptiveSteps is maxBoundedSteps plus the one additional compiled
-// probe (Topology) the adaptive family alone explores -- see run's own
-// "adaptive" branch below. Raising either bound further requires adding
-// another compiled candidate probe, not just changing a number: a
-// genuinely open-ended, dynamically-selected probe budget is separate,
-// larger work (see internal/planner's own doc comment on
-// adaptiveConfidenceStopThreshold).
+// probe the adaptive family alone explores on top of the matched
+// Procedure's own two -- whichever of Events/Status/Topology that
+// Procedure did NOT declare (Topology, for every Procedure that sticks
+// to the Events/Status default) -- see run's own "adaptive" branch
+// below. Raising either bound further requires adding another compiled
+// candidate probe, not just changing a number: a genuinely open-ended,
+// dynamically-selected probe budget is separate, larger work (see
+// internal/planner's own doc comment on adaptiveConfidenceStopThreshold).
 const maxAdaptiveSteps = maxBoundedSteps + 1
 
 // RunBounded executes at most maxBoundedSteps compiled snapshot queries
@@ -256,6 +258,22 @@ func run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor,
 	a := Step{ID: "inspect-related-events", ReadOnly: true, Question: "Inspect observed events related to affected resource UIDs.", EvidenceRefs: []string{}, Status: "no-matching-evidence"}
 	c := Step{ID: "inspect-workload-status", ReadOnly: true, Question: "Inspect current workload and container states.", EvidenceRefs: []string{}, Status: "no-matching-evidence"}
 	t := Step{ID: runbook.Topology, ReadOnly: true, Question: "Inspect topologically related resources (owning controller, scheduling node, selecting services).", EvidenceRefs: []string{}, Status: "no-matching-evidence"}
+	// stepByID/opLabel let a matched Procedure name ANY two of these
+	// three compiled ops as its own Steps (see runbook.Topology's own doc
+	// comment) while keeping each op's reported label fixed to its
+	// identity -- Events is always "A", Status always "B", Topology
+	// always "C" -- regardless of the order a Procedure declares them in.
+	// Every existing caller/test asserting a specific Selection letter for
+	// the Events/Status-only Procedures every builtin used before this
+	// stays completely unaffected.
+	stepByID := map[string]Step{runbook.Events: a, runbook.Status: c, runbook.Topology: t}
+	opLabel := map[string]string{runbook.Events: "A", runbook.Status: "B", runbook.Topology: "C"}
+	// pairOps/thirdOp default to the pre-existing, fixed Events/Status
+	// pair (with Topology as the adaptive-only extra) for every case that
+	// never consults a Procedure at all: Run's untyped mode, and typed
+	// mode with no matching runbook.
+	pairOps := [2]string{runbook.Events, runbook.Status}
+	thirdOp := runbook.Topology
 	if len(r.Findings) == 0 {
 		result.StopReason = "no-findings-in-available-evidence"
 		return result
@@ -300,30 +318,61 @@ func run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor,
 			result.RunbookID = procedure.ID
 			result.RunbookVersion = procedure.Version
 			result.RunbookVariant = variant
-			if procedure.Steps[0] == runbook.Status {
-				result.Selection = "B"
+			pairOps = [2]string{procedure.Steps[0], procedure.Steps[1]}
+			result.Selection = opLabel[procedure.Steps[0]]
+			for _, id := range []string{runbook.Events, runbook.Status, runbook.Topology} {
+				if id != pairOps[0] && id != pairOps[1] {
+					thirdOp = id
+				}
 			}
 		}
 	}
-	// labels/prompt grow from a plain A/B decision to A/B/C the moment a
-	// genuine third candidate (Topology, adaptive-only -- see below)
+	// pairSteps/pairLabels present the matched Procedure's own two
+	// candidates (or the Events/Status default when none matched) in a
+	// fixed canonical order (Events, Status, Topology) regardless of how
+	// the Procedure itself declared them -- result.Selection (set above)
+	// is what actually prefers one over the other; this reproduces
+	// exactly the "A: events, B: status" presentation this package always
+	// used, for whichever two ops are actually in play.
+	var pairSteps []Step
+	var pairLabels []string
+	for _, id := range []string{runbook.Events, runbook.Status, runbook.Topology} {
+		if id == pairOps[0] || id == pairOps[1] {
+			pairSteps = append(pairSteps, stepByID[id])
+			pairLabels = append(pairLabels, opLabel[id])
+		}
+	}
+	// labels/prompt grow from a plain two-way decision to a three-way one
+	// the moment a genuine third candidate (whichever compiled op the
+	// matched Procedure did NOT declare, adaptive-only -- see below)
 	// exists to ask about at all: Choose never hardcodes "two", so this
 	// is the one place that decides how many real candidates there are
 	// to put in front of the model.
-	labels := []string{"A", "B"}
-	prompt := "Observed symptom class: " + r.Findings[0].Analyzer + "\nA: " + a.Question + "\nB: " + c.Question
+	labels := append([]string{}, pairLabels...)
+	prompt := "Observed symptom class: " + r.Findings[0].Analyzer
+	for i, s := range pairSteps {
+		prompt += "\n" + pairLabels[i] + ": " + s.Question
+	}
 	if adaptive {
-		labels = []string{"A", "B", "C"}
-		prompt += "\nC: " + t.Question
+		labels = append(labels, opLabel[thirdOp])
+		prompt += "\n" + opLabel[thirdOp] + ": " + stepByID[thirdOp].Question
 	}
 	prompt += "\nReply with exactly " + strings.Join(labels, ", ") + ", or ABSTAIN if genuinely uncertain."
+	validChoice := func(choice string) bool {
+		for _, l := range labels {
+			if l == choice {
+				return true
+			}
+		}
+		return false
+	}
 	if advisor != nil {
 		result.Mode = "choice"
 		result.Calls = 1
 		choice, err := advisor.Choose(ctx, prompt, labels)
 		if err != nil {
 			result.FallbackReason = "local-model-unavailable-or-invalid-output"
-		} else if choice == "A" || choice == "B" || (adaptive && choice == "C") {
+		} else if validChoice(choice) {
 			result.Selection = choice
 			result.DecisionSource = "local-model-advisory"
 		} else if choice == "ABSTAIN" {
@@ -385,18 +434,27 @@ func run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor,
 		}
 		return ordered
 	}
-	candidates := prioritize([]Step{a, c}, []string{"A", "B"}, result.Selection)
+	candidates := prioritize(pairSteps, pairLabels, result.Selection)
+	// neighbors is computed whenever Topology is actually in play: always
+	// in adaptive mode (it always explores whichever op the Procedure did
+	// not declare, Topology by default), and also in typed/non-adaptive
+	// mode whenever the matched Procedure declared Topology as one of its
+	// own two Steps -- without this, a Procedure's own Topology step
+	// would silently find zero evidence under RunBounded (nil map reads
+	// as empty), even though the exact same step works under RunAdaptive.
 	var neighbors map[string]bool
-	if adaptive {
-		// A genuine THIRD candidate, never one of a trigger's own
-		// Procedure.Steps (see runbook.Topology's own doc comment) --
-		// RunAdaptive alone explores it, so RunBounded/Run's existing,
-		// fixed two-candidate behavior is completely unaffected. Now that
-		// the model/runbook decision itself is already A/B/C-aware (see
-		// labels above), Topology is prioritized alongside Events/Status
-		// rather than only ever being appended after a fixed A/B order.
+	if adaptive || pairOps[0] == runbook.Topology || pairOps[1] == runbook.Topology {
 		neighbors = graph.Neighbors(r.Topology, r.Findings[0].Resource.Key())
-		candidates = prioritize([]Step{a, c, t}, []string{"A", "B", "C"}, result.Selection)
+	}
+	if adaptive {
+		// A genuine extra candidate beyond the matched Procedure's own two
+		// (see runbook.Topology's own doc comment) -- RunAdaptive alone
+		// explores it, so RunBounded/Run's existing, fixed two-candidate
+		// behavior is completely unaffected. Now that the model/runbook
+		// decision itself is already aware of this third label (see
+		// labels above), it is prioritized alongside the Procedure's own
+		// pair rather than only ever being appended after a fixed order.
+		candidates = prioritize(append(append([]Step{}, pairSteps...), stepByID[thirdOp]), append(append([]string{}, pairLabels...), opLabel[thirdOp]), result.Selection)
 		// Probe selection by (estimated) information gain: reorder the
 		// runbook/model-chosen candidates by how much NEW evidence each
 		// probe would actually surface, computed from the evidence

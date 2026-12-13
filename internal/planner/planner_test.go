@@ -576,3 +576,49 @@ func TestRunAdaptiveRejectsInvalidBudgetAndRespectsCancellation(t *testing.T) {
 		t.Fatalf("%+v %v", got, err)
 	}
 }
+
+// TestRunBoundedHonorsATopologyStepDeclaredByTheProcedureItself reproduces
+// the real gap this closes: a runbook.Procedure can now name Topology as
+// one of its own two Steps (service-no-endpoints-topology, selected when
+// a "service.no-endpoints" finding has no related Events yet), and
+// RunBounded -- never RunAdaptive -- must actually run it, surfacing
+// topology evidence with no model call and no adaptive-only machinery
+// involved at all.
+func TestRunBoundedHonorsATopologyStepDeclaredByTheProcedureItself(t *testing.T) {
+	pod := domain.ResourceRef{Cluster: "c", Kind: "Pod", Namespace: "ns", Name: "p", UID: "p"}
+	rs := domain.ResourceRef{Cluster: "c", Kind: "ReplicaSet", Namespace: "ns", Name: "rs", UID: "rs"}
+	// No Event evidence at all, so the no-related-events precondition
+	// selects service-no-endpoints-topology (Steps: Status, Topology)
+	// over the plain default (Status, Events).
+	b := domain.Bundle{Cluster: "c", Evidence: append([]domain.Evidence{
+		{ID: "pod", Observation: domain.Observation{Ref: pod, Owners: []domain.ResourceRef{rs}}},
+	}, rsEvidence(rs, 3)...)}
+	r := domain.Report{Findings: []domain.Finding{{Analyzer: "service.no-endpoints", Resource: pod}}}
+	r.Topology = graph.Build(b)
+
+	got, err := RunBounded(context.Background(), b, r, nil, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.RunbookID != "service-no-endpoints-topology" || got.Selection != "B" {
+		t.Fatalf("expected the no-related-events topology variant (Status first, Selection B), got %+v", got)
+	}
+	if len(got.Steps) != 2 || got.Steps[0].ID != runbook.Status || got.Steps[1].ID != runbook.Topology {
+		t.Fatalf("expected status then topology, got %+v", got.Steps)
+	}
+	if len(got.Steps[1].EvidenceRefs) != 3 {
+		t.Fatalf("expected RunBounded itself (never RunAdaptive) to resolve topology neighbors and surface the owning ReplicaSet's own evidence, got %+v", got.Steps[1])
+	}
+
+	// Once related Events exist, the plain default (Events/Status, no
+	// Topology at all) applies instead -- completely unaffected by this
+	// variant's existence.
+	b.Evidence = append(b.Evidence, domain.Evidence{ID: "ev", Observation: domain.Observation{Ref: domain.ResourceRef{Kind: "Event"}, Regarding: &pod}})
+	fallback, err := RunBounded(context.Background(), b, r, nil, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fallback.RunbookID != "workload-availability" {
+		t.Fatalf("expected the plain default once related events exist, got %+v", fallback)
+	}
+}

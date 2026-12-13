@@ -20,13 +20,16 @@ const Status = "inspect-workload-status"
 // evidence for resources topologically NEIGHBORING the investigation's
 // own target (its owning controller, the Node it is scheduled on, a
 // Service selecting it -- see internal/graph.Neighbors), never the
-// target's own evidence (Status) or Event evidence about it (Events).
-// No builtin Procedure declares it as one of its own two Steps (every
-// Procedure's Steps stay exactly {Events,Status} in either order, the
-// trigger's own PREFERRED pair) -- planner.RunAdaptive alone adds it as
-// a genuine THIRD candidate alongside a trigger's own two, so its
-// information-gain-based selection explores a real, wider candidate set
-// instead of only ever reordering the same fixed pair.
+// target's own evidence (Status) or Event evidence about it (Events). A
+// Procedure MAY declare it as one of its own two Steps, in place of
+// either Events or Status (see service-no-endpoints-topology in
+// procedures.json for a builtin example) -- planner.run honors that
+// choice in every mode, typed or adaptive. planner.RunAdaptive ALSO
+// always explores whichever one of these three compiled ops a matched
+// Procedure did NOT declare, as a genuine extra candidate on top of the
+// Procedure's own two -- Topology only when the Procedure stuck to the
+// Events/Status default, same as before this field could name it
+// directly.
 const Topology = "inspect-related-topology"
 
 // PreconditionNoRelatedEvents is the one fixed, compiled-in precondition
@@ -99,6 +102,7 @@ func Decode(raw []byte) ([]Procedure, error) {
 		return nil, errors.New("invalid runbook count")
 	}
 	ids := map[string]bool{}
+	allowedSteps := map[string]bool{Events: true, Status: true, Topology: true}
 	// triggerPreconditions tracks, per trigger, which Precondition values
 	// have already claimed it -- a trigger MAY be shared by more than one
 	// Procedure now (conditional variants), but never by two with the
@@ -131,7 +135,7 @@ func Decode(raw []byte) ([]Procedure, error) {
 			}
 			triggerPreconditions[trigger][p.Precondition] = true
 		}
-		if !((p.Steps[0] == Events && p.Steps[1] == Status) || (p.Steps[0] == Status && p.Steps[1] == Events)) {
+		if p.Steps[0] == p.Steps[1] || !allowedSteps[p.Steps[0]] || !allowedSteps[p.Steps[1]] {
 			return nil, errors.New("unknown or repeated operation")
 		}
 	}

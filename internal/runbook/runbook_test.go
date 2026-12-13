@@ -27,7 +27,7 @@ func TestBuiltins(t *testing.T) {
 			count++
 		}
 	}
-	if count != 10 {
+	if count != 11 {
 		t.Fatal(count)
 	}
 	if _, ok := Lookup("delete-everything"); ok {
@@ -42,6 +42,21 @@ func TestSelectVariantChoosesTheConditionalVariant(t *testing.T) {
 	}
 	if p.Steps[0] != Events {
 		t.Fatalf("expected the variant to probe events first, got %+v", p.Steps)
+	}
+}
+
+func TestSelectVariantChoosesTheTopologyVariant(t *testing.T) {
+	p, precondition, ok := SelectVariant("service.no-endpoints", Facts{HasRelatedEvents: false})
+	if !ok || p.ID != "service-no-endpoints-topology" || precondition != PreconditionNoRelatedEvents {
+		t.Fatalf("expected the topology variant when no related events were collected, got %+v %q %v", p, precondition, ok)
+	}
+	if p.Steps[0] != Status || p.Steps[1] != Topology {
+		t.Fatalf("expected the variant to probe status then topology, got %+v", p.Steps)
+	}
+
+	fallback, precondition, ok := SelectVariant("service.no-endpoints", Facts{HasRelatedEvents: true})
+	if !ok || fallback.ID != "workload-availability" || precondition != "" {
+		t.Fatalf("expected the plain default procedure when related events already exist, got %+v %q %v", fallback, precondition, ok)
 	}
 }
 
@@ -70,6 +85,16 @@ func TestDecodeAcceptsAConditionalVariantAlongsideItsDefault(t *testing.T) {
 	list, err := Decode([]byte(doc))
 	if err != nil || len(list) != 2 {
 		t.Fatalf("expected a default procedure plus its conditional variant to be accepted, got %+v %v", list, err)
+	}
+}
+
+func TestDecodeAcceptsTopologyAsAStep(t *testing.T) {
+	for _, steps := range [][2]string{{Events, Topology}, {Topology, Events}, {Status, Topology}, {Topology, Status}} {
+		doc := `[{"id":"safe","version":"1","triggers":["pod.image-pull"],"steps":["` + steps[0] + `","` + steps[1] + `"]}]`
+		list, err := Decode([]byte(doc))
+		if err != nil || len(list) != 1 || list[0].Steps[0] != steps[0] || list[0].Steps[1] != steps[1] {
+			t.Fatalf("expected %v to be accepted verbatim, got %+v %v", steps, list, err)
+		}
 	}
 }
 
@@ -137,6 +162,7 @@ func TestRejectUnsafeProcedures(t *testing.T) {
 		strings.Replace(valid, `pod.image-pull`, `unknown`, 1),
 		strings.Replace(valid, `inspect-workload-status`, `delete-pod`, 1),
 		strings.Replace(valid, `inspect-workload-status`, `inspect-related-events`, 1),
+		strings.Replace(valid, `"steps":["inspect-related-events","inspect-workload-status"]`, `"steps":["inspect-related-topology","inspect-related-topology"]`, 1), // both steps become Topology: a repeat
 		valid[:len(valid)-1] + `,` + strings.Replace(valid[1:], `"safe"`, `"other"`, 1),
 		strings.Replace(valid, `"triggers"`, `"precondition":"nonsense","triggers"`, 1),
 		// A trigger with ONLY a conditional variant and no default
