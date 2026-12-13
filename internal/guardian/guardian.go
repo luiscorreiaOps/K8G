@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 )
@@ -37,6 +38,14 @@ type Signal struct {
 	Resource     *domain.ResourceRef `json:"resource,omitempty"`
 	Explanation  string              `json:"explanation"`
 	EvidenceRefs []string            `json:"evidenceRefs,omitempty"`
+	// DetectedAt is the source event's own timestamp, when the source
+	// carries one in a structured (not just prose-embedded) form -- Falco
+	// and Tetragon signals always set it; Detect/DetectFromAudit leave it
+	// nil, since Correlate (correlate.go) only needs it on the sources it
+	// is actually meant to tie together. Optional and omitted from JSON
+	// when nil, so adding it here is not a breaking change to any existing
+	// consumer of this struct's shape.
+	DetectedAt *time.Time `json:"detectedAt,omitempty"`
 }
 
 var scalableKinds = map[string]bool{"deployment": true, "statefulset": true}

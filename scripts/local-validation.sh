@@ -22,6 +22,7 @@ case "$mode" in
     python3 scripts/mcp-e2e.py
     python3 scripts/oidc-e2e.py
     python3 scripts/webhook-adapters-e2e.py
+    python3 scripts/guardian-ebpf-e2e.py
     docker build -t k8g:dev .
     kind load docker-image k8g:dev --name k8g-lab
     job="k8g-regression-$(date +%s)"

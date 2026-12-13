@@ -102,10 +102,11 @@ func lastNewline(raw []byte) int {
 	return i + 1
 }
 
-// Tick reads whatever COMPLETE new lines exist in the audit log at path
-// since checkpoint, bounded the same way ParseAuditLog's own one-shot
-// read already is (MaxAuditBytes per Tick, MaxAuditEvents), and returns
-// the Signals those lines produce plus the Checkpoint to persist next.
+// tickFile is the shared rotation/offset/partial-line mechanics behind
+// Tick, TickFalco and TickTetragon: it reads whatever COMPLETE new lines
+// exist in the file at path since checkpoint, bounded to maxBytes, and
+// hands those bytes to detect to turn into Signals plus the Checkpoint to
+// persist next.
 //
 // Rotation is detected two ways: if the file at path is now SMALLER than
 // checkpoint.Offset (truncated or replaced by a shorter file), or if its
@@ -115,7 +116,7 @@ func lastNewline(raw []byte) int {
 // size, the one case size alone cannot catch). Either way this Tick
 // starts over from byte 0 of whatever is at path now instead of either
 // erroring out or trying to seek past the end of a shorter file.
-func Tick(path string, checkpoint Checkpoint) ([]Signal, Checkpoint, error) {
+func tickFile(path string, checkpoint Checkpoint, maxBytes int64, detect func([]byte) ([]Signal, error)) ([]Signal, Checkpoint, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, checkpoint, err
@@ -140,19 +141,19 @@ func Tick(path string, checkpoint Checkpoint) ([]Signal, Checkpoint, error) {
 			return nil, checkpoint, err
 		}
 	}
-	raw, err := io.ReadAll(io.LimitReader(f, MaxAuditBytes+1))
+	raw, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
 	if err != nil {
 		return nil, checkpoint, err
 	}
 	truncatedRead := false
-	if len(raw) > MaxAuditBytes {
-		raw = raw[:MaxAuditBytes]
+	if int64(len(raw)) > maxBytes {
+		raw = raw[:maxBytes]
 		truncatedRead = true
 	}
 	// Only COMPLETE lines ever advance the checkpoint -- a trailing
-	// partial line (the audit log is still being appended to, or this
-	// Tick's own byte budget cut a line in half) is left unread so the
-	// NEXT Tick re-reads it whole from the same starting offset.
+	// partial line (the log is still being appended to, or this Tick's
+	// own byte budget cut a line in half) is left unread so the NEXT
+	// Tick re-reads it whole from the same starting offset.
 	completeThrough := lastNewline(raw)
 	if completeThrough == 0 && !truncatedRead {
 		// No complete line at all yet in the new bytes -- nothing to do
@@ -166,7 +167,7 @@ func Tick(path string, checkpoint Checkpoint) ([]Signal, Checkpoint, error) {
 		// over-budget line forever.
 		completeThrough = len(raw)
 	}
-	events, _, err := ParseAuditLog(bytes.NewReader(raw[:completeThrough]))
+	signals, err := detect(raw[:completeThrough])
 	if err != nil {
 		return nil, checkpoint, err
 	}
@@ -176,7 +177,48 @@ func Tick(path string, checkpoint Checkpoint) ([]Signal, Checkpoint, error) {
 	} else {
 		next.Dev, next.Ino = checkpoint.Dev, checkpoint.Ino
 	}
-	return DetectFromAudit(events), next, nil
+	return signals, next, nil
+}
+
+// Tick reads whatever COMPLETE new lines exist in the audit log at path
+// since checkpoint, bounded the same way ParseAuditLog's own one-shot
+// read already is (MaxAuditBytes per Tick, MaxAuditEvents), and returns
+// the Signals those lines produce plus the Checkpoint to persist next.
+// See tickFile for the shared rotation/offset/partial-line mechanics.
+func Tick(path string, checkpoint Checkpoint) ([]Signal, Checkpoint, error) {
+	return tickFile(path, checkpoint, MaxAuditBytes, func(raw []byte) ([]Signal, error) {
+		events, _, err := ParseAuditLog(bytes.NewReader(raw))
+		if err != nil {
+			return nil, err
+		}
+		return DetectFromAudit(events), nil
+	})
+}
+
+// TickFalco is Tick's Falco-log counterpart: see tickFile for the shared
+// rotation/offset/partial-line mechanics, and falco.go for ParseFalcoLog/
+// DetectFromFalco.
+func TickFalco(path string, checkpoint Checkpoint) ([]Signal, Checkpoint, error) {
+	return tickFile(path, checkpoint, MaxFalcoBytes, func(raw []byte) ([]Signal, error) {
+		events, _, err := ParseFalcoLog(bytes.NewReader(raw))
+		if err != nil {
+			return nil, err
+		}
+		return DetectFromFalco(events), nil
+	})
+}
+
+// TickTetragon is Tick's Tetragon-export counterpart: see tickFile for the
+// shared rotation/offset/partial-line mechanics, and tetragon.go for
+// ParseTetragonLog/DetectFromTetragon.
+func TickTetragon(path string, checkpoint Checkpoint) ([]Signal, Checkpoint, error) {
+	return tickFile(path, checkpoint, MaxTetragonBytes, func(raw []byte) ([]Signal, error) {
+		events, _, err := ParseTetragonLog(bytes.NewReader(raw))
+		if err != nil {
+			return nil, err
+		}
+		return DetectFromTetragon(events), nil
+	})
 }
 
 // CheckpointPathFor derives a default checkpoint file path alongside the
