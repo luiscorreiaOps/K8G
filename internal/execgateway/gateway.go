@@ -228,6 +228,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	approval := req.Approval
+	scope, err := remediation.ScopeForPlan(plan, policy.Node)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	clients, err := h.options.Connect(scope)
+	if err != nil {
+		writeError(w, 500, "cannot connect to cluster")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), h.options.Timeout)
+	defer cancel()
 	if autoExecute {
 		var key remediation.SigningKey
 		if err := remediation.ReadPrivate(h.options.AutoApproveKeyPath, &key); err != nil {
@@ -239,22 +251,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 500, "cannot open state")
 			return
 		}
-		approval, err = remediation.AutoApprove(plan, policy, key, state, now)
+		approval, err = remediation.AutoApprove(ctx, plan, policy, key, state, clients.Verifier, clients.Metrics, now)
 		state.Close()
 		if err != nil {
 			writeError(w, 403, "automatic remediation denied: "+err.Error())
 			return
 		}
-	}
-	scope, err := remediation.ScopeForPlan(plan, policy.Node)
-	if err != nil {
-		writeError(w, 400, err.Error())
-		return
-	}
-	clients, err := h.options.Connect(scope)
-	if err != nil {
-		writeError(w, 500, "cannot connect to cluster")
-		return
 	}
 	state, err := remediation.OpenState(policy)
 	if err != nil {
@@ -262,8 +264,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer state.Close()
-	ctx, cancel := context.WithTimeout(r.Context(), h.options.Timeout)
-	defer cancel()
 	ctx, span := telemetry.Tracer().Start(ctx, "k8g.execgateway.execute", trace.WithAttributes(
 		telemetry.String("operation", plan.Operation), telemetry.Bool("autoExecute", autoExecute), telemetry.Bool("dryRun", req.DryRun)))
 	result, execErr := remediation.Execute(ctx, plan, policy, approval, clients, state, h.options.reload, req.DryRun)

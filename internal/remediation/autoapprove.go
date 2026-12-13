@@ -1,10 +1,13 @@
 package remediation
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/actionplan"
+	"k8s.io/client-go/kubernetes"
 )
 
 // AutoApprove signs plan with this Policy's own approver key WITHOUT a
@@ -16,6 +19,21 @@ import (
 // from durable State rather than an in-memory counter a process restart
 // would reset. The attempt is recorded BEFORE signing, so a crash or
 // signing failure never lets a retry exceed the budget.
+//
+// Before any of that, AutoApprove also requires the target's CURRENT
+// (pre-change) state to look healthy by the same two signals Execute's own
+// post-execution gate already checks (see checkDependentServices/checkSLOs
+// in engine.go): every Service that selects this target must already have
+// a ready Endpoints address, and every declared SLO must already hold. A
+// target that is already unhealthy by either signal may be in a bigger
+// incident than this pre-approved, unattended playbook was ever evaluated
+// against -- that case is refused here and left to the break-glass/human
+// review path (BreakGlassSign/Sign), which is never subject to this check.
+// This intentionally does NOT examine whether the fix being requested is
+// itself the thing that would resolve the unhealthy signal (e.g. a restart
+// that would restore the missing endpoint) -- distinguishing "an
+// unattended restart during a live incident is still safe" from "it isn't"
+// is exactly the judgment call that requires a human.
 //
 // This is deliberately the entire safety model for "automatic"
 // remediation: once AutoApprove returns a real Approval, Execute runs
@@ -34,7 +52,7 @@ import (
 // budget or cooldown check that should have let only one through. Sharing
 // Execute's own lock also means AutoApprove correctly refuses to run at
 // all while that exact target already has a real execution in flight.
-func AutoApprove(plan actionplan.Plan, policy Policy, key SigningKey, state *State, now time.Time) (Approval, error) {
+func AutoApprove(ctx context.Context, plan actionplan.Plan, policy Policy, key SigningKey, state *State, verifier kubernetes.Interface, metrics SLOQuerier, now time.Time) (Approval, error) {
 	var zero Approval
 	if err := policy.Validate(); err != nil {
 		return zero, err
@@ -48,6 +66,19 @@ func AutoApprove(plan actionplan.Plan, policy Policy, key SigningKey, state *Sta
 	}
 	if !containsString(t.AutoRemediate, plan.Operation) {
 		return zero, errors.New("target does not permit automatic remediation for operation " + plan.Operation)
+	}
+	if verifier == nil {
+		return zero, errors.New("automatic remediation requires a configured verifier client to check current target health before authorizing")
+	}
+	podLabels, err := targetPodLabels(ctx, verifier, policy.Namespace, plan.Target.Kind, plan.Target.Name)
+	if err != nil {
+		return zero, fmt.Errorf("cannot read current target health before authorizing automatic remediation: %w", err)
+	}
+	if depErr := checkDependentServices(ctx, verifier, policy.Namespace, podLabels); depErr != nil {
+		return zero, fmt.Errorf("automatic remediation refused, requires human/break-glass review: %w", depErr)
+	}
+	if sloErr := checkSLOs(ctx, metrics, t.SLOs); sloErr != nil {
+		return zero, fmt.Errorf("automatic remediation refused, requires human/break-glass review: %w", sloErr)
 	}
 	if policy.AutoCooldown < autoCooldownFloor || policy.AutoBudgetWindow <= 0 || policy.AutoBudgetMax < 1 {
 		return zero, errors.New("policy has no valid automatic-remediation cooldown/budget configured")

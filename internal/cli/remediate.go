@@ -227,10 +227,10 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 	approve.Flags().StringVar(&confirm, "confirm-plan", "", "Exact reviewed plan ID")
 	approve.Flags().StringVar(&approvalOut, "out", "", "New private approval file")
 	approve.Flags().BoolVar(&allowRollback, "allow-rollback", false, "Pre-authorize execute's own recovery path to roll this plan back if its apply outcome is unknown and, once independently re-observed, turns out to have diverged from both the expected and the prior state; has no effect on any other outcome")
-	var autoPlanFile, autoPolicyFile, autoKeyFile, autoApprovalOut string
-	autoApprove := &cobra.Command{Use: "auto-approve", Short: "Sign a plan automatically (no human review step) if and only if its target's own policy explicitly opted that operation into AutoRemediate, within its own cooldown/budget", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
-		if autoPlanFile == "" || autoPolicyFile == "" || autoKeyFile == "" || autoApprovalOut == "" {
-			return fail(2, "auto-approve requires --plan, --policy, --key and --out")
+	var autoPlanFile, autoPolicyFile, autoKeyFile, autoApprovalOut, autoExecutorPath, autoVerifierPath, autoMetricsEndpoint string
+	autoApprove := &cobra.Command{Use: "auto-approve", Short: "Sign a plan automatically (no human review step) if and only if its target's own policy explicitly opted that operation into AutoRemediate, within its own cooldown/budget, and the target's current health (dependent Services, declared SLOs) does not already look like an active incident", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		if autoPlanFile == "" || autoPolicyFile == "" || autoKeyFile == "" || autoApprovalOut == "" || autoExecutorPath == "" || autoVerifierPath == "" {
+			return fail(2, "auto-approve requires --plan, --policy, --key, --out, --executor-kubeconfig and --verifier-kubeconfig")
 		}
 		now := time.Now().UTC()
 		plan, err := actionplan.Load(autoPlanFile, now)
@@ -245,12 +245,24 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 		if err = remediation.ReadPrivate(autoKeyFile, &key); err != nil {
 			return fail(3, err.Error())
 		}
+		scope, err := remediation.ScopeForPlan(plan, policy.Node)
+		if err != nil {
+			return fail(3, err.Error())
+		}
+		clients, err := remediation.Connect(autoExecutorPath, autoVerifierPath, labContext, scope)
+		if err != nil {
+			return fail(3, err.Error())
+		}
+		if clients.Metrics, err = metricsBackend(autoMetricsEndpoint); err != nil {
+			return fail(2, err.Error())
+		}
 		state, err := remediation.OpenState(policy)
 		if err != nil {
 			return fail(3, err.Error())
 		}
 		defer state.Close()
-		approval, err := remediation.AutoApprove(plan, policy, key, state, now)
+		ctx := cmd.Context()
+		approval, err := remediation.AutoApprove(ctx, plan, policy, key, state, clients.Verifier, clients.Metrics, now)
 		if err != nil {
 			return fail(4, "automatic remediation denied: "+err.Error())
 		}
@@ -263,6 +275,9 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 	autoApprove.Flags().StringVar(&autoPolicyFile, "policy", "", "Trusted private laboratory policy")
 	autoApprove.Flags().StringVar(&autoKeyFile, "key", "", "Trusted private signing key")
 	autoApprove.Flags().StringVar(&autoApprovalOut, "out", "", "New private approval file")
+	autoApprove.Flags().StringVar(&autoExecutorPath, "executor-kubeconfig", "", "Trusted private executor credentials, used only to check the target's current health before authorizing")
+	autoApprove.Flags().StringVar(&autoVerifierPath, "verifier-kubeconfig", "", "Trusted private verifier credentials, used to check the target's current health before authorizing")
+	autoApprove.Flags().StringVar(&autoMetricsEndpoint, "metrics-endpoint", "", "Prometheus-compatible base URL queried for any SLOs this target declares; required if any are declared")
 	var bgPlanFile, bgPolicyFile, bgKeyFile, bgConfirm, bgReason, bgApprovalOut string
 	breakGlassApprove := &cobra.Command{Use: "break-glass-approve", Short: "Sign a plan with the SEPARATE break-glass key and a mandatory, audited reason -- an authenticated, scope-limited emergency path, never a policy bypass", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if bgPlanFile == "" || bgPolicyFile == "" || bgKeyFile == "" || bgConfirm == "" || bgReason == "" || bgApprovalOut == "" {
@@ -411,15 +426,6 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 			return fail(3, err.Error())
 		}
 		defer state.Close()
-		approval, err := remediation.AutoApprove(plan, policy, key, state, now)
-		if err != nil {
-			return fail(4, "automatic remediation denied: "+err.Error())
-		}
-		reload := func() (remediation.Policy, error) {
-			var p remediation.Policy
-			err := remediation.ReadPrivate(autoRunPolicyPath, &p)
-			return p, err
-		}
 		execScope, err := remediation.ScopeForPlan(plan, policy.Node)
 		if err != nil {
 			return fail(3, err.Error())
@@ -430,6 +436,15 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 		}
 		if execClients.Metrics, err = metricsBackend(autoRunMetricsEndpoint); err != nil {
 			return fail(2, err.Error())
+		}
+		approval, err := remediation.AutoApprove(ctx, plan, policy, key, state, execClients.Verifier, execClients.Metrics, now)
+		if err != nil {
+			return fail(4, "automatic remediation denied: "+err.Error())
+		}
+		reload := func() (remediation.Policy, error) {
+			var p remediation.Policy
+			err := remediation.ReadPrivate(autoRunPolicyPath, &p)
+			return p, err
 		}
 		result, runErr := remediation.Execute(ctx, plan, policy, approval, execClients, state, reload, false)
 		if autoRunDB != "" {
@@ -646,7 +661,7 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 	}}
 	verifyAudit.Flags().StringVar(&verifyAuditPolicyPath, "policy", "", "Private lab policy file")
 	root.AddCommand(verifyAudit)
-	var gwToken, gwPolicy, gwExecutor, gwVerifier, gwAutoKey, gwAddress, gwDB string
+	var gwToken, gwPolicy, gwExecutor, gwVerifier, gwAutoKey, gwAddress, gwDB, gwMetricsEndpoint string
 	var gwTimeout, gwIdentityBudgetWindow, gwNoProgressWindow time.Duration
 	var gwAllowNonLoopback, gwServiceAccountAuth bool
 	var gwIdentityBudgetMax, gwNoProgressMinAttempts int
@@ -660,7 +675,12 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 			return fail(2, err.Error())
 		}
 		connect := func(scope remediation.TargetScope) (remediation.Clients, error) {
-			return remediation.Connect(gwExecutor, gwVerifier, labContext, scope)
+			clients, err := remediation.Connect(gwExecutor, gwVerifier, labContext, scope)
+			if err != nil {
+				return clients, err
+			}
+			clients.Metrics, err = metricsBackend(gwMetricsEndpoint)
+			return clients, err
 		}
 		opts := execgateway.Options{
 			Token: token, PolicyPath: gwPolicy, Connect: connect, Timeout: gwTimeout, AutoApproveKeyPath: gwAutoKey,
@@ -722,6 +742,7 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 	gateway.Flags().StringVar(&gwOIDC.issuerURL, "oidc-issuer-url", "", "Additionally accept OIDC ID tokens from this issuer, each mapped to its own distinct identity -- alongside, never instead of, --token-file")
 	gateway.Flags().StringVar(&gwOIDC.audience, "oidc-audience", "", "Required OIDC audience claim (with --oidc-issuer-url)")
 	gateway.Flags().StringVar(&gwDB, "db", "", "Optional SQLite file: persist every execution attempt (plan, result, identity) and enable --no-progress-* automatic suspension")
+	gateway.Flags().StringVar(&gwMetricsEndpoint, "metrics-endpoint", "", "Prometheus-compatible base URL queried for any SLOs a target declares; required if any are declared")
 	gateway.Flags().IntVar(&gwIdentityBudgetMax, "identity-budget-max", 0, "Maximum /execute or /auto-execute requests one identity may make across ALL targets within --identity-budget-window; 0 disables this check")
 	gateway.Flags().DurationVar(&gwIdentityBudgetWindow, "identity-budget-window", 0, "Trailing window --identity-budget-max is measured over; 0 disables this check")
 	gateway.Flags().IntVar(&gwNoProgressMinAttempts, "no-progress-min-attempts", 0, "Automatically suspend (kill-switch) an identity once it has made this many remediation attempts against the same still-unresolved incident within --no-progress-window; requires --db; 0 disables this check")
