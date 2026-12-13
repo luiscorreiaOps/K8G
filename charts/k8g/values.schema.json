@@ -25,6 +25,7 @@
     "trivyReports",
     "gatewayAPI",
     "vpa",
+    "gatekeeperConstraints",
     "guardianWebhook",
     "operator"
   ],
@@ -216,6 +217,18 @@
       }
     },
     "vpa": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "gatekeeperConstraints": {
       "type": "object",
       "additionalProperties": false,
       "required": [

@@ -48,6 +48,17 @@ type Options struct {
 	// status rather than only a well-known ownership label's presence
 	// (see KustomizationsGVR's own doc comment).
 	FluxCD bool
+	// GatekeeperConstraints opts into collecting OPA Gatekeeper's own
+	// constraints.gatekeeper.sh/v1beta1 Constraint custom resources (see
+	// Collect's own Gatekeeper discovery block, and Normalize's
+	// constraints.gatekeeper.sh-group case). Unlike every other opt-in
+	// CRD in this file, Gatekeeper Constraint Kind names are DYNAMIC --
+	// one distinct Kind per installed ConstraintTemplate -- so there is
+	// no single fixed GVR to gate; this flag instead gates a dynamic
+	// discovery-then-list of every Kind registered under that one
+	// group-version. Same opt-in reasoning as PolicyReports/TrivyReports
+	// above: Gatekeeper may not be installed at all.
+	GatekeeperConstraints bool
 }
 type getOnly struct{ next http.RoundTripper }
 

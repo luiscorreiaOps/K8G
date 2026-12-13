@@ -1016,6 +1016,65 @@ func TestPolicyReportResultsBecomeFindingsOnTheirOwnTargetResource(t *testing.T)
 	}
 }
 
+func TestGatekeeperViolationsBecomeFindingsOnTheirOwnTargetResource(t *testing.T) {
+	ref := domain.ResourceRef{Cluster: "c", APIVersion: "constraints.gatekeeper.sh/v1beta1", Kind: "K8sRequiredLabels", Name: "require-team-label", UID: "constraint-uid"}
+	denyTarget := domain.ResourceRef{Cluster: "c", APIVersion: "v1", Kind: "Pod", Namespace: "demo", Name: "checkout-abc"}
+	dryrunTarget := domain.ResourceRef{Cluster: "c", APIVersion: "v1", Kind: "Pod", Namespace: "demo", Name: "pending"}
+	b := domain.Bundle{
+		Cluster: "c", Namespace: "demo", CollectedAt: time.Now().UTC(),
+		Evidence: []domain.Evidence{{
+			ID: "constraint-evidence",
+			Observation: domain.Observation{
+				Ref: ref,
+				GatekeeperViolations: []domain.GatekeeperViolation{
+					{Resource: denyTarget, ConstraintKind: "K8sRequiredLabels", ConstraintName: "require-team-label", EnforcementAction: "deny"},
+					{Resource: dryrunTarget, ConstraintKind: "K8sRequiredLabels", ConstraintName: "require-team-label", EnforcementAction: "dryrun"},
+				},
+			},
+		}},
+	}
+	r := Analyze(b)
+	var found []domain.Finding
+	for _, f := range r.Findings {
+		if f.Analyzer == "gatekeeper.violation" {
+			found = append(found, f)
+		}
+	}
+	if len(found) != 2 {
+		t.Fatalf("expected 2 gatekeeper.violation findings, got %d: %+v", len(found), r.Findings)
+	}
+	byTarget := map[string]domain.Finding{}
+	for _, f := range found {
+		byTarget[f.Resource.Key()] = f
+	}
+	denyFinding, ok := byTarget[denyTarget.Key()]
+	if !ok {
+		t.Fatalf("expected a finding scoped to the deny-violating Pod itself, not the Constraint object: %+v", found)
+	}
+	if denyFinding.Severity != "critical" {
+		t.Fatalf("expected a 'deny' enforcementAction to be severity critical, got %+v", denyFinding)
+	}
+	if denyFinding.EvidenceRefs[0] != "constraint-evidence" {
+		t.Fatalf("expected the finding to cite the real Constraint evidence it came from: %+v", denyFinding.EvidenceRefs)
+	}
+	dryrunFinding, ok := byTarget[dryrunTarget.Key()]
+	if !ok {
+		t.Fatalf("expected a finding scoped to the dryrun-violating Pod: %+v", found)
+	}
+	if dryrunFinding.Severity != "warning" {
+		t.Fatalf("expected a 'dryrun' enforcementAction to be severity warning (not actively blocking), got %+v", dryrunFinding)
+	}
+	if !strings.Contains(dryrunFinding.Explanation, "dryrun") {
+		t.Fatalf("expected the explanation to surface the enforcementAction so a reader can tell dryrun apart from deny: %+v", dryrunFinding)
+	}
+	if strings.Contains(dryrunFinding.Explanation, "must provide labels") {
+		t.Fatal("a violation's free-form message must never appear in the Explanation")
+	}
+	if len(dryrunFinding.CorrelationQueries) == 0 {
+		t.Fatal("expected correlation queries scoped to the violating Pod")
+	}
+}
+
 func TestGatewayAPIConditionsBecomeFindings(t *testing.T) {
 	gcRef := domain.ResourceRef{Cluster: "c", APIVersion: "gateway.networking.k8s.io/v1", Kind: "GatewayClass", Name: "example-gc", UID: "gc-uid"}
 	gwRef := domain.ResourceRef{Cluster: "c", APIVersion: "gateway.networking.k8s.io/v1", Kind: "Gateway", Namespace: "demo", Name: "main-gateway", UID: "gw-uid"}

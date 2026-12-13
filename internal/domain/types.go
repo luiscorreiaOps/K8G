@@ -282,6 +282,21 @@ type Observation struct {
 	// potentially hundreds of entries per image) is never collected at
 	// all.
 	VulnerabilitySummary *VulnerabilitySummary `json:"vulnerabilitySummary,omitempty"`
+	// GatekeeperViolations is constraints.gatekeeper.sh/*-only (OPA
+	// Gatekeeper's own dynamically-named Constraint Kinds, one per
+	// installed ConstraintTemplate): one entry per status.violations[]
+	// entry, read directly off the Constraint object's own audit
+	// results -- no third-party PolicyReport bridge required. Same
+	// "this Evidence is about a DIFFERENT resource" pattern as
+	// PolicyResults above: each entry's own Resource is the resource
+	// the violation is ABOUT (identified by that violation's own
+	// group/version/kind/namespace/name -- Gatekeeper's audit results
+	// carry no UID), virtually never this Observation's own Ref (the
+	// Constraint object itself). Only ConstraintKind/ConstraintName/
+	// EnforcementAction are kept; a violation's free-form "message" is
+	// never collected at all, the same minimization discipline
+	// PolicyResult/VulnerabilitySummary already apply.
+	GatekeeperViolations []GatekeeperViolation `json:"gatekeeperViolations,omitempty"`
 	// Misscheduled is a DaemonSet-only status.numberMisscheduled: the
 	// number of Pods the controller itself reports running on a Node that
 	// no longer matches this DaemonSet's current nodeSelector/affinity
@@ -375,6 +390,17 @@ type VulnerabilitySummary struct {
 	HighCount     int         `json:"highCount"`
 	MediumCount   int         `json:"mediumCount"`
 	LowCount      int         `json:"lowCount"`
+}
+
+// GatekeeperViolation is one entry from an OPA Gatekeeper Constraint's own
+// status.violations[], scoped to the one target resource it is about.
+// EnforcementAction mirrors the Constraint's own spec.enforcementAction
+// enum ("deny", "dryrun", "warn") for this one entry.
+type GatekeeperViolation struct {
+	Resource          ResourceRef `json:"resource"`
+	ConstraintKind    string      `json:"constraintKind"`
+	ConstraintName    string      `json:"constraintName"`
+	EnforcementAction string      `json:"enforcementAction,omitempty"`
 }
 type Evidence struct {
 	SchemaVersion string      `json:"schemaVersion"`

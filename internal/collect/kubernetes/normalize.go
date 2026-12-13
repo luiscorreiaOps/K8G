@@ -474,6 +474,38 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 		msg, _, _ := unstructured.NestedString(m, "message")
 		o.EventCategory = EventCategory(msg)
 	}
+	if u.GroupVersionKind().Group == "constraints.gatekeeper.sh" {
+		// Gatekeeper's own Constraint Kind names are dynamic -- one per
+		// installed ConstraintTemplate (e.g. "K8sRequiredLabels") -- so
+		// this is matched by GROUP here, unlike every other case above
+		// which switches on a single, statically-known r.Kind. Each
+		// status.violations[] entry (confirmed live against a real
+		// Gatekeeper v3.17 audit run) carries its own target
+		// group/version/kind/name and an optional namespace (omitted
+		// entirely for a cluster-scoped violating resource) -- no UID,
+		// a weaker identity than PolicyResult's own Kyverno-sourced
+		// targets get. A violation naming neither kind nor name cannot
+		// be attributed anywhere, same "never invented against the
+		// Constraint object itself" rule PolicyReport's own fallback
+		// follows above. Only enforcementAction is kept alongside the
+		// target identity; each violation's own free-form "message" is
+		// never collected at all (see GatekeeperViolation's own doc
+		// comment).
+		for _, v := range objects(m, "status", "violations") {
+			violation := asMap(v)
+			kind := str(violation, "kind")
+			name := str(violation, "name")
+			if kind == "" || name == "" {
+				continue
+			}
+			apiVersion := str(violation, "version")
+			if group := str(violation, "group"); group != "" {
+				apiVersion = group + "/" + apiVersion
+			}
+			target := domain.ResourceRef{Cluster: cluster, APIVersion: apiVersion, Kind: kind, Namespace: str(violation, "namespace"), Name: name}
+			o.GatekeeperViolations = append(o.GatekeeperViolations, domain.GatekeeperViolation{Resource: target, ConstraintKind: r.Kind, ConstraintName: r.Name, EnforcementAction: str(violation, "enforcementAction")})
+		}
+	}
 	return o
 }
 func EventCategory(message string) string {

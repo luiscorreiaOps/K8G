@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 )
@@ -303,5 +304,123 @@ func TestFluxCDIsOptInAndSurfacesControllerReadyCondition(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("expected the Kustomization's real Ready=False/BuildFailed condition to survive collection")
+	}
+}
+
+// realGatekeeperDiscoveryResponse and realGatekeeperListResponse are
+// byte-for-byte captures from a real local OPA Gatekeeper v3.17.1 install
+// (kind-k8g-lab): a real K8sRequiredLabels ConstraintTemplate/Constraint
+// deployed, with a real Constraint named "require-team-label"
+// (enforcementAction "dryrun", matching Pods in namespace "demo"), captured
+// after Gatekeeper's own audit controller ran against 5 real unlabeled
+// pods. realGatekeeperDiscoveryResponse is "kubectl get --raw
+// /apis/constraints.gatekeeper.sh/v1beta1" -- confirming the "/status"
+// subresource entry (no "list" verb) is naturally excluded by
+// collectResource/gatekeeperConstraintGVRs' existing "list"-verb filter.
+// realGatekeeperListResponse is "kubectl get --raw
+// /apis/constraints.gatekeeper.sh/v1beta1/k8srequiredlabels".
+const realGatekeeperDiscoveryResponse = `{"kind":"APIResourceList","apiVersion":"v1","groupVersion":"constraints.gatekeeper.sh/v1beta1","resources":[{"name":"k8srequiredlabels","singularName":"k8srequiredlabels","namespaced":false,"kind":"K8sRequiredLabels","verbs":["delete","deletecollection","get","list","patch","create","update","watch"],"categories":["constraint","constraints"],"storageVersionHash":"Q3wNdD5YNSc="},{"name":"k8srequiredlabels/status","singularName":"","namespaced":false,"kind":"K8sRequiredLabels","verbs":["get","patch","update"]}]}`
+const realGatekeeperListResponse = `{"apiVersion":"constraints.gatekeeper.sh/v1beta1","items":[{"apiVersion":"constraints.gatekeeper.sh/v1beta1","kind":"K8sRequiredLabels","metadata":{"annotations":{"kubectl.kubernetes.io/last-applied-configuration":"{\"apiVersion\":\"constraints.gatekeeper.sh/v1beta1\",\"kind\":\"K8sRequiredLabels\",\"metadata\":{\"annotations\":{},\"name\":\"require-team-label\"},\"spec\":{\"enforcementAction\":\"dryrun\",\"match\":{\"kinds\":[{\"apiGroups\":[\"\"],\"kinds\":[\"Pod\"]}],\"namespaces\":[\"demo\"]},\"parameters\":{\"labels\":[\"team\"]}}}\n"},"creationTimestamp":"2026-12-13T04:08:18Z","generation":1,"managedFields":[{"apiVersion":"constraints.gatekeeper.sh/v1beta1","fieldsType":"FieldsV1","fieldsV1":{"f:metadata":{"f:annotations":{".":{},"f:kubectl.kubernetes.io/last-applied-configuration":{}}},"f:spec":{".":{},"f:enforcementAction":{},"f:match":{".":{},"f:kinds":{},"f:namespaces":{}},"f:parameters":{".":{},"f:labels":{}}}},"manager":"kubectl-client-side-apply","operation":"Update","time":"2026-12-13T04:08:18Z"},{"apiVersion":"constraints.gatekeeper.sh/v1beta1","fieldsType":"FieldsV1","fieldsV1":{"f:status":{".":{},"f:auditTimestamp":{},"f:byPod":{},"f:totalViolations":{},"f:violations":{}}},"manager":"gatekeeper","operation":"Update","subresource":"status","time":"2026-12-13T04:08:51Z"}],"name":"require-team-label","resourceVersion":"42981","uid":"6affc65e-e388-4904-b206-732cf868a924"},"spec":{"enforcementAction":"dryrun","match":{"kinds":[{"apiGroups":[""],"kinds":["Pod"]}],"namespaces":["demo"]},"parameters":{"labels":["team"]}},"status":{"auditTimestamp":"2026-12-13T04:08:51Z","byPod":[{"constraintUID":"6affc65e-e388-4904-b206-732cf868a924","enforced":true,"id":"gatekeeper-audit-6d4bc797fb-l2f28","observedGeneration":1,"operations":["audit","mutation-status","status"]},{"constraintUID":"6affc65e-e388-4904-b206-732cf868a924","enforced":true,"id":"gatekeeper-controller-manager-57467dbdfb-469l7","observedGeneration":1,"operations":["mutation-webhook","webhook"]},{"constraintUID":"6affc65e-e388-4904-b206-732cf868a924","enforced":true,"id":"gatekeeper-controller-manager-57467dbdfb-4txlw","observedGeneration":1,"operations":["mutation-webhook","webhook"]},{"constraintUID":"6affc65e-e388-4904-b206-732cf868a924","enforced":true,"id":"gatekeeper-controller-manager-57467dbdfb-7fcd9","observedGeneration":1,"operations":["mutation-webhook","webhook"]}],"totalViolations":5,"violations":[{"enforcementAction":"dryrun","group":"","kind":"Pod","message":"you must provide labels: {\"team\"}","name":"pending","namespace":"demo","version":"v1"},{"enforcementAction":"dryrun","group":"","kind":"Pod","message":"you must provide labels: {\"team\"}","name":"oom-test","namespace":"demo","version":"v1"},{"enforcementAction":"dryrun","group":"","kind":"Pod","message":"you must provide labels: {\"team\"}","name":"image-pull","namespace":"demo","version":"v1"},{"enforcementAction":"dryrun","group":"","kind":"Pod","message":"you must provide labels: {\"team\"}","name":"gk-violator","namespace":"demo","version":"v1"},{"enforcementAction":"dryrun","group":"","kind":"Pod","message":"you must provide labels: {\"team\"}","name":"checkout-6bfd994b7d-fmhdc","namespace":"demo","version":"v1"}]}}],"kind":"K8sRequiredLabelsList","metadata":{"continue":"","resourceVersion":"43040"}}`
+
+// TestGatekeeperConstraintsAreOptInAndDynamicallyDiscovered confirms the
+// same opt-in-only-when-requested discipline as
+// TestCertManagerCertificatesAreOptIn/TestFluxCDIsOptInAndSurfacesControllerReadyCondition,
+// but against OPA Gatekeeper's own dynamic-Kind discovery-then-list
+// mechanism rather than one static GVR: the real captured discovery
+// response above is served for GETs to the group-version's own discovery
+// endpoint, and the real captured list response (5 real violations) for
+// GETs to the dynamically-discovered "k8srequiredlabels" resource.
+func TestGatekeeperConstraintsAreOptInAndDynamicallyDiscovered(t *testing.T) {
+	var sawGatekeeperDiscovery, sawGatekeeperList bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/apis/constraints.gatekeeper.sh/v1beta1":
+			sawGatekeeperDiscovery = true
+			fmt.Fprint(w, realGatekeeperDiscoveryResponse)
+		case "/apis/constraints.gatekeeper.sh/v1beta1/k8srequiredlabels":
+			sawGatekeeperList = true
+			fmt.Fprint(w, realGatekeeperListResponse)
+		default:
+			fmt.Fprint(w, `{"kind":"APIResourceList","apiVersion":"v1","groupVersion":"irrelevant","resources":[],"items":[]}`)
+		}
+	}))
+	defer server.Close()
+	cfg := &rest.Config{Host: server.URL, Timeout: 5 * time.Second}
+	client, err := dynamic.NewForConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := Collect(context.Background(), client, cfg, "test", Options{Namespace: "demo", PageSize: 50, MaxObjects: 200})
+	if sawGatekeeperDiscovery || sawGatekeeperList {
+		t.Fatal("default collection must never request Gatekeeper constraints")
+	}
+	for _, c := range b.Coverage {
+		if strings.Contains(c.Resource, "constraints.gatekeeper.sh") {
+			t.Fatalf("expected no gatekeeper coverage entry by default, got %+v", c)
+		}
+	}
+
+	b2 := Collect(context.Background(), client, cfg, "test", Options{Namespace: "demo", PageSize: 50, MaxObjects: 200, GatekeeperConstraints: true})
+	if !sawGatekeeperDiscovery || !sawGatekeeperList {
+		t.Fatal("expected --include-gatekeeper-constraints to discover and list the dynamically-registered Kind")
+	}
+	if !Complete(b2, "k8srequiredlabels") {
+		t.Fatal("expected the dynamically-discovered k8srequiredlabels coverage to be complete")
+	}
+	var found domain.Evidence
+	for _, e := range b2.Evidence {
+		if e.Observation.Ref.Kind == "K8sRequiredLabels" {
+			found = e
+		}
+	}
+	if found.ID == "" {
+		t.Fatal("expected the real Constraint object itself to be collected as Evidence")
+	}
+	if len(found.Observation.GatekeeperViolations) != 5 {
+		t.Fatalf("expected 5 real gatekeeper violations on the collected Constraint, got %d", len(found.Observation.GatekeeperViolations))
+	}
+	raw, err := json.Marshal(found)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "you must provide labels") {
+		t.Fatalf("free-form violation message must never survive collection, got: %s", raw)
+	}
+}
+
+// TestGatekeeperConstraintsWithNoRegisteredKindsIsCompleteNotUnavailable
+// confirms a cluster with Gatekeeper's CRDs installed but zero
+// ConstraintTemplates deployed yet does not spuriously fail a
+// --require-complete scan: gatekeeperConstraintGVRs deliberately reports
+// "complete"/"no-constraint-kinds-registered" for this case, not
+// "unavailable" (which Complete would treat as missing coverage).
+func TestGatekeeperConstraintsWithNoRegisteredKindsIsCompleteNotUnavailable(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/apis/constraints.gatekeeper.sh/v1beta1" {
+			fmt.Fprint(w, `{"kind":"APIResourceList","apiVersion":"v1","groupVersion":"constraints.gatekeeper.sh/v1beta1","resources":[]}`)
+			return
+		}
+		fmt.Fprint(w, `{"kind":"APIResourceList","apiVersion":"v1","groupVersion":"irrelevant","resources":[],"items":[]}`)
+	}))
+	defer server.Close()
+	cfg := &rest.Config{Host: server.URL, Timeout: 5 * time.Second}
+	client, err := dynamic.NewForConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := Collect(context.Background(), client, cfg, "test", Options{Namespace: "demo", PageSize: 50, MaxObjects: 200, GatekeeperConstraints: true})
+	var sawGroupCoverage bool
+	for _, c := range b.Coverage {
+		if strings.Contains(c.Resource, "constraints.gatekeeper.sh") {
+			sawGroupCoverage = true
+			if c.Status != "complete" || c.Reason != "no-constraint-kinds-registered" {
+				t.Fatalf("expected complete/no-constraint-kinds-registered, got %+v", c)
+			}
+		}
+	}
+	if !sawGroupCoverage {
+		t.Fatal("expected a coverage entry reporting the zero-Kinds-registered case")
 	}
 }

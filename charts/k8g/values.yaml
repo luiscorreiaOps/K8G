@@ -205,6 +205,20 @@ vpa:
   # RBAC and the scan's own --include-vpa flag are gated together here
   # rather than collected unconditionally.
   enabled: false
+gatekeeperConstraints:
+  # Opt-in gatekeeper.violation finding correlation, read directly off
+  # OPA Gatekeeper's own constraints.gatekeeper.sh/v1beta1 Constraint
+  # custom resources' status.violations[] (no third-party PolicyReport
+  # bridge required). Unlike every other entry above, Gatekeeper
+  # Constraint Kind names are DYNAMIC -- one distinct Kind per
+  # installed ConstraintTemplate -- so the RBAC grant below is a
+  # wildcard resource grant under this one fixed group, rather than
+  # one named resource the way certManager/policyReports/trivyReports/
+  # gatewayAPI/vpa each get. Same reasoning otherwise: Gatekeeper may
+  # not be installed at all, so both RBAC and the scan's own
+  # --include-gatekeeper-constraints flag are gated together here
+  # rather than collected unconditionally.
+  enabled: false
 guardianWebhook:
   # Opt-in ENFORCEMENT-layer admission webhook (Runtime Guardian).
   # Previously this chart had no Helm-native path for it at

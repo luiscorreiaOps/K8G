@@ -85,6 +85,30 @@ func TestEmpty(t *testing.T) {
 	}
 }
 
+// TestTrivyAndGatekeeperFindingsOnSameResourceCorrelateIntoOneIncident
+// confirms Group needs zero Gatekeeper-specific logic to correlate a
+// gatekeeper.violation finding against an image.vulnerable finding: both
+// are just ordinary Findings whose own Resource is the same Pod, so the
+// generic owner-resolution grouping already merges them into one Incident.
+func TestTrivyAndGatekeeperFindingsOnSameResourceCorrelateIntoOneIncident(t *testing.T) {
+	r := fixture()
+	pod := r.Topology.Nodes[1].Resource
+	r.Findings = []domain.Finding{
+		{ID: "trivy-f", Resource: pod, Analyzer: "image.vulnerable", Severity: "critical", EvidenceRefs: []string{"trivy-e"}},
+		{ID: "gatekeeper-f", Resource: pod, Analyzer: "gatekeeper.violation", Severity: "warning", EvidenceRefs: []string{"gatekeeper-e"}},
+	}
+	got := Group(r)
+	if len(got) != 1 {
+		t.Fatalf("expected 1 incident correlating both findings on the shared Pod, got %d: %+v", len(got), got)
+	}
+	if len(got[0].FindingRefs) != 2 {
+		t.Fatalf("expected both findings in the one incident, got %+v", got[0].FindingRefs)
+	}
+	if got[0].Severity != "critical" {
+		t.Fatalf("expected the incident's severity to be the max of its findings, got %q", got[0].Severity)
+	}
+}
+
 func TestEventCorrelationAndTimeline(t *testing.T) {
 	r := fixture()
 	pod := r.Topology.Nodes[1].Resource

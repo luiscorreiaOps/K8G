@@ -766,6 +766,38 @@ func Analyze(b domain.Bundle) domain.Report {
 				add("event.warning", "warning", "Observed "+o.EventReason+" event; category: "+o.EventCategory+". Historical evidence may no longer describe current health.", "Correlate event time and target UID with current workload status.", e)
 			}
 		}
+		// Gatekeeper's own Constraint Kind names are dynamic (one per
+		// installed ConstraintTemplate), so this cannot be a case in the
+		// switch above (which matches a single, statically-known
+		// r.Kind) -- o.GatekeeperViolations is instead populated for
+		// ANY Kind under the constraints.gatekeeper.sh group (see
+		// Normalize's own group-matched case), and checked directly
+		// here. Same "each entry is about a DIFFERENT resource than
+		// this Observation's own Ref" pattern as PolicyReport above:
+		// Resource/EvidenceRefs/correlation queries are all scoped to
+		// the violation's own target, never to the Constraint object.
+		// enforcementAction is surfaced in the Explanation so a reader
+		// can tell a "dryrun"/"warn" constraint (not yet blocking
+		// anything) apart from "deny"; a violation's own free-form
+		// "message" was never collected in the first place (see
+		// GatekeeperViolation's own doc comment).
+		for _, gv := range o.GatekeeperViolations {
+			explanation := fmt.Sprintf("Gatekeeper constraint %q (%s) reports a violation against this resource.", gv.ConstraintName, gv.ConstraintKind)
+			severity := "warning"
+			switch gv.EnforcementAction {
+			case "deny":
+				severity = "critical"
+			case "", "dryrun", "warn":
+				explanation += fmt.Sprintf(" Enforcement action: %q (not actively blocking admission).", gv.EnforcementAction)
+			}
+			id := domain.Hash([]string{"gatekeeper.violation", gv.Resource.Key(), explanation})
+			r.Findings = append(r.Findings, domain.Finding{
+				ID: id, Analyzer: "gatekeeper.violation", AnalyzerVersion: "1", Severity: severity,
+				Resource: gv.Resource, EvidenceRefs: []string{e.ID}, Confidence: "high",
+				Explanation: explanation, NextSteps: []string{"Review the constraint's own rego/parameters and this resource's current manifest before remediating; a Gatekeeper violation is not independently causal proof of an incident."},
+				Completeness: r.Status, CorrelationQueries: correlationQueriesFor(gv.Resource),
+			})
+		}
 	}
 	correlateReplicasNotCreatedWithQuota(r.Findings)
 	// Severity first, then ID as the stable tie-break within the same

@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"sort"
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
@@ -139,6 +141,21 @@ var VerticalPodAutoscalersGVR = schema.GroupVersionResource{Group: "autoscaling.
 var KustomizationsGVR = schema.GroupVersionResource{Group: "kustomize.toolkit.fluxcd.io", Version: "v1", Resource: "kustomizations"}
 var HelmReleasesGVR = schema.GroupVersionResource{Group: "helm.toolkit.fluxcd.io", Version: "v2", Resource: "helmreleases"}
 
+// GatekeeperConstraintsGroupVersion is OPA Gatekeeper's own Constraint
+// group-version -- unlike every other GVR declared in this file,
+// Gatekeeper registers one distinct, dynamically-named Kind per
+// INSTALLED ConstraintTemplate (e.g. "k8srequiredlabels"), all under
+// this one fixed group/version, so there is no single resource name to
+// hardcode here the way CertManagerCertificates/PolicyReportsGVR/etc.
+// each have one. See Collect's own discovery-then-list block (gated by
+// Options.GatekeeperConstraints) for how every registered Kind under
+// this group-version is enumerated via ServerResourcesForGroupVersion
+// and then listed exactly like any other cluster-scoped resource
+// (Gatekeeper's own Constraint CRs are cluster-scoped, confirmed live
+// against a real Gatekeeper v3.17 install -- unlike PolicyReport/
+// VulnerabilityReport above, both namespaced).
+var GatekeeperConstraintsGroupVersion = schema.GroupVersion{Group: "constraints.gatekeeper.sh", Version: "v1beta1"}
+
 // ClusterScopedResources are collected once per Collect call regardless of
 // --namespace/--all-namespaces (none of these belong to any one namespace,
 // so "scanning namespace demo" scoping them out would make no sense --
@@ -227,106 +244,9 @@ func Collect(ctx context.Context, client dynamic.Interface, cfg *rest.Config, cl
 		namespacedResources = append(append([]schema.GroupVersionResource{}, namespacedResources...), KustomizationsGVR, HelmReleasesGVR)
 	}
 	for _, gvr := range namespacedResources {
-		c := domain.Coverage{Resource: gvr.String(), Namespace: scope, Status: "complete"}
-		gv := gvr.GroupVersion().String()
-		if discover != nil {
-			if _, ok := available[gv]; !ok && failed[gv] == "" {
-				list, err := discover.ServerResourcesForGroupVersion(gv)
-				if err != nil {
-					failed[gv] = ErrorReason(err)
-				} else {
-					available[gv] = map[string]bool{}
-					// Namespaced-vs-cluster-scoped is enforced by HOW each
-					// resource is actually listed below (Namespace(ns).List
-					// vs. plain List), not by filtering discovery here --
-					// this map only ever answers "does resource X exist and
-					// support list," a fact independent of its scope, and
-					// Resources/ClusterScopedResources share it by group-
-					// version (e.g. both pods and nodes are core/v1).
-					for _, r := range list.APIResources {
-						for _, v := range r.Verbs {
-							if v == "list" {
-								available[gv][r.Name] = true
-							}
-						}
-					}
-				}
-			}
-			if failed[gv] != "" {
-				c.Status = "partial"
-				c.Reason = "discovery-" + failed[gv]
-			} else if !available[gv][gvr.Resource] {
-				c.Status = "unavailable"
-				c.Reason = "not-discovered"
-				b.Coverage = append(b.Coverage, c)
-				continue
-			}
-		}
-		continuation := ""
-		seenTokens := map[string]bool{}
-		seenObjects := map[string]bool{}
-		for {
-			if ctx.Err() != nil || total >= o.MaxObjects || bytesUsed >= evidence.MaxBundleBytes/2 {
-				c.Status = "partial"
-				c.Reason = "collection-budget-exhausted"
-				break
-			}
-			page, err := client.Resource(gvr).Namespace(ns).List(ctx, metav1.ListOptions{Limit: o.PageSize, Continue: continuation})
-			if err != nil {
-				c.Status = "partial"
-				c.Reason = ErrorReason(err)
-				break
-			}
-			c.Pages++
-			for _, u := range page.Items {
-				if total >= o.MaxObjects {
-					c.Status = "partial"
-					c.Reason = "object-budget-exhausted"
-					c.ContinuationRemaining = true
-					break
-				}
-				if (!o.AllNamespaces && u.GetNamespace() != ns) || u.GetNamespace() == "" {
-					c.Status = "partial"
-					c.Reason = "cross-scope-object-rejected"
-					continue
-				}
-				ev := evidence.New(Normalize(u, cluster), time.Now().UTC())
-				raw, _ := json.Marshal(ev)
-				if bytesUsed+len(raw) > evidence.MaxBundleBytes/2 {
-					c.Status = "partial"
-					c.Reason = "evidence-byte-budget-exhausted"
-					bytesUsed = evidence.MaxBundleBytes / 2
-					c.ContinuationRemaining = true
-					break
-				}
-				key := ev.Observation.Ref.Key()
-				if seenObjects[key] {
-					continue
-				}
-				seenObjects[key] = true
-				b.Evidence = append(b.Evidence, ev)
-				total++
-				c.Objects++
-				bytesUsed += len(raw)
-			}
-			continuation = page.GetContinue()
-			c.ContinuationRemaining = c.ContinuationRemaining || continuation != ""
-			if c.Reason == "object-budget-exhausted" || c.Reason == "evidence-byte-budget-exhausted" {
-				break
-			}
-			if continuation == "" {
-				break
-			}
-			if seenTokens[continuation] {
-				c.Status = "partial"
-				c.Reason = "repeated-pagination-token"
-				break
-			}
-			seenTokens[continuation] = true
-		}
-		if c.Status == "complete" {
-			c.ContinuationRemaining = false
-		}
+		c, evs := collectResource(ctx, client, discover, available, failed, gvr, true, ns, o, cluster, &total, &bytesUsed)
+		c.Namespace = scope
+		b.Evidence = append(b.Evidence, evs...)
 		b.Coverage = append(b.Coverage, c)
 	}
 	clusterScopedResources := ClusterScopedResources
@@ -334,97 +254,208 @@ func Collect(ctx context.Context, client dynamic.Interface, cfg *rest.Config, cl
 		clusterScopedResources = append(append([]schema.GroupVersionResource{}, clusterScopedResources...), GatewayClassesGVR)
 	}
 	for _, gvr := range clusterScopedResources {
-		c := domain.Coverage{Resource: gvr.String(), Namespace: scope, Status: "complete"}
-		gv := gvr.GroupVersion().String()
-		if discover != nil {
-			if _, ok := available[gv]; !ok && failed[gv] == "" {
-				list, err := discover.ServerResourcesForGroupVersion(gv)
-				if err != nil {
-					failed[gv] = ErrorReason(err)
-				} else {
-					available[gv] = map[string]bool{}
-					for _, r := range list.APIResources {
-						for _, v := range r.Verbs {
-							if v == "list" {
-								available[gv][r.Name] = true
-							}
+		c, evs := collectResource(ctx, client, discover, available, failed, gvr, false, ns, o, cluster, &total, &bytesUsed)
+		c.Namespace = scope
+		b.Evidence = append(b.Evidence, evs...)
+		b.Coverage = append(b.Coverage, c)
+	}
+	if o.GatekeeperConstraints {
+		gvrs, groupCoverage := gatekeeperConstraintGVRs(discover, available, failed)
+		if groupCoverage != nil {
+			groupCoverage.Namespace = scope
+			b.Coverage = append(b.Coverage, *groupCoverage)
+		}
+		for _, gvr := range gvrs {
+			c, evs := collectResource(ctx, client, discover, available, failed, gvr, false, ns, o, cluster, &total, &bytesUsed)
+			c.Namespace = scope
+			b.Evidence = append(b.Evidence, evs...)
+			b.Coverage = append(b.Coverage, c)
+		}
+	}
+	return b
+}
+
+// collectResource lists one GVR to completion -- paginating until the
+// shared ctx deadline or o.MaxObjects/evidence.MaxBundleBytes budget
+// (tracked via total/bytesUsed, shared across every call in one Collect)
+// stops it -- including the discovery availability check every GVR in
+// this file already needs. Shared by the namespaced-resources loop,
+// cluster-scoped-resources loop, and the dynamically-discovered
+// Gatekeeper constraint loop in Collect above; namespaced selects
+// Namespace(ns).List and the cross-scope-object-rejected check, false
+// selects a plain List (cluster-scoped, same as Gatekeeper's own
+// cluster-scoped Constraint CRs).
+func collectResource(ctx context.Context, client dynamic.Interface, discover *discovery.DiscoveryClient, available map[string]map[string]bool, failed map[string]string, gvr schema.GroupVersionResource, namespaced bool, ns string, o Options, cluster string, total, bytesUsed *int) (domain.Coverage, []domain.Evidence) {
+	c := domain.Coverage{Resource: gvr.String(), Status: "complete"}
+	gv := gvr.GroupVersion().String()
+	if discover != nil {
+		if _, ok := available[gv]; !ok && failed[gv] == "" {
+			list, err := discover.ServerResourcesForGroupVersion(gv)
+			if err != nil {
+				failed[gv] = ErrorReason(err)
+			} else {
+				available[gv] = map[string]bool{}
+				// Namespaced-vs-cluster-scoped is enforced by HOW each
+				// resource is actually listed below (Namespace(ns).List
+				// vs. plain List), not by filtering discovery here --
+				// this map only ever answers "does resource X exist and
+				// support list," a fact independent of its scope, and
+				// every caller of this function shares it by group-
+				// version (e.g. both pods and nodes are core/v1).
+				for _, r := range list.APIResources {
+					for _, v := range r.Verbs {
+						if v == "list" {
+							available[gv][r.Name] = true
 						}
 					}
 				}
 			}
-			if failed[gv] != "" {
+		}
+		if failed[gv] != "" {
+			c.Status = "partial"
+			c.Reason = "discovery-" + failed[gv]
+		} else if !available[gv][gvr.Resource] {
+			c.Status = "unavailable"
+			c.Reason = "not-discovered"
+			return c, nil
+		}
+	}
+	var evs []domain.Evidence
+	continuation := ""
+	seenTokens := map[string]bool{}
+	seenObjects := map[string]bool{}
+	for {
+		if ctx.Err() != nil || *total >= o.MaxObjects || *bytesUsed >= evidence.MaxBundleBytes/2 {
+			c.Status = "partial"
+			c.Reason = "collection-budget-exhausted"
+			break
+		}
+		var page *unstructured.UnstructuredList
+		var err error
+		if namespaced {
+			page, err = client.Resource(gvr).Namespace(ns).List(ctx, metav1.ListOptions{Limit: o.PageSize, Continue: continuation})
+		} else {
+			page, err = client.Resource(gvr).List(ctx, metav1.ListOptions{Limit: o.PageSize, Continue: continuation})
+		}
+		if err != nil {
+			c.Status = "partial"
+			c.Reason = ErrorReason(err)
+			break
+		}
+		c.Pages++
+		for _, u := range page.Items {
+			if *total >= o.MaxObjects {
 				c.Status = "partial"
-				c.Reason = "discovery-" + failed[gv]
-			} else if !available[gv][gvr.Resource] {
-				c.Status = "unavailable"
-				c.Reason = "not-discovered"
-				b.Coverage = append(b.Coverage, c)
+				c.Reason = "object-budget-exhausted"
+				c.ContinuationRemaining = true
+				break
+			}
+			if namespaced && ((!o.AllNamespaces && u.GetNamespace() != ns) || u.GetNamespace() == "") {
+				c.Status = "partial"
+				c.Reason = "cross-scope-object-rejected"
 				continue
 			}
-		}
-		continuation := ""
-		seenTokens := map[string]bool{}
-		seenObjects := map[string]bool{}
-		for {
-			if ctx.Err() != nil || total >= o.MaxObjects || bytesUsed >= evidence.MaxBundleBytes/2 {
+			ev := evidence.New(Normalize(u, cluster), time.Now().UTC())
+			raw, _ := json.Marshal(ev)
+			if *bytesUsed+len(raw) > evidence.MaxBundleBytes/2 {
 				c.Status = "partial"
-				c.Reason = "collection-budget-exhausted"
+				c.Reason = "evidence-byte-budget-exhausted"
+				*bytesUsed = evidence.MaxBundleBytes / 2
+				c.ContinuationRemaining = true
 				break
 			}
-			page, err := client.Resource(gvr).List(ctx, metav1.ListOptions{Limit: o.PageSize, Continue: continuation})
-			if err != nil {
-				c.Status = "partial"
-				c.Reason = ErrorReason(err)
-				break
+			key := ev.Observation.Ref.Key()
+			if seenObjects[key] {
+				continue
 			}
-			c.Pages++
-			for _, u := range page.Items {
-				if total >= o.MaxObjects {
-					c.Status = "partial"
-					c.Reason = "object-budget-exhausted"
-					c.ContinuationRemaining = true
-					break
-				}
-				ev := evidence.New(Normalize(u, cluster), time.Now().UTC())
-				raw, _ := json.Marshal(ev)
-				if bytesUsed+len(raw) > evidence.MaxBundleBytes/2 {
-					c.Status = "partial"
-					c.Reason = "evidence-byte-budget-exhausted"
-					bytesUsed = evidence.MaxBundleBytes / 2
-					c.ContinuationRemaining = true
-					break
-				}
-				key := ev.Observation.Ref.Key()
-				if seenObjects[key] {
-					continue
-				}
-				seenObjects[key] = true
-				b.Evidence = append(b.Evidence, ev)
-				total++
-				c.Objects++
-				bytesUsed += len(raw)
-			}
-			continuation = page.GetContinue()
-			c.ContinuationRemaining = c.ContinuationRemaining || continuation != ""
-			if c.Reason == "object-budget-exhausted" || c.Reason == "evidence-byte-budget-exhausted" {
-				break
-			}
-			if continuation == "" {
-				break
-			}
-			if seenTokens[continuation] {
-				c.Status = "partial"
-				c.Reason = "repeated-pagination-token"
-				break
-			}
-			seenTokens[continuation] = true
+			seenObjects[key] = true
+			evs = append(evs, ev)
+			*total++
+			c.Objects++
+			*bytesUsed += len(raw)
 		}
-		if c.Status == "complete" {
-			c.ContinuationRemaining = false
+		continuation = page.GetContinue()
+		c.ContinuationRemaining = c.ContinuationRemaining || continuation != ""
+		if c.Reason == "object-budget-exhausted" || c.Reason == "evidence-byte-budget-exhausted" {
+			break
 		}
-		b.Coverage = append(b.Coverage, c)
+		if continuation == "" {
+			break
+		}
+		if seenTokens[continuation] {
+			c.Status = "partial"
+			c.Reason = "repeated-pagination-token"
+			break
+		}
+		seenTokens[continuation] = true
 	}
-	return b
+	if c.Status == "complete" {
+		c.ContinuationRemaining = false
+	}
+	return c, evs
+}
+
+// gatekeeperConstraintGVRs enumerates every Kind currently registered
+// under GatekeeperConstraintsGroupVersion (one per installed
+// ConstraintTemplate) via the same ServerResourcesForGroupVersion
+// primitive collectResource itself uses, caching the result in the
+// same available/failed maps so collectResource's own subsequent
+// per-GVR discovery check is a cache hit, not a second call. Only
+// resources advertising the "list" verb are returned, which already
+// excludes Gatekeeper's own "<kind>/status" subresource entries (no
+// "list" verb) with no separate "/" filtering needed. Sorted so the
+// resulting Coverage entries are stable across runs (discovery's own
+// APIResources order is not guaranteed).
+//
+// The returned Coverage is non-nil only when there is nothing for the
+// caller to list and run collectResource over: a nil discover client
+// (in-process tests only; production always supplies one, see
+// Collect's own doc comment -- reported "unavailable" since Gatekeeper
+// Kind names genuinely cannot be known at all without it), a failed
+// discovery call (Gatekeeper's own CRDs not installed -- reported
+// "partial," the same discovery-failure shape every other opt-in
+// integration in this file already reports), or a successful call that
+// found zero registered Kinds (Gatekeeper installed with no
+// ConstraintTemplate yet -- reported "complete" with zero objects,
+// deliberately NOT "unavailable": nothing is actually broken here, so
+// a --require-complete scan must not fail over it).
+func gatekeeperConstraintGVRs(discover *discovery.DiscoveryClient, available map[string]map[string]bool, failed map[string]string) ([]schema.GroupVersionResource, *domain.Coverage) {
+	groupResource := GatekeeperConstraintsGroupVersion.WithResource("*").String()
+	if discover == nil {
+		return nil, &domain.Coverage{Resource: groupResource, Status: "unavailable", Reason: "discovery-unavailable"}
+	}
+	gv := GatekeeperConstraintsGroupVersion.String()
+	if _, ok := available[gv]; !ok && failed[gv] == "" {
+		list, err := discover.ServerResourcesForGroupVersion(gv)
+		if err != nil {
+			failed[gv] = ErrorReason(err)
+		} else {
+			available[gv] = map[string]bool{}
+			for _, r := range list.APIResources {
+				for _, v := range r.Verbs {
+					if v == "list" {
+						available[gv][r.Name] = true
+					}
+				}
+			}
+		}
+	}
+	if failed[gv] != "" {
+		return nil, &domain.Coverage{Resource: groupResource, Status: "partial", Reason: "discovery-" + failed[gv]}
+	}
+	var names []string
+	for resource := range available[gv] {
+		names = append(names, resource)
+	}
+	if len(names) == 0 {
+		return nil, &domain.Coverage{Resource: groupResource, Status: "complete", Reason: "no-constraint-kinds-registered"}
+	}
+	sort.Strings(names)
+	var gvrs []schema.GroupVersionResource
+	for _, resource := range names {
+		gvrs = append(gvrs, GatekeeperConstraintsGroupVersion.WithResource(resource))
+	}
+	return gvrs, nil
 }
 func Complete(b domain.Bundle, resource string) bool {
 	for _, c := range b.Coverage {
@@ -456,6 +487,14 @@ func Complete(b domain.Bundle, resource string) bool {
 			if r.Resource == resource && c.Resource == r.String() {
 				return c.Status == "complete"
 			}
+		}
+		// Gatekeeper constraint Kinds have no fixed resource name to
+		// range over above (see GatekeeperConstraintsGroupVersion's own
+		// doc comment) -- resource is matched against the dynamic GVR
+		// a caller would have built itself (same group/version, whatever
+		// Kind name they are asking about).
+		if c.Resource == GatekeeperConstraintsGroupVersion.WithResource(resource).String() {
+			return c.Status == "complete"
 		}
 	}
 	return false

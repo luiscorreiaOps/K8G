@@ -1,6 +1,8 @@
 package kubernetes
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
@@ -543,6 +545,82 @@ func TestNormalizePolicyReportFallsBackToReportScope(t *testing.T) {
 	}
 	if pr.Resource.Kind != "Pod" || pr.Resource.Name != "checkout-5f474c8f75-tqhlp" || pr.Resource.Namespace != "demo" {
 		t.Fatalf("expected the result's target to come from the report-level scope, got %+v", pr.Resource)
+	}
+}
+
+// TestNormalizeGatekeeperConstraintFansOutViolationsToTheirOwnTargets mirrors
+// the real shape a live OPA Gatekeeper v3.17.1 audit controller actually
+// emits (confirmed against kind-k8g-lab: a real K8sRequiredLabels Constraint
+// with enforcementAction "dryrun" matching Pods in namespace "demo", after a
+// real audit run against 5 real unlabeled pods). Constraint Kind names are
+// dynamic (one per installed ConstraintTemplate), so this is matched by
+// Normalize's own constraints.gatekeeper.sh GROUP case, not a Kind switch.
+func TestNormalizeGatekeeperConstraintFansOutViolationsToTheirOwnTargets(t *testing.T) {
+	constraint := unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "constraints.gatekeeper.sh/v1beta1", "kind": "K8sRequiredLabels",
+		"metadata": map[string]any{"name": "require-team-label"},
+		"spec": map[string]any{
+			"enforcementAction": "dryrun",
+			"match":             map[string]any{"kinds": []any{map[string]any{"apiGroups": []any{""}, "kinds": []any{"Pod"}}}, "namespaces": []any{"demo"}},
+			"parameters":        map[string]any{"labels": []any{"team"}},
+		},
+		"status": map[string]any{
+			"totalViolations": int64(5),
+			"violations": []any{
+				map[string]any{"enforcementAction": "dryrun", "group": "", "kind": "Pod", "message": "you must provide labels: {\"team\"}", "name": "pending", "namespace": "demo", "version": "v1"},
+				map[string]any{"enforcementAction": "dryrun", "group": "", "kind": "Pod", "message": "you must provide labels: {\"team\"}", "name": "oom-test", "namespace": "demo", "version": "v1"},
+				map[string]any{"enforcementAction": "dryrun", "group": "", "kind": "Pod", "message": "you must provide labels: {\"team\"}", "name": "image-pull", "namespace": "demo", "version": "v1"},
+				map[string]any{"enforcementAction": "dryrun", "group": "", "kind": "Pod", "message": "you must provide labels: {\"team\"}", "name": "gk-violator", "namespace": "demo", "version": "v1"},
+				map[string]any{"enforcementAction": "dryrun", "group": "", "kind": "Pod", "message": "you must provide labels: {\"team\"}", "name": "checkout-6bfd994b7d-fmhdc", "namespace": "demo", "version": "v1"},
+			},
+		},
+	}}
+	o := Normalize(constraint, "cluster-hash")
+	if len(o.GatekeeperViolations) != 5 {
+		t.Fatalf("expected 5 gatekeeper violations, got %d: %+v", len(o.GatekeeperViolations), o.GatekeeperViolations)
+	}
+	first := o.GatekeeperViolations[0]
+	if first.ConstraintKind != "K8sRequiredLabels" || first.ConstraintName != "require-team-label" || first.EnforcementAction != "dryrun" {
+		t.Fatalf("unexpected first violation's constraint identity: %+v", first)
+	}
+	if first.Resource.Kind != "Pod" || first.Resource.Name != "pending" || first.Resource.Namespace != "demo" || first.Resource.APIVersion != "v1" || first.Resource.Cluster != "cluster-hash" {
+		t.Fatalf("unexpected first violation's target resource: %+v", first.Resource)
+	}
+	last := o.GatekeeperViolations[4]
+	if last.Resource.Name != "checkout-6bfd994b7d-fmhdc" {
+		t.Fatalf("unexpected last violation's target resource: %+v", last.Resource)
+	}
+	raw, err := json.Marshal(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "you must provide labels") {
+		t.Fatalf("free-form violation message must never be collected, got: %s", raw)
+	}
+}
+
+// TestNormalizeGatekeeperConstraintViolationWithNonCoreGroupKeepsGroupPrefix
+// confirms a violation against a non-core resource (e.g. "apps/v1"
+// Deployment) correctly combines group+version, unlike the real captured
+// core-API-group ("") Pod violations above which must NOT get a leading
+// slash.
+func TestNormalizeGatekeeperConstraintViolationWithNonCoreGroupKeepsGroupPrefix(t *testing.T) {
+	constraint := unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "constraints.gatekeeper.sh/v1beta1", "kind": "K8sRequiredLabels",
+		"metadata": map[string]any{"name": "require-team-label"},
+		"status": map[string]any{
+			"violations": []any{
+				map[string]any{"enforcementAction": "deny", "group": "apps", "kind": "Deployment", "name": "checkout", "namespace": "demo", "version": "v1"},
+			},
+		},
+	}}
+	o := Normalize(constraint, "cluster-hash")
+	if len(o.GatekeeperViolations) != 1 {
+		t.Fatalf("expected 1 violation, got %d", len(o.GatekeeperViolations))
+	}
+	v := o.GatekeeperViolations[0]
+	if v.Resource.APIVersion != "apps/v1" || v.EnforcementAction != "deny" {
+		t.Fatalf("expected apps/v1 and deny enforcement, got %+v", v)
 	}
 }
 
