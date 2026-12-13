@@ -91,6 +91,20 @@ jobs:
           KIND: ${{ github.workspace }}/kind
           HELM: ${{ github.workspace }}/linux-amd64/helm
         run: python3 scripts/guardian-webhook-ha-e2e.py
+      - name: Real Helm operator leader election and failover
+        env:
+          KUBECONFIG: ${{ github.workspace }}/.cache/lab/kubeconfig
+          KIND: ${{ github.workspace }}/kind
+          HELM: ${{ github.workspace }}/linux-amd64/helm
+        run: python3 scripts/operator-e2e.py
+      - name: Real MCP HTTP transport
+        env:
+          KUBECONFIG: ${{ github.workspace }}/.cache/lab/kubeconfig
+        run: python3 scripts/mcp-e2e.py
+      - name: Real OIDC bearer-token verification
+        env:
+          KUBECONFIG: ${{ github.workspace }}/.cache/lab/kubeconfig
+        run: python3 scripts/oidc-e2e.py
       - name: Validate live report, comparison and watch contracts
         run: |
           python3 -m pip install -r scripts/requirements-validation.txt
