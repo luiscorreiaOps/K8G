@@ -233,6 +233,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 	root.AddCommand(metricsCommands(out, errOut, &cfg, collect, connectForAuth)...)
 	root.AddCommand(alertmanagerWebhookCommands(out, errOut, &cfg, collect, connectForAuth)...)
 	root.AddCommand(genericWebhookCommands(out, errOut, &cfg, collect)...)
+	root.AddCommand(sentryWebhookCommands(out, errOut, &cfg, collect)...)
 	root.AddCommand(a2aCommands(out, errOut, &cfg, collect, connectForAuth)...)
 	root.AddCommand(guardianWebhookCommand(out, errOut))
 	root.AddCommand(integrationsCommand(out, errOut))

@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Real end-to-end validation of the two inbound webhook adapters
-(internal/alertwebhook, internal/genericwebhook) against kind-k8g-lab.
+"""Real end-to-end validation of the three inbound webhook adapters
+(internal/alertwebhook, internal/genericwebhook, internal/sentrywebhook)
+against kind-k8g-lab.
 
-Both have unit tests of their own internal logic, but neither has ever been
-driven through the real ./bin/k8g CLI binary, with a real HMAC-signed (or
-token-authenticated) HTTP request, against a real cluster and a real SQLite
-incidents database -- the same "run the real binary directly, no Helm mode
-exists for this" pattern already used by remediation-e2e.py, mcp-e2e.py and
-oidc-e2e.py.
+All three have unit tests of their own internal logic, but none have ever
+been driven through the real ./bin/k8g CLI binary, with a real HMAC-signed
+(or token-authenticated) HTTP request, against a real cluster and a real
+SQLite incidents database -- the same "run the real binary directly, no
+Helm mode exists for this" pattern already used by remediation-e2e.py,
+mcp-e2e.py and oidc-e2e.py.
 
 alertmanager-webhook-serve: a firing alert for a real resource re-triggers
 the real collect-analyze-persist pipeline, persisting into --incidents-db;
@@ -19,6 +20,20 @@ way internal/genericwebhook itself verifies it, with Python's stdlib hmac --
 no mocked crypto) is accepted and persisted; an invalid signature, a stale
 timestamp, a replayed (timestamp, signature) pair, and exceeding the
 configured rate limit are all rejected exactly as that package promises.
+
+sentry-webhook-serve: a real HMAC-SHA256 signed request matching Sentry's
+own documented Internal Integration "issue" webhook contract (Python's
+stdlib hmac over the raw body, "Sentry-Hook-Signature" and
+"Sentry-Hook-Resource: issue" headers -- no mocked crypto, no fake sender)
+is accepted and persisted; an invalid signature, a wrong/missing resource
+header, an action this adapter does not treat as evidence (e.g. "ignored"),
+and a different-namespace issue are all rejected or filtered exactly as
+that package promises. This does NOT stand up a live Sentry instance (self-
+hosted or SaaS) to send the real request -- this machine does not currently
+have the free RAM self-hosted Sentry's own documented stack requires. What
+IS real here: the compiled k8g binary, its HTTP server, its HMAC
+verification against Sentry's real documented signing scheme, the real
+kind-k8g-lab cluster collection, and real SQLite persistence.
 """
 import hashlib
 import hmac
@@ -263,3 +278,95 @@ finally:
         gw_proc.kill()
     gw_secret_path.unlink(missing_ok=True)
     gw_db_path.unlink(missing_ok=True)
+
+# --- sentry-webhook-serve -------------------------------------------------
+sw_secret_path = cache_dir / "k8g-sentry-webhook-secret-e2e.json"
+sw_db_path = cache_dir / "k8g-sentry-webhook-incidents-e2e.db"
+sw_secret_path.unlink(missing_ok=True)
+sw_db_path.unlink(missing_ok=True)
+sw_secret_plain = "e2e-real-sentry-client-secret-at-least-32-bytes-long"
+import_proc = subprocess.run(
+    ["./bin/k8g", "sentry-webhook-import-secret", "--file", str(sw_secret_path)],
+    input=sw_secret_plain, text=True, capture_output=True,
+)
+assert import_proc.returncode == 0, f"{import_proc.stdout}\n{import_proc.stderr}"
+sw_secret = sw_secret_plain.encode()
+
+sw_proc = subprocess.Popen(
+    [
+        "./bin/k8g", "--context", context, "-n", namespace,
+        "sentry-webhook-serve",
+        "--secret-file", str(sw_secret_path),
+        "--incidents-db", str(sw_db_path),
+        "--listen", "127.0.0.1:0",
+    ],
+    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+)
+try:
+    addr = None
+    deadline = time.time() + 15
+    while time.time() < deadline:
+        line = sw_proc.stdout.readline()
+        if "Authenticated Sentry webhook receiver listening on" in line:
+            addr = line.strip().rsplit(" ", 1)[-1]
+            break
+    assert addr, "sentry-webhook-serve never became ready"
+
+    def sw_sign(body: bytes) -> str:
+        return hmac.new(sw_secret, body, hashlib.sha256).hexdigest()
+
+    def sw_post(body: bytes, resource="issue", signature=None, path="/sentry-webhook"):
+        headers = {"Content-Type": "application/json"}
+        if resource is not None:
+            headers["Sentry-Hook-Resource"] = resource
+        headers["Sentry-Hook-Signature"] = signature if signature is not None else sw_sign(body)
+        return post(addr, path, body, headers)
+
+    status, _ = sw_post(b"{}", path="/does-not-exist")
+    assert status == 404, status
+
+    status, _ = sw_post(b"{}", resource="error")
+    assert status == 400, "a non-issue resource must be rejected"
+
+    other_ns_payload = json.dumps({"action": "created", "data": {"issue": {"id": "e2e-other-ns", "tags": [["namespace", "kube-system"]]}}}).encode()
+    status, body = sw_post(other_ns_payload)
+    assert status == 202 and json.loads(body)["accepted"] == 0, (status, body)
+
+    ignored_payload = json.dumps({"action": "ignored", "data": {"issue": {"id": "e2e-ignored", "tags": [["namespace", namespace]]}}}).encode()
+    status, body = sw_post(ignored_payload)
+    assert status == 202 and json.loads(body)["accepted"] == 0, (status, body)
+
+    real_payload = json.dumps({"action": "created", "data": {"issue": {"id": "e2e-real-issue", "tags": [["namespace", namespace]]}}}).encode()
+    status, _ = sw_post(real_payload, signature="0" * 64)
+    assert status == 401, "an invalid signature must be rejected"
+
+    status, body = sw_post(real_payload)
+    assert status == 202 and json.loads(body)["accepted"] == 1, (status, body)
+
+    def sw_incidents():
+        raw = ok(["./bin/k8g", "incidents", "list", "--db", str(sw_db_path), "-o", "json"])
+        return json.loads(raw) or None
+
+    records = wait_for(sw_incidents, timeout=60)
+    assert any(r["resourceName"].startswith("checkout") for r in records), (
+        "expected the real checkout crash-loop fixture to be persisted", records
+    )
+
+    print(
+        "PASS: the real ./bin/k8g sentry-webhook-serve process on "
+        "kind-k8g-lab rejected a non-issue resource header, an invalid "
+        "HMAC-SHA256 signature and an unknown path, filtered out a "
+        "different-namespace issue and an 'ignored' action (accepted=0), "
+        "and accepted a real created-issue payload matching Sentry's own "
+        "documented contract for its own namespace -- which re-ran the "
+        "real collect-analyze pipeline and persisted the live checkout "
+        "crash-loop incident to the SQLite incidents database."
+    )
+finally:
+    sw_proc.terminate()
+    try:
+        sw_proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        sw_proc.kill()
+    sw_secret_path.unlink(missing_ok=True)
+    sw_db_path.unlink(missing_ok=True)
