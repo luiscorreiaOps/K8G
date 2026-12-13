@@ -99,7 +99,11 @@ try:
         return items[0]["metadata"]["name"] if items else None
 
     def tetragon_pod():
-        raw = kubectl("-n", namespace, "get", "pods", "-l", f"app.kubernetes.io/instance={tetragon_release}", "-o", "json")
+        raw = kubectl(
+            "-n", namespace, "get", "pods",
+            "-l", f"app.kubernetes.io/instance={tetragon_release},app.kubernetes.io/component=agent",
+            "-o", "json",
+        )
         items = [i for i in json.loads(raw)["items"] if i["status"].get("phase") == "Running"]
         return items[0]["metadata"]["name"] if items else None
 
