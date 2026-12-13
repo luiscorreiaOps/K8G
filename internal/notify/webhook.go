@@ -19,6 +19,9 @@ import (
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/telemetry"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Webhook delivers one signed JSON POST per call, with bounded retries and a
@@ -56,7 +59,7 @@ func (w Webhook) Send(ctx context.Context, event string, data any) error {
 			return "sha256=" + hex.EncodeToString(mac.Sum(nil))
 		}
 	}
-	return deliver(ctx, targetURL, w.Client, w.MaxAttempts, body, sign)
+	return deliver(ctx, "webhook", targetURL, w.Client, w.MaxAttempts, body, sign)
 }
 
 // SendTest delivers one real, signed "test" event with a fixed, clearly
@@ -81,7 +84,22 @@ func validWebhookURL(raw string) (string, error) {
 // "X-K8G-Signature: sha256=<hex>" header value from body; pass nil for
 // destinations (like Slack's incoming webhooks) that carry their own secret
 // in the URL and expect no extra signature header.
-func deliver(ctx context.Context, targetURL string, client *http.Client, maxAttempts int, body []byte, sign func([]byte) string) error {
+func deliver(ctx context.Context, destination, targetURL string, client *http.Client, maxAttempts int, body []byte, sign func([]byte) string) error {
+	ctx, span := telemetry.Tracer().Start(ctx, "k8g.notify.deliver", trace.WithAttributes(telemetry.String("destination", destination)))
+	var deliverErr error
+	defer func() {
+		span.SetAttributes(telemetry.Bool("failed", deliverErr != nil))
+		span.End()
+		counter, _ := telemetry.Meter().Int64Counter("k8g.notify.deliveries", metric.WithDescription("Outbound notification deliveries, by destination and outcome"))
+		counter.Add(context.Background(), 1, metric.WithAttributes(telemetry.String("destination", destination), telemetry.Bool("failed", deliverErr != nil)))
+	}()
+	deliverErr = func() error {
+		return deliverOnce(ctx, targetURL, client, maxAttempts, body, sign)
+	}()
+	return deliverErr
+}
+
+func deliverOnce(ctx context.Context, targetURL string, client *http.Client, maxAttempts int, body []byte, sign func([]byte) string) error {
 	if len(body) > 256<<10 {
 		return errors.New("notification payload exceeds 256 KiB")
 	}

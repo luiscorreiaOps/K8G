@@ -27,6 +27,9 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/observability/prometheus"
 	"github.com/luiscorreiaOps/K8G/internal/observability/tempo"
 	"github.com/luiscorreiaOps/K8G/internal/planner"
+	"github.com/luiscorreiaOps/K8G/internal/telemetry"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // protocolVersion is the one MCP revision this server implements. It does not
@@ -184,9 +187,20 @@ func errResult(message string) CallResult {
 }
 
 // CallTool dispatches one typed tool call (scan/incidents/investigate/plan)
-// against the given collector, shared by every protocol adapter that
-// exposes these same read-only operations.
+// against the given collector, shared by every protocol adapter (MCP itself
+// and internal/a2a) that exposes these same read-only operations -- so
+// instrumenting here, once, covers every protocol's own tool-call flow.
 func CallTool(ctx context.Context, o Options, name string, arguments json.RawMessage) CallResult {
+	ctx, span := telemetry.Tracer().Start(ctx, "k8g.protocol.call_tool", trace.WithAttributes(telemetry.String("tool", name)))
+	result := callTool(ctx, o, name, arguments)
+	span.SetAttributes(telemetry.Bool("failed", result.IsError))
+	span.End()
+	counter, _ := telemetry.Meter().Int64Counter("k8g.protocol.tool_calls", metric.WithDescription("MCP/A2A tool calls, by tool name and outcome"))
+	counter.Add(ctx, 1, metric.WithAttributes(telemetry.String("tool", name), telemetry.Bool("failed", result.IsError)))
+	return result
+}
+
+func callTool(ctx context.Context, o Options, name string, arguments json.RawMessage) CallResult {
 	if len(arguments) == 0 {
 		arguments = []byte("{}")
 	}
@@ -321,6 +335,8 @@ func CallTool(ctx context.Context, o Options, name string, arguments json.RawMes
 }
 
 func handle(ctx context.Context, o Options, method string, params json.RawMessage) (any, *rpcError) {
+	ctx, span := telemetry.Tracer().Start(ctx, "k8g.mcp.request", trace.WithAttributes(telemetry.String("method", method)))
+	defer span.End()
 	switch method {
 	case "initialize":
 		return map[string]any{

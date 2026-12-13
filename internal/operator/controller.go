@@ -16,6 +16,9 @@ import (
 	guardianv1alpha1 "github.com/luiscorreiaOps/K8G/internal/operator/v1alpha1"
 
 	"github.com/luiscorreiaOps/K8G/internal/guardianwebhook"
+	"github.com/luiscorreiaOps/K8G/internal/telemetry"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -50,9 +53,17 @@ func toWebhookPolicy(spec guardianv1alpha1.GuardianPolicySpec) guardianwebhook.P
 // internal/guardianwebhook.ValidatePolicy the standalone admission webhook
 // uses, and records the result in Status. A missing object (already
 // deleted) is not an error -- there is nothing left to reconcile.
-func (r *GuardianPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (r *GuardianPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
+	ctx, span := telemetry.Tracer().Start(ctx, "k8g.operator.reconcile", trace.WithAttributes(
+		telemetry.String("namespace", req.Namespace), telemetry.String("name", req.Name)))
+	defer func() {
+		span.SetAttributes(telemetry.Bool("failed", err != nil))
+		span.End()
+		counter, _ := telemetry.Meter().Int64Counter("k8g.operator.reconciles", metric.WithDescription("GuardianPolicy reconciliations, by outcome"))
+		counter.Add(context.Background(), 1, metric.WithAttributes(telemetry.Bool("failed", err != nil)))
+	}()
 	var policy guardianv1alpha1.GuardianPolicy
-	if err := r.Client.Get(ctx, req.NamespacedName, &policy); err != nil {
+	if err = r.Client.Get(ctx, req.NamespacedName, &policy); err != nil {
 		if apierrors.IsNotFound(err) {
 			return ctrl.Result{}, nil
 		}
@@ -73,7 +84,7 @@ func (r *GuardianPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, nil
 	}
 	policy.Status = next
-	if err := r.Client.Status().Update(ctx, &policy); err != nil {
+	if err = r.Client.Status().Update(ctx, &policy); err != nil {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, nil

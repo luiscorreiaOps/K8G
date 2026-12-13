@@ -37,7 +37,7 @@ func (s Slack) send(ctx context.Context, text string) error {
 	if err != nil {
 		return err
 	}
-	return deliver(ctx, targetURL, s.Client, s.MaxAttempts, body, nil)
+	return deliver(ctx, "slack", targetURL, s.Client, s.MaxAttempts, body, nil)
 }
 
 func (s Slack) SendIncident(ctx context.Context, incident domain.Incident) error {

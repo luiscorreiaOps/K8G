@@ -40,7 +40,7 @@ func (t Teams) send(ctx context.Context, title, text, themeColor string) error {
 	if err != nil {
 		return err
 	}
-	return deliver(ctx, targetURL, t.Client, t.MaxAttempts, body, nil)
+	return deliver(ctx, "teams", targetURL, t.Client, t.MaxAttempts, body, nil)
 }
 
 func (t Teams) SendIncident(ctx context.Context, incident domain.Incident) error {

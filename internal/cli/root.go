@@ -110,7 +110,23 @@ func New(out, errOut io.Writer) *cobra.Command {
 	f.StringVar(&otelEndpoint, "otel-endpoint", "", "Optional OTLP/HTTP trace collector URL (e.g. http://127.0.0.1:4318); traces correlate this invocation's collect/analyze/investigate steps with only already-safe identifiers, never raw evidence or secrets")
 	f.StringVar(&prometheusEndpoint, "prometheus-endpoint", "", "Optional Prometheus base URL (e.g. http://prometheus.monitoring.svc:9090); adds Findings for live Pod CPU/memory and PVC capacity saturation past --prometheus-saturation-threshold, a different evidence class from the Kubernetes API collection this project otherwise relies on -- requires cAdvisor, kube-state-metrics and kubelet volume stats already scraped by that Prometheus, nothing configured by K8G itself")
 	f.Float64Var(&prometheusThreshold, "prometheus-saturation-threshold", metricsprobe.DefaultThresholdPercent, "Saturation percentage past which --prometheus-endpoint's probe adds a Finding")
+	var otelShutdown func(context.Context) error
 	root.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
+		// Initialized here, not per-command, so every subcommand -- not
+		// only scan/diagnose/investigate/topology/replay/incidents --
+		// shares one real OTel provider for its own lifetime: guardian,
+		// remediate, mcp, a2a and the webhook/metrics servers all call
+		// telemetry.Tracer()/Meter() from their own RunE below, and
+		// PersistentPostRunE shuts this down once that RunE returns
+		// (including a long-running serve loop that blocks until its own
+		// context is cancelled).
+		if otelEndpoint != "" {
+			shutdown, initErr := telemetry.Init(cmd.Context(), otelEndpoint, Version)
+			if initErr != nil {
+				return fail(2, "cannot initialize OTel exporter: "+initErr.Error())
+			}
+			otelShutdown = shutdown
+		}
 		if path != "" {
 			loaded, err := config.Load(path)
 			if err != nil {
@@ -164,6 +180,12 @@ func New(out, errOut io.Writer) *cobra.Command {
 		}
 		if all && f.Changed("namespace") {
 			return fail(2, "namespace and all-namespaces are mutually exclusive")
+		}
+		return nil
+	}
+	root.PersistentPostRunE = func(cmd *cobra.Command, args []string) error {
+		if otelShutdown != nil {
+			_ = otelShutdown(context.Background())
 		}
 		return nil
 	}
@@ -244,13 +266,6 @@ func New(out, errOut io.Writer) *cobra.Command {
 	root.AddCommand(queryCommand(out, &output))
 	root.AddCommand(rbacCommand(out, &output, collect))
 	run := func(cmd *cobra.Command, args []string) (err error) {
-		if otelEndpoint != "" {
-			shutdown, initErr := telemetry.Init(cmd.Context(), otelEndpoint, Version)
-			if initErr != nil {
-				return fail(2, "cannot initialize OTel exporter: "+initErr.Error())
-			}
-			defer func() { _ = shutdown(context.Background()) }()
-		}
 		ctx, span := telemetry.Tracer().Start(cmd.Context(), "k8g."+cmd.Name(), trace.WithAttributes(telemetry.String("namespace", cfg.Namespace)))
 		cmd.SetContext(ctx)
 		runCounter, _ := telemetry.Meter().Int64Counter("k8g.runs", metric.WithDescription("CLI invocations of scan/diagnose/investigate/topology/replay/incidents"))

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,9 +14,27 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/guardian"
 	"github.com/luiscorreiaOps/K8G/internal/notify"
+	"github.com/luiscorreiaOps/K8G/internal/telemetry"
 	"github.com/spf13/cobra"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
 	"sigs.k8s.io/yaml"
 )
+
+// tickTraced wraps one guardian continuous-ingestion tick (Tick/TickFalco/
+// TickTetragon) with a span and a signal-count counter, shared by every
+// watch-*-log/watch-runtime command below -- the single chokepoint for
+// "instrument the Guardian continuous flow" regardless of which log source
+// produced the tick.
+func tickTraced(ctx context.Context, source string, tick func(string, guardian.Checkpoint) ([]guardian.Signal, guardian.Checkpoint, error), path string, checkpoint guardian.Checkpoint) ([]guardian.Signal, guardian.Checkpoint, error) {
+	_, span := telemetry.Tracer().Start(ctx, "k8g.guardian.tick", trace.WithAttributes(telemetry.String("source", source)))
+	signals, next, err := tick(path, checkpoint)
+	span.SetAttributes(telemetry.Int("signalCount", len(signals)), telemetry.Bool("failed", err != nil))
+	span.End()
+	counter, _ := telemetry.Meter().Int64Counter("k8g.guardian.signals", metric.WithDescription("Guardian signals produced per continuous-ingestion tick, by source"))
+	counter.Add(ctx, int64(len(signals)), metric.WithAttributes(telemetry.String("source", source)))
+	return signals, next, err
+}
 
 // loadAuditLog mirrors evidence.Load's symlink-rejection pattern: this
 // project never follows a symlink supplied via a CLI flag for any file
@@ -234,7 +253,7 @@ func guardianWatchCommand(out io.Writer, use, short, logFlagName, logFlagDesc st
 		ctx := cmd.Context()
 		enc := json.NewEncoder(out)
 		for n := 0; samples == 0 || n < samples; n++ {
-			signals, next, err := tick(logPath, checkpoint)
+			signals, next, err := tickTraced(ctx, logFlagName, tick, logPath, checkpoint)
 			if err != nil {
 				return fail(1, "cannot tick --"+logFlagName+": "+err.Error())
 			}
@@ -446,7 +465,7 @@ func guardianWatchRuntimeCommand(out io.Writer) *cobra.Command {
 		for n := 0; samples == 0 || n < samples; n++ {
 			var all []guardian.Signal
 			for _, s := range sources {
-				signals, next, err := s.tick(s.path, s.checkpoint)
+				signals, next, err := tickTraced(ctx, s.name, s.tick, s.path, s.checkpoint)
 				if err != nil {
 					return fail(1, "cannot tick --"+s.name+"-log: "+err.Error())
 				}

@@ -25,6 +25,9 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/actionplan"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/remediation"
+	"github.com/luiscorreiaOps/K8G/internal/telemetry"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/time/rate"
 )
 
@@ -261,6 +264,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer state.Close()
 	ctx, cancel := context.WithTimeout(r.Context(), h.options.Timeout)
 	defer cancel()
+	ctx, span := telemetry.Tracer().Start(ctx, "k8g.execgateway.execute", trace.WithAttributes(
+		telemetry.String("operation", plan.Operation), telemetry.Bool("autoExecute", autoExecute), telemetry.Bool("dryRun", req.DryRun)))
 	result, execErr := remediation.Execute(ctx, plan, policy, approval, clients, state, h.options.reload, req.DryRun)
 	status := 200
 	if execErr != nil {
@@ -270,6 +275,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			status = 500
 		}
 	}
+	span.SetAttributes(telemetry.String("status", result.Status), telemetry.Bool("failed", execErr != nil))
+	span.End()
+	counter, _ := telemetry.Meter().Int64Counter("k8g.execgateway.executions", metric.WithDescription("Execution gateway requests, by operation and outcome"))
+	counter.Add(ctx, 1, metric.WithAttributes(telemetry.String("operation", plan.Operation), telemetry.Bool("autoExecute", autoExecute), telemetry.String("status", result.Status)))
 	h.persistAttempt(plan, policy, identity, result)
 	writeJSON(w, status, result)
 }

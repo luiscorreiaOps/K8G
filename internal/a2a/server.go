@@ -23,6 +23,8 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/observability/tempo"
 	"github.com/luiscorreiaOps/K8G/internal/planner"
 	"github.com/luiscorreiaOps/K8G/internal/servetls"
+	"github.com/luiscorreiaOps/K8G/internal/telemetry"
+	"go.opentelemetry.io/otel/trace"
 )
 
 const (
@@ -261,6 +263,8 @@ func (h *Handler) sendMessage(ctx context.Context, identity string, req SendMess
 }
 
 func (h *Handler) handle(ctx context.Context, identity string, method string, params json.RawMessage) (any, *rpcError) {
+	ctx, span := telemetry.Tracer().Start(ctx, "k8g.a2a.request", trace.WithAttributes(telemetry.String("method", method)))
+	defer span.End()
 	switch method {
 	case "SendMessage":
 		var req SendMessageRequest

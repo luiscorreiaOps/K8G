@@ -7,11 +7,13 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"os"
 
 	"github.com/luiscorreiaOps/K8G/internal/operator"
 	guardianv1alpha1 "github.com/luiscorreiaOps/K8G/internal/operator/v1alpha1"
+	"github.com/luiscorreiaOps/K8G/internal/telemetry"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/klog/v2/textlogger"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -19,14 +21,29 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 )
 
+// version is this operator binary's own version string reported on its OTel
+// resource -- a separate, optional process from the main k8g CLI binary, so
+// it carries its own identity rather than importing internal/cli for one.
+const version = "0.1.0-dev"
+
 func main() {
-	var metricsAddr, healthAddr, leaderElectionNamespace string
+	var metricsAddr, healthAddr, leaderElectionNamespace, otelEndpoint string
 	var enableLeaderElection bool
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "127.0.0.1:8080", "Literal address for the controller-runtime metrics endpoint")
 	flag.StringVar(&healthAddr, "health-probe-bind-address", "127.0.0.1:8081", "Literal address for the liveness/readiness probe endpoint")
 	flag.StringVar(&leaderElectionNamespace, "leader-election-namespace", "", "Namespace for the leader election Lease; empty uses this Pod's own namespace")
 	flag.BoolVar(&enableLeaderElection, "leader-elect", false, "Enable leader election so only one of several replicas reconciles at a time")
+	flag.StringVar(&otelEndpoint, "otel-endpoint", "", "Optional OTLP/HTTP endpoint (e.g. http://otel-collector.observability.svc:4318) for Reconcile traces/metrics; empty disables telemetry entirely")
 	flag.Parse()
+
+	if otelEndpoint != "" {
+		shutdown, err := telemetry.Init(context.Background(), otelEndpoint, version)
+		if err != nil {
+			ctrl.Log.Error(err, "unable to initialize OTel exporter")
+			os.Exit(1)
+		}
+		defer func() { _ = shutdown(context.Background()) }()
+	}
 
 	// ctrl.SetLogger(ctrl.Log) is a real bug: ctrl.Log IS the delegating
 	// logger SetLogger populates, so that call sets it to itself,
