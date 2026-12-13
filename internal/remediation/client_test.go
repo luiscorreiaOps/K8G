@@ -154,6 +154,47 @@ func TestGuardVerifierGetAllowlist(t *testing.T) {
 	}
 }
 
+func TestGuardVerifierPodListAllowlist(t *testing.T) {
+	host := "127.0.0.1:6443"
+	const selector = "app=demo"
+	scope := TargetScope{Namespace: testNamespace, Kind: "Deployment", Name: testDeploymentName, PodSelector: selector}
+	podsPath := "/api/v1/namespaces/" + testNamespace + "/pods"
+	t.Run("exact-selector-and-limit-allowed", func(t *testing.T) {
+		g := &guard{next: fakeNext(t, []byte("{}"), 2), host: host, scope: scope}
+		raw := "https://" + host + podsPath + "?labelSelector=" + selector + "&limit=50"
+		if _, err := g.RoundTrip(newRequest(t, http.MethodGet, raw, nil)); err != nil {
+			t.Fatalf("expected allow: %v", err)
+		}
+	})
+	denied := []string{
+		"https://" + host + podsPath,
+		"https://" + host + podsPath + "?labelSelector=" + selector,
+		"https://" + host + podsPath + "?labelSelector=" + selector + "&limit=51",
+		"https://" + host + podsPath + "?labelSelector=app%3Dother&limit=50",
+		"https://" + host + podsPath + "?labelSelector=" + selector + "&limit=50&watch=true",
+	}
+	for _, raw := range denied {
+		g := &guard{next: fakeNext(t, []byte("{}"), 2), host: host, scope: scope}
+		if _, err := g.RoundTrip(newRequest(t, http.MethodGet, raw, nil)); err == nil {
+			t.Fatalf("expected deny for %s", raw)
+		}
+	}
+	t.Run("empty-scope-selector-never-matches", func(t *testing.T) {
+		g := &guard{next: fakeNext(t, []byte("{}"), 2), host: host, scope: TargetScope{Namespace: testNamespace, Kind: "Deployment", Name: testDeploymentName}}
+		raw := "https://" + host + podsPath + "?labelSelector=" + selector + "&limit=50"
+		if _, err := g.RoundTrip(newRequest(t, http.MethodGet, raw, nil)); err == nil {
+			t.Fatal("pod list allowed with no PodSelector configured in scope")
+		}
+	})
+	t.Run("executor-cannot-list-pods", func(t *testing.T) {
+		g := &guard{next: fakeNext(t, []byte("{}"), 2), host: host, executor: true, scope: scope}
+		raw := "https://" + host + podsPath + "?labelSelector=" + selector + "&limit=50"
+		if _, err := g.RoundTrip(newRequest(t, http.MethodGet, raw, nil)); err == nil {
+			t.Fatal("executor identity allowed to list pods")
+		}
+	})
+}
+
 func TestGuardCallBudgetExhausted(t *testing.T) {
 	host := "127.0.0.1:6443"
 	scope := TargetScope{Namespace: testNamespace}

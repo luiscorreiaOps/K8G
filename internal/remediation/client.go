@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 
@@ -55,7 +56,22 @@ type TargetScope struct {
 	// empty: an empty Node never matches any real request path (see the
 	// resourcePath comment below for why the same reasoning applies here).
 	Node string
+	// PodSelector is the one exact label-selector string (see
+	// PodSelectorForMatchLabels) a non-executor (verifier) connection's
+	// read-only Pods List is additionally allowed to use -- see
+	// guard.RoundTrip. Empty (the default, every Connect call site except
+	// detection) never matches any real request, since a real List call
+	// always sends a non-empty labelSelector when this field is set by its
+	// caller and the guard requires an exact string match besides.
+	PodSelector string
 }
+
+// PodListLimit bounds the one Pods List call PodSelector enables, the same
+// way every other List call in this transport guard is bounded (see
+// guard.RoundTrip) -- large enough for any real disposable-lab target's
+// replica count, small enough to keep one page cheap under the shared
+// response-size cap.
+const PodListLimit int64 = 50
 
 func (s TargetScope) resourcePath() string {
 	if s.Kind == "" || s.Name == "" {
@@ -150,6 +166,8 @@ func (g *guard) RoundTrip(r *http.Request) (*http.Response, error) {
 			allowed = len(q) == 0
 		case "/apis/policy/v1/namespaces/" + ns + "/poddisruptionbudgets", "/apis/autoscaling/v2/namespaces/" + ns + "/horizontalpodautoscalers", "/api/v1/namespaces/" + ns + "/resourcequotas", "/api/v1/namespaces/" + ns + "/limitranges":
 			allowed = len(q) == 1 && len(q["limit"]) == 1 && q.Get("limit") == "1"
+		case "/api/v1/namespaces/" + ns + "/pods":
+			allowed = g.scope.PodSelector != "" && len(q) == 2 && len(q["labelSelector"]) == 1 && q.Get("labelSelector") == g.scope.PodSelector && len(q["limit"]) == 1 && q.Get("limit") == strconv.FormatInt(PodListLimit, 10)
 		}
 	}
 	if !allowed {

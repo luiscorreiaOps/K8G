@@ -21,6 +21,7 @@ import (
 	"github.com/spf13/cobra"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 )
@@ -266,6 +267,190 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 	breakGlassApprove.Flags().StringVar(&bgConfirm, "confirm-plan", "", "Exact reviewed plan ID")
 	breakGlassApprove.Flags().StringVar(&bgReason, "reason", "", "Mandatory, audited justification for bypassing the normal human-review channel")
 	breakGlassApprove.Flags().StringVar(&bgApprovalOut, "out", "", "New private approval file")
+	var autoRunPolicyPath, autoRunKeyPath, autoRunExecutor, autoRunVerifier, autoRunKind, autoRunName, autoRunDB string
+	var autoRunTimeout time.Duration
+	autoRun := &cobra.Command{Use: "auto-run", Short: "Detect, draft, automatically approve and execute one pre-authorized low-risk remediation for a single target, end to end -- today, exactly an OOMKilled container's own bump-memory-limit; never applies anything when the signal is ambiguous or absent", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		if autoRunPolicyPath == "" || autoRunKeyPath == "" || autoRunExecutor == "" || autoRunVerifier == "" || autoRunKind == "" || autoRunName == "" || autoRunTimeout < time.Second || autoRunTimeout > 2*time.Minute {
+			return fail(2, "auto-run requires --policy, --key, --executor-kubeconfig, --verifier-kubeconfig, --kind and --name; --execution-timeout must be 1s..2m")
+		}
+		var policy remediation.Policy
+		if err := remediation.ReadPrivate(autoRunPolicyPath, &policy); err != nil {
+			return fail(3, err.Error())
+		}
+		var key remediation.SigningKey
+		if err := remediation.ReadPrivate(autoRunKeyPath, &key); err != nil {
+			return fail(3, err.Error())
+		}
+		var target *remediation.Target
+		for i := range policy.Targets {
+			if policy.Targets[i].Kind == autoRunKind && policy.Targets[i].Name == autoRunName {
+				target = &policy.Targets[i]
+				break
+			}
+		}
+		if target == nil {
+			return fail(3, fmt.Sprintf("%s/%s is not a target in this policy", autoRunKind, autoRunName))
+		}
+		autoOK := false
+		for _, op := range target.AutoRemediate {
+			if op == "bump-memory-limit" {
+				autoOK = true
+			}
+		}
+		if !autoOK {
+			return fail(4, fmt.Sprintf("%s/%s has not opted \"bump-memory-limit\" into --auto-remediate", autoRunKind, autoRunName))
+		}
+		ctx, cancel := context.WithTimeout(cmd.Context(), autoRunTimeout)
+		defer cancel()
+		objScope := remediation.TargetScope{Namespace: policy.Namespace, Kind: autoRunKind, Name: autoRunName}
+		objClients, err := remediation.Connect(autoRunExecutor, autoRunVerifier, labContext, objScope)
+		if err != nil {
+			return fail(3, err.Error())
+		}
+		if err = objClients.VerifyIdentities(ctx, policy.Namespace); err != nil {
+			return fail(3, err.Error())
+		}
+		var obj runtime.Object
+		var matchLabels map[string]string
+		switch autoRunKind {
+		case "Deployment":
+			d, gerr := objClients.Verifier.AppsV1().Deployments(policy.Namespace).Get(ctx, autoRunName, metav1.GetOptions{})
+			if gerr != nil {
+				return fail(3, gerr.Error())
+			}
+			obj = d
+			if d.Spec.Selector != nil {
+				matchLabels = d.Spec.Selector.MatchLabels
+			}
+		case "StatefulSet":
+			s, gerr := objClients.Verifier.AppsV1().StatefulSets(policy.Namespace).Get(ctx, autoRunName, metav1.GetOptions{})
+			if gerr != nil {
+				return fail(3, gerr.Error())
+			}
+			obj = s
+			if s.Spec.Selector != nil {
+				matchLabels = s.Spec.Selector.MatchLabels
+			}
+		case "DaemonSet":
+			ds, gerr := objClients.Verifier.AppsV1().DaemonSets(policy.Namespace).Get(ctx, autoRunName, metav1.GetOptions{})
+			if gerr != nil {
+				return fail(3, gerr.Error())
+			}
+			obj = ds
+			if ds.Spec.Selector != nil {
+				matchLabels = ds.Spec.Selector.MatchLabels
+			}
+		default:
+			return fail(2, "unsupported --kind "+autoRunKind)
+		}
+		if len(matchLabels) == 0 {
+			return fail(3, autoRunKind+"/"+autoRunName+" has no pod selector to scope Pod detection to")
+		}
+		now := time.Now().UTC()
+		bundle, err := remediation.BundleForTarget(obj, autoRunKind, objClients.Cluster, policy.Namespace, now)
+		if err != nil {
+			return fail(3, err.Error())
+		}
+		podSelector := remediation.PodSelectorForMatchLabels(matchLabels)
+		detectScope := remediation.TargetScope{Namespace: policy.Namespace, Kind: autoRunKind, Name: autoRunName, PodSelector: podSelector}
+		detectClients, err := remediation.Connect(autoRunExecutor, autoRunVerifier, labContext, detectScope)
+		if err != nil {
+			return fail(3, err.Error())
+		}
+		if err = detectClients.VerifyIdentities(ctx, policy.Namespace); err != nil {
+			return fail(3, err.Error())
+		}
+		operation, container, err := remediation.SuggestOperation(ctx, detectClients, policy.Namespace, podSelector, detectClients.Cluster)
+		if err != nil {
+			return fail(3, "detection failed: "+err.Error())
+		}
+		if operation == "" {
+			return json.NewEncoder(out).Encode(map[string]any{"status": "no-action", "reason": "no actionable signal detected"})
+		}
+		var plan actionplan.Plan
+		switch operation {
+		case "bump-memory-limit":
+			plan, err = actionplan.BuildBumpMemoryLimit(bundle, autoRunKind, autoRunName, container, now)
+		default:
+			return fail(1, "internal: unsupported suggested operation "+operation)
+		}
+		if err != nil {
+			return fail(3, "cannot draft plan: "+err.Error())
+		}
+		state, err := remediation.OpenState(policy)
+		if err != nil {
+			return fail(3, err.Error())
+		}
+		defer state.Close()
+		approval, err := remediation.AutoApprove(plan, policy, key, state, now)
+		if err != nil {
+			return fail(4, "automatic remediation denied: "+err.Error())
+		}
+		reload := func() (remediation.Policy, error) {
+			var p remediation.Policy
+			err := remediation.ReadPrivate(autoRunPolicyPath, &p)
+			return p, err
+		}
+		execScope, err := remediation.ScopeForPlan(plan, policy.Node)
+		if err != nil {
+			return fail(3, err.Error())
+		}
+		execClients, err := remediation.Connect(autoRunExecutor, autoRunVerifier, labContext, execScope)
+		if err != nil {
+			return fail(3, err.Error())
+		}
+		result, runErr := remediation.Execute(ctx, plan, policy, approval, execClients, state, reload, false)
+		if autoRunDB != "" {
+			planJSON, jerr := json.Marshal(plan)
+			if jerr != nil {
+				return fail(1, "cannot marshal plan for persistence: "+jerr.Error())
+			}
+			resultJSON, jerr := json.Marshal(result)
+			if jerr != nil {
+				return fail(1, "cannot marshal result for persistence: "+jerr.Error())
+			}
+			store, serr := incidentstore.Open(autoRunDB)
+			if serr != nil {
+				return fail(1, "cannot open remediation database: "+serr.Error())
+			}
+			var finishedAt *time.Time
+			if !result.FinishedAt.IsZero() {
+				t := result.FinishedAt
+				finishedAt = &t
+			}
+			uerr := store.UpsertRemediation(cmd.Context(), incidentstore.RemediationRecord{
+				PlanID: plan.ID, Operation: plan.Operation,
+				ResourceKind: plan.Target.Kind, ResourceNamespace: plan.Target.Namespace, ResourceName: plan.Target.Name,
+				Status: result.Status, Stage: result.Stage, StartedAt: result.StartedAt, FinishedAt: finishedAt,
+				Plan: planJSON, Result: resultJSON, IncidentID: plan.IncidentID,
+			})
+			closeErr := store.Close()
+			if uerr != nil {
+				return fail(1, "cannot persist remediation record: "+uerr.Error())
+			}
+			if closeErr != nil {
+				return fail(1, "cannot close remediation database: "+closeErr.Error())
+			}
+		}
+		if err = json.NewEncoder(out).Encode(result); err != nil {
+			return fail(1, "cannot write execution report")
+		}
+		if runErr != nil {
+			if result.Status == "denied" {
+				return fail(4, fmt.Sprintf("lab action denied at %s: %s", result.Stage, runErr.Error()))
+			}
+			return fail(5, fmt.Sprintf("lab action %s at %s: %s", result.Status, result.Stage, runErr.Error()))
+		}
+		return nil
+	}}
+	autoRun.Flags().StringVar(&autoRunPolicyPath, "policy", "", "Trusted private lab policy")
+	autoRun.Flags().StringVar(&autoRunKeyPath, "key", "", "Trusted private signing key")
+	autoRun.Flags().StringVar(&autoRunExecutor, "executor-kubeconfig", "", "Isolated executor credential file")
+	autoRun.Flags().StringVar(&autoRunVerifier, "verifier-kubeconfig", "", "Independent read-only verifier credential file")
+	autoRun.Flags().StringVar(&autoRunKind, "kind", "", "Target Kind (Deployment, StatefulSet or DaemonSet); must already be in --policy with bump-memory-limit in its own --auto-remediate")
+	autoRun.Flags().StringVar(&autoRunName, "name", "", "Target Name")
+	autoRun.Flags().DurationVar(&autoRunTimeout, "execution-timeout", 90*time.Second, "Total detect/draft/approve/execute/verify deadline (1s..2m)")
+	autoRun.Flags().StringVar(&autoRunDB, "db", "", "Optional SQLite file: persist this plan and its result")
 	for _, name := range []string{"preflight", "execute"} {
 		var planPath, policyPath, approvalPath, executorPath, verifierPath, dbPath string
 		var timeout time.Duration
@@ -370,7 +555,7 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 		command.Flags().StringVar(&dbPath, "db", "", "Optional SQLite file: persist this plan and its result")
 		root.AddCommand(command)
 	}
-	root.AddCommand(init, approve, autoApprove, breakGlassApprove, remediationsListCommand(out, output), remediationsShowCommand(out, output))
+	root.AddCommand(init, approve, autoApprove, breakGlassApprove, autoRun, remediationsListCommand(out, output), remediationsShowCommand(out, output))
 	for _, name := range []string{"status", "revoke"} {
 		var policyPath string
 		command := &cobra.Command{Use: name, Short: map[string]string{"status": "Inspect bounded local audit results and consumed approvals", "revoke": "Disable the policy and invalidate outstanding approvals"}[name], Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
