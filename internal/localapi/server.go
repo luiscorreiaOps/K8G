@@ -27,6 +27,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/incidents"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/observability/elasticsearch"
+	"github.com/luiscorreiaOps/K8G/internal/observability/jaeger"
 	"github.com/luiscorreiaOps/K8G/internal/observability/loki"
 	"github.com/luiscorreiaOps/K8G/internal/observability/prometheus"
 	"github.com/luiscorreiaOps/K8G/internal/observability/tempo"
@@ -183,11 +184,13 @@ type Options struct {
 	PrometheusClient    *prometheus.Client
 	TempoClient         *tempo.Client
 	ElasticsearchClient *elasticsearch.Client
-	// LogLimit/TraceLimit/ElasticsearchLimit bound LokiClient's/
-	// TempoClient's/ElasticsearchClient's own probe the same way the
-	// CLI's --log-limit/--trace-limit/--elasticsearch-limit do. Zero uses
-	// each client's own default.
-	LogLimit, TraceLimit, ElasticsearchLimit int
+	JaegerClient        *jaeger.Client
+	// LogLimit/TraceLimit/ElasticsearchLimit/JaegerLimit bound
+	// LokiClient's/TempoClient's/ElasticsearchClient's/JaegerClient's own
+	// probe the same way the CLI's own
+	// --log-limit/--trace-limit/--elasticsearch-limit/--jaeger-limit do.
+	// Zero uses each client's own default.
+	LogLimit, TraceLimit, ElasticsearchLimit, JaegerLimit int
 	// IncidentStore, if set, enables PriorKnowledge/ConcurrentIncidents
 	// disclosure on POST /v1/investigate's {"adaptive":true} mode (see
 	// internal/incidentstore.Store) -- an operator-time startup option
@@ -278,6 +281,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if h.options.ElasticsearchClient != nil {
 			externalProbes = append(externalProbes, "logs-elasticsearch")
+		}
+		if h.options.JaegerClient != nil {
+			externalProbes = append(externalProbes, "traces-jaeger")
 		}
 		respond(w, 200, map[string]any{"schemaVersion": domain.Version, "version": h.options.Version, "readOnly": true, "model": model, "execution": false, "scope": "configured-at-startup", "adaptive": true, "externalProbes": externalProbes, "incidentStore": h.options.IncidentStore != nil, "routes": []string{"GET /v1/scan", "GET /v1/incidents", "POST /v1/investigate", "POST /v1/plan"}})
 		return
@@ -378,7 +384,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		var investigation planner.Result
 		switch {
-		case adaptive && (h.options.LokiClient != nil || h.options.PrometheusClient != nil || h.options.TempoClient != nil || h.options.ElasticsearchClient != nil):
+		case adaptive && (h.options.LokiClient != nil || h.options.PrometheusClient != nil || h.options.TempoClient != nil || h.options.ElasticsearchClient != nil || h.options.JaegerClient != nil):
 			var probes []planner.NamedProbe
 			if h.options.LokiClient != nil {
 				// {namespace="..."} is the one Loki/promtail label every
@@ -398,6 +404,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			if h.options.ElasticsearchClient != nil {
 				probes = append(probes, planner.NamedProbe{Name: "logs-elasticsearch", Probe: elasticsearch.Probe{Client: h.options.ElasticsearchClient}, Query: targetRef.Name, Limit: h.options.ElasticsearchLimit})
+			}
+			if h.options.JaegerClient != nil {
+				// Best-effort heuristic: Jaeger's search API mandates a
+				// service name, with no free-text equivalent of the
+				// other probes' queries, so the resource's own name is
+				// used (matches only when the workload's OTel
+				// service.name equals its Kubernetes resource name).
+				probes = append(probes, planner.NamedProbe{Name: "traces-jaeger", Probe: jaeger.Probe{Client: h.options.JaegerClient}, Query: targetRef.Name, Limit: h.options.JaegerLimit})
 			}
 			investigation, err = planner.RunAdaptiveWithProbes(ctx, b, report, h.options.Advisor, maxSteps, probes)
 		case adaptive:

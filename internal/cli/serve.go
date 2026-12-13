@@ -12,6 +12,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/k8sauth"
 	"github.com/luiscorreiaOps/K8G/internal/localapi"
 	"github.com/luiscorreiaOps/K8G/internal/observability/elasticsearch"
+	"github.com/luiscorreiaOps/K8G/internal/observability/jaeger"
 	"github.com/luiscorreiaOps/K8G/internal/observability/loki"
 	"github.com/luiscorreiaOps/K8G/internal/observability/prometheus"
 	"github.com/luiscorreiaOps/K8G/internal/observability/tempo"
@@ -39,7 +40,8 @@ func apiCommands(out, errOut io.Writer, cfg *config.Config, collect func(context
 	var oidcOpts oidcFlags
 	var lokiEndpoint, prometheusEndpoint, tempoEndpoint, incidentsDB string
 	var elasticsearchEndpoint, elasticsearchIndex string
-	var logLimit, traceLimit, elasticsearchLimit int
+	var jaegerEndpoint string
+	var logLimit, traceLimit, elasticsearchLimit, jaegerLimit int
 	var maxPriorIncidentAge, concurrentIncidentWindow time.Duration
 	mf := &modelFlags{}
 	serve := &cobra.Command{Use: "serve", Short: "Serve authenticated read-only diagnostics on loopback; execution is unavailable", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
@@ -98,6 +100,14 @@ func apiCommands(out, errOut io.Writer, cfg *config.Config, collect func(context
 			opts.ElasticsearchClient = client
 			opts.ElasticsearchLimit = elasticsearchLimit
 		}
+		if jaegerEndpoint != "" {
+			client, err := jaeger.New(jaegerEndpoint, 15*time.Second)
+			if err != nil {
+				return fail(2, err.Error())
+			}
+			opts.JaegerClient = client
+			opts.JaegerLimit = jaegerLimit
+		}
 		if incidentsDB != "" {
 			store, err := incidentstore.Open(incidentsDB)
 			if err != nil {
@@ -155,6 +165,8 @@ func apiCommands(out, errOut io.Writer, cfg *config.Config, collect func(context
 	serve.Flags().StringVar(&elasticsearchEndpoint, "elasticsearch-endpoint", "", "Elasticsearch base URL -- an operator-time setting (never caller-supplied per request); enables a second, independent real concurrent logs probe for POST /v1/investigate's {\"adaptive\":true} mode, same as 'k8g investigate --adaptive --elasticsearch-endpoint'")
 	serve.Flags().StringVar(&elasticsearchIndex, "elasticsearch-index", "", "Elasticsearch index (or pattern/alias) to search; required with --elasticsearch-endpoint")
 	serve.Flags().IntVar(&elasticsearchLimit, "elasticsearch-limit", 50, "Maximum hits to request from --elasticsearch-endpoint")
+	serve.Flags().StringVar(&jaegerEndpoint, "jaeger-endpoint", "", "Jaeger query service base URL -- an operator-time setting (never caller-supplied per request); enables a second, independent real concurrent traces probe for POST /v1/investigate's {\"adaptive\":true} mode, same as 'k8g investigate --adaptive --jaeger-endpoint'")
+	serve.Flags().IntVar(&jaegerLimit, "jaeger-limit", 20, "Maximum traces to request from --jaeger-endpoint")
 	serve.Flags().StringVar(&incidentsDB, "incidents-db", "", "Optional SQLite file: look up prior knowledge of a past Incident with this exact same fingerprint and OTHER concurrent incidents for POST /v1/investigate's {\"adaptive\":true} mode, same as 'k8g investigate --adaptive --db'; held open for this process's entire lifetime, read-only, never written to by this API")
 	serve.Flags().DurationVar(&maxPriorIncidentAge, "max-prior-incident-age", 24*time.Hour, "A looked-up prior Incident older than this is still reported but marked stale")
 	serve.Flags().DurationVar(&concurrentIncidentWindow, "concurrent-incident-window", time.Hour, "Look back this far (or further, to cover the target's own prior Incident window if longer) for OTHER incidents in the same cluster/namespace with no ownership relation to this one")

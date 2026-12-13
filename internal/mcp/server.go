@@ -22,6 +22,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/incidents"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/observability/elasticsearch"
+	"github.com/luiscorreiaOps/K8G/internal/observability/jaeger"
 	"github.com/luiscorreiaOps/K8G/internal/observability/loki"
 	"github.com/luiscorreiaOps/K8G/internal/observability/prometheus"
 	"github.com/luiscorreiaOps/K8G/internal/observability/tempo"
@@ -53,8 +54,10 @@ type Options struct {
 	PrometheusClient         *prometheus.Client
 	TempoClient              *tempo.Client
 	ElasticsearchClient      *elasticsearch.Client
+	JaegerClient             *jaeger.Client
 	LogLimit, TraceLimit     int
 	ElasticsearchLimit       int
+	JaegerLimit              int
 	IncidentStore            *incidentstore.Store
 	MaxPriorIncidentAge      time.Duration
 	ConcurrentIncidentWindow time.Duration
@@ -225,7 +228,7 @@ func CallTool(ctx context.Context, o Options, name string, arguments json.RawMes
 		}
 		var investigation planner.Result
 		switch {
-		case request.Adaptive && (o.LokiClient != nil || o.PrometheusClient != nil || o.TempoClient != nil || o.ElasticsearchClient != nil):
+		case request.Adaptive && (o.LokiClient != nil || o.PrometheusClient != nil || o.TempoClient != nil || o.ElasticsearchClient != nil || o.JaegerClient != nil):
 			var probes []planner.NamedProbe
 			if o.LokiClient != nil {
 				query := fmt.Sprintf(`{namespace=%q} |= %q`, targetRef.Namespace, targetRef.Name)
@@ -242,6 +245,15 @@ func CallTool(ctx context.Context, o Options, name string, arguments json.RawMes
 			if o.ElasticsearchClient != nil {
 				query := targetRef.Name
 				probes = append(probes, planner.NamedProbe{Name: "logs-elasticsearch", Probe: elasticsearch.Probe{Client: o.ElasticsearchClient}, Query: query, Limit: o.ElasticsearchLimit})
+			}
+			if o.JaegerClient != nil {
+				// Jaeger's search API has no free-text query language --
+				// "service" is its one mandatory dimension, so the
+				// resource's own name is used as a best-effort heuristic
+				// (same limitation as the Elasticsearch probe's query
+				// above): it only matches when the workload's OTel
+				// service.name equals its Kubernetes resource name.
+				probes = append(probes, planner.NamedProbe{Name: "traces-jaeger", Probe: jaeger.Probe{Client: o.JaegerClient}, Query: targetRef.Name, Limit: o.JaegerLimit})
 			}
 			investigation, err = planner.RunAdaptiveWithProbes(ctx, b, r, o.Advisor, request.MaxSteps, probes)
 		case request.Adaptive:

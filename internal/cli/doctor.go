@@ -20,6 +20,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/llm/local"
 	"github.com/luiscorreiaOps/K8G/internal/observability/elasticsearch"
+	"github.com/luiscorreiaOps/K8G/internal/observability/jaeger"
 	"github.com/luiscorreiaOps/K8G/internal/observability/loki"
 	"github.com/luiscorreiaOps/K8G/internal/observability/prometheus"
 	"github.com/luiscorreiaOps/K8G/internal/observability/tempo"
@@ -144,6 +145,23 @@ func checkElasticsearch(ctx context.Context, endpoint, index string) doctorCheck
 		return doctorCheck{"elasticsearch", doctorFail, "cannot query Elasticsearch: " + err.Error()}
 	}
 	return doctorCheck{"elasticsearch", doctorOK, "reachable"}
+}
+
+// checkJaeger needs no service name -- unlike the real Search/Probe
+// path, GET /api/services is a lightweight reachability check that
+// works before any particular service is known.
+func checkJaeger(ctx context.Context, endpoint string) doctorCheck {
+	if endpoint == "" {
+		return doctorCheck{"jaeger", doctorNotConfigured, "--jaeger-endpoint not set"}
+	}
+	c, err := jaeger.New(endpoint, 10*time.Second)
+	if err != nil {
+		return doctorCheck{"jaeger", doctorFail, err.Error()}
+	}
+	if _, err := c.Services(ctx); err != nil {
+		return doctorCheck{"jaeger", doctorFail, "cannot query Jaeger: " + err.Error()}
+	}
+	return doctorCheck{"jaeger", doctorOK, "reachable"}
 }
 
 func checkGuardianWebhook(ctx context.Context, endpoint, caFile string, insecure bool) doctorCheck {
@@ -293,6 +311,7 @@ func doctorCommand(out io.Writer, output *string, collect func(context.Context) 
 	var modelAllowedHosts []string
 	var lokiEndpoint, prometheusEndpoint, tempoEndpoint string
 	var elasticsearchEndpoint, elasticsearchIndex string
+	var jaegerEndpoint string
 	var guardianEndpoint, guardianCA string
 	var guardianInsecure bool
 	var gatewayEndpoint, gatewayCA string
@@ -318,6 +337,7 @@ func doctorCommand(out io.Writer, output *string, collect func(context.Context) 
 			checkPrometheus(ctx, prometheusEndpoint),
 			checkTempo(ctx, tempoEndpoint),
 			checkElasticsearch(ctx, elasticsearchEndpoint, elasticsearchIndex),
+			checkJaeger(ctx, jaegerEndpoint),
 			checkGuardianWebhook(ctx, guardianEndpoint, guardianCA, guardianInsecure),
 			checkExecGateway(ctx, gatewayEndpoint, gatewayCA, gatewayInsecure),
 			checkIncidentsDB(incidentsDB),
@@ -348,6 +368,7 @@ func doctorCommand(out io.Writer, output *string, collect func(context.Context) 
 	cmd.Flags().StringVar(&tempoEndpoint, "tempo-endpoint", "", "Tempo base URL to probe with a minimal search; omit to skip this check")
 	cmd.Flags().StringVar(&elasticsearchEndpoint, "elasticsearch-endpoint", "", "Elasticsearch base URL to probe with a minimal search; omit to skip this check")
 	cmd.Flags().StringVar(&elasticsearchIndex, "elasticsearch-index", "", "Elasticsearch index (or pattern/alias) to search; required with --elasticsearch-endpoint")
+	cmd.Flags().StringVar(&jaegerEndpoint, "jaeger-endpoint", "", "Jaeger query service base URL to probe with GET /api/services; omit to skip this check")
 	cmd.Flags().StringVar(&guardianEndpoint, "guardian-webhook-endpoint", "", "Guardian webhook's https:// origin to query GET /status on; omit to skip this check")
 	cmd.Flags().StringVar(&guardianCA, "guardian-webhook-ca", "", "CA certificate file to verify the Guardian webhook's TLS cert")
 	cmd.Flags().BoolVar(&guardianInsecure, "guardian-webhook-insecure-skip-verify", false, "Skip TLS verification for --guardian-webhook-endpoint instead of supplying --guardian-webhook-ca")

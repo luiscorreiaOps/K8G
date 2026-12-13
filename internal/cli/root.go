@@ -20,6 +20,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/metricsprobe"
 	"github.com/luiscorreiaOps/K8G/internal/observability/elasticsearch"
+	"github.com/luiscorreiaOps/K8G/internal/observability/jaeger"
 	"github.com/luiscorreiaOps/K8G/internal/observability/loki"
 	"github.com/luiscorreiaOps/K8G/internal/observability/prometheus"
 	"github.com/luiscorreiaOps/K8G/internal/observability/tempo"
@@ -78,7 +79,8 @@ func New(out, errOut io.Writer) *cobra.Command {
 	var priorIncidentMaxAge, concurrentIncidentWindow time.Duration
 	var lokiEndpoint, tempoEndpoint string
 	var elasticsearchEndpoint, elasticsearchIndex string
-	var logLimit, traceLimit, elasticsearchLimit int
+	var jaegerEndpoint string
+	var logLimit, traceLimit, elasticsearchLimit, jaegerLimit int
 	mf := &modelFlags{}
 	root := &cobra.Command{Use: "k8g", Short: "Evidence-driven Kubernetes diagnostics and explicit controlled lab remediation", SilenceUsage: true, SilenceErrors: true}
 	root.SetOut(out)
@@ -385,7 +387,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 			var result planner.Result
 			var err error
 			switch {
-			case adaptive && (lokiEndpoint != "" || prometheusEndpoint != "" || tempoEndpoint != "" || elasticsearchEndpoint != ""):
+			case adaptive && (lokiEndpoint != "" || prometheusEndpoint != "" || tempoEndpoint != "" || elasticsearchEndpoint != "" || jaegerEndpoint != ""):
 				var probes []planner.NamedProbe
 				if lokiEndpoint != "" {
 					client, cerr := loki.New(lokiEndpoint, 15*time.Second)
@@ -443,6 +445,18 @@ func New(out, errOut io.Writer) *cobra.Command {
 					// (e.g. kubernetes.pod.name) exists on the configured
 					// --elasticsearch-index.
 					probes = append(probes, planner.NamedProbe{Name: "logs-elasticsearch", Probe: elasticsearch.Probe{Client: client}, Query: targetEvidence.Observation.Ref.Name, Limit: elasticsearchLimit})
+				}
+				if jaegerEndpoint != "" {
+					client, cerr := jaeger.New(jaegerEndpoint, 15*time.Second)
+					if cerr != nil {
+						return fail(2, cerr.Error())
+					}
+					// Jaeger's search API mandates a service name with no
+					// free-text equivalent of the queries above, so the
+					// same plain-resource-name heuristic is used -- it
+					// only matches when the workload's OTel service.name
+					// equals its Kubernetes resource name.
+					probes = append(probes, planner.NamedProbe{Name: "traces-jaeger", Probe: jaeger.Probe{Client: client}, Query: targetEvidence.Observation.Ref.Name, Limit: jaegerLimit})
 				}
 				result, err = planner.RunAdaptiveWithProbes(investigateCtx, b, r, advisor, maxSteps, probes)
 			case adaptive:
@@ -573,6 +587,8 @@ func New(out, errOut io.Writer) *cobra.Command {
 			cmd.Flags().StringVar(&elasticsearchEndpoint, "elasticsearch-endpoint", "", "Elasticsearch base URL (--adaptive only): run one real, concurrent recent-log search for the target alongside the existing snapshot-probe investigation, sharing the same deadline")
 			cmd.Flags().StringVar(&elasticsearchIndex, "elasticsearch-index", "", "Elasticsearch index (or pattern/alias) to search; required with --elasticsearch-endpoint")
 			cmd.Flags().IntVar(&elasticsearchLimit, "elasticsearch-limit", 50, "Maximum hits to request from --elasticsearch-endpoint")
+			cmd.Flags().StringVar(&jaegerEndpoint, "jaeger-endpoint", "", "Jaeger query service base URL (--adaptive only): run one real, concurrent recent-traces search for the target alongside the existing snapshot-probe investigation, sharing the same deadline")
+			cmd.Flags().IntVar(&jaegerLimit, "jaeger-limit", 20, "Maximum traces to request from --jaeger-endpoint")
 		}
 		if name == "incidents" {
 			cmd.Short = "Group snapshot findings by workload ownership; optional offline bundle and persistent history"
