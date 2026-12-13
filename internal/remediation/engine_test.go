@@ -15,6 +15,7 @@ import (
 	authenticationv1 "k8s.io/api/authentication/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	apiresource "k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -546,7 +547,7 @@ func TestExecuteReportsVerifiedWhenADependentServiceHasAReadyEndpoint(t *testing
 	// examples/lab/remediation.yaml's Deployment carries pod template label
 	// app: scale-demo (see the fixture's matchLabels/template.labels).
 	svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "scale-demo", Namespace: testNamespace}, Spec: corev1.ServiceSpec{Selector: map[string]string{"app": "scale-demo"}}}
-	ep := &corev1.Endpoints{ObjectMeta: metav1.ObjectMeta{Name: "scale-demo", Namespace: testNamespace}, Subsets: []corev1.EndpointSubset{{Addresses: []corev1.EndpointAddress{{IP: "10.0.0.1"}}}}}
+	ep := &discoveryv1.EndpointSlice{ObjectMeta: metav1.ObjectMeta{Name: "scale-demo-abcde", Namespace: testNamespace, Labels: map[string]string{discoveryv1.LabelServiceName: "scale-demo"}}, AddressType: discoveryv1.AddressTypeIPv4, Endpoints: []discoveryv1.Endpoint{{Addresses: []string{"10.0.0.1"}}}}
 	result, err := executeFixProbeWithServiceObjects(t, svc, ep)
 	if err != nil || result.Status != "verified" || !result.Verified {
 		t.Fatal(result, err)
@@ -555,7 +556,7 @@ func TestExecuteReportsVerifiedWhenADependentServiceHasAReadyEndpoint(t *testing
 
 func TestExecuteDowngradesAnOtherwiseHealthyRolloutWhenADependentServiceHasNoReadyEndpoint(t *testing.T) {
 	svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "scale-demo", Namespace: testNamespace}, Spec: corev1.ServiceSpec{Selector: map[string]string{"app": "scale-demo"}}}
-	ep := &corev1.Endpoints{ObjectMeta: metav1.ObjectMeta{Name: "scale-demo", Namespace: testNamespace}}
+	ep := &discoveryv1.EndpointSlice{ObjectMeta: metav1.ObjectMeta{Name: "scale-demo-abcde", Namespace: testNamespace, Labels: map[string]string{discoveryv1.LabelServiceName: "scale-demo"}}, AddressType: discoveryv1.AddressTypeIPv4}
 	result, err := executeFixProbeWithServiceObjects(t, svc, ep)
 	if err == nil || result.Verified || result.Status != "dependency-unhealthy" || result.Stage != "impact-verification" {
 		t.Fatal("expected rollout health to be overridden by a Service with no ready endpoint", result, err)
@@ -564,7 +565,7 @@ func TestExecuteDowngradesAnOtherwiseHealthyRolloutWhenADependentServiceHasNoRea
 
 func TestExecuteIgnoresAServiceThatDoesNotSelectThisTarget(t *testing.T) {
 	svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "unrelated", Namespace: testNamespace}, Spec: corev1.ServiceSpec{Selector: map[string]string{"app": "other"}}}
-	ep := &corev1.Endpoints{ObjectMeta: metav1.ObjectMeta{Name: "unrelated", Namespace: testNamespace}}
+	ep := &discoveryv1.EndpointSlice{ObjectMeta: metav1.ObjectMeta{Name: "unrelated-abcde", Namespace: testNamespace, Labels: map[string]string{discoveryv1.LabelServiceName: "unrelated"}}, AddressType: discoveryv1.AddressTypeIPv4}
 	result, err := executeFixProbeWithServiceObjects(t, svc, ep)
 	if err != nil || result.Status != "verified" || !result.Verified {
 		t.Fatal("expected a Service selecting a different target to be ignored", result, err)

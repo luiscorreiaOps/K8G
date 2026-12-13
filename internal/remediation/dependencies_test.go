@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 )
@@ -26,14 +27,18 @@ func TestSelectorMatchesRequiresEveryKey(t *testing.T) {
 }
 
 func TestHasReadyAddress(t *testing.T) {
-	if hasReadyAddress(corev1.Endpoints{}) {
-		t.Fatal("expected no subsets to mean not ready")
+	notReady := false
+	if hasReadyAddress(discoveryv1.EndpointSlice{}) {
+		t.Fatal("expected no endpoints to mean not ready")
 	}
-	if hasReadyAddress(corev1.Endpoints{Subsets: []corev1.EndpointSubset{{}}}) {
-		t.Fatal("expected a subset with no addresses to mean not ready")
+	if hasReadyAddress(discoveryv1.EndpointSlice{Endpoints: []discoveryv1.Endpoint{{}}}) {
+		t.Fatal("expected an endpoint with no addresses to mean not ready")
 	}
-	if !hasReadyAddress(corev1.Endpoints{Subsets: []corev1.EndpointSubset{{Addresses: []corev1.EndpointAddress{{IP: "10.0.0.1"}}}}}) {
-		t.Fatal("expected a subset with an address to mean ready")
+	if hasReadyAddress(discoveryv1.EndpointSlice{Endpoints: []discoveryv1.Endpoint{{Addresses: []string{"10.0.0.1"}, Conditions: discoveryv1.EndpointConditions{Ready: &notReady}}}}) {
+		t.Fatal("expected an endpoint with an address but Ready=false to mean not ready")
+	}
+	if !hasReadyAddress(discoveryv1.EndpointSlice{Endpoints: []discoveryv1.Endpoint{{Addresses: []string{"10.0.0.1"}}}}) {
+		t.Fatal("expected an endpoint with an address and no Ready condition to mean ready")
 	}
 }
 

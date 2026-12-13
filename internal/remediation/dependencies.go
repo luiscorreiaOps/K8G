@@ -5,37 +5,46 @@ import (
 	"errors"
 	"fmt"
 
-	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 )
 
 // checkDependentServices proves that every Service in namespace selecting
 // podLabels (i.e. a Service that routes traffic to this exact target) has
-// at least one ready Endpoints address. Rollout health alone only proves
-// Kubernetes reconciled the desired replica count -- a Service selecting an
-// otherwise-"healthy" target with zero ready endpoints (e.g. a readiness
-// probe that never passes, or a label mismatch) is a real outage. This
-// check is unconditional: unlike SLOs, there is no opt-out, since a
+// at least one ready EndpointSlice address. Rollout health alone only
+// proves Kubernetes reconciled the desired replica count -- a Service
+// selecting an otherwise-"healthy" target with zero ready endpoints (e.g. a
+// readiness probe that never passes, or a label mismatch) is a real outage.
+// This check is unconditional: unlike SLOs, there is no opt-out, since a
 // Service with no ready endpoint is never an acceptable "Verified" state.
+//
+// EndpointSlices (not the deprecated Endpoints API) are the source of
+// truth: a Service's slices carry the kubernetes.io/service-name label
+// rather than the Service's own name, and a Service can have more than one
+// slice, so readiness is OR'd across every slice naming that Service.
 func checkDependentServices(ctx context.Context, verifier kubernetes.Interface, namespace string, podLabels map[string]string) error {
 	services, err := verifier.CoreV1().Services(namespace).List(ctx, metav1.ListOptions{Limit: DependencyListLimit})
 	if err != nil {
 		return fmt.Errorf("listing services: %w", err)
 	}
-	endpoints, err := verifier.CoreV1().Endpoints(namespace).List(ctx, metav1.ListOptions{Limit: DependencyListLimit})
+	slices, err := verifier.DiscoveryV1().EndpointSlices(namespace).List(ctx, metav1.ListOptions{Limit: DependencyListLimit})
 	if err != nil {
-		return fmt.Errorf("listing endpoints: %w", err)
+		return fmt.Errorf("listing endpointslices: %w", err)
 	}
-	readyByName := map[string]bool{}
-	for _, ep := range endpoints.Items {
-		readyByName[ep.Name] = hasReadyAddress(ep)
+	readyByService := map[string]bool{}
+	for _, slice := range slices.Items {
+		svcName := slice.Labels[discoveryv1.LabelServiceName]
+		if svcName == "" || readyByService[svcName] {
+			continue
+		}
+		readyByService[svcName] = hasReadyAddress(slice)
 	}
 	for _, svc := range services.Items {
 		if len(svc.Spec.Selector) == 0 || !selectorMatches(svc.Spec.Selector, podLabels) {
 			continue
 		}
-		if !readyByName[svc.Name] {
+		if !readyByService[svc.Name] {
 			return fmt.Errorf("service %q selects this target but has no ready endpoint", svc.Name)
 		}
 	}
@@ -58,11 +67,15 @@ func selectorMatches(selector, labels map[string]string) bool {
 	return true
 }
 
-// hasReadyAddress reports whether ep carries at least one ready address in
-// any of its subsets.
-func hasReadyAddress(ep corev1.Endpoints) bool {
-	for _, subset := range ep.Subsets {
-		if len(subset.Addresses) > 0 {
+// hasReadyAddress reports whether slice carries at least one endpoint with
+// an address and no explicit not-ready condition (a nil Ready means ready,
+// per the EndpointSlice API).
+func hasReadyAddress(slice discoveryv1.EndpointSlice) bool {
+	for _, ep := range slice.Endpoints {
+		if len(ep.Addresses) == 0 {
+			continue
+		}
+		if ep.Conditions.Ready == nil || *ep.Conditions.Ready {
 			return true
 		}
 	}

@@ -31,7 +31,7 @@ type sentrySecretFile struct {
 
 func importSentrySecret(path string, secret []byte) error {
 	if len(secret) < 32 {
-		return errors.New("Sentry client secret must be at least 32 bytes")
+		return errors.New("sentry client secret must be at least 32 bytes")
 	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
@@ -61,7 +61,7 @@ func loadSentrySecret(path string) ([]byte, error) {
 	defer f.Close()
 	opened, err := f.Stat()
 	if err != nil || !opened.Mode().IsRegular() || opened.Mode().Perm()&0137 != 0 {
-		return nil, errors.New("Sentry client secret file must be regular, owner-private or read-only to its trusted group")
+		return nil, errors.New("sentry client secret file must be regular, owner-private or read-only to its trusted group")
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, 4097))
 	if err != nil || len(raw) > 4096 {
@@ -72,7 +72,7 @@ func loadSentrySecret(path string) ([]byte, error) {
 		return nil, err
 	}
 	if len(parsed.Secret) < 32 {
-		return nil, errors.New("Sentry client secret must be at least 32 bytes")
+		return nil, errors.New("sentry client secret must be at least 32 bytes")
 	}
 	return []byte(parsed.Secret), nil
 }

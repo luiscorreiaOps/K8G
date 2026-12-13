@@ -179,7 +179,7 @@ func (g *guard) RoundTrip(r *http.Request) (*http.Response, error) {
 			allowed = len(q) == 1 && len(q["limit"]) == 1 && q.Get("limit") == "1"
 		case "/api/v1/namespaces/" + ns + "/pods":
 			allowed = g.scope.PodSelector != "" && len(q) == 2 && len(q["labelSelector"]) == 1 && q.Get("labelSelector") == g.scope.PodSelector && len(q["limit"]) == 1 && q.Get("limit") == strconv.FormatInt(PodListLimit, 10)
-		case "/api/v1/namespaces/" + ns + "/services", "/api/v1/namespaces/" + ns + "/endpoints":
+		case "/api/v1/namespaces/" + ns + "/services", "/apis/discovery.k8s.io/v1/namespaces/" + ns + "/endpointslices":
 			allowed = len(q) == 1 && len(q["limit"]) == 1 && q.Get("limit") == strconv.FormatInt(DependencyListLimit, 10)
 		}
 	}

@@ -198,8 +198,11 @@ func TestGuardVerifierPodListAllowlist(t *testing.T) {
 func TestGuardVerifierDependencyListAllowlist(t *testing.T) {
 	host := "127.0.0.1:6443"
 	scope := TargetScope{Namespace: testNamespace, Kind: "Deployment", Name: testDeploymentName}
-	for _, resource := range []string{"services", "endpoints"} {
-		path := "/api/v1/namespaces/" + testNamespace + "/" + resource
+	paths := map[string]string{
+		"services":       "/api/v1/namespaces/" + testNamespace + "/services",
+		"endpointslices": "/apis/discovery.k8s.io/v1/namespaces/" + testNamespace + "/endpointslices",
+	}
+	for resource, path := range paths {
 		t.Run(resource+"-exact-limit-allowed", func(t *testing.T) {
 			g := &guard{next: fakeNext(t, []byte("{}"), 2), host: host, scope: scope}
 			raw := "https://" + host + path + "?limit=50"
