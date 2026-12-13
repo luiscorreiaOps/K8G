@@ -76,6 +76,32 @@ func TestRemediateSuspendResumeSuspendedRoundTrip(t *testing.T) {
 	}
 }
 
+func TestLabRemediateInitRejectsMalformedSLOBeforeTouchingTheCluster(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		slo  string
+	}{
+		{"wrong field count", "Deployment/demo:only-two-fields"},
+		{"non-numeric threshold", "Deployment/demo:availability:gte:notanumber:up"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, errOut bytes.Buffer
+			code := Execute(context.Background(), []string{
+				"lab-remediate", "init",
+				"--enable-lab", "--directory", filepath.Join(t.TempDir(), "authority"),
+				"--namespace", "k8g-action-lab",
+				"--executor-kubeconfig", "/nonexistent-executor",
+				"--verifier-kubeconfig", "/nonexistent-verifier",
+				"--target", "Deployment/demo:restart",
+				"--slo", tc.slo,
+			}, &out, &errOut)
+			if code != 2 {
+				t.Fatalf("expected exit 2 for malformed --slo %q, got %d: %s", tc.slo, code, errOut.String())
+			}
+		})
+	}
+}
+
 func TestRemediateResumeOfNeverSuspendedIdentityIsNotAnError(t *testing.T) {
 	policyPath := remediationAuthorityFixture(t)
 	var out, errOut bytes.Buffer

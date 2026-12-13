@@ -68,6 +68,14 @@ type Target struct {
 	// is additionally bound by its Policy's own AutoCooldown/
 	// AutoBudgetWindow/AutoBudgetMax.
 	AutoRemediate []string `json:"autoRemediate,omitempty"`
+	// SLOs is an explicit, operator-configured, opt-in set of real
+	// service-level objectives checked against a metrics backend after
+	// this target's own rollout-health verification already reports
+	// stable (see checkSLOs in engine.go) -- empty (the default) leaves
+	// post-execution verification exactly as it was: rollout health
+	// only. Declaring any SLO here additionally requires it to hold
+	// before Execute reports this attempt Verified.
+	SLOs []SLO `json:"slos,omitempty"`
 }
 
 func (t Target) validate() error {
@@ -103,6 +111,19 @@ func (t Target) validate() error {
 			return errors.New("target autoRemediate must be a deduplicated subset of its own already-allowed operations")
 		}
 		seenAuto[op] = true
+	}
+	if len(t.SLOs) > maxSLOsPerTarget {
+		return errors.New("target declares too many SLOs")
+	}
+	seenSLO := map[string]bool{}
+	for _, s := range t.SLOs {
+		if err := s.validate(); err != nil {
+			return err
+		}
+		if seenSLO[s.Name] {
+			return errors.New("duplicate SLO name for target: " + s.Name)
+		}
+		seenSLO[s.Name] = true
 	}
 	return nil
 }

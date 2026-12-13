@@ -88,6 +88,12 @@ type Clients struct {
 	Executor kubernetes.Interface
 	Verifier kubernetes.Interface
 	Cluster  string
+	// Metrics is the optional, operator-configured SLO query backend (see
+	// SLOQuerier/checkSLOs) this specific Execute call uses to evaluate
+	// any SLOs the resolved target declares. Nil (the default) is only
+	// valid for a target with no declared SLOs -- checkSLOs fails closed
+	// otherwise.
+	Metrics SLOQuerier
 }
 type guard struct {
 	next                    http.RoundTripper

@@ -711,7 +711,20 @@ func Execute(ctx context.Context, plan actionplan.Plan, policy Policy, approval 
 	if run == nil {
 		return fail("precheck", "unsupported target kind")
 	}
-	return run(ctx, plan, policy, approval, target, patch, c, reload, dryRunOnly, envReplicas, &result, fail, state)
+	runResult, runErr := run(ctx, plan, policy, approval, target, patch, c, reload, dryRunOnly, envReplicas, &result, fail, state)
+	// Rollout health (the loop just above, inside run) only proves
+	// Kubernetes reconciled the desired replica count -- it never proves
+	// the service itself recovered. A target that declares SLOs (see
+	// Policy.Target.SLOs) is additionally gated here, on top of that
+	// already-"verified" rollout, before Execute ever reports success.
+	if runErr == nil && !dryRunOnly && result.Status == "verified" {
+		if sloErr := checkSLOs(ctx, c.Metrics, target.SLOs); sloErr != nil {
+			result.Verified = false
+			result.Status = "slo-not-met"
+			return fail("slo-verification", sloErr.Error())
+		}
+	}
+	return runResult, runErr
 }
 
 // executeFunc's result is a *Result, not a Result, specifically so that

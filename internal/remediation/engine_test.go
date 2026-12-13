@@ -434,6 +434,72 @@ func TestExecuteFixProbeRejectsStaleFailureThreshold(t *testing.T) {
 	}
 }
 
+// executeFixProbeWithSLOs runs the exact same fix-probe scenario as
+// TestExecuteFixProbeAppliesAndVerifies (rollout health alone always
+// passes there), with target.SLOs additionally declared and querier as
+// the configured Clients.Metrics backend for the Execute call itself.
+func executeFixProbeWithSLOs(t *testing.T, slos []SLO, querier SLOQuerier) (Result, error) {
+	t.Helper()
+	p, key, state := authority(t)
+	d := deploymentFixture(t)
+	p.Targets[0].TemplateDigest = domain.Hash(d.Spec.Template)
+	p.Targets[0].SLOs = slos
+	plan := draftProbeFix(t, p)
+	approval, err := Sign(plan, p, key, plan.ID, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	objects := []runtime.Object{d, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: testNamespace, Labels: map[string]string{"k8g.io/action-lab": "true", "pod-security.kubernetes.io/enforce": "restricted"}}}, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "k8g-lab-control-plane", Labels: map[string]string{"kubernetes.io/hostname": "k8g-lab-control-plane"}}}}
+	verifier := fake.NewSimpleClientset(objects...)
+	executor := fake.NewSimpleClientset()
+	identity(executor, executorIdentity(testNamespace))
+	identity(verifier, verifierIdentity(testNamespace))
+	executor.PrependReactor("patch", "deployments", func(action ktesting.Action) (bool, runtime.Object, error) {
+		options := action.(interface{ GetPatchOptions() metav1.PatchOptions }).GetPatchOptions()
+		after := d.DeepCopy()
+		after.Spec.Template.Spec.Containers[0].LivenessProbe.FailureThreshold = 5
+		after.Generation = 2
+		after.ResourceVersion = "2"
+		if len(options.DryRun) > 0 {
+			return true, after, nil
+		}
+		after.Status = appsv1.DeploymentStatus{ObservedGeneration: 2, Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1}
+		stored := after.DeepCopy()
+		if err := verifier.Tracker().Update(appsv1.SchemeGroupVersion.WithResource("deployments"), stored, testNamespace); err != nil {
+			t.Fatal(err)
+		}
+		return true, after, nil
+	})
+	reload := func() (Policy, error) { return p, nil }
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return Execute(ctx, plan, p, approval, Clients{Executor: executor, Verifier: verifier, Cluster: p.Cluster, Metrics: querier}, state, reload, false)
+}
+
+func TestExecuteReportsVerifiedWhenDeclaredSLOsHold(t *testing.T) {
+	slos := []SLO{{Name: "availability", Query: "sum(up)", Compare: "gte", Threshold: 1}}
+	result, err := executeFixProbeWithSLOs(t, slos, &fakeSLOQuerier{result: scalarResult(1)})
+	if err != nil || result.Status != "verified" || !result.Verified {
+		t.Fatal(result, err)
+	}
+}
+
+func TestExecuteDowngradesAnOtherwiseHealthyRolloutWhenADeclaredSLOFails(t *testing.T) {
+	slos := []SLO{{Name: "availability", Query: "sum(up)", Compare: "gte", Threshold: 1}}
+	result, err := executeFixProbeWithSLOs(t, slos, &fakeSLOQuerier{result: scalarResult(0)})
+	if err == nil || result.Verified || result.Status != "slo-not-met" || result.Stage != "slo-verification" {
+		t.Fatal("expected rollout health to be overridden by a failing SLO", result, err)
+	}
+}
+
+func TestExecuteFailsClosedWhenSLOsAreDeclaredButNoMetricsBackendIsConfigured(t *testing.T) {
+	slos := []SLO{{Name: "availability", Query: "sum(up)", Compare: "gte", Threshold: 1}}
+	result, err := executeFixProbeWithSLOs(t, slos, nil)
+	if err == nil || result.Verified || result.Status != "slo-not-met" {
+		t.Fatal("expected a declared SLO with no configured metrics backend to fail closed", result, err)
+	}
+}
+
 func TestExecuteBumpMemoryLimitAppliesAndVerifies(t *testing.T) {
 	p, key, state := authority(t)
 	d := deploymentFixture(t)

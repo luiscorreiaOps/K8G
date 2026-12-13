@@ -16,6 +16,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/k8sauth"
 	"github.com/luiscorreiaOps/K8G/internal/localapi"
+	"github.com/luiscorreiaOps/K8G/internal/observability/prometheus"
 	"github.com/luiscorreiaOps/K8G/internal/oidc"
 	"github.com/luiscorreiaOps/K8G/internal/remediation"
 	"github.com/spf13/cobra"
@@ -31,9 +32,10 @@ import (
 // "Kind/Name:op1,op2:min:max". Each target is read through its own
 // narrowly-scoped Connect (the same transport guard the real executor/
 // verifier later run under), never a broader one. autoRemediate maps
-// "Kind/Name" to that same target's own --auto-remediate operations, if
-// any were given.
-func parseTarget(ctx context.Context, raw, namespace, executorPath, verifierPath, kubeContext string, autoRemediate map[string][]string) (remediation.Target, error) {
+// "Kind/Name" to that same target's own --auto-remediate operations, and
+// slos maps "Kind/Name" to that same target's own --slo entries, if any
+// were given.
+func parseTarget(ctx context.Context, raw, namespace, executorPath, verifierPath, kubeContext string, autoRemediate map[string][]string, slos map[string][]remediation.SLO) (remediation.Target, error) {
 	fields := strings.Split(raw, ":")
 	if len(fields) != 2 && len(fields) != 4 {
 		return remediation.Target{}, fmt.Errorf("invalid --target %q: expected Kind/Name:operations[:min:max]", raw)
@@ -46,6 +48,9 @@ func parseTarget(ctx context.Context, raw, namespace, executorPath, verifierPath
 	t := remediation.Target{Kind: kind, Name: name, Operations: strings.Split(fields[1], ",")}
 	if auto, ok := autoRemediate[kind+"/"+name]; ok {
 		t.AutoRemediate = auto
+	}
+	if declared, ok := slos[kind+"/"+name]; ok {
+		t.SLOs = declared
 	}
 	if len(fields) == 4 {
 		min, merr := strconv.ParseInt(fields[2], 10, 64)
@@ -96,6 +101,17 @@ func parseTarget(ctx context.Context, raw, namespace, executorPath, verifierPath
 	return t, nil
 }
 
+// metricsBackend builds the optional SLOQuerier behind Clients.Metrics
+// from an operator-supplied --metrics-endpoint -- empty (the default)
+// returns a nil querier, valid for any target with no declared SLOs
+// (checkSLOs fails closed otherwise, at Execute time, not here).
+func metricsBackend(endpoint string) (remediation.SLOQuerier, error) {
+	if endpoint == "" {
+		return nil, nil
+	}
+	return prometheus.New(endpoint, 15*time.Second)
+}
+
 func remediateCommand(out io.Writer, output *string, connectForAuth func() (*rest.Config, string, error)) *cobra.Command {
 	root := &cobra.Command{Use: "lab-remediate", Short: "Explicit signed execution for an operator-allowlisted set of disposable lab targets only"}
 	var labContext, labNode string
@@ -103,7 +119,7 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 	root.PersistentFlags().StringVar(&labNode, "lab-node", "k8g-lab-control-plane", "Node name 'init' verifies as live-cluster identity confirmation and persists into the resulting policy for every later execute/preflight -- an explicit, operator-set scope authorization (never a hardcoded literal), so a differently-named disposable cluster works identically")
 	var directory, initExecutor, initVerifier, namespace string
 	var enable bool
-	var targetFlags, autoFlags []string
+	var targetFlags, autoFlags, sloFlags []string
 	var autoCooldown, autoBudgetWindow time.Duration
 	var autoBudgetMax int
 	var enableBreakGlass bool
@@ -119,6 +135,18 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 			}
 			autoRemediate[parts[0]] = strings.Split(parts[1], ",")
 		}
+		slos := map[string][]remediation.SLO{}
+		for _, raw := range sloFlags {
+			fields := strings.SplitN(raw, ":", 5)
+			if len(fields) != 5 || fields[0] == "" || fields[1] == "" {
+				return fail(2, `invalid --slo: expected "Kind/Name:slo-name:compare:threshold:promql-query"`)
+			}
+			threshold, perr := strconv.ParseFloat(fields[3], 64)
+			if perr != nil {
+				return fail(2, `invalid --slo: threshold must be a number`)
+			}
+			slos[fields[0]] = append(slos[fields[0]], remediation.SLO{Name: fields[1], Compare: fields[2], Threshold: threshold, Query: fields[4]})
+		}
 		ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Second)
 		defer cancel()
 		envClients, err := remediation.Connect(initExecutor, initVerifier, labContext, remediation.TargetScope{Namespace: namespace, Node: labNode})
@@ -133,7 +161,7 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 		}
 		targets := make([]remediation.Target, 0, len(targetFlags))
 		for _, raw := range targetFlags {
-			t, terr := parseTarget(ctx, raw, namespace, initExecutor, initVerifier, labContext, autoRemediate)
+			t, terr := parseTarget(ctx, raw, namespace, initExecutor, initVerifier, labContext, autoRemediate, slos)
 			if terr != nil {
 				return fail(3, terr.Error())
 			}
@@ -160,6 +188,7 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 	init.Flags().DurationVar(&autoBudgetWindow, "auto-budget-window", 0, "Trailing window --auto-budget-max is counted over; required if any --auto-remediate is set (maximum 168h)")
 	init.Flags().IntVar(&autoBudgetMax, "auto-budget-max", 0, "Maximum automatic attempts per target within --auto-budget-window; required if any --auto-remediate is set (maximum 20)")
 	init.Flags().BoolVar(&enableBreakGlass, "enable-break-glass", false, "Generate a SEPARATE break-glass signing key for this authority (see 'lab-remediate break-glass-approve') -- disabled by default")
+	init.Flags().StringArrayVar(&sloFlags, "slo", nil, `Repeatable: "Kind/Name:slo-name:compare:threshold:promql-query" (compare one of gte/gt/lte/lt/eq) -- gates that target's post-execution verification on this real service-level objective holding (queried against --metrics-endpoint at execute time) in addition to rollout health, since rollout health alone never proves the service itself recovered`)
 	var planFile, policyFile, keyFile, confirm, approvalOut string
 	var allowRollback bool
 	approve := &cobra.Command{Use: "approve", Short: "Sign exact plan and policy with the trusted local approval key", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
@@ -267,7 +296,7 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 	breakGlassApprove.Flags().StringVar(&bgConfirm, "confirm-plan", "", "Exact reviewed plan ID")
 	breakGlassApprove.Flags().StringVar(&bgReason, "reason", "", "Mandatory, audited justification for bypassing the normal human-review channel")
 	breakGlassApprove.Flags().StringVar(&bgApprovalOut, "out", "", "New private approval file")
-	var autoRunPolicyPath, autoRunKeyPath, autoRunExecutor, autoRunVerifier, autoRunKind, autoRunName, autoRunDB string
+	var autoRunPolicyPath, autoRunKeyPath, autoRunExecutor, autoRunVerifier, autoRunKind, autoRunName, autoRunDB, autoRunMetricsEndpoint string
 	var autoRunTimeout time.Duration
 	autoRun := &cobra.Command{Use: "auto-run", Short: "Detect, draft, automatically approve and execute one pre-authorized low-risk remediation for a single target, end to end -- today, exactly an OOMKilled container's own bump-memory-limit; never applies anything when the signal is ambiguous or absent", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if autoRunPolicyPath == "" || autoRunKeyPath == "" || autoRunExecutor == "" || autoRunVerifier == "" || autoRunKind == "" || autoRunName == "" || autoRunTimeout < time.Second || autoRunTimeout > 2*time.Minute {
@@ -399,6 +428,9 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 		if err != nil {
 			return fail(3, err.Error())
 		}
+		if execClients.Metrics, err = metricsBackend(autoRunMetricsEndpoint); err != nil {
+			return fail(2, err.Error())
+		}
 		result, runErr := remediation.Execute(ctx, plan, policy, approval, execClients, state, reload, false)
 		if autoRunDB != "" {
 			planJSON, jerr := json.Marshal(plan)
@@ -451,8 +483,9 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 	autoRun.Flags().StringVar(&autoRunName, "name", "", "Target Name")
 	autoRun.Flags().DurationVar(&autoRunTimeout, "execution-timeout", 90*time.Second, "Total detect/draft/approve/execute/verify deadline (1s..2m)")
 	autoRun.Flags().StringVar(&autoRunDB, "db", "", "Optional SQLite file: persist this plan and its result")
+	autoRun.Flags().StringVar(&autoRunMetricsEndpoint, "metrics-endpoint", "", "Optional Prometheus-compatible base URL this target's own declared --slo entries (see 'init') are queried against at verification time; required only if the policy's target actually declares any")
 	for _, name := range []string{"preflight", "execute"} {
-		var planPath, policyPath, approvalPath, executorPath, verifierPath, dbPath string
+		var planPath, policyPath, approvalPath, executorPath, verifierPath, dbPath, metricsEndpoint string
 		var timeout time.Duration
 		preflight := name == "preflight"
 		command := &cobra.Command{Use: name, Short: map[bool]string{true: "Run live prechecks and server dry-run without applying", false: "Consume signed approval, apply once and verify independently"}[preflight], Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
@@ -490,6 +523,9 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 			clients, err := remediation.Connect(executorPath, verifierPath, labContext, scope)
 			if err != nil {
 				return fail(3, err.Error())
+			}
+			if clients.Metrics, err = metricsBackend(metricsEndpoint); err != nil {
+				return fail(2, err.Error())
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 			defer cancel()
@@ -553,6 +589,7 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 		command.Flags().StringVar(&verifierPath, "verifier-kubeconfig", "", "Independent read-only verifier credential file")
 		command.Flags().DurationVar(&timeout, "execution-timeout", 45*time.Second, "Total execution/verification deadline (1s..2m)")
 		command.Flags().StringVar(&dbPath, "db", "", "Optional SQLite file: persist this plan and its result")
+		command.Flags().StringVar(&metricsEndpoint, "metrics-endpoint", "", "Optional Prometheus-compatible base URL this target's own declared --slo entries (see 'init') are queried against at verification time; required only if the target actually declares any")
 		root.AddCommand(command)
 	}
 	root.AddCommand(init, approve, autoApprove, breakGlassApprove, autoRun, remediationsListCommand(out, output), remediationsShowCommand(out, output))
