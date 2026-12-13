@@ -17,6 +17,65 @@ rules:
   - apiGroups: [guardian.k8g.io]
     resources: [guardianpolicies/status]
     verbs: [get, update, patch]
+  # Incident/Investigation engine (internal/operator.IncidentReconciler/
+  # InvestigationReconciler), wired unconditionally whenever this
+  # Deployment runs -- independent of operator.remediation.enabled below.
+  # "create" on investigations only: IncidentReconciler creates exactly
+  # one owned child Investigation per Incident (see
+  # internal/operator/incident_controller.go) and never deletes or
+  # patches its Spec afterward.
+  - apiGroups: [k8g.io]
+    resources: [incidents, investigations]
+    verbs: [get, list, watch]
+  - apiGroups: [k8g.io]
+    resources: [incidents/status, investigations/status]
+    verbs: [get, update, patch]
+  - apiGroups: [k8g.io]
+    resources: [investigations]
+    verbs: [create]
+  {{- if .Values.operator.remediation.enabled }}
+  # RemediationPlanReconciler itself (see
+  # internal/operator/remediationplan_controller.go) only ever reads this
+  # object and its own Status -- the real write access to the target
+  # cluster resource goes through the SEPARATE executor kubeconfig below,
+  # never through this ServiceAccount.
+  - apiGroups: [k8g.io]
+    resources: [remediationplans]
+    verbs: [get, list, watch]
+  - apiGroups: [k8g.io]
+    resources: [remediationplans/status]
+    verbs: [get, update, patch]
+  {{- end }}
+  # Read-only access for the Incident/Investigation engine's own Collect
+  # closure (see cmd/k8g-operator/main.go) -- deliberately the exact same
+  # resource list charts/k8g/templates/rbac.yaml's own scan Role grants,
+  # since both ultimately feed the same internal/analyzers.Analyze/
+  # internal/graph.Build code path. Cluster-scoped (not a namespaced
+  # Role) because operator.namespace defaults to "" (every namespace).
+  - apiGroups: [""]
+    resources: [pods, services, events, persistentvolumeclaims, resourcequotas]
+    verbs: [get, list]
+  - apiGroups: [apps]
+    resources: [deployments, replicasets, statefulsets, daemonsets]
+    verbs: [get, list]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [get, list]
+  - apiGroups: [batch]
+    resources: [jobs, cronjobs]
+    verbs: [get, list]
+  - apiGroups: [autoscaling]
+    resources: [horizontalpodautoscalers]
+    verbs: [get, list]
+  - apiGroups: [policy]
+    resources: [poddisruptionbudgets]
+    verbs: [get, list]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses, networkpolicies]
+    verbs: [get, list]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [roles, rolebindings]
+    verbs: [get, list]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -92,6 +151,18 @@ spec:
         fsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
+      {{- if .Values.operator.remediation.enabled }}
+      volumes:
+        - name: remediation-credentials
+          secret:
+            secretName: {{ .Values.operator.remediation.existingSecret }}
+            defaultMode: 0400
+        {{- if .Values.operator.remediation.statePVC.existingClaim }}
+        - name: remediation-state
+          persistentVolumeClaim:
+            claimName: {{ .Values.operator.remediation.statePVC.existingClaim }}
+        {{- end }}
+      {{- end }}
       containers:
         - name: operator
           image: {{ if .Values.image.digest }}{{ printf "%s@%s" .Values.image.repository .Values.image.digest | quote }}{{ else }}{{ printf "%s:%s" .Values.image.repository .Values.image.tag | quote }}{{ end }}
@@ -102,6 +173,27 @@ spec:
             - --health-probe-bind-address=0.0.0.0:8081
             {{- if or .Values.operator.leaderElection (gt (int .Values.operator.replicas) 1) }}
             - --leader-elect=true
+            {{- end }}
+            - --in-cluster={{ .Values.operator.inCluster }}
+            {{- if .Values.operator.kubeconfig }}
+            - --kubeconfig={{ .Values.operator.kubeconfig }}
+            {{- end }}
+            {{- if .Values.operator.context }}
+            - --context={{ .Values.operator.context }}
+            {{- end }}
+            {{- if .Values.operator.namespace }}
+            - --namespace={{ .Values.operator.namespace }}
+            {{- end }}
+            - --collect-timeout={{ .Values.operator.collectTimeout }}
+            {{- if .Values.operator.remediation.enabled }}
+            - --remediation-policy=/etc/k8g-remediation/{{ .Values.operator.remediation.policyFile }}
+            - --remediation-key=/etc/k8g-remediation/{{ .Values.operator.remediation.keyFile }}
+            - --executor-kubeconfig=/etc/k8g-remediation/{{ .Values.operator.remediation.executorKubeconfigFile }}
+            - --verifier-kubeconfig=/etc/k8g-remediation/{{ .Values.operator.remediation.verifierKubeconfigFile }}
+            - --remediation-context={{ .Values.operator.remediation.context }}
+            {{- if .Values.operator.remediation.metricsEndpoint }}
+            - --remediation-metrics-endpoint={{ .Values.operator.remediation.metricsEndpoint }}
+            {{- end }}
             {{- end }}
           ports:
             - containerPort: 8081
@@ -120,6 +212,16 @@ spec:
             httpGet:
               path: /healthz
               port: healthz
+          {{- if .Values.operator.remediation.enabled }}
+          volumeMounts:
+            - name: remediation-credentials
+              mountPath: /etc/k8g-remediation
+              readOnly: true
+            {{- if .Values.operator.remediation.statePVC.existingClaim }}
+            - name: remediation-state
+              mountPath: {{ required "operator.remediation.statePVC.mountPath is required when operator.remediation.statePVC.existingClaim is set -- it must equal the StateDirectory baked into policy.json at 'k8g lab-remediate init' time" .Values.operator.remediation.statePVC.mountPath }}
+            {{- end }}
+          {{- end }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
 {{- end }}

@@ -1,0 +1,89 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: remediationplans.k8g.io
+spec:
+  group: k8g.io
+  scope: Namespaced
+  names:
+    kind: RemediationPlan
+    listKind: RemediationPlanList
+    plural: remediationplans
+    singular: remediationplan
+    shortNames:
+      - rplan
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - name: Operation
+          type: string
+          jsonPath: .spec.operation
+        - name: Phase
+          type: string
+          jsonPath: .status.phase
+        - name: Age
+          type: date
+          jsonPath: .metadata.creationTimestamp
+      schema:
+        openAPIV3Schema:
+          type: object
+          # Mirrors internal/operator/v1alpha1.RemediationPlanSpec/
+          # RemediationPlanStatus field for field. Operation is required
+          # and never auto-derived from an Investigation's own Hypotheses
+          # (see engine_types.go's own doc comment on RemediationPlanSpec
+          # for why) -- whoever creates this object must state it
+          # explicitly.
+          properties:
+            spec:
+              type: object
+              required:
+                - target
+                - operation
+              properties:
+                target:
+                  type: object
+                  required:
+                    - namespace
+                    - kind
+                    - name
+                  properties:
+                    namespace:
+                      type: string
+                    kind:
+                      type: string
+                    name:
+                      type: string
+                operation:
+                  type: string
+                  enum:
+                    - restart
+                    - scale-up
+                    - fix-probe
+                    - bump-memory-limit
+                    - bump-cpu-request
+                replicas:
+                  type: integer
+                  format: int64
+                containerName:
+                  type: string
+                incidentRef:
+                  type: string
+            status:
+              type: object
+              properties:
+                observedGeneration:
+                  type: integer
+                  format: int64
+                phase:
+                  type: string
+                digest:
+                  type: string
+                executedAt:
+                  type: string
+                  format: date-time
+                message:
+                  type: string

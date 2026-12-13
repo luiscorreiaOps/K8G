@@ -491,7 +491,13 @@
       "required": [
         "enabled",
         "replicas",
-        "leaderElection"
+        "leaderElection",
+        "inCluster",
+        "kubeconfig",
+        "context",
+        "namespace",
+        "collectTimeout",
+        "remediation"
       ],
       "properties": {
         "enabled": {
@@ -503,6 +509,84 @@
         },
         "leaderElection": {
           "type": "boolean"
+        },
+        "inCluster": {
+          "type": "boolean"
+        },
+        "kubeconfig": {
+          "type": "string"
+        },
+        "context": {
+          "type": "string"
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "collectTimeout": {
+          "type": "string",
+          "minLength": 1
+        },
+        "remediation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled",
+            "existingSecret",
+            "policyFile",
+            "keyFile",
+            "executorKubeconfigFile",
+            "verifierKubeconfigFile",
+            "context",
+            "metricsEndpoint",
+            "statePVC"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "existingSecret": {
+              "type": "string"
+            },
+            "policyFile": {
+              "type": "string",
+              "minLength": 1
+            },
+            "keyFile": {
+              "type": "string",
+              "minLength": 1
+            },
+            "executorKubeconfigFile": {
+              "type": "string",
+              "minLength": 1
+            },
+            "verifierKubeconfigFile": {
+              "type": "string",
+              "minLength": 1
+            },
+            "context": {
+              "type": "string",
+              "minLength": 1
+            },
+            "metricsEndpoint": {
+              "type": "string"
+            },
+            "statePVC": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "existingClaim",
+                "mountPath"
+              ],
+              "properties": {
+                "existingClaim": {
+                  "type": "string"
+                },
+                "mountPath": {
+                  "type": "string"
+                }
+              }
+            }
+          }
         }
       }
     }
@@ -574,6 +658,81 @@
               },
               "publicURL": {
                 "minLength": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "operator": {
+            "properties": {
+              "remediation": {
+                "properties": {
+                  "enabled": {
+                    "const": true
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "operator": {
+            "properties": {
+              "remediation": {
+                "properties": {
+                  "existingSecret": {
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "operator": {
+            "properties": {
+              "remediation": {
+                "properties": {
+                  "statePVC": {
+                    "properties": {
+                      "existingClaim": {
+                        "minLength": 1
+                      }
+                    },
+                    "required": [
+                      "existingClaim"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "operator": {
+            "properties": {
+              "remediation": {
+                "properties": {
+                  "statePVC": {
+                    "properties": {
+                      "mountPath": {
+                        "minLength": 1
+                      }
+                    }
+                  }
+                }
               }
             }
           }

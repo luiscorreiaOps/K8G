@@ -1,0 +1,87 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: investigations.k8g.io
+spec:
+  group: k8g.io
+  scope: Namespaced
+  names:
+    kind: Investigation
+    listKind: InvestigationList
+    plural: investigations
+    singular: investigation
+    shortNames:
+      - inv
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - name: Phase
+          type: string
+          jsonPath: .status.phase
+        - name: TopHypothesis
+          type: string
+          jsonPath: .status.summary.topHypothesis
+        - name: Age
+          type: date
+          jsonPath: .metadata.creationTimestamp
+      schema:
+        openAPIV3Schema:
+          type: object
+          # Mirrors internal/operator/v1alpha1.InvestigationSpec/
+          # InvestigationStatus/InvestigationSummary field for field --
+          # Summary is deliberately a condensed view of the real
+          # planner.Result this reconciler produces, never the full
+          # struct (see engine_types.go's own doc comment).
+          properties:
+            spec:
+              type: object
+              required:
+                - target
+              properties:
+                target:
+                  type: object
+                  required:
+                    - namespace
+                    - kind
+                    - name
+                  properties:
+                    namespace:
+                      type: string
+                    kind:
+                      type: string
+                    name:
+                      type: string
+                maxSteps:
+                  type: integer
+            status:
+              type: object
+              properties:
+                observedGeneration:
+                  type: integer
+                  format: int64
+                phase:
+                  type: string
+                message:
+                  type: string
+                completedAt:
+                  type: string
+                  format: date-time
+                summary:
+                  type: object
+                  properties:
+                    stopReason:
+                      type: string
+                    runbookID:
+                      type: string
+                    hypothesesCount:
+                      type: integer
+                    stepsRun:
+                      type: integer
+                    topHypothesis:
+                      type: string
+                    topHypothesisConfidence:
+                      type: number

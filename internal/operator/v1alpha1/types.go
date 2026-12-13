@@ -18,11 +18,18 @@ const Version = "v1alpha1"
 
 var SchemeGroupVersion = schema.GroupVersion{Group: GroupName, Version: Version}
 
-// AddToScheme registers GuardianPolicy/GuardianPolicyList with scheme so a
-// controller-runtime client can Get/List/Update them.
+// AddToScheme registers GuardianPolicy/GuardianPolicyList (group
+// "guardian.k8g.io") AND Incident/Investigation/RemediationPlan and their
+// List types (group "k8g.io", see engine_types.go) with scheme, so a
+// single controller-runtime client/manager (see cmd/k8g-operator) can
+// Get/List/Update either CRD family -- two Groups sharing one AddToScheme
+// entry point, rather than a second call site main.go would have to
+// remember to also invoke.
 func AddToScheme(scheme *runtime.Scheme) error {
 	scheme.AddKnownTypes(SchemeGroupVersion, &GuardianPolicy{}, &GuardianPolicyList{})
 	metav1.AddToGroupVersion(scheme, SchemeGroupVersion)
+	scheme.AddKnownTypes(EngineSchemeGroupVersion, &Incident{}, &IncidentList{}, &Investigation{}, &InvestigationList{}, &RemediationPlan{}, &RemediationPlanList{})
+	metav1.AddToGroupVersion(scheme, EngineSchemeGroupVersion)
 	return nil
 }
 
