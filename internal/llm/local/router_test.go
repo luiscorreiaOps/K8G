@@ -3,6 +3,7 @@ package local
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -180,7 +181,7 @@ func TestRouterPrefersTheLowerObservedLatencyAmongTiedTiers(t *testing.T) {
 	r.record(0, 100*time.Millisecond)
 	r.record(1, 1*time.Millisecond)
 
-	idxs := r.eligible(0)
+	idxs := r.eligible(0, 0)
 	if len(idxs) != 2 || idxs[0] != 1 {
 		t.Fatalf("expected the lower-latency profile first, got order %v", idxs)
 	}
@@ -231,6 +232,130 @@ func TestRouterRateLimitResetsAfterItsWindowElapses(t *testing.T) {
 	}
 }
 
+// TestRouterSkipsAProfileOverItsOwnTokenBudget is TestRouterSkipsAProfileOverItsOwnRateLimit's
+// exact counterpart for TokenLimit: a profile whose estimated token
+// spend (see estimateTokens) would exceed its own TokenLimit within the
+// current TokenWindow must become ineligible, falling back to the next
+// eligible profile exactly like an exhausted RateLimit or an open
+// circuit breaker.
+func TestRouterSkipsAProfileOverItsOwnTokenBudget(t *testing.T) {
+	limited := &fakeChooser{value: "A"}
+	fallback := &fakeChooser{value: "B"}
+	prompt := strings.Repeat("x", 40) // estimateTokens("x"*40) == 11
+	r := NewRouter([]Profile{
+		{Name: "limited", Tier: 0, Chooser: limited, TokenLimit: 15, TokenWindow: time.Hour},
+		{Name: "fallback", Tier: 0, Chooser: fallback},
+	}, false)
+
+	choice, err := r.Choose(context.Background(), prompt, []string{"A", "B"})
+	if err != nil || choice != "A" {
+		t.Fatalf("expected the first call (11 of a 15-token budget) to use the token-limited profile, got %q %v", choice, err)
+	}
+	// A second call would need another 11 estimated tokens, totaling 22
+	// -- over the profile's 15-token budget for this window.
+	choice, err = r.Choose(context.Background(), prompt, []string{"A", "B"})
+	if err != nil || choice != "B" {
+		t.Fatalf("expected the second call to skip the now-over-budget profile, got %q %v", choice, err)
+	}
+	if limited.calls != 1 || fallback.calls != 1 {
+		t.Fatalf("expected exactly one call to each profile, got limited=%d fallback=%d", limited.calls, fallback.calls)
+	}
+}
+
+func TestRouterTokenBudgetResetsAfterItsWindowElapses(t *testing.T) {
+	limited := &fakeChooser{value: "A"}
+	prompt := strings.Repeat("x", 40)
+	r := NewRouter([]Profile{{Name: "limited", Tier: 0, Chooser: limited, TokenLimit: 15, TokenWindow: 10 * time.Millisecond}}, false)
+
+	if _, err := r.Choose(context.Background(), prompt, []string{"A", "B"}); err != nil {
+		t.Fatalf("unexpected error on first call: %v", err)
+	}
+	if _, err := r.Choose(context.Background(), prompt, []string{"A", "B"}); err == nil {
+		t.Fatal("expected the second call within the same window to be rejected (no other profile configured)")
+	}
+	time.Sleep(15 * time.Millisecond)
+	if _, err := r.Choose(context.Background(), prompt, []string{"A", "B"}); err != nil {
+		t.Fatalf("expected the token budget to have reset after its window elapsed, got %v", err)
+	}
+	if limited.calls != 2 {
+		t.Fatalf("expected exactly 2 real calls (the rejected one made no call), got %d", limited.calls)
+	}
+}
+
+// sleepingChooser is a fakeChooser that actually spends wall-clock time
+// in Choose, needed to exercise TimeLimit/TimeWindow deterministically --
+// unlike RateLimit/TokenLimit, a time budget is only ever charged the
+// real elapsed duration of a completed call, so a chooser that returns
+// instantly can never be observed exceeding one.
+type sleepingChooser struct {
+	calls int
+	value string
+	sleep time.Duration
+}
+
+func (s *sleepingChooser) Choose(ctx context.Context, prompt string, labels []string) (string, error) {
+	s.calls++
+	time.Sleep(s.sleep)
+	return s.value, nil
+}
+
+// TestRouterSkipsAProfileOverItsOwnTimeBudget is the TimeLimit
+// counterpart of TestRouterSkipsAProfileOverItsOwnRateLimit/
+// TestRouterSkipsAProfileOverItsOwnTokenBudget: a profile whose
+// cumulative real call duration already exceeds its own TimeLimit within
+// the current TimeWindow must become ineligible, falling back to the
+// next eligible profile.
+func TestRouterSkipsAProfileOverItsOwnTimeBudget(t *testing.T) {
+	limited := &sleepingChooser{value: "A", sleep: 10 * time.Millisecond}
+	fallback := &fakeChooser{value: "B"}
+	r := NewRouter([]Profile{
+		{Name: "limited", Tier: 0, Chooser: limited, TimeLimit: 5 * time.Millisecond, TimeWindow: time.Hour},
+		{Name: "fallback", Tier: 0, Chooser: fallback},
+	}, false)
+
+	choice, err := r.Choose(context.Background(), "p", []string{"A", "B"})
+	if err != nil || choice != "A" {
+		t.Fatalf("expected the first call to use the time-limited profile, got %q %v", choice, err)
+	}
+	// The first call alone (10ms) already spent more than the profile's
+	// 5ms budget for this window.
+	choice, err = r.Choose(context.Background(), "p", []string{"A", "B"})
+	if err != nil || choice != "B" {
+		t.Fatalf("expected the second call to skip the now-over-time-budget profile, got %q %v", choice, err)
+	}
+	if limited.calls != 1 || fallback.calls != 1 {
+		t.Fatalf("expected exactly one call to each profile, got limited=%d fallback=%d", limited.calls, fallback.calls)
+	}
+}
+
+func TestRouterTimeBudgetResetsAfterItsWindowElapses(t *testing.T) {
+	limited := &sleepingChooser{value: "A", sleep: 5 * time.Millisecond}
+	r := NewRouter([]Profile{{Name: "limited", Tier: 0, Chooser: limited, TimeLimit: 1 * time.Millisecond, TimeWindow: 20 * time.Millisecond}}, false)
+
+	if _, err := r.Choose(context.Background(), "p", []string{"A", "B"}); err != nil {
+		t.Fatalf("unexpected error on first call: %v", err)
+	}
+	if _, err := r.Choose(context.Background(), "p", []string{"A", "B"}); err == nil {
+		t.Fatal("expected the second call within the same window to be rejected (no other profile configured)")
+	}
+	time.Sleep(30 * time.Millisecond)
+	if _, err := r.Choose(context.Background(), "p", []string{"A", "B"}); err != nil {
+		t.Fatalf("expected the time budget to have reset after its window elapsed, got %v", err)
+	}
+	if limited.calls != 2 {
+		t.Fatalf("expected exactly 2 real calls (the rejected one made no call), got %d", limited.calls)
+	}
+}
+
+func TestEstimateTokensIsADeterministicCharsBasedApproximation(t *testing.T) {
+	if estimateTokens("") != 1 {
+		t.Fatalf("expected a floor of 1 even for an empty prompt, got %d", estimateTokens(""))
+	}
+	if got := estimateTokens(strings.Repeat("x", 40)); got != 11 {
+		t.Fatalf("expected len/4 + 1 == 11, got %d", got)
+	}
+}
+
 func TestRouterHealthCheckReportsEveryProfileIndependentlyOfEligibility(t *testing.T) {
 	healthy := &fakeChooser{value: "A"}
 	broken := &fakeChooser{err: errors.New("endpoint unreachable")}
@@ -261,7 +386,7 @@ func TestRouterHealthCheckReportsEveryProfileIndependentlyOfEligibility(t *testi
 
 func TestNewRouterSortsProfilesByTierRegardlessOfConfigOrder(t *testing.T) {
 	r := NewRouter([]Profile{{Name: "big", Tier: 2}, {Name: "small", Tier: 0}, {Name: "mid", Tier: 1}}, false)
-	idxs := r.eligible(0)
+	idxs := r.eligible(0, 0)
 	if len(idxs) != 3 || r.profiles[idxs[0]].Name != "small" {
 		t.Fatalf("expected tier order small,mid,big, got %+v", r.profiles)
 	}

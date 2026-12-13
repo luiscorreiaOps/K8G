@@ -51,6 +51,41 @@ type Profile struct {
 	// circuit breaker, rather than blocking or queuing the caller.
 	RateLimit  int
 	RateWindow time.Duration
+
+	// TokenLimit caps the estimated number of prompt tokens (see
+	// estimateTokens: len(prompt)/4, a deterministic, documented
+	// approximation -- no real tokenizer is loaded locally, and a local
+	// server's own reported usage, when any, is never assumed present
+	// across every backend) this profile may be asked to spend within
+	// TokenWindow; 0 (the default) leaves it unlimited. Exceeding it
+	// makes the profile temporarily ineligible, exactly like RateLimit,
+	// rather than blocking, queuing, or truncating the caller's prompt.
+	TokenLimit  int
+	TokenWindow time.Duration
+
+	// TimeLimit caps the cumulative wall-clock time this profile may
+	// spend inside real Choose calls within TimeWindow; 0 (the default)
+	// leaves it unlimited. This is independent of any single call's own
+	// fixed timeout (e.g. Advisor.Timeout) -- it is a shared budget
+	// across however many calls land on this profile, not a per-call
+	// deadline. Exceeding it makes the profile temporarily ineligible,
+	// exactly like RateLimit/TokenLimit, rather than cancelling an
+	// in-flight call.
+	TimeLimit  time.Duration
+	TimeWindow time.Duration
+}
+
+// estimateTokens is this package's one, consistently-applied, explicitly
+// approximate token count for a prompt: no real tokenizer is loaded
+// locally (a local server's own reported usage varies by backend and
+// Chooser is too narrow an interface to carry it without reshaping every
+// existing caller), so a plain chars/4 estimate stands in, the same
+// category of deterministic resource accounting this project already
+// applies to byte-bounded request/response budgets elsewhere (e.g.
+// Advisor.Choose's own 4096-char prompt cap) rather than a causal claim
+// about the model itself.
+func estimateTokens(prompt string) int {
+	return len(prompt)/4 + 1
 }
 
 // Router is itself a Chooser -- a drop-in replacement anywhere a plain
@@ -67,12 +102,16 @@ type Profile struct {
 // so disabling Escalate (or configuring only one Profile) preserves
 // exactly today's ABSTAIN/fallback behavior.
 type Router struct {
-	mu        sync.Mutex
-	profiles  []Profile
-	latency   []time.Duration
-	escalate  bool
-	rateStart []time.Time
-	rateCount []int
+	mu         sync.Mutex
+	profiles   []Profile
+	latency    []time.Duration
+	escalate   bool
+	rateStart  []time.Time
+	rateCount  []int
+	tokenStart []time.Time
+	tokenCount []int
+	timeStart  []time.Time
+	timeSpent  []time.Duration
 }
 
 // NewRouter builds a Router over profiles (order does not matter --
@@ -83,7 +122,7 @@ func NewRouter(profiles []Profile, escalate bool) *Router {
 	cp := make([]Profile, len(profiles))
 	copy(cp, profiles)
 	sort.SliceStable(cp, func(i, j int) bool { return cp[i].Tier < cp[j].Tier })
-	return &Router{profiles: cp, latency: make([]time.Duration, len(cp)), escalate: escalate, rateStart: make([]time.Time, len(cp)), rateCount: make([]int, len(cp))}
+	return &Router{profiles: cp, latency: make([]time.Duration, len(cp)), escalate: escalate, rateStart: make([]time.Time, len(cp)), rateCount: make([]int, len(cp)), tokenStart: make([]time.Time, len(cp)), tokenCount: make([]int, len(cp)), timeStart: make([]time.Time, len(cp)), timeSpent: make([]time.Duration, len(cp))}
 }
 
 // Profiles returns a copy of the Router's own configured profiles,
@@ -129,16 +168,83 @@ func (r *Router) takeRateSlot(idx int) {
 	r.rateCount[idx]++
 }
 
+// withinTokenBudget reports whether idx has room for one more call
+// estimated to cost tokens more within its own TokenWindow, mirroring
+// withinRateLimit exactly (same "check never advances the window itself"
+// rule -- only takeTokenSlot does, once a call is actually attempted).
+// Callers must already hold r.mu.
+func (r *Router) withinTokenBudget(idx, tokens int) bool {
+	p := r.profiles[idx]
+	if p.TokenLimit <= 0 {
+		return true
+	}
+	if time.Since(r.tokenStart[idx]) >= p.TokenWindow {
+		return true
+	}
+	return r.tokenCount[idx]+tokens <= p.TokenLimit
+}
+
+func (r *Router) takeTokenSlot(idx, tokens int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p := r.profiles[idx]
+	if p.TokenLimit <= 0 {
+		return
+	}
+	if time.Since(r.tokenStart[idx]) >= p.TokenWindow {
+		r.tokenStart[idx] = time.Now()
+		r.tokenCount[idx] = 0
+	}
+	r.tokenCount[idx] += tokens
+}
+
+// withinTimeBudget reports whether idx has not yet exceeded its own
+// Profile.TimeLimit of cumulative call duration for the current
+// TimeWindow. Mirrors withinRateLimit/withinTokenBudget exactly: this
+// check never advances the window itself (only spendTime, called once a
+// call actually completes, does that). Callers must already hold r.mu.
+func (r *Router) withinTimeBudget(idx int) bool {
+	p := r.profiles[idx]
+	if p.TimeLimit <= 0 {
+		return true
+	}
+	if time.Since(r.timeStart[idx]) >= p.TimeWindow {
+		return true
+	}
+	return r.timeSpent[idx] < p.TimeLimit
+}
+
+// spendTime records that idx's most recent call actually took d, against
+// its own TimeWindow -- called once per completed call (success or
+// failure alike both spent real wall-clock time), unlike the prospective,
+// estimated accounting withinTokenBudget/takeTokenSlot do before a call
+// even starts.
+func (r *Router) spendTime(idx int, d time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p := r.profiles[idx]
+	if p.TimeLimit <= 0 {
+		return
+	}
+	if time.Since(r.timeStart[idx]) >= p.TimeWindow {
+		r.timeStart[idx] = time.Now()
+		r.timeSpent[idx] = 0
+	}
+	r.timeSpent[idx] += d
+}
+
 // eligible returns the indices of every available profile whose Tier is
-// at least minTier, ordered smallest-tier-first (never reach for the
-// biggest configured model just because it is capable of everything)
-// and, within a tier, lowest-observed-latency-first.
-func (r *Router) eligible(minTier int) []int {
+// at least minTier and that has room for one more call estimated to cost
+// tokens (see estimateTokens) within its own rate/token/time budgets,
+// ordered smallest-tier-first (never reach for the biggest configured
+// model just because it is capable of everything) and, within a tier,
+// lowest-observed-latency-first.
+func (r *Router) eligible(minTier, tokens int) []int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var idxs []int
 	for i, p := range r.profiles {
-		if p.Tier >= minTier && available(p.Chooser) && r.withinRateLimit(i) {
+		if p.Tier >= minTier && available(p.Chooser) && r.withinRateLimit(i) && r.withinTokenBudget(i, tokens) && r.withinTimeBudget(i) {
 			idxs = append(idxs, i)
 		}
 	}
@@ -169,9 +275,12 @@ func (r *Router) call(ctx context.Context, idx int, prompt string, labels []stri
 	chooser := r.profiles[idx].Chooser
 	r.mu.Unlock()
 	r.takeRateSlot(idx)
+	r.takeTokenSlot(idx, estimateTokens(prompt))
 	start := time.Now()
 	choice, err := chooser.Choose(ctx, prompt, labels)
-	r.record(idx, time.Since(start))
+	elapsed := time.Since(start)
+	r.record(idx, elapsed)
+	r.spendTime(idx, elapsed)
 	return choice, err
 }
 
@@ -202,7 +311,8 @@ func (r *Router) Choose(ctx context.Context, prompt string, labels []string) (st
 	if required < 0 {
 		required = 0
 	}
-	candidates := r.eligible(required)
+	tokens := estimateTokens(prompt)
+	candidates := r.eligible(required, tokens)
 	if len(candidates) == 0 {
 		return "", errors.New("router: no configured model profile is available for this request")
 	}
@@ -230,7 +340,7 @@ func (r *Router) Choose(ctx context.Context, prompt string, labels []string) (st
 // chance to produce a decisive answer after a smaller one genuinely
 // abstained.
 func (r *Router) escalateOnce(ctx context.Context, fromTier int, prompt string, labels []string) (string, bool) {
-	for _, idx := range r.eligible(fromTier + 1) {
+	for _, idx := range r.eligible(fromTier+1, estimateTokens(prompt)) {
 		choice, err := r.call(ctx, idx, prompt, labels)
 		if err == nil && choice != "ABSTAIN" {
 			return choice, true

@@ -23,6 +23,26 @@ func TestParseProfileParsesEveryKnownKey(t *testing.T) {
 	}
 }
 
+func TestParseProfileParsesTokenBudgetKeys(t *testing.T) {
+	p, err := parseProfile("endpoint=http://127.0.0.1:9,model=m,tokenlimit=500,tokenwindow=30s", 1)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if p.tokenLimit != 500 || p.tokenWindow != 30*time.Second {
+		t.Fatalf("got %+v", p)
+	}
+}
+
+func TestParseProfileParsesTimeBudgetKeys(t *testing.T) {
+	p, err := parseProfile("endpoint=http://127.0.0.1:9,model=m,timelimit=5m,timewindow=1h", 1)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if p.timeLimit != 5*time.Minute || p.timeWindow != time.Hour {
+		t.Fatalf("got %+v", p)
+	}
+}
+
 func TestParseProfileDefaultsNameFromPosition(t *testing.T) {
 	p, err := parseProfile("endpoint=http://127.0.0.1:9,model=m", 3)
 	if err != nil {
@@ -39,6 +59,10 @@ func TestParseProfileRejectsMalformedEntries(t *testing.T) {
 		"endpoint=http://127.0.0.1:9,model=m,bogus=x",
 		"endpoint=http://127.0.0.1:9,model=m,rate=notanumber",
 		"endpoint=http://127.0.0.1:9,model=m,ratewindow=notaduration",
+		"endpoint=http://127.0.0.1:9,model=m,tokenlimit=notanumber",
+		"endpoint=http://127.0.0.1:9,model=m,tokenwindow=notaduration",
+		"endpoint=http://127.0.0.1:9,model=m,timelimit=notaduration",
+		"endpoint=http://127.0.0.1:9,model=m,timewindow=notaduration",
 		"justastring",
 		"endpoint=http://127.0.0.1:9",
 		"model=m",
@@ -83,6 +107,99 @@ func TestModelFlagsBuildReturnsAPlainGuardedForExactlyOneProfile(t *testing.T) {
 	}
 	if _, ok := adv.(*local.Guarded); !ok {
 		t.Fatalf("expected a *local.Guarded, got %T", adv)
+	}
+}
+
+// TestModelFlagsBuildRoutesALoneRateLimitedProfileThroughTheRouter
+// reproduces a real gap this closes: Router is the only place RateLimit/
+// TokenLimit are ever enforced (see router.go's eligible), so a lone
+// --model-endpoint/--model configured alongside --model-rate-limit with
+// no --model-profile at all used to return the bare *local.Guarded
+// Chooser, silently making --model-rate-limit (and the newer
+// --model-token-limit) do nothing.
+func TestModelFlagsBuildRoutesALoneRateLimitedProfileThroughTheRouter(t *testing.T) {
+	m := &modelFlags{endpoint: "http://127.0.0.1:9", model: "m", rateLimit: 1, rateWindow: time.Minute}
+	adv, err := m.build()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	router, ok := adv.(*local.Router)
+	if !ok {
+		t.Fatalf("expected a lone profile with a real rate limit to go through the Router, got %T", adv)
+	}
+	if router.Profiles()[0].RateLimit != 1 {
+		t.Fatalf("expected the rate limit to reach the Router's own profile, got %+v", router.Profiles()[0])
+	}
+}
+
+// TestModelFlagsBuildRoutesALoneTokenLimitedProfileThroughTheRouter is
+// the same fix, for --model-token-limit instead of --model-rate-limit.
+func TestModelFlagsBuildRoutesALoneTokenLimitedProfileThroughTheRouter(t *testing.T) {
+	m := &modelFlags{endpoint: "http://127.0.0.1:9", model: "m", tokenLimit: 100, tokenWindow: time.Minute}
+	adv, err := m.build()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	router, ok := adv.(*local.Router)
+	if !ok {
+		t.Fatalf("expected a lone profile with a real token limit to go through the Router, got %T", adv)
+	}
+	if router.Profiles()[0].TokenLimit != 100 || router.Profiles()[0].TokenWindow != time.Minute {
+		t.Fatalf("expected the token limit to reach the Router's own profile, got %+v", router.Profiles()[0])
+	}
+}
+
+// TestModelFlagsBuildRoutesALoneTimeLimitedProfileThroughTheRouter is the
+// same fix, for --model-time-limit instead of --model-rate-limit/
+// --model-token-limit.
+func TestModelFlagsBuildRoutesALoneTimeLimitedProfileThroughTheRouter(t *testing.T) {
+	m := &modelFlags{endpoint: "http://127.0.0.1:9", model: "m", timeLimit: 5 * time.Minute, timeWindow: time.Hour}
+	adv, err := m.build()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	router, ok := adv.(*local.Router)
+	if !ok {
+		t.Fatalf("expected a lone profile with a real time limit to go through the Router, got %T", adv)
+	}
+	if router.Profiles()[0].TimeLimit != 5*time.Minute || router.Profiles()[0].TimeWindow != time.Hour {
+		t.Fatalf("expected the time limit to reach the Router's own profile, got %+v", router.Profiles()[0])
+	}
+}
+
+func TestModelFlagsBuildAppliesTheGlobalTimeLimitToThePrimaryProfileOnly(t *testing.T) {
+	m := &modelFlags{endpoint: "http://127.0.0.1:9", model: "m", timeLimit: 5 * time.Minute, timeWindow: time.Hour, profiles: []string{"endpoint=http://127.0.0.1:10,model=big,tier=1"}}
+	adv, err := m.build()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	router, ok := adv.(*local.Router)
+	if !ok {
+		t.Fatalf("expected a *local.Router, got %T", adv)
+	}
+	if router.Profiles()[0].TimeLimit != 5*time.Minute || router.Profiles()[0].TimeWindow != time.Hour {
+		t.Fatalf("expected the primary profile to carry the global time limit, got %+v", router.Profiles()[0])
+	}
+	if router.Profiles()[1].TimeLimit != 0 {
+		t.Fatalf("expected the additional profile to stay unlimited absent its own timelimit=..., got %+v", router.Profiles()[1])
+	}
+}
+
+func TestModelFlagsBuildAppliesTheGlobalTokenLimitToThePrimaryProfileOnly(t *testing.T) {
+	m := &modelFlags{endpoint: "http://127.0.0.1:9", model: "m", tokenLimit: 200, tokenWindow: time.Minute, profiles: []string{"endpoint=http://127.0.0.1:10,model=big,tier=1"}}
+	adv, err := m.build()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	router, ok := adv.(*local.Router)
+	if !ok {
+		t.Fatalf("expected a *local.Router, got %T", adv)
+	}
+	if router.Profiles()[0].TokenLimit != 200 || router.Profiles()[0].TokenWindow != time.Minute {
+		t.Fatalf("expected the primary profile to carry the global token limit, got %+v", router.Profiles()[0])
+	}
+	if router.Profiles()[1].TokenLimit != 0 {
+		t.Fatalf("expected the additional profile to stay unlimited absent its own tokenlimit=..., got %+v", router.Profiles()[1])
 	}
 }
 
