@@ -59,6 +59,9 @@ type RemediationPlanReconciler struct {
 	VerifierFile string
 	KubeContext  string
 	Metrics      remediation.SLOQuerier
+	// MaxConcurrentReconciles -- see GuardianPolicyReconciler's own field
+	// doc comment and controllerOptions in options.go.
+	MaxConcurrentReconciles int
 }
 
 func (r *RemediationPlanReconciler) reload() (remediation.Policy, error) {
@@ -171,5 +174,7 @@ func (r *RemediationPlanReconciler) execute(ctx context.Context, spec engine.Rem
 }
 
 func (r *RemediationPlanReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).For(&engine.RemediationPlan{}).Complete(r)
+	return ctrl.NewControllerManagedBy(mgr).For(&engine.RemediationPlan{}).
+		WithOptions(controllerOptions(r.MaxConcurrentReconciles)).
+		Complete(r)
 }

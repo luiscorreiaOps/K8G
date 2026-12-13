@@ -49,6 +49,7 @@ func main() {
 	var inCluster bool
 	var kubeconfig, kubeContext, namespace, collectTimeout string
 	var policyPath, keyPath, executorFile, verifierFile, remediationContext, metricsEndpoint string
+	var maxConcurrentReconciles int
 	flag.BoolVar(&inCluster, "in-cluster", true, "Use the mounted Kubernetes ServiceAccount for Collect (the Investigation engine's own read access); false uses --kubeconfig instead, for local testing")
 	flag.StringVar(&kubeconfig, "kubeconfig", "", "Kubeconfig file for Collect when --in-cluster=false")
 	flag.StringVar(&kubeContext, "context", "", "Kubeconfig context for Collect")
@@ -60,6 +61,7 @@ func main() {
 	flag.StringVar(&verifierFile, "verifier-kubeconfig", "", "Independent read-only verifier credential file RemediationPlanReconciler verifies outcomes with")
 	flag.StringVar(&remediationContext, "remediation-context", "kind-k8g-lab", "Kubeconfig context the executor/verifier credential files must use (see 'k8g lab-remediate init' --lab-context) -- unrelated to --context, which scopes Collect's own read-only client")
 	flag.StringVar(&metricsEndpoint, "remediation-metrics-endpoint", "", "Optional Prometheus-compatible base URL for a target's own declared SLOs; required only if --remediation-policy actually declares any")
+	flag.IntVar(&maxConcurrentReconciles, "max-concurrent-reconciles", 1, "Worker goroutines per controller (GuardianPolicy, Incident, Investigation, RemediationPlan each get their own pool of this size); controller-runtime's own workqueue already dedups and rate-limits regardless of this value -- see internal/operator/options.go")
 	flag.Parse()
 
 	if otelEndpoint != "" {
@@ -98,7 +100,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err := (&operator.GuardianPolicyReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+	if err := (&operator.GuardianPolicyReconciler{Client: mgr.GetClient(), MaxConcurrentReconciles: maxConcurrentReconciles}).SetupWithManager(mgr); err != nil {
 		ctrl.Log.Error(err, "unable to create GuardianPolicy controller")
 		os.Exit(1)
 	}
@@ -118,11 +120,11 @@ func main() {
 		return collector.Collect(ctx, dynClient, restCfg, clusterID, collectOpts), nil
 	}
 
-	if err := (&operator.IncidentReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+	if err := (&operator.IncidentReconciler{Client: mgr.GetClient(), MaxConcurrentReconciles: maxConcurrentReconciles}).SetupWithManager(mgr); err != nil {
 		ctrl.Log.Error(err, "unable to create Incident controller")
 		os.Exit(1)
 	}
-	if err := (&operator.InvestigationReconciler{Client: mgr.GetClient(), Collect: collect}).SetupWithManager(mgr); err != nil {
+	if err := (&operator.InvestigationReconciler{Client: mgr.GetClient(), Collect: collect, MaxConcurrentReconciles: maxConcurrentReconciles}).SetupWithManager(mgr); err != nil {
 		ctrl.Log.Error(err, "unable to create Investigation controller")
 		os.Exit(1)
 	}
@@ -153,16 +155,17 @@ func main() {
 			}
 		}
 		rpReconciler := &operator.RemediationPlanReconciler{
-			Client:       mgr.GetClient(),
-			Collect:      collect,
-			Policy:       policy,
-			PolicyPath:   policyPath,
-			Key:          key,
-			State:        state,
-			ExecutorFile: executorFile,
-			VerifierFile: verifierFile,
-			KubeContext:  remediationContext,
-			Metrics:      metrics,
+			Client:                  mgr.GetClient(),
+			Collect:                 collect,
+			Policy:                  policy,
+			PolicyPath:              policyPath,
+			Key:                     key,
+			State:                   state,
+			ExecutorFile:            executorFile,
+			VerifierFile:            verifierFile,
+			KubeContext:             remediationContext,
+			Metrics:                 metrics,
+			MaxConcurrentReconciles: maxConcurrentReconciles,
 		}
 		if err := rpReconciler.SetupWithManager(mgr); err != nil {
 			ctrl.Log.Error(err, "unable to create RemediationPlan controller")

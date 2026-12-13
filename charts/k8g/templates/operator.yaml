@@ -185,6 +185,7 @@ spec:
             - --namespace={{ .Values.operator.namespace }}
             {{- end }}
             - --collect-timeout={{ .Values.operator.collectTimeout }}
+            - --max-concurrent-reconciles={{ .Values.operator.maxConcurrentReconciles }}
             {{- if .Values.operator.remediation.enabled }}
             - --remediation-policy=/etc/k8g-remediation/{{ .Values.operator.remediation.policyFile }}
             - --remediation-key=/etc/k8g-remediation/{{ .Values.operator.remediation.keyFile }}

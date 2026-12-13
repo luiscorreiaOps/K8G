@@ -497,6 +497,7 @@
         "context",
         "namespace",
         "collectTimeout",
+        "maxConcurrentReconciles",
         "remediation"
       ],
       "properties": {
@@ -525,6 +526,10 @@
         "collectTimeout": {
           "type": "string",
           "minLength": 1
+        },
+        "maxConcurrentReconciles": {
+          "type": "integer",
+          "minimum": 1
         },
         "remediation": {
           "type": "object",

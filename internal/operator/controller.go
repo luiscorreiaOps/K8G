@@ -27,6 +27,12 @@ import (
 // GuardianPolicyReconciler reconciles GuardianPolicy objects.
 type GuardianPolicyReconciler struct {
 	Client client.Client
+	// MaxConcurrentReconciles configures how many workers process this
+	// reconciler's own workqueue concurrently; <= 0 keeps controller-
+	// runtime's default of exactly one. See controllerOptions in
+	// options.go for why this is the only concurrency/backpressure knob
+	// this package exposes.
+	MaxConcurrentReconciles int
 }
 
 func toWebhookPolicy(spec guardianv1alpha1.GuardianPolicySpec) guardianwebhook.Policy {
@@ -93,5 +99,6 @@ func (r *GuardianPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 // SetupWithManager registers this reconciler to watch GuardianPolicy
 // objects on mgr.
 func (r *GuardianPolicyReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).For(&guardianv1alpha1.GuardianPolicy{}).Complete(r)
+	return ctrl.NewControllerManagedBy(mgr).For(&guardianv1alpha1.GuardianPolicy{}).
+		WithOptions(controllerOptions(r.MaxConcurrentReconciles)).Complete(r)
 }

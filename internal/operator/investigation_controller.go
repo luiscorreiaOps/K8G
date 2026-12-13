@@ -43,6 +43,9 @@ type InvestigationReconciler struct {
 	// internal/collect/kubernetes.Collect the same way internal/cli/root.go
 	// does for the "investigate" command.
 	Collect func(ctx context.Context) (domain.Bundle, error)
+	// MaxConcurrentReconciles -- see GuardianPolicyReconciler's own field
+	// doc comment and controllerOptions in options.go.
+	MaxConcurrentReconciles int
 }
 
 func (r *InvestigationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -140,5 +143,7 @@ func (r *InvestigationReconciler) investigate(ctx context.Context, spec engine.I
 }
 
 func (r *InvestigationReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).For(&engine.Investigation{}).Complete(r)
+	return ctrl.NewControllerManagedBy(mgr).For(&engine.Investigation{}).
+		WithOptions(controllerOptions(r.MaxConcurrentReconciles)).
+		Complete(r)
 }

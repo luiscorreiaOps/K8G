@@ -333,6 +333,16 @@ operator:
   # list, matching collector.Options.AllNamespaces's own default.
   namespace: ""
   collectTimeout: 30s
+  # Worker goroutines per controller (GuardianPolicy, Incident,
+  # Investigation and RemediationPlan each get their own pool of this
+  # size) -- controller-runtime's own workqueue already deduplicates by
+  # object key and already rate-limits requeues with real exponential
+  # backoff regardless of this value (see internal/operator/options.go);
+  # this only controls how many reconciles of the SAME controller run
+  # concurrently. 1 (serial) is safe for every workload this chart
+  # supports; raise it only once reconcile latency is an observed
+  # bottleneck.
+  maxConcurrentReconciles: 1
   # Opt-in active remediation engine (RemediationPlan CRD -- see
   # internal/operator.RemediationPlanReconciler). Disabled by default:
   # enabling it lets this operator actually execute remediation.Execute

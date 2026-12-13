@@ -26,6 +26,9 @@ import (
 // than creating a second one.
 type IncidentReconciler struct {
 	Client client.Client
+	// MaxConcurrentReconciles -- see GuardianPolicyReconciler's own field
+	// doc comment and controllerOptions in options.go.
+	MaxConcurrentReconciles int
 }
 
 func investigationNameFor(incident *engine.Incident) string {
@@ -111,5 +114,6 @@ func (r *IncidentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&engine.Incident{}).
 		Owns(&engine.Investigation{}).
+		WithOptions(controllerOptions(r.MaxConcurrentReconciles)).
 		Complete(r)
 }
