@@ -681,6 +681,17 @@ type ExternalProbeResult struct {
 	Query string   `json:"query"`
 	Lines []string `json:"lines,omitempty"`
 	Err   string   `json:"err,omitempty"`
+	// Start/End bound the real wall-clock window during which this
+	// probe's own Query call ran -- set by planner.RunAdaptiveWithProbes
+	// itself around that call, never parsed or guessed from Lines (which
+	// stay untrusted free text). This is the disclosed temporal window
+	// internal/evaluator.CorrelateByTraceID uses to decide whether two
+	// different probes' results are close enough in time to corroborate
+	// each other, rather than assuming every probe in a Result is
+	// automatically "close enough" just because they were gathered in
+	// the same investigation pass.
+	Start time.Time `json:"start,omitempty"`
+	End   time.Time `json:"end,omitempty"`
 }
 
 type Hypothesis struct {
@@ -731,6 +742,18 @@ type Hypothesis struct {
 	// never changes Confidence/Role, only discloses which external
 	// signal, if any, also talks about this same resource.
 	ExternalProbeRefs []string `json:"externalProbeRefs,omitempty"`
+	// CorrelatedTraceIDs (omitted when empty) are trace IDs this
+	// hypothesis's own Resource.Name was seen next to in an
+	// ExternalProbeResult line, where that SAME trace ID also appears in
+	// a temporally-overlapping line from a DIFFERENT probe -- i.e. two
+	// independent observability backends corroborating each other on
+	// the same request, not just one backend mentioning this resource.
+	// Set by internal/evaluator.CorrelateByTraceID, a strictly stronger
+	// signal than ExternalProbeRefs's plain single-probe substring
+	// match, and unlike that field this one DOES feed Confidence (see
+	// evaluator.confidence) -- bounded and additive, never a claim of
+	// proof.
+	CorrelatedTraceIDs []string `json:"correlatedTraceIDs,omitempty"`
 }
 
 type Probe struct {

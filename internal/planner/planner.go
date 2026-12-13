@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evaluator"
@@ -188,8 +189,9 @@ func RunAdaptiveWithProbes(ctx context.Context, b domain.Bundle, r domain.Report
 				continue
 			}
 			go func(i int, p NamedProbe) {
+				started := time.Now()
 				lines, err := p.Probe.Query(ctx, p.Query, p.Limit)
-				res := domain.ExternalProbeResult{Probe: p.Name, Query: p.Query}
+				res := domain.ExternalProbeResult{Probe: p.Name, Query: p.Query, Start: started, End: time.Now()}
 				if err != nil {
 					res.Err = err.Error()
 				} else {
@@ -236,6 +238,14 @@ func RunAdaptiveWithProbes(ctx context.Context, b domain.Bundle, r domain.Report
 		// already collected above, never waits on anything new.
 		if len(result.ExternalProbes) > 0 {
 			result.Hypotheses = evaluator.AttachExternalProbes(result.Hypotheses, result.ExternalProbes)
+			// CorrelateByTraceID's signal is strong enough to actually move
+			// Confidence (unlike AttachExternalProbes's plain disclosure
+			// above), so re-rank afterwards -- run() already ranked once
+			// before any external probe had a chance to finish; this is the
+			// one and only re-rank, over the final Hypotheses this Result
+			// will ever report.
+			result.Hypotheses = evaluator.CorrelateByTraceID(result.Hypotheses, result.ExternalProbes)
+			result.Hypotheses = evaluator.Rank(result.Hypotheses)
 		}
 	}
 	return result, nil

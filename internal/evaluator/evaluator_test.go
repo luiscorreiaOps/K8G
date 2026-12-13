@@ -233,3 +233,101 @@ func TestAttachExternalProbesIsANoOpWithoutProbes(t *testing.T) {
 		t.Fatalf("expected an unchanged slice with no probes, got %+v", got)
 	}
 }
+
+const traceA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+const traceB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+func TestCorrelateByTraceIDRequiresTwoDifferentCorroboratingProbes(t *testing.T) {
+	now := time.Now()
+	match := domain.Hypothesis{ID: "match", Resource: domain.ResourceRef{Name: "checkout-7f8b"}}
+	onlyOneProbe := domain.Hypothesis{ID: "only-one-probe", Resource: domain.ResourceRef{Name: "solo-pod"}}
+	probes := []domain.ExternalProbeResult{
+		{Probe: "traces", Start: now, End: now.Add(time.Second), Lines: []string{"trace " + traceA + " checkout-7f8b 120ms"}},
+		{Probe: "logs", Start: now, End: now.Add(time.Second), Lines: []string{"request " + traceA + " for checkout-7f8b failed"}},
+		// solo-pod's trace ID appears in only ONE probe -- never corroborated.
+		{Probe: "metrics", Start: now, End: now.Add(time.Second), Lines: []string{traceB + " solo-pod cpu spike"}},
+	}
+	got := CorrelateByTraceID([]domain.Hypothesis{match, onlyOneProbe}, probes)
+	for _, h := range got {
+		switch h.ID {
+		case "match":
+			if len(h.CorrelatedTraceIDs) != 1 || h.CorrelatedTraceIDs[0] != traceA {
+				t.Fatalf("expected checkout-7f8b correlated on traceA (seen by both traces and logs), got %+v", h)
+			}
+		case "only-one-probe":
+			if len(h.CorrelatedTraceIDs) != 0 {
+				t.Fatalf("expected no correlation for a trace ID only one probe saw, got %+v", h)
+			}
+		}
+	}
+	if match.CorrelatedTraceIDs != nil {
+		t.Fatal("expected the input slice to never be mutated")
+	}
+}
+
+func TestCorrelateByTraceIDRejectsNonOverlappingWindows(t *testing.T) {
+	now := time.Now()
+	match := domain.Hypothesis{ID: "match", Resource: domain.ResourceRef{Name: "checkout-7f8b"}}
+	probes := []domain.ExternalProbeResult{
+		{Probe: "traces", Start: now, End: now.Add(time.Second), Lines: []string{traceA + " checkout-7f8b"}},
+		// Same trace ID, same resource -- but gathered an hour apart, well
+		// past traceIDWindowTolerance: not real corroboration of the same
+		// request.
+		{Probe: "logs", Start: now.Add(time.Hour), End: now.Add(time.Hour + time.Second), Lines: []string{traceA + " checkout-7f8b"}},
+	}
+	got := CorrelateByTraceID([]domain.Hypothesis{match}, probes)
+	if len(got[0].CorrelatedTraceIDs) != 0 {
+		t.Fatalf("expected no correlation across non-overlapping windows, got %+v", got[0])
+	}
+}
+
+func TestCorrelateByTraceIDTreatsMissingWindowsAsUnbounded(t *testing.T) {
+	match := domain.Hypothesis{ID: "match", Resource: domain.ResourceRef{Name: "checkout-7f8b"}}
+	probes := []domain.ExternalProbeResult{
+		{Probe: "traces", Lines: []string{traceA + " checkout-7f8b"}},
+		{Probe: "logs", Lines: []string{traceA + " checkout-7f8b"}},
+	}
+	got := CorrelateByTraceID([]domain.Hypothesis{match}, probes)
+	if len(got[0].CorrelatedTraceIDs) != 1 || got[0].CorrelatedTraceIDs[0] != traceA {
+		t.Fatalf("expected probes with no recorded window to still correlate, got %+v", got[0])
+	}
+}
+
+func TestCorrelateByTraceIDSkipsErroredProbes(t *testing.T) {
+	match := domain.Hypothesis{ID: "match", Resource: domain.ResourceRef{Name: "checkout-7f8b"}}
+	probes := []domain.ExternalProbeResult{
+		{Probe: "traces", Err: "backend unreachable", Lines: []string{traceA + " checkout-7f8b"}},
+		{Probe: "logs", Lines: []string{traceA + " checkout-7f8b"}},
+	}
+	got := CorrelateByTraceID([]domain.Hypothesis{match}, probes)
+	if len(got[0].CorrelatedTraceIDs) != 0 {
+		t.Fatalf("expected an errored probe's lines to never count, got %+v", got[0])
+	}
+}
+
+func TestConfidenceAppliesCorrelatedTraceIDBoostBoundedAt1(t *testing.T) {
+	base := domain.Hypothesis{ID: "h", EvidenceRefs: []string{"e1", "e2"}} // 0.55+0.15*2 = 0.85
+	boosted := base
+	boosted.CorrelatedTraceIDs = []string{traceA}
+	ranked := Rank([]domain.Hypothesis{base, boosted})
+	var baseConf, boostedConf float64
+	for _, h := range ranked {
+		if len(h.CorrelatedTraceIDs) == 0 {
+			baseConf = h.Confidence
+		} else {
+			boostedConf = h.Confidence
+		}
+	}
+	if boostedConf <= baseConf {
+		t.Fatalf("expected a non-empty CorrelatedTraceIDs to raise confidence, got base=%v boosted=%v", baseConf, boostedConf)
+	}
+	if boostedConf > 1 {
+		t.Fatalf("confidence must stay capped at 1, got %v", boostedConf)
+	}
+
+	full := domain.Hypothesis{ID: "full", EvidenceRefs: []string{"e1", "e2", "e3", "e4"}, CorrelatedTraceIDs: []string{traceA}}
+	rankedFull := Rank([]domain.Hypothesis{full})
+	if rankedFull[0].Confidence != 1 {
+		t.Fatalf("expected an already-saturated hypothesis plus the boost to stay capped at exactly 1, got %v", rankedFull[0].Confidence)
+	}
+}

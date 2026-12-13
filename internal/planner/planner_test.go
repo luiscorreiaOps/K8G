@@ -507,6 +507,47 @@ func TestRunAdaptiveWithProbesNeverBlocksOnASlowProbe(t *testing.T) {
 	}
 }
 
+// TestRunAdaptiveWithProbesRecordsAndCorrelatesByTraceID confirms
+// RunAdaptiveWithProbes (1) stamps a real, non-zero Start/End window on
+// each ExternalProbeResult and (2) re-ranks after folding probes in, so a
+// trace ID two different probes corroborate for the same resource (see
+// evaluator.CorrelateByTraceID) actually raises that hypothesis's own
+// Confidence above a plain EvidenceRefs-only baseline -- not just
+// disclosed via ExternalProbeRefs the way a single-probe mention is.
+func TestRunAdaptiveWithProbesRecordsAndCorrelatesByTraceID(t *testing.T) {
+	ref := domain.ResourceRef{Cluster: "c", Kind: "Pod", Name: "checkout-abc123", UID: "checkout-abc123"}
+	r := domain.Report{Findings: []domain.Finding{{Analyzer: "pod.crash-loop", Resource: ref}}}
+	b := domain.Bundle{Evidence: []domain.Evidence{{ID: "status", Observation: domain.Observation{Ref: ref}}}}
+
+	const traceID = "abababababababababababababababab"
+	probes := []NamedProbe{
+		{Name: "traces", Probe: fakeLogProbe{lines: []string{traceID + " checkout-abc123 120ms"}}, Query: `{}`},
+		{Name: "logs", Probe: fakeLogProbe{lines: []string{"request " + traceID + " for checkout-abc123 failed"}}, Query: `{app="checkout"}`},
+	}
+	start := time.Now()
+	got, err := RunAdaptiveWithProbes(context.Background(), b, r, nil, 2, probes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"traces", "logs"} {
+		p := externalProbe(got, name)
+		if p == nil || p.Start.Before(start) || p.Start.After(p.End) || p.End.After(time.Now()) {
+			t.Fatalf("expected %s probe to carry a real window bounding its own Query call, got %+v", name, p)
+		}
+	}
+	if len(got.Hypotheses) == 0 {
+		t.Fatalf("expected pod.crash-loop to yield at least one hypothesis, got %+v", got)
+	}
+	for _, h := range got.Hypotheses {
+		if len(h.CorrelatedTraceIDs) != 1 || h.CorrelatedTraceIDs[0] != traceID {
+			t.Fatalf("expected the shared trace ID corroborated by both traces and logs to be recorded, got %+v", h)
+		}
+		if h.Confidence <= 0.1 {
+			t.Fatalf("expected the trace-ID correlation to have raised Confidence above the bare floor, got %+v", h)
+		}
+	}
+}
+
 func TestRunAdaptiveWithProbesSkipsWhenNotConfigured(t *testing.T) {
 	ref := domain.ResourceRef{Cluster: "c", Kind: "Pod", Name: "p", UID: "p"}
 	r := domain.Report{Findings: []domain.Finding{{Analyzer: "pod.crash-loop", Resource: ref}}}

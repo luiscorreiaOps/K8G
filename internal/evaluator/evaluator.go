@@ -3,6 +3,7 @@
 package evaluator
 
 import (
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -96,19 +97,33 @@ func Evaluate(b domain.Bundle, r domain.Report, steps []domain.InvestigationStep
 // events scores a little higher (a real signal was raised, even if we
 // cannot trust its timing); each additional fresh supporting event raises
 // confidence further, saturating at 1.
+// correlatedTraceIDBoost is the bounded, additive bump a non-empty
+// CorrelatedTraceIDs (see CorrelateByTraceID) gives confidence --
+// deliberately smaller than the jump from zero to one EvidenceRefs
+// (0.55): two external observability backends corroborating the same
+// trace ID near this resource is real corroboration, but weaker than a
+// Kubernetes Event this project collected and verified itself. Applied
+// after the switch below and capped at 1 like every other path, same as
+// the rest of this function.
+const correlatedTraceIDBoost = 0.2
+
 func confidence(h domain.Hypothesis) float64 {
+	var c float64
 	switch {
 	case len(h.EvidenceRefs) > 0:
-		c := 0.55 + 0.15*float64(len(h.EvidenceRefs))
-		if c > 1 {
-			c = 1
-		}
-		return c
+		c = 0.55 + 0.15*float64(len(h.EvidenceRefs))
 	case len(h.ExcludedEvidenceRefs) > 0:
-		return 0.25
+		c = 0.25
 	default:
-		return 0.1
+		c = 0.1
 	}
+	if len(h.CorrelatedTraceIDs) > 0 {
+		c += correlatedTraceIDBoost
+	}
+	if c > 1 {
+		c = 1
+	}
+	return c
 }
 
 // RoleCorrelation/RoleProbableCause are domain.Hypothesis.Role's only two
@@ -180,6 +195,118 @@ func AttachExternalProbes(hyps []domain.Hypothesis, probes []domain.ExternalProb
 			out[i].ExternalProbeRefs = append(out[i].ExternalProbeRefs, probe)
 		}
 		sort.Strings(out[i].ExternalProbeRefs)
+	}
+	return out
+}
+
+// traceIDPattern matches a plain hex trace ID: 32 hex characters (the W3C
+// Trace Context / OpenTelemetry / Tempo standard length) or 16 (Jaeger's
+// shorter legacy length), bounded by word boundaries so it never matches
+// part of a longer hex run (e.g. a UID or image digest that happens to
+// embed one).
+var traceIDPattern = regexp.MustCompile(`\b[0-9a-fA-F]{32}\b|\b[0-9a-fA-F]{16}\b`)
+
+// traceIDWindowTolerance is added to both ends of one probe's own
+// [Start, End] window before checking overlap against another's -- real
+// backends don't answer at the exact same nanosecond even when queried
+// concurrently in the same planner.RunAdaptiveWithProbes call, so a
+// small, fixed, disclosed slack is allowed. It is NOT a general
+// "same incident" time bound: ExternalProbes on one domain.Result only
+// ever holds the probes gathered during that one call, so there is
+// nothing older for this tolerance to accidentally reach.
+const traceIDWindowTolerance = 2 * time.Minute
+
+// windowsOverlap reports whether a and b's own [Start, End] windows are
+// within traceIDWindowTolerance of each other -- the disclosed temporal
+// bound CorrelateByTraceID uses before treating two probes' shared trace
+// ID as corroboration. A probe with a zero Start or End (e.g. a test
+// fixture built without planner.RunAdaptiveWithProbes, which is the only
+// real caller that ever sets them) is treated as unbounded rather than
+// silently excluded, so correlation degrades to "trace ID + resource"
+// instead of a confusing always-false when window data is simply absent.
+func windowsOverlap(a, b domain.ExternalProbeResult) bool {
+	if a.Start.IsZero() || a.End.IsZero() || b.Start.IsZero() || b.End.IsZero() {
+		return true
+	}
+	return !a.Start.Add(-traceIDWindowTolerance).After(b.End) && !b.Start.Add(-traceIDWindowTolerance).After(a.End)
+}
+
+// CorrelateByTraceID finds trace IDs that appear in lines from at least
+// two DIFFERENT probe entries whose own windows overlap (see
+// windowsOverlap) -- e.g. a traces probe and a logs probe both returning
+// a line naming the same trace ID for the same request, independently of
+// each other. That is a strictly stronger signal than
+// AttachExternalProbes's plain single-probe substring match (left
+// completely untouched by this function): two sources corroborating the
+// same request, not just one source mentioning a resource by name. For
+// every hypothesis whose own Resource.Name appears in a line carrying one
+// of those corroborated trace IDs, records it in CorrelatedTraceIDs
+// (sorted, deduped) -- which, unlike ExternalProbeRefs, DOES feed
+// Confidence through this package's own confidence function. A probe
+// with Err set is skipped, same as AttachExternalProbes. Returns a new
+// slice; hyps is never mutated.
+func CorrelateByTraceID(hyps []domain.Hypothesis, probes []domain.ExternalProbeResult) []domain.Hypothesis {
+	if len(probes) < 2 {
+		return hyps
+	}
+	type hit struct {
+		probeIdx int
+		line     string
+	}
+	byTraceID := map[string][]hit{}
+	for pi, p := range probes {
+		if p.Err != "" {
+			continue
+		}
+		for _, line := range p.Lines {
+			for _, id := range traceIDPattern.FindAllString(line, -1) {
+				byTraceID[id] = append(byTraceID[id], hit{probeIdx: pi, line: line})
+			}
+		}
+	}
+	corroborated := map[string]bool{}
+	for id, hits := range byTraceID {
+		for i := range hits {
+			for j := i + 1; j < len(hits); j++ {
+				if hits[i].probeIdx == hits[j].probeIdx {
+					continue
+				}
+				if windowsOverlap(probes[hits[i].probeIdx], probes[hits[j].probeIdx]) {
+					corroborated[id] = true
+				}
+			}
+		}
+	}
+	if len(corroborated) == 0 {
+		return hyps
+	}
+	out := make([]domain.Hypothesis, len(hyps))
+	copy(out, hyps)
+	for i := range out {
+		name := out[i].Resource.Name
+		if name == "" {
+			continue
+		}
+		ids := map[string]bool{}
+		for id, hits := range byTraceID {
+			if !corroborated[id] {
+				continue
+			}
+			for _, h := range hits {
+				if strings.Contains(h.line, name) {
+					ids[id] = true
+					break
+				}
+			}
+		}
+		if len(ids) == 0 {
+			continue
+		}
+		out[i].CorrelatedTraceIDs = make([]string, 0, len(ids))
+		for id := range ids {
+			out[i].CorrelatedTraceIDs = append(out[i].CorrelatedTraceIDs, id)
+		}
+		sort.Strings(out[i].CorrelatedTraceIDs)
 	}
 	return out
 }
