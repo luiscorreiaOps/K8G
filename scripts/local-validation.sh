@@ -17,6 +17,7 @@ case "$mode" in
     python3 scripts/rbac-pagination-e2e.py
     python3 scripts/remediation-e2e.py
     python3 scripts/local-api-e2e.py
+    python3 scripts/gitops-flux-gitea-e2e.py
     docker build -t k8g:dev .
     kind load docker-image k8g:dev --name k8g-lab
     job="k8g-regression-$(date +%s)"
