@@ -134,6 +134,34 @@ func (a Advisor) validateEndpoint() (*url.URL, *tls.Config, error) {
 // here -- the system prompt, and the set of answers Parse accepts,
 // adapt to however many labels are actually in play rather than ever
 // hardcoding "two".
+//
+// Backend compatibility: the request this sends targets the
+// OpenAI-compatible /v1/chat/completions shape, including
+// chat_template_kwargs (a vLLM-originated extension -- vLLM's own docs
+// describe it as "additional keyword args to pass to the template
+// renderer", used here for enable_thinking:false). Verified for real,
+// against real locally-served models, on real hardware (no NVIDIA GPU
+// present; Vulkan-accelerated llama.cpp on the host's Intel GPU):
+//   - llama.cpp (llama-server, OpenAI-compat mode): tolerates
+//     chat_template_kwargs without error and returns the expected
+//     choices[0].message.content envelope. Verified with both a ~0.5B
+//     and a ~3B GGUF model.
+//   - Ollama (/v1/chat/completions compatibility layer): same -- tolerates
+//     chat_template_kwargs without error, correct envelope. Verified with
+//     a small GGUF-backed model.
+//   - vLLM: not run here (this host has no CUDA-capable GPU, which vLLM
+//     requires). Reviewed via vLLM's own API documentation only, which
+//     confirms chat_template_kwargs as a vLLM-native field -- by
+//     construction the best-supported backend for this exact payload.
+//   - LM Studio: not run here (a desktop application; its documented
+//     headless/service mode was not exercised). Reviewed via LM Studio's
+//     own API documentation only, which does not specify handling of
+//     unrecognized chat-completion fields; LM Studio's local inference
+//     engine on Linux is llama.cpp-based, which is a basis for an
+//     unverified expectation, not evidence of compatibility.
+//
+// No incompatibility was found in either real test; this package's
+// request shape required no change.
 func (a Advisor) Choose(ctx context.Context, prompt string, labels []string) (string, error) {
 	if !validLabels(labels) {
 		return "", errors.New("choose requires 2 to 4 candidate labels, exactly A, B, C, D in order")
