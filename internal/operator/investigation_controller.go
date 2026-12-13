@@ -3,6 +3,7 @@ package operator
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/luiscorreiaOps/K8G/internal/analyzers"
@@ -38,14 +39,31 @@ var (
 // investigation.
 type InvestigationReconciler struct {
 	Client client.Client
-	// Collect performs one fresh, real cluster snapshot -- see
-	// cmd/k8g-operator's own wiring, which calls
-	// internal/collect/kubernetes.Collect the same way internal/cli/root.go
-	// does for the "investigate" command.
-	Collect func(ctx context.Context) (domain.Bundle, error)
+	// Collectors holds one fresh-snapshot closure per configured cluster,
+	// keyed by ClusterConfig.Name (see cmd/k8g-operator's own wiring,
+	// which calls internal/collect/kubernetes.Collect the same way
+	// internal/cli/root.go does for the "investigate" command, once per
+	// cluster named in --clusters-config). A deployment that never
+	// configured multiple clusters still has exactly one entry here,
+	// keyed by DefaultCluster.
+	Collectors map[string]func(ctx context.Context) (domain.Bundle, error)
+	// DefaultCluster is the cluster an Investigation whose own
+	// Spec.Target.ClusterRef is empty resolves to.
+	DefaultCluster string
 	// MaxConcurrentReconciles -- see GuardianPolicyReconciler's own field
 	// doc comment and controllerOptions in options.go.
 	MaxConcurrentReconciles int
+}
+
+func (r *InvestigationReconciler) collectFor(clusterRef string) (func(ctx context.Context) (domain.Bundle, error), error) {
+	if clusterRef == "" {
+		clusterRef = r.DefaultCluster
+	}
+	collect, ok := r.Collectors[clusterRef]
+	if !ok {
+		return nil, fmt.Errorf("unknown clusterRef %q", clusterRef)
+	}
+	return collect, nil
 }
 
 func (r *InvestigationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -89,7 +107,11 @@ func (r *InvestigationReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 
 func (r *InvestigationReconciler) investigate(ctx context.Context, spec engine.InvestigationSpec) (engine.InvestigationSummary, error) {
 	var zero engine.InvestigationSummary
-	b, err := r.Collect(ctx)
+	collect, err := r.collectFor(spec.Target.ClusterRef)
+	if err != nil {
+		return zero, err
+	}
+	b, err := collect(ctx)
 	if err != nil {
 		return zero, err
 	}

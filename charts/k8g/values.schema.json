@@ -498,7 +498,8 @@
         "namespace",
         "collectTimeout",
         "maxConcurrentReconciles",
-        "remediation"
+        "remediation",
+        "clusters"
       ],
       "properties": {
         "enabled": {
@@ -588,6 +589,98 @@
                 },
                 "mountPath": {
                   "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "clusters": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "default": {
+                "type": "boolean"
+              },
+              "inCluster": {
+                "type": "boolean"
+              },
+              "kubeconfigSecret": {
+                "type": "string"
+              },
+              "context": {
+                "type": "string"
+              },
+              "namespace": {
+                "type": "string"
+              },
+              "collectTimeout": {
+                "type": "string",
+                "minLength": 1
+              },
+              "remediation": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "existingSecret",
+                  "policyFile",
+                  "keyFile",
+                  "executorKubeconfigFile",
+                  "verifierKubeconfigFile",
+                  "context"
+                ],
+                "properties": {
+                  "existingSecret": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "policyFile": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "keyFile": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "executorKubeconfigFile": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "verifierKubeconfigFile": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "context": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "metricsEndpoint": {
+                    "type": "string"
+                  },
+                  "statePVC": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "existingClaim",
+                      "mountPath"
+                    ],
+                    "properties": {
+                      "existingClaim": {
+                        "type": "string"
+                      },
+                      "mountPath": {
+                        "type": "string"
+                      }
+                    }
+                  }
                 }
               }
             }

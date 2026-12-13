@@ -378,6 +378,44 @@ operator:
     statePVC:
       existingClaim: ""
       mountPath: ""
+  # Optional multi-cluster mode: when non-empty, this REPLACES every
+  # single-cluster flag above (inCluster/kubeconfig/context/namespace/
+  # collectTimeout/remediation.*) with a generated --clusters-config
+  # file (see internal/operator.ClustersConfig) listing one entry per
+  # item here, each independently credentialed -- a genuinely centralized
+  # multi-cluster deployment, not two separate Deployments that happen
+  # to share a chart. Leave empty (the default) to keep today's single-
+  # cluster behavior exactly as it already is. Exactly one entry should
+  # set default: true (the cluster a ResourceTarget with an empty
+  # clusterRef resolves to); omit it everywhere to let the first entry
+  # act as default.
+  clusters: []
+  # - name: prod
+  #   default: true
+  #   inCluster: true
+  #   context: ""
+  #   namespace: ""
+  #   collectTimeout: 30s
+  #   # Only needed when inCluster is false: a Secret holding this
+  #   # cluster's own kubeconfig under key "kubeconfig".
+  #   kubeconfigSecret: ""
+  #   # Omit entirely for a cluster this operator should only ever
+  #   # investigate, never remediate -- mirrors operator.remediation
+  #   # above, scoped to this one cluster.
+  #   remediation:
+  #     existingSecret: ""
+  #     policyFile: policy.json
+  #     keyFile: approver-key.json
+  #     executorKubeconfigFile: executor.kubeconfig
+  #     verifierKubeconfigFile: verifier.kubeconfig
+  #     context: kind-k8g-lab
+  #     metricsEndpoint: ""
+  #     statePVC:
+  #       existingClaim: ""
+  #       mountPath: ""
+  # - name: staging
+  #   inCluster: false
+  #   kubeconfigSecret: staging-kubeconfig
 image:
   repository: k8g
   tag: dev

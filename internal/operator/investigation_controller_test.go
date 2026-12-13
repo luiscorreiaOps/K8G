@@ -2,6 +2,7 @@ package operator
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -34,8 +35,10 @@ func TestInvestigationReconcileCompletesForAnObservedTarget(t *testing.T) {
 		Spec:       engine.InvestigationSpec{Target: engine.ResourceTarget{Namespace: "demo", Kind: "Deployment", Name: "api"}},
 	}
 	cl := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(inv).WithStatusSubresource(&engine.Investigation{}).Build()
-	r := &InvestigationReconciler{Client: cl, Collect: func(context.Context) (domain.Bundle, error) {
-		return fakeInvestigationBundle("demo", "api"), nil
+	r := &InvestigationReconciler{Client: cl, DefaultCluster: "default", Collectors: map[string]func(context.Context) (domain.Bundle, error){
+		"default": func(context.Context) (domain.Bundle, error) {
+			return fakeInvestigationBundle("demo", "api"), nil
+		},
 	}}
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "demo", Name: "inv"}}
 
@@ -71,8 +74,10 @@ func TestInvestigationReconcileFailsForAnUnobservedTarget(t *testing.T) {
 		Spec:       engine.InvestigationSpec{Target: engine.ResourceTarget{Namespace: "demo", Kind: "Deployment", Name: "missing"}},
 	}
 	cl := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(inv).WithStatusSubresource(&engine.Investigation{}).Build()
-	r := &InvestigationReconciler{Client: cl, Collect: func(context.Context) (domain.Bundle, error) {
-		return fakeInvestigationBundle("demo", "api"), nil
+	r := &InvestigationReconciler{Client: cl, DefaultCluster: "default", Collectors: map[string]func(context.Context) (domain.Bundle, error){
+		"default": func(context.Context) (domain.Bundle, error) {
+			return fakeInvestigationBundle("demo", "api"), nil
+		},
 	}}
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "demo", Name: "inv"}}
 
@@ -88,9 +93,70 @@ func TestInvestigationReconcileFailsForAnUnobservedTarget(t *testing.T) {
 	}
 }
 
+// TestInvestigationReconcileDispatchesToNonDefaultClusterRef is the genuine
+// multi-cluster assertion: with two independently-collecting clusters
+// configured, a Spec.Target.ClusterRef naming the non-default one must
+// route there, never to DefaultCluster's own Collectors entry.
+func TestInvestigationReconcileDispatchesToNonDefaultClusterRef(t *testing.T) {
+	inv := &engine.Investigation{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "demo", Name: "inv", Generation: 1},
+		Spec:       engine.InvestigationSpec{Target: engine.ResourceTarget{Namespace: "demo", Kind: "Deployment", Name: "api", ClusterRef: "staging"}},
+	}
+	cl := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(inv).WithStatusSubresource(&engine.Investigation{}).Build()
+	var defaultCalls, stagingCalls int
+	r := &InvestigationReconciler{Client: cl, DefaultCluster: "default", Collectors: map[string]func(context.Context) (domain.Bundle, error){
+		"default": func(context.Context) (domain.Bundle, error) {
+			defaultCalls++
+			return domain.Bundle{}, nil
+		},
+		"staging": func(context.Context) (domain.Bundle, error) {
+			stagingCalls++
+			return fakeInvestigationBundle("demo", "api"), nil
+		},
+	}}
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "demo", Name: "inv"}}
+	if _, err := r.Reconcile(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if stagingCalls != 1 || defaultCalls != 0 {
+		t.Fatalf("expected exactly one call to the staging collector and none to default, got staging=%d default=%d", stagingCalls, defaultCalls)
+	}
+	var got engine.Investigation
+	if err := cl.Get(context.Background(), req.NamespacedName, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.Phase != engine.InvestigationPhaseCompleted {
+		t.Fatalf("expected a completed investigation, got %+v", got.Status)
+	}
+}
+
+func TestInvestigationReconcileFailsForUnknownClusterRef(t *testing.T) {
+	inv := &engine.Investigation{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "demo", Name: "inv", Generation: 1},
+		Spec:       engine.InvestigationSpec{Target: engine.ResourceTarget{Namespace: "demo", Kind: "Deployment", Name: "api", ClusterRef: "nonexistent"}},
+	}
+	cl := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(inv).WithStatusSubresource(&engine.Investigation{}).Build()
+	r := &InvestigationReconciler{Client: cl, DefaultCluster: "default", Collectors: map[string]func(context.Context) (domain.Bundle, error){
+		"default": func(context.Context) (domain.Bundle, error) { return fakeInvestigationBundle("demo", "api"), nil },
+	}}
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "demo", Name: "inv"}}
+	if _, err := r.Reconcile(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	var got engine.Investigation
+	if err := cl.Get(context.Background(), req.NamespacedName, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.Phase != engine.InvestigationPhaseFailed || !strings.Contains(got.Status.Message, "unknown clusterRef") {
+		t.Fatalf("expected a failed investigation reporting the unknown clusterRef, got %+v", got.Status)
+	}
+}
+
 func TestInvestigationReconcileMissingObjectIsNotAnError(t *testing.T) {
 	cl := fake.NewClientBuilder().WithScheme(newScheme(t)).Build()
-	r := &InvestigationReconciler{Client: cl, Collect: func(context.Context) (domain.Bundle, error) { return domain.Bundle{}, nil }}
+	r := &InvestigationReconciler{Client: cl, DefaultCluster: "default", Collectors: map[string]func(context.Context) (domain.Bundle, error){
+		"default": func(context.Context) (domain.Bundle, error) { return domain.Bundle{}, nil },
+	}}
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "demo", Name: "missing"}}
 	if _, err := r.Reconcile(context.Background(), req); err != nil {
 		t.Fatal(err)

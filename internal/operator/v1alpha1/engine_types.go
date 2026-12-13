@@ -39,6 +39,19 @@ type ResourceTarget struct {
 	Namespace string `json:"namespace"`
 	Kind      string `json:"kind"`
 	Name      string `json:"name"`
+	// ClusterRef names the cluster this target lives in, matching a name
+	// in the operator's own --clusters-config (see
+	// internal/operator.ClustersConfig); empty means whichever cluster
+	// the operator treats as its default (the only cluster that exists
+	// at all when --clusters-config is not set, preserving this project's
+	// original single-cluster behavior unchanged). Deliberately a plain
+	// name, not a credential or endpoint of its own -- credentials for
+	// every cluster are supplied once, to the operator process itself, at
+	// startup (see cmd/k8g-operator/main.go), never read live from an
+	// arbitrary Secret a namespaced CR could reference; that would let
+	// any principal able to create a RemediationPlan in one namespace
+	// point this engine at credentials it was never meant to use.
+	ClusterRef string `json:"clusterRef,omitempty"`
 }
 
 func (in *ResourceTarget) DeepCopyInto(out *ResourceTarget) { *out = *in }

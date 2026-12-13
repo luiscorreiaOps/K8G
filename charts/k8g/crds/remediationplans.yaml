@@ -25,6 +25,9 @@ spec:
         - name: Phase
           type: string
           jsonPath: .status.phase
+        - name: Cluster
+          type: string
+          jsonPath: .spec.target.clusterRef
         - name: Age
           type: date
           jsonPath: .metadata.creationTimestamp
@@ -56,6 +59,8 @@ spec:
                     kind:
                       type: string
                     name:
+                      type: string
+                    clusterRef:
                       type: string
                 operation:
                   type: string

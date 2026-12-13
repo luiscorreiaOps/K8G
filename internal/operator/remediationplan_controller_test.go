@@ -65,8 +65,11 @@ func TestRemediationPlanReconcileRejectsUnsupportedOperation(t *testing.T) {
 	rp := newRemediationPlan(policy, "do-the-impossible")
 	cl := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(rp).WithStatusSubresource(&engine.RemediationPlan{}).Build()
 	r := &RemediationPlanReconciler{
-		Client: cl, Policy: policy, Key: key, State: state,
-		Collect: func(context.Context) (domain.Bundle, error) { return remediationPlanBundle(policy), nil },
+		Client: cl, DefaultCluster: "default",
+		Clusters: map[string]*ClusterRemediation{"default": {
+			Policy: policy, Key: key, State: state,
+			Collect: func(context.Context) (domain.Bundle, error) { return remediationPlanBundle(policy), nil },
+		}},
 	}
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "demo", Name: "rp"}}
 	if _, err := r.Reconcile(context.Background(), req); err != nil {
@@ -87,8 +90,11 @@ func TestRemediationPlanReconcileFailsToDraftForANonRestartableKind(t *testing.T
 	rp.Spec.Target.Kind = "ConfigMap"
 	cl := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(rp).WithStatusSubresource(&engine.RemediationPlan{}).Build()
 	r := &RemediationPlanReconciler{
-		Client: cl, Policy: policy, Key: key, State: state,
-		Collect: func(context.Context) (domain.Bundle, error) { return remediationPlanBundle(policy), nil },
+		Client: cl, DefaultCluster: "default",
+		Clusters: map[string]*ClusterRemediation{"default": {
+			Policy: policy, Key: key, State: state,
+			Collect: func(context.Context) (domain.Bundle, error) { return remediationPlanBundle(policy), nil },
+		}},
 	}
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "demo", Name: "rp"}}
 	if _, err := r.Reconcile(context.Background(), req); err != nil {
@@ -115,11 +121,14 @@ func TestRemediationPlanReconcileFailsCleanlyWithoutLiveExecutorCredentials(t *t
 	rp := newRemediationPlan(policy, "restart")
 	cl := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(rp).WithStatusSubresource(&engine.RemediationPlan{}).Build()
 	r := &RemediationPlanReconciler{
-		Client: cl, Policy: policy, Key: key, State: state,
-		ExecutorFile: filepath.Join(t.TempDir(), "no-such-executor.yaml"),
-		VerifierFile: filepath.Join(t.TempDir(), "no-such-verifier.yaml"),
-		KubeContext:  "kind-k8g-lab",
-		Collect:      func(context.Context) (domain.Bundle, error) { return remediationPlanBundle(policy), nil },
+		Client: cl, DefaultCluster: "default",
+		Clusters: map[string]*ClusterRemediation{"default": {
+			Policy: policy, Key: key, State: state,
+			ExecutorFile: filepath.Join(t.TempDir(), "no-such-executor.yaml"),
+			VerifierFile: filepath.Join(t.TempDir(), "no-such-verifier.yaml"),
+			KubeContext:  "kind-k8g-lab",
+			Collect:      func(context.Context) (domain.Bundle, error) { return remediationPlanBundle(policy), nil },
+		}},
 	}
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "demo", Name: "rp"}}
 	if _, err := r.Reconcile(context.Background(), req); err != nil {
@@ -148,11 +157,14 @@ func TestRemediationPlanReconcileSkipsTerminalGenerationWithoutCollecting(t *tes
 
 	collectCalls := 0
 	r := &RemediationPlanReconciler{
-		Client: cl, Policy: policy, Key: key, State: state,
-		Collect: func(context.Context) (domain.Bundle, error) {
-			collectCalls++
-			return remediationPlanBundle(policy), nil
-		},
+		Client: cl, DefaultCluster: "default",
+		Clusters: map[string]*ClusterRemediation{"default": {
+			Policy: policy, Key: key, State: state,
+			Collect: func(context.Context) (domain.Bundle, error) {
+				collectCalls++
+				return remediationPlanBundle(policy), nil
+			},
+		}},
 	}
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "demo", Name: "rp"}}
 	if _, err := r.Reconcile(context.Background(), req); err != nil {
@@ -165,11 +177,14 @@ func TestRemediationPlanReconcileSkipsTerminalGenerationWithoutCollecting(t *tes
 	// A fresh reconciler instance (simulating an operator restart) against
 	// the same persisted object must behave identically.
 	fresh := &RemediationPlanReconciler{
-		Client: cl, Policy: policy, Key: key, State: state,
-		Collect: func(context.Context) (domain.Bundle, error) {
-			collectCalls++
-			return remediationPlanBundle(policy), nil
-		},
+		Client: cl, DefaultCluster: "default",
+		Clusters: map[string]*ClusterRemediation{"default": {
+			Policy: policy, Key: key, State: state,
+			Collect: func(context.Context) (domain.Bundle, error) {
+				collectCalls++
+				return remediationPlanBundle(policy), nil
+			},
+		}},
 	}
 	if _, err := fresh.Reconcile(context.Background(), req); err != nil {
 		t.Fatal(err)
@@ -179,9 +194,86 @@ func TestRemediationPlanReconcileSkipsTerminalGenerationWithoutCollecting(t *tes
 	}
 }
 
+// TestRemediationPlanReconcileDispatchesToNonDefaultClusterRef is the
+// genuine multi-cluster assertion for this reconciler: with two
+// independently-authorized clusters configured, a
+// Spec.Target.ClusterRef naming the non-default one must draft/execute
+// against that cluster's own Collect/Policy/Key/State, never the
+// default's -- confirming per-cluster isolation actually holds at
+// dispatch time, not merely that the map compiles.
+func TestRemediationPlanReconcileDispatchesToNonDefaultClusterRef(t *testing.T) {
+	defaultPolicy, defaultKey, defaultState := remediationAuthority(t)
+	stagingPolicy, stagingKey, stagingState := remediationAuthority(t)
+	rp := newRemediationPlan(stagingPolicy, "restart")
+	rp.Spec.Target.ClusterRef = "staging"
+	cl := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(rp).WithStatusSubresource(&engine.RemediationPlan{}).Build()
+	var defaultCalls, stagingCalls int
+	r := &RemediationPlanReconciler{
+		Client: cl, DefaultCluster: "default",
+		Clusters: map[string]*ClusterRemediation{
+			"default": {
+				Policy: defaultPolicy, Key: defaultKey, State: defaultState,
+				Collect: func(context.Context) (domain.Bundle, error) {
+					defaultCalls++
+					return remediationPlanBundle(defaultPolicy), nil
+				},
+			},
+			"staging": {
+				Policy: stagingPolicy, Key: stagingKey, State: stagingState,
+				ExecutorFile: filepath.Join(t.TempDir(), "no-such-executor.yaml"),
+				VerifierFile: filepath.Join(t.TempDir(), "no-such-verifier.yaml"),
+				KubeContext:  "kind-k8g-lab",
+				Collect: func(context.Context) (domain.Bundle, error) {
+					stagingCalls++
+					return remediationPlanBundle(stagingPolicy), nil
+				},
+			},
+		},
+	}
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "demo", Name: "rp"}}
+	if _, err := r.Reconcile(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if stagingCalls != 1 || defaultCalls != 0 {
+		t.Fatalf("expected exactly one call to the staging cluster and none to default, got staging=%d default=%d", stagingCalls, defaultCalls)
+	}
+	var got engine.RemediationPlan
+	if err := cl.Get(context.Background(), req.NamespacedName, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.Phase != engine.RemediationPhaseFailed || got.Status.Digest == "" || !strings.Contains(got.Status.Message, "cannot connect") {
+		t.Fatalf("expected a Failed status with a recorded Digest reporting the staging cluster's own connect failure, got %+v", got.Status)
+	}
+}
+
+func TestRemediationPlanReconcileFailsForUnknownClusterRef(t *testing.T) {
+	policy, key, state := remediationAuthority(t)
+	rp := newRemediationPlan(policy, "restart")
+	rp.Spec.Target.ClusterRef = "nonexistent"
+	cl := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(rp).WithStatusSubresource(&engine.RemediationPlan{}).Build()
+	r := &RemediationPlanReconciler{
+		Client: cl, DefaultCluster: "default",
+		Clusters: map[string]*ClusterRemediation{"default": {
+			Policy: policy, Key: key, State: state,
+			Collect: func(context.Context) (domain.Bundle, error) { return remediationPlanBundle(policy), nil },
+		}},
+	}
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "demo", Name: "rp"}}
+	if _, err := r.Reconcile(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	var got engine.RemediationPlan
+	if err := cl.Get(context.Background(), req.NamespacedName, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.Phase != engine.RemediationPhaseFailed || !strings.Contains(got.Status.Message, "not configured for clusterRef") {
+		t.Fatalf("expected a Failed status reporting the unknown clusterRef, got %+v", got.Status)
+	}
+}
+
 func TestRemediationPlanReconcileMissingObjectIsNotAnError(t *testing.T) {
 	cl := fake.NewClientBuilder().WithScheme(newScheme(t)).Build()
-	r := &RemediationPlanReconciler{Client: cl, Collect: func(context.Context) (domain.Bundle, error) { return domain.Bundle{}, nil }}
+	r := &RemediationPlanReconciler{Client: cl}
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "demo", Name: "missing"}}
 	if _, err := r.Reconcile(context.Background(), req); err != nil {
 		t.Fatal(err)

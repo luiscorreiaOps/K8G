@@ -25,6 +25,9 @@ spec:
         - name: TopHypothesis
           type: string
           jsonPath: .status.summary.topHypothesis
+        - name: Cluster
+          type: string
+          jsonPath: .spec.target.clusterRef
         - name: Age
           type: date
           jsonPath: .metadata.creationTimestamp
@@ -54,6 +57,8 @@ spec:
                     kind:
                       type: string
                     name:
+                      type: string
+                    clusterRef:
                       type: string
                 maxSteps:
                   type: integer

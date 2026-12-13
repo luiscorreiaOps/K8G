@@ -1,5 +1,14 @@
 {{- if .Values.operator.enabled }}
 {{- $opName := include "k8g.operatorName" . }}
+{{- $hasClusters := gt (len .Values.operator.clusters) 0 }}
+{{- $anyRemediation := .Values.operator.remediation.enabled }}
+{{- if $hasClusters }}
+{{- range .Values.operator.clusters }}
+{{- if .remediation }}
+{{- $anyRemediation = true }}
+{{- end }}
+{{- end }}
+{{- end }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -33,7 +42,7 @@ rules:
   - apiGroups: [k8g.io]
     resources: [investigations]
     verbs: [create]
-  {{- if .Values.operator.remediation.enabled }}
+  {{- if $anyRemediation }}
   # RemediationPlanReconciler itself (see
   # internal/operator/remediationplan_controller.go) only ever reads this
   # object and its own Status -- the real write access to the target
@@ -123,6 +132,36 @@ roleRef:
   kind: Role
   name: {{ $opName }}-leader-election
   apiGroup: rbac.authorization.k8s.io
+{{- if $hasClusters }}
+---
+# clusters-config holds this operator's own --clusters-config file (see
+# internal/operator.LoadClustersConfig): every path inside points at a
+# Secret mounted below, never at secret material itself -- this
+# ConfigMap is safe to read for anyone who can already read ConfigMaps
+# in this namespace.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $opName }}-clusters-config
+data:
+  clusters.json: |
+    {{- $clusterEntries := list }}
+    {{- range .Values.operator.clusters }}
+    {{- $entry := dict "name" .name "inCluster" (.inCluster | default false) }}
+    {{- if .default }}{{- $entry = merge $entry (dict "default" true) }}{{- end }}
+    {{- if .context }}{{- $entry = merge $entry (dict "context" .context) }}{{- end }}
+    {{- if .namespace }}{{- $entry = merge $entry (dict "namespace" .namespace) }}{{- end }}
+    {{- $entry = merge $entry (dict "collectTimeout" (.collectTimeout | default "30s")) }}
+    {{- if not .inCluster }}{{- $entry = merge $entry (dict "kubeconfig" (printf "/etc/k8g-clusters/%s/kubeconfig" .name)) }}{{- end }}
+    {{- if .remediation }}
+    {{- $rem := dict "policyPath" (printf "/etc/k8g-clusters/%s/remediation/%s" .name .remediation.policyFile) "keyPath" (printf "/etc/k8g-clusters/%s/remediation/%s" .name .remediation.keyFile) "executorKubeconfigPath" (printf "/etc/k8g-clusters/%s/remediation/%s" .name .remediation.executorKubeconfigFile) "verifierKubeconfigPath" (printf "/etc/k8g-clusters/%s/remediation/%s" .name .remediation.verifierKubeconfigFile) "context" .remediation.context }}
+    {{- if .remediation.metricsEndpoint }}{{- $rem = merge $rem (dict "metricsEndpoint" .remediation.metricsEndpoint) }}{{- end }}
+    {{- $entry = merge $entry (dict "remediation" $rem) }}
+    {{- end }}
+    {{- $clusterEntries = append $clusterEntries $entry }}
+    {{- end }}
+    {{- dict "clusters" $clusterEntries | toJson | nindent 4 }}
+{{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -151,7 +190,31 @@ spec:
         fsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
-      {{- if .Values.operator.remediation.enabled }}
+      {{- if $hasClusters }}
+      volumes:
+        - name: clusters-config
+          configMap:
+            name: {{ $opName }}-clusters-config
+        {{- range .Values.operator.clusters }}
+        {{- if not .inCluster }}
+        - name: cluster-{{ .name }}-kubeconfig
+          secret:
+            secretName: {{ .kubeconfigSecret }}
+            defaultMode: 0400
+        {{- end }}
+        {{- if .remediation }}
+        - name: cluster-{{ .name }}-remediation
+          secret:
+            secretName: {{ .remediation.existingSecret }}
+            defaultMode: 0400
+        {{- if .remediation.statePVC.existingClaim }}
+        - name: cluster-{{ .name }}-remediation-state
+          persistentVolumeClaim:
+            claimName: {{ .remediation.statePVC.existingClaim }}
+        {{- end }}
+        {{- end }}
+        {{- end }}
+      {{- else if .Values.operator.remediation.enabled }}
       volumes:
         - name: remediation-credentials
           secret:
@@ -174,6 +237,9 @@ spec:
             {{- if or .Values.operator.leaderElection (gt (int .Values.operator.replicas) 1) }}
             - --leader-elect=true
             {{- end }}
+            {{- if $hasClusters }}
+            - --clusters-config=/etc/k8g-clusters/clusters.json
+            {{- else }}
             - --in-cluster={{ .Values.operator.inCluster }}
             {{- if .Values.operator.kubeconfig }}
             - --kubeconfig={{ .Values.operator.kubeconfig }}
@@ -185,7 +251,6 @@ spec:
             - --namespace={{ .Values.operator.namespace }}
             {{- end }}
             - --collect-timeout={{ .Values.operator.collectTimeout }}
-            - --max-concurrent-reconciles={{ .Values.operator.maxConcurrentReconciles }}
             {{- if .Values.operator.remediation.enabled }}
             - --remediation-policy=/etc/k8g-remediation/{{ .Values.operator.remediation.policyFile }}
             - --remediation-key=/etc/k8g-remediation/{{ .Values.operator.remediation.keyFile }}
@@ -196,6 +261,8 @@ spec:
             - --remediation-metrics-endpoint={{ .Values.operator.remediation.metricsEndpoint }}
             {{- end }}
             {{- end }}
+            {{- end }}
+            - --max-concurrent-reconciles={{ .Values.operator.maxConcurrentReconciles }}
           ports:
             - containerPort: 8081
               name: healthz
@@ -213,7 +280,29 @@ spec:
             httpGet:
               path: /healthz
               port: healthz
-          {{- if .Values.operator.remediation.enabled }}
+          {{- if $hasClusters }}
+          volumeMounts:
+            - name: clusters-config
+              mountPath: /etc/k8g-clusters/clusters.json
+              subPath: clusters.json
+              readOnly: true
+            {{- range .Values.operator.clusters }}
+            {{- if not .inCluster }}
+            - name: cluster-{{ .name }}-kubeconfig
+              mountPath: /etc/k8g-clusters/{{ .name }}
+              readOnly: true
+            {{- end }}
+            {{- if .remediation }}
+            - name: cluster-{{ .name }}-remediation
+              mountPath: /etc/k8g-clusters/{{ .name }}/remediation
+              readOnly: true
+            {{- if .remediation.statePVC.existingClaim }}
+            - name: cluster-{{ .name }}-remediation-state
+              mountPath: {{ required (printf "operator.clusters[name=%s].remediation.statePVC.mountPath is required when its statePVC.existingClaim is set -- it must equal the StateDirectory baked into that cluster's own policy.json at 'k8g lab-remediate init' time" .name) .remediation.statePVC.mountPath }}
+            {{- end }}
+            {{- end }}
+            {{- end }}
+          {{- else if .Values.operator.remediation.enabled }}
           volumeMounts:
             - name: remediation-credentials
               mountPath: /etc/k8g-remediation

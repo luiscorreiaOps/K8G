@@ -3,6 +3,7 @@ package operator
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/actionplan"
@@ -37,20 +38,15 @@ import (
 // without it, a terminally Rejected plan (denied by cooldown/budget/SLO)
 // would be redrafted and re-submitted to AutoApprove on every single
 // resync forever.
-type RemediationPlanReconciler struct {
-	Client client.Client
-	// Collect performs one fresh, real cluster snapshot immediately before
-	// drafting a plan -- required because every actionplan.Build* function
-	// reads CURRENT live state (replica count, memory limit, etc.) to
-	// compute its diff/patch; reusing evidence from CRD creation time
-	// would risk acting on stale state.
-	Collect func(ctx context.Context) (domain.Bundle, error)
-	// Policy, Key and State are the same remediation.Policy/SigningKey/
-	// State a CLI invocation of 'k8g remediate auto-run' would load --
-	// this reconciler is simply a second, long-running caller of the exact
-	// same authority. PolicyPath is kept so a fresh Policy can be re-read
-	// from disk on every reconcile (see reload below), exactly mirroring
-	// Execute's own mid-run policy-revocation check.
+// ClusterRemediation bundles one cluster's own Collect closure with the
+// exact same remediation.Policy/SigningKey/State authority a CLI
+// invocation of 'k8g remediate auto-run' would load for that cluster --
+// this reconciler is simply a second, long-running caller of that same
+// authority, once per configured cluster. PolicyPath is kept so a fresh
+// Policy can be re-read from disk on every reconcile (see reload below),
+// exactly mirroring Execute's own mid-run policy-revocation check.
+type ClusterRemediation struct {
+	Collect      func(ctx context.Context) (domain.Bundle, error)
 	Policy       remediation.Policy
 	PolicyPath   string
 	Key          remediation.SigningKey
@@ -59,15 +55,40 @@ type RemediationPlanReconciler struct {
 	VerifierFile string
 	KubeContext  string
 	Metrics      remediation.SLOQuerier
+}
+
+func (c *ClusterRemediation) reload() (remediation.Policy, error) {
+	var p remediation.Policy
+	err := remediation.ReadPrivate(c.PolicyPath, &p)
+	return p, err
+}
+
+type RemediationPlanReconciler struct {
+	Client client.Client
+	// Clusters holds one ClusterRemediation per cluster this operator is
+	// allowed to actually remediate, keyed by ClusterConfig.Name. A
+	// cluster configured for investigation only (no "remediation" block
+	// in --clusters-config) simply has no entry here -- a RemediationPlan
+	// targeting it fails clearly (see execute below) rather than silently
+	// falling back to some other cluster's credentials/budget.
+	Clusters map[string]*ClusterRemediation
+	// DefaultCluster is the cluster a RemediationPlan whose own
+	// Spec.Target.ClusterRef is empty resolves to.
+	DefaultCluster string
 	// MaxConcurrentReconciles -- see GuardianPolicyReconciler's own field
 	// doc comment and controllerOptions in options.go.
 	MaxConcurrentReconciles int
 }
 
-func (r *RemediationPlanReconciler) reload() (remediation.Policy, error) {
-	var p remediation.Policy
-	err := remediation.ReadPrivate(r.PolicyPath, &p)
-	return p, err
+func (r *RemediationPlanReconciler) clusterFor(clusterRef string) (*ClusterRemediation, error) {
+	if clusterRef == "" {
+		clusterRef = r.DefaultCluster
+	}
+	c, ok := r.Clusters[clusterRef]
+	if !ok {
+		return nil, fmt.Errorf("remediation not configured for clusterRef %q", clusterRef)
+	}
+	return c, nil
 }
 
 func (r *RemediationPlanReconciler) draft(b domain.Bundle, spec engine.RemediationPlanSpec, now time.Time) (actionplan.Plan, error) {
@@ -132,7 +153,11 @@ func (r *RemediationPlanReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 // before that point (unsupported operation, invalid plan, scope/connect
 // failure, AutoApprove denial) never reached live execution at all.
 func (r *RemediationPlanReconciler) execute(ctx context.Context, spec engine.RemediationPlanSpec) (phase, digest, message string, executed bool) {
-	b, err := r.Collect(ctx)
+	cluster, err := r.clusterFor(spec.Target.ClusterRef)
+	if err != nil {
+		return engine.RemediationPhaseFailed, "", err.Error(), false
+	}
+	b, err := cluster.Collect(ctx)
 	if err != nil {
 		return engine.RemediationPhaseFailed, "", "collect failed: " + err.Error(), false
 	}
@@ -151,22 +176,22 @@ func (r *RemediationPlanReconciler) execute(ctx context.Context, spec engine.Rem
 	}
 	digest = actionplan.Digest(plan)
 
-	execScope, err := remediation.ScopeForPlan(plan, r.Policy.Node)
+	execScope, err := remediation.ScopeForPlan(plan, cluster.Policy.Node)
 	if err != nil {
 		return engine.RemediationPhaseFailed, digest, "cannot scope plan: " + err.Error(), false
 	}
-	execClients, err := remediation.Connect(r.ExecutorFile, r.VerifierFile, r.KubeContext, execScope)
+	execClients, err := remediation.Connect(cluster.ExecutorFile, cluster.VerifierFile, cluster.KubeContext, execScope)
 	if err != nil {
 		return engine.RemediationPhaseFailed, digest, "cannot connect: " + err.Error(), false
 	}
-	execClients.Metrics = r.Metrics
+	execClients.Metrics = cluster.Metrics
 
-	approval, err := remediation.AutoApprove(ctx, plan, r.Policy, r.Key, r.State, execClients.Verifier, execClients.Metrics, now)
+	approval, err := remediation.AutoApprove(ctx, plan, cluster.Policy, cluster.Key, cluster.State, execClients.Verifier, execClients.Metrics, now)
 	if err != nil {
 		return engine.RemediationPhaseRejected, digest, "automatic remediation denied: " + err.Error(), false
 	}
 
-	result, runErr := remediation.Execute(ctx, plan, r.Policy, approval, execClients, r.State, r.reload, false)
+	result, runErr := remediation.Execute(ctx, plan, cluster.Policy, approval, execClients, cluster.State, cluster.reload, false)
 	if runErr != nil {
 		return engine.RemediationPhaseFailed, digest, "lab action " + result.Status + " at " + result.Stage + ": " + runErr.Error(), true
 	}
