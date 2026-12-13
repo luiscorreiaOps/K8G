@@ -51,8 +51,8 @@ func main() {
 	var policyPath, keyPath, executorFile, verifierFile, remediationContext, metricsEndpoint string
 	var maxConcurrentReconciles int
 	var clustersConfigPath string
-	flag.BoolVar(&inCluster, "in-cluster", true, "Use the mounted Kubernetes ServiceAccount for Collect (the Investigation engine's own read access); false uses --kubeconfig instead, for local testing")
-	flag.StringVar(&kubeconfig, "kubeconfig", "", "Kubeconfig file for Collect when --in-cluster=false")
+	flag.BoolVar(&inCluster, "in-cluster", true, "Use the mounted Kubernetes ServiceAccount for Collect (the Investigation engine's own read access); false uses --collect-kubeconfig instead, for local testing")
+	flag.StringVar(&kubeconfig, "collect-kubeconfig", "", "Kubeconfig file for Collect when --in-cluster=false -- named apart from controller-runtime's own built-in --kubeconfig flag (which configures this process's manager connection, registered on flag.CommandLine before main() runs), since Collect's default-cluster credential is a separate, optional concern")
 	flag.StringVar(&kubeContext, "context", "", "Kubeconfig context for Collect")
 	flag.StringVar(&namespace, "namespace", "", "Namespace Collect is scoped to; empty collects every namespace the ServiceAccount/kubeconfig can list")
 	flag.StringVar(&collectTimeout, "collect-timeout", "30s", "Per-resource-type list timeout for Collect")

@@ -242,7 +242,7 @@ spec:
             {{- else }}
             - --in-cluster={{ .Values.operator.inCluster }}
             {{- if .Values.operator.kubeconfig }}
-            - --kubeconfig={{ .Values.operator.kubeconfig }}
+            - --collect-kubeconfig={{ .Values.operator.kubeconfig }}
             {{- end }}
             {{- if .Values.operator.context }}
             - --context={{ .Values.operator.context }}
