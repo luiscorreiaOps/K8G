@@ -24,38 +24,78 @@ import (
 // host's own pull-request review -- merging it is the human approval;
 // this project adds no separate approval step of its own on top of that.
 type gitopsPRResult struct {
-	Target domain.ResourceRef `json:"target"`
-	// BeforeReplicas/AfterReplicas are the Git manifest's OWN prior/new
-	// value (what the real diff/PR actually shows) -- deliberately not
-	// the cluster's own currently-observed replica count, which can
-	// legitimately differ (the live object may have already drifted from
-	// what Git says, itself useful operator context, not something to
-	// silently conflate with "what this PR changes").
-	BeforeReplicas int64 `json:"beforeReplicas"`
-	AfterReplicas  int64 `json:"afterReplicas"`
+	Target    domain.ResourceRef `json:"target"`
+	Operation string             `json:"operation"`
+	// BeforeReplicas/AfterReplicas (operation "scale" only) are the Git
+	// manifest's OWN prior/new value (what the real diff/PR actually
+	// shows) -- deliberately not the cluster's own currently-observed
+	// replica count, which can legitimately differ (the live object may
+	// have already drifted from what Git says, itself useful operator
+	// context, not something to silently conflate with "what this PR
+	// changes").
+	BeforeReplicas int64 `json:"beforeReplicas,omitempty"`
+	AfterReplicas  int64 `json:"afterReplicas,omitempty"`
 	// ClusterObservedReplicas is the Bundle's own current desired replica
 	// count for this Deployment, included only for that drift comparison.
-	ClusterObservedReplicas int64  `json:"clusterObservedReplicas"`
-	RepoURL                 string `json:"repoUrl"`
-	Branch                  string `json:"branch"`
-	BaseBranch              string `json:"baseBranch"`
-	File                    string `json:"file"`
-	CommitMessage           string `json:"commitMessage"`
-	Pushed                  bool   `json:"pushed"`
-	PullRequestURL          string `json:"pullRequestUrl,omitempty"`
-	PullRequestNumber       int    `json:"pullRequestNumber,omitempty"`
+	ClusterObservedReplicas int64 `json:"clusterObservedReplicas,omitempty"`
+	// ContainerName (operations "fix-probe", "bump-memory-limit" and
+	// "bump-cpu-request" only) is the one container the patch applies to.
+	ContainerName          string `json:"containerName,omitempty"`
+	RestartedAt            string `json:"restartedAt,omitempty"`
+	BeforeFailureThreshold int64  `json:"beforeFailureThreshold,omitempty"`
+	AfterFailureThreshold  int64  `json:"afterFailureThreshold,omitempty"`
+	BeforeMemoryLimit      string `json:"beforeMemoryLimit,omitempty"`
+	AfterMemoryLimit       string `json:"afterMemoryLimit,omitempty"`
+	BeforeCPURequest       string `json:"beforeCpuRequest,omitempty"`
+	AfterCPURequest        string `json:"afterCpuRequest,omitempty"`
+	RepoURL                string `json:"repoUrl"`
+	Branch                 string `json:"branch"`
+	BaseBranch             string `json:"baseBranch"`
+	File                   string `json:"file"`
+	CommitMessage          string `json:"commitMessage"`
+	Pushed                 bool   `json:"pushed"`
+	PullRequestURL         string `json:"pullRequestUrl,omitempty"`
+	PullRequestNumber      int    `json:"pullRequestNumber,omitempty"`
+}
+
+// gitopsPROperations are the only operations this command accepts via
+// --operation, mirroring exactly the set of imperative Build* operations
+// internal/actionplan/plan.go denies for a GitOps-managed target and
+// points at this command instead.
+var gitopsPROperations = map[string]bool{
+	"scale": true, "restart": true, "fix-probe": true,
+	"bump-memory-limit": true, "bump-cpu-request": true,
 }
 
 func gitopsPRCommand(out io.Writer, output *string, collect func(context.Context) (domain.Bundle, error)) *cobra.Command {
-	var file, repoURL, repoPath, baseBranch, branch, credentialsFile, authorName, authorEmail, prOwner, prRepo, prHostURL string
+	var file, repoURL, repoPath, baseBranch, branch, credentialsFile, authorName, authorEmail, prOwner, prRepo, prHostURL, operation, container string
 	var replicas int64
 	var dryRun bool
 	cmd := &cobra.Command{Use: "gitops-pr deployment/name", Short: "Draft a Git branch/commit, and optionally a pull request, for a GitOps-managed Deployment instead of a direct cluster patch", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		parts := strings.Split(args[0], "/")
-		if len(parts) != 2 || parts[0] != "deployment" || parts[1] == "" || !cmd.Flags().Changed("replicas") {
-			return fail(2, "use deployment/name and explicit --replicas")
+		if len(parts) != 2 || parts[0] != "deployment" || parts[1] == "" {
+			return fail(2, "use deployment/name")
 		}
 		name := parts[1]
+		if operation == "" {
+			operation = "scale"
+		}
+		if !gitopsPROperations[operation] {
+			return fail(2, "--operation must be one of: scale, restart, fix-probe, bump-memory-limit, bump-cpu-request")
+		}
+		switch operation {
+		case "scale":
+			if !cmd.Flags().Changed("replicas") {
+				return fail(2, "operation scale requires explicit --replicas")
+			}
+			if replicas < 0 || replicas > 1000 {
+				return fail(2, "replicas must be between 0 and 1000")
+			}
+		case "fix-probe", "bump-memory-limit", "bump-cpu-request":
+			if container == "" {
+				return fail(2, "operation "+operation+" requires --container")
+			}
+		}
 		if repoURL == "" || baseBranch == "" || credentialsFile == "" || authorName == "" || authorEmail == "" {
 			return fail(2, "gitops-pr requires --repo-url, --base-branch, --credentials-file, --author-name and --author-email")
 		}
@@ -77,17 +117,14 @@ func gitopsPRCommand(out io.Writer, output *string, collect func(context.Context
 			return fail(3, err.Error())
 		}
 		if !domain.GitOpsManagedFromHashedLabels(labels) {
-			return fail(3, "deployment "+name+" does not match a known GitOps/Helm ownership label key; use 'plan scale' for a direct draft instead")
-		}
-		if replicas < 0 || replicas > 1000 {
-			return fail(2, "replicas must be between 0 and 1000")
+			return fail(3, "deployment "+name+" does not match a known GitOps/Helm ownership label key; use 'plan scale'/'plan restart'/'plan fix-probe'/'plan bump-memory-limit'/'plan bump-cpu-request' for a direct draft instead")
 		}
 		creds, err := gitops.LoadCredentials(credentialsFile)
 		if err != nil {
 			return fail(2, "cannot load gitops credentials: "+err.Error())
 		}
 		if branch == "" {
-			branch = fmt.Sprintf("k8g/scale-%s-%d", name, time.Now().UTC().Unix())
+			branch = fmt.Sprintf("k8g/%s-%s-%d", operation, name, time.Now().UTC().Unix())
 		}
 		repo, err := gitops.Clone(repoURL, baseBranch, creds)
 		if err != nil {
@@ -101,21 +138,57 @@ func gitopsPRCommand(out io.Writer, output *string, collect func(context.Context
 		if repoPath != "" && repoPath != "." {
 			searchDir = searchDir + "/" + strings.TrimPrefix(repoPath, "/")
 		}
-		patch, err := gitops.PatchReplicas(searchDir, "Deployment", namespace, name, replicas)
-		if err != nil {
-			return fail(3, "cannot patch manifest: "+err.Error())
-		}
-		message := fmt.Sprintf("Scale %s/%s to %d replicas", namespace, name, replicas)
-		if err := repo.CommitAll(message, gitops.CommitAuthor{Name: authorName, Email: authorEmail}, time.Now().UTC()); err != nil {
-			return fail(1, "cannot commit: "+err.Error())
-		}
 		result := gitopsPRResult{
 			Target:                  domain.ResourceRef{Kind: "Deployment", Namespace: namespace, Name: name},
-			BeforeReplicas:          patch.BeforeValue,
-			AfterReplicas:           patch.AfterValue,
+			Operation:               operation,
 			ClusterObservedReplicas: before,
 			RepoURL:                 repoURL, Branch: branch, BaseBranch: baseBranch,
-			File: patch.File, CommitMessage: message,
+		}
+		var message string
+		switch operation {
+		case "scale":
+			patch, err := gitops.PatchReplicas(searchDir, "Deployment", namespace, name, replicas)
+			if err != nil {
+				return fail(3, "cannot patch manifest: "+err.Error())
+			}
+			message = fmt.Sprintf("Scale %s/%s to %d replicas", namespace, name, replicas)
+			result.BeforeReplicas, result.AfterReplicas, result.File = patch.BeforeValue, patch.AfterValue, patch.File
+		case "restart":
+			restartedAt := time.Now().UTC().Format(time.RFC3339)
+			patch, err := gitops.PatchRestart(searchDir, "Deployment", namespace, name, restartedAt)
+			if err != nil {
+				return fail(3, "cannot patch manifest: "+err.Error())
+			}
+			message = fmt.Sprintf("Restart %s/%s", namespace, name)
+			result.RestartedAt, result.File = patch.RestartedAt, patch.File
+		case "fix-probe":
+			patch, err := gitops.PatchProbeFix(searchDir, "Deployment", namespace, name, container)
+			if err != nil {
+				return fail(3, "cannot patch manifest: "+err.Error())
+			}
+			message = fmt.Sprintf("Increase %s/%s container %s liveness failureThreshold to %d", namespace, name, container, patch.AfterFailureThreshold)
+			result.ContainerName, result.File = patch.ContainerName, patch.File
+			result.BeforeFailureThreshold, result.AfterFailureThreshold = patch.BeforeFailureThreshold, patch.AfterFailureThreshold
+		case "bump-memory-limit":
+			patch, err := gitops.PatchBumpMemoryLimit(searchDir, "Deployment", namespace, name, container)
+			if err != nil {
+				return fail(3, "cannot patch manifest: "+err.Error())
+			}
+			message = fmt.Sprintf("Bump %s/%s container %s memory limit to %s", namespace, name, container, patch.After)
+			result.ContainerName, result.File = patch.ContainerName, patch.File
+			result.BeforeMemoryLimit, result.AfterMemoryLimit = patch.Before, patch.After
+		case "bump-cpu-request":
+			patch, err := gitops.PatchBumpCPURequest(searchDir, "Deployment", namespace, name, container)
+			if err != nil {
+				return fail(3, "cannot patch manifest: "+err.Error())
+			}
+			message = fmt.Sprintf("Bump %s/%s container %s CPU request to %s", namespace, name, container, patch.After)
+			result.ContainerName, result.File = patch.ContainerName, patch.File
+			result.BeforeCPURequest, result.AfterCPURequest = patch.Before, patch.After
+		}
+		result.CommitMessage = message
+		if err := repo.CommitAll(message, gitops.CommitAuthor{Name: authorName, Email: authorEmail}, time.Now().UTC()); err != nil {
+			return fail(1, "cannot commit: "+err.Error())
 		}
 		if dryRun {
 			return renderGitOpsPR(out, result, *output)
@@ -139,11 +212,13 @@ func gitopsPRCommand(out io.Writer, output *string, collect func(context.Context
 		return renderGitOpsPR(out, result, *output)
 	}}
 	cmd.Flags().StringVar(&file, "file", "", "Fresh source evidence bundle; otherwise collect read-only")
-	cmd.Flags().Int64Var(&replicas, "replicas", 0, "Desired replicas")
+	cmd.Flags().StringVar(&operation, "operation", "scale", "Operation to draft: scale, restart, fix-probe, bump-memory-limit or bump-cpu-request")
+	cmd.Flags().StringVar(&container, "container", "", "Target container name (required for fix-probe, bump-memory-limit and bump-cpu-request)")
+	cmd.Flags().Int64Var(&replicas, "replicas", 0, "Desired replicas (operation scale only)")
 	cmd.Flags().StringVar(&repoURL, "repo-url", "", "Git repository URL (https://... ), the same one your GitOps controller's Application/Kustomization already points at")
 	cmd.Flags().StringVar(&repoPath, "repo-path", ".", "Subdirectory within the repo to search for the target manifest (e.g. your Argo CD Application's own spec.source.path)")
 	cmd.Flags().StringVar(&baseBranch, "base-branch", "", "Branch to base the new commit on (your GitOps controller's own targetRevision)")
-	cmd.Flags().StringVar(&branch, "branch", "", "New branch name; default k8g/scale-<name>-<unix-time>")
+	cmd.Flags().StringVar(&branch, "branch", "", "New branch name; default k8g/<operation>-<name>-<unix-time>")
 	cmd.Flags().StringVar(&credentialsFile, "credentials-file", "", "Private JSON file {\"username\":...,\"token\":...}: a Git host Personal Access Token with write access to exactly this one repository -- minted by you on your Git host, never by k8g")
 	cmd.Flags().StringVar(&authorName, "author-name", "", "Real commit author name -- always you, the operator; k8g never attributes commits to itself")
 	cmd.Flags().StringVar(&authorEmail, "author-email", "", "Real commit author email")
@@ -180,10 +255,23 @@ func renderGitOpsPR(out io.Writer, r gitopsPRResult, format string) error {
 	if r.PullRequestURL != "" {
 		pr = fmt.Sprintf("#%d %s", r.PullRequestNumber, r.PullRequestURL)
 	}
-	drift := ""
-	if r.ClusterObservedReplicas != r.BeforeReplicas {
-		drift = fmt.Sprintf(" (cluster currently observed at %d, already drifted from Git)", r.ClusterObservedReplicas)
+	var change string
+	switch r.Operation {
+	case "restart":
+		change = fmt.Sprintf("Deployment %s/%s: restart annotation set to %s in Git", evidence.Safe(r.Target.Namespace), evidence.Safe(r.Target.Name), r.RestartedAt)
+	case "fix-probe":
+		change = fmt.Sprintf("Deployment %s/%s container %s: liveness failureThreshold %d -> %d in Git", evidence.Safe(r.Target.Namespace), evidence.Safe(r.Target.Name), evidence.Safe(r.ContainerName), r.BeforeFailureThreshold, r.AfterFailureThreshold)
+	case "bump-memory-limit":
+		change = fmt.Sprintf("Deployment %s/%s container %s: memory limit %s -> %s in Git", evidence.Safe(r.Target.Namespace), evidence.Safe(r.Target.Name), evidence.Safe(r.ContainerName), r.BeforeMemoryLimit, r.AfterMemoryLimit)
+	case "bump-cpu-request":
+		change = fmt.Sprintf("Deployment %s/%s container %s: CPU request %s -> %s in Git", evidence.Safe(r.Target.Namespace), evidence.Safe(r.Target.Name), evidence.Safe(r.ContainerName), r.BeforeCPURequest, r.AfterCPURequest)
+	default:
+		drift := ""
+		if r.ClusterObservedReplicas != r.BeforeReplicas {
+			drift = fmt.Sprintf(" (cluster currently observed at %d, already drifted from Git)", r.ClusterObservedReplicas)
+		}
+		change = fmt.Sprintf("Deployment %s/%s: %d -> %d replicas in Git%s", evidence.Safe(r.Target.Namespace), evidence.Safe(r.Target.Name), r.BeforeReplicas, r.AfterReplicas, drift)
 	}
-	_, err := fmt.Fprintf(out, "Deployment %s/%s: %d -> %d replicas in Git%s\nFile: %s\nBranch: %s (base %s), %s\nPull request: %s\n", evidence.Safe(r.Target.Namespace), evidence.Safe(r.Target.Name), r.BeforeReplicas, r.AfterReplicas, drift, r.File, r.Branch, r.BaseBranch, pushed, pr)
+	_, err := fmt.Fprintf(out, "%s\nFile: %s\nBranch: %s (base %s), %s\nPull request: %s\n", change, r.File, r.Branch, r.BaseBranch, pushed, pr)
 	return err
 }
