@@ -500,6 +500,77 @@ func TestExecuteFailsClosedWhenSLOsAreDeclaredButNoMetricsBackendIsConfigured(t 
 	}
 }
 
+// executeFixProbeWithServiceObjects runs the exact same fix-probe scenario
+// as TestExecuteFixProbeAppliesAndVerifies, additionally registering extra
+// objects (Services/Endpoints) on the verifier clientset before Execute
+// runs, to exercise checkDependentServices' unconditional post-execution
+// gate.
+func executeFixProbeWithServiceObjects(t *testing.T, extra ...runtime.Object) (Result, error) {
+	t.Helper()
+	p, key, state := authority(t)
+	d := deploymentFixture(t)
+	p.Targets[0].TemplateDigest = domain.Hash(d.Spec.Template)
+	plan := draftProbeFix(t, p)
+	approval, err := Sign(plan, p, key, plan.ID, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	objects := append([]runtime.Object{d, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: testNamespace, Labels: map[string]string{"k8g.io/action-lab": "true", "pod-security.kubernetes.io/enforce": "restricted"}}}, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "k8g-lab-control-plane", Labels: map[string]string{"kubernetes.io/hostname": "k8g-lab-control-plane"}}}}, extra...)
+	verifier := fake.NewSimpleClientset(objects...)
+	executor := fake.NewSimpleClientset()
+	identity(executor, executorIdentity(testNamespace))
+	identity(verifier, verifierIdentity(testNamespace))
+	executor.PrependReactor("patch", "deployments", func(action ktesting.Action) (bool, runtime.Object, error) {
+		options := action.(interface{ GetPatchOptions() metav1.PatchOptions }).GetPatchOptions()
+		after := d.DeepCopy()
+		after.Spec.Template.Spec.Containers[0].LivenessProbe.FailureThreshold = 5
+		after.Generation = 2
+		after.ResourceVersion = "2"
+		if len(options.DryRun) > 0 {
+			return true, after, nil
+		}
+		after.Status = appsv1.DeploymentStatus{ObservedGeneration: 2, Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1}
+		stored := after.DeepCopy()
+		if err := verifier.Tracker().Update(appsv1.SchemeGroupVersion.WithResource("deployments"), stored, testNamespace); err != nil {
+			t.Fatal(err)
+		}
+		return true, after, nil
+	})
+	reload := func() (Policy, error) { return p, nil }
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return Execute(ctx, plan, p, approval, Clients{Executor: executor, Verifier: verifier, Cluster: p.Cluster}, state, reload, false)
+}
+
+func TestExecuteReportsVerifiedWhenADependentServiceHasAReadyEndpoint(t *testing.T) {
+	// examples/lab/remediation.yaml's Deployment carries pod template label
+	// app: scale-demo (see the fixture's matchLabels/template.labels).
+	svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "scale-demo", Namespace: testNamespace}, Spec: corev1.ServiceSpec{Selector: map[string]string{"app": "scale-demo"}}}
+	ep := &corev1.Endpoints{ObjectMeta: metav1.ObjectMeta{Name: "scale-demo", Namespace: testNamespace}, Subsets: []corev1.EndpointSubset{{Addresses: []corev1.EndpointAddress{{IP: "10.0.0.1"}}}}}
+	result, err := executeFixProbeWithServiceObjects(t, svc, ep)
+	if err != nil || result.Status != "verified" || !result.Verified {
+		t.Fatal(result, err)
+	}
+}
+
+func TestExecuteDowngradesAnOtherwiseHealthyRolloutWhenADependentServiceHasNoReadyEndpoint(t *testing.T) {
+	svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "scale-demo", Namespace: testNamespace}, Spec: corev1.ServiceSpec{Selector: map[string]string{"app": "scale-demo"}}}
+	ep := &corev1.Endpoints{ObjectMeta: metav1.ObjectMeta{Name: "scale-demo", Namespace: testNamespace}}
+	result, err := executeFixProbeWithServiceObjects(t, svc, ep)
+	if err == nil || result.Verified || result.Status != "dependency-unhealthy" || result.Stage != "impact-verification" {
+		t.Fatal("expected rollout health to be overridden by a Service with no ready endpoint", result, err)
+	}
+}
+
+func TestExecuteIgnoresAServiceThatDoesNotSelectThisTarget(t *testing.T) {
+	svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "unrelated", Namespace: testNamespace}, Spec: corev1.ServiceSpec{Selector: map[string]string{"app": "other"}}}
+	ep := &corev1.Endpoints{ObjectMeta: metav1.ObjectMeta{Name: "unrelated", Namespace: testNamespace}}
+	result, err := executeFixProbeWithServiceObjects(t, svc, ep)
+	if err != nil || result.Status != "verified" || !result.Verified {
+		t.Fatal("expected a Service selecting a different target to be ignored", result, err)
+	}
+}
+
 func TestExecuteBumpMemoryLimitAppliesAndVerifies(t *testing.T) {
 	p, key, state := authority(t)
 	d := deploymentFixture(t)

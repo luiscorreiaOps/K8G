@@ -73,6 +73,11 @@ type TargetScope struct {
 // response-size cap.
 const PodListLimit int64 = 50
 
+// DependencyListLimit bounds the Services and Endpoints List calls
+// checkDependentServices makes to find what routes traffic to a target --
+// same bounded-page reasoning as PodListLimit above.
+const DependencyListLimit int64 = 50
+
 func (s TargetScope) resourcePath() string {
 	if s.Kind == "" || s.Name == "" {
 		return ""
@@ -174,6 +179,8 @@ func (g *guard) RoundTrip(r *http.Request) (*http.Response, error) {
 			allowed = len(q) == 1 && len(q["limit"]) == 1 && q.Get("limit") == "1"
 		case "/api/v1/namespaces/" + ns + "/pods":
 			allowed = g.scope.PodSelector != "" && len(q) == 2 && len(q["labelSelector"]) == 1 && q.Get("labelSelector") == g.scope.PodSelector && len(q["limit"]) == 1 && q.Get("limit") == strconv.FormatInt(PodListLimit, 10)
+		case "/api/v1/namespaces/" + ns + "/services", "/api/v1/namespaces/" + ns + "/endpoints":
+			allowed = len(q) == 1 && len(q["limit"]) == 1 && q.Get("limit") == strconv.FormatInt(DependencyListLimit, 10)
 		}
 	}
 	if !allowed {

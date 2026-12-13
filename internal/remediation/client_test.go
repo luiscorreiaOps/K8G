@@ -195,6 +195,39 @@ func TestGuardVerifierPodListAllowlist(t *testing.T) {
 	})
 }
 
+func TestGuardVerifierDependencyListAllowlist(t *testing.T) {
+	host := "127.0.0.1:6443"
+	scope := TargetScope{Namespace: testNamespace, Kind: "Deployment", Name: testDeploymentName}
+	for _, resource := range []string{"services", "endpoints"} {
+		path := "/api/v1/namespaces/" + testNamespace + "/" + resource
+		t.Run(resource+"-exact-limit-allowed", func(t *testing.T) {
+			g := &guard{next: fakeNext(t, []byte("{}"), 2), host: host, scope: scope}
+			raw := "https://" + host + path + "?limit=50"
+			if _, err := g.RoundTrip(newRequest(t, http.MethodGet, raw, nil)); err != nil {
+				t.Fatalf("expected allow: %v", err)
+			}
+		})
+		denied := []string{
+			"https://" + host + path,
+			"https://" + host + path + "?limit=51",
+			"https://" + host + path + "?limit=50&watch=true",
+		}
+		for _, raw := range denied {
+			g := &guard{next: fakeNext(t, []byte("{}"), 2), host: host, scope: scope}
+			if _, err := g.RoundTrip(newRequest(t, http.MethodGet, raw, nil)); err == nil {
+				t.Fatalf("expected deny for %s", raw)
+			}
+		}
+		t.Run(resource+"-executor-cannot-list", func(t *testing.T) {
+			g := &guard{next: fakeNext(t, []byte("{}"), 2), host: host, executor: true, scope: scope}
+			raw := "https://" + host + path + "?limit=50"
+			if _, err := g.RoundTrip(newRequest(t, http.MethodGet, raw, nil)); err == nil {
+				t.Fatalf("executor identity allowed to list %s", resource)
+			}
+		})
+	}
+}
+
 func TestGuardCallBudgetExhausted(t *testing.T) {
 	host := "127.0.0.1:6443"
 	scope := TargetScope{Namespace: testNamespace}

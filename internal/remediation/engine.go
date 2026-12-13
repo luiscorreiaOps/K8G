@@ -718,6 +718,20 @@ func Execute(ctx context.Context, plan actionplan.Plan, policy Policy, approval 
 	// Policy.Target.SLOs) is additionally gated here, on top of that
 	// already-"verified" rollout, before Execute ever reports success.
 	if runErr == nil && !dryRunOnly && result.Status == "verified" {
+		// A Service selecting an unhealthy target (zero ready endpoints) is
+		// a real outage and must never be reported Verified -- unlike SLOs,
+		// there is no opt-out for this one.
+		podLabels, labelsErr := targetPodLabels(ctx, c.Verifier, policy.Namespace, target.Kind, target.Name)
+		if labelsErr != nil {
+			result.Verified = false
+			result.Status = "dependency-unhealthy"
+			return fail("impact-verification", labelsErr.Error())
+		}
+		if depErr := checkDependentServices(ctx, c.Verifier, policy.Namespace, podLabels); depErr != nil {
+			result.Verified = false
+			result.Status = "dependency-unhealthy"
+			return fail("impact-verification", depErr.Error())
+		}
 		if sloErr := checkSLOs(ctx, c.Metrics, target.SLOs); sloErr != nil {
 			result.Verified = false
 			result.Status = "slo-not-met"
