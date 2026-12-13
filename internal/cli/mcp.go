@@ -11,6 +11,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/localapi"
 	"github.com/luiscorreiaOps/K8G/internal/mcp"
+	"github.com/luiscorreiaOps/K8G/internal/observability/elasticsearch"
 	"github.com/luiscorreiaOps/K8G/internal/observability/loki"
 	"github.com/luiscorreiaOps/K8G/internal/observability/prometheus"
 	"github.com/luiscorreiaOps/K8G/internal/observability/tempo"
@@ -27,8 +28,9 @@ import (
 type mcpOptionsFlags struct {
 	mf                                              modelFlags
 	lokiEndpoint, prometheusEndpoint, tempoEndpoint string
+	elasticsearchEndpoint, elasticsearchIndex       string
 	incidentsDB                                     string
-	logLimit, traceLimit                            int
+	logLimit, traceLimit, elasticsearchLimit        int
 	maxPriorIncidentAge, concurrentIncidentWindow   time.Duration
 }
 
@@ -39,6 +41,9 @@ func (f *mcpOptionsFlags) register(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.prometheusEndpoint, "prometheus-endpoint", "", "Prometheus base URL -- an operator-time setting (never caller-supplied per call); enables the real concurrent metrics probe for the investigate tool's adaptive mode")
 	cmd.Flags().StringVar(&f.tempoEndpoint, "tempo-endpoint", "", "Tempo base URL -- an operator-time setting (never caller-supplied per call); enables the real concurrent traces probe for the investigate tool's adaptive mode")
 	cmd.Flags().IntVar(&f.traceLimit, "trace-limit", 20, "Maximum traces to request from --tempo-endpoint")
+	cmd.Flags().StringVar(&f.elasticsearchEndpoint, "elasticsearch-endpoint", "", "Elasticsearch base URL -- an operator-time setting (never caller-supplied per call); enables a second, independent real concurrent logs probe for the investigate tool's adaptive mode")
+	cmd.Flags().StringVar(&f.elasticsearchIndex, "elasticsearch-index", "", "Elasticsearch index (or pattern/alias) to search; required with --elasticsearch-endpoint")
+	cmd.Flags().IntVar(&f.elasticsearchLimit, "elasticsearch-limit", 50, "Maximum hits to request from --elasticsearch-endpoint")
 	cmd.Flags().StringVar(&f.incidentsDB, "incidents-db", "", "Optional SQLite file: look up prior knowledge of a past Incident with this exact same fingerprint and OTHER concurrent incidents for the investigate tool's adaptive mode; held open for this process's entire lifetime, read-only, never written to")
 	cmd.Flags().DurationVar(&f.maxPriorIncidentAge, "max-prior-incident-age", 24*time.Hour, "A looked-up prior Incident older than this is still reported but marked stale")
 	cmd.Flags().DurationVar(&f.concurrentIncidentWindow, "concurrent-incident-window", time.Hour, "Look back this far (or further, to cover the target's own prior Incident window if longer) for OTHER incidents in the same cluster/namespace with no ownership relation to this one")
@@ -79,6 +84,17 @@ func (f *mcpOptionsFlags) build(base mcp.Options) (mcp.Options, func(), error) {
 			return base, noop, err
 		}
 		base.TempoClient = client
+	}
+	if f.elasticsearchEndpoint != "" {
+		if f.elasticsearchIndex == "" {
+			return base, noop, fmt.Errorf("--elasticsearch-endpoint requires --elasticsearch-index")
+		}
+		client, err := elasticsearch.New(f.elasticsearchEndpoint, f.elasticsearchIndex, 15*time.Second)
+		if err != nil {
+			return base, noop, err
+		}
+		base.ElasticsearchClient = client
+		base.ElasticsearchLimit = f.elasticsearchLimit
 	}
 	closeStore := noop
 	if f.incidentsDB != "" {

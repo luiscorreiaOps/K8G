@@ -11,6 +11,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/k8sauth"
 	"github.com/luiscorreiaOps/K8G/internal/localapi"
+	"github.com/luiscorreiaOps/K8G/internal/observability/elasticsearch"
 	"github.com/luiscorreiaOps/K8G/internal/observability/loki"
 	"github.com/luiscorreiaOps/K8G/internal/observability/prometheus"
 	"github.com/luiscorreiaOps/K8G/internal/observability/tempo"
@@ -37,7 +38,8 @@ func apiCommands(out, errOut io.Writer, cfg *config.Config, collect func(context
 	var serviceAccountAuth bool
 	var oidcOpts oidcFlags
 	var lokiEndpoint, prometheusEndpoint, tempoEndpoint, incidentsDB string
-	var logLimit, traceLimit int
+	var elasticsearchEndpoint, elasticsearchIndex string
+	var logLimit, traceLimit, elasticsearchLimit int
 	var maxPriorIncidentAge, concurrentIncidentWindow time.Duration
 	mf := &modelFlags{}
 	serve := &cobra.Command{Use: "serve", Short: "Serve authenticated read-only diagnostics on loopback; execution is unavailable", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
@@ -84,6 +86,17 @@ func apiCommands(out, errOut io.Writer, cfg *config.Config, collect func(context
 				return fail(2, err.Error())
 			}
 			opts.TempoClient = client
+		}
+		if elasticsearchEndpoint != "" {
+			if elasticsearchIndex == "" {
+				return fail(2, "--elasticsearch-endpoint requires --elasticsearch-index")
+			}
+			client, err := elasticsearch.New(elasticsearchEndpoint, elasticsearchIndex, 15*time.Second)
+			if err != nil {
+				return fail(2, err.Error())
+			}
+			opts.ElasticsearchClient = client
+			opts.ElasticsearchLimit = elasticsearchLimit
 		}
 		if incidentsDB != "" {
 			store, err := incidentstore.Open(incidentsDB)
@@ -139,6 +152,9 @@ func apiCommands(out, errOut io.Writer, cfg *config.Config, collect func(context
 	serve.Flags().StringVar(&oidcOpts.issuerURL, "oidc-issuer-url", "", "Also accept any bearer token that is a valid OIDC identity token from this issuer (enables real OIDC verification alongside --token-file/--serviceaccount-auth)")
 	serve.Flags().StringVar(&oidcOpts.audience, "oidc-audience", "", "Required token audience when --oidc-issuer-url is set")
 	serve.Flags().IntVar(&traceLimit, "trace-limit", 20, "Maximum traces to request from --tempo-endpoint")
+	serve.Flags().StringVar(&elasticsearchEndpoint, "elasticsearch-endpoint", "", "Elasticsearch base URL -- an operator-time setting (never caller-supplied per request); enables a second, independent real concurrent logs probe for POST /v1/investigate's {\"adaptive\":true} mode, same as 'k8g investigate --adaptive --elasticsearch-endpoint'")
+	serve.Flags().StringVar(&elasticsearchIndex, "elasticsearch-index", "", "Elasticsearch index (or pattern/alias) to search; required with --elasticsearch-endpoint")
+	serve.Flags().IntVar(&elasticsearchLimit, "elasticsearch-limit", 50, "Maximum hits to request from --elasticsearch-endpoint")
 	serve.Flags().StringVar(&incidentsDB, "incidents-db", "", "Optional SQLite file: look up prior knowledge of a past Incident with this exact same fingerprint and OTHER concurrent incidents for POST /v1/investigate's {\"adaptive\":true} mode, same as 'k8g investigate --adaptive --db'; held open for this process's entire lifetime, read-only, never written to by this API")
 	serve.Flags().DurationVar(&maxPriorIncidentAge, "max-prior-incident-age", 24*time.Hour, "A looked-up prior Incident older than this is still reported but marked stale")
 	serve.Flags().DurationVar(&concurrentIncidentWindow, "concurrent-incident-window", time.Hour, "Look back this far (or further, to cover the target's own prior Incident window if longer) for OTHER incidents in the same cluster/namespace with no ownership relation to this one")

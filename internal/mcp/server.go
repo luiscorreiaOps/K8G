@@ -21,6 +21,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/graph"
 	"github.com/luiscorreiaOps/K8G/internal/incidents"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
+	"github.com/luiscorreiaOps/K8G/internal/observability/elasticsearch"
 	"github.com/luiscorreiaOps/K8G/internal/observability/loki"
 	"github.com/luiscorreiaOps/K8G/internal/observability/prometheus"
 	"github.com/luiscorreiaOps/K8G/internal/observability/tempo"
@@ -51,7 +52,9 @@ type Options struct {
 	LokiClient               *loki.Client
 	PrometheusClient         *prometheus.Client
 	TempoClient              *tempo.Client
+	ElasticsearchClient      *elasticsearch.Client
 	LogLimit, TraceLimit     int
+	ElasticsearchLimit       int
 	IncidentStore            *incidentstore.Store
 	MaxPriorIncidentAge      time.Duration
 	ConcurrentIncidentWindow time.Duration
@@ -222,7 +225,7 @@ func CallTool(ctx context.Context, o Options, name string, arguments json.RawMes
 		}
 		var investigation planner.Result
 		switch {
-		case request.Adaptive && (o.LokiClient != nil || o.PrometheusClient != nil || o.TempoClient != nil):
+		case request.Adaptive && (o.LokiClient != nil || o.PrometheusClient != nil || o.TempoClient != nil || o.ElasticsearchClient != nil):
 			var probes []planner.NamedProbe
 			if o.LokiClient != nil {
 				query := fmt.Sprintf(`{namespace=%q} |= %q`, targetRef.Namespace, targetRef.Name)
@@ -235,6 +238,10 @@ func CallTool(ctx context.Context, o Options, name string, arguments json.RawMes
 			if o.TempoClient != nil {
 				query := fmt.Sprintf(`{resource.k8s.pod.name=%q}`, targetRef.Name)
 				probes = append(probes, planner.NamedProbe{Name: "traces", Probe: tempo.Probe{Client: o.TempoClient}, Query: query, Limit: o.TraceLimit})
+			}
+			if o.ElasticsearchClient != nil {
+				query := targetRef.Name
+				probes = append(probes, planner.NamedProbe{Name: "logs-elasticsearch", Probe: elasticsearch.Probe{Client: o.ElasticsearchClient}, Query: query, Limit: o.ElasticsearchLimit})
 			}
 			investigation, err = planner.RunAdaptiveWithProbes(ctx, b, r, o.Advisor, request.MaxSteps, probes)
 		case request.Adaptive:

@@ -19,6 +19,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/guardianwebhook"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/llm/local"
+	"github.com/luiscorreiaOps/K8G/internal/observability/elasticsearch"
 	"github.com/luiscorreiaOps/K8G/internal/observability/loki"
 	"github.com/luiscorreiaOps/K8G/internal/observability/prometheus"
 	"github.com/luiscorreiaOps/K8G/internal/observability/tempo"
@@ -126,6 +127,23 @@ func checkTempo(ctx context.Context, endpoint string) doctorCheck {
 		return doctorCheck{"tempo", doctorFail, "cannot query Tempo: " + err.Error()}
 	}
 	return doctorCheck{"tempo", doctorOK, "reachable"}
+}
+
+func checkElasticsearch(ctx context.Context, endpoint, index string) doctorCheck {
+	if endpoint == "" {
+		return doctorCheck{"elasticsearch", doctorNotConfigured, "--elasticsearch-endpoint not set"}
+	}
+	if index == "" {
+		return doctorCheck{"elasticsearch", doctorFail, "--elasticsearch-endpoint set without --elasticsearch-index"}
+	}
+	c, err := elasticsearch.New(endpoint, index, 10*time.Second)
+	if err != nil {
+		return doctorCheck{"elasticsearch", doctorFail, err.Error()}
+	}
+	if _, err := c.Search(ctx, "*", time.Time{}, time.Time{}, 1); err != nil {
+		return doctorCheck{"elasticsearch", doctorFail, "cannot query Elasticsearch: " + err.Error()}
+	}
+	return doctorCheck{"elasticsearch", doctorOK, "reachable"}
 }
 
 func checkGuardianWebhook(ctx context.Context, endpoint, caFile string, insecure bool) doctorCheck {
@@ -274,6 +292,7 @@ func doctorCommand(out io.Writer, output *string, collect func(context.Context) 
 	var modelAllowNonLoopback bool
 	var modelAllowedHosts []string
 	var lokiEndpoint, prometheusEndpoint, tempoEndpoint string
+	var elasticsearchEndpoint, elasticsearchIndex string
 	var guardianEndpoint, guardianCA string
 	var guardianInsecure bool
 	var gatewayEndpoint, gatewayCA string
@@ -298,6 +317,7 @@ func doctorCommand(out io.Writer, output *string, collect func(context.Context) 
 			checkLoki(ctx, lokiEndpoint),
 			checkPrometheus(ctx, prometheusEndpoint),
 			checkTempo(ctx, tempoEndpoint),
+			checkElasticsearch(ctx, elasticsearchEndpoint, elasticsearchIndex),
 			checkGuardianWebhook(ctx, guardianEndpoint, guardianCA, guardianInsecure),
 			checkExecGateway(ctx, gatewayEndpoint, gatewayCA, gatewayInsecure),
 			checkIncidentsDB(incidentsDB),
@@ -326,6 +346,8 @@ func doctorCommand(out io.Writer, output *string, collect func(context.Context) 
 	cmd.Flags().StringVar(&lokiEndpoint, "loki-endpoint", "", "Loki base URL to probe with a minimal query; omit to skip this check")
 	cmd.Flags().StringVar(&prometheusEndpoint, "prometheus-endpoint", "", "Prometheus-compatible base URL to probe with a minimal query; omit to skip this check")
 	cmd.Flags().StringVar(&tempoEndpoint, "tempo-endpoint", "", "Tempo base URL to probe with a minimal search; omit to skip this check")
+	cmd.Flags().StringVar(&elasticsearchEndpoint, "elasticsearch-endpoint", "", "Elasticsearch base URL to probe with a minimal search; omit to skip this check")
+	cmd.Flags().StringVar(&elasticsearchIndex, "elasticsearch-index", "", "Elasticsearch index (or pattern/alias) to search; required with --elasticsearch-endpoint")
 	cmd.Flags().StringVar(&guardianEndpoint, "guardian-webhook-endpoint", "", "Guardian webhook's https:// origin to query GET /status on; omit to skip this check")
 	cmd.Flags().StringVar(&guardianCA, "guardian-webhook-ca", "", "CA certificate file to verify the Guardian webhook's TLS cert")
 	cmd.Flags().BoolVar(&guardianInsecure, "guardian-webhook-insecure-skip-verify", false, "Skip TLS verification for --guardian-webhook-endpoint instead of supplying --guardian-webhook-ca")
