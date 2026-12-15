@@ -25,6 +25,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/observability/prometheus"
 	"github.com/luiscorreiaOps/K8G/internal/observability/tempo"
 	"github.com/luiscorreiaOps/K8G/internal/planner"
+	"github.com/luiscorreiaOps/K8G/internal/runbookdocs"
 	"github.com/luiscorreiaOps/K8G/internal/store"
 	"github.com/luiscorreiaOps/K8G/internal/telemetry"
 	"github.com/spf13/cobra"
@@ -76,6 +77,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 	var prometheusThreshold float64
 	var refreshTarget bool
 	var incidentsDB string
+	var runbooksPath string
 	var priorIncidentMaxAge, concurrentIncidentWindow time.Duration
 	var lokiEndpoint, tempoEndpoint string
 	var elasticsearchEndpoint, elasticsearchIndex string
@@ -399,6 +401,9 @@ func New(out, errOut io.Writer) *cobra.Command {
 			r.Findings = filtered
 		}
 		if cmd.Name() == "investigate" {
+			if runbooksPath != "" && (incidentsDB == "" || cfg.LLM != "choice") {
+				return fail(2, "--runbooks-path requires --db and --llm choice")
+			}
 			var advisor planner.Advisor
 			if cfg.LLM == "choice" {
 				built, berr := mf.build()
@@ -417,6 +422,24 @@ func New(out, errOut io.Writer) *cobra.Command {
 					return fail(1, "cannot open incidents database for graph context: "+err.Error())
 				}
 				history, queryErr := store.KnowledgeSubgraph(cmd.Context(), b.Cluster, b.Namespace, []string{targetEvidence.Observation.Ref.Key()}, 2, time.Time{}, maxAdvisorHistoryNodes)
+				var runbookResults []incidentstore.RunbookSearchResult
+				if queryErr == nil && runbooksPath != "" {
+					collectionID, collectionErr := runbookdocs.CollectionID(runbooksPath)
+					if collectionErr != nil {
+						queryErr = collectionErr
+					} else {
+						var terms []string
+						for i, finding := range r.Findings {
+							if i == 5 {
+								break
+							}
+							terms = append(terms, finding.Analyzer, finding.Resource.Kind, finding.Severity)
+						}
+						if len(terms) > 0 {
+							runbookResults, queryErr = store.SearchRunbookDocuments(cmd.Context(), collectionID, strings.Join(terms, " "), 5)
+						}
+					}
+				}
 				closeErr := store.Close()
 				if queryErr != nil {
 					return fail(1, "cannot query historical graph context: "+queryErr.Error())
@@ -424,7 +447,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 				if closeErr != nil {
 					return fail(1, "cannot close incidents database after graph context: "+closeErr.Error())
 				}
-				advisor = graphContextAdvisor{inner: advisor, graph: history}
+				advisor = graphContextAdvisor{inner: advisor, graph: history, runbooks: runbookResults}
 			}
 			investigateCtx, investigateSpan := telemetry.Tracer().Start(cmd.Context(), "k8g.investigate", trace.WithAttributes(telemetry.Int("maxSteps", maxSteps), telemetry.Bool("advisor", advisor != nil), telemetry.Bool("adaptive", adaptive)))
 			var result planner.Result
@@ -627,6 +650,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 			mf.register(cmd, "Explicit loopback model origin, e.g. http://127.0.0.1:8088", "Model identifier served by the local endpoint")
 			cmd.Flags().BoolVar(&adaptive, "adaptive", false, "Re-rank hypotheses by confidence after each step and stop before spending the full --max-steps budget once the leading one is confident enough")
 			cmd.Flags().StringVar(&incidentsDB, "db", "", "Optional SQLite file: look up prior knowledge of a past Incident with this exact same fingerprint (same root resource UID); see 'incidents list'/'incidents show'")
+			cmd.Flags().StringVar(&runbooksPath, "runbooks-path", "", "Optional local Markdown collection indexed by 'docs index'; requires --db and --llm choice")
 			cmd.Flags().DurationVar(&priorIncidentMaxAge, "max-prior-incident-age", 24*time.Hour, "A looked-up prior Incident older than this is still reported but marked stale")
 			cmd.Flags().DurationVar(&concurrentIncidentWindow, "concurrent-incident-window", time.Hour, "Look back this far (or further, to cover the target's own prior Incident window if longer) for OTHER incidents in the same cluster/namespace with no ownership relation to this one -- correlation, never a causal claim")
 			cmd.Flags().StringVar(&lokiEndpoint, "loki-endpoint", "", "Loki base URL (--adaptive only): run one real, concurrent recent-log query for the target alongside the existing snapshot-probe investigation, sharing the same deadline")
