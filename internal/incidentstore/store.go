@@ -205,6 +205,13 @@ CREATE INDEX IF NOT EXISTS idx_knowledge_edges_scope_time ON knowledge_edges(clu
 CREATE INDEX IF NOT EXISTS idx_knowledge_edges_from ON knowledge_edges(cluster, namespace, from_id, observed_at);
 CREATE INDEX IF NOT EXISTS idx_knowledge_edges_to ON knowledge_edges(cluster, namespace, to_id, observed_at);
 `,
+	// Old rows have no separately indexed namespace. Mark them unknown until
+	// a fresh graph observation supplies that scope; treating them as
+	// cluster-scoped would risk exposing one namespace through another.
+	10: `
+ALTER TABLE knowledge_nodes ADD COLUMN resource_namespace TEXT NOT NULL DEFAULT '__unknown__';
+CREATE INDEX IF NOT EXISTS idx_knowledge_nodes_cluster_namespace ON knowledge_nodes(cluster, resource_namespace, last_seen);
+`,
 }
 
 var schemaVersion = len(migrations) - 1
