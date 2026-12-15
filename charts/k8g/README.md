@@ -1,9 +1,11 @@
 # K8G Helm chart
 
-This chart runs the CLI as a Job, CronJob or authenticated read-only API. It creates
-one ServiceAccount, a namespace Role and RoleBinding. There are no ClusterRoles,
-write verbs, Secret reads, privileged containers, host mounts or Docker sockets.
-Discovery uses Kubernetes' ordinary authenticated discovery permissions.
+The default `scan`, `api`, `metrics` and `a2a` modes use a namespace-scoped,
+read-only collector ServiceAccount and do not create ClusterRoles. Optional
+features such as node insights, Kubernetes service-account authentication, the
+operator and Guardian webhook can add cluster-scoped permissions or separate
+identities. Review the selected values and rendered manifests before
+installation; default-mode permissions do not describe every opt-in feature.
 
 Build the image locally (`make image`), load it into kind, then install in the
 namespace to inspect. The default `k8g:dev` is a local image, not a published image.
@@ -94,6 +96,22 @@ kubectl --context kind-k8g-lab -n demo port-forward deployment/k8g-metrics-k8g 8
 
 No Service, ingress or ServiceMonitor is created; point an existing Prometheus
 at it through an authorized port-forward or your own scrape configuration.
-Readiness/liveness use `metrics-health`. `mode=scan`, `mode=api` and
-`mode=metrics` are mutually exclusive per release; run separate releases to
+Readiness/liveness use `metrics-health`. `mode=scan`, `mode=api`, `mode=metrics`
+and `mode=a2a` are mutually exclusive per release; run separate releases to
 keep more than one running at once.
+
+## Optional components
+
+### A2A mode
+
+The authenticated A2A server is a separate read-only deployment mode. Create its token with `./bin/k8g a2a-token --file .cache/a2a-token.json`, put the token in a Kubernetes Secret as `token.json`, and install with `--set mode=a2a --set a2a.existingSecret=<secret> --set a2a.publicURL=<advertised-url>`. The Agent Card is unauthenticated discovery metadata; JSON-RPC calls use the token. The listener and Service are loopback-only/disabled by default. Configure a reachable listen address and Service explicitly when required, or use a port-forward. This mode exposes no execution or approval route. TLS is opt-in; when enabled, clients must trust the chart-generated CA.
+
+### Optional operator and Guardian webhook
+
+`operator.enabled=true` deploys the separate controller process; it is independent of the CLI scan/API modes. Incident and Investigation reconciliation uses the configured collector identity. RemediationPlan execution remains disabled unless its separate remediation option is enabled, which requires its own policy, signing key, executor and verifier credentials. Multi-cluster settings use per-cluster configuration and credentials. These settings expand the chart's permissions and must be reviewed as an execution deployment, not as the default read-only collector.
+
+`guardianWebhook.enabled=true` deploys a separate admission webhook and its admission configuration. It enforces the configured rules and scope; it does not intercept clients that bypass Kubernetes admission or protect itself from a sufficiently privileged cluster administrator. Review its policy, failure mode, TLS material and scope before enabling it. It is not enabled by the default scan/API/A2A modes.
+
+### Optional NetworkPolicy
+
+`networkPolicy.enabled=true` installs defense-in-depth ingress rules for supported reachable listeners. Egress remains open because API-server addressing varies by cluster. NetworkPolicy behavior depends on the cluster CNI; rendering the policy does not prove that traffic is restricted.
