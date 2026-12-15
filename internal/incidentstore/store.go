@@ -212,6 +212,19 @@ CREATE INDEX IF NOT EXISTS idx_knowledge_edges_to ON knowledge_edges(cluster, na
 ALTER TABLE knowledge_nodes ADD COLUMN resource_namespace TEXT NOT NULL DEFAULT '__unknown__';
 CREATE INDEX IF NOT EXISTS idx_knowledge_nodes_cluster_namespace ON knowledge_nodes(cluster, resource_namespace, last_seen);
 `,
+	11: `
+CREATE TABLE IF NOT EXISTS runbook_documents (
+	collection_id TEXT NOT NULL,
+	document_id TEXT NOT NULL,
+	relative_path TEXT NOT NULL,
+	title TEXT NOT NULL,
+	content_hash TEXT NOT NULL,
+	content TEXT NOT NULL,
+	indexed_at TEXT NOT NULL,
+	PRIMARY KEY(collection_id, document_id)
+);
+CREATE INDEX IF NOT EXISTS idx_runbook_documents_collection ON runbook_documents(collection_id, relative_path);
+`,
 }
 
 var schemaVersion = len(migrations) - 1

@@ -263,6 +263,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 	root.AddCommand(storeCommand(out))
 	root.AddCommand(outboxCommand(out, &output))
 	root.AddCommand(investigationsCommand(out, &output))
+	root.AddCommand(runbookDocsCommand(out))
 	root.AddCommand(queryCommand(out, &output))
 	root.AddCommand(rbacCommand(out, &output, collect))
 	run := func(cmd *cobra.Command, args []string) (err error) {
