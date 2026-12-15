@@ -13,6 +13,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/gitops"
 	"github.com/luiscorreiaOps/K8G/internal/gitops/gitea"
 	githubprovider "github.com/luiscorreiaOps/K8G/internal/gitops/github"
+	gitlabprovider "github.com/luiscorreiaOps/K8G/internal/gitops/gitlab"
 	"github.com/luiscorreiaOps/K8G/internal/gitops/prprovider"
 	"github.com/spf13/cobra"
 	"sigs.k8s.io/yaml"
@@ -104,8 +105,8 @@ func gitopsPRCommand(out io.Writer, output *string, collect func(context.Context
 		if (prOwner == "") != (prRepo == "") || (prOwner != "" && prHostURL == "") {
 			return fail(2, "--pr-owner, --pr-repo and --pr-host-url must all be set together, or all omitted to only push the branch")
 		}
-		if prOwner != "" && prProviderName != "gitea" && prProviderName != "github" {
-			return fail(2, "--pr-provider must be gitea or github")
+		if prOwner != "" && prProviderName != "gitea" && prProviderName != "github" && prProviderName != "gitlab" {
+			return fail(2, "--pr-provider must be gitea, github or gitlab")
 		}
 		var b domain.Bundle
 		var err error
@@ -209,8 +210,10 @@ func gitopsPRCommand(out io.Writer, output *string, collect func(context.Context
 				provider, err = gitea.New(prHostURL, creds.Token, 15*time.Second)
 			case "github":
 				provider, err = githubprovider.New(prHostURL, creds.Token, 15*time.Second)
+			case "gitlab":
+				provider, err = gitlabprovider.New(prHostURL, creds.Token, 15*time.Second)
 			default:
-				return fail(2, "--pr-provider must be gitea or github")
+				return fail(2, "--pr-provider must be gitea, github or gitlab")
 			}
 			if err != nil {
 				return fail(2, err.Error())
@@ -237,8 +240,8 @@ func gitopsPRCommand(out io.Writer, output *string, collect func(context.Context
 	cmd.Flags().StringVar(&authorEmail, "author-email", "", "Real commit author email")
 	cmd.Flags().StringVar(&prOwner, "pr-owner", "", "Git host repository owner; set with --pr-repo and --pr-host-url to also open a pull request")
 	cmd.Flags().StringVar(&prRepo, "pr-repo", "", "Git host repository name")
-	cmd.Flags().StringVar(&prProviderName, "pr-provider", "gitea", "Pull request API provider: gitea or github")
-	cmd.Flags().StringVar(&prHostURL, "pr-host-url", "", "Git host API base URL (GitHub.com: https://api.github.com; GitHub Enterprise: https://host/api/v3)")
+	cmd.Flags().StringVar(&prProviderName, "pr-provider", "gitea", "Pull request API provider: gitea, github or gitlab")
+	cmd.Flags().StringVar(&prHostURL, "pr-host-url", "", "Git host API base URL (GitHub: https://api.github.com; GitLab: https://gitlab.com/api/v4)")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Patch and commit locally only; never push or open a pull request")
 	return cmd
 }
