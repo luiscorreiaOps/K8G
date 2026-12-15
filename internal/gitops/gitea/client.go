@@ -20,6 +20,8 @@ import (
 	"net/http"
 	"net/url"
 	"time"
+
+	"github.com/luiscorreiaOps/K8G/internal/gitops/prprovider"
 )
 
 // maxResponseBytes mirrors the same defense-in-depth bound used by this
@@ -106,4 +108,14 @@ func (c *Client) OpenPullRequest(ctx context.Context, owner, repo, head, base, t
 		return PullRequest{}, fmt.Errorf("invalid gitea response: %w", err)
 	}
 	return pr, nil
+}
+
+// CreatePullRequest adapts the existing Gitea API client to the shared
+// provider contract without changing its bounded HTTP behavior.
+func (c *Client) CreatePullRequest(ctx context.Context, request prprovider.Request) (prprovider.PullRequest, error) {
+	created, err := c.OpenPullRequest(ctx, request.Owner, request.Repository, request.Head, request.Base, request.Title, request.Body)
+	if err != nil {
+		return prprovider.PullRequest{}, err
+	}
+	return prprovider.PullRequest{Number: created.Number, URL: created.URL}, nil
 }

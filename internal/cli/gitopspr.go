@@ -12,6 +12,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/gitops"
 	"github.com/luiscorreiaOps/K8G/internal/gitops/gitea"
+	"github.com/luiscorreiaOps/K8G/internal/gitops/prprovider"
 	"github.com/spf13/cobra"
 	"sigs.k8s.io/yaml"
 )
@@ -202,7 +203,8 @@ func gitopsPRCommand(out io.Writer, output *string, collect func(context.Context
 			if err != nil {
 				return fail(2, err.Error())
 			}
-			pr, err := client.OpenPullRequest(cmd.Context(), prOwner, prRepo, branch, baseBranch, message, "Drafted by k8g (gitops-pr): a GitOps-managed Deployment cannot be patched directly, so this PR is the reviewable alternative. Merging it is the only thing that actually changes the live cluster, once your GitOps controller reconciles it.")
+			var provider prprovider.Provider = client
+			pr, err := provider.CreatePullRequest(cmd.Context(), prprovider.Request{Owner: prOwner, Repository: prRepo, Head: branch, Base: baseBranch, Title: message, Body: "Drafted by k8g (gitops-pr): a GitOps-managed Deployment cannot be patched directly, so this PR is the reviewable alternative. Merging it is the only thing that actually changes the live cluster, once your GitOps controller reconciles it."})
 			if err != nil {
 				return fail(1, "branch pushed, but opening the pull request failed: "+err.Error())
 			}
