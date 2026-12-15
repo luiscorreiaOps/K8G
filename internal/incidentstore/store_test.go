@@ -461,6 +461,33 @@ func TestMigratesIncrementallyFromPriorSchemaVersion(t *testing.T) {
 	}
 }
 
+func TestMigration10AddsMissingKnowledgeNodeNamespaceColumn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "incidents.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`DROP INDEX idx_knowledge_nodes_cluster_namespace; ALTER TABLE knowledge_nodes DROP COLUMN resource_namespace; PRAGMA user_version = 9`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s2, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	var count int
+	if err := s2.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('knowledge_nodes') WHERE name = ?`, "resource_namespace").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("expected migration 10 to add resource_namespace, found %d columns", count)
+	}
+}
+
 func TestMigratesIncidentIDColumnIntoExistingRemediationsTable(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "incidents.db")
 	// Simulate a database created by schema version 3 (remediations table

@@ -209,7 +209,6 @@ CREATE INDEX IF NOT EXISTS idx_knowledge_edges_to ON knowledge_edges(cluster, na
 	// a fresh graph observation supplies that scope; treating them as
 	// cluster-scoped would risk exposing one namespace through another.
 	10: `
-ALTER TABLE knowledge_nodes ADD COLUMN resource_namespace TEXT NOT NULL DEFAULT '__unknown__';
 CREATE INDEX IF NOT EXISTS idx_knowledge_nodes_cluster_namespace ON knowledge_nodes(cluster, resource_namespace, last_seen);
 `,
 	11: `
@@ -238,6 +237,11 @@ func (s *Store) migrate() error {
 		return fmt.Errorf("incidentstore: database schema version %d is newer than this binary supports (%d)", version, schemaVersion)
 	}
 	for v := version + 1; v <= schemaVersion; v++ {
+		if v == 10 {
+			if err := s.ensureKnowledgeNodeNamespaceColumn(); err != nil {
+				return fmt.Errorf("incidentstore: migration to version %d failed: %w", v, err)
+			}
+		}
 		if _, err := s.db.Exec(migrations[v]); err != nil {
 			return fmt.Errorf("incidentstore: migration to version %d failed: %w", v, err)
 		}
@@ -246,6 +250,21 @@ func (s *Store) migrate() error {
 		}
 	}
 	return nil
+}
+
+// ensureKnowledgeNodeNamespaceColumn makes migration 10 safe for databases
+// whose schema already contains the column while user_version still reports
+// an older version (for example, after an interrupted/manual migration).
+func (s *Store) ensureKnowledgeNodeNamespaceColumn() error {
+	var count int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('knowledge_nodes') WHERE name = ?`, "resource_namespace").Scan(&count); err != nil {
+		return err
+	}
+	if count != 0 {
+		return nil
+	}
+	_, err := s.db.Exec(`ALTER TABLE knowledge_nodes ADD COLUMN resource_namespace TEXT NOT NULL DEFAULT '__unknown__'`)
+	return err
 }
 
 // Upsert records one run's full set of grouped incidents for the given
