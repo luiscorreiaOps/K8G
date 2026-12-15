@@ -105,7 +105,7 @@ k8g replay --file evidence.json -o json
 | Remediation | Review-only scale plans, signed execution against a disposable lab fixture, and GitOps pull-request drafts (Gitea) for GitOps-managed targets Argo CD/Flux reconcile |
 | Integrations | Authenticated REST, MCP stdio and A2A JSON-RPC — all three support adaptive investigation; REST alone exposes the operator-configured external probes and incident store, and optionally a real Kubernetes identity via TokenReview/SubjectAccessReview instead of a shared token |
 | Observability | Read-only query clients for Prometheus, Loki, Grafana and Tempo; a live Prometheus-based CPU/memory/PVC saturation probe; an Alertmanager webhook receiver; Prometheus metrics export, OpenTelemetry traces and metrics, webhooks, Slack and Teams |
-| Deployment | Standalone CLI and Helm Job, CronJob, API, metrics, A2A and Alertmanager-webhook modes |
+| Deployment | Standalone CLI; Helm Job, CronJob, API, metrics and A2A modes; webhook receivers run as CLI server commands |
 | Cloud context | Provider detection from Kubernetes metadata |
 
 ## Architecture
