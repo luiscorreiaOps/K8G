@@ -13,6 +13,8 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/graph"
 	"github.com/luiscorreiaOps/K8G/internal/runbook"
+	"github.com/luiscorreiaOps/K8G/internal/telemetry"
+	"go.opentelemetry.io/otel/trace"
 )
 
 type Advisor interface {
@@ -369,7 +371,15 @@ func run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor,
 	if advisor != nil {
 		result.Mode = "choice"
 		result.Calls = 1
-		choice, err := advisor.Choose(ctx, prompt, labels)
+		advisorCtx, advisorSpan := telemetry.Tracer().Start(ctx, "k8g.advisor.choose", trace.WithAttributes(
+			telemetry.String("gen_ai.operation.name", "chat"),
+			telemetry.String("gen_ai.provider.name", "local"),
+			telemetry.Int("k8g.advisor.choice_count", len(labels)),
+			telemetry.Int("k8g.advisor.base_prompt_bytes", len(prompt)),
+		))
+		choice, err := advisor.Choose(advisorCtx, prompt, labels)
+		advisorSpan.SetAttributes(telemetry.Bool("k8g.advisor.failed", err != nil))
+		advisorSpan.End()
 		if err != nil {
 			result.FallbackReason = "local-model-unavailable-or-invalid-output"
 		} else if validChoice(choice) {
