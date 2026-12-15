@@ -6,9 +6,9 @@
   "backend": "Intel B390 Vulkan0",
   "runtime": "llama.cpp b13046 / 90cbf22e9",
   "command": [
-    "/home/rick/Documentos/Projetos/K8G/.cache/llama/llama-b13046/llama-server",
+    "${K8G_REPO}/.cache/llama/llama-b13046/llama-server",
     "-m",
-    "/home/rick/Documentos/Projetos/K8G/.cache/models/Qwen3-4B-Q4_K_M.gguf",
+    "${K8G_REPO}/.cache/models/Qwen3-4B-Q4_K_M.gguf",
     "--device",
     "Vulkan0",
     "-ngl",
@@ -3591,7 +3591,7 @@
     "retries": 0,
     "scope": "two-choice evidence assessment and next-step selection, not autonomous remediation"
   },
-  "device_enumeration": "load_backend: loaded RPC backend from /home/rick/Documentos/Projetos/K8G/.cache/llama/llama-b13046/libggml-rpc.so\nggml_vulkan: Found 1 Vulkan devices:\nggml_vulkan: 0 = Intel(R) Arc(tm) B390 (PTL) (Intel open-source Mesa driver) | uma: 1 | rebar: 1 | fp16: 1 | bf16: 1 | fp4: 0 | warp size: 32 | shared memory: 49152 | int dot: 1 | matrix cores: KHR_coopmat\nload_backend: loaded Vulkan backend from /home/rick/Documentos/Projetos/K8G/.cache/llama/llama-b13046/libggml-vulkan.so\nload_backend: loaded CPU backend from /home/rick/Documentos/Projetos/K8G/.cache/llama/llama-b13046/libggml-cpu-alderlake.so\nload_backend: loaded RPC backend from /home/rick/Documentos/Projetos/K8G/.cache/llama/llama-b13046/libggml-rpc.so\nload_backend: loaded Vulkan backend from /home/rick/Documentos/Projetos/K8G/.cache/llama/llama-b13046/libggml-vulkan.so\nload_backend: loaded CPU backend from /home/rick/Documentos/Projetos/K8G/.cache/llama/llama-b13046/libggml-cpu-alderlake.so\nAvailable devices:\n  Vulkan0: Intel(R) Arc(tm) B390 (PTL) (23589 MiB, 10886 MiB free)\n",
+  "device_enumeration": "load_backend: loaded RPC backend from ${K8G_REPO}/.cache/llama/llama-b13046/libggml-rpc.so\nggml_vulkan: Found 1 Vulkan devices:\nggml_vulkan: 0 = Intel(R) Arc(tm) B390 (PTL) (Intel open-source Mesa driver) | uma: 1 | rebar: 1 | fp16: 1 | bf16: 1 | fp4: 0 | warp size: 32 | shared memory: 49152 | int dot: 1 | matrix cores: KHR_coopmat\nload_backend: loaded Vulkan backend from ${K8G_REPO}/.cache/llama/llama-b13046/libggml-vulkan.so\nload_backend: loaded CPU backend from ${K8G_REPO}/.cache/llama/llama-b13046/libggml-cpu-alderlake.so\nload_backend: loaded RPC backend from ${K8G_REPO}/.cache/llama/llama-b13046/libggml-rpc.so\nload_backend: loaded Vulkan backend from ${K8G_REPO}/.cache/llama/llama-b13046/libggml-vulkan.so\nload_backend: loaded CPU backend from ${K8G_REPO}/.cache/llama/llama-b13046/libggml-cpu-alderlake.so\nAvailable devices:\n  Vulkan0: Intel(R) Arc(tm) B390 (PTL) (23589 MiB, 10886 MiB free)\n",
   "load_seconds": 1.5043615910108201,
   "gpu_render_devices": [
     "/dev/dri/renderD128"

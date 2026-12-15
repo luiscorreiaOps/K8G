@@ -22,7 +22,10 @@ vet:
 	$(GO) vet ./...
 lint:
 	$(GO) run honnef.co/go/tools/cmd/staticcheck@2026.2.1 ./...
-check: fmt-check vet lint test test-evaluation build smoke
+.PHONY: privacy-check
+check: fmt-check vet lint test test-evaluation privacy-check build smoke
+privacy-check:
+	python3 scripts/check-repo-privacy.py
 smoke: build
 	./bin/k8g version
 	./bin/k8g --help >/dev/null

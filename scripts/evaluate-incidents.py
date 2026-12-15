@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 import pathlib
+import re
 import statistics
 import subprocess
 import time
@@ -16,6 +17,13 @@ RESULTS = ROOT / 'tests/benchmarks/incidents/results'
 RUNTIME = ROOT / '.cache/llama/llama-b13046/llama-server'
 MODEL_FILES = ['Qwen3-1.7B-Q8_0.gguf', 'Qwen3-4B-Q4_K_M.gguf', 'Qwen3-14B-Q4_K_M.gguf']
 ORIGIN = 'http://127.0.0.1:8088'
+
+
+def portable_machine_text(value):
+    """Keep benchmark artifacts useful without recording a developer's home path."""
+    value = value.replace(str(ROOT), '${K8G_REPO}')
+    value = re.sub(r'(?<![\w.-])(?:/home|/Users)/[^\s/]+', '<LOCAL_HOME>', value)
+    return re.sub(r'(?i)(?<![\w.-])[A-Z]:\\Users\\[^\\\s]+', '<LOCAL_HOME>', value)
 
 
 def validate_dataset(data):
@@ -132,14 +140,15 @@ def evaluate(model, dataset, digest):
                '--no-webui-mcp-proxy', '--no-agent', '--jinja']
     result = {'model': model, 'dataset_version': dataset['version'], 'dataset_sha256': digest,
               'evidence_source': 'synthetic-evidence-simulation', 'backend': 'Intel B390 Vulkan0',
-              'runtime': 'llama.cpp b13046 / 90cbf22e9', 'command': command,
+              'runtime': 'llama.cpp b13046 / 90cbf22e9',
+              'command': [portable_machine_text(arg) for arg in command],
               'status': 'running', 'cases': [], 'generation': [],
               'settings': {'seed': 20261207, 'temperature': 0, 'thinking': False,
                            'choice_max_tokens': 8, 'context': 4096, 'request_timeout_seconds': 30,
                            'retries': 0, 'scope': 'two-choice evidence assessment and next-step selection, not autonomous remediation'}}
     device_info = subprocess.check_output([str(RUNTIME.with_name('llama-bench')), '--list-devices'], stderr=subprocess.STDOUT, text=True)
     assert 'B390' in device_info and 'Vulkan0' in device_info, 'B390 Vulkan device unavailable'
-    result['device_enumeration'] = device_info
+    result['device_enumeration'] = portable_machine_text(device_info)
     client = Client()
     started = time.monotonic()
     with log_path.open('w') as log:
