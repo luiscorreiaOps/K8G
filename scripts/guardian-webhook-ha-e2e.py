@@ -59,8 +59,7 @@ server = json.loads(kubectl("config", "view", "--minify", "--raw", "-o", "json")
 assert server.startswith(("https://127.0.0.1:", "https://localhost:")), "refusing a nonlocal cluster"
 assert kubectl("get", "node", "k8g-lab-control-plane", "-o", "name").strip() == "node/k8g-lab-control-plane"
 
-ok(["make", "build"])
-ok(["docker", "build", "-t", "k8g:dev", "."])
+ok(["make", "image"])
 ok([kind_bin, "load", "docker-image", "k8g:dev", "--name", "k8g-lab"])
 
 kubectl("apply", "-f", "examples/lab/remediation.yaml")
@@ -106,6 +105,9 @@ try:
         "--kube-context", context,
         "--set", "guardianWebhook.enabled=true",
         "--set", "guardianWebhook.replicas=2",
+        # This E2E is about admission; schedule scan work so a failed scan Job
+        # cannot make Helm wait on an unrelated workload.
+        "--set", "schedule=*/5 * * * *",
         "--wait", "--timeout", "90s",
     )
     kubectl("-n", namespace, "rollout", "status", f"deployment/{deployment}", "--timeout=60s")
@@ -114,6 +116,10 @@ try:
     # denies through the disruption window; the other replica (plus
     # kube-apiserver's own retry/LB behaviour across endpoints) must mean
     # not one single sample ever comes back allowed.
+    # Helm's Deployment readiness does not guarantee the API server has
+    # observed the newly registered webhook; establish a denial baseline first
+    # so propagation delay is not mistaken for an HA gap.
+    wait_for(lambda code, stderr: code != 0 and "k8g guardian" in stderr, protected_ns, timeout=30, interval=1)
     pods = kubectl("-n", namespace, "get", "pods", "-l", f"app.kubernetes.io/name={svc_name}", "-o", "jsonpath={.items[0].metadata.name}").strip()
     assert pods, "expected at least one guardian-webhook pod"
     run(["kubectl", "--context", context, "-n", namespace, "delete", "pod", pods, "--wait=false"])
@@ -139,6 +145,8 @@ try:
         "--kube-context", context,
         "--set", "guardianWebhook.enabled=true",
         "--set", "guardianWebhook.replicas=2",
+        # Keep the same admission-only release shape during CA rotation.
+        "--set", "schedule=*/5 * * * *",
         "--wait", "--timeout", "90s",
     )
 
