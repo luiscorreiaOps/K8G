@@ -23,7 +23,7 @@ case "$mode" in
     python3 scripts/oidc-e2e.py
     python3 scripts/webhook-adapters-e2e.py
     python3 scripts/guardian-ebpf-e2e.py
-    docker build -t k8g:dev .
+    make image
     kind load docker-image k8g:dev --name k8g-lab
     job="k8g-regression-$(date +%s)"
     kubectl --context kind-k8g-lab -n demo create job "$job" --from=cronjob/k8g-k8g
@@ -76,11 +76,10 @@ PY
 python3 scripts/benchmark-model.py --model .cache/models/Qwen3-14B-Q4_K_M.gguf \
   --label Qwen3-14B-Q4_K_M --output .cache/benchmarks/qwen3-14b-http.json
 # The harness has stopped 14B before deployment and before starting the preferred 4B.
-make build
+make image
 server=$(kubectl --context kind-k8g-lab config view --minify -o jsonpath='{.clusters[0].cluster.server}')
 case "$server" in https://127.0.0.1:*|https://localhost:*) ;; *) echo 'Refusing nonlocal cluster' >&2; exit 1;; esac
 [[ $(kubectl --context kind-k8g-lab get node k8g-lab-control-plane -o name) == node/k8g-lab-control-plane ]]
-docker build -t k8g:dev .
 kind load docker-image k8g:dev --name k8g-lab
 helm upgrade --install k8g charts/k8g --kube-context kind-k8g-lab -n demo \
   --set schedule='*/5 * * * *' --wait --timeout 120s

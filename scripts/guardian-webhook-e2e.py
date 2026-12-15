@@ -51,8 +51,7 @@ server = json.loads(kubectl("config", "view", "--minify", "--raw", "-o", "json")
 assert server.startswith(("https://127.0.0.1:", "https://localhost:")), "refusing a nonlocal cluster"
 assert kubectl("get", "node", "k8g-lab-control-plane", "-o", "name").strip() == "node/k8g-lab-control-plane"
 
-ok(["make", "build"])
-ok(["docker", "build", "-t", "k8g:dev", "."])
+ok(["make", "image"])
 ok([kind_bin, "load", "docker-image", "k8g:dev", "--name", "k8g-lab"])
 
 # Ensures the k8g-action-lab namespace and its scale-demo Deployment exist --

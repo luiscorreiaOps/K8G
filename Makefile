@@ -2,10 +2,11 @@ GO ?= go
 HELM ?= helm
 KIND ?= kind
 IMAGE ?= k8g:dev
+IMAGE_GOARCH ?= $(shell $(GO) env GOARCH)
 KUBECONFIG ?= $(CURDIR)/.cache/lab/kubeconfig
 export KUBECONFIG
 
-.PHONY: build test race vet fmt fmt-check check smoke helm-check image lab-up lab-apply e2e lab-down lint sbom checksums
+.PHONY: build image-binary test race vet fmt fmt-check check smoke helm-check image lab-up lab-apply e2e lab-down lint sbom checksums
 build:
 	CGO_ENABLED=0 $(GO) build -trimpath -o bin/k8g ./cmd/k8g
 	CGO_ENABLED=0 $(GO) build -trimpath -o bin/k8g-operator ./cmd/k8g-operator
@@ -47,7 +48,11 @@ helm-check:
 	$(HELM) template k8g-gatekeeper charts/k8g -n demo --set gatekeeperConstraints.enabled=true > /tmp/k8g-chart-gatekeeper.yaml
 	$(HELM) template k8g-guardian charts/k8g -n demo --set guardianWebhook.enabled=true > /tmp/k8g-chart-guardianwebhook.yaml
 	$(HELM) template k8g-guardian-crd charts/k8g -n demo --set guardianWebhook.enabled=true --set guardianWebhook.policyCRD.enabled=true --set guardianWebhook.policyCRD.namespace=demo --set guardianWebhook.policyCRD.name=default > /tmp/k8g-chart-guardianwebhook-crd.yaml
-image: build
+image-binary:
+	mkdir -p bin/image
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(IMAGE_GOARCH) $(GO) build -trimpath -o bin/image/k8g ./cmd/k8g
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(IMAGE_GOARCH) $(GO) build -trimpath -o bin/image/k8g-operator ./cmd/k8g-operator
+image: build image-binary
 	docker build -t $(IMAGE) .
 sbom:
 	mkdir -p .cache/sbom
