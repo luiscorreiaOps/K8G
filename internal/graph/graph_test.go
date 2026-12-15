@@ -84,6 +84,26 @@ func TestBuildLinksPodToTheRealCollectedNodeWhenPresent(t *testing.T) {
 	}
 }
 
+func TestBuildLinksHPAtoUnambiguousObservedTarget(t *testing.T) {
+	hpa := domain.ResourceRef{Cluster: "c", APIVersion: "autoscaling/v2", Kind: "HorizontalPodAutoscaler", Namespace: "ns", Name: "web-hpa", UID: "hpa-uid"}
+	target := domain.ResourceRef{Cluster: "c", APIVersion: "apps/v1", Kind: "Deployment", Namespace: "ns", Name: "web", UID: "deployment-uid"}
+	declaredTarget := domain.ResourceRef{Cluster: "c", APIVersion: "apps/v1", Kind: "Deployment", Namespace: "ns", Name: "web"}
+	graph := Build(domain.Bundle{Cluster: "c", Evidence: []domain.Evidence{
+		{ID: "hpa", Observation: domain.Observation{Ref: hpa, HPATargetRef: &declaredTarget}},
+		{ID: "deployment", Observation: domain.Observation{Ref: target}},
+	}})
+
+	for _, edge := range graph.Edges {
+		if edge.From == hpa.Key() && edge.Relation == "scales" {
+			if edge.To != target.Key() {
+				t.Fatalf("scales edge points to %q, want observed UID target %q", edge.To, target.Key())
+			}
+			return
+		}
+	}
+	t.Fatal("expected a scales edge from HPA to Deployment")
+}
+
 func TestNeighborsIsEmptyForAnIsolatedResource(t *testing.T) {
 	ref := domain.ResourceRef{Cluster: "c", Kind: "Pod", Namespace: "ns", Name: "lonely", UID: "lonely"}
 	b := domain.Bundle{Cluster: "c", Evidence: []domain.Evidence{{ID: "pod", Observation: domain.Observation{Ref: ref}}}}

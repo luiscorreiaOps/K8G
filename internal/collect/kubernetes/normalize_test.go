@@ -18,6 +18,33 @@ func pod(spec map[string]any) unstructured.Unstructured {
 	}}
 }
 
+func TestNormalizeHPACollectsScaleTargetBoundsAndReplicaCounts(t *testing.T) {
+	hpa := unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "autoscaling/v2", "kind": "HorizontalPodAutoscaler",
+		"metadata": map[string]any{"name": "web", "namespace": "demo"},
+		"spec": map[string]any{
+			"scaleTargetRef": map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "name": "web"},
+			"minReplicas":    int64(2), "maxReplicas": int64(8),
+		},
+		"status": map[string]any{"currentReplicas": int64(3), "desiredReplicas": int64(5)},
+	}}
+
+	got := Normalize(hpa, "cluster-a")
+	if got.HPATargetRef == nil {
+		t.Fatal("expected HPA target reference")
+	}
+	wantTarget := domain.ResourceRef{Cluster: "cluster-a", APIVersion: "apps/v1", Kind: "Deployment", Namespace: "demo", Name: "web"}
+	if *got.HPATargetRef != wantTarget {
+		t.Fatalf("unexpected HPA target: %+v", *got.HPATargetRef)
+	}
+	if !got.HPABoundsObserved || got.HPAMinReplicas != 2 || got.HPAMaxReplicas != 8 {
+		t.Fatalf("unexpected HPA bounds: %+v", got)
+	}
+	if !got.HPAObservedReplicas || got.HPACurrentReplicas != 3 || got.HPADesiredReplicas != 5 {
+		t.Fatalf("unexpected HPA replica observations: %+v", got)
+	}
+}
+
 // deployment builds a minimal Deployment whose pod template's own spec
 // is podSpec -- used to prove riskySecurityContext is also applied at
 // "spec.template.spec", not only a bare Pod's "spec".
