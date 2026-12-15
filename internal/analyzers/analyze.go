@@ -20,6 +20,23 @@ import (
 // production threshold for exactly this kind of check.
 const lingeringFailureThreshold = 24 * time.Hour
 
+func hpaStateContext(o domain.Observation) string {
+	var details []string
+	if o.HPATargetRef != nil {
+		details = append(details, "target="+o.HPATargetRef.Kind+"/"+o.HPATargetRef.Name)
+	}
+	if o.HPAObservedReplicas {
+		details = append(details, fmt.Sprintf("current=%d desired=%d", o.HPACurrentReplicas, o.HPADesiredReplicas))
+	}
+	if o.HPABoundsObserved {
+		details = append(details, fmt.Sprintf("bounds=[%d,%d]", o.HPAMinReplicas, o.HPAMaxReplicas))
+	}
+	if len(details) == 0 {
+		return ""
+	}
+	return " (" + strings.Join(details, ", ") + ")"
+}
+
 // cronJobStaleGracePeriod is how long after a CronJob's lastScheduleTime
 // to wait before considering an unsuccessful run unresolved rather than
 // still in progress. 1h matches a commonly used production threshold for
@@ -343,9 +360,10 @@ func Analyze(b domain.Bundle) domain.Report {
 				}
 			}
 		case "HorizontalPodAutoscaler":
+			state := hpaStateContext(o)
 			for _, c := range o.Conditions {
 				if c.Type == "ScalingActive" && c.Status == "False" {
-					add("hpa.scaling-inactive", "warning", fmt.Sprintf("HorizontalPodAutoscaler is not actively scaling (%s); it is not currently adjusting replicas. Cause is unresolved.", c.Reason), "Verify the target's resource requests and that a metrics source (e.g. metrics-server) is installed and reachable.", e)
+					add("hpa.scaling-inactive", "warning", fmt.Sprintf("HorizontalPodAutoscaler is not actively scaling (%s); it is not currently adjusting replicas.%s Cause is unresolved.", c.Reason, state), "Verify the target's resource requests and that a metrics source (e.g. metrics-server) is installed and reachable.", e)
 				}
 				// A different, EARLIER-stage signal than ScalingActive
 				// above: the controller cannot even attempt to compute
@@ -355,7 +373,7 @@ func Analyze(b domain.Bundle) domain.Report {
 				// controller CAN compute one but metrics are
 				// unavailable/stale.
 				if c.Type == "AbleToScale" && c.Status == "False" {
-					add("hpa.unable-to-scale", "warning", fmt.Sprintf("HorizontalPodAutoscaler cannot scale its target at all (%s); this is earlier-stage than a metrics problem. Cause is unresolved.", c.Reason), "Verify the scaleTargetRef exists, has a scale subresource, and this HPA's own ServiceAccount can read/patch it.", e)
+					add("hpa.unable-to-scale", "warning", fmt.Sprintf("HorizontalPodAutoscaler cannot scale its target at all (%s); this is earlier-stage than a metrics problem.%s Cause is unresolved.", c.Reason, state), "Verify the scaleTargetRef exists, has a scale subresource, and this HPA's own ServiceAccount can read/patch it.", e)
 				}
 				// ScalingLimited=True is not a failure: the HPA IS
 				// actively scaling, but its own computed desired
@@ -365,7 +383,7 @@ func Analyze(b domain.Bundle) domain.Report {
 				// hpa.scaling-inactive/unable-to-scale above, which both
 				// mean scaling is not happening at all.
 				if c.Type == "ScalingLimited" && c.Status == "True" {
-					add("hpa.scaling-limited", "warning", fmt.Sprintf("HorizontalPodAutoscaler's desired replica count is being clamped by its own minReplicas/maxReplicas bounds (%s); it would scale further if allowed to.", c.Reason), "Review whether this HPA's own minReplicas/maxReplicas still match real demand.", e)
+					add("hpa.scaling-limited", "warning", fmt.Sprintf("HorizontalPodAutoscaler's desired replica count is being clamped by its own minReplicas/maxReplicas bounds (%s).%s It would scale further if allowed to.", c.Reason, state), "Review whether this HPA's own minReplicas/maxReplicas still match real demand.", e)
 				}
 			}
 		case "VerticalPodAutoscaler":

@@ -455,6 +455,33 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 		o.Suspend = suspend
 		o.LastScheduleTime = str(m, "status", "lastScheduleTime")
 		o.LastSuccessfulTime = str(m, "status", "lastSuccessfulTime")
+	case "HorizontalPodAutoscaler":
+		target := domain.ResourceRef{
+			Cluster: cluster, APIVersion: str(m, "spec", "scaleTargetRef", "apiVersion"),
+			Kind: str(m, "spec", "scaleTargetRef", "kind"), Namespace: r.Namespace,
+			Name: str(m, "spec", "scaleTargetRef", "name"),
+		}
+		if target.Kind != "" && target.Name != "" {
+			o.HPATargetRef = &target
+		}
+		minReplicas, minFound, _ := unstructured.NestedInt64(m, "spec", "minReplicas")
+		maxReplicas, maxFound, _ := unstructured.NestedInt64(m, "spec", "maxReplicas")
+		if minFound {
+			o.HPAMinReplicas = minReplicas
+		}
+		if maxFound {
+			o.HPAMaxReplicas = maxReplicas
+		}
+		o.HPABoundsObserved = minFound && maxFound
+		current, currentFound, _ := unstructured.NestedInt64(m, "status", "currentReplicas")
+		desired, desiredFound, _ := unstructured.NestedInt64(m, "status", "desiredReplicas")
+		if currentFound {
+			o.HPACurrentReplicas = current
+		}
+		if desiredFound {
+			o.HPADesiredReplicas = desired
+		}
+		o.HPAObservedReplicas = currentFound && desiredFound
 	case "PersistentVolumeClaim":
 		o.Phase = str(m, "status", "phase")
 		o.StorageClassName = str(m, "spec", "storageClassName")

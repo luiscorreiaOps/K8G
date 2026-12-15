@@ -61,6 +61,25 @@ func Build(b domain.Bundle) domain.Graph {
 	}
 	for _, e := range b.Evidence {
 		o := e.Observation
+		if o.Ref.Kind == "HorizontalPodAutoscaler" && o.HPATargetRef != nil {
+			target := *o.HPATargetRef
+			var matched domain.ResourceRef
+			matches := 0
+			for _, candidate := range b.Evidence {
+				r := candidate.Observation.Ref
+				if r.Cluster == target.Cluster && r.Namespace == target.Namespace && r.Kind == target.Kind && r.Name == target.Name && (target.APIVersion == "" || r.APIVersion == target.APIVersion) {
+					matched = r
+					matches++
+				}
+			}
+			// Use the observed UID only when the target is unambiguous in this
+			// snapshot. Otherwise retain a UID-less declared reference rather
+			// than linking the HPA to a similarly named object of another UID.
+			if matches == 1 {
+				target = matched
+			}
+			edge(o.Ref, target, "scales", e)
+		}
 		for _, owner := range o.Owners {
 			edge(owner, o.Ref, "owns", e)
 		}

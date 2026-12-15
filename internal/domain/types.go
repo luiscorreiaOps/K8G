@@ -250,6 +250,17 @@ type Observation struct {
 	// every possible custom parentRef/backendRef target.
 	RouteParentRefs  []ResourceRef `json:"routeParentRefs,omitempty"`
 	RouteBackendRefs []ResourceRef `json:"routeBackendRefs,omitempty"`
+	// HPA fields retain only its structured scale target, configured bounds
+	// and controller-reported replica counts. They support factual diagnosis
+	// without treating a scaling transition as a failure or collecting
+	// arbitrary metric payloads.
+	HPATargetRef        *ResourceRef `json:"hpaTargetRef,omitempty"`
+	HPABoundsObserved   bool         `json:"hpaBoundsObserved,omitempty"`
+	HPAMinReplicas      int64        `json:"hpaMinReplicas,omitempty"`
+	HPAMaxReplicas      int64        `json:"hpaMaxReplicas,omitempty"`
+	HPAObservedReplicas bool         `json:"hpaObservedReplicas,omitempty"`
+	HPACurrentReplicas  int64        `json:"hpaCurrentReplicas,omitempty"`
+	HPADesiredReplicas  int64        `json:"hpaDesiredReplicas,omitempty"`
 	// NodeUnschedulable/NodeTaints are Node-only (spec.unschedulable,
 	// spec.taints[].key -- only the key, never the value, since a taint's
 	// value is free-form operator text with no bound on content). Used to
