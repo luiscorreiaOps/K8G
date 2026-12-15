@@ -6,7 +6,7 @@ Optional model calls add a loopback HTTP boundary, not an authorization boundary
 
 | Threat | Current control | Limit |
 |---|---|---|
-| Accidental Kubernetes mutation | No mutation commands; GET-only client transport; namespace RBAC | Does not control direct external clients |
+| Accidental Kubernetes mutation by diagnostic collection | GET-only client transport and scoped RBAC; remediation and admission enforcement are separate, explicit components | Does not constrain other clients or credentials; the optional webhook only sees requests routed through admission |
 | Malicious kubeconfig executable | Exec denied unless explicitly allowed; legacy plugins denied | Allowed executable has user privileges |
 | Missing permission interpreted as healthy | Per-resource partial coverage; absence rules require complete inputs | Observations remain a point-in-time sample |
 | Terminal control injection | Control characters removed in text output; JSON encoding | Names and identifiers remain sensitive |
@@ -22,8 +22,10 @@ Optional model calls add a loopback HTTP boundary, not an authorization boundary
 | Store path replaced or redirected | Opened os.Root, new files only, identity checks and no overwrite | Same-user filesystem compromise is not an isolation boundary |
 
 Models, sources and runbooks cannot change policy or grant permissions. Imported
-bundles are untrusted observations, never approval tokens. Durable audit, tenancy,
-and runtime enforcement remain later work, not current controls.
+bundles are untrusted observations, never approval tokens. Durable tamper-proof
+audit and multi-tenant isolation are not provided. An opt-in Guardian admission
+webhook can enforce configured rules at the Kubernetes admission boundary; it
+does not intercept alternate API paths or privileged administrators.
 
 ## Disposable-lab remediation and local read-only API
 
@@ -57,20 +59,15 @@ Guardian or admission controller.
 
 | Threat | Current control | Limit |
 |---|---|---|
-| Disposable-lab namespace or its scale-demo Deployment deleted by any client with delete RBAC | `guardian-webhook`'s handler unconditionally denies exactly these two deletes; protected scope is fixed in Go source, not a flag/value a deployer can widen or narrow | A client with cluster-admin that first deletes the `ValidatingWebhookConfiguration` itself bypasses this; the webhook does not protect itself |
-| Webhook outage blocking unrelated cluster operations | Two independently configured `webhooks` entries: the (necessarily cluster-wide, since Namespace has no namespace to select on) namespace-delete rule uses `failurePolicy: Ignore`; the Deployment-delete rule is scoped via `namespaceSelector` to only `k8g-action-lab` and uses `failurePolicy: Fail`, so an outage's blast radius is contained to that one disposable namespace | If the webhook is down, deleting the protected namespace itself is **not** denied (deliberate non-disruption tradeoff); this is not a substitute for RBAC |
-| Forged AdmissionReview requests | HTTPS-only, server certificate is a freshly generated self-signed leaf scoped to the exact Service DNS name; the API server validates it against the `caBundle` embedded in the `ValidatingWebhookConfiguration` at registration time | Any identity able to apply/modify the `ValidatingWebhookConfiguration` or read the Secret holding the private key controls this trust boundary entirely |
-| Guardian webhook pod compromise granting cluster access | No ServiceAccount token mounted (`automountServiceAccountToken: false`), read-only root filesystem, non-root, all capabilities dropped, no outbound calls made by the handler at all (it only ever responds to inbound AdmissionReview requests) | Compromise could still flip its own `allowed` decisions (i.e. stop protecting), which is exactly the scope it has by design -- it was never relied on as the only protection |
+| A protected request is admitted | The default policy denies deletes of `k8g-action-lab` and `k8g-action-lab/scale-demo`; an operator-supplied file or named GuardianPolicy CRD can replace it with other validated rules | Default protection is narrow; custom policy contents and scope are the operator's responsibility, and the webhook only sees requests routed through Kubernetes admission |
+| Webhook outage blocks or admits matching operations | One cluster-scoped `ValidatingWebhookConfiguration` contains one webhook and one `failurePolicy` for both configured operation/resource rules; default `Ignore` fails open, while `Fail` applies to both rules | There is no `namespaceSelector` on the webhook; policy rules narrow the default denials. With `Fail`, an outage blocks every API operation matching the configured webhook rules, including unrelated resources of those kinds |
+| Forged AdmissionReview requests | HTTPS-only; Helm generates a CA and a leaf certificate scoped to the exact Service DNS name, and embeds the CA in the `ValidatingWebhookConfiguration` | Any identity able to apply/modify the `ValidatingWebhookConfiguration` or read the Secret holding the private key controls this trust boundary entirely |
+| Guardian webhook pod compromise granting cluster access | Read-only root filesystem, non-root, all capabilities dropped; the ServiceAccount token is absent unless policyCRD mode is enabled, where a namespaced Role grants `get` on one named GuardianPolicy | In policyCRD mode the webhook makes authenticated Kubernetes API reads for that policy. Compromise can alter its own admission decisions; it is not the only protection |
 
-**Validated for real** 2026-12-08 against `kind-k8g-lab`: deployed via
-`scripts/lab-guardian-webhook-setup.py` (Deployment/Service applied directly;
-the cluster-scoped `ValidatingWebhookConfiguration` itself required a human to
-apply it, by this session's own tooling's design -- registering cluster-wide
-admission control is treated as exactly the kind of action that needs
-explicit sign-off before touching a real cluster). `kubectl delete namespace
-k8g-action-lab` and `kubectl delete deployment scale-demo -n k8g-action-lab`
-were both denied with the expected `403` message; creating/deleting an
-unrelated namespace and labeling (not deleting) the protected Deployment both
-succeeded; the disposable-lab remediation and Helm API E2E scripts both still
-passed with the webhook active (they only ever PATCH, never DELETE, the
-protected Deployment).
+**Validated in the local lab** 2026-12-15 with `scripts/guardian-webhook-e2e.py`,
+`scripts/guardian-webhook-ha-e2e.py` and `scripts/operator-e2e.py`. The real
+kind API server denied protected delete dry-runs, allowed unrelated operations,
+enforced a GuardianPolicy CRD and retained last-known-good policy on invalid
+updates. HA sampling, coordinated CA rotation without Pod restart, and `Ignore`
+versus `Fail` outage behavior passed. The E2Es use server-side dry-run for
+admission cases and do not claim production-cluster validation.

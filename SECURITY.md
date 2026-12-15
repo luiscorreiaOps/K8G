@@ -5,12 +5,16 @@ maintainer through GitHub's private vulnerability reporting if enabled; otherwis
 request a private contact without posting credentials or exploit data publicly.
 There is no established response SLA yet.
 
-Diagnostic commands and the REST API collect read-only scoped Kubernetes data.
-The separate `lab-remediate` flow can execute one signed, policy-bound scale-up
-only on the disposable fixture, with separate identities and verification. It does not prevent
-other programs using their own credentials from changing a cluster. The optional
-local model cannot authorize or execute actions. Do not interpret this release as
-a deployed Runtime Guardian.
+Diagnostic commands and the REST API collect scoped Kubernetes data without
+mutation routes. The separate `lab-remediate` flow supports a fixed allowlist of
+signed, policy-bound operations against explicitly configured targets, with
+separate identities and verification; the repository's E2E policy is confined
+to the disposable fixture. It does not prevent other programs using their own
+credentials from changing a cluster. The optional local model cannot authorize
+or execute actions. The opt-in Guardian admission webhook enforces configured
+rules only for requests routed through Kubernetes admission; it is not a general
+runtime firewall or protection against sufficiently privileged administrators.
+Its current validation is limited to the local kind lab.
 
 Use a minimal read-only ServiceAccount, trusted kubeconfig and verified TLS.
 `--allow-exec-auth` permits the configured credential executable to run with your

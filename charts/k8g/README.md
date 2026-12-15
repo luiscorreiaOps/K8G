@@ -7,8 +7,11 @@ operator and Guardian webhook can add cluster-scoped permissions or separate
 identities. Review the selected values and rendered manifests before
 installation; default-mode permissions do not describe every opt-in feature.
 
-Build the image locally (`make image`), load it into kind, then install in the
-namespace to inspect. The default `k8g:dev` is a local image, not a published image.
+Build the image locally with `make image`, load it into kind, then install in
+the namespace to inspect. This target keeps `make build`'s host-native CLI for
+local token/setup commands and separately compiles static Linux binaries for
+the Docker image (`IMAGE_GOARCH` overrides the Docker host architecture when
+needed). The default `k8g:dev` is a local image, not a published image.
 
 ```bash
 helm lint --strict charts/k8g
