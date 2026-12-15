@@ -85,6 +85,17 @@ k8g investigate deployment/checkout -n demo --adaptive \
 
 See [Architecture](docs/architecture.md) for how hypothesis ranking, topology probing and the runbook variant selection actually work.
 
+### Index local runbooks
+
+```bash
+k8g docs index --path ./runbooks --db incidents.db
+k8g docs search --path ./runbooks --db incidents.db --query "pod restart"
+k8g investigate deployment/checkout -n demo --llm choice \
+  --db incidents.db --runbooks-path ./runbooks
+```
+
+The index stores Markdown in the explicitly selected local SQLite database. Files are treated as untrusted reference data and are never executed. Indexing is bounded to 500 files, 256 KiB per file and 10 MiB total; symlinked Markdown files are rejected.
+
 ### Monitor and replay
 
 ```bash
@@ -102,7 +113,7 @@ k8g replay --file evidence.json -o json
 | Incident intelligence | Grouping, timelines, snapshot comparison and offline replay |
 | Monitoring | Bounded polling (optionally Watch-triggered for faster reaction), EWMA/MAD, CUSUM and per-Pod anomaly detection |
 | Runtime Guardian | Declarative, versioned admission policy (enforce/shadow/disabled) and audit-log signals; enforcement limited to lab policies |
-| Remediation | Review-only scale plans, signed execution against a disposable lab fixture, and GitOps pull-request drafts (Gitea) for GitOps-managed targets Argo CD/Flux reconcile |
+| Remediation | Review-only scale plans, signed execution against a disposable lab fixture, and GitOps pull-request drafts (Gitea, GitHub or GitLab) for GitOps-managed targets Argo CD/Flux reconcile |
 | Integrations | Authenticated REST, MCP stdio and A2A JSON-RPC — all three support adaptive investigation; REST alone exposes the operator-configured external probes and incident store, and optionally a real Kubernetes identity via TokenReview/SubjectAccessReview instead of a shared token |
 | Observability | Read-only query clients for Prometheus, Loki, Grafana and Tempo; a live Prometheus-based CPU/memory/PVC saturation probe; an Alertmanager webhook receiver; Prometheus metrics export, OpenTelemetry traces and metrics, webhooks, Slack and Teams |
 | Deployment | Standalone CLI; Helm Job, CronJob, API, metrics and A2A modes; webhook receivers run as CLI server commands |
