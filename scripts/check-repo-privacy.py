@@ -15,8 +15,14 @@ GENERIC_USERS = {"example", "runner", "user", "shared"}
 paths = subprocess.check_output(
     ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"]
 ).split(b"\0")
+markdown = (
+    path
+    for path in pathlib.Path(".").rglob("*.md")
+    if not {".git", ".cache", "bin", "vendor"}.intersection(path.parts)
+)
+paths = set(filter(None, paths)) | {str(path).encode() for path in markdown}
 failures = []
-for raw_path in filter(None, paths):
+for raw_path in paths:
     path = pathlib.Path(raw_path.decode("utf-8", "replace"))
     try:
         content = path.read_bytes()
