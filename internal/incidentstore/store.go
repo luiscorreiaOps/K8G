@@ -174,6 +174,37 @@ CREATE INDEX IF NOT EXISTS idx_investigation_history_incident_id ON investigatio
 	8: `
 ALTER TABLE incidents ADD COLUMN snapshot_path TEXT NOT NULL DEFAULT '';
 `,
+	// Store only normalized ResourceRefs and edge provenance. Evidence payloads
+	// are intentionally excluded so adding historical graph context does not
+	// widen this database's sensitive-data footprint.
+	9: `
+CREATE TABLE IF NOT EXISTS knowledge_nodes (
+	cluster       TEXT NOT NULL,
+	node_id       TEXT NOT NULL,
+	schema_version TEXT NOT NULL,
+	resource_data TEXT NOT NULL,
+	observed      INTEGER NOT NULL,
+	first_seen    TEXT NOT NULL,
+	last_seen     TEXT NOT NULL,
+	PRIMARY KEY (cluster, node_id)
+);
+CREATE INDEX IF NOT EXISTS idx_knowledge_nodes_scope ON knowledge_nodes(cluster, last_seen);
+CREATE TABLE IF NOT EXISTS knowledge_edges (
+	cluster       TEXT NOT NULL,
+	namespace     TEXT NOT NULL,
+	from_id       TEXT NOT NULL,
+	to_id         TEXT NOT NULL,
+	relation      TEXT NOT NULL,
+	schema_version TEXT NOT NULL,
+	observed_at   TEXT NOT NULL,
+	confidence    TEXT NOT NULL,
+	evidence_refs TEXT NOT NULL,
+	PRIMARY KEY (cluster, namespace, from_id, to_id, relation, observed_at)
+);
+CREATE INDEX IF NOT EXISTS idx_knowledge_edges_scope_time ON knowledge_edges(cluster, namespace, observed_at);
+CREATE INDEX IF NOT EXISTS idx_knowledge_edges_from ON knowledge_edges(cluster, namespace, from_id, observed_at);
+CREATE INDEX IF NOT EXISTS idx_knowledge_edges_to ON knowledge_edges(cluster, namespace, to_id, observed_at);
+`,
 }
 
 var schemaVersion = len(migrations) - 1

@@ -348,13 +348,19 @@ func New(out, errOut io.Writer) *cobra.Command {
 		if cmd.Name() == "incidents" {
 			r.Incidents = incidents.Group(r)
 			if incidentsDB != "" {
+				// Persist topology only alongside the user's explicitly
+				// configured incident database; the default scan remains stateless.
 				store, err := incidentstore.Open(incidentsDB)
 				if err != nil {
 					return fail(1, "cannot open incidents database: "+err.Error())
 				}
 				defer store.Close()
-				if err := store.Upsert(cmd.Context(), b.Cluster, b.Namespace, r.Incidents, time.Now().UTC(), r.Status != "partial", export); err != nil {
+				observedAt := time.Now().UTC()
+				if err := store.Upsert(cmd.Context(), b.Cluster, b.Namespace, r.Incidents, observedAt, r.Status != "partial", export); err != nil {
 					return fail(1, "cannot persist incidents: "+err.Error())
+				}
+				if err := store.SaveKnowledgeGraph(cmd.Context(), b.Cluster, b.Namespace, r.Topology, b.CollectedAt); err != nil {
+					return fail(1, "cannot persist knowledge graph: "+err.Error())
 				}
 			}
 		}
@@ -493,6 +499,12 @@ func New(out, errOut io.Writer) *cobra.Command {
 				store, err := incidentstore.Open(incidentsDB)
 				if err != nil {
 					return fail(1, "cannot open incidents database: "+err.Error())
+				}
+				// The target-scoped diagnosis still uses the full collected
+				// topology as context for later runs against the same database.
+				if err := store.SaveKnowledgeGraph(cmd.Context(), b.Cluster, b.Namespace, r.Topology, b.CollectedAt); err != nil {
+					store.Close()
+					return fail(1, "cannot persist knowledge graph: "+err.Error())
 				}
 				// r.Findings was already filtered to exactly this target's own
 				// related set (see graph.Related above), so Group(r) here
