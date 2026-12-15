@@ -129,6 +129,20 @@ func gitopsPRCommand(out io.Writer, output *string, collect func(context.Context
 		if err != nil {
 			return fail(2, "cannot load gitops credentials: "+err.Error())
 		}
+		var provider prprovider.Provider
+		if prOwner != "" {
+			switch prProviderName {
+			case "gitea":
+				provider, err = gitea.New(prHostURL, creds.Token, 15*time.Second)
+			case "github":
+				provider, err = githubprovider.New(prHostURL, creds.Token, 15*time.Second)
+			case "gitlab":
+				provider, err = gitlabprovider.New(prHostURL, creds.Token, 15*time.Second)
+			}
+			if err != nil {
+				return fail(2, err.Error())
+			}
+		}
 		if branch == "" {
 			branch = fmt.Sprintf("k8g/%s-%s-%d", operation, name, time.Now().UTC().Unix())
 		}
@@ -204,20 +218,6 @@ func gitopsPRCommand(out io.Writer, output *string, collect func(context.Context
 		}
 		result.Pushed = true
 		if prOwner != "" {
-			var provider prprovider.Provider
-			switch prProviderName {
-			case "gitea":
-				provider, err = gitea.New(prHostURL, creds.Token, 15*time.Second)
-			case "github":
-				provider, err = githubprovider.New(prHostURL, creds.Token, 15*time.Second)
-			case "gitlab":
-				provider, err = gitlabprovider.New(prHostURL, creds.Token, 15*time.Second)
-			default:
-				return fail(2, "--pr-provider must be gitea, github or gitlab")
-			}
-			if err != nil {
-				return fail(2, err.Error())
-			}
 			pr, err := provider.CreatePullRequest(cmd.Context(), prprovider.Request{Owner: prOwner, Repository: prRepo, Head: branch, Base: baseBranch, Title: message, Body: "Drafted by k8g (gitops-pr): a GitOps-managed Deployment cannot be patched directly, so this PR is the reviewable alternative. Merging it is the only thing that actually changes the live cluster, once your GitOps controller reconciles it."})
 			if err != nil {
 				return fail(1, "branch pushed, but opening the pull request failed: "+err.Error())
