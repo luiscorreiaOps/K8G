@@ -171,7 +171,9 @@ func formatKnowledgeTime(t time.Time) string {
 // KnowledgeSubgraph returns the undirected neighborhood of roots in one
 // cluster. The caller chooses a namespace, depth and freshness window;
 // bounds prevent graph history from turning one investigation into an
-// unbounded SQLite traversal or response. For a namespaced request, only
+// unbounded SQLite traversal or response. Expansion is breadth-first and
+// stops as soon as the visited-node or distinct-neighbor-pair cap is hit;
+// each hop's SQL also has a row limit. For a namespaced request, only
 // same-namespace and cluster-scoped resources may participate, including
 // edges saved by a previous all-namespaces collection. Associations remain
 // topology evidence, not causal claims.
@@ -219,57 +221,119 @@ func (s *Store) KnowledgeSubgraph(ctx context.Context, cluster, namespace string
 	cutoff := formatKnowledgeTime(since)
 
 	marks := strings.TrimSuffix(strings.Repeat("?,", len(roots)), ",")
-	query := `WITH RECURSIVE
-scoped_edges AS (
-	SELECT e.from_id, e.to_id
-	FROM knowledge_edges e
-	JOIN knowledge_nodes nf ON nf.cluster=e.cluster AND nf.node_id=e.from_id
-	JOIN knowledge_nodes nt ON nt.cluster=e.cluster AND nt.node_id=e.to_id
-	WHERE e.cluster=? AND (?='' OR e.namespace='' OR e.namespace=?) AND e.observed_at>=?
-	  AND (?='' OR nf.resource_namespace='' OR nf.resource_namespace=?)
-	  AND (?='' OR nt.resource_namespace='' OR nt.resource_namespace=?)
-),
-reachable(node_id, depth) AS (
-	SELECT node_id, 0 FROM knowledge_nodes
-	WHERE cluster=? AND node_id IN (` + marks + `)
-	  AND (?='' OR resource_namespace='' OR resource_namespace=?)
-	UNION
-	SELECT CASE WHEN e.from_id=r.node_id THEN e.to_id ELSE e.from_id END, r.depth+1
-	FROM reachable r JOIN scoped_edges e ON e.from_id=r.node_id OR e.to_id=r.node_id
-	WHERE r.depth < ?
-)
-SELECT node_id FROM reachable GROUP BY node_id ORDER BY MIN(depth), node_id LIMIT ?`
-	args := []any{cluster, namespace, namespace, cutoff, namespace, namespace, namespace, namespace, cluster}
+	rootQuery := `SELECT node_id FROM knowledge_nodes WHERE cluster=? AND node_id IN (` + marks + `) AND (?='' OR resource_namespace='' OR resource_namespace=?)`
+	rootArgs := []any{cluster}
 	for _, id := range roots {
-		args = append(args, id)
+		rootArgs = append(rootArgs, id)
 	}
-	args = append(args, namespace, namespace, maxDepth, limit+1)
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rootArgs = append(rootArgs, namespace, namespace)
+	rootRows, err := s.db.QueryContext(ctx, rootQuery, rootArgs...)
 	if err != nil {
 		return domain.Graph{}, err
 	}
-	var ids []string
-	for rows.Next() {
+	visited := make(map[string]bool, limit)
+	frontier := make([]string, 0, len(roots))
+	for rootRows.Next() {
 		var id string
-		if err := rows.Scan(&id); err != nil {
+		if err := rootRows.Scan(&id); err != nil {
+			rootRows.Close()
+			return domain.Graph{}, err
+		}
+		if !visited[id] {
+			visited[id] = true
+			frontier = append(frontier, id)
+		}
+	}
+	if err := rootRows.Err(); err != nil {
+		rootRows.Close()
+		return domain.Graph{}, err
+	}
+	if err := rootRows.Close(); err != nil {
+		return domain.Graph{}, err
+	}
+	if len(visited) > limit {
+		return domain.Graph{}, fmt.Errorf("incidentstore: graph neighborhood exceeds node limit %d", limit)
+	}
+	if len(frontier) == 0 {
+		return domain.Graph{Nodes: []domain.Node{}, Edges: []domain.Edge{}}, nil
+	}
+	sort.Strings(frontier)
+	seenPairs := make(map[string]bool)
+	for depth := 0; depth < maxDepth && len(frontier) > 0; depth++ {
+		frontierMarks := strings.TrimSuffix(strings.Repeat("?,", len(frontier)), ",")
+		query := `SELECT DISTINCT e.from_id, e.to_id
+FROM knowledge_edges e
+JOIN knowledge_nodes nf ON nf.cluster=e.cluster AND nf.node_id=e.from_id
+JOIN knowledge_nodes nt ON nt.cluster=e.cluster AND nt.node_id=e.to_id
+WHERE e.cluster=? AND (?='' OR e.namespace='' OR e.namespace=?) AND e.observed_at>=?
+  AND (?='' OR nf.resource_namespace='' OR nf.resource_namespace=?)
+  AND (?='' OR nt.resource_namespace='' OR nt.resource_namespace=?)
+  AND (e.from_id IN (` + frontierMarks + `) OR e.to_id IN (` + frontierMarks + `))
+ORDER BY e.from_id, e.to_id LIMIT ?`
+		args := []any{cluster, namespace, namespace, cutoff, namespace, namespace, namespace, namespace}
+		for _, id := range frontier {
+			args = append(args, id)
+		}
+		for _, id := range frontier {
+			args = append(args, id)
+		}
+		args = append(args, maxKnowledgeQueryEdges+1)
+		rows, err := s.db.QueryContext(ctx, query, args...)
+		if err != nil {
+			return domain.Graph{}, err
+		}
+		nextSet := make(map[string]bool)
+		rowCount := 0
+		for rows.Next() {
+			var from, to string
+			if err := rows.Scan(&from, &to); err != nil {
+				rows.Close()
+				return domain.Graph{}, err
+			}
+			rowCount++
+			if rowCount > maxKnowledgeQueryEdges {
+				rows.Close()
+				return domain.Graph{}, fmt.Errorf("incidentstore: graph neighborhood exceeds edge limit %d", maxKnowledgeQueryEdges)
+			}
+			pair := from + "\x00" + to
+			seenPairs[pair] = true
+			if len(seenPairs) > maxKnowledgeQueryEdges {
+				rows.Close()
+				return domain.Graph{}, fmt.Errorf("incidentstore: graph neighborhood exceeds edge limit %d", maxKnowledgeQueryEdges)
+			}
+			candidate := ""
+			if visited[from] && !visited[to] {
+				candidate = to
+			} else if visited[to] && !visited[from] {
+				candidate = from
+			}
+			if candidate != "" && !nextSet[candidate] {
+				if len(visited) >= limit {
+					rows.Close()
+					return domain.Graph{}, fmt.Errorf("incidentstore: graph neighborhood exceeds node limit %d", limit)
+				}
+				visited[candidate] = true
+				nextSet[candidate] = true
+			}
+		}
+		if err := rows.Err(); err != nil {
 			rows.Close()
 			return domain.Graph{}, err
 		}
+		if err := rows.Close(); err != nil {
+			return domain.Graph{}, err
+		}
+		frontier = frontier[:0]
+		for id := range nextSet {
+			frontier = append(frontier, id)
+		}
+		sort.Strings(frontier)
+	}
+	ids := make([]string, 0, len(visited))
+	for id := range visited {
 		ids = append(ids, id)
 	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return domain.Graph{}, err
-	}
-	if err := rows.Close(); err != nil {
-		return domain.Graph{}, err
-	}
-	if len(ids) > limit {
-		return domain.Graph{}, fmt.Errorf("incidentstore: graph neighborhood exceeds node limit %d", limit)
-	}
-	if len(ids) == 0 {
-		return domain.Graph{Nodes: []domain.Node{}, Edges: []domain.Edge{}}, nil
-	}
+	sort.Strings(ids)
 
 	idMarks := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
 	nodeQuery := `SELECT node_id, schema_version, resource_data, observed FROM knowledge_nodes WHERE cluster=? AND node_id IN (` + idMarks + `)`
