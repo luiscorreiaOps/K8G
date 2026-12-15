@@ -406,6 +406,25 @@ func New(out, errOut io.Writer) *cobra.Command {
 				}
 				advisor = built
 			}
+			// Historical graph context is strictly opt-in with both a configured
+			// advisor and the existing --incidents-db flag. Query the selected
+			// target only; the default investigation prompt and deterministic
+			// planner path remain unchanged when either option is absent.
+			if advisor != nil && incidentsDB != "" && targetEvidence.Observation.Ref.Name != "" {
+				store, err := incidentstore.Open(incidentsDB)
+				if err != nil {
+					return fail(1, "cannot open incidents database for graph context: "+err.Error())
+				}
+				history, queryErr := store.KnowledgeSubgraph(cmd.Context(), b.Cluster, b.Namespace, []string{targetEvidence.Observation.Ref.Key()}, 2, time.Time{}, maxAdvisorHistoryNodes)
+				closeErr := store.Close()
+				if queryErr != nil {
+					return fail(1, "cannot query historical graph context: "+queryErr.Error())
+				}
+				if closeErr != nil {
+					return fail(1, "cannot close incidents database after graph context: "+closeErr.Error())
+				}
+				advisor = graphContextAdvisor{inner: advisor, graph: history}
+			}
 			investigateCtx, investigateSpan := telemetry.Tracer().Start(cmd.Context(), "k8g.investigate", trace.WithAttributes(telemetry.Int("maxSteps", maxSteps), telemetry.Bool("advisor", advisor != nil), telemetry.Bool("adaptive", adaptive)))
 			var result planner.Result
 			var err error
