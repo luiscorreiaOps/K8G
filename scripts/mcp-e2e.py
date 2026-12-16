@@ -109,13 +109,23 @@ try:
     names = {t["name"] for t in resp["result"]["tools"]}
     assert names == {"scan", "incidents", "investigate", "plan"}, names
 
-    status, resp = rpc("tools/call", {"name": "scan", "arguments": {}})
-    assert status == 200 and "result" in resp, resp
-    report = json.loads(resp["result"]["content"][0]["text"])
-    assert report["status"] == "complete", report
-    assert any(f["analyzer"] == "pod.crash-loop" and f["resource"]["name"].startswith("checkout-") for f in report["findings"]), (
-        "expected the real checkout crash-loop fixture in scan findings", report["findings"]
-    )
+    # pod.crash-loop only fires while a container's Waiting reason is
+    # literally "CrashLoopBackOff" (internal/analyzers/analyze.go); scripts/
+    # e2e.sh already discovered this same fixture can sit outside that exact
+    # window for minutes at a time (it retries up to 60x5s=300s for it), so
+    # mirror that same real budget rather than a short, flaky poll.
+    deadline = time.time() + 300
+    report = None
+    while time.time() < deadline:
+        status, resp = rpc("tools/call", {"name": "scan", "arguments": {}})
+        assert status == 200 and "result" in resp, resp
+        report = json.loads(resp["result"]["content"][0]["text"])
+        assert report["status"] == "complete", report
+        if any(f["analyzer"] == "pod.crash-loop" and f["resource"]["name"].startswith("checkout-") for f in report["findings"]):
+            break
+        time.sleep(5)
+    else:
+        raise AssertionError(("expected the real checkout crash-loop fixture in scan findings", report["findings"]))
 
     status, resp = rpc("tools/call", {"name": "investigate", "arguments": {"target": "deployment/checkout", "maxSteps": 1}})
     assert status == 200 and not resp["result"].get("isError"), resp

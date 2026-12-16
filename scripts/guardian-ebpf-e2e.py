@@ -104,7 +104,10 @@ try:
             "-l", f"app.kubernetes.io/instance={tetragon_release},app.kubernetes.io/component=agent",
             "-o", "json",
         )
-        items = [i for i in json.loads(raw)["items"] if i["status"].get("phase") == "Running"]
+        items = [
+            i for i in json.loads(raw)["items"]
+            if i["status"].get("phase") == "Running" and "-operator-" not in i["metadata"]["name"]
+        ]
         return items[0]["metadata"]["name"] if items else None
 
     fpod = wait_for(falco_pod)
@@ -125,7 +128,13 @@ try:
     falco_lines = [l for l in falco_raw.splitlines() if l.strip().startswith("{")]
     assert falco_lines, f"no JSON lines in Falco logs:\n{falco_raw[-4000:]}"
 
-    tetragon_raw = kubectl("-n", namespace, "exec", tpod, "-c", "tetragon", "--", "cat", "/var/log/tetragon/tetragon.log")
+    tetragon_containers = {c["name"] for c in json.loads(kubectl("-n", namespace, "get", "pod", tpod, "-o", "json"))["spec"]["containers"]}
+    # The agent DaemonSet's "tetragon" container runs the real binary and
+    # has /var/log/tetragon/tetragon.log; an optional "export-stdout"
+    # sidecar (cilium/tetragon chart's container.export.stdout) only tails
+    # that file to its own stdout and lacks a full userspace (no `cat`).
+    tetragon_container = "tetragon" if "tetragon" in tetragon_containers else sorted(tetragon_containers)[0]
+    tetragon_raw = kubectl("-n", namespace, "exec", tpod, "-c", tetragon_container, "--", "cat", "/var/log/tetragon/tetragon.log")
     tetragon_lines = [l for l in tetragon_raw.splitlines() if l.strip().startswith("{")]
     assert tetragon_lines, f"no JSON lines in Tetragon export:\n{tetragon_raw[-4000:]}"
 

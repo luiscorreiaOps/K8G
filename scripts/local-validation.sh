@@ -12,7 +12,31 @@ case "$mode" in
   regression)
     scripts/local-validation.sh check
     scripts/e2e.sh
+    # model-integration-e2e.py needs an already-running local model; start one
+    # transiently for this self-contained regression run (unlike `finish`,
+    # which leaves a persistent k8g-model service for the rest of the session).
+    mkdir -p .cache/benchmarks
+    .cache/llama/llama-b13046/llama-server -m .cache/models/Qwen3-4B-Q4_K_M.gguf \
+      -ngl 99 -c 4096 -t 8 --parallel 1 --host 127.0.0.1 --port 8088 \
+      --no-webui-mcp-proxy --no-agent --jinja \
+      > .cache/benchmarks/qwen3-4b-regression.log 2>&1 &
+    model_pid=$!
+    trap 'kill "$model_pid" 2>/dev/null || true; wait "$model_pid" 2>/dev/null || true' EXIT
+    python3 - <<'PY'
+import time,urllib.request
+opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
+for _ in range(120):
+ try:
+  with opener.open('http://127.0.0.1:8088/health',timeout=1) as r:
+   if r.status==200: break
+ except Exception: pass
+ time.sleep(0.5)
+else: raise SystemExit('model service did not become healthy')
+PY
     python3 scripts/model-integration-e2e.py
+    kill "$model_pid" 2>/dev/null || true
+    wait "$model_pid" 2>/dev/null || true
+    trap - EXIT
     python3 scripts/guardian-audit-log-e2e.py
     python3 scripts/rbac-pagination-e2e.py
     python3 scripts/remediation-e2e.py
@@ -27,8 +51,21 @@ case "$mode" in
     kind load docker-image k8g:dev --name k8g-lab
     job="k8g-regression-$(date +%s)"
     kubectl --context kind-k8g-lab -n demo create job "$job" --from=cronjob/k8g-k8g
-    kubectl --context kind-k8g-lab -n demo wait --for=condition=complete "job/$job" --timeout=120s
-    kubectl --context kind-k8g-lab -n demo logs "job/$job" > .cache/lab/resilience-helm-report.json
+    for _ in $(seq 1 60); do
+      active=$(kubectl --context kind-k8g-lab -n demo get job "$job" -o jsonpath='{.status.active}')
+      [[ -z "$active" ]] && break
+      sleep 2
+    done
+    regression_pod=$(kubectl --context kind-k8g-lab -n demo get pods -l job-name="$job" -o jsonpath='{.items[0].metadata.name}')
+    regression_exit=$(kubectl --context kind-k8g-lab -n demo get pod "$regression_pod" -o jsonpath='{.status.containerStatuses[0].state.terminated.exitCode}')
+    case "$regression_exit" in
+      # 0: scan reports status=complete. 3: scan reports status=partial, expected by
+      # design without nodeInsight (the chart's default ServiceAccount has no Node
+      # RBAC, so Node-dependent evidence is always partial -- see rbac.yaml).
+      0|3) ;;
+      *) echo "k8g regression Job's scan container exited $regression_exit (expected 0 or 3)" >&2; exit 1;;
+    esac
+    kubectl --context kind-k8g-lab -n demo logs "job/$job" | grep -v '^Error: collection is partial$' > .cache/lab/resilience-helm-report.json
     .cache/validation-venv/bin/python scripts/validate-contracts.py
     exit 0;;
   resilience)
@@ -85,8 +122,21 @@ helm upgrade --install k8g charts/k8g --kube-context kind-k8g-lab -n demo \
   --set schedule='*/5 * * * *' --wait --timeout 120s
 job="k8g-smoke-$(date +%s)"
 kubectl --context kind-k8g-lab -n demo create job "$job" --from=cronjob/k8g-k8g
-kubectl --context kind-k8g-lab -n demo wait --for=condition=complete "job/$job" --timeout=120s
-kubectl --context kind-k8g-lab -n demo logs "job/$job" > .cache/lab/helm-final-report.json
+for _ in $(seq 1 60); do
+  active=$(kubectl --context kind-k8g-lab -n demo get job "$job" -o jsonpath='{.status.active}')
+  [[ -z "$active" ]] && break
+  sleep 2
+done
+smoke_pod=$(kubectl --context kind-k8g-lab -n demo get pods -l job-name="$job" -o jsonpath='{.items[0].metadata.name}')
+smoke_exit=$(kubectl --context kind-k8g-lab -n demo get pod "$smoke_pod" -o jsonpath='{.status.containerStatuses[0].state.terminated.exitCode}')
+case "$smoke_exit" in
+  # 0: scan reports status=complete. 3: scan reports status=partial, expected by
+  # design without nodeInsight (the chart's default ServiceAccount has no Node
+  # RBAC, so Node-dependent evidence is always partial -- see rbac.yaml).
+  0|3) ;;
+  *) echo "k8g smoke Job's scan container exited $smoke_exit (expected 0 or 3)" >&2; exit 1;;
+esac
+kubectl --context kind-k8g-lab -n demo logs "job/$job" | grep -v '^Error: collection is partial$' > .cache/lab/helm-final-report.json
 scripts/e2e.sh
 # Start one persistent, task-owned loopback model service. No built-in model tools.
 systemd-run --user --unit=k8g-model --collect --property=Restart=on-failure \
