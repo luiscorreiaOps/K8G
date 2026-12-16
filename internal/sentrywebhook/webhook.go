@@ -242,13 +242,18 @@ func (h *Handler) investigate(accepted int) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), h.options.Timeout)
 	defer cancel()
-	defer func() { _ = h.options.Store.ClearPendingInvestigation(context.Background()) }()
 	b, err := h.options.Collect(ctx)
 	if err == nil {
 		r := analyzers.Analyze(b)
 		r.Incidents = incidents.Group(r)
 		err = h.options.Store.Upsert(ctx, b.Cluster, b.Namespace, r.Incidents, time.Now().UTC(), r.Status != "partial", "")
 	}
+	// Cleared before Notify, not deferred after it: Notify is this
+	// goroutine's only visible completion signal to callers (tests included),
+	// so any store write that happens after Notify returns is invisible to
+	// whoever is waiting on it and can still be in flight when they close
+	// the store right behind it.
+	_ = h.options.Store.ClearPendingInvestigation(context.Background())
 	if h.options.Notify != nil {
 		h.options.Notify(accepted, err)
 	}
