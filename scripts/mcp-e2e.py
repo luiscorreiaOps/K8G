@@ -80,15 +80,27 @@ try:
     assert addr, "MCP HTTP server never became ready"
     base = f"http://{addr}/mcp"
 
+    # internal/mcp/http.go's MCP Streamable HTTP session negotiation: the
+    # real initialize response carries an Mcp-Session-Id header that every
+    # later request (including the notifications/initialized notification
+    # a compliant client sends right after initialize) must echo back, so
+    # this script speaks the full real lifecycle instead of bypassing it.
+    session_id = {"value": None}
+
     def rpc_once(method, params=None, auth=True, path="/mcp", http_method="POST", raw_body=None):
         body = raw_body if raw_body is not None else json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}).encode()
         req = urllib.request.Request(f"http://{addr}{path}", data=body if http_method != "GET" else None, method=http_method)
         req.add_header("Content-Type", "application/json")
         if auth:
             req.add_header("Authorization", f"Bearer {token}")
+        if session_id["value"] and method != "initialize":
+            req.add_header("Mcp-Session-Id", session_id["value"])
         try:
             with urllib.request.urlopen(req, timeout=10) as r:
-                return r.status, json.loads(r.read())
+                raw = r.read()
+                if method == "initialize":
+                    session_id["value"] = r.headers.get("Mcp-Session-Id")
+                return r.status, (json.loads(raw) if raw else None)
         except urllib.error.HTTPError as e:
             raw = e.read()
             return e.code, (json.loads(raw) if raw else None)
@@ -110,6 +122,12 @@ try:
 
     status, resp = rpc("initialize")
     assert status == 200 and resp["result"]["serverInfo"]["name"] == "k8g", resp
+    assert session_id["value"], "expected initialize to return an Mcp-Session-Id header"
+
+    # The notification every compliant client sends right after initialize:
+    # no "id", so no JSON-RPC response body is expected -- just a 202.
+    status, resp = rpc("notifications/initialized", raw_body=json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}).encode())
+    assert status == 202 and resp is None, (status, resp)
 
     status, resp = rpc("tools/list")
     assert status == 200, resp

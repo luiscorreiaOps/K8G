@@ -386,6 +386,13 @@ func handle(ctx context.Context, o Options, method string, params json.RawMessag
 		}, nil
 	case "ping":
 		return map[string]any{}, nil
+	case "notifications/initialized":
+		// Sent by a compliant client as a notification right after
+		// initialize; it carries no request id and expects no response
+		// (Serve and ServeHTTP both discard the result for notifications).
+		// Recognizing it explicitly avoids logging/returning a spurious
+		// "method not found" for a message every real MCP client sends.
+		return nil, nil
 	case "tools/list":
 		return map[string]any{"tools": Tools}, nil
 	case "tools/call":

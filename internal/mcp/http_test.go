@@ -4,10 +4,14 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"golang.org/x/time/rate"
 )
 
 type decodedRPCResponse struct {
@@ -32,10 +36,21 @@ func testHTTPHandler(t *testing.T) (*HTTPHandler, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The real rate limit (1 req/s, burst 2) is exercised by mcp-e2e.py
+	// against the real binary; these unit tests exist to check request
+	// handling, including the initialize handshake every session now
+	// requires, so they'd otherwise need multi-second sleeps to stay
+	// under a budget nothing here is testing.
+	h.limit = rate.NewLimiter(rate.Every(time.Millisecond), 1000)
 	return h, token
 }
 
 func postRPC(t *testing.T, srv *httptest.Server, token, body string) *http.Response {
+	t.Helper()
+	return postRPCWithSession(t, srv, token, "", body)
+}
+
+func postRPCWithSession(t *testing.T, srv *httptest.Server, token, sessionID, body string) *http.Response {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodPost, srv.URL+"/mcp", bytes.NewReader([]byte(body)))
 	if err != nil {
@@ -44,11 +59,31 @@ func postRPC(t *testing.T, srv *httptest.Server, token, body string) *http.Respo
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
+	if sessionID != "" {
+		req.Header.Set("Mcp-Session-Id", sessionID)
+	}
 	resp, err := srv.Client().Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return resp
+}
+
+// initializeSession performs the real initialize handshake and returns the
+// session id the server assigned, so callers can exercise subsequent
+// requests exactly as a compliant MCP client would.
+func initializeSession(t *testing.T, srv *httptest.Server, token string) string {
+	t.Helper()
+	resp := postRPC(t, srv, token, `{"jsonrpc":"2.0","id":1,"method":"initialize"}`)
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("initialize failed: %d", resp.StatusCode)
+	}
+	id := resp.Header.Get("Mcp-Session-Id")
+	if id == "" {
+		t.Fatal("expected initialize to return an Mcp-Session-Id header")
+	}
+	return id
 }
 
 func TestHTTPTransportRequiresAuthentication(t *testing.T) {
@@ -69,8 +104,9 @@ func TestHTTPTransportDispatchesToolsListAndCall(t *testing.T) {
 	h, token := testHTTPHandler(t)
 	srv := httptest.NewServer(h)
 	defer srv.Close()
+	sessionID := initializeSession(t, srv, token)
 
-	resp := postRPC(t, srv, token, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	resp := postRPCWithSession(t, srv, token, sessionID, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
 	if resp.StatusCode != 200 {
 		t.Fatalf("got %d", resp.StatusCode)
 	}
@@ -83,7 +119,7 @@ func TestHTTPTransportDispatchesToolsListAndCall(t *testing.T) {
 		t.Fatalf("unexpected error: %+v", listResp.Error)
 	}
 
-	resp = postRPC(t, srv, token, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"scan","arguments":{}}}`)
+	resp = postRPCWithSession(t, srv, token, sessionID, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"scan","arguments":{}}}`)
 	if resp.StatusCode != 200 {
 		t.Fatalf("got %d", resp.StatusCode)
 	}
@@ -151,5 +187,123 @@ func TestHTTPTransportRejectsOversizedBody(t *testing.T) {
 func TestNewHTTPRejectsInvalidConfiguration(t *testing.T) {
 	if _, err := NewHTTP(HTTPOptions{Options: testOptions(t), Token: "too-short"}); err == nil {
 		t.Fatal("expected a short token to be rejected")
+	}
+}
+
+func TestInitializeAssignsSessionRequiredByLaterCalls(t *testing.T) {
+	h, token := testHTTPHandler(t)
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	resp := postRPC(t, srv, token, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	if resp.StatusCode != 400 {
+		t.Fatalf("expected a call without a session id to be rejected, got %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+
+	resp = postRPCWithSession(t, srv, token, "0000000000000000000000000000000000000000000000000000000000000000", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	if resp.StatusCode != 404 {
+		t.Fatalf("expected an unknown session id to be rejected, got %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+
+	sessionID := initializeSession(t, srv, token)
+	resp = postRPCWithSession(t, srv, token, sessionID, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	if resp.StatusCode != 200 {
+		t.Fatalf("expected the session id returned by initialize to be accepted, got %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+}
+
+func TestEachInitializeIssuesADistinctSession(t *testing.T) {
+	h, token := testHTTPHandler(t)
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	first := initializeSession(t, srv, token)
+	second := initializeSession(t, srv, token)
+	if first == second {
+		t.Fatal("expected two initialize calls to receive distinct session ids")
+	}
+	// Both stay live independently -- initializing again must not revoke
+	// an earlier, still-active session.
+	resp := postRPCWithSession(t, srv, token, first, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	if resp.StatusCode != 200 {
+		t.Fatalf("expected the first session to remain valid, got %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+}
+
+func TestDeleteTerminatesSession(t *testing.T) {
+	h, token := testHTTPHandler(t)
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	sessionID := initializeSession(t, srv, token)
+
+	req, _ := http.NewRequest(http.MethodDelete, srv.URL+"/mcp", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Mcp-Session-Id", sessionID)
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != 200 {
+		t.Fatalf("expected DELETE to terminate a live session, got %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+
+	resp = postRPCWithSession(t, srv, token, sessionID, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	if resp.StatusCode != 404 {
+		t.Fatalf("expected the terminated session to be rejected afterward, got %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+}
+
+func TestDeleteWithoutOrWithUnknownSessionIsNotFound(t *testing.T) {
+	h, token := testHTTPHandler(t)
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	req, _ := http.NewRequest(http.MethodDelete, srv.URL+"/mcp", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != 404 {
+		t.Fatalf("expected DELETE without a session id to be rejected, got %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+
+	req, _ = http.NewRequest(http.MethodDelete, srv.URL+"/mcp", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Mcp-Session-Id", "does-not-exist")
+	resp, err = srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != 404 {
+		t.Fatalf("expected DELETE with an unknown session id to be rejected, got %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+}
+
+func TestNotificationAfterInitializeGetsNoJSONRPCBody(t *testing.T) {
+	h, token := testHTTPHandler(t)
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	sessionID := initializeSession(t, srv, token)
+
+	resp := postRPCWithSession(t, srv, token, sessionID, `{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+	if resp.StatusCode != 202 {
+		t.Fatalf("expected a notification to be accepted with 202, got %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(body) != 0 {
+		t.Fatalf("expected an empty body for a notification response, got %q", body)
 	}
 }
