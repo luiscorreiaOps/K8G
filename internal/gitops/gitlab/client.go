@@ -75,12 +75,12 @@ func (c *Client) CreatePullRequest(ctx context.Context, pr prprovider.Request) (
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return prprovider.PullRequest{}, err
+		return prprovider.PullRequest{}, prprovider.Ambiguous("gitlab", err)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
-		return prprovider.PullRequest{}, err
+		return prprovider.PullRequest{}, prprovider.Ambiguous("gitlab", err)
 	}
 	if len(raw) > maxResponseBytes {
 		return prprovider.PullRequest{}, errors.New("gitlab response exceeded size budget")
@@ -99,4 +99,65 @@ func (c *Client) CreatePullRequest(ctx context.Context, pr prprovider.Request) (
 		return prprovider.PullRequest{}, errors.New("gitlab response omitted merge request IID or URL")
 	}
 	return prprovider.PullRequest{Number: result.IID, URL: result.URL}, nil
+}
+
+// FindOpenPullRequest looks up an existing opened merge request for
+// head, using GitLab's own source_branch filter scoped to this project.
+func (c *Client) FindOpenPullRequest(ctx context.Context, owner, repository, head string) (prprovider.PullRequest, bool, error) {
+	if owner == "" || repository == "" || head == "" {
+		return prprovider.PullRequest{}, false, errors.New("gitlab: owner, repository and head are required")
+	}
+	u, err := url.Parse(c.BaseURL)
+	if err != nil {
+		return prprovider.PullRequest{}, false, err
+	}
+	project := owner + "/" + repository
+	pathSuffix := "/projects/" + url.PathEscape(project) + "/merge_requests"
+	basePath := strings.TrimRight(u.Path, "/")
+	escapedBasePath := strings.TrimRight((&url.URL{Path: basePath}).EscapedPath(), "/")
+	u.Path = basePath + "/projects/" + project + "/merge_requests"
+	u.RawPath = escapedBasePath + pathSuffix
+	q := url.Values{}
+	q.Set("state", "opened")
+	q.Set("source_branch", head)
+	u.RawQuery = q.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return prprovider.PullRequest{}, false, err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("PRIVATE-TOKEN", c.Token)
+	client := c.HTTPClient
+	if client == nil {
+		client = &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect denied") }}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return prprovider.PullRequest{}, false, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	if err != nil {
+		return prprovider.PullRequest{}, false, err
+	}
+	if len(raw) > maxResponseBytes {
+		return prprovider.PullRequest{}, false, errors.New("gitlab response exceeded size budget")
+	}
+	if resp.StatusCode != http.StatusOK {
+		return prprovider.PullRequest{}, false, fmt.Errorf("gitlab merge request lookup failed: %s: %s", resp.Status, string(raw))
+	}
+	var results []struct {
+		IID int    `json:"iid"`
+		URL string `json:"web_url"`
+	}
+	if err := json.Unmarshal(raw, &results); err != nil {
+		return prprovider.PullRequest{}, false, fmt.Errorf("invalid gitlab response: %w", err)
+	}
+	if len(results) == 0 {
+		return prprovider.PullRequest{}, false, nil
+	}
+	if results[0].IID <= 0 || results[0].URL == "" {
+		return prprovider.PullRequest{}, false, errors.New("gitlab response omitted merge request IID or URL")
+	}
+	return prprovider.PullRequest{Number: results[0].IID, URL: results[0].URL}, true, nil
 }

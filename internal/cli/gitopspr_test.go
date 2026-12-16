@@ -3,6 +3,9 @@ package cli
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -122,6 +125,36 @@ func runGitOpsPR(t *testing.T, bareDir, branchArg, creds string, extraArgs ...st
 	return out, err
 }
 
+// runGitOpsPRPush is runGitOpsPR without --dry-run: it really pushes the
+// drafted branch to bareDir (a real local bare repo, exercised the same
+// way internal/gitops/repo_test.go's own push round trip is) and, when
+// extraArgs set --pr-owner, really calls into a real prprovider.Provider
+// against whatever host extraArgs points --pr-host-url at.
+func runGitOpsPRPush(t *testing.T, bareDir, branchArg, creds string, extraArgs ...string) (bytes.Buffer, error) {
+	t.Helper()
+	var out bytes.Buffer
+	output := "json"
+	cmd := gitopsPRCommand(&out, &output, noopCollect)
+	bundlePath := filepath.Join(t.TempDir(), "bundle.json")
+	if err := evidence.Save(bundlePath, gitOpsManagedBundle(t)); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{
+		"deployment/checkout",
+		"--file", bundlePath,
+		"--repo-url", bareDir,
+		"--base-branch", branchArg,
+		"--branch", fmt.Sprintf("k8g/test-push-%d", time.Now().UnixNano()),
+		"--credentials-file", creds,
+		"--author-name", "operator", "--author-email", "operator@example.com",
+		"--replicas", "2",
+	}
+	args = append(args, extraArgs...)
+	cmd.SetArgs(args)
+	err := cmd.Execute()
+	return out, err
+}
+
 func writeTestCredentials(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "creds.json")
@@ -195,5 +228,83 @@ func TestGitOpsPRRejectsMissingContainerForNonScaleOperations(t *testing.T) {
 	creds := writeTestCredentials(t)
 	if _, err := runGitOpsPR(t, bareDir, branch, creds, "--operation", "bump-memory-limit"); err == nil {
 		t.Fatal("expected bump-memory-limit without --container to be rejected")
+	}
+}
+
+// TestGitOpsPRRecoversPullRequestAfterAmbiguousCreateFailure exercises the
+// real recovery path end to end: the branch is really pushed to a real
+// local bare repo, the first real HTTP call to the (fake) GitHub host is
+// hijacked and dropped mid-request -- the exact failure mode where the
+// client cannot tell whether the host actually created the pull request
+// -- and the command must recover by finding it open before reporting a
+// hard failure, rather than leaving the operator to guess or retry into
+// a duplicate.
+func TestGitOpsPRRecoversPullRequestAfterAmbiguousCreateFailure(t *testing.T) {
+	bareDir, branch := seedGitOpsPRBareRepo(t)
+	creds := writeTestCredentials(t)
+
+	postSeen := false
+	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			postSeen = true
+			hj, ok := w.(http.Hijacker)
+			if !ok {
+				t.Fatal("httptest server does not support hijacking")
+			}
+			conn, _, err := hj.Hijack()
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn.Close()
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`[{"number":77,"html_url":"https://github.test/acme/service/pull/77"}]`))
+	}))
+	defer host.Close()
+
+	out, err := runGitOpsPRPush(t, bareDir, branch, creds,
+		"--pr-owner", "acme", "--pr-repo", "service", "--pr-provider", "github", "--pr-host-url", host.URL)
+	if err != nil {
+		t.Fatalf("gitops-pr did not recover from an ambiguous create failure: %v\n%s", err, out.String())
+	}
+	if !postSeen {
+		t.Fatal("expected a real create attempt before recovery")
+	}
+	if !bytes.Contains(out.Bytes(), []byte(`"pullRequestNumber": 77`)) || !bytes.Contains(out.Bytes(), []byte(`"https://github.test/acme/service/pull/77"`)) {
+		t.Fatalf("expected the recovered pull request #77 in output, got:\n%s", out.String())
+	}
+}
+
+// TestGitOpsPRReportsHardFailureWhenRecoveryFindsNothing is the negative
+// case: an ambiguous create failure where the host genuinely never
+// created anything must still surface as a hard, actionable failure --
+// recovery must never manufacture success.
+func TestGitOpsPRReportsHardFailureWhenRecoveryFindsNothing(t *testing.T) {
+	bareDir, branch := seedGitOpsPRBareRepo(t)
+	creds := writeTestCredentials(t)
+
+	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			hj, ok := w.(http.Hijacker)
+			if !ok {
+				t.Fatal("httptest server does not support hijacking")
+			}
+			conn, _, err := hj.Hijack()
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn.Close()
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer host.Close()
+
+	out, err := runGitOpsPRPush(t, bareDir, branch, creds,
+		"--pr-owner", "acme", "--pr-repo", "service", "--pr-provider", "github", "--pr-host-url", host.URL)
+	if err == nil {
+		t.Fatalf("expected a hard failure when recovery finds no existing pull request, got:\n%s", out.String())
 	}
 }

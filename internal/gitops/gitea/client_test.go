@@ -3,10 +3,13 @@ package gitea
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/luiscorreiaOps/K8G/internal/gitops/prprovider"
 )
 
 func TestNewRejectsInvalidBaseURLOrMissingToken(t *testing.T) {
@@ -70,6 +73,103 @@ func TestOpenPullRequestPropagatesServerError(t *testing.T) {
 	}
 	if _, err := c.OpenPullRequest(context.Background(), "owner", "repo", "head", "main", "title", ""); err == nil {
 		t.Fatal("expected a non-201 response to surface as an error")
+	}
+}
+
+func TestOpenPullRequestWrapsLostResponseAsAmbiguous(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			t.Fatal("httptest server does not support hijacking")
+		}
+		conn, _, err := hj.Hijack()
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.Close()
+	}))
+	defer srv.Close()
+	c, err := New(srv.URL, "sa-token", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.OpenPullRequest(context.Background(), "owner", "repo", "head", "main", "title", "")
+	if err == nil {
+		t.Fatal("expected a lost response to surface as an error")
+	}
+	var ambiguous *prprovider.AmbiguousError
+	if !errors.As(err, &ambiguous) {
+		t.Fatalf("expected an AmbiguousError, got %T: %v", err, err)
+	}
+}
+
+func TestOpenPullRequestServerErrorIsNotAmbiguous(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = w.Write([]byte(`{"message":"branch already has an open pull request"}`))
+	}))
+	defer srv.Close()
+	c, err := New(srv.URL, "sa-token", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.OpenPullRequest(context.Background(), "owner", "repo", "head", "main", "title", "")
+	if err == nil {
+		t.Fatal("expected a definite rejection to surface as an error")
+	}
+	var ambiguous *prprovider.AmbiguousError
+	if errors.As(err, &ambiguous) {
+		t.Fatal("a definite non-201 response must not be reported as ambiguous")
+	}
+}
+
+func TestFindOpenPullRequestFiltersByHeadBranch(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/repos/owner/repo/pulls" {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+		if got := r.URL.Query().Get("state"); got != "open" {
+			t.Errorf("state = %q", got)
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`[
+			{"number":10,"html_url":"http://gitea.example.com/owner/repo/pulls/10","head":{"ref":"other-branch"}},
+			{"number":42,"html_url":"http://gitea.example.com/owner/repo/pulls/42","head":{"ref":"k8g/scale-checkout"}}
+		]`))
+	}))
+	defer srv.Close()
+	c, err := New(srv.URL, "sa-token", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pr, found, err := c.FindOpenPullRequest(context.Background(), "owner", "repo", "k8g/scale-checkout")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !found {
+		t.Fatal("expected a match")
+	}
+	if pr.Number != 42 || pr.URL != "http://gitea.example.com/owner/repo/pulls/42" {
+		t.Fatalf("unexpected pull request result: %+v", pr)
+	}
+}
+
+func TestFindOpenPullRequestReturnsFalseWhenNoneMatch(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`[{"number":10,"html_url":"http://gitea.example.com/owner/repo/pulls/10","head":{"ref":"other-branch"}}]`))
+	}))
+	defer srv.Close()
+	c, err := New(srv.URL, "sa-token", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, found, err := c.FindOpenPullRequest(context.Background(), "owner", "repo", "k8g/scale-checkout")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found {
+		t.Fatal("expected no match")
 	}
 }
 

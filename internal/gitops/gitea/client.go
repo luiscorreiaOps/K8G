@@ -90,12 +90,12 @@ func (c *Client) OpenPullRequest(ctx context.Context, owner, repo, head, base, t
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return PullRequest{}, err
+		return PullRequest{}, prprovider.Ambiguous("gitea", err)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
-		return PullRequest{}, err
+		return PullRequest{}, prprovider.Ambiguous("gitea", err)
 	}
 	if len(raw) > maxResponseBytes {
 		return PullRequest{}, errors.New("gitea response exceeded size budget")
@@ -118,4 +118,68 @@ func (c *Client) CreatePullRequest(ctx context.Context, request prprovider.Reque
 		return prprovider.PullRequest{}, err
 	}
 	return prprovider.PullRequest{Number: created.Number, URL: created.URL}, nil
+}
+
+// FindOpenPullRequest looks up an existing open pull request for head.
+// Gitea's list-pulls API has no head-branch filter across the versions
+// this project targets, so this lists open pull requests (bounded page
+// size) and filters by head branch client-side.
+func (c *Client) FindOpenPullRequest(ctx context.Context, owner, repository, head string) (prprovider.PullRequest, bool, error) {
+	if owner == "" || repository == "" || head == "" {
+		return prprovider.PullRequest{}, false, errors.New("gitea: owner, repository and head are required")
+	}
+	path := fmt.Sprintf("/api/v1/repos/%s/%s/pulls", url.PathEscape(owner), url.PathEscape(repository))
+	u, err := url.Parse(c.BaseURL)
+	if err != nil {
+		return prprovider.PullRequest{}, false, err
+	}
+	u.Path = u.Path + path
+	q := u.Query()
+	q.Set("state", "open")
+	q.Set("limit", "50")
+	u.RawQuery = q.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return prprovider.PullRequest{}, false, err
+	}
+	req.Header.Set("Authorization", "token "+c.Token)
+	client := c.HTTPClient
+	if client == nil {
+		client = &http.Client{Timeout: 15 * time.Second}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return prprovider.PullRequest{}, false, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	if err != nil {
+		return prprovider.PullRequest{}, false, err
+	}
+	if len(raw) > maxResponseBytes {
+		return prprovider.PullRequest{}, false, errors.New("gitea response exceeded size budget")
+	}
+	if resp.StatusCode != http.StatusOK {
+		return prprovider.PullRequest{}, false, fmt.Errorf("gitea pull request lookup failed: %s: %s", resp.Status, string(raw))
+	}
+	var results []struct {
+		Number int    `json:"number"`
+		URL    string `json:"html_url"`
+		Head   struct {
+			Ref string `json:"ref"`
+		} `json:"head"`
+	}
+	if err := json.Unmarshal(raw, &results); err != nil {
+		return prprovider.PullRequest{}, false, fmt.Errorf("invalid gitea response: %w", err)
+	}
+	for _, r := range results {
+		if r.Head.Ref != head {
+			continue
+		}
+		if r.Number <= 0 || r.URL == "" {
+			return prprovider.PullRequest{}, false, errors.New("gitea response omitted pull request number or URL")
+		}
+		return prprovider.PullRequest{Number: r.Number, URL: r.URL}, true, nil
+	}
+	return prprovider.PullRequest{}, false, nil
 }

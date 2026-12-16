@@ -71,12 +71,12 @@ func (c *Client) CreatePullRequest(ctx context.Context, pr prprovider.Request) (
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return prprovider.PullRequest{}, err
+		return prprovider.PullRequest{}, prprovider.Ambiguous("github", err)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
-		return prprovider.PullRequest{}, err
+		return prprovider.PullRequest{}, prprovider.Ambiguous("github", err)
 	}
 	if len(raw) > maxResponseBytes {
 		return prprovider.PullRequest{}, errors.New("github response exceeded size budget")
@@ -95,4 +95,63 @@ func (c *Client) CreatePullRequest(ctx context.Context, pr prprovider.Request) (
 		return prprovider.PullRequest{}, errors.New("github response omitted pull request number or URL")
 	}
 	return prprovider.PullRequest{Number: result.Number, URL: result.URL}, nil
+}
+
+// FindOpenPullRequest looks up an existing open pull request for head,
+// using GitHub's own head filter (owner:branch, scoped to this repo's
+// default branch namespace since head is always a branch of this same
+// repository in this project's usage).
+func (c *Client) FindOpenPullRequest(ctx context.Context, owner, repository, head string) (prprovider.PullRequest, bool, error) {
+	if owner == "" || repository == "" || head == "" {
+		return prprovider.PullRequest{}, false, errors.New("github: owner, repository and head are required")
+	}
+	u, err := url.Parse(c.BaseURL)
+	if err != nil {
+		return prprovider.PullRequest{}, false, err
+	}
+	u.Path = strings.TrimRight(u.Path, "/") + "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repository) + "/pulls"
+	q := u.Query()
+	q.Set("state", "open")
+	q.Set("head", owner+":"+head)
+	u.RawQuery = q.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return prprovider.PullRequest{}, false, err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	req.Header.Set("Authorization", "Bearer "+c.Token)
+	client := c.HTTPClient
+	if client == nil {
+		client = &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect denied") }}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return prprovider.PullRequest{}, false, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	if err != nil {
+		return prprovider.PullRequest{}, false, err
+	}
+	if len(raw) > maxResponseBytes {
+		return prprovider.PullRequest{}, false, errors.New("github response exceeded size budget")
+	}
+	if resp.StatusCode != http.StatusOK {
+		return prprovider.PullRequest{}, false, fmt.Errorf("github pull request lookup failed: %s: %s", resp.Status, string(raw))
+	}
+	var results []struct {
+		Number int    `json:"number"`
+		URL    string `json:"html_url"`
+	}
+	if err := json.Unmarshal(raw, &results); err != nil {
+		return prprovider.PullRequest{}, false, fmt.Errorf("invalid github response: %w", err)
+	}
+	if len(results) == 0 {
+		return prprovider.PullRequest{}, false, nil
+	}
+	if results[0].Number <= 0 || results[0].URL == "" {
+		return prprovider.PullRequest{}, false, errors.New("github response omitted pull request number or URL")
+	}
+	return prprovider.PullRequest{Number: results[0].Number, URL: results[0].URL}, true, nil
 }

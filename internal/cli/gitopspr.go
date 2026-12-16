@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -219,6 +220,20 @@ func gitopsPRCommand(out io.Writer, output *string, collect func(context.Context
 		result.Pushed = true
 		if prOwner != "" {
 			pr, err := provider.CreatePullRequest(cmd.Context(), prprovider.Request{Owner: prOwner, Repository: prRepo, Head: branch, Base: baseBranch, Title: message, Body: "Drafted by k8g (gitops-pr): a GitOps-managed Deployment cannot be patched directly, so this PR is the reviewable alternative. Merging it is the only thing that actually changes the live cluster, once your GitOps controller reconciles it."})
+			if err != nil {
+				// A timeout or lost response does not tell us whether the
+				// host actually created the pull/merge request -- check
+				// before reporting a hard failure, so a retry by the
+				// caller does not end up creating a duplicate.
+				var ambiguous *prprovider.AmbiguousError
+				if errors.As(err, &ambiguous) {
+					if finder, ok := provider.(prprovider.Finder); ok {
+						if existing, found, findErr := finder.FindOpenPullRequest(cmd.Context(), prOwner, prRepo, branch); findErr == nil && found {
+							pr, err = existing, nil
+						}
+					}
+				}
+			}
 			if err != nil {
 				return fail(1, "branch pushed, but opening the pull request failed: "+err.Error())
 			}
