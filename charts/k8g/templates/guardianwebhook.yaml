@@ -146,6 +146,24 @@ spec:
             tcpSocket: {port: 8443}
             initialDelaySeconds: 1
             periodSeconds: 5
+          lifecycle:
+            preStop:
+              # Pod deletion races the API server's own endpoint-removal
+              # propagation to kube-proxy: without this delay, "guardian-webhook
+              # serve" (internal/cli/guardianwebhook.go) cancels its context and
+              # calls server.Shutdown() the instant SIGTERM arrives, which can
+              # close its listener before every kube-proxy node has dropped the
+              # Pod's endpoint -- a request routed there in that gap fails to
+              # connect and, under the default failurePolicy=Ignore, is allowed
+              # instead of denied. The "sleep" action (native kubelet handling,
+              # GA since Kubernetes 1.32) just delays SIGTERM delivery, needing
+              # no shell/exec in this scratch image; the still-listening
+              # container keeps serving real traffic for the duration, so other
+              # replicas cover the window with no gap. terminationGracePeriodSeconds
+              # defaults to 30s, comfortably covering this sleep plus the 5s
+              # shutdown timeout already in guardianwebhook.go.
+              sleep:
+                seconds: {{ .Values.guardianWebhook.preStopSleepSeconds }}
           volumeMounts:
             - name: certs
               mountPath: /etc/k8g-webhook-certs

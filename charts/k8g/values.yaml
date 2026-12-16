@@ -234,6 +234,12 @@ guardianWebhook:
   # and a fresh install of this chart should not silently register one.
   enabled: false
   replicas: 1
+  # Delay between SIGTERM and the webhook server actually shutting down
+  # (Kubernetes' native "sleep" preStop action), so a disrupted Pod keeps
+  # serving real traffic until kube-proxy on every node has dropped its
+  # endpoint -- see charts/k8g/templates/guardianwebhook.yaml for why this
+  # closes a real admission-gap race during voluntary Pod disruption.
+  preStopSleepSeconds: 5
   # enforce (default) | shadow (log would-be-denials, always allow) |
   # disabled (kill switch, always allow).
   mode: enforce

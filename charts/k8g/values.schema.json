@@ -246,6 +246,7 @@
       "required": [
         "enabled",
         "replicas",
+        "preStopSleepSeconds",
         "mode",
         "timeoutSeconds",
         "failurePolicy",
@@ -260,6 +261,10 @@
         "replicas": {
           "type": "integer",
           "minimum": 1
+        },
+        "preStopSleepSeconds": {
+          "type": "integer",
+          "minimum": 0
         },
         "mode": {
           "enum": [
