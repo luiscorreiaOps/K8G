@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/luiscorreiaOps/K8G/internal/analyzers"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
@@ -360,6 +361,111 @@ func TestToolsCallPlanHappyPathAndNegatives(t *testing.T) {
 	} {
 		resp := run(t, testOptions(t), []string{
 			`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"plan","arguments":` + args + `}}`,
+		})
+		var result CallResult
+		if err := json.Unmarshal(resp[0].Result, &result); err != nil {
+			t.Fatal(err)
+		}
+		if !result.IsError {
+			t.Fatalf("args %s: expected a tool error result, got %+v", args, result)
+		}
+	}
+}
+
+// checkoutRef resolves the same fixture Deployment used by the investigate
+// and plan tests above to its persisted-graph node identity, so graph tests
+// below save/query under the exact ID production code would compute.
+func checkoutRef(t *testing.T) domain.ResourceRef {
+	t.Helper()
+	r := analyzers.Analyze(freshBundle(t))
+	_, ref, err := scope(r, "deployment/checkout")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ref
+}
+
+func TestToolsCallQueryIncidentGraphRequiresIncidentStore(t *testing.T) {
+	resp := run(t, testOptions(t), []string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"query_incident_graph","arguments":{"target":"deployment/checkout"}}}`,
+	})
+	var result CallResult
+	if err := json.Unmarshal(resp[0].Result, &result); err != nil {
+		t.Fatal(err)
+	}
+	if !result.IsError || !strings.Contains(result.Content[0].Text, "--incidents-db") {
+		t.Fatalf("expected an --incidents-db configuration error, got %+v", result)
+	}
+}
+
+func TestToolsCallQueryIncidentGraphHappyPath(t *testing.T) {
+	store, err := incidentstore.Open(filepath.Join(t.TempDir(), "incidents.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	ctx := context.Background()
+	now := time.Now().UTC()
+	checkout := checkoutRef(t)
+	checkoutNode := domain.Node{ID: checkout.Key(), Resource: checkout, Observed: true}
+	neighborRef := domain.ResourceRef{Cluster: checkout.Cluster, APIVersion: "v1", Kind: "Service", Namespace: checkout.Namespace, Name: "checkout-svc"}
+	neighborNode := domain.Node{ID: neighborRef.Key(), Resource: neighborRef, Observed: true}
+	g := domain.Graph{
+		Nodes: []domain.Node{checkoutNode, neighborNode},
+		Edges: []domain.Edge{{From: checkoutNode.ID, To: neighborNode.ID, Relation: "routes-to", Confidence: "observed", ObservedAt: now}},
+	}
+	if err := store.SaveKnowledgeGraph(ctx, checkout.Cluster, checkout.Namespace, g, now); err != nil {
+		t.Fatal(err)
+	}
+
+	o := testOptions(t)
+	o.IncidentStore = store
+	resp := run(t, o, []string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"query_incident_graph","arguments":{"target":"deployment/checkout"}}}`,
+	})
+	var result CallResult
+	if err := json.Unmarshal(resp[0].Result, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.IsError {
+		t.Fatalf("expected query_incident_graph to succeed: %+v", result)
+	}
+	var got domain.Graph
+	if err := json.Unmarshal([]byte(result.Content[0].Text), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Nodes) != 2 || len(got.Edges) != 1 {
+		t.Fatalf("expected the saved checkout/service neighborhood, got %+v", got)
+	}
+	foundNeighbor := false
+	for _, n := range got.Nodes {
+		if n.Resource.Name == "checkout-svc" {
+			foundNeighbor = true
+		}
+	}
+	if !foundNeighbor {
+		t.Fatalf("expected the checkout-svc neighbor in the returned subgraph, got %+v", got.Nodes)
+	}
+}
+
+func TestToolsCallQueryIncidentGraphNegatives(t *testing.T) {
+	store, err := incidentstore.Open(filepath.Join(t.TempDir(), "incidents.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	o := testOptions(t)
+	o.IncidentStore = store
+	for _, args := range []string{
+		`{"target":"pod/checkout"}`,
+		`{"target":"deployment/does-not-exist"}`,
+		`{"target":"deployment/checkout","maxDepth":0}`,
+		`{"target":"deployment/checkout","maxDepth":4}`,
+		`{"target":"deployment/checkout","limit":0}`,
+		`{"target":"deployment/checkout","limit":401}`,
+	} {
+		resp := run(t, o, []string{
+			`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"query_incident_graph","arguments":` + args + `}}`,
 		})
 		var result CallResult
 		if err := json.Unmarshal(resp[0].Result, &result); err != nil {

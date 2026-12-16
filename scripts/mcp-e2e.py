@@ -51,11 +51,18 @@ token_path.unlink(missing_ok=True)
 ok(["./bin/k8g", "api-token", "--file", str(token_path)])
 token = json.loads(token_path.read_text())["token"]
 
+# Populate a real knowledge graph from the live cluster so query_incident_graph
+# below has real persisted topology to return, not just an empty neighborhood.
+incidents_db = root / ".cache/lab" / "k8g-mcp-incidents-e2e.db"
+incidents_db.unlink(missing_ok=True)
+ok(["./bin/k8g", "--context", context, "-n", namespace, "incidents", "--db", str(incidents_db)])
+
 proc = subprocess.Popen(
     [
         "./bin/k8g", "--context", context, "-n", namespace,
         "mcp", "serve-http",
         "--token-file", str(token_path),
+        "--incidents-db", str(incidents_db),
         "--listen", "127.0.0.1:0",
     ],
     stdout=subprocess.PIPE,
@@ -107,7 +114,7 @@ try:
     status, resp = rpc("tools/list")
     assert status == 200, resp
     names = {t["name"] for t in resp["result"]["tools"]}
-    assert names == {"scan", "incidents", "investigate", "plan"}, names
+    assert names == {"scan", "incidents", "investigate", "plan", "query_incident_graph"}, names
 
     # pod.crash-loop only fires while a container's Waiting reason is
     # literally "CrashLoopBackOff" (internal/analyzers/analyze.go); scripts/
@@ -137,6 +144,16 @@ try:
     plan = json.loads(resp["result"]["content"][0]["text"])
     assert plan["execution"] == "not-authorized" and plan["dryRun"] == "not-performed", plan
 
+    # The real knowledge graph persisted above by `k8g incidents --db` must be
+    # queryable read-only over MCP, scoped to the real checkout Deployment.
+    status, resp = rpc("tools/call", {"name": "query_incident_graph", "arguments": {"target": "deployment/checkout"}})
+    assert status == 200 and not resp["result"].get("isError"), resp
+    incident_graph = json.loads(resp["result"]["content"][0]["text"])
+    assert any(n["resource"]["kind"] == "Deployment" and n["resource"]["name"] == "checkout" for n in incident_graph["nodes"]), incident_graph
+
+    status, resp = rpc("tools/call", {"name": "query_incident_graph", "arguments": {"target": "pod/does-not-exist"}})
+    assert status == 200 and resp["result"]["isError"] is True, resp
+
     status, resp = rpc("tools/call", {"name": "execute", "arguments": {}})
     assert status == 200 and resp["result"]["isError"] is True and "no execution or approval tool exists" in resp["result"]["content"][0]["text"], resp
 
@@ -153,11 +170,12 @@ try:
         "PASS: the real ./bin/k8g mcp serve-http process on kind-k8g-lab "
         "rejected an unauthenticated call, answered initialize/tools/list "
         "with the real fixed tool registry, and tools/call for scan/"
-        "investigate/plan returned real evidence from the live checkout "
-        "crash-loop fixture (including the real investigation step budget "
-        "and the plan's unauthorized-execution contract); an unsupported "
-        "tool, a non-POST method, an unknown route and malformed JSON were "
-        "all rejected exactly as the JSON-RPC 2.0 / MCP transport requires."
+        "investigate/plan/query_incident_graph returned real evidence from "
+        "the live checkout crash-loop fixture and its real persisted "
+        "knowledge graph (including the real investigation step budget and "
+        "the plan's unauthorized-execution contract); an unsupported tool, "
+        "a non-POST method, an unknown route and malformed JSON were all "
+        "rejected exactly as the JSON-RPC 2.0 / MCP transport requires."
     )
 finally:
     proc.terminate()
@@ -166,3 +184,4 @@ finally:
     except subprocess.TimeoutExpired:
         proc.kill()
     token_path.unlink(missing_ok=True)
+    incidents_db.unlink(missing_ok=True)

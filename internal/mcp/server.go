@@ -1,6 +1,8 @@
 // Package mcp exposes the same read-only diagnostics as the local HTTP API
-// (scan, incidents, investigate, plan) as MCP tools over the stdio transport.
-// No execution or approval tool exists; this is not a general tool gateway.
+// (scan, incidents, investigate, plan) as MCP tools over the stdio transport,
+// plus one MCP/A2A-only tool, query_incident_graph, for the persisted
+// knowledge graph (internal/incidentstore). No execution or approval tool
+// exists; this is not a general tool gateway.
 package mcp
 
 import (
@@ -116,6 +118,14 @@ var planSchema = map[string]any{
 		"replicas": map[string]any{"type": "integer", "minimum": 2, "maximum": 10},
 	},
 }
+var queryIncidentGraphSchema = map[string]any{
+	"type": "object", "additionalProperties": false, "required": []string{"target"},
+	"properties": map[string]any{
+		"target":   map[string]any{"type": "string", "description": "kind/name, e.g. deployment/checkout"},
+		"maxDepth": map[string]any{"type": "integer", "minimum": 1, "maximum": 3, "description": "Breadth-first hop limit from the target node (default 2)."},
+		"limit":    map[string]any{"type": "integer", "minimum": 1, "maximum": 400, "description": "Maximum nodes in the returned neighborhood (default 100)."},
+	},
+}
 
 // Tools is the fixed, exported typed tool registry this MCP server exposes.
 // Other protocol adapters (e.g. internal/a2a) reuse this list and CallTool
@@ -125,6 +135,7 @@ var Tools = []Tool{
 	{Name: "incidents", Description: "Scan, then group correlated findings into incidents; read-only.", InputSchema: emptySchema},
 	{Name: "investigate", Description: "Scan, then run a bounded investigation scoped to one target (deterministic by default, or adaptive: true for confidence-ranked hypotheses with early stop, topology exploration and blast radius); read-only.", InputSchema: investigateSchema},
 	{Name: "plan", Description: "Draft a reviewed, unauthorized Deployment scale-up plan; never applies anything.", InputSchema: planSchema},
+	{Name: "query_incident_graph", Description: "Return the persisted topology neighborhood (nodes/edges) around one target from --incidents-db, breadth-first up to maxDepth hops; read-only. Edges are observed associations, not proven causes. Requires this server to have been started with --incidents-db; otherwise returns an error.", InputSchema: queryIncidentGraphSchema},
 }
 
 func decode(raw []byte, out any) error {
@@ -329,6 +340,35 @@ func callTool(ctx context.Context, o Options, name string, arguments json.RawMes
 			return errResult("plan rejected by freshness, scope or draft policy")
 		}
 		return textResult(plan)
+	case "query_incident_graph":
+		request := struct {
+			Target   string `json:"target"`
+			MaxDepth int    `json:"maxDepth"`
+			Limit    int    `json:"limit"`
+		}{MaxDepth: 2, Limit: 100}
+		if decode(arguments, &request) != nil || request.MaxDepth < 1 || request.MaxDepth > 3 || request.Limit < 1 || request.Limit > 400 {
+			return errResult("invalid incident graph request")
+		}
+		if _, err := targetParts(request.Target); err != nil {
+			return errResult(err.Error())
+		}
+		if o.IncidentStore == nil {
+			return errResult("incident graph requires this server to be started with --incidents-db")
+		}
+		b, err := o.Collect(ctx)
+		if err != nil {
+			return errResult("collection failed")
+		}
+		r := analyzers.Analyze(b)
+		_, ref, err := scope(r, request.Target)
+		if err != nil {
+			return errResult(err.Error())
+		}
+		g, err := o.IncidentStore.KnowledgeSubgraph(ctx, b.Cluster, b.Namespace, []string{ref.Key()}, request.MaxDepth, time.Time{}, request.Limit)
+		if err != nil {
+			return errResult("cannot query incident graph: " + err.Error())
+		}
+		return textResult(g)
 	default:
 		return errResult(fmt.Sprintf("unknown tool %q; no execution or approval tool exists", name))
 	}
