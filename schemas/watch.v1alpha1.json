@@ -967,7 +967,9 @@
           "enum": [
             "insufficient-evidence",
             "supporting-event-observed",
-            "event-time-unusable"
+            "event-time-unusable",
+            "contradicted",
+            "independently-confirmed"
           ]
         },
         "evidenceRefs": {
@@ -978,6 +980,20 @@
           }
         },
         "excludedEvidenceRefs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        },
+        "contradictingEvidenceRefs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        },
+        "confirmingEvidenceRefs": {
           "type": "array",
           "items": {
             "type": "string",
@@ -1026,6 +1042,13 @@
             "same-resource",
             "shares-evidence"
           ]
+        },
+        "evidenceRefs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
         }
       },
       "required": [
