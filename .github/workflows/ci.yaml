@@ -11,11 +11,11 @@ concurrency:
   cancel-in-progress: true
 jobs:
   test:
-    name: Go validation
+    name: Validation & Integration
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7, same pin as KTO
         with:
           persist-credentials: false
@@ -24,25 +24,27 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - name: Go checks and race detector
+      - name: Run Go checks and race tests
         run: make check race
-      - name: Serialized contracts
+      - name: Validate serialization contracts
         run: |
           python3 -m pip install -r scripts/requirements-validation.txt
           make contracts
-      - name: Vulnerability scan
+      - name: Scan Go dependencies for vulnerabilities
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
-      - name: Software bill of materials and release checksums
+      - name: Generate SBOM and release checksums
         run: make checksums
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - name: Upload SBOM
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: sbom
           path: .cache/sbom/k8g.cdx.json
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - name: Upload release checksums
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: checksums
           path: .cache/release/checksums.txt
-      - name: Helm validation
+      - name: Validate Helm charts
         env:
           HELM_VERSION: v3.20.0
         run: |
@@ -50,76 +52,76 @@ jobs:
           curl -fsSL "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz.sha256sum" | sha256sum -c -
           tar -xzf "helm-${HELM_VERSION}-linux-amd64.tar.gz" linux-amd64/helm
           make helm-check HELM=./linux-amd64/helm
-      - name: Install kind
+      - name: Install infrastructure
         run: |
           curl -fsSL https://kind.sigs.k8s.io/dl/v0.33.0/kind-linux-amd64 -o kind
           echo 'aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  kind' | sha256sum -c -
           chmod +x kind
-      - name: Real cluster end-to-end tests
+      - name: Run Kubernetes E2E tests
         run: make lab-up lab-apply e2e KIND=./kind
-      - name: Real guardian continuous audit log ingestion
+      - name: Test Guardian audit log ingestion
         run: python3 scripts/guardian-audit-log-e2e.py
-      - name: Real RBAC and pagination
+      - name: Test RBAC and pagination
         env:
           KUBECONFIG: ${{ github.workspace }}/.cache/lab/kubeconfig
         run: python3 scripts/rbac-pagination-e2e.py
-      - name: Real disposable-lab remediation lifecycle
+      - name: Test remediation lifecycle
         env:
           KUBECONFIG: ${{ github.workspace }}/.cache/lab/kubeconfig
         run: python3 scripts/remediation-e2e.py
-      - name: Real Helm API mode deployment
+      - name: Test API deployment
         env:
           KUBECONFIG: ${{ github.workspace }}/.cache/lab/kubeconfig
           KIND: ${{ github.workspace }}/kind
           HELM: ${{ github.workspace }}/linux-amd64/helm
         run: python3 scripts/local-api-e2e.py
-      - name: Real Helm A2A mode deployment
+      - name: Test A2A deployment
         env:
           KUBECONFIG: ${{ github.workspace }}/.cache/lab/kubeconfig
           KIND: ${{ github.workspace }}/kind
           HELM: ${{ github.workspace }}/linux-amd64/helm
         run: python3 scripts/a2a-e2e.py
-      - name: Real Helm guardianWebhook mode deployment
+      - name: Test Guardian admission webhook
         env:
           KUBECONFIG: ${{ github.workspace }}/.cache/lab/kubeconfig
           KIND: ${{ github.workspace }}/kind
           HELM: ${{ github.workspace }}/linux-amd64/helm
         run: python3 scripts/guardian-webhook-e2e.py
-      - name: Real Helm guardianWebhook HA, cert rotation and failurePolicy
+      - name: Test webhook HA, certificate rotation and failure policies
         env:
           KUBECONFIG: ${{ github.workspace }}/.cache/lab/kubeconfig
           KIND: ${{ github.workspace }}/kind
           HELM: ${{ github.workspace }}/linux-amd64/helm
         run: python3 scripts/guardian-webhook-ha-e2e.py
-      - name: Real Helm operator leader election and failover
+      - name: Test operator leader election and failover
         env:
           KUBECONFIG: ${{ github.workspace }}/.cache/lab/kubeconfig
           KIND: ${{ github.workspace }}/kind
           HELM: ${{ github.workspace }}/linux-amd64/helm
         run: python3 scripts/operator-e2e.py
-      - name: Real MCP HTTP transport
+      - name: Test MCP HTTP transport
         env:
           KUBECONFIG: ${{ github.workspace }}/.cache/lab/kubeconfig
         run: python3 scripts/mcp-e2e.py
-      - name: Real OIDC bearer-token verification
+      - name: Test OIDC token verification
         env:
           KUBECONFIG: ${{ github.workspace }}/.cache/lab/kubeconfig
         run: python3 scripts/oidc-e2e.py
-      - name: Real webhook adapters (Alertmanager, generic HMAC, Sentry)
+      - name: Test webhook integrations
         env:
           KUBECONFIG: ${{ github.workspace }}/.cache/lab/kubeconfig
         run: python3 scripts/webhook-adapters-e2e.py
-      - name: Real Falco/Tetragon eBPF sensors, ingestion and correlation
+      - name: Test eBPF sensors and event correlation
         env:
           KUBECONFIG: ${{ github.workspace }}/.cache/lab/kubeconfig
           KIND: ${{ github.workspace }}/kind
           HELM: ${{ github.workspace }}/linux-amd64/helm
         run: python3 scripts/guardian-ebpf-e2e.py
-      - name: Validate live report, comparison and watch contracts
+      - name: Validate runtime contracts
         run: |
           python3 -m pip install -r scripts/requirements-validation.txt
           make contracts
-      - name: Upload E2E failure diagnostics
+      - name: Upload failure diagnostics
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -129,7 +131,7 @@ jobs:
             .cache/lab/faults.json
             .cache/lab/healthy.json
             .cache/lab/fixture-status.txt
-      - name: Delete test cluster
+      - name: Clean up test environment
         if: always()
         run: |
           if [ -x ./kind ]; then
@@ -137,12 +139,12 @@ jobs:
           fi
 
   docker:
-    name: Build Docker
+    name: Container Build
     needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
@@ -151,11 +153,11 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - name: Build static binary and Docker image
+      - name: Build binary and container image
         run: make image
 
   publish:
-    name: publish
+    name: Container Release
     # Disabled by default; requires explicit opt-in plus Docker Hub credentials.
     if: vars.ENABLE_DOCKERHUB_PUBLISH == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     needs: docker
@@ -163,7 +165,7 @@ jobs:
     timeout-minutes: 30
     environment: release
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
@@ -172,17 +174,17 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - name: Build static binary
+      - name: Build release binary
         run: make build
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
-      - name: Login to Docker Hub
+      - name: Authenticate to Docker Hub
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-      - name: Push K8G image
+      - name: Publish container image
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
