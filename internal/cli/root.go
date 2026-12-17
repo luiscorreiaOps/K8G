@@ -521,10 +521,14 @@ func New(out, errOut io.Writer) *cobra.Command {
 					}
 					// Jaeger's search API mandates a service name with no
 					// free-text equivalent of the queries above, so the
-					// same plain-resource-name heuristic is used -- it
-					// only matches when the workload's OTel service.name
-					// equals its Kubernetes resource name.
-					probes = append(probes, planner.NamedProbe{Name: "traces-jaeger", Probe: jaeger.Probe{Client: client}, Query: targetEvidence.Observation.Ref.Name, Limit: jaegerLimit})
+					// same plain-resource-name heuristic is still used as
+					// that mandatory search term -- but Probe.Tags adds a
+					// real attribute filter on top (the same
+					// resource.k8s.pod.name attribute the Tempo query
+					// above matches), so a result must also actually carry
+					// this resource's identity as a span tag rather than
+					// relying on the service.name coincidence alone.
+					probes = append(probes, planner.NamedProbe{Name: "traces-jaeger", Probe: jaeger.Probe{Client: client, Tags: map[string]string{"k8s.pod.name": targetEvidence.Observation.Ref.Name}}, Query: targetEvidence.Observation.Ref.Name, Limit: jaegerLimit})
 				}
 				if probeTimeout > 0 {
 					for i := range probes {

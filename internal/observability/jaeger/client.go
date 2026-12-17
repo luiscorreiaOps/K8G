@@ -209,18 +209,26 @@ const probeSearchWindow = 15 * time.Minute
 // of that package needed here. query is treated as the Jaeger service
 // name to search -- Jaeger's search API has no generic free-text query
 // language like Tempo's TraceQL or Elasticsearch's Lucene syntax, and
-// "service" is the one dimension it mandates, so it is the closest
+// "service" is the one dimension it mandates, so it remains the closest
 // universal equivalent (and, by this project's own OTel conventions,
-// commonly matches the resource's own name). Shared by every caller
+// commonly matches the resource's own name). Tags, when set, is passed
+// through to Client.Search as Jaeger's own process-tag filter -- an
+// additional, real attribute match (e.g. a Kubernetes resource-identity
+// attribute such as k8s.pod.name) narrowing the mandatory service-name
+// search to spans that actually carry that attribute, rather than
+// relying on the service-name coincidence alone. Shared by every caller
 // that wires a real Jaeger backend into an investigation this way (the
 // k8g CLI's own `investigate --adaptive --jaeger-endpoint`, and the
 // authenticated local API's/MCP server's equivalent operator-configured
 // option).
-type Probe struct{ Client *Client }
+type Probe struct {
+	Client *Client
+	Tags   map[string]string
+}
 
 func (p Probe) Query(ctx context.Context, query string, limit int) ([]string, error) {
 	now := time.Now()
-	summaries, err := p.Client.Search(ctx, query, nil, now.Add(-probeSearchWindow), now, limit)
+	summaries, err := p.Client.Search(ctx, query, p.Tags, now.Add(-probeSearchWindow), now, limit)
 	if err != nil {
 		return nil, err
 	}

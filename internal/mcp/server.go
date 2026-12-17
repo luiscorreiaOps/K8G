@@ -274,11 +274,13 @@ func callTool(ctx context.Context, o Options, name string, arguments json.RawMes
 			if o.JaegerClient != nil {
 				// Jaeger's search API has no free-text query language --
 				// "service" is its one mandatory dimension, so the
-				// resource's own name is used as a best-effort heuristic
-				// (same limitation as the Elasticsearch probe's query
-				// above): it only matches when the workload's OTel
-				// service.name equals its Kubernetes resource name.
-				probes = append(probes, planner.NamedProbe{Name: "traces-jaeger", Probe: jaeger.Probe{Client: o.JaegerClient}, Query: targetRef.Name, Limit: o.JaegerLimit})
+				// resource's own name is still used as that mandatory
+				// term -- but Probe.Tags adds a real attribute filter on
+				// top (the same resource.k8s.pod.name attribute the Tempo
+				// query above matches), so a result must also actually
+				// carry this resource's identity as a span tag rather
+				// than relying on the service.name coincidence alone.
+				probes = append(probes, planner.NamedProbe{Name: "traces-jaeger", Probe: jaeger.Probe{Client: o.JaegerClient, Tags: map[string]string{"k8s.pod.name": targetRef.Name}}, Query: targetRef.Name, Limit: o.JaegerLimit})
 			}
 			investigation, err = planner.RunAdaptiveWithProbes(ctx, b, r, o.Advisor, request.MaxSteps, probes, nil)
 		case request.Adaptive:

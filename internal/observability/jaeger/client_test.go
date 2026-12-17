@@ -266,3 +266,24 @@ func TestProbeRendersEachTraceSummaryAsOnePlainLine(t *testing.T) {
 		t.Fatalf("expected one rendered line carrying the service name, got %+v", lines)
 	}
 }
+
+func TestProbeForwardsTagsAsARealAttributeFilter(t *testing.T) {
+	var gotTags string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotTags = r.URL.Query().Get("tags")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(realSearchResponse))
+	}))
+	defer srv.Close()
+	c, err := New(srv.URL, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe := Probe{Client: c, Tags: map[string]string{"k8s.pod.name": "payment-service-7d9f8c6b5-xk2pl"}}
+	if _, err := probe.Query(context.Background(), "payment-service", 10); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(gotTags, "k8s.pod.name") || !strings.Contains(gotTags, "payment-service-7d9f8c6b5-xk2pl") {
+		t.Fatalf("expected Probe.Tags forwarded as the real attribute filter, got %q", gotTags)
+	}
+}

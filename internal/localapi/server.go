@@ -406,12 +406,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				probes = append(probes, planner.NamedProbe{Name: "logs-elasticsearch", Probe: elasticsearch.Probe{Client: h.options.ElasticsearchClient}, Query: targetRef.Name, Limit: h.options.ElasticsearchLimit})
 			}
 			if h.options.JaegerClient != nil {
-				// Best-effort heuristic: Jaeger's search API mandates a
-				// service name, with no free-text equivalent of the
-				// other probes' queries, so the resource's own name is
-				// used (matches only when the workload's OTel
-				// service.name equals its Kubernetes resource name).
-				probes = append(probes, planner.NamedProbe{Name: "traces-jaeger", Probe: jaeger.Probe{Client: h.options.JaegerClient}, Query: targetRef.Name, Limit: h.options.JaegerLimit})
+				// Jaeger's search API mandates a service name, with no
+				// free-text equivalent of the other probes' queries, so
+				// the resource's own name is still used as that
+				// mandatory term -- but Probe.Tags adds a real attribute
+				// filter on top (the same resource.k8s.pod.name attribute
+				// the Tempo query above matches), so a result must also
+				// actually carry this resource's identity as a span tag
+				// rather than relying on the service.name coincidence
+				// alone.
+				probes = append(probes, planner.NamedProbe{Name: "traces-jaeger", Probe: jaeger.Probe{Client: h.options.JaegerClient, Tags: map[string]string{"k8s.pod.name": targetRef.Name}}, Query: targetRef.Name, Limit: h.options.JaegerLimit})
 			}
 			investigation, err = planner.RunAdaptiveWithProbes(ctx, b, report, h.options.Advisor, maxSteps, probes, nil)
 		case adaptive:
