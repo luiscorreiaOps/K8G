@@ -25,17 +25,29 @@ func Evaluate(b domain.Bundle, r domain.Report, steps []domain.InvestigationStep
 	}
 	events := map[string][]domain.Evidence{}
 	unscheduled := map[string]bool{}
+	podPVCNames := map[string][]string{}
+	pvcFacts := map[string]pvcFact{}
 	for _, e := range b.Evidence {
-		if allowed[e.ID] && e.Observation.Ref.Kind == "Pod" {
-			for _, condition := range e.Observation.Conditions {
+		if !allowed[e.ID] {
+			continue
+		}
+		o := e.Observation
+		if o.Ref.Kind == "Pod" {
+			for _, condition := range o.Conditions {
 				if condition.Type == "PodScheduled" && condition.Status == "False" {
-					unscheduled[e.Observation.Ref.Key()] = true
+					unscheduled[o.Ref.Key()] = true
 				}
 			}
+			if len(o.PVCNames) > 0 {
+				podPVCNames[o.Ref.Key()] = o.PVCNames
+			}
 		}
-		if allowed[e.ID] && e.Observation.Ref.Kind == "Event" && e.Observation.Regarding != nil {
-			key := e.Observation.Regarding.Key()
+		if o.Ref.Kind == "Event" && o.Regarding != nil {
+			key := o.Regarding.Key()
 			events[key] = append(events[key], e)
+		}
+		if o.Ref.Kind == "PersistentVolumeClaim" && o.Phase != "" {
+			pvcFacts[o.Ref.Namespace+"\x00"+o.Ref.Name] = pvcFact{ID: e.ID, Phase: o.Phase}
 		}
 	}
 	candidates := map[string][]string{
@@ -76,15 +88,65 @@ func Evaluate(b domain.Bundle, r domain.Report, steps []domain.InvestigationStep
 			}
 			sort.Strings(h.EvidenceRefs)
 			sort.Strings(h.ExcludedEvidenceRefs)
-			if len(h.EvidenceRefs) > 0 {
+			if category == "unbound-pvc" && f.Resource.Kind == "Pod" {
+				h.ContradictingEvidenceRefs, h.ConfirmingEvidenceRefs = pvcBoundnessEvidence(f.Resource, podPVCNames[f.Resource.Key()], pvcFacts)
+			}
+			switch {
+			case len(h.ContradictingEvidenceRefs) > 0:
+				h.State = "contradicted"
+			case len(h.ConfirmingEvidenceRefs) > 0:
+				h.State = "independently-confirmed"
+			case len(h.EvidenceRefs) > 0:
 				h.State = "supporting-event-observed"
-			} else if len(h.ExcludedEvidenceRefs) > 0 {
+			case len(h.ExcludedEvidenceRefs) > 0:
 				h.State = "event-time-unusable"
 			}
 			result = append(result, h)
 		}
 	}
 	return result, false
+}
+
+// pvcFact is one PersistentVolumeClaim's own observed Phase, as evaluated
+// independently of any scheduler Event -- see pvcBoundnessEvidence.
+type pvcFact struct {
+	ID    string
+	Phase string
+}
+
+// pvcBoundnessEvidence classifies, for an "unbound-pvc" Hypothesis whose
+// own Resource is the Pod itself (see Evaluate's category=="unbound-pvc"
+// caller), each of that Pod's own PVCNames (matched to a
+// PersistentVolumeClaim's OWN Evidence by namespace+name, the identical
+// match internal/graph.Build already uses to draw the Pod -> PVC "mounts"
+// edge) against that PVC's independently-observed Phase:
+//   - "Bound" is a positive fact this specific PVC is not, in fact,
+//     blocking this Pod -- contradicting evidence, never inferred from
+//     silence (a PVC this project never collected is simply absent from
+//     pvcFacts and contributes neither list).
+//   - "Pending" independently agrees with an "unbound-pvc" scheduler
+//     Event from a second, different evidence source (the PVC object's
+//     own state, not the Event that triggered this category at all) --
+//     confirming evidence.
+//   - Any other Phase (e.g. "Lost") or none observed at all is neither:
+//     this project never guesses what an unfamiliar or absent phase
+//     would mean for this hypothesis.
+func pvcBoundnessEvidence(resource domain.ResourceRef, pvcNames []string, pvcFacts map[string]pvcFact) (contradicting, confirming []string) {
+	for _, name := range pvcNames {
+		fact, ok := pvcFacts[resource.Namespace+"\x00"+name]
+		if !ok {
+			continue
+		}
+		switch fact.Phase {
+		case "Bound":
+			contradicting = append(contradicting, fact.ID)
+		case "Pending":
+			confirming = append(confirming, fact.ID)
+		}
+	}
+	sort.Strings(contradicting)
+	sort.Strings(confirming)
+	return contradicting, confirming
 }
 
 // confidence is a bounded, deterministic function of how much fresh
@@ -107,7 +169,26 @@ func Evaluate(b domain.Bundle, r domain.Report, steps []domain.InvestigationStep
 // the rest of this function.
 const correlatedTraceIDBoost = 0.2
 
+// independentConfirmationBoost is the bounded, additive bump a non-empty
+// ConfirmingEvidenceRefs (see pvcBoundnessEvidence) gives confidence --
+// smaller than correlatedTraceIDBoost: an in-cluster object's own state
+// agreeing with a scheduler Event is real, independent corroboration, but
+// it is a single additional source, same as CorrelatedTraceIDs's own two-
+// probe bar, not stronger evidence than that.
+const independentConfirmationBoost = 0.15
+
 func confidence(h domain.Hypothesis) float64 {
+	// ContradictingEvidenceRefs is a positive, independently-collected fact
+	// refuting this category, never mere absence of support -- this is the
+	// one case where confidence is deliberately pushed to zero rather than
+	// held at this function's own non-zero "insufficient-evidence" floor,
+	// and it overrides every other signal below unconditionally: a
+	// contradicted hypothesis must never rank as a probable cause no
+	// matter how much (necessarily stale, since the contradiction is a
+	// CURRENT fact) supporting evidence it also carries.
+	if len(h.ContradictingEvidenceRefs) > 0 {
+		return 0
+	}
 	var c float64
 	switch {
 	case len(h.EvidenceRefs) > 0:
@@ -116,6 +197,9 @@ func confidence(h domain.Hypothesis) float64 {
 		c = 0.25
 	default:
 		c = 0.1
+	}
+	if len(h.ConfirmingEvidenceRefs) > 0 {
+		c += independentConfirmationBoost
 	}
 	if len(h.CorrelatedTraceIDs) > 0 {
 		c += correlatedTraceIDBoost

@@ -670,6 +670,16 @@ type HypothesisEdge struct {
 	From     string `json:"from"`
 	To       string `json:"to"`
 	Relation string `json:"relation"`
+	// EvidenceRefs (omitempty) discloses WHICH Evidence IDs ground this
+	// edge -- set by internal/evaluator.BuildGraph only for a
+	// "shares-evidence" Relation, where it is exactly the Evidence IDs
+	// present in both hypotheses' own EvidenceRefs. A "same-resource" edge
+	// leaves this empty: that relation is already fully explained by both
+	// hypotheses' own Resource field, not by any one piece of evidence.
+	// Provenance for the edge itself, distinct from (and never a
+	// substitute for) each endpoint hypothesis's own EvidenceRefs/
+	// ContradictingEvidenceRefs/ConfirmingEvidenceRefs.
+	EvidenceRefs []string `json:"evidenceRefs,omitempty"`
 }
 
 // BlastRadius is Related's own descendant set (internal/graph.Related),
@@ -766,13 +776,49 @@ type ExternalProbeResult struct {
 }
 
 type Hypothesis struct {
-	ID                   string      `json:"id"`
-	Resource             ResourceRef `json:"resource"`
-	Category             string      `json:"category"`
-	State                string      `json:"state"`
-	EvidenceRefs         []string    `json:"evidenceRefs"`
-	ExcludedEvidenceRefs []string    `json:"excludedEvidenceRefs"`
-	Explanation          string      `json:"explanation"`
+	ID       string      `json:"id"`
+	Resource ResourceRef `json:"resource"`
+	Category string      `json:"category"`
+	// State is exactly one of, in the priority internal/evaluator.Evaluate
+	// assigns them (a hypothesis meeting more than one at once always takes
+	// the higher one in this list):
+	//   - "contradicted": ContradictingEvidenceRefs is non-empty -- a
+	//     different, independently-collected observation is a positive fact
+	//     incompatible with this category, not merely an absence of support.
+	//   - "independently-confirmed": ConfirmingEvidenceRefs is non-empty --
+	//     a second, independently-collected observation (not the triggering
+	//     Event itself) agrees with this category.
+	//   - "supporting-event-observed": EvidenceRefs (fresh, matching Events)
+	//     is non-empty.
+	//   - "event-time-unusable": only ExcludedEvidenceRefs (stale or
+	//     unparseable Event timing) was found.
+	//   - "insufficient-evidence": none of the above -- per this package's
+	//     own rule, this is never treated as refutation.
+	State                string   `json:"state"`
+	EvidenceRefs         []string `json:"evidenceRefs"`
+	ExcludedEvidenceRefs []string `json:"excludedEvidenceRefs"`
+	// ContradictingEvidenceRefs (omitempty) are Evidence IDs that are a
+	// positive, independently-collected fact refuting this hypothesis's own
+	// Category for this Resource -- e.g. the PersistentVolumeClaim a
+	// "unbound-pvc" hypothesis names is itself independently observed at
+	// Phase "Bound". Never inferred from the absence of evidence (that
+	// would contradict this package's own "absence never refutes a
+	// hypothesis" rule); set by internal/evaluator.Evaluate, which also
+	// forces Confidence to 0 for any hypothesis carrying one (see
+	// internal/evaluator's own confidence function) -- a contradicted
+	// hypothesis can never rank as, or be mistaken for, a probable cause.
+	ContradictingEvidenceRefs []string `json:"contradictingEvidenceRefs,omitempty"`
+	// ConfirmingEvidenceRefs (omitempty) are Evidence IDs from a SECOND,
+	// independent source (never the same Event evidence already counted in
+	// EvidenceRefs) that corroborates this hypothesis's own Category --
+	// e.g. the same PersistentVolumeClaim independently observed at Phase
+	// "Pending", agreeing with a fresh "unbound-pvc" scheduler Event rather
+	// than merely restating it. Set by internal/evaluator.Evaluate, and
+	// raises Confidence by a small, bounded amount (see
+	// independentConfirmationBoost), distinct from, and weaker than, the
+	// guarantee EvidenceRefs alone already provides.
+	ConfirmingEvidenceRefs []string `json:"confirmingEvidenceRefs,omitempty"`
+	Explanation            string   `json:"explanation"`
 	// Confidence (0..1, omitted when zero/unset) is set by
 	// internal/evaluator.Rank, never by Evaluate itself: a bounded,
 	// deterministic function of how much fresh supporting evidence a

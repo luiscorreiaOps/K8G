@@ -1,6 +1,7 @@
 package evaluator
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
@@ -65,10 +66,27 @@ func TestBuildGraphDeterministic(t *testing.T) {
 		t.Fatal("BuildGraph must be deterministic across repeated calls on the same input")
 	}
 	for i := range e1 {
-		if e1[i] != e2[i] {
+		if !reflect.DeepEqual(e1[i], e2[i]) {
 			t.Fatalf("edge order/content differs between identical calls: %+v vs %+v", e1[i], e2[i])
 		}
 	}
+}
+
+func TestBuildGraphSharesEvidenceEdgeCarriesTheSharedEvidenceAsProvenance(t *testing.T) {
+	refA := domain.ResourceRef{Cluster: "c", Kind: "Pod", Name: "a", UID: "ua"}
+	refB := domain.ResourceRef{Cluster: "c", Kind: "Pod", Name: "b", UID: "ub"}
+	h1 := domain.Hypothesis{ID: "h1", Resource: refA, EvidenceRefs: []string{"ev1", "ev2"}}
+	h2 := domain.Hypothesis{ID: "h2", Resource: refB, EvidenceRefs: []string{"ev2", "ev3"}}
+	edges := BuildGraph([]domain.Hypothesis{h1, h2})
+	for _, e := range edges {
+		if e.Relation == "shares-evidence" {
+			if !reflect.DeepEqual(e.EvidenceRefs, []string{"ev2"}) {
+				t.Fatalf("expected shares-evidence edge provenance [ev2], got %+v", e.EvidenceRefs)
+			}
+			return
+		}
+	}
+	t.Fatal("expected a shares-evidence edge")
 }
 
 func TestBuildGraphEmptyInput(t *testing.T) {

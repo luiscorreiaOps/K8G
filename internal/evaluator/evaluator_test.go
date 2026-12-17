@@ -116,6 +116,129 @@ func TestPendingSchedulingRequiresInspectedFailedScheduling(t *testing.T) {
 	}
 }
 
+func TestUnboundPVCHypothesisContradictedByIndependentlyObservedBoundPVC(t *testing.T) {
+	b, r, steps := fixture()
+	r.Findings[0].Analyzer = "pod.pending"
+	podRef := r.Findings[0].Resource
+	status := domain.Evidence{ID: "status", Observation: domain.Observation{Ref: podRef, Conditions: []domain.Condition{{Type: "PodScheduled", Status: "False"}}, PVCNames: []string{"data"}}}
+	pvc := domain.Evidence{ID: "pvc", Observation: domain.Observation{Ref: domain.ResourceRef{Cluster: "c", APIVersion: "v1", Kind: "PersistentVolumeClaim", Namespace: podRef.Namespace, Name: "data"}, Phase: "Bound"}}
+	b.Evidence = append(b.Evidence, status, pvc)
+	steps[0].EvidenceRefs = append(steps[0].EvidenceRefs, "status", "pvc")
+	got, _ := Evaluate(b, r, steps)
+	var found bool
+	for _, h := range got {
+		if h.Category != "unbound-pvc" {
+			continue
+		}
+		found = true
+		if h.State != "contradicted" {
+			t.Fatalf("expected a Bound PVC to contradict the unbound-pvc hypothesis, got %+v", h)
+		}
+		if len(h.ContradictingEvidenceRefs) != 1 || h.ContradictingEvidenceRefs[0] != "pvc" {
+			t.Fatalf("expected ContradictingEvidenceRefs=[pvc], got %+v", h.ContradictingEvidenceRefs)
+		}
+		if len(h.ConfirmingEvidenceRefs) != 0 {
+			t.Fatalf("expected no confirming evidence for a Bound PVC, got %+v", h.ConfirmingEvidenceRefs)
+		}
+	}
+	if !found {
+		t.Fatal("expected an unbound-pvc candidate for pod.pending")
+	}
+	ranked := Rank(got)
+	for _, h := range ranked {
+		if h.Category == "unbound-pvc" {
+			if h.Confidence != 0 {
+				t.Fatalf("expected a contradicted hypothesis to be ranked at exactly 0 confidence, got %v", h.Confidence)
+			}
+			if h.Role != RoleCorrelation {
+				t.Fatalf("expected a contradicted hypothesis to never be classified as a probable cause, got %v", h.Role)
+			}
+		}
+	}
+}
+
+func TestUnboundPVCHypothesisIndependentlyConfirmedByObservedPendingPVC(t *testing.T) {
+	b, r, steps := fixture()
+	r.Findings[0].Analyzer = "pod.pending"
+	b.Evidence[0].Observation.EventCategory = "unbound-pvc"
+	podRef := r.Findings[0].Resource
+	status := domain.Evidence{ID: "status", Observation: domain.Observation{Ref: podRef, Conditions: []domain.Condition{{Type: "PodScheduled", Status: "False"}}, PVCNames: []string{"data"}}}
+	pvc := domain.Evidence{ID: "pvc", Observation: domain.Observation{Ref: domain.ResourceRef{Cluster: "c", APIVersion: "v1", Kind: "PersistentVolumeClaim", Namespace: podRef.Namespace, Name: "data"}, Phase: "Pending"}}
+	b.Evidence = append(b.Evidence, status, pvc)
+	steps[0].EvidenceRefs = append(steps[0].EvidenceRefs, "status", "pvc")
+	got, _ := Evaluate(b, r, steps)
+	var found bool
+	for _, h := range got {
+		if h.Category != "unbound-pvc" {
+			continue
+		}
+		found = true
+		if h.State != "independently-confirmed" {
+			t.Fatalf("expected a Pending PVC to independently confirm the unbound-pvc hypothesis, got %+v", h)
+		}
+		if len(h.ConfirmingEvidenceRefs) != 1 || h.ConfirmingEvidenceRefs[0] != "pvc" {
+			t.Fatalf("expected ConfirmingEvidenceRefs=[pvc], got %+v", h.ConfirmingEvidenceRefs)
+		}
+		if len(h.ContradictingEvidenceRefs) != 0 {
+			t.Fatalf("expected no contradicting evidence for a Pending PVC, got %+v", h.ContradictingEvidenceRefs)
+		}
+		if len(h.EvidenceRefs) != 1 || h.EvidenceRefs[0] != "event" {
+			t.Fatalf("expected the fresh unbound-pvc Event to still count as its own EvidenceRefs, got %+v", h.EvidenceRefs)
+		}
+	}
+	if !found {
+		t.Fatal("expected an unbound-pvc candidate for pod.pending")
+	}
+}
+
+func TestUnboundPVCHypothesisUnaffectedByUnrecognizedOrAbsentPVCPhase(t *testing.T) {
+	for _, name := range []string{"unrecognized-phase", "pvc-never-observed"} {
+		t.Run(name, func(t *testing.T) {
+			b, r, steps := fixture()
+			r.Findings[0].Analyzer = "pod.pending"
+			podRef := r.Findings[0].Resource
+			status := domain.Evidence{ID: "status", Observation: domain.Observation{Ref: podRef, Conditions: []domain.Condition{{Type: "PodScheduled", Status: "False"}}, PVCNames: []string{"data"}}}
+			b.Evidence = append(b.Evidence, status)
+			steps[0].EvidenceRefs = append(steps[0].EvidenceRefs, "status")
+			if name == "unrecognized-phase" {
+				pvc := domain.Evidence{ID: "pvc", Observation: domain.Observation{Ref: domain.ResourceRef{Cluster: "c", APIVersion: "v1", Kind: "PersistentVolumeClaim", Namespace: podRef.Namespace, Name: "data"}, Phase: "Lost"}}
+				b.Evidence = append(b.Evidence, pvc)
+				steps[0].EvidenceRefs = append(steps[0].EvidenceRefs, "pvc")
+			}
+			got, _ := Evaluate(b, r, steps)
+			for _, h := range got {
+				if h.Category != "unbound-pvc" {
+					continue
+				}
+				if len(h.ContradictingEvidenceRefs) != 0 || len(h.ConfirmingEvidenceRefs) != 0 {
+					t.Fatalf("expected neither contradicting nor confirming evidence, got %+v", h)
+				}
+				if h.State == "contradicted" || h.State == "independently-confirmed" {
+					t.Fatalf("unexpected State for an unrecognized/absent PVC phase: %+v", h)
+				}
+			}
+		})
+	}
+}
+
+func TestUnboundPVCContradictionRespectsEvidenceGating(t *testing.T) {
+	b, r, steps := fixture()
+	r.Findings[0].Analyzer = "pod.pending"
+	podRef := r.Findings[0].Resource
+	status := domain.Evidence{ID: "status", Observation: domain.Observation{Ref: podRef, Conditions: []domain.Condition{{Type: "PodScheduled", Status: "False"}}, PVCNames: []string{"data"}}}
+	pvc := domain.Evidence{ID: "pvc", Observation: domain.Observation{Ref: domain.ResourceRef{Cluster: "c", APIVersion: "v1", Kind: "PersistentVolumeClaim", Namespace: podRef.Namespace, Name: "data"}, Phase: "Bound"}}
+	b.Evidence = append(b.Evidence, status, pvc)
+	// "status" is allowed (required for the pod.pending gate itself) but
+	// "pvc" is never visited by any step -- its Bound fact must not count.
+	steps[0].EvidenceRefs = append(steps[0].EvidenceRefs, "status")
+	got, _ := Evaluate(b, r, steps)
+	for _, h := range got {
+		if h.Category == "unbound-pvc" && (len(h.ContradictingEvidenceRefs) != 0 || h.State == "contradicted") {
+			t.Fatalf("an uninspected PVC must never contradict a hypothesis, got %+v", h)
+		}
+	}
+}
+
 func TestWorkloadUnavailableAndCrashLoopHypotheses(t *testing.T) {
 	b, r, steps := fixture()
 	r.Findings[0].Analyzer = "workload.unavailable"
@@ -231,6 +354,25 @@ func TestAttachExternalProbesIsANoOpWithoutProbes(t *testing.T) {
 	got := AttachExternalProbes(hyps, nil)
 	if len(got) != 1 || len(got[0].ExternalProbeRefs) != 0 {
 		t.Fatalf("expected an unchanged slice with no probes, got %+v", got)
+	}
+}
+
+func TestConfidenceAppliesIndependentConfirmationBoostAndZerosOutContradicted(t *testing.T) {
+	base := Rank([]domain.Hypothesis{{ID: "base", EvidenceRefs: []string{"e1"}}})[0].Confidence
+	confirmed := Rank([]domain.Hypothesis{{ID: "confirmed", EvidenceRefs: []string{"e1"}, ConfirmingEvidenceRefs: []string{"pvc"}}})[0]
+	if confirmed.Confidence <= base {
+		t.Fatalf("expected independent confirmation to raise confidence above %v, got %v", base, confirmed.Confidence)
+	}
+	full := Rank([]domain.Hypothesis{{ID: "full", EvidenceRefs: []string{"e1", "e2", "e3", "e4"}, ConfirmingEvidenceRefs: []string{"pvc"}}})[0]
+	if full.Confidence != 1 {
+		t.Fatalf("expected an already-saturated hypothesis plus the boost to stay capped at exactly 1, got %v", full.Confidence)
+	}
+	contradicted := Rank([]domain.Hypothesis{{ID: "contradicted", EvidenceRefs: []string{"e1", "e2", "e3", "e4"}, ConfirmingEvidenceRefs: []string{"pvc"}, ContradictingEvidenceRefs: []string{"pvc2"}}})[0]
+	if contradicted.Confidence != 0 {
+		t.Fatalf("expected ContradictingEvidenceRefs to override every other signal, got %v", contradicted.Confidence)
+	}
+	if contradicted.Role != RoleCorrelation {
+		t.Fatalf("expected a contradicted hypothesis to never be classified as a probable cause, got %v", contradicted.Role)
 	}
 }
 

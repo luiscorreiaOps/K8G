@@ -1,6 +1,10 @@
 package evaluator
 
-import "github.com/luiscorreiaOps/K8G/internal/domain"
+import (
+	"sort"
+
+	"github.com/luiscorreiaOps/K8G/internal/domain"
+)
 
 // BuildGraph derives domain.HypothesisEdges from hyps alone (no new
 // evidence is read, no new hypotheses are created) -- see
@@ -16,23 +20,29 @@ func BuildGraph(hyps []domain.Hypothesis) []domain.HypothesisEdge {
 			if a.Resource.Key() == b.Resource.Key() {
 				edges = append(edges, domain.HypothesisEdge{From: a.ID, To: b.ID, Relation: "same-resource"})
 			}
-			if sharesEvidence(a, b) {
-				edges = append(edges, domain.HypothesisEdge{From: a.ID, To: b.ID, Relation: "shares-evidence"})
+			if shared := sharedEvidence(a, b); len(shared) > 0 {
+				edges = append(edges, domain.HypothesisEdge{From: a.ID, To: b.ID, Relation: "shares-evidence", EvidenceRefs: shared})
 			}
 		}
 	}
 	return edges
 }
 
-func sharesEvidence(a, b domain.Hypothesis) bool {
+// sharedEvidence returns the Evidence IDs present in both a and b's own
+// EvidenceRefs, sorted -- nil when there is no overlap, which BuildGraph
+// takes as "no shares-evidence edge" (replacing the old boolean
+// sharesEvidence check without changing which pairs get an edge).
+func sharedEvidence(a, b domain.Hypothesis) []string {
 	seen := make(map[string]bool, len(a.EvidenceRefs))
 	for _, ref := range a.EvidenceRefs {
 		seen[ref] = true
 	}
+	var shared []string
 	for _, ref := range b.EvidenceRefs {
 		if seen[ref] {
-			return true
+			shared = append(shared, ref)
 		}
 	}
-	return false
+	sort.Strings(shared)
+	return shared
 }
