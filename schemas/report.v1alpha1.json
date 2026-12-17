@@ -644,7 +644,11 @@
             "owns",
             "selects",
             "routes_to",
-            "schedules_on"
+            "schedules_on",
+            "scales",
+            "mounts",
+            "attaches_to",
+            "binds"
           ]
         },
         "evidenceRefs": {
