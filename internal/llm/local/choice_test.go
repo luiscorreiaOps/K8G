@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/guardianwebhook"
+	"github.com/luiscorreiaOps/K8G/internal/telemetry"
 )
 
 func TestParse(t *testing.T) {
@@ -70,6 +71,51 @@ func TestLoopbackAndResponses(t *testing.T) {
 			}
 		}
 		server.Close()
+	}
+}
+
+func TestChooseReportsGenAIUsageWhenBackendDisclosesIt(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"model":"qwen3-0.6b","choices":[{"message":{"content":"A"}}],"usage":{"prompt_tokens":42,"completion_tokens":1}}`)
+	}))
+	defer server.Close()
+	usage := &telemetry.GenAIUsage{}
+	ctx := telemetry.WithGenAIUsage(context.Background(), usage)
+	choice, err := (Advisor{Endpoint: server.URL, Model: "requested-model", Timeout: time.Second}).Choose(ctx, "test", []string{"A", "B"})
+	if choice != "A" || err != nil {
+		t.Fatal(choice, err)
+	}
+	if !usage.Reported {
+		t.Fatal("expected usage to be reported when the backend's own response included it")
+	}
+	if usage.RequestModel != "requested-model" || usage.ResponseModel != "qwen3-0.6b" {
+		t.Fatalf("expected request/response model to be recorded, got %+v", usage)
+	}
+	if usage.InputTokens != 42 || usage.OutputTokens != 1 {
+		t.Fatalf("expected token counts from the backend's usage object, got %+v", usage)
+	}
+}
+
+func TestChooseLeavesGenAIUsageUnreportedWithoutAUsageObjectOrSink(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"model":"qwen3-0.6b","choices":[{"message":{"content":"A"}}]}`)
+	}))
+	defer server.Close()
+	// No sink attached at all: Choose must never panic or behave
+	// differently just because nothing is listening.
+	if choice, err := (Advisor{Endpoint: server.URL, Model: "m", Timeout: time.Second}).Choose(context.Background(), "test", []string{"A", "B"}); choice != "A" || err != nil {
+		t.Fatal(choice, err)
+	}
+	usage := &telemetry.GenAIUsage{}
+	ctx := telemetry.WithGenAIUsage(context.Background(), usage)
+	if choice, err := (Advisor{Endpoint: server.URL, Model: "m", Timeout: time.Second}).Choose(ctx, "test", []string{"A", "B"}); choice != "A" || err != nil {
+		t.Fatal(choice, err)
+	}
+	// The backend never reported a usage object: Reported must still be
+	// true (a real call did happen and we know the response model), but
+	// token counts must never be guessed at anything but zero.
+	if !usage.Reported || usage.InputTokens != 0 || usage.OutputTokens != 0 {
+		t.Fatalf("expected no guessed token counts absent a usage object, got %+v", usage)
 	}
 }
 

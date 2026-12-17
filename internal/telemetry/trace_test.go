@@ -27,6 +27,42 @@ func TestMeterIsSafeWithoutInit(t *testing.T) {
 	histogram.Record(context.Background(), 7)
 }
 
+func TestGenAIUsageAttributesNilWhenUnreported(t *testing.T) {
+	if attrs := (GenAIUsage{RequestModel: "m", InputTokens: 5}).Attributes(); attrs != nil {
+		t.Fatalf("expected nil attributes for an unreported usage, got %+v", attrs)
+	}
+}
+
+func TestGenAIUsageAttributesWhenReported(t *testing.T) {
+	u := GenAIUsage{RequestModel: "requested", ResponseModel: "actual", InputTokens: 10, OutputTokens: 2, Reported: true}
+	attrs := u.Attributes()
+	want := map[string]bool{"gen_ai.request.model": false, "gen_ai.response.model": false, "gen_ai.usage.input_tokens": false, "gen_ai.usage.output_tokens": false}
+	for _, a := range attrs {
+		key := string(a.Key)
+		if _, ok := want[key]; !ok {
+			t.Fatalf("unexpected attribute key %q", key)
+		}
+		want[key] = true
+	}
+	for key, seen := range want {
+		if !seen {
+			t.Fatalf("expected attribute %q to be present, got %+v", key, attrs)
+		}
+	}
+}
+
+func TestGenAIUsageSinkRoundTrips(t *testing.T) {
+	if _, ok := GenAIUsageSink(context.Background()); ok {
+		t.Fatal("expected no sink on a plain context")
+	}
+	sink := &GenAIUsage{}
+	ctx := WithGenAIUsage(context.Background(), sink)
+	got, ok := GenAIUsageSink(ctx)
+	if !ok || got != sink {
+		t.Fatal("expected the exact sink attached to be returned")
+	}
+}
+
 func TestInitRejectsInvalidEndpoint(t *testing.T) {
 	for _, bad := range []string{"", "not-a-url", "ftp://127.0.0.1:4318", "http://", "http://user:pass@127.0.0.1:4318"} {
 		if _, err := Init(context.Background(), bad, "test"); err == nil {

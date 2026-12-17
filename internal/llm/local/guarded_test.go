@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/luiscorreiaOps/K8G/internal/telemetry"
 )
 
 type counting struct {
@@ -45,6 +47,25 @@ func TestGuardedCachesIdenticalPromptsWithinTTL(t *testing.T) {
 	}
 	if atomic.LoadInt32(&inner.calls) != 2 {
 		t.Fatalf("expected a different prompt to miss the cache, got %d calls", inner.calls)
+	}
+}
+
+func TestGuardedCacheHitNeverTouchesAGenAIUsageSink(t *testing.T) {
+	inner := &counting{value: "A"}
+	g := NewGuarded(inner, "test-model", time.Minute, 0, 0, 0)
+	if _, err := g.Choose(context.Background(), "same prompt", []string{"A", "B"}); err != nil {
+		t.Fatal(err)
+	}
+	usage := &telemetry.GenAIUsage{}
+	ctx := telemetry.WithGenAIUsage(context.Background(), usage)
+	if choice, err := g.Choose(ctx, "same prompt", []string{"A", "B"}); err != nil || choice != "A" {
+		t.Fatal(choice, err)
+	}
+	if atomic.LoadInt32(&inner.calls) != 1 {
+		t.Fatalf("expected the second call to be a cache hit (no underlying call), got %d calls", inner.calls)
+	}
+	if usage.Reported {
+		t.Fatal("expected a cache hit to never report usage -- no real call happened to report")
 	}
 }
 

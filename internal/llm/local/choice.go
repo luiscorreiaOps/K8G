@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/servetls"
+	"github.com/luiscorreiaOps/K8G/internal/telemetry"
 )
 
 type Advisor struct {
@@ -204,14 +205,31 @@ func (a Advisor) Choose(ctx context.Context, prompt string, labels []string) (st
 		return "", errors.New("model response exceeded budget or failed")
 	}
 	var result struct {
+		Model   string `json:"model"`
 		Choices []struct {
 			Message struct {
 				Content string `json:"content"`
 			} `json:"message"`
 		} `json:"choices"`
+		Usage *struct {
+			PromptTokens     int `json:"prompt_tokens"`
+			CompletionTokens int `json:"completion_tokens"`
+		} `json:"usage"`
 	}
 	if err = json.Unmarshal(body, &result); err != nil || len(result.Choices) != 1 {
 		return "", errors.New("invalid model response envelope")
+	}
+	// Recorded as soon as the envelope itself parses, before Parse judges
+	// the chosen label -- the backend already spent real tokens serving
+	// this response regardless of whether its answer turns out usable.
+	if sink, ok := telemetry.GenAIUsageSink(ctx); ok {
+		sink.RequestModel = a.Model
+		sink.ResponseModel = result.Model
+		if result.Usage != nil {
+			sink.InputTokens = result.Usage.PromptTokens
+			sink.OutputTokens = result.Usage.CompletionTokens
+		}
+		sink.Reported = true
 	}
 	return Parse(result.Choices[0].Message.Content, labels)
 }

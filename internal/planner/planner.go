@@ -377,8 +377,10 @@ func run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor,
 			telemetry.Int("k8g.advisor.choice_count", len(labels)),
 			telemetry.Int("k8g.advisor.base_prompt_bytes", len(prompt)),
 		))
-		choice, err := advisor.Choose(advisorCtx, prompt, labels)
+		usage := &telemetry.GenAIUsage{}
+		choice, err := advisor.Choose(telemetry.WithGenAIUsage(advisorCtx, usage), prompt, labels)
 		advisorSpan.SetAttributes(telemetry.Bool("k8g.advisor.failed", err != nil))
+		advisorSpan.SetAttributes(usage.Attributes()...)
 		advisorSpan.End()
 		if err != nil {
 			result.FallbackReason = "local-model-unavailable-or-invalid-output"
