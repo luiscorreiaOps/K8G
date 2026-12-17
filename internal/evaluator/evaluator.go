@@ -27,6 +27,7 @@ func Evaluate(b domain.Bundle, r domain.Report, steps []domain.InvestigationStep
 	unscheduled := map[string]bool{}
 	podPVCNames := map[string][]string{}
 	pvcFacts := map[string]pvcFact{}
+	podProbeFacts := map[string]podProbeFact{}
 	for _, e := range b.Evidence {
 		if !allowed[e.ID] {
 			continue
@@ -40,6 +41,19 @@ func Evaluate(b domain.Bundle, r domain.Report, steps []domain.InvestigationStep
 			}
 			if len(o.PVCNames) > 0 {
 				podPVCNames[o.Ref.Key()] = o.PVCNames
+			}
+			anyReadyObserved, anyReadyFalse := false, false
+			for _, c := range o.Containers {
+				if c.Ready == "" {
+					continue
+				}
+				anyReadyObserved = true
+				if c.Ready == "False" {
+					anyReadyFalse = true
+				}
+			}
+			if anyReadyObserved {
+				podProbeFacts[o.Ref.Key()] = podProbeFact{ID: e.ID, AnyReadyFalse: anyReadyFalse}
 			}
 		}
 		if o.Ref.Kind == "Event" && o.Regarding != nil {
@@ -90,6 +104,9 @@ func Evaluate(b domain.Bundle, r domain.Report, steps []domain.InvestigationStep
 			sort.Strings(h.ExcludedEvidenceRefs)
 			if category == "unbound-pvc" && f.Resource.Kind == "Pod" {
 				h.ContradictingEvidenceRefs, h.ConfirmingEvidenceRefs = pvcBoundnessEvidence(f.Resource, podPVCNames[f.Resource.Key()], pvcFacts)
+			}
+			if category == "probe-failure" && f.Resource.Kind == "Pod" {
+				h.ContradictingEvidenceRefs, h.ConfirmingEvidenceRefs = probeFailureEvidence(f.Resource, podProbeFacts)
 			}
 			switch {
 			case len(h.ContradictingEvidenceRefs) > 0:
@@ -149,6 +166,40 @@ func pvcBoundnessEvidence(resource domain.ResourceRef, pvcNames []string, pvcFac
 	return contradicting, confirming
 }
 
+// podProbeFact is one Pod's own current container Ready status, as
+// evaluated independently of any Event -- see probeFailureEvidence. Only
+// recorded when at least one container actually reported a Ready value
+// (Evaluate's own anyReadyObserved check): a Pod whose containers never
+// disclosed Ready at all contributes no fact, never a guessed "healthy".
+type podProbeFact struct {
+	ID            string
+	AnyReadyFalse bool
+}
+
+// probeFailureEvidence classifies, for a "probe-failure" Hypothesis whose
+// own Resource is the Pod itself (see Evaluate's category=="probe-failure"
+// caller), that Pod's own current container Ready status -- reported by
+// the kubelet independently of the Event that triggered this category at
+// all -- against the hypothesis:
+//   - At least one container currently Ready: "False" independently
+//     confirms an active readiness-probe failure, from a second source
+//     (the Pod's own live container status) distinct from the Event.
+//   - Every container that reported a Ready value currently showing
+//     "True" is a positive fact the probe is not, right now, failing --
+//     contradicting evidence, never inferred from silence (a Pod whose
+//     containers never reported Ready at all simply has no entry in
+//     podProbeFacts and contributes neither list).
+func probeFailureEvidence(resource domain.ResourceRef, podProbeFacts map[string]podProbeFact) (contradicting, confirming []string) {
+	fact, ok := podProbeFacts[resource.Key()]
+	if !ok {
+		return nil, nil
+	}
+	if fact.AnyReadyFalse {
+		return nil, []string{fact.ID}
+	}
+	return []string{fact.ID}, nil
+}
+
 // confidence is a bounded, deterministic function of how much fresh
 // supporting evidence a hypothesis has: never a claim of proof, and never
 // pushed toward zero by the absence of evidence or by stale
@@ -170,11 +221,12 @@ func pvcBoundnessEvidence(resource domain.ResourceRef, pvcNames []string, pvcFac
 const correlatedTraceIDBoost = 0.2
 
 // independentConfirmationBoost is the bounded, additive bump a non-empty
-// ConfirmingEvidenceRefs (see pvcBoundnessEvidence) gives confidence --
-// smaller than correlatedTraceIDBoost: an in-cluster object's own state
-// agreeing with a scheduler Event is real, independent corroboration, but
-// it is a single additional source, same as CorrelatedTraceIDs's own two-
-// probe bar, not stronger evidence than that.
+// ConfirmingEvidenceRefs (see pvcBoundnessEvidence and
+// probeFailureEvidence) gives confidence -- smaller than
+// correlatedTraceIDBoost: an in-cluster object's own state agreeing with a
+// scheduler Event is real, independent corroboration, but it is a single
+// additional source, same as CorrelatedTraceIDs's own two-probe bar, not
+// stronger evidence than that.
 const independentConfirmationBoost = 0.15
 
 func confidence(h domain.Hypothesis) float64 {

@@ -272,6 +272,98 @@ func TestWorkloadUnavailableAndCrashLoopHypotheses(t *testing.T) {
 	}
 }
 
+func TestProbeFailureHypothesisContradictedByIndependentlyObservedReadyContainers(t *testing.T) {
+	b, r, steps := fixture()
+	r.Findings[0].Analyzer = "pod.crash-loop"
+	b.Evidence[0].Observation.EventCategory = "probe-failure"
+	podRef := r.Findings[0].Resource
+	status := domain.Evidence{ID: "status", Observation: domain.Observation{Ref: podRef, Containers: []domain.Container{{Name: "app", Ready: "True"}}}}
+	b.Evidence = append(b.Evidence, status)
+	steps[0].EvidenceRefs = append(steps[0].EvidenceRefs, "status")
+	got, _ := Evaluate(b, r, steps)
+	if len(got) != 1 || got[0].Category != "probe-failure" {
+		t.Fatalf("expected exactly 1 probe-failure candidate, got %+v", got)
+	}
+	h := got[0]
+	if h.State != "contradicted" {
+		t.Fatalf("expected a Ready=True container to contradict the probe-failure hypothesis, got %+v", h)
+	}
+	if len(h.ContradictingEvidenceRefs) != 1 || h.ContradictingEvidenceRefs[0] != "status" {
+		t.Fatalf("expected ContradictingEvidenceRefs=[status], got %+v", h.ContradictingEvidenceRefs)
+	}
+	if len(h.ConfirmingEvidenceRefs) != 0 {
+		t.Fatalf("expected no confirming evidence for all-Ready containers, got %+v", h.ConfirmingEvidenceRefs)
+	}
+	ranked := Rank(got)
+	if ranked[0].Confidence != 0 || ranked[0].Role != RoleCorrelation {
+		t.Fatalf("expected a contradicted hypothesis to be ranked at exactly 0 confidence and never a probable cause, got %+v", ranked[0])
+	}
+}
+
+func TestProbeFailureHypothesisIndependentlyConfirmedByObservedNotReadyContainer(t *testing.T) {
+	b, r, steps := fixture()
+	r.Findings[0].Analyzer = "pod.crash-loop"
+	b.Evidence[0].Observation.EventCategory = "probe-failure"
+	podRef := r.Findings[0].Resource
+	status := domain.Evidence{ID: "status", Observation: domain.Observation{Ref: podRef, Containers: []domain.Container{{Name: "sidecar", Ready: "True"}, {Name: "app", Ready: "False"}}}}
+	b.Evidence = append(b.Evidence, status)
+	steps[0].EvidenceRefs = append(steps[0].EvidenceRefs, "status")
+	got, _ := Evaluate(b, r, steps)
+	if len(got) != 1 || got[0].Category != "probe-failure" {
+		t.Fatalf("expected exactly 1 probe-failure candidate, got %+v", got)
+	}
+	h := got[0]
+	if h.State != "independently-confirmed" {
+		t.Fatalf("expected a Ready=False container to independently confirm the probe-failure hypothesis, got %+v", h)
+	}
+	if len(h.ConfirmingEvidenceRefs) != 1 || h.ConfirmingEvidenceRefs[0] != "status" {
+		t.Fatalf("expected ConfirmingEvidenceRefs=[status], got %+v", h.ConfirmingEvidenceRefs)
+	}
+	if len(h.ContradictingEvidenceRefs) != 0 {
+		t.Fatalf("expected no contradicting evidence when any container is Ready=False, got %+v", h.ContradictingEvidenceRefs)
+	}
+	if len(h.EvidenceRefs) != 1 || h.EvidenceRefs[0] != "event" {
+		t.Fatalf("expected the fresh probe-failure Event to still count as its own EvidenceRefs, got %+v", h.EvidenceRefs)
+	}
+}
+
+func TestProbeFailureHypothesisUnaffectedWhenNoContainerEverReportedReady(t *testing.T) {
+	b, r, steps := fixture()
+	r.Findings[0].Analyzer = "pod.crash-loop"
+	b.Evidence[0].Observation.EventCategory = "probe-failure"
+	podRef := r.Findings[0].Resource
+	status := domain.Evidence{ID: "status", Observation: domain.Observation{Ref: podRef, Containers: []domain.Container{{Name: "app"}}}}
+	b.Evidence = append(b.Evidence, status)
+	steps[0].EvidenceRefs = append(steps[0].EvidenceRefs, "status")
+	got, _ := Evaluate(b, r, steps)
+	if len(got) != 1 || got[0].Category != "probe-failure" {
+		t.Fatalf("expected exactly 1 probe-failure candidate, got %+v", got)
+	}
+	h := got[0]
+	if len(h.ContradictingEvidenceRefs) != 0 || len(h.ConfirmingEvidenceRefs) != 0 {
+		t.Fatalf("expected neither contradicting nor confirming evidence when Ready was never reported, got %+v", h)
+	}
+	if h.State != "supporting-event-observed" {
+		t.Fatalf("expected the hypothesis to remain merely supported by the Event, got %+v", h)
+	}
+}
+
+func TestProbeFailureContradictionRespectsEvidenceGating(t *testing.T) {
+	b, r, steps := fixture()
+	r.Findings[0].Analyzer = "pod.crash-loop"
+	b.Evidence[0].Observation.EventCategory = "probe-failure"
+	podRef := r.Findings[0].Resource
+	status := domain.Evidence{ID: "status", Observation: domain.Observation{Ref: podRef, Containers: []domain.Container{{Name: "app", Ready: "True"}}}}
+	b.Evidence = append(b.Evidence, status)
+	// "status" is never visited by any step -- its Ready=True fact must not count.
+	got, _ := Evaluate(b, r, steps)
+	for _, h := range got {
+		if h.Category == "probe-failure" && (len(h.ContradictingEvidenceRefs) != 0 || h.State == "contradicted") {
+			t.Fatalf("an uninspected container status must never contradict a hypothesis, got %+v", h)
+		}
+	}
+}
+
 func TestRankOrdersByConfidenceAndNeverMutatesInput(t *testing.T) {
 	supported := domain.Hypothesis{ID: "a", EvidenceRefs: []string{"e1"}}
 	stale := domain.Hypothesis{ID: "b", ExcludedEvidenceRefs: []string{"e2"}}

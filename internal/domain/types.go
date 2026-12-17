@@ -801,7 +801,8 @@ type Hypothesis struct {
 	// positive, independently-collected fact refuting this hypothesis's own
 	// Category for this Resource -- e.g. the PersistentVolumeClaim a
 	// "unbound-pvc" hypothesis names is itself independently observed at
-	// Phase "Bound". Never inferred from the absence of evidence (that
+	// Phase "Bound", or a "probe-failure" hypothesis's own Pod currently
+	// reports every container Ready: "True". Never inferred from the absence of evidence (that
 	// would contradict this package's own "absence never refutes a
 	// hypothesis" rule); set by internal/evaluator.Evaluate, which also
 	// forces Confidence to 0 for any hypothesis carrying one (see
@@ -813,7 +814,10 @@ type Hypothesis struct {
 	// EvidenceRefs) that corroborates this hypothesis's own Category --
 	// e.g. the same PersistentVolumeClaim independently observed at Phase
 	// "Pending", agreeing with a fresh "unbound-pvc" scheduler Event rather
-	// than merely restating it. Set by internal/evaluator.Evaluate, and
+	// than merely restating it; or a "probe-failure" hypothesis's own Pod
+	// currently reporting at least one container Ready: "False", agreeing
+	// with the Event from the kubelet's own live status rather than merely
+	// restating it. Set by internal/evaluator.Evaluate, and
 	// raises Confidence by a small, bounded amount (see
 	// independentConfirmationBoost), distinct from, and weaker than, the
 	// guarantee EvidenceRefs alone already provides.
