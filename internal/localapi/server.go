@@ -413,7 +413,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				// service.name equals its Kubernetes resource name).
 				probes = append(probes, planner.NamedProbe{Name: "traces-jaeger", Probe: jaeger.Probe{Client: h.options.JaegerClient}, Query: targetRef.Name, Limit: h.options.JaegerLimit})
 			}
-			investigation, err = planner.RunAdaptiveWithProbes(ctx, b, report, h.options.Advisor, maxSteps, probes)
+			investigation, err = planner.RunAdaptiveWithProbes(ctx, b, report, h.options.Advisor, maxSteps, probes, nil)
 		case adaptive:
 			investigation, err = planner.RunAdaptive(ctx, b, report, h.options.Advisor, maxSteps)
 		default:

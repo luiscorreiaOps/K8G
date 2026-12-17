@@ -280,7 +280,7 @@ func callTool(ctx context.Context, o Options, name string, arguments json.RawMes
 				// service.name equals its Kubernetes resource name.
 				probes = append(probes, planner.NamedProbe{Name: "traces-jaeger", Probe: jaeger.Probe{Client: o.JaegerClient}, Query: targetRef.Name, Limit: o.JaegerLimit})
 			}
-			investigation, err = planner.RunAdaptiveWithProbes(ctx, b, r, o.Advisor, request.MaxSteps, probes)
+			investigation, err = planner.RunAdaptiveWithProbes(ctx, b, r, o.Advisor, request.MaxSteps, probes, nil)
 		case request.Adaptive:
 			investigation, err = planner.RunAdaptive(ctx, b, r, o.Advisor, request.MaxSteps)
 		default:

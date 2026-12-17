@@ -393,7 +393,7 @@ func TestRunAdaptiveWithProbesFoldsInAFastConcurrentProbe(t *testing.T) {
 	b := domain.Bundle{Evidence: []domain.Evidence{{ID: "status", Observation: domain.Observation{Ref: ref}}}}
 
 	probes := []NamedProbe{{Name: "logs", Probe: fakeLogProbe{lines: []string{"line1", "line2"}}, Query: `{app="p"}`, Limit: 10}}
-	got, err := RunAdaptiveWithProbes(context.Background(), b, r, nil, 2, probes)
+	got, err := RunAdaptiveWithProbes(context.Background(), b, r, nil, 2, probes, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -421,7 +421,7 @@ func TestRunAdaptiveWithProbesFoldsInMultipleNamedProbesConcurrently(t *testing.
 		{Name: "metrics", Probe: fakeLogProbe{lines: []string{"m1", "m2"}}, Query: `up{pod="p"}`},
 		{Name: "traces", Probe: fakeLogProbe{err: errors.New("tempo unreachable")}, Query: `{}`},
 	}
-	got, err := RunAdaptiveWithProbes(context.Background(), b, r, nil, 2, probes)
+	got, err := RunAdaptiveWithProbes(context.Background(), b, r, nil, 2, probes, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -452,7 +452,7 @@ func TestRunAdaptiveWithProbesIncorporatesResultsIntoHypothesesNotJustTheReport(
 		{Name: "logs", Probe: fakeLogProbe{lines: []string{"OOMKilled for checkout-abc123"}}, Query: `{app="checkout"}`, Limit: 10},
 		{Name: "metrics", Probe: fakeLogProbe{lines: []string{"unrelated series"}}, Query: `up{}`},
 	}
-	got, err := RunAdaptiveWithProbes(context.Background(), b, r, nil, 2, probes)
+	got, err := RunAdaptiveWithProbes(context.Background(), b, r, nil, 2, probes, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -472,7 +472,7 @@ func TestRunAdaptiveWithProbesRecordsAProbeFailureWithoutFailingTheInvestigation
 	b := domain.Bundle{Evidence: []domain.Evidence{{ID: "status", Observation: domain.Observation{Ref: ref}}}}
 
 	probes := []NamedProbe{{Name: "logs", Probe: fakeLogProbe{err: errors.New("log backend unreachable")}, Query: `{app="p"}`, Limit: 10}}
-	got, err := RunAdaptiveWithProbes(context.Background(), b, r, nil, 1, probes)
+	got, err := RunAdaptiveWithProbes(context.Background(), b, r, nil, 1, probes, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -491,7 +491,7 @@ func TestRunAdaptiveWithProbesNeverBlocksOnASlowProbe(t *testing.T) {
 	defer cancel()
 	start := time.Now()
 	probes := []NamedProbe{{Name: "logs", Probe: fakeLogProbe{delay: time.Hour, lines: []string{"too-late"}}, Query: `{app="p"}`, Limit: 10}}
-	got, err := RunAdaptiveWithProbes(ctx, b, r, nil, 2, probes)
+	got, err := RunAdaptiveWithProbes(ctx, b, r, nil, 2, probes, nil)
 	elapsed := time.Since(start)
 	if err != nil {
 		t.Fatal(err)
@@ -525,7 +525,7 @@ func TestRunAdaptiveWithProbesRecordsAndCorrelatesByTraceID(t *testing.T) {
 		{Name: "logs", Probe: fakeLogProbe{lines: []string{"request " + traceID + " for checkout-abc123 failed"}}, Query: `{app="checkout"}`},
 	}
 	start := time.Now()
-	got, err := RunAdaptiveWithProbes(context.Background(), b, r, nil, 2, probes)
+	got, err := RunAdaptiveWithProbes(context.Background(), b, r, nil, 2, probes, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -552,12 +552,128 @@ func TestRunAdaptiveWithProbesSkipsWhenNotConfigured(t *testing.T) {
 	ref := domain.ResourceRef{Cluster: "c", Kind: "Pod", Name: "p", UID: "p"}
 	r := domain.Report{Findings: []domain.Finding{{Analyzer: "pod.crash-loop", Resource: ref}}}
 	b := domain.Bundle{Evidence: []domain.Evidence{{ID: "status", Observation: domain.Observation{Ref: ref}}}}
-	got, err := RunAdaptiveWithProbes(context.Background(), b, r, nil, 1, nil)
+	got, err := RunAdaptiveWithProbes(context.Background(), b, r, nil, 1, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(got.ExternalProbes) != 0 {
 		t.Fatalf("expected no probe results at all with no probes configured, got %+v", got.ExternalProbes)
+	}
+}
+
+// TestRunAdaptiveWithProbesPerProbeTimeoutCutsThatProbeOffEarly confirms a
+// probe's own Timeout bounds it independently of the shared ctx: a probe
+// whose backend would take an hour, given a 20ms Timeout under a ctx with
+// no deadline of its own at all, still fails promptly with its own result
+// recorded (disclosed, never silently dropped) rather than ever running
+// for the parent's (here, unbounded) budget.
+func TestRunAdaptiveWithProbesPerProbeTimeoutCutsThatProbeOffEarly(t *testing.T) {
+	ref := domain.ResourceRef{Cluster: "c", Kind: "Pod", Name: "p", UID: "p"}
+	r := domain.Report{Findings: []domain.Finding{{Analyzer: "pod.crash-loop", Resource: ref}}}
+	b := domain.Bundle{Evidence: []domain.Evidence{{ID: "status", Observation: domain.Observation{Ref: ref}}}}
+
+	start := time.Now()
+	probes := []NamedProbe{{Name: "logs", Probe: fakeLogProbe{delay: time.Hour, lines: []string{"too-late"}}, Query: `{app="p"}`, Timeout: 20 * time.Millisecond}}
+	got, err := RunAdaptiveWithProbes(context.Background(), b, r, nil, 2, probes, nil)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if elapsed > time.Second {
+		t.Fatalf("expected the probe's own Timeout to cut it off promptly despite an unbounded parent ctx, took %v", elapsed)
+	}
+	logs := externalProbe(got, "logs")
+	if logs == nil || logs.Err == "" {
+		t.Fatalf("expected a disclosed timeout failure for the over-budget probe, got %+v", got.ExternalProbes)
+	}
+	if logs.End.Sub(logs.Start) > time.Second {
+		t.Fatalf("expected the probe's own recorded window to reflect its 20ms Timeout, not the full hour delay, got %v", logs.End.Sub(logs.Start))
+	}
+}
+
+// TestRunAdaptiveWithProbesTimeoutNeverExceedsTheSharedDeadline confirms a
+// probe's Timeout longer than the shared ctx deadline never overrides it:
+// the shared deadline still governs, exactly as before Timeout existed.
+func TestRunAdaptiveWithProbesTimeoutNeverExceedsTheSharedDeadline(t *testing.T) {
+	ref := domain.ResourceRef{Cluster: "c", Kind: "Pod", Name: "p", UID: "p"}
+	r := domain.Report{Findings: []domain.Finding{{Analyzer: "pod.crash-loop", Resource: ref}}}
+	b := domain.Bundle{Evidence: []domain.Evidence{{ID: "status", Observation: domain.Observation{Ref: ref}}}}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	probes := []NamedProbe{{Name: "logs", Probe: fakeLogProbe{delay: time.Hour, lines: []string{"too-late"}}, Query: `{app="p"}`, Timeout: time.Hour}}
+	got, err := RunAdaptiveWithProbes(ctx, b, r, nil, 2, probes, nil)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if elapsed > time.Second {
+		t.Fatalf("expected the shared ctx deadline to still cut the investigation short despite a much longer per-probe Timeout, took %v", elapsed)
+	}
+	if len(got.ExternalProbes) != 0 {
+		t.Fatalf("expected no probe result at all when the shared ctx expired before the probe's own Timeout, got %+v", got.ExternalProbes)
+	}
+}
+
+// TestRunAdaptiveWithProbesSendsProgressForEveryFinishedProbe confirms
+// progress receives exactly one event per configured probe, matching that
+// probe's own final ExternalProbeResult, once RunAdaptiveWithProbes
+// returns -- a real, observable "evento de progresso" distinct from (and
+// available before) the folded-in final Result.
+func TestRunAdaptiveWithProbesSendsProgressForEveryFinishedProbe(t *testing.T) {
+	ref := domain.ResourceRef{Cluster: "c", Kind: "Pod", Name: "p", UID: "p"}
+	r := domain.Report{Findings: []domain.Finding{{Analyzer: "pod.crash-loop", Resource: ref}}}
+	b := domain.Bundle{Evidence: []domain.Evidence{{ID: "status", Observation: domain.Observation{Ref: ref}}}}
+
+	probes := []NamedProbe{
+		{Name: "logs", Probe: fakeLogProbe{lines: []string{"line1"}}, Query: `{app="p"}`},
+		{Name: "metrics", Probe: fakeLogProbe{err: errors.New("backend down")}, Query: `up`},
+	}
+	progress := make(chan domain.ExternalProbeResult, len(probes))
+	got, err := RunAdaptiveWithProbes(context.Background(), b, r, nil, 2, probes, progress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]domain.ExternalProbeResult{}
+	for len(seen) < len(probes) {
+		select {
+		case p := <-progress:
+			seen[p.Probe] = p
+		default:
+			t.Fatalf("expected one progress event per probe to already be buffered once RunAdaptiveWithProbes returned, got %d/%d", len(seen), len(probes))
+		}
+	}
+	for _, name := range []string{"logs", "metrics"} {
+		want := externalProbe(got, name)
+		got, ok := seen[name]
+		if want == nil || !ok || got.Err != want.Err || len(got.Lines) != len(want.Lines) {
+			t.Fatalf("expected progress event for %s to match its final ExternalProbeResult, progress=%+v final=%+v", name, got, want)
+		}
+	}
+}
+
+// TestRunAdaptiveWithProbesProgressSendNeverBlocks confirms an unbuffered,
+// never-drained progress channel can never stall a probe's own goroutine
+// or this function's return -- the same "never blocks" guarantee the
+// internal completion channel already had before progress existed.
+func TestRunAdaptiveWithProbesProgressSendNeverBlocks(t *testing.T) {
+	ref := domain.ResourceRef{Cluster: "c", Kind: "Pod", Name: "p", UID: "p"}
+	r := domain.Report{Findings: []domain.Finding{{Analyzer: "pod.crash-loop", Resource: ref}}}
+	b := domain.Bundle{Evidence: []domain.Evidence{{ID: "status", Observation: domain.Observation{Ref: ref}}}}
+
+	probes := []NamedProbe{{Name: "logs", Probe: fakeLogProbe{lines: []string{"line1"}}, Query: `{app="p"}`}}
+	progress := make(chan domain.ExternalProbeResult) // unbuffered, never read
+	start := time.Now()
+	got, err := RunAdaptiveWithProbes(context.Background(), b, r, nil, 2, probes, progress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(start) > time.Second {
+		t.Fatal("expected an unread, unbuffered progress channel to never block the investigation")
+	}
+	if externalProbe(got, "logs") == nil {
+		t.Fatalf("expected the probe result to still fold into the final Result despite nobody draining progress, got %+v", got)
 	}
 }
 

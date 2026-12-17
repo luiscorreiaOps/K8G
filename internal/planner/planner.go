@@ -132,7 +132,7 @@ const adaptiveConfidenceStopThreshold = evaluator.ProbableCauseThreshold
 // every existing caller of it are completely unaffected -- this is a new,
 // separate entry point, not a change to RunBounded's semantics.
 func RunAdaptive(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor, maxSteps int) (Result, error) {
-	return RunAdaptiveWithProbes(ctx, b, r, advisor, maxSteps, nil)
+	return RunAdaptiveWithProbes(ctx, b, r, advisor, maxSteps, nil, nil)
 }
 
 // ExternalProbe is a REAL, network-backed probe RunAdaptiveWithProbes can
@@ -155,23 +155,53 @@ type NamedProbe struct {
 	Probe ExternalProbe
 	Query string
 	Limit int
+	// Timeout, when non-zero, bounds THIS probe's own Query call with its
+	// own context.WithTimeout derived from RunAdaptiveWithProbes's ctx --
+	// a genuine per-probe budget, distinct from (and never longer than)
+	// the shared ctx deadline every probe already honors. Zero means this
+	// probe is bounded only by the shared ctx, exactly as before this
+	// field existed. There is deliberately no cost/risk score here: every
+	// candidate probe's own backend call is opaque to this package (a
+	// Loki range query and a Prometheus instant query have no common,
+	// non-invented cost unit), so Timeout -- an explicit budget the
+	// CALLER actually knows, e.g. "this log backend is flaky, cut it off
+	// at 3s" -- is the one real, non-guessed differentiator available
+	// today; the local snapshot probes have no such field because their
+	// cost is genuinely identical and fixed (see informationGain).
+	Timeout time.Duration
 }
 
 // RunAdaptiveWithProbes is RunAdaptive plus any number of real concurrent
 // workers: every entry of probes with a non-nil Probe and non-empty Query
 // is started in its OWN goroutine IMMEDIATELY, all sharing this call's own
-// ctx deadline as their budget too ("orçamento compartilhado") -- they run
+// ctx deadline as their budget too ("orçamento compartilhado"), further
+// bounded by that probe's own Timeout when it sets one -- they run
 // alongside, never blocking, the existing sequential snapshot-probe
 // replanning loop (which stays completely synchronous and local, exactly
 // as before), and their results (whichever goroutines finished before ctx
 // expires) are folded in as ExternalProbes only at the very end, never in
 // the middle of the already-tested early-stop decision. A backend that is
-// down, unreachable or simply too slow (ctx expires first) never fails
-// the investigation itself -- its probe is simply absent from
+// down, unreachable, too slow (ctx expires first) or over its own Timeout
+// never fails the investigation itself -- its probe is simply absent from
 // ExternalProbes (or present with Err set, if the goroutine did finish,
 // just with an error) and every other result field, including every
 // OTHER probe's own outcome, is completely unaffected.
-func RunAdaptiveWithProbes(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor, maxSteps int, probes []NamedProbe) (Result, error) {
+//
+// progress, when non-nil, receives each ExternalProbeResult the instant
+// that probe's own goroutine finishes -- a real "evento de progresso" a
+// caller can observe before the whole investigation returns, rather than
+// only ever seeing the final folded-in Result. The send is always
+// non-blocking (select/default): exactly like the internal completion
+// channel this function already used before progress existed, a slow or
+// absent reader can never stall a probe's own goroutine or this
+// function's return. A caller that wants every event delivered should
+// buffer progress to at least len(probes); this function never closes
+// progress (the caller provided it, so the caller decides whether/when to
+// close it) and a probe goroutine still running past this function's own
+// return (see the ctx-expires-first path below) may still send to it
+// afterwards, same as it may still send to the internal channel -- never
+// a panic, since neither channel is ever closed from here.
+func RunAdaptiveWithProbes(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor, maxSteps int, probes []NamedProbe, progress chan<- domain.ExternalProbeResult) (Result, error) {
 	if maxSteps < 1 || maxSteps > maxAdaptiveSteps {
 		return Result{}, fmt.Errorf("max-steps must be between 1 and %d in adaptive mode", maxAdaptiveSteps)
 	}
@@ -193,8 +223,14 @@ func RunAdaptiveWithProbes(ctx context.Context, b domain.Bundle, r domain.Report
 				continue
 			}
 			go func(i int, p NamedProbe) {
+				probeCtx := ctx
+				if p.Timeout > 0 {
+					var cancel context.CancelFunc
+					probeCtx, cancel = context.WithTimeout(ctx, p.Timeout)
+					defer cancel()
+				}
 				started := time.Now()
-				lines, err := p.Probe.Query(ctx, p.Query, p.Limit)
+				lines, err := p.Probe.Query(probeCtx, p.Query, p.Limit)
 				res := domain.ExternalProbeResult{Probe: p.Name, Query: p.Query, Start: started, End: time.Now()}
 				if err != nil {
 					res.Err = err.Error()
@@ -206,6 +242,12 @@ func RunAdaptiveWithProbes(ctx context.Context, b domain.Bundle, r domain.Report
 					// redaction pass runs here before they ever leave this
 					// package.
 					res.Lines = evidence.RedactLines(lines)
+				}
+				if progress != nil {
+					select {
+					case progress <- res:
+					default:
+					}
 				}
 				ch <- outcome{index: i, probe: res}
 			}(i, p)

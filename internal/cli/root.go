@@ -83,6 +83,8 @@ func New(out, errOut io.Writer) *cobra.Command {
 	var elasticsearchEndpoint, elasticsearchIndex string
 	var jaegerEndpoint string
 	var logLimit, traceLimit, elasticsearchLimit, jaegerLimit int
+	var probeTimeout time.Duration
+	var probeProgress bool
 	mf := &modelFlags{}
 	root := &cobra.Command{Use: "k8g", Short: "Evidence-driven Kubernetes diagnostics and explicit controlled lab remediation", SilenceUsage: true, SilenceErrors: true}
 	root.SetOut(out)
@@ -524,7 +526,40 @@ func New(out, errOut io.Writer) *cobra.Command {
 					// equals its Kubernetes resource name.
 					probes = append(probes, planner.NamedProbe{Name: "traces-jaeger", Probe: jaeger.Probe{Client: client}, Query: targetEvidence.Observation.Ref.Name, Limit: jaegerLimit})
 				}
-				result, err = planner.RunAdaptiveWithProbes(investigateCtx, b, r, advisor, maxSteps, probes)
+				if probeTimeout > 0 {
+					for i := range probes {
+						probes[i].Timeout = probeTimeout
+					}
+				}
+				// progressCh is buffered to len(probes): every configured
+				// probe sends at most once (see planner.RunAdaptiveWithProbes),
+				// so a full buffer here means every real event is actually
+				// captured below rather than dropped by the non-blocking
+				// send -- never created at all (nil) when --probe-progress
+				// was not requested, which keeps that send a guaranteed
+				// no-op, exactly as before this flag existed.
+				var progressCh chan domain.ExternalProbeResult
+				if probeProgress {
+					progressCh = make(chan domain.ExternalProbeResult, len(probes))
+				}
+				result, err = planner.RunAdaptiveWithProbes(investigateCtx, b, r, advisor, maxSteps, probes, progressCh)
+				if probeProgress {
+					// RunAdaptiveWithProbes already returned, so every probe
+					// that finished in time already sent here; a probe still
+					// running past ctx's own deadline (see its doc comment)
+					// simply never gets printed, same as it is already
+					// absent from result.ExternalProbes. Draining
+					// non-blocking, never closing progressCh, is exactly the
+					// contract RunAdaptiveWithProbes documents for it.
+					for drained := len(progressCh); drained > 0; drained-- {
+						p := <-progressCh
+						status := "ok"
+						if p.Err != "" {
+							status = "err: " + p.Err
+						}
+						fmt.Fprintf(cmd.ErrOrStderr(), "probe %s finished (%s) in %s\n", p.Probe, status, p.End.Sub(p.Start).Round(time.Millisecond))
+					}
+				}
 			case adaptive:
 				result, err = planner.RunAdaptive(investigateCtx, b, r, advisor, maxSteps)
 			default:
@@ -662,6 +697,8 @@ func New(out, errOut io.Writer) *cobra.Command {
 			cmd.Flags().IntVar(&elasticsearchLimit, "elasticsearch-limit", 50, "Maximum hits to request from --elasticsearch-endpoint")
 			cmd.Flags().StringVar(&jaegerEndpoint, "jaeger-endpoint", "", "Jaeger query service base URL (--adaptive only): run one real, concurrent recent-traces search for the target alongside the existing snapshot-probe investigation, sharing the same deadline")
 			cmd.Flags().IntVar(&jaegerLimit, "jaeger-limit", 20, "Maximum traces to request from --jaeger-endpoint")
+			cmd.Flags().DurationVar(&probeTimeout, "probe-timeout", 0, "Bound each --*-endpoint probe's own call to this budget, on top of (never longer than) the shared investigation deadline; 0 leaves every probe bounded only by that shared deadline, as before this flag existed")
+			cmd.Flags().BoolVar(&probeProgress, "probe-progress", false, "Print one line to stderr as soon as each --*-endpoint probe finishes, instead of only learning its outcome once the whole investigation returns")
 		}
 		if name == "incidents" {
 			cmd.Short = "Group snapshot findings by workload ownership; optional offline bundle and persistent history"
