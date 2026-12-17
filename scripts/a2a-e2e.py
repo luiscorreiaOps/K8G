@@ -115,6 +115,20 @@ try:
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read())
 
+    terminal_states = {"TASK_STATE_COMPLETED", "TASK_STATE_FAILED", "TASK_STATE_CANCELED", "TASK_STATE_REJECTED"}
+
+    def poll_until_terminal(task_id, timeout=30):
+        deadline = time.time() + timeout
+        task = None
+        while time.time() < deadline:
+            status, resp = rpc("GetTask", {"id": task_id})
+            assert status == 200 and "result" in resp, resp
+            task = resp["result"]
+            if task["status"]["state"] in terminal_states:
+                return task
+            time.sleep(0.5)
+        raise AssertionError(f"task {task_id} never reached a terminal state: {task}")
+
     status, card = get("/.well-known/agent-card.json")
     assert status == 200, (status, card)
     skill_ids = {s["id"] for s in card["skills"]}
@@ -139,10 +153,12 @@ try:
     )
     assert status == 200 and "result" in resp, resp
     task = resp["result"]["task"]
+    assert task["status"]["state"] in ("TASK_STATE_SUBMITTED", "TASK_STATE_WORKING"), task
+    task_id = task["id"]
+    task = poll_until_terminal(task_id)
     assert task["status"]["state"] == "TASK_STATE_COMPLETED", task
     report = task["artifacts"][0]["parts"][0]["data"]
     assert report["namespace"] == namespace and "incidents" in report, report
-    task_id = task["id"]
 
     status, resp = rpc("GetTask", {"id": task_id})
     assert status == 200 and resp["result"]["id"] == task_id and resp["result"]["status"]["state"] == "TASK_STATE_COMPLETED", resp
@@ -157,9 +173,11 @@ try:
         "SendMessage",
         {"message": {"messageId": "e2e-2", "role": "ROLE_USER", "parts": [{"data": {"skill": "execute", "arguments": {}}}]}},
     )
-    assert status == 200 and resp["result"]["task"]["status"]["state"] == "TASK_STATE_FAILED", (
+    assert status == 200 and "result" in resp, resp
+    task = poll_until_terminal(resp["result"]["task"]["id"])
+    assert task["status"]["state"] == "TASK_STATE_FAILED", (
         "an unsupported skill must be a failed Task, never a protocol error or a mutation",
-        resp,
+        task,
     )
 
     status, resp = rpc(
@@ -167,7 +185,9 @@ try:
         {"message": {"messageId": "e2e-3", "role": "ROLE_USER", "parts": [{"data": {"skill": "plan", "arguments": {"target": "deployment/checkout", "replicas": 2}}}]}},
     )
     assert status == 200, resp
-    plan = resp["result"]["task"]["artifacts"][0]["parts"][0]["data"]
+    task = poll_until_terminal(resp["result"]["task"]["id"])
+    assert task["status"]["state"] == "TASK_STATE_COMPLETED", task
+    plan = task["artifacts"][0]["parts"][0]["data"]
     assert plan["execution"] == "not-authorized" and plan["dryRun"] == "not-performed", plan
 
     print(
