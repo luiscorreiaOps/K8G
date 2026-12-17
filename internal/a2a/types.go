@@ -4,12 +4,20 @@
 // dispatch as internal/mcp -- this is a second protocol adapter over one
 // stable core, not a second implementation of the underlying operations.
 //
-// Scope is deliberately narrow: only the JSON-RPC 2.0 binding is implemented,
-// only SendMessage/GetTask/CancelTask (no streaming, no push notifications,
-// no multi-tenant routing). Every call is synchronous and bounded by the
-// same collection timeout already used everywhere else in this codebase, so
-// a task reaches a terminal state before SendMessage returns -- there is no
-// genuinely long-running task to subscribe to or push-notify about. No
+// Scope is deliberately narrow: only the JSON-RPC 2.0 binding is
+// implemented, and no multi-tenant routing. Within that binding,
+// SendMessage now launches the underlying mcp.CallTool asynchronously --
+// it returns as soon as a TASK_STATE_SUBMITTED task is recorded, rather
+// than blocking until the call completes -- which is what makes the rest
+// of this package's capabilities genuinely real rather than theatrical:
+// CancelTask actually aborts the in-flight call (by canceling the
+// context.Context the background goroutine runs under, the same
+// mechanism that already bounded it by Options.Timeout), SendStreamingMessage
+// / ResubscribeTask stream every real state transition
+// (Submitted -> Working -> a terminal state) over Server-Sent Events, and
+// Set/GetTaskPushNotificationConfig deliver one signed webhook (reusing
+// internal/notify.Webhook's existing HMAC-SHA256 signing, retry and
+// payload-size-cap behavior) once a task reaches a terminal state. No
 // execution or approval capability is exposed, matching MCP's own scope
 // limit exactly.
 package a2a
@@ -165,4 +173,30 @@ type GetTaskRequest struct {
 
 type CancelTaskRequest struct {
 	ID string `json:"id"`
+}
+
+// SetTaskPushNotificationConfigRequest configures one HMAC-signed webhook
+// delivered when TaskID reaches a terminal state. Deliberately narrower
+// than the proto's general PushNotificationAuthenticationInfo (which
+// allows arbitrary auth schemes/credentials): only an HMAC-SHA256 shared
+// secret is supported, reusing exactly the signing primitive already
+// implemented and tested in internal/notify.Webhook rather than
+// inventing a second one.
+type SetTaskPushNotificationConfigRequest struct {
+	TaskID string `json:"taskId"`
+	URL    string `json:"url"`
+	Secret string `json:"secret,omitempty"`
+}
+
+type GetTaskPushNotificationConfigRequest struct {
+	TaskID string `json:"taskId"`
+}
+
+// TaskPushNotificationConfig is returned by both Set and Get -- Secret is
+// deliberately absent, matching the write-only-credential convention
+// already used for Options.Token elsewhere in this codebase: a secret
+// that was set can be used, never read back.
+type TaskPushNotificationConfig struct {
+	TaskID string `json:"taskId"`
+	URL    string `json:"url"`
 }
