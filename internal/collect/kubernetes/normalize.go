@@ -34,6 +34,72 @@ func hashedMap(m map[string]string) map[string]string {
 	}
 	return out
 }
+func optionalInteger(m map[string]any, p ...string) *int64 {
+	n, found, err := unstructured.NestedInt64(m, p...)
+	if err != nil || !found {
+		return nil
+	}
+	return &n
+}
+
+// hpaResourceMetrics reads an autoscaling/v2 HorizontalPodAutoscaler's
+// spec.metrics[] and status.currentMetrics[], keeping only type: Resource
+// entries (see domain.HPAResourceMetric for why Pods/Object/External are
+// excluded), and pairs each one's target with its current value by
+// resource name -- the two lists are independently ordered/sized (a
+// metric freshly added to spec, or one the controller hasn't reported a
+// current value for yet, appears in only one of them) so they cannot be
+// zipped index-wise.
+func hpaResourceMetrics(m map[string]any) []domain.HPAResourceMetric {
+	byResource := map[string]*domain.HPAResourceMetric{}
+	var order []string
+	get := func(resource string) *domain.HPAResourceMetric {
+		hrm, ok := byResource[resource]
+		if !ok {
+			hrm = &domain.HPAResourceMetric{Resource: resource}
+			byResource[resource] = hrm
+			order = append(order, resource)
+		}
+		return hrm
+	}
+	for _, v := range objects(m, "spec", "metrics") {
+		spec := asMap(v)
+		if str(spec, "type") != "Resource" {
+			continue
+		}
+		res := asMap(spec["resource"])
+		name := str(res, "name")
+		if name == "" {
+			continue
+		}
+		hrm := get(name)
+		hrm.TargetType = str(res, "target", "type")
+		hrm.TargetAverageUtilization = optionalInteger(res, "target", "averageUtilization")
+		hrm.TargetAverageValue = str(res, "target", "averageValue")
+	}
+	for _, v := range objects(m, "status", "currentMetrics") {
+		status := asMap(v)
+		if str(status, "type") != "Resource" {
+			continue
+		}
+		res := asMap(status["resource"])
+		name := str(res, "name")
+		if name == "" {
+			continue
+		}
+		hrm := get(name)
+		hrm.CurrentAverageUtilization = optionalInteger(res, "current", "averageUtilization")
+		hrm.CurrentAverageValue = str(res, "current", "averageValue")
+	}
+	if len(order) == 0 {
+		return nil
+	}
+	out := make([]domain.HPAResourceMetric, 0, len(order))
+	for _, name := range order {
+		out = append(out, *byResource[name])
+	}
+	return out
+}
 
 // templateContainers reads spec.template.spec.containers[].livenessProbe and
 // .resources.limits.memory for a Deployment/StatefulSet/DaemonSet -- the
@@ -482,6 +548,7 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 			o.HPADesiredReplicas = desired
 		}
 		o.HPAObservedReplicas = currentFound && desiredFound
+		o.HPAResourceMetrics = hpaResourceMetrics(m)
 	case "PersistentVolumeClaim":
 		o.Phase = str(m, "status", "phase")
 		o.StorageClassName = str(m, "spec", "storageClassName")

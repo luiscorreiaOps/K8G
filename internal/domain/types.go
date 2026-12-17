@@ -261,6 +261,16 @@ type Observation struct {
 	HPAObservedReplicas bool         `json:"hpaObservedReplicas,omitempty"`
 	HPACurrentReplicas  int64        `json:"hpaCurrentReplicas,omitempty"`
 	HPADesiredReplicas  int64        `json:"hpaDesiredReplicas,omitempty"`
+	// HPAResourceMetrics pairs each autoscaling/v2 spec.metrics[] Resource
+	// target with its status.currentMetrics[] counterpart of the same
+	// resource name, giving the HPA's own current-vs-target numbers
+	// directly -- not just its Conditions. Deliberately scoped to
+	// type: Resource (cpu/memory) only: Pods/Object/External metrics name
+	// an arbitrary metric from an arbitrary external backend (e.g. a
+	// Prometheus adapter) with no semantics this project can interpret
+	// without guessing, unlike Resource metrics, whose Utilization/
+	// AverageValue meaning is fully defined by the Kubernetes API itself.
+	HPAResourceMetrics []HPAResourceMetric `json:"hpaResourceMetrics,omitempty"`
 	// NodeUnschedulable/NodeTaints are Node-only (spec.unschedulable,
 	// spec.taints[].key -- only the key, never the value, since a taint's
 	// value is free-form operator text with no bound on content). Used to
@@ -354,6 +364,30 @@ type Observation struct {
 	// to resolve "this Pod's own effective permission" without requiring
 	// the caller to already know or guess the subject name.
 	ServiceAccountName string `json:"serviceAccountName,omitempty"`
+}
+
+// HPAResourceMetric is one autoscaling/v2 Resource-type metric's target
+// (spec.metrics[].resource.target) paired with its current value
+// (status.currentMetrics[].resource.current of the same resource name), if
+// the controller has reported one yet. See Observation.HPAResourceMetrics.
+// TargetType is one of the API's own MetricTargetType enum values:
+// "Utilization", "AverageValue" or "Value" (Value never appears in
+// practice for a Resource metric, which always targets AverageUtilization
+// or AverageValue, but is accepted verbatim rather than assumed absent).
+// The API's own MetricValueStatus (current side) carries no equivalent
+// type field, so which of CurrentAverageUtilization/CurrentAverageValue is
+// populated is the only way to tell which one the controller reported.
+// *Utilization is a percentage of the container's own resource request;
+// *AverageValue is a resource.Quantity string (e.g. "100m" vs. "512Mi"),
+// kept as the API returns it rather than parsed, since this project draws
+// no further conclusion from its magnitude beyond surfacing it verbatim.
+type HPAResourceMetric struct {
+	Resource                  string `json:"resource"`
+	TargetType                string `json:"targetType,omitempty"`
+	TargetAverageUtilization  *int64 `json:"targetAverageUtilization,omitempty"`
+	TargetAverageValue        string `json:"targetAverageValue,omitempty"`
+	CurrentAverageUtilization *int64 `json:"currentAverageUtilization,omitempty"`
+	CurrentAverageValue       string `json:"currentAverageValue,omitempty"`
 }
 
 // PolicyRule is one Role/ClusterRole rule. See Observation.Rules.

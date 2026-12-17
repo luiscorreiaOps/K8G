@@ -45,6 +45,94 @@ func TestNormalizeHPACollectsScaleTargetBoundsAndReplicaCounts(t *testing.T) {
 	}
 }
 
+func TestNormalizeHPACollectsResourceMetricsPairingTargetAndCurrentByResourceName(t *testing.T) {
+	hpa := unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "autoscaling/v2", "kind": "HorizontalPodAutoscaler",
+		"metadata": map[string]any{"name": "web", "namespace": "demo"},
+		"spec": map[string]any{
+			"scaleTargetRef": map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "name": "web"},
+			"minReplicas":    int64(2), "maxReplicas": int64(8),
+			"metrics": []any{
+				map[string]any{
+					"type": "Resource",
+					"resource": map[string]any{
+						"name":   "cpu",
+						"target": map[string]any{"type": "Utilization", "averageUtilization": int64(80)},
+					},
+				},
+				// memory target has no current counterpart yet (controller
+				// hasn't reported one) -- must still appear, target-only.
+				map[string]any{
+					"type": "Resource",
+					"resource": map[string]any{
+						"name":   "memory",
+						"target": map[string]any{"type": "AverageValue", "averageValue": "512Mi"},
+					},
+				},
+				// Pods-type metric: deliberately out of scope, must be dropped.
+				map[string]any{
+					"type": "Pods",
+					"pods": map[string]any{"metric": map[string]any{"name": "requests-per-second"}},
+				},
+			},
+		},
+		"status": map[string]any{
+			"currentReplicas": int64(3), "desiredReplicas": int64(5),
+			"currentMetrics": []any{
+				map[string]any{
+					"type":     "Resource",
+					"resource": map[string]any{"name": "cpu", "current": map[string]any{"averageUtilization": int64(95)}},
+				},
+				// disk has no spec.metrics[] counterpart -- current-only.
+				map[string]any{
+					"type":     "Resource",
+					"resource": map[string]any{"name": "disk", "current": map[string]any{"averageValue": "1Gi"}},
+				},
+			},
+		},
+	}}
+
+	got := Normalize(hpa, "cluster-a")
+	byResource := map[string]domain.HPAResourceMetric{}
+	for _, hrm := range got.HPAResourceMetrics {
+		byResource[hrm.Resource] = hrm
+	}
+	if len(byResource) != 3 {
+		t.Fatalf("expected 3 resource metrics (cpu, memory, disk), got %+v", got.HPAResourceMetrics)
+	}
+	cpu := byResource["cpu"]
+	if cpu.TargetType != "Utilization" || cpu.TargetAverageUtilization == nil || *cpu.TargetAverageUtilization != 80 {
+		t.Fatalf("unexpected cpu target: %+v", cpu)
+	}
+	if cpu.CurrentAverageUtilization == nil || *cpu.CurrentAverageUtilization != 95 {
+		t.Fatalf("unexpected cpu current: %+v", cpu)
+	}
+	mem := byResource["memory"]
+	if mem.TargetAverageValue != "512Mi" || mem.CurrentAverageUtilization != nil || mem.CurrentAverageValue != "" {
+		t.Fatalf("expected memory to be target-only: %+v", mem)
+	}
+	disk := byResource["disk"]
+	if disk.CurrentAverageValue != "1Gi" || disk.TargetAverageUtilization != nil || disk.TargetAverageValue != "" {
+		t.Fatalf("expected disk to be current-only: %+v", disk)
+	}
+}
+
+func TestNormalizeHPAWithoutResourceMetricsLeavesSliceEmpty(t *testing.T) {
+	hpa := unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "autoscaling/v2", "kind": "HorizontalPodAutoscaler",
+		"metadata": map[string]any{"name": "web", "namespace": "demo"},
+		"spec": map[string]any{
+			"scaleTargetRef": map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "name": "web"},
+		},
+		"status": map[string]any{},
+	}}
+
+	got := Normalize(hpa, "cluster-a")
+	if len(got.HPAResourceMetrics) != 0 {
+		t.Fatalf("expected no resource metrics, got %+v", got.HPAResourceMetrics)
+	}
+}
+
 // deployment builds a minimal Deployment whose pod template's own spec
 // is podSpec -- used to prove riskySecurityContext is also applied at
 // "spec.template.spec", not only a bare Pod's "spec".

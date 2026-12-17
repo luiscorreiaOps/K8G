@@ -31,6 +31,11 @@ func hpaStateContext(o domain.Observation) string {
 	if o.HPABoundsObserved {
 		details = append(details, fmt.Sprintf("bounds=[%d,%d]", o.HPAMinReplicas, o.HPAMaxReplicas))
 	}
+	for _, hrm := range o.HPAResourceMetrics {
+		if hrm.CurrentAverageUtilization != nil && hrm.TargetAverageUtilization != nil {
+			details = append(details, fmt.Sprintf("%s=%d%%/target %d%%", hrm.Resource, *hrm.CurrentAverageUtilization, *hrm.TargetAverageUtilization))
+		}
+	}
 	if len(details) == 0 {
 		return ""
 	}
@@ -384,6 +389,23 @@ func Analyze(b domain.Bundle) domain.Report {
 				// mean scaling is not happening at all.
 				if c.Type == "ScalingLimited" && c.Status == "True" {
 					add("hpa.scaling-limited", "warning", fmt.Sprintf("HorizontalPodAutoscaler's desired replica count is being clamped by its own minReplicas/maxReplicas bounds (%s).%s It would scale further if allowed to.", c.Reason, state), "Review whether this HPA's own minReplicas/maxReplicas still match real demand.", e)
+				}
+			}
+			// A sharper, metric-level version of hpa.scaling-limited above:
+			// that finding fires on the Conditions alone and says only
+			// "clamped by bounds". Here the HPA's OWN reported current vs.
+			// target utilization proves the clamp is actually biting --
+			// replicas are pinned at maxReplicas AND the metric this HPA
+			// scales on is still above its target, i.e. real unmet demand,
+			// not just a ceiling that happens to match current load.
+			if o.HPABoundsObserved && o.HPAObservedReplicas && o.HPACurrentReplicas == o.HPAMaxReplicas {
+				for _, hrm := range o.HPAResourceMetrics {
+					if hrm.CurrentAverageUtilization == nil || hrm.TargetAverageUtilization == nil {
+						continue
+					}
+					if *hrm.CurrentAverageUtilization > *hrm.TargetAverageUtilization {
+						add("hpa.at-ceiling-above-target", "warning", fmt.Sprintf("HorizontalPodAutoscaler is pinned at its maxReplicas ceiling (%d) while %s utilization (%d%%) is still above its target (%d%%).%s Demand exceeds what this ceiling allows.", o.HPAMaxReplicas, hrm.Resource, *hrm.CurrentAverageUtilization, *hrm.TargetAverageUtilization, state), "Raise maxReplicas, reduce per-pod resource demand, or lower the target utilization -- the workload needs more capacity than this HPA is allowed to provide.", e)
+					}
 				}
 			}
 		case "VerticalPodAutoscaler":

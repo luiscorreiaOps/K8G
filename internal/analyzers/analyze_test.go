@@ -724,6 +724,55 @@ func TestHPAHealthyConditionsProduceNoFindings(t *testing.T) {
 	}
 }
 
+func TestHPAAtCeilingAboveTargetFindingUsesResourceMetrics(t *testing.T) {
+	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "autoscaling/v2", Kind: "HorizontalPodAutoscaler", Namespace: "demo", Name: "web", UID: "uid-web", ResourceVersion: "1"}
+	above := int64(95)
+	target := int64(80)
+	o := domain.Observation{
+		Ref:               ref,
+		HPABoundsObserved: true, HPAMinReplicas: 2, HPAMaxReplicas: 8,
+		HPAObservedReplicas: true, HPACurrentReplicas: 8, HPADesiredReplicas: 8,
+		HPAResourceMetrics: []domain.HPAResourceMetric{
+			{Resource: "cpu", TargetType: "Utilization", TargetAverageUtilization: &target, CurrentAverageUtilization: &above},
+		},
+	}
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{evidence.New(o, time.Now().UTC())}, Coverage: []domain.Coverage{{Resource: "horizontalpodautoscalers", Namespace: "demo", Status: "complete"}}}
+	r := Analyze(b)
+	found := false
+	for _, f := range r.Findings {
+		if f.Analyzer == "hpa.at-ceiling-above-target" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected hpa.at-ceiling-above-target, got %+v", r.Findings)
+	}
+}
+
+func TestHPABelowCeilingWithHighUtilizationProducesNoCeilingFinding(t *testing.T) {
+	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "autoscaling/v2", Kind: "HorizontalPodAutoscaler", Namespace: "demo", Name: "web", UID: "uid-web", ResourceVersion: "1"}
+	above := int64(95)
+	target := int64(80)
+	o := domain.Observation{
+		Ref:               ref,
+		HPABoundsObserved: true, HPAMinReplicas: 2, HPAMaxReplicas: 8,
+		// Not yet at the ceiling (current < max): the ceiling finding must
+		// not fire even though utilization is above target, since the HPA
+		// still has room left to scale on its own.
+		HPAObservedReplicas: true, HPACurrentReplicas: 5, HPADesiredReplicas: 6,
+		HPAResourceMetrics: []domain.HPAResourceMetric{
+			{Resource: "cpu", TargetType: "Utilization", TargetAverageUtilization: &target, CurrentAverageUtilization: &above},
+		},
+	}
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{evidence.New(o, time.Now().UTC())}, Coverage: []domain.Coverage{{Resource: "horizontalpodautoscalers", Namespace: "demo", Status: "complete"}}}
+	r := Analyze(b)
+	for _, f := range r.Findings {
+		if f.Analyzer == "hpa.at-ceiling-above-target" {
+			t.Fatalf("unexpected hpa.at-ceiling-above-target when not at maxReplicas: %+v", r.Findings)
+		}
+	}
+}
+
 func vpaEvidence(name string, conditions []domain.Condition) domain.Evidence {
 	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "autoscaling.k8s.io/v1", Kind: "VerticalPodAutoscaler", Namespace: "demo", Name: name, UID: "uid-" + name, ResourceVersion: "1"}
 	return evidence.New(domain.Observation{Ref: ref, Conditions: conditions}, time.Now().UTC())
