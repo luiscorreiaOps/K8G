@@ -726,11 +726,13 @@ type PriorIncidentKnowledge struct {
 }
 
 // ConcurrentIncident is one OTHER persisted Incident (see
-// internal/incidentstore.Store.ConcurrentIncidents) found via temporal
-// overlap in the same cluster/namespace -- deliberately not called
-// "Correlated" or "Caused-by": no ownership edge connects it to this
-// investigation's own target at all, so this is co-occurrence only, the
-// same "shared-declared-owner-not-causal-proof" discipline every other
+// internal/incidentstore.Store.CorrelateIncidents) found via temporal
+// overlap in the same cluster/namespace, a real persisted
+// dependency-graph edge in the same cluster (GraphRelated), or both --
+// deliberately not called "Correlated" or "Caused-by": no ownership edge
+// connects it to this investigation's own target at all, so this is
+// co-occurrence/association only, the same
+// "shared-declared-owner-not-causal-proof" discipline every other
 // Incident/Hypothesis in this project already applies, just without even
 // the shared-owner part.
 type ConcurrentIncident struct {
@@ -739,6 +741,13 @@ type ConcurrentIncident struct {
 	Severity   string      `json:"severity"`
 	FirstSeen  time.Time   `json:"firstSeen"`
 	LastSeen   time.Time   `json:"lastSeen"`
+	// GraphRelated is true when this incident's root resource was found
+	// as a real persisted topology-graph neighbor (see
+	// internal/incidentstore.Store.GraphRelatedIncidents) of this
+	// investigation's own target, rather than (or in addition to) merely
+	// overlapping in time within the same namespace. Omitted (false) for
+	// an incident found by temporal overlap alone.
+	GraphRelated bool `json:"graphRelated,omitempty"`
 }
 
 // ExternalProbeResult is a bounded, read-only result from ONE

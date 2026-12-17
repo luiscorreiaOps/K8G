@@ -431,3 +431,111 @@ ORDER BY observed_at DESC LIMIT ?`
 	})
 	return result, nil
 }
+
+// GraphRelatedIncidents finds OTHER persisted incidents in the same
+// cluster whose own root resource is a real dependency-graph neighbor of
+// one of roots -- within maxDepth hops of a persisted topology edge
+// (owns/selects/scales/mounts/attaches_to/binds/routes_to/schedules_on,
+// see internal/graph.Build), not merely co-occurring in time. Unlike
+// ConcurrentIncidents (same cluster AND namespace, temporal overlap
+// only), this deliberately crosses NAMESPACES -- a cross-namespace
+// Service->Pod routes_to, or two Pods schedules_on the same Node, are
+// exactly the "cross-service/cross-dependency" cases ConcurrentIncidents
+// cannot see -- but, same as KnowledgeSubgraph, never crosses CLUSTERS.
+// window[0] is reused as KnowledgeSubgraph's own edge-freshness bound
+// (since): an edge last observed before the correlation window opened is
+// exactly as stale as an incident that ended before it, so no separate
+// threshold is invented here. A real edge is still not causal proof --
+// it records a declared/observed relationship, never that one side
+// caused the other's failure. excludeID and roots themselves are always
+// omitted from the result.
+func (s *Store) GraphRelatedIncidents(ctx context.Context, cluster string, roots []string, excludeID string, window [2]time.Time, maxDepth int, limit int) ([]Record, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	g, err := s.KnowledgeSubgraph(ctx, cluster, "", roots, maxDepth, window[0], maxKnowledgeQueryNodes)
+	if err != nil {
+		return nil, err
+	}
+	rootSet := make(map[string]bool, len(roots))
+	for _, id := range roots {
+		rootSet[id] = true
+	}
+	type resourceKey struct{ namespace, kind, name string }
+	queried := map[resourceKey]bool{}
+	var out []Record
+	for _, n := range g.Nodes {
+		if rootSet[n.ID] || len(out) >= limit {
+			continue
+		}
+		rk := resourceKey{n.Resource.Namespace, n.Resource.Kind, n.Resource.Name}
+		if queried[rk] {
+			continue
+		}
+		queried[rk] = true
+		if err := func() error {
+			rows, err := s.db.QueryContext(ctx, `SELECT id, cluster, namespace, resource_kind, resource_name, severity, lifecycle, first_seen, last_seen, resolved_at, occurrences, data, snapshot_path FROM incidents WHERE cluster = ? AND namespace = ? AND resource_kind = ? AND resource_name = ? AND id != ? AND first_seen <= ? AND last_seen >= ? ORDER BY first_seen DESC`,
+				cluster, n.Resource.Namespace, n.Resource.Kind, n.Resource.Name, excludeID, window[1].UTC().Format(time.RFC3339Nano), window[0].UTC().Format(time.RFC3339Nano))
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				r, err := scanRecord(rows)
+				if err != nil {
+					return err
+				}
+				out = append(out, r)
+			}
+			return rows.Err()
+		}(); err != nil {
+			return nil, err
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].FirstSeen.After(out[j].FirstSeen) })
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+// CorrelateIncidents combines ConcurrentIncidents (temporal overlap, same
+// cluster/namespace) with GraphRelatedIncidents (real persisted
+// dependency-graph edges, crossing namespaces within the same cluster)
+// into one deduplicated, already-domain-shaped list ready for a caller's
+// Investigation.ConcurrentIncidents field -- the single implementation
+// shared by the CLI, MCP and local API investigate paths, so the three
+// never drift from each other on how these two signals are combined. An
+// incident found by both is reported once, with GraphRelated set.
+func (s *Store) CorrelateIncidents(ctx context.Context, cluster, namespace string, root domain.ResourceRef, excludeID string, window [2]time.Time, limit int) ([]domain.ConcurrentIncident, error) {
+	temporal, err := s.ConcurrentIncidents(ctx, cluster, namespace, excludeID, window, limit)
+	if err != nil {
+		return nil, err
+	}
+	graphRelated, err := s.GraphRelatedIncidents(ctx, cluster, []string{root.Key()}, excludeID, window, 2, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]domain.ConcurrentIncident, 0, len(temporal)+len(graphRelated))
+	idx := map[string]int{}
+	for _, o := range temporal {
+		idx[o.ID] = len(out)
+		out = append(out, domain.ConcurrentIncident{IncidentID: o.ID, Resource: o.Incident.Resource, Severity: o.Severity, FirstSeen: o.FirstSeen, LastSeen: o.LastSeen})
+	}
+	for _, o := range graphRelated {
+		if i, ok := idx[o.ID]; ok {
+			out[i].GraphRelated = true
+			continue
+		}
+		idx[o.ID] = len(out)
+		out = append(out, domain.ConcurrentIncident{IncidentID: o.ID, Resource: o.Incident.Resource, Severity: o.Severity, FirstSeen: o.FirstSeen, LastSeen: o.LastSeen, GraphRelated: true})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].FirstSeen.After(out[j].FirstSeen) })
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}

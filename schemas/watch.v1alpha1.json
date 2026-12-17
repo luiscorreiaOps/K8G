@@ -1174,6 +1174,9 @@
         "lastSeen": {
           "type": "string",
           "format": "date-time"
+        },
+        "graphRelated": {
+          "type": "boolean"
         }
       },
       "required": [

@@ -306,13 +306,11 @@ func callTool(ctx context.Context, o Options, name string, arguments json.RawMes
 				if pk != nil && pk.FirstSeen.Before(windowStart) {
 					windowStart = pk.FirstSeen
 				}
-				others, err := o.IncidentStore.ConcurrentIncidents(ctx, b.Cluster, b.Namespace, groups[0].ID, [2]time.Time{windowStart, now}, 20)
+				related, err := o.IncidentStore.CorrelateIncidents(ctx, b.Cluster, b.Namespace, groups[0].Resource, groups[0].ID, [2]time.Time{windowStart, now}, 20)
 				if err != nil {
 					return errResult("cannot look up concurrent incidents")
 				}
-				for _, oth := range others {
-					r.Investigation.ConcurrentIncidents = append(r.Investigation.ConcurrentIncidents, domain.ConcurrentIncident{IncidentID: oth.ID, Resource: oth.Incident.Resource, Severity: oth.Severity, FirstSeen: oth.FirstSeen, LastSeen: oth.LastSeen})
-				}
+				r.Investigation.ConcurrentIncidents = append(r.Investigation.ConcurrentIncidents, related...)
 			}
 		}
 		return textResult(r)

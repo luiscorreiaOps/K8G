@@ -441,14 +441,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				if pk != nil && pk.FirstSeen.Before(windowStart) {
 					windowStart = pk.FirstSeen
 				}
-				others, err := h.options.IncidentStore.ConcurrentIncidents(ctx, b.Cluster, b.Namespace, groups[0].ID, [2]time.Time{windowStart, now}, 20)
+				related, err := h.options.IncidentStore.CorrelateIncidents(ctx, b.Cluster, b.Namespace, groups[0].Resource, groups[0].ID, [2]time.Time{windowStart, now}, 20)
 				if err != nil {
 					respond(w, 500, map[string]string{"error": "cannot look up concurrent incidents"})
 					return
 				}
-				for _, o := range others {
-					report.Investigation.ConcurrentIncidents = append(report.Investigation.ConcurrentIncidents, domain.ConcurrentIncident{IncidentID: o.ID, Resource: o.Incident.Resource, Severity: o.Severity, FirstSeen: o.FirstSeen, LastSeen: o.LastSeen})
-				}
+				report.Investigation.ConcurrentIncidents = append(report.Investigation.ConcurrentIncidents, related...)
 			}
 		}
 	case "/v1/plan":

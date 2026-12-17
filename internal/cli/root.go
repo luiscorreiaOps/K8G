@@ -603,14 +603,12 @@ func New(out, errOut io.Writer) *cobra.Command {
 					if pk != nil && pk.FirstSeen.Before(windowStart) {
 						windowStart = pk.FirstSeen
 					}
-					others, err := store.ConcurrentIncidents(cmd.Context(), b.Cluster, b.Namespace, groups[0].ID, [2]time.Time{windowStart, now}, 20)
+					related, err := store.CorrelateIncidents(cmd.Context(), b.Cluster, b.Namespace, groups[0].Resource, groups[0].ID, [2]time.Time{windowStart, now}, 20)
 					if err != nil {
 						store.Close()
 						return fail(1, "cannot look up concurrent incidents: "+err.Error())
 					}
-					for _, o := range others {
-						r.Investigation.ConcurrentIncidents = append(r.Investigation.ConcurrentIncidents, domain.ConcurrentIncident{IncidentID: o.ID, Resource: o.Incident.Resource, Severity: o.Severity, FirstSeen: o.FirstSeen, LastSeen: o.LastSeen})
-					}
+					r.Investigation.ConcurrentIncidents = append(r.Investigation.ConcurrentIncidents, related...)
 					// Appends this run to the incident's own investigation
 					// history rather than overwriting anything -- a later
 					// run against the same recurring fingerprint (e.g. the
