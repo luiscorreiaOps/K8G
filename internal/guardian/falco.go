@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/evidence"
 )
 
 // This file consumes Falco's own JSON alert output (falco.json_output:
@@ -101,11 +102,16 @@ func falcoCategory(rule string) string {
 }
 
 // DetectFromFalco reports one OBSERVATION-only Signal per Falco alert at
-// Warning severity or above, carrying Falco's own rule and output text
-// verbatim in Explanation and this package's own Resource identity derived
-// from Falco's k8s.ns.name/k8s.pod.name output fields -- exactly the same
-// "detected, never blocks or mutates" contract every other Detect* in this
-// package already makes. DetectedAt is populated from Falco's own
+// Warning severity or above, carrying Falco's own rule text verbatim and
+// its output text through the same secret/PII redaction pass
+// (evidence.RedactLine) this project's other untrusted-free-text source
+// (external observability probe lines, see internal/planner) already
+// gets -- Falco's output commonly embeds the offending syscall's own
+// command line, which can carry exactly the same secret shapes. This
+// package's own Resource identity is derived from Falco's
+// k8s.ns.name/k8s.pod.name output fields -- exactly the same "detected,
+// never blocks or mutates" contract every other Detect* in this package
+// already makes. DetectedAt is populated from Falco's own
 // nanosecond-precision Time so Correlate (correlate.go) can group these
 // with Tetragon/other signals for the same resource by time.
 func DetectFromFalco(events []FalcoEvent) []Signal {
@@ -135,7 +141,7 @@ func DetectFromFalco(events []FalcoEvent) []Signal {
 			Category:    falcoCategory(e.Rule),
 			Status:      "detected",
 			Resource:    resource,
-			Explanation: fmt.Sprintf("Falco rule %q (priority %s) at %s: %s -- could be routine operation or a genuine security event; inspect before treating as either", e.Rule, e.Priority, e.Time, e.Output),
+			Explanation: fmt.Sprintf("Falco rule %q (priority %s) at %s: %s -- could be routine operation or a genuine security event; inspect before treating as either", e.Rule, e.Priority, e.Time, evidence.RedactLine(e.Output)),
 			DetectedAt:  detectedAt,
 		})
 	}

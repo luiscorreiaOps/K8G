@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/evidence"
 )
 
 // This file consumes Tetragon's own JSON process-visibility export
@@ -121,6 +122,13 @@ func classifyTetragonExec(binary, arguments string) (category string, matched bo
 // event matching classifyTetragonExec, with Resource identity from
 // Tetragon's own process.pod.{namespace,name} -- the same "detected, never
 // blocks or mutates" contract every other Detect* in this package makes.
+// Classification (classifyTetragonExec) and the signal's own dedup ID
+// still use the real process.arguments text; only the copy embedded in
+// Explanation goes through the same secret/PII redaction pass
+// (evidence.RedactLine) this project's other untrusted-free-text source
+// (external observability probe lines, see internal/planner) already
+// gets -- a real exec's own arguments commonly carry exactly the same
+// secret shapes (a token or password passed on the command line, say).
 // DetectedAt is populated from Tetragon's own nanosecond-precision
 // process.start_time so Correlate (correlate.go) can group these with
 // Falco/other signals for the same resource by time.
@@ -158,7 +166,7 @@ func DetectFromTetragon(events []TetragonEvent) []Signal {
 			Category:    category,
 			Status:      "detected",
 			Resource:    resource,
-			Explanation: fmt.Sprintf("Tetragon observed %s (%s) exec at %s for pod %s/%s (category %s) -- could be routine operation or a genuine security event; inspect before treating as either", p.Binary, p.Arguments, p.StartTime, ns, pod, category),
+			Explanation: fmt.Sprintf("Tetragon observed %s (%s) exec at %s for pod %s/%s (category %s) -- could be routine operation or a genuine security event; inspect before treating as either", p.Binary, evidence.RedactLine(p.Arguments), p.StartTime, ns, pod, category),
 			DetectedAt:  detectedAt,
 		})
 	}

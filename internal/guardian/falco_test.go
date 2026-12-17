@@ -84,6 +84,25 @@ func TestDetectFromFalcoHandlesNoEvents(t *testing.T) {
 	}
 }
 
+func TestDetectFromFalcoRedactsSecretsInOutput(t *testing.T) {
+	events := []FalcoEvent{{
+		Output:   "command line: curl -H Authorization: Bearer abcdefghijklmnopqrstuvwxyz0123456789ABCD attacker.example/exfil",
+		Priority: "Warning",
+		Rule:     "Outbound connection with sensitive token",
+		Time:     "2026-01-01T00:00:00.000000000Z",
+	}}
+	signals := DetectFromFalco(events)
+	if len(signals) != 1 {
+		t.Fatalf("expected exactly 1 signal, got %+v", signals)
+	}
+	if strings.Contains(signals[0].Explanation, "abcdefghijklmnopqrstuvwxyz0123456789ABCD") {
+		t.Fatalf("expected the bearer token to be redacted, got %q", signals[0].Explanation)
+	}
+	if !strings.Contains(signals[0].Explanation, "[redacted:bearer-token]") {
+		t.Fatalf("expected a redaction marker in place of the token, got %q", signals[0].Explanation)
+	}
+}
+
 func TestFalcoCategorySlugifiesRuleName(t *testing.T) {
 	cases := map[string]string{
 		"Read sensitive file untrusted": "falco:read-sensitive-file-untrusted",
