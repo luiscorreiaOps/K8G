@@ -133,6 +133,129 @@ func TestAnomalousResourceBecomesAnInvestigableFinding(t *testing.T) {
 	}
 }
 
+// podEvidenceOOM builds a Pod whose single container is either steady
+// (healthy, Ready=true) or degraded across several signals at once (just
+// OOM-killed, not ready, waiting to restart) -- a combined, multi-
+// dimension burst a single-series detector could never classify, which is
+// exactly what the mlforest-based classifier is for. Deliberately NOT a
+// single-dimension burst (unlike the restart-rate tests above): a lone
+// OOM-kill occurrence or a lone not-ready flag is already a common,
+// expected transient any real workload sees occasionally, and shouldn't
+// alone cross the multivariate anomaly threshold -- only several
+// dimensions moving together, never seen in combination before, should.
+func podEvidenceOOM(name string, degraded bool) domain.Evidence {
+	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "v1", Kind: "Pod", Namespace: "demo", Name: name, UID: "uid-" + name, ResourceVersion: "1"}
+	ctr := domain.Container{Name: "app", Ready: "True"}
+	if degraded {
+		ctr.Terminated = "OOMKilled"
+		ctr.Ready = "False"
+		ctr.Waiting = "CrashLoopBackOff"
+	}
+	return evidence.New(domain.Observation{Ref: ref, Containers: []domain.Container{ctr}}, time.Now().UTC())
+}
+
+// TestMLAnomalyBecomesAnInvestigableFinding covers the ML-based
+// multivariate classifier (internal/anomaly/mlforest), wired in alongside
+// the univariate restart-count detector: a Pod whose combined behavioral
+// signature (here, OOM kills) suddenly deviates from its own learned
+// baseline must surface as a real behavior.ml-anomaly Finding, exactly as
+// investigable (resource, evidence refs, grouped into an Incident) as the
+// existing behavior.restart-count-anomalous Finding.
+func TestMLAnomalyBecomesAnInvestigableFinding(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	const stableSamples = 30 // mlforest.DefaultWindow
+	i := 0
+	collect := func(context.Context) (domain.Bundle, error) {
+		burst := i >= stableSamples
+		if i < stableSamples {
+			i++
+		}
+		return domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{podEvidenceOOM("flaky", burst)}, Coverage: []domain.Coverage{{Resource: "pods", Namespace: "demo", Status: "complete"}}}, nil
+	}
+	var last Sample
+	err := Run(ctx, stableSamples+1, time.Millisecond, nil, nil, "", collect, func(s Sample) error { last = s; return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found *domain.Finding
+	for i := range last.Report.Findings {
+		if last.Report.Findings[i].Analyzer == "behavior.ml-anomaly" {
+			found = &last.Report.Findings[i]
+		}
+	}
+	if found == nil {
+		t.Fatalf("expected a behavior.ml-anomaly Finding after a sudden OOM-kill burst, got %+v", last.Report.Findings)
+	}
+	if found.Resource.Name != "flaky" || found.Confidence != "low" || len(found.EvidenceRefs) != 1 {
+		t.Fatalf("unexpected finding shape: %+v", found)
+	}
+	groupedIntoIncident := false
+	for _, inc := range last.Report.Incidents {
+		for _, ref := range inc.FindingRefs {
+			if ref == found.ID {
+				groupedIntoIncident = true
+			}
+		}
+	}
+	if !groupedIntoIncident {
+		t.Fatalf("expected the ml-anomaly finding to be grouped into an Incident, incidents=%+v", last.Report.Incidents)
+	}
+}
+
+// TestMLForestStatePersistsAcrossRunInvocations proves the mlforest.State
+// added to ResourceBaseline actually round-trips through SaveBaseline/
+// LoadBaseline, the same persistence contract internal/anomaly.State
+// already relies on -- a process restart must resume classifying against
+// the same learned multivariate history, not silently re-warm from zero.
+func TestMLForestStatePersistsAcrossRunInvocations(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	path := t.TempDir() + "/baseline.json"
+	const stableSamples = 30
+	i := 0
+	collect := func(context.Context) (domain.Bundle, error) {
+		if i < stableSamples-1 {
+			i++
+		}
+		return domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{podEvidenceOOM("flaky", false)}, Coverage: []domain.Coverage{{Resource: "pods", Namespace: "demo", Status: "complete"}}}, nil
+	}
+	if err := Run(ctx, stableSamples, time.Millisecond, nil, nil, path, collect, func(Sample) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := LoadBaseline(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rb, ok := reloaded.Resources["Pod/demo/flaky"]
+	if !ok || rb.MLForest == nil {
+		t.Fatalf("expected a persisted MLForest state for Pod/demo/flaky, got %+v", rb)
+	}
+	if !rb.MLForest.WarmedUp {
+		t.Fatalf("expected the forest to have completed its first window after %d samples, got %+v", stableSamples, rb.MLForest)
+	}
+	// Second process: load the same baseline, then a single OOM-kill burst
+	// must classify anomalous immediately, proving the restored forest
+	// actually carried over its learned reference masses rather than
+	// silently starting a cold, unwarmed forest.
+	collectBurst := func(context.Context) (domain.Bundle, error) {
+		return domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{podEvidenceOOM("flaky", true)}, Coverage: []domain.Coverage{{Resource: "pods", Namespace: "demo", Status: "complete"}}}, nil
+	}
+	var last Sample
+	if err := Run(ctx, 1, time.Millisecond, nil, nil, path, collectBurst, func(s Sample) error { last = s; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, f := range last.Report.Findings {
+		if f.Analyzer == "behavior.ml-anomaly" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected a behavior.ml-anomaly Finding against the restored baseline, got %+v", last.Report.Findings)
+	}
+}
+
 // TestRecreatedResourceResetsBaselineInsteadOfInheritingStaleHistory
 // reproduces identifying resources by UID, to avoid mixing
 // up recreated Pods or restarted counters. Without the UID check, a Pod

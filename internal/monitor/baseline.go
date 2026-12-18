@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 
 	"github.com/luiscorreiaOps/K8G/internal/anomaly"
+	"github.com/luiscorreiaOps/K8G/internal/anomaly/mlforest"
 )
 
 // BaselineSchemaVersion guards against loading a baseline file written by an
@@ -51,6 +52,11 @@ type Baseline struct {
 type ResourceBaseline struct {
 	UID   string        `json:"uid"`
 	State anomaly.State `json:"state"`
+	// MLForest is the same resource's multivariate mlforest.Forest state,
+	// nil for a baseline written before this field existed -- Classifier
+	// treats a nil the same as "never built one yet" and starts a fresh
+	// Forest rather than failing to load the rest of the baseline.
+	MLForest *mlforest.State `json:"mlForest,omitempty"`
 }
 
 // LoadBaseline reads a file previously written by SaveBaseline. A missing

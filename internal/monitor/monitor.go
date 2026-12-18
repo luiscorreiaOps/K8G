@@ -10,6 +10,7 @@ import (
 
 	"github.com/luiscorreiaOps/K8G/internal/analyzers"
 	"github.com/luiscorreiaOps/K8G/internal/anomaly"
+	"github.com/luiscorreiaOps/K8G/internal/anomaly/mlforest"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/guardian"
@@ -43,10 +44,14 @@ const maxTrackedResources = 500
 // trackedResource pairs a per-Pod anomaly.Detector with the UID it was
 // built from, so a Pod recreated under the same "Kind/namespace/name" key
 // (a new UID) resets its own baseline instead of inheriting one that
-// belonged to a different, now-gone object.
+// belonged to a different, now-gone object. forest is the same Pod's
+// multivariate mlforest.Forest, tracked alongside -- never instead of --
+// detector: the two classify different things (one series vs several
+// signals at once) and both are advisory.
 type trackedResource struct {
 	uid      string
 	detector *anomaly.Detector
+	forest   *mlforest.Forest
 }
 
 // Run retains only the preceding bundle. The caller supplies a finite
