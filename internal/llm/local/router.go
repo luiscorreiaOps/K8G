@@ -348,3 +348,47 @@ func (r *Router) escalateOnce(ctx context.Context, fromTier int, prompt string, 
 	}
 	return "", false
 }
+
+// explainCall mirrors call exactly (rate/token/time accounting, observed-
+// latency recording) for Explain instead of Choose: there is no tier/
+// labels concept for a free-text explanation request, so unlike call it
+// also resolves whether the profile actually supports Explain at all.
+func (r *Router) explainCall(ctx context.Context, idx int, prompt string) (string, error) {
+	r.mu.Lock()
+	chooser := r.profiles[idx].Chooser
+	r.mu.Unlock()
+	explainer, ok := chooser.(Explainer)
+	if !ok {
+		return "", errors.New("router: profile does not support explanations")
+	}
+	r.takeRateSlot(idx)
+	r.takeTokenSlot(idx, estimateTokens(prompt))
+	start := time.Now()
+	text, err := explainer.Explain(ctx, prompt)
+	elapsed := time.Since(start)
+	r.record(idx, elapsed)
+	r.spendTime(idx, elapsed)
+	return text, err
+}
+
+// Explain implements Explainer: tries every available, budget-eligible
+// profile (no minimum tier -- there is no multi-candidate complexity to
+// size for, unlike Choose), in the Router's usual
+// smallest-tier/lowest-latency order, skipping (not failing outright) any
+// profile whose own Chooser does not also implement Explainer.
+func (r *Router) Explain(ctx context.Context, prompt string) (string, error) {
+	candidates := r.eligible(0, estimateTokens(prompt))
+	if len(candidates) == 0 {
+		return "", errors.New("router: no configured model profile is available for this request")
+	}
+	var lastErr error
+	for _, idx := range candidates {
+		text, err := r.explainCall(ctx, idx, prompt)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		return text, nil
+	}
+	return "", lastErr
+}

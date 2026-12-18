@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -19,7 +20,9 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/graph"
 	"github.com/luiscorreiaOps/K8G/internal/incidents"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
+	"github.com/luiscorreiaOps/K8G/internal/llm/local"
 	"github.com/luiscorreiaOps/K8G/internal/metricsprobe"
+	"github.com/luiscorreiaOps/K8G/internal/monitor"
 	"github.com/luiscorreiaOps/K8G/internal/observability/elasticsearch"
 	"github.com/luiscorreiaOps/K8G/internal/observability/jaeger"
 	"github.com/luiscorreiaOps/K8G/internal/observability/loki"
@@ -94,6 +97,10 @@ func New(out, errOut io.Writer) *cobra.Command {
 	var connectivityProbePath []string
 	var connectivityProbePathMechanism string
 	var probeProgress bool
+	var baselineFile string
+	var anomalyExcludeFlags []string
+	var anomalyAIExplain bool
+	var anomalyAIMaxFindings int
 	mf := &modelFlags{}
 	root := &cobra.Command{Use: "k8g", Short: "Evidence-driven Kubernetes diagnostics and explicit controlled lab remediation", SilenceUsage: true, SilenceErrors: true}
 	root.SetOut(out)
@@ -186,6 +193,9 @@ func New(out, errOut io.Writer) *cobra.Command {
 		}
 		if cfg.LLM == "choice" && (mf.endpoint == "" || mf.model == "") {
 			return fail(2, "choice requires explicit --model-endpoint and --model")
+		}
+		if anomalyAIExplain && cfg.LLM != "choice" {
+			return fail(2, "--anomaly-ai-explain requires --llm choice")
 		}
 		if output != "table" && output != "json" && output != "yaml" {
 			return fail(2, "output must be table, json or yaml")
@@ -361,6 +371,49 @@ func New(out, errOut io.Writer) *cobra.Command {
 				r.Limitations = append(r.Limitations, "Metrics-probe Findings (pod.cpu-saturated, pod.cpu-throttled, pod.memory-saturated, pod.cpu-overprovisioned, pod.cpu-underprovisioned, pod.memory-overprovisioned, pod.memory-underprovisioned, pvc.capacity-saturated) reflect a live external Prometheus query made at report time, not the Kubernetes API; absence of such a Finding is not proof of healthy resource usage if that backend lacks cAdvisor/kube-state-metrics/kubelet-volume-stats data for a given resource.")
 			}
 		}
+		// anomalyFindings holds whichever new "behavior.*-anomalous"
+		// Findings the block below produced this run, kept outside it so
+		// the investigate-specific advisor block further down can
+		// optionally attach a sanitized AI note to them once an advisor
+		// is actually built -- never built twice, and never wrapped by
+		// graphContextAdvisor (which does not implement local.Explainer).
+		var anomalyFindings []domain.Finding
+		if cmd.Name() == "investigate" && baselineFile != "" {
+			anomalyExceptions := map[string]string{}
+			for _, entry := range anomalyExcludeFlags {
+				key, reason, ok := strings.Cut(entry, "=")
+				if !ok || key == "" || reason == "" || strings.Count(key, "/") != 2 {
+					return fail(2, `--anomaly-exclude must be "Kind/namespace/name=reason"`)
+				}
+				anomalyExceptions[key] = reason
+			}
+			loadedBaseline, lerr := monitor.LoadBaseline(baselineFile)
+			if lerr != nil {
+				return fail(1, "cannot load anomaly baseline: "+lerr.Error())
+			}
+			if loadedBaseline != nil && loadedBaseline.Cluster != b.Cluster {
+				reason := "belongs to a different cluster identity"
+				if loadedBaseline.Cluster == "" {
+					reason = "predates cluster-identity tracking and cannot be verified safe to reuse"
+				}
+				return fail(2, fmt.Sprintf("baseline file %s: refusing to reuse its learned history for cluster %q -- delete it to start a fresh baseline for this cluster", reason, b.Cluster))
+			}
+			// One Observe() per tracked series against whatever state
+			// loadedBaseline carried in -- a single investigate run is
+			// exactly one sample toward the same baseline --baseline-file
+			// a repeated 'watch' or 'investigate' invocation would also
+			// contribute to; it is only ever USEFUL once enough prior
+			// samples (from either command) have already built up a real
+			// mean/deviation, same as 'watch' itself needs.
+			anomalyClassifier := monitor.NewClassifier(loadedBaseline, anomalyExceptions)
+			anomalyFindings, _, _ = anomalyClassifier.Classify(&r, b)
+			sort.Slice(r.Findings, func(i, j int) bool { return r.Findings[i].ID < r.Findings[j].ID })
+			if err := monitor.SaveBaseline(baselineFile, anomalyClassifier.Capture(b.Cluster)); err != nil {
+				return fail(1, "cannot persist anomaly baseline: "+err.Error())
+			}
+		} else if anomalyAIExplain {
+			return fail(2, "--anomaly-ai-explain requires --baseline-file")
+		}
 		var targetEvidence domain.Evidence
 		if cmd.Name() == "incidents" {
 			r.Incidents = incidents.Group(r)
@@ -413,6 +466,19 @@ func New(out, errOut io.Writer) *cobra.Command {
 				}
 			}
 			r.Findings = filtered
+			if len(anomalyFindings) > 0 {
+				// Never spend an --anomaly-ai-explain model call on an
+				// anomaly Finding that was just scoped out of this
+				// target's own related set above -- it will not be shown
+				// either way.
+				stillRelated := anomalyFindings[:0]
+				for _, f := range anomalyFindings {
+					if related[f.Resource.Key()] {
+						stillRelated = append(stillRelated, f)
+					}
+				}
+				anomalyFindings = stillRelated
+			}
 		}
 		if cmd.Name() == "investigate" {
 			if runbooksPath != "" && (incidentsDB == "" || cfg.LLM != "choice") {
@@ -428,6 +494,16 @@ func New(out, errOut io.Writer) *cobra.Command {
 					return fail(2, berr.Error())
 				}
 				advisor = built
+			}
+			if len(anomalyFindings) > 0 && anomalyAIExplain {
+				// Type-asserted against the just-built advisor itself,
+				// strictly BEFORE it is ever wrapped below (graphContextAdvisor
+				// does not implement local.Explainer) -- and never a second,
+				// independently budgeted local.NewGuarded/Router instance for
+				// the same configured endpoint.
+				if explainer, ok := advisor.(local.Explainer); ok {
+					explainAnomalies(cmd.Context(), &r, anomalyFindings, explainer, mf.Model(), anomalyAIMaxFindings)
+				}
 			}
 			// Historical graph context is strictly opt-in with both a configured
 			// advisor and the existing --incidents-db flag; active context
@@ -858,6 +934,10 @@ func New(out, errOut io.Writer) *cobra.Command {
 			cmd.Flags().StringVar(&connectivityProbeEphemeralTo, "probe-connectivity-ephemeral-to", "", "host:port (--adaptive only): patch an ephemeral debug container directly onto the target Pod and attempt a real TCP connection to this destination, reporting reachable/refused/timeout/inconclusive -- tests reachability from literally inside the target Pod's own network namespace, the most accurate of the three connectivity mechanisms, but an ephemeral container can NEVER be removed via the API once added (it persists in the target Pod's own spec/status until that Pod itself restarts or is deleted); requires RBAC update on pods/ephemeralcontainers and get on pods/log (connectivityProbe.ephemeral.enabled in the Helm chart) and --probe-connectivity-image, opt-in and off by default")
 			cmd.Flags().StringArrayVar(&connectivityProbePath, "probe-connectivity-path", nil, "(--adaptive only) One ordered hop of a multi-hop connectivity path, repeatable -- each occurrence is a complete query string in --probe-connectivity-path-mechanism's own syntax (exec: namespace/pod/container->host:port; pod/ephemeral: namespace/pod->host:port), NOT bound to the investigate target, so a path can span arbitrarily many different Pods; results are correlated end-to-end (healthy, or the first hop that was not reachable) instead of reported as isolated point probes")
 			cmd.Flags().StringVar(&connectivityProbePathMechanism, "probe-connectivity-path-mechanism", "exec", "Mechanism used uniformly for every --probe-connectivity-path hop: exec, pod, or ephemeral (see --probe-connectivity-to/--probe-connectivity-pod-to/--probe-connectivity-ephemeral-to for what each implies); pod/ephemeral also require --probe-connectivity-image")
+			cmd.Flags().StringVar(&baselineFile, "baseline-file", "", "Optional path to load/persist per-Pod restart-count anomaly baselines across invocations (see 'watch --baseline-file'): this one investigate run contributes/consumes exactly one Observe() per tracked series, so a real anomaly Finding only ever appears once enough prior samples (from this or 'watch') already built up a baseline; empty runs no anomaly classification at all")
+			cmd.Flags().StringArrayVar(&anomalyExcludeFlags, "anomaly-exclude", nil, `Repeatable "Kind/namespace/name=reason": skip this Pod's restart-count anomaly tracking entirely, recording the reason in the persisted baseline; requires --baseline-file`)
+			cmd.Flags().BoolVar(&anomalyAIExplain, "anomaly-ai-explain", false, "With --llm choice and --baseline-file, ask the configured local model for a short, sanitized free-text note on up to --anomaly-ai-max-findings statistical anomaly Findings -- always advisory, never changing severity/explanation/next steps, which are already fully decided by deterministic code")
+			cmd.Flags().IntVar(&anomalyAIMaxFindings, "anomaly-ai-max-findings", 5, "Maximum number of anomaly Findings --anomaly-ai-explain will ever request a model explanation for in one run, regardless of how many were detected")
 		}
 		if name == "incidents" {
 			cmd.Short = "Group snapshot findings by workload ownership; optional offline bundle and persistent history"
@@ -916,6 +996,13 @@ func render(out io.Writer, r domain.Report, format string, topology bool) error 
 		fmt.Fprintln(w, "SEVERITY\tRESOURCE\tANALYZER\tOBSERVATION")
 		for _, f := range r.Findings {
 			fmt.Fprintf(w, "%s\t%s/%s/%s\t%s\t%s\n", f.Severity, evidence.Safe(f.Resource.Kind), evidence.Safe(f.Resource.Namespace), evidence.Safe(f.Resource.Name), f.Analyzer, evidence.Safe(f.Explanation))
+			if f.AIExplanation != nil {
+				// Already sanitized once by local.SanitizeExplanation before
+				// ever reaching this Finding; Safe runs again here anyway,
+				// same as every other free-text Finding field above --
+				// defense in depth, never a reason to trust this path alone.
+				fmt.Fprintf(w, "\tAI note (unverified): %s\n", evidence.Safe(f.AIExplanation.Text))
+			}
 		}
 		if len(r.Findings) == 0 {
 			fmt.Fprintln(w, "No findings from available evidence; this is not a cluster health guarantee.")

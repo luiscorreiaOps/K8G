@@ -51,6 +51,22 @@ reuses MCP's own tool registry) accept only the `adaptive` flag itself -- no
 external probes, advisor or incident store, a deliberately narrower surface for
 automated/external callers.
 
+`internal/monitor.Classifier` wraps the EWMA/MAD/CUSUM restart-count detector
+(`internal/anomaly`, explicitly non-ML) shared by `watch`'s own sequential
+sampling and a single `investigate --baseline-file` run: one Observe() per
+tracked series, against whichever baseline a prior `watch`/`investigate`
+invocation persisted. A confirmed anomaly becomes a real, "medium"-confidence
+Finding (`behavior.restart-count-anomalous`), never a model decision.
+`investigate --anomaly-ai-explain` (requires `--llm choice`) optionally sends
+that Finding's own already-computed numeric summary -- never raw metrics, a
+Bundle, or an Observation -- to the configured advisor for a short free-text
+note (`local.Advisor.Explain`, a new, separate capability from `Choose`'s
+strict A/B/C/D decision); the response is sanitized
+(`local.SanitizeExplanation`, reusing `internal/evidence.RedactLine`/`Safe`)
+and attached as `Finding.AIExplanation`, always rendered labeled as an
+unverified AI note and never read back into severity, confidence or any
+later prompt.
+
 `internal/monitor` runs sequential samples with a finite deadline and count budget.
 `watch --trigger-on-change` opens a Kubernetes Watch per tracked resource type
 (`internal/collect/kubernetes.WatchTrigger`) purely as a low-latency "something

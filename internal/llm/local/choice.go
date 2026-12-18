@@ -167,11 +167,64 @@ func (a Advisor) Choose(ctx context.Context, prompt string, labels []string) (st
 	if !validLabels(labels) {
 		return "", errors.New("choose requires 2 to 4 candidate labels, exactly A, B, C, D in order")
 	}
+	if len(prompt) > 4096 {
+		return "", errors.New("invalid model name or prompt budget")
+	}
+	joined := strings.Join(labels, ", ")
+	system := fmt.Sprintf("You choose between %d read-only evidence queries, labeled %s. Reply with exactly one of %s, or ABSTAIN if you are genuinely uncertain which is more useful. Do not provide commands or explanations.", len(labels), joined, joined)
+	content, err := a.call(ctx, system, prompt, 10)
+	if err != nil {
+		return "", err
+	}
+	return Parse(content, labels)
+}
+
+// maxExplainPromptChars bounds Explain's own prompt -- smaller than
+// Choose's 4096-char budget, since an anomaly explanation prompt is
+// always a short, fixed-shape numeric summary (see
+// internal/monitor.Classifier), never evidence-sized free text.
+const maxExplainPromptChars = 1024
+
+// explainSystemPrompt instructs the model to produce a short, factual,
+// plain-text note about an already-confirmed statistical anomaly --
+// never a decision (contrast Choose): Explain's own output is optional,
+// sanitized (see SanitizeExplanation) free text, added only as an
+// advisory annotation on a Finding whose severity/explanation/next steps
+// were already fully decided by deterministic code before this is ever
+// called.
+const explainSystemPrompt = "You help a human operator triage a statistical anomaly already detected by deterministic code. Reply in one short, plain-text paragraph (no markdown, no code, no commands): 2-3 concrete, concise things to check next. Never claim certainty about the cause -- this is a correlation signal, not a confirmed diagnosis."
+
+// Explain asks the model for a short free-text note about an already-
+// confirmed statistical anomaly. Endpoint validation, transport, timeout
+// and response-size budget are identical to Choose (see call); only the
+// request/response shape differs (no labels, more output tokens, free
+// text instead of a single strict letter) and the result is sanitized by
+// SanitizeExplanation rather than Parse before being returned -- an empty
+// return value (never an error on its own) means "nothing usable to
+// show," which callers must treat as no explanation at all.
+func (a Advisor) Explain(ctx context.Context, prompt string) (string, error) {
+	if len(prompt) > maxExplainPromptChars {
+		return "", errors.New("invalid model name or prompt budget")
+	}
+	content, err := a.call(ctx, explainSystemPrompt, prompt, 220)
+	if err != nil {
+		return "", err
+	}
+	return SanitizeExplanation(content), nil
+}
+
+// call is Choose and Explain's shared request/response mechanics: both
+// send the exact same OpenAI-compatible /v1/chat/completions shape
+// (differing only in system prompt and max_tokens), validate the same
+// endpoint/transport/timeout/response-size budget, and parse the same
+// envelope -- pulled out once both methods needed it rather than two
+// near-identical copies drifting apart over time.
+func (a Advisor) call(ctx context.Context, system, prompt string, maxTokens int) (string, error) {
 	_, tlsClientConfig, err := a.validateEndpoint()
 	if err != nil {
 		return "", err
 	}
-	if a.Model == "" || len(a.Model) > 128 || len(prompt) > 4096 {
+	if a.Model == "" || len(a.Model) > 128 {
 		return "", errors.New("invalid model name or prompt budget")
 	}
 	timeout := a.Timeout
@@ -180,9 +233,7 @@ func (a Advisor) Choose(ctx context.Context, prompt string, labels []string) (st
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	joined := strings.Join(labels, ", ")
-	system := fmt.Sprintf("You choose between %d read-only evidence queries, labeled %s. Reply with exactly one of %s, or ABSTAIN if you are genuinely uncertain which is more useful. Do not provide commands or explanations.", len(labels), joined, joined)
-	payload := map[string]any{"model": a.Model, "messages": []map[string]string{{"role": "system", "content": system}, {"role": "user", "content": prompt}}, "temperature": 0, "max_tokens": 10, "stream": false, "chat_template_kwargs": map[string]any{"enable_thinking": false}}
+	payload := map[string]any{"model": a.Model, "messages": []map[string]string{{"role": "system", "content": system}, {"role": "user", "content": prompt}}, "temperature": 0, "max_tokens": maxTokens, "stream": false, "chat_template_kwargs": map[string]any{"enable_thinking": false}}
 	raw, _ := json.Marshal(payload)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(a.Endpoint, "/")+"/v1/chat/completions", bytes.NewReader(raw))
 	if err != nil {
@@ -219,9 +270,11 @@ func (a Advisor) Choose(ctx context.Context, prompt string, labels []string) (st
 	if err = json.Unmarshal(body, &result); err != nil || len(result.Choices) != 1 {
 		return "", errors.New("invalid model response envelope")
 	}
-	// Recorded as soon as the envelope itself parses, before Parse judges
-	// the chosen label -- the backend already spent real tokens serving
-	// this response regardless of whether its answer turns out usable.
+	// Recorded as soon as the envelope itself parses, before the caller
+	// judges the content (a strict label via Parse, or sanitized free
+	// text via SanitizeExplanation) -- the backend already spent real
+	// tokens serving this response regardless of whether its answer turns
+	// out usable.
 	if sink, ok := telemetry.GenAIUsageSink(ctx); ok {
 		sink.RequestModel = a.Model
 		sink.ResponseModel = result.Model
@@ -231,7 +284,7 @@ func (a Advisor) Choose(ctx context.Context, prompt string, labels []string) (st
 		}
 		sink.Reported = true
 	}
-	return Parse(result.Choices[0].Message.Content, labels)
+	return result.Choices[0].Message.Content, nil
 }
 
 // allowedModelHost reports whether host (url.URL.Host: "hostname:port")

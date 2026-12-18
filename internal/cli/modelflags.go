@@ -68,6 +68,13 @@ func (m *modelFlags) register(cmd *cobra.Command, endpointHelp, modelHelp string
 	cmd.Flags().DurationVar(&m.timeWindow, "model-time-window", time.Hour, "Window --model-time-limit counts cumulative call duration over")
 }
 
+// Model returns the primary --model value, for CLI code that wants to
+// label AI-generated output (e.g. Finding.AIExplanation.Model) with which
+// model produced it; empty when only --model-profile entries were
+// configured (a request may then be served by any of several different
+// models, so no single name is accurate).
+func (m *modelFlags) Model() string { return m.model }
+
 // parsedProfile is one --model-profile value's parsed fields. name
 // defaults to "profile-N" (N is the profile's position among
 // --model-profile values, 1-based) when omitted; rate/rateWindow

@@ -85,18 +85,14 @@ func Run(ctx context.Context, count int, interval time.Duration, exceptions map[
 		}
 	}
 	// Every detector starts cold; a loaded baseline's state is only
-	// spliced in once the first sample's real cluster identity has been
-	// checked against it, below -- restoring eagerly here, before
-	// collect() has ever run, would mean applying one cluster's learned
-	// mean/deviation/CUSUM history to a DIFFERENT cluster's resources
-	// whenever baselinePath is reused across contexts (e.g. two kind
-	// clusters sharing the exact same lab fixture names), with no check
-	// at all.
-	detectors := map[string]*anomaly.Detector{}
-	for _, name := range [...]string{"findings.count", "incidents.count", "pods.restarts.total"} {
-		detectors[name] = anomaly.New(0.3, 5)
-	}
-	resourceDetectors := map[string]*trackedResource{}
+	// spliced in (via NewClassifier) once the first sample's real cluster
+	// identity has been checked against it, below -- restoring eagerly
+	// here, before collect() has ever run, would mean applying one
+	// cluster's learned mean/deviation/CUSUM history to a DIFFERENT
+	// cluster's resources whenever baselinePath is reused across contexts
+	// (e.g. two kind clusters sharing the exact same lab fixture names),
+	// with no check at all.
+	var classifier *Classifier
 	var previous domain.Bundle
 	var lastSampleAt time.Time
 	for n := 1; n <= count; n++ {
@@ -116,126 +112,27 @@ func Run(ctx context.Context, count int, interval time.Duration, exceptions map[
 		if err := evidence.Validate(b); err != nil {
 			return err
 		}
-		if n == 1 && loaded != nil {
-			if loaded.Cluster != b.Cluster {
+		if n == 1 {
+			if loaded != nil && loaded.Cluster != b.Cluster {
 				reason := "belongs to a different cluster identity"
 				if loaded.Cluster == "" {
 					reason = "predates cluster-identity tracking and cannot be verified safe to reuse"
 				}
 				return fmt.Errorf("baseline file %s: refusing to reuse its learned history for cluster %q -- delete it to start a fresh baseline for this cluster", reason, b.Cluster)
 			}
-			for name, st := range loaded.Detectors {
-				if _, ok := detectors[name]; ok {
-					detectors[name] = anomaly.Restore(st)
-				}
-			}
-			for key, rb := range loaded.Resources {
-				if len(resourceDetectors) >= maxTrackedResources {
-					break
-				}
-				resourceDetectors[key] = &trackedResource{uid: rb.UID, detector: anomaly.Restore(rb.State)}
-			}
+			classifier = NewClassifier(loaded, exceptions)
 		}
 		report := analyzers.Analyze(b)
-		restarts := 0
-		resourceAnomaly := map[string]anomaly.Observation{}
-		seen := map[string]bool{}
-		for _, e := range b.Evidence {
-			var podRestarts int
-			for _, c := range e.Observation.Containers {
-				restarts += int(c.Restarts)
-				podRestarts += int(c.Restarts)
-			}
-			if e.Observation.Ref.Kind != "Pod" {
-				continue
-			}
-			key := e.Observation.Ref.Kind + "/" + e.Observation.Ref.Namespace + "/" + e.Observation.Ref.Name
-			seen[key] = true
-			if _, excluded := exceptions[key]; excluded {
-				continue
-			}
-			tracked, exists := resourceDetectors[key]
-			switch {
-			case !exists:
-				if len(resourceDetectors) >= maxTrackedResources {
-					continue
-				}
-				tracked = &trackedResource{uid: e.Observation.Ref.UID, detector: anomaly.New(0.3, 5)}
-				resourceDetectors[key] = tracked
-			case tracked.uid != e.Observation.Ref.UID:
-				// Same "Kind/namespace/name" key but a different UID: this
-				// is a recreated resource (e.g. a Pod deleted and
-				// rescheduled under the same name), not a continuation of
-				// the one the baseline was built from. Reset rather than
-				// silently inherit stale history -- a fresh Pod's restart
-				// count legitimately starting back at zero should never
-				// itself look like an anomalous drop against a baseline
-				// that belonged to a different underlying object.
-				tracked.uid = e.Observation.Ref.UID
-				tracked.detector = anomaly.New(0.3, 5)
-			}
-			// A partial sample's restart count is itself untrustworthy --
-			// the same reasoning that already gates baseline pruning
-			// below on report.Status == "complete" -- so it must never
-			// train this detector's mean/deviation/CUSUM state, nor be
-			// reported as a classified anomaly against the real baseline.
-			if report.Status == "complete" {
-				if obs := tracked.detector.Observe(float64(podRestarts)); obs.Status == anomaly.StatusAnomalous {
-					resourceAnomaly[key] = obs
-				}
-			}
-		}
-		if report.Status == "complete" {
-			// Only a COMPLETE sample's absence of a key is trustworthy
-			// proof the underlying Pod is actually gone, not merely
-			// unobserved this round because of a missing permission or a
-			// failed collector (the same reasoning incidentstore.Upsert
-			// relies on for its own lifecycle transitions). Pruning here
-			// is also what keeps maxTrackedResources from permanently
-			// saturating: without it, once 500 distinct keys had ever
-			// been seen, every genuinely new resource from then on was
-			// silently never tracked again, forever, even as old Pods
-			// were deleted and their slots never freed.
-			for key := range resourceDetectors {
-				if !seen[key] {
-					delete(resourceDetectors, key)
-				}
-			}
-		}
 		// Turn each anomalous resource into a real Finding BEFORE grouping,
-		// not after: this lets a resource
-		// that already has a rule-based Finding (e.g. pod.crash-loop) merge
-		// into the SAME incident as its own restart-count anomaly, instead
-		// of the anomaly being invisible to incidents/list/show and any
-		// --db persistence entirely. Confidence is deliberately "medium,"
-		// not analyze.go's usual "high" -- this is a statistical deviation
-		// from a learned baseline, not a directly observed documented
-		// field, and should read differently to a human or an LLM advisor.
-		for key, obs := range resourceAnomaly {
-			for _, e := range b.Evidence {
-				if e.Observation.Ref.Kind != "Pod" || e.Observation.Ref.Kind+"/"+e.Observation.Ref.Namespace+"/"+e.Observation.Ref.Name != key {
-					continue
-				}
-				explanation := fmt.Sprintf("Pod restart count (%.0f) is a statistical anomaly relative to its own recent baseline (mean=%.2f, deviation=%.2f). This is a deviation signal, not a confirmed cause.", obs.Value, obs.Mean, obs.Deviation)
-				if obs.TrendShift {
-					explanation += " A sustained gradual drift was also detected (CUSUM trend shift), not just a single spike."
-				}
-				report.Findings = append(report.Findings, domain.Finding{
-					ID:              domain.Hash([]string{"behavior.restart-count-anomalous", e.Observation.Ref.Key(), explanation}),
-					Analyzer:        "behavior.restart-count-anomalous",
-					AnalyzerVersion: "1",
-					Severity:        "warning",
-					Resource:        e.Observation.Ref,
-					EvidenceRefs:    []string{e.ID},
-					Confidence:      "medium",
-					Explanation:     explanation,
-					NextSteps:       []string{"Correlate with recent deploys, node events or dependency changes before concluding a regression; a statistical deviation alone is not proof of one."},
-					Completeness:    report.Status,
-					GitOpsManaged:   domain.GitOpsManagedFromHashedLabels(e.Observation.Labels),
-				})
-				break
-			}
-		}
+		// not after: this lets a resource that already has a rule-based
+		// Finding (e.g. pod.crash-loop) merge into the SAME incident as
+		// its own restart-count anomaly, instead of the anomaly being
+		// invisible to incidents/list/show and any --db persistence
+		// entirely. Confidence is deliberately "medium," not analyze.go's
+		// usual "high" -- this is a statistical deviation from a learned
+		// baseline, not a directly observed documented field, and should
+		// read differently to a human or an LLM advisor.
+		_, resourceAnomaly, totalRestarts := classifier.Classify(&report, b)
 		sort.Slice(report.Findings, func(i, j int) bool { return report.Findings[i].ID < report.Findings[j].ID })
 		report.Incidents = incidents.Group(report)
 		sample := Sample{SchemaVersion: domain.Version, Sequence: n, Report: report}
@@ -248,11 +145,7 @@ func Run(ctx context.Context, count int, interval time.Duration, exceptions map[
 		// against data that could itself be an artifact of the partial
 		// collection, not a real signal.
 		if report.Status == "complete" {
-			sample.Anomaly = map[string]anomaly.Observation{
-				"findings.count":      detectors["findings.count"].Observe(float64(len(report.Findings))),
-				"incidents.count":     detectors["incidents.count"].Observe(float64(len(report.Incidents))),
-				"pods.restarts.total": detectors["pods.restarts.total"].Observe(float64(restarts)),
-			}
+			sample.Anomaly = classifier.ClassifyGlobal(&report, totalRestarts)
 		}
 		if len(resourceAnomaly) > 0 {
 			sample.ResourceAnomaly = resourceAnomaly
@@ -271,17 +164,7 @@ func Run(ctx context.Context, count int, interval time.Duration, exceptions map[
 			}
 		}
 		if baselinePath != "" {
-			toSave := Baseline{Cluster: b.Cluster, Detectors: map[string]anomaly.State{}}
-			for name, det := range detectors {
-				toSave.Detectors[name] = det.Capture()
-			}
-			if len(resourceDetectors) > 0 {
-				toSave.Resources = map[string]ResourceBaseline{}
-				for key, tracked := range resourceDetectors {
-					toSave.Resources[key] = ResourceBaseline{UID: tracked.uid, State: tracked.detector.Capture()}
-				}
-			}
-			if err := SaveBaseline(baselinePath, toSave); err != nil {
+			if err := SaveBaseline(baselinePath, classifier.Capture(b.Cluster)); err != nil {
 				return err
 			}
 		}

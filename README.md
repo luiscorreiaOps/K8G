@@ -65,6 +65,19 @@ k8g investigate deployment/checkout -n demo \
 
 The current experimental advisor accepts text-only A/B responses and falls back to deterministic investigation if the model is unavailable or returns an invalid answer.
 
+### Optional AI explanation of statistical anomalies
+
+`k8g watch`'s EWMA/MAD/CUSUM restart-count anomaly detector (see [Monitoring](#capabilities)) is also available from a single `investigate` run via `--baseline-file`, and can optionally ask the same local model for a short, sanitized free-text note on an already-detected anomaly:
+
+```bash
+k8g investigate deployment/checkout -n demo \
+  --baseline-file anomaly-baseline.json \
+  --llm choice --model-endpoint http://127.0.0.1:8088 --model local \
+  --anomaly-ai-explain
+```
+
+The statistical detector stays the only thing that decides whether something is anomalous; the model never sees raw metrics or decides severity, correlation or cause, and its output is sanitized (control/escape characters stripped, recognizable secret shapes redacted) and always rendered labeled as an unverified AI note, never merged into a Finding's deterministic explanation. `--baseline-file` is reused as-is across repeated `investigate` and `watch` invocations against the same cluster — a single `investigate` run is exactly one more sample toward the same learned baseline.
+
 ### Adaptive investigation
 
 `--adaptive` ranks hypotheses by confidence after each step, stops early once the leading one is confident enough, and explores a wider probe set (including topology) — all from evidence already collected, no extra cluster calls:
@@ -111,7 +124,7 @@ k8g replay --file evidence.json -o json
 | Diagnostics | CrashLoopBackOff, OOMKilled, image pull, scheduling, workload availability, PVC and endpoint failures, Node pressure, ResourceQuota, Ingress, cert-manager Certificate expiry, CronJob staleness, lingering Job/Pod failures, Kyverno PolicyReport violations |
 | Investigation | Typed runbooks with conditional variants; deterministic or adaptive mode (confidence-ranked hypotheses, early stop, topology probing, hypothesis graph, blast radius); real concurrent log/metric/trace probes; prior-incident reuse and cross-service correlation |
 | Incident intelligence | Grouping, timelines, snapshot comparison and offline replay |
-| Monitoring | Bounded polling (optionally Watch-triggered for faster reaction), EWMA/MAD, CUSUM and per-Pod anomaly detection |
+| Monitoring | Bounded polling (optionally Watch-triggered for faster reaction), EWMA/MAD, CUSUM and per-Pod anomaly detection, also available from a single `investigate --baseline-file` run; optional sanitized AI explanation of a detected anomaly (`--anomaly-ai-explain`) |
 | Runtime Guardian | Declarative, versioned admission policy (enforce/shadow/disabled) and audit-log signals; the chart's default policy protects the disposable lab, while custom policies can express other scopes; admission enforcement is opt-in and has only been validated in the local kind lab |
 | Remediation | Review-only scale plans, signed execution against a disposable lab fixture, and GitOps pull-request drafts (Gitea, GitHub or GitLab) for GitOps-managed targets Argo CD/Flux reconcile |
 | Integrations | Authenticated REST, MCP stdio and A2A JSON-RPC — all three support adaptive investigation; REST alone exposes the operator-configured external probes and incident store, and optionally a real Kubernetes identity via TokenReview/SubjectAccessReview instead of a shared token |

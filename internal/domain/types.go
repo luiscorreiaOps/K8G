@@ -606,6 +606,25 @@ type Finding struct {
 	// query will return data, since neither is knowable from a read-only
 	// snapshot alone.
 	CorrelationQueries []CorrelationQuery `json:"correlationQueries,omitempty"`
+	// AIExplanation is an optional, advisory-only free-text note from a
+	// local/on-premises model (see internal/llm/local.Explainer), added
+	// only to Findings a statistical anomaly detector produced (see
+	// internal/monitor.Classifier) -- never to a rule-based analyzer
+	// Finding. It never changes Severity/Confidence/Explanation/NextSteps,
+	// which are already fully decided by deterministic code before a
+	// model is ever consulted; a caller that omits or ignores this field
+	// loses nothing load-bearing. Text has already passed this project's
+	// untrusted-free-text controls (internal/evidence.RedactLine/Safe --
+	// see local.SanitizeExplanation) before ever reaching this struct.
+	AIExplanation *AIExplanation `json:"aiExplanation,omitempty"`
+}
+
+// AIExplanation is one sanitized, advisory-only free-text note a local
+// model produced about a Finding it was never asked to decide, classify
+// or confirm -- see Finding.AIExplanation.
+type AIExplanation struct {
+	Text  string `json:"text"`
+	Model string `json:"model,omitempty"`
 }
 
 // CorrelationQuery is one suggested query alongside a Finding.

@@ -19,6 +19,17 @@ type Chooser interface {
 	Choose(ctx context.Context, prompt string, labels []string) (string, error)
 }
 
+// Explainer is the optional second capability an underlying advisor may
+// offer alongside Chooser -- a short free-text note about an
+// already-confirmed statistical anomaly (see Advisor.Explain), never a
+// decision. Checked by type assertion wherever it matters (Guarded,
+// Router), the same pattern already used for availabler: a bare Chooser
+// or test fake with no Explain support simply never receives an explain
+// request.
+type Explainer interface {
+	Explain(ctx context.Context, prompt string) (string, error)
+}
+
 // ErrCircuitOpen is returned by Guarded.Choose while its circuit breaker
 // is open -- the underlying advisor is not called at all, so a dead or
 // misbehaving endpoint is never hammered with repeated requests during a
@@ -95,18 +106,46 @@ func NewGuarded(advisor Chooser, model string, cacheTTL time.Duration, maxConsec
 	return g
 }
 
-// cacheKey folds labels in alongside model/prompt: today's planner always
-// sends the same label count for a given prompt shape, so this never
-// changes an existing cache hit in practice, but it keeps a cached
+// cacheKey folds kind (so a "choose" answer and an "explain" answer for
+// otherwise-identical text never collide) and labels (today's planner
+// always sends the same label count for a given prompt shape, so this
+// never changes an existing cache hit in practice, but it keeps a cached
 // A-or-B answer from ever being replayed for what is actually an
-// A-or-B-or-C question (or vice versa) if that ever stopped being true.
-func (g *Guarded) cacheKey(prompt string, labels []string) string {
-	sum := sha256.Sum256([]byte(g.model + "\x00" + strings.Join(labels, ",") + "\x00" + prompt))
+// A-or-B-or-C question, or vice versa) in alongside model/prompt.
+func (g *Guarded) cacheKey(kind, prompt string, labels []string) string {
+	sum := sha256.Sum256([]byte(g.model + "\x00" + kind + "\x00" + strings.Join(labels, ",") + "\x00" + prompt))
 	return hex.EncodeToString(sum[:])
 }
 
 func (g *Guarded) Choose(ctx context.Context, prompt string, labels []string) (string, error) {
-	key := g.cacheKey(prompt, labels)
+	return g.do(ctx, g.cacheKey("choose", prompt, labels), func() (string, error) {
+		return g.advisor.Choose(ctx, prompt, labels)
+	})
+}
+
+// Explain implements Explainer, when the underlying advisor this Guarded
+// wraps also does -- resolved once, here, by type assertion (the same
+// pattern as availabler) rather than requiring every Chooser this
+// package ever wraps to also implement Explain. Shares the exact same
+// cache/circuit-breaker/concurrency machinery as Choose (see do), under
+// its own "explain" cache-key namespace.
+func (g *Guarded) Explain(ctx context.Context, prompt string) (string, error) {
+	explainer, ok := g.advisor.(Explainer)
+	if !ok {
+		return "", errors.New("underlying advisor does not support explanations")
+	}
+	return g.do(ctx, g.cacheKey("explain", prompt, nil), func() (string, error) {
+		return explainer.Explain(ctx, prompt)
+	})
+}
+
+// do is Choose and Explain's shared resilience machinery: circuit-breaker
+// check, cache lookup, concurrency-budget acquisition, the real call
+// (whichever call closure the caller provides), then cache/failure-
+// counter bookkeeping on the result -- pulled out once Explain needed
+// the exact same behavior Choose already had, rather than a second,
+// drifting copy of it.
+func (g *Guarded) do(ctx context.Context, key string, call func() (string, error)) (string, error) {
 	now := time.Now()
 
 	g.mu.Lock()
@@ -139,7 +178,7 @@ func (g *Guarded) Choose(ctx context.Context, prompt string, labels []string) (s
 		}
 	}
 
-	choice, err := g.advisor.Choose(ctx, prompt, labels)
+	value, err := call()
 
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -154,9 +193,9 @@ func (g *Guarded) Choose(ctx context.Context, prompt string, labels []string) (s
 	}
 	g.consecutiveFailures = 0
 	if g.cacheTTL > 0 {
-		g.setCache(key, choice, time.Now().Add(g.cacheTTL))
+		g.setCache(key, value, time.Now().Add(g.cacheTTL))
 	}
-	return choice, nil
+	return value, nil
 }
 
 // setCache inserts, first making room if the map is already at its

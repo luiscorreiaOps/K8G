@@ -604,6 +604,9 @@
           "items": {
             "$ref": "#/$defs/CorrelationQuery"
           }
+        },
+        "aiExplanation": {
+          "$ref": "#/$defs/AIExplanation"
         }
       },
       "required": [
@@ -617,6 +620,21 @@
         "explanation",
         "nextSteps",
         "completeness"
+      ]
+    },
+    "AIExplanation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
       ]
     },
     "Node": {
