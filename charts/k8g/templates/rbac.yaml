@@ -67,6 +67,14 @@ rules:
     resources: [pods/exec]
     verbs: [create]
   {{- end }}
+  {{- if .Values.connectivityProbe.dedicatedPod.enabled }}
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [create, get, delete]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

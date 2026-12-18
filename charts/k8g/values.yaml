@@ -193,6 +193,31 @@ connectivityProbe:
     # lets a remote caller choose the target of a privileged, network-
     # reaching action.
     enabled: false
+  dedicatedPod:
+    # Opt-in, off by default (C2 pod-to-pod/network connectivity probing,
+    # "dedicated pod" mechanism): grants create/get/delete on pods and get
+    # on pods/log, letting k8g schedule a short-lived, throwaway probe Pod
+    # onto the SAME NODE as the investigation's target Pod via `k8g
+    # investigate pod/<name> --adaptive --probe-connectivity-pod-to
+    # host:port --probe-connectivity-image <ref>` (see
+    # internal/connectivity/pod.go). Unlike the exec mechanism above, this
+    # never touches any existing workload's own container: it creates a
+    # brand-new, minimal Pod (RunAsNonRoot, all capabilities dropped, no
+    # privilege escalation, read-only root filesystem, no mounted
+    # ServiceAccount token, restartPolicy Never) running this same k8g
+    # image's own hidden `probe-tcp` subcommand -- never a third-party
+    # image -- and always attempts to delete that Pod afterward regardless
+    # of outcome. Because it schedules via nodeName rather than literally
+    # sharing the target Pod's network namespace, a positive result means
+    # "reachable from this Pod's node," not strictly "from this Pod" --
+    # disclosed here and in the CLI flag's own help text. --probe-
+    # connectivity-image is mandatory and never defaulted or guessed,
+    # since k8g itself runs both out-of-cluster (an operator's laptop) and
+    # in-cluster (a CronJob), with no single reliable way to self-detect
+    # "my own image reference" in both cases. Like the exec mechanism,
+    # this is CLI-only, never exposed through the MCP/local API adaptive
+    # investigate tools, for the same free-form-destination reasoning.
+    enabled: false
 certManager:
   # Opt-in cert-manager Certificate expiry detection (cert.expired/
   # cert.expiring-soon), read from status.notAfter -- no Secret access

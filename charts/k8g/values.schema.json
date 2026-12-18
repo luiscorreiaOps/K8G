@@ -186,10 +186,23 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "exec"
+        "exec",
+        "dedicatedPod"
       ],
       "properties": {
         "exec": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            }
+          }
+        },
+        "dedicatedPod": {
           "type": "object",
           "additionalProperties": false,
           "required": [

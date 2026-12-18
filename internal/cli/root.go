@@ -87,6 +87,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 	var logLimit, traceLimit, elasticsearchLimit, jaegerLimit int
 	var probeTimeout time.Duration
 	var connectivityProbeTo, connectivityProbeContainer string
+	var connectivityProbePodTo, connectivityProbeImage string
 	var probeProgress bool
 	mf := &modelFlags{}
 	root := &cobra.Command{Use: "k8g", Short: "Evidence-driven Kubernetes diagnostics and explicit controlled lab remediation", SilenceUsage: true, SilenceErrors: true}
@@ -273,6 +274,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 	root.AddCommand(runbookDocsCommand(out))
 	root.AddCommand(queryCommand(out, &output))
 	root.AddCommand(rbacCommand(out, &output, collect))
+	root.AddCommand(probeTCPCommand(out))
 	run := func(cmd *cobra.Command, args []string) (err error) {
 		ctx, span := telemetry.Tracer().Start(cmd.Context(), "k8g."+cmd.Name(), trace.WithAttributes(telemetry.String("namespace", cfg.Namespace)))
 		cmd.SetContext(ctx)
@@ -490,7 +492,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 			var result planner.Result
 			var err error
 			switch {
-			case adaptive && (lokiEndpoint != "" || prometheusEndpoint != "" || tempoEndpoint != "" || elasticsearchEndpoint != "" || jaegerEndpoint != "" || connectivityProbeTo != ""):
+			case adaptive && (lokiEndpoint != "" || prometheusEndpoint != "" || tempoEndpoint != "" || elasticsearchEndpoint != "" || jaegerEndpoint != "" || connectivityProbeTo != "" || connectivityProbePodTo != ""):
 				var probes []planner.NamedProbe
 				if lokiEndpoint != "" {
 					client, cerr := loki.New(lokiEndpoint, 15*time.Second)
@@ -583,6 +585,21 @@ func New(out, errOut io.Writer) *cobra.Command {
 					}
 					query := connectivity.FormatExecQuery(targetEvidence.Observation.Ref.Namespace, targetEvidence.Observation.Ref.Name, container, connectivityProbeTo)
 					probes = append(probes, planner.NamedProbe{Name: "connectivity-exec", Probe: connectivity.ExecProbe{Config: restCfg, Clientset: execClient}, Query: query, Limit: 1})
+				}
+				if connectivityProbePodTo != "" {
+					if targetEvidence.Observation.Ref.Kind != "Pod" {
+						return fail(2, "--probe-connectivity-pod-to requires the investigate target to be a Pod")
+					}
+					if connectivityProbeImage == "" {
+						return fail(2, "--probe-connectivity-pod-to requires --probe-connectivity-image (this exact k8g build's own pinned image reference; never defaulted or guessed)")
+					}
+					connectTimeout, _ := time.ParseDuration(cfg.Timeout)
+					_, podClient, _, cerr := collector.ConnectForConnectivityProbe(collector.Options{InCluster: inCluster, Kubeconfig: kubeconfig, Context: cfg.Context, Namespace: cfg.Namespace, AllowExecAuth: allowExec, Timeout: connectTimeout})
+					if cerr != nil {
+						return fail(2, cerr.Error())
+					}
+					query := connectivity.FormatPodQuery(targetEvidence.Observation.Ref.Namespace, targetEvidence.Observation.Ref.Name, connectivityProbePodTo)
+					probes = append(probes, planner.NamedProbe{Name: "connectivity-pod", Probe: connectivity.PodProbe{Clientset: podClient, Image: connectivityProbeImage}, Query: query, Limit: 1})
 				}
 				if probeTimeout > 0 {
 					for i := range probes {
@@ -758,6 +775,8 @@ func New(out, errOut io.Writer) *cobra.Command {
 			cmd.Flags().BoolVar(&probeProgress, "probe-progress", false, "Print one line to stderr as soon as each --*-endpoint probe finishes, instead of only learning its outcome once the whole investigation returns")
 			cmd.Flags().StringVar(&connectivityProbeTo, "probe-connectivity-to", "", "host:port (--adaptive only): exec into the target Pod and attempt a real TCP connection to this destination, reporting reachable/refused/timeout/inconclusive -- requires RBAC create on pods/exec (connectivityProbe.exec.enabled in the Helm chart), opt-in and off by default")
 			cmd.Flags().StringVar(&connectivityProbeContainer, "probe-connectivity-container", "", "Container to exec into for --probe-connectivity-to; defaults to the target Pod's first container")
+			cmd.Flags().StringVar(&connectivityProbePodTo, "probe-connectivity-pod-to", "", "host:port (--adaptive only): schedule a short-lived, dedicated probe Pod onto the target Pod's own node and attempt a real TCP connection to this destination, reporting reachable/refused/timeout/inconclusive -- tests reachability from the target's NODE, not literally from the target Pod itself; requires RBAC create/get/delete on pods and get on pods/log (connectivityProbe.dedicatedPod.enabled in the Helm chart) and --probe-connectivity-image, opt-in and off by default")
+			cmd.Flags().StringVar(&connectivityProbeImage, "probe-connectivity-image", "", "This exact k8g build's own pinned image reference, used as the dedicated probe Pod's container image for --probe-connectivity-pod-to; required, never defaulted or guessed")
 		}
 		if name == "incidents" {
 			cmd.Short = "Group snapshot findings by workload ownership; optional offline bundle and persistent history"
