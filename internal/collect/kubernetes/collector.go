@@ -173,6 +173,20 @@ var GatekeeperConstraintsGroupVersion = schema.GroupVersion{Group: "constraints.
 // doc comment for when this is even attempted at all.
 var CoreDNSConfigMapGVR = schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}
 
+// KumaDataplaneInsightsGVR is Kuma service mesh's own namespaced
+// DataplaneInsight custom resource (kuma.io/v1alpha1), which the Kuma
+// control plane populates with each sidecar's real xDS subscription
+// state and mTLS certificate rotation state. The CRD's own schema
+// declares status as x-kubernetes-preserve-unknown-fields (Kuma manages
+// the real shape via its own protobuf/JSON serialization, confirmed
+// against kumahq/kuma's api/mesh/v1alpha1/dataplane_insight.proto) --
+// see Normalize's "DataplaneInsight" case for the one field this
+// project currently extracts (status.mTLS.certificateExpirationTime).
+// Same opt-in reasoning as CertManagerCertificates: a third-party CRD
+// that may not be installed at all, so collecting it unconditionally
+// would make Report.Status "partial" on every cluster without Kuma.
+var KumaDataplaneInsightsGVR = schema.GroupVersionResource{Group: "kuma.io", Version: "v1alpha1", Resource: "dataplaneinsights"}
+
 // ClusterScopedResources are collected once per Collect call regardless of
 // --namespace/--all-namespaces (none of these belong to any one namespace,
 // so "scanning namespace demo" scoping them out would make no sense --
@@ -259,6 +273,9 @@ func Collect(ctx context.Context, client dynamic.Interface, cfg *rest.Config, cl
 	}
 	if o.FluxCD {
 		namespacedResources = append(append([]schema.GroupVersionResource{}, namespacedResources...), KustomizationsGVR, HelmReleasesGVR)
+	}
+	if o.KumaMeshInsight {
+		namespacedResources = append(append([]schema.GroupVersionResource{}, namespacedResources...), KumaDataplaneInsightsGVR)
 	}
 	for _, gvr := range namespacedResources {
 		c, evs := collectResource(ctx, client, discover, available, failed, gvr, true, ns, o, cluster, &total, &bytesUsed)
@@ -507,6 +524,9 @@ func Complete(b domain.Bundle, resource string) bool {
 			if r.Resource == resource && c.Resource == r.String() {
 				return c.Status == "complete"
 			}
+		}
+		if KumaDataplaneInsightsGVR.Resource == resource && c.Resource == KumaDataplaneInsightsGVR.String() {
+			return c.Status == "complete"
 		}
 		// Gatekeeper constraint Kinds have no fixed resource name to
 		// range over above (see GatekeeperConstraintsGroupVersion's own

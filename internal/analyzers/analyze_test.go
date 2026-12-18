@@ -2121,3 +2121,57 @@ func TestCoreDNSForwardLoopNoFalsePositiveForDifferentNamespaceService(t *testin
 		}
 	}
 }
+
+func dataplaneInsightEvidence(name, mtlsCertExpiration, disconnectedAt string) domain.Evidence {
+	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "kuma.io/v1alpha1", Kind: "DataplaneInsight", Namespace: "demo", Name: name, UID: "uid-" + name, ResourceVersion: "1"}
+	return evidence.New(domain.Observation{Ref: ref, KumaMTLSCertExpiration: mtlsCertExpiration, KumaDataplaneDisconnectedAt: disconnectedAt}, time.Now().UTC())
+}
+
+// TestKumaDataplaneInsightFindings covers Kuma service mesh's own mTLS
+// certificate expiry (status.mTLS.certificateExpirationTime, same
+// reasoning and thresholds as TestCertificateExpiry above) and dataplane
+// disconnection (the most recent status.subscriptions[] entry's own
+// disconnectTime) detection.
+func TestKumaDataplaneInsightFindings(t *testing.T) {
+	now := time.Now().UTC()
+	cases := []struct {
+		name           string
+		certExpiration string
+		disconnectedAt string
+		want           []string
+	}{
+		{"healthy", now.Add(90 * 24 * time.Hour).Format(time.RFC3339), "", nil},
+		{"cert-expiring-soon", now.Add(10 * 24 * time.Hour).Format(time.RFC3339), "", []string{"kuma.mtls-cert-expiring-soon"}},
+		{"cert-expired", now.Add(-24 * time.Hour).Format(time.RFC3339), "", []string{"kuma.mtls-cert-expired"}},
+		{"no-cert-expiration-not-flagged", "", "", nil},
+		{"disconnected", now.Add(90 * 24 * time.Hour).Format(time.RFC3339), now.Add(-time.Hour).Format(time.RFC3339), []string{"kuma.dataplane-disconnected"}},
+		{"expired-and-disconnected", now.Add(-24 * time.Hour).Format(time.RFC3339), now.Add(-time.Hour).Format(time.RFC3339), []string{"kuma.mtls-cert-expired", "kuma.dataplane-disconnected"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: now, Evidence: []domain.Evidence{dataplaneInsightEvidence(c.name, c.certExpiration, c.disconnectedAt)}, Coverage: []domain.Coverage{{Resource: "dataplaneinsights", Namespace: "demo", Status: "complete"}}}
+			r := Analyze(b)
+			var got []string
+			for _, f := range r.Findings {
+				got = append(got, f.Analyzer)
+			}
+			if len(c.want) == 0 {
+				if len(got) != 0 {
+					t.Fatalf("expected no findings, got %v", got)
+				}
+				return
+			}
+			for _, w := range c.want {
+				found := false
+				for _, a := range got {
+					if a == w {
+						found = true
+					}
+				}
+				if !found {
+					t.Fatalf("expected %q among findings, got %v", w, got)
+				}
+			}
+		})
+	}
+}

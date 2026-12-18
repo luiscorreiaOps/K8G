@@ -302,6 +302,18 @@ vpa:
   # RBAC and the scan's own --include-vpa flag are gated together here
   # rather than collected unconditionally.
   enabled: false
+kumaMeshInsight:
+  # Opt-in kuma.mtls-cert-expired/kuma.mtls-cert-expiring-soon/
+  # kuma.dataplane-disconnected finding correlation, read from Kuma
+  # service mesh's own kuma.io/v1alpha1 DataplaneInsight custom
+  # resources' status.mTLS.certificateExpirationTime (directly
+  # analogous to certManager's own status.notAfter above) and the most
+  # recent entry in status.subscriptions[]'s own disconnectTime. Same
+  # reasoning as certManager/policyReports/trivyReports/gatewayAPI/vpa
+  # above: a third-party mesh that may not be installed at all, so
+  # both RBAC and the scan's own --include-kuma-mesh flag are gated
+  # together here rather than collected unconditionally.
+  enabled: false
 gatekeeperConstraints:
   # Opt-in gatekeeper.violation finding correlation, read directly off
   # OPA Gatekeeper's own constraints.gatekeeper.sh/v1beta1 Constraint

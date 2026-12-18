@@ -601,6 +601,30 @@ func Analyze(b domain.Bundle) domain.Report {
 					}
 				}
 			}
+		case "DataplaneInsight":
+			// status.mTLS.certificateExpirationTime is maintained by
+			// Kuma's own control plane -- same cert-expiry reasoning and
+			// thresholds as cert-manager's "Certificate" case above.
+			if o.KumaMTLSCertExpiration != "" {
+				notAfter, err := time.Parse(time.RFC3339, o.KumaMTLSCertExpiration)
+				if err == nil {
+					switch until := time.Until(notAfter); {
+					case until <= 0:
+						add("kuma.mtls-cert-expired", "critical", fmt.Sprintf("Kuma dataplane mTLS certificate expired at %s. mTLS connections depending on it may now fail verification.", o.KumaMTLSCertExpiration), "Inspect the Kuma control plane's CA backend and this dataplane's certificate rotation.", e)
+					case until <= 30*24*time.Hour:
+						add("kuma.mtls-cert-expiring-soon", "warning", fmt.Sprintf("Kuma dataplane mTLS certificate expires at %s (within 30 days).", o.KumaMTLSCertExpiration), "Verify the Kuma control plane's automatic certificate rotation is functioning before expiry.", e)
+					}
+				}
+			}
+			// A non-empty disconnectTime on the most recent subscription
+			// means this sidecar has dropped its xDS connection to the
+			// control plane -- it keeps serving its last-received Envoy
+			// config rather than failing closed, a silent traffic-black-
+			// hole / stale-config risk distinct from the Pod/container
+			// itself being unhealthy.
+			if o.KumaDataplaneDisconnectedAt != "" {
+				add("kuma.dataplane-disconnected", "warning", fmt.Sprintf("Kuma dataplane disconnected from the control plane at %s. It continues serving its last-received Envoy configuration, which may now be stale.", o.KumaDataplaneDisconnectedAt), "Check the Kuma control plane's reachability from this node and this dataplane proxy's (kuma-dp/envoy) logs for the disconnect reason.", e)
+			}
 		case "PolicyReport":
 			// Each result is about a DIFFERENT resource than this
 			// Observation's own Ref (the PolicyReport object itself) --

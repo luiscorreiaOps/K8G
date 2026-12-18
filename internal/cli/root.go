@@ -73,7 +73,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 	cfg := config.Default()
 	var path, kubeconfig, output, file, export, failOn, otelEndpoint, prometheusEndpoint string
 	var decryptKeyFile, decryptExpectCluster string
-	var all, allowExec, requireComplete, inCluster, certManager, policyReports, trivyReports, gatewayAPI, vpa, fluxCD, gatekeeperConstraints, adaptive bool
+	var all, allowExec, requireComplete, inCluster, certManager, policyReports, trivyReports, gatewayAPI, vpa, fluxCD, gatekeeperConstraints, kumaMeshInsight, adaptive bool
 	var maxSteps int
 	var prometheusThreshold float64
 	var refreshTarget bool
@@ -108,6 +108,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 	f.BoolVar(&vpa, "include-vpa", false, "Also collect autoscaling.k8s.io/v1 VerticalPodAutoscalers for vpa.recommendation-unavailable/vpa.low-confidence/vpa.no-pods-matched/vpa.fetching-history/vpa.config-deprecated/vpa.config-unsupported findings; left off by default since the VPA component may not be installed, which would otherwise make every scan report partial coverage")
 	f.BoolVar(&fluxCD, "include-fluxcd", false, "Also collect kustomize.toolkit.fluxcd.io/v1 Kustomizations and helm.toolkit.fluxcd.io/v2 HelmReleases for gitops.kustomization-not-ready/gitops.helmrelease-not-ready findings, confirming GitOps reconciliation from the controller's own status rather than only a well-known ownership label's presence; left off by default since Flux CD may not be installed, which would otherwise make every scan report partial coverage")
 	f.BoolVar(&gatekeeperConstraints, "include-gatekeeper-constraints", false, "Also collect OPA Gatekeeper's own constraints.gatekeeper.sh/v1beta1 Constraint custom resources (dynamically discovering every Kind registered under that group-version, one per installed ConstraintTemplate) for gatekeeper.violation findings on their own target resources; left off by default since Gatekeeper may not be installed, which would otherwise make every scan report partial coverage")
+	f.BoolVar(&kumaMeshInsight, "include-kuma-mesh", false, "Also collect Kuma service mesh's own kuma.io/v1alpha1 DataplaneInsight custom resources for kuma.mtls-cert-expired/kuma.mtls-cert-expiring-soon/kuma.dataplane-disconnected findings; left off by default since Kuma may not be installed, which would otherwise make every scan report partial coverage")
 	f.StringVarP(&output, "output", "o", "table", "Output: table, json or yaml")
 	f.StringVar(&cfg.Timeout, "timeout", "30s", "Total collection deadline")
 	f.Int64Var(&cfg.PageSize, "page-size", 100, "Objects per API page (1..1000)")
@@ -222,7 +223,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 		timeout, _ := time.ParseDuration(cfg.Timeout)
 		ctx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
-		opts := collector.Options{InCluster: inCluster, Kubeconfig: kubeconfig, Context: cfg.Context, Namespace: cfg.Namespace, AllNamespaces: all, AllowExecAuth: allowExec, Timeout: timeout, PageSize: cfg.PageSize, MaxObjects: cfg.MaxObjects, CertManager: certManager, PolicyReports: policyReports, TrivyReports: trivyReports, GatewayAPI: gatewayAPI, VPA: vpa, FluxCD: fluxCD, GatekeeperConstraints: gatekeeperConstraints}
+		opts := collector.Options{InCluster: inCluster, Kubeconfig: kubeconfig, Context: cfg.Context, Namespace: cfg.Namespace, AllNamespaces: all, AllowExecAuth: allowExec, Timeout: timeout, PageSize: cfg.PageSize, MaxObjects: cfg.MaxObjects, CertManager: certManager, PolicyReports: policyReports, TrivyReports: trivyReports, GatewayAPI: gatewayAPI, VPA: vpa, FluxCD: fluxCD, GatekeeperConstraints: gatekeeperConstraints, KumaMeshInsight: kumaMeshInsight}
 		client, restCfg, id, err := collector.Connect(opts)
 		if err != nil {
 			return domain.Bundle{}, fail(1, err.Error())

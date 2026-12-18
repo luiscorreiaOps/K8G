@@ -247,6 +247,47 @@ func TestCertManagerCertificatesAreOptIn(t *testing.T) {
 	}
 }
 
+// TestKumaMeshInsightIsOptIn mirrors TestCertManagerCertificatesAreOptIn's
+// own regression coverage for Kuma's dataplaneinsights.kuma.io CRD: a
+// cluster without Kuma installed must never attempt the request (and so
+// never have that absence count against overall completeness) unless
+// --include-kuma-mesh explicitly opts in.
+func TestKumaMeshInsightIsOptIn(t *testing.T) {
+	var sawKumaRequest bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, "kuma.io") {
+			sawKumaRequest = true
+			fmt.Fprint(w, `{"apiVersion":"kuma.io/v1alpha1","kind":"DataplaneInsightList","items":[]}`)
+			return
+		}
+		fmt.Fprint(w, `{"apiVersion":"v1","kind":"List","items":[]}`)
+	}))
+	defer server.Close()
+	client, err := dynamic.NewForConfig(&rest.Config{Host: server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := Collect(context.Background(), client, nil, "test", Options{Namespace: "demo", PageSize: 50, MaxObjects: 200})
+	if sawKumaRequest {
+		t.Fatal("default collection must never request kuma.io dataplaneinsights")
+	}
+	for _, c := range b.Coverage {
+		if strings.Contains(c.Resource, "kuma.io") {
+			t.Fatalf("expected no Kuma coverage entry by default, got %+v", c)
+		}
+	}
+
+	sawKumaRequest = false
+	b2 := Collect(context.Background(), client, nil, "test", Options{Namespace: "demo", PageSize: 50, MaxObjects: 200, KumaMeshInsight: true})
+	if !sawKumaRequest {
+		t.Fatal("expected --include-kuma-mesh to actually request the resource")
+	}
+	if !Complete(b2, "dataplaneinsights") {
+		t.Fatal("expected dataplaneinsights coverage to be complete when explicitly requested")
+	}
+}
+
 // TestFluxCDIsOptInAndSurfacesControllerReadyCondition confirms the same
 // opt-in-only-when-requested discipline as TestCertManagerCertificatesAreOptIn
 // for Flux's own Kustomization/HelmRelease CRDs, and that a Kustomization's

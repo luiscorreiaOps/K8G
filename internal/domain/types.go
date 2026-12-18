@@ -211,6 +211,19 @@ type Observation struct {
 	// (cert-manager sets a "Ready" condition on every Certificate).
 	CertNotAfter  string `json:"certNotAfter,omitempty"`
 	CertNotBefore string `json:"certNotBefore,omitempty"`
+	// KumaMTLSCertExpiration/KumaDataplaneDisconnectedAt are Kuma service
+	// mesh's own DataplaneInsight-only fields (RFC3339), read from the
+	// real protojson shape Kuma's control plane writes (confirmed against
+	// kumahq/kuma's api/mesh/v1alpha1/dataplane_insight.proto):
+	// status.mTLS.certificateExpirationTime (directly analogous to
+	// cert-manager's own CertNotAfter above) and the most recent entry in
+	// status.subscriptions[]'s own disconnectTime (a non-empty value means
+	// that sidecar has since dropped its xDS connection to the control
+	// plane -- a traffic-black-hole / stale-config risk, since the
+	// dataplane keeps serving its last-received Envoy config rather than
+	// failing closed).
+	KumaMTLSCertExpiration      string `json:"kumaMtlsCertExpiration,omitempty"`
+	KumaDataplaneDisconnectedAt string `json:"kumaDataplaneDisconnectedAt,omitempty"`
 	// PDBDisruptionsAllowed/PDBExpectedPods/PDBCurrentHealthy/
 	// PDBDesiredHealthy are PodDisruptionBudget-only (status.disruptionsAllowed/
 	// expectedPods/currentHealthy/desiredHealthy): plain non-sensitive

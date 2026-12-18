@@ -27,6 +27,7 @@
     "trivyReports",
     "gatewayAPI",
     "vpa",
+    "kumaMeshInsight",
     "gatekeeperConstraints",
     "guardianWebhook",
     "operator"
@@ -278,6 +279,18 @@
       }
     },
     "vpa": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "kumaMeshInsight": {
       "type": "object",
       "additionalProperties": false,
       "required": [

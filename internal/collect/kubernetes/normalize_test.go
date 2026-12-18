@@ -876,3 +876,55 @@ func TestNormalizeServiceCollectsClusterIP(t *testing.T) {
 		t.Fatalf("expected ServiceClusterIP 10.96.0.10, got %q", o.ServiceClusterIP)
 	}
 }
+
+func dataplaneInsight(status map[string]any) unstructured.Unstructured {
+	return unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "kuma.io/v1alpha1", "kind": "DataplaneInsight",
+		"metadata": map[string]any{"name": "web-1", "namespace": "demo"},
+		"status":   status,
+	}}
+}
+
+// TestNormalizeDataplaneInsightCollectsMTLSCertExpiration covers Kuma's
+// real protojson shape (confirmed against kumahq/kuma's
+// api/mesh/v1alpha1/dataplane_insight.proto): status.mTLS.
+// certificateExpirationTime, directly analogous to cert-manager's own
+// status.notAfter.
+func TestNormalizeDataplaneInsightCollectsMTLSCertExpiration(t *testing.T) {
+	di := dataplaneInsight(map[string]any{
+		"mTLS": map[string]any{"certificateExpirationTime": "2027-01-01T00:00:00Z"},
+	})
+	o := Normalize(di, "c1")
+	if o.KumaMTLSCertExpiration != "2027-01-01T00:00:00Z" {
+		t.Fatalf("expected KumaMTLSCertExpiration 2027-01-01T00:00:00Z, got %q", o.KumaMTLSCertExpiration)
+	}
+}
+
+// TestNormalizeDataplaneInsightCollectsLastSubscriptionDisconnectTime
+// covers the append-only status.subscriptions[] list: only the LAST
+// entry's own disconnectTime is read (the sidecar's current or most
+// recent xDS subscription), never an earlier, already-superseded one.
+func TestNormalizeDataplaneInsightCollectsLastSubscriptionDisconnectTime(t *testing.T) {
+	di := dataplaneInsight(map[string]any{
+		"subscriptions": []any{
+			map[string]any{"id": "sub-1", "connectTime": "2026-01-01T00:00:00Z", "disconnectTime": "2026-01-01T01:00:00Z"},
+			map[string]any{"id": "sub-2", "connectTime": "2026-01-01T02:00:00Z", "disconnectTime": "2026-01-01T03:00:00Z"},
+		},
+	})
+	o := Normalize(di, "c1")
+	if o.KumaDataplaneDisconnectedAt != "2026-01-01T03:00:00Z" {
+		t.Fatalf("expected KumaDataplaneDisconnectedAt from the last subscription only, got %q", o.KumaDataplaneDisconnectedAt)
+	}
+}
+
+func TestNormalizeDataplaneInsightStillConnectedLeavesDisconnectedAtEmpty(t *testing.T) {
+	di := dataplaneInsight(map[string]any{
+		"subscriptions": []any{
+			map[string]any{"id": "sub-1", "connectTime": "2026-01-01T00:00:00Z"},
+		},
+	})
+	o := Normalize(di, "c1")
+	if o.KumaDataplaneDisconnectedAt != "" {
+		t.Fatalf("expected empty KumaDataplaneDisconnectedAt for a still-connected subscription, got %q", o.KumaDataplaneDisconnectedAt)
+	}
+}

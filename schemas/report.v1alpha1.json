@@ -338,6 +338,12 @@
         "certNotBefore": {
           "type": "string"
         },
+        "kumaMtlsCertExpiration": {
+          "type": "string"
+        },
+        "kumaDataplaneDisconnectedAt": {
+          "type": "string"
+        },
         "nodeUnschedulable": {
           "type": "boolean"
         },

@@ -356,6 +356,15 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 	case "Certificate":
 		o.CertNotAfter = str(m, "status", "notAfter")
 		o.CertNotBefore = str(m, "status", "notBefore")
+	case "DataplaneInsight":
+		o.KumaMTLSCertExpiration = str(m, "status", "mTLS", "certificateExpirationTime")
+		// subscriptions[] is append-only (one entry per xDS connect to
+		// the control plane) -- the last entry is the sidecar's current
+		// or most recent subscription; its own disconnectTime is only
+		// ever set once that specific connection has dropped.
+		if subs := objects(m, "status", "subscriptions"); len(subs) > 0 {
+			o.KumaDataplaneDisconnectedAt = str(asMap(subs[len(subs)-1]), "disconnectTime")
+		}
 	case "PodDisruptionBudget":
 		o.PDBDisruptionsAllowed = integer(m, "status", "disruptionsAllowed")
 		o.PDBExpectedPods = integer(m, "status", "expectedPods")

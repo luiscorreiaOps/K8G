@@ -60,6 +60,10 @@ type Options struct {
 	// group-version. Same opt-in reasoning as PolicyReports/TrivyReports
 	// above: Gatekeeper may not be installed at all.
 	GatekeeperConstraints bool
+	// KumaMeshInsight opts into collecting Kuma service mesh's own
+	// kuma.io/v1alpha1 DataplaneInsight custom resources (see
+	// KumaDataplaneInsightsGVR's own doc comment).
+	KumaMeshInsight bool
 }
 type getOnly struct{ next http.RoundTripper }
 
