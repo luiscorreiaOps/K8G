@@ -2037,3 +2037,87 @@ func TestOtherDeploymentUnavailableDoesNotGetCoreDNSFinding(t *testing.T) {
 		}
 	}
 }
+
+func coreDNSConfigMapEvidence(ns string, forwardTargets []string) domain.Evidence {
+	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "v1", Kind: "ConfigMap", Namespace: ns, Name: "coredns", UID: "uid-coredns-cm", ResourceVersion: "1"}
+	return evidence.New(domain.Observation{Ref: ref, CoreDNSForwardTargets: forwardTargets}, time.Now().UTC())
+}
+
+func kubeDNSServiceEvidence(ns, clusterIP string) domain.Evidence {
+	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "v1", Kind: "Service", Namespace: ns, Name: "kube-dns", UID: "uid-kube-dns-svc", ResourceVersion: "1"}
+	return evidence.New(domain.Observation{Ref: ref, ServiceClusterIP: clusterIP}, time.Now().UTC())
+}
+
+func TestCoreDNSForwardLoopDetectsSelfClusterIP(t *testing.T) {
+	svc := kubeDNSServiceEvidence("kube-system", "10.96.0.10")
+	cm := coreDNSConfigMapEvidence("kube-system", []string{"10.96.0.10"})
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "kube-system", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{svc, cm}}
+	r := Analyze(b)
+	var found bool
+	for _, f := range r.Findings {
+		if f.Analyzer == "coredns.corefile-forward-loop" {
+			found = true
+			if f.Severity != "critical" {
+				t.Fatalf("expected critical severity, got %q", f.Severity)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected coredns.corefile-forward-loop when forwarding back to its own Service ClusterIP, got %+v", r.Findings)
+	}
+}
+
+func TestCoreDNSForwardLoopDetectsSelfDNSName(t *testing.T) {
+	svc := kubeDNSServiceEvidence("kube-system", "10.96.0.10")
+	cm := coreDNSConfigMapEvidence("kube-system", []string{"kube-dns.kube-system.svc.cluster.local"})
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "kube-system", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{svc, cm}}
+	r := Analyze(b)
+	var found bool
+	for _, f := range r.Findings {
+		if f.Analyzer == "coredns.corefile-forward-loop" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected coredns.corefile-forward-loop when forwarding back to its own cluster-DNS name, got %+v", r.Findings)
+	}
+}
+
+func TestCoreDNSForwardLoopDetectsLoopback(t *testing.T) {
+	cm := coreDNSConfigMapEvidence("kube-system", []string{"127.0.0.1:53"})
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "kube-system", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{cm}}
+	r := Analyze(b)
+	var found bool
+	for _, f := range r.Findings {
+		if f.Analyzer == "coredns.corefile-forward-loop" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected coredns.corefile-forward-loop for a loopback forward target, got %+v", r.Findings)
+	}
+}
+
+func TestCoreDNSForwardLoopNoFalsePositiveForExternalTarget(t *testing.T) {
+	svc := kubeDNSServiceEvidence("kube-system", "10.96.0.10")
+	cm := coreDNSConfigMapEvidence("kube-system", []string{"/etc/resolv.conf"})
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "kube-system", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{svc, cm}}
+	r := Analyze(b)
+	for _, f := range r.Findings {
+		if f.Analyzer == "coredns.corefile-forward-loop" {
+			t.Fatalf("expected no finding for a legitimately external forward target, got %+v", f)
+		}
+	}
+}
+
+func TestCoreDNSForwardLoopNoFalsePositiveForDifferentNamespaceService(t *testing.T) {
+	svc := kubeDNSServiceEvidence("other-ns", "10.96.0.10")
+	cm := coreDNSConfigMapEvidence("kube-system", []string{"10.96.0.10"})
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "kube-system", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{svc, cm}}
+	r := Analyze(b)
+	for _, f := range r.Findings {
+		if f.Analyzer == "coredns.corefile-forward-loop" {
+			t.Fatalf("expected no finding when the matching ClusterIP belongs to a different namespace's Service, got %+v", f)
+		}
+	}
+}

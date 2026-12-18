@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/coredns/caddy/caddyfile"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -256,6 +257,17 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 		sel, _, _ := unstructured.NestedStringMap(m, "spec", "selector")
 		o.Selector = hashedMap(sel)
 		o.ServiceType = str(m, "spec", "type")
+		o.ServiceClusterIP = str(m, "spec", "clusterIP")
+	case "ConfigMap":
+		// Only the one specifically-named "coredns" ConfigMap is ever
+		// parsed (see domain.Observation.CoreDNSForwardTargets's own doc
+		// comment) -- this project never lists or interprets arbitrary
+		// ConfigMaps, so an unrelated ConfigMap reaching Normalize (e.g.
+		// if this function were ever reused elsewhere) is simply left
+		// with no derived fields at all.
+		if u.GetName() == "coredns" {
+			o.CoreDNSForwardTargets = coreDNSForwardTargets(m)
+		}
 	case "NetworkPolicy":
 		sel, _, _ := unstructured.NestedStringMap(m, "spec", "podSelector", "matchLabels")
 		o.Selector = hashedMap(sel)
@@ -602,6 +614,87 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 	}
 	return o
 }
+
+// coreDNSForwardTargets parses the "coredns" ConfigMap's own Corefile
+// (Caddyfile v1 syntax) using CoreDNS's own upstream parser --
+// github.com/coredns/caddy -- rather than a hand-rolled reimplementation
+// (see this project's own precedent, applied elsewhere to scheduler
+// predicates and NetworkPolicy `to` fields: a partial, "almost right"
+// reimplementation of someone else's grammar/evaluator is worse than no
+// reimplementation at all). The raw Corefile text itself is read only
+// here, transiently, and never kept on the returned Observation -- only
+// the derived, deduplicated, sorted target list survives.
+//
+// A directive can legally repeat within one server block (two separate
+// `forward` lines), but caddyfile.ServerBlock.Tokens key is the
+// directive name alone, so both invocations' tokens are concatenated
+// under the same "forward" key with no boundary marker between them.
+// This is a genuinely rare Corefile shape this project deliberately does
+// not attempt to disambiguate; the literal keyword "forward" is simply
+// filtered out of the result below so a second invocation's own
+// directive token is never mistaken for an upstream target.
+func coreDNSForwardTargets(m map[string]any) []string {
+	corefile, ok, _ := unstructured.NestedString(m, "data", "Corefile")
+	if !ok || strings.TrimSpace(corefile) == "" {
+		return nil
+	}
+	blocks, err := caddyfile.Parse("Corefile", strings.NewReader(corefile), nil)
+	if err != nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var targets []string
+	for _, block := range blocks {
+		tokens := block.Tokens["forward"]
+		// A directive can legally repeat within one server block (e.g.
+		// split-horizon DNS: "forward example.com 10.0.0.1" followed by
+		// "forward . 10.0.0.2"), and caddyfile.ServerBlock.Tokens key is
+		// the directive name alone, so every invocation's tokens are
+		// concatenated under this one "forward" slice with no boundary
+		// marker beyond the repeated "forward" keyword itself. Re-sync
+		// on every "forward" keyword occurrence -- not just tokens[0] --
+		// treating the token right after it as that invocation's own
+		// FROM zone (skipped), so a later invocation's FROM zone is never
+		// mistaken for an upstream TO target.
+		skipNext := false
+		for i := 0; i < len(tokens); i++ {
+			text := tokens[i].Text
+			if text == "forward" {
+				skipNext = true
+				continue
+			}
+			if skipNext {
+				skipNext = false
+				continue
+			}
+			if text == "{" {
+				// Skip to this flag block's own closing brace without
+				// misreading its contents (e.g. "tls_servername") as a
+				// further upstream target, then resume scanning for any
+				// subsequent repeated "forward" invocation.
+				depth := 1
+				for i++; i < len(tokens) && depth > 0; i++ {
+					switch tokens[i].Text {
+					case "{":
+						depth++
+					case "}":
+						depth--
+					}
+				}
+				i--
+				continue
+			}
+			if text == "" || seen[text] {
+				continue
+			}
+			seen[text] = true
+			targets = append(targets, evidence.Safe(text))
+		}
+	}
+	sort.Strings(targets)
+	return targets
+}
+
 func EventCategory(message string) string {
 	m := strings.ToLower(message)
 	for _, rule := range []struct{ needle, category string }{{"unauthorized", "registry-auth"}, {"pull access denied", "registry-auth"}, {"manifest unknown", "image-not-found"}, {"not found", "not-found"}, {"i/o timeout", "transport-timeout"}, {"no such host", "dns"}, {"insufficient cpu", "insufficient-cpu"}, {"insufficient memory", "insufficient-memory"}, {"unbound immediate persistentvolumeclaims", "unbound-pvc"}, {"didn't match pod's node affinity", "node-affinity"}, {"node affinity/selector", "node-affinity"}, {"didn't match pod anti-affinity rules", "pod-anti-affinity"}, {"didn't satisfy existing pods anti-affinity rules", "pod-anti-affinity"}, {"didn't match pod affinity rules", "pod-affinity"}, {"didn't match pod topology spread constraints", "topology-spread"}, {"untolerated taint", "taint"}, {"taint that the pod didn't tolerate", "taint"}, {"failedmount", "mount"}, {"probe failed", "probe-failure"}} {

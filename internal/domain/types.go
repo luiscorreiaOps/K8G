@@ -364,6 +364,31 @@ type Observation struct {
 	// to resolve "this Pod's own effective permission" without requiring
 	// the caller to already know or guess the subject name.
 	ServiceAccountName string `json:"serviceAccountName,omitempty"`
+	// ServiceClusterIP is a Service-only spec.clusterIP. Added
+	// specifically so the coredns.corefile-forward-loop check (see
+	// CoreDNSForwardTargets) can tell whether a CoreDNS Corefile's own
+	// forward directive targets the kube-dns/coredns Service's own
+	// ClusterIP -- a self-referencing DNS forwarding loop. A ClusterIP is
+	// already cluster-visible, non-identifying infrastructure addressing
+	// (unlike a Pod/Node IP this project deliberately never collects), so
+	// it is kept in plaintext like every other ResourceRef.Name.
+	ServiceClusterIP string `json:"serviceClusterIp,omitempty"`
+	// CoreDNSForwardTargets is ConfigMap-only, and only ever populated for
+	// the one specifically-named "coredns" ConfigMap (see
+	// collector.CoreDNSConfigMapGVR's own doc comment for why this
+	// project reads that one named object rather than every ConfigMap).
+	// It is the deduplicated, sorted set of upstream targets named by
+	// every `forward` directive across the Corefile's own server blocks
+	// -- never the raw Corefile text itself, which is read only
+	// transiently during normalization and immediately discarded, the
+	// same minimization discipline NetPolEgressMayAllowDNS already
+	// applies to a NetworkPolicy's own full egress rule list. Used only
+	// by the coredns.corefile-forward-loop analyzer to detect a
+	// self-referencing forward (back at this same CoreDNS's own Service
+	// ClusterIP/cluster-DNS name, or at loopback) -- never a full
+	// simulation of CoreDNS's own runtime loop plugin, which does live,
+	// dynamic probing this project's static analysis cannot reach.
+	CoreDNSForwardTargets []string `json:"coreDnsForwardTargets,omitempty"`
 }
 
 // HPAResourceMetric is one autoscaling/v2 Resource-type metric's target

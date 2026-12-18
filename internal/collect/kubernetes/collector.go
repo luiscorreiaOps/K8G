@@ -156,6 +156,23 @@ var HelmReleasesGVR = schema.GroupVersionResource{Group: "helm.toolkit.fluxcd.io
 // VulnerabilityReport above, both namespaced).
 var GatekeeperConstraintsGroupVersion = schema.GroupVersion{Group: "constraints.gatekeeper.sh", Version: "v1beta1"}
 
+// CoreDNSConfigMapGVR is the one, specifically-named core ConfigMap this
+// project ever reads: CoreDNS's own "coredns" ConfigMap, holding its
+// Corefile. Unlike every other opt-in integration above (CertManager/
+// PolicyReports/TrivyReports/GatewayAPI/VPA/FluxCD/Gatekeeper), ConfigMap
+// is a core, always-present API schema already in wide use -- what's new
+// here is reading this ONE specifically-named object, never every
+// ConfigMap in a namespace (that would need a materially broader, more
+// sensitive "list all ConfigMaps" RBAC grant, exposing arbitrary
+// application configuration this project has no use for). Same
+// always-attempted-only-RBAC-is-opt-in trade-off as Node/PersistentVolume/
+// StorageClass/ClusterRole/ClusterRoleBinding in ClusterScopedResources
+// above (see charts/k8g/values.yaml's coreDNSInsight.enabled): an
+// unprivileged ServiceAccount degrades to the usual "access-denied"
+// partial coverage, never a hard error. See collectCoreDNSInsight's own
+// doc comment for when this is even attempted at all.
+var CoreDNSConfigMapGVR = schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}
+
 // ClusterScopedResources are collected once per Collect call regardless of
 // --namespace/--all-namespaces (none of these belong to any one namespace,
 // so "scanning namespace demo" scoping them out would make no sense --
@@ -272,6 +289,9 @@ func Collect(ctx context.Context, client dynamic.Interface, cfg *rest.Config, cl
 			b.Coverage = append(b.Coverage, c)
 		}
 	}
+	coreDNSEvs, coreDNSCoverage := collectCoreDNSInsight(ctx, client, b.Evidence, cluster, o, &total, &bytesUsed)
+	b.Evidence = append(b.Evidence, coreDNSEvs...)
+	b.Coverage = append(b.Coverage, coreDNSCoverage...)
 	return b
 }
 
@@ -494,6 +514,13 @@ func Complete(b domain.Bundle, resource string) bool {
 		// a caller would have built itself (same group/version, whatever
 		// Kind name they are asking about).
 		if c.Resource == GatekeeperConstraintsGroupVersion.WithResource(resource).String() {
+			return c.Status == "complete"
+		}
+		// CoreDNSConfigMapGVR is a targeted single-object Get, not a List
+		// like every other entry above, but shares the same "complete"
+		// Coverage semantics (see collectCoreDNSInsight), so callers can
+		// gate on it exactly the same way.
+		if CoreDNSConfigMapGVR.Resource == resource && c.Resource == CoreDNSConfigMapGVR.String() {
 			return c.Status == "complete"
 		}
 	}

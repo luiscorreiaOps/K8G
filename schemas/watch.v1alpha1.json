@@ -392,6 +392,15 @@
         },
         "serviceAccountName": {
           "type": "string"
+        },
+        "serviceClusterIp": {
+          "type": "string"
+        },
+        "coreDnsForwardTargets": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "required": [

@@ -42,6 +42,30 @@ func hpaStateContext(o domain.Observation) string {
 	return " (" + strings.Join(details, ", ") + ")"
 }
 
+// coreDNSForwardTargetHost strips an optional ":port" suffix and a
+// trailing "." from one of ConfigMap.CoreDNSForwardTargets own raw
+// entries, for a plain, case-insensitive host comparison against a
+// Service's own ClusterIP or cluster-DNS name (see
+// coredns.corefile-forward-loop below). A bracketed IPv6 literal
+// ("[::1]:53") has its port stripped the same way a bracket-free
+// host:port pair does; a bare, bracket-free IPv6 literal with no port
+// ("::1", "fd00::1") is deliberately left whole rather than guessed at,
+// since a single trailing ":NNN" cannot be told apart from one more
+// hextet of the address itself without brackets.
+func coreDNSForwardTargetHost(target string) string {
+	t := strings.ToLower(strings.TrimSuffix(target, "."))
+	if strings.HasPrefix(t, "[") {
+		if end := strings.Index(t, "]"); end != -1 {
+			return t[1:end]
+		}
+		return t
+	}
+	if strings.Count(t, ":") == 1 {
+		return t[:strings.Index(t, ":")]
+	}
+	return t
+}
+
 // cronJobStaleGracePeriod is how long after a CronJob's lastScheduleTime
 // to wait before considering an unsuccessful run unresolved rather than
 // still in progress. 1h matches a commonly used production threshold for
@@ -710,6 +734,46 @@ func Analyze(b domain.Bundle) domain.Report {
 					}
 				}
 				add("service.no-endpoints", "warning", msg, "Verify selectors and readiness; missing endpoints alone do not prove a network failure.", e, refs...)
+			}
+		case "ConfigMap":
+			// Only ever populated for the one specifically-named
+			// "coredns" ConfigMap (see Normalize's own "ConfigMap" case
+			// and domain.Observation.CoreDNSForwardTargets's doc
+			// comment). A narrow, deterministic self-forwarding check,
+			// not a simulation of CoreDNS's own runtime loop plugin
+			// (which does live, dynamic probing this static analysis
+			// cannot reach): flags a forward target that is loopback, or
+			// that resolves back to the kube-dns/coredns Service's own
+			// ClusterIP or cluster-DNS name in this same namespace.
+			if o.Ref.Name != "coredns" {
+				continue
+			}
+			var reasons []string
+			var refs []string
+			for _, target := range o.CoreDNSForwardTargets {
+				host := coreDNSForwardTargetHost(target)
+				if host == "127.0.0.1" || host == "::1" || host == "localhost" {
+					reasons = append(reasons, fmt.Sprintf("forward target %q is a loopback address -- CoreDNS would be forwarding queries back to itself", target))
+					continue
+				}
+				for _, p := range b.Evidence {
+					svc := p.Observation
+					if svc.Ref.Kind != "Service" || svc.Ref.Namespace != o.Ref.Namespace {
+						continue
+					}
+					if svc.Ref.Name != "kube-dns" && svc.Ref.Name != "coredns" {
+						continue
+					}
+					selfDNSName := strings.ToLower(svc.Ref.Name + "." + svc.Ref.Namespace + ".svc.cluster.local")
+					selfClusterIP := strings.ToLower(svc.ServiceClusterIP)
+					if host == selfDNSName || (selfClusterIP != "" && selfClusterIP != "none" && host == selfClusterIP) {
+						reasons = append(reasons, fmt.Sprintf("forward target %q resolves back to this same namespace's own %s Service", target, svc.Ref.Name))
+						refs = append(refs, p.ID)
+					}
+				}
+			}
+			if len(reasons) > 0 {
+				add("coredns.corefile-forward-loop", "critical", fmt.Sprintf("CoreDNS's own Corefile forwards queries back to itself: %s. This causes a cluster-wide DNS resolution loop.", strings.Join(reasons, "; ")), "Point the forward directive's upstream(s) at the node's real upstream resolver (commonly /etc/resolv.conf) or an external DNS server, never back at this cluster's own kube-dns/coredns Service or loopback.", e, refs...)
 			}
 		case "NetworkPolicy":
 			// A non-empty spec.podSelector (a specific label subset, as

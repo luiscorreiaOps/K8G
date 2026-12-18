@@ -424,3 +424,138 @@ func TestGatekeeperConstraintsWithNoRegisteredKindsIsCompleteNotUnavailable(t *t
 		t.Fatal("expected a coverage entry reporting the zero-Kinds-registered case")
 	}
 }
+
+// TestCoreDNSInsightIsAttemptedOnlyWhenACoreDNSDeploymentWasFound confirms
+// the same always-attempted-only-RBAC-is-opt-in discipline as Node/
+// PersistentVolume/StorageClass/ClusterRole/ClusterRoleBinding (see
+// collectCoreDNSInsight's own doc comment): there is no Options flag
+// gating this at all, only whether a Deployment literally named "coredns"
+// was already found among this same Collect call's own evidence.
+func TestCoreDNSInsightIsAttemptedOnlyWhenACoreDNSDeploymentWasFound(t *testing.T) {
+	var sawConfigMapGet bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/deployments"):
+			fmt.Fprint(w, `{"apiVersion":"apps/v1","kind":"DeploymentList","items":[
+				{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"coredns","namespace":"demo","uid":"dep-1"}}
+			]}`)
+		case strings.HasSuffix(r.URL.Path, "/configmaps/coredns"):
+			sawConfigMapGet = true
+			fmt.Fprint(w, `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"coredns","namespace":"demo","uid":"cm-1"},
+				"data":{"Corefile":".:53 {\n  forward . /etc/resolv.conf\n}"}}`)
+		default:
+			fmt.Fprint(w, `{"apiVersion":"v1","kind":"List","items":[]}`)
+		}
+	}))
+	defer server.Close()
+	client, err := dynamic.NewForConfig(&rest.Config{Host: server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := Collect(context.Background(), client, nil, "test", Options{Namespace: "demo", PageSize: 50, MaxObjects: 200})
+	if !sawConfigMapGet {
+		t.Fatal("expected the coredns ConfigMap to be fetched once a Deployment named coredns was found")
+	}
+	if !Complete(b, "configmaps") {
+		t.Fatal("expected configmaps coverage to be complete")
+	}
+	var found bool
+	for _, e := range b.Evidence {
+		if e.Observation.Ref.Kind == "ConfigMap" && e.Observation.Ref.Name == "coredns" {
+			found = true
+			if len(e.Observation.CoreDNSForwardTargets) != 1 || e.Observation.CoreDNSForwardTargets[0] != "/etc/resolv.conf" {
+				t.Fatalf("unexpected forward targets: %v", e.Observation.CoreDNSForwardTargets)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("expected a ConfigMap Evidence entry for coredns")
+	}
+}
+
+func TestCoreDNSInsightIsANoOpWithoutACoreDNSDeployment(t *testing.T) {
+	var sawConfigMapGet bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/configmaps/coredns") {
+			sawConfigMapGet = true
+		}
+		fmt.Fprint(w, `{"apiVersion":"v1","kind":"List","items":[]}`)
+	}))
+	defer server.Close()
+	client, err := dynamic.NewForConfig(&rest.Config{Host: server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := Collect(context.Background(), client, nil, "test", Options{Namespace: "demo", PageSize: 50, MaxObjects: 200})
+	if sawConfigMapGet {
+		t.Fatal("expected no coredns ConfigMap request when no Deployment named coredns was found")
+	}
+	for _, c := range b.Coverage {
+		if c.Resource == CoreDNSConfigMapGVR.String() {
+			t.Fatalf("expected no configmaps coverage entry at all, got %+v", c)
+		}
+	}
+}
+
+func TestCoreDNSInsightConfigMapNotFoundIsUnavailable(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/deployments"):
+			fmt.Fprint(w, `{"apiVersion":"apps/v1","kind":"DeploymentList","items":[
+				{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"coredns","namespace":"demo","uid":"dep-1"}}
+			]}`)
+		case strings.HasSuffix(r.URL.Path, "/configmaps/coredns"):
+			w.WriteHeader(404)
+			fmt.Fprint(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"NotFound","code":404}`)
+		default:
+			fmt.Fprint(w, `{"apiVersion":"v1","kind":"List","items":[]}`)
+		}
+	}))
+	defer server.Close()
+	client, err := dynamic.NewForConfig(&rest.Config{Host: server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := Collect(context.Background(), client, nil, "test", Options{Namespace: "demo", PageSize: 50, MaxObjects: 200})
+	var gotCoverage bool
+	for _, c := range b.Coverage {
+		if c.Resource == CoreDNSConfigMapGVR.String() {
+			gotCoverage = true
+			if c.Status != "unavailable" {
+				t.Fatalf("expected unavailable status for a 404 coredns ConfigMap, got %+v", c)
+			}
+		}
+	}
+	if !gotCoverage {
+		t.Fatal("expected a configmaps coverage entry")
+	}
+}
+
+func TestCoreDNSInsightConfigMapForbiddenIsPartial(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/deployments"):
+			fmt.Fprint(w, `{"apiVersion":"apps/v1","kind":"DeploymentList","items":[
+				{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"coredns","namespace":"demo","uid":"dep-1"}}
+			]}`)
+		case strings.HasSuffix(r.URL.Path, "/configmaps/coredns"):
+			w.WriteHeader(403)
+			fmt.Fprint(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden","code":403}`)
+		default:
+			fmt.Fprint(w, `{"apiVersion":"v1","kind":"List","items":[]}`)
+		}
+	}))
+	defer server.Close()
+	client, err := dynamic.NewForConfig(&rest.Config{Host: server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := Collect(context.Background(), client, nil, "test", Options{Namespace: "demo", PageSize: 50, MaxObjects: 200})
+	if Complete(b, "configmaps") {
+		t.Fatal("expected configmaps coverage to not be complete when forbidden")
+	}
+}

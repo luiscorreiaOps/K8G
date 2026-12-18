@@ -149,6 +149,24 @@ rbacInsight:
   # role-ref findings for a roleRef that no longer resolves to a real
   # Role/ClusterRole.
   enabled: false
+coreDNSInsight:
+  # Opt-in (coredns.corefile-forward-loop detection: a Corefile forward
+  # directive pointed back at this cluster's own kube-dns/coredns Service
+  # or at loopback). ConfigMap is core, always-present API schema -- same
+  # reasoning and same always-attempted-only-RBAC-is-opt-in trade-off as
+  # nodeInsight/storageInsight/rbacInsight above, not the "CRD that may
+  # not be installed" reasoning certManager/policyReports/trivyReports/
+  # gatewayAPI/vpa/gatekeeperConstraints below have. Unlike those, the
+  # Get this grants is scoped via resourceNames to the one specifically-
+  # named "coredns" ConfigMap -- never every ConfigMap in a namespace,
+  # which would be a materially broader, more sensitive grant exposing
+  # arbitrary application configuration this project has no use for. The
+  # Get itself is only ever attempted for a namespace where a Deployment
+  # literally named "coredns" was already found (see
+  # internal/collect/kubernetes/coredns.go's collectCoreDNSInsight), so
+  # this is a zero-cost no-op on any investigation whose own scope never
+  # brought CoreDNS's own Deployment into view.
+  enabled: false
 certManager:
   # Opt-in cert-manager Certificate expiry detection (cert.expired/
   # cert.expiring-soon), read from status.notAfter -- no Secret access

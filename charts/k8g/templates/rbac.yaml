@@ -172,6 +172,42 @@ roleRef:
   name: {{ printf "%s-%s-storage-insight" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
   apiGroup: rbac.authorization.k8s.io
 {{- end }}
+{{- if .Values.coreDNSInsight.enabled }}
+---
+# Opt-in, deliberately separate from the Role above: this grants `get`
+# only, scoped via resourceNames to the one specifically-named "coredns"
+# ConfigMap -- never a namespace-wide ConfigMap list/get, which would be
+# a materially broader, more sensitive grant (see values.yaml's
+# coreDNSInsight doc comment). ClusterRole/ClusterRoleBinding (rather
+# than a namespaced Role) since the chart does not know in advance which
+# namespace CoreDNS's own Deployment lives in; same cluster-scoped
+# reasoning as nodeInsight above, same always-attempted-only-RBAC-is-
+# opt-in trade-off. Enabling this trades the same fresh-install blast-
+# radius cost for a coredns.corefile-forward-loop finding (see
+# internal/analyzers/analyze.go's "ConfigMap" case).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ printf "%s-%s-coredns-insight" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [coredns]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ printf "%s-%s-coredns-insight" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "k8g.name" . }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  kind: ClusterRole
+  name: {{ printf "%s-%s-coredns-insight" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
+  apiGroup: rbac.authorization.k8s.io
+{{- end }}
 {{- if .Values.gatewayAPI.enabled }}
 ---
 # Opt-in, deliberately separate from the Role above: GatewayClass

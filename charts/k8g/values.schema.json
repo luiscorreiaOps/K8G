@@ -20,6 +20,7 @@
     "nodeInsight",
     "storageInsight",
     "rbacInsight",
+    "coreDNSInsight",
     "certManager",
     "policyReports",
     "trivyReports",
@@ -157,6 +158,18 @@
       }
     },
     "rbacInsight": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "coreDNSInsight": {
       "type": "object",
       "additionalProperties": false,
       "required": [

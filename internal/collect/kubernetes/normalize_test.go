@@ -798,3 +798,81 @@ func TestNormalizeNetworkPolicyRuleWithPort53AllowsDNS(t *testing.T) {
 		t.Fatalf("expected MayAllowDNS true when one rule's ports include UDP 53")
 	}
 }
+
+func coreDNSConfigMap(corefile string) unstructured.Unstructured {
+	return unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "ConfigMap",
+		"metadata": map[string]any{"name": "coredns", "namespace": "kube-system"},
+		"data":     map[string]any{"Corefile": corefile},
+	}}
+}
+
+func TestNormalizeConfigMapIgnoresNonCoreDNSConfigMaps(t *testing.T) {
+	cm := unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "ConfigMap",
+		"metadata": map[string]any{"name": "app-config", "namespace": "ns"},
+		"data":     map[string]any{"Corefile": ".:53 {\n  forward . 127.0.0.1\n}"},
+	}}
+	o := Normalize(cm, "c1")
+	if o.CoreDNSForwardTargets != nil {
+		t.Fatalf("expected no CoreDNSForwardTargets for a non-coredns ConfigMap, got %v", o.CoreDNSForwardTargets)
+	}
+}
+
+func TestNormalizeCoreDNSForwardTargetsExtractsUpstream(t *testing.T) {
+	o := Normalize(coreDNSConfigMap(".:53 {\n  forward . /etc/resolv.conf\n  cache 30\n}"), "c1")
+	want := []string{"/etc/resolv.conf"}
+	if len(o.CoreDNSForwardTargets) != 1 || o.CoreDNSForwardTargets[0] != want[0] {
+		t.Fatalf("unexpected forward targets: %v", o.CoreDNSForwardTargets)
+	}
+}
+
+func TestNormalizeCoreDNSForwardTargetsCollectsMultipleTargetsAndStopsAtFlagBlock(t *testing.T) {
+	o := Normalize(coreDNSConfigMap(".:53 {\n  forward . 10.0.0.1 10.0.0.2 {\n    max_fails 3\n  }\n}"), "c1")
+	want := []string{"10.0.0.1", "10.0.0.2"}
+	if len(o.CoreDNSForwardTargets) != 2 || o.CoreDNSForwardTargets[0] != want[0] || o.CoreDNSForwardTargets[1] != want[1] {
+		t.Fatalf("unexpected forward targets: %v", o.CoreDNSForwardTargets)
+	}
+}
+
+func TestNormalizeCoreDNSForwardTargetsDedupesAndSorts(t *testing.T) {
+	o := Normalize(coreDNSConfigMap(".:53 {\n  forward . 10.0.0.2 10.0.0.1 10.0.0.2\n}"), "c1")
+	want := []string{"10.0.0.1", "10.0.0.2"}
+	if len(o.CoreDNSForwardTargets) != 2 || o.CoreDNSForwardTargets[0] != want[0] || o.CoreDNSForwardTargets[1] != want[1] {
+		t.Fatalf("unexpected forward targets: %v", o.CoreDNSForwardTargets)
+	}
+}
+
+func TestNormalizeCoreDNSForwardTargetsHandlesRepeatedForwardDirective(t *testing.T) {
+	o := Normalize(coreDNSConfigMap(".:53 {\n  forward example.com 10.0.0.1\n  forward . 10.0.0.2\n}"), "c1")
+	want := []string{"10.0.0.1", "10.0.0.2"}
+	if len(o.CoreDNSForwardTargets) != 2 || o.CoreDNSForwardTargets[0] != want[0] || o.CoreDNSForwardTargets[1] != want[1] {
+		t.Fatalf("unexpected forward targets for repeated directive: %v", o.CoreDNSForwardTargets)
+	}
+}
+
+func TestNormalizeCoreDNSForwardTargetsEmptyCorefileYieldsNil(t *testing.T) {
+	o := Normalize(coreDNSConfigMap(""), "c1")
+	if o.CoreDNSForwardTargets != nil {
+		t.Fatalf("expected nil forward targets for empty Corefile, got %v", o.CoreDNSForwardTargets)
+	}
+}
+
+func TestNormalizeCoreDNSForwardTargetsMalformedCorefileYieldsNil(t *testing.T) {
+	o := Normalize(coreDNSConfigMap(".:53 {\n  forward . 10.0.0.1\n"), "c1")
+	if o.CoreDNSForwardTargets != nil {
+		t.Fatalf("expected nil forward targets for malformed (unclosed brace) Corefile, got %v", o.CoreDNSForwardTargets)
+	}
+}
+
+func TestNormalizeServiceCollectsClusterIP(t *testing.T) {
+	svc := unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "Service",
+		"metadata": map[string]any{"name": "kube-dns", "namespace": "kube-system"},
+		"spec":     map[string]any{"clusterIP": "10.96.0.10"},
+	}}
+	o := Normalize(svc, "c1")
+	if o.ServiceClusterIP != "10.96.0.10" {
+		t.Fatalf("expected ServiceClusterIP 10.96.0.10, got %q", o.ServiceClusterIP)
+	}
+}
