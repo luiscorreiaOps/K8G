@@ -88,6 +88,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 	var probeTimeout time.Duration
 	var connectivityProbeTo, connectivityProbeContainer string
 	var connectivityProbePodTo, connectivityProbeImage string
+	var connectivityProbeEphemeralTo string
 	var probeProgress bool
 	mf := &modelFlags{}
 	root := &cobra.Command{Use: "k8g", Short: "Evidence-driven Kubernetes diagnostics and explicit controlled lab remediation", SilenceUsage: true, SilenceErrors: true}
@@ -492,7 +493,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 			var result planner.Result
 			var err error
 			switch {
-			case adaptive && (lokiEndpoint != "" || prometheusEndpoint != "" || tempoEndpoint != "" || elasticsearchEndpoint != "" || jaegerEndpoint != "" || connectivityProbeTo != "" || connectivityProbePodTo != ""):
+			case adaptive && (lokiEndpoint != "" || prometheusEndpoint != "" || tempoEndpoint != "" || elasticsearchEndpoint != "" || jaegerEndpoint != "" || connectivityProbeTo != "" || connectivityProbePodTo != "" || connectivityProbeEphemeralTo != ""):
 				var probes []planner.NamedProbe
 				if lokiEndpoint != "" {
 					client, cerr := loki.New(lokiEndpoint, 15*time.Second)
@@ -600,6 +601,21 @@ func New(out, errOut io.Writer) *cobra.Command {
 					}
 					query := connectivity.FormatPodQuery(targetEvidence.Observation.Ref.Namespace, targetEvidence.Observation.Ref.Name, connectivityProbePodTo)
 					probes = append(probes, planner.NamedProbe{Name: "connectivity-pod", Probe: connectivity.PodProbe{Clientset: podClient, Image: connectivityProbeImage}, Query: query, Limit: 1})
+				}
+				if connectivityProbeEphemeralTo != "" {
+					if targetEvidence.Observation.Ref.Kind != "Pod" {
+						return fail(2, "--probe-connectivity-ephemeral-to requires the investigate target to be a Pod")
+					}
+					if connectivityProbeImage == "" {
+						return fail(2, "--probe-connectivity-ephemeral-to requires --probe-connectivity-image (this exact k8g build's own pinned image reference; never defaulted or guessed)")
+					}
+					connectTimeout, _ := time.ParseDuration(cfg.Timeout)
+					_, ephemeralClient, _, cerr := collector.ConnectForConnectivityProbe(collector.Options{InCluster: inCluster, Kubeconfig: kubeconfig, Context: cfg.Context, Namespace: cfg.Namespace, AllowExecAuth: allowExec, Timeout: connectTimeout})
+					if cerr != nil {
+						return fail(2, cerr.Error())
+					}
+					query := connectivity.FormatEphemeralQuery(targetEvidence.Observation.Ref.Namespace, targetEvidence.Observation.Ref.Name, connectivityProbeEphemeralTo)
+					probes = append(probes, planner.NamedProbe{Name: "connectivity-ephemeral", Probe: connectivity.EphemeralProbe{Clientset: ephemeralClient, Image: connectivityProbeImage}, Query: query, Limit: 1})
 				}
 				if probeTimeout > 0 {
 					for i := range probes {
@@ -776,7 +792,8 @@ func New(out, errOut io.Writer) *cobra.Command {
 			cmd.Flags().StringVar(&connectivityProbeTo, "probe-connectivity-to", "", "host:port (--adaptive only): exec into the target Pod and attempt a real TCP connection to this destination, reporting reachable/refused/timeout/inconclusive -- requires RBAC create on pods/exec (connectivityProbe.exec.enabled in the Helm chart), opt-in and off by default")
 			cmd.Flags().StringVar(&connectivityProbeContainer, "probe-connectivity-container", "", "Container to exec into for --probe-connectivity-to; defaults to the target Pod's first container")
 			cmd.Flags().StringVar(&connectivityProbePodTo, "probe-connectivity-pod-to", "", "host:port (--adaptive only): schedule a short-lived, dedicated probe Pod onto the target Pod's own node and attempt a real TCP connection to this destination, reporting reachable/refused/timeout/inconclusive -- tests reachability from the target's NODE, not literally from the target Pod itself; requires RBAC create/get/delete on pods and get on pods/log (connectivityProbe.dedicatedPod.enabled in the Helm chart) and --probe-connectivity-image, opt-in and off by default")
-			cmd.Flags().StringVar(&connectivityProbeImage, "probe-connectivity-image", "", "This exact k8g build's own pinned image reference, used as the dedicated probe Pod's container image for --probe-connectivity-pod-to; required, never defaulted or guessed")
+			cmd.Flags().StringVar(&connectivityProbeImage, "probe-connectivity-image", "", "This exact k8g build's own pinned image reference, used as the container image for --probe-connectivity-pod-to and --probe-connectivity-ephemeral-to; required, never defaulted or guessed")
+			cmd.Flags().StringVar(&connectivityProbeEphemeralTo, "probe-connectivity-ephemeral-to", "", "host:port (--adaptive only): patch an ephemeral debug container directly onto the target Pod and attempt a real TCP connection to this destination, reporting reachable/refused/timeout/inconclusive -- tests reachability from literally inside the target Pod's own network namespace, the most accurate of the three connectivity mechanisms, but an ephemeral container can NEVER be removed via the API once added (it persists in the target Pod's own spec/status until that Pod itself restarts or is deleted); requires RBAC update on pods/ephemeralcontainers and get on pods/log (connectivityProbe.ephemeral.enabled in the Helm chart) and --probe-connectivity-image, opt-in and off by default")
 		}
 		if name == "incidents" {
 			cmd.Short = "Group snapshot findings by workload ownership; optional offline bundle and persistent history"

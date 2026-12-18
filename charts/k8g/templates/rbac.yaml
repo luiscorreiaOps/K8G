@@ -75,6 +75,14 @@ rules:
     resources: [pods/log]
     verbs: [get]
   {{- end }}
+  {{- if .Values.connectivityProbe.ephemeral.enabled }}
+  - apiGroups: [""]
+    resources: [pods/ephemeralcontainers]
+    verbs: [update]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

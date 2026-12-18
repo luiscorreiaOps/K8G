@@ -187,7 +187,8 @@
       "additionalProperties": false,
       "required": [
         "exec",
-        "dedicatedPod"
+        "dedicatedPod",
+        "ephemeral"
       ],
       "properties": {
         "exec": {
@@ -203,6 +204,18 @@
           }
         },
         "dedicatedPod": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            }
+          }
+        },
+        "ephemeral": {
           "type": "object",
           "additionalProperties": false,
           "required": [

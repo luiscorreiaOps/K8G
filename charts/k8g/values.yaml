@@ -218,6 +218,34 @@ connectivityProbe:
     # this is CLI-only, never exposed through the MCP/local API adaptive
     # investigate tools, for the same free-form-destination reasoning.
     enabled: false
+  ephemeral:
+    # Opt-in, off by default (C2 pod-to-pod/network connectivity probing,
+    # "ephemeral container" mechanism): grants `update` on the
+    # pods/ephemeralcontainers subresource plus `get` on pods/log, letting
+    # k8g patch an ephemeral debug container directly onto the
+    # investigation's own target Pod via `k8g investigate pod/<name>
+    # --adaptive --probe-connectivity-ephemeral-to host:port
+    # --probe-connectivity-image <ref>` (see
+    # internal/connectivity/ephemeral.go). This is the most ACCURATE of
+    # the three connectivity mechanisms -- it tests reachability from
+    # literally inside the target Pod's own network namespace, unlike the
+    # dedicatedPod mechanism's node-level approximation above -- but it
+    # carries a real, inherent Kubernetes limitation that must be
+    # understood before enabling this: an ephemeral container can NEVER
+    # be removed via the Kubernetes API once added. It persists in the
+    # target Pod's own spec and status (visible in `kubectl describe`/`get
+    # pod -o yaml`, consuming a slot) until that Pod itself is restarted
+    # or deleted by whatever already manages its lifecycle -- there is no
+    # cleanup step here because none exists, unlike dedicatedPod's own
+    # best-effort delete of its disposable Pod. The container image is
+    # this same pinned k8g build (never a third-party image, via the
+    # mandatory --probe-connectivity-image flag) running only the fixed
+    # `probe-tcp` subcommand -- never a caller-supplied command, never
+    # reading the target's own container filesystem or environment. Like
+    # the other two mechanisms, this is CLI-only, never exposed through
+    # the MCP/local API adaptive investigate tools, for the same
+    # free-form-destination reasoning.
+    enabled: false
 certManager:
   # Opt-in cert-manager Certificate expiry detection (cert.expired/
   # cert.expiring-soon), read from status.notAfter -- no Secret access
