@@ -288,7 +288,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 	root.AddCommand(storeCommand(out))
 	root.AddCommand(outboxCommand(out, &output))
 	root.AddCommand(investigationsCommand(out, &output))
-	root.AddCommand(runbookDocsCommand(out))
+	root.AddCommand(runbookDocsCommand(out, errOut))
 	root.AddCommand(queryCommand(out, &output))
 	root.AddCommand(rbacCommand(out, &output, collect))
 	root.AddCommand(probeTCPCommand(out))
@@ -528,15 +528,40 @@ func New(out, errOut io.Writer) *cobra.Command {
 						if collectionErr != nil {
 							queryErr = collectionErr
 						} else {
-							var terms []string
-							for i, finding := range r.Findings {
-								if i == 5 {
-									break
+							// Entity-linked runbooks (documents that explicitly name
+							// this exact Kind/Name -- see internal/runbookdocs.
+							// ExtractEntityLinks) are a precise identity match, so
+							// they take priority over term-frequency matches of the
+							// same document.
+							var entityResults []incidentstore.RunbookSearchResult
+							entityResults, queryErr = store.FindRunbookDocumentsByEntity(cmd.Context(), collectionID, targetEvidence.Observation.Ref.Kind, targetEvidence.Observation.Ref.Namespace, targetEvidence.Observation.Ref.Name, 5)
+							if queryErr == nil {
+								var terms []string
+								for i, finding := range r.Findings {
+									if i == 5 {
+										break
+									}
+									terms = append(terms, finding.Analyzer, finding.Resource.Kind, finding.Severity)
 								}
-								terms = append(terms, finding.Analyzer, finding.Resource.Kind, finding.Severity)
-							}
-							if len(terms) > 0 {
-								runbookResults, queryErr = store.SearchRunbookDocuments(cmd.Context(), collectionID, strings.Join(terms, " "), 5)
+								var searchResults []incidentstore.RunbookSearchResult
+								if len(terms) > 0 {
+									searchResults, queryErr = store.SearchRunbookDocuments(cmd.Context(), collectionID, strings.Join(terms, " "), 5)
+								}
+								seen := make(map[string]bool, len(entityResults))
+								runbookResults = append(runbookResults, entityResults...)
+								for _, res := range entityResults {
+									seen[res.ID] = true
+								}
+								for _, res := range searchResults {
+									if seen[res.ID] {
+										continue
+									}
+									seen[res.ID] = true
+									runbookResults = append(runbookResults, res)
+								}
+								if len(runbookResults) > 5 {
+									runbookResults = runbookResults[:5]
+								}
 							}
 						}
 					}

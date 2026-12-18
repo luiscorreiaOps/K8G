@@ -224,6 +224,9 @@ CREATE TABLE IF NOT EXISTS runbook_documents (
 );
 CREATE INDEX IF NOT EXISTS idx_runbook_documents_collection ON runbook_documents(collection_id, relative_path);
 `,
+	12: `
+CREATE INDEX IF NOT EXISTS idx_runbook_documents_entity_links ON runbook_documents(collection_id, entity_links);
+`,
 }
 
 var schemaVersion = len(migrations) - 1
@@ -239,6 +242,11 @@ func (s *Store) migrate() error {
 	for v := version + 1; v <= schemaVersion; v++ {
 		if v == 10 {
 			if err := s.ensureKnowledgeNodeNamespaceColumn(); err != nil {
+				return fmt.Errorf("incidentstore: migration to version %d failed: %w", v, err)
+			}
+		}
+		if v == 12 {
+			if err := s.ensureRunbookDocumentsEntityLinksColumn(); err != nil {
 				return fmt.Errorf("incidentstore: migration to version %d failed: %w", v, err)
 			}
 		}
@@ -264,6 +272,21 @@ func (s *Store) ensureKnowledgeNodeNamespaceColumn() error {
 		return nil
 	}
 	_, err := s.db.Exec(`ALTER TABLE knowledge_nodes ADD COLUMN resource_namespace TEXT NOT NULL DEFAULT '__unknown__'`)
+	return err
+}
+
+// ensureRunbookDocumentsEntityLinksColumn makes migration 12 safe for
+// databases whose schema already contains the column, mirroring
+// ensureKnowledgeNodeNamespaceColumn's own reasoning.
+func (s *Store) ensureRunbookDocumentsEntityLinksColumn() error {
+	var count int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('runbook_documents') WHERE name = ?`, "entity_links").Scan(&count); err != nil {
+		return err
+	}
+	if count != 0 {
+		return nil
+	}
+	_, err := s.db.Exec(`ALTER TABLE runbook_documents ADD COLUMN entity_links TEXT NOT NULL DEFAULT ''`)
 	return err
 }
 

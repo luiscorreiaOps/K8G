@@ -11,6 +11,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strings"
 	"unicode/utf8"
 )
@@ -27,6 +29,7 @@ type Document struct {
 	Title       string
 	Content     string
 	ContentHash string
+	EntityLinks []EntityLink
 }
 
 // CollectionID returns a stable non-reversible identifier for a canonical
@@ -124,13 +127,85 @@ func Load(root string) (string, []Document, error) {
 		if title == "" {
 			title = filepath.Base(rel)
 		}
-		docs = append(docs, Document{ID: digest(rel), Path: rel, Title: title, Content: string(content), ContentHash: digest(string(content))})
+		docs = append(docs, Document{ID: digest(rel), Path: rel, Title: title, Content: string(content), ContentHash: digest(string(content)), EntityLinks: ExtractEntityLinks(string(content))})
 		return nil
 	})
 	if err != nil {
 		return "", nil, err
 	}
 	return collectionID, docs, nil
+}
+
+// MaxEntityLinks bounds how many distinct resource references a single
+// document contributes, so one adversarial or malformed file cannot inflate
+// the entity index.
+const MaxEntityLinks = 64
+
+// entityKinds is a fixed whitelist of Kubernetes Kind strings recognized in
+// runbook prose. It is deliberately not exhaustive (CRDs are never
+// recognized): an unbounded Kind alphabet would turn ordinary English words
+// followed by a slash into false resource links.
+var entityKinds = []string{
+	"Pod", "Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "Job", "CronJob",
+	"Service", "Ingress", "ConfigMap", "Secret", "PersistentVolumeClaim", "PersistentVolume",
+	"Node", "Namespace", "HorizontalPodAutoscaler", "NetworkPolicy", "Endpoints",
+}
+
+// entityLinkPattern matches "Kind/name" or "Kind/namespace/name", the same
+// slash-separated convention this codebase already uses for readable
+// resource keys (see internal/monitor.Classifier.Classify). Segment syntax
+// mirrors a DNS-1123 label.
+var entityLinkPattern = regexp.MustCompile(
+	`\b(` + strings.Join(entityKinds, "|") + `)/([a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?)(?:/([a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?))?\b`,
+)
+
+// EntityLink is a Kubernetes resource reference recognized inside a runbook
+// document's Markdown content. Namespace is empty when the document only
+// names a Kind and a resource name (common in runbooks authored before a
+// specific namespace is known).
+type EntityLink struct {
+	Kind      string
+	Namespace string
+	Name      string
+}
+
+// Token renders link in the exact delimited form used by the incident store
+// to index and match entity links (see internal/incidentstore).
+func (link EntityLink) Token() string {
+	return link.Kind + "/" + link.Namespace + "/" + link.Name
+}
+
+// ExtractEntityLinks recognizes whitelisted Kubernetes resource references
+// inside content, deduplicated and capped at MaxEntityLinks. It never
+// executes or otherwise interprets content -- it only pattern-matches text.
+func ExtractEntityLinks(content string) []EntityLink {
+	matches := entityLinkPattern.FindAllStringSubmatch(content, -1)
+	seen := make(map[EntityLink]bool, len(matches))
+	links := make([]EntityLink, 0, len(matches))
+	for _, m := range matches {
+		link := EntityLink{Kind: m[1], Name: m[2]}
+		if m[3] != "" {
+			link.Namespace, link.Name = m[2], m[3]
+		}
+		if seen[link] {
+			continue
+		}
+		seen[link] = true
+		links = append(links, link)
+		if len(links) >= MaxEntityLinks {
+			break
+		}
+	}
+	sort.Slice(links, func(i, j int) bool {
+		if links[i].Kind != links[j].Kind {
+			return links[i].Kind < links[j].Kind
+		}
+		if links[i].Namespace != links[j].Namespace {
+			return links[i].Namespace < links[j].Namespace
+		}
+		return links[i].Name < links[j].Name
+	})
+	return links
 }
 
 func canonicalRoot(root string) (string, error) {

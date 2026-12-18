@@ -96,3 +96,39 @@ func TestLoadEnforcesCollectionDocumentAndByteLimits(t *testing.T) {
 		}
 	})
 }
+
+func TestExtractEntityLinksRecognizesWhitelistedKindsOnly(t *testing.T) {
+	content := "Restart Deployment/checkout and check Pod/checkout-7f8/worker-1 for OOM kills.\n" +
+		"Not a resource: Widget/checkout. Also see Deployment/checkout again.\n"
+	links := ExtractEntityLinks(content)
+	want := []EntityLink{
+		{Kind: "Deployment", Name: "checkout"},
+		{Kind: "Pod", Namespace: "checkout-7f8", Name: "worker-1"},
+	}
+	if len(links) != len(want) {
+		t.Fatalf("got %d links, want %d: %+v", len(links), len(want), links)
+	}
+	for i, w := range want {
+		if links[i] != w {
+			t.Fatalf("link %d = %+v, want %+v", i, links[i], w)
+		}
+	}
+}
+
+func TestExtractEntityLinksDeduplicatesAndBoundsCount(t *testing.T) {
+	var b strings.Builder
+	for i := 0; i < MaxEntityLinks+10; i++ {
+		fmt.Fprintf(&b, "Deployment/service-%d ", i%5)
+	}
+	links := ExtractEntityLinks(b.String())
+	if len(links) != 5 {
+		t.Fatalf("expected deduplication down to 5 distinct names, got %d: %+v", len(links), links)
+	}
+}
+
+func TestEntityLinkTokenRoundTrip(t *testing.T) {
+	link := EntityLink{Kind: "Pod", Namespace: "ns", Name: "name"}
+	if got, want := link.Token(), "Pod/ns/name"; got != want {
+		t.Fatalf("Token() = %q, want %q", got, want)
+	}
+}

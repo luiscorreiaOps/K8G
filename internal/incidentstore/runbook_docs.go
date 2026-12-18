@@ -14,6 +14,20 @@ import (
 // interpreted as a command or executable policy.
 type RunbookDocument struct {
 	ID, Path, Title, ContentHash, Content string
+	// EntityLinks is a list of "Kind/Namespace/Name" tokens (Namespace may
+	// be empty) recognized in Content -- see
+	// internal/runbookdocs.ExtractEntityLinks and EntityLink.Token.
+	EntityLinks []string
+}
+
+// entityLinksBlob renders a document's EntityLinks as one delimited, bounded
+// string suitable for an exact-token LIKE match (see
+// FindRunbookDocumentsByEntity), without depending on a JSON1 SQLite build.
+func entityLinksBlob(tokens []string) string {
+	if len(tokens) == 0 {
+		return ""
+	}
+	return "\n" + strings.Join(tokens, "\n") + "\n"
 }
 
 type RunbookSearchResult struct {
@@ -33,6 +47,14 @@ func (s *Store) ReplaceRunbookDocuments(ctx context.Context, collectionID string
 		if len(d.ID) != 64 || len(d.ContentHash) != 64 || d.Path == "" || d.Title == "" || len(d.Content) > 256<<10 || seen[d.ID] {
 			return errors.New("incidentstore: invalid or duplicate runbook document")
 		}
+		if len(d.EntityLinks) > 64 {
+			return errors.New("incidentstore: runbook document exceeds 64 entity links")
+		}
+		for _, token := range d.EntityLinks {
+			if token == "" || len(token) > 512 || strings.ContainsAny(token, "\n") {
+				return errors.New("incidentstore: invalid runbook entity link token")
+			}
+		}
 		seen[d.ID] = true
 		total += len(d.Content)
 		if total > 10<<20 {
@@ -49,7 +71,7 @@ func (s *Store) ReplaceRunbookDocuments(ctx context.Context, collectionID string
 	}
 	stamp := time.Now().UTC().Format(time.RFC3339Nano)
 	for _, d := range docs {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO runbook_documents(collection_id,document_id,relative_path,title,content_hash,content,indexed_at) VALUES(?,?,?,?,?,?,?)`, collectionID, d.ID, d.Path, d.Title, d.ContentHash, d.Content, stamp); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO runbook_documents(collection_id,document_id,relative_path,title,content_hash,content,indexed_at,entity_links) VALUES(?,?,?,?,?,?,?,?)`, collectionID, d.ID, d.Path, d.Title, d.ContentHash, d.Content, stamp, entityLinksBlob(d.EntityLinks)); err != nil {
 			return err
 		}
 	}
@@ -99,6 +121,59 @@ func (s *Store) SearchRunbookDocuments(ctx context.Context, collectionID, query 
 		}
 		snippet := runbookSnippet(content, terms)
 		ranked = append(ranked, RunbookSearchResult{ID: id, Path: path, Title: title, Snippet: snippet, Score: score})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	sort.Slice(ranked, func(i, j int) bool {
+		if ranked[i].Score == ranked[j].Score {
+			return ranked[i].Path < ranked[j].Path
+		}
+		return ranked[i].Score > ranked[j].Score
+	})
+	if len(ranked) > limit {
+		ranked = ranked[:limit]
+	}
+	return ranked, nil
+}
+
+// FindRunbookDocumentsByEntity returns documents whose indexed entity links
+// (see ReplaceRunbookDocuments's EntityLinks) name the given Kind/Name --
+// matched both namespace-qualified and bare, since runbook authors often
+// omit a namespace they don't yet know. Results rank namespace-qualified
+// matches first, then by path for determinism; this is a precise identity
+// match, not the term-frequency scoring SearchRunbookDocuments performs.
+func (s *Store) FindRunbookDocumentsByEntity(ctx context.Context, collectionID, kind, namespace, name string, limit int) ([]RunbookSearchResult, error) {
+	if len(collectionID) != 64 || kind == "" || name == "" {
+		return nil, errors.New("incidentstore: collection ID, kind and name are required")
+	}
+	if limit <= 0 {
+		limit = 5
+	}
+	if limit > 20 {
+		limit = 20
+	}
+	qualified := "\n" + kind + "/" + namespace + "/" + name + "\n"
+	bare := "\n" + kind + "//" + name + "\n"
+	rows, err := s.db.QueryContext(ctx, `SELECT document_id,relative_path,title,content,entity_links FROM runbook_documents WHERE collection_id=? AND (entity_links LIKE '%'||?||'%' OR entity_links LIKE '%'||?||'%') ORDER BY relative_path LIMIT 500`, collectionID, qualified, bare)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ranked []RunbookSearchResult
+	for rows.Next() {
+		var id, path, title, content, links string
+		if err := rows.Scan(&id, &path, &title, &content, &links); err != nil {
+			return nil, err
+		}
+		score := 1
+		if strings.Contains(links, qualified) {
+			score = 2
+		}
+		ranked = append(ranked, RunbookSearchResult{ID: id, Path: path, Title: title, Snippet: runbookSnippet(content, []string{name}), Score: score})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
