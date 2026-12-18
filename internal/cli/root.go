@@ -78,6 +78,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 	var refreshTarget bool
 	var incidentsDB string
 	var runbooksPath string
+	var activeContext bool
 	var priorIncidentMaxAge, concurrentIncidentWindow time.Duration
 	var lokiEndpoint, tempoEndpoint string
 	var elasticsearchEndpoint, elasticsearchIndex string
@@ -406,6 +407,9 @@ func New(out, errOut io.Writer) *cobra.Command {
 			if runbooksPath != "" && (incidentsDB == "" || cfg.LLM != "choice") {
 				return fail(2, "--runbooks-path requires --db and --llm choice")
 			}
+			if activeContext && cfg.LLM != "choice" {
+				return fail(2, "--active-context requires --llm choice")
+			}
 			var advisor planner.Advisor
 			if cfg.LLM == "choice" {
 				built, berr := mf.build()
@@ -415,41 +419,70 @@ func New(out, errOut io.Writer) *cobra.Command {
 				advisor = built
 			}
 			// Historical graph context is strictly opt-in with both a configured
-			// advisor and the existing --incidents-db flag. Query the selected
-			// target only; the default investigation prompt and deterministic
-			// planner path remain unchanged when either option is absent.
-			if advisor != nil && incidentsDB != "" && targetEvidence.Observation.Ref.Name != "" {
-				store, err := incidentstore.Open(incidentsDB)
-				if err != nil {
-					return fail(1, "cannot open incidents database for graph context: "+err.Error())
-				}
-				history, queryErr := store.KnowledgeSubgraph(cmd.Context(), b.Cluster, b.Namespace, []string{targetEvidence.Observation.Ref.Key()}, 2, time.Time{}, maxAdvisorHistoryNodes)
+			// advisor and the existing --incidents-db flag; active context
+			// (this investigation's own topology neighborhood and a bounded
+			// Observation snapshot) is a SEPARATE opt-in via --active-context,
+			// needing neither --db nor --runbooks-path. Query/build only for
+			// the selected target; the default investigation prompt and
+			// deterministic planner path remain unchanged when every one of
+			// these flags is absent.
+			if advisor != nil && targetEvidence.Observation.Ref.Name != "" && (incidentsDB != "" || activeContext) {
+				var history domain.Graph
 				var runbookResults []incidentstore.RunbookSearchResult
-				if queryErr == nil && runbooksPath != "" {
-					collectionID, collectionErr := runbookdocs.CollectionID(runbooksPath)
-					if collectionErr != nil {
-						queryErr = collectionErr
-					} else {
-						var terms []string
-						for i, finding := range r.Findings {
-							if i == 5 {
-								break
+				if incidentsDB != "" {
+					store, err := incidentstore.Open(incidentsDB)
+					if err != nil {
+						return fail(1, "cannot open incidents database for graph context: "+err.Error())
+					}
+					var queryErr error
+					history, queryErr = store.KnowledgeSubgraph(cmd.Context(), b.Cluster, b.Namespace, []string{targetEvidence.Observation.Ref.Key()}, 2, time.Time{}, maxAdvisorHistoryNodes)
+					if queryErr == nil && runbooksPath != "" {
+						collectionID, collectionErr := runbookdocs.CollectionID(runbooksPath)
+						if collectionErr != nil {
+							queryErr = collectionErr
+						} else {
+							var terms []string
+							for i, finding := range r.Findings {
+								if i == 5 {
+									break
+								}
+								terms = append(terms, finding.Analyzer, finding.Resource.Kind, finding.Severity)
 							}
-							terms = append(terms, finding.Analyzer, finding.Resource.Kind, finding.Severity)
-						}
-						if len(terms) > 0 {
-							runbookResults, queryErr = store.SearchRunbookDocuments(cmd.Context(), collectionID, strings.Join(terms, " "), 5)
+							if len(terms) > 0 {
+								runbookResults, queryErr = store.SearchRunbookDocuments(cmd.Context(), collectionID, strings.Join(terms, " "), 5)
+							}
 						}
 					}
+					closeErr := store.Close()
+					if queryErr != nil {
+						return fail(1, "cannot query historical graph context: "+queryErr.Error())
+					}
+					if closeErr != nil {
+						return fail(1, "cannot close incidents database after graph context: "+closeErr.Error())
+					}
 				}
-				closeErr := store.Close()
-				if queryErr != nil {
-					return fail(1, "cannot query historical graph context: "+queryErr.Error())
+				var active domain.Graph
+				var activeMetrics activeObservation
+				if activeContext {
+					// Same ownership/selection/routing neighborhood already
+					// used above to filter r.Findings for this target,
+					// recomputed here since that computation's own `related`
+					// local does not escape its if-block.
+					related := graph.Related(r.Topology, targetEvidence.Observation.Ref.Key())
+					for _, n := range r.Topology.Nodes {
+						if related[n.ID] {
+							active.Nodes = append(active.Nodes, n)
+						}
+					}
+					for _, e := range r.Topology.Edges {
+						if related[e.From] && related[e.To] {
+							active.Edges = append(active.Edges, e)
+						}
+					}
+					o := targetEvidence.Observation
+					activeMetrics = activeObservation{Phase: o.Phase, Node: o.Node, Desired: o.Desired, Available: o.Available, CreatedReplicas: o.CreatedReplicas, ReadyEndpoints: o.ReadyEndpoints, Generation: o.Generation, ObservedGeneration: o.ObservedGeneration}
 				}
-				if closeErr != nil {
-					return fail(1, "cannot close incidents database after graph context: "+closeErr.Error())
-				}
-				advisor = graphContextAdvisor{inner: advisor, graph: history, runbooks: runbookResults}
+				advisor = graphContextAdvisor{inner: advisor, graph: history, runbooks: runbookResults, activeGraph: active, activeMetrics: activeMetrics}
 			}
 			investigateCtx, investigateSpan := telemetry.Tracer().Start(cmd.Context(), "k8g.investigate", trace.WithAttributes(telemetry.Int("maxSteps", maxSteps), telemetry.Bool("advisor", advisor != nil), telemetry.Bool("adaptive", adaptive)))
 			var result planner.Result
@@ -688,6 +721,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 			cmd.Flags().BoolVar(&adaptive, "adaptive", false, "Re-rank hypotheses by confidence after each step and stop before spending the full --max-steps budget once the leading one is confident enough")
 			cmd.Flags().StringVar(&incidentsDB, "db", "", "Optional SQLite file: look up prior knowledge of a past Incident with this exact same fingerprint (same root resource UID); see 'incidents list'/'incidents show'")
 			cmd.Flags().StringVar(&runbooksPath, "runbooks-path", "", "Optional local Markdown collection indexed by 'docs index'; requires --db and --llm choice")
+			cmd.Flags().BoolVar(&activeContext, "active-context", false, "With --llm choice, add this investigation's own topology neighborhood and a bounded status/metrics snapshot of the target to the advisor prompt as explicitly labeled, untrusted JSON reference data; independent of --db/--runbooks-path")
 			cmd.Flags().DurationVar(&priorIncidentMaxAge, "max-prior-incident-age", 24*time.Hour, "A looked-up prior Incident older than this is still reported but marked stale")
 			cmd.Flags().DurationVar(&concurrentIncidentWindow, "concurrent-incident-window", time.Hour, "Look back this far (or further, to cover the target's own prior Incident window if longer) for OTHER incidents in the same cluster/namespace with no ownership relation to this one -- correlation, never a causal claim")
 			cmd.Flags().StringVar(&lokiEndpoint, "loki-endpoint", "", "Loki base URL (--adaptive only): run one real, concurrent recent-log query for the target alongside the existing snapshot-probe investigation, sharing the same deadline")
