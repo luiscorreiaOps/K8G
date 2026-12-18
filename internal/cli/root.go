@@ -13,6 +13,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/analyzers"
 	collector "github.com/luiscorreiaOps/K8G/internal/collect/kubernetes"
 	"github.com/luiscorreiaOps/K8G/internal/config"
+	"github.com/luiscorreiaOps/K8G/internal/connectivity"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/graph"
@@ -85,6 +86,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 	var jaegerEndpoint string
 	var logLimit, traceLimit, elasticsearchLimit, jaegerLimit int
 	var probeTimeout time.Duration
+	var connectivityProbeTo, connectivityProbeContainer string
 	var probeProgress bool
 	mf := &modelFlags{}
 	root := &cobra.Command{Use: "k8g", Short: "Evidence-driven Kubernetes diagnostics and explicit controlled lab remediation", SilenceUsage: true, SilenceErrors: true}
@@ -488,7 +490,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 			var result planner.Result
 			var err error
 			switch {
-			case adaptive && (lokiEndpoint != "" || prometheusEndpoint != "" || tempoEndpoint != "" || elasticsearchEndpoint != "" || jaegerEndpoint != ""):
+			case adaptive && (lokiEndpoint != "" || prometheusEndpoint != "" || tempoEndpoint != "" || elasticsearchEndpoint != "" || jaegerEndpoint != "" || connectivityProbeTo != ""):
 				var probes []planner.NamedProbe
 				if lokiEndpoint != "" {
 					client, cerr := loki.New(lokiEndpoint, 15*time.Second)
@@ -562,6 +564,25 @@ func New(out, errOut io.Writer) *cobra.Command {
 					// this resource's identity as a span tag rather than
 					// relying on the service.name coincidence alone.
 					probes = append(probes, planner.NamedProbe{Name: "traces-jaeger", Probe: jaeger.Probe{Client: client, Tags: map[string]string{"k8s.pod.name": targetEvidence.Observation.Ref.Name}}, Query: targetEvidence.Observation.Ref.Name, Limit: jaegerLimit})
+				}
+				if connectivityProbeTo != "" {
+					if targetEvidence.Observation.Ref.Kind != "Pod" {
+						return fail(2, "--probe-connectivity-to requires the investigate target to be a Pod")
+					}
+					container := connectivityProbeContainer
+					if container == "" {
+						if len(targetEvidence.Observation.Containers) == 0 {
+							return fail(2, "--probe-connectivity-to: target Pod has no known containers; set --probe-connectivity-container explicitly")
+						}
+						container = targetEvidence.Observation.Containers[0].Name
+					}
+					connectTimeout, _ := time.ParseDuration(cfg.Timeout)
+					restCfg, execClient, _, cerr := collector.ConnectForConnectivityProbe(collector.Options{InCluster: inCluster, Kubeconfig: kubeconfig, Context: cfg.Context, Namespace: cfg.Namespace, AllowExecAuth: allowExec, Timeout: connectTimeout})
+					if cerr != nil {
+						return fail(2, cerr.Error())
+					}
+					query := connectivity.FormatExecQuery(targetEvidence.Observation.Ref.Namespace, targetEvidence.Observation.Ref.Name, container, connectivityProbeTo)
+					probes = append(probes, planner.NamedProbe{Name: "connectivity-exec", Probe: connectivity.ExecProbe{Config: restCfg, Clientset: execClient}, Query: query, Limit: 1})
 				}
 				if probeTimeout > 0 {
 					for i := range probes {
@@ -735,6 +756,8 @@ func New(out, errOut io.Writer) *cobra.Command {
 			cmd.Flags().IntVar(&jaegerLimit, "jaeger-limit", 20, "Maximum traces to request from --jaeger-endpoint")
 			cmd.Flags().DurationVar(&probeTimeout, "probe-timeout", 0, "Bound each --*-endpoint probe's own call to this budget, on top of (never longer than) the shared investigation deadline; 0 leaves every probe bounded only by that shared deadline, as before this flag existed")
 			cmd.Flags().BoolVar(&probeProgress, "probe-progress", false, "Print one line to stderr as soon as each --*-endpoint probe finishes, instead of only learning its outcome once the whole investigation returns")
+			cmd.Flags().StringVar(&connectivityProbeTo, "probe-connectivity-to", "", "host:port (--adaptive only): exec into the target Pod and attempt a real TCP connection to this destination, reporting reachable/refused/timeout/inconclusive -- requires RBAC create on pods/exec (connectivityProbe.exec.enabled in the Helm chart), opt-in and off by default")
+			cmd.Flags().StringVar(&connectivityProbeContainer, "probe-connectivity-container", "", "Container to exec into for --probe-connectivity-to; defaults to the target Pod's first container")
 		}
 		if name == "incidents" {
 			cmd.Short = "Group snapshot findings by workload ownership; optional offline bundle and persistent history"

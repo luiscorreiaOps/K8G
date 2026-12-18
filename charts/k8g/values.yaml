@@ -167,6 +167,32 @@ coreDNSInsight:
   # this is a zero-cost no-op on any investigation whose own scope never
   # brought CoreDNS's own Deployment into view.
   enabled: false
+connectivityProbe:
+  exec:
+    # Opt-in, off by default (C2 pod-to-pod/network connectivity probing,
+    # "exec" mechanism): grants `create` on the pods/exec subresource,
+    # letting k8g run a bounded TCP-reachability shell probe inside an
+    # already-running container via `k8g investigate pod/<name> --adaptive
+    # --probe-connectivity-to host:port` (see internal/connectivity/exec.go).
+    # This is the ONE place in this whole chart where the ServiceAccount is
+    # granted anything beyond get/list -- unlike every read-only Insight
+    # above, enabling this lets k8g execute a command inside a workload's
+    # own container. The command itself is a fixed, non-interactive shell
+    # script (bash /dev/tcp, then nc, then python3's socket module, in that
+    # order, never a caller-supplied command) that only ever attempts a TCP
+    # connect to the operator-specified destination and prints one
+    # machine-parseable result line; it never reads container state,
+    # application data, or secrets, and never writes to the container's
+    # filesystem. If none of those three tools exist in the target image
+    # (common for distroless/scratch application images) the result is
+    # reported as inconclusive, never guessed. This mechanism is CLI-only --
+    # deliberately NOT exposed through the MCP/local API adaptive investigate
+    # tools, since (unlike the pre-configured --loki-endpoint/--prometheus-
+    # endpoint/etc. probes those accept) its destination is a free-form
+    # per-call host:port, and this project's MCP/local API surface never
+    # lets a remote caller choose the target of a privileged, network-
+    # reaching action.
+    enabled: false
 certManager:
   # Opt-in cert-manager Certificate expiry detection (cert.expired/
   # cert.expiring-soon), read from status.notAfter -- no Secret access

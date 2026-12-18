@@ -9,6 +9,7 @@ import (
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 )
@@ -106,6 +107,35 @@ func Connect(o Options) (dynamic.Interface, *rest.Config, string, error) {
 // regardless of this function's own lack of a transport-level guard.
 func ConnectForAuthChecks(o Options) (*rest.Config, string, error) {
 	return buildRESTConfig(o)
+}
+
+// ConnectForConnectivityProbe returns a validated rest.Config plus a typed
+// kubernetes.Clientset for internal/connectivity ONLY -- C2 connectivity
+// probing (pods/exec, ephemeral debug containers, dedicated probe Pods) all
+// require non-GET requests (an exec stream upgrade, PUT, POST, DELETE) that
+// Connect's own getOnly transport deliberately rejects, and pods/exec's SPDY
+// upgrade additionally needs a *rest.Config directly (dynamic.Interface has
+// no equivalent to remotecommand.Executor). Exactly like ConnectForAuthChecks
+// above, this is NOT a weaker transport-level trust boundary: the real
+// boundary stays RBAC -- every mechanism under internal/connectivity is
+// gated by its own narrow, default-false connectivityProbe.* opt-in chart
+// value, each granting only the verbs that one specific mechanism needs (see
+// charts/k8g/templates/rbac.yaml's connectivityProbe block) -- and this
+// function is never reachable from the ordinary, always-read-only
+// collection path in collector.go. The distinct "k8g/connectivity-probe"
+// user agent (rather than configure's own "k8g/read-only") keeps these
+// requests separately identifiable in the API server's own audit log.
+func ConnectForConnectivityProbe(o Options) (*rest.Config, *kubernetes.Clientset, string, error) {
+	cfg, identity, err := buildRESTConfig(o)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	cfg.UserAgent = "k8g/connectivity-probe"
+	client, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	return cfg, client, identity, nil
 }
 func buildRESTConfig(o Options) (*rest.Config, string, error) {
 	var cfg *rest.Config

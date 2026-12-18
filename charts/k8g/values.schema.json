@@ -21,6 +21,7 @@
     "storageInsight",
     "rbacInsight",
     "coreDNSInsight",
+    "connectivityProbe",
     "certManager",
     "policyReports",
     "trivyReports",
@@ -178,6 +179,27 @@
       "properties": {
         "enabled": {
           "type": "boolean"
+        }
+      }
+    },
+    "connectivityProbe": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "exec"
+      ],
+      "properties": {
+        "exec": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            }
+          }
         }
       }
     },
