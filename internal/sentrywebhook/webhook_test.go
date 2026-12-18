@@ -100,7 +100,8 @@ func post(t *testing.T, srv *httptest.Server, secret []byte, resource, body stri
 }
 
 func TestServeHTTPRequiresResourceHeader(t *testing.T) {
-	h, secret, _ := newTestHandler(t, nil)
+	wait, notify := waitForNotify(t, 5*time.Second)
+	h, secret, _ := newTestHandler(t, notify)
 	srv := httptest.NewServer(h)
 	defer srv.Close()
 	body := `{"action":"created","data":{"issue":{"id":"1","tags":[["namespace","demo"]]}}}`
@@ -113,6 +114,13 @@ func TestServeHTTPRequiresResourceHeader(t *testing.T) {
 	}
 	if resp := post(t, srv, secret, "issue", body); resp.StatusCode != http.StatusAccepted {
 		t.Fatalf("correct resource header: got %d", resp.StatusCode)
+	}
+	// The third request above triggers a real async h.investigate goroutine
+	// (valid resource + first sighting of this issue ID) -- wait for it to
+	// finish before returning, otherwise it can still be writing to the
+	// store when t.Cleanup closes it and removes the backing TempDir.
+	if _, _, called := wait(); !called {
+		t.Fatal("expected Notify to be called after the background investigation finished")
 	}
 }
 
