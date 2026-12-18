@@ -3,11 +3,14 @@
 package evaluator
 
 import (
+	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/luiscorreiaOps/K8G/internal/connectivity"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 )
 
@@ -445,6 +448,73 @@ func CorrelateByTraceID(hyps []domain.Hypothesis, probes []domain.ExternalProbeR
 		sort.Strings(out[i].CorrelatedTraceIDs)
 	}
 	return out
+}
+
+// CorrelateConnectivityPath synthesizes one end-to-end diagnosis from an
+// ordered chain of --probe-connectivity-path hops: planner.NamedProbe
+// entries named connectivity.ConnectivityPathHopPrefix + a 1-based index,
+// set by internal/cli, run concurrently by planner.RunAdaptiveWithProbes
+// exactly like any other ExternalProbe. Returns nil when no hop is
+// present (no path was requested). Never guesses beyond what each hop's
+// own connectivity.ParseResultLine result already established: the path
+// is "healthy" only when every hop reports connectivity.StatusReachable;
+// otherwise this reports the first hop, in order, that did not -- a path
+// can only be trusted reachable up to the point an earlier hop broke
+// down, so a later hop reporting reachable past a broken one is recorded
+// (in Hops) but never used to call the path itself healthy. A hop whose
+// own probe errored (Err set, e.g. exec stream failure, probe Pod never
+// scheduled) is reported as connectivity.StatusError, same as any other
+// probe failure this package treats -- never silently skipped.
+func CorrelateConnectivityPath(probes []domain.ExternalProbeResult) *domain.ConnectivityPathDiagnosis {
+	type indexedHop struct {
+		idx int
+		p   domain.ExternalProbeResult
+	}
+	var hops []indexedHop
+	for _, p := range probes {
+		if !strings.HasPrefix(p.Probe, connectivity.ConnectivityPathHopPrefix) {
+			continue
+		}
+		n, err := strconv.Atoi(strings.TrimPrefix(p.Probe, connectivity.ConnectivityPathHopPrefix))
+		if err != nil {
+			continue
+		}
+		hops = append(hops, indexedHop{idx: n, p: p})
+	}
+	if len(hops) == 0 {
+		return nil
+	}
+	sort.Slice(hops, func(i, j int) bool { return hops[i].idx < hops[j].idx })
+
+	diag := &domain.ConnectivityPathDiagnosis{Healthy: true}
+	var brokenStatus connectivity.Status
+	var brokenDetail string
+	for _, h := range hops {
+		var status connectivity.Status
+		var detail string
+		if h.p.Err != "" {
+			status, detail = connectivity.StatusError, h.p.Err
+		} else {
+			status, detail = connectivity.ParseResultLine(strings.Join(h.p.Lines, "\n"))
+		}
+		diag.Hops = append(diag.Hops, domain.ConnectivityPathHop{
+			Index:  h.idx,
+			Query:  h.p.Query,
+			Status: string(status),
+			Detail: detail,
+		})
+		if diag.Healthy && status != connectivity.StatusReachable {
+			diag.Healthy = false
+			diag.BrokenAtHop = h.idx
+			brokenStatus, brokenDetail = status, detail
+		}
+	}
+	if diag.Healthy {
+		diag.Explanation = fmt.Sprintf("all %d hop(s) reported reachable: the probed path is healthy end-to-end", len(diag.Hops))
+	} else {
+		diag.Explanation = fmt.Sprintf("hop %d reported %s (%s); every earlier hop in the path was confirmed reachable, so the path breaks at or before hop %d", diag.BrokenAtHop, brokenStatus, brokenDetail, diag.BrokenAtHop)
+	}
+	return diag
 }
 
 // Rank sets each hypothesis's Confidence (see confidence) and Role (see

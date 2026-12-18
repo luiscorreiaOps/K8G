@@ -89,6 +89,8 @@ func New(out, errOut io.Writer) *cobra.Command {
 	var connectivityProbeTo, connectivityProbeContainer string
 	var connectivityProbePodTo, connectivityProbeImage string
 	var connectivityProbeEphemeralTo string
+	var connectivityProbePath []string
+	var connectivityProbePathMechanism string
 	var probeProgress bool
 	mf := &modelFlags{}
 	root := &cobra.Command{Use: "k8g", Short: "Evidence-driven Kubernetes diagnostics and explicit controlled lab remediation", SilenceUsage: true, SilenceErrors: true}
@@ -494,7 +496,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 			var result planner.Result
 			var err error
 			switch {
-			case adaptive && (lokiEndpoint != "" || prometheusEndpoint != "" || tempoEndpoint != "" || elasticsearchEndpoint != "" || jaegerEndpoint != "" || connectivityProbeTo != "" || connectivityProbePodTo != "" || connectivityProbeEphemeralTo != ""):
+			case adaptive && (lokiEndpoint != "" || prometheusEndpoint != "" || tempoEndpoint != "" || elasticsearchEndpoint != "" || jaegerEndpoint != "" || connectivityProbeTo != "" || connectivityProbePodTo != "" || connectivityProbeEphemeralTo != "" || len(connectivityProbePath) > 0):
 				var probes []planner.NamedProbe
 				if lokiEndpoint != "" {
 					client, cerr := loki.New(lokiEndpoint, 15*time.Second)
@@ -617,6 +619,44 @@ func New(out, errOut io.Writer) *cobra.Command {
 					}
 					query := connectivity.FormatEphemeralQuery(targetEvidence.Observation.Ref.Namespace, targetEvidence.Observation.Ref.Name, connectivityProbeEphemeralTo)
 					probes = append(probes, planner.NamedProbe{Name: "connectivity-ephemeral", Probe: connectivity.EphemeralProbe{Clientset: ephemeralClient, Image: connectivityProbeImage}, Query: query, Limit: 1})
+				}
+				if len(connectivityProbePath) > 0 {
+					// Unlike the three single-destination flags above,
+					// a path hop is never bound to "the investigate
+					// target": each --probe-connectivity-path occurrence
+					// is itself a complete, self-contained query string
+					// in the chosen mechanism's own Format*Query syntax
+					// (namespace/pod[/container] are read from the hop
+					// itself, not from targetEvidence), so an ordered
+					// chain can span arbitrarily many different Pods --
+					// a genuine multi-hop path, not a repeated point probe.
+					switch connectivityProbePathMechanism {
+					case "exec", "":
+						connectivityProbePathMechanism = "exec"
+					case "pod", "ephemeral":
+						if connectivityProbeImage == "" {
+							return fail(2, "--probe-connectivity-path-mechanism="+connectivityProbePathMechanism+" requires --probe-connectivity-image (this exact k8g build's own pinned image reference; never defaulted or guessed)")
+						}
+					default:
+						return fail(2, "--probe-connectivity-path-mechanism must be exec, pod, or ephemeral")
+					}
+					connectTimeout, _ := time.ParseDuration(cfg.Timeout)
+					pathRestCfg, pathClient, _, cerr := collector.ConnectForConnectivityProbe(collector.Options{InCluster: inCluster, Kubeconfig: kubeconfig, Context: cfg.Context, Namespace: cfg.Namespace, AllowExecAuth: allowExec, Timeout: connectTimeout})
+					if cerr != nil {
+						return fail(2, cerr.Error())
+					}
+					for i, hop := range connectivityProbePath {
+						var hopProbe planner.ExternalProbe
+						switch connectivityProbePathMechanism {
+						case "exec":
+							hopProbe = connectivity.ExecProbe{Config: pathRestCfg, Clientset: pathClient}
+						case "pod":
+							hopProbe = connectivity.PodProbe{Clientset: pathClient, Image: connectivityProbeImage}
+						case "ephemeral":
+							hopProbe = connectivity.EphemeralProbe{Clientset: pathClient, Image: connectivityProbeImage}
+						}
+						probes = append(probes, planner.NamedProbe{Name: fmt.Sprintf("%s%d", connectivity.ConnectivityPathHopPrefix, i+1), Probe: hopProbe, Query: hop, Limit: 1})
+					}
 				}
 				if probeTimeout > 0 {
 					for i := range probes {
@@ -795,6 +835,8 @@ func New(out, errOut io.Writer) *cobra.Command {
 			cmd.Flags().StringVar(&connectivityProbePodTo, "probe-connectivity-pod-to", "", "host:port (--adaptive only): schedule a short-lived, dedicated probe Pod onto the target Pod's own node and attempt a real TCP connection to this destination, reporting reachable/refused/timeout/inconclusive -- tests reachability from the target's NODE, not literally from the target Pod itself; requires RBAC create/get/delete on pods and get on pods/log (connectivityProbe.dedicatedPod.enabled in the Helm chart) and --probe-connectivity-image, opt-in and off by default")
 			cmd.Flags().StringVar(&connectivityProbeImage, "probe-connectivity-image", "", "This exact k8g build's own pinned image reference, used as the container image for --probe-connectivity-pod-to and --probe-connectivity-ephemeral-to; required, never defaulted or guessed")
 			cmd.Flags().StringVar(&connectivityProbeEphemeralTo, "probe-connectivity-ephemeral-to", "", "host:port (--adaptive only): patch an ephemeral debug container directly onto the target Pod and attempt a real TCP connection to this destination, reporting reachable/refused/timeout/inconclusive -- tests reachability from literally inside the target Pod's own network namespace, the most accurate of the three connectivity mechanisms, but an ephemeral container can NEVER be removed via the API once added (it persists in the target Pod's own spec/status until that Pod itself restarts or is deleted); requires RBAC update on pods/ephemeralcontainers and get on pods/log (connectivityProbe.ephemeral.enabled in the Helm chart) and --probe-connectivity-image, opt-in and off by default")
+			cmd.Flags().StringArrayVar(&connectivityProbePath, "probe-connectivity-path", nil, "(--adaptive only) One ordered hop of a multi-hop connectivity path, repeatable -- each occurrence is a complete query string in --probe-connectivity-path-mechanism's own syntax (exec: namespace/pod/container->host:port; pod/ephemeral: namespace/pod->host:port), NOT bound to the investigate target, so a path can span arbitrarily many different Pods; results are correlated end-to-end (healthy, or the first hop that was not reachable) instead of reported as isolated point probes")
+			cmd.Flags().StringVar(&connectivityProbePathMechanism, "probe-connectivity-path-mechanism", "exec", "Mechanism used uniformly for every --probe-connectivity-path hop: exec, pod, or ephemeral (see --probe-connectivity-to/--probe-connectivity-pod-to/--probe-connectivity-ephemeral-to for what each implies); pod/ephemeral also require --probe-connectivity-image")
 		}
 		if name == "incidents" {
 			cmd.Short = "Group snapshot findings by workload ownership; optional offline bundle and persistent history"

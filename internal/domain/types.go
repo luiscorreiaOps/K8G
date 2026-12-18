@@ -651,9 +651,17 @@ type Investigation struct {
 	// before the shared deadline is simply absent from this slice (never
 	// a partial/zero-value entry). Never set by RunAdaptive/RunBounded/Run.
 	ExternalProbes []ExternalProbeResult `json:"externalProbes,omitempty"`
-	Probe          *Probe                `json:"probe,omitempty"`
-	RunbookID      string                `json:"runbookID,omitempty"`
-	RunbookVersion string                `json:"runbookVersion,omitempty"`
+	// ConnectivityPathDiagnosis (nil unless --probe-connectivity-path was
+	// used) is the end-to-end synthesis of an ordered chain of
+	// connectivity hops, set by
+	// internal/evaluator.CorrelateConnectivityPath from this same
+	// ExternalProbes slice -- called from RunAdaptiveWithProbes alongside
+	// AttachExternalProbes/CorrelateByTraceID, same fold-in point, same
+	// never-blocks discipline. Never set by RunAdaptive/RunBounded/Run.
+	ConnectivityPathDiagnosis *ConnectivityPathDiagnosis `json:"connectivityPathDiagnosis,omitempty"`
+	Probe                     *Probe                     `json:"probe,omitempty"`
+	RunbookID                 string                     `json:"runbookID,omitempty"`
+	RunbookVersion            string                     `json:"runbookVersion,omitempty"`
 	// RunbookVariant discloses which conditional variant of RunbookID's
 	// own trigger was actually selected (internal/runbook.SelectVariant,
 	// a real, deterministic, evidence-based precondition over the
@@ -820,6 +828,44 @@ type ExternalProbeResult struct {
 	// the same investigation pass.
 	Start time.Time `json:"start,omitempty"`
 	End   time.Time `json:"end,omitempty"`
+}
+
+// ConnectivityPathHop is one ordered hop's outcome within a
+// --probe-connectivity-path run, as synthesized by
+// internal/evaluator.CorrelateConnectivityPath from the matching
+// "connectivity-path-hop-<N>"-named ExternalProbeResult entries on this
+// same Investigation's own ExternalProbes. Index is 1-based and matches
+// the CLI flag's own occurrence order. Status mirrors
+// internal/connectivity.Status's closed set, rendered as plain text here
+// so this package never imports internal/connectivity.
+type ConnectivityPathHop struct {
+	Index  int    `json:"index"`
+	Query  string `json:"query"`
+	Status string `json:"status"`
+	Detail string `json:"detail,omitempty"`
+}
+
+// ConnectivityPathDiagnosis is the end-to-end synthesis of an ordered
+// --probe-connectivity-path chain of hops -- set on Investigation by
+// internal/evaluator.CorrelateConnectivityPath, called from
+// planner.RunAdaptiveWithProbes once its concurrent probes finish,
+// exactly like ExternalProbes itself. Deliberately a strict,
+// first-broken-hop reading of what each hop's own probe already
+// established (see CorrelateConnectivityPath's own doc comment) -- never
+// a guess at WHY a hop failed (NetworkPolicy, DNS, a node issue, ...),
+// which would require correlating against unrelated evidence this
+// synthesis has no access to.
+type ConnectivityPathDiagnosis struct {
+	Hops []ConnectivityPathHop `json:"hops"`
+	// Healthy is true only when every hop reported
+	// internal/connectivity.StatusReachable.
+	Healthy bool `json:"healthy"`
+	// BrokenAtHop (1-based, 0 when Healthy) is the first hop, in order,
+	// that did not report reachable -- a later hop reporting reachable
+	// past a broken one says nothing about why the one before it failed,
+	// so this never looks past the first break.
+	BrokenAtHop int    `json:"brokenAtHop,omitempty"`
+	Explanation string `json:"explanation"`
 }
 
 type Hypothesis struct {

@@ -292,6 +292,12 @@ func RunAdaptiveWithProbes(ctx context.Context, b domain.Bundle, r domain.Report
 			// will ever report.
 			result.Hypotheses = evaluator.CorrelateByTraceID(result.Hypotheses, result.ExternalProbes)
 			result.Hypotheses = evaluator.Rank(result.Hypotheses)
+			// A --probe-connectivity-path run's hops are a disjoint
+			// concern from Hypotheses entirely (an end-to-end path
+			// diagnosis, not a per-resource correlation), so this never
+			// touches Hypotheses/Confidence/Role above -- nil when no
+			// hop was actually configured.
+			result.ConnectivityPathDiagnosis = evaluator.CorrelateConnectivityPath(result.ExternalProbes)
 		}
 	}
 	return result, nil

@@ -2,6 +2,7 @@ package evaluator
 
 import (
 	"fmt"
+	"github.com/luiscorreiaOps/K8G/internal/connectivity"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"testing"
 	"time"
@@ -563,5 +564,68 @@ func TestConfidenceAppliesCorrelatedTraceIDBoostBoundedAt1(t *testing.T) {
 	rankedFull := Rank([]domain.Hypothesis{full})
 	if rankedFull[0].Confidence != 1 {
 		t.Fatalf("expected an already-saturated hypothesis plus the boost to stay capped at exactly 1, got %v", rankedFull[0].Confidence)
+	}
+}
+
+func connectivityHopResult(name string, status connectivity.Status, detail string) domain.ExternalProbeResult {
+	return domain.ExternalProbeResult{Probe: name, Lines: []string{connectivity.FormatResultLine(status, detail)}}
+}
+
+func TestCorrelateConnectivityPathIsNilWithoutAnyHop(t *testing.T) {
+	probes := []domain.ExternalProbeResult{{Probe: "logs", Lines: []string{"unrelated"}}}
+	if got := CorrelateConnectivityPath(probes); got != nil {
+		t.Fatalf("expected nil without any connectivity-path-hop- probe, got %+v", got)
+	}
+	if got := CorrelateConnectivityPath(nil); got != nil {
+		t.Fatalf("expected nil for a nil probes slice, got %+v", got)
+	}
+}
+
+func TestCorrelateConnectivityPathAllReachableIsHealthy(t *testing.T) {
+	probes := []domain.ExternalProbeResult{
+		{Probe: "logs", Lines: []string{"noise, never a hop"}},
+		connectivityHopResult(connectivity.ConnectivityPathHopPrefix+"2", connectivity.StatusReachable, "connected"),
+		connectivityHopResult(connectivity.ConnectivityPathHopPrefix+"1", connectivity.StatusReachable, "connected"),
+	}
+	got := CorrelateConnectivityPath(probes)
+	if got == nil || !got.Healthy || got.BrokenAtHop != 0 {
+		t.Fatalf("expected a healthy path with every hop reachable, got %+v", got)
+	}
+	if len(got.Hops) != 2 || got.Hops[0].Index != 1 || got.Hops[1].Index != 2 {
+		t.Fatalf("expected hops sorted by index regardless of input order, got %+v", got.Hops)
+	}
+	if got.Explanation == "" {
+		t.Fatal("expected a non-empty explanation")
+	}
+}
+
+func TestCorrelateConnectivityPathReportsTheFirstBrokenHopOnly(t *testing.T) {
+	probes := []domain.ExternalProbeResult{
+		connectivityHopResult(connectivity.ConnectivityPathHopPrefix+"1", connectivity.StatusReachable, "connected"),
+		connectivityHopResult(connectivity.ConnectivityPathHopPrefix+"2", connectivity.StatusRefused, "ECONNREFUSED"),
+		connectivityHopResult(connectivity.ConnectivityPathHopPrefix+"3", connectivity.StatusReachable, "connected"),
+	}
+	got := CorrelateConnectivityPath(probes)
+	if got == nil || got.Healthy {
+		t.Fatalf("expected an unhealthy path once a hop is not reachable, got %+v", got)
+	}
+	if got.BrokenAtHop != 2 {
+		t.Fatalf("expected the FIRST broken hop (2), even though hop 3 recovered, got %d", got.BrokenAtHop)
+	}
+	if len(got.Hops) != 3 || got.Hops[2].Status != string(connectivity.StatusReachable) {
+		t.Fatalf("expected every hop recorded, including the recovered one, got %+v", got.Hops)
+	}
+}
+
+func TestCorrelateConnectivityPathTreatsAnErroredHopAsStatusError(t *testing.T) {
+	probes := []domain.ExternalProbeResult{
+		{Probe: connectivity.ConnectivityPathHopPrefix + "1", Err: "exec stream failed"},
+	}
+	got := CorrelateConnectivityPath(probes)
+	if got == nil || got.Healthy {
+		t.Fatalf("expected an unhealthy path for an errored hop, got %+v", got)
+	}
+	if got.Hops[0].Status != string(connectivity.StatusError) || got.Hops[0].Detail != "exec stream failed" {
+		t.Fatalf("expected the hop's own Err surfaced as StatusError detail, got %+v", got.Hops[0])
 	}
 }

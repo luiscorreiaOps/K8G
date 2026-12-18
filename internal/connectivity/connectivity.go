@@ -109,6 +109,14 @@ func ParseResultLine(output string) (Status, string) {
 	return lastStatus, lastDetail
 }
 
+// ConnectivityPathHopPrefix + a 1-based index is the literal
+// planner.NamedProbe.Name convention internal/cli's --probe-connectivity-path
+// flag uses for each ordered hop's probe, and
+// internal/evaluator.CorrelateConnectivityPath filters on -- kept here,
+// not duplicated, so producer (cli) and consumer (evaluator) can never
+// drift out of sync on the prefix string itself.
+const ConnectivityPathHopPrefix = "connectivity-path-hop-"
+
 // FormatQueryLine renders the NamedProbe.Query string every mechanism's
 // Query method expects: the probe target, as host:port. Kept as its own
 // function (trivial today) so every call site constructs this the same way
