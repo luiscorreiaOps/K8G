@@ -314,6 +314,19 @@ kumaMeshInsight:
   # both RBAC and the scan's own --include-kuma-mesh flag are gated
   # together here rather than collected unconditionally.
   enabled: false
+fluxcd:
+  # Opt-in gitops.kustomization-not-ready/gitops.helmrelease-not-ready
+  # finding correlation, read directly from Flux CD's own
+  # kustomize.toolkit.fluxcd.io/v1 Kustomization and
+  # helm.toolkit.fluxcd.io/v2 HelmRelease custom resources' own
+  # status.conditions -- confirming GitOps reconciliation from the
+  # controller's own status rather than only a well-known ownership
+  # label's presence. Same reasoning as certManager/policyReports/
+  # trivyReports/gatewayAPI/vpa/kumaMeshInsight above: Flux CD may not
+  # be installed at all, so both RBAC and the scan's own
+  # --include-fluxcd flag are gated together here rather than
+  # collected unconditionally.
+  enabled: false
 gatekeeperConstraints:
   # Opt-in gatekeeper.violation finding correlation, read directly off
   # OPA Gatekeeper's own constraints.gatekeeper.sh/v1beta1 Constraint

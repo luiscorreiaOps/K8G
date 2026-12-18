@@ -729,6 +729,39 @@
         "vulnerabilitySummary": {
           "$ref": "#/$defs/VulnerabilitySummary"
         },
+        "hpaTargetRef": {
+          "$ref": "#/$defs/ResourceRef"
+        },
+        "hpaBoundsObserved": {
+          "type": "boolean"
+        },
+        "hpaMinReplicas": {
+          "type": "integer"
+        },
+        "hpaMaxReplicas": {
+          "type": "integer"
+        },
+        "hpaObservedReplicas": {
+          "type": "boolean"
+        },
+        "hpaCurrentReplicas": {
+          "type": "integer"
+        },
+        "hpaDesiredReplicas": {
+          "type": "integer"
+        },
+        "hpaResourceMetrics": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HPAResourceMetric"
+          }
+        },
+        "gatekeeperViolations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GatekeeperViolation"
+          }
+        },
         "misscheduled": {
           "type": "integer"
         },
@@ -921,6 +954,56 @@
         },
         "lowCount": {
           "type": "integer"
+        }
+      }
+    },
+    "HPAResourceMetric": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "resource"
+      ],
+      "properties": {
+        "resource": {
+          "type": "string"
+        },
+        "targetType": {
+          "type": "string"
+        },
+        "targetAverageUtilization": {
+          "type": "integer"
+        },
+        "targetAverageValue": {
+          "type": "string"
+        },
+        "currentAverageUtilization": {
+          "type": "integer"
+        },
+        "currentAverageValue": {
+          "type": "string"
+        }
+      }
+    },
+    "GatekeeperViolation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "resource",
+        "constraintKind",
+        "constraintName"
+      ],
+      "properties": {
+        "resource": {
+          "$ref": "#/$defs/ResourceRef"
+        },
+        "constraintKind": {
+          "type": "string"
+        },
+        "constraintName": {
+          "type": "string"
+        },
+        "enforcementAction": {
+          "type": "string"
         }
       }
     },

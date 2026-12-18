@@ -67,6 +67,14 @@ rules:
     resources: [dataplaneinsights]
     verbs: [get, list]
   {{- end }}
+  {{- if .Values.fluxcd.enabled }}
+  - apiGroups: [kustomize.toolkit.fluxcd.io]
+    resources: [kustomizations]
+    verbs: [get, list]
+  - apiGroups: [helm.toolkit.fluxcd.io]
+    resources: [helmreleases]
+    verbs: [get, list]
+  {{- end }}
   {{- if .Values.connectivityProbe.exec.enabled }}
   - apiGroups: [""]
     resources: [pods/exec]

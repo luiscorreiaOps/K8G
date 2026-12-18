@@ -182,6 +182,15 @@ spec:
         {{- if .Values.vpa.enabled }}
         - --include-vpa
         {{- end }}
+        {{- if .Values.kumaMeshInsight.enabled }}
+        - --include-kuma-mesh
+        {{- end }}
+        {{- if .Values.gatekeeperConstraints.enabled }}
+        - --include-gatekeeper-constraints
+        {{- end }}
+        {{- if .Values.fluxcd.enabled }}
+        - --include-fluxcd
+        {{- end }}
         - --require-complete
       securityContext:
         allowPrivilegeEscalation: false
