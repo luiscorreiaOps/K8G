@@ -723,9 +723,20 @@ type Investigation struct {
 	// AttachExternalProbes/CorrelateByTraceID, same fold-in point, same
 	// never-blocks discipline. Never set by RunAdaptive/RunBounded/Run.
 	ConnectivityPathDiagnosis *ConnectivityPathDiagnosis `json:"connectivityPathDiagnosis,omitempty"`
-	Probe                     *Probe                     `json:"probe,omitempty"`
-	RunbookID                 string                     `json:"runbookID,omitempty"`
-	RunbookVersion            string                     `json:"runbookVersion,omitempty"`
+	// TraceCorrelatedEdges are caller->callee relationships read directly
+	// off a distributed trace's own parent/child span structure (C5) --
+	// set only by a caller that fetched full traces via
+	// jaeger.Client.TraceByID/tempo.Client.TraceByID AFTER
+	// RunAdaptiveWithProbes already returned, using trace IDs found in
+	// this same Investigation's own ExternalProbes lines (see
+	// internal/tracegraph). Never set by RunAdaptive/RunBounded/Run/
+	// RunAdaptiveWithProbes itself -- internal/planner has no
+	// observability-backend dependency, same reason ExternalProbes is
+	// folded in from the outside rather than computed there.
+	TraceCorrelatedEdges []TraceCorrelatedEdge `json:"traceCorrelatedEdges,omitempty"`
+	Probe                *Probe                `json:"probe,omitempty"`
+	RunbookID            string                `json:"runbookID,omitempty"`
+	RunbookVersion       string                `json:"runbookVersion,omitempty"`
 	// RunbookVariant discloses which conditional variant of RunbookID's
 	// own trigger was actually selected (internal/runbook.SelectVariant,
 	// a real, deterministic, evidence-based precondition over the
@@ -930,6 +941,37 @@ type ConnectivityPathDiagnosis struct {
 	// so this never looks past the first break.
 	BrokenAtHop int    `json:"brokenAtHop,omitempty"`
 	Explanation string `json:"explanation"`
+}
+
+// TraceCorrelatedEdge is a caller->callee relationship read directly off a
+// distributed trace's own parent/child span structure (C5) -- see
+// internal/tracegraph.Correlate. Deliberately NOT a domain.Edge: Edge's own
+// EvidenceRefs is schema-required to be a real SHA256 evidence ID this
+// project already collected and hashed (see report.v1alpha1.json's Edge
+// $def), and a span/trace ID fetched from an external tracing backend at
+// investigation time is not that -- putting one there would mean
+// fabricating an EvidenceRefs entry. From/To are only ever resolved to a
+// ResourceRef already present in the investigation's own collected
+// evidence (internal/tracegraph.Correlate never fabricates one purely from
+// a span's service name); FromService/ToService disclose the raw span-level
+// service name that resolved to each, since the "service name ≈ resource
+// name" heuristic that did the resolving (the same one already
+// acknowledged in internal/cli/root.go's own Tempo/Jaeger probe queries) is
+// deliberately loose and worth keeping visible rather than hidden behind
+// the resolved ResourceRef alone.
+type TraceCorrelatedEdge struct {
+	From        ResourceRef `json:"from"`
+	To          ResourceRef `json:"to"`
+	FromService string      `json:"fromService"`
+	ToService   string      `json:"toService"`
+	// Backend is the observability backend the trace was fetched from --
+	// "tempo" or "jaeger".
+	Backend string `json:"backend"`
+	// SampleCount is how many distinct fetched traces actually exhibited
+	// this exact From/To/FromService/ToService/Backend pair -- counted at
+	// most once per trace, never once per span pair within the same
+	// trace.
+	SampleCount int `json:"sampleCount"`
 }
 
 type Hypothesis struct {

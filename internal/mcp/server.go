@@ -30,6 +30,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/observability/tempo"
 	"github.com/luiscorreiaOps/K8G/internal/planner"
 	"github.com/luiscorreiaOps/K8G/internal/telemetry"
+	"github.com/luiscorreiaOps/K8G/internal/tracegraph"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -54,15 +55,20 @@ type Options struct {
 	// exact prior behavior (investigate always uses a deterministic A/B
 	// fallback via RunBounded/RunAdaptive, never RunAdaptiveWithProbes, and
 	// never discloses PriorKnowledge/ConcurrentIncidents).
-	Advisor                  planner.Advisor
-	LokiClient               *loki.Client
-	PrometheusClient         *prometheus.Client
-	TempoClient              *tempo.Client
-	ElasticsearchClient      *elasticsearch.Client
-	JaegerClient             *jaeger.Client
-	LogLimit, TraceLimit     int
-	ElasticsearchLimit       int
-	JaegerLimit              int
+	Advisor              planner.Advisor
+	LokiClient           *loki.Client
+	PrometheusClient     *prometheus.Client
+	TempoClient          *tempo.Client
+	ElasticsearchClient  *elasticsearch.Client
+	JaegerClient         *jaeger.Client
+	LogLimit, TraceLimit int
+	ElasticsearchLimit   int
+	JaegerLimit          int
+	// TraceGraphLimit bounds internal/tracegraph.FetchAndCorrelate's own
+	// extra TraceByID calls, made after RunAdaptiveWithProbes already
+	// returned -- see its doc comment. 0 falls back to
+	// tracegraph.DefaultMaxTracesPerInvestigation.
+	TraceGraphLimit          int
 	IncidentStore            *incidentstore.Store
 	MaxPriorIncidentAge      time.Duration
 	ConcurrentIncidentWindow time.Duration
@@ -283,6 +289,13 @@ func callTool(ctx context.Context, o Options, name string, arguments json.RawMes
 				probes = append(probes, planner.NamedProbe{Name: "traces-jaeger", Probe: jaeger.Probe{Client: o.JaegerClient, Tags: map[string]string{"k8s.pod.name": targetRef.Name}}, Query: targetRef.Name, Limit: o.JaegerLimit})
 			}
 			investigation, err = planner.RunAdaptiveWithProbes(ctx, b, r, o.Advisor, request.MaxSteps, probes, nil)
+			if err == nil && (o.TempoClient != nil || o.JaegerClient != nil) {
+				candidates := make([]domain.ResourceRef, len(b.Evidence))
+				for i, ev := range b.Evidence {
+					candidates[i] = ev.Observation.Ref
+				}
+				investigation.TraceCorrelatedEdges = tracegraph.FetchAndCorrelate(ctx, investigation.ExternalProbes, o.TempoClient, o.JaegerClient, candidates, o.TraceGraphLimit)
+			}
 		case request.Adaptive:
 			investigation, err = planner.RunAdaptive(ctx, b, r, o.Advisor, request.MaxSteps)
 		default:

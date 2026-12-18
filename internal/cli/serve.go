@@ -17,6 +17,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/observability/prometheus"
 	"github.com/luiscorreiaOps/K8G/internal/observability/tempo"
 	"github.com/luiscorreiaOps/K8G/internal/oidc"
+	"github.com/luiscorreiaOps/K8G/internal/tracegraph"
 	"github.com/spf13/cobra"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -41,7 +42,7 @@ func apiCommands(out, errOut io.Writer, cfg *config.Config, collect func(context
 	var lokiEndpoint, prometheusEndpoint, tempoEndpoint, incidentsDB string
 	var elasticsearchEndpoint, elasticsearchIndex string
 	var jaegerEndpoint string
-	var logLimit, traceLimit, elasticsearchLimit, jaegerLimit int
+	var logLimit, traceLimit, elasticsearchLimit, jaegerLimit, traceGraphLimit int
 	var maxPriorIncidentAge, concurrentIncidentWindow time.Duration
 	mf := &modelFlags{}
 	serve := &cobra.Command{Use: "serve", Short: "Serve authenticated read-only diagnostics on loopback; execution is unavailable", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
@@ -56,7 +57,7 @@ func apiCommands(out, errOut io.Writer, cfg *config.Config, collect func(context
 			return fail(2, err.Error())
 		}
 		timeout, _ := time.ParseDuration(cfg.Timeout)
-		opts := localapi.Options{Token: token, Timeout: timeout, Version: Version, Collect: collect, LogLimit: logLimit, TraceLimit: traceLimit, MaxPriorIncidentAge: maxPriorIncidentAge, ConcurrentIncidentWindow: concurrentIncidentWindow}
+		opts := localapi.Options{Token: token, Timeout: timeout, Version: Version, Collect: collect, LogLimit: logLimit, TraceLimit: traceLimit, TraceGraphLimit: traceGraphLimit, MaxPriorIncidentAge: maxPriorIncidentAge, ConcurrentIncidentWindow: concurrentIncidentWindow}
 		// A --serve process stays up for its own entire lifetime, unlike
 		// one `k8g investigate` invocation -- each profile's own Guarded
 		// cache/circuit-breaker/concurrency-limit state (and, with more
@@ -167,6 +168,7 @@ func apiCommands(out, errOut io.Writer, cfg *config.Config, collect func(context
 	serve.Flags().IntVar(&elasticsearchLimit, "elasticsearch-limit", 50, "Maximum hits to request from --elasticsearch-endpoint")
 	serve.Flags().StringVar(&jaegerEndpoint, "jaeger-endpoint", "", "Jaeger query service base URL -- an operator-time setting (never caller-supplied per request); enables a second, independent real concurrent traces probe for POST /v1/investigate's {\"adaptive\":true} mode, same as 'k8g investigate --adaptive --jaeger-endpoint'")
 	serve.Flags().IntVar(&jaegerLimit, "jaeger-limit", 20, "Maximum traces to request from --jaeger-endpoint")
+	serve.Flags().IntVar(&traceGraphLimit, "trace-graph-limit", tracegraph.DefaultMaxTracesPerInvestigation, "(--tempo-endpoint/--jaeger-endpoint only) Maximum full traces to fetch by ID, AFTER the investigation itself already returned, to derive caller->callee edges from their own parent/child span structure (C5) -- bounded separately from --trace-limit/--jaeger-limit since each is one extra sequential call")
 	serve.Flags().StringVar(&incidentsDB, "incidents-db", "", "Optional SQLite file: look up prior knowledge of a past Incident with this exact same fingerprint and OTHER concurrent incidents for POST /v1/investigate's {\"adaptive\":true} mode, same as 'k8g investigate --adaptive --db'; held open for this process's entire lifetime, read-only, never written to by this API")
 	serve.Flags().DurationVar(&maxPriorIncidentAge, "max-prior-incident-age", 24*time.Hour, "A looked-up prior Incident older than this is still reported but marked stale")
 	serve.Flags().DurationVar(&concurrentIncidentWindow, "concurrent-incident-window", time.Hour, "Look back this far (or further, to cover the target's own prior Incident window if longer) for OTHER incidents in the same cluster/namespace with no ownership relation to this one")

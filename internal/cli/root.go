@@ -29,6 +29,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/runbookdocs"
 	"github.com/luiscorreiaOps/K8G/internal/store"
 	"github.com/luiscorreiaOps/K8G/internal/telemetry"
+	"github.com/luiscorreiaOps/K8G/internal/tracegraph"
 	"github.com/spf13/cobra"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
@@ -85,6 +86,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 	var elasticsearchEndpoint, elasticsearchIndex string
 	var jaegerEndpoint string
 	var logLimit, traceLimit, elasticsearchLimit, jaegerLimit int
+	var traceGraphLimit int
 	var probeTimeout time.Duration
 	var connectivityProbeTo, connectivityProbeContainer string
 	var connectivityProbePodTo, connectivityProbeImage string
@@ -499,6 +501,14 @@ func New(out, errOut io.Writer) *cobra.Command {
 			switch {
 			case adaptive && (lokiEndpoint != "" || prometheusEndpoint != "" || tempoEndpoint != "" || elasticsearchEndpoint != "" || jaegerEndpoint != "" || connectivityProbeTo != "" || connectivityProbePodTo != "" || connectivityProbeEphemeralTo != "" || len(connectivityProbePath) > 0):
 				var probes []planner.NamedProbe
+				// tempoClientForGraph/jaegerClientForGraph are captured
+				// from inside the tempoEndpoint/jaegerEndpoint branches
+				// below (if taken) purely so the C5 trace-graph
+				// correlation step after RunAdaptiveWithProbes returns
+				// can reuse the SAME already-constructed client rather
+				// than opening a second connection.
+				var tempoClientForGraph *tempo.Client
+				var jaegerClientForGraph *jaeger.Client
 				if lokiEndpoint != "" {
 					client, cerr := loki.New(lokiEndpoint, 15*time.Second)
 					if cerr != nil {
@@ -539,6 +549,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 					// "never assume a backend-specific schema" posture.
 					query := fmt.Sprintf(`{resource.k8s.pod.name=%q}`, targetEvidence.Observation.Ref.Name)
 					probes = append(probes, planner.NamedProbe{Name: "traces", Probe: tempo.Probe{Client: client}, Query: query, Limit: traceLimit})
+					tempoClientForGraph = client
 				}
 				if elasticsearchEndpoint != "" {
 					if elasticsearchIndex == "" {
@@ -571,6 +582,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 					// this resource's identity as a span tag rather than
 					// relying on the service.name coincidence alone.
 					probes = append(probes, planner.NamedProbe{Name: "traces-jaeger", Probe: jaeger.Probe{Client: client, Tags: map[string]string{"k8s.pod.name": targetEvidence.Observation.Ref.Name}}, Query: targetEvidence.Observation.Ref.Name, Limit: jaegerLimit})
+					jaegerClientForGraph = client
 				}
 				if connectivityProbeTo != "" {
 					if targetEvidence.Observation.Ref.Kind != "Pod" {
@@ -692,6 +704,13 @@ func New(out, errOut io.Writer) *cobra.Command {
 						}
 						fmt.Fprintf(cmd.ErrOrStderr(), "probe %s finished (%s) in %s\n", p.Probe, status, p.End.Sub(p.Start).Round(time.Millisecond))
 					}
+				}
+				if err == nil && (tempoClientForGraph != nil || jaegerClientForGraph != nil) {
+					candidates := make([]domain.ResourceRef, len(b.Evidence))
+					for i, e := range b.Evidence {
+						candidates[i] = e.Observation.Ref
+					}
+					result.TraceCorrelatedEdges = tracegraph.FetchAndCorrelate(investigateCtx, result.ExternalProbes, tempoClientForGraph, jaegerClientForGraph, candidates, traceGraphLimit)
 				}
 			case adaptive:
 				result, err = planner.RunAdaptive(investigateCtx, b, r, advisor, maxSteps)
@@ -829,6 +848,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 			cmd.Flags().IntVar(&elasticsearchLimit, "elasticsearch-limit", 50, "Maximum hits to request from --elasticsearch-endpoint")
 			cmd.Flags().StringVar(&jaegerEndpoint, "jaeger-endpoint", "", "Jaeger query service base URL (--adaptive only): run one real, concurrent recent-traces search for the target alongside the existing snapshot-probe investigation, sharing the same deadline")
 			cmd.Flags().IntVar(&jaegerLimit, "jaeger-limit", 20, "Maximum traces to request from --jaeger-endpoint")
+			cmd.Flags().IntVar(&traceGraphLimit, "trace-graph-limit", tracegraph.DefaultMaxTracesPerInvestigation, "(--tempo-endpoint/--jaeger-endpoint only) Maximum full traces to fetch by ID, AFTER the investigation itself already returned, to derive caller->callee edges from their own parent/child span structure (C5, see TraceCorrelatedEdges) -- each is one extra sequential call outside the probes' own shared deadline, so this is deliberately bounded separately from --trace-limit/--jaeger-limit")
 			cmd.Flags().DurationVar(&probeTimeout, "probe-timeout", 0, "Bound each --*-endpoint probe's own call to this budget, on top of (never longer than) the shared investigation deadline; 0 leaves every probe bounded only by that shared deadline, as before this flag existed")
 			cmd.Flags().BoolVar(&probeProgress, "probe-progress", false, "Print one line to stderr as soon as each --*-endpoint probe finishes, instead of only learning its outcome once the whole investigation returns")
 			cmd.Flags().StringVar(&connectivityProbeTo, "probe-connectivity-to", "", "host:port (--adaptive only): exec into the target Pod and attempt a real TCP connection to this destination, reporting reachable/refused/timeout/inconclusive -- requires RBAC create on pods/exec (connectivityProbe.exec.enabled in the Helm chart), opt-in and off by default")

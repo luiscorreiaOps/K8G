@@ -16,6 +16,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/observability/loki"
 	"github.com/luiscorreiaOps/K8G/internal/observability/prometheus"
 	"github.com/luiscorreiaOps/K8G/internal/observability/tempo"
+	"github.com/luiscorreiaOps/K8G/internal/tracegraph"
 	"github.com/spf13/cobra"
 )
 
@@ -33,7 +34,7 @@ type mcpOptionsFlags struct {
 	jaegerEndpoint                                  string
 	incidentsDB                                     string
 	logLimit, traceLimit, elasticsearchLimit        int
-	jaegerLimit                                     int
+	jaegerLimit, traceGraphLimit                    int
 	maxPriorIncidentAge, concurrentIncidentWindow   time.Duration
 }
 
@@ -49,6 +50,7 @@ func (f *mcpOptionsFlags) register(cmd *cobra.Command) {
 	cmd.Flags().IntVar(&f.elasticsearchLimit, "elasticsearch-limit", 50, "Maximum hits to request from --elasticsearch-endpoint")
 	cmd.Flags().StringVar(&f.jaegerEndpoint, "jaeger-endpoint", "", "Jaeger query service base URL -- an operator-time setting (never caller-supplied per call); enables a second, independent real concurrent traces probe for the investigate tool's adaptive mode")
 	cmd.Flags().IntVar(&f.jaegerLimit, "jaeger-limit", 20, "Maximum traces to request from --jaeger-endpoint")
+	cmd.Flags().IntVar(&f.traceGraphLimit, "trace-graph-limit", tracegraph.DefaultMaxTracesPerInvestigation, "(--tempo-endpoint/--jaeger-endpoint only) Maximum full traces to fetch by ID, AFTER the investigation itself already returned, to derive caller->callee edges from their own parent/child span structure (C5) -- bounded separately from --trace-limit/--jaeger-limit since each is one extra sequential call")
 	cmd.Flags().StringVar(&f.incidentsDB, "incidents-db", "", "Optional SQLite file: look up prior knowledge of a past Incident with this exact same fingerprint and OTHER concurrent incidents for the investigate tool's adaptive mode; held open for this process's entire lifetime, read-only, never written to")
 	cmd.Flags().DurationVar(&f.maxPriorIncidentAge, "max-prior-incident-age", 24*time.Hour, "A looked-up prior Incident older than this is still reported but marked stale")
 	cmd.Flags().DurationVar(&f.concurrentIncidentWindow, "concurrent-incident-window", time.Hour, "Look back this far (or further, to cover the target's own prior Incident window if longer) for OTHER incidents in the same cluster/namespace with no ownership relation to this one")
@@ -68,6 +70,7 @@ func (f *mcpOptionsFlags) build(base mcp.Options) (mcp.Options, func(), error) {
 	}
 	base.Advisor = advisor
 	base.LogLimit, base.TraceLimit = f.logLimit, f.traceLimit
+	base.TraceGraphLimit = f.traceGraphLimit
 	base.MaxPriorIncidentAge, base.ConcurrentIncidentWindow = f.maxPriorIncidentAge, f.concurrentIncidentWindow
 	if f.lokiEndpoint != "" {
 		client, err := loki.New(f.lokiEndpoint, 15*time.Second)

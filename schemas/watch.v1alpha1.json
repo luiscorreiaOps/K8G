@@ -854,6 +854,12 @@
         },
         "connectivityPathDiagnosis": {
           "$ref": "#/$defs/ConnectivityPathDiagnosis"
+        },
+        "traceCorrelatedEdges": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TraceCorrelatedEdge"
+          }
         }
       },
       "required": [
@@ -863,6 +869,39 @@
         "decisionSource",
         "steps",
         "stopReason"
+      ]
+    },
+    "TraceCorrelatedEdge": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/ResourceRef"
+        },
+        "to": {
+          "$ref": "#/$defs/ResourceRef"
+        },
+        "fromService": {
+          "type": "string"
+        },
+        "toService": {
+          "type": "string"
+        },
+        "backend": {
+          "type": "string"
+        },
+        "sampleCount": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "from",
+        "to",
+        "fromService",
+        "toService",
+        "backend",
+        "sampleCount"
       ]
     },
     "Incident": {

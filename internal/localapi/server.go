@@ -32,6 +32,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/observability/prometheus"
 	"github.com/luiscorreiaOps/K8G/internal/observability/tempo"
 	"github.com/luiscorreiaOps/K8G/internal/planner"
+	"github.com/luiscorreiaOps/K8G/internal/tracegraph"
 	"golang.org/x/time/rate"
 )
 
@@ -191,6 +192,11 @@ type Options struct {
 	// --log-limit/--trace-limit/--elasticsearch-limit/--jaeger-limit do.
 	// Zero uses each client's own default.
 	LogLimit, TraceLimit, ElasticsearchLimit, JaegerLimit int
+	// TraceGraphLimit bounds internal/tracegraph.FetchAndCorrelate's own
+	// extra TraceByID calls, made after RunAdaptiveWithProbes already
+	// returned (C5) -- see its doc comment. 0 falls back to
+	// tracegraph.DefaultMaxTracesPerInvestigation.
+	TraceGraphLimit int
 	// IncidentStore, if set, enables PriorKnowledge/ConcurrentIncidents
 	// disclosure on POST /v1/investigate's {"adaptive":true} mode (see
 	// internal/incidentstore.Store) -- an operator-time startup option
@@ -418,6 +424,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				probes = append(probes, planner.NamedProbe{Name: "traces-jaeger", Probe: jaeger.Probe{Client: h.options.JaegerClient, Tags: map[string]string{"k8s.pod.name": targetRef.Name}}, Query: targetRef.Name, Limit: h.options.JaegerLimit})
 			}
 			investigation, err = planner.RunAdaptiveWithProbes(ctx, b, report, h.options.Advisor, maxSteps, probes, nil)
+			if err == nil && (h.options.TempoClient != nil || h.options.JaegerClient != nil) {
+				candidates := make([]domain.ResourceRef, len(b.Evidence))
+				for i, ev := range b.Evidence {
+					candidates[i] = ev.Observation.Ref
+				}
+				investigation.TraceCorrelatedEdges = tracegraph.FetchAndCorrelate(ctx, investigation.ExternalProbes, h.options.TempoClient, h.options.JaegerClient, candidates, h.options.TraceGraphLimit)
+			}
 		case adaptive:
 			investigation, err = planner.RunAdaptive(ctx, b, report, h.options.Advisor, maxSteps)
 		default:
