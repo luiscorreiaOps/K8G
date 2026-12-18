@@ -23,14 +23,18 @@ and compromised Kubernetes API servers are outside the enforcement boundary.
 
 Evidence includes resource names and status. Raw logs, Event messages, manifests
 and Secret data are omitted, but allowlisting is not universal secret detection.
-Bundles use restrictive creation permissions and integrity hashes, not encryption,
-signatures or tamper-proof audit storage. Protect parent directories and delete
-exports when no longer needed. The lab executor fsyncs private intent, nonce and
-result records, but these are local trusted-owner files, not WORM or encrypted
-audit storage. Deleting or replacing trusted local state can invalidate replay
-protection; the OS owner must protect the policy, key and state directory. No
-automated retention is performed. Never share the approval key with models or
-mount it in the diagnostic API pod.
+Bundles use restrictive creation permissions and integrity hashes. Encryption at
+rest is available as an opt-in Evidence Vault (AES-256-GCM; `k8g store`/`watch
+--store-key-file`), not applied by default; signatures or tamper-proof audit
+storage for evidence bundles are still not provided. Protect parent directories,
+the vault key file, and delete exports when no longer needed. The lab executor
+fsyncs private intent, nonce and result records as a hash-chained sequence that
+`lab-remediate verify-audit` can independently re-derive to detect gaps,
+duplicates or retroactively edited records -- tamper-evident, not WORM or
+encrypted audit storage. Deleting or replacing trusted local state can
+invalidate replay protection; the OS owner must protect the policy, key and
+state directory. No automated retention is performed. Never share the approval
+key with models or mount it in the diagnostic API pod.
 
 `make sbom` generates a CycloneDX 1.6 software bill of materials
 (`.cache/sbom/k8g.cdx.json`) from the actual `go.mod`/`go.sum` module graph via

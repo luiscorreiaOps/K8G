@@ -23,10 +23,15 @@ Optional model calls add a loopback HTTP boundary, not an authorization boundary
 | Store path replaced or redirected | Opened os.Root, new files only, identity checks and no overwrite | Same-user filesystem compromise is not an isolation boundary |
 
 Models, sources and runbooks cannot change policy or grant permissions. Imported
-bundles are untrusted observations, never approval tokens. Durable tamper-proof
-audit and multi-tenant isolation are not provided. An opt-in Guardian admission
-webhook can enforce configured rules at the Kubernetes admission boundary; it
-does not intercept alternate API paths or privileged administrators.
+bundles are untrusted observations, never approval tokens. Multi-tenant
+isolation is not provided. `internal/remediation`'s own execution audit log is
+hash-chained and independently re-verifiable (`lab-remediate verify-audit`
+detects gaps, duplicates or retroactively edited records) -- tamper-evident,
+not tamper-proof: a party with write access to the local state directory could
+still rebuild a consistent-looking chain from a chosen point forward. An
+opt-in Guardian admission webhook can enforce configured rules at the
+Kubernetes admission boundary; it does not intercept alternate API paths or
+privileged administrators.
 
 ## Disposable-lab remediation and local read-only API
 

@@ -74,8 +74,11 @@ changed" signal -- every sample's actual evidence still comes from the same
 bounded List-based Collect; a watch failure (e.g. missing RBAC `watch` verb)
 degrades silently to plain interval polling.
 `internal/store` optionally writes validated bundles into a new private directory,
-with a byte budget and rooted filesystem operations. It provides replay files,
-not an incident database, retention engine, encrypted audit log or background agent.
+with a byte budget and rooted filesystem operations, optionally AES-256-GCM
+encrypted at rest as an Evidence Vault (`internal/store/vault.go`: key
+generation, rotation and integrity verification, all local, no external KMS).
+It provides replay files, not an incident database, retention engine, audit
+log or background agent.
 Embedded report definitions in comparison/watch schemas are synchronized by
 `scripts/sync-derived-schemas.py`; `make check` rejects drift.
 
