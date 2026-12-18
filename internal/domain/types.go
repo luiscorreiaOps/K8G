@@ -402,6 +402,70 @@ type Observation struct {
 	// simulation of CoreDNS's own runtime loop plugin, which does live,
 	// dynamic probing this project's static analysis cannot reach.
 	CoreDNSForwardTargets []string `json:"coreDnsForwardTargets,omitempty"`
+	// SchedulingCandidates (Pod-only; populated only when
+	// --include-scheduling-simulation is set AND this Pod is Phase=Pending
+	// with no Node assigned yet) is this exact cluster's real, per-Node
+	// verdict of whether each current candidate Node actually satisfies
+	// this Pod's own node affinity/nodeSelector, taint/toleration, pod
+	// affinity/anti-affinity and topology spread constraints right now --
+	// a genuine simulation against real Node/Pod/Namespace objects
+	// collected in this same run, not just a repeat of the category the
+	// scheduler's own FailedScheduling event already named. Computed once
+	// in internal/collect/kubernetes (where real, never-hashed typed
+	// objects are still available) using official upstream matching code
+	// throughout: k8s.io/component-helpers/scheduling/corev1/nodeaffinity
+	// for node affinity/nodeSelector, k8s.io/component-helpers/scheduling/
+	// corev1.TolerationsTolerateTaint for taints, and
+	// k8s.io/apimachinery/pkg/apis/meta/v1.LabelSelectorAsSelector for
+	// every label selector match (pod affinity/anti-affinity and topology
+	// spread included) -- nothing here is a hand-rolled reimplementation
+	// of a Kubernetes API matching rule. Deliberately out of scope:
+	// resource-fit (CPU/memory/ephemeral-storage requests vs a Node's
+	// Allocatable) -- a different, equally complex predicate already
+	// tracked separately in FALTA.md -- and
+	// RequiredDuringSchedulingRequiredDuringExecution for node/pod
+	// (anti-)affinity, which upstream Kubernetes itself has never
+	// implemented (see the "NOT YET IMPLEMENTED" comment on
+	// k8s.io/api/core/v1's own NodeAffinity/PodAffinity/PodAntiAffinity
+	// structs -- simulating a field no real cluster can ever populate
+	// would be pure guesswork). Only the predicate CATEGORY that failed is
+	// ever recorded here (see the SchedulingPredicate* constants) -- never
+	// a label/annotation key or value, consistent with this project's
+	// existing Labels/Selector hashing discipline (see NodeTaints above).
+	SchedulingCandidates []SchedulingNodeVerdict `json:"schedulingCandidates,omitempty"`
+}
+
+// SchedulingPredicate* is the closed set of predicate categories
+// SchedulingNodeVerdict.FailedPredicates can name -- mirrors the existing
+// EventCategory closed-set-string convention rather than a typed enum, to
+// stay consistent with the rest of this file.
+const (
+	SchedulingPredicateNodeAffinity    = "node-affinity"
+	SchedulingPredicateTaintToleration = "taint-toleration"
+	SchedulingPredicatePodAffinity     = "pod-affinity"
+	SchedulingPredicatePodAntiAffinity = "pod-anti-affinity"
+	SchedulingPredicateTopologySpread  = "topology-spread"
+	// SchedulingPredicateNodeCordoned marks a Node that is excluded from
+	// scheduling by its own spec.unschedulable flag (kubectl cordon) --
+	// not a predicate the real scheduler evaluates per se, but reported
+	// here for the same reason: it is a genuine, closed-set reason this
+	// Node is not currently a real placement candidate.
+	SchedulingPredicateNodeCordoned = "node-cordoned"
+)
+
+// SchedulingNodeVerdict is one candidate Node's outcome within a Pod's own
+// SchedulingCandidates, as computed by internal/collect/kubernetes's real
+// scheduling simulation (see SchedulingCandidates's own doc comment for the
+// full methodology and scope). FailedPredicates empty means this Node
+// genuinely satisfies every predicate this project simulates right now --
+// a real placement candidate, modulo the resource-fit predicate this
+// project does not simulate (see SchedulingCandidates's own doc comment).
+// Node is a plain resource name (like Observation.Node itself), never
+// hashed -- only label/selector content is privacy-sensitive here, not a
+// Node's own identity.
+type SchedulingNodeVerdict struct {
+	Node             string   `json:"node"`
+	FailedPredicates []string `json:"failedPredicates,omitempty"`
 }
 
 // HPAResourceMetric is one autoscaling/v2 Resource-type metric's target

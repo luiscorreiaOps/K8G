@@ -18,6 +18,7 @@ require (
 	k8s.io/api v0.37.3
 	k8s.io/apimachinery v0.37.3
 	k8s.io/client-go v0.37.3
+	k8s.io/component-helpers v0.37.3
 	k8s.io/klog/v2 v2.140.0
 	modernc.org/sqlite v1.64.0
 	sigs.k8s.io/controller-runtime v0.25.3

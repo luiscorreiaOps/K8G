@@ -309,6 +309,9 @@ func Collect(ctx context.Context, client dynamic.Interface, cfg *rest.Config, cl
 	coreDNSEvs, coreDNSCoverage := collectCoreDNSInsight(ctx, client, b.Evidence, cluster, o, &total, &bytesUsed)
 	b.Evidence = append(b.Evidence, coreDNSEvs...)
 	b.Coverage = append(b.Coverage, coreDNSCoverage...)
+	if o.SchedulingSimulation {
+		simulateScheduling(ctx, client, o, b.Evidence)
+	}
 	return b
 }
 

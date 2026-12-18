@@ -191,6 +191,9 @@ spec:
         {{- if .Values.fluxcd.enabled }}
         - --include-fluxcd
         {{- end }}
+        {{- if .Values.schedulingSimulation.enabled }}
+        - --include-scheduling-simulation
+        {{- end }}
         - --require-complete
       securityContext:
         allowPrivilegeEscalation: false

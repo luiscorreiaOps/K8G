@@ -30,6 +30,7 @@
     "kumaMeshInsight",
     "fluxcd",
     "gatekeeperConstraints",
+    "schedulingSimulation",
     "guardianWebhook",
     "operator"
   ],
@@ -316,6 +317,18 @@
       }
     },
     "gatekeeperConstraints": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "schedulingSimulation": {
       "type": "object",
       "additionalProperties": false,
       "required": [

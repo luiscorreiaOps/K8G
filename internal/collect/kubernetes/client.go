@@ -64,6 +64,22 @@ type Options struct {
 	// kuma.io/v1alpha1 DataplaneInsight custom resources (see
 	// KumaDataplaneInsightsGVR's own doc comment).
 	KumaMeshInsight bool
+	// SchedulingSimulation opts into a real, per-Node predicate
+	// simulation (node affinity/nodeSelector, taint/toleration, pod
+	// affinity/anti-affinity, topology spread) for every Pending,
+	// not-yet-placed Pod this run collects (see
+	// domain.Observation.SchedulingCandidates's own doc comment for full
+	// methodology/scope). Unlike every other opt-in flag in this struct,
+	// enabling this makes Collect additionally list ALL Pods and
+	// Namespaces in the ENTIRE cluster (see simulateScheduling's own doc
+	// comment for why: pod affinity/anti-affinity and topology spread are
+	// inherently cluster-wide concerns, and scoping that list to one
+	// namespace would silently produce an incomplete, wrong verdict --
+	// exactly the "quase certo e incorreto" failure mode this project
+	// never accepts), a materially larger RBAC footprint gated by its own
+	// opt-in chart block, same reasoning as nodeInsight's own separate
+	// ClusterRole.
+	SchedulingSimulation bool
 }
 type getOnly struct{ next http.RoundTripper }
 

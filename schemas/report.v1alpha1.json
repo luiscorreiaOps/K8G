@@ -481,6 +481,12 @@
           "items": {
             "type": "string"
           }
+        },
+        "schedulingCandidates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SchedulingNodeVerdict"
+          }
         }
       },
       "required": [
@@ -1551,6 +1557,24 @@
       "required": [
         "kind",
         "name"
+      ]
+    },
+    "SchedulingNodeVerdict": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "node": {
+          "type": "string"
+        },
+        "failedPredicates": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "node"
       ]
     }
   }

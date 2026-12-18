@@ -341,6 +341,20 @@ gatekeeperConstraints:
   # --include-gatekeeper-constraints flag are gated together here
   # rather than collected unconditionally.
   enabled: false
+schedulingSimulation:
+  # Opt-in pod.unschedulable.confirmed/pod.unschedulable.candidate-exists
+  # finding correlation: a real, per-candidate-Node predicate simulation
+  # (node affinity/nodeSelector, taint/toleration, pod affinity/
+  # anti-affinity, topology spread -- using the same official upstream
+  # Kubernetes matching code the real scheduler itself uses) run for
+  # every currently-Pending, not-yet-placed Pod against every Node in
+  # the cluster. Unlike every other entry above, this is not a
+  # third-party CRD/mesh that might not be installed -- it needs only
+  # built-in Pod/Node/Namespace objects -- but it is still off by
+  # default because it is a materially larger RBAC footprint than any
+  # other flag here: cluster-wide list/get of every Pod and every
+  # Namespace, not just the Nodes nodeInsight already grants.
+  enabled: false
 guardianWebhook:
   # Opt-in ENFORCEMENT-layer admission webhook (Runtime Guardian).
   # Previously this chart had no Helm-native path for it at

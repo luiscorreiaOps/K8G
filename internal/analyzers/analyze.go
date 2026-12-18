@@ -166,6 +166,42 @@ func Analyze(b domain.Bundle) domain.Report {
 				}
 				add("pod.pending", "warning", reason, "Review scheduler events, resource requests, taints and PVC binding.", e)
 			}
+			// o.SchedulingCandidates (only ever populated when
+			// --include-scheduling-simulation collected this Pod, see its
+			// own doc comment) is a materially higher-confidence signal than
+			// the FailedScheduling event-category findings below: a real,
+			// this-run simulation against every actual candidate Node, not
+			// just a repeat of the category the scheduler's own event text
+			// already named. These two findings are strictly additional,
+			// never a replacement for the event-based ones, since they fire
+			// from different evidence and can both legitimately be present
+			// at once.
+			if len(o.SchedulingCandidates) > 0 {
+				blocked := true
+				var openNodes []string
+				categories := map[string]bool{}
+				for _, v := range o.SchedulingCandidates {
+					if len(v.FailedPredicates) == 0 {
+						blocked = false
+						openNodes = append(openNodes, v.Node)
+						continue
+					}
+					for _, p := range v.FailedPredicates {
+						categories[p] = true
+					}
+				}
+				if blocked {
+					var cats []string
+					for c := range categories {
+						cats = append(cats, c)
+					}
+					sort.Strings(cats)
+					add("pod.unschedulable.confirmed", "warning", fmt.Sprintf("Real scheduling simulation against every current candidate Node confirms this Pod cannot be placed anywhere right now: every Node fails at least one of %s.", strings.Join(cats, ", ")), "Resolve the named predicate(s) against this Pod's own spec.affinity/spec.tolerations/spec.topologySpreadConstraints and the cluster's current Nodes.", e)
+				} else {
+					sort.Strings(openNodes)
+					add("pod.unschedulable.candidate-exists", "info", fmt.Sprintf("Real scheduling simulation found %d candidate Node(s) (%s) that currently satisfy every node affinity/taint-toleration/pod affinity-anti-affinity/topology-spread constraint this Pod has, yet it remains Pending. The likely cause is something this simulation does not check (resource-fit against Node Allocatable, volume topology) or scheduler lag, not an affinity/taint/topology-spread conflict.", len(openNodes), strings.Join(openNodes, ", ")), "Compare this Pod's resource requests against the listed candidate Node(s)' Allocatable, and check for a pending PVC binding or scheduler backlog.", e)
+				}
+			}
 			// A container with no CPU and/or memory request configured at
 			// all is a distinct, static config fact from any live
 			// saturation signal (internal/metricsprobe's pod.cpu-saturated/

@@ -344,3 +344,39 @@ roleRef:
   name: {{ printf "%s-%s-serviceaccount-auth" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
   apiGroup: rbac.authorization.k8s.io
 {{- end }}
+{{- if .Values.schedulingSimulation.enabled }}
+---
+# Opt-in, deliberately separate from the Role above: this is a materially
+# larger grant than any other entry in this file -- cluster-wide get/list
+# of every Pod and every Namespace, not just the Nodes nodeInsight already
+# grants above -- because the real-scheduler predicate simulation this
+# powers (see values.yaml's own doc comment, and
+# internal/collect/kubernetes/scheduling.go) has to evaluate every
+# currently-Pending Pod against every Node in the cluster, and pod
+# affinity/anti-affinity/topology-spread predicates need every other Pod
+# (any namespace) plus every Namespace's own labels to resolve
+# namespaceSelector. Node access reuses nodeInsight's own ClusterRole
+# when that is also enabled; independently granted here too since this
+# feature must not silently depend on nodeInsight being enabled as well.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ printf "%s-%s-scheduling-simulation" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
+rules:
+  - apiGroups: [""]
+    resources: [pods, namespaces, nodes]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ printf "%s-%s-scheduling-simulation" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "k8g.name" . }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  kind: ClusterRole
+  name: {{ printf "%s-%s-scheduling-simulation" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
+  apiGroup: rbac.authorization.k8s.io
+{{- end }}
