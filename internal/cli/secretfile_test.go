@@ -56,7 +56,7 @@ func TestOutboxSenderDeliversPagerDutyIncident(t *testing.T) {
 		w.WriteHeader(http.StatusAccepted)
 	}))
 	defer srv.Close()
-	send := outboxSender(context.Background(), nil, nil, nil, &notify.PagerDuty{RoutingKey: "k", EventsURL: srv.URL}, nil)
+	send := outboxSender(context.Background(), nil, nil, nil, &notify.PagerDuty{RoutingKey: "k", EventsURL: srv.URL}, nil, nil)
 	payload, _ := json.Marshal(domain.Incident{ID: "inc-1", Severity: "warning", Resource: domain.ResourceRef{Kind: "Pod", Namespace: "demo", Name: "web"}})
 	if err := send("pagerduty", "incident", payload); err != nil {
 		t.Fatal(err)
@@ -64,7 +64,7 @@ func TestOutboxSenderDeliversPagerDutyIncident(t *testing.T) {
 	if dedup != "k8g-incident-inc-1" {
 		t.Fatalf("dedup key = %q", dedup)
 	}
-	if err := outboxSender(context.Background(), nil, nil, nil, nil, nil)("pagerduty", "incident", payload); err == nil {
+	if err := outboxSender(context.Background(), nil, nil, nil, nil, nil, nil)("pagerduty", "incident", payload); err == nil {
 		t.Fatal("unconfigured destination must fail so the outbox retries or dead-letters it")
 	}
 }

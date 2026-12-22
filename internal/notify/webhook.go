@@ -1,7 +1,7 @@
 // Package notify sends bounded outbound notifications for incidents and
-// Guardian signals (signed generic webhook, Slack, Teams, PagerDuty, Jira).
-// Nothing is sent unless a destination is configured, and nothing here
-// accepts inbound content or triggers a mutation.
+// Guardian signals (signed generic webhook, Slack, Teams, PagerDuty, Jira,
+// ServiceNow). Nothing is sent unless a destination is configured, and
+// nothing here accepts inbound content or triggers a mutation.
 package notify
 
 import (

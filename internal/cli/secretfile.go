@@ -68,3 +68,33 @@ func jiraFromFlags(url, project, issueType, credentialsFile string) (*notify.Jir
 	}
 	return &notify.Jira{BaseURL: url, Project: project, IssueType: issueType, Credentials: creds}, nil
 }
+
+type serviceNowOptions struct {
+	url, credentialsFile, assignmentGroup, caller, category, closeCode, closeNotes string
+}
+
+func addServiceNowFlags(cmd *cobra.Command, o *serviceNowOptions) {
+	cmd.Flags().StringVar(&o.url, "notify-servicenow-url", "", "Optional ServiceNow instance URL (https://<instance>.service-now.com); opens one incident per new incident through the Table API, deduplicated by correlation_id k8g-incident-<id>")
+	cmd.Flags().StringVar(&o.credentialsFile, "notify-servicenow-credentials-file", "", "Private file (0600) holding user:password (basic auth) or an OAuth access token (bearer auth) for --notify-servicenow-url")
+	cmd.Flags().StringVar(&o.assignmentGroup, "notify-servicenow-assignment-group", "", "Optional assignment_group (sys_id) for incidents opened in ServiceNow")
+	cmd.Flags().StringVar(&o.caller, "notify-servicenow-caller", "", "Optional caller_id (sys_id of the integration user) for incidents opened in ServiceNow")
+	cmd.Flags().StringVar(&o.category, "notify-servicenow-category", "", "Optional category choice value for incidents opened in ServiceNow")
+}
+
+// serviceNowFromFlags returns nil when ServiceNow is not configured.
+func serviceNowFromFlags(o serviceNowOptions) (*notify.ServiceNow, error) {
+	if o.url == "" && o.credentialsFile == "" {
+		if o.assignmentGroup != "" || o.caller != "" || o.category != "" || o.closeNotes != "" {
+			return nil, fail(2, "--notify-servicenow-* options require --notify-servicenow-url")
+		}
+		return nil, nil
+	}
+	if o.url == "" || o.credentialsFile == "" {
+		return nil, fail(2, "--notify-servicenow-url and --notify-servicenow-credentials-file are required together")
+	}
+	creds, err := readPrivateSecret(o.credentialsFile)
+	if err != nil {
+		return nil, fail(2, "cannot read ServiceNow credentials file: "+err.Error())
+	}
+	return &notify.ServiceNow{InstanceURL: o.url, Credentials: creds, AssignmentGroup: o.assignmentGroup, Caller: o.caller, Category: o.category, CloseCode: o.closeCode, CloseNotes: o.closeNotes}, nil
+}

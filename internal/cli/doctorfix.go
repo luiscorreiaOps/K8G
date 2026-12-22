@@ -202,6 +202,21 @@ func withFixes(checks []doctorCheck, coverage []domain.Coverage) []doctorCheck {
 			default:
 				c.Fix = "Check the Jira URL is reachable from here and the credentials file is private (chmod 600)."
 			}
+		case "servicenow":
+			switch {
+			case strings.Contains(c.Detail, "status 401"):
+				c.Fix = "ServiceNow rejected the credentials. The file holds 'user:password' for basic auth or an OAuth access token (which expires; refresh it before it does)."
+			case strings.Contains(c.Detail, "status 403"):
+				c.Fix = "The ServiceNow user lacks access to the incident table. Grant it a role that can read, create and write incidents (itil in the base system) and REST access to the Table API."
+			case strings.Contains(c.Detail, "status 404"):
+				c.Fix = "The instance URL is wrong. Use the instance root (https://<instance>.service-now.com) without a path."
+			case strings.Contains(c.Detail, "required together"), strings.Contains(c.Detail, "require --notify-servicenow-url"):
+				c.Fix = "Pass --notify-servicenow-url and --notify-servicenow-credentials-file together."
+			case strings.Contains(c.Detail, "no such host"), strings.Contains(c.Detail, "connection refused"), strings.Contains(c.Detail, "timeout"):
+				c.Fix = "The ServiceNow instance is not reachable from here. Check the URL, DNS and any proxy or firewall between K8G and the instance."
+			default:
+				c.Fix = "Check the ServiceNow URL is reachable from here and the credentials file is private (chmod 600)."
+			}
 		case "pagerduty":
 			c.Fix = "Store the routing key alone in a file owned by this user with mode 600 (chmod 600 <file>); the key comes from a PagerDuty Events API v2 integration."
 		default:

@@ -330,6 +330,22 @@ func checkJira(ctx context.Context, url, project, issueType, credentialsFile str
 	return doctorCheck{Name: "jira", Status: doctorOK, Detail: "project " + project + " reachable with the configured credentials"}
 }
 
+// checkServiceNow verifies credentials and incident table access with a
+// read-only GET.
+func checkServiceNow(ctx context.Context, o serviceNowOptions) doctorCheck {
+	if o.url == "" && o.credentialsFile == "" {
+		return doctorCheck{Name: "servicenow", Status: doctorNotConfigured, Detail: "--notify-servicenow-url not set"}
+	}
+	serviceNow, err := serviceNowFromFlags(o)
+	if err != nil {
+		return doctorCheck{Name: "servicenow", Status: doctorFail, Detail: err.Error()}
+	}
+	if err := serviceNow.SendTest(ctx); err != nil {
+		return doctorCheck{Name: "servicenow", Status: doctorFail, Detail: err.Error()}
+	}
+	return doctorCheck{Name: "servicenow", Status: doctorOK, Detail: "incident table readable with the configured credentials"}
+}
+
 // checkPagerDuty validates the routing key file. PagerDuty has no
 // read-only endpoint, so nothing is sent; 'k8g integrations test' sends a
 // real test alert.
@@ -443,6 +459,7 @@ func doctorCommand(out io.Writer, output *string, collect func(context.Context) 
 	var vaultKeyFile, vaultDir string
 	var remediationPolicy string
 	var jiraURL, jiraProject, jiraIssueType, jiraCredentialsFile, pagerDutyKeyFile string
+	var serviceNowOpts serviceNowOptions
 	cmd := &cobra.Command{Use: "doctor", Short: "Health-check this installation: API discovery/collection coverage plus every configured optional dependency", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := cmd.Context()
 		// A connection failure is reported as a check with its fix instead
@@ -493,6 +510,7 @@ func doctorCommand(out io.Writer, output *string, collect func(context.Context) 
 			checkVault(vaultKeyFile, vaultDir),
 			checkAuditChain(remediationPolicy),
 			checkJira(ctx, jiraURL, jiraProject, jiraIssueType, jiraCredentialsFile),
+			checkServiceNow(ctx, serviceNowOpts),
 			checkPagerDuty(pagerDutyKeyFile),
 		}
 		checks = withFixes(checks, b.Coverage)
@@ -532,6 +550,7 @@ func doctorCommand(out io.Writer, output *string, collect func(context.Context) 
 	cmd.Flags().StringVar(&vaultDir, "vault-dir", "", "Evidence Vault directory to verify against --vault-key-file (optional; requires --vault-key-file)")
 	cmd.Flags().StringVar(&remediationPolicy, "remediation-policy", "", "Private lab remediation policy file to verify the audit hash chain of its state directory; omit to skip this check")
 	addJiraFlags(cmd, &jiraURL, &jiraProject, &jiraIssueType, &jiraCredentialsFile)
+	addServiceNowFlags(cmd, &serviceNowOpts)
 	cmd.Flags().StringVar(&pagerDutyKeyFile, "notify-pagerduty-routing-key-file", "", "PagerDuty routing key file to validate (nothing is sent); omit to skip this check")
 	return cmd
 }

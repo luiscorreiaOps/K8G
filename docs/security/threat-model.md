@@ -18,7 +18,7 @@ Optional model calls add a loopback HTTP boundary, not an authorization boundary
 | Model prompt injection or tool requests | Fixed prompt vocabulary, exact A/B answers, no executable model output | A model can still pick an unhelpful query |
 | Model endpoint SSRF, redirect or proxy | Literal loopback origin, redirects denied, proxies disabled | The loopback service must be trusted |
 | A2A push URL aimed at internal services (SSRF) | https to public addresses only, re-checked on the resolved IP at connect time; no proxy, no redirects; operator allowlist for internal receivers | An allowed host is trusted entirely |
-| Notification or OIDC endpoint downgraded or redirected | Slack, Teams, Jira, PagerDuty and OIDC require https (loopback excepted); no client follows redirects | The operator-configured endpoint is trusted |
+| Notification or OIDC endpoint downgraded or redirected | Slack, Teams, Jira, ServiceNow, PagerDuty and OIDC require https (loopback excepted); no client follows redirects; ServiceNow error text is shown with the credentials redacted | The operator-configured endpoint is trusted |
 | Free-text model output (`--anomaly-ai-explain`) | Same transport limits as A/B calls; output sanitized (control characters, length, secret shapes), labeled as unverified, capped per run and never fed back into decisions | Sanitization is pattern-based |
 | Object recreated during investigation | Target UID verified; same cluster and scope required | A snapshot and a later GET are not atomic |
 | Stale event mistaken for a current cause | Ten-minute event window; unknown support kept distinct | Event categories are signals, not proof |

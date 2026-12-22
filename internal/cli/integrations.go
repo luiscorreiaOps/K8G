@@ -16,15 +16,17 @@ import (
 // what the flags configure without network calls; test sends one labeled
 // test message to each destination and reports the result per destination.
 func integrationsCommand(out, errOut io.Writer) *cobra.Command {
-	root := &cobra.Command{Use: "integrations", Short: "List and test configured notification destinations (webhook, Slack, Teams, PagerDuty, Jira)"}
+	root := &cobra.Command{Use: "integrations", Short: "List and test configured notification destinations (webhook, Slack, Teams, PagerDuty, Jira, ServiceNow)"}
 	var webhookURL, webhookSecretFile, slackURL, teamsURL, pagerDutyKeyFile string
 	var jiraURL, jiraProject, jiraIssueType, jiraCredentialsFile string
+	var serviceNowOpts serviceNowOptions
 	addFlags := func(cmd *cobra.Command) {
 		cmd.Flags().StringVar(&webhookURL, "notify-webhook", "", "HTTPS/HTTP webhook URL (same flag as 'k8g watch')")
 		cmd.Flags().StringVar(&webhookSecretFile, "notify-webhook-secret-file", "", "Optional file whose trimmed contents HMAC-sign webhook test deliveries")
 		cmd.Flags().StringVar(&slackURL, "notify-slack-webhook", "", "Slack incoming webhook URL (same flag as 'k8g watch')")
 		cmd.Flags().StringVar(&teamsURL, "notify-teams-webhook", "", "Microsoft Teams incoming webhook URL (same flag as 'k8g watch')")
 		addJiraFlags(cmd, &jiraURL, &jiraProject, &jiraIssueType, &jiraCredentialsFile)
+		addServiceNowFlags(cmd, &serviceNowOpts)
 		cmd.Flags().StringVar(&pagerDutyKeyFile, "notify-pagerduty-routing-key-file", "", "Private file holding a PagerDuty Events API v2 routing key (same flag as 'k8g watch')")
 	}
 	list := &cobra.Command{Use: "list", Short: "Show which destinations these flags configure, without contacting any of them", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
@@ -35,12 +37,13 @@ func integrationsCommand(out, errOut io.Writer) *cobra.Command {
 		fmt.Fprintf(w, "teams\t%v\t%v\n", teamsURL != "", false)
 		fmt.Fprintf(w, "pagerduty\t%v\t%v\n", pagerDutyKeyFile != "", false)
 		fmt.Fprintf(w, "jira\t%v\t%v\n", jiraURL != "", false)
+		fmt.Fprintf(w, "servicenow\t%v\t%v\n", serviceNowOpts.url != "", false)
 		return w.Flush()
 	}}
 	addFlags(list)
 	test := &cobra.Command{Use: "test", Short: "Send one real test message to every configured destination and report success/failure", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
-		if webhookURL == "" && slackURL == "" && teamsURL == "" && pagerDutyKeyFile == "" && jiraURL == "" {
-			return fail(2, "integrations test requires at least one of --notify-webhook, --notify-slack-webhook, --notify-teams-webhook, --notify-pagerduty-routing-key-file or --notify-jira-url")
+		if webhookURL == "" && slackURL == "" && teamsURL == "" && pagerDutyKeyFile == "" && jiraURL == "" && serviceNowOpts.url == "" {
+			return fail(2, "integrations test requires at least one of --notify-webhook, --notify-slack-webhook, --notify-teams-webhook, --notify-pagerduty-routing-key-file, --notify-jira-url or --notify-servicenow-url")
 		}
 		type result struct {
 			Destination string `json:"destination"`
@@ -97,6 +100,13 @@ func integrationsCommand(out, errOut io.Writer) *cobra.Command {
 		}
 		if jira != nil {
 			run("jira", true, func() error { return jira.SendTest(cmd.Context()) })
+		}
+		serviceNow, err := serviceNowFromFlags(serviceNowOpts)
+		if err != nil {
+			return err
+		}
+		if serviceNow != nil {
+			run("servicenow", true, func() error { return serviceNow.SendTest(cmd.Context()) })
 		}
 		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")

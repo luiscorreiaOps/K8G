@@ -40,7 +40,7 @@ var pagerDutyEventsURL string
 // outboxSender delivers one outbox entry to its destination, decoding the
 // payload back into domain.Incident or guardian.Signal for the formatted
 // destinations; the webhook forwards the bytes as-is.
-func outboxSender(ctx context.Context, webhook *notify.Webhook, slack *notify.Slack, teams *notify.Teams, pagerDuty *notify.PagerDuty, jira *notify.Jira) func(destination, event string, payload []byte) error {
+func outboxSender(ctx context.Context, webhook *notify.Webhook, slack *notify.Slack, teams *notify.Teams, pagerDuty *notify.PagerDuty, jira *notify.Jira, serviceNow *notify.ServiceNow) func(destination, event string, payload []byte) error {
 	// MaxAttempts is forced to 1: the outbox already retries with backoff
 	// across drains, so in-process retries would only compound and slow each
 	// drain.
@@ -121,6 +121,20 @@ func outboxSender(ctx context.Context, webhook *notify.Webhook, slack *notify.Sl
 			case "incident-resolved":
 				return jira.ResolveIncident(ctx, incident)
 			}
+		case "servicenow":
+			if serviceNow == nil {
+				return errors.New("servicenow destination no longer configured")
+			}
+			var incident domain.Incident
+			if err := json.Unmarshal(payload, &incident); err != nil {
+				return err
+			}
+			switch event {
+			case "incident":
+				return serviceNow.SendIncident(ctx, incident)
+			case "incident-resolved":
+				return serviceNow.ResolveIncident(ctx, incident)
+			}
 		case "pagerduty":
 			if pagerDuty == nil {
 				return errors.New("pagerduty destination no longer configured")
@@ -158,6 +172,7 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 	var storeBytes int64
 	var webhookURL, webhookSecretFile, slackWebhookURL, teamsWebhookURL, pagerDutyKeyFile string
 	var jiraURL, jiraProject, jiraIssueType, jiraCredentialsFile, jiraResolveTransition string
+	var serviceNowOpts serviceNowOptions
 	var anomalyExcludeFlags []string
 	var triggerOnChange bool
 	var baselineFile string
@@ -218,6 +233,10 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 		} else if jiraResolveTransition != "" {
 			return fail(2, "--notify-jira-resolve-transition requires --notify-jira-url")
 		}
+		serviceNow, serviceNowErr := serviceNowFromFlags(serviceNowOpts)
+		if serviceNowErr != nil {
+			return serviceNowErr
+		}
 		// One Dedup per destination: a fingerprint is marked sent only for the
 		// destination that accepted it, so a failure at one destination is
 		// retried on the next sample regardless of the others.
@@ -226,6 +245,7 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 		teamsDedup := notify.NewDedup(interval*time.Duration(count+1), 256)
 		pagerDutyDedup := notify.NewDedup(interval*time.Duration(count+1), 256)
 		jiraDedup := notify.NewDedup(interval*time.Duration(count+1), 256)
+		serviceNowDedup := notify.NewDedup(interval*time.Duration(count+1), 256)
 		timeout, _ := time.ParseDuration(cfg.Timeout)
 		ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 		defer cancel()
@@ -278,8 +298,9 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 		investigatedIncidents := map[string]bool{}
 		// openIncidents holds the incidents notified in the previous sample.
 		// One that is absent from a later complete sample has cleared: its
-		// PagerDuty alert is resolved and its Jira issue commented (and
-		// transitioned when configured). A partial sample resolves nothing,
+		// PagerDuty alert is resolved, its Jira issue commented (and
+		// transitioned when configured) and its ServiceNow incident noted (and
+		// resolved when configured). A partial sample resolves nothing,
 		// because an incident may only be missing from what was collected.
 		openIncidents := map[string]domain.Incident{}
 		var clearedIncidents []domain.Incident
@@ -296,7 +317,7 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 		for _, d := range []struct {
 			name string
 			on   bool
-		}{{"webhook", webhook != nil}, {"slack", slack != nil}, {"teams", teams != nil}, {"pagerduty", pagerDuty != nil}, {"jira", jira != nil}} {
+		}{{"webhook", webhook != nil}, {"slack", slack != nil}, {"teams", teams != nil}, {"pagerduty", pagerDuty != nil}, {"jira", jira != nil}, {"servicenow", serviceNow != nil}} {
 			if d.on {
 				destinations = append(destinations, d.name)
 			}
@@ -322,7 +343,7 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 				log.WarnEvery("partial", "sample %d collection was partial; incidents are not resolved from it (see the report's coverage)", s.Sequence)
 			}
 			clearedIncidents = clearedIncidents[:0]
-			if pagerDuty != nil || jira != nil {
+			if pagerDuty != nil || jira != nil || serviceNow != nil {
 				current := map[string]domain.Incident{}
 				for _, incident := range s.Report.Incidents {
 					current[incident.ID] = incident
@@ -368,10 +389,12 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 					enqueue("teams", teams != nil, incident.ID, "incident", incident)
 					enqueue("pagerduty", pagerDuty != nil, incident.ID, "incident", incident)
 					enqueue("jira", jira != nil, incident.ID, "incident", incident)
+					enqueue("servicenow", serviceNow != nil, incident.ID, "incident", incident)
 				}
 				for _, incident := range clearedIncidents {
 					enqueue("pagerduty", pagerDuty != nil, "resolved:"+incident.ID, "incident-resolved", incident)
 					enqueue("jira", jira != nil, "resolved:"+incident.ID, "incident-resolved", incident)
+					enqueue("servicenow", serviceNow != nil, "resolved:"+incident.ID, "incident-resolved", incident)
 				}
 				for _, signal := range s.Guardian {
 					enqueue("webhook", webhook != nil, signal.ID, "guardian-signal", signal)
@@ -379,7 +402,7 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 					enqueue("teams", teams != nil, signal.ID, "guardian-signal", signal)
 					enqueue("pagerduty", pagerDuty != nil, signal.ID, "guardian-signal", signal)
 				}
-				sent, dead, err := outbox.DrainOutbox(cmd.Context(), outboxMaxAttempts, now, outboxSender(cmd.Context(), webhook, slack, teams, pagerDuty, jira))
+				sent, dead, err := outbox.DrainOutbox(cmd.Context(), outboxMaxAttempts, now, outboxSender(cmd.Context(), webhook, slack, teams, pagerDuty, jira, serviceNow))
 				if sent > 0 {
 					log.Infof("delivered %d notification(s) from the outbox", sent)
 				}
@@ -388,7 +411,7 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 				} else if dead > 0 {
 					log.Warnf("%d notification(s) dead-lettered after %d attempts; see 'k8g outbox list --db %s --status dead'", dead, outboxMaxAttempts, outboxDB)
 				}
-			} else if webhook != nil || slack != nil || teams != nil || pagerDuty != nil || jira != nil {
+			} else if webhook != nil || slack != nil || teams != nil || pagerDuty != nil || jira != nil || serviceNow != nil {
 				now := time.Now().UTC()
 				for _, incident := range s.Report.Incidents {
 					if webhook != nil && webhookDedup.ShouldSend(incident.ID, now) {
@@ -421,6 +444,12 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 							jiraDedup.MarkFailed(incident.ID)
 						}
 					}
+					if serviceNow != nil && serviceNowDedup.ShouldSend(incident.ID, now) {
+						if err := serviceNow.SendIncident(cmd.Context(), incident); err != nil {
+							log.Warnf("ServiceNow incident delivery failed: %s", err)
+							serviceNowDedup.MarkFailed(incident.ID)
+						}
+					}
 				}
 				for _, incident := range clearedIncidents {
 					if pagerDuty != nil {
@@ -432,6 +461,12 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 					if jira != nil {
 						if err := jira.ResolveIncident(cmd.Context(), incident); err != nil {
 							log.Warnf("Jira resolve delivery failed: %s", err)
+							openIncidents[incident.ID] = incident
+						}
+					}
+					if serviceNow != nil {
+						if err := serviceNow.ResolveIncident(cmd.Context(), incident); err != nil {
+							log.Warnf("ServiceNow resolve delivery failed: %s", err)
 							openIncidents[incident.ID] = incident
 						}
 					}
@@ -529,6 +564,9 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 	cmd.Flags().StringVar(&pagerDutyKeyFile, "notify-pagerduty-routing-key-file", "", "Optional private file (0600) holding a PagerDuty Events API v2 routing key; triggers one alert per new incident/guardian signal, deduplicated by its ID, and resolves an incident's alert once a complete sample no longer contains it")
 	cmd.Flags().StringVar(&jiraResolveTransition, "notify-jira-resolve-transition", "", "Jira workflow transition (for example Done) applied when a complete sample no longer contains the incident; without it the issue only gets a cleared comment")
 	addJiraFlags(cmd, &jiraURL, &jiraProject, &jiraIssueType, &jiraCredentialsFile)
+	addServiceNowFlags(cmd, &serviceNowOpts)
+	cmd.Flags().StringVar(&serviceNowOpts.closeCode, "notify-servicenow-close-code", "Resolved by caller", "Resolution code (close_code choice value) used to resolve the ServiceNow incident when a complete sample no longer contains it; empty only adds a work note")
+	cmd.Flags().StringVar(&serviceNowOpts.closeNotes, "notify-servicenow-close-notes", "", "Resolution notes (close_notes) for --notify-servicenow-close-code; empty uses a K8G-generated note naming the incident")
 	cmd.Flags().StringArrayVar(&anomalyExcludeFlags, "anomaly-exclude", nil, `Repeatable "Kind/namespace/name=reason": skip this Pod's restart-count anomaly tracking entirely, recording the reason in each sample`)
 	cmd.Flags().BoolVar(&triggerOnChange, "trigger-on-change", false, "Open a Kubernetes Watch per collected resource type and sample sooner than --interval when real cluster activity is observed (never sooner than --interval since the last sample); requires the watch RBAC verb in addition to get/list -- best-effort, falls back to plain interval polling if watch access is unavailable")
 	cmd.Flags().StringVar(&baselineFile, "baseline-file", "", "Optional path to load/persist anomaly baselines across process restarts (loaded before sample 1, rewritten after every sample); empty always starts cold, same as before this flag existed")

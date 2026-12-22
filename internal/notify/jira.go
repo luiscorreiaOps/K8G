@@ -131,6 +131,24 @@ func (j Jira) openIssue(ctx context.Context, base, label string) (string, error)
 	return "", errors.New("jira search endpoint not found")
 }
 
+// incidentTitle is the one-line ticket title, cut to max bytes.
+func incidentTitle(incident domain.Incident, max int) string {
+	r := incident.Resource
+	title := fmt.Sprintf("[k8g] %s incident on %s %s/%s", incident.Severity, r.Kind, r.Namespace, r.Name)
+	if len(title) > max {
+		title = title[:max]
+	}
+	return title
+}
+
+// incidentDescription is the ticket body shared by the Jira and ServiceNow
+// adapters.
+func incidentDescription(incident domain.Incident) string {
+	r := incident.Resource
+	return fmt.Sprintf("K8G detected a %s incident.\n\nResource: %s %s/%s\nStatus: %s\nFindings: %d\nRules: %s\nIncident ID: %s\n\nInvestigate with: k8g investigate %s/%s -n %s",
+		incident.Severity, r.Kind, r.Namespace, r.Name, incident.Status, len(incident.FindingRefs), strings.Join(incident.Rules, ", "), incident.ID, strings.ToLower(r.Kind), r.Name, r.Namespace)
+}
+
 // SendIncident creates the incident's issue unless an unresolved one exists.
 func (j Jira) SendIncident(ctx context.Context, incident domain.Incident) error {
 	base, err := j.validate()
@@ -142,22 +160,15 @@ func (j Jira) SendIncident(ctx context.Context, incident domain.Incident) error 
 	if err != nil || existing != "" {
 		return err
 	}
-	r := incident.Resource
 	issueType := j.IssueType
 	if issueType == "" {
 		issueType = "Task"
 	}
-	summary := fmt.Sprintf("[k8g] %s incident on %s %s/%s", incident.Severity, r.Kind, r.Namespace, r.Name)
-	if len(summary) > 250 {
-		summary = summary[:250]
-	}
-	description := fmt.Sprintf("K8G detected a %s incident.\n\nResource: %s %s/%s\nStatus: %s\nFindings: %d\nRules: %s\nIncident ID: %s\n\nInvestigate with: k8g investigate %s/%s -n %s",
-		incident.Severity, r.Kind, r.Namespace, r.Name, incident.Status, len(incident.FindingRefs), strings.Join(incident.Rules, ", "), incident.ID, strings.ToLower(r.Kind), r.Name, r.Namespace)
 	body, err := json.Marshal(map[string]any{"fields": map[string]any{
 		"project":     map[string]string{"key": j.Project},
 		"issuetype":   map[string]string{"name": issueType},
-		"summary":     summary,
-		"description": description,
+		"summary":     incidentTitle(incident, 250),
+		"description": incidentDescription(incident),
 		"labels":      []string{"k8g", label},
 	}})
 	if err != nil {
