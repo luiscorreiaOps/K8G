@@ -63,6 +63,7 @@
   ],
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://k8g.io/schemas/bundle.v1alpha1.json",
+  "description": "K8G evidence bundle. Open enums, listed in docs/adr/0002-schema-stability.md: coverage reasons (#/$defs/Coverage/properties/reason).",
   "$defs": {
     "ResourceRef": {
       "type": "object",
@@ -842,7 +843,8 @@
           ]
         },
         "reason": {
-          "type": "string"
+          "type": "string",
+          "description": "Why coverage is not complete. Open enum: new values may appear in any release; consumers must accept values they do not know."
         },
         "objects": {
           "type": "integer",

@@ -1,0 +1,158 @@
+{
+  "schemaVersion": "k8g.io/v1alpha1",
+  "cluster": "fixture-cluster",
+  "clusterIdentity": "synthetic",
+  "namespace": "demo",
+  "collectedAt": "2026-12-07T12:00:00Z",
+  "networkPolicyEnforcement": {
+    "status": "unknown",
+    "source": "no known NetworkPolicy engine found in kube-system"
+  },
+  "evidence": [],
+  "coverage": [
+    {
+      "resource": "/v1, Resource=pods",
+      "namespace": "demo",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "apps/v1, Resource=deployments",
+      "namespace": "demo",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "apps/v1, Resource=replicasets",
+      "namespace": "demo",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "apps/v1, Resource=statefulsets",
+      "namespace": "demo",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "apps/v1, Resource=daemonsets",
+      "namespace": "demo",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "/v1, Resource=services",
+      "namespace": "demo",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "discovery.k8s.io/v1, Resource=endpointslices",
+      "namespace": "demo",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "/v1, Resource=events",
+      "namespace": "demo",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "/v1, Resource=persistentvolumeclaims",
+      "namespace": "demo",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "batch/v1, Resource=jobs",
+      "namespace": "demo",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "batch/v1, Resource=cronjobs",
+      "namespace": "demo",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "autoscaling/v2, Resource=horizontalpodautoscalers",
+      "namespace": "demo",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "/v1, Resource=resourcequotas",
+      "namespace": "demo",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "policy/v1, Resource=poddisruptionbudgets",
+      "namespace": "demo",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "networking.k8s.io/v1, Resource=ingresses",
+      "namespace": "demo",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "networking.k8s.io/v1, Resource=networkpolicies",
+      "namespace": "demo",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "rbac.authorization.k8s.io/v1, Resource=roles",
+      "namespace": "demo",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "rbac.authorization.k8s.io/v1, Resource=rolebindings",
+      "namespace": "demo",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    }
+  ]
+}

@@ -1,6 +1,7 @@
 {
   "type": "object",
   "additionalProperties": false,
+  "description": "One k8g watch sample. Open enums, listed in docs/adr/0002-schema-stability.md: analyzer IDs (#/$defs/Finding/properties/analyzer), runbook triggers (#/$defs/Investigation/properties/runbookMatchTrigger), coverage reasons (#/$defs/Coverage/properties/reason) and Guardian categories (#/$defs/GuardianSignal/properties/category).",
   "required": [
     "schemaVersion",
     "sequence",
@@ -831,7 +832,8 @@
           ]
         },
         "reason": {
-          "type": "string"
+          "type": "string",
+          "description": "Why coverage is not complete. Open enum: new values may appear in any release; consumers must accept values they do not know."
         },
         "objects": {
           "type": "integer",
@@ -881,7 +883,8 @@
           "pattern": "^[a-f0-9]{64}$"
         },
         "analyzer": {
-          "type": "string"
+          "type": "string",
+          "description": "Analyzer ID. Open enum: new values may appear in any release; consumers must accept values they do not know."
         },
         "analyzerVersion": {
           "type": "string"
@@ -1153,7 +1156,8 @@
             "hpa.unable-to-scale",
             "hpa.at-ceiling-above-target",
             "quota.exceeded"
-          ]
+          ],
+          "description": "Runbook trigger that matched. Open enum: new values may appear in any release; consumers must accept values they do not know."
         },
         "maxSteps": {
           "type": "integer",
@@ -2012,7 +2016,8 @@
         "model",
         "remediation",
         "limitations"
-      ]
+      ],
+      "description": "K8G diagnostic report. Open enums, listed in docs/adr/0002-schema-stability.md: analyzer IDs (#/$defs/Finding/properties/analyzer), runbook triggers (#/$defs/Investigation/properties/runbookMatchTrigger) and coverage reasons (#/$defs/Coverage/properties/reason)."
     },
     "Comparison": {
       "type": "object",
@@ -2128,7 +2133,8 @@
         },
         "category": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "description": "Guardian category. Open enum: new values may appear in any release; consumers must accept values they do not know."
         },
         "status": {
           "const": "detected"

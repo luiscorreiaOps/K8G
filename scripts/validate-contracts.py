@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Validate real serialized outputs against the checked-in alpha schemas."""
-import json, pathlib, subprocess
+import json, pathlib, re, subprocess
 from jsonschema import Draft202012Validator
 
 import os
@@ -12,7 +12,7 @@ for name in ('bundle','report'):
     Draft202012Validator.check_schema(schema)
     validator=Draft202012Validator(schema)
     if name=='bundle':
-        docs=[json.loads((root/'testdata/replay.json').read_text())]
+        docs=[json.loads((root/'testdata'/f).read_text()) for f in ('replay.json','bundle-netpol-enforcement.json')]
     else:
         docs=[json.loads(subprocess.check_output([str(root/'bin/k8g'),'replay','--file',str(root/'testdata/replay.json'),'-o','json']))]
     if name=='report':
@@ -23,13 +23,23 @@ for name in ('bundle','report'):
             if isinstance(candidate,dict) and 'findings' in candidate and 'topology' in candidate:
                 docs.append(candidate)
     for doc in docs:validator.validate(doc)
+    # Graduation criteria (docs/adr/0002-schema-stability.md): reviewed goldens,
+    # not lab captures, cover every top-level property, and the open enums named
+    # in the description are marked open where they are defined.
+    goldens=docs[:2] if name=='bundle' else docs[:3]
+    uncovered=sorted(set(schema['properties'])-{key for doc in goldens for key in doc})
+    assert not uncovered, f'{name} golden documents miss top-level properties: {uncovered}'
+    for ref in re.findall(r'\(#(/[^)]+)\)',schema['description']):
+        node=schema
+        for part in ref.split('/')[1:]: node=node[part]
+        assert 'open enum' in node.get('description','').lower(), f'{name} open enum {ref} lacks an open-enum description'
     malformed=dict(docs[0]);malformed['unknownField']=True
     assert not validator.is_valid(malformed),'unknown fields must be rejected'
     contradictory=json.loads(json.dumps(docs[0]))
     contradictory['coverage'][0]['status']='complete'
     contradictory['coverage'][0]['continuationRemaining']=True
     assert not validator.is_valid(contradictory), 'complete coverage cannot have remaining pages'
-    print(f'PASS: {name} schema, actual output, unknown-field and contradictory-coverage negatives')
+    print(f'PASS: {name} schema, actual output, golden top-level coverage, open enums, unknown-field and contradictory-coverage negatives')
 
 schema=json.loads((root/'schemas/comparison.v1alpha1.json').read_text())
 Draft202012Validator.check_schema(schema)

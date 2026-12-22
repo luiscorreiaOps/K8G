@@ -125,5 +125,10 @@ leader election. It reuses the same collector, planner and telemetry probes as
 the CLI, and summarizes each probe's outcome in the `Investigation` status.
 
 Schemas embedded in comparison and watch outputs are kept in sync by
-`scripts/sync-derived-schemas.py`; `make check` fails on drift. See
+`scripts/sync-derived-schemas.py`; `make check` fails on drift. `make check`
+also runs `make schema-compat`, which compares every schema with the latest
+`v*` release tag and fails on the breaking changes listed in
+[ADR 0002](adr/0002-schema-stability.md) unless the schema's version changed;
+`SCHEMA_BASE=<ref>` compares with another ref. Enums whose description says
+"Open enum" may gain or lose values. See
 [ADR 0001](adr/0001-read-only-core.md) for the initial decisions.

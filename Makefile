@@ -141,7 +141,11 @@ PYTHON ?= python3
 contracts: build
 	$(PYTHON) scripts/validate-contracts.py
 
-.PHONY: test-evaluation
-test-evaluation:
-	python3 -m unittest discover -s scripts -p test_evaluate_incidents.py
+.PHONY: test-evaluation schema-compat
+test-evaluation: schema-compat
+	python3 -m unittest discover -s scripts -p 'test_*.py'
 	python3 scripts/sync-derived-schemas.py --check
+# Compares schemas/ with the latest v* tag (docs/adr/0002-schema-stability.md);
+# SCHEMA_BASE=<ref> compares with another ref.
+schema-compat:
+	python3 scripts/check-schema-compat.py$(if $(SCHEMA_BASE), --base "$(SCHEMA_BASE)")

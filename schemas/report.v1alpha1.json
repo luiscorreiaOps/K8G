@@ -93,6 +93,7 @@
   ],
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://k8g.io/schemas/report.v1alpha1.json",
+  "description": "K8G diagnostic report. Open enums, listed in docs/adr/0002-schema-stability.md: analyzer IDs (#/$defs/Finding/properties/analyzer), runbook triggers (#/$defs/Investigation/properties/runbookMatchTrigger) and coverage reasons (#/$defs/Coverage/properties/reason).",
   "$defs": {
     "ResourceRef": {
       "type": "object",
@@ -872,7 +873,8 @@
           ]
         },
         "reason": {
-          "type": "string"
+          "type": "string",
+          "description": "Why coverage is not complete. Open enum: new values may appear in any release; consumers must accept values they do not know."
         },
         "objects": {
           "type": "integer",
@@ -922,7 +924,8 @@
           "pattern": "^[a-f0-9]{64}$"
         },
         "analyzer": {
-          "type": "string"
+          "type": "string",
+          "description": "Analyzer ID. Open enum: new values may appear in any release; consumers must accept values they do not know."
         },
         "analyzerVersion": {
           "type": "string"
@@ -1194,7 +1197,8 @@
             "hpa.unable-to-scale",
             "hpa.at-ceiling-above-target",
             "quota.exceeded"
-          ]
+          ],
+          "description": "Runbook trigger that matched. Open enum: new values may appear in any release; consumers must accept values they do not know."
         },
         "maxSteps": {
           "type": "integer",
