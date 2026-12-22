@@ -707,6 +707,9 @@ func Analyze(b domain.Bundle) domain.Report {
 				add("coredns.corefile-forward-loop", "critical", fmt.Sprintf("CoreDNS's own Corefile forwards queries back to itself: %s. This causes a cluster-wide DNS resolution loop.", strings.Join(reasons, "; ")), "Point the forward directive's upstream(s) at the node's real upstream resolver (commonly /etc/resolv.conf) or an external DNS server, never back at this cluster's own kube-dns/coredns Service or loopback.", e, refs...)
 			}
 		case "NetworkPolicy":
+			if domain.NetworkPolicyEngine(o.Ref) != "kubernetes" {
+				break
+			}
 			// A non-empty podSelector that matches no Pod makes the policy a
 			// no-op. An empty selector ("{}") selects every Pod and is skipped.
 			if len(o.Selector) > 0 && collector.Complete(b, "pods") {
@@ -818,8 +821,7 @@ func Analyze(b domain.Bundle) domain.Report {
 	if enf := b.NetworkPolicyEnforcement; enf != nil && enf.Status == "not-enforced" {
 		byNamespace := map[string][]domain.Evidence{}
 		for _, e := range b.Evidence {
-			switch e.Observation.Ref.Kind {
-			case "NetworkPolicy", "CiliumNetworkPolicy", "CiliumClusterwideNetworkPolicy":
+			if domain.NetworkPolicyEngine(e.Observation.Ref) != "" {
 				byNamespace[e.Observation.Ref.Namespace] = append(byNamespace[e.Observation.Ref.Namespace], e)
 			}
 		}

@@ -54,6 +54,11 @@ type Options struct {
 	// CiliumPolicies collects CiliumNetworkPolicy and
 	// CiliumClusterwideNetworkPolicy for reachability checks.
 	CiliumPolicies bool
+	// CalicoPolicies collects Calico NetworkPolicy, GlobalNetworkPolicy and
+	// Tier; AntreaPolicies collects Antrea NetworkPolicy,
+	// ClusterNetworkPolicy and Tier.
+	CalicoPolicies bool
+	AntreaPolicies bool
 	// SchedulingSimulation runs a per-Node predicate simulation for each
 	// collected Pending Pod (see domain.Observation.SchedulingCandidates).
 	// Pod affinity and topology spread are cluster-wide, so this also lists

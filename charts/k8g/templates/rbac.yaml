@@ -52,6 +52,16 @@ rules:
     resources: [ciliumnetworkpolicies]
     verbs: [get, list]
   {{- end }}
+  {{- if .Values.calicoPolicies.enabled }}
+  - apiGroups: [crd.projectcalico.org]
+    resources: [networkpolicies]
+    verbs: [get, list]
+  {{- end }}
+  {{- if .Values.antreaPolicies.enabled }}
+  - apiGroups: [crd.antrea.io]
+    resources: [networkpolicies]
+    verbs: [get, list]
+  {{- end }}
   {{- if .Values.trivyReports.enabled }}
   - apiGroups: [aquasecurity.github.io]
     resources: [vulnerabilityreports]
@@ -322,6 +332,56 @@ subjects:
 roleRef:
   kind: ClusterRole
   name: {{ printf "%s-%s-cilium-clusterwide-policies" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
+  apiGroup: rbac.authorization.k8s.io
+{{- end }}
+{{- if .Values.calicoPolicies.enabled }}
+---
+# calicoPolicies: Calico GlobalNetworkPolicies and Tiers only.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ printf "%s-%s-calico-global-policies" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
+rules:
+  - apiGroups: [crd.projectcalico.org]
+    resources: [globalnetworkpolicies, tiers]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ printf "%s-%s-calico-global-policies" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "k8g.name" . }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  kind: ClusterRole
+  name: {{ printf "%s-%s-calico-global-policies" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
+  apiGroup: rbac.authorization.k8s.io
+{{- end }}
+{{- if .Values.antreaPolicies.enabled }}
+---
+# antreaPolicies: Antrea ClusterNetworkPolicies and Tiers only.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ printf "%s-%s-antrea-cluster-policies" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
+rules:
+  - apiGroups: [crd.antrea.io]
+    resources: [clusternetworkpolicies, tiers]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ printf "%s-%s-antrea-cluster-policies" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "k8g.name" . }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  kind: ClusterRole
+  name: {{ printf "%s-%s-antrea-cluster-policies" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
   apiGroup: rbac.authorization.k8s.io
 {{- end }}
 {{- if .Values.networkPolicyInsight.enabled }}

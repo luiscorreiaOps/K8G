@@ -154,6 +154,15 @@ ciliumPolicies:
   # CiliumClusterwideNetworkPolicies (ClusterRole), used by reachability
   # checks.
   enabled: false
+calicoPolicies:
+  # Calico NetworkPolicies (namespaced Role) and GlobalNetworkPolicies and
+  # Tiers (ClusterRole), crd.projectcalico.org/v1, used by reachability
+  # checks.
+  enabled: false
+antreaPolicies:
+  # Antrea NetworkPolicies (namespaced Role) and ClusterNetworkPolicies and
+  # Tiers (ClusterRole), crd.antrea.io/v1beta1, used by reachability checks.
+  enabled: false
 networkPolicyInsight:
   # Role in kube-system allowing get on the named network plugin DaemonSets
   # only (aws-node, calico-node, cilium, ...), so scans can report

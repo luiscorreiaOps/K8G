@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"strings"
 	"time"
 )
 
@@ -205,6 +206,13 @@ type Observation struct {
 	// container ports, used to resolve named ports.
 	ServicePorts []ServicePort `json:"servicePorts,omitempty"`
 	PodPorts     []PodPort     `json:"podPorts,omitempty"`
+	// PodIPs are a Pod's status.podIPs, matched against CIDR peers of
+	// Calico and Antrea policies.
+	PodIPs []string `json:"podIPs,omitempty"`
+	// OrderedPolicy is a Calico or Antrea policy; PolicyTier is a Calico or
+	// Antrea Tier.
+	OrderedPolicy *OrderedPolicy `json:"orderedPolicy,omitempty"`
+	PolicyTier    *PolicyTier    `json:"policyTier,omitempty"`
 	// RouteParentRefs/RouteBackendRefs are HTTPRoute/GRPCRoute-only graph
 	// edges from spec.parentRefs and spec.rules[].backendRefs. Namespace and
 	// Kind ("Gateway"/"Service") are defaulted per Gateway API; refs to other
@@ -804,6 +812,91 @@ type NetPolPort struct {
 	Protocol string `json:"protocol"`
 	Port     string `json:"port,omitempty"`
 	EndPort  int64  `json:"endPort,omitempty"`
+	// L7 summarizes Cilium toPorts[].rules (HTTP, DNS, Kafka, l7proto) or
+	// TLS SNI constraints that further restrict requests on this port.
+	L7 []string `json:"l7,omitempty"`
+}
+
+// OrderedPolicy is a Calico (NetworkPolicy, GlobalNetworkPolicy) or Antrea
+// (NetworkPolicy, ClusterNetworkPolicy) policy whose rules carry explicit
+// actions and are evaluated in order. Selectors are Calico selector
+// expressions with hashed keys and values (see internal/netreach/selector).
+// Unsupported lists reasons the policy's selection cannot be evaluated.
+type OrderedPolicy struct {
+	Engine string `json:"engine"`
+	Tier   string `json:"tier,omitempty"`
+	// Order is Calico spec.order or Antrea spec.priority; lower first. A
+	// Calico policy without order is evaluated after all others in its tier.
+	Order       *float64       `json:"order,omitempty"`
+	AppliedTo   []PolicyEntity `json:"appliedTo,omitempty"`
+	Types       []string       `json:"types,omitempty"`
+	Ingress     []OrderedRule  `json:"ingress,omitempty"`
+	Egress      []OrderedRule  `json:"egress,omitempty"`
+	Unsupported []string       `json:"unsupported,omitempty"`
+}
+
+// OrderedRule is one rule. Peers are alternatives for the remote side (empty
+// matches every peer); Local further constrains the Pod the policy applies
+// to (Calico destination of an ingress rule, source of an egress rule).
+// Ports and NotPorts apply to the destination port.
+type OrderedRule struct {
+	// Action is Allow, Deny, Pass or Log (Calico), or Allow, Drop, Reject or
+	// Pass (Antrea).
+	Action      string         `json:"action"`
+	AppliedTo   []PolicyEntity `json:"appliedTo,omitempty"`
+	Protocol    string         `json:"protocol,omitempty"`
+	NotProtocol string         `json:"notProtocol,omitempty"`
+	IPVersion   int64          `json:"ipVersion,omitempty"`
+	Peers       []PolicyEntity `json:"peers,omitempty"`
+	Local       *PolicyEntity  `json:"local,omitempty"`
+	Ports       []NetPolPort   `json:"ports,omitempty"`
+	NotPorts    []NetPolPort   `json:"notPorts,omitempty"`
+	L7          []string       `json:"l7,omitempty"`
+	Unsupported []string       `json:"unsupported,omitempty"`
+}
+
+// PolicyEntity selects Pods. Every set criterion must match. Selector,
+// NotSelector and ServiceAccounts are scoped by NamespaceSelector, else by
+// SameNamespace (the policy's namespace) or SelfNamespace (the namespace of
+// the Pod the policy applies to), else every namespace. NonPod marks a peer
+// that selects only Nodes or other non-Pod endpoints.
+type PolicyEntity struct {
+	Selector               string   `json:"selector,omitempty"`
+	NotSelector            string   `json:"notSelector,omitempty"`
+	NamespaceSelector      string   `json:"namespaceSelector,omitempty"`
+	SameNamespace          bool     `json:"sameNamespace,omitempty"`
+	SelfNamespace          bool     `json:"selfNamespace,omitempty"`
+	ServiceAccounts        []string `json:"serviceAccounts,omitempty"`
+	ServiceAccountSelector string   `json:"serviceAccountSelector,omitempty"`
+	Nets                   []string `json:"nets,omitempty"`
+	NotNets                []string `json:"notNets,omitempty"`
+	NonPod                 bool     `json:"nonPod,omitempty"`
+	Unsupported            []string `json:"unsupported,omitempty"`
+}
+
+// PolicyTier is a Calico or Antrea Tier. Order is Calico spec.order or
+// Antrea spec.priority; DefaultAction is Calico's end-of-tier action.
+type PolicyTier struct {
+	Engine        string   `json:"engine"`
+	Order         *float64 `json:"order,omitempty"`
+	DefaultAction string   `json:"defaultAction,omitempty"`
+}
+
+// NetworkPolicyEngine names the engine of a network policy reference:
+// "kubernetes", "cilium", "calico" or "antrea", or "" for other kinds.
+func NetworkPolicyEngine(r ResourceRef) string {
+	group, _, _ := strings.Cut(r.APIVersion, "/")
+	switch {
+	case r.Kind == "CiliumNetworkPolicy" || r.Kind == "CiliumClusterwideNetworkPolicy":
+		return "cilium"
+	case (group == "crd.projectcalico.org" || group == "projectcalico.org") && (r.Kind == "NetworkPolicy" || r.Kind == "GlobalNetworkPolicy"):
+		return "calico"
+	case group == "crd.antrea.io" && (r.Kind == "NetworkPolicy" || r.Kind == "ClusterNetworkPolicy"):
+		return "antrea"
+	case r.Kind == "NetworkPolicy":
+		return "kubernetes"
+	}
+	return ""
 }
 
 // ServicePort is one Service spec.ports entry. TargetPort is a number or a

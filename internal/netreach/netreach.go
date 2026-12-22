@@ -1,9 +1,25 @@
-// Package netreach evaluates whether Kubernetes NetworkPolicies and Cilium
-// policies allow traffic between two workloads, using only collected
-// evidence. It never sends traffic. Anything the evidence cannot decide
-// (matchExpressions, ipBlock or CIDR peers, FQDN rules, namespace labels
-// other than kubernetes.io/metadata.name, incomplete collection) yields
-// "indeterminate" instead of a guess.
+// Package netreach evaluates whether Kubernetes NetworkPolicies and Cilium,
+// Calico or Antrea policies allow traffic between two workloads, using only
+// collected evidence. It never sends traffic. Anything the evidence cannot
+// decide (matchExpressions in Kubernetes or Cilium selectors, ipBlock or
+// CIDR peers without Pod IPs, FQDN rules, namespace labels other than the
+// namespace name, incomplete collection) yields "indeterminate" instead of a
+// guess.
+//
+// Only one engine enforces policy in a cluster, so its semantics decide how
+// the policies combine:
+//   - Kubernetes NetworkPolicy alone, or with Cilium: a Pod selected for a
+//     direction is isolated and allows the union of the selecting policies'
+//     rules; Cilium deny rules win over any allow.
+//   - Calico: Kubernetes NetworkPolicies join Calico's default tier at order
+//     1000 next to Calico NetworkPolicies and GlobalNetworkPolicies; tiers,
+//     orders and rule actions decide (see calicoSide).
+//   - Antrea: Antrea-native policies in tiers before baseline, then
+//     Kubernetes NetworkPolicies, then the baseline tier (see antreaSide).
+//
+// The engine is the one the enforcement detection names; without it, the
+// only engine whose policies were collected. Policies of other engines are
+// ignored with a limitation note.
 package netreach
 
 import (
@@ -13,11 +29,16 @@ import (
 	"strings"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/netreach/selector"
 )
 
 const (
-	Allowed       = "allowed"
-	Denied        = "denied"
+	Allowed = "allowed"
+	Denied  = "denied"
+	// L7Restricted means L3/L4 rules allow the flow but L7 rules (Cilium
+	// HTTP, DNS, Kafka or l7proto, Antrea l7Protocols) further restrict
+	// which requests pass.
+	L7Restricted  = "l7-restricted"
 	Indeterminate = "indeterminate"
 )
 
@@ -51,6 +72,8 @@ type Side struct {
 	AllowedBy []string `json:"allowedBy,omitempty"`
 	DeniedBy  []string `json:"deniedBy,omitempty"`
 	Reasons   []string `json:"reasons,omitempty"`
+	// L7 summarizes the L7 constraints when the verdict is l7-restricted.
+	L7 []string `json:"l7,omitempty"`
 }
 
 // PairResult is the verdict for one source Pod and one destination Pod.
@@ -68,8 +91,11 @@ type PairResult struct {
 // Result aggregates every Pod pair. Verdict is the common verdict, or
 // indeterminate when pairs disagree.
 type Result struct {
-	Query       Query                            `json:"query"`
-	Verdict     string                           `json:"verdict"`
+	Query   Query  `json:"query"`
+	Verdict string `json:"verdict"`
+	// Engine is the policy engine whose semantics were applied:
+	// kubernetes, cilium, calico or antrea.
+	Engine      string                           `json:"engine,omitempty"`
 	Pairs       []PairResult                     `json:"pairs,omitempty"`
 	Enforcement *domain.NetworkPolicyEnforcement `json:"enforcement,omitempty"`
 	Limitations []string                         `json:"limitations,omitempty"`
@@ -85,7 +111,63 @@ var (
 	ciliumNamespaceKey = domain.Hash("io.kubernetes.pod.namespace")
 )
 
-var policyKinds = map[string]bool{"NetworkPolicy": true, "CiliumNetworkPolicy": true, "CiliumClusterwideNetworkPolicy": true}
+// policySet holds the collected policies by engine, and the Calico and
+// Antrea Tiers by engine and name.
+type policySet struct {
+	kubernetes, cilium, calico, antrea []domain.Observation
+	tiers                              map[string]map[string]domain.PolicyTier
+}
+
+func (ps policySet) count(engine string) int {
+	return len(map[string][]domain.Observation{"cilium": ps.cilium, "calico": ps.calico, "antrea": ps.antrea}[engine])
+}
+
+var engineLabels = map[string]string{"kubernetes": "Kubernetes", "cilium": "Cilium", "calico": "Calico", "antrea": "Antrea"}
+
+// selectEngine picks the engine whose semantics apply, from the
+// enforcement detection or, without it, from the engines whose policies
+// were collected. "" means several engines' policies exist and none is
+// known to enforce.
+func selectEngine(enf *domain.NetworkPolicyEnforcement, ps policySet) (string, []string) {
+	var notes []string
+	engine := ""
+	if enf != nil && enf.Status == "enforced" {
+		switch src := enf.Source; {
+		case strings.Contains(src, "calico") || strings.Contains(src, "canal"):
+			engine = "calico"
+		case strings.Contains(src, "antrea"):
+			engine = "antrea"
+		case strings.Contains(src, "cilium"):
+			engine = "cilium"
+		default:
+			engine = "kubernetes"
+		}
+	} else {
+		var present []string
+		for _, e := range []string{"cilium", "calico", "antrea"} {
+			if ps.count(e) > 0 {
+				present = append(present, e)
+			}
+		}
+		switch len(present) {
+		case 0:
+			engine = "kubernetes"
+		case 1:
+			engine = present[0]
+			if engine != "cilium" {
+				notes = append(notes, fmt.Sprintf("The enforcing network plugin was not identified; %s semantics were applied because only %s policies were collected.", engineLabels[engine], engineLabels[engine]))
+			}
+		default:
+			return "", []string{"Policies of several network plugins (" + strings.Join(present, ", ") + ") were collected and the enforcing plugin was not identified (enable networkPolicyInsight); their combination cannot be decided."}
+		}
+	}
+	for _, e := range []string{"cilium", "calico", "antrea"} {
+		if e != engine && ps.count(e) > 0 {
+			notes = append(notes, fmt.Sprintf("%d %s policies were ignored: the enforcing network plugin (%s) does not apply them.", ps.count(e), engineLabels[e], enf.Source))
+		}
+	}
+	return engine, notes
+}
 
 // target is one destination Pod and the container port to evaluate.
 type target struct {
@@ -108,20 +190,39 @@ func Evaluate(b domain.Bundle, complete func(resource string) bool, q Query) Res
 		r.Limitations = append(r.Limitations, "Pods or NetworkPolicies were not collected completely; a missing policy could change the answer.")
 		return r
 	}
-	var pods, policies []domain.Observation
+	var pods []domain.Observation
+	ps := policySet{tiers: map[string]map[string]domain.PolicyTier{"calico": {}, "antrea": {}}}
 	byKey := map[string]domain.Observation{}
 	for _, e := range b.Evidence {
 		o := e.Observation
-		byKey[refKey(o.Ref.Kind, o.Ref.Namespace, o.Ref.Name)] = o
-		switch {
-		case o.Ref.Kind == "Pod":
-			if o.Phase != "Succeeded" && o.Phase != "Failed" {
-				pods = append(pods, o)
+		if domain.NetworkPolicyEngine(o.Ref) == "" {
+			byKey[refKey(o.Ref.Kind, o.Ref.Namespace, o.Ref.Name)] = o
+		}
+		switch domain.NetworkPolicyEngine(o.Ref) {
+		case "kubernetes":
+			ps.kubernetes = append(ps.kubernetes, o)
+		case "cilium":
+			ps.cilium = append(ps.cilium, o)
+		case "calico":
+			if o.OrderedPolicy != nil {
+				ps.calico = append(ps.calico, o)
 			}
-		case policyKinds[o.Ref.Kind]:
-			policies = append(policies, o)
+		case "antrea":
+			if o.OrderedPolicy != nil {
+				ps.antrea = append(ps.antrea, o)
+			}
+		}
+		if o.Ref.Kind == "Pod" && o.Phase != "Succeeded" && o.Phase != "Failed" {
+			pods = append(pods, o)
+		}
+		if t := o.PolicyTier; t != nil && ps.tiers[t.Engine] != nil {
+			ps.tiers[t.Engine][strings.ToLower(o.Ref.Name)] = *t
 		}
 	}
+	engine, engineNotes := selectEngine(r.Enforcement, ps)
+	r.Engine = engine
+	r.Limitations = append(r.Limitations, engineNotes...)
+	policies := append(append([]domain.Observation{}, ps.kubernetes...), ps.cilium...)
 	if r.Enforcement != nil && r.Enforcement.Status == "not-enforced" {
 		r.Limitations = append(r.Limitations, "NetworkPolicy is not enforced in this cluster ("+r.Enforcement.Source+"); the verdict describes the declared policy, and all traffic currently flows.")
 	}
@@ -157,13 +258,29 @@ func Evaluate(b domain.Bundle, complete func(resource string) bool, q Query) Res
 				break
 			}
 			pair := PairResult{FromPod: src.Ref.Namespace + "/" + src.Ref.Name, ToPod: dst.pod.Ref.Namespace + "/" + dst.pod.Ref.Name, TargetPort: dst.port}
-			if dst.problem != "" {
+			pq := q
+			pq.Port = dst.port
+			switch {
+			case dst.problem != "" || engine == "":
+				reason := dst.problem
+				if reason == "" {
+					reason = "The enforcing network plugin is unknown."
+				}
 				pair.Verdict = Indeterminate
-				pair.Ingress = Side{Verdict: Indeterminate, Reasons: []string{dst.problem}}
-				pair.Egress = Side{Verdict: Indeterminate, Reasons: []string{dst.problem}}
-			} else {
-				pq := q
-				pq.Port = dst.port
+				pair.Ingress = Side{Verdict: Indeterminate, Reasons: []string{reason}}
+				pair.Egress = Side{Verdict: Indeterminate, Reasons: []string{reason}}
+			case engine == "calico" || engine == "antrea":
+				side := calicoSide
+				if engine == "antrea" {
+					side = antreaSide
+				}
+				eval := func(local, peer domain.Observation, direction string) Side {
+					return side(ps, &evaluator{engine: engine, q: pq, local: local, peer: peer, src: src, dst: dst.pod, dir: direction, parsed: map[string]*selector.Expr{}})
+				}
+				pair.Egress = eval(src, dst.pod, "Egress")
+				pair.Ingress = eval(dst.pod, src, "Ingress")
+				pair.Verdict = combine(pair.Egress.Verdict, pair.Ingress.Verdict)
+			default:
 				pair.Egress = evaluateSide(policies, src, dst.pod, dst.pod, pq, "Egress")
 				pair.Ingress = evaluateSide(policies, dst.pod, src, dst.pod, pq, "Ingress")
 				pair.Verdict = combine(pair.Egress.Verdict, pair.Ingress.Verdict)
@@ -180,16 +297,52 @@ func Evaluate(b domain.Bundle, complete func(resource string) bool, q Query) Res
 		r.Verdict = Indeterminate
 		r.Limitations = append(r.Limitations, "Pod pairs disagree; Pods of the same workload carry different labels or ports.")
 	}
-	if !complete("ciliumnetworkpolicies") {
-		note := "CiliumNetworkPolicies were not collected (use --include-cilium-policies on clusters running Cilium); other CNI-specific policies and service mesh authorization are not considered."
-		if r.Enforcement != nil && strings.Contains(r.Enforcement.Source, "cilium") {
-			note = "Cilium enforces policy in this cluster, but CiliumNetworkPolicies were not collected; rerun with --include-cilium-policies."
-		}
-		r.Limitations = append(r.Limitations, note)
-	} else {
-		r.Limitations = append(r.Limitations, "Evaluates Kubernetes NetworkPolicy and Cilium L3/L4 rules; Cilium L7 rules, other CNI-specific policies and service mesh authorization are not considered.")
-	}
+	r.Limitations = append(r.Limitations, coverageNotes(engine, r.Enforcement, complete)...)
 	return r
+}
+
+// engineResources are the resources (as Complete names them) and the flag
+// that collects them, per CNI engine.
+var engineResources = map[string]struct {
+	resources []string
+	flag      string
+}{
+	"cilium": {[]string{"ciliumnetworkpolicies"}, "--include-cilium-policies"},
+	"calico": {[]string{"networkpolicies.crd.projectcalico.org", "globalnetworkpolicies.crd.projectcalico.org", "tiers.crd.projectcalico.org"}, "--include-calico-policies"},
+	"antrea": {[]string{"networkpolicies.crd.antrea.io", "clusternetworkpolicies.crd.antrea.io", "tiers.crd.antrea.io"}, "--include-antrea-policies"},
+}
+
+func coverageNotes(engine string, enf *domain.NetworkPolicyEnforcement, complete func(string) bool) []string {
+	enforcing := ""
+	if enf != nil && enf.Status == "enforced" {
+		enforcing = engine
+	}
+	var notes []string
+	for _, e := range []string{"cilium", "calico", "antrea"} {
+		res := engineResources[e]
+		collected := true
+		for _, resource := range res.resources {
+			collected = collected && complete(resource)
+		}
+		if e == enforcing && !collected {
+			notes = append(notes, fmt.Sprintf("%s enforces policy in this cluster, but its policies were not collected completely; rerun with %s.", engineLabels[e], res.flag))
+		}
+	}
+	switch engine {
+	case "calico":
+		notes = append(notes, "Evaluated with Calico semantics: tiers, policy order and rule actions, with Kubernetes NetworkPolicies in the default tier at order 1000. Calico HTTP matches, staged policies and service mesh authorization are not considered.")
+	case "antrea":
+		notes = append(notes, "Evaluated with Antrea semantics: Antrea-native tiers and priorities, then Kubernetes NetworkPolicies, then the baseline tier. ClusterGroups, FQDN rules and service mesh authorization are not considered.")
+	case "cilium":
+		notes = append(notes, "Evaluates Kubernetes NetworkPolicy and Cilium L3/L4 rules; Cilium L7 rules are summarized, not matched per request, and service mesh authorization is not considered.")
+	case "kubernetes":
+		note := "Only Kubernetes NetworkPolicies were evaluated; service mesh authorization is not considered."
+		if enforcing == "" {
+			note = "Only Kubernetes NetworkPolicies were evaluated; on clusters running Cilium, Calico or Antrea collect their policies with --include-cilium-policies, --include-calico-policies or --include-antrea-policies. Service mesh authorization is not considered."
+		}
+		notes = append(notes, note)
+	}
+	return notes
 }
 
 // serviceTargets resolves a Service to its backing Pods and translates the
@@ -255,6 +408,10 @@ func combine(egress, ingress string) string {
 	switch {
 	case egress == Denied || ingress == Denied:
 		return Denied
+	case egress == Indeterminate || ingress == Indeterminate:
+		return Indeterminate
+	case egress == L7Restricted || ingress == L7Restricted:
+		return L7Restricted
 	case egress == Allowed && ingress == Allowed:
 		return Allowed
 	default:
@@ -295,13 +452,15 @@ func evaluateSide(policies []domain.Observation, pod, peer, dst domain.Observati
 	}
 	unknownRule := unknownSelection
 	unknownDeny := false
+	fullAllow := false
+	var l7 []string
 	for _, p := range selecting {
 		allow, deny := p.NetPolIngress, p.NetPolIngressDeny
 		if direction == "Egress" {
 			allow, deny = p.NetPolEgress, p.NetPolEgressDeny
 		}
 		for _, rule := range deny {
-			switch matchRule(rule, p, peer, dst, q) {
+			switch v, _ := matchRule(rule, p, peer, dst, q); v {
 			case Allowed:
 				s.DeniedBy = append(s.DeniedBy, p.Ref.Name)
 			case Indeterminate:
@@ -309,9 +468,13 @@ func evaluateSide(policies []domain.Observation, pod, peer, dst domain.Observati
 			}
 		}
 		for _, rule := range allow {
-			switch matchRule(rule, p, peer, dst, q) {
+			switch v, ruleL7 := matchRule(rule, p, peer, dst, q); v {
 			case Allowed:
 				s.AllowedBy = append(s.AllowedBy, p.Ref.Name)
+				if len(ruleL7) == 0 {
+					fullAllow = true
+				}
+				l7 = append(l7, ruleL7...)
 			case Indeterminate:
 				unknownRule = true
 			}
@@ -327,12 +490,26 @@ func evaluateSide(policies []domain.Observation, pod, peer, dst domain.Observati
 		if unknownDeny {
 			s.Verdict = Indeterminate
 			s.Reasons = append(s.Reasons, "A deny rule could not be evaluated from the evidence.")
+		} else if len(l7) > 0 && !fullAllow {
+			// Without default deny, the L7 proxy still filters this port.
+			s.Verdict = L7Restricted
+			s.L7 = dedupe(l7)
+			s.Reasons = append(s.Reasons, "L7 rules restrict which requests pass: "+strings.Join(s.L7, "; ")+".")
 		} else {
 			s.Verdict = Allowed
 			if len(selecting) == 0 {
 				s.Reasons = append(s.Reasons, "No "+direction+" policy selects this Pod.")
 			}
 		}
+	case len(s.AllowedBy) > 0 && !unknownDeny && !fullAllow && unknownRule:
+		// An unevaluable rule might allow the flow without L7 rules.
+		s.Verdict = Indeterminate
+		s.L7 = dedupe(l7)
+		s.Reasons = append(s.Reasons, "L7 rules restrict the matching rules, and another rule that might allow the flow without them could not be evaluated.")
+	case len(s.AllowedBy) > 0 && !unknownDeny && !fullAllow:
+		s.Verdict = L7Restricted
+		s.L7 = dedupe(l7)
+		s.Reasons = append(s.Reasons, "L3/L4 rules allow the flow, but L7 rules restrict which requests pass: "+strings.Join(s.L7, "; ")+".")
 	case len(s.AllowedBy) > 0 && !unknownDeny:
 		s.Verdict = Allowed
 	case len(s.AllowedBy) > 0 || unknownRule || unknownDeny:
@@ -345,10 +522,12 @@ func evaluateSide(policies []domain.Observation, pod, peer, dst domain.Observati
 	return s
 }
 
-func matchRule(rule domain.NetPolRule, policy, peer, dst domain.Observation, q Query) string {
-	ports := matchPorts(rule.Ports, dst, q)
+// matchRule also returns the L7 constraints of the matching ports when
+// every matching port carries them.
+func matchRule(rule domain.NetPolRule, policy, peer, dst domain.Observation, q Query) (string, []string) {
+	ports, l7 := matchPorts(rule.Ports, dst, q)
 	if ports == Denied {
-		return Denied
+		return Denied, nil
 	}
 	peers := Allowed
 	if len(rule.Peers) > 0 {
@@ -367,42 +546,65 @@ func matchRule(rule domain.NetPolRule, policy, peer, dst domain.Observation, q Q
 			}
 		}
 	}
-	return combine(ports, peers)
+	v := combine(ports, peers)
+	if v != Allowed {
+		l7 = nil
+	}
+	return v, l7
 }
 
-func matchPorts(ports []domain.NetPolPort, dst domain.Observation, q Query) string {
+// matchPorts returns Allowed with nil L7 when a port without L7 rules
+// matches, or Allowed with the L7 summaries when only ports with L7 rules
+// match.
+func matchPorts(ports []domain.NetPolPort, dst domain.Observation, q Query) (string, []string) {
 	if len(ports) == 0 {
-		return Allowed
+		return Allowed, nil
 	}
 	result := Denied
+	var l7 []string
 	for _, p := range ports {
-		if p.Protocol != "ANY" && !strings.EqualFold(p.Protocol, q.Protocol) {
-			continue
-		}
-		if p.Port == "" {
-			return Allowed
-		}
-		n, err := strconv.ParseInt(p.Port, 10, 64)
-		if err != nil {
-			// A named port refers to the destination Pod's declared ports.
-			if len(dst.PodPorts) == 0 {
-				result = Indeterminate
-				continue
+		switch matchPort(p, dst, q) {
+		case Allowed:
+			if len(p.L7) == 0 {
+				return Allowed, nil
 			}
-			if resolved, ok := namedPort(dst, p.Port, q.Protocol); ok && resolved == q.Port {
-				return Allowed
-			}
-			continue
-		}
-		end := n
-		if p.EndPort >= n {
-			end = p.EndPort
-		}
-		if q.Port >= n && q.Port <= end {
-			return Allowed
+			l7 = append(l7, p.L7...)
+		case Indeterminate:
+			result = Indeterminate
 		}
 	}
-	return result
+	if len(l7) > 0 {
+		return Allowed, l7
+	}
+	return result, nil
+}
+
+func matchPort(p domain.NetPolPort, dst domain.Observation, q Query) string {
+	if p.Protocol != "ANY" && !strings.EqualFold(p.Protocol, q.Protocol) {
+		return Denied
+	}
+	if p.Port == "" {
+		return Allowed
+	}
+	n, err := strconv.ParseInt(p.Port, 10, 64)
+	if err != nil {
+		// A named port refers to the destination Pod's declared ports.
+		if len(dst.PodPorts) == 0 {
+			return Indeterminate
+		}
+		if resolved, ok := namedPort(dst, p.Port, q.Protocol); ok && resolved == q.Port {
+			return Allowed
+		}
+		return Denied
+	}
+	end := n
+	if p.EndPort >= n {
+		end = p.EndPort
+	}
+	if q.Port >= n && q.Port <= end {
+		return Allowed
+	}
+	return Denied
 }
 
 func matchPeer(p domain.NetPolPeer, policy, peer domain.Observation) string {

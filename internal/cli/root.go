@@ -72,7 +72,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 	cfg := config.Default()
 	var path, kubeconfig, output, file, export, failOn, otelEndpoint, prometheusEndpoint string
 	var decryptKeyFile, decryptExpectCluster string
-	var all, allowExec, requireComplete, inCluster, certManager, policyReports, clusterPolicyReports, trivyReports, gatewayAPI, vpa, fluxCD, gatekeeperConstraints, kumaMeshInsight, schedulingSimulation, ciliumPolicies, adaptive bool
+	var all, allowExec, requireComplete, inCluster, certManager, policyReports, clusterPolicyReports, trivyReports, gatewayAPI, vpa, fluxCD, gatekeeperConstraints, kumaMeshInsight, schedulingSimulation, ciliumPolicies, calicoPolicies, antreaPolicies, adaptive bool
 	var maxSteps int
 	var prometheusThreshold float64
 	var refreshTarget bool
@@ -112,6 +112,8 @@ func New(out, errOut io.Writer) *cobra.Command {
 	f.BoolVar(&certManager, "include-cert-manager", false, "Also collect cert-manager.io/v1 Certificates (expiry detection); left off by default since cert-manager may not be installed, which would otherwise make every scan report partial coverage")
 	f.BoolVar(&policyReports, "include-policy-reports", false, "Also collect wgpolicyk8s.io/v1alpha2 PolicyReports (Kyverno and other policy engines implementing the same spec) for policy.violation findings on their own target resources; left off by default since a policy engine may not be installed, which would otherwise make every scan report partial coverage")
 	f.BoolVar(&ciliumPolicies, "include-cilium-policies", false, "Also collect cilium.io/v2 CiliumNetworkPolicies (and, with cluster-scoped read access, CiliumClusterwideNetworkPolicies) so 'reach' and the network policy findings account for them")
+	f.BoolVar(&calicoPolicies, "include-calico-policies", false, "Also collect crd.projectcalico.org/v1 Calico NetworkPolicies (and, with cluster-scoped read access, GlobalNetworkPolicies and Tiers) so 'reach' and the network policy findings account for them")
+	f.BoolVar(&antreaPolicies, "include-antrea-policies", false, "Also collect crd.antrea.io/v1beta1 Antrea NetworkPolicies (and, with cluster-scoped read access, ClusterNetworkPolicies and Tiers) so 'reach' and the network policy findings account for them")
 	f.BoolVar(&clusterPolicyReports, "include-cluster-policy-reports", false, "Also collect cluster-scoped wgpolicyk8s.io/v1alpha2 ClusterPolicyReports for policy.violation findings on cluster-scoped resources such as Namespaces and ClusterRoles; needs cluster-scoped read access")
 	f.BoolVar(&trivyReports, "include-trivy-reports", false, "Also collect aquasecurity.github.io/v1alpha1 VulnerabilityReports (Trivy Operator) for image.vulnerable findings on their own target resources; left off by default since Trivy Operator may not be installed, which would otherwise make every scan report partial coverage")
 	f.BoolVar(&gatewayAPI, "include-gateway-api", false, "Also collect gateway.networking.k8s.io/v1 GatewayClasses/Gateways/HTTPRoutes/GRPCRoutes for gatewayclass.not-accepted/gateway.not-programmed/gateway.not-accepted/httproute.not-accepted/httproute.unresolved-refs/grpcroute.not-accepted/grpcroute.unresolved-refs findings; left off by default since the Gateway API CRDs may not be installed, which would otherwise make every scan report partial coverage")
@@ -235,7 +237,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 		timeout, _ := time.ParseDuration(cfg.Timeout)
 		ctx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
-		opts := collector.Options{InCluster: inCluster, Kubeconfig: kubeconfig, Context: cfg.Context, Namespace: cfg.Namespace, AllNamespaces: all, AllowExecAuth: allowExec, Timeout: timeout, PageSize: cfg.PageSize, MaxObjects: cfg.MaxObjects, CertManager: certManager, PolicyReports: policyReports, ClusterPolicyReports: clusterPolicyReports, TrivyReports: trivyReports, GatewayAPI: gatewayAPI, VPA: vpa, FluxCD: fluxCD, GatekeeperConstraints: gatekeeperConstraints, KumaMeshInsight: kumaMeshInsight, SchedulingSimulation: schedulingSimulation, CiliumPolicies: ciliumPolicies}
+		opts := collector.Options{InCluster: inCluster, Kubeconfig: kubeconfig, Context: cfg.Context, Namespace: cfg.Namespace, AllNamespaces: all, AllowExecAuth: allowExec, Timeout: timeout, PageSize: cfg.PageSize, MaxObjects: cfg.MaxObjects, CertManager: certManager, PolicyReports: policyReports, ClusterPolicyReports: clusterPolicyReports, TrivyReports: trivyReports, GatewayAPI: gatewayAPI, VPA: vpa, FluxCD: fluxCD, GatekeeperConstraints: gatekeeperConstraints, KumaMeshInsight: kumaMeshInsight, SchedulingSimulation: schedulingSimulation, CiliumPolicies: ciliumPolicies, CalicoPolicies: calicoPolicies, AntreaPolicies: antreaPolicies}
 		log := logx.From(ctx).Named("collect")
 		started := time.Now()
 		client, restCfg, id, err := collector.Connect(opts)

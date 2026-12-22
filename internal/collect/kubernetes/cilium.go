@@ -2,6 +2,7 @@ package kubernetes
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
@@ -106,6 +107,7 @@ func ciliumRule(raw map[string]any, clusterwide bool, peerFields []string) (doma
 		}
 	}
 	for _, tp := range objects(raw, "toPorts") {
+		l7 := ciliumL7(asMap(tp))
 		for _, pv := range objects(asMap(tp), "ports") {
 			p := asMap(pv)
 			port := domain.NetPolPort{Protocol: strings.ToUpper(str(p, "protocol"))}
@@ -120,6 +122,7 @@ func ciliumRule(raw map[string]any, clusterwide bool, peerFields []string) (doma
 			} else if v, ok := p["endPort"].(float64); ok {
 				port.EndPort = int64(v)
 			}
+			port.L7 = l7
 			rule.Ports = append(rule.Ports, port)
 		}
 	}
@@ -130,6 +133,86 @@ func ciliumRule(raw map[string]any, clusterwide bool, peerFields []string) (doma
 		return rule, false
 	}
 	return rule, true
+}
+
+// maxL7Items bounds the L7 constraints summarized per toPorts entry.
+const maxL7Items = 8
+
+// l7Value keeps an L7 match value short and printable.
+func l7Value(v string) string {
+	v = evidence.Safe(v)
+	if r := []rune(v); len(r) > 64 {
+		v = string(r[:64]) + "..."
+	}
+	return v
+}
+
+// ciliumL7 summarizes a toPorts entry's L7 rules and TLS constraints. Header
+// values are never copied.
+func ciliumL7(tp map[string]any) []string {
+	var out []string
+	rules := asMap(tp["rules"])
+	for _, v := range objects(rules, "http") {
+		h := asMap(v)
+		parts := []string{"HTTP"}
+		for _, f := range []string{"method", "host", "path"} {
+			if s := str(h, f); s != "" {
+				parts = append(parts, f+"="+l7Value(s))
+			}
+		}
+		if n := len(objects(h, "headers")) + len(objects(h, "headerMatches")); n > 0 {
+			parts = append(parts, fmt.Sprintf("%d header constraint(s)", n))
+		}
+		if len(parts) == 1 {
+			parts = append(parts, "any request")
+		}
+		out = append(out, strings.Join(parts, " "))
+	}
+	if _, ok := rules["http"]; ok && len(objects(rules, "http")) == 0 {
+		out = append(out, "HTTP any request")
+	}
+	for _, v := range objects(rules, "dns") {
+		d := asMap(v)
+		switch {
+		case str(d, "matchName") != "":
+			out = append(out, "DNS name "+l7Value(str(d, "matchName")))
+		case str(d, "matchPattern") != "":
+			out = append(out, "DNS pattern "+l7Value(str(d, "matchPattern")))
+		default:
+			out = append(out, "DNS any query")
+		}
+	}
+	for _, v := range objects(rules, "kafka") {
+		k := asMap(v)
+		parts := []string{"Kafka"}
+		for _, f := range []string{"role", "apiKey", "topic", "clientID"} {
+			if s := str(k, f); s != "" {
+				parts = append(parts, f+"="+l7Value(s))
+			}
+		}
+		out = append(out, strings.Join(parts, " "))
+	}
+	if proto := str(rules, "l7proto"); proto != "" {
+		out = append(out, fmt.Sprintf("%s (%d rule(s))", l7Value(proto), len(objects(rules, "l7"))))
+	}
+	if names := stringSlice(tp, "serverNames"); len(names) > 0 {
+		for i, n := range names {
+			names[i] = l7Value(n)
+		}
+		out = append(out, "TLS SNI "+strings.Join(names, ","))
+	}
+	for _, f := range []string{"terminatingTLS", "originatingTLS"} {
+		if _, ok := tp[f]; ok {
+			out = append(out, f+" by the Cilium proxy")
+		}
+	}
+	if _, ok := tp["listener"]; ok {
+		out = append(out, "a custom Envoy listener")
+	}
+	if len(out) > maxL7Items {
+		out = append(out[:maxL7Items], fmt.Sprintf("and %d more", len(out)-maxL7Items))
+	}
+	return out
 }
 
 func ciliumRules(spec map[string]any, section string, clusterwide bool, peerFields []string) (rules []domain.NetPolRule, present bool) {

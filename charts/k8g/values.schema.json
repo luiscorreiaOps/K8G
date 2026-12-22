@@ -37,6 +37,8 @@
     "prometheusProbe",
     "clusterPolicyReports",
     "ciliumPolicies",
+    "calicoPolicies",
+    "antreaPolicies",
     "networkPolicyInsight"
   ],
   "properties": {
@@ -1092,6 +1094,30 @@
       }
     },
     "ciliumPolicies": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "calicoPolicies": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "antreaPolicies": {
       "type": "object",
       "additionalProperties": false,
       "required": [

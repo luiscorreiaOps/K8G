@@ -2,6 +2,7 @@ package kubernetes
 
 import (
 	"math"
+	"net/netip"
 	"sort"
 	"strconv"
 	"strings"
@@ -183,10 +184,33 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 		c := asMap(v)
 		o.Conditions = append(o.Conditions, domain.Condition{Type: str(c, "type"), Status: str(c, "status"), Reason: str(c, "reason"), LastTransitionTime: str(c, "lastTransitionTime")})
 	}
-	switch r.Kind {
+	kind := r.Kind
+	if engine := domain.NetworkPolicyEngine(r); engine == "calico" || engine == "antrea" {
+		kind = engine + "/" + r.Kind
+	} else if r.Kind == "Tier" {
+		group, _, _ := strings.Cut(r.APIVersion, "/")
+		kind = group + "/Tier"
+	}
+	switch kind {
+	case "calico/NetworkPolicy", "calico/GlobalNetworkPolicy":
+		normalizeCalicoPolicy(&o, m, r.Kind == "GlobalNetworkPolicy")
+	case "antrea/NetworkPolicy", "antrea/ClusterNetworkPolicy":
+		normalizeAntreaPolicy(&o, m, r.Kind == "ClusterNetworkPolicy")
+	case "crd.projectcalico.org/Tier", "projectcalico.org/Tier":
+		normalizeCalicoTier(&o, m)
+	case "crd.antrea.io/Tier":
+		normalizeAntreaTier(&o, m)
 	case "Pod":
 		o.Phase = str(m, "status", "phase")
 		o.TerminatedByNodeShutdown = str(m, "status", "reason") == "Terminated" && strings.Contains(str(m, "status", "message"), "imminent node shutdown")
+		for _, v := range objects(m, "status", "podIPs") {
+			if a, err := netip.ParseAddr(str(asMap(v), "ip")); err == nil {
+				o.PodIPs = append(o.PodIPs, a.String())
+			}
+		}
+		if a, err := netip.ParseAddr(str(m, "status", "podIP")); err == nil && len(o.PodIPs) == 0 {
+			o.PodIPs = []string{a.String()}
+		}
 		for _, cv := range objects(m, "spec", "containers") {
 			for _, pv := range objects(asMap(cv), "ports") {
 				p := asMap(pv)

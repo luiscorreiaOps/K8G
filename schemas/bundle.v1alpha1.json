@@ -524,6 +524,12 @@
                     },
                     "endPort": {
                       "type": "integer"
+                    },
+                    "l7": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     }
                   }
                 }
@@ -587,6 +593,12 @@
                     },
                     "endPort": {
                       "type": "integer"
+                    },
+                    "l7": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     }
                   }
                 }
@@ -653,6 +665,12 @@
                     },
                     "endPort": {
                       "type": "integer"
+                    },
+                    "l7": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     }
                   }
                 }
@@ -716,6 +734,12 @@
                     },
                     "endPort": {
                       "type": "integer"
+                    },
+                    "l7": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     }
                   }
                 }
@@ -779,6 +803,18 @@
               }
             }
           }
+        },
+        "podIPs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "orderedPolicy": {
+          "$ref": "#/$defs/OrderedPolicy"
+        },
+        "policyTier": {
+          "$ref": "#/$defs/PolicyTier"
         }
       },
       "required": [
@@ -1288,6 +1324,250 @@
       "required": [
         "node"
       ]
+    },
+    "OrderedPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "engine"
+      ],
+      "properties": {
+        "engine": {
+          "type": "string",
+          "enum": [
+            "calico",
+            "antrea"
+          ]
+        },
+        "tier": {
+          "type": "string"
+        },
+        "order": {
+          "type": "number"
+        },
+        "appliedTo": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PolicyEntity"
+          }
+        },
+        "types": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "Ingress",
+              "Egress"
+            ]
+          }
+        },
+        "ingress": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OrderedRule"
+          }
+        },
+        "egress": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OrderedRule"
+          }
+        },
+        "unsupported": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "OrderedRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "Allow",
+            "Deny",
+            "Pass",
+            "Log",
+            "Drop",
+            "Reject",
+            "Unknown"
+          ]
+        },
+        "appliedTo": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PolicyEntity"
+          }
+        },
+        "protocol": {
+          "type": "string"
+        },
+        "notProtocol": {
+          "type": "string"
+        },
+        "ipVersion": {
+          "type": "integer"
+        },
+        "peers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PolicyEntity"
+          }
+        },
+        "local": {
+          "$ref": "#/$defs/PolicyEntity"
+        },
+        "ports": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "protocol"
+            ],
+            "properties": {
+              "protocol": {
+                "type": "string"
+              },
+              "port": {
+                "type": "string"
+              },
+              "endPort": {
+                "type": "integer"
+              },
+              "l7": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "notPorts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "protocol"
+            ],
+            "properties": {
+              "protocol": {
+                "type": "string"
+              },
+              "port": {
+                "type": "string"
+              },
+              "endPort": {
+                "type": "integer"
+              },
+              "l7": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "l7": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "unsupported": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "PolicyEntity": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "selector": {
+          "type": "string"
+        },
+        "notSelector": {
+          "type": "string"
+        },
+        "namespaceSelector": {
+          "type": "string"
+        },
+        "sameNamespace": {
+          "type": "boolean"
+        },
+        "selfNamespace": {
+          "type": "boolean"
+        },
+        "serviceAccounts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "serviceAccountSelector": {
+          "type": "string"
+        },
+        "nets": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "notNets": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "nonPod": {
+          "type": "boolean"
+        },
+        "unsupported": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "PolicyTier": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "engine"
+      ],
+      "properties": {
+        "engine": {
+          "type": "string",
+          "enum": [
+            "calico",
+            "antrea"
+          ]
+        },
+        "order": {
+          "type": "number"
+        },
+        "defaultAction": {
+          "type": "string",
+          "enum": [
+            "Deny",
+            "Pass"
+          ]
+        }
+      }
     }
   }
 }

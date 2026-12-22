@@ -160,6 +160,12 @@ spec:
         {{- if .Values.ciliumPolicies.enabled }}
         - --include-cilium-policies
         {{- end }}
+        {{- if .Values.calicoPolicies.enabled }}
+        - --include-calico-policies
+        {{- end }}
+        {{- if .Values.antreaPolicies.enabled }}
+        - --include-antrea-policies
+        {{- end }}
         {{- if .Values.trivyReports.enabled }}
         - --include-trivy-reports
         {{- end }}

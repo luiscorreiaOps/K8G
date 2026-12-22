@@ -218,6 +218,15 @@ refuse work, timeouts, rejected credentials and 5xx answers are warnings.
   `networkpolicy.not-enforced` when policies exist but nothing enforces them.
 - `ciliumPolicies.enabled=true` collects CiliumNetworkPolicies and, through a
   ClusterRole limited to that resource, CiliumClusterwideNetworkPolicies.
+- `calicoPolicies.enabled=true` collects Calico NetworkPolicies
+  (`crd.projectcalico.org/v1`) and, through a ClusterRole limited to those
+  resources, GlobalNetworkPolicies and Tiers.
+- `antreaPolicies.enabled=true` collects Antrea NetworkPolicies
+  (`crd.antrea.io/v1beta1`) and, through a ClusterRole limited to those
+  resources, ClusterNetworkPolicies and Tiers.
+- `k8g reach` combines the collected policies the way the enforcing plugin
+  does; enable `networkPolicyInsight` so it can tell which plugin that is
+  (see `docs/network-reachability.md` in the repository).
 
 ## NetworkPolicy
 

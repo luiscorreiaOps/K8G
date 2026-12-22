@@ -43,13 +43,17 @@ func reachCommand(out io.Writer, output *string, collectNamespace *string, allNa
 		Long: `Evaluates Kubernetes NetworkPolicies for traffic from FROM to TO on a
 destination port. FROM and TO are kind/name (in -n) or namespace/kind/name.
 Workloads resolve to their running Pods. When TO is a Service, --port is the
-Service port and is translated to each Pod's target port. Cilium policies are
-evaluated when collected with --include-cilium-policies. Endpoints in
-different namespaces need --all-namespaces or a --file bundle that holds both.
-No traffic is sent. The verdict is allowed, denied or indeterminate.`,
+Service port and is translated to each Pod's target port. Cilium, Calico and
+Antrea policies are evaluated when collected with --include-cilium-policies,
+--include-calico-policies or --include-antrea-policies, combined the way the
+enforcing network plugin combines them. Endpoints in different namespaces
+need --all-namespaces or a --file bundle that holds both. No traffic is sent.
+The verdict is allowed, denied, l7-restricted (L3/L4 allows it but L7 rules
+restrict the requests) or indeterminate.`,
 		Example: `  k8g reach deployment/web deployment/api --port 8080 -n shop
   k8g reach -A ops/pod/probe-0 shop/service/api --port 80
-  k8g reach --include-cilium-policies deployment/web deployment/api --port 8080`,
+  k8g reach --include-cilium-policies deployment/web deployment/api --port 8080
+  k8g reach -A --include-calico-policies deployment/web deployment/api --port 8080`,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if port < 1 || port > 65535 {
@@ -90,6 +94,9 @@ No traffic is sent. The verdict is allowed, denied or indeterminate.`,
 			if r.Enforcement != nil {
 				fmt.Fprintf(out, "Enforcement: %s (%s)\n", r.Enforcement.Status, r.Enforcement.Source)
 			}
+			if r.Engine != "" && r.Engine != "kubernetes" {
+				fmt.Fprintf(out, "Policy semantics: %s\n", r.Engine)
+			}
 			if len(r.Pairs) > 0 {
 				w := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
 				fmt.Fprintln(w, "FROM POD\tTO POD\tPORT\tEGRESS\tINGRESS\tDETAIL")
@@ -99,6 +106,9 @@ No traffic is sent. The verdict is allowed, denied or indeterminate.`,
 				if err := w.Flush(); err != nil {
 					return err
 				}
+			}
+			for _, l := range l7Notes(r) {
+				fmt.Fprintln(out, "L7:", l)
 			}
 			for _, l := range r.Limitations {
 				fmt.Fprintln(out, "Note:", l)
@@ -119,6 +129,8 @@ func sideDetail(p netreach.PairResult) string {
 		side netreach.Side
 	}{{"egress", p.Egress}, {"ingress", p.Ingress}} {
 		switch {
+		case s.side.Verdict == netreach.L7Restricted:
+			parts = append(parts, s.name+" allowed at L3/L4 by "+strings.Join(s.side.AllowedBy, ",")+", restricted by L7 rules")
 		case len(s.side.DeniedBy) > 0:
 			parts = append(parts, s.name+" denied by "+strings.Join(s.side.DeniedBy, ","))
 		case len(s.side.AllowedBy) > 0:
@@ -133,4 +145,21 @@ func sideDetail(p netreach.PairResult) string {
 		return "no policy isolates either Pod"
 	}
 	return strings.Join(parts, "; ")
+}
+
+// l7Notes lists each distinct L7 constraint once.
+func l7Notes(r netreach.Result) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, p := range r.Pairs {
+		for _, side := range []netreach.Side{p.Egress, p.Ingress} {
+			for _, c := range side.L7 {
+				if !seen[c] {
+					seen[c] = true
+					out = append(out, c)
+				}
+			}
+		}
+	}
+	return out
 }

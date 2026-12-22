@@ -194,6 +194,12 @@ func Collect(ctx context.Context, client dynamic.Interface, cfg *rest.Config, cl
 	if o.CiliumPolicies {
 		namespacedResources = append(append([]schema.GroupVersionResource{}, namespacedResources...), CiliumNetworkPoliciesGVR)
 	}
+	if o.CalicoPolicies {
+		namespacedResources = append(append([]schema.GroupVersionResource{}, namespacedResources...), CalicoNetworkPoliciesGVR)
+	}
+	if o.AntreaPolicies {
+		namespacedResources = append(append([]schema.GroupVersionResource{}, namespacedResources...), AntreaNetworkPoliciesGVR)
+	}
 	for _, gvr := range namespacedResources {
 		c, evs := collectResource(ctx, client, discover, available, failed, gvr, true, ns, o, cluster, &total, &bytesUsed)
 		c.Namespace = scope
@@ -209,6 +215,12 @@ func Collect(ctx context.Context, client dynamic.Interface, cfg *rest.Config, cl
 	}
 	if o.CiliumPolicies {
 		clusterScopedResources = append(append([]schema.GroupVersionResource{}, clusterScopedResources...), CiliumClusterwideNetworkPoliciesGVR)
+	}
+	if o.CalicoPolicies {
+		clusterScopedResources = append(append([]schema.GroupVersionResource{}, clusterScopedResources...), CalicoGlobalNetworkPoliciesGVR, CalicoTiersGVR)
+	}
+	if o.AntreaPolicies {
+		clusterScopedResources = append(append([]schema.GroupVersionResource{}, clusterScopedResources...), AntreaClusterNetworkPoliciesGVR, AntreaTiersGVR)
 	}
 	for _, gvr := range clusterScopedResources {
 		c, evs := collectResource(ctx, client, discover, available, failed, gvr, false, ns, o, cluster, &total, &bytesUsed)
@@ -238,12 +250,9 @@ func Collect(ctx context.Context, client dynamic.Interface, cfg *rest.Config, cl
 		simulateScheduling(ctx, client, o, b.Evidence)
 	}
 	for _, e := range b.Evidence {
-		switch e.Observation.Ref.Kind {
-		case "NetworkPolicy", "CiliumNetworkPolicy", "CiliumClusterwideNetworkPolicy":
+		if domain.NetworkPolicyEngine(e.Observation.Ref) != "" {
 			enforcement := DetectNetworkPolicyEnforcement(ctx, client)
 			b.NetworkPolicyEnforcement = &enforcement
-		}
-		if b.NetworkPolicyEnforcement != nil {
 			break
 		}
 	}
@@ -447,6 +456,14 @@ func Complete(b domain.Bundle, resource string) bool {
 		}
 		for _, r := range []schema.GroupVersionResource{CiliumNetworkPoliciesGVR, CiliumClusterwideNetworkPoliciesGVR} {
 			if r.Resource == resource && c.Resource == r.String() {
+				return c.Status == "complete"
+			}
+		}
+		// Calico and Antrea reuse resource names such as networkpolicies, so
+		// they are asked for by group-qualified name
+		// (networkpolicies.crd.projectcalico.org).
+		for _, r := range PolicyEngineGVRs() {
+			if r.GroupResource().String() == resource && c.Resource == r.String() {
 				return c.Status == "complete"
 			}
 		}
