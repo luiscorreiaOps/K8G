@@ -36,8 +36,8 @@ before they can depend on these formats.
    `compare`, `evaluate`) accept the current and the previous major version.
 6. **Enforcement.** CI compares each schema with the one from the latest
    release tag and fails on any change listed in item 3 unless the major
-   version changed. `scripts/validate-contracts.py` already validates golden
-   documents; the release comparison is new work.
+   version changed. `scripts/validate-contracts.py` validates golden
+   documents and `make schema-compat` runs the release comparison.
 
 ## Graduation criteria
 

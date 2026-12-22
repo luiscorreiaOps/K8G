@@ -45,7 +45,7 @@ warning   Pod/demo/crash                   pod.crash-loop         Container app 
 - **Fits existing tooling.** It reads Prometheus, Mimir, Loki, Tempo, Jaeger,
   Falco, Tetragon, Kyverno, Gatekeeper, cert-manager, Trivy and Flux data
   when available, degrades gracefully when it is not, and notifies Slack,
-  Microsoft Teams, PagerDuty, Jira or any signed webhook.
+  Microsoft Teams, PagerDuty, Jira, ServiceNow or any signed webhook.
 - **Controlled actions.** Fixes are proposed as reviewable plans. Execution
   requires a cryptographically signed approval, separate credentials and
   independent verification, and every step lands in a hash-chained audit log
@@ -94,7 +94,7 @@ evidence, related logs, metrics and traces, and the blast radius.
 | Scheduling | Unschedulable Pods, confirmed by an optional per-Node predicate simulation (affinity, taints, topology spread) |
 | Networking and DNS | Services without endpoints, Ingress backends pointing at missing Services, Gateway API routes not accepted, NetworkPolicies blocking DNS, NetworkPolicies the network plugin does not enforce, CoreDNS forward loops |
 | Storage | Pending PVCs (aware of `WaitForFirstConsumer`), missing StorageClasses, provisioning, attach and mount failures, PVC capacity saturation |
-| Nodes and capacity | Pods on Nodes being drained or removed (Karpenter, Cluster Autoscaler, Spot interruptions), Node pressure and readiness, ResourceQuota limits, HPAs at their ceiling or unable to scale, PDBs blocking disruptions, VPA status, CPU/memory saturation and rightsizing from live metrics |
+| Nodes and capacity | Pods on Nodes being drained or removed (Karpenter, Cluster Autoscaler, Spot and preemptible interruptions, GKE host maintenance, AKS scheduled events, auto-drain, auto-repair and upgrades), Node pressure and readiness, ResourceQuota limits, HPAs at their ceiling or unable to scale, PDBs blocking disruptions, VPA status, CPU/memory saturation and rightsizing from live metrics |
 | Batch | Failed Jobs, stale CronJobs |
 | Security and policy | Kyverno PolicyReports and ClusterPolicyReports, Gatekeeper violations, Trivy vulnerabilities, risky Pod templates, dangling RBAC references, effective permissions (`rbac can-i`) |
 | Certificates and mesh | cert-manager expiry, Kuma mTLS certificate rotation |
@@ -149,7 +149,9 @@ Every API mode requires a token (static, Kubernetes ServiceAccount or OIDC) and
 none of them changes the cluster. The admission webhook is called by the API
 server over TLS. Changes go only through the remediation engine
 (`lab-remediate`, its execution gateway or the operator's `RemediationPlan`),
-always behind a signed approval.
+always behind a signed approval. Policies can require several approvers, and the
+signing key can stay in Vault, a cloud KMS or an HSM
+([approval keys](docs/security/approval-keys.md)).
 
 ### Operational logs
 
@@ -168,7 +170,7 @@ pipelines; the chart sets both through `log.level` and `log.format`.
 | `scan --export`, `replay`, `compare` | Save, replay offline and diff evidence snapshots |
 | `query`, `logs` | Read-only Prometheus, Loki, Tempo and Grafana queries; container logs |
 | `rbac can-i` | Effective permissions from collected RBAC |
-| `reach` | Whether NetworkPolicies (and, opt-in, Cilium policies) allow traffic between two workloads or to a Service port |
+| `reach` | Whether NetworkPolicies (and, opt-in, Cilium, Calico or Antrea policies) allow traffic between two workloads or to a Service port, including flows restricted by L7 rules |
 | `guardian` | Analyze audit, Falco and Tetragon logs |
 | `plan`, `lab-remediate` | Draft a change; approve, dry-run, execute, verify, revoke |
 | `store` | Create, rotate and verify Evidence Vault keys; prune old bundles |
@@ -188,8 +190,7 @@ model endpoint must be on loopback. See [SECURITY.md](SECURITY.md).
 
 K8G is pre-release and under active development. There are no published
 binaries or images yet, so build from source. Schemas are `v1alpha1` and may
-change. Planned work is in the [roadmap](ROADMAP.md) and changes are in the
-[changelog](CHANGELOG.md).
+change. Changes are in the [changelog](CHANGELOG.md).
 
 ## Contributing
 

@@ -10,6 +10,46 @@ tagged release; until then no CLI or API surface is guaranteed stable.
 
 ### Added
 
+- `reach` evaluates Calico (`--include-calico-policies`: NetworkPolicy,
+  GlobalNetworkPolicy and Tier) and Antrea (`--include-antrea-policies`:
+  NetworkPolicy, ClusterNetworkPolicy and Tier) policies together with
+  Kubernetes NetworkPolicies, following the enforcing plugin's tiers, order and
+  rule actions; fields it cannot evaluate give `indeterminate` with the reason.
+  Flows allowed only by Cilium L7 rules or Antrea `l7Protocols` are reported as
+  `l7-restricted` with a summary of the constraints. Chart values
+  `calicoPolicies.enabled` and `antreaPolicies.enabled` grant get/list on
+  exactly those resources.
+- `node.interruption` and `pod.node-disrupting` recognise AKS scheduled events
+  (`PreemptScheduled`, `RedeployScheduled`, `TerminateScheduled`,
+  `RebootScheduled`, `FreezeScheduled`, condition `VMEventScheduled`), node
+  auto-drain, auto-repair and node pool upgrade drains; GKE host maintenance
+  labels and Pods stopped by graceful node shutdown (Spot and preemptible
+  preemption); and Cluster Autoscaler `ScaleDown` events on any platform.
+  Findings carry platform-specific next steps.
+- Remediation operations `bump-memory-request` (memory request x1.5, at most
+  4Gi and never above the limit) and `raise-hpa-max` (HPA `maxReplicas` +25%,
+  at most 50 and within policy bounds), each with its own verifier, rollback
+  and policy gate. `k8g plan suggest` maps findings to the operation that
+  addresses them.
+- External signer for approval keys (`--signer-config`, operator
+  `--remediation-signer-config`, chart `operator.remediation.signerConfigFile`):
+  the key can stay in Vault Transit, AWS KMS, Google Cloud KMS or a PKCS#11 HSM;
+  example wrappers are in `examples/signers/`.
+- Multi-party approval: policies can trust several approver keys and require N
+  distinct signatures (`lab-remediate cosign`, `lab-remediate keygen`).
+  Break-glass counts as one signature unless the policy opts out, quorum
+  policies cannot be used for automatic remediation, and audit records list
+  every approver in `approverKeyIDs`.
+- ServiceNow incident destination for `watch`, `integrations` and `doctor`
+  (`--notify-servicenow-url`, `--notify-servicenow-credentials-file`): one
+  incident per K8G incident, deduplicated by `correlation_id`, work notes on
+  change, and resolution when the incident clears
+  (`--notify-servicenow-close-code`).
+- `make schema-compat` (part of `make check`) compares `schemas/` with the
+  latest `v*` tag and fails on the breaking changes listed in ADR 0002 unless
+  the schema version changed. `make contracts` also checks that goldens cover
+  every top-level `bundle` and `report` property and that open enums are
+  described as such.
 - Chart: `nodeSelector`, `tolerations` and `affinity` apply to every Pod the
   chart creates, so K8G can run on tainted or dedicated node pools.
 - Operational logging for every long-running mode: a configuration banner, one
@@ -119,6 +159,11 @@ tagged release; until then no CLI or API surface is guaranteed stable.
 
 ### Security
 
+- External signers run an argv without a shell, with a timeout and an output
+  cap, and every returned signature is verified against the policy's trusted
+  key before use.
+- ServiceNow requires https (loopback excepted), refuses redirects and redacts
+  credentials from upstream error text.
 - A2A push notification URLs must be https to a public address unless their
   host is allowed with `--push-allow-host`; the address is checked again at
   connect time (DNS rebinding) and redirects are refused.
@@ -161,6 +206,10 @@ tagged release; until then no CLI or API surface is guaranteed stable.
 
 ### Fixed
 
+- Workload evidence now includes template CPU and memory requests, so
+  `plan bump-cpu-request` works from real bundles; the plan schema now covers
+  `bump-cpu-request` and `incidentId`, and the lab-approval schema
+  `allowRollback`.
 - Chart: with `operator.clusters`, the audit sink and telemetry probe flags
   were dropped. They are now passed in both modes; probes apply only to
   targets in the default cluster.

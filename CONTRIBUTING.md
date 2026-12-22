@@ -1,9 +1,8 @@
 # Contributing
 
-Read [docs/architecture.md](docs/architecture.md) before contributing, and check
-[ROADMAP.md](ROADMAP.md) for planned work. Keep code, public documentation, CLI
-messages and identifiers in English. Comments describe behavior and rationale,
-not how an issue was discovered.
+Read [docs/architecture.md](docs/architecture.md) before contributing. Keep
+code, public documentation, CLI messages and identifiers in English. Comments
+describe behavior and rationale, not how an issue was discovered.
 
 Run `make check race`, `make security` and `make helm-check`. Changes to
 collection, evidence, namespace boundaries or model parsing need positive and
