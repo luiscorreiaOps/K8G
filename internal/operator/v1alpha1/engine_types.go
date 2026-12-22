@@ -1,17 +1,3 @@
-// Incident/Investigation/RemediationPlan are this project's second CRD
-// family (see guardian_types.go/GuardianPolicy for the first): a genuinely
-// active engine, not a projection of the CLI's own incidentstore/
-// remediation.State. internal/operator's reconcilers for these types drive
-// real investigation (internal/planner) and real remediation
-// (internal/actionplan + internal/remediation) from Kubernetes objects
-// directly, using each object's own persisted Status as the sole source of
-// truth for restart-safety and duplicate-execution avoidance -- the exact
-// same idiom GuardianPolicyReconciler already uses (an idempotent early
-// return once Status already reflects the current Generation), extended
-// here with a notion of a TERMINAL phase for objects whose reconciliation
-// performs a real, one-shot side effect (Investigation's planner run,
-// RemediationPlan's approve+execute) rather than just a stateless
-// validation.
 package v1alpha1
 
 import (
@@ -20,46 +6,32 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
-// EngineGroupName is deliberately a different, narrower group than
-// GuardianPolicy's ("guardian.k8g.io"): GuardianPolicy is an admission
-// policy document; Incident/Investigation/RemediationPlan are this
-// engine's own operational objects. Both groups share the same Version
-// and are registered into the same scheme by AddToScheme below, so a
-// single operator process (see cmd/k8g-operator) reconciles both families.
+// EngineGroupName is the group of the operational objects
+// (Incident/Investigation/RemediationPlan), separate from GuardianPolicy's
+// admission-policy group. Both share Version and AddToScheme.
 const EngineGroupName = "k8g.io"
 
 var EngineSchemeGroupVersion = schema.GroupVersion{Group: EngineGroupName, Version: Version}
 
-// ResourceTarget identifies the one Kubernetes resource an Incident,
-// Investigation or RemediationPlan concerns -- deliberately the same three
-// fields (Namespace/Kind/Name) internal/actionplan.Build* and
-// internal/planner's own target resolution already key on, so no new
-// identification scheme is invented here.
+// ResourceTarget identifies the Kubernetes resource an Incident,
+// Investigation or RemediationPlan concerns.
 type ResourceTarget struct {
 	Namespace string `json:"namespace"`
 	Kind      string `json:"kind"`
 	Name      string `json:"name"`
-	// ClusterRef names the cluster this target lives in, matching a name
-	// in the operator's own --clusters-config (see
-	// internal/operator.ClustersConfig); empty means whichever cluster
-	// the operator treats as its default (the only cluster that exists
-	// at all when --clusters-config is not set, preserving this project's
-	// original single-cluster behavior unchanged). Deliberately a plain
-	// name, not a credential or endpoint of its own -- credentials for
-	// every cluster are supplied once, to the operator process itself, at
-	// startup (see cmd/k8g-operator/main.go), never read live from an
-	// arbitrary Secret a namespaced CR could reference; that would let
-	// any principal able to create a RemediationPlan in one namespace
-	// point this engine at credentials it was never meant to use.
+	// ClusterRef names a cluster in the operator's --clusters-config; empty
+	// means the default cluster. It is only a name: credentials are given to
+	// the operator at startup and never read from a Secret a namespaced CR
+	// could reference, which would let anyone able to create a
+	// RemediationPlan point the engine at other credentials.
 	ClusterRef string `json:"clusterRef,omitempty"`
 }
 
 func (in *ResourceTarget) DeepCopyInto(out *ResourceTarget) { *out = *in }
 
-// Incident phases. IncidentPhaseInvestigated and IncidentPhaseFailed are
-// the only terminal phases for a given ObservedGeneration -- a spec change
-// bumps Generation, which re-opens reconciliation for the new generation
-// (see IncidentReconciler.Reconcile).
+// Incident phases. Investigated and Failed are terminal for an
+// ObservedGeneration; a spec change bumps Generation and reopens
+// reconciliation.
 const (
 	IncidentPhaseInvestigating = "Investigating"
 	IncidentPhaseInvestigated  = "Investigated"
@@ -68,19 +40,16 @@ const (
 
 type IncidentSpec struct {
 	Target ResourceTarget `json:"target"`
-	// Reason is a free-text note from whoever created this Incident (a
-	// human, or an external alert integration) about why this resource is
-	// suspected of a problem -- advisory only, never consulted by
-	// IncidentReconciler's own logic.
+	// Reason is a free-text note from the creator (a human or an alert
+	// integration). Informational only; the reconciler ignores it.
 	Reason string `json:"reason,omitempty"`
 }
 
 type IncidentStatus struct {
 	ObservedGeneration int64  `json:"observedGeneration,omitempty"`
 	Phase              string `json:"phase,omitempty"`
-	// InvestigationRef is the name of the child Investigation object this
-	// Incident owns (see IncidentReconciler) -- always in the same
-	// namespace as this Incident.
+	// InvestigationRef names the owned child Investigation, in the same
+	// namespace.
 	InvestigationRef string `json:"investigationRef,omitempty"`
 	Message          string `json:"message,omitempty"`
 }
@@ -107,18 +76,14 @@ const (
 
 type InvestigationSpec struct {
 	Target ResourceTarget `json:"target"`
-	// MaxSteps bounds planner.RunBounded's own compiled-probe budget (1 or
-	// 2); zero means InvestigationReconciler's own default (2).
+	// MaxSteps is the planner's probe budget: 1-2, or 1-3 when telemetry
+	// probes are configured. Zero means 2.
 	MaxSteps int `json:"maxSteps,omitempty"`
 }
 
-// InvestigationSummary is a condensed, bounded view of the real
-// planner.Result (domain.Investigation) InvestigationReconciler produces --
-// deliberately NOT the full struct (which includes, among other things,
-// every Hypothesis and InvestigationStep): a CRD Status is stored in etcd
-// on every object and watched by every client, so it stays small and
-// summary-shaped rather than mirroring a potentially large RCA result
-// verbatim.
+// InvestigationSummary is a bounded summary of the planner result. The full
+// result (every Hypothesis and step) is not stored because Status lives in
+// etcd and is sent to every watcher.
 type InvestigationSummary struct {
 	StopReason              string  `json:"stopReason,omitempty"`
 	RunbookID               string  `json:"runbookID,omitempty"`
@@ -126,9 +91,25 @@ type InvestigationSummary struct {
 	StepsRun                int     `json:"stepsRun,omitempty"`
 	TopHypothesis           string  `json:"topHypothesis,omitempty"`
 	TopHypothesisConfidence float64 `json:"topHypothesisConfidence,omitempty"`
+	// ExternalProbes records each telemetry probe (Loki, Prometheus, Tempo)
+	// the investigation queried, when the operator has any configured.
+	ExternalProbes []ProbeSummary `json:"externalProbes,omitempty"`
 }
 
-func (in *InvestigationSummary) DeepCopyInto(out *InvestigationSummary) { *out = *in }
+// ProbeSummary is one telemetry probe's outcome: how many results it
+// returned, or why it failed. The results themselves stay out of the Status.
+type ProbeSummary struct {
+	Probe   string `json:"probe"`
+	Results int    `json:"results"`
+	Error   string `json:"error,omitempty"`
+}
+
+func (in *InvestigationSummary) DeepCopyInto(out *InvestigationSummary) {
+	*out = *in
+	if in.ExternalProbes != nil {
+		out.ExternalProbes = append([]ProbeSummary(nil), in.ExternalProbes...)
+	}
+}
 
 type InvestigationStatus struct {
 	ObservedGeneration int64                `json:"observedGeneration,omitempty"`
@@ -151,31 +132,20 @@ type InvestigationList struct {
 	Items           []Investigation `json:"items"`
 }
 
-// RemediationPlan phases. RemediationPhaseExecuted, RemediationPhaseFailed
-// and RemediationPhaseRejected are all terminal for a given
-// ObservedGeneration -- see RemediationPlanReconciler.Reconcile's own
-// early-return gate, the central mechanism this whole CRD family exists
-// for: once one of these is recorded for the CURRENT Generation, nothing
-// -- not a requeue, not an operator restart, not a cache resync -- ever
-// calls internal/remediation.Execute for this object again. A real re-
-// attempt requires a human to edit Spec (bumping Generation), the same
-// re-open semantics IncidentPhaseFailed/InvestigationPhaseFailed use.
+// RemediationPlan phases. Executed, Failed and Rejected are terminal for an
+// ObservedGeneration: once recorded, no requeue, restart or resync calls
+// remediation.Execute for that generation again. Retrying requires editing
+// Spec, which bumps Generation.
 const (
 	RemediationPhaseExecuted = "Executed"
 	RemediationPhaseFailed   = "Failed"
 	RemediationPhaseRejected = "Rejected"
 )
 
-// RemediationPlanSpec is deliberately explicit about Operation (one of
-// "restart", "scale-up", "fix-probe", "bump-memory-limit",
-// "bump-cpu-request" -- the exact set internal/actionplan.Build/
-// BuildRestart/BuildProbeFix/BuildBumpMemoryLimit/BuildBumpCPURequest
-// already implement) rather than inferred from an Investigation's own
-// Hypotheses: this project's planner is deliberately advisory-only (see
-// internal/domain.Investigation's own doc comments), and deciding WHICH
-// remediation fixes a given root cause is exactly the judgment call this
-// project leaves to a human or to a Policy's own pre-approved
-// Target.AutoRemediate list -- never auto-derived from RCA text.
+// RemediationPlanSpec names the Operation explicitly instead of deriving it
+// from an Investigation: the planner is advisory, and choosing a remediation
+// is left to a human or to the Policy's pre-approved Target.AutoRemediate
+// list.
 type RemediationPlanSpec struct {
 	Target ResourceTarget `json:"target"`
 	// Operation is one of "restart", "scale-up", "fix-probe",
@@ -186,21 +156,18 @@ type RemediationPlanSpec struct {
 	// ContainerName is required only for "fix-probe", "bump-memory-limit"
 	// and "bump-cpu-request".
 	ContainerName string `json:"containerName,omitempty"`
-	// IncidentRef, if set, names the Incident (same namespace) this plan
-	// addresses -- advisory cross-reference only, never consulted by
-	// RemediationPlanReconciler's own authorization logic, which goes
-	// entirely through internal/remediation.AutoApprove/Execute's own
-	// Policy/Target.AutoRemediate/cooldown/budget machinery.
+	// IncidentRef optionally names the Incident (same namespace) this plan
+	// addresses. Informational only; authorization is decided by
+	// remediation.AutoApprove.
 	IncidentRef string `json:"incidentRef,omitempty"`
 }
 
 type RemediationPlanStatus struct {
 	ObservedGeneration int64  `json:"observedGeneration,omitempty"`
 	Phase              string `json:"phase,omitempty"`
-	// Digest is internal/actionplan.Digest(plan) for the plan this
-	// reconciler drafted, present even when authorization or execution
-	// failed, so a failed/rejected attempt is still independently
-	// auditable against internal/remediation.State's own audit chain.
+	// Digest is actionplan.Digest of the drafted plan, recorded even when
+	// approval or execution failed so the attempt can be matched against the
+	// remediation.State audit chain.
 	Digest     string       `json:"digest,omitempty"`
 	ExecutedAt *metav1.Time `json:"executedAt,omitempty"`
 	Message    string       `json:"message,omitempty"`

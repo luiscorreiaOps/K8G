@@ -1,34 +1,40 @@
-// k8g-operator is a separate, optional controller-runtime process: today
-// it only reconciles the GuardianPolicy CRD (see internal/operator), and
-// nothing about the standalone CLI or any of its server modes depends on
-// it running. --leader-elect enables controller-runtime's own leader
-// election (a Lease object in the configured namespace) so more than one
-// replica can run for HA without two leaders reconciling at once.
+// k8g-operator is an optional controller-runtime process that reconciles
+// the GuardianPolicy, Incident, Investigation and (when remediation is
+// configured) RemediationPlan CRDs; see internal/operator. The CLI and its
+// server modes do not depend on it. --leader-elect uses a Lease so several
+// replicas can run without two leaders reconciling at once.
 package main
 
 import (
+	"bytes"
 	"context"
 	"flag"
+	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	collector "github.com/luiscorreiaOps/K8G/internal/collect/kubernetes"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/logx"
+	"github.com/luiscorreiaOps/K8G/internal/observability/loki"
 	"github.com/luiscorreiaOps/K8G/internal/observability/prometheus"
+	"github.com/luiscorreiaOps/K8G/internal/observability/tempo"
 	"github.com/luiscorreiaOps/K8G/internal/operator"
 	guardianv1alpha1 "github.com/luiscorreiaOps/K8G/internal/operator/v1alpha1"
 	"github.com/luiscorreiaOps/K8G/internal/remediation"
 	"github.com/luiscorreiaOps/K8G/internal/telemetry"
+	"github.com/luiscorreiaOps/K8G/internal/telemetryprobes"
+	"github.com/luiscorreiaOps/K8G/internal/welcome"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/klog/v2/textlogger"
+	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 )
 
-// version is this operator binary's own version string reported on its OTel
-// resource -- a separate, optional process from the main k8g CLI binary, so
-// it carries its own identity rather than importing internal/cli for one.
+// version is reported on the operator's OTel resource; it is set separately
+// so this binary does not import internal/cli.
 const version = "0.1.0-dev"
 
 func main() {
@@ -40,17 +46,28 @@ func main() {
 	flag.BoolVar(&enableLeaderElection, "leader-elect", false, "Enable leader election so only one of several replicas reconciles at a time")
 	flag.StringVar(&otelEndpoint, "otel-endpoint", "", "Optional OTLP/HTTP endpoint (e.g. http://otel-collector.observability.svc:4318) for Reconcile traces/metrics; empty disables telemetry entirely")
 
-	// Incident/Investigation/RemediationPlan engine flags. Empty policyPath
-	// (the default) disables RemediationPlanReconciler's own registration
-	// entirely -- a deployment that only wants automatic investigation
-	// (Incident/Investigation) never needs lab-remediation credentials at
-	// all. Collect's own scope mirrors internal/cli's own
-	// 'investigate'/'diagnose' commands exactly (see collector.Options).
+	// Incident/Investigation/RemediationPlan engine flags. An empty
+	// --remediation-policy skips remediation for the default cluster, so
+	// investigation never needs lab-remediation credentials. Collection scope
+	// matches the CLI's investigate/diagnose (see collector.Options).
 	var inCluster bool
 	var kubeconfig, kubeContext, namespace, collectTimeout string
-	var policyPath, keyPath, executorFile, verifierFile, remediationContext, metricsEndpoint string
+	var policyPath, keyPath, executorFile, verifierFile, remediationContext, metricsEndpoint, remediationRemoteEndpoint string
 	var maxConcurrentReconciles int
 	var clustersConfigPath string
+	var lokiEndpoint, prometheusEndpoint, tempoEndpoint string
+	var auditSinkURL, auditSinkSecretFile string
+	var logLevel, logFormat string
+	flag.StringVar(&logLevel, "log-level", envOr("K8G_LOG_LEVEL", "info"), "Log level: debug, info, warn or error (env K8G_LOG_LEVEL)")
+	flag.StringVar(&logFormat, "log-format", envOr("K8G_LOG_FORMAT", "pretty"), "Log format: pretty or json (env K8G_LOG_FORMAT)")
+	flag.StringVar(&auditSinkURL, "remediation-audit-sink-url", "", "Optional https URL that receives a signed copy (X-K8G-Signature) of every remediation audit record, for every cluster; a record that cannot be shipped stops that execution")
+	flag.StringVar(&auditSinkSecretFile, "remediation-audit-sink-secret-file", "", "File whose trimmed contents (at least 16 bytes) sign --remediation-audit-sink-url deliveries")
+	var probeLogLimit, probeTraceLimit int
+	flag.StringVar(&lokiEndpoint, "loki-endpoint", "", "Optional Loki base URL; Investigations then also query the target's logs")
+	flag.StringVar(&prometheusEndpoint, "prometheus-endpoint", "", "Optional Prometheus-compatible base URL (for Mimir include the /prometheus prefix); Investigations then also query the target's metrics")
+	flag.StringVar(&tempoEndpoint, "tempo-endpoint", "", "Optional Tempo base URL; Investigations then also query the target's traces")
+	flag.IntVar(&probeLogLimit, "probe-log-limit", 50, "Maximum log lines an Investigation requests from --loki-endpoint")
+	flag.IntVar(&probeTraceLimit, "probe-trace-limit", 20, "Maximum traces an Investigation requests from --tempo-endpoint")
 	flag.BoolVar(&inCluster, "in-cluster", true, "Use the mounted Kubernetes ServiceAccount for Collect (the Investigation engine's own read access); false uses --collect-kubeconfig instead, for local testing")
 	flag.StringVar(&kubeconfig, "collect-kubeconfig", "", "Kubeconfig file for Collect when --in-cluster=false -- named apart from controller-runtime's own built-in --kubeconfig flag (which configures this process's manager connection, registered on flag.CommandLine before main() runs), since Collect's default-cluster credential is a separate, optional concern")
 	flag.StringVar(&kubeContext, "context", "", "Kubeconfig context for Collect")
@@ -62,9 +79,11 @@ func main() {
 	flag.StringVar(&verifierFile, "verifier-kubeconfig", "", "Independent read-only verifier credential file RemediationPlanReconciler verifies outcomes with")
 	flag.StringVar(&remediationContext, "remediation-context", "kind-k8g-lab", "Kubeconfig context the executor/verifier credential files must use (see 'k8g lab-remediate init' --lab-context) -- unrelated to --context, which scopes Collect's own read-only client")
 	flag.StringVar(&metricsEndpoint, "remediation-metrics-endpoint", "", "Optional Prometheus-compatible base URL for a target's own declared SLOs; required only if --remediation-policy actually declares any")
+	flag.StringVar(&remediationRemoteEndpoint, "remediation-remote-endpoint", "", "Exact API server host (optionally host:port) of a non-loopback cluster the executor/verifier credentials may target; empty keeps RemediationPlan execution loopback-only")
 	flag.IntVar(&maxConcurrentReconciles, "max-concurrent-reconciles", 1, "Worker goroutines per controller (GuardianPolicy, Incident, Investigation, RemediationPlan each get their own pool of this size); controller-runtime's own workqueue already dedups and rate-limits regardless of this value -- see internal/operator/options.go")
 	flag.StringVar(&clustersConfigPath, "clusters-config", "", "Optional JSON file listing every cluster this operator manages, each with its own credentials and remediation authority (see internal/operator.ClustersConfig); empty preserves this process's original single-cluster behavior, built entirely from the flags above")
 	flag.Parse()
+	welcome.ShowOnce(os.Stderr, welcome.StateDir(), " operator")
 
 	if otelEndpoint != "" {
 		shutdown, err := telemetry.Init(context.Background(), otelEndpoint, version)
@@ -75,13 +94,46 @@ func main() {
 		defer func() { _ = shutdown(context.Background()) }()
 	}
 
-	// ctrl.SetLogger(ctrl.Log) is a real bug: ctrl.Log IS the delegating
-	// logger SetLogger populates, so that call sets it to itself,
-	// infinitely recursing the first time anything logs (confirmed live:
-	// a real stack overflow on startup). textlogger is a real, independent
-	// logr.Logger implementation already available transitively (klog is
-	// already an indirect client-go dependency) -- no new go.sum entries.
-	ctrl.SetLogger(textlogger.NewLogger(textlogger.NewConfig()))
+	// The same logger as the k8g CLI (internal/logx), for controller-runtime
+	// and client-go (klog) alike. ctrl.SetLogger(ctrl.Log) must be avoided:
+	// ctrl.Log is the delegating logger SetLogger populates.
+	level, err := logx.ParseLevel(logLevel)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "Error:", err)
+		os.Exit(2)
+	}
+	format, err := logx.ParseFormat(logFormat)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "Error:", err)
+		os.Exit(2)
+	}
+	base := logx.New(os.Stderr, logx.Options{Level: level, Format: format, Color: logx.ColorFor(os.Stderr)}).Named("operator")
+	ctrl.SetLogger(logx.Logr(base))
+	klog.SetLogger(logx.Logr(base.Named("client-go")))
+	// clusters comes from --clusters-config or, when unset, a single implicit
+	// "default" entry built from the flags above.
+	var clusters operator.ClustersConfig
+	if clustersConfigPath != "" {
+		clusters, err = operator.LoadClustersConfig(clustersConfigPath)
+		if err != nil {
+			ctrl.Log.Error(err, "unable to load --clusters-config")
+			os.Exit(1)
+		}
+	} else {
+		cc := operator.ClusterConfig{Name: "default", Default: true, InCluster: inCluster, Kubeconfig: kubeconfig, Context: kubeContext, Namespace: namespace, CollectTimeout: collectTimeout}
+		if policyPath != "" {
+			cc.Remediation = &operator.ClusterRemediationConfig{PolicyPath: policyPath, KeyPath: keyPath, ExecutorKubeconfigPath: executorFile, VerifierKubeconfigPath: verifierFile, Context: remediationContext, MetricsEndpoint: metricsEndpoint, RemoteEndpoint: remediationRemoteEndpoint}
+		}
+		clusters = operator.ClustersConfig{Clusters: []operator.ClusterConfig{cc}}
+	}
+
+	base.Banner("K8G operator",
+		logx.F("leader election", enableLeaderElection),
+		logx.F("clusters", clusterList(clusters)),
+		logx.F("telemetry probes", probeList(lokiEndpoint, prometheusEndpoint, tempoEndpoint)),
+		logx.F("remediation", remediationList(clusters)),
+		logx.F("audit sink", auditSinkURL != ""),
+		logx.F("log", level.String()+", "+logFormat))
 
 	scheme := runtime.NewScheme()
 	if err := guardianv1alpha1.AddToScheme(scheme); err != nil {
@@ -107,26 +159,23 @@ func main() {
 		os.Exit(1)
 	}
 
-	// clusters is this operator's own authoritative cluster list -- either
-	// loaded from --clusters-config, or, when that flag is unset, a single
-	// implicit "default" entry built from the flags above, preserving this
-	// process's original single-cluster behavior exactly.
-	var clusters operator.ClustersConfig
-	if clustersConfigPath != "" {
-		clusters, err = operator.LoadClustersConfig(clustersConfigPath)
-		if err != nil {
-			ctrl.Log.Error(err, "unable to load --clusters-config")
+	collectors := make(map[string]func(ctx context.Context) (domain.Bundle, error), len(clusters.Clusters))
+	var auditSink remediation.AuditSink
+	if auditSinkURL != "" || auditSinkSecretFile != "" {
+		if auditSinkURL == "" || auditSinkSecretFile == "" {
+			ctrl.Log.Error(nil, "--remediation-audit-sink-url and --remediation-audit-sink-secret-file must be set together")
 			os.Exit(1)
 		}
-	} else {
-		cc := operator.ClusterConfig{Name: "default", Default: true, InCluster: inCluster, Kubeconfig: kubeconfig, Context: kubeContext, Namespace: namespace, CollectTimeout: collectTimeout}
-		if policyPath != "" {
-			cc.Remediation = &operator.ClusterRemediationConfig{PolicyPath: policyPath, KeyPath: keyPath, ExecutorKubeconfigPath: executorFile, VerifierKubeconfigPath: verifierFile, Context: remediationContext, MetricsEndpoint: metricsEndpoint}
+		secret, err := os.ReadFile(auditSinkSecretFile) // #nosec G304 -- operator-supplied secret path
+		if err != nil {
+			ctrl.Log.Error(err, "unable to read --remediation-audit-sink-secret-file")
+			os.Exit(1)
 		}
-		clusters = operator.ClustersConfig{Clusters: []operator.ClusterConfig{cc}}
+		if auditSink, err = remediation.NewAuditWebhook(auditSinkURL, bytes.TrimSpace(secret)); err != nil {
+			ctrl.Log.Error(err, "invalid remediation audit sink")
+			os.Exit(1)
+		}
 	}
-
-	collectors := make(map[string]func(ctx context.Context) (domain.Bundle, error), len(clusters.Clusters))
 	remediations := make(map[string]*operator.ClusterRemediation, len(clusters.Clusters))
 	for _, cc := range clusters.Clusters {
 		timeoutStr := cc.CollectTimeout
@@ -167,6 +216,7 @@ func main() {
 			ctrl.Log.Error(err, "unable to open remediation state for cluster "+cc.Name)
 			os.Exit(1)
 		}
+		state.SetAuditSink(auditSink)
 		defer state.Close()
 		var metrics remediation.SLOQuerier
 		if cc.Remediation.MetricsEndpoint != "" {
@@ -177,15 +227,16 @@ func main() {
 			}
 		}
 		remediations[cc.Name] = &operator.ClusterRemediation{
-			Collect:      collect,
-			Policy:       policy,
-			PolicyPath:   cc.Remediation.PolicyPath,
-			Key:          key,
-			State:        state,
-			ExecutorFile: cc.Remediation.ExecutorKubeconfigPath,
-			VerifierFile: cc.Remediation.VerifierKubeconfigPath,
-			KubeContext:  cc.Remediation.Context,
-			Metrics:      metrics,
+			Collect:        collect,
+			Policy:         policy,
+			PolicyPath:     cc.Remediation.PolicyPath,
+			Key:            key,
+			State:          state,
+			ExecutorFile:   cc.Remediation.ExecutorKubeconfigPath,
+			VerifierFile:   cc.Remediation.VerifierKubeconfigPath,
+			KubeContext:    cc.Remediation.Context,
+			RemoteEndpoint: cc.Remediation.RemoteEndpoint,
+			Metrics:        metrics,
 		}
 	}
 	defaultCluster := clusters.DefaultName()
@@ -194,7 +245,32 @@ func main() {
 		ctrl.Log.Error(err, "unable to create Incident controller")
 		os.Exit(1)
 	}
-	if err := (&operator.InvestigationReconciler{Client: mgr.GetClient(), Collectors: collectors, DefaultCluster: defaultCluster, MaxConcurrentReconciles: maxConcurrentReconciles}).SetupWithManager(mgr); err != nil {
+	var probeSet telemetryprobes.Set
+	if lokiEndpoint != "" {
+		if probeSet.Loki, err = loki.New(lokiEndpoint, 15*time.Second); err != nil {
+			ctrl.Log.Error(err, "invalid --loki-endpoint")
+			os.Exit(1)
+		}
+	}
+	if prometheusEndpoint != "" {
+		if probeSet.Prometheus, err = prometheus.New(prometheusEndpoint, 15*time.Second); err != nil {
+			ctrl.Log.Error(err, "invalid --prometheus-endpoint")
+			os.Exit(1)
+		}
+	}
+	if tempoEndpoint != "" {
+		if probeSet.Tempo, err = tempo.New(tempoEndpoint, 15*time.Second); err != nil {
+			ctrl.Log.Error(err, "invalid --tempo-endpoint")
+			os.Exit(1)
+		}
+	}
+	probeSet.LogLimit, probeSet.TraceLimit = probeLogLimit, probeTraceLimit
+	investigations := &operator.InvestigationReconciler{Client: mgr.GetClient(), Collectors: collectors, DefaultCluster: defaultCluster, MaxConcurrentReconciles: maxConcurrentReconciles}
+	if !probeSet.Empty() {
+		investigations.Probes = probeSet.For
+		ctrl.Log.Info("Investigations also query telemetry", "loki", lokiEndpoint != "", "prometheus", prometheusEndpoint != "", "tempo", tempoEndpoint != "")
+	}
+	if err := investigations.SetupWithManager(mgr); err != nil {
 		ctrl.Log.Error(err, "unable to create Investigation controller")
 		os.Exit(1)
 	}
@@ -221,4 +297,61 @@ func main() {
 		ctrl.Log.Error(err, "problem running manager")
 		os.Exit(1)
 	}
+}
+
+func envOr(name, fallback string) string {
+	if v := os.Getenv(name); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func orAll(namespace string) string {
+	if namespace == "" {
+		return "all (as RBAC allows)"
+	}
+	return namespace
+}
+
+// probeList names the configured telemetry backends, never their URLs.
+func probeList(loki, prometheus, tempo string) string {
+	var names []string
+	for _, p := range []struct{ name, url string }{{"loki", loki}, {"prometheus", prometheus}, {"tempo", tempo}} {
+		if p.url != "" {
+			names = append(names, p.name)
+		}
+	}
+	if len(names) == 0 {
+		return "off"
+	}
+	return strings.Join(names, ", ")
+}
+
+// clusterList describes each managed cluster as name (namespace scope), with
+// the default cluster marked.
+func clusterList(c operator.ClustersConfig) string {
+	def := c.DefaultName()
+	parts := make([]string, 0, len(c.Clusters))
+	for _, cc := range c.Clusters {
+		item := cc.Name + " (" + orAll(cc.Namespace) + ")"
+		if cc.Name == def && len(c.Clusters) > 1 {
+			item += " default"
+		}
+		parts = append(parts, item)
+	}
+	return strings.Join(parts, ", ")
+}
+
+// remediationList names the clusters with remediation configured.
+func remediationList(c operator.ClustersConfig) string {
+	var names []string
+	for _, cc := range c.Clusters {
+		if cc.Remediation != nil {
+			names = append(names, cc.Name)
+		}
+	}
+	if len(names) == 0 {
+		return "off"
+	}
+	return strings.Join(names, ", ")
 }

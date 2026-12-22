@@ -11,15 +11,10 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
-// ClusterRemediationConfig is one cluster's own remediation credentials and
-// context -- field for field the same things --remediation-policy/
-// --remediation-key/--executor-kubeconfig/--verifier-kubeconfig/
-// --remediation-context/--remediation-metrics-endpoint already named for
-// the single-cluster case, just scoped per cluster here so each cluster's
-// AutoApprove budget/cooldown ledger (internal/remediation.State, whose
-// on-disk path comes entirely from its own Policy.StateDirectory) stays
-// completely independent of every other cluster's -- genuine isolation,
-// not merely separate Go values sharing one ledger file.
+// ClusterRemediationConfig is one cluster's remediation settings, the
+// per-cluster form of the --remediation-* and --executor/--verifier-kubeconfig
+// flags. Each cluster has its own Policy, so its remediation.State
+// (cooldown/budget ledger, under Policy.StateDirectory) is independent.
 type ClusterRemediationConfig struct {
 	PolicyPath             string `json:"policyPath"`
 	KeyPath                string `json:"keyPath"`
@@ -27,21 +22,17 @@ type ClusterRemediationConfig struct {
 	VerifierKubeconfigPath string `json:"verifierKubeconfigPath"`
 	Context                string `json:"context"`
 	MetricsEndpoint        string `json:"metricsEndpoint,omitempty"`
+	// RemoteEndpoint is the only non-loopback API server host the
+	// executor/verifier credentials may target (remediation.ConnectRemote);
+	// empty keeps execution loopback-only.
+	RemoteEndpoint string `json:"remoteEndpoint,omitempty"`
 }
 
-// ClusterConfig is one target cluster this operator reads from (and,
-// optionally, remediates). Credentials are always a local file path this
-// process itself was started with (mirroring --kubeconfig's own existing
-// single-cluster contract) -- never a Secret name resolved live via the
-// Kubernetes API against whichever cluster hosts this operator's own CRDs.
-// That design choice is deliberate: resolving credentials from a
-// ResourceTarget.ClusterRef at reconcile time would mean any principal
-// able to create an Incident/Investigation/RemediationPlan in some
-// namespace could reach whatever Secret-backed cluster credentials this
-// operator's own ServiceAccount could read, in any namespace -- a far
-// bigger, dynamically-triggered privilege surface than this operator
-// grants itself anywhere else (every other credential it uses is a file
-// mounted at Deployment-start time, never fetched through the API).
+// ClusterConfig is one cluster the operator investigates and, optionally,
+// remediates. Credentials are local files given at startup, never Secrets
+// resolved at reconcile time: otherwise anyone able to create an engine CR in
+// some namespace could make the operator use any Secret its ServiceAccount can
+// read.
 type ClusterConfig struct {
 	Name           string `json:"name"`
 	Default        bool   `json:"default,omitempty"`
@@ -50,16 +41,12 @@ type ClusterConfig struct {
 	Context        string `json:"context,omitempty"`
 	Namespace      string `json:"namespace,omitempty"`
 	CollectTimeout string `json:"collectTimeout,omitempty"`
-	// Remediation is optional -- a cluster this operator should only
-	// investigate, never remediate, simply omits it.
+	// Remediation is nil for an investigate-only cluster.
 	Remediation *ClusterRemediationConfig `json:"remediation,omitempty"`
 }
 
-// ClustersConfig is the --clusters-config file's own top-level shape: a
-// named list of ClusterConfig, each independently credentialed and
-// independently remediation-scoped. Exactly one entry must be the
-// default (see DefaultName) -- the cluster every Incident/Investigation/
-// RemediationPlan whose own Spec.Target.ClusterRef is empty resolves to.
+// ClustersConfig is the --clusters-config file. At most one entry may set
+// default: true; see DefaultName for how an empty ClusterRef resolves.
 type ClustersConfig struct {
 	Clusters []ClusterConfig `json:"clusters"`
 }
@@ -100,9 +87,8 @@ func (c ClustersConfig) DefaultName() string {
 	return c.Clusters[0].Name
 }
 
-// LoadClustersConfig mirrors internal/config.Load's own strict-decoding
-// discipline (size-capped, no duplicate keys, no unknown fields) for this
-// separate, operator-only config shape.
+// LoadClustersConfig strictly decodes and validates a --clusters-config file:
+// at most 1 MiB, no duplicate keys, no unknown fields, no trailing data.
 func LoadClustersConfig(path string) (ClustersConfig, error) {
 	var c ClustersConfig
 	f, err := os.Open(path)

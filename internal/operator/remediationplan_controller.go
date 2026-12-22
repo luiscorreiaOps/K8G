@@ -17,34 +17,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// RemediationPlanReconciler is the one place in this engine that actually
-// changes a live cluster resource. Its Reconcile mirrors
-// internal/cli/remediate.go's own autoRun flow exactly (draft -> validate
-// -> scope -> connect -> AutoApprove -> Execute), reusing that same
-// package's Policy/State for authorization and the SAME verification the
-// CLI already relies on -- this reconciler invents no new approval logic
-// of its own.
-//
-// Restart-safety / duplicate-execution-avoidance has TWO independent
-// layers, deliberately: (1) this reconciler's own terminal-Phase gate
-// below (an efficiency/observability safeguard -- never re-attempt a plan
-// whose Generation already reached a terminal Phase); (2) the real,
-// durable, crash-safe guarantee is internal/remediation.State itself --
-// AutoApprove's cooldown/budget ledger and Execute's nonce-keyed
-// O_CREATE|O_EXCL Consume (see internal/remediation/state.go) make a
-// genuine double-execution of the identical approval impossible even
-// across a process crash, independently of whatever this reconciler does.
-// Layer (1) is what actually matters for THIS reconciler's own behavior:
-// without it, a terminally Rejected plan (denied by cooldown/budget/SLO)
-// would be redrafted and re-submitted to AutoApprove on every single
-// resync forever.
-// ClusterRemediation bundles one cluster's own Collect closure with the
-// exact same remediation.Policy/SigningKey/State authority a CLI
-// invocation of 'k8g remediate auto-run' would load for that cluster --
-// this reconciler is simply a second, long-running caller of that same
-// authority, once per configured cluster. PolicyPath is kept so a fresh
-// Policy can be re-read from disk on every reconcile (see reload below),
-// exactly mirroring Execute's own mid-run policy-revocation check.
+// ClusterRemediation is one cluster's Collect closure plus the
+// remediation Policy/SigningKey/State that 'k8g remediate auto-run' would
+// load for it. PolicyPath lets Execute re-read the Policy mid-run to detect
+// revocation (see reload).
 type ClusterRemediation struct {
 	Collect      func(ctx context.Context) (domain.Bundle, error)
 	Policy       remediation.Policy
@@ -54,7 +30,9 @@ type ClusterRemediation struct {
 	ExecutorFile string
 	VerifierFile string
 	KubeContext  string
-	Metrics      remediation.SLOQuerier
+	// RemoteEndpoint: see ClusterRemediationConfig.RemoteEndpoint.
+	RemoteEndpoint string
+	Metrics        remediation.SLOQuerier
 }
 
 func (c *ClusterRemediation) reload() (remediation.Policy, error) {
@@ -63,20 +41,24 @@ func (c *ClusterRemediation) reload() (remediation.Policy, error) {
 	return p, err
 }
 
+// RemediationPlanReconciler is the only reconciler that changes live cluster
+// resources. It follows the CLI auto-run flow (draft, validate, scope,
+// connect, AutoApprove, Execute) and adds no approval logic of its own.
+//
+// Duplicate execution is prevented at two layers. The terminal-Phase gate in
+// Reconcile stops a Rejected plan from being resubmitted to AutoApprove on
+// every resync. remediation.State is the durable guarantee: its
+// cooldown/budget ledger and nonce-keyed O_CREATE|O_EXCL Consume make
+// re-executing the same approval impossible even across a crash.
 type RemediationPlanReconciler struct {
 	Client client.Client
-	// Clusters holds one ClusterRemediation per cluster this operator is
-	// allowed to actually remediate, keyed by ClusterConfig.Name. A
-	// cluster configured for investigation only (no "remediation" block
-	// in --clusters-config) simply has no entry here -- a RemediationPlan
-	// targeting it fails clearly (see execute below) rather than silently
-	// falling back to some other cluster's credentials/budget.
+	// Clusters holds one entry per cluster allowed to remediate, keyed by
+	// ClusterConfig.Name. A plan for an investigate-only cluster fails
+	// instead of falling back to another cluster's credentials or budget.
 	Clusters map[string]*ClusterRemediation
-	// DefaultCluster is the cluster a RemediationPlan whose own
-	// Spec.Target.ClusterRef is empty resolves to.
+	// DefaultCluster is used when Spec.Target.ClusterRef is empty.
 	DefaultCluster string
-	// MaxConcurrentReconciles -- see GuardianPolicyReconciler's own field
-	// doc comment and controllerOptions in options.go.
+	// MaxConcurrentReconciles: see controllerOptions.
 	MaxConcurrentReconciles int
 }
 
@@ -146,12 +128,9 @@ func (r *RemediationPlanReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	return ctrl.Result{}, nil
 }
 
-// execute runs the full draft -> validate -> scope -> connect -> approve
-// -> run sequence and returns the terminal Phase to record. executed is
-// true only once internal/remediation.Execute was actually invoked
-// (regardless of whether it ultimately succeeded) -- a plan rejected
-// before that point (unsupported operation, invalid plan, scope/connect
-// failure, AutoApprove denial) never reached live execution at all.
+// execute runs draft -> validate -> scope -> connect -> approve -> run and
+// returns the terminal Phase to record. executed is true once
+// remediation.Execute was called, whether or not it succeeded.
 func (r *RemediationPlanReconciler) execute(ctx context.Context, spec engine.RemediationPlanSpec) (phase, digest, message string, executed bool) {
 	cluster, err := r.clusterFor(spec.Target.ClusterRef)
 	if err != nil {
@@ -161,11 +140,8 @@ func (r *RemediationPlanReconciler) execute(ctx context.Context, spec engine.Rem
 	if err != nil {
 		return engine.RemediationPhaseFailed, "", "collect failed: " + err.Error(), false
 	}
-	// now is deliberately taken AFTER Collect, never before: every
-	// actionplan.Build* function (see draft) rejects a Bundle whose own
-	// CollectedAt is after the "now" it validates against (see
-	// actionplan.validateSource) -- Collect's real collection timestamp
-	// must never be allowed to land after this reconciler's own "now".
+	// now must be taken after Collect: actionplan.Build* rejects a Bundle
+	// whose CollectedAt is later than now.
 	now := time.Now().UTC()
 	plan, err := r.draft(b, spec, now)
 	if err != nil {
@@ -180,7 +156,7 @@ func (r *RemediationPlanReconciler) execute(ctx context.Context, spec engine.Rem
 	if err != nil {
 		return engine.RemediationPhaseFailed, digest, "cannot scope plan: " + err.Error(), false
 	}
-	execClients, err := remediation.Connect(cluster.ExecutorFile, cluster.VerifierFile, cluster.KubeContext, execScope)
+	execClients, err := remediation.ConnectRemote(cluster.ExecutorFile, cluster.VerifierFile, cluster.KubeContext, cluster.RemoteEndpoint, execScope)
 	if err != nil {
 		return engine.RemediationPhaseFailed, digest, "cannot connect: " + err.Error(), false
 	}

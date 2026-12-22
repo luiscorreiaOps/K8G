@@ -90,3 +90,17 @@ func TestClustersConfigDefaultNameFallsBackToFirstEntry(t *testing.T) {
 		t.Fatalf("expected %q, got %q", "only", cfg.DefaultName())
 	}
 }
+
+func TestLoadClustersConfigKeepsRemediationRemoteEndpoint(t *testing.T) {
+	path := writeClustersConfig(t, ClustersConfig{Clusters: []ClusterConfig{{
+		Name: "dev", Default: true, InCluster: true,
+		Remediation: &ClusterRemediationConfig{PolicyPath: "/p", KeyPath: "/k", ExecutorKubeconfigPath: "/e", VerifierKubeconfigPath: "/v", Context: "dev-lab", RemoteEndpoint: "abc.gr7.us-east-1.eks.amazonaws.com"},
+	}}})
+	cfg, err := LoadClustersConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Clusters[0].Remediation.RemoteEndpoint; got != "abc.gr7.us-east-1.eks.amazonaws.com" {
+		t.Fatalf("remoteEndpoint = %q", got)
+	}
+}

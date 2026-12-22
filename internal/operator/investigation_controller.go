@@ -12,16 +12,15 @@ import (
 	engine "github.com/luiscorreiaOps/K8G/internal/operator/v1alpha1"
 	"github.com/luiscorreiaOps/K8G/internal/planner"
 
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// defaultInvestigationMaxSteps mirrors planner's own maxBoundedSteps --
-// chosen here as this reconciler's default rather than importing an
-// unexported constant, since InvestigationSpec.MaxSteps of zero must mean
-// "use the project's own established default", not "run zero steps".
+// defaultInvestigationMaxSteps matches planner's unexported maxBoundedSteps;
+// it applies when InvestigationSpec.MaxSteps is zero.
 const defaultInvestigationMaxSteps = 2
 
 var (
@@ -29,30 +28,26 @@ var (
 	errTargetNotObserved = errors.New("target was not observed; check kind/name and coverage")
 )
 
-// InvestigationReconciler runs a real, bounded, deterministic (no LLM
-// Advisor -- see planner.RunBounded's own nil-Advisor support)
-// investigation against the live cluster: Collect -> analyzers.Analyze ->
-// resolve Spec.Target against the resulting Topology -> graph.Related to
-// scope Findings -> planner.RunBounded. Terminal once ObservedGeneration
-// matches Generation (the same idiom every reconciler in this package
-// uses), so a restart or resync never re-runs an already-completed
-// investigation.
+// InvestigationReconciler runs a bounded investigation without an LLM
+// advisor: Collect -> analyzers.Analyze -> resolve Spec.Target in the
+// topology -> scope Findings with graph.Related -> planner.RunBounded, or
+// planner.RunAdaptiveWithProbes when telemetry probes are configured. A
+// terminal Phase for the current Generation is never re-run.
 type InvestigationReconciler struct {
 	Client client.Client
-	// Collectors holds one fresh-snapshot closure per configured cluster,
-	// keyed by ClusterConfig.Name (see cmd/k8g-operator's own wiring,
-	// which calls internal/collect/kubernetes.Collect the same way
-	// internal/cli/root.go does for the "investigate" command, once per
-	// cluster named in --clusters-config). A deployment that never
-	// configured multiple clusters still has exactly one entry here,
-	// keyed by DefaultCluster.
+	// Collectors holds one snapshot function per cluster, keyed by
+	// ClusterConfig.Name. A single-cluster deployment has one entry, keyed by
+	// DefaultCluster.
 	Collectors map[string]func(ctx context.Context) (domain.Bundle, error)
-	// DefaultCluster is the cluster an Investigation whose own
-	// Spec.Target.ClusterRef is empty resolves to.
+	// DefaultCluster is used when Spec.Target.ClusterRef is empty.
 	DefaultCluster string
-	// MaxConcurrentReconciles -- see GuardianPolicyReconciler's own field
-	// doc comment and controllerOptions in options.go.
+	// MaxConcurrentReconciles: see controllerOptions.
 	MaxConcurrentReconciles int
+	// Probes, when set, returns the telemetry probes (internal/telemetryprobes)
+	// to query for a target, as 'k8g investigate --adaptive' does. The
+	// endpoints belong to one cluster, so they are queried only for targets in
+	// DefaultCluster; other clusters use cluster evidence only.
+	Probes func(ctx context.Context, target domain.ResourceRef) []planner.NamedProbe
 }
 
 func (r *InvestigationReconciler) collectFor(clusterRef string) (func(ctx context.Context) (domain.Bundle, error), error) {
@@ -95,7 +90,7 @@ func (r *InvestigationReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	now := metav1.Now()
 	next.CompletedAt = &now
 
-	if next == inv.Status {
+	if equality.Semantic.DeepEqual(next, inv.Status) {
 		return ctrl.Result{}, nil
 	}
 	inv.Status = next
@@ -119,12 +114,14 @@ func (r *InvestigationReconciler) investigate(ctx context.Context, spec engine.I
 
 	kind := strings.ToLower(spec.Target.Kind)
 	target := ""
+	var targetRef domain.ResourceRef
 	for _, node := range rep.Topology.Nodes {
 		if strings.ToLower(node.Resource.Kind) == kind && node.Resource.Name == spec.Target.Name && node.Observed {
 			if target != "" {
 				return zero, errTargetAmbiguous
 			}
 			target = node.ID
+			targetRef = node.Resource
 		}
 	}
 	if target == "" {
@@ -144,7 +141,16 @@ func (r *InvestigationReconciler) investigate(ctx context.Context, spec engine.I
 	if maxSteps <= 0 {
 		maxSteps = defaultInvestigationMaxSteps
 	}
-	result, err := planner.RunBounded(ctx, b, rep, nil, maxSteps)
+	var probes []planner.NamedProbe
+	if r.Probes != nil && (spec.Target.ClusterRef == "" || spec.Target.ClusterRef == r.DefaultCluster) {
+		probes = r.Probes(ctx, targetRef)
+	}
+	var result planner.Result
+	if len(probes) > 0 {
+		result, err = planner.RunAdaptiveWithProbes(ctx, b, rep, nil, maxSteps, probes, nil)
+	} else {
+		result, err = planner.RunBounded(ctx, b, rep, nil, maxSteps)
+	}
 	if err != nil {
 		return zero, err
 	}
@@ -154,6 +160,9 @@ func (r *InvestigationReconciler) investigate(ctx context.Context, spec engine.I
 		RunbookID:       result.RunbookID,
 		HypothesesCount: len(result.Hypotheses),
 		StepsRun:        len(result.Steps),
+	}
+	for _, p := range result.ExternalProbes {
+		summary.ExternalProbes = append(summary.ExternalProbes, engine.ProbeSummary{Probe: p.Probe, Results: len(p.Lines), Error: p.Err})
 	}
 	for _, h := range result.Hypotheses {
 		if h.Confidence > summary.TopHypothesisConfidence || summary.TopHypothesis == "" {

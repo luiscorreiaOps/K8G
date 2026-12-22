@@ -46,7 +46,7 @@ func TestIncidentReconcileCreatesOwnedInvestigation(t *testing.T) {
 	}
 
 	// A second Reconcile on the same Generation must not create a second
-	// child -- it only rolls the (still non-terminal) child's status up.
+	// child.
 	if _, err := r.Reconcile(context.Background(), req); err != nil {
 		t.Fatal(err)
 	}
@@ -66,8 +66,9 @@ func TestIncidentReconcileRollsUpCompletedChild(t *testing.T) {
 		Status:     engine.IncidentStatus{ObservedGeneration: 1, Phase: engine.IncidentPhaseInvestigating, InvestigationRef: "inc-investigation"},
 	}
 	child := &engine.Investigation{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "demo", Name: "inc-investigation"},
-		Status:     engine.InvestigationStatus{Phase: engine.InvestigationPhaseCompleted, Summary: engine.InvestigationSummary{TopHypothesis: "OOMKilled"}},
+		ObjectMeta: metav1.ObjectMeta{Namespace: "demo", Name: "inc-investigation", Generation: 1},
+		Spec:       engine.InvestigationSpec{Target: incident.Spec.Target},
+		Status:     engine.InvestigationStatus{ObservedGeneration: 1, Phase: engine.InvestigationPhaseCompleted, Summary: engine.InvestigationSummary{TopHypothesis: "OOMKilled"}},
 	}
 	cl := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(incident, child).
 		WithStatusSubresource(&engine.Incident{}, &engine.Investigation{}).Build()
@@ -85,8 +86,7 @@ func TestIncidentReconcileRollsUpCompletedChild(t *testing.T) {
 		t.Fatalf("expected the completed child's result rolled up, got %+v", got.Status)
 	}
 
-	// Terminal for this Generation now -- a further reconcile must not
-	// write Status again (ResourceVersion unchanged).
+	// Terminal for this Generation: no further Status write.
 	if _, err := r.Reconcile(context.Background(), req); err != nil {
 		t.Fatal(err)
 	}
@@ -105,5 +105,70 @@ func TestIncidentReconcileMissingObjectIsNotAnError(t *testing.T) {
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "demo", Name: "missing"}}
 	if _, err := r.Reconcile(context.Background(), req); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestIncidentReconcileReinvestigatesWhenTheTargetChanges(t *testing.T) {
+	ctx := context.Background()
+	web := engine.ResourceTarget{Namespace: "demo", Kind: "Deployment", Name: "web"}
+	incident := &engine.Incident{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "demo", Name: "inc", Generation: 2},
+		Spec:       engine.IncidentSpec{Target: web},
+		Status:     engine.IncidentStatus{ObservedGeneration: 1, Phase: engine.IncidentPhaseInvestigated, Message: "OOMKilled", InvestigationRef: "inc-investigation"},
+	}
+	child := &engine.Investigation{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "demo", Name: "inc-investigation", Generation: 1},
+		Spec:       engine.InvestigationSpec{Target: engine.ResourceTarget{Namespace: "demo", Kind: "Deployment", Name: "api"}},
+		Status:     engine.InvestigationStatus{ObservedGeneration: 1, Phase: engine.InvestigationPhaseCompleted, Summary: engine.InvestigationSummary{TopHypothesis: "OOMKilled"}},
+	}
+	cl := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(incident, child).
+		WithStatusSubresource(&engine.Incident{}, &engine.Investigation{}).Build()
+	r := &IncidentReconciler{Client: cl}
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "demo", Name: "inc"}}
+	childKey := types.NamespacedName{Namespace: "demo", Name: "inc-investigation"}
+
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	var got engine.Incident
+	var gotChild engine.Investigation
+	if err := cl.Get(ctx, req.NamespacedName, &got); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.Get(ctx, childKey, &gotChild); err != nil {
+		t.Fatal(err)
+	}
+	if gotChild.Spec.Target != web {
+		t.Fatalf("the child must be retargeted, got %+v", gotChild.Spec.Target)
+	}
+	if got.Status.Phase != engine.IncidentPhaseInvestigating || got.Status.Message != "" || got.Status.ObservedGeneration != 2 {
+		t.Fatalf("the old target's result must not be reused, got %+v", got.Status)
+	}
+
+	// The API server bumps the child's Generation on a spec change; until the
+	// Investigation reconciler observes it, the old result stays ignored.
+	gotChild.Generation = 2
+	if err := cl.Update(ctx, &gotChild); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.Get(ctx, childKey, &gotChild); err != nil || gotChild.Generation != 2 {
+		t.Fatalf("test setup: child generation %d, err %v", gotChild.Generation, err)
+	}
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.Get(ctx, req.NamespacedName, &got); err != nil || got.Status.Phase != engine.IncidentPhaseInvestigating {
+		t.Fatalf("a result for an older child spec must be ignored, got %+v (%v)", got.Status, err)
+	}
+
+	gotChild.Status = engine.InvestigationStatus{ObservedGeneration: 2, Phase: engine.InvestigationPhaseCompleted, Summary: engine.InvestigationSummary{TopHypothesis: "CrashLoopBackOff"}}
+	if err := cl.Status().Update(ctx, &gotChild); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.Get(ctx, req.NamespacedName, &got); err != nil || got.Status.Phase != engine.IncidentPhaseInvestigated || got.Status.Message != "CrashLoopBackOff" {
+		t.Fatalf("the new target's result must roll up, got %+v (%v)", got.Status, err)
 	}
 }
