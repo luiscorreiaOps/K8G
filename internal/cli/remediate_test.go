@@ -3,11 +3,16 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/luiscorreiaOps/K8G/internal/actionplan"
+	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/remediation"
 )
 
@@ -127,5 +132,64 @@ func TestAuditSinkFlagsMustBeSetTogether(t *testing.T) {
 	}
 	if sink, err := auditSink("https://audit.example.com/in", secret); err != nil || sink == nil {
 		t.Fatalf("a valid pair must build a sink: %v", err)
+	}
+}
+
+func TestRemediateKeygenApproveAndCosign(t *testing.T) {
+	dir := t.TempDir()
+	run := func(args ...string) (int, string, string) {
+		var out, errOut bytes.Buffer
+		code := Execute(context.Background(), append([]string{"lab-remediate"}, args...), &out, &errOut)
+		return code, out.String(), errOut.String()
+	}
+	coKeyPath := filepath.Join(dir, "co-approver.json")
+	code, stdout, stderr := run("keygen", "--out", coKeyPath)
+	if code != 0 {
+		t.Fatal(code, stderr)
+	}
+	var generated map[string]string
+	if err := json.Unmarshal([]byte(stdout), &generated); err != nil || generated["publicKey"] == "" || generated["keyID"] != remediation.ApproverKeyID(generated["publicKey"]) {
+		t.Fatalf("unexpected keygen output %q: %v", stdout, err)
+	}
+	if strings.Contains(stdout, "seed") {
+		t.Fatal("keygen must not print the private key")
+	}
+	authority := filepath.Join(dir, "authority")
+	target := remediation.Target{Kind: "Deployment", Name: "demo", TemplateDigest: strings.Repeat("a", 64), Operations: []string{"restart"}}
+	policy, err := remediation.InitializeWithKeys(authority, strings.Repeat("a", 64), "k8g-action-lab", "k8g-lab-control-plane", []remediation.Target{target}, 0, 0, 0, false, remediation.AuthorityKeys{CoApproverPublicKeys: []string{generated["publicKey"]}, RequiredApprovals: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	ref := domain.ResourceRef{Cluster: policy.Cluster, APIVersion: "apps/v1", Kind: "Deployment", Namespace: policy.Namespace, Name: "demo", UID: "uid", ResourceVersion: "1"}
+	bundle := domain.Bundle{SchemaVersion: domain.Version, Cluster: policy.Cluster, Namespace: policy.Namespace, CollectedAt: now.Add(-time.Second), Evidence: []domain.Evidence{evidence.New(domain.Observation{Ref: ref, Desired: 1}, now.Add(-time.Second))}, Coverage: []domain.Coverage{{Resource: "deployments", Namespace: policy.Namespace, Status: "complete"}}}
+	plan, err := actionplan.BuildRestart(bundle, "Deployment", "demo", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	planPath := filepath.Join(dir, "plan.json")
+	if err = actionplan.Save(planPath, plan, now); err != nil {
+		t.Fatal(err)
+	}
+	policyPath := filepath.Join(authority, "policy.json")
+	first, cosigned := filepath.Join(dir, "approval-1.json"), filepath.Join(dir, "approval-2.json")
+	if code, _, stderr = run("approve", "--plan", planPath, "--policy", policyPath, "--key", filepath.Join(authority, "approver-key.json"), "--signer-config", filepath.Join(dir, "signer.json"), "--confirm-plan", plan.ID, "--out", first); code != 2 {
+		t.Fatalf("--key with --signer-config must be a usage error, got %d %s", code, stderr)
+	}
+	if code, _, stderr = run("approve", "--plan", planPath, "--policy", policyPath, "--key", filepath.Join(authority, "approver-key.json"), "--confirm-plan", plan.ID, "--out", first); code != 0 {
+		t.Fatal(code, stderr)
+	}
+	if code, _, stderr = run("cosign", "--plan", planPath, "--policy", policyPath, "--approval", first, "--key", coKeyPath, "--confirm-plan", plan.ID, "--out", cosigned); code != 0 {
+		t.Fatal(code, stderr)
+	}
+	var approval remediation.Approval
+	if err = remediation.ReadPrivate(cosigned, &approval); err != nil {
+		t.Fatal(err)
+	}
+	if err = remediation.VerifyApproval(plan, policy, approval, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, _ = run("cosign", "--plan", planPath, "--policy", policyPath, "--approval", cosigned, "--key", coKeyPath, "--confirm-plan", plan.ID, "--out", filepath.Join(dir, "approval-3.json")); code != 3 {
+		t.Fatalf("a second signature by the same approver must be refused, got %d", code)
 	}
 }

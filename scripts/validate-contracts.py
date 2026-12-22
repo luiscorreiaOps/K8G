@@ -83,29 +83,33 @@ print('PASS: plan schema, reviewed fixture, available actual drafts and authoriz
 policy_schema=json.loads((root/'schemas/lab-policy.v1alpha1.json').read_text())
 Draft202012Validator.check_schema(policy_schema)
 policy_validator=Draft202012Validator(policy_schema)
-policy_docs=[json.loads((root/'testdata/lab-policy.json').read_text())]+[json.loads(p.read_text()) for p in (root/'.cache/lab').glob('*/policy.json')]
+policy_docs=[json.loads((root/'testdata/lab-policy.json').read_text()),json.loads((root/'testdata/lab-policy-quorum.json').read_text())]+[json.loads(p.read_text()) for p in (root/'.cache/lab').glob('*/policy.json')]
 for doc in policy_docs:
     policy_validator.validate(doc)
 tampered=dict(policy_docs[0]);tampered['enabled']='yes'
 assert not policy_validator.is_valid(tampered), 'policy schema must reject a non-boolean enabled flag'
-print(f'PASS: lab-policy schema, reviewed fixture and {len(policy_docs)-1} real authority file(s)')
+tampered=dict(policy_docs[1]);tampered['requiredApprovals']=0
+assert not policy_validator.is_valid(tampered), 'policy schema must reject requiredApprovals below 1'
+print(f'PASS: lab-policy schema, reviewed fixtures and {len(policy_docs)-2} real authority file(s)')
 
 approval_schema=json.loads((root/'schemas/lab-approval.v1alpha1.json').read_text())
 Draft202012Validator.check_schema(approval_schema)
 approval_validator=Draft202012Validator(approval_schema)
-approval_docs=[json.loads((root/'testdata/lab-approval.json').read_text())]+[json.loads(p.read_text()) for p in (root/'.cache/lab').glob('approval*.json')]
+approval_docs=[json.loads((root/'testdata/lab-approval.json').read_text()),json.loads((root/'testdata/lab-approval-quorum.json').read_text())]+[json.loads(p.read_text()) for p in (root/'.cache/lab').glob('approval*.json')]
 for doc in approval_docs:
     approval_validator.validate(doc)
 tampered=dict(approval_docs[0]);tampered['nonce']='not-hex'
 assert not approval_validator.is_valid(tampered), 'approval schema must reject a non-hex nonce'
-print(f'PASS: lab-approval schema, reviewed fixture and {len(approval_docs)-1} real approval file(s)')
+tampered=json.loads(json.dumps(approval_docs[1]));tampered['coSignatures'][0]['signature']='not-a-signature'
+assert not approval_validator.is_valid(tampered), 'approval schema must reject a malformed co-signature'
+print(f'PASS: lab-approval schema, reviewed fixtures and {len(approval_docs)-2} real approval file(s)')
 
 execution_schema=json.loads((root/'schemas/lab-execution.v1alpha1.json').read_text())
 Draft202012Validator.check_schema(execution_schema)
 execution_validator=Draft202012Validator(execution_schema)
-execution_docs=[json.loads((root/'testdata/lab-execution.json').read_text())]+[json.loads(p.read_text()) for p in (root/'.cache/lab').glob('*/state/audit-*-result.json')]
+execution_docs=[json.loads((root/'testdata/lab-execution.json').read_text()),json.loads((root/'testdata/lab-execution-quorum.json').read_text())]+[json.loads(p.read_text()) for p in (root/'.cache/lab').glob('*/state/audit-*-result.json')]
 for doc in execution_docs:
     execution_validator.validate(doc)
 tampered=dict(execution_docs[0]);tampered['status']='made-up-status'
 assert not execution_validator.is_valid(tampered), 'execution schema must reject an unknown status'
-print(f'PASS: lab-execution schema, reviewed fixture and {len(execution_docs)-1} real audit file(s)')
+print(f'PASS: lab-execution schema, reviewed fixtures and {len(execution_docs)-2} real audit file(s)')

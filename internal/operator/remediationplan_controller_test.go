@@ -262,3 +262,31 @@ func TestRemediationPlanReconcileMissingObjectIsNotAnError(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRemediationPlanDraftNewOperations(t *testing.T) {
+	policy, _, _ := remediationAuthority(t)
+	r := &RemediationPlanReconciler{}
+	b := remediationPlanBundle(policy)
+	now := b.CollectedAt.Add(time.Second)
+	b.Evidence[0] = evidence.New(domain.Observation{Ref: b.Evidence[0].Observation.Ref, Desired: 1, Available: 1, Containers: []domain.Container{{Name: "app", MemoryRequest: "64Mi"}}}, b.CollectedAt)
+	spec := newRemediationPlan(policy, "bump-memory-request").Spec
+	spec.ContainerName = "app"
+	p, err := r.draft(b, spec, now)
+	if err != nil || p.Operation != "bump-memory-request" || p.AfterMemoryRequest != "96Mi" {
+		t.Fatal(p, err)
+	}
+	hpaRef := domain.ResourceRef{Cluster: policy.Cluster, APIVersion: "autoscaling/v2", Kind: "HorizontalPodAutoscaler", Namespace: policy.Namespace, Name: "api-hpa", UID: "hpa-uid", ResourceVersion: "1"}
+	target := domain.ResourceRef{Cluster: policy.Cluster, APIVersion: "apps/v1", Kind: "Deployment", Namespace: policy.Namespace, Name: remediationPlanTestDeployment}
+	b.Evidence = append(b.Evidence, evidence.New(domain.Observation{Ref: hpaRef, HPATargetRef: &target, HPABoundsObserved: true, HPAMinReplicas: 1, HPAMaxReplicas: 3, HPAObservedReplicas: true, HPACurrentReplicas: 3, HPADesiredReplicas: 3,
+		Conditions: []domain.Condition{{Type: "ScalingLimited", Status: "True", Reason: "TooManyReplicas"}}}, b.CollectedAt))
+	b.Coverage = append(b.Coverage, domain.Coverage{Resource: "horizontalpodautoscalers", Namespace: policy.Namespace, Status: "complete"})
+	spec = engine.RemediationPlanSpec{Target: engine.ResourceTarget{Namespace: policy.Namespace, Kind: "HorizontalPodAutoscaler", Name: "api-hpa"}, Operation: "raise-hpa-max"}
+	p, err = r.draft(b, spec, now)
+	if err != nil || p.Operation != "raise-hpa-max" || p.AfterMaxReplicas != 4 {
+		t.Fatal(p, err)
+	}
+	spec.Target.Kind = "Deployment"
+	if _, err := r.draft(b, spec, now); err == nil {
+		t.Fatal("raise-hpa-max drafted for a non-HPA target")
+	}
+}

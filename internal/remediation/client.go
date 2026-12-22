@@ -53,6 +53,11 @@ type TargetScope struct {
 	// a verifier connection may use for one Pods List. Empty matches no
 	// request.
 	PodSelector string
+	// ScaleTargetKind/ScaleTargetName name the Deployment or StatefulSet a
+	// HorizontalPodAutoscaler target scales; a verifier connection may GET
+	// it. ScopeForPlan sets them only for raise-hpa-max.
+	ScaleTargetKind string
+	ScaleTargetName string
 }
 
 // PodListLimit is the page size of the Pods List that PodSelector enables:
@@ -64,14 +69,27 @@ const PodListLimit int64 = 50
 const DependencyListLimit int64 = 50
 
 func (s TargetScope) resourcePath() string {
-	if s.Kind == "" || s.Name == "" {
+	return objectPath(s.Namespace, s.Kind, s.Name)
+}
+
+// scaleTargetPath is "" unless the scale target is a Deployment or
+// StatefulSet.
+func (s TargetScope) scaleTargetPath() string {
+	if !scalableKinds[s.ScaleTargetKind] {
 		return ""
 	}
-	resource := resourceNames[s.Kind]
-	if resource == "" {
+	return objectPath(s.Namespace, s.ScaleTargetKind, s.ScaleTargetName)
+}
+
+func objectPath(namespace, kind, name string) string {
+	if kind == "" || name == "" {
 		return ""
 	}
-	return "/apis/apps/v1/namespaces/" + s.Namespace + "/" + resource + "/" + s.Name
+	p, ok := resourcePaths[kind]
+	if !ok {
+		return ""
+	}
+	return p[0] + "/namespaces/" + namespace + "/" + p[1] + "/" + name
 }
 
 type Clients struct {
@@ -149,9 +167,9 @@ func (g *guard) RoundTrip(r *http.Request) (*http.Response, error) {
 	if !g.executor && r.Method == http.MethodGet {
 		ns := g.scope.Namespace
 		switch r.URL.Path {
-		case resourcePath, "/api/v1/namespaces/" + ns, "/api/v1/nodes/" + g.scope.Node:
-			// For a scope without Kind/Name, resourcePath is "" and matches
-			// no real request path.
+		case resourcePath, g.scope.scaleTargetPath(), "/api/v1/namespaces/" + ns, "/api/v1/nodes/" + g.scope.Node:
+			// For a scope without Kind/Name or a scale target, the path is
+			// "" and matches no real request path.
 			allowed = len(q) == 0
 		case "/apis/policy/v1/namespaces/" + ns + "/poddisruptionbudgets", "/apis/autoscaling/v2/namespaces/" + ns + "/horizontalpodautoscalers", "/api/v1/namespaces/" + ns + "/resourcequotas", "/api/v1/namespaces/" + ns + "/limitranges":
 			allowed = len(q) == 1 && len(q["limit"]) == 1 && q.Get("limit") == "1"
@@ -296,7 +314,15 @@ func ScopeForPlan(plan actionplan.Plan, node string) (TargetScope, error) {
 	if err != nil {
 		return TargetScope{}, err
 	}
-	return TargetScope{Namespace: plan.Target.Namespace, Kind: plan.Target.Kind, Name: plan.Target.Name, Patch: patch, Node: node}, nil
+	scope := TargetScope{Namespace: plan.Target.Namespace, Kind: plan.Target.Kind, Name: plan.Target.Name, Patch: patch, Node: node}
+	if plan.Operation == "raise-hpa-max" {
+		ref := plan.Baseline.Observation.HPATargetRef
+		if ref == nil || !scalableKinds[ref.Kind] || ref.Namespace != plan.Target.Namespace {
+			return TargetScope{}, errors.New("raise-hpa-max plan has no Deployment or StatefulSet scale target")
+		}
+		scope.ScaleTargetKind, scope.ScaleTargetName = ref.Kind, ref.Name
+	}
+	return scope, nil
 }
 func (c Clients) VerifyIdentities(ctx context.Context, namespace string) error {
 	for _, item := range []struct {

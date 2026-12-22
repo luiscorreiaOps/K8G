@@ -34,17 +34,21 @@ not provided.
 ## Remediation and local API
 
 Remediation supports a fixed allowlist of signed, policy-bound operations
-against explicitly configured targets.
+against explicitly configured targets (see
+[remediation operations](../remediation-operations.md)).
 
 | Threat | Control | Limit |
 |---|---|---|
-| Forged or replayed approval | Ed25519 signature over operation, target, UID, resourceVersion, policy and validity; single-use durable nonce; approver key separate from executor and verifier | Local key custody; no HSM or quorum |
+| Forged or replayed approval | Ed25519 signature over operation, target, UID, resourceVersion, policy and validity; single-use durable nonce; approver key separate from executor and verifier | The approver key is a local file unless an external signer is configured |
+| Approval key stolen from the approver's host | Optional external signer: the key stays in Vault Transit, AWS or Google Cloud KMS or a PKCS#11 HSM; K8G runs an absolute-path argv (no shell) with a timeout and 1 KiB output cap and verifies every returned signature against the configured, policy-trusted public key; errors never carry the command's output | Whoever can invoke the backend with the signer's credentials can still sign; scope them to the one key and the sign operation |
+| One approver (or one stolen key) authorizes a change alone | Optional quorum: `requiredApprovals` distinct keys from the policy's trusted set must sign the identical payload; duplicate, untrusted, extra or invalid signatures reject the whole approval; every approver key ID is in the audit record; quorum policies cannot declare automatic remediation | Distinct keys, not distinct people: key distribution is the operator's responsibility |
+| Break-glass used to skip review | Separate break-glass key and mandatory reason; under a quorum it counts as one signature and needs approver co-signatures unless the policy sets `breakGlassBypassesQuorum` | With the bypass, one break-glass key suffices again; protect it accordingly |
 | Stale precondition between plan and apply | JSON Patch `test` on UID, resourceVersion and replicas; policy, environment and target re-validated right before the PATCH | Relies on Kubernetes optimistic concurrency |
 | Revoked policy reused | Revocation rotates the policy revision; approvals for the old digest fail | Restoring an old policy file by hand would revive it |
 | Executor credential reused for other calls | Transport guard allowlists exact host, path, method, query and body: one dry-run, one apply; impersonation rejected | A leaked raw token used outside this client is not constrained |
 | Execution aimed at the wrong cluster | Credentials must be private files with ServiceAccount bearer tokens, verified TLS and an explicit CA; the API server must be loopback unless its exact host is named with `--allow-remote-endpoint`; the target namespace must carry `k8g.io/action-lab=true` and restricted Pod Security, and the lab Node is verified | The operator choosing the remote host is trusted |
 | Oversized API responses | 2 MiB response cap and 80-call budget per connection | Not a general proxy hardening layer |
-| Unsafe workload mutated | Template allowlist; deny on GitOps/Helm/Argo/Flux ownership, PDB, HPA, quota, LimitRange or owner references | Adding workloads requires code changes |
+| Unsafe workload mutated | Template allowlist; deny on GitOps/Helm/Argo/Flux ownership, PDB, HPA (other than the `raise-hpa-max` target itself), quota, LimitRange or owner references | Adding workloads requires code changes |
 | Tampered execution audit | Hash-chained records; `lab-remediate verify-audit` detects gaps, duplicates and edits; an optional signed audit sink copies each record off the host before the step it records proceeds | Local records are tamper-evident only; tamper-proof retention depends on the receiver (for example S3 Object Lock) |
 | Local API used for mutation or from a browser | Only read and plan routes; constant-time bearer check; any `Origin` header rejected | A local user who can read the token file can read diagnostics |
 | Local API exhaustion | 2-slot concurrency, 2 req/s rate limit, 4 KiB request cap, timeouts, literal loopback bind; every refusal and timeout is logged as a rate-limited warning | Single-process limiter |

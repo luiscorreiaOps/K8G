@@ -52,6 +52,7 @@ func main() {
 	// matches the CLI's investigate/diagnose (see collector.Options).
 	var inCluster bool
 	var kubeconfig, kubeContext, namespace, collectTimeout string
+	var signerConfigPath string
 	var policyPath, keyPath, executorFile, verifierFile, remediationContext, metricsEndpoint, remediationRemoteEndpoint string
 	var maxConcurrentReconciles int
 	var clustersConfigPath string
@@ -75,6 +76,7 @@ func main() {
 	flag.StringVar(&collectTimeout, "collect-timeout", "30s", "Per-resource-type list timeout for Collect")
 	flag.StringVar(&policyPath, "remediation-policy", "", "Trusted private lab policy (see 'k8g lab-remediate init'); empty disables the RemediationPlan engine entirely")
 	flag.StringVar(&keyPath, "remediation-key", "", "Trusted private signing key matching --remediation-policy")
+	flag.StringVar(&signerConfigPath, "remediation-signer-config", "", "Private external signer config (KMS, HSM, Vault; see 'k8g lab-remediate approve --signer-config') used instead of --remediation-key; its command must exist in this image")
 	flag.StringVar(&executorFile, "executor-kubeconfig", "", "Isolated executor credential file RemediationPlanReconciler patches targets with")
 	flag.StringVar(&verifierFile, "verifier-kubeconfig", "", "Independent read-only verifier credential file RemediationPlanReconciler verifies outcomes with")
 	flag.StringVar(&remediationContext, "remediation-context", "kind-k8g-lab", "Kubeconfig context the executor/verifier credential files must use (see 'k8g lab-remediate init' --lab-context) -- unrelated to --context, which scopes Collect's own read-only client")
@@ -122,7 +124,7 @@ func main() {
 	} else {
 		cc := operator.ClusterConfig{Name: "default", Default: true, InCluster: inCluster, Kubeconfig: kubeconfig, Context: kubeContext, Namespace: namespace, CollectTimeout: collectTimeout}
 		if policyPath != "" {
-			cc.Remediation = &operator.ClusterRemediationConfig{PolicyPath: policyPath, KeyPath: keyPath, ExecutorKubeconfigPath: executorFile, VerifierKubeconfigPath: verifierFile, Context: remediationContext, MetricsEndpoint: metricsEndpoint, RemoteEndpoint: remediationRemoteEndpoint}
+			cc.Remediation = &operator.ClusterRemediationConfig{PolicyPath: policyPath, KeyPath: keyPath, SignerConfigPath: signerConfigPath, ExecutorKubeconfigPath: executorFile, VerifierKubeconfigPath: verifierFile, Context: remediationContext, MetricsEndpoint: metricsEndpoint, RemoteEndpoint: remediationRemoteEndpoint}
 		}
 		clusters = operator.ClustersConfig{Clusters: []operator.ClusterConfig{cc}}
 	}
@@ -206,9 +208,11 @@ func main() {
 			ctrl.Log.Error(err, "unable to read remediation policy for cluster "+cc.Name)
 			os.Exit(1)
 		}
-		var key remediation.SigningKey
-		if err := remediation.ReadPrivate(cc.Remediation.KeyPath, &key); err != nil {
-			ctrl.Log.Error(err, "unable to read remediation key for cluster "+cc.Name)
+		// The external signer's stderr is discarded: it could echo
+		// credentials into the operator's logs.
+		signer, err := remediation.LoadSigner(cc.Remediation.KeyPath, cc.Remediation.SignerConfigPath, nil)
+		if err != nil {
+			ctrl.Log.Error(err, "unable to load remediation signer for cluster "+cc.Name)
 			os.Exit(1)
 		}
 		state, err := remediation.OpenState(policy)
@@ -230,7 +234,7 @@ func main() {
 			Collect:        collect,
 			Policy:         policy,
 			PolicyPath:     cc.Remediation.PolicyPath,
-			Key:            key,
+			Signer:         signer,
 			State:          state,
 			ExecutorFile:   cc.Remediation.ExecutorKubeconfigPath,
 			VerifierFile:   cc.Remediation.VerifierKubeconfigPath,

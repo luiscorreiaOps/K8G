@@ -509,3 +509,11 @@ func TestGatewayPersistsAttemptsAndAutoSuspendsOnRepeatedNoProgress(t *testing.T
 		t.Fatalf("expected both attempts to be persisted with the sentinel identity, got %d records", len(recs))
 	}
 }
+
+func TestGatewayRejectsBothAutoApproveKeyAndSignerConfig(t *testing.T) {
+	d := deploymentFixture(t)
+	_, policyPath, keyPath := testAuthority(t, d, time.Minute, time.Hour, 5, []string{"restart"})
+	if _, err := New(Options{Token: randomToken(t), PolicyPath: policyPath, Connect: fakeConnect(d, ""), Timeout: 10 * time.Second, AutoApproveKeyPath: keyPath, AutoApproveSignerConfigPath: keyPath}); err == nil {
+		t.Fatal("an auto-approve key and an auto-approve signer config together must be rejected")
+	}
+}

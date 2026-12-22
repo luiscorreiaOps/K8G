@@ -21,6 +21,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/actionplan"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
@@ -30,24 +31,36 @@ const PolicyVersion = "k8g-lab-policy-v3"
 // radius small regardless of configuration.
 const maxReplicaCeiling = 50
 
-var validOperations = map[string]bool{"scale": true, "restart": true, "fix-probe": true, "bump-memory-limit": true, "bump-cpu-request": true}
+var validOperations = map[string]bool{"scale": true, "restart": true, "fix-probe": true, "bump-memory-limit": true, "bump-cpu-request": true, "bump-memory-request": true, "raise-hpa-max": true}
 var scalableKinds = map[string]bool{"Deployment": true, "StatefulSet": true}
 var restartableKinds = map[string]bool{"Deployment": true, "StatefulSet": true, "DaemonSet": true}
-var resourceNames = map[string]string{"Deployment": "deployments", "StatefulSet": "statefulsets", "DaemonSet": "daemonsets"}
+
+const hpaKind = "HorizontalPodAutoscaler"
+
+// resourcePaths is the API group/version path and plural resource of each
+// target Kind.
+var resourcePaths = map[string][2]string{
+	"Deployment":  {"/apis/apps/v1", "deployments"},
+	"StatefulSet": {"/apis/apps/v1", "statefulsets"},
+	"DaemonSet":   {"/apis/apps/v1", "daemonsets"},
+	hpaKind:       {"/apis/autoscaling/v2", "horizontalpodautoscalers"},
+}
 
 // Target is one allowlisted (Kind, Name) in the policy's namespace.
 // TemplateDigest pins the pod template the target must still match at
-// execution time (see checkWorkload). Operations is the subset of
-// {"scale","restart","fix-probe","bump-memory-limit","bump-cpu-request"}
-// the target permits.
+// execution time (for a HorizontalPodAutoscaler, HPASpecDigest of its spec).
+// Operations is the subset of {"scale","restart","fix-probe",
+// "bump-memory-limit","bump-cpu-request","bump-memory-request"} a workload
+// target permits, or {"raise-hpa-max"} for a HorizontalPodAutoscaler.
 type Target struct {
 	Kind           string   `json:"kind"`
 	Name           string   `json:"name"`
 	TemplateDigest string   `json:"templateDigest"`
 	Operations     []string `json:"operations"`
-	// MinReplicas/MaxReplicas bound "scale" and must be zero when scale is
-	// not allowed. The requested AfterReplicas must fall within them in
-	// addition to actionplan's +1 rule.
+	// MinReplicas/MaxReplicas bound "scale" (spec.replicas) or
+	// "raise-hpa-max" (the HPA's new spec.maxReplicas) and must be zero when
+	// neither is allowed. The requested value must fall within them in
+	// addition to actionplan's own step rule.
 	MinReplicas int64 `json:"minReplicas,omitempty"`
 	MaxReplicas int64 `json:"maxReplicas,omitempty"`
 	// AutoRemediate is the opt-in subset of Operations that may be signed
@@ -62,8 +75,8 @@ type Target struct {
 }
 
 func (t Target) validate() error {
-	if !restartableKinds[t.Kind] {
-		return errors.New("target kind must be Deployment, StatefulSet or DaemonSet")
+	if !restartableKinds[t.Kind] && t.Kind != hpaKind {
+		return errors.New("target kind must be Deployment, StatefulSet, DaemonSet or HorizontalPodAutoscaler")
 	}
 	if len(validation.IsDNS1123Subdomain(t.Name)) != 0 || !hexID(t.TemplateDigest, 64) {
 		return errors.New("target name or template digest invalid")
@@ -74,19 +87,22 @@ func (t Target) validate() error {
 	seen := map[string]bool{}
 	for _, op := range t.Operations {
 		if !validOperations[op] || seen[op] {
-			return errors.New("target operations must be a non-empty, deduplicated subset of scale/restart/fix-probe/bump-memory-limit/bump-cpu-request")
+			return errors.New("target operations must be a non-empty, deduplicated subset of scale/restart/fix-probe/bump-memory-limit/bump-cpu-request/bump-memory-request/raise-hpa-max")
 		}
 		seen[op] = true
 		if op == "scale" && !scalableKinds[t.Kind] {
-			return errors.New("scale is not valid for a DaemonSet target (no spec.replicas)")
+			return errors.New("scale is valid only for a Deployment or StatefulSet target (spec.replicas)")
+		}
+		if (op == "raise-hpa-max") != (t.Kind == hpaKind) {
+			return errors.New("raise-hpa-max is the only operation for, and valid only on, a HorizontalPodAutoscaler target")
 		}
 	}
-	if seen["scale"] {
+	if seen["scale"] || seen["raise-hpa-max"] {
 		if t.MinReplicas < 1 || t.MaxReplicas < t.MinReplicas || t.MaxReplicas > maxReplicaCeiling {
-			return errors.New("target scale bounds must satisfy 1 <= min <= max <= " + strconv.Itoa(maxReplicaCeiling))
+			return errors.New("target replica bounds must satisfy 1 <= min <= max <= " + strconv.Itoa(maxReplicaCeiling))
 		}
 	} else if t.MinReplicas != 0 || t.MaxReplicas != 0 {
-		return errors.New("target without scale must not carry replica bounds")
+		return errors.New("target without scale or raise-hpa-max must not carry replica bounds")
 	}
 	seenAuto := map[string]bool{}
 	for _, op := range t.AutoRemediate {
@@ -137,6 +153,62 @@ type Policy struct {
 	// emergency approvals; empty disables break-glass. Break-glass
 	// approvals still pass every CheckPlan check and require a Reason.
 	BreakGlassPublicKey string `json:"breakGlassPublicKey,omitempty"`
+	// ApproverPublicKeys are further trusted approver keys besides
+	// ApproverPublicKey. RequiredApprovals (0 means 1) is how many distinct
+	// keys of that set must sign the same approval payload (see Cosign).
+	ApproverPublicKeys []string `json:"approverPublicKeys,omitempty"`
+	RequiredApprovals  int      `json:"requiredApprovals,omitempty"`
+	// BreakGlassBypassesQuorum lets a break-glass signature alone authorize
+	// an execution under a quorum policy. Without it, a break-glass approval
+	// counts as one signature and still needs RequiredApprovals-1 approver
+	// co-signatures.
+	BreakGlassBypassesQuorum bool `json:"breakGlassBypassesQuorum,omitempty"`
+}
+
+// maxApprovers caps the trusted approver set, and so the co-signatures an
+// approval can carry.
+const maxApprovers = 10
+
+// singleApprovalLifetime is how long a one-signature approval stays valid.
+// An approval that needs several signatures may live until its plan
+// expires, so co-signers have time to review.
+const singleApprovalLifetime = 2 * time.Minute
+
+func (p Policy) approverKeys() []string {
+	return append([]string{p.ApproverPublicKey}, p.ApproverPublicKeys...)
+}
+
+// approverKey returns the trusted approver public key whose key ID is id.
+func (p Policy) approverKey(id string) (string, bool) {
+	for _, k := range p.approverKeys() {
+		if domain.Hash(k) == id {
+			return k, true
+		}
+	}
+	return "", false
+}
+
+func (p Policy) quorum() int {
+	if p.RequiredApprovals < 1 {
+		return 1
+	}
+	return p.RequiredApprovals
+}
+
+// requiredSignatures is the number of distinct signatures an approval of
+// the given kind needs.
+func (p Policy) requiredSignatures(breakGlass bool) int {
+	if breakGlass && p.BreakGlassBypassesQuorum {
+		return 1
+	}
+	return p.quorum()
+}
+
+func (p Policy) approvalLifetime(breakGlass bool) time.Duration {
+	if p.requiredSignatures(breakGlass) > 1 {
+		return actionplan.Lifetime
+	}
+	return singleApprovalLifetime
 }
 
 // minBreakGlassReasonLength is the minimum break-glass justification
@@ -164,11 +236,30 @@ func (p Policy) ValidateIdentity() error {
 	if p.Version != PolicyVersion || !hexID(p.Revision, 32) || len(validation.IsDNS1123Label(p.Namespace)) != 0 || len(validation.IsDNS1123Subdomain(p.Node)) != 0 || !hexID(p.Cluster, 64) || !hexID(p.StateID, 32) || !filepath.IsAbs(p.StateDirectory) || err != nil || len(key) != ed25519.PublicKeySize {
 		return errors.New("lab policy missing, disabled or invalid")
 	}
+	if len(p.ApproverPublicKeys) > maxApprovers-1 {
+		return errors.New("policy trusts more than " + strconv.Itoa(maxApprovers) + " approver keys")
+	}
+	// Keys are compared decoded: two spellings of one key (non-zero base64
+	// padding bits) would otherwise count as two approvers.
+	trusted := map[string]bool{string(key): true}
+	for _, k := range p.ApproverPublicKeys {
+		raw, keyErr := base64.StdEncoding.DecodeString(k)
+		if keyErr != nil || len(raw) != ed25519.PublicKeySize || trusted[string(raw)] {
+			return errors.New("approver public keys must be distinct base64 Ed25519 public keys")
+		}
+		trusted[string(raw)] = true
+	}
+	if p.RequiredApprovals < 0 || p.RequiredApprovals > len(trusted) {
+		return errors.New("requiredApprovals must be between 1 and the number of trusted approver keys")
+	}
 	if p.BreakGlassPublicKey != "" {
 		bgKey, bgErr := base64.StdEncoding.DecodeString(p.BreakGlassPublicKey)
-		if bgErr != nil || len(bgKey) != ed25519.PublicKeySize || p.BreakGlassPublicKey == p.ApproverPublicKey {
+		if bgErr != nil || len(bgKey) != ed25519.PublicKeySize || trusted[string(bgKey)] {
 			return errors.New("break-glass public key invalid or identical to the normal approver key")
 		}
+	}
+	if p.BreakGlassBypassesQuorum && (p.BreakGlassPublicKey == "" || p.quorum() < 2) {
+		return errors.New("breakGlassBypassesQuorum requires a break-glass key and requiredApprovals of at least 2")
 	}
 	if len(p.Targets) == 0 {
 		return errors.New("lab policy must allowlist at least one target")
@@ -187,6 +278,9 @@ func (p Policy) ValidateIdentity() error {
 		if len(t.AutoRemediate) > 0 {
 			anyAuto = true
 		}
+	}
+	if anyAuto && p.quorum() > 1 {
+		return errors.New("a policy that requires more than one approver cannot opt targets into automatic remediation")
 	}
 	if anyAuto {
 		if p.AutoCooldown < autoCooldownFloor || p.AutoBudgetWindow <= 0 || p.AutoBudgetWindow > autoBudgetWindowCeiling || p.AutoBudgetMax < 1 || p.AutoBudgetMax > autoBudgetMaxCeiling {
@@ -210,7 +304,7 @@ func (p Policy) find(kind, name string) (Target, error) {
 
 // CheckPlan checks that plan is valid and within this policy: its
 // namespace, an allowlisted target, an operation that target permits, and
-// for scale the target's replica bounds.
+// for scale and raise-hpa-max the target's replica bounds.
 func (p Policy) CheckPlan(plan actionplan.Plan, now time.Time) error {
 	if err := p.Validate(); err != nil {
 		return err
@@ -249,10 +343,30 @@ func (p Policy) CheckPlan(plan actionplan.Plan, now time.Time) error {
 		if !containsString(t.Operations, "bump-cpu-request") {
 			return errors.New("target does not allow bump-cpu-request")
 		}
+	case "bump-memory-request":
+		if !containsString(t.Operations, "bump-memory-request") {
+			return errors.New("target does not allow bump-memory-request")
+		}
+	case "raise-hpa-max":
+		if !containsString(t.Operations, "raise-hpa-max") {
+			return errors.New("target does not allow raise-hpa-max")
+		}
+		if plan.AfterMaxReplicas < t.MinReplicas || plan.AfterMaxReplicas > t.MaxReplicas {
+			return errors.New("requested maxReplicas falls outside this target's own policy bounds")
+		}
 	default:
 		return errors.New("unsupported operation")
 	}
 	return nil
+}
+
+// HPASpecDigest is the TemplateDigest of a HorizontalPodAutoscaler target:
+// its spec without maxReplicas, so the pin survives the raise-hpa-max it
+// authorizes but not a change to its scale target, minReplicas, metrics or
+// behavior.
+func HPASpecDigest(spec autoscalingv2.HorizontalPodAutoscalerSpec) string {
+	spec.MaxReplicas = 0
+	return domain.Hash(spec)
 }
 func containsString(items []string, want string) bool {
 	for _, i := range items {

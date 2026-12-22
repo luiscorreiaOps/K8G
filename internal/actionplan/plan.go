@@ -40,10 +40,27 @@ const cpuRequestBumpNumerator = 3
 const cpuRequestBumpDenominator = 2
 const maxCPURequestMillis = 8000 // 8 cores
 
+// bump-memory-request only ever raises one container's memory request by a
+// fixed ratio, up to a ceiling and never above that container's own memory
+// limit when one is set.
+const memoryRequestBumpNumerator = 3
+const memoryRequestBumpDenominator = 2
+const maxMemoryRequestBytes = 4 << 30 // 4Gi
+
+// raise-hpa-max only ever raises one HorizontalPodAutoscaler's maxReplicas
+// by ceil(25%) (at least +1), up to a ceiling.
+const hpaMaxStepDivisor = 4
+const maxHPAMaxReplicas = 50
+
+const hpaKind = "HorizontalPodAutoscaler"
+
 // A DaemonSet has no spec.replicas, so it can be restarted but not scaled.
 var scalableKinds = map[string]bool{"Deployment": true, "StatefulSet": true}
 var restartableKinds = map[string]bool{"Deployment": true, "StatefulSet": true, "DaemonSet": true}
-var coverageResourceNames = map[string]string{"Deployment": "deployments", "StatefulSet": "statefulsets", "DaemonSet": "daemonsets"}
+var coverageResourceNames = map[string]string{"Deployment": "deployments", "StatefulSet": "statefulsets", "DaemonSet": "daemonsets", hpaKind: "horizontalpodautoscalers"}
+
+// containerOperations target one container of a workload's pod template.
+var containerOperations = map[string]bool{"fix-probe": true, "bump-memory-limit": true, "bump-cpu-request": true, "bump-memory-request": true}
 
 type PatchOperation struct {
 	Op    string          `json:"op"`
@@ -68,21 +85,28 @@ type Plan struct {
 	// it cannot be replayed in a later plan.
 	RestartedAt string `json:"restartedAt,omitempty"`
 	// ContainerName/ContainerIndex identify the container targeted by
-	// fix-probe, bump-memory-limit and bump-cpu-request. The index comes
+	// fix-probe, bump-memory-limit, bump-cpu-request and
+	// bump-memory-request. The index comes
 	// from the baseline's Observation.Containers and is re-verified against
 	// the live spec.template.spec.containers at execution time.
-	ContainerName          string           `json:"containerName,omitempty"`
-	ContainerIndex         int              `json:"containerIndex,omitempty"`
-	BeforeFailureThreshold int32            `json:"beforeFailureThreshold,omitempty"`
-	AfterFailureThreshold  int32            `json:"afterFailureThreshold,omitempty"`
-	BeforeMemoryLimit      string           `json:"beforeMemoryLimit,omitempty"`
-	AfterMemoryLimit       string           `json:"afterMemoryLimit,omitempty"`
-	BeforeCPURequest       string           `json:"beforeCpuRequest,omitempty"`
-	AfterCPURequest        string           `json:"afterCpuRequest,omitempty"`
-	Patch                  []PatchOperation `json:"patch"`
-	Risk                   string           `json:"risk"`
-	DryRun                 string           `json:"dryRun"`
-	Execution              string           `json:"execution"`
+	ContainerName          string `json:"containerName,omitempty"`
+	ContainerIndex         int    `json:"containerIndex,omitempty"`
+	BeforeFailureThreshold int32  `json:"beforeFailureThreshold,omitempty"`
+	AfterFailureThreshold  int32  `json:"afterFailureThreshold,omitempty"`
+	BeforeMemoryLimit      string `json:"beforeMemoryLimit,omitempty"`
+	AfterMemoryLimit       string `json:"afterMemoryLimit,omitempty"`
+	BeforeCPURequest       string `json:"beforeCpuRequest,omitempty"`
+	AfterCPURequest        string `json:"afterCpuRequest,omitempty"`
+	BeforeMemoryRequest    string `json:"beforeMemoryRequest,omitempty"`
+	AfterMemoryRequest     string `json:"afterMemoryRequest,omitempty"`
+	// BeforeMaxReplicas/AfterMaxReplicas (raise-hpa-max only) are the
+	// HorizontalPodAutoscaler's spec.maxReplicas.
+	BeforeMaxReplicas int64            `json:"beforeMaxReplicas,omitempty"`
+	AfterMaxReplicas  int64            `json:"afterMaxReplicas,omitempty"`
+	Patch             []PatchOperation `json:"patch"`
+	Risk              string           `json:"risk"`
+	DryRun            string           `json:"dryRun"`
+	Execution         string           `json:"execution"`
 	// GitOpsManaged is derived from the baseline's hashed label keys. A
 	// GitOps-managed target is denied a direct draft (the owning controller
 	// would revert it); use "k8g plan gitops-pr" instead.
@@ -162,6 +186,45 @@ func cpuRequestPatch(ref domain.ResourceRef, containerIndex int, before, after s
 		{Op: "test", Path: path, Value: rawValue(before)},
 		{Op: "replace", Path: path, Value: rawValue(after)},
 	}
+}
+
+// memoryRequestPatch tests the current memory request at containerIndex
+// before replacing it.
+func memoryRequestPatch(ref domain.ResourceRef, containerIndex int, before, after string) []PatchOperation {
+	path := "/spec/template/spec/containers/" + strconv.Itoa(containerIndex) + "/resources/requests/memory"
+	return []PatchOperation{
+		{Op: "test", Path: "/metadata/uid", Value: rawValue(ref.UID)},
+		{Op: "test", Path: "/metadata/resourceVersion", Value: rawValue(ref.ResourceVersion)},
+		{Op: "test", Path: path, Value: rawValue(before)},
+		{Op: "replace", Path: path, Value: rawValue(after)},
+	}
+}
+
+// hpaMaxPatch tests the HorizontalPodAutoscaler's identity, scale target and
+// bounds before replacing maxReplicas. It does not pin resourceVersion: the
+// HPA controller rewrites status every sync, which would make a plan stale
+// long before a human approves it, and HPAs carry no metadata.generation. The
+// rest of the spec is pinned by the policy's HPASpecDigest at precheck.
+func hpaMaxPatch(ref domain.ResourceRef, o domain.Observation, before, after int64) []PatchOperation {
+	target := domain.ResourceRef{}
+	if o.HPATargetRef != nil {
+		target = *o.HPATargetRef
+	}
+	return []PatchOperation{
+		{Op: "test", Path: "/metadata/uid", Value: rawValue(ref.UID)},
+		{Op: "test", Path: "/spec/scaleTargetRef/apiVersion", Value: rawValue(target.APIVersion)},
+		{Op: "test", Path: "/spec/scaleTargetRef/kind", Value: rawValue(target.Kind)},
+		{Op: "test", Path: "/spec/scaleTargetRef/name", Value: rawValue(target.Name)},
+		{Op: "test", Path: "/spec/minReplicas", Value: rawValue(o.HPAMinReplicas)},
+		{Op: "test", Path: "/spec/maxReplicas", Value: rawValue(before)},
+		{Op: "replace", Path: "/spec/maxReplicas", Value: rawValue(after)},
+	}
+}
+
+// RaisedHPAMax is the only maxReplicas raise-hpa-max may draft from before:
+// before + ceil(before/hpaMaxStepDivisor).
+func RaisedHPAMax(before int64) int64 {
+	return before + (before+hpaMaxStepDivisor-1)/hpaMaxStepDivisor
 }
 func Digest(p Plan) string { p.ID = ""; return domain.Hash(p) }
 
@@ -436,11 +499,151 @@ func BuildBumpCPURequest(b domain.Bundle, kind, name, containerName string, now 
 	return p, Validate(p, now)
 }
 
+// BuildBumpMemoryRequest drafts a bounded increase
+// (x memoryRequestBumpNumerator/memoryRequestBumpDenominator, up to
+// maxMemoryRequestBytes) of one container's memory request. It addresses a
+// "pod.oom-killed" container that has no memory limit to raise: a larger
+// request reserves node memory for it and lowers its OOM-kill priority under
+// node pressure. The baseline must show a positive request; an unset request
+// is rejected rather than invented, and the result may not exceed the
+// container's own memory limit when one is set.
+func BuildBumpMemoryRequest(b domain.Bundle, kind, name, containerName string, now time.Time) (Plan, error) {
+	if !restartableKinds[kind] {
+		return Plan{}, errors.New("bump-memory-request is not a valid operation for kind " + kind)
+	}
+	if err := validateSource(b, now); err != nil {
+		return Plan{}, err
+	}
+	e, err := findTarget(b, kind, name)
+	if err != nil {
+		return Plan{}, err
+	}
+	index := -1
+	var observed domain.Container
+	for i, c := range e.Observation.Containers {
+		if c.Name == containerName {
+			index, observed = i, c
+			break
+		}
+	}
+	if index < 0 {
+		return Plan{}, errors.New("container " + containerName + " was not observed in this target's own template")
+	}
+	before, err := apiresource.ParseQuantity(observed.MemoryRequest)
+	if err != nil || before.Sign() <= 0 {
+		return Plan{}, errors.New("container " + containerName + " has no memory request configured; nothing to bump")
+	}
+	after, err := bumpedMemoryRequest(before, observed.MemoryLimit)
+	if err != nil {
+		return Plan{}, err
+	}
+	p := commonFields(e, b, now)
+	p.Operation = "bump-memory-request"
+	p.ContainerName = containerName
+	p.ContainerIndex = index
+	p.BeforeMemoryRequest = before.String()
+	p.AfterMemoryRequest = after.String()
+	p.Patch = memoryRequestPatch(p.Target, index, p.BeforeMemoryRequest, p.AfterMemoryRequest)
+	if p.GitOpsManaged {
+		return Plan{}, errors.New("target is GitOps-managed (matches a known GitOps/Helm ownership label key); a direct imperative draft is denied -- update the Git source and let the owning controller reconcile instead (see 'k8g plan gitops-pr')")
+	}
+	p.ID = Digest(p)
+	return p, Validate(p, now)
+}
+
+// bumpedMemoryRequest returns the only request bump-memory-request may draft
+// from before, refusing one above the ceiling or above a set limitRaw.
+func bumpedMemoryRequest(before apiresource.Quantity, limitRaw string) (apiresource.Quantity, error) {
+	afterValue := before.Value() * memoryRequestBumpNumerator / memoryRequestBumpDenominator
+	if afterValue <= before.Value() {
+		return apiresource.Quantity{}, errors.New("memory request is too small to bump by a meaningful amount")
+	}
+	if afterValue > maxMemoryRequestBytes {
+		return apiresource.Quantity{}, errors.New("memory request is already at or above the safe ceiling")
+	}
+	if limitRaw != "" {
+		limit, err := apiresource.ParseQuantity(limitRaw)
+		if err != nil {
+			return apiresource.Quantity{}, errors.New("container memory limit is unparsable")
+		}
+		if limit.Sign() > 0 && afterValue > limit.Value() {
+			return apiresource.Quantity{}, errors.New("raised memory request would exceed the container's own memory limit; use bump-memory-limit instead")
+		}
+	}
+	return *apiresource.NewQuantity(afterValue, apiresource.BinarySI), nil
+}
+
+// hpaSaturated reports whether an HPA observation shows it pinned at its
+// maxReplicas (current and desired both at the ceiling) with unmet demand:
+// a Resource metric above its utilization target, or ScalingLimited=True
+// with reason TooManyReplicas. These are the facts behind the
+// "hpa.at-ceiling-above-target" and "hpa.scaling-limited" findings.
+func hpaSaturated(o domain.Observation) bool {
+	if !o.HPABoundsObserved || !o.HPAObservedReplicas || o.HPAMaxReplicas < 1 || o.HPACurrentReplicas < o.HPAMaxReplicas || o.HPADesiredReplicas < o.HPAMaxReplicas {
+		return false
+	}
+	for _, m := range o.HPAResourceMetrics {
+		if m.CurrentAverageUtilization != nil && m.TargetAverageUtilization != nil && *m.CurrentAverageUtilization > *m.TargetAverageUtilization {
+			return true
+		}
+	}
+	for _, c := range o.Conditions {
+		if c.Type == "ScalingLimited" && c.Status == "True" && c.Reason == "TooManyReplicas" {
+			return true
+		}
+	}
+	return false
+}
+
+// hpaScaleTargetValid requires the HPA to scale an apps/v1 Deployment or
+// StatefulSet in its own namespace, the workloads the verifier can read.
+func hpaScaleTargetValid(o domain.Observation) bool {
+	t := o.HPATargetRef
+	return t != nil && t.APIVersion == "apps/v1" && scalableKinds[t.Kind] && t.Namespace == o.Ref.Namespace && len(validation.IsDNS1123Subdomain(t.Name)) == 0
+}
+
+// BuildRaiseHPAMax drafts a bounded raise of one HorizontalPodAutoscaler's
+// maxReplicas (see RaisedHPAMax, up to maxHPAMaxReplicas). The baseline
+// must show the HPA pinned at its ceiling with unmet demand (hpaSaturated);
+// minReplicas, metrics and the scale target are never touched.
+func BuildRaiseHPAMax(b domain.Bundle, name string, now time.Time) (Plan, error) {
+	if err := validateSource(b, now); err != nil {
+		return Plan{}, err
+	}
+	e, err := findTarget(b, hpaKind, name)
+	if err != nil {
+		return Plan{}, err
+	}
+	o := e.Observation
+	if !hpaScaleTargetValid(o) {
+		return Plan{}, errors.New("HorizontalPodAutoscaler " + name + " does not scale an observed apps/v1 Deployment or StatefulSet")
+	}
+	if !hpaSaturated(o) {
+		return Plan{}, errors.New("HorizontalPodAutoscaler " + name + " is not pinned at its maxReplicas with unmet demand; nothing to raise")
+	}
+	after := RaisedHPAMax(o.HPAMaxReplicas)
+	if after > maxHPAMaxReplicas {
+		return Plan{}, errors.New("maxReplicas is already at or near the safe ceiling of " + strconv.Itoa(maxHPAMaxReplicas))
+	}
+	p := commonFields(e, b, now)
+	p.Operation = "raise-hpa-max"
+	p.BeforeMaxReplicas = o.HPAMaxReplicas
+	p.AfterMaxReplicas = after
+	p.Patch = hpaMaxPatch(p.Target, o, p.BeforeMaxReplicas, p.AfterMaxReplicas)
+	if p.GitOpsManaged {
+		return Plan{}, errors.New("target is GitOps-managed (matches a known GitOps/Helm ownership label key); a direct imperative draft is denied -- update the Git source and let the owning controller reconcile instead (see 'k8g plan gitops-pr')")
+	}
+	p.ID = Digest(p)
+	return p, Validate(p, now)
+}
+
 func Validate(p Plan, now time.Time) error {
 	if p.SchemaVersion != domain.Version || p.PolicyVersion != Policy || p.ID != Digest(p) {
 		return errors.New("unsupported or altered plan")
 	}
-	if p.Operation != "scale-up" && p.Operation != "restart" && p.Operation != "fix-probe" && p.Operation != "bump-memory-limit" && p.Operation != "bump-cpu-request" {
+	switch p.Operation {
+	case "scale-up", "restart", "fix-probe", "bump-memory-limit", "bump-cpu-request", "bump-memory-request", "raise-hpa-max":
+	default:
 		return errors.New("unsupported operation")
 	}
 	// The Build* functions already refuse GitOps-managed targets; a plan
@@ -449,8 +652,12 @@ func Validate(p Plan, now time.Time) error {
 		return errors.New("GitOps-managed plans are denied, not just advisory")
 	}
 	r := p.Target
-	operationValidForKind := (p.Operation == "scale-up" && scalableKinds[r.Kind]) || ((p.Operation == "restart" || p.Operation == "fix-probe" || p.Operation == "bump-memory-limit" || p.Operation == "bump-cpu-request") && restartableKinds[r.Kind])
-	if !operationValidForKind || r.APIVersion != "apps/v1" || r.Cluster == "" || r.UID == "" || r.ResourceVersion == "" || len(validation.IsDNS1123Label(r.Namespace)) != 0 || len(validation.IsDNS1123Subdomain(r.Name)) != 0 {
+	operationValidForKind := (p.Operation == "scale-up" && scalableKinds[r.Kind]) || ((p.Operation == "restart" || containerOperations[p.Operation]) && restartableKinds[r.Kind]) || (p.Operation == "raise-hpa-max" && r.Kind == hpaKind)
+	apiVersion := "apps/v1"
+	if r.Kind == hpaKind {
+		apiVersion = "autoscaling/v2"
+	}
+	if !operationValidForKind || r.APIVersion != apiVersion || r.Cluster == "" || r.UID == "" || r.ResourceVersion == "" || len(validation.IsDNS1123Label(r.Namespace)) != 0 || len(validation.IsDNS1123Subdomain(r.Name)) != 0 {
 		return errors.New("plan target lacks a valid identity, kind or version for this operation")
 	}
 	if r.Namespace == "default" || strings.HasPrefix(r.Namespace, "kube-") {
@@ -485,6 +692,12 @@ func Validate(p Plan, now time.Time) error {
 				return errors.New("invalid incident id")
 			}
 		}
+	}
+	if p.Operation != "bump-memory-request" && (p.BeforeMemoryRequest != "" || p.AfterMemoryRequest != "") {
+		return errors.New("only a bump-memory-request plan may carry a memory-request change")
+	}
+	if p.Operation != "raise-hpa-max" && (p.BeforeMaxReplicas != 0 || p.AfterMaxReplicas != 0) {
+		return errors.New("only a raise-hpa-max plan may carry a maxReplicas change")
 	}
 	switch p.Operation {
 	case "scale-up":
@@ -595,6 +808,54 @@ func Validate(p Plan, now time.Time) error {
 			return errors.New("baseline does not actually show this container with this CPU request")
 		}
 		if domain.Hash(p.Patch) != domain.Hash(cpuRequestPatch(r, p.ContainerIndex, p.BeforeCPURequest, p.AfterCPURequest)) {
+			return errors.New("patch differs from typed operation or preconditions")
+		}
+	case "bump-memory-request":
+		if p.BeforeReplicas != 0 || p.AfterReplicas != 0 || p.RestartedAt != "" || p.BeforeFailureThreshold != 0 || p.AfterFailureThreshold != 0 || p.BeforeMemoryLimit != "" || p.AfterMemoryLimit != "" || p.BeforeCPURequest != "" || p.AfterCPURequest != "" {
+			return errors.New("bump-memory-request plan must not carry a replica change, restart timestamp, probe change, memory-limit change or CPU-request change")
+		}
+		if p.ContainerName == "" || p.ContainerIndex < 0 {
+			return errors.New("bump-memory-request plan is missing its own container identity")
+		}
+		before, err := apiresource.ParseQuantity(p.BeforeMemoryRequest)
+		if err != nil || before.Sign() <= 0 {
+			return errors.New("bump-memory-request plan has no valid prior memory request")
+		}
+		var baseline *domain.Container
+		for i := range p.Baseline.Observation.Containers {
+			if c := p.Baseline.Observation.Containers[i]; c.Name == p.ContainerName {
+				if q, err := apiresource.ParseQuantity(c.MemoryRequest); err == nil && q.Cmp(before) == 0 {
+					baseline = &p.Baseline.Observation.Containers[i]
+				}
+				break
+			}
+		}
+		if baseline == nil {
+			return errors.New("baseline does not actually show this container with this memory request")
+		}
+		want, err := bumpedMemoryRequest(before, baseline.MemoryLimit)
+		if err != nil {
+			return err
+		}
+		after, err := apiresource.ParseQuantity(p.AfterMemoryRequest)
+		if err != nil || after.Cmp(want) != 0 {
+			return errors.New("draft permits only a bounded memory-request increase at the fixed ratio")
+		}
+		if domain.Hash(p.Patch) != domain.Hash(memoryRequestPatch(r, p.ContainerIndex, p.BeforeMemoryRequest, p.AfterMemoryRequest)) {
+			return errors.New("patch differs from typed operation or preconditions")
+		}
+	case "raise-hpa-max":
+		if p.BeforeReplicas != 0 || p.AfterReplicas != 0 || p.RestartedAt != "" || p.ContainerName != "" || p.ContainerIndex != 0 || p.BeforeFailureThreshold != 0 || p.AfterFailureThreshold != 0 || p.BeforeMemoryLimit != "" || p.AfterMemoryLimit != "" || p.BeforeCPURequest != "" || p.AfterCPURequest != "" {
+			return errors.New("raise-hpa-max plan must not carry a workload or container change")
+		}
+		o := p.Baseline.Observation
+		if !hpaScaleTargetValid(o) || !hpaSaturated(o) || o.HPAMaxReplicas != p.BeforeMaxReplicas {
+			return errors.New("baseline does not show this HorizontalPodAutoscaler pinned at this maxReplicas with unmet demand")
+		}
+		if p.BeforeMaxReplicas < 1 || p.AfterMaxReplicas != RaisedHPAMax(p.BeforeMaxReplicas) || p.AfterMaxReplicas > maxHPAMaxReplicas {
+			return errors.New("draft permits only a bounded ceil(25%) maxReplicas raise, up to " + strconv.Itoa(maxHPAMaxReplicas))
+		}
+		if domain.Hash(p.Patch) != domain.Hash(hpaMaxPatch(r, o, p.BeforeMaxReplicas, p.AfterMaxReplicas)) {
 			return errors.New("patch differs from typed operation or preconditions")
 		}
 	}

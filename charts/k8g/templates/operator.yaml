@@ -136,7 +136,12 @@ data:
     {{- $entry = merge $entry (dict "collectTimeout" (.collectTimeout | default "30s")) }}
     {{- if not .inCluster }}{{- $entry = merge $entry (dict "kubeconfig" (printf "/etc/k8g-clusters/%s/kubeconfig" .name)) }}{{- end }}
     {{- if .remediation }}
-    {{- $rem := dict "policyPath" (printf "/etc/k8g-clusters/%s/remediation/%s" .name .remediation.policyFile) "keyPath" (printf "/etc/k8g-clusters/%s/remediation/%s" .name .remediation.keyFile) "executorKubeconfigPath" (printf "/etc/k8g-clusters/%s/remediation/%s" .name .remediation.executorKubeconfigFile) "verifierKubeconfigPath" (printf "/etc/k8g-clusters/%s/remediation/%s" .name .remediation.verifierKubeconfigFile) "context" .remediation.context }}
+    {{- $rem := dict "policyPath" (printf "/etc/k8g-clusters/%s/remediation/%s" .name .remediation.policyFile) "executorKubeconfigPath" (printf "/etc/k8g-clusters/%s/remediation/%s" .name .remediation.executorKubeconfigFile) "verifierKubeconfigPath" (printf "/etc/k8g-clusters/%s/remediation/%s" .name .remediation.verifierKubeconfigFile) "context" .remediation.context }}
+    {{- if .remediation.signerConfigFile }}
+    {{- $rem = merge $rem (dict "signerConfigPath" (printf "/etc/k8g-clusters/%s/remediation/%s" .name .remediation.signerConfigFile)) }}
+    {{- else }}
+    {{- $rem = merge $rem (dict "keyPath" (printf "/etc/k8g-clusters/%s/remediation/%s" .name (required (printf "operator.clusters[name=%s].remediation needs keyFile or signerConfigFile" .name) .remediation.keyFile))) }}
+    {{- end }}
     {{- if .remediation.metricsEndpoint }}{{- $rem = merge $rem (dict "metricsEndpoint" .remediation.metricsEndpoint) }}{{- end }}
     {{- if .remediation.remoteEndpoint }}{{- $rem = merge $rem (dict "remoteEndpoint" .remediation.remoteEndpoint) }}{{- end }}
     {{- $entry = merge $entry (dict "remediation" $rem) }}
@@ -250,7 +255,11 @@ spec:
             - --collect-timeout={{ .Values.operator.collectTimeout }}
             {{- if .Values.operator.remediation.enabled }}
             - --remediation-policy=/etc/k8g-remediation/{{ .Values.operator.remediation.policyFile }}
+            {{- if .Values.operator.remediation.signerConfigFile }}
+            - --remediation-signer-config=/etc/k8g-remediation/{{ .Values.operator.remediation.signerConfigFile }}
+            {{- else }}
             - --remediation-key=/etc/k8g-remediation/{{ .Values.operator.remediation.keyFile }}
+            {{- end }}
             - --executor-kubeconfig=/etc/k8g-remediation/{{ .Values.operator.remediation.executorKubeconfigFile }}
             - --verifier-kubeconfig=/etc/k8g-remediation/{{ .Values.operator.remediation.verifierKubeconfigFile }}
             - --remediation-context={{ .Values.operator.remediation.context }}

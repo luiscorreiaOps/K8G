@@ -149,16 +149,16 @@ func riskySecurityContext(m map[string]any, podSpecPath ...string) bool {
 	return false
 }
 
-// templateContainers reads the name, memory limit and liveness probe
-// settings of each container in a workload's pod template, the desired state
-// that internal/remediation's fix-probe and bump-memory-limit operations
-// check before patching. Runtime fields stay empty.
+// templateContainers reads the name, memory limit, CPU and memory requests
+// and liveness probe settings of each container in a workload's pod
+// template, the desired state that internal/remediation's container
+// operations check before patching. Runtime fields stay empty.
 func templateContainers(m map[string]any) []domain.Container {
 	var out []domain.Container
 	for _, v := range objects(m, "spec", "template", "spec", "containers") {
 		c := asMap(v)
 		name := str(c, "name")
-		cont := domain.Container{Name: name, MemoryLimit: str(c, "resources", "limits", "memory")}
+		cont := domain.Container{Name: name, MemoryLimit: str(c, "resources", "limits", "memory"), CPURequest: str(c, "resources", "requests", "cpu"), MemoryRequest: str(c, "resources", "requests", "memory")}
 		if lp, ok := c["livenessProbe"]; ok {
 			p := asMap(lp)
 			cont.LivenessProbeFailureThreshold = int32Field(p, "failureThreshold")

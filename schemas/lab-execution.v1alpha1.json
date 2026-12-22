@@ -115,6 +115,15 @@
     "reason": {
       "type": "string",
       "minLength": 10
+    },
+    "approverKeyIDs": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 10,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-f0-9]{64}$"
+      }
     }
   }
 }

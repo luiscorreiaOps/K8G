@@ -149,12 +149,13 @@ const (
 type RemediationPlanSpec struct {
 	Target ResourceTarget `json:"target"`
 	// Operation is one of "restart", "scale-up", "fix-probe",
-	// "bump-memory-limit", "bump-cpu-request".
+	// "bump-memory-limit", "bump-cpu-request", "bump-memory-request" or
+	// "raise-hpa-max" (Target.Kind HorizontalPodAutoscaler).
 	Operation string `json:"operation"`
 	// Replicas is required only for "scale-up".
 	Replicas int64 `json:"replicas,omitempty"`
-	// ContainerName is required only for "fix-probe", "bump-memory-limit"
-	// and "bump-cpu-request".
+	// ContainerName is required only for "fix-probe", "bump-memory-limit",
+	// "bump-cpu-request" and "bump-memory-request".
 	ContainerName string `json:"containerName,omitempty"`
 	// IncidentRef optionally names the Incident (same namespace) this plan
 	// addresses. Informational only; authorization is decided by

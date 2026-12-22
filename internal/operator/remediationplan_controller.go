@@ -19,13 +19,14 @@ import (
 
 // ClusterRemediation is one cluster's Collect closure plus the
 // remediation Policy/SigningKey/State that 'k8g remediate auto-run' would
-// load for it. PolicyPath lets Execute re-read the Policy mid-run to detect
+// load for it. Signer, when set, signs instead of Key (an external signer). PolicyPath lets Execute re-read the Policy mid-run to detect
 // revocation (see reload).
 type ClusterRemediation struct {
 	Collect      func(ctx context.Context) (domain.Bundle, error)
 	Policy       remediation.Policy
 	PolicyPath   string
 	Key          remediation.SigningKey
+	Signer       remediation.Signer
 	State        *remediation.State
 	ExecutorFile string
 	VerifierFile string
@@ -85,6 +86,13 @@ func (r *RemediationPlanReconciler) draft(b domain.Bundle, spec engine.Remediati
 		return actionplan.BuildBumpMemoryLimit(b, spec.Target.Kind, spec.Target.Name, spec.ContainerName, now)
 	case "bump-cpu-request":
 		return actionplan.BuildBumpCPURequest(b, spec.Target.Kind, spec.Target.Name, spec.ContainerName, now)
+	case "bump-memory-request":
+		return actionplan.BuildBumpMemoryRequest(b, spec.Target.Kind, spec.Target.Name, spec.ContainerName, now)
+	case "raise-hpa-max":
+		if spec.Target.Kind != "HorizontalPodAutoscaler" {
+			return actionplan.Plan{}, errors.New("raise-hpa-max requires a HorizontalPodAutoscaler target")
+		}
+		return actionplan.BuildRaiseHPAMax(b, spec.Target.Name, now)
 	default:
 		return actionplan.Plan{}, errors.New("unsupported operation: " + spec.Operation)
 	}
@@ -162,7 +170,12 @@ func (r *RemediationPlanReconciler) execute(ctx context.Context, spec engine.Rem
 	}
 	execClients.Metrics = cluster.Metrics
 
-	approval, err := remediation.AutoApprove(ctx, plan, cluster.Policy, cluster.Key, cluster.State, execClients.Verifier, execClients.Metrics, now)
+	var approval remediation.Approval
+	if cluster.Signer != nil {
+		approval, err = remediation.AutoApproveWith(ctx, plan, cluster.Policy, cluster.Signer, cluster.State, execClients.Verifier, execClients.Metrics, now)
+	} else {
+		approval, err = remediation.AutoApprove(ctx, plan, cluster.Policy, cluster.Key, cluster.State, execClients.Verifier, execClients.Metrics, now)
+	}
 	if err != nil {
 		return engine.RemediationPhaseRejected, digest, "automatic remediation denied: " + err.Error(), false
 	}

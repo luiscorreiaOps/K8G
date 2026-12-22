@@ -863,7 +863,8 @@
             "context",
             "metricsEndpoint",
             "statePVC",
-            "remoteEndpoint"
+            "remoteEndpoint",
+            "signerConfigFile"
           ],
           "properties": {
             "enabled": {
@@ -879,6 +880,9 @@
             "keyFile": {
               "type": "string",
               "minLength": 1
+            },
+            "signerConfigFile": {
+              "type": "string"
             },
             "executorKubeconfigFile": {
               "type": "string",
@@ -977,10 +981,26 @@
                 "required": [
                   "existingSecret",
                   "policyFile",
-                  "keyFile",
                   "executorKubeconfigFile",
                   "verifierKubeconfigFile",
                   "context"
+                ],
+                "anyOf": [
+                  {
+                    "required": [
+                      "keyFile"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "signerConfigFile"
+                    ],
+                    "properties": {
+                      "signerConfigFile": {
+                        "minLength": 1
+                      }
+                    }
+                  }
                 ],
                 "properties": {
                   "existingSecret": {
@@ -994,6 +1014,9 @@
                   "keyFile": {
                     "type": "string",
                     "minLength": 1
+                  },
+                  "signerConfigFile": {
+                    "type": "string"
                   },
                   "executorKubeconfigFile": {
                     "type": "string",

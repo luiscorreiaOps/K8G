@@ -26,6 +26,9 @@ type ClusterRemediationConfig struct {
 	// executor/verifier credentials may target (remediation.ConnectRemote);
 	// empty keeps execution loopback-only.
 	RemoteEndpoint string `json:"remoteEndpoint,omitempty"`
+	// SignerConfigPath replaces KeyPath with an external signer
+	// (remediation.SignerConfig); exactly one of the two is set.
+	SignerConfigPath string `json:"signerConfigPath,omitempty"`
 }
 
 // ClusterConfig is one cluster the operator investigates and, optionally,

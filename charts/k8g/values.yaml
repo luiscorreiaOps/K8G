@@ -314,6 +314,11 @@ operator:
     existingSecret: ""
     policyFile: policy.json
     keyFile: approver-key.json
+    # Key in existingSecret holding an external signer config (KMS, HSM,
+    # Vault; docs/security/external-signer.md). When set it replaces keyFile.
+    # The k8g image is FROM scratch: the signer command must be added by a
+    # derived image.
+    signerConfigFile: ""
     executorKubeconfigFile: executor.kubeconfig
     verifierKubeconfigFile: verifier.kubeconfig
     # Context used by the executor/verifier kubeconfigs (`k8g lab-remediate
@@ -361,6 +366,8 @@ operator:
   #     existingSecret: ""
   #     policyFile: policy.json
   #     keyFile: approver-key.json
+  #     # Replaces keyFile with an external signer config (see above).
+  #     signerConfigFile: ""
   #     executorKubeconfigFile: executor.kubeconfig
   #     verifierKubeconfigFile: verifier.kubeconfig
   #     context: kind-k8g-lab

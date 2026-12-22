@@ -51,7 +51,7 @@
         ],
         "properties": {
           "kind": {
-            "enum": ["Deployment", "StatefulSet", "DaemonSet"]
+            "enum": ["Deployment", "StatefulSet", "DaemonSet", "HorizontalPodAutoscaler"]
           },
           "name": {
             "type": "string",
@@ -65,7 +65,7 @@
             "type": "array",
             "minItems": 1,
             "items": {
-              "enum": ["scale", "restart", "fix-probe", "bump-memory-limit", "bump-cpu-request"]
+              "enum": ["scale", "restart", "fix-probe", "bump-memory-limit", "bump-cpu-request", "bump-memory-request", "raise-hpa-max"]
             }
           },
           "minReplicas": {
@@ -80,7 +80,7 @@
           "autoRemediate": {
             "type": "array",
             "items": {
-              "enum": ["scale", "restart", "fix-probe", "bump-memory-limit", "bump-cpu-request"]
+              "enum": ["scale", "restart", "fix-probe", "bump-memory-limit", "bump-cpu-request", "bump-memory-request", "raise-hpa-max"]
             }
           }
         }
@@ -115,6 +115,23 @@
     "breakGlassPublicKey": {
       "type": "string",
       "pattern": "^[A-Za-z0-9+/]{43}=$"
+    },
+    "approverPublicKeys": {
+      "type": "array",
+      "maxItems": 9,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9+/]{43}=$"
+      }
+    },
+    "requiredApprovals": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10
+    },
+    "breakGlassBypassesQuorum": {
+      "type": "boolean"
     }
   }
 }

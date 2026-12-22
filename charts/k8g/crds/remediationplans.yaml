@@ -70,6 +70,8 @@ spec:
                     - fix-probe
                     - bump-memory-limit
                     - bump-cpu-request
+                    - bump-memory-request
+                    - raise-hpa-max
                 replicas:
                   type: integer
                   format: int64

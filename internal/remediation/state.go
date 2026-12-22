@@ -33,17 +33,29 @@ type stateIdentity struct {
 	ID string `json:"id"`
 }
 
+// AuthorityKeys configures the approval keys of a new authority. Empty
+// ApproverPublicKey generates a local approver key file, as Initialize
+// does; a set one (for example a KMS key's public key) writes no key file.
+// BreakGlassPublicKey, when set, enables break-glass with that external key.
+type AuthorityKeys struct {
+	ApproverPublicKey        string
+	CoApproverPublicKeys     []string
+	RequiredApprovals        int
+	BreakGlassPublicKey      string
+	BreakGlassBypassesQuorum bool
+}
+
 func Initialize(directory, cluster, namespace, node string, targets []Target, autoCooldown, autoBudgetWindow time.Duration, autoBudgetMax int, enableBreakGlass bool) (Policy, error) {
+	return InitializeWithKeys(directory, cluster, namespace, node, targets, autoCooldown, autoBudgetWindow, autoBudgetMax, enableBreakGlass, AuthorityKeys{})
+}
+
+func InitializeWithKeys(directory, cluster, namespace, node string, targets []Target, autoCooldown, autoBudgetWindow time.Duration, autoBudgetMax int, enableBreakGlass bool, keys AuthorityKeys) (Policy, error) {
 	var p Policy
 	abs, err := filepath.Abs(directory)
 	if err != nil {
 		return p, err
 	}
 	if err = os.Mkdir(abs, 0700); err != nil {
-		return p, err
-	}
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
 		return p, err
 	}
 	id, err := randomID()
@@ -54,9 +66,18 @@ func Initialize(directory, cluster, namespace, node string, targets []Target, au
 	if err = os.Mkdir(stateDir, 0700); err != nil {
 		return p, err
 	}
-	p = Policy{Version: PolicyVersion, Revision: id, Enabled: true, Cluster: cluster, Namespace: namespace, Node: node, Targets: targets, ApproverPublicKey: base64.StdEncoding.EncodeToString(pub), StateDirectory: stateDir, StateID: id, AutoCooldown: autoCooldown, AutoBudgetWindow: autoBudgetWindow, AutoBudgetMax: autoBudgetMax}
+	p = Policy{Version: PolicyVersion, Revision: id, Enabled: true, Cluster: cluster, Namespace: namespace, Node: node, Targets: targets, ApproverPublicKey: keys.ApproverPublicKey, StateDirectory: stateDir, StateID: id, AutoCooldown: autoCooldown, AutoBudgetWindow: autoBudgetWindow, AutoBudgetMax: autoBudgetMax, ApproverPublicKeys: keys.CoApproverPublicKeys, RequiredApprovals: keys.RequiredApprovals, BreakGlassPublicKey: keys.BreakGlassPublicKey, BreakGlassBypassesQuorum: keys.BreakGlassBypassesQuorum}
+	var priv ed25519.PrivateKey
+	if p.ApproverPublicKey == "" {
+		pub, generated, genErr := ed25519.GenerateKey(rand.Reader)
+		if genErr != nil {
+			return Policy{}, genErr
+		}
+		priv = generated
+		p.ApproverPublicKey = base64.StdEncoding.EncodeToString(pub)
+	}
 	var breakGlassPriv ed25519.PrivateKey
-	if enableBreakGlass {
+	if enableBreakGlass && p.BreakGlassPublicKey == "" {
 		// Break-glass uses its own keypair so a compromised approver key
 		// does not grant break-glass, and break-glass approvals are
 		// distinguishable by the verifying key, not just a flag.
@@ -73,10 +94,12 @@ func Initialize(directory, cluster, namespace, node string, targets []Target, au
 	if err = WritePrivate(filepath.Join(stateDir, "identity.json"), stateIdentity{id}); err != nil {
 		return Policy{}, err
 	}
-	if err = WritePrivate(filepath.Join(abs, "approver-key.json"), SigningKey{base64.StdEncoding.EncodeToString(priv.Seed())}); err != nil {
-		return Policy{}, err
+	if priv != nil {
+		if err = WritePrivate(filepath.Join(abs, "approver-key.json"), SigningKey{base64.StdEncoding.EncodeToString(priv.Seed())}); err != nil {
+			return Policy{}, err
+		}
 	}
-	if enableBreakGlass {
+	if breakGlassPriv != nil {
 		if err = WritePrivate(filepath.Join(abs, "breakglass-key.json"), SigningKey{base64.StdEncoding.EncodeToString(breakGlassPriv.Seed())}); err != nil {
 			return Policy{}, err
 		}
@@ -85,6 +108,16 @@ func Initialize(directory, cluster, namespace, node string, targets []Target, au
 		return Policy{}, err
 	}
 	return p, nil
+}
+
+// GenerateSigningKey returns a new local approval key and its base64
+// public key, for example for a co-approver of a quorum policy.
+func GenerateSigningKey() (SigningKey, string, error) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return SigningKey{}, "", err
+	}
+	return SigningKey{base64.StdEncoding.EncodeToString(priv.Seed())}, base64.StdEncoding.EncodeToString(pub), nil
 }
 func OpenState(p Policy) (*State, error) {
 	if err := p.ValidateIdentity(); err != nil {

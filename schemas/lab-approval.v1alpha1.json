@@ -50,6 +50,32 @@
     "reason": {
       "type": "string",
       "minLength": 10
+    },
+    "allowRollback": {
+      "type": "boolean"
+    },
+    "coSignatures": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 9,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "approverKeyID",
+          "signature"
+        ],
+        "properties": {
+          "approverKeyID": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "signature": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9+/]{86}==$"
+          }
+        }
+      }
     }
   }
 }

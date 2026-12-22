@@ -132,13 +132,17 @@ for external agents.
 
 **Remediation boundary.** A plan binds target UID, resourceVersion, evidence,
 policy version and the exact patch. An Ed25519 approval binds the plan, policy
-revision, validity window and a single-use nonce. The executor transport allows
+revision, validity window and a single-use nonce. The approval key can stay in
+a KMS, HSM or Vault behind an external signer command, and a policy can require
+several distinct approvers to co-sign (see
+[approval keys](security/approval-keys.md)). The executor transport allows
 exactly one dry-run and one apply; an independent verifier confirms the result.
 Execution targets a loopback API server unless the operator names the exact
 remote host. Each step appends a record to a hash chain that
 `lab-remediate verify-audit` checks; an optional audit sink receives every
 record, HMAC-signed, before the step it records proceeds, so a copy survives
-tampering on the host. See the [threat model](security/threat-model.md).
+tampering on the host. See the [threat model](security/threat-model.md) and
+the [remediation operations](remediation-operations.md).
 
 **Admission webhook.** The guardian webhook fails open by default
 (`failurePolicy: Ignore`), caches its policy for a few seconds and reports

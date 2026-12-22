@@ -79,7 +79,7 @@ type Container struct {
 	IsInit bool `json:"isInit,omitempty"`
 	// CPURequest/MemoryRequest are spec.resources.requests.cpu/memory, empty
 	// when unset (nothing reserved by the scheduler, no priority under node
-	// pressure). Collected for Pod containers only.
+	// pressure). Collected for Pod containers and workload pod templates.
 	CPURequest    string `json:"cpuRequest,omitempty"`
 	MemoryRequest string `json:"memoryRequest,omitempty"`
 }

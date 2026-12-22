@@ -164,7 +164,19 @@ receivers in `a2a.pushAllowHosts`.
 Lease and another takes over when it stops. An `Incident` creates one child
 `Investigation` and rolls its result up into its own status. `RemediationPlan`
 execution stays disabled unless `operator.remediation` is configured with its
-own policy, signing key and executor/verifier credentials.
+own policy, signing key and executor/verifier credentials. `spec.operation` is
+one of the typed operations in
+[remediation operations](../../docs/remediation-operations.md); the chart
+grants no write access to Deployments, StatefulSets, DaemonSets or HPAs;
+execution uses the separate executor credentials. To keep the signing key in a
+KMS, HSM or Vault, store an external signer config in the same Secret and set
+`operator.remediation.signerConfigFile` (per cluster:
+`operator.clusters[].remediation.signerConfigFile`) instead of relying on
+`keyFile`; the signer command must be present in the image, which means a
+derived image because k8g is built `FROM scratch`. See
+[approval keys](../../docs/security/approval-keys.md). Policies that require
+several approvers cannot be used for automatic remediation, so the operator
+refuses them.
 
 `operator.probes` (Loki, Prometheus or Mimir with its `/prometheus` prefix,
 Tempo) makes every `Investigation` also query the target's logs, metrics and

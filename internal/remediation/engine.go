@@ -60,6 +60,9 @@ type Result struct {
 	// only if Approval.AllowRollback was set).
 	RecoveryStatus string `json:"recoveryStatus,omitempty"`
 	RolledBack     bool   `json:"rolledBack,omitempty"`
+	// ApproverKeyIDs lists every signer of a multi-party approval, the
+	// creator (ApproverKeyID) first, then each co-signer in signing order.
+	ApproverKeyIDs []string `json:"approverKeyIDs,omitempty"`
 }
 
 // SafeTemplate enforces pod-template safety properties: no host
@@ -105,13 +108,20 @@ func SafeTemplate(spec corev1.PodTemplateSpec) error {
 //   - ResourceQuota: a scale-up's additional per-Pod requests must fit the
 //     remaining requests.cpu/requests.memory headroom.
 func CheckEnvironment(ctx context.Context, c Clients, namespace string, afterReplicas int64, podLabels map[string]string, containers []corev1.Container, nodeName string) error {
-	ns, err := c.Verifier.CoreV1().Namespaces().Get(ctx, namespace, metav1.GetOptions{})
-	if err != nil || ns.Labels["k8g.io/action-lab"] != "true" || ns.Labels["pod-security.kubernetes.io/enforce"] != "restricted" {
-		return errors.New("dedicated action-lab namespace not verified")
-	}
-	node, err := c.Verifier.CoreV1().Nodes().Get(ctx, nodeName, metav1.GetOptions{})
-	if err != nil || node.Labels["kubernetes.io/hostname"] != nodeName {
-		return errors.New("dedicated lab node not verified")
+	return checkEnvironment(ctx, c, namespace, afterReplicas, podLabels, containers, nodeName, nil)
+}
+
+// CheckInitEnvironment is the plan-less CheckEnvironment that
+// "lab-remediate init" runs, except that a HorizontalPodAutoscaler named in
+// hpaTargets (a raise-hpa-max target) does not deny. Every plan is still
+// checked against the full environment at execution time.
+func CheckInitEnvironment(ctx context.Context, c Clients, namespace, nodeName string, hpaTargets []string) error {
+	return checkEnvironment(ctx, c, namespace, 0, nil, nil, nodeName, hpaTargets)
+}
+
+func checkEnvironment(ctx context.Context, c Clients, namespace string, afterReplicas int64, podLabels map[string]string, containers []corev1.Container, nodeName string, allowedHPAs []string) error {
+	if err := checkLabScope(ctx, c, namespace, nodeName); err != nil {
+		return err
 	}
 	// The transport guard only allows these namespace-scoped lists with
 	// exactly "limit=1", so every call here must set it.
@@ -132,7 +142,7 @@ func CheckEnvironment(ctx context.Context, c Clients, namespace string, afterRep
 	if err != nil || hpa.Continue != "" {
 		return errors.New("HPA coverage unavailable; laboratory policy denies")
 	}
-	if len(hpa.Items) != 0 {
+	if len(hpa.Items) != 0 && !(len(hpa.Items) == 1 && containsString(allowedHPAs, hpa.Items[0].Name)) {
 		if afterReplicas <= 0 {
 			return errors.New("an HPA governs this namespace; laboratory policy denies non-scale operations alongside it")
 		}
@@ -416,6 +426,62 @@ func checkCPUBumpPrecondition(plan actionplan.Plan, containers []corev1.Containe
 	return nil
 }
 
+// checkMemoryRequestBumpPrecondition re-verifies that the named container
+// at ContainerIndex still has a memory request equal (by Cmp) to
+// BeforeMemoryRequest, and that a memory limit, if set, still admits
+// AfterMemoryRequest (the API server rejects a request above the limit).
+func checkMemoryRequestBumpPrecondition(plan actionplan.Plan, containers []corev1.Container) error {
+	if plan.ContainerIndex < 0 || plan.ContainerIndex >= len(containers) {
+		return errors.New("container index no longer exists; replan required")
+	}
+	c := containers[plan.ContainerIndex]
+	if c.Name != plan.ContainerName {
+		return errors.New("container at this index no longer matches; replan required")
+	}
+	before, err := apiresource.ParseQuantity(plan.BeforeMemoryRequest)
+	if err != nil {
+		return errors.New("plan has no valid prior memory request")
+	}
+	after, err := apiresource.ParseQuantity(plan.AfterMemoryRequest)
+	if err != nil {
+		return errors.New("plan has no valid new memory request")
+	}
+	live, ok := c.Resources.Requests[corev1.ResourceMemory]
+	if !ok || live.Cmp(before) != 0 {
+		return errors.New("memory request changed; replan required")
+	}
+	if limit, ok := c.Resources.Limits[corev1.ResourceMemory]; ok && limit.Cmp(after) < 0 {
+		return errors.New("memory limit no longer admits the raised request; replan required")
+	}
+	return nil
+}
+
+// verifyContainerEffect is the bump-memory-request verifier, run once the
+// rollout is stable: the live container must request exactly
+// AfterMemoryRequest, within its memory limit if one is set. Other
+// operations are fully covered by the expected-spec comparison.
+func verifyContainerEffect(plan actionplan.Plan, containers []corev1.Container) error {
+	if plan.Operation != "bump-memory-request" {
+		return nil
+	}
+	if plan.ContainerIndex < 0 || plan.ContainerIndex >= len(containers) || containers[plan.ContainerIndex].Name != plan.ContainerName {
+		return errors.New("verified container no longer present")
+	}
+	c := containers[plan.ContainerIndex]
+	want, err := apiresource.ParseQuantity(plan.AfterMemoryRequest)
+	if err != nil {
+		return errors.New("plan has no valid new memory request")
+	}
+	live, ok := c.Resources.Requests[corev1.ResourceMemory]
+	if !ok || live.Cmp(want) != 0 {
+		return errors.New("live memory request does not equal the approved value")
+	}
+	if limit, ok := c.Resources.Limits[corev1.ResourceMemory]; ok && limit.Cmp(live) < 0 {
+		return errors.New("live memory request exceeds the container's memory limit")
+	}
+	return nil
+}
+
 // withoutKey removes key from an annotations map before comparison. The
 // Deployment controller (deployment.kubernetes.io/revision) and the
 // DaemonSet API (deprecated.daemonset.template.generation) update these on
@@ -492,8 +558,10 @@ func checkPolicyStillValid(policy Policy, reload func() (Policy, error)) error {
 	}
 	return nil
 }
-func waitTick(ctx context.Context) error {
-	timer := time.NewTimer(500 * time.Millisecond)
+func waitTick(ctx context.Context) error { return waitInterval(ctx, 500*time.Millisecond) }
+
+func waitInterval(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
@@ -528,6 +596,14 @@ func Execute(ctx context.Context, plan actionplan.Plan, policy Policy, approval 
 		}
 		if hexID(approval.Nonce, 32) {
 			result.ApprovalNonce = approval.Nonce
+		}
+		if len(approval.CoSignatures) > 0 && len(approval.CoSignatures) < maxApprovers && hexID(approval.ApproverKeyID, 64) {
+			result.ApproverKeyIDs = []string{approval.ApproverKeyID}
+			for _, c := range approval.CoSignatures {
+				if hexID(c.ApproverKeyID, 64) {
+					result.ApproverKeyIDs = append(result.ApproverKeyIDs, c.ApproverKeyID)
+				}
+			}
 		}
 		if approval.BreakGlass {
 			result.BreakGlass = true
@@ -633,6 +709,7 @@ var executeFuncs = map[string]executeFunc{
 	"Deployment":  runDeployment,
 	"StatefulSet": runStatefulSet,
 	"DaemonSet":   runDaemonSet,
+	hpaKind:       runHPA,
 }
 
 func expectedSpecHash[T any](templateAnnotations map[string]string, restartedAt string, mutate func() T) (T, error) {
@@ -676,6 +753,11 @@ func buildRollbackPatch(plan actionplan.Plan, uid, resourceVersion string) ([]by
 	case "bump-cpu-request":
 		path := "/spec/template/spec/containers/" + strconv.Itoa(plan.ContainerIndex) + "/resources/requests/cpu"
 		ops = append(ops, rollbackOperation{Op: "test", Path: path, Value: plan.AfterCPURequest}, rollbackOperation{Op: "replace", Path: path, Value: plan.BeforeCPURequest})
+	case "bump-memory-request":
+		path := "/spec/template/spec/containers/" + strconv.Itoa(plan.ContainerIndex) + "/resources/requests/memory"
+		ops = append(ops, rollbackOperation{Op: "test", Path: path, Value: plan.AfterMemoryRequest}, rollbackOperation{Op: "replace", Path: path, Value: plan.BeforeMemoryRequest})
+	case "raise-hpa-max":
+		ops = append(ops, rollbackOperation{Op: "test", Path: "/spec/maxReplicas", Value: plan.AfterMaxReplicas}, rollbackOperation{Op: "replace", Path: "/spec/maxReplicas", Value: plan.BeforeMaxReplicas})
 	default:
 		return nil, errors.New("operation " + plan.Operation + " has no supported rollback")
 	}
@@ -720,6 +802,11 @@ func runDeployment(ctx context.Context, plan actionplan.Plan, policy Policy, app
 			return fail("precheck", err.Error())
 		}
 	}
+	if plan.Operation == "bump-memory-request" {
+		if err := checkMemoryRequestBumpPrecondition(plan, before.Spec.Template.Spec.Containers); err != nil {
+			return fail("precheck", err.Error())
+		}
+	}
 	afterReplicas, err := replicaCount(plan.AfterReplicas)
 	if err != nil {
 		return fail("precheck", err.Error())
@@ -736,6 +823,8 @@ func runDeployment(ctx context.Context, plan actionplan.Plan, policy Policy, app
 			e.Template.Spec.Containers[plan.ContainerIndex].Resources.Limits[corev1.ResourceMemory] = apiresource.MustParse(plan.AfterMemoryLimit)
 		case "bump-cpu-request":
 			e.Template.Spec.Containers[plan.ContainerIndex].Resources.Requests[corev1.ResourceCPU] = apiresource.MustParse(plan.AfterCPURequest)
+		case "bump-memory-request":
+			e.Template.Spec.Containers[plan.ContainerIndex].Resources.Requests[corev1.ResourceMemory] = apiresource.MustParse(plan.AfterMemoryRequest)
 		default:
 			e.Template.Annotations = map[string]string{}
 			for k, v := range before.Spec.Template.Annotations {
@@ -878,6 +967,9 @@ func runDeployment(ctx context.Context, plan actionplan.Plan, policy Policy, app
 		if observed.Status.ObservedGeneration >= applied.Generation && want != nil && observed.Status.Replicas == *want && observed.Status.UpdatedReplicas == *want && observed.Status.ReadyReplicas == *want && observed.Status.AvailableReplicas == *want && observed.DeletionTimestamp == nil {
 			stable++
 			if stable >= 3 {
+				if err := verifyContainerEffect(plan, observed.Spec.Template.Spec.Containers); err != nil {
+					return fail("verification", err.Error())
+				}
 				result.Verified = true
 				result.Status = "verified"
 				result.Stage = "complete"
@@ -931,6 +1023,11 @@ func runStatefulSet(ctx context.Context, plan actionplan.Plan, policy Policy, ap
 			return fail("precheck", err.Error())
 		}
 	}
+	if plan.Operation == "bump-memory-request" {
+		if err := checkMemoryRequestBumpPrecondition(plan, before.Spec.Template.Spec.Containers); err != nil {
+			return fail("precheck", err.Error())
+		}
+	}
 	afterReplicas, err := replicaCount(plan.AfterReplicas)
 	if err != nil {
 		return fail("precheck", err.Error())
@@ -947,6 +1044,8 @@ func runStatefulSet(ctx context.Context, plan actionplan.Plan, policy Policy, ap
 			e.Template.Spec.Containers[plan.ContainerIndex].Resources.Limits[corev1.ResourceMemory] = apiresource.MustParse(plan.AfterMemoryLimit)
 		case "bump-cpu-request":
 			e.Template.Spec.Containers[plan.ContainerIndex].Resources.Requests[corev1.ResourceCPU] = apiresource.MustParse(plan.AfterCPURequest)
+		case "bump-memory-request":
+			e.Template.Spec.Containers[plan.ContainerIndex].Resources.Requests[corev1.ResourceMemory] = apiresource.MustParse(plan.AfterMemoryRequest)
 		default:
 			e.Template.Annotations = map[string]string{}
 			for k, v := range before.Spec.Template.Annotations {
@@ -1086,6 +1185,9 @@ func runStatefulSet(ctx context.Context, plan actionplan.Plan, policy Policy, ap
 		if observed.Status.ObservedGeneration >= applied.Generation && want != nil && observed.Status.Replicas == *want && observed.Status.UpdatedReplicas == *want && observed.Status.ReadyReplicas == *want && observed.Status.AvailableReplicas == *want && observed.DeletionTimestamp == nil {
 			stable++
 			if stable >= 3 {
+				if err := verifyContainerEffect(plan, observed.Spec.Template.Spec.Containers); err != nil {
+					return fail("verification", err.Error())
+				}
 				result.Verified = true
 				result.Status = "verified"
 				result.Stage = "complete"
@@ -1102,8 +1204,8 @@ func runStatefulSet(ctx context.Context, plan actionplan.Plan, policy Policy, ap
 }
 
 func runDaemonSet(ctx context.Context, plan actionplan.Plan, policy Policy, approval Approval, target Target, patch []byte, c Clients, reload func() (Policy, error), dryRunOnly bool, envReplicas int64, result *Result, fail failFunc, state *State) (Result, error) {
-	if plan.Operation != "restart" && plan.Operation != "fix-probe" && plan.Operation != "bump-memory-limit" && plan.Operation != "bump-cpu-request" {
-		return fail("precheck", "only restart, fix-probe, bump-memory-limit or bump-cpu-request is supported for a DaemonSet")
+	if plan.Operation != "restart" && plan.Operation != "fix-probe" && plan.Operation != "bump-memory-limit" && plan.Operation != "bump-cpu-request" && plan.Operation != "bump-memory-request" {
+		return fail("precheck", "only restart, fix-probe, bump-memory-limit, bump-cpu-request or bump-memory-request is supported for a DaemonSet")
 	}
 	before, getErr := c.Verifier.AppsV1().DaemonSets(policy.Namespace).Get(ctx, plan.Target.Name, metav1.GetOptions{})
 	if getErr != nil {
@@ -1139,6 +1241,11 @@ func runDaemonSet(ctx context.Context, plan actionplan.Plan, policy Policy, appr
 			return fail("precheck", err.Error())
 		}
 	}
+	if plan.Operation == "bump-memory-request" {
+		if err := checkMemoryRequestBumpPrecondition(plan, before.Spec.Template.Spec.Containers); err != nil {
+			return fail("precheck", err.Error())
+		}
+	}
 	expected, err := expectedSpecHash(before.Spec.Template.Annotations, plan.RestartedAt, func() appsv1.DaemonSetSpec {
 		e := *before.Spec.DeepCopy()
 		if plan.Operation == "fix-probe" {
@@ -1151,6 +1258,10 @@ func runDaemonSet(ctx context.Context, plan actionplan.Plan, policy Policy, appr
 		}
 		if plan.Operation == "bump-cpu-request" {
 			e.Template.Spec.Containers[plan.ContainerIndex].Resources.Requests[corev1.ResourceCPU] = apiresource.MustParse(plan.AfterCPURequest)
+			return e
+		}
+		if plan.Operation == "bump-memory-request" {
+			e.Template.Spec.Containers[plan.ContainerIndex].Resources.Requests[corev1.ResourceMemory] = apiresource.MustParse(plan.AfterMemoryRequest)
 			return e
 		}
 		e.Template.Annotations = map[string]string{}
@@ -1289,6 +1400,9 @@ func runDaemonSet(ctx context.Context, plan actionplan.Plan, policy Policy, appr
 		if observed.Status.ObservedGeneration >= applied.Generation && observed.Status.UpdatedNumberScheduled == observed.Status.DesiredNumberScheduled && observed.Status.NumberReady == observed.Status.DesiredNumberScheduled && observed.Status.NumberAvailable == observed.Status.DesiredNumberScheduled && observed.DeletionTimestamp == nil {
 			stable++
 			if stable >= 3 {
+				if err := verifyContainerEffect(plan, observed.Spec.Template.Spec.Containers); err != nil {
+					return fail("verification", err.Error())
+				}
 				result.Verified = true
 				result.Status = "verified"
 				result.Stage = "complete"

@@ -31,7 +31,10 @@
         "scale-up",
         "restart",
         "fix-probe",
-        "bump-memory-limit"
+        "bump-memory-limit",
+        "bump-cpu-request",
+        "bump-memory-request",
+        "raise-hpa-max"
       ]
     },
     "policyVersion": {
@@ -95,6 +98,32 @@
       "type": "string",
       "minLength": 1
     },
+    "beforeCpuRequest": {
+      "type": "string",
+      "minLength": 1
+    },
+    "afterCpuRequest": {
+      "type": "string",
+      "minLength": 1
+    },
+    "beforeMemoryRequest": {
+      "type": "string",
+      "minLength": 1
+    },
+    "afterMemoryRequest": {
+      "type": "string",
+      "minLength": 1
+    },
+    "beforeMaxReplicas": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 40
+    },
+    "afterMaxReplicas": {
+      "type": "integer",
+      "minimum": 2,
+      "maximum": 50
+    },
     "patch": {
       "type": "array",
       "items": {
@@ -145,6 +174,10 @@
     },
     "gitOpsManaged": {
       "type": "boolean"
+    },
+    "incidentId": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
     }
   },
   "allOf": [
@@ -455,6 +488,260 @@
             "items": false,
             "minItems": 4,
             "maxItems": 4
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "bump-cpu-request"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "containerName",
+          "beforeCpuRequest",
+          "afterCpuRequest"
+        ],
+        "properties": {
+          "patch": {
+            "prefixItems": [
+              {
+                "properties": {
+                  "op": {
+                    "const": "test"
+                  },
+                  "path": {
+                    "const": "/metadata/uid"
+                  },
+                  "value": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "op": {
+                    "const": "test"
+                  },
+                  "path": {
+                    "const": "/metadata/resourceVersion"
+                  },
+                  "value": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "op": {
+                    "const": "test"
+                  },
+                  "path": {
+                    "pattern": "^/spec/template/spec/containers/[0-9]+/resources/requests/cpu$"
+                  },
+                  "value": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "op": {
+                    "const": "replace"
+                  },
+                  "path": {
+                    "pattern": "^/spec/template/spec/containers/[0-9]+/resources/requests/cpu$"
+                  },
+                  "value": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            ],
+            "items": false,
+            "minItems": 4,
+            "maxItems": 4
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "bump-memory-request"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "containerName",
+          "beforeMemoryRequest",
+          "afterMemoryRequest"
+        ],
+        "properties": {
+          "patch": {
+            "prefixItems": [
+              {
+                "properties": {
+                  "op": {
+                    "const": "test"
+                  },
+                  "path": {
+                    "const": "/metadata/uid"
+                  },
+                  "value": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "op": {
+                    "const": "test"
+                  },
+                  "path": {
+                    "const": "/metadata/resourceVersion"
+                  },
+                  "value": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "op": {
+                    "const": "test"
+                  },
+                  "path": {
+                    "pattern": "^/spec/template/spec/containers/[0-9]+/resources/requests/memory$"
+                  },
+                  "value": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "op": {
+                    "const": "replace"
+                  },
+                  "path": {
+                    "pattern": "^/spec/template/spec/containers/[0-9]+/resources/requests/memory$"
+                  },
+                  "value": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            ],
+            "items": false,
+            "minItems": 4,
+            "maxItems": 4
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "raise-hpa-max"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "beforeMaxReplicas",
+          "afterMaxReplicas"
+        ],
+        "properties": {
+          "patch": {
+            "prefixItems": [
+              {
+                "properties": {
+                  "op": {
+                    "const": "test"
+                  },
+                  "path": {
+                    "const": "/metadata/uid"
+                  },
+                  "value": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "op": {
+                    "const": "test"
+                  },
+                  "path": {
+                    "const": "/metadata/resourceVersion"
+                  },
+                  "value": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "op": {
+                    "const": "test"
+                  },
+                  "path": {
+                    "const": "/spec/maxReplicas"
+                  },
+                  "value": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 40
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "op": {
+                    "const": "replace"
+                  },
+                  "path": {
+                    "const": "/spec/maxReplicas"
+                  },
+                  "value": {
+                    "type": "integer",
+                    "minimum": 2,
+                    "maximum": 50
+                  }
+                }
+              }
+            ],
+            "items": false,
+            "minItems": 4,
+            "maxItems": 4
+          },
+          "target": {
+            "properties": {
+              "apiVersion": {
+                "const": "autoscaling/v2"
+              },
+              "kind": {
+                "const": "HorizontalPodAutoscaler"
+              }
+            }
           }
         }
       }

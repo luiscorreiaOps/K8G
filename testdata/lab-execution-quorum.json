@@ -1,0 +1,26 @@
+{
+  "approvalVerified": true,
+  "identitiesVerified": true,
+  "approverKeyID": "b6d42688c343c4e9bd0a2f5b509e9e27a278664b75b6b9dfeb115c700b23dcd4",
+  "approvalNonce": "5f1c2a9e0b7d4c3a8e6f1b2d3c4a5e6f",
+  "verificationSamples": 3,
+  "version": "k8g-lab-execution-v2",
+  "attemptID": "cccccccccccccccccccccccccccccccc",
+  "planID": "0248219cfb30b742e3526273b9eaf420f8d95c398627d93238a19b3bcc5e9c6e",
+  "policyDigest": "09b25a845b0136702a049fda0049a4bb623282f1d6c34d3b47ae16e99947bd56",
+  "status": "verified",
+  "stage": "complete",
+  "startedAt": "2026-12-08T18:54:47.859213588Z",
+  "finishedAt": "2026-12-08T18:54:49.859213588Z",
+  "executor": "system:serviceaccount:k8g-action-lab:executor",
+  "verifier": "system:serviceaccount:k8g-action-lab:verifier",
+  "dryRunPassed": true,
+  "applyAttempted": true,
+  "verified": true,
+  "observedReplicas": 2,
+  "availableReplicas": 2,
+  "approverKeyIDs": [
+    "b6d42688c343c4e9bd0a2f5b509e9e27a278664b75b6b9dfeb115c700b23dcd4",
+    "5a22cc107ea3ec4fe69728eaeb66e63b7c87ac97ce673117588784f22594f1ff"
+  ]
+}

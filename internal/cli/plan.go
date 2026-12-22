@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/actionplan"
+	"github.com/luiscorreiaOps/K8G/internal/analyzers"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/spf13/cobra"
@@ -204,6 +205,88 @@ func planCommand(out io.Writer, output *string, collect func(context.Context) (d
 	bumpCPU.Flags().StringVar(&cpuExport, "export", "", "Write draft to a new private JSON file")
 	bumpCPU.Flags().StringVar(&cpuContainer, "container", "", "Container name whose CPU request to bump by 1.5x (up to a ceiling of 8 cores)")
 	bumpCPU.Flags().StringVar(&cpuIncidentID, "incident-id", "", "Optional incidentstore incident ID this plan is meant to help resolve (advisory bookkeeping only)")
+	var memReqFile, memReqExport, memReqContainer, memReqIncidentID string
+	bumpMemoryRequest := &cobra.Command{Use: "bump-memory-request kind/name", Short: "Draft a bounded 1.5x memory-request increase, never above the container's memory limit, for human review (addresses an OOMKilled container without a memory limit)", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		kind, name, perr := parseKindName(args[0])
+		if perr != nil || memReqContainer == "" {
+			return fail(2, "use kind/name and explicit --container")
+		}
+		b, err := planSource(cmd.Context(), memReqFile, collect)
+		if err != nil {
+			return fail(1, "cannot obtain source evidence: "+err.Error())
+		}
+		p, err := actionplan.BuildBumpMemoryRequest(b, kind, name, memReqContainer, time.Now().UTC())
+		if err != nil {
+			return fail(3, "cannot draft plan: "+err.Error())
+		}
+		return finishPlan(out, p, memReqIncidentID, memReqExport, *output)
+	}}
+	bumpMemoryRequest.Flags().StringVar(&memReqFile, "file", "", "Fresh source evidence bundle; otherwise collect read-only")
+	bumpMemoryRequest.Flags().StringVar(&memReqExport, "export", "", "Write draft to a new private JSON file")
+	bumpMemoryRequest.Flags().StringVar(&memReqContainer, "container", "", "Container name whose memory request to bump by 1.5x (up to a ceiling of 4Gi and never above its memory limit)")
+	bumpMemoryRequest.Flags().StringVar(&memReqIncidentID, "incident-id", "", "Optional incidentstore incident ID this plan is meant to help resolve (advisory bookkeeping only)")
+	var hpaFile, hpaExport, hpaIncidentID string
+	raiseHPAMax := &cobra.Command{Use: "raise-hpa-max hpa/name", Short: "Draft a bounded ceil(25%) maxReplicas raise for a HorizontalPodAutoscaler pinned at its ceiling, for human review", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		parts := strings.Split(args[0], "/")
+		if len(parts) != 2 || parts[1] == "" || (strings.ToLower(parts[0]) != "hpa" && strings.ToLower(parts[0]) != "horizontalpodautoscaler") {
+			return fail(2, "use hpa/name")
+		}
+		b, err := planSource(cmd.Context(), hpaFile, collect)
+		if err != nil {
+			return fail(1, "cannot obtain source evidence: "+err.Error())
+		}
+		p, err := actionplan.BuildRaiseHPAMax(b, parts[1], time.Now().UTC())
+		if err != nil {
+			return fail(3, "cannot draft plan: "+err.Error())
+		}
+		return finishPlan(out, p, hpaIncidentID, hpaExport, *output)
+	}}
+	raiseHPAMax.Flags().StringVar(&hpaFile, "file", "", "Fresh source evidence bundle; otherwise collect read-only")
+	raiseHPAMax.Flags().StringVar(&hpaExport, "export", "", "Write draft to a new private JSON file")
+	raiseHPAMax.Flags().StringVar(&hpaIncidentID, "incident-id", "", "Optional incidentstore incident ID this plan is meant to help resolve (advisory bookkeeping only)")
+	var suggestFile string
+	suggest := &cobra.Command{Use: "suggest", Short: "List the typed operations that address current findings; drafts nothing", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		b, err := planSource(cmd.Context(), suggestFile, collect)
+		if err != nil {
+			return fail(1, "cannot obtain source evidence: "+err.Error())
+		}
+		suggestions := actionplan.Suggest(b, analyzers.Analyze(b).Findings)
+		if *output == "json" {
+			enc := json.NewEncoder(out)
+			enc.SetIndent("", "  ")
+			return enc.Encode(suggestions)
+		}
+		if *output == "yaml" {
+			raw, err := json.Marshal(suggestions)
+			if err != nil {
+				return err
+			}
+			if raw, err = yaml.JSONToYAML(raw); err != nil {
+				return err
+			}
+			_, err = out.Write(raw)
+			return err
+		}
+		if len(suggestions) == 0 {
+			_, err = fmt.Fprintln(out, "No finding maps to a typed remediation operation.")
+			return err
+		}
+		for _, s := range suggestions {
+			target := strings.ToLower(s.Kind) + "/" + s.Name
+			if s.Kind == "HorizontalPodAutoscaler" {
+				target = "hpa/" + s.Name
+			}
+			command := "k8g plan " + s.Operation + " " + evidence.Safe(target)
+			if s.ContainerName != "" {
+				command += " --container " + evidence.Safe(s.ContainerName)
+			}
+			if _, err = fmt.Fprintf(out, "%s  (findings: %s)\n", command, strings.Join(s.FindingIDs, ", ")); err != nil {
+				return err
+			}
+		}
+		return nil
+	}}
+	suggest.Flags().StringVar(&suggestFile, "file", "", "Source evidence bundle; otherwise collect read-only")
 	var validateFile string
 	validate := &cobra.Command{Use: "validate", Short: "Validate draft integrity, constraints and expiry; does not approve", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if validateFile == "" {
@@ -216,8 +299,27 @@ func planCommand(out io.Writer, output *string, collect func(context.Context) (d
 		return renderPlan(out, p, *output)
 	}}
 	validate.Flags().StringVar(&validateFile, "file", "", "Draft plan JSON file")
-	cmd.AddCommand(scale, restart, fixProbe, bumpMemory, bumpCPU, validate, gitopsPRCommand(out, output, collect))
+	cmd.AddCommand(scale, restart, fixProbe, bumpMemory, bumpCPU, bumpMemoryRequest, raiseHPAMax, suggest, validate, gitopsPRCommand(out, output, collect))
 	return cmd
+}
+
+func planSource(ctx context.Context, file string, collect func(context.Context) (domain.Bundle, error)) (domain.Bundle, error) {
+	if file != "" {
+		return evidence.Load(file)
+	}
+	return collect(ctx)
+}
+
+func finishPlan(out io.Writer, p actionplan.Plan, incidentID, export, format string) error {
+	if incidentID != "" {
+		p = actionplan.WithIncidentID(p, incidentID)
+	}
+	if export != "" {
+		if err := actionplan.Save(export, p, time.Now().UTC()); err != nil {
+			return fail(1, "cannot export plan: "+err.Error())
+		}
+	}
+	return renderPlan(out, p, format)
 }
 
 func renderPlan(out io.Writer, p actionplan.Plan, format string) error {
@@ -250,6 +352,10 @@ func renderPlan(out io.Writer, p actionplan.Plan, format string) error {
 		effect = fmt.Sprintf("Container %s memory limit: %s -> %s", p.ContainerName, p.BeforeMemoryLimit, p.AfterMemoryLimit)
 	case "bump-cpu-request":
 		effect = fmt.Sprintf("Container %s CPU request: %s -> %s", p.ContainerName, p.BeforeCPURequest, p.AfterCPURequest)
+	case "bump-memory-request":
+		effect = fmt.Sprintf("Container %s memory request: %s -> %s", p.ContainerName, p.BeforeMemoryRequest, p.AfterMemoryRequest)
+	case "raise-hpa-max":
+		effect = fmt.Sprintf("HorizontalPodAutoscaler maxReplicas: %d -> %d", p.BeforeMaxReplicas, p.AfterMaxReplicas)
 	}
 	_, err := fmt.Fprintf(out, "Draft %s (%s)\nTarget: %s/%s/%s UID=%s resourceVersion=%s\n%s\nExpires: %s\nExecution: not-authorized | server dry-run: not-performed\nRequired checks: %v\n", p.ID, p.Operation, evidence.Safe(p.Target.Kind), evidence.Safe(p.Target.Namespace), evidence.Safe(p.Target.Name), evidence.Safe(p.Target.UID), evidence.Safe(p.Target.ResourceVersion), effect, p.ExpiresAt.Format(time.RFC3339), p.RequiredChecks)
 	return err

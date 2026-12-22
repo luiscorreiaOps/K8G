@@ -75,9 +75,10 @@ func hasReadyAddress(slice discoveryv1.EndpointSlice) bool {
 	return false
 }
 
-// targetPodLabels returns the live pod template labels of the target, used
-// to match Services in checkDependentServices. It is a plain Get on the
-// target's own path, which the transport guard already allows.
+// targetPodLabels returns the live pod template labels of the target (for
+// a HorizontalPodAutoscaler, of its scale target), used to match Services
+// in checkDependentServices. It reads only the target's own path and its
+// scale target's, which the transport guard allows.
 func targetPodLabels(ctx context.Context, verifier kubernetes.Interface, namespace, kind, name string) (map[string]string, error) {
 	switch kind {
 	case "Deployment":
@@ -98,6 +99,16 @@ func targetPodLabels(ctx context.Context, verifier kubernetes.Interface, namespa
 			return nil, err
 		}
 		return ds.Spec.Template.Labels, nil
+	case hpaKind:
+		h, err := verifier.AutoscalingV2().HorizontalPodAutoscalers(namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return nil, err
+		}
+		workload, err := readScaleTarget(ctx, verifier, namespace, h.Spec.ScaleTargetRef.Kind, h.Spec.ScaleTargetRef.Name)
+		if err != nil {
+			return nil, err
+		}
+		return workload.template.Labels, nil
 	default:
 		return nil, errors.New("unsupported target kind")
 	}

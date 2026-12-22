@@ -29,7 +29,7 @@ import (
 
 // maxBodyBytes bounds a request body: one plan plus a small approval
 // envelope.
-const maxBodyBytes = actionplan.MaxBytes + 4<<10
+const maxBodyBytes = actionplan.MaxBytes + 8<<10
 
 // Options configures one gateway instance. Connect returns fresh clients
 // scoped to a single plan's target; a broad, long-lived privileged client
@@ -50,6 +50,9 @@ type Options struct {
 	// instead of requiring a caller-signed Approval. The key is read per
 	// request, never cached, and never returned.
 	AutoApproveKeyPath string
+	// AutoApproveSignerConfigPath is AutoApproveKeyPath for a key held
+	// outside K8G (remediation.SignerConfig); at most one of the two is set.
+	AutoApproveSignerConfigPath string
 	// TokenReviewer, if set, accepts credentials in addition to Token. Token
 	// maps to the "" identity; a reviewed credential maps to the identity it
 	// returns, so callers sharing a gateway can be told apart for the
@@ -89,6 +92,9 @@ type Handler struct {
 func New(o Options) (*Handler, error) {
 	if len(o.Token) != 64 || o.PolicyPath == "" || o.Connect == nil || o.Timeout < time.Second || o.Timeout > 2*time.Minute {
 		return nil, errors.New("invalid execution gateway configuration")
+	}
+	if o.AutoApproveKeyPath != "" && o.AutoApproveSignerConfigPath != "" {
+		return nil, errors.New("auto-approve key and auto-approve signer config are mutually exclusive")
 	}
 	if _, err := o.reload(); err != nil {
 		return nil, errors.New("cannot read policy: " + err.Error())
@@ -160,7 +166,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 404, "route not found")
 		return
 	}
-	if autoExecute && h.options.AutoApproveKeyPath == "" {
+	if autoExecute && h.options.AutoApproveKeyPath == "" && h.options.AutoApproveSignerConfigPath == "" {
 		writeError(w, 404, "auto-execute is disabled on this gateway")
 		return
 	}
@@ -218,9 +224,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), h.options.Timeout)
 	defer cancel()
 	if autoExecute {
-		var key remediation.SigningKey
-		if err := remediation.ReadPrivate(h.options.AutoApproveKeyPath, &key); err != nil {
-			writeError(w, 500, "cannot read auto-approve key")
+		signer, err := remediation.LoadSigner(h.options.AutoApproveKeyPath, h.options.AutoApproveSignerConfigPath, nil)
+		if err != nil {
+			writeError(w, 500, "cannot load auto-approve signer")
 			return
 		}
 		state, err := h.openState(policy)
@@ -228,7 +234,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 500, "cannot open state")
 			return
 		}
-		approval, err = remediation.AutoApprove(ctx, plan, policy, key, state, clients.Verifier, clients.Metrics, now)
+		approval, err = remediation.AutoApproveWith(ctx, plan, policy, signer, state, clients.Verifier, clients.Metrics, now)
 		_ = state.Close()
 		if err != nil {
 			writeError(w, 403, "automatic remediation denied: "+err.Error())

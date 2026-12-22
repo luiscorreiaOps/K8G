@@ -1,0 +1,29 @@
+{
+  "revision": "a2c3972f07a45e038b51215a870f1bbe",
+  "version": "k8g-lab-policy-v3",
+  "enabled": true,
+  "cluster": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "namespace": "k8g-action-lab",
+  "node": "k8g-lab-control-plane",
+  "targets": [
+    {
+      "kind": "Deployment",
+      "name": "scale-demo",
+      "templateDigest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "operations": [
+        "scale",
+        "restart"
+      ],
+      "minReplicas": 1,
+      "maxReplicas": 9
+    }
+  ],
+  "approverPublicKey": "pZSyuKPpc50vq4XtBtqyn3v7OOjrEE3pJl4Vp4ajroE=",
+  "stateDirectory": "/home/example/.cache/lab/authority/state",
+  "stateID": "a2c3972f07a45e038b51215a870f1bbe",
+  "approverPublicKeys": [
+    "7mtn5ceoLFvAc0z/jkU3mQeD5cSy2dvw9kP6N1Dftf4=",
+    "K7yud1QJnM8PS2rnrgOhgn9EDBlktVz89ZXuU6aWyVs="
+  ],
+  "requiredApprovals": 2
+}

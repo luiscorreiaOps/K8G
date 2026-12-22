@@ -27,6 +27,17 @@ import (
 // Execute holds), so concurrent callers cannot both pass the check, and
 // AutoApprove refuses while an execution for the target is in flight.
 func AutoApprove(ctx context.Context, plan actionplan.Plan, policy Policy, key SigningKey, state *State, verifier kubernetes.Interface, metrics SLOQuerier, now time.Time) (Approval, error) {
+	return autoApprove(ctx, plan, policy, key.Signer, state, verifier, metrics, now)
+}
+
+// AutoApproveWith is AutoApprove with any Signer, such as an external
+// CommandSigner. Policies requiring more than one approver never validate
+// with AutoRemediate targets, so automation cannot satisfy a quorum.
+func AutoApproveWith(ctx context.Context, plan actionplan.Plan, policy Policy, signer Signer, state *State, verifier kubernetes.Interface, metrics SLOQuerier, now time.Time) (Approval, error) {
+	return autoApprove(ctx, plan, policy, staticSigner(signer), state, verifier, metrics, now)
+}
+
+func autoApprove(ctx context.Context, plan actionplan.Plan, policy Policy, signer func() (Signer, error), state *State, verifier kubernetes.Interface, metrics SLOQuerier, now time.Time) (Approval, error) {
 	var zero Approval
 	if err := policy.Validate(); err != nil {
 		return zero, err
@@ -79,5 +90,5 @@ func AutoApprove(ctx context.Context, plan actionplan.Plan, policy Policy, key S
 	if err != nil {
 		return zero, errors.New("cannot durably record automatic remediation attempt; refusing to sign")
 	}
-	return Sign(plan, policy, key, plan.ID, now)
+	return sign(ctx, plan, policy, signer, plan.ID, now, false, "", false)
 }
