@@ -1,6 +1,7 @@
 package remediation
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -24,6 +25,9 @@ import (
 type State struct {
 	root *os.Root
 	id   string
+	// sink, when set, receives a copy of every audit record (SetAuditSink).
+	sink    AuditSink
+	cluster string
 }
 type stateIdentity struct {
 	ID string `json:"id"`
@@ -53,11 +57,9 @@ func Initialize(directory, cluster, namespace, node string, targets []Target, au
 	p = Policy{Version: PolicyVersion, Revision: id, Enabled: true, Cluster: cluster, Namespace: namespace, Node: node, Targets: targets, ApproverPublicKey: base64.StdEncoding.EncodeToString(pub), StateDirectory: stateDir, StateID: id, AutoCooldown: autoCooldown, AutoBudgetWindow: autoBudgetWindow, AutoBudgetMax: autoBudgetMax}
 	var breakGlassPriv ed25519.PrivateKey
 	if enableBreakGlass {
-		// A SEPARATE keypair, deliberately never the same one Sign/approve
-		// uses -- a compromised normal approver key must not also grant
-		// break-glass, and every break-glass approval must be
-		// cryptographically distinguishable (by which key verifies it)
-		// from an ordinary one, not just by a self-reported flag.
+		// Break-glass uses its own keypair so a compromised approver key
+		// does not grant break-glass, and break-glass approvals are
+		// distinguishable by the verifying key, not just a flag.
 		breakGlassPub, bgPriv, bgErr := ed25519.GenerateKey(rand.Reader)
 		if bgErr != nil {
 			return Policy{}, bgErr
@@ -96,7 +98,7 @@ func OpenState(p Policy) (*State, error) {
 	if err != nil {
 		return nil, err
 	}
-	fail := func() (*State, error) { root.Close(); return nil, errors.New("state identity rejected") }
+	fail := func() (*State, error) { _ = root.Close(); return nil, errors.New("state identity rejected") }
 	current, err := root.Stat(".")
 	if err != nil || !os.SameFile(st, current) {
 		return fail()
@@ -110,7 +112,7 @@ func OpenState(p Policy) (*State, error) {
 		return fail()
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, 1025))
-	f.Close()
+	_ = f.Close()
 	if err != nil || len(raw) > 1024 {
 		return fail()
 	}
@@ -118,19 +120,28 @@ func OpenState(p Policy) (*State, error) {
 	if json.Unmarshal(raw, &identity) != nil || identity.ID != p.StateID {
 		return fail()
 	}
-	return &State{root: root, id: p.StateID}, nil
+	return &State{root: root, id: p.StateID, cluster: p.Cluster}, nil
 }
 func (s *State) Close() error { return s.root.Close() }
+
+// SetAuditSink ships every later audit record to sink after it is written
+// locally. Nil keeps the records local only.
+func (s *State) SetAuditSink(sink AuditSink) { s.sink = sink }
+
 func (s *State) write(name string, value any) error {
 	raw, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}
+	return s.writeRaw(name, append(raw, '\n'))
+}
+
+func (s *State) writeRaw(name string, raw []byte) error {
 	f, err := s.root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
 	}
-	_, err = f.Write(append(raw, '\n'))
+	_, err = f.Write(raw)
 	if err == nil {
 		err = f.Sync()
 	}
@@ -165,19 +176,15 @@ type lockRecord struct {
 	PID int `json:"pid"`
 }
 
-// Lock is crash-recoverable: if the existing lock file's recorded PID is
-// no longer a running process (pidAlive), it is a crash leftover, not a
-// still-active execution, and is reclaimed automatically instead of
-// permanently stranding the target locked for a human to clear by hand.
-// A lock whose PID IS alive -- a genuinely in-flight execution, whether in
-// this process or another -- is never touched, regardless of caller or
-// restart. See acquireLock/staleLock for the mechanics.
+// Lock takes a per-target lock file. A lock whose recorded PID is no longer
+// running (pidAlive) is a crash leftover and is reclaimed; a lock held by a
+// live process is never touched.
 func (s *State) Lock(cluster, kind, namespace, name string) (func(), error) {
 	lockName := "lock-" + domain.Hash([]string{cluster, kind, namespace, name}) + ".json"
 	if err := s.acquireLock(lockName); err != nil {
 		return nil, err
 	}
-	return func() { s.root.Remove(lockName) }, nil
+	return func() { _ = s.root.Remove(lockName) }, nil
 }
 
 func (s *State) acquireLock(lockName string) error {
@@ -188,11 +195,9 @@ func (s *State) acquireLock(lockName string) error {
 		if !s.staleLock(lockName) {
 			return errors.New("target is locked; stale locks require explicit operator investigation")
 		}
-		// Reclaim: remove the crash-stale lock and retry exactly once. If
-		// a concurrent caller wins the recreate race, O_EXCL fails again
-		// and that is reported as a genuine (new, live) lock -- this never
-		// loops, so a real race never silently resolves itself quietly.
-		s.root.Remove(lockName)
+		// Remove the stale lock and retry once. If a concurrent caller wins
+		// the race, O_EXCL fails again and is reported as a live lock.
+		_ = s.root.Remove(lockName)
 		if err := s.write(lockName, lockRecord{PID: os.Getpid()}); err != nil {
 			return errors.New("target is locked; stale locks require explicit operator investigation")
 		}
@@ -200,18 +205,16 @@ func (s *State) acquireLock(lockName string) error {
 	return nil
 }
 
-// staleLock reports whether lockName's recorded holder PID is definitely
-// not running right now -- the only condition Lock ever reclaims
-// automatically on. Any read/parse failure, or a platform where liveness
-// cannot be determined at all (pidAlive's own !unix fallback), reports
-// "not stale" rather than guessing.
+// staleLock reports whether lockName's holder PID is definitely not
+// running. Read or parse failures, and platforms without a liveness check,
+// report not stale.
 func (s *State) staleLock(lockName string) bool {
 	f, err := s.root.Open(lockName)
 	if err != nil {
 		return false
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, 1024))
-	f.Close()
+	_ = f.Close()
 	if err != nil {
 		return false
 	}
@@ -222,36 +225,26 @@ func (s *State) staleLock(lockName string) bool {
 	return !pidAlive(rec.PID)
 }
 
-// auditFilePattern matches an audit record's on-disk name, capturing its
-// monotonic chain sequence number (always 12 zero-padded digits, assigned
-// once by Audit under auditChainLock and never reused). Ordering the
-// chain by this captured, caller-assigned sequence -- instead of
-// filesystem modification time -- is deliberate: mtime resolution varies
-// by filesystem and clock, and under concurrent writers (several targets'
-// executions, or several replicas sharing this State directory) it is not
-// guaranteed to agree with write order at all.
+// auditFilePattern matches an audit record file name and captures its
+// 12-digit chain sequence number, assigned by Audit under the chain lock.
+// The chain is ordered by this number rather than mtime, which is not
+// reliable across filesystems or concurrent writers.
 var auditFilePattern = regexp.MustCompile(`^audit-(\d{12})-.*\.json$`)
 
 const auditChainLockName = "audit-chain.lock"
 
-// lockChainAppend serializes the read-tip/compute-next-seq/write sequence
-// in Audit against every other caller of this exact State directory,
-// including a different OS process (a separate replica sharing the same
-// directory) -- OpenFile's O_EXCL is filesystem-atomic, the same property
-// Lock already relies on for cross-process target mutual exclusion.
-// Contention here is routine (two different targets' executions racing to
-// append to the same shared chain), unlike Lock's single-target case, so
-// this retries for a bounded window instead of failing on first contact;
-// only a lock that is still held after that window is treated as
-// possibly stale, surfaced for explicit operator investigation rather
-// than silently broken through.
+// lockChainAppend serializes Audit's read-tip, next-sequence and write
+// steps across all users of this State directory, including other
+// processes, using an O_EXCL lock file. Contention between targets is
+// normal, so it retries for up to 2s; a lock still held after that is
+// reported for operator investigation rather than broken.
 func (s *State) lockChainAppend() (func(), error) {
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		f, err := s.root.OpenFile(auditChainLockName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 		if err == nil {
-			f.Close()
-			return func() { s.root.Remove(auditChainLockName) }, nil
+			_ = f.Close()
+			return func() { _ = s.root.Remove(auditChainLockName) }, nil
 		}
 		if !os.IsExist(err) {
 			return nil, err
@@ -263,14 +256,10 @@ func (s *State) lockChainAppend() (func(), error) {
 	}
 }
 
-// chainTip returns the highest chain sequence number written so far (-1
-// if this State has no audit record yet) and the sha256 hex digest of
-// that exact record's bytes on disk, hashed raw rather than re-marshaled
-// so verification never depends on Go's own JSON field-ordering staying
-// stable across versions. Callers appending a new record must hold
-// lockChainAppend while reading this and writing the next file, or two
-// concurrent callers could compute the same tip and produce two sibling
-// records claiming the same PrevHash/sequence.
+// chainTip returns the highest chain sequence number (-1 if none) and the
+// SHA-256 of that record's raw bytes, so verification does not depend on
+// JSON re-marshaling. Callers appending a record must hold lockChainAppend,
+// or concurrent callers could write two records with the same sequence.
 func (s *State) chainTip() (seq int, hash string, err error) {
 	dir, err := s.root.Open(".")
 	if err != nil {
@@ -313,23 +302,18 @@ func (s *State) chainTip() (seq int, hash string, err error) {
 	return latestSeq, hex.EncodeToString(sum[:]), nil
 }
 
-// lastAuditHash returns chainTip's hash alone; kept for callers (and
-// tests) that only ever cared about the hash, never the sequence number.
+// lastAuditHash returns the hash from chainTip.
 func (s *State) lastAuditHash() (string, error) {
 	_, hash, err := s.chainTip()
 	return hash, err
 }
 
-// VerifyChain re-derives the entire audit hash chain from the raw bytes
-// of every audit-*.json record still on disk and confirms it is genuinely
-// unbroken: sequence numbers are contiguous from 0 with no gap, no
-// duplicate, and no reordering, and each record's own PrevHash equals the
-// real sha256 of whichever record immediately precedes it (the genesis
-// record must have PrevHash ""). It returns the count of records
-// verified, or an error identifying exactly where the chain breaks --
-// a deleted, reordered, or edited-in-place historical file, or a
-// corrupted/non-JSON record. Independent of Audit/lockChainAppend: it
-// only ever reads, so it is safe to run against a live State.
+// VerifyChain re-derives the audit hash chain from the raw bytes of every
+// audit-*.json file: sequence numbers must be contiguous from 0, and each
+// PrevHash must equal the SHA-256 of the previous record ("" for the first).
+// It returns the number of records verified, or an error locating the
+// break (deleted, reordered, edited or corrupt record). It only reads, so
+// it is safe on a live State.
 func (s *State) VerifyChain() (int, error) {
 	dir, err := s.root.Open(".")
 	if err != nil {
@@ -367,7 +351,7 @@ func (s *State) VerifyChain() (int, error) {
 			return i, err
 		}
 		raw, err := io.ReadAll(f)
-		f.Close()
+		_ = f.Close()
 		if err != nil {
 			return i, err
 		}
@@ -384,13 +368,9 @@ func (s *State) VerifyChain() (int, error) {
 	return len(files), nil
 }
 
-// recordAutoAttempt persists a durable, append-only marker that an
-// automatic sign-and-execute (see AutoApprove) was attempted for this
-// exact (cluster,kind,namespace,name) target at now -- autoAttemptsSince
-// scans these same markers to enforce cooldown/budget purely from
-// already-persisted state, never an in-memory counter a process restart
-// would silently reset. Never overwritten, exactly like every other
-// record this package writes.
+// recordAutoAttempt writes an append-only marker that an automatic
+// sign-and-execute was attempted for the target at now. autoAttemptsSince
+// reads these markers, so cooldown and budget survive restarts.
 func (s *State) recordAutoAttempt(cluster, kind, namespace, name string, now time.Time) error {
 	id, err := randomID()
 	if err != nil {
@@ -402,10 +382,8 @@ func (s *State) recordAutoAttempt(cluster, kind, namespace, name string, now tim
 	}{now.UTC()})
 }
 
-// autoAttemptsSince returns every recordAutoAttempt timestamp for this
-// exact target at or after since, and the most recent one (zero if
-// none) -- AutoApprove uses the count against AutoBudgetMax and the most
-// recent timestamp against AutoCooldown.
+// autoAttemptsSince returns how many recordAutoAttempt markers exist for
+// the target at or after since, and the most recent one (zero if none).
 func (s *State) autoAttemptsSince(cluster, kind, namespace, name string, since time.Time) (count int, last time.Time, err error) {
 	prefix := "auto-" + domain.Hash([]string{cluster, kind, namespace, name}) + "-"
 	dir, err := s.root.Open(".")
@@ -426,7 +404,7 @@ func (s *State) autoAttemptsSince(cluster, kind, namespace, name string, since t
 			return 0, time.Time{}, err
 		}
 		raw, readErr := io.ReadAll(io.LimitReader(f, 1025))
-		f.Close()
+		_ = f.Close()
 		if readErr != nil || len(raw) > 1024 {
 			return 0, time.Time{}, errors.New("cannot read automatic-remediation attempt record")
 		}
@@ -446,10 +424,8 @@ func (s *State) autoAttemptsSince(cluster, kind, namespace, name string, since t
 	return count, last, nil
 }
 
-// SuspendRecord is the durable kill-switch marker Suspend writes: an
-// operator-facing "this identity is blocked" state, independent of and
-// orthogonal to the hash-chained Audit trail (a suspension can be lifted;
-// an audit record never changes).
+// SuspendRecord is the kill-switch marker written by Suspend. It is
+// separate from the audit chain: a suspension can be lifted.
 type SuspendRecord struct {
 	Identity    string    `json:"identity"`
 	Reason      string    `json:"reason"`
@@ -460,20 +436,17 @@ func suspendFileName(identity string) string {
 	return "suspend-" + domain.Hash([]string{identity}) + ".json"
 }
 
-// Suspend durably kill-switches identity: execgateway's ServeHTTP checks
-// Suspended for the caller's own identity before admitting /execute or
-// /auto-execute, so every subsequent request from this identity is
-// refused until an operator calls Resume. Idempotent -- re-suspending an
-// already-suspended identity just replaces the reason/timestamp, it
-// never errors.
+// Suspend blocks identity: execgateway refuses its /execute and
+// /auto-execute requests until Resume is called. Suspending again replaces
+// the reason and timestamp.
 func (s *State) Suspend(identity, reason string, now time.Time) error {
 	name := suspendFileName(identity)
-	s.root.Remove(name)
+	_ = s.root.Remove(name)
 	return s.write(name, SuspendRecord{Identity: identity, Reason: reason, SuspendedAt: now.UTC()})
 }
 
-// Resume reverses Suspend. Resuming an identity that was never suspended
-// is not an error -- it is the correct steady state.
+// Resume reverses Suspend. Resuming an identity that is not suspended is
+// not an error.
 func (s *State) Resume(identity string) error {
 	if err := s.root.Remove(suspendFileName(identity)); err != nil && !os.IsNotExist(err) {
 		return err
@@ -491,7 +464,7 @@ func (s *State) Suspended(identity string) (bool, SuspendRecord, error) {
 		return false, SuspendRecord{}, err
 	}
 	raw, readErr := io.ReadAll(io.LimitReader(f, 1025))
-	f.Close()
+	_ = f.Close()
 	if readErr != nil || len(raw) > 1024 {
 		return false, SuspendRecord{}, errors.New("cannot read suspension record")
 	}
@@ -502,13 +475,9 @@ func (s *State) Suspended(identity string) (bool, SuspendRecord, error) {
 	return true, rec, nil
 }
 
-// RecordIdentityAttempt durably marks that identity attempted an
-// execution at now, independent of and in addition to the per-TARGET
-// recordAutoAttempt tracking above -- this is the per-IDENTITY, cross-
-// target history IdentityAttemptsSince reads back, letting a caller
-// detect a single identity bursting attempts across many different
-// targets (recordAutoAttempt alone would never see that: it is keyed by
-// target, not caller).
+// RecordIdentityAttempt marks that identity attempted an execution at now.
+// Unlike recordAutoAttempt, which is keyed by target, this history is per
+// identity, so bursts across many targets can be detected.
 func (s *State) RecordIdentityAttempt(identity string, now time.Time) error {
 	id, err := randomID()
 	if err != nil {
@@ -543,7 +512,7 @@ func (s *State) IdentityAttemptsSince(identity string, since time.Time) (count i
 			return 0, time.Time{}, err
 		}
 		raw, readErr := io.ReadAll(io.LimitReader(f, 1025))
-		f.Close()
+		_ = f.Close()
 		if readErr != nil || len(raw) > 1024 {
 			return 0, time.Time{}, errors.New("cannot read identity attempt record")
 		}
@@ -575,5 +544,22 @@ func (s *State) Audit(result Result, stage string) error {
 	}
 	result.PrevHash = prevHash
 	name := fmt.Sprintf("audit-%012d-%s-%s.json", seq+1, result.AttemptID, stage)
-	return s.write(name, result)
+	raw, err := json.Marshal(result)
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+	if err := s.writeRaw(name, raw); err != nil {
+		return err
+	}
+	if s.sink == nil {
+		return nil
+	}
+	sum := sha256.Sum256(raw)
+	ctx, cancel := context.WithTimeout(context.Background(), auditShipTimeout)
+	defer cancel()
+	if err := s.sink(ctx, AuditCopy{Cluster: s.cluster, StateID: s.id, Name: name, Sequence: seq + 1, SHA256: hex.EncodeToString(sum[:]), PrevHash: prevHash, Record: string(raw)}); err != nil {
+		return fmt.Errorf("audit record %s was written locally but not shipped to the external audit sink: %w", name, err)
+	}
+	return nil
 }

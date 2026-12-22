@@ -497,3 +497,21 @@ spec:
 		t.Fatal("expected .git contents to never be treated as a candidate manifest")
 	}
 }
+
+func TestPatchRefusesManifestSymlinkedOutsideTheRepository(t *testing.T) {
+	repo, outside := t.TempDir(), t.TempDir()
+	target := filepath.Join(outside, "deploy.yaml")
+	original := "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: api\n  namespace: shop\nspec:\n  replicas: 1\n"
+	if err := os.WriteFile(target, []byte(original), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(repo, "deploy.yaml")); err != nil {
+		t.Skip("symlinks unavailable:", err)
+	}
+	if _, err := PatchReplicas(repo, "Deployment", "shop", "api", 2); err == nil {
+		t.Fatal("a manifest symlinked outside the repository must be refused")
+	}
+	if raw, _ := os.ReadFile(target); string(raw) != original {
+		t.Fatalf("file outside the repository was modified:\n%s", raw)
+	}
+}

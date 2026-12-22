@@ -27,10 +27,8 @@ import (
 
 const identityPath = "/apis/authentication.k8s.io/v1/selfsubjectreviews"
 
-// executorIdentity/verifierIdentity are the required, isolated
-// ServiceAccount identities within a Policy's own Namespace -- the
-// account names themselves ("executor"/"verifier") stay fixed by
-// convention regardless of which namespace a given policy uses.
+// executorIdentity/verifierIdentity are the required ServiceAccount
+// identities; the account names are fixed, the namespace is the policy's.
 func executorIdentity(namespace string) string {
 	return "system:serviceaccount:" + namespace + ":executor"
 }
@@ -38,44 +36,31 @@ func verifierIdentity(namespace string) string {
 	return "system:serviceaccount:" + namespace + ":verifier"
 }
 
-// TargetScope is what ONE Connect call's transport guard is allowed to
-// touch -- every field here is a real, independent restriction, not just
-// documentation: see guard.RoundTrip. Namespace is always required.
-// Kind/Name are both empty for an env-check-only or template-digest-only
-// connection (no live PATCH is possible without them); Patch is nil
-// unless this connection is for an actual plan execution/dry-run.
+// TargetScope is what one Connect call's transport guard allows (see
+// guard.RoundTrip). Namespace is required. Kind/Name are empty for
+// environment-check or template-digest connections, which then cannot
+// PATCH. Patch is nil unless the connection executes or dry-runs a plan.
 type TargetScope struct {
 	Namespace string
 	Kind      string
 	Name      string
 	Patch     []byte
-	// Node is the one Node name a non-executor (verifier) connection's
-	// read-only GET is additionally allowed against -- see guard.RoundTrip.
-	// Callers that only need namespace-scoped resources (every Connect
-	// call site except the "lab init" environment check) may leave this
-	// empty: an empty Node never matches any real request path (see the
-	// resourcePath comment below for why the same reasoning applies here).
+	// Node is the one Node a verifier connection may GET. Only the
+	// "lab init" environment check and plan flows (ScopeForPlan) set it;
+	// an empty Node matches no request path.
 	Node string
-	// PodSelector is the one exact label-selector string (see
-	// PodSelectorForMatchLabels) a non-executor (verifier) connection's
-	// read-only Pods List is additionally allowed to use -- see
-	// guard.RoundTrip. Empty (the default, every Connect call site except
-	// detection) never matches any real request, since a real List call
-	// always sends a non-empty labelSelector when this field is set by its
-	// caller and the guard requires an exact string match besides.
+	// PodSelector is the exact selector string (PodSelectorForMatchLabels)
+	// a verifier connection may use for one Pods List. Empty matches no
+	// request.
 	PodSelector string
 }
 
-// PodListLimit bounds the one Pods List call PodSelector enables, the same
-// way every other List call in this transport guard is bounded (see
-// guard.RoundTrip) -- large enough for any real disposable-lab target's
-// replica count, small enough to keep one page cheap under the shared
-// response-size cap.
+// PodListLimit is the page size of the Pods List that PodSelector enables:
+// enough for a lab target's replicas, small enough for the response cap.
 const PodListLimit int64 = 50
 
-// DependencyListLimit bounds the Services and Endpoints List calls
-// checkDependentServices makes to find what routes traffic to a target --
-// same bounded-page reasoning as PodListLimit above.
+// DependencyListLimit is the page size of the Services and EndpointSlices
+// List calls made by checkDependentServices.
 const DependencyListLimit int64 = 50
 
 func (s TargetScope) resourcePath() string {
@@ -93,11 +78,8 @@ type Clients struct {
 	Executor kubernetes.Interface
 	Verifier kubernetes.Interface
 	Cluster  string
-	// Metrics is the optional, operator-configured SLO query backend (see
-	// SLOQuerier/checkSLOs) this specific Execute call uses to evaluate
-	// any SLOs the resolved target declares. Nil (the default) is only
-	// valid for a target with no declared SLOs -- checkSLOs fails closed
-	// otherwise.
+	// Metrics is the optional SLO query backend. Nil is only valid for a
+	// target without SLOs; checkSLOs fails closed otherwise.
 	Metrics SLOQuerier
 }
 type guard struct {
@@ -158,7 +140,7 @@ func (g *guard) RoundTrip(r *http.Request) (*http.Response, error) {
 			return deny()
 		}
 		raw, err := io.ReadAll(io.LimitReader(r.Body, 65537))
-		r.Body.Close()
+		_ = r.Body.Close()
 		if err != nil || !bytes.Equal(raw, g.scope.Patch) {
 			return deny()
 		}
@@ -168,12 +150,8 @@ func (g *guard) RoundTrip(r *http.Request) (*http.Response, error) {
 		ns := g.scope.Namespace
 		switch r.URL.Path {
 		case resourcePath, "/api/v1/namespaces/" + ns, "/api/v1/nodes/" + g.scope.Node:
-			// resourcePath == "" (an env-check-only/template-digest-only
-			// connection with no specific Kind/Name in scope) never
-			// matches a real request path (a Go switch case value of ""
-			// only matches r.URL.Path == "", which no real HTTP request
-			// ever has), so this case simply never fires via that
-			// alternative for such a connection.
+			// For a scope without Kind/Name, resourcePath is "" and matches
+			// no real request path.
 			allowed = len(q) == 0
 		case "/apis/policy/v1/namespaces/" + ns + "/poddisruptionbudgets", "/apis/autoscaling/v2/namespaces/" + ns + "/horizontalpodautoscalers", "/api/v1/namespaces/" + ns + "/resourcequotas", "/api/v1/namespaces/" + ns + "/limitranges":
 			allowed = len(q) == 1 && len(q["limit"]) == 1 && q.Get("limit") == "1"
@@ -191,7 +169,7 @@ func (g *guard) RoundTrip(r *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	if resp.ContentLength > 2<<20 {
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		return nil, errors.New("lab API response exceeds 2 MiB")
 	}
 	if resp.Body != nil {
@@ -200,7 +178,7 @@ func (g *guard) RoundTrip(r *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
-func config(path, kubeContext string) (*rest.Config, string, error) {
+func config(path, kubeContext, remoteHost string) (*rest.Config, string, error) {
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
 		return nil, "", errors.New("lab credentials must be a private regular file")
@@ -240,8 +218,8 @@ func config(path, kubeContext string) (*rest.Config, string, error) {
 		return nil, "", errors.New("invalid lab endpoint")
 	}
 	ip := net.ParseIP(u.Hostname())
-	if u.Hostname() != "localhost" && (ip == nil || !ip.IsLoopback()) {
-		return nil, "", errors.New("execution restricted to a loopback lab endpoint")
+	if u.Hostname() != "localhost" && (ip == nil || !ip.IsLoopback()) && !remoteHostAllowed(u, remoteHost) {
+		return nil, "", errors.New("execution restricted to a loopback lab endpoint; a remote API server must be named exactly with --allow-remote-endpoint")
 	}
 	if err := rest.LoadTLSFiles(cfg); err != nil {
 		return nil, "", errors.New("cannot load lab TLS trust")
@@ -250,34 +228,38 @@ func config(path, kubeContext string) (*rest.Config, string, error) {
 		return nil, "", errors.New("explicit lab CA required")
 	}
 	cfg.Proxy = func(*http.Request) (*url.URL, error) { return nil, nil }
-	// cfg.Timeout is intentionally left at zero: a non-zero rest.Config.Timeout
-	// becomes http.Client.Timeout, which client-go also encodes as a "timeout"
-	// query parameter on every request (rest.Request.URL), breaking the guard's
-	// exact-query allowlist below. The caller-provided context deadline
-	// (--execution-timeout, 1s..2m) already bounds every call.
+	// cfg.Timeout stays zero: client-go would add a "timeout" query
+	// parameter to every request, breaking the guard's exact-query
+	// allowlist. The caller's context deadline bounds each call instead.
 	cfg.QPS = 10
 	cfg.Burst = 20
 	cfg.UserAgent = "k8g/disposable-lab-executor"
 	return cfg, domain.Hash([]string{cfg.Host, string(cfg.CAData), cfg.ServerName}), nil
 }
 
-// Connect establishes isolated executor/verifier clients transport-guarded
-// to exactly scope (see TargetScope) -- the real, second, independent
-// defense-in-depth layer on top of whatever Kubernetes RBAC the two
-// ServiceAccounts are actually granted. kubeContext is the one kubeconfig
-// context (within executorFile/verifierFile) this connection is explicitly
-// authorized to use -- an operator-supplied value, never a fixed literal,
-// so two different disposable clusters can each use their own context name.
+// Connect returns executor and verifier clients whose transport is guarded
+// to scope, a second layer on top of the ServiceAccounts' RBAC. kubeContext
+// is the operator-chosen context in executorFile/verifierFile.
 func Connect(executorFile, verifierFile, kubeContext string, scope TargetScope) (Clients, error) {
+	return ConnectRemote(executorFile, verifierFile, kubeContext, "", scope)
+}
+
+// ConnectRemote is Connect for a lab cluster whose API server is not on
+// loopback (a managed dev cluster such as EKS, GKE or AKS). remoteHost must
+// name that API server's host exactly, with or without its port; every
+// other guard (private credential files, distinct non-impersonated
+// ServiceAccount bearer tokens, verified TLS with an explicit CA, the
+// transport scope below) still applies. An empty remoteHost is Connect.
+func ConnectRemote(executorFile, verifierFile, kubeContext, remoteHost string, scope TargetScope) (Clients, error) {
 	var clients Clients
 	if len(validation.IsDNS1123Label(scope.Namespace)) != 0 {
 		return clients, errors.New("target scope requires a valid namespace")
 	}
-	ec, eid, err := config(executorFile, kubeContext)
+	ec, eid, err := config(executorFile, kubeContext, remoteHost)
 	if err != nil {
 		return clients, err
 	}
-	vc, vid, err := config(verifierFile, kubeContext)
+	vc, vid, err := config(verifierFile, kubeContext, remoteHost)
 	if err != nil {
 		return clients, err
 	}
@@ -306,16 +288,9 @@ func Connect(executorFile, verifierFile, kubeContext string, scope TargetScope) 
 	return clients, nil
 }
 
-// ScopeForPlan builds the TargetScope a specific plan's own
-// preflight/execute connection must be guarded to.
-// ScopeForPlan builds the TargetScope for the full dry-run/revalidate/apply
-// flow around one plan -- node must be the owning Policy's own Node
-// (policy.Node), never a caller-supplied literal, so the guard permits the
-// live Node GET that CheckEnvironment's revalidate step always performs
-// (see guard.RoundTrip and CheckEnvironment). Omitting it here is the exact
-// shape of a real bug found running the real lab-remediate flow end to end:
-// every "dedicated kind lab node not verified" failure during preflight/
-// execute traced back to this scope never carrying a Node at all.
+// ScopeForPlan builds the TargetScope for the dry-run, revalidate and apply
+// flow of one plan. node must be the policy's Node (policy.Node), so the
+// guard permits the Node GET that CheckEnvironment performs on revalidate.
 func ScopeForPlan(plan actionplan.Plan, node string) (TargetScope, error) {
 	patch, err := json.Marshal(plan.Patch)
 	if err != nil {
@@ -334,4 +309,18 @@ func (c Clients) VerifyIdentities(ctx context.Context, namespace string) error {
 		}
 	}
 	return nil
+}
+
+// remoteHostAllowed reports whether u's host is the one remote API server
+// the operator named. It compares the whole host (and port, when given) so
+// a suffix or a different port never matches.
+func remoteHostAllowed(u *url.URL, remoteHost string) bool {
+	remoteHost = strings.ToLower(strings.TrimSpace(remoteHost))
+	if remoteHost == "" || strings.ContainsAny(remoteHost, "/@?#*") {
+		return false
+	}
+	if strings.Contains(remoteHost, ":") {
+		return strings.ToLower(u.Host) == remoteHost || (u.Port() == "" && strings.ToLower(u.Hostname())+":443" == remoteHost)
+	}
+	return strings.ToLower(u.Hostname()) == remoteHost
 }

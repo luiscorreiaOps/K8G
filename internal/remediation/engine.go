@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"strconv"
 	"time"
@@ -43,47 +44,28 @@ type Result struct {
 	ObservedReplicas    int32     `json:"observedReplicas"`
 	AvailableReplicas   int32     `json:"availableReplicas"`
 	Detail              string    `json:"detail,omitempty"`
-	// PrevHash chains this audit record to the exact bytes of whichever
-	// audit-*.json record was written immediately before it in this same
-	// State's own directory (sha256 hex, empty only for the very first
-	// record ever written to a fresh state) -- see State.Audit. Altering
-	// or removing any one historical file breaks the NEXT record's own
-	// PrevHash match, a real tamper-evidence property, not just an
-	// append-only write discipline (already enforced separately by
-	// State.write's O_EXCL).
+	// PrevHash is the SHA-256 (hex) of the previous audit record's bytes,
+	// empty for the first record (see State.Audit). Editing or removing a
+	// record breaks the next record's PrevHash.
 	PrevHash string `json:"prevHash,omitempty"`
-	// BreakGlass/Reason mirror the Approval this attempt consumed (see
-	// approval.go's BreakGlassSign) -- persisted into the hash-chained
-	// audit trail so a human reviewing it can immediately see which
-	// attempts bypassed the normal human-review channel and why, without
-	// needing to separately correlate a now-consumed Approval file.
+	// BreakGlass/Reason copy the consumed Approval, so the audit trail
+	// shows which attempts bypassed normal review and why.
 	BreakGlass bool   `json:"breakGlass,omitempty"`
 	Reason     string `json:"reason,omitempty"`
-	// RecoveryStatus/RolledBack are set only when an apply's outcome could
-	// not be confirmed from the apply call's own response and the engine
-	// had to independently re-observe the target before taking any new
-	// action (see runDeployment/runStatefulSet/runDaemonSet's own recovery
-	// branch): "confirmed-applied" (the write had in fact already
-	// succeeded; execution proceeds into the normal verification loop as
-	// if nothing had gone wrong), "confirmed-not-applied" (the write never
-	// took effect; the target is still byte-identical to the pre-apply
-	// baseline, nothing to roll back) or "divergent" (the target matches
-	// neither the expected nor the prior state -- the one case a rollback
-	// is even considered, and only if Approval.AllowRollback was already
-	// true before this apply was ever attempted).
+	// RecoveryStatus/RolledBack are set only when the apply response could
+	// not confirm the outcome and the target was re-observed:
+	// "confirmed-applied" (verification continues normally),
+	// "confirmed-not-applied" (target unchanged, nothing to roll back) or
+	// "divergent" (matches neither expected nor prior state; rolled back
+	// only if Approval.AllowRollback was set).
 	RecoveryStatus string `json:"recoveryStatus,omitempty"`
 	RolledBack     bool   `json:"rolledBack,omitempty"`
 }
 
-// SafeTemplate enforces real, generic pod-template safety properties --
-// no host namespace access, no automounted ServiceAccount token, every
-// container non-root/non-privileged/no-privilege-escalation with every
-// capability dropped and none added, no hostPath volumes. This replaced
-// an earlier version that allowlisted one single exact fixture container
-// byte-for-byte; that was appropriate for this project's very first,
-// maximally narrow executor, but genuinely generalizing to operator-
-// configured targets (see Policy/Target) means enforcing real safety
-// PROPERTIES instead of one exact shape.
+// SafeTemplate enforces pod-template safety properties: no host
+// namespaces, no automounted ServiceAccount token, every container
+// non-root, unprivileged, without privilege escalation, with all
+// capabilities dropped and none added, and no hostPath volumes.
 func SafeTemplate(spec corev1.PodTemplateSpec) error {
 	p := spec.Spec
 	if p.HostNetwork || p.HostPID || p.HostIPC {
@@ -109,37 +91,19 @@ func SafeTemplate(spec corev1.PodTemplateSpec) error {
 	return nil
 }
 
-// CheckEnvironment evaluates real policy health signals in namespace,
-// scoped to a plan whose requested effect is captured by afterReplicas
-// (0 for a non-scale operation, i.e. restart) and, when known, the exact
-// pod template (podLabels/containers, containers covering both init and
-// regular containers) this plan's patch produces:
-//   - A HorizontalPodAutoscaler present during a scale-up is evaluated
-//     for real: the requested replica count must fall within that HPA's
-//     own [min,max] bounds, not just "no HPA may exist at all."
-//   - PodDisruptionBudget is evaluated for real when podLabels is known:
-//     scale-up never reduces availability so PDBs are never a blocker for
-//     it; for any other operation, only a PDB whose own selector actually
-//     matches this target's pods can block it, and only when that PDB
-//     currently allows zero further disruptions (see checkPDBSafety).
-//     When podLabels is nil (no live target data yet -- the generic,
-//     pre-target-read precheck call sites), any PDB presence is still
-//     denied outright: this is the one place that conservative fallback
-//     remains, and deliberately so, not an oversight.
-//   - LimitRange is evaluated for real when containers is known: every
-//     applicable namespace LimitRange item must be a Container-scoped
-//     cpu/memory min/max this project can check against explicit
-//     requests/limits on every container (see checkLimitRangeSafety);
-//     anything it cannot confidently evaluate (a Pod-scoped item, a
-//     limit/request ratio, a resource it doesn't model, or a container
-//     missing an explicit value a bound applies to) is denied outright
-//     rather than guessed at. When containers is nil, any LimitRange
-//     presence is denied outright, the same conservative fallback as PDB
-//     above.
-//   - ResourceQuota is evaluated for real: if one applies, a scale-up's
-//     additional projected requests (this target's own existing per-Pod
-//     requests, summed from containers) must fit within its remaining
-//     requests.cpu/requests.memory headroom.
+// CheckEnvironment first verifies that namespace is a labelled, restricted
+// action-lab namespace and that nodeName is the lab node, then evaluates
+// policy health signals for a plan that results in afterReplicas (0 for
+// non-scale operations) and, when known, the pod labels and containers
+// (init and regular) it produces:
+//   - HorizontalPodAutoscaler: a scale-up must stay within the HPA's
+//     [min,max].
+//   - PodDisruptionBudget: see checkPDBSafety. With podLabels nil (no live
+//     target read yet), any PDB denies.
+//   - LimitRange: see checkLimitRangeSafety. With containers nil, any
+//     LimitRange denies.
+//   - ResourceQuota: a scale-up's additional per-Pod requests must fit the
+//     remaining requests.cpu/requests.memory headroom.
 func CheckEnvironment(ctx context.Context, c Clients, namespace string, afterReplicas int64, podLabels map[string]string, containers []corev1.Container, nodeName string) error {
 	ns, err := c.Verifier.CoreV1().Namespaces().Get(ctx, namespace, metav1.GetOptions{})
 	if err != nil || ns.Labels["k8g.io/action-lab"] != "true" || ns.Labels["pod-security.kubernetes.io/enforce"] != "restricted" {
@@ -147,15 +111,10 @@ func CheckEnvironment(ctx context.Context, c Clients, namespace string, afterRep
 	}
 	node, err := c.Verifier.CoreV1().Nodes().Get(ctx, nodeName, metav1.GetOptions{})
 	if err != nil || node.Labels["kubernetes.io/hostname"] != nodeName {
-		return errors.New("dedicated kind lab node not verified")
+		return errors.New("dedicated lab node not verified")
 	}
-	// opts carries Limit: 1 for every one of these namespace-scoped
-	// precheck lists (PDB/LimitRange/ResourceQuota below, HPA already did)
-	// because the lab transport guard (client.go's guard.RoundTrip) only
-	// ever allows a GET against these four paths when the query is
-	// exactly "limit=1" -- any List call here that omits it is denied
-	// outright by the guard in the real lab-remediate flow, independent
-	// of RBAC.
+	// The transport guard only allows these namespace-scoped lists with
+	// exactly "limit=1", so every call here must set it.
 	opts := metav1.ListOptions{Limit: 1}
 	pdb, err := c.Verifier.PolicyV1().PodDisruptionBudgets(namespace).List(ctx, opts)
 	if err != nil || pdb.Continue != "" {
@@ -214,16 +173,11 @@ func CheckEnvironment(ctx context.Context, c Clients, namespace string, afterRep
 	return nil
 }
 
-// checkPDBSafety denies an operation if a PodDisruptionBudget whose own
-// selector matches this target's pods currently allows zero further
-// disruptions. A scale-up never reduces availability, so it is never
-// denied here regardless of what PDBs exist; every other operation
-// (restart, fix-probe, bump-memory-limit, scale-down) replaces or removes
-// pods and so is denied when a matching PDB has no disruption slack left.
-// A PDB whose selector does not match this target's pods at all is
-// irrelevant and never considered. An unparsable or absent selector
-// matches nothing (labels.Nothing() semantics), the same as a genuinely
-// irrelevant PDB -- not treated as an error.
+// checkPDBSafety denies a non-scale-up operation (which replaces pods) when
+// a PodDisruptionBudget selecting the target's pods allows zero further
+// disruptions. A scale-up is never denied. PDBs that do not select the
+// pods are ignored; a nil selector matches nothing, and an unparsable
+// selector denies.
 func checkPDBSafety(pdbs []policyv1.PodDisruptionBudget, podLabels map[string]string, afterReplicas int64) error {
 	if afterReplicas > 0 {
 		return nil
@@ -244,15 +198,11 @@ func checkPDBSafety(pdbs []policyv1.PodDisruptionBudget, podLabels map[string]st
 	return nil
 }
 
-// checkLimitRangeSafety denies an operation unless every LimitRange item
-// in the namespace is one this project can confidently evaluate (a
-// Container-scoped cpu/memory min/max, nothing else) and every container
-// genuinely satisfies it. Pod-scoped items, limit/request-ratio bounds,
-// and any resource name other than cpu/memory are denied outright --
-// correctly evaluating those requires replicating apiserver admission
-// defaulting logic this project does not implement. containers is
-// expected to cover both init and regular containers -- a Container-
-// scoped LimitRange item applies to each of them individually.
+// checkLimitRangeSafety denies unless every LimitRange item is a
+// Container-scoped cpu/memory min/max and every container satisfies it.
+// Pod-scoped items, request/limit ratios and other resources are denied:
+// evaluating them would require replicating admission defaulting.
+// containers should include init containers.
 func checkLimitRangeSafety(limitRanges []corev1.LimitRange, containers []corev1.Container) error {
 	for _, lr := range limitRanges {
 		for _, item := range lr.Spec.Limits {
@@ -282,13 +232,9 @@ func checkLimitRangeSafety(limitRanges []corev1.LimitRange, containers []corev1.
 	return nil
 }
 
-// checkContainerAgainstLimitRangeItem denies unless the container has an
-// EXPLICIT request/limit to compare against every Min/Max this item
-// bounds -- a missing explicit value would only be resolved by apiserver
-// defaulting (item.Default/DefaultRequest, or request-from-limit and
-// vice versa), which this project does not replicate; denying outright
-// there keeps this check honest about what it actually verified rather
-// than guessing at a default it never computed.
+// checkContainerAgainstLimitRangeItem requires an explicit request/limit
+// for every bound the item sets. A missing value would be filled by
+// admission defaulting, which is not replicated here, so it denies.
 func checkContainerAgainstLimitRangeItem(c corev1.Container, item corev1.LimitRangeItem) error {
 	for _, res := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
 		min, hasMin := item.Min[res]
@@ -321,16 +267,12 @@ func checkContainerAgainstLimitRangeItem(c corev1.Container, item corev1.LimitRa
 	return nil
 }
 
-// podRequestsFootprint sums every container's own requests.cpu and
-// requests.memory into the real, current per-Pod footprint one more
-// replica of this exact template would add -- replacing a caller-guessed
-// estimate with the target's own live data. Passing both init and
-// regular containers sums both together, a deliberate overestimate of
-// the real Kubernetes scheduling formula (effectively
-// max(sum(regular), max(init))): safe because it only makes this check
-// MORE likely to deny, never less. A resource nobody in containers
-// requests at all comes back "" (nothing to compare), the same signal
-// checkQuotaHeadroom already treats as "skip this resource."
+// podRequestsFootprint sums the containers' requests.cpu and
+// requests.memory, the per-Pod footprint of one more replica. Summing init
+// and regular containers overestimates Kubernetes' formula
+// (max(sum(regular), max(init))), which only makes the quota check
+// stricter. A resource no container requests returns "", which
+// checkQuotaHeadroom skips.
 func podRequestsFootprint(containers []corev1.Container) (cpu, memory string) {
 	var totalCPU, totalMemory apiresource.Quantity
 	var sawCPU, sawMemory bool
@@ -353,10 +295,8 @@ func podRequestsFootprint(containers []corev1.Container) (cpu, memory string) {
 	return cpu, memory
 }
 
-// checkHPABounds denies a scale-up whose requested replica count falls
-// outside an HPA's own min/max for this namespace -- the HPA would
-// simply fight (or reject, depending on its own controller behavior) a
-// replica count it does not itself consider valid.
+// checkHPABounds denies a scale-up outside the HPA's min/max, which the HPA
+// would otherwise fight.
 func checkHPABounds(h autoscalingv2.HorizontalPodAutoscaler, afterReplicas int64) error {
 	min := int64(1)
 	if h.Spec.MinReplicas != nil {
@@ -369,14 +309,10 @@ func checkHPABounds(h autoscalingv2.HorizontalPodAutoscaler, afterReplicas int64
 	return nil
 }
 
-// checkQuotaHeadroom denies a scale-up if one additional Pod at the given
-// estimated resource footprint would exceed this quota's own
-// requests.cpu/requests.memory hard limit -- a real, bounded evaluation
-// (not "no quota may exist"), deliberately conservative: it assumes the
-// whole +1 replica's worth of requests must fit in whatever headroom
-// remains right now, with no attempt to account for requests that may be
-// released concurrently. Empty estimates skip that specific resource's
-// check (nothing to compare).
+// checkQuotaHeadroom denies a scale-up if one more Pod with the estimated
+// requests would exceed the quota's requests.cpu/requests.memory hard
+// limit. It conservatively ignores requests that may be released
+// concurrently. Empty estimates skip that resource.
 func checkQuotaHeadroom(q corev1.ResourceQuota, estimatedCPU, estimatedMemory string) error {
 	for _, item := range []struct {
 		name      corev1.ResourceName
@@ -403,12 +339,9 @@ func checkQuotaHeadroom(q corev1.ResourceQuota, estimatedCPU, estimatedMemory st
 	return nil
 }
 
-// checkBaselineHealth denies acting on a workload that is not yet fully
-// rolled out and observed -- acting (scale or restart) on top of an
-// already-unhealthy or not-yet-converged baseline makes the eventual
-// verification result meaningless (it could never distinguish "my change
-// didn't take" from "it was already broken before I touched it"). want is
-// nil for a Kind/op with no meaningful replica target to compare against.
+// checkBaselineHealth denies acting on a workload that has not converged:
+// verification could not then tell a failed change from a pre-existing
+// failure. want is nil when there is no replica target to compare.
 func checkBaselineHealth(observedGeneration, generation int64, available, ready, updated int32, want *int32) error {
 	if observedGeneration < generation {
 		return errors.New("baseline workload is not fully observed")
@@ -419,18 +352,11 @@ func checkBaselineHealth(observedGeneration, generation int64, available, ready,
 	return nil
 }
 
-// checkProbeFixPrecondition re-verifies, directly against the LIVE
-// container array this run is about to patch, the exact same baseline
-// actionplan.BuildProbeFix itself required: the container still exists at
-// this exact index, under this exact name, with a liveness probe still
-// configured at this exact failureThreshold. domain.Hash(before.Spec.
-// Template) != target.TemplateDigest (checked independently, just before
-// this) already implies all of this by construction -- this is
-// deliberate defense in depth (this project's own "never trust a single
-// check" discipline), and it is also what keeps the mutate closure below
-// panic-free (an out-of-bounds index or a nil LivenessProbe would
-// otherwise be a nil-pointer/index-out-of-range panic, not a clean
-// typed-result failure).
+// checkProbeFixPrecondition re-verifies against the live containers what
+// BuildProbeFix required: the named container at ContainerIndex with a
+// liveness probe at BeforeFailureThreshold. The TemplateDigest check
+// already implies this; repeating it keeps the mutate closure free of
+// index or nil-pointer panics.
 func checkProbeFixPrecondition(plan actionplan.Plan, containers []corev1.Container) error {
 	if plan.ContainerIndex < 0 || plan.ContainerIndex >= len(containers) {
 		return errors.New("container index no longer exists; replan required")
@@ -445,16 +371,10 @@ func checkProbeFixPrecondition(plan actionplan.Plan, containers []corev1.Contain
 	return nil
 }
 
-// checkMemoryBumpPrecondition is checkProbeFixPrecondition's exact
-// counterpart for "bump-memory-limit": re-verifies, directly against the
-// LIVE container array this run is about to patch, that the container
-// still exists at this exact index, under this exact name, with a memory
-// limit still numerically equal (Cmp, not string equality -- "512Mi" and
-// "536870912" are the same quantity) to the baseline this plan was built
-// against. Kept panic-free for the exact same reason
-// checkProbeFixPrecondition is: an out-of-bounds index or a nil Limits map
-// would otherwise be an index-out-of-range/nil-map-read panic inside the
-// mutate closure below, not a clean typed-result failure.
+// checkMemoryBumpPrecondition re-verifies that the named container at
+// ContainerIndex still has a memory limit equal (by Cmp, so "512Mi" equals
+// "536870912") to BeforeMemoryLimit. Like checkProbeFixPrecondition, it
+// keeps the mutate closure panic-free.
 func checkMemoryBumpPrecondition(plan actionplan.Plan, containers []corev1.Container) error {
 	if plan.ContainerIndex < 0 || plan.ContainerIndex >= len(containers) {
 		return errors.New("container index no longer exists; replan required")
@@ -474,14 +394,9 @@ func checkMemoryBumpPrecondition(plan actionplan.Plan, containers []corev1.Conta
 	return nil
 }
 
-// checkCPUBumpPrecondition is checkMemoryBumpPrecondition's exact
-// counterpart for "bump-cpu-request": re-verifies, directly against the
-// LIVE container array this run is about to patch, that the container
-// still exists at this exact index, under this exact name, with a CPU
-// request still numerically equal (Cmp, not string equality -- "500m" and
-// "0.5" are the same quantity) to the baseline this plan was built
-// against. Kept panic-free for the exact same reason
-// checkMemoryBumpPrecondition is.
+// checkCPUBumpPrecondition re-verifies that the named container at
+// ContainerIndex still has a CPU request equal (by Cmp, so "500m" equals
+// "0.5") to BeforeCPURequest.
 func checkCPUBumpPrecondition(plan actionplan.Plan, containers []corev1.Container) error {
 	if plan.ContainerIndex < 0 || plan.ContainerIndex >= len(containers) {
 		return errors.New("container index no longer exists; replan required")
@@ -501,20 +416,12 @@ func checkCPUBumpPrecondition(plan actionplan.Plan, containers []corev1.Containe
 	return nil
 }
 
-// withoutKey strips one key before comparing an object's own
-// metadata.annotations: both the Deployment controller
-// (deployment.kubernetes.io/revision, bumped on every spec.template change
-// that creates a new ReplicaSet revision) and the DaemonSet controller/API
-// server (deprecated.daemonset.template.generation, bumped on every
-// spec.template change) mutate a bookkeeping annotation on the object
-// itself as a legitimate side effect of exactly the kind of change this
-// package's own restart/scale operations make -- confirmed live against
-// kind-k8g-lab for both. Treating either as "the object changed out from
-// under us" would make this safety check reject every legitimate restart.
-// StatefulSet has no equivalent (its revision bookkeeping lives in
-// status.currentRevision/updateRevision and ControllerRevision objects, not
-// in its own metadata.annotations), so it keeps the plain, unstripped
-// comparison.
+// withoutKey removes key from an annotations map before comparison. The
+// Deployment controller (deployment.kubernetes.io/revision) and the
+// DaemonSet API (deprecated.daemonset.template.generation) update these on
+// every template change, so comparing them would reject every legitimate
+// restart. StatefulSet keeps its revisions in status, so it needs no
+// stripping.
 func withoutKey(m map[string]string, key string) map[string]string {
 	if m[key] == "" {
 		return m
@@ -528,10 +435,8 @@ func withoutKey(m map[string]string, key string) map[string]string {
 	return out
 }
 
-// allContainers returns a template's init and regular containers
-// combined, the "containers" shape CheckEnvironment/checkLimitRangeSafety/
-// podRequestsFootprint expect (see their own doc comments for why both
-// kinds matter to each).
+// allContainers returns a template's init and regular containers, the
+// input CheckEnvironment expects.
 func allContainers(t corev1.PodTemplateSpec) []corev1.Container {
 	return append(append([]corev1.Container{}, t.Spec.InitContainers...), t.Spec.Containers...)
 }
@@ -546,14 +451,9 @@ func checkDaemonSetHealth(s appsv1.DaemonSetStatus, generation int64) error {
 	return nil
 }
 
-// checkOwnershipAndGitOps is shared across all three Kinds: the lab
-// opt-in label must be present, the object must have no OwnerReferences
-// of its own (so this project's own executor remains the sole manager of
-// its lifecycle shape within the lab), and it must not carry any known
-// GitOps/Helm ownership marker (defense in depth: internal/actionplan
-// already refuses to draft a GitOps-managed plan at all, but Validate
-// re-checks independently, and this is that same discipline one layer
-// further down, against the live object rather than a stale baseline).
+// checkOwnershipAndGitOps requires the lab opt-in label, no
+// OwnerReferences (the executor must be the sole manager), and no known
+// GitOps/Helm ownership marker on the live object.
 func checkOwnershipAndGitOps(labels, annotations map[string]string, owners []metav1.OwnerReference) error {
 	if labels["k8g.io/action-lab"] != "true" || len(owners) != 0 {
 		return errors.New("target ownership or lab opt-in rejected")
@@ -571,12 +471,9 @@ func checkOwnershipAndGitOps(labels, annotations map[string]string, owners []met
 	return nil
 }
 
-// revalidate re-checks everything that could have changed between the
-// dry-run and the real apply: the policy itself (still enabled, same
-// digest) and the live environment (HPA/PDB/quota/LimitRange/namespace/
-// node), exactly mirroring the dry-run-time checks -- this is the same
-// "never trust a single check, especially across two separate API calls"
-// discipline the rest of this package already applies.
+// revalidate re-checks, between dry-run and apply, that the policy is
+// unchanged and the live environment (HPA, PDB, quota, LimitRange,
+// namespace, node) still passes.
 func revalidate(ctx context.Context, c Clients, policy Policy, reload func() (Policy, error), afterReplicas int64, podLabels map[string]string, containers []corev1.Container) error {
 	if err := checkPolicyStillValid(policy, reload); err != nil {
 		return err
@@ -584,17 +481,10 @@ func revalidate(ctx context.Context, c Clients, policy Policy, reload func() (Po
 	return CheckEnvironment(ctx, c, policy.Namespace, afterReplicas, podLabels, containers, policy.Node)
 }
 
-// checkPolicyStillValid is the cheap half of revalidate, with no API calls
-// of its own -- used repeatedly inside the post-apply verification polling
-// loop (unlike the one-time pre-apply revalidate, which still also re-runs
-// the full, request-budget-consuming CheckEnvironment). A write has already
-// happened by the time that loop runs, so there is nothing left to safely
-// deny on environment grounds; only "is this policy still the one the
-// operator/approver actually authorized" remains meaningful to keep
-// checking on every poll, and the transport guard's own fixed per-
-// connection call budget (see client.go's guard.calls) means a real
-// CheckEnvironment call on every one of up to 60 polls would exhaust it
-// long before verification could ever stabilize.
+// checkPolicyStillValid is the API-free part of revalidate, run on every
+// post-apply verification poll. After the write there is nothing left to
+// deny on environment grounds, and running CheckEnvironment on each of up
+// to 60 polls would exhaust the guard's per-connection call budget.
 func checkPolicyStillValid(policy Policy, reload func() (Policy, error)) error {
 	currentPolicy, err := reload()
 	if err != nil || currentPolicy.Digest() != policy.Digest() || currentPolicy.Validate() != nil {
@@ -622,8 +512,10 @@ func applyOptions() metav1.PatchOptions { return metav1.PatchOptions{FieldManage
 
 type failFunc = func(stage, detail string) (Result, error)
 
-// Execute never retries a write or rolls back. Failed/unknown attempts consume
-// approval; a fresh plan and approval are required after investigating the result.
+// Execute never retries a write. The only rollback is the recovery path
+// for a divergent, unconfirmed apply, and only with Approval.AllowRollback.
+// Failed or unknown attempts consume the approval; investigate, then
+// create a fresh plan and approval.
 func Execute(ctx context.Context, plan actionplan.Plan, policy Policy, approval Approval, c Clients, state *State, reload func() (Policy, error), dryRunOnly bool) (result Result, err error) {
 	id, idErr := randomID()
 	if idErr != nil {
@@ -699,28 +591,20 @@ func Execute(ctx context.Context, plan actionplan.Plan, policy Policy, approval 
 	if plan.Operation == "restart" {
 		envReplicas = 0
 	}
-	// No generic, data-less environment precheck runs here (unlike the
-	// one-time "lab init" command's own CheckEnvironment(..., nil, nil)
-	// call, which has no later real check to defer to): a data-less call
-	// here would deny PDB/LimitRange presence outright before this
-	// target's own live pod template is ever read, permanently shadowing
-	// the real, selector/value-aware evaluation CheckEnvironment is
-	// capable of once revalidate (below, inside each runXXX) supplies it.
+	// No data-less environment precheck here: without the live pod
+	// template it would deny any PDB or LimitRange outright. revalidate,
+	// inside each run function, performs the full check.
 	patch, _ := json.Marshal(plan.Patch)
 	run := executeFuncs[plan.Target.Kind]
 	if run == nil {
 		return fail("precheck", "unsupported target kind")
 	}
 	runResult, runErr := run(ctx, plan, policy, approval, target, patch, c, reload, dryRunOnly, envReplicas, &result, fail, state)
-	// Rollout health (the loop just above, inside run) only proves
-	// Kubernetes reconciled the desired replica count -- it never proves
-	// the service itself recovered. A target that declares SLOs (see
-	// Policy.Target.SLOs) is additionally gated here, on top of that
-	// already-"verified" rollout, before Execute ever reports success.
+	// Rollout health does not prove the service recovered, so a verified
+	// rollout is further gated on dependent Services and declared SLOs.
 	if runErr == nil && !dryRunOnly && result.Status == "verified" {
-		// A Service selecting an unhealthy target (zero ready endpoints) is
-		// a real outage and must never be reported Verified -- unlike SLOs,
-		// there is no opt-out for this one.
+		// A Service selecting the target with no ready endpoints is an
+		// outage; this check cannot be disabled.
 		podLabels, labelsErr := targetPodLabels(ctx, c.Verifier, policy.Namespace, target.Kind, target.Name)
 		if labelsErr != nil {
 			result.Verified = false
@@ -741,11 +625,8 @@ func Execute(ctx context.Context, plan actionplan.Plan, policy Policy, approval 
 	return runResult, runErr
 }
 
-// executeFunc's result is a *Result, not a Result, specifically so that
-// mutations made inside it (DryRunPassed, ApplyAttempted, Status, ...) are
-// visible through the fail closure created in Execute -- fail still closes
-// over Execute's own named-return result variable, and a pointer here means
-// both refer to the exact same memory instead of two independent copies.
+// executeFunc takes *Result so its changes are visible to the fail
+// closure, which captures Execute's named result.
 type executeFunc = func(ctx context.Context, plan actionplan.Plan, policy Policy, approval Approval, target Target, patch []byte, c Clients, reload func() (Policy, error), dryRunOnly bool, envReplicas int64, result *Result, fail failFunc, state *State) (Result, error)
 
 var executeFuncs = map[string]executeFunc{
@@ -767,25 +648,17 @@ func expectedSpecHash[T any](templateAnnotations map[string]string, restartedAt 
 	return mutate(), nil
 }
 
-// rollbackOperation is a minimal JSON Patch (RFC 6902) operation, kept
-// local to this package rather than reusing actionplan's own unexported,
-// draft-time-only patch builders -- this one instead targets whichever
-// uid/resourceVersion the recovery path just independently re-observed on
-// the LIVE object, never a stale draft-time value.
+// rollbackOperation is a JSON Patch (RFC 6902) operation for rollbacks,
+// which test the uid/resourceVersion just re-observed on the live object.
 type rollbackOperation struct {
 	Op    string `json:"op"`
 	Path  string `json:"path"`
 	Value any    `json:"value"`
 }
 
-// buildRollbackPatch is the exact inverse of whichever single bounded
-// change this plan's own forward patch made, built only from the plan's
-// own recorded Before* value -- never a guess, never a full-object revert,
-// and never touching any field the forward patch itself did not touch.
-// "restart" has no meaningful inverse (pods that already rolled do not
-// un-roll by reverting a pod-template annotation) and is deliberately
-// never offered for rollback here, independent of any approval's own
-// AllowRollback.
+// buildRollbackPatch inverts the plan's single bounded change using its
+// recorded Before* value, touching no other field. "restart" has no
+// inverse (rolled pods do not un-roll) and is never rolled back.
 func buildRollbackPatch(plan actionplan.Plan, uid, resourceVersion string) ([]byte, error) {
 	ops := []rollbackOperation{
 		{Op: "test", Path: "/metadata/uid", Value: uid},
@@ -847,11 +720,15 @@ func runDeployment(ctx context.Context, plan actionplan.Plan, policy Policy, app
 			return fail("precheck", err.Error())
 		}
 	}
+	afterReplicas, err := replicaCount(plan.AfterReplicas)
+	if err != nil {
+		return fail("precheck", err.Error())
+	}
 	expected, err := expectedSpecHash(before.Spec.Template.Annotations, plan.RestartedAt, func() appsv1.DeploymentSpec {
 		e := *before.Spec.DeepCopy()
 		switch plan.Operation {
 		case "scale-up":
-			replicas := int32(plan.AfterReplicas)
+			replicas := afterReplicas
 			e.Replicas = &replicas
 		case "fix-probe":
 			e.Template.Spec.Containers[plan.ContainerIndex].LivenessProbe.FailureThreshold = plan.AfterFailureThreshold
@@ -897,10 +774,8 @@ func runDeployment(ctx context.Context, plan actionplan.Plan, policy Policy, app
 		return fail("revalidation", "cannot re-read target")
 	}
 	if string(current.UID) != plan.Target.UID || current.ResourceVersion != before.ResourceVersion || current.DeletionTimestamp != nil {
-		// current must still be byte-identical to the baseline we dry-ran
-		// against -- ResourceVersion is Kubernetes' own optimistic-
-		// concurrency token, so any drift at all (not just replicas)
-		// already shows up here and invalidates this dry-run result.
+		// Any change to the object bumps ResourceVersion, which
+		// invalidates the dry-run result.
 		return fail("revalidation", "target changed; replan required")
 	}
 	if dryRunOnly {
@@ -1056,11 +931,15 @@ func runStatefulSet(ctx context.Context, plan actionplan.Plan, policy Policy, ap
 			return fail("precheck", err.Error())
 		}
 	}
+	afterReplicas, err := replicaCount(plan.AfterReplicas)
+	if err != nil {
+		return fail("precheck", err.Error())
+	}
 	expected, err := expectedSpecHash(before.Spec.Template.Annotations, plan.RestartedAt, func() appsv1.StatefulSetSpec {
 		e := *before.Spec.DeepCopy()
 		switch plan.Operation {
 		case "scale-up":
-			replicas := int32(plan.AfterReplicas)
+			replicas := afterReplicas
 			e.Replicas = &replicas
 		case "fix-probe":
 			e.Template.Spec.Containers[plan.ContainerIndex].LivenessProbe.FailureThreshold = plan.AfterFailureThreshold
@@ -1423,4 +1302,13 @@ func runDaemonSet(ctx context.Context, plan actionplan.Plan, policy Policy, appr
 		}
 	}
 	return fail("verification", "verification request budget exhausted after 60 observations")
+}
+
+// replicaCount converts a plan's replica count to the int32 the apps/v1 API
+// uses, refusing values it cannot represent.
+func replicaCount(n int64) (int32, error) {
+	if n < 0 || n > math.MaxInt32 {
+		return 0, fmt.Errorf("replica count %d is out of range", n)
+	}
+	return int32(n), nil
 }

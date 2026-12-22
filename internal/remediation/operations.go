@@ -56,7 +56,7 @@ func (s *State) Status(p Policy) (Status, error) {
 			return result, err
 		}
 		raw, err := io.ReadAll(io.LimitReader(f, 65537))
-		f.Close()
+		_ = f.Close()
 		if err != nil || len(raw) > 65536 {
 			return result, errors.New("invalid audit file size")
 		}

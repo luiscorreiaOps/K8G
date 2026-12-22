@@ -79,21 +79,14 @@ func TestExecutionStateMachine(t *testing.T) {
 			case "hpa":
 				objects = append(objects, &autoscalingv2.HorizontalPodAutoscaler{ObjectMeta: meta})
 			case "quota":
-				// Real headroom math (checkQuotaHeadroom): the fixture's
-				// own container already requests cpu:10m; Used:10m plus
-				// this scale-up's projected +10m leaves no room under a
-				// Hard of 10m, a genuine violation rather than a bare
-				// presence check.
+				// The fixture requests cpu:10m; Used 10m plus the
+				// projected +10m exceeds a Hard of 10m.
 				objects = append(objects, &corev1.ResourceQuota{ObjectMeta: meta, Status: corev1.ResourceQuotaStatus{
 					Hard: corev1.ResourceList{corev1.ResourceRequestsCPU: apiresource.MustParse("10m")},
 					Used: corev1.ResourceList{corev1.ResourceRequestsCPU: apiresource.MustParse("10m")},
 				}})
 			case "limits":
-				// Real per-container min/max math
-				// (checkContainerAgainstLimitRangeItem): the fixture's
-				// own container requests cpu:10m, below this Min of
-				// 50m, a genuine violation rather than a bare presence
-				// check.
+				// The fixture requests cpu:10m, below this Min of 50m.
 				objects = append(objects, &corev1.LimitRange{ObjectMeta: meta, Spec: corev1.LimitRangeSpec{Limits: []corev1.LimitRangeItem{{
 					Type: corev1.LimitTypeContainer,
 					Min:  corev1.ResourceList{corev1.ResourceCPU: apiresource.MustParse("50m")},
@@ -194,16 +187,12 @@ func TestExecutionStateMachine(t *testing.T) {
 	}
 }
 
-// TestRecoverUnknownOutcome exercises Execute's recovery path for an apply
-// whose outcome the Executor could not confirm (a client-visible error on
-// the apply patch), covering the three ways an independent re-observation
-// via the Verifier can resolve: the write never actually took effect
-// ("lost-write"), the write landed in neither the expected nor the prior
-// state and no pre-authorization allows a rollback ("divergent-denied"),
-// and the same divergence but with a pre-signed AllowRollback approval,
-// which must drive an inverse patch back to the prior state and verify it
-// ("divergent-rollback"). TestExecutionStateMachine's own "apply-unknown"
-// mode already covers the fourth case, confirmed-applied.
+// TestRecoverUnknownOutcome covers Execute's recovery after an apply error,
+// for three re-observation results: the write never took effect
+// ("lost-write"), divergence without AllowRollback ("divergent-denied"),
+// and divergence with AllowRollback, which must roll back and verify
+// ("divergent-rollback"). The confirmed-applied case is covered by
+// TestExecutionStateMachine's "apply-unknown" mode.
 func TestRecoverUnknownOutcome(t *testing.T) {
 	for _, mode := range []string{"lost-write", "divergent-denied", "divergent-rollback"} {
 		t.Run(mode, func(t *testing.T) {
@@ -325,12 +314,8 @@ func TestBuildRollbackPatch(t *testing.T) {
 }
 
 func TestUnsafeFixtureRejected(t *testing.T) {
-	// "command"/"env"/"resources"/"hook" are deliberately NOT in this list:
-	// those were only unsafe under the earlier single-fixture exact-match
-	// SafeTemplate; under the generalized, operator-configurable safety
-	// PROPERTIES this function now enforces, an arbitrary command, env,
-	// resource request/limit or lifecycle hook is legitimate and must stay
-	// allowed (see engine.go's SafeTemplate doc comment).
+	// Custom command, env, resources and lifecycle hooks are allowed, so
+	// they are not in this list.
 	for _, mode := range []string{"mount", "privileged", "token", "host", "user", "capability"} {
 		t.Run(mode, func(t *testing.T) {
 			d := deploymentFixture(t)
@@ -415,11 +400,8 @@ func TestExecuteFixProbeRejectsStaleFailureThreshold(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The live object's own failureThreshold no longer matches the
-	// baseline the plan was built against (any live drift, probe-related
-	// or not, also changes the overall template digest -- these two
-	// checks can never disagree, by construction) -- this must be
-	// rejected, not quietly re-based onto the live value.
+	// The live failureThreshold no longer matches the baseline; it must be
+	// rejected, not re-based onto the live value.
 	d.Spec.Template.Spec.Containers[0].LivenessProbe.FailureThreshold = 4
 	objects := []runtime.Object{d, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: testNamespace, Labels: map[string]string{"k8g.io/action-lab": "true", "pod-security.kubernetes.io/enforce": "restricted"}}}, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "k8g-lab-control-plane", Labels: map[string]string{"kubernetes.io/hostname": "k8g-lab-control-plane"}}}}
 	verifier := fake.NewSimpleClientset(objects...)
@@ -435,10 +417,8 @@ func TestExecuteFixProbeRejectsStaleFailureThreshold(t *testing.T) {
 	}
 }
 
-// executeFixProbeWithSLOs runs the exact same fix-probe scenario as
-// TestExecuteFixProbeAppliesAndVerifies (rollout health alone always
-// passes there), with target.SLOs additionally declared and querier as
-// the configured Clients.Metrics backend for the Execute call itself.
+// executeFixProbeWithSLOs runs the TestExecuteFixProbeAppliesAndVerifies
+// scenario with the given SLOs and querier as Clients.Metrics.
 func executeFixProbeWithSLOs(t *testing.T, slos []SLO, querier SLOQuerier) (Result, error) {
 	t.Helper()
 	p, key, state := authority(t)
@@ -501,11 +481,10 @@ func TestExecuteFailsClosedWhenSLOsAreDeclaredButNoMetricsBackendIsConfigured(t 
 	}
 }
 
-// executeFixProbeWithServiceObjects runs the exact same fix-probe scenario
-// as TestExecuteFixProbeAppliesAndVerifies, additionally registering extra
-// objects (Services/Endpoints) on the verifier clientset before Execute
-// runs, to exercise checkDependentServices' unconditional post-execution
-// gate.
+// executeFixProbeWithServiceObjects runs the
+// TestExecuteFixProbeAppliesAndVerifies scenario with extra objects
+// (Services, EndpointSlices) on the verifier clientset, to exercise
+// checkDependentServices.
 func executeFixProbeWithServiceObjects(t *testing.T, extra ...runtime.Object) (Result, error) {
 	t.Helper()
 	p, key, state := authority(t)
@@ -544,8 +523,7 @@ func executeFixProbeWithServiceObjects(t *testing.T, extra ...runtime.Object) (R
 }
 
 func TestExecuteReportsVerifiedWhenADependentServiceHasAReadyEndpoint(t *testing.T) {
-	// examples/lab/remediation.yaml's Deployment carries pod template label
-	// app: scale-demo (see the fixture's matchLabels/template.labels).
+	// The fixture's pod template is labelled app: scale-demo.
 	svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "scale-demo", Namespace: testNamespace}, Spec: corev1.ServiceSpec{Selector: map[string]string{"app": "scale-demo"}}}
 	ep := &discoveryv1.EndpointSlice{ObjectMeta: metav1.ObjectMeta{Name: "scale-demo-abcde", Namespace: testNamespace, Labels: map[string]string{discoveryv1.LabelServiceName: "scale-demo"}}, AddressType: discoveryv1.AddressTypeIPv4, Endpoints: []discoveryv1.Endpoint{{Addresses: []string{"10.0.0.1"}}}}
 	result, err := executeFixProbeWithServiceObjects(t, svc, ep)
@@ -630,11 +608,8 @@ func TestExecuteBumpMemoryLimitRejectsStaleLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The live object's own memory limit no longer matches the baseline
-	// the plan was built against (any live drift also changes the
-	// overall template digest -- these two checks can never disagree, by
-	// construction) -- this must be rejected, not quietly re-based onto
-	// the live value.
+	// The live memory limit no longer matches the baseline; it must be
+	// rejected, not re-based onto the live value.
 	d.Spec.Template.Spec.Containers[0].Resources.Limits[corev1.ResourceMemory] = apiresource.MustParse("64Mi")
 	objects := []runtime.Object{d, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: testNamespace, Labels: map[string]string{"k8g.io/action-lab": "true", "pod-security.kubernetes.io/enforce": "restricted"}}}, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "k8g-lab-control-plane", Labels: map[string]string{"kubernetes.io/hostname": "k8g-lab-control-plane"}}}}
 	verifier := fake.NewSimpleClientset(objects...)
@@ -708,11 +683,8 @@ func TestExecuteBumpCPURequestRejectsStaleRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The live object's own CPU request no longer matches the baseline the
-	// plan was built against (any live drift also changes the overall
-	// template digest -- these two checks can never disagree, by
-	// construction) -- this must be rejected, not quietly re-based onto
-	// the live value.
+	// The live CPU request no longer matches the baseline; it must be
+	// rejected, not re-based onto the live value.
 	d.Spec.Template.Spec.Containers[0].Resources.Requests[corev1.ResourceCPU] = apiresource.MustParse("20m")
 	objects := []runtime.Object{d, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: testNamespace, Labels: map[string]string{"k8g.io/action-lab": "true", "pod-security.kubernetes.io/enforce": "restricted"}}}, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "k8g-lab-control-plane", Labels: map[string]string{"kubernetes.io/hostname": "k8g-lab-control-plane"}}}}
 	verifier := fake.NewSimpleClientset(objects...)
@@ -728,9 +700,8 @@ func TestExecuteBumpCPURequestRejectsStaleRequest(t *testing.T) {
 	}
 }
 
-// labNamespaceAndNode builds the two objects CheckEnvironment demands
-// before it ever looks at PDB/LimitRange/Quota/HPA: the dedicated
-// action-lab namespace and the dedicated kind lab node.
+// labNamespaceAndNode returns the lab namespace and node CheckEnvironment
+// requires before evaluating PDB, LimitRange, quota and HPA.
 func labNamespaceAndNode() []runtime.Object {
 	return []runtime.Object{
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: testNamespace, Labels: map[string]string{"k8g.io/action-lab": "true", "pod-security.kubernetes.io/enforce": "restricted"}}},
@@ -738,13 +709,9 @@ func labNamespaceAndNode() []runtime.Object {
 	}
 }
 
-// TestCheckEnvironmentNodeIsOperatorChosen proves the dedicated lab Node
-// is a genuine parameter, not the fixed "k8g-lab-control-plane" literal:
-// a differently-named, differently-labelled Node is accepted when it is
-// the one named by the caller, and the exact same cluster is rejected
-// once the caller names a Node that is not actually present -- exactly
-// the scenario a second, differently-provisioned disposable cluster
-// would exercise.
+// TestCheckEnvironmentNodeIsOperatorChosen: the lab Node is a parameter,
+// not the fixed "k8g-lab-control-plane"; a differently named Node is
+// accepted when named, and a Node that is not present is rejected.
 func TestCheckEnvironmentNodeIsOperatorChosen(t *testing.T) {
 	const altNode = "second-lab-worker-7f3"
 	objects := []runtime.Object{
@@ -902,5 +869,16 @@ func TestCheckEnvironmentQuotaFootprint(t *testing.T) {
 				t.Fatal("expected allow, got", err)
 			}
 		})
+	}
+}
+
+func TestReplicaCountRejectsUnrepresentableValues(t *testing.T) {
+	if n, err := replicaCount(3); err != nil || n != 3 {
+		t.Fatalf("replicaCount(3) = %d, %v", n, err)
+	}
+	for _, bad := range []int64{-1, 1 << 40} {
+		if _, err := replicaCount(bad); err == nil {
+			t.Fatalf("replicaCount(%d) should fail", bad)
+		}
 	}
 }

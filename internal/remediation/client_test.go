@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"k8s.io/client-go/tools/clientcmd"
@@ -299,7 +300,7 @@ func writeKubeconfig(t *testing.T, mutate func(*clientcmdapi.Config)) string {
 
 func TestConfigBaselineSucceeds(t *testing.T) {
 	path := writeKubeconfig(t, nil)
-	cfg, id, err := config(path, "kind-k8g-lab")
+	cfg, id, err := config(path, "kind-k8g-lab", "")
 	if err != nil {
 		t.Fatalf("baseline kubeconfig rejected: %v", err)
 	}
@@ -344,7 +345,7 @@ func TestConfigRejectsUntrustedCredentials(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := writeKubeconfig(t, mutate)
-			if _, _, err := config(path, "kind-k8g-lab"); err == nil {
+			if _, _, err := config(path, "kind-k8g-lab", ""); err == nil {
 				t.Fatalf("%s: untrusted credential accepted", name)
 			}
 		})
@@ -356,17 +357,14 @@ func TestConfigRejectsInsecureFilePermissions(t *testing.T) {
 	if err := os.Chmod(path, 0644); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := config(path, "kind-k8g-lab"); err == nil {
+	if _, _, err := config(path, "kind-k8g-lab", ""); err == nil {
 		t.Fatal("world-readable kubeconfig accepted")
 	}
 }
 
-// TestConfigAcceptsOperatorChosenContextName proves the kubeconfig
-// context is a genuine parameter, not the fixed "kind-k8g-lab" literal:
-// a kubeconfig whose one context is named differently -- as a second,
-// independently-provisioned disposable cluster's kubeconfig would be --
-// is accepted when named correctly, and the exact same file is rejected
-// once the caller names a context that is not actually its current one.
+// TestConfigAcceptsOperatorChosenContextName: the kubeconfig context is a
+// parameter, not the fixed "kind-k8g-lab", and naming a context that is
+// not the file's current one is rejected.
 func TestConfigAcceptsOperatorChosenContextName(t *testing.T) {
 	const altContext = "second-lab-cluster"
 	path := writeKubeconfig(t, func(c *clientcmdapi.Config) {
@@ -376,10 +374,10 @@ func TestConfigAcceptsOperatorChosenContextName(t *testing.T) {
 		delete(c.Contexts, "kind-k8g-lab")
 		c.CurrentContext = altContext
 	})
-	if _, _, err := config(path, altContext); err != nil {
+	if _, _, err := config(path, altContext, ""); err != nil {
 		t.Fatalf("operator-chosen context name rejected: %v", err)
 	}
-	if _, _, err := config(path, "kind-k8g-lab"); err == nil {
+	if _, _, err := config(path, "kind-k8g-lab", ""); err == nil {
 		t.Fatal("the default literal context name was accepted even though it is absent from this kubeconfig")
 	}
 }
@@ -388,5 +386,35 @@ func TestConnectRequiresDistinctIdentities(t *testing.T) {
 	path := writeKubeconfig(t, nil)
 	if _, err := Connect(path, path, "kind-k8g-lab", TargetScope{Namespace: testNamespace}); err == nil {
 		t.Fatal("identical executor and verifier credentials accepted")
+	}
+}
+
+// TestRemoteEndpointRequiresExactOptIn: a non-loopback API server (a managed
+// dev cluster) is refused by default and accepted only when the operator
+// names that exact host; every other credential guard still applies.
+func TestRemoteEndpointRequiresExactOptIn(t *testing.T) {
+	const host = "abc123.gr7.us-east-1.eks.amazonaws.com"
+	path := writeKubeconfig(t, func(c *clientcmdapi.Config) {
+		c.Clusters["kind-k8g-lab"].Server = "https://" + host
+	})
+	if _, _, err := config(path, "kind-k8g-lab", ""); err == nil {
+		t.Fatal("remote endpoint accepted without opt-in")
+	}
+	for _, wrong := range []string{"eks.amazonaws.com", "x" + host, host + ":6443", "https://" + host, "*"} {
+		if _, _, err := config(path, "kind-k8g-lab", wrong); err == nil {
+			t.Fatalf("remote endpoint accepted for non-matching opt-in %q", wrong)
+		}
+	}
+	for _, ok := range []string{host, strings.ToUpper(host), host + ":443"} {
+		if _, _, err := config(path, "kind-k8g-lab", ok); err != nil {
+			t.Fatalf("exact opt-in %q rejected: %v", ok, err)
+		}
+	}
+	insecure := writeKubeconfig(t, func(c *clientcmdapi.Config) {
+		c.Clusters["kind-k8g-lab"].Server = "https://" + host
+		c.Clusters["kind-k8g-lab"].InsecureSkipTLSVerify = true
+	})
+	if _, _, err := config(insecure, "kind-k8g-lab", host); err == nil {
+		t.Fatal("opt-in must not relax TLS verification")
 	}
 }

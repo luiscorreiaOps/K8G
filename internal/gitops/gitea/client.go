@@ -1,13 +1,6 @@
-// Package gitea is a minimal client for the one Gitea REST API call this
-// project needs: opening a pull request for a branch internal/gitops
-// already pushed. Same posture as this project's other external-backend
-// clients (internal/observability/*): a thin, explicit, bounded-response
-// HTTP client, never a general-purpose SDK. Gitea's API is also what
-// Forgejo (a Gitea fork many self-hosted instances run today) and
-// several other self-hosted Git hosts implement compatibly; GitHub/GitLab
-// each have their own, different pull/merge-request APIs and would need
-// their own sibling client here, not a shared one guessed at from this
-// one's shape.
+// Package gitea is a minimal client for opening and finding pull requests
+// through the Gitea REST API (also implemented by Forgejo). It is a thin
+// HTTP client with bounded responses, not a general-purpose SDK.
 package gitea
 
 import (
@@ -24,8 +17,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/gitops/prprovider"
 )
 
-// maxResponseBytes mirrors the same defense-in-depth bound used by this
-// project's other external-backend clients.
+// maxResponseBytes bounds a response body.
 const maxResponseBytes = 1 << 20
 
 type Client struct {
@@ -50,20 +42,16 @@ func New(baseURL, token string, timeout time.Duration) (*Client, error) {
 	return &Client{BaseURL: baseURL, Token: token, HTTPClient: &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect denied") }}}, nil
 }
 
-// PullRequest is the subset of Gitea's own pull request response this
-// project reads back -- enough to report a real, clickable result,
-// never a claim the PR was merged or will be (that is for a human, or a
-// separate real merge call, to decide).
+// PullRequest is the subset of Gitea's pull request response that is read
+// back.
 type PullRequest struct {
 	Number int    `json:"number"`
 	URL    string `json:"html_url"`
 	State  string `json:"state"`
 }
 
-// OpenPullRequest opens a real pull request from head into base in
-// owner/repo, titled title with body as its description. Both head and
-// base are branch names already pushed to this same repo (Gitea's own
-// "create pull request" API does not itself push anything).
+// OpenPullRequest opens a pull request from head into base in owner/repo.
+// Both branches must already exist on the host; this call pushes nothing.
 func (c *Client) OpenPullRequest(ctx context.Context, owner, repo, head, base, title, body string) (PullRequest, error) {
 	if owner == "" || repo == "" || head == "" || base == "" || title == "" {
 		return PullRequest{}, errors.New("gitea: owner, repo, head, base and title are all required")
@@ -86,7 +74,7 @@ func (c *Client) OpenPullRequest(ctx context.Context, owner, repo, head, base, t
 	req.Header.Set("Authorization", "token "+c.Token)
 	client := c.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
+		client = &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect denied") }}
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -110,8 +98,7 @@ func (c *Client) OpenPullRequest(ctx context.Context, owner, repo, head, base, t
 	return pr, nil
 }
 
-// CreatePullRequest adapts the existing Gitea API client to the shared
-// provider contract without changing its bounded HTTP behavior.
+// CreatePullRequest implements prprovider.Provider.
 func (c *Client) CreatePullRequest(ctx context.Context, request prprovider.Request) (prprovider.PullRequest, error) {
 	created, err := c.OpenPullRequest(ctx, request.Owner, request.Repository, request.Head, request.Base, request.Title, request.Body)
 	if err != nil {
@@ -120,10 +107,9 @@ func (c *Client) CreatePullRequest(ctx context.Context, request prprovider.Reque
 	return prprovider.PullRequest{Number: created.Number, URL: created.URL}, nil
 }
 
-// FindOpenPullRequest looks up an existing open pull request for head.
-// Gitea's list-pulls API has no head-branch filter across the versions
-// this project targets, so this lists open pull requests (bounded page
-// size) and filters by head branch client-side.
+// FindOpenPullRequest looks up an open pull request for head. Gitea's list
+// API has no head-branch filter in the supported versions, so it lists open
+// pull requests (one page of 50) and filters client-side.
 func (c *Client) FindOpenPullRequest(ctx context.Context, owner, repository, head string) (prprovider.PullRequest, bool, error) {
 	if owner == "" || repository == "" || head == "" {
 		return prprovider.PullRequest{}, false, errors.New("gitea: owner, repository and head are required")
@@ -145,7 +131,7 @@ func (c *Client) FindOpenPullRequest(ctx context.Context, owner, repository, hea
 	req.Header.Set("Authorization", "token "+c.Token)
 	client := c.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
+		client = &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect denied") }}
 	}
 	resp, err := client.Do(req)
 	if err != nil {

@@ -1,14 +1,9 @@
-// Package execgateway exposes a small, authenticated, loopback-only HTTP
-// execution gateway in front of internal/remediation.Execute/AutoApprove
-// -- "external agents" (anything holding this gateway's own bearer
-// credential, never the signing keys themselves) can request a
-// remediation be carried out without local shell/kubeconfig access to
-// the lab cluster. This is a new TRANSPORT only, mirroring
-// internal/mcp's http.go: every safety property (target/operation
-// allowlist, template-digest precondition, dry-run-then-apply,
-// independent verification, hash-chained audit, and -- for /auto-execute
-// -- cooldown/budget) is enforced by the exact same, completely
-// unmodified remediation.Execute/AutoApprove this package calls.
+// Package execgateway is an authenticated HTTP transport, loopback-only by
+// default, in front of remediation.Execute and remediation.AutoApprove. It
+// lets bearer-token holders request a remediation without cluster
+// credentials. All safety checks (allowlists, preconditions, dry-run,
+// verification, audit, cooldown/budget) are enforced by the remediation
+// package, not here.
 package execgateway
 
 import (
@@ -24,6 +19,7 @@ import (
 
 	"github.com/luiscorreiaOps/K8G/internal/actionplan"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
+	"github.com/luiscorreiaOps/K8G/internal/logx"
 	"github.com/luiscorreiaOps/K8G/internal/remediation"
 	"github.com/luiscorreiaOps/K8G/internal/telemetry"
 	"go.opentelemetry.io/otel/metric"
@@ -31,64 +27,49 @@ import (
 	"golang.org/x/time/rate"
 )
 
-// maxBodyBytes bounds one request body -- a plan (<=actionplan.MaxBytes)
-// plus a small approval envelope, the same budget reasoning
-// internal/mcp/http.go already applies to its own, much smaller bodies.
+// maxBodyBytes bounds a request body: one plan plus a small approval
+// envelope.
 const maxBodyBytes = actionplan.MaxBytes + 4<<10
 
-// Options configures one gateway instance. Connect returns fresh,
-// narrowly-scoped Clients for exactly one plan's own target -- normally
-// a small closure around remediation.Connect(executorPath, verifierPath,
-// kubeContext, scope) built by the CLI, never one broad, long-lived privileged client
-// shared across requests (exactly like internal/cli/remediate.go's own
-// preflight/execute commands already reconnect per invocation). Tests
-// substitute a fake-clientset-backed implementation directly, the same
-// way internal/remediation's own engine_test.go injects Clients without
-// reading real kubeconfig files.
+// Options configures one gateway instance. Connect returns fresh clients
+// scoped to a single plan's target; a broad, long-lived privileged client
+// must not be shared across requests.
 type Options struct {
+	// Logger reports refused or timed-out work (rate limited); nil discards.
+	Logger *logx.Logger
+	// AuditSink, when set, receives a copy of every audit record the gateway
+	// writes (see remediation.State.SetAuditSink).
+	AuditSink remediation.AuditSink
+
 	Token      string
 	PolicyPath string
 	Timeout    time.Duration
 	Connect    func(scope remediation.TargetScope) (remediation.Clients, error)
 	// AutoApproveKeyPath, if set, enables POST /auto-execute: the gateway
-	// itself signs (via remediation.AutoApprove, the exact same bounded
-	// cooldown/budget path 'lab-remediate auto-approve' uses) instead of
-	// requiring the caller to already hold a signed Approval. The key is
-	// read fresh for every request from this path (never cached in
-	// memory across requests) and never returned to any caller.
+	// signs through remediation.AutoApprove (cooldown and budget apply)
+	// instead of requiring a caller-signed Approval. The key is read per
+	// request, never cached, and never returned.
 	AutoApproveKeyPath string
-	// TokenReviewer, if set, is an additional accepted credential
-	// alongside the static Token above -- see internal/a2a.Options'
-	// identical field. The shared static Token has exactly one trust
-	// domain by construction and maps to the "" sentinel identity; a
-	// TokenReviewer-verified credential maps to whatever distinct
-	// identity string it returns, letting external agents that share one
-	// gateway but hold different credentials be told apart for the
-	// kill-switch/budget/no-progress checks below.
+	// TokenReviewer, if set, accepts credentials in addition to Token. Token
+	// maps to the "" identity; a reviewed credential maps to the identity it
+	// returns, so callers sharing a gateway can be told apart for the
+	// suspension, budget and no-progress checks.
 	TokenReviewer func(ctx context.Context, token string) (string, error)
-	// IdentityBudgetMax/IdentityBudgetWindow, if both set, bound how many
-	// /execute or /auto-execute requests ONE identity may make across ALL
-	// targets in the trailing IdentityBudgetWindow -- a burst/loop guard
-	// distinct from remediation.Policy's own AutoBudgetMax (which is
-	// per-TARGET, not per-caller, and only applies to /auto-execute).
-	// Exceeding it refuses the request with 429, before it ever reaches
-	// Connect/Execute. Zero (either field) disables this check.
+	// IdentityBudgetMax/IdentityBudgetWindow, if both set, cap the
+	// /execute and /auto-execute requests one identity may make across all
+	// targets within the window (429 when exceeded). This is separate from
+	// Policy.AutoBudgetMax, which is per target and only for /auto-execute.
 	IdentityBudgetMax    int
 	IdentityBudgetWindow time.Duration
-	// IncidentStore, if set, persists every execution attempt (mirroring
-	// internal/cli/remediate.go's own optional --db path) with the
-	// caller's identity attached, and enables the NoProgress* fields
-	// below.
+	// IncidentStore, if set, persists every execution attempt with the
+	// caller's identity and enables the NoProgress* checks.
 	IncidentStore *incidentstore.Store
-	// NoProgressMinAttempts/NoProgressWindow, if both set (and
-	// IncidentStore is configured), automatically suspend an identity
-	// (remediation.State.Suspend) the moment it has made at least
-	// NoProgressMinAttempts remediation attempts against the SAME
-	// actionplan.Plan.IncidentID within the trailing NoProgressWindow
-	// while that incident's own lifecycle has never reached resolved --
-	// see incidentstore.Store.IdentityNoProgress. Zero (either field)
-	// disables this automatic kill switch; the manual one (State.Suspend/
-	// Resume via the CLI) always applies regardless.
+	// NoProgressMinAttempts/NoProgressWindow, if both set and IncidentStore
+	// is configured, suspend an identity once it makes at least
+	// NoProgressMinAttempts attempts on the same Plan.IncidentID within the
+	// window without the incident resolving
+	// (incidentstore.Store.IdentityNoProgress). Manual suspension via the
+	// CLI always applies.
 	NoProgressMinAttempts int
 	NoProgressWindow      time.Duration
 }
@@ -115,11 +96,8 @@ func New(o Options) (*Handler, error) {
 	return &Handler{options: o, limit: rate.NewLimiter(rate.Every(2*time.Second), 1), slots: make(chan struct{}, 1)}, nil
 }
 
-// authenticate returns the caller's identity alongside whether it is
-// accepted at all -- see internal/a2a.Handler.authenticate, mirrored here
-// exactly: the shared static Token maps to the "" sentinel identity, a
-// TokenReviewer-verified credential maps to its own distinct identity
-// string.
+// authenticate returns the caller's identity and whether it is accepted.
+// The static Token maps to the "" identity.
 func (h *Handler) authenticate(r *http.Request) (identity string, ok bool) {
 	const prefix = "Bearer "
 	header := r.Header.Get("Authorization")
@@ -141,11 +119,9 @@ func (h *Handler) authenticate(r *http.Request) (identity string, ok bool) {
 	return reviewed, true
 }
 
-// executeRequest's Plan is decoded via actionplan.Decode (the exact same
-// hardened path 'k8g plan validate'/'lab-remediate execute --plan' already
-// use -- duplicate-key rejection, trailing-data rejection, size bound,
-// full actionplan.Validate), never a bare json.Unmarshal into the typed
-// struct directly.
+// executeRequest.Plan is decoded with actionplan.Decode (size bound,
+// duplicate-key and trailing-data rejection, full validation), not a plain
+// json.Unmarshal.
 type executeRequest struct {
 	Plan     json.RawMessage      `json:"plan"`
 	Approval remediation.Approval `json:"approval,omitempty"`
@@ -197,6 +173,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case h.slots <- struct{}{}:
 		defer func() { <-h.slots }()
 	default:
+		h.options.Logger.WarnEvery("concurrency", "all concurrent request slots are busy; requests are refused with 429")
 		writeError(w, 429, "concurrency budget exhausted")
 		return
 	}
@@ -246,19 +223,19 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 500, "cannot read auto-approve key")
 			return
 		}
-		state, err := remediation.OpenState(policy)
+		state, err := h.openState(policy)
 		if err != nil {
 			writeError(w, 500, "cannot open state")
 			return
 		}
 		approval, err = remediation.AutoApprove(ctx, plan, policy, key, state, clients.Verifier, clients.Metrics, now)
-		state.Close()
+		_ = state.Close()
 		if err != nil {
 			writeError(w, 403, "automatic remediation denied: "+err.Error())
 			return
 		}
 	}
-	state, err := remediation.OpenState(policy)
+	state, err := h.openState(policy)
 	if err != nil {
 		writeError(w, 500, "cannot open state")
 		return
@@ -283,19 +260,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, result)
 }
 
-// admitIdentity is the kill-switch/budget gate every /execute and
-// /auto-execute request passes through before Connect/Execute ever runs:
-// a manually (CLI) or automatically (persistAttempt's own no-progress
-// check) suspended identity is refused outright; otherwise, if
-// IdentityBudgetMax/Window are configured, exceeding the cross-target
-// attempt budget in the trailing window is refused too. A successful
-// pass through this gate durably records the attempt (RecordIdentityAttempt)
-// before returning, so the budget is consumed even if the request later
-// fails authorization/precheck/apply -- exactly the same "record before
-// signing" discipline remediation.AutoApprove already applies to its own,
-// per-target budget.
+// admitIdentity refuses suspended identities and, when the identity budget
+// is configured, identities over budget. It records the attempt before
+// returning so the budget is consumed even if the request later fails.
 func (h *Handler) admitIdentity(identity string, policy remediation.Policy, now time.Time) (refused bool, status int, message string) {
-	state, err := remediation.OpenState(policy)
+	state, err := h.openState(policy)
 	if err != nil {
 		return true, 500, "cannot open state"
 	}
@@ -313,6 +282,7 @@ func (h *Handler) admitIdentity(identity string, policy remediation.Policy, now 
 			return true, 500, "cannot read identity attempt history"
 		}
 		if count >= h.options.IdentityBudgetMax {
+			h.options.Logger.WarnEvery("identity-budget", "an identity reached its %d executions per %s budget; its requests are refused with 429", h.options.IdentityBudgetMax, h.options.IdentityBudgetWindow)
 			return true, 429, "identity execution budget exhausted for the current window"
 		}
 		if err := state.RecordIdentityAttempt(identity, now); err != nil {
@@ -322,15 +292,10 @@ func (h *Handler) admitIdentity(identity string, policy remediation.Policy, now 
 	return false, 0, ""
 }
 
-// persistAttempt mirrors internal/cli/remediate.go's own optional --db
-// persistence (never performed before this gateway existed) and, when
-// IncidentStore is configured, additionally checks IdentityNoProgress and
-// trips the automatic kill switch (State.Suspend) the moment it fires --
-// closing FALTA's "repeated remediation without progress" requirement
-// end to end, not just detecting it. Persistence failures are
-// deliberately non-fatal to the already-decided HTTP response: a caller
-// who successfully executed (or was correctly denied) must still see
-// that real outcome even if the store write itself fails.
+// persistAttempt stores the attempt in IncidentStore, if configured, and
+// suspends the identity when IdentityNoProgress fires. Failures are
+// ignored: the response has already been decided and must reflect the
+// real outcome.
 func (h *Handler) persistAttempt(plan actionplan.Plan, policy remediation.Policy, identity string, result remediation.Result) {
 	if h.options.IncidentStore == nil {
 		return
@@ -366,7 +331,7 @@ func (h *Handler) persistAttempt(plan actionplan.Plan, policy remediation.Policy
 	if err != nil || !noProgress {
 		return
 	}
-	state, err := remediation.OpenState(policy)
+	state, err := h.openState(policy)
 	if err != nil {
 		return
 	}
@@ -374,9 +339,8 @@ func (h *Handler) persistAttempt(plan actionplan.Plan, policy remediation.Policy
 	_ = state.Suspend(identity, "repeated remediation without progress on incident "+plan.IncidentID, now)
 }
 
-// Serve binds a literal loopback address (unless allowNonLoopback is
-// set) and serves h until ctx is cancelled -- the exact same posture
-// internal/mcp/http.go's ServeHTTPTransport already uses.
+// Serve listens on a literal loopback IP (unless allowNonLoopback is set)
+// and serves h until ctx is cancelled.
 func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback bool, ready func(string)) error {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
@@ -393,15 +357,15 @@ func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback boo
 	if err != nil {
 		return err
 	}
-	server := &http.Server{Handler: h, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: h.options.Timeout + 5*time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192}
+	server := &http.Server{Handler: logx.AccessLog(h.options.Logger, h), ErrorLog: logx.ServerErrorLog(h.options.Logger), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: h.options.Timeout + 5*time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192}
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
 		select {
 		case <-ctx.Done():
-			shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
-			server.Shutdown(shutdown)
+			_ = server.Shutdown(shutdown) // Serve reports the outcome
 		case <-done:
 		}
 	}()
@@ -413,4 +377,14 @@ func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback boo
 		return nil
 	}
 	return err
+}
+
+// openState opens the policy's state with the configured audit sink.
+func (h *Handler) openState(policy remediation.Policy) (*remediation.State, error) {
+	state, err := remediation.OpenState(policy)
+	if err != nil {
+		return nil, err
+	}
+	state.SetAuditSink(h.options.AuditSink)
+	return state, nil
 }

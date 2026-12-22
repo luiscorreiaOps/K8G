@@ -17,15 +17,11 @@ import (
 	yaml "go.yaml.in/yaml/v3"
 )
 
-// maxManifestBytes bounds how much of any single manifest file this
-// package will ever read, independent of what the file actually
-// contains -- the same defense-in-depth bound used throughout this
-// project's own file/response handling.
+// maxManifestBytes bounds how much of one manifest file is read.
 const maxManifestBytes = 4 << 20
 
-// These mirror the identical bounded-delta/ceiling constants in
-// internal/actionplan/plan.go -- a GitOps-delivered draft must be exactly
-// as bounded as the direct-cluster-write equivalent it substitutes for.
+// These match the bounds in internal/actionplan: a GitOps draft must be as
+// bounded as the direct-write operation it replaces.
 const probeFixFailureThresholdDelta = 2
 const maxLivenessFailureThreshold = 10
 const memoryBumpNumerator = 3
@@ -35,36 +31,29 @@ const cpuRequestBumpNumerator = 3
 const cpuRequestBumpDenominator = 2
 const maxCPURequestMillis = 8000 // 8 cores
 
-// ReplicasPatch is the result of successfully locating and rewriting one
-// Deployment/StatefulSet's spec.replicas in exactly one file -- enough to
-// build a precise commit message and PR description without guessing.
+// ReplicasPatch describes one rewritten spec.replicas value.
 type ReplicasPatch struct {
 	File        string
 	BeforeValue int64
 	AfterValue  int64
 }
 
-// PatchReplicas searches every *.yaml/*.yml file under dir (recursively)
-// for exactly one manifest matching kind/namespace/name, sets its
-// spec.replicas to replicas, and rewrites that one file in place --
-// every other file, and every other part of the matched file (comments,
-// key order, unrelated fields), is left byte-for-byte as it was. Returns
-// an error if zero or more than one manifest matches: this is a
-// precondition for a safe, reviewable, unambiguous PR, not something to
-// guess at or apply to "the first match."
+// PatchReplicas finds the one manifest under dir matching
+// kind/namespace/name and sets its spec.replicas. Other files are not
+// touched. The matched file is re-encoded from the YAML node tree, which
+// keeps comments, key order and unrelated fields but normalizes
+// indentation to two spaces.
 func PatchReplicas(dir, kind, namespace, name string, replicas int64) (ReplicasPatch, error) {
 	path, err := locateManifest(dir, kind, namespace, name)
 	if err != nil {
 		return ReplicasPatch{}, err
 	}
-	return patchFile(path, kind, namespace, name, replicas)
+	return patchFile(dir, path, kind, namespace, name, replicas)
 }
 
-// locateManifest searches every *.yaml/*.yml file under dir (recursively,
-// skipping .git) for exactly one manifest matching kind/namespace/name and
-// returns its path. Every Patch* function in this package shares this same
-// unambiguous-match precondition -- a safe, reviewable PR can never guess
-// at "the first match."
+// locateManifest returns the one *.yaml/*.yml file under dir (recursive,
+// skipping .git) containing a manifest for kind/namespace/name. Zero or
+// several matches are an error: a reviewable PR must not guess.
 func locateManifest(dir, kind, namespace, name string) (string, error) {
 	var matches []string
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
@@ -89,7 +78,7 @@ func locateManifest(dir, kind, namespace, name string) (string, error) {
 	sort.Strings(matches)
 	var found []string
 	for _, path := range matches {
-		if ok, err := fileMatchesTarget(path, kind, namespace, name); err != nil {
+		if ok, err := fileMatchesTarget(dir, path, kind, namespace, name); err != nil {
 			return "", fmt.Errorf("%s: %w", path, err)
 		} else if ok {
 			found = append(found, path)
@@ -104,19 +93,42 @@ func locateManifest(dir, kind, namespace, name string) (string, error) {
 	return found[0], nil
 }
 
-func readBounded(path string) ([]byte, error) {
-	st, err := os.Lstat(path)
+// openRepo opens dir as an os.Root and returns path relative to it. Every
+// manifest read and write goes through the Root, so a symlink or a path
+// that leads outside the cloned repository is refused.
+func openRepo(dir, path string) (*os.Root, string, error) {
+	rel, err := filepath.Rel(dir, path)
+	if err != nil {
+		return nil, "", err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, "", err
+	}
+	return root, rel, nil
+}
+
+func readBounded(dir, path string) ([]byte, error) {
+	root, rel, err := openRepo(dir, path)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	st, err := root.Lstat(rel)
 	if err != nil {
 		return nil, err
 	}
 	if !st.Mode().IsRegular() {
 		return nil, errors.New("not a regular file")
 	}
-	f, err := os.Open(path)
+	f, err := root.Open(rel)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
+	if opened, err := f.Stat(); err != nil || !os.SameFile(st, opened) {
+		return nil, errors.New("manifest changed while it was being opened")
+	}
 	raw, err := io.ReadAll(io.LimitReader(f, maxManifestBytes+1))
 	if err != nil {
 		return nil, err
@@ -144,8 +156,7 @@ func decodeDocuments(raw []byte) ([]*yaml.Node, error) {
 	return docs, nil
 }
 
-// mappingLookup returns the value Node for key in a !!map mapping Node,
-// or nil if absent/not a mapping.
+// mappingLookup returns the value Node for key in a mapping Node, or nil.
 func mappingLookup(n *yaml.Node, key string) *yaml.Node {
 	if n == nil || n.Kind != yaml.MappingNode {
 		return nil
@@ -158,8 +169,7 @@ func mappingLookup(n *yaml.Node, key string) *yaml.Node {
 	return nil
 }
 
-// root returns a document Node's single top-level mapping (DocumentNode
-// wraps exactly one root value for a YAML document).
+// root returns the top-level value of a DocumentNode.
 func root(doc *yaml.Node) *yaml.Node {
 	if doc.Kind == yaml.DocumentNode && len(doc.Content) == 1 {
 		return doc.Content[0]
@@ -167,8 +177,8 @@ func root(doc *yaml.Node) *yaml.Node {
 	return doc
 }
 
-func fileMatchesTarget(path, kind, namespace, name string) (bool, error) {
-	raw, err := readBounded(path)
+func fileMatchesTarget(dir, path, kind, namespace, name string) (bool, error) {
+	raw, err := readBounded(dir, path)
 	if err != nil {
 		return false, err
 	}
@@ -207,8 +217,8 @@ func documentMatches(r *yaml.Node, kind, namespace, name string) bool {
 	return true
 }
 
-func patchFile(path, kind, namespace, name string, replicas int64) (ReplicasPatch, error) {
-	raw, err := readBounded(path)
+func patchFile(dir, path, kind, namespace, name string, replicas int64) (ReplicasPatch, error) {
+	raw, err := readBounded(dir, path)
 	if err != nil {
 		return ReplicasPatch{}, err
 	}
@@ -243,33 +253,16 @@ func patchFile(path, kind, namespace, name string, replicas int64) (ReplicasPatc
 	if !patched {
 		return ReplicasPatch{}, fmt.Errorf("%s: target document disappeared during patch", path)
 	}
-	var buf bytes.Buffer
-	enc := yaml.NewEncoder(&buf)
-	enc.SetIndent(2)
-	for _, doc := range docs {
-		if err := enc.Encode(doc); err != nil {
-			return ReplicasPatch{}, err
-		}
-	}
-	if err := enc.Close(); err != nil {
-		return ReplicasPatch{}, err
-	}
-	st, err := os.Stat(path)
-	if err != nil {
-		return ReplicasPatch{}, err
-	}
-	if err := os.WriteFile(path, buf.Bytes(), st.Mode().Perm()); err != nil {
+	if err := writeManifest(dir, path, docs); err != nil {
 		return ReplicasPatch{}, err
 	}
 	return result, nil
 }
 
-// loadMatchedDoc re-reads path, decodes it, and returns both the full
-// document list (so unrelated documents in the same file can be written
-// back untouched) and the root mapping Node of the one document matching
-// kind/namespace/name.
-func loadMatchedDoc(path, kind, namespace, name string) ([]*yaml.Node, *yaml.Node, error) {
-	raw, err := readBounded(path)
+// loadMatchedDoc decodes path and returns all documents (so unrelated ones
+// are written back unchanged) plus the root of the matching document.
+func loadMatchedDoc(dir, path, kind, namespace, name string) ([]*yaml.Node, *yaml.Node, error) {
+	raw, err := readBounded(dir, path)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -285,10 +278,8 @@ func loadMatchedDoc(path, kind, namespace, name string) ([]*yaml.Node, *yaml.Nod
 	return nil, nil, fmt.Errorf("%s: target document disappeared during patch", path)
 }
 
-// writeManifest re-encodes every document (preserving the formatting of
-// every node that wasn't mutated in place) and rewrites path, keeping its
-// original file mode.
-func writeManifest(path string, docs []*yaml.Node) error {
+// writeManifest re-encodes docs and rewrites path, keeping its file mode.
+func writeManifest(dir, path string, docs []*yaml.Node) error {
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(2)
@@ -300,16 +291,23 @@ func writeManifest(path string, docs []*yaml.Node) error {
 	if err := enc.Close(); err != nil {
 		return err
 	}
-	st, err := os.Stat(path)
+	root, rel, err := openRepo(dir, path)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, buf.Bytes(), st.Mode().Perm())
+	defer root.Close()
+	st, err := root.Lstat(rel)
+	if err != nil {
+		return err
+	}
+	if !st.Mode().IsRegular() {
+		return errors.New("not a regular file")
+	}
+	return root.WriteFile(rel, buf.Bytes(), st.Mode().Perm())
 }
 
 // podContainers returns spec.template.spec.containers, or nil if any step
-// of that path is absent -- mappingLookup already tolerates a nil input,
-// so this is safe to chain even against a bare or malformed spec.
+// is absent.
 func podContainers(specNode *yaml.Node) *yaml.Node {
 	template := mappingLookup(specNode, "template")
 	podSpec := mappingLookup(template, "spec")
@@ -328,9 +326,8 @@ func findContainer(containers *yaml.Node, name string) *yaml.Node {
 	return nil
 }
 
-// findTargetContainer resolves one named container inside the matched
-// document's own spec, with error messages precise enough to explain
-// exactly which step of spec.template.spec.containers[name] failed.
+// findTargetContainer returns the named container from the document's
+// spec.template.spec.containers.
 func findTargetContainer(r *yaml.Node, containerName, path string) (*yaml.Node, error) {
 	spec := mappingLookup(r, "spec")
 	if spec == nil {
@@ -343,9 +340,8 @@ func findTargetContainer(r *yaml.Node, containerName, path string) (*yaml.Node, 
 	return container, nil
 }
 
-// ensureMapping returns the mapping Node at key under parent, creating an
-// empty one in place if absent. parent must already be a mapping Node
-// (every caller in this package only invokes it after confirming that).
+// ensureMapping returns the mapping at key under parent, creating it if
+// absent. parent must be a mapping Node.
 func ensureMapping(parent *yaml.Node, key string) (*yaml.Node, error) {
 	if v := mappingLookup(parent, key); v != nil {
 		if v.Kind != yaml.MappingNode {
@@ -361,8 +357,7 @@ func ensureMapping(parent *yaml.Node, key string) (*yaml.Node, error) {
 	return valNode, nil
 }
 
-// setMappingValue adds or overwrites a plain string key/value pair in a
-// mapping Node.
+// setMappingValue sets a string key/value pair in a mapping Node.
 func setMappingValue(mapping *yaml.Node, key, value string) {
 	for i := 0; i+1 < len(mapping.Content); i += 2 {
 		if mapping.Content[i].Value == key {
@@ -376,23 +371,20 @@ func setMappingValue(mapping *yaml.Node, key, value string) {
 	)
 }
 
-// RestartPatch is the result of successfully bumping one workload's
-// spec.template restart annotation.
+// RestartPatch describes one updated restart annotation.
 type RestartPatch struct {
 	File        string
 	RestartedAt string
 }
 
-// PatchRestart sets spec.template.metadata.annotations["kubectl.kubernetes.io/restartedAt"]
-// to restartedAt -- the exact same pod-template annotation mechanism
-// `kubectl rollout restart` itself uses, mirroring
-// internal/actionplan/plan.go's BuildRestart.
+// PatchRestart sets the kubectl.kubernetes.io/restartedAt pod-template
+// annotation to restartedAt, as `kubectl rollout restart` does.
 func PatchRestart(dir, kind, namespace, name, restartedAt string) (RestartPatch, error) {
 	path, err := locateManifest(dir, kind, namespace, name)
 	if err != nil {
 		return RestartPatch{}, err
 	}
-	docs, r, err := loadMatchedDoc(path, kind, namespace, name)
+	docs, r, err := loadMatchedDoc(dir, path, kind, namespace, name)
 	if err != nil {
 		return RestartPatch{}, err
 	}
@@ -413,14 +405,13 @@ func PatchRestart(dir, kind, namespace, name, restartedAt string) (RestartPatch,
 		return RestartPatch{}, fmt.Errorf("%s: spec.template.metadata.%w", path, err)
 	}
 	setMappingValue(annotations, "kubectl.kubernetes.io/restartedAt", restartedAt)
-	if err := writeManifest(path, docs); err != nil {
+	if err := writeManifest(dir, path, docs); err != nil {
 		return RestartPatch{}, err
 	}
 	return RestartPatch{File: path, RestartedAt: restartedAt}, nil
 }
 
-// ProbeFixPatch is the result of successfully bumping one container's
-// liveness probe failureThreshold.
+// ProbeFixPatch describes one updated liveness failureThreshold.
 type ProbeFixPatch struct {
 	File                   string
 	ContainerName          string
@@ -428,18 +419,16 @@ type ProbeFixPatch struct {
 	AfterFailureThreshold  int64
 }
 
-// PatchProbeFix increases one named container's livenessProbe.failureThreshold
-// by probeFixFailureThresholdDelta, never past maxLivenessFailureThreshold,
-// mirroring internal/actionplan/plan.go's BuildProbeFix exactly. The
-// manifest must already configure a positive failureThreshold for that
-// container -- there is nothing to "fix" on a container with no liveness
-// probe at all, so that is rejected rather than inventing one.
+// PatchProbeFix raises one container's livenessProbe.failureThreshold by
+// probeFixFailureThresholdDelta, up to maxLivenessFailureThreshold. The
+// manifest must already set a positive failureThreshold; a missing probe is
+// rejected rather than added.
 func PatchProbeFix(dir, kind, namespace, name, containerName string) (ProbeFixPatch, error) {
 	path, err := locateManifest(dir, kind, namespace, name)
 	if err != nil {
 		return ProbeFixPatch{}, err
 	}
-	docs, r, err := loadMatchedDoc(path, kind, namespace, name)
+	docs, r, err := loadMatchedDoc(dir, path, kind, namespace, name)
 	if err != nil {
 		return ProbeFixPatch{}, err
 	}
@@ -465,14 +454,13 @@ func PatchProbeFix(dir, kind, namespace, name, containerName string) (ProbeFixPa
 	}
 	thresholdNode.Value = strconv.FormatInt(after, 10)
 	thresholdNode.Tag = "!!int"
-	if err := writeManifest(path, docs); err != nil {
+	if err := writeManifest(dir, path, docs); err != nil {
 		return ProbeFixPatch{}, err
 	}
 	return ProbeFixPatch{File: path, ContainerName: containerName, BeforeFailureThreshold: before, AfterFailureThreshold: after}, nil
 }
 
-// ResourceBumpPatch is the result of successfully bumping one container's
-// memory limit or CPU request.
+// ResourceBumpPatch describes one updated memory limit or CPU request.
 type ResourceBumpPatch struct {
 	File          string
 	ContainerName string
@@ -480,19 +468,16 @@ type ResourceBumpPatch struct {
 	After         string
 }
 
-// PatchBumpMemoryLimit increases one named container's resources.limits.memory
-// by memoryBumpNumerator/memoryBumpDenominator, never past
-// maxMemoryLimitBytes, mirroring internal/actionplan/plan.go's
-// BuildBumpMemoryLimit exactly. The manifest must already configure a
-// parseable, positive memory limit for that container -- there is nothing
-// bounded to increase against an unset (effectively unbounded) limit, so
-// that is rejected rather than inventing one.
+// PatchBumpMemoryLimit raises one container's resources.limits.memory by
+// memoryBumpNumerator/memoryBumpDenominator, up to maxMemoryLimitBytes. The
+// manifest must already set a positive memory limit; an unset limit is
+// rejected rather than invented.
 func PatchBumpMemoryLimit(dir, kind, namespace, name, containerName string) (ResourceBumpPatch, error) {
 	path, err := locateManifest(dir, kind, namespace, name)
 	if err != nil {
 		return ResourceBumpPatch{}, err
 	}
-	docs, r, err := loadMatchedDoc(path, kind, namespace, name)
+	docs, r, err := loadMatchedDoc(dir, path, kind, namespace, name)
 	if err != nil {
 		return ResourceBumpPatch{}, err
 	}
@@ -519,26 +504,22 @@ func PatchBumpMemoryLimit(dir, kind, namespace, name, containerName string) (Res
 	}
 	after := apiresource.NewQuantity(afterValue, apiresource.BinarySI)
 	memNode.Value = after.String()
-	if err := writeManifest(path, docs); err != nil {
+	if err := writeManifest(dir, path, docs); err != nil {
 		return ResourceBumpPatch{}, err
 	}
 	return ResourceBumpPatch{File: path, ContainerName: containerName, Before: before.String(), After: after.String()}, nil
 }
 
-// PatchBumpCPURequest increases one named container's resources.requests.cpu
-// by cpuRequestBumpNumerator/cpuRequestBumpDenominator, never past
-// maxCPURequestMillis, mirroring internal/actionplan/plan.go's
-// BuildBumpCPURequest exactly (including that it never touches any CPU or
-// memory *limit*). The manifest must already configure a parseable,
-// positive CPU request for that container -- there is nothing bounded to
-// increase against an unset request, so that is rejected rather than
-// inventing one.
+// PatchBumpCPURequest raises one container's resources.requests.cpu by
+// cpuRequestBumpNumerator/cpuRequestBumpDenominator, up to
+// maxCPURequestMillis. The manifest must already set a positive CPU
+// request; an unset request is rejected. Limits are never touched.
 func PatchBumpCPURequest(dir, kind, namespace, name, containerName string) (ResourceBumpPatch, error) {
 	path, err := locateManifest(dir, kind, namespace, name)
 	if err != nil {
 		return ResourceBumpPatch{}, err
 	}
-	docs, r, err := loadMatchedDoc(path, kind, namespace, name)
+	docs, r, err := loadMatchedDoc(dir, path, kind, namespace, name)
 	if err != nil {
 		return ResourceBumpPatch{}, err
 	}
@@ -565,7 +546,7 @@ func PatchBumpCPURequest(dir, kind, namespace, name, containerName string) (Reso
 	}
 	after := apiresource.NewMilliQuantity(afterValue, apiresource.DecimalSI)
 	cpuNode.Value = after.String()
-	if err := writeManifest(path, docs); err != nil {
+	if err := writeManifest(dir, path, docs); err != nil {
 		return ResourceBumpPatch{}, err
 	}
 	return ResourceBumpPatch{File: path, ContainerName: containerName, Before: before.String(), After: after.String()}, nil
