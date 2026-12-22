@@ -47,6 +47,11 @@ rules:
     resources: [policyreports]
     verbs: [get, list]
   {{- end }}
+  {{- if .Values.ciliumPolicies.enabled }}
+  - apiGroups: [cilium.io]
+    resources: [ciliumnetworkpolicies]
+    verbs: [get, list]
+  {{- end }}
   {{- if .Values.trivyReports.enabled }}
   - apiGroups: [aquasecurity.github.io]
     resources: [vulnerabilityreports]
@@ -109,17 +114,11 @@ roleRef:
   kind: Role
   name: {{ include "k8g.name" . }}
   apiGroup: rbac.authorization.k8s.io
+{{- /* Opt-in grants outside the release namespace. Their names include the
+       release namespace so installs in several namespaces do not collide. */}}
 {{- if .Values.nodeInsight.enabled }}
 ---
-# Opt-in, deliberately separate from the Role above: Node is cluster-scoped,
-# so read access to it cannot be confined to one namespace the way every
-# other resource this chart reads already is. Disabled by default so a
-# fresh install's blast radius does not silently grow; enabling this trades
-# that for node.memory-pressure/disk-pressure/pid-pressure/not-ready
-# findings (see internal/analyzers/analyze.go's "Node" case). ClusterRole/
-# ClusterRoleBinding names include the release namespace since ClusterRoles
-# are cluster-global and this chart is otherwise designed to be installed
-# more than once across different namespaces.
+# nodeInsight: node pressure and NotReady findings.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -144,13 +143,7 @@ roleRef:
 {{- end }}
 {{- if .Values.rbacInsight.enabled }}
 ---
-# Opt-in, deliberately separate from the Role above: ClusterRole and
-# ClusterRoleBinding are both cluster-scoped, same reasoning as
-# nodeInsight's own ClusterRole/ClusterRoleBinding above. Enabling this
-# trades the same fresh-install blast-radius cost for
-# rolebinding.dangling-clusterrole-ref/clusterrolebinding.dangling-role-ref
-# findings (see internal/analyzers/analyze.go's "RoleBinding"/
-# "ClusterRoleBinding" cases).
+# rbacInsight: bindings whose roleRef no longer exists.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -175,12 +168,7 @@ roleRef:
 {{- end }}
 {{- if .Values.storageInsight.enabled }}
 ---
-# Opt-in, deliberately separate from the Role above: PersistentVolume and
-# StorageClass are both cluster-scoped, same reasoning as nodeInsight
-# above. Enabling this trades the same fresh-install blast-radius cost
-# for pv.failed/storage.missing-storageclass findings (see
-# internal/analyzers/analyze.go's "PersistentVolume"/
-# "PersistentVolumeClaim" cases).
+# storageInsight: failed PVs and PVCs referencing a missing StorageClass.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -208,17 +196,8 @@ roleRef:
 {{- end }}
 {{- if .Values.coreDNSInsight.enabled }}
 ---
-# Opt-in, deliberately separate from the Role above: this grants `get`
-# only, scoped via resourceNames to the one specifically-named "coredns"
-# ConfigMap -- never a namespace-wide ConfigMap list/get, which would be
-# a materially broader, more sensitive grant (see values.yaml's
-# coreDNSInsight doc comment). ClusterRole/ClusterRoleBinding (rather
-# than a namespaced Role) since the chart does not know in advance which
-# namespace CoreDNS's own Deployment lives in; same cluster-scoped
-# reasoning as nodeInsight above, same always-attempted-only-RBAC-is-
-# opt-in trade-off. Enabling this trades the same fresh-install blast-
-# radius cost for a coredns.corefile-forward-loop finding (see
-# internal/analyzers/analyze.go's "ConfigMap" case).
+# coreDNSInsight: get on ConfigMaps named "coredns" only, never other
+# ConfigMaps. A ClusterRole because the CoreDNS namespace is not known.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -244,10 +223,8 @@ roleRef:
 {{- end }}
 {{- if .Values.gatewayAPI.enabled }}
 ---
-# Opt-in, deliberately separate from the Role above: GatewayClass
-# (unlike Gateway/HTTPRoute, granted in the Role above) is cluster-
-# scoped, same reasoning as nodeInsight's own ClusterRole/
-# ClusterRoleBinding above.
+# gatewayAPI: GatewayClass is cluster-scoped; the namespaced route and
+# Gateway kinds are in the Role above.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -272,19 +249,9 @@ roleRef:
 {{- end }}
 {{- if .Values.gatekeeperConstraints.enabled }}
 ---
-# Opt-in, deliberately separate from the Role above: OPA Gatekeeper's
-# own Constraint custom resources are cluster-scoped (confirmed live
-# against a real Gatekeeper v3.17 install), same reasoning as
-# nodeInsight's own ClusterRole/ClusterRoleBinding above. Unlike every
-# other entry in this file, Gatekeeper registers one distinct,
-# dynamically-named Kind per installed ConstraintTemplate (e.g.
-# "k8srequiredlabels") under this one fixed group -- there is no
-# single resource name to grant the way gatewayclasses/certificates/
-# etc. each get above, so this grants every resource under the group
-# via a wildcard instead. Discovering which Kinds actually exist
-# (ServerResourcesForGroupVersion) needs no RBAC rule of its own --
-# API discovery is always allowed -- only the subsequent list of each
-# discovered Kind needs this grant.
+# gatekeeperConstraints: Constraints are cluster-scoped and each
+# ConstraintTemplate registers its own kind, so the group is granted with a
+# wildcard. Discovering the kinds needs no extra RBAC.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -307,18 +274,90 @@ roleRef:
   name: {{ printf "%s-%s-gatekeeper-constraints" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
   apiGroup: rbac.authorization.k8s.io
 {{- end }}
+{{- if .Values.clusterPolicyReports.enabled }}
+---
+# clusterPolicyReports: ClusterPolicyReports only.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ printf "%s-%s-cluster-policy-reports" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
+rules:
+  - apiGroups: [wgpolicyk8s.io]
+    resources: [clusterpolicyreports]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ printf "%s-%s-cluster-policy-reports" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "k8g.name" . }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  kind: ClusterRole
+  name: {{ printf "%s-%s-cluster-policy-reports" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
+  apiGroup: rbac.authorization.k8s.io
+{{- end }}
+{{- if .Values.ciliumPolicies.enabled }}
+---
+# ciliumPolicies: CiliumClusterwideNetworkPolicies only.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ printf "%s-%s-cilium-clusterwide-policies" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
+rules:
+  - apiGroups: [cilium.io]
+    resources: [ciliumclusterwidenetworkpolicies]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ printf "%s-%s-cilium-clusterwide-policies" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "k8g.name" . }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  kind: ClusterRole
+  name: {{ printf "%s-%s-cilium-clusterwide-policies" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
+  apiGroup: rbac.authorization.k8s.io
+{{- end }}
+{{- if .Values.networkPolicyInsight.enabled }}
+---
+# networkPolicyInsight: only the named network plugin DaemonSets in
+# kube-system, to tell whether NetworkPolicy is enforced.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ printf "%s-%s-cni-reader" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
+  namespace: kube-system
+rules:
+  - apiGroups: [apps]
+    resources: [daemonsets]
+    resourceNames: [aws-node, kindnet, calico-node, cilium, antrea-agent, kube-router, weave-net, canal]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ printf "%s-%s-cni-reader" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
+  namespace: kube-system
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "k8g.name" . }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  kind: Role
+  name: {{ printf "%s-%s-cni-reader" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
+  apiGroup: rbac.authorization.k8s.io
+{{- end }}
 {{- if .Values.api.serviceAccountAuth.enabled }}
 ---
-# Opt-in (internal/k8sauth, --serviceaccount-auth): TokenReview and
-# SubjectAccessReview are both cluster-scoped, intentionally-global
-# authentication/authorization primitives -- there is no namespaced
-# equivalent. This does NOT grant this ServiceAccount any new read access
-# to cluster resources itself; it only lets it ask the API server "is this
-# bearer token a real identity, and is that identity itself independently
-# allowed to read Pods in my own namespace" (see internal/k8sauth.Verifier
-# for why both checks are required together). Disabled by default,
-# matching nodeInsight above, since a fresh install's RBAC footprint
-# should not silently grow.
+# api.serviceAccountAuth: TokenReview and SubjectAccessReview have no
+# namespaced form. They let the API verify callers' tokens and grant no read
+# access to cluster resources.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -346,18 +385,9 @@ roleRef:
 {{- end }}
 {{- if .Values.schedulingSimulation.enabled }}
 ---
-# Opt-in, deliberately separate from the Role above: this is a materially
-# larger grant than any other entry in this file -- cluster-wide get/list
-# of every Pod and every Namespace, not just the Nodes nodeInsight already
-# grants above -- because the real-scheduler predicate simulation this
-# powers (see values.yaml's own doc comment, and
-# internal/collect/kubernetes/scheduling.go) has to evaluate every
-# currently-Pending Pod against every Node in the cluster, and pod
-# affinity/anti-affinity/topology-spread predicates need every other Pod
-# (any namespace) plus every Namespace's own labels to resolve
-# namespaceSelector. Node access reuses nodeInsight's own ClusterRole
-# when that is also enabled; independently granted here too since this
-# feature must not silently depend on nodeInsight being enabled as well.
+# schedulingSimulation: the broadest grant. Pod affinity and topology spread
+# need every Pod and Namespace label in the cluster; Nodes are granted here
+# too so the feature does not depend on nodeInsight.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:

@@ -1,397 +1,245 @@
-# No image is published yet. Build and load k8g:dev into kind for local use.
+# One of scan (Job/CronJob), api, metrics or a2a.
 mode: scan
 serviceAccount:
-  # Passthrough only -- e.g. eks.amazonaws.com/role-arn (AWS IRSA) or
-  # azure.workload.identity/client-id plus the azure.workload.identity/use:
-  # "true" pod label (Azure AD Workload Identity). K8G does not use any
-  # cloud provider's API today; this exists so an operator can still attach
-  # a cloud identity to the ServiceAccount without forking the chart.
+  # Passed through unchanged, e.g. eks.amazonaws.com/role-arn (IRSA) or
+  # azure.workload.identity/client-id. K8G does not call cloud provider APIs.
   annotations: {}
-# disabled (default) opts every Pod this chart creates out of common service
-# mesh auto-injectors (Istio/Linkerd/Kuma), which also avoids the classic
-# "sidecar never exits, Job never completes" failure mode for mode=scan.
-# "enabled" removes the opt-out annotations so the mesh's own namespace-wide
-# default applies -- only meaningful for mode=api/mode=metrics (their
-# Deployment pods), never for the scan Job/CronJob, which always opts out
-# regardless of this value. "unset" omits the annotations entirely (neither
-# opts in nor out), for meshes that use a different mechanism entirely.
+# Service mesh sidecar injection for the api, metrics and a2a Deployments:
+# disabled (default) opts out of Istio, Linkerd and Kuma injection; enabled
+# requests a sidecar; unset adds no annotation or label. The scan Job/CronJob
+# and the Guardian webhook and operator Pods always opt out. See "Service
+# meshes" in charts/k8g/README.md.
 meshInjection: disabled
 api:
   existingSecret: ""
   port: 8099
   serviceAccountAuth:
-    # Opt-in (internal/k8sauth): in addition to the static
-    # --token-file secret above, also accept any bearer token that is
-    # both a real, currently-valid Kubernetes identity (TokenReview) AND
-    # independently authorized to read Pods in this release's own
-    # namespace (SubjectAccessReview) -- e.g. a caller's own projected
-    # ServiceAccount token, rather than distributing this release's
-    # static secret to every caller. Disabled by default: it requires a
-    # cluster-scoped ClusterRole/ClusterRoleBinding grant (create on
-    # tokenreviews.authentication.k8s.io and
-    # subjectaccessreviews.authorization.k8s.io) beyond every other grant
-    # this chart makes, and a fresh install's RBAC footprint should not
-    # silently grow. The static --token-file secret keeps working
-    # unchanged either way.
+    # Also accept bearer tokens of Kubernetes identities that pass a
+    # TokenReview and may get Pods in the release namespace
+    # (SubjectAccessReview). Adds a ClusterRole to create both reviews.
+    # The static token from existingSecret keeps working.
     enabled: false
+  # Telemetry backends for POST /v1/investigate {"adaptive":true}; callers
+  # cannot supply their own. Use in-cluster URLs; for Mimir include the
+  # /prometheus prefix.
+  probes:
+    lokiEndpoint: ""
+    prometheusEndpoint: ""
+    tempoEndpoint: ""
 metrics:
   existingSecret: ""
   port: 8098
-  # Loopback-only (127.0.0.1) unless explicitly changed; see --listen and
-  # --allow-nonloopback-bind in the CLI. A mesh sidecar reaching this
-  # loopback-bound listener is NOT a universal guarantee -- confirmed for
-  # real this session: Linkerd's current native-sidecar inbound proxy does
-  # transparently proxy Service traffic to a 127.0.0.1-only listener, but
-  # Kuma's traditional sidecar does not currently inject into this chart's
-  # Pods at all (its init container needs root, conflicting with this
-  # chart's own enforced non-root securityContext -- see charts/k8g/README.md).
-  # Istio was not live-tested. listenAddress: "0.0.0.0" with
-  # service.enabled: true and NO mesh sidecar makes the endpoint reachable
-  # from anything that can reach the Pod's IP within the cluster, bearer
-  # token notwithstanding -- that trade-off is yours to make explicitly if
-  # mesh reachability does not work for your specific mesh.
+  # 127.0.0.1 by default. Whether a mesh sidecar can reach a loopback listener
+  # depends on the mesh (see "Service meshes" in charts/k8g/README.md).
+  # 0.0.0.0 without a mesh exposes the endpoint to anything that can reach the
+  # Pod IP, protected only by the bearer token.
   listenAddress: 127.0.0.1
   service:
-    # No Service is created by default (loopback is not reachable through a
-    # Service without a mesh sidecar actually proxying to it -- verify this
-    # for your specific mesh; see the listenAddress comment above). Only
-    # enable this once you've confirmed your mesh can actually reach a
-    # loopback-bound Pod, or with an explicitly routable listenAddress.
+    # A Service only helps when a mesh sidecar reaches the loopback listener
+    # or listenAddress is routable.
     enabled: false
     port: 8098
   serviceMonitor:
     # Requires the Prometheus Operator CRDs and metrics.service.enabled.
-    # Authenticates every scrape with the real bearer token from
-    # metrics.existingSecret's "token" key (not "token.json" -- see
-    # README's "Prometheus metrics endpoint" section for how that key is
-    # created alongside the JSON file K8G itself reads).
+    # Scrapes with the bearer token in metrics.existingSecret's "token" key
+    # (see "Prometheus metrics endpoint" in README.md). The endpoint uses
+    # scheme http.
     enabled: false
     interval: 30s
     scrapeTimeout: 10s
     labels: {}
+    # ServiceAccounts of a scraper that cannot read Secrets in this namespace
+    # (for example Grafana Alloy). Each gets a Role allowing "get" on
+    # metrics.existingSecret only.
+    # Example: [{name: alloy, namespace: observability}]
+    secretReaders: []
   tls:
-    # Opt-in: terminate TLS directly on the metrics listener (Helm-
-    # generated self-signed CA/leaf, same genCA/genSignedCert pattern as
-    # guardianWebhook) instead of relying on a mesh sidecar's own mTLS
-    # or accepting plaintext over the cluster network -- a third option
-    # for listenAddress: "0.0.0.0" deployments with neither of those.
-    # Prometheus's own scrape config then needs tls_config.ca_file (or
-    # insecure_skip_verify, not recommended) pointed at this Secret's
-    # ca.crt. Readiness/liveness probes are updated to speak TLS
-    # automatically; no change needed if left disabled.
+    # Serve TLS with a Helm-generated self-signed CA (Secret
+    # <release>-k8g-metrics-tls), for a routable listenAddress without mesh
+    # mTLS. Scrapers trust the CA from ConfigMap <release>-k8g-metrics-ca
+    # (the ServiceMonitor does this, and serviceMonitor.secretReaders may read
+    # it). Health probes switch to TLS automatically.
     enabled: false
+  grafanaDashboard:
+    # mode=metrics only: ships the K8G overview dashboard as a ConfigMap
+    # labelled grafana_dashboard: "1" (the Grafana chart sidecar's default)
+    # in the release namespace. The datasource is a ${datasource} variable.
+    # labels/annotations are added on top (e.g. grafana_folder).
+    enabled: false
+    labels: {}
+    annotations: {}
 a2a:
   existingSecret: ""
   port: 8097
-  # publicURL is required in a2a mode: the externally reachable /a2a URL
-  # this instance advertises in its Agent Card so a client knows where to
-  # send JSON-RPC requests back to (discovery and transport are different
-  # endpoints in A2A -- the Agent Card itself is always served from
-  # wherever it was fetched, but the URL it points to for actual calls must
-  # be explicit). Same loopback-only trade-off as metrics.listenAddress:
-  # set a2a.service.enabled with a routable listenAddress (or a mesh
-  # sidecar) and publicURL to that Service's in-cluster DNS name, e.g.
-  # "http://<release>-k8g-a2a.<namespace>.svc:8097/a2a".
+  # Required in a2a mode: the externally reachable /a2a URL advertised in the
+  # Agent Card, e.g. "http://<release>-k8g-a2a.<namespace>.svc:8097/a2a"
+  # with service.enabled and a routable listenAddress.
   publicURL: ""
+  # Push notification URLs must be https to a public address. Hosts listed
+  # here (e.g. an in-cluster receiver) may also use http or internal
+  # addresses.
+  pushAllowHosts: []
+  # Loopback by default; same trade-off as metrics.listenAddress.
   listenAddress: 127.0.0.1
   service:
     enabled: false
     port: 8097
   tls:
-    # Opt-in: terminate TLS directly (Helm-generated self-signed CA/leaf)
-    # instead of relying on a mesh sidecar's own mTLS or accepting
-    # plaintext over the cluster network -- see metrics.tls's identical
-    # rationale. publicURL above should then use "https://" and this
-    # Secret's ca.crt is what a remote A2A client needs to trust.
+    # Same as metrics.tls. publicURL should then use https://, and clients
+    # must trust the Secret's ca.crt.
     enabled: false
 networkPolicy:
-  # Opt-in defense in depth (NetworkPolicies in the chart). Disabled by
-  # default since CNI NetworkPolicy support/behavior
-  # varies by cluster (README already notes this for the chart generally).
-  # When enabled: ingress is denied entirely except when the active mode's
-  # own Service is enabled with a non-loopback listenAddress (the one case
-  # where legitimate in-cluster ingress is actually expected); egress is
-  # left unrestricted on purpose -- the real Kubernetes API server's port
-  # varies by cluster/distribution and cannot be safely guessed here, so
-  # restricting egress is left to your own cluster-wide NetworkPolicy if
-  # you want it.
+  # Off by default because CNI NetworkPolicy support varies. Denies all
+  # ingress except to the metrics or a2a port when that mode's Service is
+  # enabled with a non-loopback listenAddress. Egress stays open because the
+  # API server address differs between clusters.
   enabled: false
+# nodeInsight, storageInsight, rbacInsight and coreDNSInsight add
+# cluster-scoped read RBAC, off by default so a fresh install stays
+# namespace-scoped. K8G still attempts these reads; without the grant they are
+# reported as access-denied (partial coverage). With nodeInsight,
+# storageInsight and rbacInsight all enabled, the scan Job runs with
+# --require-complete and fails on partial coverage.
 nodeInsight:
-  # Opt-in (node memory/disk/PID pressure detection). Node is
-  # cluster-scoped, so granting read access to it is a materially larger
-  # permission footprint than every other resource this chart's Role
-  # already grants (each confined to this one namespace) -- disabled by
-  # default so a fresh install's RBAC footprint does not silently grow.
-  # When enabled, a ClusterRole/ClusterRoleBinding grant get/list on nodes
-  # and k8g starts collecting them, surfacing node.memory-pressure/
-  # disk-pressure/pid-pressure/not-ready findings when conditions warrant.
-  # When disabled, Node collection is still attempted (same as any other
-  # resource) and simply degrades to "access-denied" partial coverage.
+  # get/list on Nodes: node memory, disk and PID pressure and NotReady.
   enabled: false
 storageInsight:
-  # Opt-in (PersistentVolume Failed phase, PVC-references-unknown-
-  # StorageClass detection). PersistentVolume/StorageClass are both
-  # cluster-scoped, core API schema -- same reasoning and same always-
-  # attempted-only-RBAC-is-opt-in trade-off as nodeInsight above, not the
-  # "CRD that may not be installed" reasoning certManager/policyReports/
-  # trivyReports/gatewayAPI below have.
+  # get/list on PersistentVolumes and StorageClasses: failed PVs and PVCs
+  # referencing a missing StorageClass.
   enabled: false
 rbacInsight:
-  # Opt-in (RoleBinding/ClusterRoleBinding dangling-roleRef detection).
-  # ClusterRole/ClusterRoleBinding are both cluster-scoped -- same
-  # reasoning and same always-attempted-only-RBAC-is-opt-in trade-off as
-  # nodeInsight/storageInsight above. Role/RoleBinding themselves are
-  # namespaced, core API schema already granted unconditionally in this
-  # chart's base Role (same tier as ingresses/networkpolicies). When
-  # enabled, a ClusterRole/ClusterRoleBinding grant get/list on
-  # clusterroles/clusterrolebindings and k8g starts surfacing
-  # rolebinding.dangling-clusterrole-ref/clusterrolebinding.dangling-
-  # role-ref findings for a roleRef that no longer resolves to a real
-  # Role/ClusterRole.
+  # get/list on ClusterRoles and ClusterRoleBindings: bindings whose roleRef
+  # no longer exists.
   enabled: false
 coreDNSInsight:
-  # Opt-in (coredns.corefile-forward-loop detection: a Corefile forward
-  # directive pointed back at this cluster's own kube-dns/coredns Service
-  # or at loopback). ConfigMap is core, always-present API schema -- same
-  # reasoning and same always-attempted-only-RBAC-is-opt-in trade-off as
-  # nodeInsight/storageInsight/rbacInsight above, not the "CRD that may
-  # not be installed" reasoning certManager/policyReports/trivyReports/
-  # gatewayAPI/vpa/gatekeeperConstraints below have. Unlike those, the
-  # Get this grants is scoped via resourceNames to the one specifically-
-  # named "coredns" ConfigMap -- never every ConfigMap in a namespace,
-  # which would be a materially broader, more sensitive grant exposing
-  # arbitrary application configuration this project has no use for. The
-  # Get itself is only ever attempted for a namespace where a Deployment
-  # literally named "coredns" was already found (see
-  # internal/collect/kubernetes/coredns.go's collectCoreDNSInsight), so
-  # this is a zero-cost no-op on any investigation whose own scope never
-  # brought CoreDNS's own Deployment into view.
+  # get on ConfigMaps named "coredns" only (resourceNames), in any namespace:
+  # Corefile forward loops to the cluster DNS Service or loopback.
   enabled: false
+# Connectivity probes (CLI only: `k8g investigate pod/<name> --adaptive`).
+# Not exposed through MCP or the local API, which never let a remote caller
+# choose a destination.
 connectivityProbe:
   exec:
-    # Opt-in, off by default (C2 pod-to-pod/network connectivity probing,
-    # "exec" mechanism): grants `create` on the pods/exec subresource,
-    # letting k8g run a bounded TCP-reachability shell probe inside an
-    # already-running container via `k8g investigate pod/<name> --adaptive
-    # --probe-connectivity-to host:port` (see internal/connectivity/exec.go).
-    # This is the ONE place in this whole chart where the ServiceAccount is
-    # granted anything beyond get/list -- unlike every read-only Insight
-    # above, enabling this lets k8g execute a command inside a workload's
-    # own container. The command itself is a fixed, non-interactive shell
-    # script (bash /dev/tcp, then nc, then python3's socket module, in that
-    # order, never a caller-supplied command) that only ever attempts a TCP
-    # connect to the operator-specified destination and prints one
-    # machine-parseable result line; it never reads container state,
-    # application data, or secrets, and never writes to the container's
-    # filesystem. If none of those three tools exist in the target image
-    # (common for distroless/scratch application images) the result is
-    # reported as inconclusive, never guessed. This mechanism is CLI-only --
-    # deliberately NOT exposed through the MCP/local API adaptive investigate
-    # tools, since (unlike the pre-configured --loki-endpoint/--prometheus-
-    # endpoint/etc. probes those accept) its destination is a free-form
-    # per-call host:port, and this project's MCP/local API surface never
-    # lets a remote caller choose the target of a privileged, network-
-    # reaching action.
+    # create on pods/exec (--probe-connectivity-to): runs a fixed TCP-connect
+    # script (bash /dev/tcp, nc, then python3) inside an existing container.
+    # Reports inconclusive if none of those tools exist in the image.
     enabled: false
   dedicatedPod:
-    # Opt-in, off by default (C2 pod-to-pod/network connectivity probing,
-    # "dedicated pod" mechanism): grants create/get/delete on pods and get
-    # on pods/log, letting k8g schedule a short-lived, throwaway probe Pod
-    # onto the SAME NODE as the investigation's target Pod via `k8g
-    # investigate pod/<name> --adaptive --probe-connectivity-pod-to
-    # host:port --probe-connectivity-image <ref>` (see
-    # internal/connectivity/pod.go). Unlike the exec mechanism above, this
-    # never touches any existing workload's own container: it creates a
-    # brand-new, minimal Pod (RunAsNonRoot, all capabilities dropped, no
-    # privilege escalation, read-only root filesystem, no mounted
-    # ServiceAccount token, restartPolicy Never) running this same k8g
-    # image's own hidden `probe-tcp` subcommand -- never a third-party
-    # image -- and always attempts to delete that Pod afterward regardless
-    # of outcome. Because it schedules via nodeName rather than literally
-    # sharing the target Pod's network namespace, a positive result means
-    # "reachable from this Pod's node," not strictly "from this Pod" --
-    # disclosed here and in the CLI flag's own help text. --probe-
-    # connectivity-image is mandatory and never defaulted or guessed,
-    # since k8g itself runs both out-of-cluster (an operator's laptop) and
-    # in-cluster (a CronJob), with no single reliable way to self-detect
-    # "my own image reference" in both cases. Like the exec mechanism,
-    # this is CLI-only, never exposed through the MCP/local API adaptive
-    # investigate tools, for the same free-form-destination reasoning.
+    # create/get/delete on pods and get on pods/log
+    # (--probe-connectivity-pod-to): starts a short-lived, hardened probe Pod
+    # with the k8g image on the target's node and deletes it afterwards.
+    # Tests reachability from the node, not from the target Pod's network
+    # namespace.
     enabled: false
   ephemeral:
-    # Opt-in, off by default (C2 pod-to-pod/network connectivity probing,
-    # "ephemeral container" mechanism): grants `update` on the
-    # pods/ephemeralcontainers subresource plus `get` on pods/log, letting
-    # k8g patch an ephemeral debug container directly onto the
-    # investigation's own target Pod via `k8g investigate pod/<name>
-    # --adaptive --probe-connectivity-ephemeral-to host:port
-    # --probe-connectivity-image <ref>` (see
-    # internal/connectivity/ephemeral.go). This is the most ACCURATE of
-    # the three connectivity mechanisms -- it tests reachability from
-    # literally inside the target Pod's own network namespace, unlike the
-    # dedicatedPod mechanism's node-level approximation above -- but it
-    # carries a real, inherent Kubernetes limitation that must be
-    # understood before enabling this: an ephemeral container can NEVER
-    # be removed via the Kubernetes API once added. It persists in the
-    # target Pod's own spec and status (visible in `kubectl describe`/`get
-    # pod -o yaml`, consuming a slot) until that Pod itself is restarted
-    # or deleted by whatever already manages its lifecycle -- there is no
-    # cleanup step here because none exists, unlike dedicatedPod's own
-    # best-effort delete of its disposable Pod. The container image is
-    # this same pinned k8g build (never a third-party image, via the
-    # mandatory --probe-connectivity-image flag) running only the fixed
-    # `probe-tcp` subcommand -- never a caller-supplied command, never
-    # reading the target's own container filesystem or environment. Like
-    # the other two mechanisms, this is CLI-only, never exposed through
-    # the MCP/local API adaptive investigate tools, for the same
-    # free-form-destination reasoning.
+    # update on pods/ephemeralcontainers and get on pods/log
+    # (--probe-connectivity-ephemeral-to): adds an ephemeral container running
+    # the k8g image to the target Pod. Most accurate, but ephemeral containers
+    # cannot be removed: it stays in the Pod spec until the Pod is recreated.
     enabled: false
+# certManager through gatekeeperConstraints (except networkPolicyInsight)
+# read CRDs that may not be installed. Each one gates both its RBAC rule and
+# the scan's --include-* flag, so clusters without the CRD do not get partial
+# coverage.
 certManager:
-  # Opt-in cert-manager Certificate expiry detection (cert.expired/
-  # cert.expiring-soon), read from status.notAfter -- no Secret access
-  # involved at all. Disabled by default for a DIFFERENT reason than
-  # nodeInsight above: cert-manager is a third-party CRD that may not be
-  # installed at all, and collecting it unconditionally would make every
-  # scan report partial coverage (the scan Job itself runs
-  # --require-complete, so it would actually FAIL) on any cluster without
-  # cert-manager -- confirmed live. So both RBAC and the scan's own
-  # --include-cert-manager flag are gated together here, unlike Node
-  # (always attempted, only its RBAC grant is opt-in).
+  # cert-manager Certificates: cert.expired/cert.expiring-soon from
+  # status.notAfter. No Secret access.
   enabled: false
 policyReports:
-  # Opt-in PolicyReport correlation (policy.violation findings), read from
-  # wgpolicyk8s.io/v1alpha2 PolicyReports -- the Kubernetes Policy WG's own
-  # spec, which Kyverno (and other policy engines implementing the same
-  # spec) populate. Same reasoning as certManager above: a third-party CRD
-  # that may not be installed at all, so both RBAC and the scan's own
-  # --include-policy-reports flag are gated together here rather than
-  # collected unconditionally.
+  # wgpolicyk8s.io/v1alpha2 PolicyReports (Kyverno and other engines):
+  # policy.violation findings.
+  enabled: false
+ciliumPolicies:
+  # CiliumNetworkPolicies (namespaced Role) and
+  # CiliumClusterwideNetworkPolicies (ClusterRole), used by reachability
+  # checks.
+  enabled: false
+networkPolicyInsight:
+  # Role in kube-system allowing get on the named network plugin DaemonSets
+  # only (aws-node, calico-node, cilium, ...), so scans can report
+  # networkpolicy.not-enforced when policies exist but are not applied.
+  enabled: false
+clusterPolicyReports:
+  # Cluster-scoped ClusterPolicyReports (results for Namespaces, ClusterRoles
+  # and other cluster-scoped resources). Adds a ClusterRole with get/list on
+  # clusterpolicyreports only.
   enabled: false
 trivyReports:
-  # Opt-in image.vulnerable finding correlation, read from
-  # aquasecurity.github.io/v1alpha1 VulnerabilityReports -- Trivy
-  # Operator's own CRD, attributed to the real scanned workload via that
-  # report's own trivy-operator.resource.* labels. Same reasoning as
-  # certManager/policyReports above: a third-party CRD that may not be
-  # installed at all, so both RBAC and the scan's own
-  # --include-trivy-reports flag are gated together here rather than
-  # collected unconditionally.
+  # Trivy Operator VulnerabilityReports (aquasecurity.github.io/v1alpha1):
+  # image.vulnerable findings attributed to the scanned workload.
   enabled: false
 gatewayAPI:
-  # Opt-in gatewayclass.not-accepted/gateway.not-programmed/
-  # gateway.not-accepted/httproute.not-accepted/httproute.unresolved-refs/
-  # grpcroute.not-accepted/grpcroute.unresolved-refs finding correlation,
-  # read from gateway.networking.k8s.io/v1 GatewayClasses/Gateways/
-  # HTTPRoutes/GRPCRoutes. Same reasoning as certManager/policyReports/
-  # trivyReports above: a CRD-based API that may not be installed at
-  # all, so both RBAC (a namespaced Role grant for Gateway/HTTPRoute/
-  # GRPCRoute, plus a separate cluster-scoped ClusterRole for
-  # GatewayClass) and the scan's own --include-gateway-api flag are
-  # gated together here.
+  # gateway.networking.k8s.io/v1 GatewayClasses, Gateways, HTTPRoutes and
+  # GRPCRoutes: not-accepted, not-programmed and unresolved-refs findings.
+  # GatewayClass access is a separate ClusterRole.
   enabled: false
 vpa:
-  # Opt-in vpa.recommendation-unavailable/vpa.low-confidence/
-  # vpa.no-pods-matched/vpa.fetching-history/vpa.config-deprecated/
-  # vpa.config-unsupported finding correlation, read from
-  # autoscaling.k8s.io/v1 VerticalPodAutoscalers' own status.conditions
-  # (the same generic condition extraction every other Kind's top-level
-  # status.conditions already gets). Same reasoning as certManager/
-  # policyReports/trivyReports/gatewayAPI above: a third-party CRD (the
-  # VPA component is not installed on every cluster, unlike the built-in
-  # HorizontalPodAutoscaler) that may not be installed at all, so both
-  # RBAC and the scan's own --include-vpa flag are gated together here
-  # rather than collected unconditionally.
+  # autoscaling.k8s.io/v1 VerticalPodAutoscalers: vpa.* findings from
+  # status.conditions.
   enabled: false
 kumaMeshInsight:
-  # Opt-in kuma.mtls-cert-expired/kuma.mtls-cert-expiring-soon/
-  # kuma.dataplane-disconnected finding correlation, read from Kuma
-  # service mesh's own kuma.io/v1alpha1 DataplaneInsight custom
-  # resources' status.mTLS.certificateExpirationTime (directly
-  # analogous to certManager's own status.notAfter above) and the most
-  # recent entry in status.subscriptions[]'s own disconnectTime. Same
-  # reasoning as certManager/policyReports/trivyReports/gatewayAPI/vpa
-  # above: a third-party mesh that may not be installed at all, so
-  # both RBAC and the scan's own --include-kuma-mesh flag are gated
-  # together here rather than collected unconditionally.
+  # Kuma DataplaneInsights (kuma.io/v1alpha1): expired or expiring mTLS
+  # certificates and disconnected dataplanes.
   enabled: false
 fluxcd:
-  # Opt-in gitops.kustomization-not-ready/gitops.helmrelease-not-ready
-  # finding correlation, read directly from Flux CD's own
-  # kustomize.toolkit.fluxcd.io/v1 Kustomization and
-  # helm.toolkit.fluxcd.io/v2 HelmRelease custom resources' own
-  # status.conditions -- confirming GitOps reconciliation from the
-  # controller's own status rather than only a well-known ownership
-  # label's presence. Same reasoning as certManager/policyReports/
-  # trivyReports/gatewayAPI/vpa/kumaMeshInsight above: Flux CD may not
-  # be installed at all, so both RBAC and the scan's own
-  # --include-fluxcd flag are gated together here rather than
-  # collected unconditionally.
+  # Flux Kustomizations and HelmReleases: gitops.kustomization-not-ready and
+  # gitops.helmrelease-not-ready from status.conditions.
   enabled: false
 gatekeeperConstraints:
-  # Opt-in gatekeeper.violation finding correlation, read directly off
-  # OPA Gatekeeper's own constraints.gatekeeper.sh/v1beta1 Constraint
-  # custom resources' status.violations[] (no third-party PolicyReport
-  # bridge required). Unlike every other entry above, Gatekeeper
-  # Constraint Kind names are DYNAMIC -- one distinct Kind per
-  # installed ConstraintTemplate -- so the RBAC grant below is a
-  # wildcard resource grant under this one fixed group, rather than
-  # one named resource the way certManager/policyReports/trivyReports/
-  # gatewayAPI/vpa each get. Same reasoning otherwise: Gatekeeper may
-  # not be installed at all, so both RBAC and the scan's own
-  # --include-gatekeeper-constraints flag are gated together here
-  # rather than collected unconditionally.
+  # OPA Gatekeeper Constraints (constraints.gatekeeper.sh/v1beta1):
+  # gatekeeper.violation from status.violations. Constraint kinds are
+  # dynamic, so the ClusterRole grants get/list on every resource in that
+  # group.
   enabled: false
+prometheusProbe:
+  # Prometheus-compatible base URL (Prometheus, Mimir with /prometheus,
+  # Thanos, VictoriaMetrics) for the scan Job. Adds CPU/memory saturation,
+  # rightsizing and PVC capacity findings from cAdvisor, kube-state-metrics
+  # and kubelet volume stats already scraped there. An unreachable backend
+  # becomes a report limitation, not a failed Job.
+  endpoint: ""
+  # Saturation percentage above which a finding is reported.
+  saturationThreshold: 90
 schedulingSimulation:
-  # Opt-in pod.unschedulable.confirmed/pod.unschedulable.candidate-exists
-  # finding correlation: a real, per-candidate-Node predicate simulation
-  # (node affinity/nodeSelector, taint/toleration, pod affinity/
-  # anti-affinity, topology spread -- using the same official upstream
-  # Kubernetes matching code the real scheduler itself uses) run for
-  # every currently-Pending, not-yet-placed Pod against every Node in
-  # the cluster. Unlike every other entry above, this is not a
-  # third-party CRD/mesh that might not be installed -- it needs only
-  # built-in Pod/Node/Namespace objects -- but it is still off by
-  # default because it is a materially larger RBAC footprint than any
-  # other flag here: cluster-wide list/get of every Pod and every
-  # Namespace, not just the Nodes nodeInsight already grants.
+  # Simulates scheduling of Pending Pods against every Node (affinity,
+  # taints, topology spread) with the upstream scheduler's matching code:
+  # pod.unschedulable.confirmed/candidate-exists. Needs cluster-wide get/list
+  # on Pods, Namespaces and Nodes.
   enabled: false
 guardianWebhook:
-  # Opt-in ENFORCEMENT-layer admission webhook (Runtime Guardian).
-  # Previously this chart had no Helm-native path for it at
-  # all -- only examples/lab/guardian-webhook/ (raw manifests) plus
-  # scripts/lab-guardian-webhook-setup.py (an external script generating
-  # certs and patching the ValidatingWebhookConfiguration's caBundle by
-  # hand). This uses Helm's own genCA/genSignedCert instead, reused across
-  # `helm upgrade` via `lookup` (only works against a live cluster, not
-  # `helm template` -- a well-known, widely-shared Helm limitation for this
-  # exact self-signed-webhook-cert pattern).
-  #
-  # Disabled by default: a ValidatingWebhookConfiguration is cluster-scoped
-  # and a fresh install of this chart should not silently register one.
+  # Runtime Guardian enforcement: a ValidatingWebhookConfiguration (cluster
+  # scoped) plus its Deployment. The serving certificate comes from Helm
+  # genCA (reused across upgrades via lookup; `helm template` generates a
+  # new one each time) or from cert-manager (certManager below).
   enabled: false
   replicas: 1
-  # Delay between SIGTERM and the webhook server actually shutting down
-  # (Kubernetes' native "sleep" preStop action), so a disrupted Pod keeps
-  # serving real traffic until kube-proxy on every node has dropped its
-  # endpoint -- see charts/k8g/templates/guardianwebhook.yaml for why this
-  # closes a real admission-gap race during voluntary Pod disruption.
+  # preStop sleep so a terminating Pod keeps serving until kube-proxy drops
+  # its endpoint; otherwise requests in that window fail and, with
+  # failurePolicy Ignore, are allowed.
   preStopSleepSeconds: 5
   # enforce (default) | shadow (log would-be-denials, always allow) |
   # disabled (kill switch, always allow).
   mode: enforce
   timeoutSeconds: 3
-  # failurePolicy: Ignore means a webhook outage never blocks the
-  # Kubernetes operations its `rules` below match -- the safer default for
-  # a general-purpose chart. Set to Fail only once you have verified this
-  # webhook's own availability independently (an HA Deployment, monitoring
-  # on it, etc.), since Fail means those operations are BLOCKED whenever
-  # this webhook cannot be reached.
+  # Ignore: a webhook outage never blocks the matched operations. Fail blocks
+  # them whenever the webhook is unreachable; use it only with an HA,
+  # monitored deployment.
   failurePolicy: Ignore
-  # Which operations the API server calls this webhook for at all --
-  # independent of what `policy` below actually denies. A real request
-  # matching none of these rules never even reaches this webhook; one
-  # matching a rule reaches it and is then evaluated against `policy`,
-  # which may still allow it.
+  # Serving certificate from cert-manager: renewed before expiry, reloaded
+  # without a restart, and injected into the webhook configuration by
+  # cainjector. Leave issuerRef.name empty to have the chart create a
+  # self-signed CA, or name an existing Issuer/ClusterIssuer.
+  certManager:
+    enabled: false
+    issuerRef:
+      name: ""
+      kind: Issuer
+      group: cert-manager.io
+    duration: 2160h
+    renewBefore: 360h
+    caDuration: 43800h
+  # Operations the API server sends to the webhook; `policy` decides which of
+  # them are denied.
   rules:
     - apiGroups: [""]
       apiVersions: [v1]
@@ -401,13 +249,10 @@ guardianWebhook:
       apiVersions: [v1]
       operations: [DELETE]
       resources: [deployments]
-  # Declarative policy (internal/guardianwebhook/policy.go): the actual
-  # allow/deny decision for whatever `rules` above routes to this webhook.
-  # Defaults to the exact same two rules DefaultPolicy() expresses in code
-  # -- a safe, inert starting point (it matches nothing in a typical
-  # cluster) you are expected to replace with your own rules for your own
-  # cluster; see "k8g guardian-webhook policy validate/test" to check a
-  # draft before rolling it out via `helm upgrade`.
+  # Declarative policy, picked up without a restart (re-read every 5s by
+  # default). The default matches the built-in policy and only protects the
+  # k8g-action-lab lab namespace; replace it with your own rules. Check a
+  # draft with `k8g guardian-webhook policy validate` and `policy test`.
   policy: |
     version: "chart-default"
     rules:
@@ -424,76 +269,46 @@ guardianWebhook:
         namespaces: ["k8g-action-lab"]
         names: ["scale-demo"]
         reason: "k8g guardian: deleting k8g-action-lab/scale-demo is denied by this scoped enforcement webhook"
-  # policyCRD is the alternative to the static `policy` value above: instead
-  # of a ConfigMap requiring `helm upgrade` to change, this webhook reads
-  # its policy live from one named GuardianPolicy object (the same CRD
-  # internal/operator reconciles into a Status -- see operator.enabled
-  # below) on every request, via a narrowly-scoped, read-only (get-only, by
-  # resourceNames) in-cluster client. A read/validation failure keeps
-  # enforcing the last successfully loaded policy rather than silently
-  # narrowing to DefaultPolicy (see internal/guardianwebhook.readPolicy) --
-  # the same fallback discipline `policy` above already gets. Disabled by
-  # default: when disabled, `policy`/`policyCRD` have no interaction and
-  # the static ConfigMap above is used exactly as before.
+  # Read the policy from one GuardianPolicy object instead of `policy`, so
+  # changes need no `helm upgrade`. If the object cannot be read or fails
+  # validation, the last loaded policy stays in force.
   policyCRD:
     enabled: false
-    # Namespace and name of the single GuardianPolicy object to enforce;
-    # both required when enabled. The webhook's ServiceAccount is granted
-    # get-only RBAC scoped to exactly this one object, nothing else.
+    # Both required when enabled. The webhook gets get-only RBAC on this one
+    # object.
     namespace: ""
     name: ""
 operator:
-  # Opt-in cmd/k8g-operator Deployment: a separate, optional
-  # controller-runtime process reconciling the GuardianPolicy CRD (see
-  # internal/operator) into a Status, using the EXACT SAME
-  # internal/guardianwebhook.ValidatePolicy logic the standalone
-  # admission webhook already uses -- never a second, divergent
-  # implementation. Disabled by default: a CustomResourceDefinition
-  # (charts/k8g/crds/) is always installed regardless of this flag
-  # (standard Helm crds/ convention -- inert until a GuardianPolicy
-  # object actually exists), but nothing runs to reconcile it until this
-  # is enabled. Does not change how the standalone CLI or any other
-  # chart mode runs; they have no dependency on this operator at all.
+  # Deploys k8g-operator, which reconciles GuardianPolicy, Incident and
+  # Investigation objects (and RemediationPlan when remediation is enabled).
+  # The CRDs in charts/k8g/crds/ are always installed and stay inert while
+  # this is disabled.
   enabled: false
   replicas: 1
-  # >1 replica requires leader election (only one replica reconciles at
-  # a time, avoiding duplicate/concurrent reconciles of the same object)
-  # -- forced on automatically when replicas > 1 regardless of this
-  # value; exposed here only so it can also be enabled with replicas: 1
-  # (e.g. to validate the Lease path without a second replica yet).
+  # Always on when replicas > 1; set it to use a Lease with one replica.
   leaderElection: false
-  # Read-only cluster scope for the Incident/Investigation engine's own
-  # Collect closure (internal/operator.InvestigationReconciler), wired
-  # unconditionally whenever operator.enabled is true -- independent of
-  # operator.remediation.enabled below, which is a second, separate
-  # opt-in for the write path. Mirrors internal/cli's own
-  # 'investigate'/'diagnose' commands (see collector.Options).
+  # Read-only cluster access used by Investigations.
   inCluster: true
   kubeconfig: ""
   context: ""
-  # Empty collects every namespace the ServiceAccount/kubeconfig can
-  # list, matching collector.Options.AllNamespaces's own default.
+  # Empty collects every namespace the credentials can list.
   namespace: ""
   collectTimeout: 30s
-  # Worker goroutines per controller (GuardianPolicy, Incident,
-  # Investigation and RemediationPlan each get their own pool of this
-  # size) -- controller-runtime's own workqueue already deduplicates by
-  # object key and already rate-limits requeues with real exponential
-  # backoff regardless of this value (see internal/operator/options.go);
-  # this only controls how many reconciles of the SAME controller run
-  # concurrently. 1 (serial) is safe for every workload this chart
-  # supports; raise it only once reconcile latency is an observed
-  # bottleneck.
+  # Telemetry backends Investigations also query (logs, metrics and traces of
+  # the target), as `k8g investigate --adaptive` does. Results appear in
+  # status.summary.externalProbes. With clusters below, only targets in the
+  # default cluster are probed.
+  probes:
+    lokiEndpoint: ""
+    prometheusEndpoint: ""
+    tempoEndpoint: ""
+  # Concurrent reconciles per controller. Requeues are already deduplicated
+  # and rate-limited; raise this only if reconcile latency is a bottleneck.
   maxConcurrentReconciles: 1
-  # Opt-in active remediation engine (RemediationPlan CRD -- see
-  # internal/operator.RemediationPlanReconciler). Disabled by default:
-  # enabling it lets this operator actually execute remediation.Execute
-  # against a live cluster, using the exact same Policy/SigningKey
-  # authority 'k8g lab-remediate auto-run' already relies on -- never a
-  # second, divergent implementation. None of the files below are
-  # generated by this chart; they must already exist (see 'k8g
-  # lab-remediate init') and are supplied as one existingSecret, each key
-  # named by its own *File value below.
+  # RemediationPlan execution against a live cluster, with the same policy
+  # and signing key as `k8g lab-remediate auto-run`. The files are not
+  # generated by the chart: create them with `k8g lab-remediate init` and
+  # store them in existingSecret under the key names below.
   remediation:
     enabled: false
     existingSecret: ""
@@ -501,36 +316,37 @@ operator:
     keyFile: approver-key.json
     executorKubeconfigFile: executor.kubeconfig
     verifierKubeconfigFile: verifier.kubeconfig
-    # Unrelated to operator.context above, which scopes Collect's own
-    # read-only client -- this is the context the executor/verifier
-    # credential files above must themselves use (see 'k8g lab-remediate
-    # init' --lab-context).
+    # Context used by the executor/verifier kubeconfigs (`k8g lab-remediate
+    # init --lab-context`), unrelated to operator.context.
     context: kind-k8g-lab
-    # Optional Prometheus-compatible base URL for a target's own declared
-    # SLOs; required only if --remediation-policy actually declares any.
+    # Prometheus-compatible base URL for SLOs declared in the policy; only
+    # needed when the policy declares any.
     metricsEndpoint: ""
-    # internal/remediation.State's own ledger (cooldown/budget/nonce
-    # bookkeeping -- see internal/remediation/state.go) is a REAL
-    # directory on disk, its exact path baked into policy.json's own
-    # StateDirectory field at 'k8g lab-remediate init' time -- this chart
-    # cannot choose that path for you. existingClaim must name a
-    # PersistentVolumeClaim (never emptyDir: the entire point of this
-    # ledger is surviving a Pod reschedule, not just a container
-    # restart) and mountPath must equal that same StateDirectory exactly.
+    # Exact API server host of a non-loopback cluster (for example an EKS
+    # endpoint) that execution may target; empty keeps it loopback-only.
+    remoteEndpoint: ""
+    # Persistent ledger (cooldowns, budgets, nonces) that must survive Pod
+    # rescheduling. existingClaim names a PVC; mountPath must equal the
+    # StateDirectory written to policy.json by `k8g lab-remediate init`.
     statePVC:
       existingClaim: ""
       mountPath: ""
-  # Optional multi-cluster mode: when non-empty, this REPLACES every
-  # single-cluster flag above (inCluster/kubeconfig/context/namespace/
-  # collectTimeout/remediation.*) with a generated --clusters-config
-  # file (see internal/operator.ClustersConfig) listing one entry per
-  # item here, each independently credentialed -- a genuinely centralized
-  # multi-cluster deployment, not two separate Deployments that happen
-  # to share a chart. Leave empty (the default) to keep today's single-
-  # cluster behavior exactly as it already is. Exactly one entry should
-  # set default: true (the cluster a ResourceTarget with an empty
-  # clusterRef resolves to); omit it everywhere to let the first entry
-  # act as default.
+  # Signed copy (X-K8G-Signature, HMAC-SHA256) of every remediation audit
+  # record, POSTed with its SHA-256 and previous hash so the receiver can
+  # verify the chain. Use an immutable store (for example S3 Object Lock in
+  # compliance mode). A record that cannot be shipped stops that execution.
+  # https only; the secret (16+ bytes) is existingSecret[secretKey]. Applies
+  # to every cluster, including those listed under clusters.
+  auditSink:
+    url: ""
+    existingSecret: ""
+    secretKey: secret
+  # Multi-cluster mode. When non-empty, the chart generates a
+  # --clusters-config file with one independently credentialed entry per
+  # item and stops passing the single-cluster settings above (inCluster,
+  # kubeconfig, context, namespace, collectTimeout and remediation.*). Mark
+  # one entry default: true (the cluster an empty clusterRef resolves to);
+  # otherwise the first entry is the default.
   clusters: []
   # - name: prod
   #   default: true
@@ -538,12 +354,9 @@ operator:
   #   context: ""
   #   namespace: ""
   #   collectTimeout: 30s
-  #   # Only needed when inCluster is false: a Secret holding this
-  #   # cluster's own kubeconfig under key "kubeconfig".
+  #   # Only when inCluster is false: Secret with key "kubeconfig".
   #   kubeconfigSecret: ""
-  #   # Omit entirely for a cluster this operator should only ever
-  #   # investigate, never remediate -- mirrors operator.remediation
-  #   # above, scoped to this one cluster.
+  #   # Omit to investigate only, never remediate, in this cluster.
   #   remediation:
   #     existingSecret: ""
   #     policyFile: policy.json
@@ -558,6 +371,9 @@ operator:
   # - name: staging
   #   inCluster: false
   #   kubeconfigSecret: staging-kubeconfig
+# k8g:dev is a local build (`make image`): push it to your registry or load
+# it into kind. Release packages set the published image. digest, when set,
+# overrides tag.
 image:
   repository: k8g
   tag: dev
@@ -569,6 +385,19 @@ suspend: false
 pageSize: 100
 maxObjects: 10000
 timeout: 60s
+# Operational logs on stderr of every k8g container: level debug, info, warn
+# or error; format pretty (for kubectl logs) or json (one object per line,
+# for Loki, Elasticsearch or CloudWatch).
+log:
+  level: info
+  format: pretty
+# Pod placement for every Pod the chart creates (scan Job/CronJob, api,
+# metrics, a2a, operator and Guardian webhook), for example to run on a
+# tainted node pool. Pods K8G itself creates for connectivity probes are not
+# affected.
+nodeSelector: {}
+tolerations: []
+affinity: {}
 resources:
   requests:
     cpu: 50m

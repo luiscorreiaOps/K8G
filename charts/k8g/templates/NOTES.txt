@@ -1,4 +1,7 @@
-K8G reads only namespace {{ .Release.Namespace }} with a read-only ServiceAccount.
+K8G reads namespace {{ .Release.Namespace }} with a read-only ServiceAccount{{ if or .Values.nodeInsight.enabled .Values.storageInsight.enabled .Values.rbacInsight.enabled .Values.coreDNSInsight.enabled .Values.gatewayAPI.enabled .Values.gatekeeperConstraints.enabled .Values.clusterPolicyReports.enabled .Values.ciliumPolicies.enabled .Values.networkPolicyInsight.enabled }}, plus the cluster-scoped reads enabled in values{{ end }}.
+{{- if or .Values.connectivityProbe.exec.enabled .Values.connectivityProbe.dedicatedPod.enabled .Values.connectivityProbe.ephemeral.enabled }}
+connectivityProbe is enabled: K8G may exec into, create or attach to Pods in this namespace to test reachability.
+{{- end }}
 {{ if eq .Values.mode "api" }}
 Authenticated API Deployment: {{ include "k8g.name" . }}
 Port-forward: kubectl -n {{ .Release.Namespace }} port-forward deployment/{{ include "k8g.name" . }} {{ .Values.api.port }}:{{ .Values.api.port }}
@@ -7,16 +10,24 @@ The listener is pod-loopback only. No execution, approval key, ingress or Servic
 {{ else if eq .Values.mode "metrics" }}
 Authenticated Prometheus metrics Deployment: {{ include "k8g.name" . }}
 Port-forward: kubectl -n {{ .Release.Namespace }} port-forward deployment/{{ include "k8g.name" . }} {{ .Values.metrics.port }}:{{ .Values.metrics.port }}
-Metrics credentials come from Secret {{ .Values.metrics.existingSecret }} (token.json).
-The listener is pod-loopback only; GET /metrics only. No execution, approval key, ingress or Service is installed.
+Metrics credentials come from Secret {{ .Values.metrics.existingSecret }} (token.json). GET /metrics only.
+Listener: {{ .Values.metrics.listenAddress }}:{{ .Values.metrics.port }}{{ if .Values.metrics.tls.enabled }} (TLS){{ end }}. Service: {{ if .Values.metrics.service.enabled }}{{ include "k8g.name" . }}-metrics{{ else }}none{{ end }}. No execution, approval key or ingress is installed.
 {{ else if eq .Values.mode "a2a" }}
 A2A (Agent2Agent protocol) Deployment: {{ include "k8g.name" . }}
 Port-forward: kubectl -n {{ .Release.Namespace }} port-forward deployment/{{ include "k8g.name" . }} {{ .Values.a2a.port }}:{{ .Values.a2a.port }}
 Agent Card (unauthenticated): GET /.well-known/agent-card.json
 JSON-RPC credentials come from Secret {{ .Values.a2a.existingSecret }} (token.json); the advertised Agent Card URL is {{ .Values.a2a.publicURL }}.
-The listener is pod-loopback only unless a2a.listenAddress/a2a.service.enabled are set. No execution, approval key or ingress is installed.
+Listener: {{ .Values.a2a.listenAddress }}:{{ .Values.a2a.port }}{{ if .Values.a2a.tls.enabled }} (TLS){{ end }}. Service: {{ if .Values.a2a.service.enabled }}enabled{{ else }}none{{ end }}. No execution, approval key or ingress is installed.
 {{ else }}
 Reports go to container stdout (kubectl logs). No model or mutation path is enabled.
 {{ if .Values.schedule }}CronJob: {{ include "k8g.name" . }}{{ else }}Job: {{ include "k8g.name" . }}-{{ .Release.Revision }}{{ end }}
 {{ end }}
-This chart does not deploy an operator, executor or runtime enforcement service.
+{{- if .Values.operator.enabled }}
+Operator: reconciles GuardianPolicy, Incident and Investigation resources{{ $remediates := .Values.operator.remediation.enabled }}{{ range .Values.operator.clusters }}{{ if .remediation }}{{ $remediates = true }}{{ end }}{{ end }}{{ if $remediates }}, and executes approved RemediationPlans where remediation is configured{{ end }}.
+{{- end }}
+{{- if .Values.guardianWebhook.enabled }}
+Guardian admission webhook: initial mode {{ .Values.guardianWebhook.mode }} (enforce denies, shadow only logs).
+{{- end }}
+{{- if not (or .Values.operator.enabled .Values.guardianWebhook.enabled) }}
+No operator, executor or admission webhook is deployed.
+{{- end }}

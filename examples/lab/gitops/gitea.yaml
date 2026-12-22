@@ -1,7 +1,5 @@
-# Disposable Gitea instance for the kind-k8g-lab GitOps/Flux CD end-to-end
-# validation only (see scripts/gitops-flux-gitea-e2e.py). SQLite backend and
-# an emptyDir data volume: this is a throwaway Git host for one lab run, not
-# anything meant to persist or be reused across clusters.
+# Disposable Gitea (SQLite, emptyDir) for scripts/gitops-flux-gitea-e2e.py in
+# the kind lab. Nothing persists.
 apiVersion: v1
 kind: Namespace
 metadata:

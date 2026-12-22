@@ -67,9 +67,8 @@ spec:
   restartPolicy: Always
   containers:
     - name: stress
-      # Real kernel/cgroup OOMKilled, not a simulated one: requests well
-      # beyond its own memory limit, guaranteeing the kernel's OOM killer
-      # terminates it (exit code 137) within seconds.
+      # Allocates 256M against a 20Mi limit, so the kernel OOM-kills it
+      # (exit code 137) within seconds.
       image: polinux/stress:latest
       command: [stress]
       args: ["--vm", "1", "--vm-bytes", "256M", "--vm-hang", "1"]

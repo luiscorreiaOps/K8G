@@ -1,0 +1,20 @@
+{{- if and (eq .Values.mode "metrics") .Values.metrics.grafanaDashboard.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "k8g.name" . }}-grafana-dashboard
+  labels:
+    app.kubernetes.io/name: k8g-metrics
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    {{- with omit .Values.metrics.grafanaDashboard.labels "grafana_dashboard" "app.kubernetes.io/name" "app.kubernetes.io/instance" }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+    grafana_dashboard: "1"
+  {{- with .Values.metrics.grafanaDashboard.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+data:
+  k8g-overview.json: |-
+{{ .Files.Get "dashboards/k8g-overview.json" | indent 4 }}
+{{- end }}

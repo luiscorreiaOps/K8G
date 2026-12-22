@@ -25,6 +25,7 @@ spec:
       {{- end }}
     spec:
       serviceAccountName: {{ include "k8g.name" . }}
+      {{- with (include "k8g.scheduling" .) }}{{ . | trim | nindent 6 }}{{ end }}
       automountServiceAccountToken: true
       securityContext:
         runAsNonRoot: true
@@ -36,6 +37,7 @@ spec:
       containers:
         - name: api
           image: {{ if .Values.image.digest }}{{ printf "%s@%s" .Values.image.repository .Values.image.digest | quote }}{{ else }}{{ printf "%s:%s" .Values.image.repository .Values.image.tag | quote }}{{ end }}
+          {{- include "k8g.stateEnv" . | nindent 10 }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
             - serve
@@ -48,6 +50,15 @@ spec:
             - --max-objects={{ .Values.maxObjects }}
             {{- if .Values.api.serviceAccountAuth.enabled }}
             - --serviceaccount-auth
+            {{- end }}
+            {{- with .Values.api.probes.lokiEndpoint }}
+            - --loki-endpoint={{ . }}
+            {{- end }}
+            {{- with .Values.api.probes.prometheusEndpoint }}
+            - --prometheus-endpoint={{ . }}
+            {{- end }}
+            {{- with .Values.api.probes.tempoEndpoint }}
+            - --tempo-endpoint={{ . }}
             {{- end }}
           securityContext:
             allowPrivilegeEscalation: false
@@ -69,10 +80,12 @@ spec:
             periodSeconds: 20
             timeoutSeconds: 3
           volumeMounts:
+            {{- include "k8g.stateMount" . | nindent 12 }}
             - name: api-token
               mountPath: /var/run/k8g-api
               readOnly: true
       volumes:
+        {{- include "k8g.stateVolume" . | nindent 8 }}
         - name: api-token
           secret:
             secretName: {{ $secret | quote }}

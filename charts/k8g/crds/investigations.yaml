@@ -90,3 +90,16 @@ spec:
                       type: string
                     topHypothesisConfidence:
                       type: number
+                    externalProbes:
+                      type: array
+                      maxItems: 8
+                      items:
+                        type: object
+                        required: [probe, results]
+                        properties:
+                          probe:
+                            type: string
+                          results:
+                            type: integer
+                          error:
+                            type: string

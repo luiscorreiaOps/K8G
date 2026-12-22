@@ -156,10 +156,8 @@ spec:
     metadata:
       labels: {app: scale-demo}
       annotations:
-        # SafeTemplate requires exactly one container; opt this fixture out
-        # of namespace-wide mesh auto-injection (Istio/Linkerd/Kuma) so a
-        # cluster that injects by default doesn't silently break remediation
-        # by adding a sidecar here.
+        # Remediation requires exactly one container, so opt out of mesh
+        # sidecar injection.
         sidecar.istio.io/inject: "false"
         linkerd.io/inject: disabled
         kuma.io/sidecar-injection: disabled
@@ -173,13 +171,8 @@ spec:
         - name: app
           image: busybox:1.37.0
           command: [sleep, "86400"]
-          # Deliberately conservative baseline (same values Kubernetes
-          # itself defaults to when unspecified) for internal/remediation's
-          # "fix-probe" typed operation to patch -- see
-          # actionplan.BuildProbeFix. "exec: [sh,-c,exit 0]" always
-          # succeeds; this fixture never actually crash-loops, same as
-          # scale-demo/restart-demo-ds exist to exercise the typed
-          # scale/restart patch mechanism without any genuine incident.
+          # Always-passing probe for the fix-probe operation to patch; the
+          # fixture never actually fails.
           livenessProbe:
             exec:
               command: [sh, -c, "exit 0"]

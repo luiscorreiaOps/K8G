@@ -1,27 +1,24 @@
 {{- if .Values.guardianWebhook.enabled }}
 {{- $svcName := include "k8g.guardianWebhookServiceName" . }}
-{{- $cert := include "k8g.guardianWebhookCert" . | fromYaml }}
+{{- $cm := .Values.guardianWebhook.certManager }}
+{{- if and $cm.enabled (not (.Capabilities.APIVersions.Has "cert-manager.io/v1/Certificate")) }}
+{{- fail "guardianWebhook.certManager.enabled requires cert-manager (cert-manager.io/v1) in the cluster; with helm template pass --api-versions cert-manager.io/v1/Certificate" }}
+{{- end }}
+{{- $cert := dict }}
+{{- if not $cm.enabled }}
+{{- $cert = include "k8g.guardianWebhookCert" . | fromYaml }}
+{{- end }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: {{ $svcName }}
-# Only true when policyCRD is enabled: the in-cluster client built by
-# "guardian-webhook serve" to read its one GuardianPolicy object (see
-# internal/cli/guardianwebhook.go) needs this ServiceAccount's token to
-# authenticate to the API server. Otherwise this webhook only ever reads a
-# mounted ConfigMap/Secret and never talks to the API server itself.
+# The token is needed only to read the GuardianPolicy object; otherwise the
+# webhook reads mounted files and never calls the API server.
 automountServiceAccountToken: {{ .Values.guardianWebhook.policyCRD.enabled }}
 ---
 {{- if .Values.guardianWebhook.policyCRD.enabled }}
-# Deliberately namespaced (never a ClusterRole) and scoped by resourceNames
-# to the single GuardianPolicy object this webhook is configured to
-# enforce: this ServiceAccount has no business reading, let alone writing,
-# any OTHER GuardianPolicy in the cluster. Read-only "get" only (never
-# list/watch: RBAC resourceNames cannot restrict those verbs to a single
-# object, and LoadPolicyFromCRD only ever calls Get -- see
-# internal/guardianwebhook/policy_crd.go), and never the write access
-# internal/operator's own ClusterRole grants to itself for Status -- this
-# webhook only ever consumes the object, never updates it.
+# get on the one configured GuardianPolicy only. list/watch are not granted
+# because resourceNames cannot restrict them to a single object.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -48,6 +45,69 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
 ---
 {{- end }}
+{{- if $cm.enabled }}
+{{- $issuer := $cm.issuerRef }}
+{{- if not $issuer.name }}
+# Without an issuerRef the chart builds its own chain: a self-signed issuer
+# signs a long-lived CA, and that CA signs the serving certificate. Renewing
+# the serving certificate leaves the CA, and so the caBundle, unchanged.
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: {{ $svcName }}-selfsigned
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $svcName }}-ca
+spec:
+  isCA: true
+  commonName: {{ $svcName }}-ca
+  secretName: {{ $svcName }}-ca
+  duration: {{ $cm.caDuration }}
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    name: {{ $svcName }}-selfsigned
+    kind: Issuer
+    group: cert-manager.io
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: {{ $svcName }}-ca
+spec:
+  ca:
+    secretName: {{ $svcName }}-ca
+---
+{{- $issuer = dict "name" (printf "%s-ca" $svcName) "kind" "Issuer" "group" "cert-manager.io" }}
+{{- end }}
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $svcName }}
+spec:
+  secretName: {{ $svcName }}-certs
+  commonName: {{ printf "%s.%s.svc" $svcName .Release.Namespace }}
+  dnsNames:
+    - {{ printf "%s.%s.svc" $svcName .Release.Namespace }}
+    - {{ printf "%s.%s.svc.cluster.local" $svcName .Release.Namespace }}
+  duration: {{ $cm.duration }}
+  renewBefore: {{ $cm.renewBefore }}
+  usages: [server auth, digital signature, key encipherment]
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  issuerRef:
+    name: {{ $issuer.name }}
+    kind: {{ $issuer.kind }}
+    group: {{ $issuer.group }}
+---
+{{- else }}
 apiVersion: v1
 kind: Secret
 metadata:
@@ -58,14 +118,13 @@ data:
   tls.crt: {{ $cert.tlsCrt }}
   tls.key: {{ $cert.tlsKey }}
 ---
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: {{ $svcName }}-mode
 data:
-  # enforce (default) | shadow (log would-be-denials, always allow) |
-  # disabled (kill switch, always allow). Picked up on the webhook's next
-  # request with no restart needed (see internal/guardianwebhook.readMode).
+  # enforce | shadow | disabled; re-read on every request.
   mode: {{ .Values.guardianWebhook.mode }}
 ---
 {{- if not .Values.guardianWebhook.policyCRD.enabled }}
@@ -74,12 +133,8 @@ kind: ConfigMap
 metadata:
   name: {{ $svcName }}-policy
 data:
-  # Declarative policy (internal/guardianwebhook/policy.go), re-read on
-  # every request -- edit .Values.guardianWebhook.policy and `helm upgrade`
-  # to roll out a new policy with no restart needed. Defaults to the exact
-  # same rules as the built-in DefaultPolicy() ("k8g guardian-webhook
-  # policy show-default"), scoped to k8g-action-lab by default purely as a
-  # safe, inert starting point -- set your own rules for your cluster.
+  # Re-read periodically (every 5s by default), so `helm upgrade` applies a
+  # new policy without a restart.
   policy.yaml: |
 {{ .Values.guardianWebhook.policy | indent 4 }}
 ---
@@ -99,14 +154,13 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: {{ $svcName }}
+        {{- include "k8g.meshOptOutLabelsForced" . | nindent 8 }}
       annotations:
-        # A plain HTTPS AdmissionReview handler never needs a mesh data
-        # plane for its own purposes; opt out unconditionally so cluster-
-        # wide auto-injection can't interfere with it the way the scan
-        # Job/CronJob already opts out (see k8g.meshOptOutAnnotationsForced).
+        # The webhook needs no mesh sidecar; always opt out.
         {{- include "k8g.meshOptOutAnnotationsForced" . | nindent 8 }}
     spec:
       serviceAccountName: {{ $svcName }}
+      {{- with (include "k8g.scheduling" .) }}{{ . | trim | nindent 6 }}{{ end }}
       automountServiceAccountToken: {{ .Values.guardianWebhook.policyCRD.enabled }}
       securityContext:
         runAsNonRoot: true
@@ -118,6 +172,7 @@ spec:
       containers:
         - name: webhook
           image: {{ if .Values.image.digest }}{{ printf "%s@%s" .Values.image.repository .Values.image.digest | quote }}{{ else }}{{ printf "%s:%s" .Values.image.repository .Values.image.tag | quote }}{{ end }}
+          {{- include "k8g.stateEnv" . | nindent 10 }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
             - guardian-webhook
@@ -143,28 +198,23 @@ spec:
             requests: {cpu: 10m, memory: 16Mi}
             limits: {cpu: 200m, memory: 64Mi}
           readinessProbe:
-            tcpSocket: {port: 8443}
+            # Not ready until the configured policy (file or GuardianPolicy)
+            # has loaded once, so a wrong mount or missing object is visible
+            # instead of silently enforcing the built-in default policy.
+            httpGet: {path: /readyz, port: 8443, scheme: HTTPS}
             initialDelaySeconds: 1
             periodSeconds: 5
           lifecycle:
             preStop:
-              # Pod deletion races the API server's own endpoint-removal
-              # propagation to kube-proxy: without this delay, "guardian-webhook
-              # serve" (internal/cli/guardianwebhook.go) cancels its context and
-              # calls server.Shutdown() the instant SIGTERM arrives, which can
-              # close its listener before every kube-proxy node has dropped the
-              # Pod's endpoint -- a request routed there in that gap fails to
-              # connect and, under the default failurePolicy=Ignore, is allowed
-              # instead of denied. The "sleep" action (native kubelet handling,
-              # GA since Kubernetes 1.32) just delays SIGTERM delivery, needing
-              # no shell/exec in this scratch image; the still-listening
-              # container keeps serving real traffic for the duration, so other
-              # replicas cover the window with no gap. terminationGracePeriodSeconds
-              # defaults to 30s, comfortably covering this sleep plus the 5s
-              # shutdown timeout already in guardianwebhook.go.
+              # Delay SIGTERM until kube-proxy has dropped this endpoint;
+              # otherwise requests routed here after shutdown fail and, with
+              # failurePolicy Ignore, are allowed. The native sleep action
+              # needs no shell in the image. The default 30s grace period
+              # covers it plus the 5s shutdown timeout.
               sleep:
                 seconds: {{ .Values.guardianWebhook.preStopSleepSeconds }}
           volumeMounts:
+            {{- include "k8g.stateMount" . | nindent 12 }}
             - name: certs
               mountPath: /etc/k8g-webhook-certs
               readOnly: true
@@ -177,6 +227,7 @@ spec:
               readOnly: true
             {{- end }}
       volumes:
+        {{- include "k8g.stateVolume" . | nindent 8 }}
         - name: certs
           secret:
             secretName: {{ $svcName }}-certs
@@ -201,16 +252,17 @@ spec:
     - port: 8443
       targetPort: 8443
 ---
-# Cluster-scoped, unlike every other resource this chart creates -- an
-# admission webhook registration is inherently cluster-wide (it intercepts
-# requests for whatever its own `rules` match, regardless of which
-# namespace installed this chart). Named with both the release name AND
-# namespace baked in so multiple installs across different namespaces
-# never collide.
+# Cluster-scoped; the name includes the namespace so installs in different
+# namespaces do not collide.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingWebhookConfiguration
 metadata:
   name: {{ printf "%s-%s" $svcName .Release.Namespace | trunc 63 | trimSuffix "-" }}
+  {{- if $cm.enabled }}
+  annotations:
+    # cert-manager's cainjector keeps caBundle in step with the CA.
+    cert-manager.io/inject-ca-from: {{ printf "%s/%s" .Release.Namespace $svcName }}
+  {{- end }}
 webhooks:
   - name: {{ printf "%s.k8g.io" $svcName | trunc 63 | trimSuffix "." }}
     admissionReviewVersions: [v1]
@@ -223,7 +275,9 @@ webhooks:
         namespace: {{ .Release.Namespace }}
         path: /validate
         port: 8443
+      {{- if not $cm.enabled }}
       caBundle: {{ $cert.caCrt }}
+      {{- end }}
     rules:
       {{- toYaml .Values.guardianWebhook.rules | nindent 6 }}
 {{- end }}

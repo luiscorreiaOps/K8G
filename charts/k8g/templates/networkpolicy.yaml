@@ -20,16 +20,10 @@ spec:
         - port: {{ .Values.a2a.port }}
           protocol: TCP
     {{- end }}
-    {{/* mode=api has no configurable listenAddress/Service at all -- its
-         listener is always pod-loopback only (see charts/k8g/README.md),
-         so ingress stays denied (empty) for it unconditionally, same as
-         mode=scan's one-shot Job. */}}
-  # Egress is deliberately left unrestricted: the real Kubernetes API
-  # server's reachable address/port varies by cluster and distribution and
-  # cannot be safely guessed here without risking breaking the one thing
-  # every mode genuinely needs (reading the API server). Add your own
-  # egress NetworkPolicy alongside this one if you want to restrict it
-  # further for your specific cluster.
+    {{/* mode=api and mode=scan never accept ingress: the API listener is
+         always loopback-only. */}}
+  # Egress stays open: the API server address and port differ between
+  # clusters. Add your own egress policy to restrict it.
   egress:
     - {}
 {{- end }}

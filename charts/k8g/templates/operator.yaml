@@ -26,13 +26,9 @@ rules:
   - apiGroups: [guardian.k8g.io]
     resources: [guardianpolicies/status]
     verbs: [get, update, patch]
-  # Incident/Investigation engine (internal/operator.IncidentReconciler/
-  # InvestigationReconciler), wired unconditionally whenever this
-  # Deployment runs -- independent of operator.remediation.enabled below.
-  # "create" on investigations only: IncidentReconciler creates exactly
-  # one owned child Investigation per Incident (see
-  # internal/operator/incident_controller.go) and never deletes or
-  # patches its Spec afterward.
+  # Incident/Investigation controllers, always enabled. Each Incident
+  # creates one child Investigation, never deletes it, and updates its spec
+  # only to follow a changed Incident target.
   - apiGroups: [k8g.io]
     resources: [incidents, investigations]
     verbs: [get, list, watch]
@@ -41,13 +37,10 @@ rules:
     verbs: [get, update, patch]
   - apiGroups: [k8g.io]
     resources: [investigations]
-    verbs: [create]
+    verbs: [create, update]
   {{- if $anyRemediation }}
-  # RemediationPlanReconciler itself (see
-  # internal/operator/remediationplan_controller.go) only ever reads this
-  # object and its own Status -- the real write access to the target
-  # cluster resource goes through the SEPARATE executor kubeconfig below,
-  # never through this ServiceAccount.
+  # The operator only reads RemediationPlans and writes their status;
+  # changes to the target cluster use the separate executor kubeconfig.
   - apiGroups: [k8g.io]
     resources: [remediationplans]
     verbs: [get, list, watch]
@@ -55,12 +48,9 @@ rules:
     resources: [remediationplans/status]
     verbs: [get, update, patch]
   {{- end }}
-  # Read-only access for the Incident/Investigation engine's own Collect
-  # closure (see cmd/k8g-operator/main.go) -- deliberately the exact same
-  # resource list charts/k8g/templates/rbac.yaml's own scan Role grants,
-  # since both ultimately feed the same internal/analyzers.Analyze/
-  # internal/graph.Build code path. Cluster-scoped (not a namespaced
-  # Role) because operator.namespace defaults to "" (every namespace).
+  # Read-only collection for Investigations: the same resources as the scan
+  # Role in rbac.yaml, cluster-wide because operator.namespace defaults to
+  # every namespace.
   - apiGroups: [""]
     resources: [pods, services, events, persistentvolumeclaims, resourcequotas]
     verbs: [get, list]
@@ -99,13 +89,8 @@ roleRef:
   name: {{ $opName }}
   apiGroup: rbac.authorization.k8s.io
 ---
-# Leader election Lease (and the Events controller-runtime's leader
-# election emits about it) only ever exist in whatever namespace this
-# Deployment itself runs in (controller-runtime defaults
-# LeaderElectionNamespace to the Pod's own namespace when unset -- see
-# cmd/k8g-operator) -- a namespaced Role, never the ClusterRole above,
-# which otherwise grants create/update/patch/delete on every Lease and
-# Event in the cluster for no reason this operator ever exercises.
+# Leader election Leases and their Events live in the release namespace, so
+# write access to them is a namespaced Role rather than cluster-wide.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -134,11 +119,8 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
 {{- if $hasClusters }}
 ---
-# clusters-config holds this operator's own --clusters-config file (see
-# internal/operator.LoadClustersConfig): every path inside points at a
-# Secret mounted below, never at secret material itself -- this
-# ConfigMap is safe to read for anyone who can already read ConfigMaps
-# in this namespace.
+# --clusters-config file. It holds only paths to the Secrets mounted below,
+# never secret material.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -156,6 +138,7 @@ data:
     {{- if .remediation }}
     {{- $rem := dict "policyPath" (printf "/etc/k8g-clusters/%s/remediation/%s" .name .remediation.policyFile) "keyPath" (printf "/etc/k8g-clusters/%s/remediation/%s" .name .remediation.keyFile) "executorKubeconfigPath" (printf "/etc/k8g-clusters/%s/remediation/%s" .name .remediation.executorKubeconfigFile) "verifierKubeconfigPath" (printf "/etc/k8g-clusters/%s/remediation/%s" .name .remediation.verifierKubeconfigFile) "context" .remediation.context }}
     {{- if .remediation.metricsEndpoint }}{{- $rem = merge $rem (dict "metricsEndpoint" .remediation.metricsEndpoint) }}{{- end }}
+    {{- if .remediation.remoteEndpoint }}{{- $rem = merge $rem (dict "remoteEndpoint" .remediation.remoteEndpoint) }}{{- end }}
     {{- $entry = merge $entry (dict "remediation" $rem) }}
     {{- end }}
     {{- $clusterEntries = append $clusterEntries $entry }}
@@ -178,10 +161,12 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: {{ $opName }}
+        {{- include "k8g.meshOptOutLabelsForced" . | nindent 8 }}
       annotations:
         {{- include "k8g.meshOptOutAnnotationsForced" . | nindent 8 }}
     spec:
       serviceAccountName: {{ $opName }}
+      {{- with (include "k8g.scheduling" .) }}{{ . | trim | nindent 6 }}{{ end }}
       automountServiceAccountToken: true
       securityContext:
         runAsNonRoot: true
@@ -190,8 +175,9 @@ spec:
         fsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
-      {{- if $hasClusters }}
       volumes:
+        {{- include "k8g.stateVolume" . | nindent 8 }}
+      {{- if $hasClusters }}
         - name: clusters-config
           configMap:
             name: {{ $opName }}-clusters-config
@@ -215,7 +201,6 @@ spec:
         {{- end }}
         {{- end }}
       {{- else if .Values.operator.remediation.enabled }}
-      volumes:
         - name: remediation-credentials
           secret:
             secretName: {{ .Values.operator.remediation.existingSecret }}
@@ -226,9 +211,21 @@ spec:
             claimName: {{ .Values.operator.remediation.statePVC.existingClaim }}
         {{- end }}
       {{- end }}
+      {{- with .Values.operator.auditSink }}
+      {{- if .url }}
+        - name: audit-sink
+          secret:
+            secretName: {{ required "operator.auditSink.existingSecret is required when operator.auditSink.url is set" .existingSecret }}
+            defaultMode: 0400
+            items:
+              - key: {{ .secretKey }}
+                path: secret
+      {{- end }}
+      {{- end }}
       containers:
         - name: operator
           image: {{ if .Values.image.digest }}{{ printf "%s@%s" .Values.image.repository .Values.image.digest | quote }}{{ else }}{{ printf "%s:%s" .Values.image.repository .Values.image.tag | quote }}{{ end }}
+          {{- include "k8g.stateEnv" . | nindent 10 }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           command: ["/k8g-operator"]
           args:
@@ -260,7 +257,23 @@ spec:
             {{- if .Values.operator.remediation.metricsEndpoint }}
             - --remediation-metrics-endpoint={{ .Values.operator.remediation.metricsEndpoint }}
             {{- end }}
+            {{- with .Values.operator.remediation.remoteEndpoint }}
+            - --remediation-remote-endpoint={{ . }}
             {{- end }}
+            {{- end }}
+            {{- end }}
+            {{- if .Values.operator.auditSink.url }}
+            - --remediation-audit-sink-url={{ .Values.operator.auditSink.url }}
+            - --remediation-audit-sink-secret-file=/etc/k8g-audit-sink/secret
+            {{- end }}
+            {{- with .Values.operator.probes.lokiEndpoint }}
+            - --loki-endpoint={{ . }}
+            {{- end }}
+            {{- with .Values.operator.probes.prometheusEndpoint }}
+            - --prometheus-endpoint={{ . }}
+            {{- end }}
+            {{- with .Values.operator.probes.tempoEndpoint }}
+            - --tempo-endpoint={{ . }}
             {{- end }}
             - --max-concurrent-reconciles={{ .Values.operator.maxConcurrentReconciles }}
           ports:
@@ -280,8 +293,9 @@ spec:
             httpGet:
               path: /healthz
               port: healthz
-          {{- if $hasClusters }}
           volumeMounts:
+            {{- include "k8g.stateMount" . | nindent 12 }}
+          {{- if $hasClusters }}
             - name: clusters-config
               mountPath: /etc/k8g-clusters/clusters.json
               subPath: clusters.json
@@ -303,7 +317,6 @@ spec:
             {{- end }}
             {{- end }}
           {{- else if .Values.operator.remediation.enabled }}
-          volumeMounts:
             - name: remediation-credentials
               mountPath: /etc/k8g-remediation
               readOnly: true
@@ -311,6 +324,11 @@ spec:
             - name: remediation-state
               mountPath: {{ required "operator.remediation.statePVC.mountPath is required when operator.remediation.statePVC.existingClaim is set -- it must equal the StateDirectory baked into policy.json at 'k8g lab-remediate init' time" .Values.operator.remediation.statePVC.mountPath }}
             {{- end }}
+          {{- end }}
+          {{- if .Values.operator.auditSink.url }}
+            - name: audit-sink
+              mountPath: /etc/k8g-audit-sink
+              readOnly: true
           {{- end }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}

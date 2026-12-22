@@ -1,6 +1,5 @@
-# Deployment and Service only. The ValidatingWebhookConfiguration's caBundle
-# is per-run generated cert material, so it is applied separately by
-# scripts/lab-guardian-webhook-setup.py, not hardcoded here.
+# The certificates and ValidatingWebhookConfiguration are generated per run
+# by scripts/lab-guardian-webhook-setup.py.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -15,9 +14,8 @@ metadata:
   namespace: k8g-action-lab
 data:
   # enforce (default) | shadow (log would-be-denials, always allow) |
-  # disabled (kill switch, always allow). Edit and the running webhook picks
-  # it up on its next request once kubelet syncs the mounted ConfigMap
-  # (no restart needed); a missing/invalid value also falls back to enforce.
+  # disabled (kill switch, always allow). Applied without a restart once the
+  # kubelet syncs the ConfigMap; a missing or invalid value means enforce.
   mode: enforce
 ---
 apiVersion: v1
@@ -26,13 +24,8 @@ metadata:
   name: k8g-guardian-webhook-policy
   namespace: k8g-action-lab
 data:
-  # Declarative policy (see internal/guardianwebhook/policy.go), re-read on
-  # every request -- edit and it takes effect with no restart, same as the
-  # mode ConfigMap above. This starts out IDENTICAL to the built-in
-  # DefaultPolicy() ("k8g guardian-webhook policy show-default"), so this
-  # lab fixture's enforced behavior is unchanged from before Policy existed;
-  # it exists as a mounted file precisely so an operator can replace it with
-  # a different rule set without rebuilding or redeploying the image.
+  # Same rules as `k8g guardian-webhook policy show-default`. Edits apply
+  # without a restart (re-read every 5s by default).
   policy.yaml: |
     version: "k8g-action-lab-default"
     rules:
@@ -67,8 +60,7 @@ spec:
       labels:
         app.kubernetes.io/name: k8g-guardian-webhook
       annotations:
-        # No mesh data plane needed for a plain HTTPS AdmissionReview
-        # handler; opt out so cluster-wide auto-injection can't interfere.
+        # The webhook needs no mesh sidecar; opt out of injection.
         sidecar.istio.io/inject: "false"
         linkerd.io/inject: disabled
         kuma.io/sidecar-injection: disabled

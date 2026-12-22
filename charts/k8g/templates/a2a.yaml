@@ -41,6 +41,7 @@ spec:
       {{- end }}
     spec:
       serviceAccountName: {{ include "k8g.name" . }}
+      {{- with (include "k8g.scheduling" .) }}{{ . | trim | nindent 6 }}{{ end }}
       automountServiceAccountToken: true
       securityContext:
         runAsNonRoot: true
@@ -52,6 +53,7 @@ spec:
       containers:
         - name: a2a
           image: {{ if .Values.image.digest }}{{ printf "%s@%s" .Values.image.repository .Values.image.digest | quote }}{{ else }}{{ printf "%s:%s" .Values.image.repository .Values.image.tag | quote }}{{ end }}
+          {{- include "k8g.stateEnv" . | nindent 10 }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
             - a2a-serve
@@ -63,6 +65,9 @@ spec:
             {{- end }}
             - --token-file=/var/run/k8g-a2a/token.json
             - --public-url={{ $publicURL }}
+            {{- range .Values.a2a.pushAllowHosts }}
+            - --push-allow-host={{ . }}
+            {{- end }}
             - --timeout={{ .Values.timeout }}
             - --page-size={{ .Values.pageSize }}
             - --max-objects={{ .Values.maxObjects }}
@@ -90,6 +95,7 @@ spec:
             periodSeconds: 20
             timeoutSeconds: 3
           volumeMounts:
+            {{- include "k8g.stateMount" . | nindent 12 }}
             - name: a2a-token
               mountPath: /var/run/k8g-a2a
               readOnly: true
@@ -99,6 +105,7 @@ spec:
               readOnly: true
             {{- end }}
       volumes:
+        {{- include "k8g.stateVolume" . | nindent 8 }}
         - name: a2a-token
           secret:
             secretName: {{ $secret | quote }}
