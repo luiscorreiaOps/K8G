@@ -1,45 +1,60 @@
 # Security policy
 
-This is pre-release software. Report vulnerabilities privately to the repository
-maintainer through GitHub's private vulnerability reporting if enabled; otherwise
-request a private contact without posting credentials or exploit data publicly.
-There is no established response SLA yet.
+## Reporting a vulnerability
 
-Diagnostic commands and the REST API collect scoped Kubernetes data without
-mutation routes. The separate `lab-remediate` flow supports a fixed allowlist of
-signed, policy-bound operations against explicitly configured targets, with
-separate identities and verification; the repository's E2E policy is confined
-to the disposable fixture. It does not prevent other programs using their own
-credentials from changing a cluster. The optional local model cannot authorize
-or execute actions. The opt-in Guardian admission webhook enforces configured
-rules only for requests routed through Kubernetes admission; it is not a general
-runtime firewall or protection against sufficiently privileged administrators.
-Its current validation is limited to the local kind lab.
+K8G is pre-release software. Report vulnerabilities privately through GitHub's
+private vulnerability reporting for this repository. If it is unavailable, ask
+the maintainer for a private contact; do not post credentials or exploit details
+publicly. There is no response SLA yet.
 
-Use a minimal read-only ServiceAccount, trusted kubeconfig and verified TLS.
-`--allow-exec-auth` permits the configured credential executable to run with your
-OS privileges; only enable it for configurations you trust. Local host compromise
-and compromised Kubernetes API servers are outside the enforcement boundary.
+## Security model
 
-Evidence includes resource names and status. Raw logs, Event messages, manifests
-and Secret data are omitted, but allowlisting is not universal secret detection.
-Bundles use restrictive creation permissions and integrity hashes. Encryption at
-rest is available as an opt-in Evidence Vault (AES-256-GCM; `k8g store`/`watch
---store-key-file`), not applied by default; signatures or tamper-proof audit
-storage for evidence bundles are still not provided. Protect parent directories,
-the vault key file, and delete exports when no longer needed. The lab executor
-fsyncs private intent, nonce and result records as a hash-chained sequence that
-`lab-remediate verify-audit` can independently re-derive to detect gaps,
-duplicates or retroactively edited records -- tamper-evident, not WORM or
-encrypted audit storage. Deleting or replacing trusted local state can
-invalidate replay protection; the OS owner must protect the policy, key and
-state directory. No automated retention is performed. Never share the approval
-key with models or mount it in the diagnostic API pod.
+- **Diagnostics are read-only.** Scans, investigations and the REST, MCP and A2A
+  interfaces use a GET-only transport and expose no mutation route. They do not
+  stop other programs using their own credentials from changing the cluster.
+- **Models are advisory.** The optional local model cannot authorize or execute
+  anything, and only loopback model endpoints are accepted.
+- **Remediation is explicit.** `lab-remediate`, its execution gateway and the
+  operator's `RemediationPlan` run a fixed allowlist of signed, policy-bound
+  operations with separate executor and verifier identities and
+  independent verification. It targets a loopback API server unless the exact
+  remote host is named with `--allow-remote-endpoint`; use it only against
+  clusters intended for that purpose.
+- **Outbound calls are constrained.** No client follows redirects; endpoints
+  that receive credentials (Slack, Teams, Jira, PagerDuty, OIDC, Git hosts, the
+  audit sink) must use https except on loopback; A2A push URLs must reach a
+  public address unless the host is allowlisted. Logs never include tokens,
+  secret-bearing URLs or request bodies.
+- **Admission enforcement is opt-in.** The Guardian webhook enforces configured
+  rules for requests routed through Kubernetes admission. It is not a runtime
+  firewall and does not protect against sufficiently privileged administrators.
 
-`make sbom` generates a CycloneDX 1.6 software bill of materials
-(`.cache/sbom/k8g.cdx.json`) from the actual `go.mod`/`go.sum` module graph via
-`cyclonedx-gomod`; it is not yet published with releases (there is no release
-process yet) and is not independently signed. `go run golang.org/x/vuln/cmd/govulncheck`
-is run on every `make check`/CI pass; see the CI workflow for the exact command.
+## Operating guidance
 
-See [threat model](docs/security/threat-model.md).
+- Use a minimal read-only ServiceAccount, a trusted kubeconfig and verified TLS.
+- `--allow-exec-auth` runs the kubeconfig's credential plugin (for example
+  `aws eks get-token`) with your OS privileges; enable it only for trusted
+  configurations.
+- Evidence contains resource names and status. Raw logs, Event messages,
+  manifests and Secret data are omitted, but this allowlisting is not universal
+  secret detection. Delete exports when no longer needed.
+- Encryption at rest for evidence is opt-in (Evidence Vault, AES-256-GCM via
+  `k8g store` and `watch --store-key-file`).
+- Remediation state (policy, signing key, nonces, hash-chained audit log) lives
+  on the local filesystem; protect that directory. Never give the approval key to
+  a model or mount it in the diagnostic API Pod. To keep the audit log beyond
+  the host's reach, set an audit sink (`--audit-sink-url`, chart
+  `operator.auditSink`) backed by immutable storage.
+- Local host compromise and a compromised Kubernetes API server are outside the
+  enforcement boundary.
+
+## Supply chain
+
+`make check` runs `staticcheck`; CI also runs `govulncheck` and `make security`
+(gosec with G304 excluded: K8G reads files the operator names on the command
+line). `make sbom` generates a CycloneDX 1.6 SBOM from the module graph. The
+release workflow signs checksums and the SBOM with keyless cosign and attaches
+build provenance; no release has been published yet.
+
+See the [threat model](docs/security/threat-model.md) for per-threat controls
+and limits.

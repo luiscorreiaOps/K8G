@@ -1,117 +1,129 @@
 # Architecture
 
-```text
-CLI -> client-go discovery + scoped paginated lists
-    -> minimized versioned evidence + collection coverage
-    -> owner/selector/node graph -> deterministic analyzers -> report
-    -> ownership incidents + evidence timelines
-    -> typed runbook -> 1..2 snapshot queries -> bounded hypothesis evaluator
-                      (optional single local A/B call chooses ordering)
-    -> explicit target refresh -> one GET with baseline UID and scope checks
+K8G is a single Go binary (`k8g`) plus an optional controller (`k8g-operator`).
+Every command builds on one read-only pipeline: collect, minimize, analyze,
+report.
 
-Export -> SHA-256 checked bundle -> offline replay -> same deterministic report
-Two bundles -> scope/time-checked comparison -> observed/unknown states
-Bounded polling -> reports + comparison -> optional private replay bundle directory
-Fresh evidence -> typed scale-up draft + preconditioned patch -> local validation
-                 (no approval, server dry-run or execution)
+```text
+kubeconfig / in-cluster SA
+  -> client-go discovery + paginated, budgeted GET-only lists
+  -> normalized, minimized evidence + per-resource coverage
+  -> topology graph (owners, selectors, nodes, volumes, ingress)
+  -> deterministic analyzers -> findings
+  -> incidents (grouped by ownership) + timelines
+  -> investigation: typed runbook -> bounded evidence queries -> ranked hypotheses
+       optional: Loki / Prometheus / Tempo / Jaeger / Elasticsearch probes,
+                 prior incidents, local model (advisory)
+  -> report (text / JSON), export bundle, metrics, alerts
+
+export -> SHA-256 checked bundle -> offline replay (same report) / compare
+plan   -> review-only draft -> signed approval -> guarded dry-run + apply -> verification
+       -> hash-chained audit record per step (optionally shipped to an external sink)
 ```
 
-Domain contracts live in `internal/domain`. Kubernetes API payloads are normalized
-in `internal/collect/kubernetes`; analyzers never inspect arbitrary manifests or
-execute strings. `internal/evidence` handles bounded strict JSON and exports.
-`internal/graph` labels declaration-based relationships. `internal/planner` and
-`internal/llm/local` implement the optional advisory investigation slice.
-`internal/runbook` embeds strict typed procedures (optionally with precondition-
-selected conditional variants of the same trigger, chosen from already-collected
-evidence, never a model); `internal/evaluator` considers only evidence inspected
-by those procedures. Hypotheses are supporting signals, not causal proof.
-`internal/incidents` groups declared ownership; `internal/history` compares
-explicit snapshots without treating absence as recovery.
+## Packages
 
-`planner.RunAdaptive` (`investigate --adaptive`) re-ranks hypotheses after every
-step and stops before spending the full step budget once the leading one is
-confident enough; it widens the candidate probe set from the two typed runbook
-steps (events, workload status) to three by adding a topology probe
-(`internal/graph.Neighbors`: owning controller, scheduling Node, selecting
-Service) and selects among them by real information gain over evidence already
-collected. It also attaches a hypothesis graph (`internal/evaluator.BuildGraph`)
-and the target's own blast radius (`internal/graph.CalculateBlastRadius`).
-`planner.RunAdaptiveWithProbes` additionally runs any number of real,
-network-backed concurrent probes (Loki/Prometheus/Tempo, see each client
-package's own `Probe` adapter) alongside the sequential loop, sharing its
-deadline; `internal/incidentstore` optionally supplies prior-incident knowledge
-for the same fingerprint and concurrent, ownership-unrelated incidents in the
-same cluster/namespace window. None of this reaches a model: the three real
-backend clients and the incident store are strictly operator-configured
-(CLI flags or `k8g serve` startup options), never a per-request, caller-supplied
-endpoint. REST's `POST /v1/investigate` accepts the same `adaptive` request flag
-plus these operator-configured options one-to-one (`k8g serve --loki-endpoint/
---prometheus-endpoint/--tempo-endpoint/--incidents-db`); MCP and A2A (which
-reuses MCP's own tool registry) accept only the `adaptive` flag itself -- no
-external probes, advisor or incident store, a deliberately narrower surface for
-automated/external callers.
+| Area | Packages | Responsibility |
+|---|---|---|
+| Contracts | `domain`, `config`, `schemas/` | Versioned bundle, report, plan and watch types (JSON Schema `v1alpha1`); the config file |
+| Collection | `collect/kubernetes`, `cloudcontext` | Discovery, pagination, budgets, GET-only transport, normalization of allowlisted fields |
+| Evidence | `evidence`, `store` | Strict bounded JSON, integrity hashes, exports, optional AES-256-GCM vault |
+| Analysis | `graph`, `analyzers`, `incidents`, `history`, `netreach`, `rbacauth` | Relationship graph, rule-based findings, incident grouping, snapshot comparison, NetworkPolicy reachability and effective RBAC from evidence |
+| Investigation | `runbook`, `planner`, `evaluator`, `llm/local`, `runbookdocs`, `incidentstore` | Typed runbooks, adaptive ranking, hypothesis graph, advisory model, runbook index, prior incidents |
+| Telemetry | `observability/{prometheus,loki,tempo,jaeger,elasticsearch,grafana}`, `telemetryprobes`, `metricsprobe`, `tracegraph`, `podlogs`, `connectivity` | Read-only query clients, target-to-query mapping, saturation probe, container logs, opt-in connectivity probes |
+| Monitoring | `monitor`, `anomaly` | Bounded polling, Watch-triggered sampling, EWMA/MAD/CUSUM and multivariate detectors |
+| Guardian | `guardian`, `guardianwebhook` | Audit/Falco/Tetragon observation, correlation, admission webhook |
+| Remediation | `actionplan`, `remediation`, `execgateway`, `gitops` | Plans, signed execution, audit chain, execution gateway, GitOps pull requests |
+| Interfaces | `cli`, `localapi`, `mcp`, `a2a`, `metrics`, `*webhook`, `notify`, `operator` | Commands, REST, MCP (stdio and HTTP), A2A JSON-RPC, Prometheus export, inbound webhooks, outbound notifications, CRD controllers |
+| Runtime | `logx`, `servetls`, `oidc`, `k8sauth`, `telemetry`, `welcome` | Operational logs, TLS and mTLS with hot reload, OIDC and ServiceAccount authentication, OpenTelemetry self-tracing, first-run message |
 
-`internal/monitor.Classifier` wraps the EWMA/MAD/CUSUM restart-count detector
-(`internal/anomaly`, explicitly non-ML) shared by `watch`'s own sequential
-sampling and a single `investigate --baseline-file` run: one Observe() per
-tracked series, against whichever baseline a prior `watch`/`investigate`
-invocation persisted. A confirmed anomaly becomes a real, "medium"-confidence
-Finding (`behavior.restart-count-anomalous`), never a model decision.
-`investigate --anomaly-ai-explain` (requires `--llm choice`) optionally sends
-that Finding's own already-computed numeric summary -- never raw metrics, a
-Bundle, or an Observation -- to the configured advisor for a short free-text
-note (`local.Advisor.Explain`, a new, separate capability from `Choose`'s
-strict A/B/C/D decision); the response is sanitized
-(`local.SanitizeExplanation`, reusing `internal/evidence.RedactLine`/`Safe`)
-and attached as `Finding.AIExplanation`, always rendered labeled as an
-unverified AI note and never read back into severity, confidence or any
-later prompt.
+## Design decisions
 
-`internal/monitor` runs sequential samples with a finite deadline and count budget.
-`watch --trigger-on-change` opens a Kubernetes Watch per tracked resource type
-(`internal/collect/kubernetes.WatchTrigger`) purely as a low-latency "something
-changed" signal -- every sample's actual evidence still comes from the same
-bounded List-based Collect; a watch failure (e.g. missing RBAC `watch` verb)
-degrades silently to plain interval polling.
-`internal/store` optionally writes validated bundles into a new private directory,
-with a byte budget and rooted filesystem operations, optionally AES-256-GCM
-encrypted at rest as an Evidence Vault (`internal/store/vault.go`: key
-generation, rotation and integrity verification, all local, no external KMS).
-It provides replay files, not an incident database, retention engine, audit
-log or background agent.
-Embedded report definitions in comparison/watch schemas are synchronized by
-`scripts/sync-derived-schemas.py`; `make check` rejects drift.
+**Read-only by construction.** Diagnostic clients wrap the transport so any
+method other than GET fails, in addition to scoped RBAC. Mutation code lives
+only in `remediation`, behind its own credentials and guard.
 
-A scan has one namespace by default, a shared object/byte budget and deadline.
-RBAC failures are explicit coverage gaps. Kubernetes GET requests are enforced by
-a transport guard in addition to the absence of mutation code. API requests use
-client-go authentication and TLS validation. Exec auth requires explicit trust.
+**Coverage is explicit.** Every listed resource records `complete`, `partial`
+(with a reason such as `access-denied` or `object-budget-exhausted`) or
+`unavailable` (for example `not-discovered` when a CRD is absent).
+Rules that depend on absence ("no Service selects this Pod") require complete
+inputs, so a missing permission never looks like a healthy cluster.
 
-The Helm packaging reuses the CLI under a namespace-only ServiceAccount. The
-collector and optional advisor are not separate microservices. The optional API
-Deployment has only the same namespace read permissions and no mutation routes.
-The separate disposable-lab executor uses dedicated executor/verifier ServiceAccounts
-from explicit private kubeconfig files, never the diagnostic chart credentials.
+**Minimized evidence.** Only allowlisted status fields and references are
+stored: no manifests, environment, commands, log text, Event messages or Secret
+data. Bundles are hashed and can be replayed offline to the same report.
 
-`internal/actionplan` creates a five-minute review draft from fresh complete
-evidence. Its canonical digest binds target UID/resourceVersion, source evidence,
-policy version, bounded replica change, patch preconditions and remaining checks.
-The strict validator rejects altered/expired/unsupported plans, including attempts
-to claim authorization. A digest is integrity metadata, not a trusted approval.
-The `plan` commands reuse read-only collection and cannot issue mutations.
+**Deterministic first.** Findings come from rules over evidence. Hypotheses are
+ranked signals with their supporting evidence, never presented as causal proof.
+The optional model only chooses between fixed options (A/B), or writes a
+sanitized note labeled as unverified; it cannot change severity or authorize
+anything.
 
-`internal/remediation` is an explicit, narrow execution boundary. An Ed25519
-approval binds the exact plan, policy revision, validity window and nonce. Persistent
-nonce reservation and a target lock precede live checks; the transport allows only
-identity review, fixed verifier reads, one exact dry-run patch and one exact apply.
-The verifier confirms the resulting spec and sustained replica availability.
-Revocation rotates policy revision and disables it. There is no automatic rollback,
-arbitrary workload execution or cluster-wide admission interception.
+**Platform-agnostic telemetry.** Probes adapt to what the backend exposes rather
+than assuming one convention:
 
-`internal/localapi` exposes authenticated diagnostic/report/plan routes on literal
-loopback, with startup-fixed scope, deadlines, body/response limits and concurrency/
-rate limits. It never imports or exposes approval keys or executor credentials.
-The OpenAPI description is `docs/openapi.json`; Helm API mode is reached by an
-authorized port-forward and has authenticated exec readiness/liveness checks.
+- Loki: discovers which stream labels are indexed (`namespace`/`pod`,
+  `k8s_namespace_name`/`k8s_pod_name`, and other common pairs) and uses range
+  queries, which Loki 3.x requires.
+- Prometheus: matches cAdvisor, kube-state-metrics and OpenTelemetry metric
+  conventions in one query; Mimir and Thanos work through their
+  Prometheus-compatible prefix.
+- Tempo/Jaeger: query OpenTelemetry resource attributes (`k8s.deployment.name`,
+  `k8s.pod.name`) or `service.name`.
+- Workload names map to Pod-name patterns per controller (Deployment,
+  StatefulSet, CronJob, and so on).
 
-See [ADR 0001](adr/0001-read-only-core.md) for initial decisions.
+A probe failure becomes a report limitation, never a failed run.
+
+**Bounded by default.** Collection has object and page budgets; servers have
+rate limits, concurrency slots, request size caps and timeouts; in-memory
+tables (MCP sessions, per-source rate windows, deduplication keys) have fixed
+ceilings; `watch --store-keep` caps saved evidence. Outbound clients never
+follow redirects, and URLs that carry credentials must use https.
+
+**Operational logs.** Every long-running mode logs through one logger
+(`logx`): a `===` banner with the effective configuration, one line per event
+with level and component, a `---` marker when shutdown starts and a closing
+line with the uptime. Whenever a limit refuses work, a timeout cuts it short or
+a request is rejected, a warning names the limit and how to raise it; repeated
+warnings collapse to one per minute with a count. Secrets, URLs with tokens and
+request bodies are never logged. `--log-format json` serves log pipelines, and
+the operator routes controller-runtime and client-go through the same logger.
+
+**Kubernetes-version tolerance.** Analyzers rely on stable fields and handle
+differences between versions and distributions, for example crash loops
+reported as `terminated` without a `CrashLoopBackOff` waiting reason, Events
+that regard cluster-scoped custom resources (Karpenter NodeClaims),
+`WaitForFirstConsumer` storage classes, ALB Ingress action backends and
+short-lived mesh certificates.
+
+**Investigation budget.** Runbooks declare their steps; `--max-steps` and a
+shared deadline bound them. `--adaptive` re-ranks hypotheses after each step,
+stops early once the leader is confident, and can add a topology probe and
+concurrent telemetry probes. REST and the operator accept operator-configured
+probe endpoints; MCP and A2A accept only the `adaptive` flag, a narrower surface
+for external agents.
+
+**Remediation boundary.** A plan binds target UID, resourceVersion, evidence,
+policy version and the exact patch. An Ed25519 approval binds the plan, policy
+revision, validity window and a single-use nonce. The executor transport allows
+exactly one dry-run and one apply; an independent verifier confirms the result.
+Execution targets a loopback API server unless the operator names the exact
+remote host. Each step appends a record to a hash chain that
+`lab-remediate verify-audit` checks; an optional audit sink receives every
+record, HMAC-signed, before the step it records proceeds, so a copy survives
+tampering on the host. See the [threat model](security/threat-model.md).
+
+**Admission webhook.** The guardian webhook fails open by default
+(`failurePolicy: Ignore`), caches its policy for a few seconds and reports
+ready only once the policy has loaded. Its serving certificate comes from Helm
+or from cert-manager, and it reloads a renewed pair without a restart.
+
+**Operator.** `k8g-operator` (controller-runtime) reconciles `Incident`,
+`Investigation`, `GuardianPolicy` and `RemediationPlan` resources with optional
+leader election. It reuses the same collector, planner and telemetry probes as
+the CLI, and summarizes each probe's outcome in the `Investigation` status.
+
+Schemas embedded in comparison and watch outputs are kept in sync by
+`scripts/sync-derived-schemas.py`; `make check` fails on drift. See
+[ADR 0001](adr/0001-read-only-core.md) for the initial decisions.

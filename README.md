@@ -1,182 +1,242 @@
 # K8G
 
-[![License](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
 [![CI](https://github.com/luiscorreiaOps/K8G/actions/workflows/ci.yaml/badge.svg)](https://github.com/luiscorreiaOps/K8G/actions/workflows/ci.yaml)
 [![Go](https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white)](go.mod)
+[![License](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
 
-**Intelligent Kubernetes Operations & Runtime Protection**
+**K8G finds out why a Kubernetes workload is broken and shows the evidence.**
 
-K8G is a Kubernetes-native, LLM-agnostic intelligence engine designed for cloud engineers, SREs, and platform engineering teams. It collects evidence, diagnoses workload failures, correlates incidents, and detects risky changes without requiring an LLM.
+When a deployment stops working, engineers usually piece the story together
+from `kubectl describe`, events, logs, metrics and traces. K8G does that
+automatically and read-only. It collects a minimized snapshot of the cluster,
+runs deterministic checks, groups related problems into incidents and walks
+through a runbook to rank the likely causes. Every conclusion points to the
+evidence behind it. A language model is optional and never makes decisions.
 
-Optional AI models assist investigations, while deterministic rules and explicit policies keep operational decisions verifiable and controlled.
+It is built for SREs, platform engineers and on-call developers. It runs as a
+CLI on a laptop, as a Job or service inside the cluster, or as a tool for AI
+agents through MCP and A2A.
 
-> Detect. Understand. Protect. Resolve.
+```text
+$ k8g scan -n demo          # explanations shortened
+K8G | scope=demo | coverage=complete | model=off | remediation=not_executed
+SEVERITY  RESOURCE                         ANALYZER               OBSERVATION
+warning   Service/demo/broken              service.no-endpoints   Service has no ready endpoints in the collected EndpointSlices.
+warning   PersistentVolumeClaim/demo/data  storage.pvc-pending    PVC is Pending; binding/provisioning cause is unresolved.
+warning   Pod/demo/pending                 pod.pending            Pod scheduling failed (Unschedulable); inspect scheduler and volume evidence.
+warning   Deployment/demo/checkout         workload.unavailable   Deployment has 0/2 available replicas; this may be a rollout in progress.
+warning   Pod/demo/pull                    pod.image-pull         Container app cannot pull its image; registry cause is unresolved.
+warning   Pod/demo/crash                   pod.oom-killed         Container app has an OOMKilled termination; memory limit: 64Mi.
+warning   Pod/demo/crash                   pod.crash-loop         Container app is in CrashLoopBackOff (3 restarts). Cause is unresolved.
+```
 
-**Contents:** [Why K8G?](#why-k8g) · [Quickstart](#quickstart) · [Capabilities](#capabilities) · [Architecture](#architecture) · [Deployment](#deployment) · [Project Status](#project-status) · [Documentation](#documentation) · [Development](#development)
+## Why K8G
 
----
-
-## Why K8G?
-
-- **No LLM required:** deterministic diagnostics work without model inference or external AI services.
-- **Flexible AI integration:** compatible text-only models can assist investigations through constrained A/B decisions; the current advisor connects only to a loopback model endpoint.
-- **Evidence-driven:** findings include resource relationships, supporting evidence and collection gaps.
-- **Runtime protection:** detect risky changes and explore policy-controlled remediation without granting execution authority to models.
-- **Kubernetes-native:** standalone Go CLI, Helm deployment and namespace-scoped access.
-- **Interoperable:** REST, MCP, A2A, Prometheus, OpenTelemetry and webhook integrations.
+- **Evidence over guesses.** Each finding lists the objects and events that
+  support it, and the report states which resources could not be read. A
+  missing permission never looks like a healthy cluster.
+- **Safe to point at real clusters.** Diagnostics use a GET-only transport and
+  namespace-scoped permissions by default, and sensitive data (Secrets, log
+  text, environment variables) is never stored.
+- **Works without AI.** All detection and ranking is deterministic. A local
+  model can optionally choose between investigation paths or write a note
+  labeled as unverified.
+- **Fits existing tooling.** It reads Prometheus, Mimir, Loki, Tempo, Jaeger,
+  Falco, Tetragon, Kyverno, Gatekeeper, cert-manager, Trivy and Flux data
+  when available, degrades gracefully when it is not, and notifies Slack,
+  Microsoft Teams, PagerDuty, Jira or any signed webhook.
+- **Controlled actions.** Fixes are proposed as reviewable plans. Execution
+  requires a cryptographically signed approval, separate credentials and
+  independent verification, and every step lands in a hash-chained audit log
+  that can be copied off the host as it is written.
 
 ## Quickstart
 
-Requires Go 1.26.11 or later and access to a Kubernetes cluster.
-
-Build from the repository and add the binary to your PATH:
+**1. Build** (Go 1.26+):
 
 ```bash
-go build -o bin/k8g ./cmd/k8g
-export PATH="$PWD/bin:$PATH"
-
-k8g version
-k8g scan --context lab -n demo --llm off
+git clone https://github.com/luiscorreiaOps/K8G && cd K8G
+make build && export PATH="$PWD/bin:$PATH"
 ```
 
-Replace `lab` and `demo` with your cluster context and namespace.
+On the first run K8G prints a short welcome message with this repository's
+address; `k8g doctor` checks the installation and lists what to fix.
 
-Use a trusted kubeconfig. Exec authentication requires explicit opt-in with `--allow-exec-auth`. In-cluster authentication requires `--in-cluster`.
-
-### Investigate a problem
+**2. Try it without a cluster** by replaying the bundled evidence snapshot:
 
 ```bash
-k8g diagnose deployment/checkout -n demo
-k8g investigate deployment/checkout -n demo --max-steps 2
-k8g incidents -n demo
-k8g topology -n demo -o json
+k8g replay --file testdata/replay.json
 ```
 
-### Optional LLM integration
-
-With a compatible model server running on the same host or in the same Pod and reachable through a loopback HTTP endpoint:
+**3. Scan a namespace** in your current kubeconfig context:
 
 ```bash
-k8g investigate deployment/checkout -n demo \
-  --llm choice \
-  --model-endpoint http://127.0.0.1:8088 \
-  --model local
+k8g scan -n <namespace>
 ```
 
-The current experimental advisor accepts text-only A/B responses and falls back to deterministic investigation if the model is unavailable or returns an invalid answer.
+Managed clusters that authenticate through a credential plugin (EKS
+`aws eks get-token`, GKE `gke-gcloud-auth-plugin`) need `--allow-exec-auth`.
 
-### Optional AI explanation of statistical anomalies
-
-`k8g watch`'s EWMA/MAD/CUSUM restart-count anomaly detector (see [Monitoring](#capabilities)) is also available from a single `investigate` run via `--baseline-file`, and can optionally ask the same local model for a short, sanitized free-text note on an already-detected anomaly:
-
-```bash
-k8g investigate deployment/checkout -n demo \
-  --baseline-file anomaly-baseline.json \
-  --llm choice --model-endpoint http://127.0.0.1:8088 --model local \
-  --anomaly-ai-explain
-```
-
-The statistical detector stays the only thing that decides whether something is anomalous; the model never sees raw metrics or decides severity, correlation or cause, and its output is sanitized (control/escape characters stripped, recognizable secret shapes redacted) and always rendered labeled as an unverified AI note, never merged into a Finding's deterministic explanation. `--baseline-file` is reused as-is across repeated `investigate` and `watch` invocations against the same cluster — a single `investigate` run is exactly one more sample toward the same learned baseline.
-
-### Adaptive investigation
-
-`--adaptive` ranks hypotheses by confidence after each step, stops early once the leading one is confident enough, and explores a wider probe set (including topology) — all from evidence already collected, no extra cluster calls:
-
-```bash
-k8g investigate deployment/checkout -n demo --adaptive --max-steps 2
-```
-
-It can also run real concurrent probes against Loki, Prometheus and Tempo, and reuse prior-incident knowledge from a local SQLite store:
+**4. Investigate a failing workload:**
 
 ```bash
 k8g investigate deployment/checkout -n demo --adaptive \
-  --loki-endpoint http://loki.logging.svc:3100 \
-  --prometheus-endpoint http://prometheus.monitoring.svc:9090 \
-  --tempo-endpoint http://tempo.tracing.svc:3200 \
-  --db incidents.db
+  --loki-endpoint http://loki.observability.svc:3100 \
+  --prometheus-endpoint http://prometheus.monitoring.svc:9090
 ```
 
-See [Architecture](docs/architecture.md) for how hypothesis ranking, topology probing and the runbook variant selection actually work.
+The output shows the runbook steps taken, ranked hypotheses with their
+evidence, related logs, metrics and traces, and the blast radius.
 
-### Index local runbooks
+## What it detects
 
-```bash
-k8g docs index --path ./runbooks --db incidents.db
-k8g docs search --path ./runbooks --db incidents.db --query "pod restart"
-k8g investigate deployment/checkout -n demo --llm choice \
-  --db incidents.db --runbooks-path ./runbooks
-```
+| Area | Examples |
+|---|---|
+| Pods and workloads | Crash loops, OOM kills, image pull and container config errors, failing probes, unavailable workloads, replicas that are never created, outdated StatefulSet revisions |
+| Scheduling | Unschedulable Pods, confirmed by an optional per-Node predicate simulation (affinity, taints, topology spread) |
+| Networking and DNS | Services without endpoints, Ingress backends pointing at missing Services, Gateway API routes not accepted, NetworkPolicies blocking DNS, NetworkPolicies the network plugin does not enforce, CoreDNS forward loops |
+| Storage | Pending PVCs (aware of `WaitForFirstConsumer`), missing StorageClasses, provisioning, attach and mount failures, PVC capacity saturation |
+| Nodes and capacity | Pods on Nodes being drained or removed (Karpenter, Cluster Autoscaler, Spot interruptions), Node pressure and readiness, ResourceQuota limits, HPAs at their ceiling or unable to scale, PDBs blocking disruptions, VPA status, CPU/memory saturation and rightsizing from live metrics |
+| Batch | Failed Jobs, stale CronJobs |
+| Security and policy | Kyverno PolicyReports and ClusterPolicyReports, Gatekeeper violations, Trivy vulnerabilities, risky Pod templates, dangling RBAC references, effective permissions (`rbac can-i`) |
+| Certificates and mesh | cert-manager expiry, Kuma mTLS certificate rotation |
+| GitOps | Flux Kustomization and HelmRelease reconciliation status |
+| Runtime activity | RBAC changes, `exec`/`attach`/`port-forward`, Secret reads and token issuance from audit logs (including EKS, GKE and AKS exports), correlated with Falco and Tetragon alerts |
+| Trends | Restart-rate and multivariate anomalies over repeated samples (`watch`) |
 
-The index stores Markdown in the explicitly selected local SQLite database. Files are treated as untrusted reference data and are never executed. Indexing is bounded to 500 files, 256 KiB per file and 10 MiB total; symlinked Markdown files are rejected.
-
-### Monitor and replay
-
-```bash
-k8g watch -n demo --samples 3 --interval 5s --timeout 30s
-k8g scan -n demo --export evidence.json -o json
-k8g replay --file evidence.json -o json
-```
-
-## Capabilities
-
-| Area | Current functionality |
-| --- | --- |
-| Diagnostics | CrashLoopBackOff, OOMKilled, image pull, scheduling (optionally backed by a real per-Node predicate simulation), workload availability, PVC and endpoint failures, Node pressure, ResourceQuota, Ingress, cert-manager Certificate expiry, CronJob staleness, lingering Job/Pod failures; optional PolicyReport (Kyverno-compatible), Gatekeeper, Gateway API, Kuma mTLS, Trivy vulnerability and VPA findings, plus FluxCD Kustomization/HelmRelease reconciliation status; read-only RBAC effective-permission checks (`rbac can-i`) |
-| Investigation | Typed runbooks with conditional variants; deterministic or adaptive mode (confidence-ranked hypotheses, early stop, topology probing, hypothesis graph, blast radius); real concurrent log/metric/trace probes; prior-incident reuse and cross-service correlation; indexed local runbooks are also retrievable by the Kubernetes resource they reference, not just by keyword, and can be kept current automatically via a signed webhook-triggered reindex |
-| Incident intelligence | Grouping, timelines, snapshot comparison and offline replay; optional AES-256-GCM encrypted-at-rest storage for replay bundles (Evidence Vault: key rotation and integrity verification included) |
-| Monitoring | Bounded polling (optionally Watch-triggered for faster reaction), EWMA/MAD, CUSUM and a multivariate (restart rate, OOM kills, not-ready and waiting containers) anomaly detector, also available from a single `investigate --baseline-file` run; optional sanitized AI explanation of a detected anomaly (`--anomaly-ai-explain`) |
-| Runtime Guardian | Declarative, versioned admission policy (enforce/shadow/disabled); observation-only detection from Kubernetes audit, Falco and Tetragon logs, continuously tailed (checkpointed, resumable, deduplicated) with optional cross-source correlation by resource identity; the chart's default policy protects the disposable lab, while custom policies can express other scopes; admission enforcement is opt-in and has only been validated in the local kind lab |
-| Remediation | Review-only scale plans, signed execution against a disposable lab fixture, a separate break-glass approval path for audited emergency overrides, and bounded low-risk auto-remediation (cooldown/budget-limited, gated on dependent-service and SLO health) for targets that explicitly opt in; every attempt is recorded in a hash-chained, independently re-verifiable audit log, with a durable per-identity kill switch; an authenticated HTTP execution gateway lets external agents request the same signed or auto-approved execution without local shell or kubeconfig access; GitOps pull-request drafts (Gitea, GitHub or GitLab) for GitOps-managed targets Argo CD/Flux reconcile |
-| Integrations | Authenticated REST, MCP stdio and A2A JSON-RPC — all three support adaptive investigation; REST alone exposes the operator-configured external probes and incident store, and optionally a real Kubernetes identity via TokenReview/SubjectAccessReview instead of a shared token |
-| Observability | Read-only query clients for Prometheus, Loki, Grafana and Tempo; a live Prometheus-based CPU/memory/PVC saturation probe; signed webhook receivers for Alertmanager, Sentry and a generic external caller, each persisting a re-collected Incident; Prometheus metrics export, OpenTelemetry traces and metrics, outbound webhooks (with a durable, retryable notification outbox), Slack and Teams |
-| Deployment | Standalone CLI; Helm Job, CronJob, API, metrics and A2A modes; webhook receivers run as CLI server commands; a `doctor` command health-checks the installation and every configured optional dependency |
-| Cloud context | Provider detection from Kubernetes metadata |
-
-## Architecture
+## How it works
 
 ```mermaid
-flowchart TD
-    A[Kubernetes evidence] --> B[Deterministic engine]
-    B --> C[Investigation and incidents]
-    D[Optional local LLM] -. Advisory .-> C
-    C --> E[Reports and alerts]
-    C --> F[Policy and approval]
-    F --> G[Restricted lab executor]
-    G --> H[Independent verification]
+flowchart LR
+    A[Kubernetes API<br/>read-only] --> B[Minimized evidence<br/>+ coverage]
+    B --> C[Deterministic analyzers]
+    C --> D[Incidents]
+    D --> E[Runbook investigation]
+    T[Logs / metrics / traces] -.-> E
+    M[Optional local model] -. advisory .-> E
+    E --> R[Report / API / alerts]
+    E --> P[Reviewable plan]
+    P --> S[Signed approval] --> X[Guarded execution<br/>+ verification]
 ```
 
-The investigation engine is evolving. Model output is advisory and cannot authorize mutations.
+1. **Collect.** Paginated, budgeted list calls; only allowlisted status fields
+   are kept, and each resource records whether its collection was complete.
+2. **Analyze.** Rules turn evidence into findings, and a graph of owners,
+   selectors, nodes and volumes links related objects into incidents.
+3. **Investigate.** A typed runbook queries more evidence step by step and
+   ranks hypotheses by confidence. Telemetry probes adapt to the label and
+   metric conventions the backend uses.
+4. **Act (optional).** A plan binds the exact change to the observed state. It
+   runs only with a signed, single-use approval, and an independent identity
+   verifies the result.
 
-## Deployment
+Details: [architecture](docs/architecture.md) and
+[threat model](docs/security/threat-model.md).
 
-K8G can run directly from your workstation or inside Kubernetes using its [Helm chart](charts/k8g/README.md).
+## Ways to run it
 
-The project is currently built and tested from source. Published release binaries and container images are not yet available.
+| Mode | Use it for |
+|---|---|
+| CLI | Ad-hoc scans and investigations from a workstation |
+| Helm `scan` Job or CronJob | Periodic in-cluster reports ([chart](charts/k8g/README.md)) |
+| REST API (`api`) | Dashboards and internal tools ([OpenAPI](docs/openapi.json)) |
+| MCP server (`k8g mcp`) | AI assistants through the [Model Context Protocol](https://modelcontextprotocol.io), over stdio or authenticated HTTP |
+| A2A server (`a2a`) | Other agents through the [Agent2Agent protocol](https://a2a-protocol.org) (JSON-RPC) |
+| Prometheus exporter (`metrics`) | Finding and coverage metrics for alerting |
+| Webhook receivers | Starting investigations from Alertmanager, Sentry or a signed generic caller |
+| Operator | `Incident` and `Investigation` custom resources that also query logs, metrics and traces, with leader election |
+| Guardian webhook | Admission rules such as "never delete this namespace", with certificates from Helm or cert-manager |
 
-## Project Status
+Every API mode requires a token (static, Kubernetes ServiceAccount or OIDC) and
+none of them changes the cluster. The admission webhook is called by the API
+server over TLS. Changes go only through the remediation engine
+(`lab-remediate`, its execution gateway or the operator's `RemediationPlan`),
+always behind a signed approval.
 
-K8G is under active development. Diagnostic commands and agent-facing interfaces (REST, MCP, A2A) operate read-only. Remediation and admission enforcement are currently limited to controlled test environments — a disposable lab cluster, never a production target — pending broader field validation.
+### Operational logs
 
-## Documentation
+Every long-running mode logs to stderr: a banner with its effective
+configuration (never secrets), one line per event, and a closing line with its
+uptime. Limits that refuse work, timeouts, rejected credentials and 5xx answers
+are reported as warnings, at most once a minute per condition with a count of
+the rest.
 
-- [Architecture](docs/architecture.md)
-- [Helm deployment](charts/k8g/README.md)
-- [REST API contract](docs/openapi.json)
+```text
+=== K8G alertmanager-webhook-serve =====================================
+  version       0.1.0 (commit 99e578a)
+  pid           1
+  listen        0.0.0.0:8096
+  namespace     shop
+  timeout       30s
+  auth          token-file
+  incidents db  /var/lib/k8g/incidents.db
+========================================================================
+2026-12-21T10:00:01.112Z  INFO   [alertmanager-webhook] :: Authenticated Alertmanager webhook receiver listening on 0.0.0.0:8096
+2026-12-21T10:04:12.540Z  INFO   [alertmanager-webhook] :: 2 alert(s) accepted and persisted
+2026-12-21T10:09:30.003Z  WARN   [alertmanager-webhook] !! investigation hit the 30s timeout (raise --timeout)
+--- 2026-12-21T11:00:00Z  shutdown requested; finishing in-flight work ---
+=== alertmanager-webhook-serve stopped cleanly after 1h0m0s ============
+```
 
-## Development
+`--log-level debug` (or `--debug`) adds every HTTP request, each collected
+resource list with its object count and the outbound calls. `--log-format json`
+writes one JSON object per line for Loki, Elasticsearch or CloudWatch. The
+chart sets both through `log.level` and `log.format`.
+
+## Commands
+
+| Command | Purpose |
+|---|---|
+| `scan`, `diagnose` | Report findings for a namespace or one resource |
+| `investigate`, `investigations` | Run a runbook investigation; list past ones |
+| `incidents`, `topology` | Grouped incidents; the resource graph |
+| `watch` | Repeated sampling with change triggers and anomaly detection |
+| `scan --export`, `replay`, `compare` | Save, replay offline and diff evidence snapshots |
+| `query`, `logs` | Read-only Prometheus, Loki, Tempo and Grafana queries; container logs |
+| `rbac can-i` | Effective permissions from collected RBAC |
+| `reach` | Whether NetworkPolicies (and, opt-in, Cilium policies) allow traffic between two workloads or to a Service port |
+| `guardian` | Analyze audit, Falco and Tetragon logs |
+| `plan`, `lab-remediate` | Draft a change; approve, dry-run, execute, verify, revoke |
+| `store` | Create, rotate and verify Evidence Vault keys; prune old bundles |
+| `doctor`, `cloud-context` | Check K8G's own state (versions, coverage, NetworkPolicy enforcement, notification queue, integrations); detect the cloud provider |
+
+Run `k8g <command> --help` for flags.
+
+## Compatibility
+
+CI runs the end-to-end suite on kind with Kubernetes 1.35, 1.36 and 1.37.
+K8G has also been validated on Amazon EKS 1.37 with Karpenter, EKS Auto Mode
+storage, the AWS Load Balancer Controller, Kuma, Kyverno, Falco, Tetragon,
+CloudWatch audit logs, Mimir, Loki and Tempo. Telemetry probes accept both
+Kubernetes and [OpenTelemetry](https://opentelemetry.io/docs/specs/semconv/resource/k8s/)
+label conventions.
+
+## Data handling
+
+K8G stores resource names, status fields and references. It never stores Secret
+values, log text, Event messages, environment variables or full manifests.
+Nothing is sent to an external service unless you configure an endpoint for
+telemetry queries, notifications, a remediation audit sink or a model, and the
+model endpoint must be on loopback. See [SECURITY.md](SECURITY.md).
+
+## Project status
+
+K8G is pre-release and under active development. There are no published
+binaries or images yet, so build from source. Schemas are `v1alpha1` and may
+change. Planned work is in the [roadmap](ROADMAP.md) and changes are in the
+[changelog](CHANGELOG.md).
+
+## Contributing
 
 ```bash
-make check race
-make helm-check
+make check race    # format, vet, lint, unit and race tests
+make security      # static security analysis (gosec)
+make helm-check    # chart lint and rendering checks
+make lab-up lab-apply e2e   # end-to-end tests on a local kind cluster
 ```
 
-For local cluster setup, run `make lab-up lab-apply`.
-Run `make e2e` for integration tests against the dedicated `kind-k8g-lab`; its kubeconfig is stored in `.cache/lab/kubeconfig`.
+See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-[Apache 2.0](LICENSE) · maintained by [K8G](https://github.com/luiscorreiaOps/K8G).
-
----
-
-**K8G — Think with evidence. Act with limits.**
+[Apache 2.0](LICENSE)

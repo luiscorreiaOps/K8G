@@ -23,4 +23,4 @@ Offline evidence uses SHA-256 integrity checks, bounded input, strict JSON and
 0600 exclusive-create exports. Integrity is not authenticity. Later phases remain
 tracked separately; no placeholder commands advertise unsupported features.
 
-Apache-2.0 remains proposed, pending the maintainer's license selection.
+Licensed under Apache-2.0.
