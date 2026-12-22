@@ -1,28 +1,14 @@
-// Package genericwebhook is a reusable, source-agnostic authenticated
-// receiver for external signals that do not have a dedicated adapter of
-// their own (see internal/alertwebhook for Alertmanager's own
-// webhook_config payload shape, which this package does NOT replace).
-// Unlike alertwebhook's static bearer token, every request here must
-// carry a valid HMAC-SHA256 signature over its own body plus an
-// X-K8G-Timestamp header -- the same signing primitive
-// internal/notify.Webhook already uses for OUTBOUND deliveries, applied
-// here to verify an INBOUND one instead. A valid signature alone is not
-// enough: the timestamp must be fresh (rejecting both a stale request and
-// one whose exact (timestamp, signature) pair was already accepted once,
-// which is what makes a captured-and-resent request fail even within the
-// freshness window, i.e. genuine replay protection, not just an
-// expiry check) and the caller's address is rate-limited independent of
-// signature validity, so a flood of requests -- valid or not -- cannot
-// turn this receiver into an unbounded collection trigger.
+// Package genericwebhook is a source-agnostic authenticated receiver for
+// signals without a dedicated adapter. Each request carries an
+// HMAC-SHA256 signature over "<X-K8G-Timestamp>.<body>" (the scheme
+// internal/notify.Webhook uses for outbound deliveries). The timestamp must
+// be fresh and each signature is accepted only once, which gives replay
+// protection within the freshness window. Callers are rate-limited by
+// remote address before signature checks, so a flood cannot become an
+// unbounded collection trigger.
 //
-// This package deliberately carries no opinion on what a valid signed
-// event should DO: Options.Handle is the caller's own callback, so this
-// receiver can front a cluster re-scan (see internal/cli's
-// "generic-webhook-serve", which wires Handle to the exact same
-// collect-analyze-persist pipeline alertwebhook already runs), a
-// different sink (internal/incidentstore's outbox, a log), or anything
-// else a future adapter needs -- the authentication, replay-protection
-// and rate-limiting guarantees below apply identically regardless.
+// Options.Handle decides what an accepted event does; "generic-webhook-serve"
+// wires it to the collect-analyze-persist pipeline.
 package genericwebhook
 
 import (
@@ -40,56 +26,48 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/luiscorreiaOps/K8G/internal/logx"
 )
 
-// maxBodyBytes bounds how much of a request body this handler will ever
-// read, independent of what the caller claims to send -- the same
-// defense-in-depth already applied to every other external read in this
-// project.
+// maxBodyBytes caps the request body regardless of Content-Length.
 const maxBodyBytes = 1 << 20
 
-// maxEventLen bounds the "event" label's length: it is a short
-// identifier passed on to Options.Handle (and plausibly logged by it),
-// never a place for arbitrary free text.
+// maxEventLen bounds the "event" label, a short identifier that Handle
+// may log.
 const maxEventLen = 128
 
-// maxClockSkew is how far into the future a request's own timestamp may
-// claim to be before it is rejected outright (a clock far ahead of this
-// receiver's own is not "fresh," it is either a misconfigured clock or
-// an attempt to pre-sign requests for later replay past this window).
+// maxClockSkew is how far in the future a timestamp may be; more suggests a
+// bad clock or requests pre-signed for later replay.
 const maxClockSkew = 1 * time.Minute
 
 // maxAge is how far into the past a request's timestamp may be before it
 // is rejected as stale.
 const maxAge = 5 * time.Minute
 
-// replaySweepBound caps how many (signature, seenAt) pairs this handler
-// tracks for replay detection at once -- entries older than maxAge are
-// swept opportunistically on every request, so this is only ever reached
-// under a sustained flood of distinct, individually-valid-looking
-// signatures within the same window, at which point new ones are
-// rejected rather than growing this map without bound.
+// replaySweepBound caps the replay table. Entries older than maxAge are
+// swept on each request; once full, new signatures are rejected rather
+// than growing the map.
 const replaySweepBound = 10000
 
-// DefaultRateLimit and DefaultRateLimitWindow are the receiver's own
-// fallback when Options leaves RateLimit unset: a generous but real cap,
-// never "unbounded."
+// DefaultRateLimit and DefaultRateLimitWindow apply when Options leaves
+// RateLimit or RateLimitWindow unset.
 const (
 	DefaultRateLimit       = 30
 	DefaultRateLimitWindow = time.Minute
 )
 
 type Options struct {
+	// Logger reports limits that refused work and timeouts that cut it
+	// short (rate limited); nil discards them.
+	Logger *logx.Logger
+
 	// Secret is the shared HMAC-SHA256 key every request must be signed
 	// with. Required, at least 32 bytes.
 	Secret []byte
-	// Handle is called once per accepted (authenticated, fresh, not a
-	// replay, within the rate limit) request. Its error is surfaced to
-	// the caller as an HTTP 500 but does NOT retroactively un-mark the
-	// request as seen -- a legitimate resend must sign a fresh request
-	// with a new timestamp, exactly like any other replay-protected
-	// receiver; this prevents an attacker from using repeated identical
-	// deliveries to retry a side effect that intentionally failed once.
+	// Handle is called once per accepted request. An error returns HTTP
+	// 500 but the request stays marked as seen: a retry must be re-signed
+	// with a new timestamp, so a replay cannot retry a failed side effect.
 	Handle func(ctx context.Context, event string, data json.RawMessage) error
 	// Timeout bounds a single Handle call.
 	Timeout time.Duration
@@ -134,12 +112,8 @@ func New(o Options) (*Handler, error) {
 	return &Handler{options: o, seen: map[string]time.Time{}, windows: map[string]*rateWindow{}}, nil
 }
 
-// sign computes this handler's own expected signature for (timestamp,
-// body): sha256 HMAC over the literal bytes "<timestamp>.<body>", hex
-// encoded. Binding the timestamp into the signed material (rather than
-// signing the body alone) is what makes a captured, unmodified body
-// unable to be replayed under a DIFFERENT timestamp -- changing the
-// timestamp without the secret invalidates the signature.
+// sign returns hex(HMAC-SHA256(secret, "<timestamp>.<body>")). Signing the
+// timestamp prevents replaying a captured body under a new timestamp.
 func (h *Handler) sign(timestamp string, body []byte) string {
 	mac := hmac.New(sha256.New, h.options.Secret)
 	mac.Write([]byte(timestamp))
@@ -147,6 +121,9 @@ func (h *Handler) sign(timestamp string, body []byte) string {
 	mac.Write(body)
 	return hex.EncodeToString(mac.Sum(nil))
 }
+
+// maxTrackedSources bounds the per-source rate limit table.
+const maxTrackedSources = 4096
 
 func (h *Handler) allow(remoteAddr string, now time.Time) bool {
 	h.rlMu.Lock()
@@ -157,6 +134,11 @@ func (h *Handler) allow(remoteAddr string, now time.Time) bool {
 		}
 	}
 	w, ok := h.windows[remoteAddr]
+	if !ok && len(h.windows) >= maxTrackedSources {
+		// Too many distinct sources inside one window: refuse new ones
+		// rather than grow without bound.
+		return false
+	}
 	if !ok || now.Sub(w.start) > h.options.RateLimitWindow {
 		h.windows[remoteAddr] = &rateWindow{start: now, count: 1}
 		return true
@@ -168,13 +150,9 @@ func (h *Handler) allow(remoteAddr string, now time.Time) bool {
 	return true
 }
 
-// freshAndUnseen reports whether (timestamp, signature) is within this
-// handler's freshness window AND has never been accepted before --
-// recording it as seen when it is. A second call with the exact same
-// signature, even while still inside the freshness window, returns
-// false: that is the genuine replay-protection case a timestamp check
-// alone cannot catch (a captured request resent verbatim, seconds
-// later, still carries a "fresh" timestamp).
+// freshAndUnseen reports whether timestamp is within the freshness window
+// and signature has not been accepted before, recording it if so. This
+// catches a verbatim resend that still carries a fresh timestamp.
 func (h *Handler) freshAndUnseen(signature string, timestamp time.Time, now time.Time) bool {
 	if now.Sub(timestamp) > maxAge || timestamp.Sub(now) > maxClockSkew {
 		return false
@@ -219,6 +197,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		remoteAddr = r.RemoteAddr
 	}
 	if !h.allow(remoteAddr, now) {
+		h.options.Logger.WarnEvery("rate", "a source exceeded %d requests per %s, or %d sources are already tracked; requests are refused with 429", h.options.RateLimit, h.options.RateLimitWindow, maxTrackedSources)
 		http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)
 		return
 	}
@@ -262,17 +241,19 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), h.options.Timeout)
 	defer cancel()
-	if err := h.options.Handle(ctx, payload.Event, payload.Data); err != nil {
+	err = h.options.Handle(ctx, payload.Event, payload.Data)
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		h.options.Logger.WarnEvery("timeout", "handling an event hit the %s timeout (raise --timeout)", h.options.Timeout)
+	}
+	if err != nil {
 		http.Error(w, "handler failed: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
 	w.WriteHeader(http.StatusAccepted)
 }
 
-// Serve binds and serves h, identical in shape to this project's other
-// per-mode Serve functions (internal/alertwebhook, internal/metrics,
-// internal/a2a, internal/localapi): loopback-only unless allowNonLoopback
-// is explicitly set.
+// Serve binds and serves h on a literal loopback IP unless
+// allowNonLoopback is set.
 func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback bool, ready func(string)) error {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
@@ -289,15 +270,15 @@ func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback boo
 	if err != nil {
 		return err
 	}
-	server := &http.Server{Handler: h, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192, BaseContext: func(net.Listener) context.Context { return ctx }}
+	server := &http.Server{Handler: logx.AccessLog(h.options.Logger, h), ErrorLog: logx.ServerErrorLog(h.options.Logger), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192, BaseContext: func(net.Listener) context.Context { return ctx }}
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
 		select {
 		case <-ctx.Done():
-			shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
-			server.Shutdown(shutdown)
+			_ = server.Shutdown(shutdown) // Serve reports the outcome
 		case <-done:
 		}
 	}()

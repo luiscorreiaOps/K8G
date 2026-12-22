@@ -10,7 +10,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -26,6 +25,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/graph"
 	"github.com/luiscorreiaOps/K8G/internal/incidents"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
+	"github.com/luiscorreiaOps/K8G/internal/logx"
 	"github.com/luiscorreiaOps/K8G/internal/observability/elasticsearch"
 	"github.com/luiscorreiaOps/K8G/internal/observability/jaeger"
 	"github.com/luiscorreiaOps/K8G/internal/observability/loki"
@@ -60,13 +60,10 @@ func GenerateToken(path string) error {
 	return closed
 }
 
-// GenerateTokenRaw creates the same token file as GenerateToken and
-// additionally writes the plain hex token (no JSON wrapper, no trailing
-// newline) to a sibling "<path>.raw" file. K8G's own handlers only ever
-// read the JSON file via LoadToken; the raw sibling exists so a Kubernetes
-// Secret built from both files exposes a key a native integration like
-// Prometheus Operator's ServiceMonitor bearerTokenSecret can reference
-// directly, without that integration needing to parse JSON itself.
+// GenerateTokenRaw creates the same token file as GenerateToken and also
+// writes the bare hex token (no newline) to "<path>.raw", so a Secret built
+// from both can feed integrations that cannot parse JSON, such as a
+// ServiceMonitor bearerTokenSecret. K8G itself reads only the JSON file.
 func GenerateTokenRaw(path string) error {
 	if err := GenerateToken(path); err != nil {
 		return err
@@ -146,65 +143,39 @@ func Health(ctx context.Context, address, token string) error {
 }
 
 type Options struct {
+	// Logger reports limits that refused work and timeouts that cut it
+	// short (rate limited); nil discards them.
+	Logger *logx.Logger
+
 	Token   string
 	Timeout time.Duration
 	Version string
 	Collect func(context.Context) (domain.Bundle, error)
-	// TokenReviewer, if set, is an additional accepted credential alongside
-	// the static Token above: a bearer value that fails the static-token
-	// comparison is passed to this function (typically
-	// internal/k8sauth.Verifier.Verify) instead of being rejected outright.
-	// A real, currently-valid Kubernetes identity that is ALSO
-	// independently authorized for this process's own read scope (not just
-	// "any real credential") authenticates the request; its username is
-	// otherwise unused today (no per-identity authorization beyond that
-	// single check exists yet). Optional: nil preserves the exact prior
-	// static-token-only behavior.
+	// TokenReviewer, if set, checks bearer tokens that do not match Token
+	// (typically internal/k8sauth.Verifier.Verify, which also authorizes the
+	// identity for this process's read scope). The returned username is
+	// unused here.
 	TokenReviewer func(ctx context.Context, token string) (string, error)
-	// Advisor, if set, is consulted by POST /v1/investigate the same way
-	// the standalone `k8g investigate --llm choice` CLI command already
-	// consults one -- a deterministic A/B fallback remains in place if it
-	// errors or returns an invalid choice. This is deliberately an
-	// operator-time startup option (wired from this process's own
-	// --model-endpoint/--model flags), never a per-request, caller-
-	// supplied endpoint: letting an API caller choose an arbitrary
-	// loopback (or worse, non-loopback) target for this process to call
-	// out to would be a real SSRF-shaped risk. Optional: nil preserves
-	// the exact prior always-deterministic behavior (capabilities reports
-	// "model": "off").
+	// Advisor, if set, is consulted by POST /v1/investigate as with
+	// `k8g investigate --llm choice`, with the deterministic fallback on
+	// error. Advisor and the clients below are startup configuration, never
+	// caller-supplied, so API callers cannot direct outbound requests (SSRF).
 	Advisor planner.Advisor
-	// LokiClient/PrometheusClient/TempoClient, if set, enable the matching
-	// real concurrent probe (see internal/planner.RunAdaptiveWithProbes)
-	// for POST /v1/investigate's {"adaptive":true} mode -- the exact same
-	// SSRF reasoning as Advisor above applies: these wrap operator-time
-	// startup endpoints (`k8g serve --loki-endpoint/--prometheus-endpoint/
-	// --tempo-endpoint`), never a caller-supplied target. Optional: nil
-	// simply omits that probe, same as the CLI's own --adaptive without
-	// the matching --*-endpoint flag.
+	// Each non-nil client enables its probe in POST /v1/investigate's
+	// {"adaptive":true} mode (see planner.RunAdaptiveWithProbes).
 	LokiClient          *loki.Client
 	PrometheusClient    *prometheus.Client
 	TempoClient         *tempo.Client
 	ElasticsearchClient *elasticsearch.Client
 	JaegerClient        *jaeger.Client
-	// LogLimit/TraceLimit/ElasticsearchLimit/JaegerLimit bound
-	// LokiClient's/TempoClient's/ElasticsearchClient's/JaegerClient's own
-	// probe the same way the CLI's own
-	// --log-limit/--trace-limit/--elasticsearch-limit/--jaeger-limit do.
-	// Zero uses each client's own default.
+	// LogLimit, TraceLimit, ElasticsearchLimit and JaegerLimit bound the
+	// Loki, Tempo, Elasticsearch and Jaeger probes; zero uses each default.
 	LogLimit, TraceLimit, ElasticsearchLimit, JaegerLimit int
-	// TraceGraphLimit bounds internal/tracegraph.FetchAndCorrelate's own
-	// extra TraceByID calls, made after RunAdaptiveWithProbes already
-	// returned (C5) -- see its doc comment. 0 falls back to
-	// tracegraph.DefaultMaxTracesPerInvestigation.
+	// TraceGraphLimit bounds tracegraph.FetchAndCorrelate's extra trace
+	// fetches; 0 uses tracegraph.DefaultMaxTracesPerInvestigation.
 	TraceGraphLimit int
-	// IncidentStore, if set, enables PriorKnowledge/ConcurrentIncidents
-	// disclosure on POST /v1/investigate's {"adaptive":true} mode (see
-	// internal/incidentstore.Store) -- an operator-time startup option
-	// (`k8g serve --incidents-db`), held open for this process's entire
-	// lifetime (SQLite's own *sql.DB is already safe for concurrent
-	// use), never a per-request path. Optional: nil omits
-	// PriorKnowledge/ConcurrentIncidents entirely, same as the CLI's own
-	// --adaptive without --db.
+	// IncidentStore, if set, adds PriorKnowledge and ConcurrentIncidents to
+	// adaptive investigations. It stays open for the process lifetime.
 	IncidentStore                                 *incidentstore.Store
 	MaxPriorIncidentAge, ConcurrentIncidentWindow time.Duration
 }
@@ -295,6 +266,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !h.limit.Allow() {
+		h.options.Logger.WarnEvery("rate", "request rate limit reached; requests are refused with 429")
 		w.Header().Set("Retry-After", "1")
 		respond(w, 429, map[string]string{"error": "diagnostic request rate exhausted"})
 		return
@@ -303,11 +275,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case h.slots <- struct{}{}:
 		defer func() { <-h.slots }()
 	default:
+		h.options.Logger.WarnEvery("concurrency", "all concurrent request slots are busy; requests are refused with 429")
 		respond(w, 429, map[string]string{"error": "diagnostic concurrency budget exhausted"})
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), h.options.Timeout)
 	defer cancel()
+	defer func() {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			h.options.Logger.WarnEvery("timeout", "%s %s hit the %s request timeout; results may be partial (raise --timeout)", r.Method, r.URL.Path, h.options.Timeout)
+		}
+	}()
 	var target string
 	maxSteps := 1
 	var adaptive bool
@@ -332,12 +310,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				respond(w, 400, map[string]string{"error": "invalid investigation request"})
 				return
 			}
-			// --adaptive's one extra compiled candidate probe (Topology,
-			// see internal/planner) raises its own step budget by one over
-			// the non-adaptive maximum -- see planner.maxBoundedSteps/
-			// maxAdaptiveSteps, mirrored here rather than imported since
-			// this package already validates maxSteps itself before ever
-			// calling into planner.
+			// Mirrors planner.maxBoundedSteps/maxAdaptiveSteps: adaptive mode
+			// adds one probe (Topology).
 			maxStepsLimit := 2
 			if request.Adaptive {
 				maxStepsLimit = 3
@@ -370,6 +344,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	b, err := h.options.Collect(ctx)
 	if err != nil {
+		h.options.Logger.WarnEvery("collection", "a request could not collect from the cluster: %s", err)
 		respond(w, 503, map[string]string{"error": "collection failed"})
 		return
 	}
@@ -393,35 +368,25 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case adaptive && (h.options.LokiClient != nil || h.options.PrometheusClient != nil || h.options.TempoClient != nil || h.options.ElasticsearchClient != nil || h.options.JaegerClient != nil):
 			var probes []planner.NamedProbe
 			if h.options.LokiClient != nil {
-				// {namespace="..."} is the one Loki/promtail label every
-				// Kubernetes log-shipping setup this project knows of
-				// actually sets -- same conservative heuristic as the CLI's
-				// own --loki-endpoint wiring.
-				query := fmt.Sprintf(`{namespace=%q} |= %q`, targetRef.Namespace, targetRef.Name)
+				query := loki.TargetQuery(ctx, h.options.LokiClient, targetRef.Kind, targetRef.Namespace, targetRef.Name)
 				probes = append(probes, planner.NamedProbe{Name: "logs", Probe: loki.Probe{Client: h.options.LokiClient}, Query: query, Limit: h.options.LogLimit})
 			}
 			if h.options.PrometheusClient != nil {
-				query := fmt.Sprintf(`container_memory_working_set_bytes{namespace=%q,pod=%q}`, targetRef.Namespace, targetRef.Name)
+				query := prometheus.TargetQuery(targetRef.Kind, targetRef.Namespace, targetRef.Name)
 				probes = append(probes, planner.NamedProbe{Name: "metrics", Probe: prometheus.Probe{Client: h.options.PrometheusClient}, Query: query})
 			}
 			if h.options.TempoClient != nil {
-				query := fmt.Sprintf(`{resource.k8s.pod.name=%q}`, targetRef.Name)
+				query := tempo.TargetQuery(targetRef.Kind, targetRef.Name)
 				probes = append(probes, planner.NamedProbe{Name: "traces", Probe: tempo.Probe{Client: h.options.TempoClient}, Query: query, Limit: h.options.TraceLimit})
 			}
 			if h.options.ElasticsearchClient != nil {
 				probes = append(probes, planner.NamedProbe{Name: "logs-elasticsearch", Probe: elasticsearch.Probe{Client: h.options.ElasticsearchClient}, Query: targetRef.Name, Limit: h.options.ElasticsearchLimit})
 			}
 			if h.options.JaegerClient != nil {
-				// Jaeger's search API mandates a service name, with no
-				// free-text equivalent of the other probes' queries, so
-				// the resource's own name is still used as that
-				// mandatory term -- but Probe.Tags adds a real attribute
-				// filter on top (the same resource.k8s.pod.name attribute
-				// the Tempo query above matches), so a result must also
-				// actually carry this resource's identity as a span tag
-				// rather than relying on the service.name coincidence
-				// alone.
-				probes = append(probes, planner.NamedProbe{Name: "traces-jaeger", Probe: jaeger.Probe{Client: h.options.JaegerClient, Tags: map[string]string{"k8s.pod.name": targetRef.Name}}, Query: targetRef.Name, Limit: h.options.JaegerLimit})
+				// Jaeger search requires a service name, so the resource name
+				// is used for it; Tags also filters on the target's OTel
+				// resource attribute (see jaeger.TargetTags).
+				probes = append(probes, planner.NamedProbe{Name: "traces-jaeger", Probe: jaeger.Probe{Client: h.options.JaegerClient, Tags: jaeger.TargetTags(targetRef.Kind, targetRef.Name)}, Query: targetRef.Name, Limit: h.options.JaegerLimit})
 			}
 			investigation, err = planner.RunAdaptiveWithProbes(ctx, b, report, h.options.Advisor, maxSteps, probes, nil)
 			if err == nil && (h.options.TempoClient != nil || h.options.JaegerClient != nil) {
@@ -442,10 +407,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		report.Investigation = &investigation
 		if adaptive && h.options.IncidentStore != nil {
-			// report.Findings was already filtered to exactly this
-			// target's own related set (see scope above), so Group(report)
-			// here produces at most one Incident -- same reasoning as the
-			// CLI's own equivalent --db wiring.
+			// report.Findings is already scoped to the target, so Group
+			// yields at most one Incident.
 			if groups := incidents.Group(report); len(groups) > 0 {
 				now := time.Now().UTC()
 				pk, err := h.options.IncidentStore.PriorKnowledge(ctx, groups[0].ID, now, h.options.MaxPriorIncidentAge)
@@ -498,7 +461,7 @@ func respond(w http.ResponseWriter, status int, value any) {
 		raw = []byte(`{"error":"response serialization budget exceeded"}`)
 	}
 	w.WriteHeader(status)
-	w.Write(append(raw, '\n'))
+	_, _ = w.Write(append(raw, '\n'))
 }
 func scope(r domain.Report, target string) (domain.Report, domain.ResourceRef, error) {
 	parts := strings.Split(target, "/")
@@ -538,15 +501,15 @@ func Serve(ctx context.Context, address string, h *Handler, ready func(string)) 
 	if err != nil {
 		return err
 	}
-	server := &http.Server{Handler: h, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: h.options.Timeout + 2*time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192, BaseContext: func(net.Listener) context.Context { return ctx }}
+	server := &http.Server{Handler: logx.AccessLog(h.options.Logger, h), ErrorLog: logx.ServerErrorLog(h.options.Logger), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: h.options.Timeout + 2*time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192, BaseContext: func(net.Listener) context.Context { return ctx }}
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
 		select {
 		case <-ctx.Done():
-			shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
-			server.Shutdown(shutdown)
+			_ = server.Shutdown(shutdown) // Serve reports the outcome
 		case <-done:
 		}
 	}()

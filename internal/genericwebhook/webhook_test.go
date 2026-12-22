@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -122,9 +123,8 @@ func TestExactReplayWithinFreshnessWindowIsRejected(t *testing.T) {
 	if first.Code != http.StatusAccepted {
 		t.Fatalf("expected the first delivery to be accepted, got %d", first.Code)
 	}
-	// Resend the IDENTICAL request (same timestamp, same signature) --
-	// still well within the freshness window, but it must be rejected
-	// as a replay, not re-processed.
+	// Resend the identical request within the freshness window; it must be
+	// rejected as a replay.
 	second := httptest.NewRecorder()
 	h.ServeHTTP(second, signedRequest(t, testSecret, ts, body))
 	if second.Code != http.StatusUnauthorized {
@@ -239,3 +239,25 @@ type staticErr string
 func (e staticErr) Error() string { return string(e) }
 
 const errUnavailable = staticErr("handler unavailable")
+
+func TestRateLimitTableIsBounded(t *testing.T) {
+	h := newTestHandler(t, func(context.Context, string, json.RawMessage) error { return nil })
+	now := time.Now()
+	for i := 0; i < maxTrackedSources; i++ {
+		if !h.allow(fmt.Sprintf("10.%d.%d.%d", i>>16&255, i>>8&255, i&255), now) {
+			t.Fatalf("source %d refused before the table was full", i)
+		}
+	}
+	if h.allow("192.0.2.1", now) {
+		t.Fatal("a new source beyond the table bound must be refused")
+	}
+	if !h.allow("10.0.0.0", now) {
+		t.Fatal("an already tracked source keeps its own budget")
+	}
+	if !h.allow("192.0.2.1", now.Add(h.options.RateLimitWindow+time.Second)) {
+		t.Fatal("expired windows must free the table")
+	}
+	if len(h.windows) > maxTrackedSources {
+		t.Fatalf("table grew past its bound: %d", len(h.windows))
+	}
+}

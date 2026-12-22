@@ -9,45 +9,29 @@ import (
 	"path/filepath"
 )
 
-// This file implements CONTINUOUS ingestion of the same audit log file
-// audit.go already reads once, statically: a durable, resumable byte
-// offset (Checkpoint) so a restarted process picks up exactly where it
-// left off instead of either re-processing the whole file (duplicate
-// signals) or silently skipping whatever arrived while it was down.
-//
-// Dedup falls directly out of this design rather than needing its own
-// separate tracked-ID set: Tick only ever reads bytes strictly after the
-// last Checkpoint's own Offset, so the exact same audit event is never
-// decoded, let alone turned into a Signal, more than once (ParseAuditLog
-// itself still additionally dedups within one Tick's own batch via its
-// "seen" signal-ID map, same as it always has).
+// Continuous ingestion of audit, Falco and Tetragon logs. A durable byte
+// offset (Checkpoint) lets a restarted process resume where it stopped,
+// without re-reporting old events or skipping new ones. Because each Tick
+// reads only past the offset, no event is decoded twice; the Detect
+// functions also dedup signal IDs within one batch.
 
 // Checkpoint is one audit log file's own durable read position.
 type Checkpoint struct {
-	// Offset is the exact byte position up to which every COMPLETE,
-	// newline-terminated audit log line has already been read and
-	// turned into signals. A trailing, not-yet-newline-terminated
-	// partial line is never counted toward Offset, so it is naturally
-	// re-read complete on the next Tick rather than lost or duplicated.
+	// Offset is the byte position up to which complete, newline-terminated
+	// lines have been processed. A trailing partial line is not counted,
+	// so the next Tick re-reads it whole.
 	Offset int64 `json:"offset"`
-	// Dev and Ino identify the actual file this Offset belongs to (see
-	// fileIdentity), so Tick can tell a rename/copytruncate replacement
-	// apart from the original file it started reading even when the
-	// replacement happens to already be >= Offset in size -- the one
-	// case the size-only heuristic alone cannot catch. Zero/zero means
-	// "unknown" (a checkpoint persisted before this field existed, or a
-	// platform fileIdentity has no implementation for): Tick then falls
-	// back to the size-only heuristic for that one Tick and starts
-	// recording real identity from then on.
+	// Dev and Ino identify the file Offset belongs to (see fileIdentity),
+	// detecting a replaced file even when it is already >= Offset in size.
+	// Zero means unknown (older checkpoint or unsupported platform); that
+	// Tick falls back to the size check and records identity from then on.
 	Dev uint64 `json:"dev,omitempty"`
 	Ino uint64 `json:"ino,omitempty"`
 }
 
-// LoadCheckpoint is tolerant of a missing file (a fresh install's first
-// ever Tick): that reports a zero Checkpoint (start from the beginning
-// of the log), not an error. Any other read/decode failure IS an error
-// -- a corrupt checkpoint must never be silently treated as "start over"
-// (that would re-notify every historical signal in the log as if new).
+// LoadCheckpoint returns a zero Checkpoint for a missing file. A corrupt
+// checkpoint is an error rather than "start over", which would re-report
+// every historical signal.
 func LoadCheckpoint(path string) (Checkpoint, error) {
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -63,11 +47,8 @@ func LoadCheckpoint(path string) (Checkpoint, error) {
 	return c, nil
 }
 
-// SaveCheckpoint writes atomically (temp file in the same directory,
-// then rename) so a crash mid-write never leaves a half-written,
-// corrupt checkpoint behind -- the previous checkpoint (or none) is
-// always what a concurrent/subsequent LoadCheckpoint sees until the
-// rename itself completes.
+// SaveCheckpoint writes a temp file in the same directory and renames it,
+// so a crash never leaves a half-written checkpoint.
 func SaveCheckpoint(path string, c Checkpoint) error {
 	raw, err := json.Marshal(c)
 	if err != nil {
@@ -79,17 +60,17 @@ func SaveCheckpoint(path string, c Checkpoint) error {
 		return err
 	}
 	if _, err = f.Write(raw); err != nil {
-		f.Close()
-		os.Remove(tmp)
+		_ = f.Close()
+		_ = os.Remove(tmp)
 		return err
 	}
 	if err = f.Sync(); err != nil {
-		f.Close()
-		os.Remove(tmp)
+		_ = f.Close()
+		_ = os.Remove(tmp)
 		return err
 	}
 	if err = f.Close(); err != nil {
-		os.Remove(tmp)
+		_ = os.Remove(tmp)
 		return err
 	}
 	return os.Rename(tmp, path)
@@ -102,20 +83,13 @@ func lastNewline(raw []byte) int {
 	return i + 1
 }
 
-// tickFile is the shared rotation/offset/partial-line mechanics behind
-// Tick, TickFalco and TickTetragon: it reads whatever COMPLETE new lines
-// exist in the file at path since checkpoint, bounded to maxBytes, and
-// hands those bytes to detect to turn into Signals plus the Checkpoint to
-// persist next.
+// tickFile implements Tick, TickFalco and TickTetragon: it reads the
+// complete new lines since checkpoint, at most maxBytes, passes them to
+// detect and returns the signals and the next Checkpoint.
 //
-// Rotation is detected two ways: if the file at path is now SMALLER than
-// checkpoint.Offset (truncated or replaced by a shorter file), or if its
-// (device, inode) identity no longer matches the checkpoint's recorded
-// one (renamed away and replaced -- "rename", "copytruncate", or a fresh
-// file -- even when the replacement happens to already be >= Offset in
-// size, the one case size alone cannot catch). Either way this Tick
-// starts over from byte 0 of whatever is at path now instead of either
-// erroring out or trying to seek past the end of a shorter file.
+// The file counts as rotated when it is smaller than checkpoint.Offset or
+// its (device, inode) differs from the checkpoint's; reading then
+// restarts at byte 0.
 func tickFile(path string, checkpoint Checkpoint, maxBytes int64, detect func([]byte) ([]Signal, error)) ([]Signal, Checkpoint, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -150,21 +124,15 @@ func tickFile(path string, checkpoint Checkpoint, maxBytes int64, detect func([]
 		raw = raw[:maxBytes]
 		truncatedRead = true
 	}
-	// Only COMPLETE lines ever advance the checkpoint -- a trailing
-	// partial line (the log is still being appended to, or this Tick's
-	// own byte budget cut a line in half) is left unread so the NEXT
-	// Tick re-reads it whole from the same starting offset.
+	// Only complete lines advance the checkpoint; a trailing partial line
+	// is re-read whole next Tick.
 	completeThrough := lastNewline(raw)
 	if completeThrough == 0 && !truncatedRead {
-		// No complete line at all yet in the new bytes -- nothing to do
-		// this Tick, checkpoint unchanged.
 		return nil, checkpoint, nil
 	}
 	if truncatedRead && completeThrough == 0 {
-		// The byte budget was hit before even one newline appeared (an
-		// implausibly long single line) -- advance past it anyway to
-		// avoid getting permanently stuck re-reading the same
-		// over-budget line forever.
+		// A single line longer than the budget: skip past it rather than
+		// re-reading it forever.
 		completeThrough = len(raw)
 	}
 	signals, err := detect(raw[:completeThrough])
@@ -180,11 +148,9 @@ func tickFile(path string, checkpoint Checkpoint, maxBytes int64, detect func([]
 	return signals, next, nil
 }
 
-// Tick reads whatever COMPLETE new lines exist in the audit log at path
-// since checkpoint, bounded the same way ParseAuditLog's own one-shot
-// read already is (MaxAuditBytes per Tick, MaxAuditEvents), and returns
-// the Signals those lines produce plus the Checkpoint to persist next.
-// See tickFile for the shared rotation/offset/partial-line mechanics.
+// Tick processes new complete audit log lines since checkpoint (bounded by
+// MaxAuditBytes and MaxAuditEvents) and returns their signals and the next
+// Checkpoint.
 func Tick(path string, checkpoint Checkpoint) ([]Signal, Checkpoint, error) {
 	return tickFile(path, checkpoint, MaxAuditBytes, func(raw []byte) ([]Signal, error) {
 		events, _, err := ParseAuditLog(bytes.NewReader(raw))
@@ -195,9 +161,7 @@ func Tick(path string, checkpoint Checkpoint) ([]Signal, Checkpoint, error) {
 	})
 }
 
-// TickFalco is Tick's Falco-log counterpart: see tickFile for the shared
-// rotation/offset/partial-line mechanics, and falco.go for ParseFalcoLog/
-// DetectFromFalco.
+// TickFalco is Tick for Falco JSON output.
 func TickFalco(path string, checkpoint Checkpoint) ([]Signal, Checkpoint, error) {
 	return tickFile(path, checkpoint, MaxFalcoBytes, func(raw []byte) ([]Signal, error) {
 		events, _, err := ParseFalcoLog(bytes.NewReader(raw))
@@ -208,9 +172,7 @@ func TickFalco(path string, checkpoint Checkpoint) ([]Signal, Checkpoint, error)
 	})
 }
 
-// TickTetragon is Tick's Tetragon-export counterpart: see tickFile for the
-// shared rotation/offset/partial-line mechanics, and tetragon.go for
-// ParseTetragonLog/DetectFromTetragon.
+// TickTetragon is Tick for Tetragon JSON export.
 func TickTetragon(path string, checkpoint Checkpoint) ([]Signal, Checkpoint, error) {
 	return tickFile(path, checkpoint, MaxTetragonBytes, func(raw []byte) ([]Signal, error) {
 		events, _, err := ParseTetragonLog(bytes.NewReader(raw))
@@ -221,9 +183,8 @@ func TickTetragon(path string, checkpoint Checkpoint) ([]Signal, Checkpoint, err
 	})
 }
 
-// CheckpointPathFor derives a default checkpoint file path alongside the
-// audit log itself when an operator does not supply one explicitly --
-// keeps the common case ("just point me at the log") to one flag.
+// CheckpointPathFor returns the default checkpoint path, a hidden file
+// next to the log.
 func CheckpointPathFor(auditLogPath string) string {
 	return filepath.Join(filepath.Dir(auditLogPath), "."+filepath.Base(auditLogPath)+".k8g-checkpoint")
 }

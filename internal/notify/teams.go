@@ -3,6 +3,7 @@ package notify
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -10,14 +11,10 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/guardian"
 )
 
-// Teams delivers one formatted message per call to a Microsoft Teams
-// incoming webhook (the classic "Connector"/"MessageCard" format), the same
-// bounded delivery logic Webhook and Slack use. Microsoft has deprecated
-// Office 365 Connectors in favor of Workflows-based webhooks, but existing
-// Connector webhook URLs (the ones users already have configured) still
-// accept this payload shape, and this project has no Teams workspace to
-// validate against a newer format. Like Slack, the webhook URL carries its
-// own secret, so no X-K8G-Signature header is sent.
+// Teams delivers one MessageCard per call to a Microsoft Teams incoming
+// webhook. Office 365 Connectors are deprecated in favor of Workflows, but
+// existing Connector URLs still accept this format. The URL is the
+// credential, so no X-K8G-Signature header is sent.
 type Teams struct {
 	WebhookURL  string
 	Client      *http.Client
@@ -28,6 +25,10 @@ func (t Teams) send(ctx context.Context, title, text, themeColor string) error {
 	targetURL, err := validWebhookURL(t.WebhookURL)
 	if err != nil {
 		return err
+	}
+	// The URL itself is the credential.
+	if !credentialSafeURL(targetURL) {
+		return errors.New("teams webhook URL must use https (plain http is accepted only for loopback hosts)")
 	}
 	body, err := json.Marshal(map[string]any{
 		"@type":      "MessageCard",
@@ -64,9 +65,7 @@ func (t Teams) SendGuardianSignal(ctx context.Context, signal guardian.Signal) e
 	return t.send(ctx, title, text, "FFA500")
 }
 
-// SendTest delivers one real, clearly labeled message -- used by
-// "k8g integrations test" to verify connectivity end-to-end without a real
-// incident or Guardian signal existing first.
+// SendTest delivers a labeled test message for "k8g integrations test".
 func (t Teams) SendTest(ctx context.Context) error {
 	return t.send(ctx, "k8g integrations test", "This is a connectivity check, not a real incident or signal.", "36A64F")
 }

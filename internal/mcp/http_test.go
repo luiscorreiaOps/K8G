@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -36,11 +37,8 @@ func testHTTPHandler(t *testing.T) (*HTTPHandler, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The real rate limit (1 req/s, burst 2) is exercised by mcp-e2e.py
-	// against the real binary; these unit tests exist to check request
-	// handling, including the initialize handshake every session now
-	// requires, so they'd otherwise need multi-second sleeps to stay
-	// under a budget nothing here is testing.
+	// Relax the rate limit (1 req/s, burst 2) so request-handling tests,
+	// which each need an initialize handshake first, do not have to sleep.
 	h.limit = rate.NewLimiter(rate.Every(time.Millisecond), 1000)
 	return h, token
 }
@@ -69,9 +67,8 @@ func postRPCWithSession(t *testing.T, srv *httptest.Server, token, sessionID, bo
 	return resp
 }
 
-// initializeSession performs the real initialize handshake and returns the
-// session id the server assigned, so callers can exercise subsequent
-// requests exactly as a compliant MCP client would.
+// initializeSession performs the initialize handshake and returns the
+// assigned session id.
 func initializeSession(t *testing.T, srv *httptest.Server, token string) string {
 	t.Helper()
 	resp := postRPC(t, srv, token, `{"jsonrpc":"2.0","id":1,"method":"initialize"}`)
@@ -225,8 +222,7 @@ func TestEachInitializeIssuesADistinctSession(t *testing.T) {
 	if first == second {
 		t.Fatal("expected two initialize calls to receive distinct session ids")
 	}
-	// Both stay live independently -- initializing again must not revoke
-	// an earlier, still-active session.
+	// A new initialize must not revoke an earlier live session.
 	resp := postRPCWithSession(t, srv, token, first, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
 	if resp.StatusCode != 200 {
 		t.Fatalf("expected the first session to remain valid, got %d", resp.StatusCode)
@@ -305,5 +301,28 @@ func TestNotificationAfterInitializeGetsNoJSONRPCBody(t *testing.T) {
 	}
 	if len(body) != 0 {
 		t.Fatalf("expected an empty body for a notification response, got %q", body)
+	}
+}
+
+func TestSessionStoreIsBounded(t *testing.T) {
+	s := newSessionStore(time.Hour)
+	for i := 0; i < maxSessions; i++ {
+		if _, err := s.create(); err != nil {
+			t.Fatalf("session %d: %v", i, err)
+		}
+	}
+	if _, err := s.create(); !errors.Is(err, errTooManySessions) {
+		t.Fatalf("want errTooManySessions once full, got %v", err)
+	}
+	var some string
+	for id := range s.lastSeen {
+		some = id
+		break
+	}
+	if !s.terminate(some) {
+		t.Fatal("terminate a live session")
+	}
+	if _, err := s.create(); err != nil {
+		t.Fatalf("an ended session frees a slot: %v", err)
 	}
 }

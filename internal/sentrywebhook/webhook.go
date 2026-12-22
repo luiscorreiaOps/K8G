@@ -1,30 +1,14 @@
-// Package sentrywebhook receives Sentry's own Internal Integration issue
-// webhook (https://docs.sentry.io/product/integrations/integration-platform/webhooks/),
-// identical whether the sending Sentry is self-hosted or SaaS -- the
-// Integration Platform webhook contract is the same payload shape and
-// signing scheme either way. A created, reopened (unresolved) or resolved
-// issue in this server's own namespace re-runs the exact same read-only
-// collect-analyze-group pipeline "k8g incidents" already runs, persisted
-// to an incidentstore.Store -- automating that existing, already-validated
-// pipeline rather than inventing a new one, the same approach already
-// taken for internal/alertwebhook (Alertmanager) and internal/genericwebhook.
-// It deliberately does not run a bounded LLM investigation: that stays an
-// explicit, human-triggered CLI action.
+// Package sentrywebhook receives Sentry Internal Integration issue webhooks
+// (https://docs.sentry.io/product/integrations/integration-platform/webhooks/),
+// self-hosted or SaaS. A created, unresolved (reopened) or resolved issue
+// in this server's namespace re-runs the read-only collect-analyze-group
+// pipeline of "k8g incidents", persisted to an incidentstore.Store. It
+// never starts an LLM investigation.
 //
-// Authentication is Sentry's own real scheme for this webhook: the
-// "Sentry-Hook-Signature" header is hex(HMAC-SHA256(client secret, raw
-// request body)) -- the Integration's client secret IS the shared Secret
-// below. Unlike internal/genericwebhook's own inbound HMAC scheme, Sentry
-// does not bind a timestamp into the signed material at all: there is no
-// protocol-level freshness guarantee to check, so (unlike genericwebhook)
-// this package cannot offer genuine cryptographic replay protection -- a
-// captured, validly-signed request can be resent verbatim and will verify
-// again. shouldTrigger below only deduplicates REPEATED DELIVERIES of the
-// same (issue, action) within a short window (Sentry, like Alertmanager,
-// routinely redelivers the same webhook), it does not and cannot defend
-// against a deliberately resent, captured request -- treat the client
-// secret's secrecy as the only real protection here, exactly as Sentry's
-// own documentation does.
+// Requests are authenticated by "Sentry-Hook-Signature", hex(HMAC-SHA256(
+// client secret, raw body)). Sentry signs no timestamp, so there is no
+// replay protection: a captured request verifies again. shouldTrigger only
+// suppresses duplicate deliveries; the client secret is the real control.
 package sentrywebhook
 
 import (
@@ -45,35 +29,25 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/incidents"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
+	"github.com/luiscorreiaOps/K8G/internal/logx"
 )
 
-// maxBodyBytes bounds how much of a request body this handler will ever
-// read, the same defense-in-depth already applied to every other external
-// read in this project. A Sentry issue webhook is small JSON, never raw
-// evidence.
+// maxBodyBytes caps the request body; a Sentry issue webhook is small JSON.
 const maxBodyBytes = 1 << 20
 
-// dedupWindow bounds how often an exact repeat delivery of the same
-// (issue ID, action) is allowed to trigger a fresh investigation -- Sentry
-// redelivers a webhook on transient receiver failure and, independently,
-// an Internal Integration alert rule can fire more than once for the same
-// issue state in close succession. This window is measured from this
-// server's own receive time, not any signed timestamp (Sentry's scheme has
-// none); it exists purely to suppress noisy duplicate deliveries, not as a
-// security control.
+// dedupWindow suppresses repeat triggers for the same (issue ID, action):
+// Sentry redelivers on receiver failure and alert rules can fire repeatedly.
+// Measured from receive time; it is noise suppression, not a security
+// control.
 const dedupWindow = 2 * time.Minute
 
-// maxInFlightInvestigations bounds concurrent investigate() goroutines to
-// exactly one, identical rationale to internal/alertwebhook's own constant.
+// maxInFlightInvestigations limits concurrent investigations; extra
+// requests are coalesced into the running one.
 const maxInFlightInvestigations = 1
 
-// sentryIssuePayload is the subset of Sentry's own Internal Integration
-// issue webhook payload this package reads
-// (https://docs.sentry.io/product/integrations/integration-platform/webhooks/issue-alerts/).
-// Tags are delivered as an array of [key, value] pairs, not a JSON object;
-// only the "namespace" tag value (a safe identifier this project already
-// treats as such elsewhere, e.g. internal/alertwebhook's own
-// Labels["namespace"]) is ever read out of it.
+// sentryIssuePayload is the subset of the issue webhook payload this
+// package reads. Tags arrive as [key, value] pairs; only "namespace" is
+// read.
 type sentryIssuePayload struct {
 	Action string `json:"action"`
 	Data   struct {
@@ -94,17 +68,19 @@ func (p sentryIssuePayload) namespaceTag() (string, bool) {
 }
 
 type Options struct {
-	// Secret is the Sentry Internal Integration's own client secret, used
-	// to verify "Sentry-Hook-Signature". Required, at least 32 bytes --
-	// Sentry's own generated client secrets are well past this length.
+	// Logger reports limits that refused work and timeouts that cut it
+	// short (rate limited); nil discards them.
+	Logger *logx.Logger
+
+	// Secret is the Internal Integration client secret that verifies
+	// "Sentry-Hook-Signature". At least 32 bytes.
 	Secret    []byte
 	Namespace string
 	Timeout   time.Duration
 	Collect   func(context.Context) (domain.Bundle, error)
 	Store     *incidentstore.Store
-	// Notify, if set, is called once per request after its background
-	// investigation finishes. Optional: purely an observability hook, same
-	// shape as internal/alertwebhook.Options.Notify.
+	// Notify, if set, is called after each background investigation with
+	// the accepted count and the collection or persistence error, if any.
 	Notify func(acceptedCount int, err error)
 }
 
@@ -128,10 +104,9 @@ func (h *Handler) sign(body []byte) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-// shouldTrigger mirrors internal/alertwebhook.Handler.shouldTrigger exactly:
-// false for an exact repeat (issue ID, action) seen within dedupWindow of
-// this server's own receive time; an issue with no ID is never
-// deduplicated (nothing safe to key on).
+// shouldTrigger reports false for an (issue ID, action) repeat seen within
+// dedupWindow. Issues without an ID always trigger. The table is swept on
+// each call and capped at maxDedupKeys by evicting the oldest entry.
 func (h *Handler) shouldTrigger(issueID, action string, now time.Time) bool {
 	if issueID == "" {
 		return true
@@ -147,9 +122,23 @@ func (h *Handler) shouldTrigger(issueID, action string, now time.Time) bool {
 	if seen, ok := h.lastSeen[key]; ok && now.Sub(seen) <= dedupWindow {
 		return false
 	}
+	if len(h.lastSeen) >= maxDedupKeys {
+		// Forget the oldest key so the table stays bounded.
+		var oldest string
+		var oldestAt time.Time
+		for k, seen := range h.lastSeen {
+			if oldest == "" || seen.Before(oldestAt) {
+				oldest, oldestAt = k, seen
+			}
+		}
+		delete(h.lastSeen, oldest)
+	}
 	h.lastSeen[key] = now
 	return true
 }
+
+// maxDedupKeys bounds the (issue ID, action) deduplication table.
+const maxDedupKeys = 4096
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -163,10 +152,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	// Sentry sends this header on every Integration Platform webhook
-	// naming which resource the payload describes; this package only
-	// understands the "issue" resource (created/resolved/unresolved/
-	// ignored/assigned issue state transitions).
+	// Only the "issue" resource is supported.
 	if r.Header.Get("Sentry-Hook-Resource") != "issue" {
 		http.Error(w, "unsupported or missing Sentry-Hook-Resource", http.StatusBadRequest)
 		return
@@ -193,16 +179,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	accepted := 0
 	trigger := false
 	now := time.Now()
-	// "created" and "unresolved" (a previously resolved/ignored issue
-	// reopening) are both new evidence of an ongoing problem, the same
-	// "firing" treatment internal/alertwebhook gives Alertmanager.
-	// "resolved" carries no new evidence of its own but still warrants a
-	// fresh collect-analyze-persist pass so the persisted incident
-	// promptly reflects the resolution, exactly the same rationale
-	// internal/alertwebhook already documents for a resolved Alertmanager
-	// alert. "ignored" and "assigned" are triage actions, not an issue
-	// state transition evidencing cluster health one way or the other, and
-	// are deliberately never accepted.
+	// "created" and "unresolved" signal an ongoing problem; "resolved"
+	// re-scans so the persisted incident resolves promptly. Triage actions
+	// ("ignored", "assigned") say nothing about cluster health.
 	switch payload.Action {
 	case "created", "unresolved", "resolved":
 	default:
@@ -222,15 +201,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		trigger = true
 	}
 	if trigger {
-		_ = h.options.Store.SetPendingInvestigation(context.Background(), now)
-		go h.investigate(accepted)
+		_ = h.options.Store.SetPendingInvestigation(context.WithoutCancel(r.Context()), now)
+		go h.investigate(r.Context(), accepted)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
 	_ = json.NewEncoder(w).Encode(map[string]int{"accepted": accepted})
 }
 
-func (h *Handler) investigate(accepted int) {
+// investigate runs after the request that triggered it has returned, so it
+// keeps parent's values but not its cancellation.
+func (h *Handler) investigate(parent context.Context, accepted int) {
 	if accepted == 0 {
 		return
 	}
@@ -238,9 +219,10 @@ func (h *Handler) investigate(accepted int) {
 	case h.inFlight <- struct{}{}:
 		defer func() { <-h.inFlight }()
 	default:
+		h.options.Logger.WarnEvery("coalesced", "an investigation is already running; this one is merged into it")
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), h.options.Timeout)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), h.options.Timeout)
 	defer cancel()
 	b, err := h.options.Collect(ctx)
 	if err == nil {
@@ -248,35 +230,32 @@ func (h *Handler) investigate(accepted int) {
 		r.Incidents = incidents.Group(r)
 		err = h.options.Store.Upsert(ctx, b.Cluster, b.Namespace, r.Incidents, time.Now().UTC(), r.Status != "partial", "")
 	}
-	// Cleared before Notify, not deferred after it: Notify is this
-	// goroutine's only visible completion signal to callers (tests included),
-	// so any store write that happens after Notify returns is invisible to
-	// whoever is waiting on it and can still be in flight when they close
-	// the store right behind it.
-	_ = h.options.Store.ClearPendingInvestigation(context.Background())
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		h.options.Logger.WarnEvery("timeout", "investigation hit the %s timeout (raise --timeout)", h.options.Timeout)
+	}
+	// Clear before Notify: Notify is the completion signal and callers may
+	// close the store as soon as it returns.
+	_ = h.options.Store.ClearPendingInvestigation(context.WithoutCancel(parent))
 	if h.options.Notify != nil {
 		h.options.Notify(accepted, err)
 	}
 }
 
-// Resume re-triggers exactly one investigation if a prior process run left
-// one durably marked owed but never cleared it, identical in shape to
-// internal/alertwebhook.Handler.Resume.
+// Resume starts one investigation if a previous process left one marked
+// pending. Call once after New, before Serve.
 func (h *Handler) Resume(ctx context.Context) error {
 	pending, err := h.options.Store.HasPendingInvestigation(ctx)
 	if err != nil {
 		return err
 	}
 	if pending {
-		go h.investigate(1)
+		go h.investigate(ctx, 1)
 	}
 	return nil
 }
 
-// Serve binds and serves h, identical in shape to this project's other
-// per-mode Serve functions (internal/alertwebhook, internal/genericwebhook,
-// internal/metrics, internal/a2a, internal/localapi): loopback-only unless
-// allowNonLoopback is explicitly set.
+// Serve binds and serves h on a literal loopback IP unless
+// allowNonLoopback is set.
 func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback bool, ready func(string)) error {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
@@ -293,15 +272,15 @@ func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback boo
 	if err != nil {
 		return err
 	}
-	server := &http.Server{Handler: h, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192, BaseContext: func(net.Listener) context.Context { return ctx }}
+	server := &http.Server{Handler: logx.AccessLog(h.options.Logger, h), ErrorLog: logx.ServerErrorLog(h.options.Logger), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192, BaseContext: func(net.Listener) context.Context { return ctx }}
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
 		select {
 		case <-ctx.Done():
-			shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
-			server.Shutdown(shutdown)
+			_ = server.Shutdown(shutdown) // Serve reports the outcome
 		case <-done:
 		}
 	}()

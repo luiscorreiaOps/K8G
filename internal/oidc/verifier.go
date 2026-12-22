@@ -1,13 +1,8 @@
-// Package oidc authenticates a bearer token as a real OIDC-issued
-// identity for K8G's own REMOTE services (REST/MCP-HTTP/A2A) -- a
-// genuinely different concern from internal/k8sauth, which authenticates
-// a caller as a Kubernetes identity via the API server's own
-// TokenReview. This package never talks to the Kubernetes API at all: it
-// validates a JWT directly against an operator-configured OIDC issuer's
-// own real discovery document and JSON Web Key Set, entirely standard
-// library (no new third-party JWT dependency) -- RS256 only (the
-// overwhelmingly common OIDC signing algorithm; anything else is
-// rejected explicitly, never silently accepted unverified).
+// Package oidc authenticates bearer tokens as OIDC identities for K8G's
+// remote services (REST, MCP over HTTP, A2A). Unlike internal/k8sauth it
+// does not use the Kubernetes API: it validates JWTs against the
+// configured issuer's discovery document and JWKS, using only the
+// standard library. Only RS256 is accepted.
 package oidc
 
 import (
@@ -21,26 +16,29 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/luiscorreiaOps/K8G/internal/logx"
 )
 
-// maxResponseBytes bounds the discovery document and JWKS response size,
-// same defense-in-depth this project's other HTTP clients already apply.
+// maxResponseBytes bounds the discovery document and JWKS response size.
 const maxResponseBytes = 1 << 20
 
-// clockSkew tolerates this much clock drift between this process and the
-// issuer when checking exp/nbf -- never used to extend a token's own
-// validity window beyond what it already claims, only to avoid rejecting
-// an otherwise-valid token over trivial clock drift.
+// clockSkew is the clock drift tolerated when checking exp and nbf.
 const clockSkew = 60 * time.Second
 
-// keysCacheTTL bounds how long a fetched JWKS is trusted before a fresh
-// fetch is attempted again, independent of whether a lookup succeeded.
+// keysCacheTTL is how long a fetched JWKS is used before it is refetched.
 const keysCacheTTL = 10 * time.Minute
+
+// unknownKidRefreshInterval is the minimum time between two JWKS refreshes
+// forced by a token whose kid is not cached, so tokens with made-up kids
+// cannot turn this verifier into a request amplifier against the issuer.
+const unknownKidRefreshInterval = 30 * time.Second
 
 type jwk struct {
 	Kty string `json:"kty"`
@@ -57,30 +55,52 @@ type discoveryDocument struct {
 	JWKSURI string `json:"jwks_uri"`
 }
 
-// Verifier validates bearer tokens against one operator-configured OIDC
-// issuer and audience -- both fixed at construction time, never
-// per-request, caller-supplied values (the same SSRF reasoning this
-// project already applies everywhere else an outbound call is made on a
-// caller's behalf).
+// Verifier validates bearer tokens against one issuer and audience, fixed
+// at construction so callers cannot direct outbound requests (SSRF).
 type Verifier struct {
 	issuer   string
 	audience string
 	client   *http.Client
 
-	mu        sync.Mutex
-	jwksURI   string
-	keys      map[string]*rsa.PublicKey
-	fetchedAt time.Time
+	mu          sync.Mutex
+	jwksURI     string
+	keys        map[string]*rsa.PublicKey
+	fetchedAt   time.Time
+	forcedAt    time.Time
+	sinceForced func(time.Time) time.Duration
+
+	// Logger reports refused key refreshes and failed JWKS fetches; nil
+	// discards them.
+	Logger *logx.Logger
 }
 
-// New validates issuerURL (https, a host, no embedded credentials,
-// matching every other outbound-endpoint validation in this project)
-// and returns a Verifier that lazily fetches and caches the issuer's own
-// discovery document and JWKS on first use.
+// secureEndpoint reports whether u may carry identity material: https, or
+// plain http to a loopback host (a local test issuer).
+func secureEndpoint(u *url.URL) bool {
+	if u.Host == "" || u.User != nil {
+		return false
+	}
+	if u.Scheme == "https" {
+		return true
+	}
+	if u.Scheme != "http" {
+		return false
+	}
+	host := u.Hostname()
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// New validates issuerURL (https, or http to a loopback host; no embedded
+// credentials) and returns a Verifier that fetches and caches the
+// discovery document and JWKS on first use. Redirects are refused.
 func New(issuerURL, audience string, timeout time.Duration) (*Verifier, error) {
 	u, err := url.Parse(issuerURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
-		return nil, errors.New("oidc: issuer URL must be a plain http/https origin")
+	if err != nil || !secureEndpoint(u) {
+		return nil, errors.New("oidc: issuer URL must be https (plain http is accepted only for loopback hosts) with a host and no credentials")
 	}
 	if audience == "" {
 		return nil, errors.New("oidc: audience is required")
@@ -92,6 +112,8 @@ func New(issuerURL, audience string, timeout time.Duration) (*Verifier, error) {
 		issuer:   strings.TrimSuffix(issuerURL, "/"),
 		audience: audience,
 		client:   &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect denied") }},
+
+		sinceForced: time.Since,
 	}, nil
 }
 
@@ -130,6 +152,9 @@ func (v *Verifier) refreshKeys(ctx context.Context) error {
 		if doc.JWKSURI == "" {
 			return errors.New("oidc: discovery document has no jwks_uri")
 		}
+		if u, err := url.Parse(doc.JWKSURI); err != nil || !secureEndpoint(u) {
+			return fmt.Errorf("oidc: discovery document jwks_uri %q must be https (plain http is accepted only for loopback hosts)", doc.JWKSURI)
+		}
 		v.jwksURI = doc.JWKSURI
 	}
 	var set jwks
@@ -156,6 +181,7 @@ func (v *Verifier) refreshKeys(ctx context.Context) error {
 	}
 	v.keys = keys
 	v.fetchedAt = time.Now()
+	v.Logger.Debugf("JWKS refreshed: %d usable key(s)", len(keys))
 	return nil
 }
 
@@ -165,16 +191,22 @@ func (v *Verifier) keyFor(ctx context.Context, kid string) (*rsa.PublicKey, erro
 	stale := time.Since(v.fetchedAt) > keysCacheTTL
 	if v.keys == nil || stale {
 		if err := v.refreshKeys(ctx); err != nil {
+			v.Logger.WarnEvery("jwks", "cannot fetch the issuer's signing keys; OIDC tokens are rejected: %s", err)
 			return nil, err
 		}
 	}
 	if key, ok := v.keys[kid]; ok {
 		return key, nil
 	}
-	// A key rotation can introduce a new kid between cache refreshes --
-	// one forced, immediate refresh is attempted before giving up,
-	// never silently accepting an unknown kid.
+	// A key rotation can introduce a new kid between refreshes: try one
+	// forced refresh, rate limited by unknownKidRefreshInterval.
+	if v.sinceForced(v.forcedAt) < unknownKidRefreshInterval {
+		v.Logger.WarnEvery("kid-refresh", "tokens with unknown key IDs keep arriving; JWKS refreshes for them are limited to one per %s", unknownKidRefreshInterval)
+		return nil, fmt.Errorf("oidc: no key found for kid %q", kid)
+	}
+	v.forcedAt = time.Now()
 	if err := v.refreshKeys(ctx); err != nil {
+		v.Logger.WarnEvery("jwks", "cannot fetch the issuer's signing keys; OIDC tokens are rejected: %s", err)
 		return nil, err
 	}
 	if key, ok := v.keys[kid]; ok {
@@ -210,15 +242,10 @@ func (c jwtClaims) hasAudience(want string) bool {
 	return false
 }
 
-// Verify validates token's signature against this Verifier's own
-// issuer/JWKS, and its iss/aud/exp/nbf claims against this Verifier's
-// own configured issuer/audience and the current time (within
-// clockSkew) -- returning the token's own "sub" claim on success. Shaped
-// to match internal/localapi.Options.TokenReviewer (and the equivalent
-// field in internal/mcp's HTTP transport and internal/a2a), so it can be
-// wired in as a drop-in alternative (or, via Chain, an addition) to
-// internal/k8sauth's Kubernetes-identity verifier -- both share that
-// exact signature deliberately.
+// Verify checks token's signature against the issuer's JWKS and its iss,
+// aud, exp and nbf claims (within clockSkew), returning the "sub" claim.
+// Its signature matches the TokenReviewer hooks of the REST, MCP and A2A
+// servers, so it can replace or, via Chain, complement k8sauth.
 func (v *Verifier) Verify(ctx context.Context, token string) (string, error) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
@@ -277,15 +304,9 @@ func (v *Verifier) Verify(ctx context.Context, token string) (string, error) {
 	return claims.Sub, nil
 }
 
-// Chain tries each reviewer in order, returning the first success -- a
-// caller accepted by ANY one of several independent identity-
-// verification methods (e.g. both a real Kubernetes identity via
-// internal/k8sauth AND a real OIDC identity via this package) is
-// authenticated; every reviewer failing is reported as the LAST
-// reviewer's own error, matching this project's existing "no
-// authenticated/not authorized distinction leaked" discipline (a
-// specific reason is never more informative than necessary to an
-// untrusted caller).
+// Chain tries each non-nil reviewer in order and returns the first
+// success (e.g. a Kubernetes identity via k8sauth or an OIDC identity).
+// If all fail, the last error is returned.
 func Chain(reviewers ...func(ctx context.Context, token string) (string, error)) func(ctx context.Context, token string) (string, error) {
 	return func(ctx context.Context, token string) (string, error) {
 		var lastErr error

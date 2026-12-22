@@ -13,12 +13,12 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"sync"
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
+	"github.com/luiscorreiaOps/K8G/internal/logx"
 	"github.com/luiscorreiaOps/K8G/internal/mcp"
 	"github.com/luiscorreiaOps/K8G/internal/notify"
 	"github.com/luiscorreiaOps/K8G/internal/observability/loki"
@@ -36,9 +36,8 @@ const (
 	maxBodyBytes    = 64 << 10
 )
 
-// JSON-RPC 2.0 error codes. The standard four are from the JSON-RPC 2.0
-// spec itself; the three A2A-specific ones are from A2A v1.0 section 5.4
-// ("Error Code Mappings").
+// JSON-RPC 2.0 error codes; the last two are A2A-specific (A2A v1.0
+// section 5.4, "Error Code Mappings").
 const (
 	errParse             = -32700
 	errInvalidRequest    = -32600
@@ -66,35 +65,30 @@ type rpcResponse struct {
 	Error   *rpcError       `json:"error,omitempty"`
 }
 
-// pushConfig is the push-notification delivery target set via
-// SetTaskPushNotificationConfig. secret is never serialized anywhere
-// (see TaskPushNotificationConfig's doc comment) -- it exists purely to
-// be handed to notify.Webhook at delivery time.
+// pushConfig is the delivery target set via SetTaskPushNotificationConfig.
+// secret is never serialized; it is only handed to notify.Webhook.
 type pushConfig struct {
 	url    string
 	secret []byte
 }
 
-// taskStore is a bounded, in-memory, single-process task record -- not a
-// durable job queue. A task is stored as soon as SendMessage accepts it
-// (TASK_STATE_SUBMITTED), updated in place as it progresses, and reaches a
-// terminal state asynchronously (see sendMessage/run); nothing here
-// survives a process restart. running and push share the same id space
-// and the same maxTasks bound as tasks/order: evicting a task also drops
-// its push config and, defensively, cancels and forgets any cancel func
-// still recorded for it (only possible if a task somehow outlives
-// maxTasks other tasks created after it, which Options.Timeout makes
-// practically unreachable, but correctness must not depend on that).
+// taskStore is a bounded, in-memory task record; nothing survives a
+// restart. running, push and pushed share the maxTasks bound with tasks:
+// evicting a task drops its push config and cancels any cancel func still
+// recorded for it.
 type taskStore struct {
 	mu      sync.Mutex
 	tasks   map[string]Task
 	order   []string
 	running map[string]context.CancelFunc
 	push    map[string]pushConfig
+	// pushed records tasks whose terminal push was already claimed, so a
+	// config set while the task finishes still delivers exactly once.
+	pushed map[string]bool
 }
 
 func newTaskStore() *taskStore {
-	return &taskStore{tasks: map[string]Task{}, running: map[string]context.CancelFunc{}, push: map[string]pushConfig{}}
+	return &taskStore{tasks: map[string]Task{}, running: map[string]context.CancelFunc{}, push: map[string]pushConfig{}, pushed: map[string]bool{}}
 }
 
 func (s *taskStore) put(t Task) {
@@ -112,6 +106,7 @@ func (s *taskStore) put(t Task) {
 			delete(s.running, oldest)
 		}
 		delete(s.push, oldest)
+		delete(s.pushed, oldest)
 		delete(s.tasks, oldest)
 	}
 }
@@ -133,13 +128,16 @@ func (s *taskStore) clearCancel(id string) {
 	delete(s.running, id)
 }
 
-// cancel invokes and forgets the running task's cancel func, reporting
-// whether one was actually found -- a task with none recorded has
-// already reached a terminal state (run's deferred clearCancel already
-// ran), so there is nothing left to cancel.
+// cancel aborts id's in-flight call and reports whether it did. A task whose
+// terminal state is already stored is not cancelable even while its cancel
+// func is still registered (run clears it only after storing and publishing
+// the result).
 func (s *taskStore) cancel(id string) bool {
 	s.mu.Lock()
 	cancel, ok := s.running[id]
+	if t, stored := s.tasks[id]; stored && isTerminal(t.Status.State) {
+		ok = false
+	}
 	s.mu.Unlock()
 	if !ok {
 		return false
@@ -153,6 +151,19 @@ func (s *taskStore) setPush(id string, cfg pushConfig) {
 	defer s.mu.Unlock()
 	s.push[id] = cfg
 }
+
+// claimPush returns id's push config once; later calls report false.
+func (s *taskStore) claimPush(id string) (pushConfig, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cfg, ok := s.push[id]
+	if !ok || s.pushed[id] {
+		return pushConfig{}, false
+	}
+	s.pushed[id] = true
+	return cfg, true
+}
+
 func (s *taskStore) getPush(id string) (pushConfig, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -160,15 +171,10 @@ func (s *taskStore) getPush(id string) (pushConfig, bool) {
 	return cfg, ok
 }
 
-// taskBus fans out every stored Task snapshot to whichever
-// SendStreamingMessage/ResubscribeTask requests are currently subscribed
-// to that task's ID, so a long-running task's real state transitions
-// (Submitted -> Working -> a terminal state) can be observed as they
-// happen instead of only polled via GetTask. Delivery is best-effort and
-// non-blocking: a slow or gone subscriber must never hold up the task
-// goroutine that is publishing, so a full subscriber channel just drops
-// the update (the subscriber's next GetTask, or the terminal event it
-// eventually does receive, catches it up).
+// taskBus fans out stored Task snapshots to the streaming requests
+// subscribed to that task. Delivery is non-blocking: a full subscriber
+// channel drops the update so a slow subscriber never stalls the task
+// goroutine.
 type taskBus struct {
 	mu   sync.Mutex
 	subs map[string]map[chan Task]struct{}
@@ -208,9 +214,7 @@ func (b *taskBus) publish(t Task) {
 	}
 }
 
-// isTerminal reports whether state is one a task never leaves once
-// reached -- the signal both awaitTerminal and serveStream use to know
-// when to stop waiting/streaming.
+// isTerminal reports whether state is one a task never leaves.
 func isTerminal(state string) bool {
 	switch state {
 	case TaskStateCompleted, TaskStateFailed, TaskStateCanceled, TaskStateRejected:
@@ -225,17 +229,13 @@ type Options struct {
 	Version   string
 	PublicURL string
 	Collect   func(context.Context) (domain.Bundle, error)
-	// TokenReviewer, if set, is an additional accepted credential alongside
-	// the static Token above -- see internal/localapi.Options.TokenReviewer
-	// for the full rationale (typically internal/k8sauth.Verifier.Verify).
-	// Optional: nil preserves the exact prior static-token-only behavior.
+	// TokenReviewer, if set, accepts bearer tokens in addition to Token
+	// (typically internal/k8sauth.Verifier.Verify) and returns the caller's
+	// identity.
 	TokenReviewer func(ctx context.Context, token string) (string, error)
-	// Advisor, LokiClient/PrometheusClient/TempoClient and IncidentStore are
-	// passed straight through to mcp.CallTool (see internal/mcp.Options'
-	// own doc comment for the full rationale, identical here): operator-
-	// time startup options only, never a per-call, caller-supplied
-	// endpoint. Optional: leaving all of them unset preserves the exact
-	// prior behavior.
+	// The fields below through ConcurrentIncidentWindow are passed to
+	// mcp.CallTool (see mcp.Options). They are operator configuration, never
+	// caller-supplied; all are optional.
 	Advisor                  planner.Advisor
 	LokiClient               *loki.Client
 	PrometheusClient         *prometheus.Client
@@ -244,13 +244,21 @@ type Options struct {
 	IncidentStore            *incidentstore.Store
 	MaxPriorIncidentAge      time.Duration
 	ConcurrentIncidentWindow time.Duration
+	// PushDestinations limits push notification URLs: https to public
+	// addresses only, except for the hosts it explicitly allows.
+	PushDestinations notify.Destinations
+	// Logger reports push deliveries that failed or timed out and tasks cut
+	// short by Timeout (rate limited); nil discards them.
+	Logger *logx.Logger
 }
 
 type Handler struct {
-	options Options
-	store   *taskStore
-	bus     *taskBus
-	card    AgentCard
+	options    Options
+	store      *taskStore
+	bus        *taskBus
+	card       AgentCard
+	pushClient *http.Client
+	pushes     sync.WaitGroup
 }
 
 func newID() string {
@@ -282,19 +290,15 @@ func New(o Options) (*Handler, error) {
 	if len(o.Token) != 64 || o.Timeout < time.Second || o.Timeout > 10*time.Minute || o.Collect == nil || o.Version == "" || o.PublicURL == "" {
 		return nil, errors.New("invalid A2A server configuration")
 	}
-	h := &Handler{options: o, store: newTaskStore(), bus: newTaskBus()}
+	h := &Handler{options: o, store: newTaskStore(), bus: newTaskBus(), pushClient: o.PushDestinations.Client(10 * time.Second)}
 	h.card = agentCard(o)
 	return h, nil
 }
 
-// authenticate returns the caller's identity alongside whether it is
-// accepted at all. The shared static Token has exactly one trust domain
-// by construction (anyone holding it is, by definition, the same single
-// caller this project's single-shared-secret deployments have always
-// assumed), so it maps to the "" sentinel identity; a TokenReviewer-
-// verified credential maps to whatever distinct identity string it
-// returns, letting callers who share one server but hold different
-// credentials be told apart for task ownership (see ownerMatches).
+// authenticate returns the caller's identity and whether it is accepted.
+// The static Token maps to the "" identity; a TokenReviewer-verified
+// credential maps to the identity it returns, so callers holding different
+// credentials own separate tasks (see ownerMatches).
 func (h *Handler) authenticate(r *http.Request) (identity string, ok bool) {
 	expected := "Bearer " + h.options.Token
 	if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte(expected)) == 1 {
@@ -317,19 +321,13 @@ func (h *Handler) authenticate(r *http.Request) (identity string, ok bool) {
 	return reviewed, true
 }
 
-// ownerMatches is the single access-control check GetTask/CancelTask both
-// apply before returning anything about a stored Task: the identity that
-// made THIS request must be the same one that created it via SendMessage.
-// A mismatch is treated identically to the task never having existed
-// (errTaskNotFound), never a distinct "forbidden" response, so a caller
-// probing another tenant's task IDs cannot even learn whether a given ID
-// is valid for someone else.
+// ownerMatches reports whether identity created task. Callers answer a
+// mismatch with errTaskNotFound rather than "forbidden", so another
+// caller's task IDs cannot be probed.
 func ownerMatches(task Task, identity string) bool { return task.Owner == identity }
 
-// skillRequest is this server's contract for a Message's one meaningful
-// Part: a structured "data" Part shaped exactly like an MCP tools/call
-// request, so both protocols share one request shape in addition to sharing
-// dispatch logic.
+// skillRequest is the expected content of a Message's data Part. It mirrors
+// an MCP tools/call request so both protocols share one request shape.
 type skillRequest struct {
 	Skill     string          `json:"skill"`
 	Arguments json.RawMessage `json:"arguments"`
@@ -351,15 +349,10 @@ func extractSkillRequest(m Message) (skillRequest, error) {
 	return skillRequest{}, errors.New("message must contain exactly one data Part naming a skill")
 }
 
-// sendMessage records a TASK_STATE_SUBMITTED task and returns immediately,
-// launching the actual mcp.CallTool invocation in a background goroutine
-// (run) against a context detached from this request's own (ctx is only
-// used to serve the HTTP response that accepted the task; the request
-// ending must not cancel work that was already accepted) but bounded by
-// its own fresh Options.Timeout deadline, and cancelable independently via
-// CancelTask. This is what makes CancelTask/streaming/push genuinely
-// meaningful: before this, every task was already terminal by the time it
-// was ever stored.
+// sendMessage stores a submitted task and runs the tool call in the
+// background. The execution context is detached from the request (its end
+// must not cancel accepted work), bounded by Options.Timeout and cancelable
+// via CancelTask.
 func (h *Handler) sendMessage(ctx context.Context, identity string, req SendMessageRequest) (Task, *rpcError) {
 	skillReq, err := extractSkillRequest(req.Message)
 	if err != nil {
@@ -378,11 +371,9 @@ func (h *Handler) sendMessage(ctx context.Context, identity string, req SendMess
 	return task, nil
 }
 
-// run executes skillReq's mcp.CallTool to completion (or until execCtx is
-// canceled, by CancelTask, or its own timeout expires) and stores/publishes
-// every real state transition: Submitted -> Working -> exactly one terminal
-// state. Once terminal, it fires any configured push notification and
-// forgets the task's cancel func (see taskStore.cancel's doc comment).
+// run executes the tool call and stores and publishes each state transition
+// (Working, then one terminal state). It then fires any configured push
+// notification and forgets the task's cancel func.
 func (h *Handler) run(execCtx context.Context, id string, skillReq skillRequest) {
 	defer h.store.clearCancel(id)
 
@@ -401,14 +392,14 @@ func (h *Handler) run(execCtx context.Context, id string, skillReq skillRequest)
 		IncidentStore: h.options.IncidentStore, MaxPriorIncidentAge: h.options.MaxPriorIncidentAge, ConcurrentIncidentWindow: h.options.ConcurrentIncidentWindow,
 	}
 	result := mcp.CallTool(execCtx, mcpOpts, skillReq.Skill, skillReq.Arguments)
+	if errors.Is(execCtx.Err(), context.DeadlineExceeded) {
+		h.options.Logger.WarnEvery("timeout", "a %s task hit the %s timeout (raise --timeout)", skillReq.Skill, h.options.Timeout)
+	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	switch {
 	case errors.Is(execCtx.Err(), context.Canceled):
-		// Only ever reached via CancelTask explicitly invoking the stored
-		// cancel func -- a naturally expired Options.Timeout deadline
-		// surfaces as context.DeadlineExceeded instead, which falls
-		// through to the ordinary result.IsError handling below exactly
-		// as it already did before this task could be canceled at all.
+		// Only CancelTask causes Canceled; an expired Options.Timeout is
+		// DeadlineExceeded and is handled as an ordinary tool error.
 		task.Status = TaskStatus{State: TaskStateCanceled, Timestamp: now}
 	case result.IsError:
 		text := "tool call failed"
@@ -429,22 +420,15 @@ func (h *Handler) run(execCtx context.Context, id string, skillReq skillRequest)
 	h.deliverPush(task)
 }
 
-// awaitTerminal blocks until id's stored Task reaches a terminal state or
-// ctx ends, whichever comes first -- used by CancelTask so its response
-// actually reflects the cancellation having taken effect, rather than a
-// possibly-still-Working snapshot taken before run() even observed the
-// cancellation. Bounded by ctx (the RPC's own Options.Timeout-bounded
-// context): this can never block longer than a normal request already
-// could.
+// awaitTerminal blocks until id's stored Task is terminal or ctx ends, so
+// CancelTask returns the canceled state rather than a stale Working one.
 func (h *Handler) awaitTerminal(ctx context.Context, id string) Task {
 	if t, ok := h.store.get(id); ok && isTerminal(t.Status.State) {
 		return t
 	}
 	ch := h.bus.subscribe(id)
 	defer h.bus.unsubscribe(id, ch)
-	// A terminal publish may have landed in the gap between the check
-	// above and subscribing -- re-check now that no subsequent publish
-	// can be missed, closing that race.
+	// Re-check: a terminal publish may have landed before subscribing.
 	if t, ok := h.store.get(id); ok && isTerminal(t.Status.State) {
 		return t
 	}
@@ -465,23 +449,38 @@ func (h *Handler) awaitTerminal(ctx context.Context, id string) Task {
 	}
 }
 
-// deliverPush fires a best-effort, bounded, signed webhook when task
-// reaches a terminal state, reusing internal/notify.Webhook's existing
-// HMAC-SHA256 signing/retry/size-cap behavior rather than a second
-// delivery implementation. Runs detached from any request: a push
-// failure must never affect the task's own already-stored result, and no
-// caller is still waiting on this by the time a task goes terminal.
+// deliverPush sends a signed notify.Webhook (HMAC-SHA256, retried) for a
+// terminal task, at most once per task. It runs detached from any request;
+// a failure is only logged and never affects the stored result.
 func (h *Handler) deliverPush(task Task) {
-	cfg, ok := h.store.getPush(task.ID)
+	cfg, ok := h.store.claimPush(task.ID)
 	if !ok {
 		return
 	}
-	wh := notify.Webhook{URL: cfg.url, Secret: cfg.secret, MaxAttempts: 3}
+	wh := notify.Webhook{URL: cfg.url, Secret: cfg.secret, MaxAttempts: 3, Client: h.pushClient}
+	h.pushes.Add(1)
 	go func() {
+		defer h.pushes.Done()
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		_ = wh.Send(ctx, "task", task)
+		if err := wh.Send(ctx, "task", task); err != nil {
+			h.options.Logger.WarnEvery("push", "push notification for a task failed after retries: %s", err)
+		}
 	}()
+}
+
+// waitPushes waits up to limit for push deliveries still in flight, so a
+// shutdown does not cut them off.
+func (h *Handler) waitPushes(limit time.Duration) {
+	done := make(chan struct{})
+	go func() { h.pushes.Wait(); close(done) }()
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+		h.options.Logger.WarnEvery("push-shutdown", "push notifications still in flight after %s at shutdown were abandoned", limit)
+	}
 }
 
 func (h *Handler) handle(ctx context.Context, identity string, method string, params json.RawMessage) (any, *rpcError) {
@@ -530,14 +529,19 @@ func (h *Handler) handle(ctx context.Context, identity string, method string, pa
 		if err := d.Decode(&req); err != nil || req.TaskID == "" || req.URL == "" {
 			return nil, &rpcError{Code: errInvalidParams, Message: "invalid params"}
 		}
-		if u, err := url.Parse(req.URL); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil {
-			return nil, &rpcError{Code: errInvalidParams, Message: "invalid push notification URL"}
+		if err := h.options.PushDestinations.Check(req.URL); err != nil {
+			return nil, &rpcError{Code: errInvalidParams, Message: "invalid push notification URL: " + err.Error()}
 		}
 		task, ok := h.store.get(req.TaskID)
 		if !ok || !ownerMatches(task, identity) {
 			return nil, &rpcError{Code: errTaskNotFound, Message: "task not found"}
 		}
 		h.store.setPush(req.TaskID, pushConfig{url: req.URL, secret: []byte(req.Secret)})
+		// A task that finished before the config arrived is notified now;
+		// claimPush keeps this and run's own delivery to one notification.
+		if current, ok := h.store.get(req.TaskID); ok && isTerminal(current.Status.State) {
+			h.deliverPush(current)
+		}
 		return TaskPushNotificationConfig{TaskID: req.TaskID, URL: req.URL}, nil
 	case "GetTaskPushNotificationConfig":
 		var req GetTaskPushNotificationConfigRequest
@@ -620,19 +624,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	write(http.StatusOK, rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: result, Error: rpcErr})
 }
 
-// serveStream backs SendStreamingMessage (accepts a new message exactly
-// like SendMessage, then streams its task's state) and ResubscribeTask
-// (streams an already-existing task's remaining state, or just its
-// current terminal snapshot if it already finished) over Server-Sent
-// Events: each event's data is one JSON-RPC response carrying a Task
-// snapshot (the simpler of the two StreamResponse oneof shapes this
-// server could emit -- a TaskStatusUpdateEvent/TaskArtifactUpdateEvent
-// pair would convey the same information no more precisely, since every
-// state change this server produces changes Status and, at most once at
-// completion, Artifacts together). write is still used for the
-// validation-failure path, before any stream has actually been opened --
-// an ordinary single JSON response is the right shape for a request that
-// was never accepted.
+// serveStream backs SendStreamingMessage (accept a message, then stream its
+// task) and ResubscribeTask (stream an existing task's remaining states)
+// over Server-Sent Events. Each event is a JSON-RPC response carrying a full
+// Task snapshot; status and artifacts change together, so separate update
+// events would add nothing. Validation failures get a plain JSON response
+// before the stream opens.
 func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, identity string, req rpcRequest, write func(int, rpcResponse)) {
 	var taskID string
 	switch req.Method {
@@ -671,9 +668,7 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, identity s
 		write(http.StatusInternalServerError, rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{Code: errInternal, Message: "streaming unsupported"}})
 		return
 	}
-	// Subscribe before the headers switch to event-stream mode: anything
-	// published from here on must not be missed, even one published in
-	// the instant before the first snapshot below is read.
+	// Subscribe before reading the first snapshot so no publish is missed.
 	ch := h.bus.subscribe(taskID)
 	defer h.bus.unsubscribe(taskID, ch)
 
@@ -709,12 +704,9 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, identity s
 	}
 }
 
-// Serve binds a literal loopback address by default, matching every other
-// authenticated server in this codebase (internal/localapi, internal/metrics).
-// tlsConfig is the zero value by default (plain HTTP, unchanged); set it
-// to terminate TLS (optionally mutual TLS) directly -- a THIRD option
-// alongside a service mesh sidecar's own mTLS or accepting plaintext via
-// allowNonLoopback, see internal/servetls's package doc.
+// Serve listens on address, which must be a literal loopback IP unless
+// allowNonLoopback is set. A non-zero tlsConfig terminates TLS (optionally
+// mutual TLS); see internal/servetls.
 func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback bool, tlsConfig servetls.Config, ready func(string)) error {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
@@ -731,15 +723,15 @@ func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback boo
 	if err != nil {
 		return err
 	}
-	server := &http.Server{Handler: h, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: h.options.Timeout + 2*time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192, BaseContext: func(net.Listener) context.Context { return ctx }}
+	server := &http.Server{Handler: logx.AccessLog(h.options.Logger, h), ErrorLog: logx.ServerErrorLog(h.options.Logger), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: h.options.Timeout + 2*time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192, BaseContext: func(net.Listener) context.Context { return ctx }}
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
 		select {
 		case <-ctx.Done():
-			shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
-			server.Shutdown(shutdown)
+			_ = server.Shutdown(shutdown) // Serve reports the outcome
 		case <-done:
 		}
 	}()
@@ -747,22 +739,17 @@ func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback boo
 		ready(listener.Addr().String())
 	}
 	err = tlsConfig.Serve(server, listener)
+	h.waitPushes(10 * time.Second)
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
 	return err
 }
 
-// Health performs one unauthenticated agent-card fetch -- the public
-// endpoint by design -- confirming the process is actually listening and
-// answering without spending a collection budget on every health check.
-// tlsTrustFile/tlsServerName are both empty by default (plain HTTP,
-// unchanged); set both when Serve was given a non-zero servetls.Config,
-// since the listener then requires TLS for every connection, including
-// this loopback one -- tlsServerName must match a DNS name the server's
-// own certificate was actually issued for (its literal loopback IP
-// never is), and tlsTrustFile is checked, never skipped, so this never
-// degrades into an unauthenticated TLS connection.
+// Health fetches the public agent card from a loopback address, confirming
+// the server answers without spending a collection budget. When Serve uses
+// TLS, pass tlsTrustFile and tlsServerName (a DNS name on the server's
+// certificate); the certificate is always verified.
 func Health(ctx context.Context, address, tlsTrustFile, tlsServerName string) error {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {

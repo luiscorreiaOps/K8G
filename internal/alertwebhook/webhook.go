@@ -1,18 +1,10 @@
-// Package alertwebhook receives Alertmanager's own webhook_config POST
-// payload (https://prometheus.io/docs/alerting/latest/configuration/#webhook_config)
-// and turns a firing OR resolved alert into exactly the same read-only
-// collect-analyze-group pipeline "k8g incidents" already runs, persisted
-// to an incidentstore.Store -- automating that existing, already-validated
-// pipeline rather than inventing a new one. A resolved alert triggers the
-// exact same fresh re-scan a firing one does: it carries no new evidence
-// of its own, but the re-scan is what lets Store.Upsert's own lifecycle
-// logic actually reflect the resolution in the persisted incident
-// promptly, rather than waiting on some later, unrelated firing alert.
-// It deliberately does not run a
-// bounded LLM investigation (internal/planner.RunBounded): that remains an
-// explicit, human-triggered CLI action with its own cancellation/model-
-// endpoint guardrails, not something an inbound webhook payload should be
-// able to kick off on its own.
+// Package alertwebhook receives Alertmanager webhook_config POSTs
+// (https://prometheus.io/docs/alerting/latest/configuration/#webhook_config)
+// and runs the read-only collect-analyze-group pipeline of "k8g incidents",
+// persisting the result to an incidentstore.Store. Resolved alerts trigger
+// the same re-scan as firing ones so Store.Upsert can resolve the incident
+// promptly. It never starts an LLM investigation: that stays an explicit,
+// human-triggered action.
 package alertwebhook
 
 import (
@@ -30,38 +22,26 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/incidents"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
+	"github.com/luiscorreiaOps/K8G/internal/logx"
 )
 
-// maxBodyBytes bounds how much of a request body this handler will ever
-// read, independent of what the caller claims to send -- the same
-// defense-in-depth already used for Prometheus/Loki query responses and
-// webhook deliveries elsewhere in this project. An Alertmanager webhook
-// batch is small JSON, never raw evidence.
+// maxBodyBytes caps the request body regardless of Content-Length; an
+// Alertmanager batch is small JSON.
 const maxBodyBytes = 1 << 20
 
-// dedupWindow bounds how often an unchanged (fingerprint, status) pair is
-// allowed to trigger a fresh investigation: Alertmanager re-POSTs a batch
-// on group_interval, repeat_interval, or any unrelated alert in the same
-// group changing, routinely re-delivering an alert that itself carries no
-// new evidence at all. A real status transition (firing -> resolved, or
-// vice versa after flapping) always triggers regardless of this window --
-// only an exact repeat is deduplicated.
+// dedupWindow suppresses repeat triggers for an unchanged (fingerprint,
+// status) pair. Alertmanager re-POSTs on group_interval, repeat_interval or
+// any change in the group; a status transition always triggers.
 const dedupWindow = 2 * time.Minute
 
-// maxInFlightInvestigations bounds concurrent investigate() goroutines to
-// exactly one: a second investigation request arriving while one is
-// already collecting/analyzing/persisting adds no value (the in-flight
-// one already reflects the latest cluster state it can see) and would
-// otherwise let a burst of webhook deliveries spawn unbounded concurrent
-// full-cluster collections.
+// maxInFlightInvestigations limits concurrent investigations so a burst of
+// deliveries cannot start parallel full collections; extra requests are
+// coalesced into the running one.
 const maxInFlightInvestigations = 1
 
-// alertmanagerPayload is the subset of Alertmanager's own webhook_config
-// payload this package reads. Only label VALUES this project already
-// treats as safe identifiers (namespace) and the alert's own fingerprint
-// (an opaque Alertmanager-assigned identifier, never attacker-influenced
-// evidence) are ever read; annotations and every other field are not read
-// at all, let alone stored or logged.
+// alertmanagerPayload is the subset of the webhook payload this package
+// reads: status, the namespace label and the opaque fingerprint.
+// Annotations and other fields are never read, stored or logged.
 type alertmanagerPayload struct {
 	Alerts []struct {
 		Status      string            `json:"status"`
@@ -71,21 +51,21 @@ type alertmanagerPayload struct {
 }
 
 type Options struct {
+	// Logger reports limits that refused work and timeouts that cut it
+	// short (rate limited); nil discards them.
+	Logger *logx.Logger
+
 	Token     string
 	Namespace string
 	Timeout   time.Duration
 	Collect   func(context.Context) (domain.Bundle, error)
 	Store     *incidentstore.Store
-	// Notify, if set, is called once per request after its background
-	// investigation finishes (acceptedCount firing alerts matched this
-	// server's own namespace; err is the first failure from collection or
-	// persistence, nil on success). Optional: purely an observability hook
-	// (e.g. logging), never required for correctness.
+	// Notify, if set, is called after each background investigation with
+	// the number of accepted (firing or resolved, in-namespace) alerts and
+	// the collection or persistence error, if any.
 	Notify func(acceptedCount int, err error)
-	// TokenReviewer, if set, is an additional accepted credential alongside
-	// the static Token above -- see internal/localapi.Options.TokenReviewer
-	// for the full rationale (typically internal/k8sauth.Verifier.Verify).
-	// Optional: nil preserves the exact prior static-token-only behavior.
+	// TokenReviewer, if set, accepts bearer tokens in addition to Token
+	// (typically internal/k8sauth.Verifier.Verify).
 	TokenReviewer func(ctx context.Context, token string) (string, error)
 }
 
@@ -103,15 +83,9 @@ func New(o Options) (*Handler, error) {
 	return &Handler{options: o, lastSeen: map[string]time.Time{}, inFlight: make(chan struct{}, maxInFlightInvestigations)}, nil
 }
 
-// shouldTrigger reports whether (fingerprint, status) is new enough to
-// warrant a fresh investigation -- false for an exact repeat seen within
-// dedupWindow. An alert with no fingerprint (a malformed or unusually old
-// Alertmanager payload) is never deduplicated: there is nothing safe to
-// key on, so it always triggers, the same as before this change existed.
-// Opportunistically sweeps every entry older than dedupWindow on each
-// call, keeping the map bounded by the number of currently-distinct
-// (fingerprint, status) pairs rather than growing for the life of the
-// process.
+// shouldTrigger reports false for a (fingerprint, status) repeat seen
+// within dedupWindow. Alerts without a fingerprint always trigger. Each
+// call sweeps expired entries so the map stays bounded.
 func (h *Handler) shouldTrigger(fingerprint, status string, now time.Time) bool {
 	if fingerprint == "" {
 		return true
@@ -185,58 +159,39 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	trigger := false
 	now := time.Now()
 	for _, a := range payload.Alerts {
-		// A resolved alert carries no new evidence of its own, but it
-		// still warrants a fresh collect-analyze-persist pass: that is
-		// what lets incidentstore.Store.Upsert's own already-correct
-		// lifecycle logic (a complete snapshot's absence of a prior
-		// incident resolves it) actually reflect the resolution
-		// promptly, instead of the persisted incident silently staying
-		// "open" until some unrelated LATER firing alert happens to
-		// trigger the next re-scan. Both firing and resolved are
-		// accepted identically; only an unrecognized status (neither)
-		// is skipped.
+		// Resolved alerts also re-scan: a complete snapshot without the
+		// incident is what lets Store.Upsert resolve it.
 		if a.Status != "firing" && a.Status != "resolved" {
 			continue
 		}
-		// This server's own read-only ServiceAccount is scoped to exactly
-		// one namespace (the same single-namespace-per-release model as
-		// every other mode this chart ships) -- an alert labeled for a
-		// different namespace is never collected, regardless of how it was
-		// routed to this receiver.
+		// The ServiceAccount is scoped to one namespace; alerts labeled
+		// for another namespace are ignored.
 		if ns, ok := a.Labels["namespace"]; ok && ns != h.options.Namespace {
 			continue
 		}
 		accepted++
-		// An exact repeat of the same (fingerprint, status) within
-		// dedupWindow is Alertmanager re-delivering, not new information;
-		// it is still counted as accepted (the response honestly reflects
-		// what matched this namespace) but does not, on its own, warrant
-		// another fresh collection.
+		// Repeats still count as accepted but do not trigger on their own.
 		if h.shouldTrigger(a.Fingerprint, a.Status, now) {
 			trigger = true
 		}
 	}
-	// The actual collect-analyze-persist work happens after responding:
-	// Alertmanager's own notifier has a short timeout budget, and this
-	// handler's job is only to accept the alert, not to block on a
-	// potentially multi-second cluster collection.
+	// Investigate after responding: Alertmanager's notifier has a short
+	// timeout and a collection can take seconds.
 	if trigger {
-		// Durably record that an investigation is owed BEFORE spawning it,
-		// so a process killed anytime between now and investigate()
-		// returning still resumes it on next startup via Resume -- the
-		// in-memory inFlight guard alone does not survive a restart.
-		// Best-effort: a transient failure here still lets this request's
-		// investigation run exactly as it always has, it only loses the
-		// restart-durability guarantee for this one request.
-		_ = h.options.Store.SetPendingInvestigation(context.Background(), now)
-		go h.investigate(accepted)
+		// Mark the investigation pending before spawning it so Resume can
+		// restart it after a crash. Best-effort: on failure the request
+		// still runs, only without restart durability.
+		_ = h.options.Store.SetPendingInvestigation(context.WithoutCancel(r.Context()), now)
+		go h.investigate(r.Context(), accepted)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
 	_ = json.NewEncoder(w).Encode(map[string]int{"accepted": accepted})
 }
 
-func (h *Handler) investigate(accepted int) {
+// investigate runs after the request that triggered it has returned, so it
+// keeps parent's values but not its cancellation.
+func (h *Handler) investigate(parent context.Context, accepted int) {
 	if accepted == 0 {
 		return
 	}
@@ -244,13 +199,10 @@ func (h *Handler) investigate(accepted int) {
 	case h.inFlight <- struct{}{}:
 		defer func() { <-h.inFlight }()
 	default:
-		// An investigation is already in flight; it will already reflect
-		// whatever prompted this one, so this request is coalesced into
-		// it rather than piling up a second concurrent full-cluster
-		// collection.
+		h.options.Logger.WarnEvery("coalesced", "an investigation is already running; this one is merged into it")
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), h.options.Timeout)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), h.options.Timeout)
 	defer cancel()
 	b, err := h.options.Collect(ctx)
 	if err == nil {
@@ -258,42 +210,35 @@ func (h *Handler) investigate(accepted int) {
 		r.Incidents = incidents.Group(r)
 		err = h.options.Store.Upsert(ctx, b.Cluster, b.Namespace, r.Incidents, time.Now().UTC(), r.Status != "partial", "")
 	}
-	// Cleared before Notify, not deferred after it: Notify is this
-	// goroutine's only visible completion signal to callers (tests included),
-	// so any store write that happens after Notify returns is invisible to
-	// whoever is waiting on it and can still be in flight when they close
-	// the store right behind it. An error already surfaces through Notify
-	// below; this marker's only job is restart durability for the window
-	// before this point, not automatic retry of a failed collection.
-	_ = h.options.Store.ClearPendingInvestigation(context.Background())
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		h.options.Logger.WarnEvery("timeout", "investigation hit the %s timeout (raise --timeout)", h.options.Timeout)
+	}
+	// Clear before Notify: Notify is the completion signal and callers may
+	// close the store as soon as it returns. The marker provides restart
+	// durability, not retries of failed collections.
+	_ = h.options.Store.ClearPendingInvestigation(context.WithoutCancel(parent))
 	if h.options.Notify != nil {
 		h.options.Notify(accepted, err)
 	}
 }
 
-// Resume re-triggers exactly one investigation if a prior process run left
-// one durably marked owed (internal/incidentstore.Store.SetPendingInvestigation)
-// but never cleared it -- e.g. the process was killed between accepting a
-// webhook and the investigation it spawned returning. Call once right
-// after New, before Serve starts accepting new requests; a no-op when
-// nothing was left pending.
+// Resume starts one investigation if a previous process left one marked
+// pending (Store.SetPendingInvestigation), e.g. after being killed
+// mid-investigation. Call once after New, before Serve.
 func (h *Handler) Resume(ctx context.Context) error {
 	pending, err := h.options.Store.HasPendingInvestigation(ctx)
 	if err != nil {
 		return err
 	}
 	if pending {
-		go h.investigate(1)
+		go h.investigate(ctx, 1)
 	}
 	return nil
 }
 
-// Serve binds and serves h, identical in shape to this project's other
-// per-mode Serve functions (internal/metrics, internal/a2a,
-// internal/localapi): loopback-only unless allowNonLoopback is explicitly
-// set, since a mesh sidecar or an explicitly routable listenAddress is the
-// documented, deliberate way to make this reachable from Alertmanager
-// (which is virtually never in the same Pod).
+// Serve binds and serves h. The address must be a literal loopback IP
+// unless allowNonLoopback is set; Alertmanager normally runs in another
+// Pod, so deployments reach it through a mesh sidecar or a routable bind.
 func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback bool, ready func(string)) error {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
@@ -310,15 +255,15 @@ func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback boo
 	if err != nil {
 		return err
 	}
-	server := &http.Server{Handler: h, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192, BaseContext: func(net.Listener) context.Context { return ctx }}
+	server := &http.Server{Handler: logx.AccessLog(h.options.Logger, h), ErrorLog: logx.ServerErrorLog(h.options.Logger), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192, BaseContext: func(net.Listener) context.Context { return ctx }}
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
 		select {
 		case <-ctx.Done():
-			shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
-			server.Shutdown(shutdown)
+			_ = server.Shutdown(shutdown) // Serve reports the outcome
 		case <-done:
 		}
 	}()

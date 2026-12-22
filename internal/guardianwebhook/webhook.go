@@ -1,22 +1,11 @@
-// Package guardianwebhook implements the ENFORCEMENT half of the master
-// spec's Runtime Guardian (section 10): a Kubernetes
-// ValidatingAdmissionWebhook handler that denies requests matching a
-// declarative Policy (see policy.go) -- a versioned, file-configurable rule
-// set, re-read on every request, rather than code. A deployment that never
-// configures a policy source (a file or a GuardianPolicy CRD, see
-// policy_crd.go) falls back to DefaultPolicy(), which reproduces
-// exactly the two hardcoded k8g-action-lab checks this package originally
-// shipped with (deleting the disposable-lab Namespace or its scale-demo
-// Deployment). Once a real custom policy HAS loaded successfully at least
-// once, a later missing/invalid read of it keeps enforcing that last
-// known-good policy rather than silently narrowing protection down to
-// DefaultPolicy's two lab-only rules (see Handler.readPolicy) -- a broken
-// policy mount can widen what is enforced neither to "nothing" nor,
-// just as dangerously, to "only the lab-only default" when something much
-// broader was actually configured and working a moment ago. It is still
-// not a general admission controller or full Guardian policy engine --
-// only what Policy.Rules actually expresses is denied; everything else is
-// allowed unconditionally.
+// Package guardianwebhook implements the enforcement half of the Runtime
+// Guardian: a ValidatingAdmissionWebhook that denies requests matching a
+// declarative Policy (policy.go) loaded from a file or a GuardianPolicy
+// CRD (policy_crd.go). Without a configured source it enforces
+// DefaultPolicy, which protects the k8g-action-lab Namespace and its
+// scale-demo Deployment. If a configured policy later fails to load, the
+// last good policy stays in force (see Handler.readPolicy). Requests not
+// matched by Policy.Rules are allowed.
 package guardianwebhook
 
 import (
@@ -29,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/luiscorreiaOps/K8G/internal/logx"
 	admissionv1 "k8s.io/api/admission/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -42,13 +32,10 @@ const (
 	ModeDisabled = "disabled"
 )
 
-// readMode reads the current mode from path, re-evaluated on every single
-// request so a change takes effect immediately without a redeploy or
-// restart -- this is the kill switch and shadow/audit toggle,
-// independent of any model. An empty, missing or unreadable
-// path defaults to ModeEnforce, the only behavior this handler had before
-// the mode file existed, so a deployment that never configures one keeps
-// today's validated default rather than silently going inert.
+// readMode reads the mode file on every request, so the kill switch and
+// shadow toggle take effect without a restart. An empty, missing,
+// unreadable or unrecognized file means ModeEnforce, so a misconfigured
+// deployment never goes inert.
 func readMode(path string) string {
 	if path == "" {
 		return ModeEnforce
@@ -69,52 +56,74 @@ func readMode(path string) string {
 
 type Handler struct {
 	ModeFile string
-	// PolicyFile, re-read on every request (same live-reload pattern as
-	// ModeFile), holds the declarative rule set to enforce. Empty means no
-	// custom policy was ever configured, which falls back to
-	// DefaultPolicy() -- but once a real custom policy has been loaded
-	// successfully at least once, a LATER read/parse/validation failure
-	// (a mid-write ConfigMap, a typo'd edit, a transient read error) keeps
-	// enforcing that last known-good policy instead of silently narrowing
-	// protection down to DefaultPolicy's two lab-only rules; see
-	// readPolicy and lastGoodPolicy.
+	// PolicyFile holds the policy to enforce, reloaded as described in
+	// readPolicy. Empty (with no CRD source) means DefaultPolicy.
 	PolicyFile string
-	// PolicyCRDClient, PolicyCRDNamespace and PolicyCRDName are the
-	// alternative to PolicyFile: when PolicyCRDClient is set, the policy
-	// actually enforced is read fresh from that one named GuardianPolicy
-	// object on every request (via LoadPolicyFromCRD) instead of a file.
-	// The CLI layer rejects configuring both at once. Takes the exact same
-	// last-known-good fallback path as PolicyFile on a read/validation
-	// failure.
+	// PolicyCRDClient, PolicyCRDNamespace and PolicyCRDName select a
+	// GuardianPolicy object as the policy source instead of PolicyFile,
+	// with the same reload and last-good fallback. The CLI rejects
+	// configuring both.
 	PolicyCRDClient    PolicyCRDReader
 	PolicyCRDNamespace string
 	PolicyCRDName      string
-	Log                io.Writer
+	// PolicyRefresh, when positive, reuses the last policy read for this
+	// long instead of reading the file or GuardianPolicy on every request,
+	// so admission and /status traffic does not turn into one API server
+	// GET per request. Zero reads on every request.
+	PolicyRefresh time.Duration
+	Log           io.Writer
+	// Logger reports policy loads that failed and policy changes; nil
+	// discards them.
+	Logger *logx.Logger
 
 	mu             sync.Mutex
 	lastGoodPolicy *Policy
 	lastGoodAt     time.Time
 	policyFailing  bool
+	lastAttempt    time.Time
 }
 
-// readPolicy re-reads and validates PolicyFile on every request, exactly
-// like readMode, so an operator can roll out a new policy by updating a
-// mounted ConfigMap with no restart.
+// current returns what the last read produced: the last good policy, or
+// DefaultPolicy when none has loaded yet.
+func (h *Handler) current() Policy {
+	if h.lastGoodPolicy != nil {
+		return *h.lastGoodPolicy
+	}
+	return DefaultPolicy()
+}
+
+// Ready reports whether the configured policy source has loaded at least
+// once. With no source configured, the built-in default is always ready.
+func (h *Handler) Ready(ctx context.Context) bool {
+	if h.PolicyCRDClient == nil && h.PolicyFile == "" {
+		return true
+	}
+	h.readPolicy(ctx)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.lastGoodPolicy != nil
+}
+
+// readPolicy loads and validates the configured policy source on every
+// request (or at most once per PolicyRefresh), so a ConfigMap or CRD
+// update takes effect without a restart.
 //
-// A read/parse/validation failure never falls back to "allow everything"
-// (which would widen the hole exactly when a policy file breaks), but it
-// also must never silently REPLACE an operator's already-working, likely
-// much broader custom policy with DefaultPolicy's two lab-only rules --
-// that would be a silent, severe narrowing of what this webhook actually
-// protects, triggered by nothing more than a bad edit or an unlucky read
-// during a ConfigMap rollout. So a failure instead keeps serving the most
-// recently loaded GOOD policy (lastGoodPolicy) if one exists; only when
-// PolicyFile has never once loaded successfully does it fall back to
-// DefaultPolicy, since there is no better reference point to protect yet.
-// Either way, policyFailing is recorded for Status to surface the
-// condition -- a stale-but-correct policy still needs an operator's
-// attention to find out why PolicyFile stopped loading.
+// A load failure never means "allow everything", and it does not replace
+// a working custom policy with the much narrower DefaultPolicy: the last
+// good policy keeps being enforced. Only a source that has never loaded
+// falls back to DefaultPolicy. Either way policyFailing is set so Status
+// surfaces the problem.
 func (h *Handler) readPolicy(ctx context.Context) Policy {
+	if h.PolicyRefresh > 0 && (h.PolicyCRDClient != nil || h.PolicyFile != "") {
+		h.mu.Lock()
+		if !h.lastAttempt.IsZero() && time.Since(h.lastAttempt) < h.PolicyRefresh {
+			p := h.current()
+			h.mu.Unlock()
+			return p
+		}
+		h.lastAttempt = time.Now()
+		h.mu.Unlock()
+	}
 	var p Policy
 	var err error
 	switch {
@@ -127,6 +136,9 @@ func (h *Handler) readPolicy(ctx context.Context) Policy {
 	}
 	if err == nil {
 		h.mu.Lock()
+		if h.lastGoodPolicy == nil || h.policyFailing || h.lastGoodPolicy.Version != p.Version || len(h.lastGoodPolicy.Rules) != len(p.Rules) {
+			h.Logger.Infof("policy loaded: version %q, %d rule(s)", p.Version, len(p.Rules))
+		}
 		h.lastGoodPolicy = &p
 		h.lastGoodAt = time.Now().UTC()
 		h.policyFailing = false
@@ -134,39 +146,45 @@ func (h *Handler) readPolicy(ctx context.Context) Policy {
 		return p
 	}
 	h.mu.Lock()
-	cached := h.lastGoodPolicy
+	defer h.mu.Unlock()
 	h.policyFailing = true
-	h.mu.Unlock()
-	if cached != nil {
-		return *cached
+	if h.lastGoodPolicy != nil {
+		h.Logger.WarnEvery("policy", "cannot load the configured policy, still enforcing the last good one (version %q): %s", h.lastGoodPolicy.Version, err)
+	} else {
+		h.Logger.WarnEvery("policy", "the configured policy has never loaded, enforcing the built-in default and reporting not ready: %s", err)
 	}
-	return DefaultPolicy()
+	return h.current()
 }
 
-// Status is the real-time introspection payload served at GET /status:
-// enough for an operator or the "k8g guardian-webhook status" CLI command
-// to confirm what a LIVE,
-// deployed webhook is actually enforcing right now -- not what a
-// ConfigMap/file is merely configured to request -- without needing direct
-// cluster access to the Pod's mounted files. Nothing here is secret: mode,
-// a policy's own declared Version label, and a rule count are the same
-// information "policy show-default"/"policy validate" already print
-// locally.
+// Status is served at GET /status and reports what the running webhook
+// is enforcing, as opposed to what its source requests. It contains
+// nothing secret.
 type Status struct {
 	Mode          string `json:"mode"`
 	PolicyVersion string `json:"policyVersion"`
 	RuleCount     int    `json:"ruleCount"`
-	// PolicyLoadFailing is true when the most recent read of PolicyFile
-	// failed (missing, unreadable or invalid), meaning PolicyVersion/
-	// RuleCount above reflect either a STALE last known-good policy (if
-	// one was ever loaded) or DefaultPolicy (if not) -- never the
-	// currently-mounted file's real contents. Always false when
-	// PolicyFile is unset, since there is nothing to fail to load.
+	// PolicyLoadFailing is true when the last load of the policy source
+	// failed; PolicyVersion and RuleCount then describe the last good
+	// policy, or DefaultPolicy if none ever loaded. Always false when no
+	// source is configured.
 	PolicyLoadFailing bool `json:"policyLoadFailing"`
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
+	if r.URL.Path == "/readyz" {
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if !h.Ready(r.Context()) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"ready":false,"reason":"the configured policy has never loaded"}` + "\n"))
+			return
+		}
+		_, _ = w.Write([]byte(`{"ready":true}` + "\n"))
+		return
+	}
 	if r.URL.Path == "/status" {
 		if r.Method != http.MethodGet {
 			w.WriteHeader(http.StatusMethodNotAllowed)
@@ -218,9 +236,8 @@ type logLine struct {
 	Reason    string    `json:"reason,omitempty"`
 }
 
-// logDecision always logs what the fixed protection logic WOULD have
-// decided, even in shadow/disabled mode, so an operator can see the
-// kill switch or shadow toggle is actually working rather than assuming it.
+// logDecision logs what the policy would have decided even in shadow or
+// disabled mode, so operators can see what enforcement would do.
 func (h *Handler) logDecision(mode string, req *admissionv1.AdmissionRequest, decision *admissionv1.AdmissionResponse) {
 	if h.Log == nil {
 		return

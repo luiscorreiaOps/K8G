@@ -1,8 +1,12 @@
 package guardian
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/luiscorreiaOps/K8G/internal/domain"
 )
 
 func TestParseAuditLogDecodesResponseCompleteOnly(t *testing.T) {
@@ -68,10 +72,7 @@ func TestDetectFromAuditFlagsRBACRuleChange(t *testing.T) {
 }
 
 func TestDetectFromAuditFlagsDeniedRBACAttemptAsItsOwnCategory(t *testing.T) {
-	// A denied (403) attempt never performed the rule change itself, so it
-	// must not be reported as "rbac-rule-change" -- but a denied attempt at
-	// one is still a signal worth surfacing (probing/credential misuse), so
-	// it gets its own "-denied" category instead of being dropped.
+	// A denied attempt is reported as "-denied", not as a rule change.
 	signals := DetectFromAudit([]AuditEvent{rbacEvent("mallory", "create", "clusterrolebindings", "", "give-me-admin", 403)})
 	if len(signals) != 1 || signals[0].Category != "rbac-rule-change-denied" {
 		t.Fatalf("expected exactly 1 rbac-rule-change-denied signal, got %+v", signals)
@@ -93,11 +94,8 @@ func TestDetectFromAuditFlagsImpersonation(t *testing.T) {
 	}
 }
 
-// Caught by validating against a real cluster: kubernetes-admin
-// impersonating a ServiceAccount whose own RBAC then denied the actual
-// list request (a real, reproducible 403). The impersonation itself still
-// happened and must still be flagged -- unlike rbac-rule-change/
-// exec-attach-portforward, a denied follow-up action does not erase it.
+// Impersonation happened even though the impersonated request got a 403,
+// so it is still flagged.
 func TestDetectFromAuditFlagsImpersonationEvenWhenFollowupActionWasDenied(t *testing.T) {
 	e := AuditEvent{
 		Verb: "list", User: AuditUser{Username: "kubernetes-admin"},
@@ -187,5 +185,83 @@ func TestDetectFromAuditDedupesIdenticalEvents(t *testing.T) {
 func TestDetectFromAuditHandlesNoEvents(t *testing.T) {
 	if signals := DetectFromAudit(nil); len(signals) != 0 {
 		t.Fatalf("expected no signals for no events, got %+v", signals)
+	}
+}
+
+// TestAuditSignalsCarryResourceAndTimeForCorrelation: a pods/exec audit
+// signal names the same Pod a runtime sensor reports, so the two correlate.
+func TestAuditSignalsCarryResourceAndTimeForCorrelation(t *testing.T) {
+	line := `{"stage":"ResponseComplete","verb":"create","user":{"username":"arn:aws:iam::111122223333:user/ops"},"objectRef":{"resource":"pods","subresource":"exec","namespace":"demo","name":"web-0"},"requestReceivedTimestamp":"2026-01-01T00:00:00.500000Z","responseStatus":{"code":101}}`
+	events, _, err := ParseAuditLog(strings.NewReader(line + "\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	signals := DetectFromAudit(events)
+	if len(signals) != 1 {
+		t.Fatalf("want one exec signal, got %+v", signals)
+	}
+	s := signals[0]
+	if s.Resource == nil || s.Resource.Kind != "Pod" || s.Resource.Namespace != "demo" || s.Resource.Name != "web-0" {
+		t.Fatalf("resource = %+v", s.Resource)
+	}
+	if s.DetectedAt == nil || !s.DetectedAt.Equal(time.Date(2026, 1, 1, 0, 0, 0, 500000000, time.UTC)) {
+		t.Fatalf("detectedAt = %v", s.DetectedAt)
+	}
+	falcoAt := s.DetectedAt.Add(time.Second)
+	runtime := Signal{ID: "falco-1", Category: "falco:read-sensitive-file-untrusted", Status: "detected", Resource: &domain.ResourceRef{Kind: "Pod", Namespace: "demo", Name: "web-0"}, DetectedAt: &falcoAt}
+	if got := Correlate(append(signals, runtime), 10*time.Second); len(got) != 1 || len(got[0].EvidenceRefs) != 2 {
+		t.Fatalf("audit exec and runtime signal must correlate, got %+v", got)
+	}
+}
+
+// TestParseAuditLogAcceptsCloudWatchExports: EKS filter-log-events JSON and
+// a --query 'events[].message' array parse like the JSON-lines form.
+func TestParseAuditLogAcceptsCloudWatchExports(t *testing.T) {
+	event := `{"stage":"ResponseComplete","verb":"create","user":{"username":"arn:aws:iam::111122223333:user/ops"},"objectRef":{"apiGroup":"rbac.authorization.k8s.io","resource":"roles","namespace":"demo","name":"r"},"requestReceivedTimestamp":"2026-01-01T00:00:00Z","responseStatus":{"code":201}}`
+	quoted, _ := json.Marshal(event)
+	inputs := map[string]string{
+		"filter-log-events": `{"events":[{"logStreamName":"kube-apiserver-audit-1","timestamp":1,"message":` + string(quoted) + `}],"searchedLogStreams":[]}`,
+		"messages-array":    `[` + string(quoted) + `]`,
+		"ndjson":            event + "\n",
+		"azure-diagnostics": `{"records":[{"category":"kube-audit","properties":{"log":` + string(quoted) + `}}]}`,
+	}
+	for name, in := range inputs {
+		events, truncated, err := ParseAuditLog(strings.NewReader(in))
+		if err != nil || truncated || len(events) != 1 {
+			t.Fatalf("%s: events=%d truncated=%v err=%v", name, len(events), truncated, err)
+		}
+		if got := DetectFromAudit(events); len(got) != 1 || got[0].Category != "rbac-rule-change" {
+			t.Fatalf("%s: signals=%+v", name, got)
+		}
+	}
+}
+
+// TestParseAuditLogAcceptsGKECloudAuditLogs: Cloud Logging array exports and
+// one-entry-per-line sink exports map onto native audit events.
+func TestParseAuditLogAcceptsGKECloudAuditLogs(t *testing.T) {
+	execEntry := `{"protoPayload":{"@type":"type.googleapis.com/google.cloud.audit.AuditLog","authenticationInfo":{"principalEmail":"ops@example.com"},"methodName":"io.k8s.core.v1.pods.exec.create","resourceName":"core/v1/namespaces/demo/pods/web-0/exec"},"timestamp":"2026-01-01T00:00:00.5Z","resource":{"type":"k8s_cluster"}}`
+	roleEntry := `{"protoPayload":{"authenticationInfo":{"principalEmail":"dev@example.com"},"methodName":"io.k8s.authorization.rbac.v1.roles.create","resourceName":"rbac.authorization.k8s.io/v1/namespaces/demo/roles/r","status":{"code":7,"message":"PERMISSION_DENIED"}},"timestamp":"2026-01-01T00:00:01Z"}`
+	for name, in := range map[string]string{
+		"gcloud-json-array": "[" + execEntry + "," + roleEntry + "]",
+		"sink-ndjson":       execEntry + "\n" + roleEntry + "\n",
+	} {
+		events, _, err := ParseAuditLog(strings.NewReader(in))
+		if err != nil || len(events) != 2 {
+			t.Fatalf("%s: events=%+v err=%v", name, events, err)
+		}
+		ex := events[0]
+		if ex.Verb != "create" || ex.ObjectRef.Resource != "pods" || ex.ObjectRef.Subresource != "exec" || ex.ObjectRef.Namespace != "demo" || ex.ObjectRef.Name != "web-0" || ex.User.Username != "ops@example.com" {
+			t.Fatalf("%s: exec event %+v %+v", name, ex, ex.ObjectRef)
+		}
+		if role := events[1]; role.ObjectRef.APIGroup != "rbac.authorization.k8s.io" || role.ObjectRef.Resource != "roles" || role.ResponseStatus.Code != 403 {
+			t.Fatalf("%s: role event %+v %+v", name, role, role.ObjectRef)
+		}
+		cats := map[string]bool{}
+		for _, s := range DetectFromAudit(events) {
+			cats[s.Category] = true
+		}
+		if !cats["exec-attach-portforward"] || !cats["rbac-rule-change-denied"] {
+			t.Fatalf("%s: categories %v", name, cats)
+		}
 	}
 }

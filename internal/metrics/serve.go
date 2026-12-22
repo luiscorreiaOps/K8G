@@ -12,20 +12,17 @@ import (
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/logx"
 	"github.com/luiscorreiaOps/K8G/internal/servetls"
 )
 
-// defaultRefreshInterval is used whenever Options.RefreshInterval is left
-// at its zero value -- a sensible default close to a typical Prometheus
-// scrape_interval, so an operator who does not think about this knob at
-// all still gets a bounded, non-trivial cache lifetime rather than an
-// accidental synchronous collection on every single scrape.
+// defaultRefreshInterval applies when Options.RefreshInterval is zero; it
+// is close to a typical Prometheus scrape_interval.
 const defaultRefreshInterval = 15 * time.Second
 
-// Health performs one authenticated GET /metrics and requires a 200.
-// tlsTrustFile/tlsServerName are both empty by default (plain HTTP,
-// unchanged); set both when Serve was given a non-zero servetls.Config
-// -- see a2a.Health's identical rationale.
+// Health performs one authenticated GET /metrics on a loopback address and
+// requires a 200. When Serve uses TLS, pass tlsTrustFile and tlsServerName
+// (a DNS name on the server's certificate).
 func Health(ctx context.Context, address, token, tlsTrustFile, tlsServerName string) error {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
@@ -66,21 +63,21 @@ func Health(ctx context.Context, address, token, tlsTrustFile, tlsServerName str
 }
 
 type Options struct {
+	// Logger reports limits that refused work and timeouts that cut it
+	// short (rate limited); nil discards them.
+	Logger *logx.Logger
+
 	Token   string
 	Timeout time.Duration
 	Collect func(context.Context) (domain.Bundle, error)
 	Analyze func(domain.Bundle) domain.Report
-	// TokenReviewer, if set, is an additional accepted credential alongside
-	// the static Token above -- see internal/localapi.Options.TokenReviewer
-	// for the full rationale (typically internal/k8sauth.Verifier.Verify).
-	// Optional: nil preserves the exact prior static-token-only behavior.
+	// TokenReviewer, if set, checks bearer tokens that do not match Token
+	// (see internal/localapi.Options.TokenReviewer).
 	TokenReviewer func(ctx context.Context, token string) (string, error)
-	// RefreshInterval bounds how old a cached render may get before a
-	// scrape request triggers a background refresh instead of serving the
-	// cache as-is. Zero defaults to defaultRefreshInterval. A scrape never
-	// blocks on cluster collection once the cache is warm: a stale cache is
-	// served immediately while a single background refresh (never more
-	// than one concurrently) brings it up to date for the next scrape.
+	// RefreshInterval is the cache age at which a scrape triggers a
+	// background refresh; zero uses defaultRefreshInterval. Once the cache
+	// is warm, scrapes never wait on collection: a stale render is served
+	// while at most one refresh runs.
 	RefreshInterval time.Duration
 }
 
@@ -88,10 +85,8 @@ type Handler struct {
 	options         Options
 	refreshInterval time.Duration
 
-	// cacheMu guards cached/cachedAt. collectMu serializes the actual
-	// Collect+Analyze+Render work so concurrent requests arriving while
-	// the cache is cold or being refreshed coalesce into one collection
-	// instead of each starting their own.
+	// cacheMu guards cached/cachedAt. collectMu serializes collection so
+	// concurrent cold-cache requests coalesce into one.
 	cacheMu  sync.RWMutex
 	cached   []byte
 	cachedAt time.Time
@@ -114,13 +109,9 @@ func New(o Options) (*Handler, error) {
 	return &Handler{options: o, refreshInterval: refreshInterval}, nil
 }
 
-// collectAndCache runs Collect+Analyze+Render and stores the result as the
-// new cache, unless another caller already refreshed it recently enough
-// (within refreshInterval) while this one was waiting on collectMu -- that
-// coalesces concurrent cold-start or simultaneously-triggered-refresh
-// requests into a single underlying collection. On a Collect error the
-// cache is left exactly as it was (a previously-successful cache keeps
-// serving stale data rather than being wiped by a transient failure).
+// collectAndCache collects, renders and caches the result, unless another
+// caller refreshed the cache while this one waited on collectMu. On error
+// the previous cache is kept.
 func (h *Handler) collectAndCache(ctx context.Context) ([]byte, error) {
 	h.collectMu.Lock()
 	defer h.collectMu.Unlock()
@@ -141,10 +132,8 @@ func (h *Handler) collectAndCache(ctx context.Context) ([]byte, error) {
 	return body, nil
 }
 
-// triggerBackgroundRefresh starts at most one background collectAndCache
-// at a time; a scrape that finds the cache already being refreshed just
-// serves the still-cached (stale) body and does not pile up another
-// goroutine behind collectMu.
+// triggerBackgroundRefresh starts a background collectAndCache unless one
+// is already running.
 func (h *Handler) triggerBackgroundRefresh() {
 	if !atomic.CompareAndSwapInt32(&h.refreshing, 0, 1) {
 		return
@@ -157,10 +146,8 @@ func (h *Handler) triggerBackgroundRefresh() {
 	}()
 }
 
-// bodyForRequest serves the warm cache immediately (kicking off a
-// background refresh first if it is stale), or -- only when there is no
-// cache at all yet, i.e. the very first request this process ever
-// handles -- collects synchronously, since there is nothing else to serve.
+// bodyForRequest returns the cached render, triggering a background refresh
+// if it is stale. With no cache yet it collects synchronously.
 func (h *Handler) bodyForRequest(ctx context.Context) ([]byte, error) {
 	h.cacheMu.RLock()
 	cached, age := h.cached, time.Since(h.cachedAt)
@@ -218,6 +205,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	body, err := h.bodyForRequest(ctx)
 	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			h.options.Logger.WarnEvery("timeout", "collection for a scrape hit the %s timeout; the scrape got 503 (raise --timeout)", h.options.Timeout)
+		} else {
+			h.options.Logger.WarnEvery("collection", "collection for a scrape failed; the scrape got 503: %s", err)
+		}
 		http.Error(w, "collection failed", http.StatusServiceUnavailable)
 		return
 	}
@@ -226,24 +218,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(body)
 }
 
-// Serve binds a literal loopback address by default, matching the local
-// API's enforcement pattern -- the only way to reach it is then a
-// port-forward or a process sharing the same network namespace (e.g. a
-// service mesh sidecar proxying inbound Service traffic to this exact
-// loopback port, which is the supported way to make this reachable through
-// a Kubernetes Service without weakening this check). allowNonLoopback is a
-// deliberate, explicit opt-out for operators who accept that trade-off
-// another way (their own NetworkPolicy, a trusted cluster network): it does
-// not relax authentication, rate limiting or any other check in this
-// package. A scrape is served from Handler's own cached render once warm
-// (see bodyForRequest/collectAndCache): only the very first request this
-// process ever handles, or a request arriving while the cache is cold
-// after a prior collection failure, actually waits on a synchronous
-// cluster collection -- every other scrape gets an immediate response
-// while at most one background refresh keeps the cache current.
-// tlsConfig is the zero value by default (plain HTTP, unchanged); set it
-// to terminate TLS directly instead of relying on a mesh sidecar -- see
-// internal/servetls's package doc for how the two relate.
+// Serve listens on address, which must be a literal loopback IP unless
+// allowNonLoopback is set. On loopback, the endpoint is reachable only via
+// port-forward or a process in the same network namespace, such as a
+// service mesh sidecar. allowNonLoopback does not relax authentication. A
+// non-zero tlsConfig terminates TLS directly; see internal/servetls.
 func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback bool, tlsConfig servetls.Config, ready func(string)) error {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
@@ -260,15 +239,15 @@ func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback boo
 	if err != nil {
 		return err
 	}
-	server := &http.Server{Handler: h, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: h.options.Timeout + 2*time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192, BaseContext: func(net.Listener) context.Context { return ctx }}
+	server := &http.Server{Handler: logx.AccessLog(h.options.Logger, h), ErrorLog: logx.ServerErrorLog(h.options.Logger), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: h.options.Timeout + 2*time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192, BaseContext: func(net.Listener) context.Context { return ctx }}
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
 		select {
 		case <-ctx.Done():
-			shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
-			server.Shutdown(shutdown)
+			_ = server.Shutdown(shutdown) // Serve reports the outcome
 		case <-done:
 		}
 	}()

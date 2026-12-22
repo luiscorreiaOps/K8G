@@ -13,12 +13,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/guardianwebhook"
+	"github.com/luiscorreiaOps/K8G/internal/notify"
 	"github.com/luiscorreiaOps/K8G/internal/servetls"
 )
 
@@ -43,6 +45,16 @@ func testToken() string { return strings.Repeat("ab", 32) }
 func testHandler(t *testing.T) *Handler {
 	t.Helper()
 	h, err := New(Options{Token: testToken(), Timeout: 5 * time.Second, Version: "test", PublicURL: "http://127.0.0.1:0/a2a", Collect: func(context.Context) (domain.Bundle, error) { return freshBundle(t), nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+// pushTestHandler allows push notifications to the loopback httptest server.
+func pushTestHandler(t *testing.T) *Handler {
+	t.Helper()
+	h, err := New(Options{Token: testToken(), Timeout: 5 * time.Second, Version: "test", PublicURL: "http://127.0.0.1:0/a2a", Collect: func(context.Context) (domain.Bundle, error) { return freshBundle(t), nil }, PushDestinations: notify.Destinations{Hosts: []string{"127.0.0.1"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,11 +88,8 @@ func call(t *testing.T, h *Handler, authed bool, method string, params any) rpcM
 	return m
 }
 
-// awaitTerminal polls get (a GetTask call closed over whichever caller
-// should be asking) until the returned task reaches a terminal state,
-// bounded so a genuine stall fails the test instead of hanging forever.
-// Necessary now that SendMessage returns as soon as a task is accepted
-// (TASK_STATE_SUBMITTED), not once mcp.CallTool has actually finished.
+// awaitTerminal polls get until the task is terminal, failing the test after
+// a bounded wait. SendMessage returns before the tool call finishes.
 func awaitTerminal(t *testing.T, get func() rpcMsg) Task {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
@@ -224,7 +233,7 @@ func TestSendMessageScanReturnsRealFindings(t *testing.T) {
 		t.Fatalf("expected the artifact data part to contain real scan findings, got %s", task.Artifacts[0].Parts[0].Data)
 	}
 
-	// GetTask must retrieve the exact same stored, already-terminal task.
+	// GetTask must return the same stored terminal task.
 	getResp := call(t, h, true, "GetTask", GetTaskRequest{ID: task.ID})
 	var fetched Task
 	if err := json.Unmarshal(getResp.Result, &fetched); err != nil {
@@ -241,10 +250,8 @@ func TestSendMessageScanReturnsRealFindings(t *testing.T) {
 	}
 }
 
-// callAs sends an authenticated RPC using tok as the literal bearer value
-// (unlike call, which always uses the shared static testToken), so tests
-// can exercise two DISTINCT TokenReviewer-verified identities against the
-// same Handler/taskStore.
+// callAs sends an RPC with tok as the bearer token, so tests can use
+// several TokenReviewer identities against one Handler.
 func callAs(t *testing.T, h *Handler, tok, method string, params any) rpcMsg {
 	t.Helper()
 	raw, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
@@ -263,13 +270,8 @@ func callAs(t *testing.T, h *Handler, tok, method string, params any) rpcMsg {
 	return m
 }
 
-// TestTaskOwnershipIsolatesDistinctTokenReviewerIdentities reproduces a
-// real gap: GetTask/CancelTask never checked WHO was asking, only that
-// SOME valid credential was presented -- so any authenticated caller
-// could read or cancel any other caller's task, including one created by
-// a completely different ServiceAccount/OIDC subject sharing this same
-// server. Two distinct TokenReviewer-verified identities must not be
-// able to see each other's tasks, while each can still see its own.
+// TestTaskOwnershipIsolatesDistinctTokenReviewerIdentities checks that
+// GetTask and CancelTask serve only the identity that created the task.
 func TestTaskOwnershipIsolatesDistinctTokenReviewerIdentities(t *testing.T) {
 	h, err := New(Options{
 		Token: testToken(), Timeout: 5 * time.Second, Version: "test", PublicURL: "http://127.0.0.1:0/a2a",
@@ -298,17 +300,15 @@ func TestTaskOwnershipIsolatesDistinctTokenReviewerIdentities(t *testing.T) {
 	}
 	taskID := result.Task.ID
 
-	// The owner itself can retrieve its own task; once it has reached a
-	// terminal state, it can legitimately (if uselessly) try to cancel it.
+	// The owner can retrieve its task and attempt to cancel it.
 	awaitTerminal(t, func() rpcMsg { return callAs(t, h, "tenant-a-token", "GetTask", GetTaskRequest{ID: taskID}) })
 	ownCancel := callAs(t, h, "tenant-a-token", "CancelTask", CancelTaskRequest{ID: taskID})
 	if ownCancel.Error == nil || ownCancel.Error.Code != errTaskNotCancelable {
 		t.Fatalf("expected tenant-a's own cancel to reach the terminal-task check, got %+v", ownCancel.Error)
 	}
 
-	// A DIFFERENT identity must see neither: both must look exactly like
-	// the task never existed, never a distinct "forbidden" response that
-	// would itself confirm the ID belongs to someone else.
+	// Another identity must get "not found", not "forbidden", which would
+	// confirm the ID exists.
 	otherGet := callAs(t, h, "tenant-b-token", "GetTask", GetTaskRequest{ID: taskID})
 	if otherGet.Error == nil || otherGet.Error.Code != errTaskNotFound {
 		t.Fatalf("expected tenant-b to get TaskNotFound for tenant-a's task, got %+v", otherGet.Error)
@@ -318,9 +318,7 @@ func TestTaskOwnershipIsolatesDistinctTokenReviewerIdentities(t *testing.T) {
 		t.Fatalf("expected tenant-b to get TaskNotFound canceling tenant-a's task, got %+v", otherCancel.Error)
 	}
 
-	// The shared static Token credential is its own single trust domain,
-	// distinct from either TokenReviewer identity -- it must not see
-	// tenant-a's task either.
+	// The static Token is a separate identity and must not see it either.
 	staticGet := call(t, h, true, "GetTask", GetTaskRequest{ID: taskID})
 	if staticGet.Error == nil || staticGet.Error.Code != errTaskNotFound {
 		t.Fatalf("expected the static-token identity to get TaskNotFound for a TokenReviewer identity's task, got %+v", staticGet.Error)
@@ -353,11 +351,8 @@ func (f *fakeAdvisor) Choose(context.Context, string, []string) (string, error) 
 	return "A", nil
 }
 
-// TestSendMessageInvestigateConsultsConfiguredAdvisor covers exposing the
-// advisor over A2A too: an Options.Advisor configured by this server's
-// own operator (never by the skill call) must
-// actually reach mcp.CallTool, the same way internal/mcp's own equivalent
-// Options.Advisor wiring already does.
+// TestSendMessageInvestigateConsultsConfiguredAdvisor checks that
+// Options.Advisor reaches mcp.CallTool.
 func TestSendMessageInvestigateConsultsConfiguredAdvisor(t *testing.T) {
 	advisor := &fakeAdvisor{}
 	h, err := New(Options{Token: testToken(), Timeout: 5 * time.Second, Version: "test", PublicURL: "http://127.0.0.1:0/a2a", Collect: func(context.Context) (domain.Bundle, error) { return freshBundle(t), nil }, Advisor: advisor})
@@ -457,11 +452,8 @@ func TestNewRejectsInvalidConfiguration(t *testing.T) {
 	}
 }
 
-// TestServeAndHealthOverRealTLS proves a2a.Serve/Health actually
-// terminate and verify real TLS end to end once --tls-cert-file/
-// --tls-key-file (and Health's matching --tls-trust-file/
-// --tls-server-name) are set -- the same mechanism metrics.Serve uses,
-// exercised here through A2A's own Serve/Health.
+// TestServeAndHealthOverRealTLS checks that Serve terminates TLS and Health
+// verifies it when a certificate and trust file are configured.
 func TestServeAndHealthOverRealTLS(t *testing.T) {
 	h := testHandler(t)
 	dir := t.TempDir() + "/certs"
@@ -512,13 +504,8 @@ func TestTaskStoreIsBounded(t *testing.T) {
 	}
 }
 
-// TestCancelTaskActivelyAbortsAnInFlightCall reproduces the real gap this
-// async rework closes: before it, every task was already terminal by the
-// time SendMessage returned, so CancelTask could never abort anything
-// actually in flight -- it only ever reached an already-terminal task.
-// Collect here blocks on ctx.Done(), the same mechanism Options.Timeout
-// already relied on to bound a call, so canceling the task's own context
-// is a genuine abort, not a simulated one.
+// TestCancelTaskActivelyAbortsAnInFlightCall uses a Collect that blocks until
+// its context is canceled, so only CancelTask can end the call.
 func TestCancelTaskActivelyAbortsAnInFlightCall(t *testing.T) {
 	blocking := func(ctx context.Context) (domain.Bundle, error) {
 		<-ctx.Done()
@@ -558,11 +545,9 @@ func TestCancelTaskActivelyAbortsAnInFlightCall(t *testing.T) {
 	}
 }
 
-// TestSendStreamingMessageStreamsRealStateTransitionsBeforeCompletion
-// proves SendStreamingMessage is a genuine stream, not a one-shot response
-// sent after the fact: release is held closed until after the first SSE
-// event is read, so completion is provably impossible yet -- the first
-// event observed MUST be non-terminal.
+// TestSendStreamingMessageStreamsRealStateTransitionsBeforeCompletion holds
+// the tool call until the first SSE event is read, so that event must be
+// non-terminal.
 func TestSendStreamingMessageStreamsRealStateTransitionsBeforeCompletion(t *testing.T) {
 	bundle := freshBundle(t)
 	release := make(chan struct{})
@@ -637,10 +622,9 @@ func TestSendStreamingMessageStreamsRealStateTransitionsBeforeCompletion(t *test
 	}
 }
 
-// TestResubscribeTaskImmediatelyReturnsATerminalSnapshot covers
-// resubscribing to a task that already finished before the stream was
-// ever opened: exactly one event, the terminal snapshot, then the stream
-// closes -- never dropped as if the task no longer existed.
+// TestResubscribeTaskImmediatelyReturnsATerminalSnapshot expects exactly one
+// event, the terminal snapshot, for a task that finished before the stream
+// opened.
 func TestResubscribeTaskImmediatelyReturnsATerminalSnapshot(t *testing.T) {
 	h := testHandler(t)
 	sendResp := call(t, h, true, "SendMessage", sendMessageParams("scan", map[string]any{}))
@@ -686,14 +670,11 @@ func TestResubscribeTaskUnknownIDReturnsOrdinaryJSONError(t *testing.T) {
 	}
 }
 
-// TestPushNotificationFiresOnceTaskReachesTerminalState covers the whole
-// Set -> deliver -> Get round trip, verifying the delivered payload is
-// actually signed with the configured secret using the exact HMAC scheme
-// internal/notify.Webhook already implements and tests independently --
-// this proves a2a reuses it correctly, not that the scheme itself is
-// correct.
+// TestPushNotificationFiresOnceTaskReachesTerminalState covers the Set,
+// deliver and Get round trip and checks the payload is signed with the
+// configured secret.
 func TestPushNotificationFiresOnceTaskReachesTerminalState(t *testing.T) {
-	h := testHandler(t)
+	h := pushTestHandler(t)
 	received := make(chan []byte, 1)
 	var sigHeader string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -761,7 +742,10 @@ func TestSetTaskPushNotificationConfigRejectsAnInvalidURL(t *testing.T) {
 	if err := json.Unmarshal(sendResp.Result, &sendResult); err != nil {
 		t.Fatal(err)
 	}
-	for _, bad := range []string{"not-a-url", "ftp://example.com/hook", "https://user:pass@example.com/hook"} {
+	for _, bad := range []string{"not-a-url", "ftp://example.com/hook", "https://user:pass@example.com/hook",
+		// internal destinations and plain http need an explicitly allowed host
+		"http://example.com/hook", "https://127.0.0.1/hook", "https://169.254.169.254/latest/meta-data/",
+		"https://10.0.0.5/hook", "https://[::1]/hook", "https://localhost/hook", "http://192.168.1.10/hook"} {
 		resp := call(t, h, true, "SetTaskPushNotificationConfig", SetTaskPushNotificationConfigRequest{TaskID: sendResult.Task.ID, URL: bad})
 		if resp.Error == nil || resp.Error.Code != errInvalidParams {
 			t.Fatalf("expected URL %q to be rejected as invalid params, got %+v", bad, resp)
@@ -769,10 +753,8 @@ func TestSetTaskPushNotificationConfigRejectsAnInvalidURL(t *testing.T) {
 	}
 }
 
-// TestTaskPushNotificationConfigRequiresOwnership mirrors
-// TestTaskOwnershipIsolatesDistinctTokenReviewerIdentities for the new
-// push-notification endpoints: a caller must own the task to configure or
-// read its push target, or even learn whether one is set.
+// TestTaskPushNotificationConfigRequiresOwnership checks that only the task
+// owner can set or read its push target, or learn whether one is set.
 func TestTaskPushNotificationConfigRequiresOwnership(t *testing.T) {
 	h, err := New(Options{
 		Token: testToken(), Timeout: 5 * time.Second, Version: "test", PublicURL: "http://127.0.0.1:0/a2a",
@@ -801,5 +783,59 @@ func TestTaskPushNotificationConfigRequiresOwnership(t *testing.T) {
 	getResp := call(t, h, true, "GetTaskPushNotificationConfig", GetTaskPushNotificationConfigRequest{TaskID: taskID})
 	if getResp.Error == nil || getResp.Error.Code != errTaskNotFound {
 		t.Fatalf("expected a non-owner Get to report TaskNotFoundError, got %+v", getResp)
+	}
+}
+
+// TestStoreCancelRejectsTerminalTaskStillRegistered: run stores a task's
+// terminal state before clearing its cancel func, so a cancel in between
+// must still report the task as not cancelable.
+func TestStoreCancelRejectsTerminalTaskStillRegistered(t *testing.T) {
+	s := newTaskStore()
+	called := false
+	s.setCancel("t1", func() { called = true })
+	s.put(Task{ID: "t1", Status: TaskStatus{State: TaskStateCompleted}})
+	if s.cancel("t1") || called {
+		t.Fatal("a terminal task must not be cancelable, even while its cancel func is registered")
+	}
+	s.setCancel("t2", func() { called = true })
+	s.put(Task{ID: "t2", Status: TaskStatus{State: TaskStateWorking}})
+	if !s.cancel("t2") || !called {
+		t.Fatal("an in-flight task must be cancelable")
+	}
+}
+
+func TestPushConfigSetAfterTaskFinishedDeliversOnce(t *testing.T) {
+	h := pushTestHandler(t)
+	var deliveries atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { deliveries.Add(1) }))
+	defer server.Close()
+	sendResp := call(t, h, true, "SendMessage", sendMessageParams("scan", map[string]any{}))
+	var sendResult SendMessageResult
+	if err := json.Unmarshal(sendResp.Result, &sendResult); err != nil {
+		t.Fatal(err)
+	}
+	id := sendResult.Task.ID
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if task, _ := h.store.get(id); isTerminal(task.Status.State) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("task never finished")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	for i := 0; i < 2; i++ {
+		if resp := call(t, h, true, "SetTaskPushNotificationConfig", SetTaskPushNotificationConfigRequest{TaskID: id, URL: server.URL}); resp.Error != nil {
+			t.Fatal(resp.Error)
+		}
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for deliveries.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if got := deliveries.Load(); got != 1 {
+		t.Fatalf("want exactly one delivery, got %d", got)
 	}
 }

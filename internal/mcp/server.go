@@ -1,8 +1,9 @@
 // Package mcp exposes the same read-only diagnostics as the local HTTP API
-// (scan, incidents, investigate, plan) as MCP tools over the stdio transport,
-// plus one MCP/A2A-only tool, query_incident_graph, for the persisted
-// knowledge graph (internal/incidentstore). No execution or approval tool
-// exists; this is not a general tool gateway.
+// (scan, incidents, investigate, plan) as MCP tools over stdio (Serve) and
+// Streamable HTTP (HTTPHandler), plus one MCP/A2A-only tool,
+// query_incident_graph, for the persisted knowledge graph
+// (internal/incidentstore). No execution or approval tool exists; this is
+// not a general tool gateway.
 package mcp
 
 import (
@@ -23,6 +24,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/graph"
 	"github.com/luiscorreiaOps/K8G/internal/incidents"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
+	"github.com/luiscorreiaOps/K8G/internal/logx"
 	"github.com/luiscorreiaOps/K8G/internal/observability/elasticsearch"
 	"github.com/luiscorreiaOps/K8G/internal/observability/jaeger"
 	"github.com/luiscorreiaOps/K8G/internal/observability/loki"
@@ -35,26 +37,19 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-// protocolVersion is the one MCP revision this server implements. It does not
-// negotiate older revisions and implements only tools/list and tools/call --
-// no resources, prompts, sampling or roots.
+// protocolVersion is the one MCP revision this server implements. It does
+// not negotiate older revisions and offers only tools (no resources,
+// prompts, sampling or roots).
 const protocolVersion = "2025-06-18"
 
 type Options struct {
 	Version string
 	Timeout time.Duration
 	Collect func(context.Context) (domain.Bundle, error)
-	// Advisor, LokiClient/PrometheusClient/TempoClient and IncidentStore
-	// mirror internal/localapi.Options's own fields of the same names
-	// exactly, with the exact same SSRF reasoning: every one of these wraps
-	// an operator-time startup setting (this process's own --model-endpoint/
-	// --loki-endpoint/--prometheus-endpoint/--tempo-endpoint/--incidents-db
-	// flags), never a per-call, caller-supplied endpoint -- an MCP/A2A
-	// client only ever says {"adaptive": true}, never which model or probe
-	// endpoint to use. Optional: leaving all of them unset preserves the
-	// exact prior behavior (investigate always uses a deterministic A/B
-	// fallback via RunBounded/RunAdaptive, never RunAdaptiveWithProbes, and
-	// never discloses PriorKnowledge/ConcurrentIncidents).
+	// The fields below mirror internal/localapi.Options. They come from
+	// startup flags, never from a tool call: a client only sets
+	// {"adaptive": true}, so it cannot choose a model or probe endpoint
+	// (SSRF). All are optional.
 	Advisor              planner.Advisor
 	LokiClient           *loki.Client
 	PrometheusClient     *prometheus.Client
@@ -64,10 +59,8 @@ type Options struct {
 	LogLimit, TraceLimit int
 	ElasticsearchLimit   int
 	JaegerLimit          int
-	// TraceGraphLimit bounds internal/tracegraph.FetchAndCorrelate's own
-	// extra TraceByID calls, made after RunAdaptiveWithProbes already
-	// returned -- see its doc comment. 0 falls back to
-	// tracegraph.DefaultMaxTracesPerInvestigation.
+	// TraceGraphLimit bounds tracegraph.FetchAndCorrelate's extra trace
+	// fetches; 0 uses tracegraph.DefaultMaxTracesPerInvestigation.
 	TraceGraphLimit          int
 	IncidentStore            *incidentstore.Store
 	MaxPriorIncidentAge      time.Duration
@@ -203,10 +196,8 @@ func errResult(message string) CallResult {
 	return CallResult{IsError: true, Content: []Content{{Type: "text", Text: message}}}
 }
 
-// CallTool dispatches one typed tool call (scan/incidents/investigate/plan)
-// against the given collector, shared by every protocol adapter (MCP itself
-// and internal/a2a) that exposes these same read-only operations -- so
-// instrumenting here, once, covers every protocol's own tool-call flow.
+// CallTool dispatches one typed tool call. MCP and internal/a2a both use
+// it, so its tracing and metrics cover every protocol.
 func CallTool(ctx context.Context, o Options, name string, arguments json.RawMessage) CallResult {
 	ctx, span := telemetry.Tracer().Start(ctx, "k8g.protocol.call_tool", trace.WithAttributes(telemetry.String("tool", name)))
 	result := callTool(ctx, o, name, arguments)
@@ -229,6 +220,7 @@ func callTool(ctx context.Context, o Options, name string, arguments json.RawMes
 		}
 		b, err := o.Collect(ctx)
 		if err != nil {
+			logx.From(ctx).Named("tools").WarnEvery("collection", "a tool call could not collect from the cluster: %s", err)
 			return errResult("collection failed")
 		}
 		r := analyzers.Analyze(b)
@@ -250,6 +242,7 @@ func callTool(ctx context.Context, o Options, name string, arguments json.RawMes
 		}
 		b, err := o.Collect(ctx)
 		if err != nil {
+			logx.From(ctx).Named("tools").WarnEvery("collection", "a tool call could not collect from the cluster: %s", err)
 			return errResult("collection failed")
 		}
 		r := analyzers.Analyze(b)
@@ -262,15 +255,15 @@ func callTool(ctx context.Context, o Options, name string, arguments json.RawMes
 		case request.Adaptive && (o.LokiClient != nil || o.PrometheusClient != nil || o.TempoClient != nil || o.ElasticsearchClient != nil || o.JaegerClient != nil):
 			var probes []planner.NamedProbe
 			if o.LokiClient != nil {
-				query := fmt.Sprintf(`{namespace=%q} |= %q`, targetRef.Namespace, targetRef.Name)
+				query := loki.TargetQuery(ctx, o.LokiClient, targetRef.Kind, targetRef.Namespace, targetRef.Name)
 				probes = append(probes, planner.NamedProbe{Name: "logs", Probe: loki.Probe{Client: o.LokiClient}, Query: query, Limit: o.LogLimit})
 			}
 			if o.PrometheusClient != nil {
-				query := fmt.Sprintf(`container_memory_working_set_bytes{namespace=%q,pod=%q}`, targetRef.Namespace, targetRef.Name)
+				query := prometheus.TargetQuery(targetRef.Kind, targetRef.Namespace, targetRef.Name)
 				probes = append(probes, planner.NamedProbe{Name: "metrics", Probe: prometheus.Probe{Client: o.PrometheusClient}, Query: query})
 			}
 			if o.TempoClient != nil {
-				query := fmt.Sprintf(`{resource.k8s.pod.name=%q}`, targetRef.Name)
+				query := tempo.TargetQuery(targetRef.Kind, targetRef.Name)
 				probes = append(probes, planner.NamedProbe{Name: "traces", Probe: tempo.Probe{Client: o.TempoClient}, Query: query, Limit: o.TraceLimit})
 			}
 			if o.ElasticsearchClient != nil {
@@ -278,15 +271,10 @@ func callTool(ctx context.Context, o Options, name string, arguments json.RawMes
 				probes = append(probes, planner.NamedProbe{Name: "logs-elasticsearch", Probe: elasticsearch.Probe{Client: o.ElasticsearchClient}, Query: query, Limit: o.ElasticsearchLimit})
 			}
 			if o.JaegerClient != nil {
-				// Jaeger's search API has no free-text query language --
-				// "service" is its one mandatory dimension, so the
-				// resource's own name is still used as that mandatory
-				// term -- but Probe.Tags adds a real attribute filter on
-				// top (the same resource.k8s.pod.name attribute the Tempo
-				// query above matches), so a result must also actually
-				// carry this resource's identity as a span tag rather
-				// than relying on the service.name coincidence alone.
-				probes = append(probes, planner.NamedProbe{Name: "traces-jaeger", Probe: jaeger.Probe{Client: o.JaegerClient, Tags: map[string]string{"k8s.pod.name": targetRef.Name}}, Query: targetRef.Name, Limit: o.JaegerLimit})
+				// Jaeger search requires a service name, so the resource name
+				// is used for it; Tags also filters on the target's OTel
+				// resource attribute (see jaeger.TargetTags).
+				probes = append(probes, planner.NamedProbe{Name: "traces-jaeger", Probe: jaeger.Probe{Client: o.JaegerClient, Tags: jaeger.TargetTags(targetRef.Kind, targetRef.Name)}, Query: targetRef.Name, Limit: o.JaegerLimit})
 			}
 			investigation, err = planner.RunAdaptiveWithProbes(ctx, b, r, o.Advisor, request.MaxSteps, probes, nil)
 			if err == nil && (o.TempoClient != nil || o.JaegerClient != nil) {
@@ -306,10 +294,8 @@ func callTool(ctx context.Context, o Options, name string, arguments json.RawMes
 		}
 		r.Investigation = &investigation
 		if request.Adaptive && o.IncidentStore != nil {
-			// r.Findings was already filtered to exactly this target's own
-			// related set (see scope above), so Group(r) here produces at
-			// most one Incident -- same reasoning as internal/localapi's
-			// own equivalent wiring.
+			// r.Findings is already scoped to the target, so Group yields
+			// at most one Incident.
 			if groups := incidents.Group(r); len(groups) > 0 {
 				now := time.Now().UTC()
 				pk, err := o.IncidentStore.PriorKnowledge(ctx, groups[0].ID, now, o.MaxPriorIncidentAge)
@@ -346,6 +332,7 @@ func callTool(ctx context.Context, o Options, name string, arguments json.RawMes
 		}
 		b, err := o.Collect(ctx)
 		if err != nil {
+			logx.From(ctx).Named("tools").WarnEvery("collection", "a tool call could not collect from the cluster: %s", err)
 			return errResult("collection failed")
 		}
 		plan, err := actionplan.Build(b, "Deployment", parts[1], request.Replicas, time.Now().UTC())
@@ -370,6 +357,7 @@ func callTool(ctx context.Context, o Options, name string, arguments json.RawMes
 		}
 		b, err := o.Collect(ctx)
 		if err != nil {
+			logx.From(ctx).Named("tools").WarnEvery("collection", "a tool call could not collect from the cluster: %s", err)
 			return errResult("collection failed")
 		}
 		r := analyzers.Analyze(b)
@@ -400,11 +388,8 @@ func handle(ctx context.Context, o Options, method string, params json.RawMessag
 	case "ping":
 		return map[string]any{}, nil
 	case "notifications/initialized":
-		// Sent by a compliant client as a notification right after
-		// initialize; it carries no request id and expects no response
-		// (Serve and ServeHTTP both discard the result for notifications).
-		// Recognizing it explicitly avoids logging/returning a spurious
-		// "method not found" for a message every real MCP client sends.
+		// Clients send this notification after initialize; handling it
+		// avoids a spurious "method not found". No response is written.
 		return nil, nil
 	case "tools/list":
 		return map[string]any{"tools": Tools}, nil

@@ -3,6 +3,7 @@ package notify
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -11,12 +12,8 @@ import (
 )
 
 // Slack delivers one formatted message per call to a Slack incoming
-// webhook URL -- the second concrete example built on the same bounded
-// delivery logic Webhook uses: this is a thin,
-// provider-specific formatter, not a new delivery mechanism. The webhook
-// URL itself carries Slack's own secret; unlike Webhook, no
-// X-K8G-Signature header is sent (Slack's incoming webhooks neither expect
-// nor verify one).
+// webhook, using the same delivery logic as Webhook. The URL is the
+// credential, so no X-K8G-Signature header is sent.
 type Slack struct {
 	WebhookURL  string
 	Client      *http.Client
@@ -27,6 +24,10 @@ func (s Slack) send(ctx context.Context, text string) error {
 	targetURL, err := validWebhookURL(s.WebhookURL)
 	if err != nil {
 		return err
+	}
+	// The URL itself is the credential.
+	if !credentialSafeURL(targetURL) {
+		return errors.New("slack webhook URL must use https (plain http is accepted only for loopback hosts)")
 	}
 	body, err := json.Marshal(map[string]any{
 		"text": text,
@@ -55,9 +56,7 @@ func (s Slack) SendGuardianSignal(ctx context.Context, signal guardian.Signal) e
 	return s.send(ctx, text)
 }
 
-// SendTest delivers one real, clearly labeled message -- used by
-// "k8g integrations test" to verify connectivity end-to-end without a real
-// incident or Guardian signal existing first.
+// SendTest delivers a labeled test message for "k8g integrations test".
 func (s Slack) SendTest(ctx context.Context) error {
 	return s.send(ctx, ":white_check_mark: k8g integrations test: connectivity check, not a real incident or signal")
 }

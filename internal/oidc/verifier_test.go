@@ -16,10 +16,8 @@ import (
 	"time"
 )
 
-// testIssuer is a real, minimal, spec-shaped OIDC issuer: a real RSA
-// keypair, a real discovery document, a real JWKS, and real RS256-signed
-// JWTs -- this test never mocks the verifier's own cryptographic
-// behavior, only stands up the HTTP endpoints an issuer would serve.
+// testIssuer serves a discovery document and JWKS for a real RSA key, so
+// the verifier's cryptography is exercised rather than mocked.
 type testIssuer struct {
 	srv     *httptest.Server
 	priv    *rsa.PrivateKey
@@ -57,9 +55,7 @@ func b64url(v any) string {
 	return base64.RawURLEncoding.EncodeToString(raw)
 }
 
-// mint signs a real RS256 JWT with the issuer's own private key -- not a
-// fake/placeholder signature, the exact same algorithm a real OIDC
-// provider would use.
+// mint signs an RS256 JWT with the issuer's private key.
 func (ti *testIssuer) mint(t *testing.T, claims map[string]any) string {
 	t.Helper()
 	header := map[string]string{"alg": "RS256", "kid": ti.kid}
@@ -104,9 +100,7 @@ func TestVerifyRejectsWrongSigningKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Mint with a DIFFERENT, attacker-controlled key but claim the real
-	// issuer's own kid -- the signature must fail to verify against the
-	// real issuer's actual public key.
+	// Sign with an attacker key but claim the issuer's kid.
 	other := newTestIssuer(t)
 	defer other.close()
 	other.kid = ti.kid // impersonate the real kid
@@ -205,8 +199,7 @@ func TestVerifyRefreshesKeysOnUnknownKid(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Prime the cache with the original key, then rotate kid -- Verify
-	// must refetch JWKS rather than permanently rejecting the new key.
+	// Prime the cache, then rotate the kid; Verify must refetch the JWKS.
 	first := ti.mint(t, validClaims(ti.issuer, "k8g-api", "alice"))
 	if _, err := v.Verify(context.Background(), first); err != nil {
 		t.Fatal(err)
@@ -215,5 +208,73 @@ func TestVerifyRefreshesKeysOnUnknownKid(t *testing.T) {
 	rotated := ti.mint(t, validClaims(ti.issuer, "k8g-api", "alice"))
 	if _, err := v.Verify(context.Background(), rotated); err != nil {
 		t.Fatalf("expected a forced refresh to find the rotated key, got %v", err)
+	}
+}
+
+func TestNewRequiresHTTPSExceptForLoopbackIssuers(t *testing.T) {
+	for _, ok := range []string{"https://issuer.example.com", "http://127.0.0.1:5556", "http://localhost:5556/dex", "http://[::1]:8080"} {
+		if _, err := New(ok, "k8g-api", time.Second); err != nil {
+			t.Errorf("%s: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"http://issuer.example.com", "http://10.0.0.5", "https://u:p@issuer.example.com", "ftp://issuer.example.com", "https://"} {
+		if _, err := New(bad, "k8g-api", time.Second); err == nil {
+			t.Errorf("%s must be refused", bad)
+		}
+	}
+}
+
+func TestVerifyRefusesAnInsecureJWKSURI(t *testing.T) {
+	ti := newTestIssuer(t)
+	defer ti.close()
+	ti.jwksURI = "http://keys.example.com/jwks"
+	v, err := New(ti.issuer, "k8g-api", 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.Verify(context.Background(), ti.mint(t, validClaims(ti.issuer, "k8g-api", "alice"))); err == nil {
+		t.Fatal("a discovery document pointing jwks_uri at plain http must be refused")
+	}
+}
+
+func TestUnknownKidRefreshesAreRateLimited(t *testing.T) {
+	ti := newTestIssuer(t)
+	defer ti.close()
+	var fetches int
+	inner := ti.srv.Config.Handler
+	ti.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/keys" {
+			fetches++
+		}
+		inner.ServeHTTP(w, r)
+	})
+	v, err := New(ti.issuer, "k8g-api", 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	good := ti.mint(t, validClaims(ti.issuer, "k8g-api", "alice"))
+	if _, err := v.Verify(context.Background(), good); err != nil {
+		t.Fatal(err)
+	}
+	ti.kid = "made-up"
+	forged := ti.mint(t, validClaims(ti.issuer, "k8g-api", "mallory"))
+	ti.kid = "test-key-1"
+	for i := 0; i < 20; i++ {
+		if _, err := v.Verify(context.Background(), forged); err == nil {
+			t.Fatal("an unknown kid must never verify")
+		}
+	}
+	if fetches != 2 {
+		t.Fatalf("want the initial fetch plus one forced refresh, got %d JWKS fetches", fetches)
+	}
+	// Once the interval has passed, a rotated key is picked up again.
+	v.sinceForced = func(time.Time) time.Duration { return unknownKidRefreshInterval }
+	ti.kid = "rotated"
+	rotated := ti.mint(t, validClaims(ti.issuer, "k8g-api", "bob"))
+	if sub, err := v.Verify(context.Background(), rotated); err != nil || sub != "bob" {
+		t.Fatalf("a rotated key must verify after the interval: %q %v", sub, err)
+	}
+	if _, err := v.Verify(context.Background(), good); err == nil {
+		t.Fatal("the old kid is gone after rotation")
 	}
 }

@@ -1,7 +1,7 @@
-// Package notify sends bounded, signed outbound notifications for incidents
-// discovered during watch sampling. Entirely opt-in; nothing is sent unless a
-// webhook is explicitly configured. Incoming alert content is never accepted
-// here and can never trigger a mutation.
+// Package notify sends bounded outbound notifications for incidents and
+// Guardian signals (signed generic webhook, Slack, Teams, PagerDuty, Jira).
+// Nothing is sent unless a destination is configured, and nothing here
+// accepts inbound content or triggers a mutation.
 package notify
 
 import (
@@ -62,10 +62,8 @@ func (w Webhook) Send(ctx context.Context, event string, data any) error {
 	return deliver(ctx, "webhook", targetURL, w.Client, w.MaxAttempts, body, sign)
 }
 
-// SendTest delivers one real, signed "test" event with a fixed, clearly
-// labeled payload -- used by "k8g integrations test" to verify connectivity
-// and (if a secret is configured) signing end-to-end, without needing a
-// real incident to exist first.
+// SendTest delivers a labeled "test" event, signed if a secret is set, for
+// "k8g integrations test".
 func (w Webhook) SendTest(ctx context.Context) error {
 	return w.Send(ctx, "test", map[string]string{"message": "k8g integrations test: connectivity check, not a real incident or guardian signal"})
 }
@@ -104,7 +102,7 @@ func deliverOnce(ctx context.Context, targetURL string, client *http.Client, max
 		return errors.New("notification payload exceeds 256 KiB")
 	}
 	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
+		client = &http.Client{Timeout: 10 * time.Second, CheckRedirect: refuseRedirect}
 	}
 	attempts := maxAttempts
 	if attempts < 1 || attempts > 5 {
@@ -136,7 +134,7 @@ func deliverOnce(ctx context.Context, targetURL string, client *http.Client, max
 			continue
 		}
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 			return nil
 		}
@@ -185,12 +183,8 @@ func (d *Dedup) ShouldSend(fingerprint string, now time.Time) bool {
 	return true
 }
 
-// MarkFailed reverts a fingerprint's "sent" mark recorded by the ShouldSend
-// call that preceded a failed delivery attempt, so the next sample's
-// ShouldSend check retries it instead of silently treating a genuinely
-// undelivered notification as already handled for the rest of the TTL
-// window. Call this only when the actual delivery attempt failed, never
-// speculatively.
+// MarkFailed undoes the mark ShouldSend recorded, so a failed delivery is
+// retried on the next sample instead of being suppressed for the TTL.
 func (d *Dedup) MarkFailed(fingerprint string) {
 	delete(d.seen, fingerprint)
 }

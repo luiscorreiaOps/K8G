@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
@@ -17,12 +18,9 @@ import (
 	"time"
 )
 
-// testCA is a minimal, self-contained CA for this package's own tests --
-// deliberately independent of guardianwebhook.GenerateCert (that
-// package's own concern is one fixed service/namespace DNS shape;
-// servetls is general-purpose and needs more than one independently
-// signed identity per test, e.g. a server cert and a SEPARATE client
-// trust anchor, to actually exercise mTLS acceptance/rejection).
+// testCA is a minimal CA for these tests, which need several independent
+// identities (server certificate, separate client trust anchors) to
+// exercise mTLS acceptance and rejection.
 type testCA struct {
 	cert *x509.Certificate
 	key  *ecdsa.PrivateKey
@@ -62,13 +60,9 @@ func (ca testCA) writePEM(t *testing.T, dir string) string {
 	return path
 }
 
-// leaf issues a certificate signed by ca, for either server (dnsNames
-// set, ExtKeyUsageServerAuth) or client (ExtKeyUsageClientAuth) use, and
-// writes it (and its private key) to dir, returning both paths. serial
-// is caller-chosen (rather than always the same fixed value) so tests
-// that issue more than one leaf from the same CA -- e.g. to revoke one
-// but not the other -- can tell them apart by serial number exactly as
-// a real CRL would.
+// leaf issues a server (dnsNames set) or client certificate signed by ca
+// and writes it and its key to dir, returning both paths. serial lets
+// tests revoke one leaf of a CA but not another.
 func (ca testCA) leaf(t *testing.T, dir, cn string, dnsNames []string, server bool, serial int64) (certPath, keyPath string) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -170,11 +164,8 @@ func TestConfigEnabledServesRealTLS(t *testing.T) {
 	defer server.Close()
 	time.Sleep(50 * time.Millisecond)
 
-	// A plain HTTP client must never get the handler's real 200 response
-	// from a TLS listener -- Go's server replies with a plaintext "you
-	// spoke HTTP to an HTTPS endpoint" diagnostic over the raw
-	// connection rather than simply refusing it, so check the status
-	// rather than assuming a transport-level error.
+	// Go's TLS server answers plain HTTP with a plaintext 400 diagnostic
+	// instead of failing the connection, so check the status code.
 	plainClient := &http.Client{Timeout: time.Second}
 	if resp, err := plainClient.Get("http://" + listener.Addr().String()); err == nil {
 		defer resp.Body.Close()
@@ -215,8 +206,7 @@ func TestConfigMutualTLSRequiresAClientCertificate(t *testing.T) {
 	clientCAFile := clientCA.writePEM(t, dir)
 	clientCertFile, clientKeyFile := clientCA.leaf(t, dir, "client", nil, false, 2)
 
-	// A second, unrelated CA used only to prove a client cert from the
-	// WRONG CA is rejected.
+	// An unrelated CA whose client certificates must be rejected.
 	otherCA := newTestCA(t, "other-ca")
 	otherCertFile, otherKeyFile := otherCA.leaf(t, dir, "impostor", nil, false, 2)
 
@@ -230,8 +220,7 @@ func TestConfigMutualTLSRequiresAClientCertificate(t *testing.T) {
 	defer server.Close()
 	time.Sleep(50 * time.Millisecond)
 
-	// Trust the SERVER's own leaf directly (self-contained test, avoids
-	// needing the server CA's own cert file separately).
+	// Trust the server leaf directly.
 	serverTrustPool := x509.NewCertPool()
 	leafPEM, err := os.ReadFile(certFile)
 	if err != nil {
@@ -241,14 +230,12 @@ func TestConfigMutualTLSRequiresAClientCertificate(t *testing.T) {
 		t.Fatal("failed to build server trust pool")
 	}
 
-	// No client certificate presented at all -- the handshake itself
-	// must fail, not merely return an application-level 401/403.
+	// Without a client certificate the handshake itself must fail.
 	noClientCert := &http.Client{Timeout: time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: serverTrustPool, ServerName: "server.test"}}}
 	if _, err := noClientCert.Get("https://" + listener.Addr().String()); err == nil {
 		t.Fatal("expected mTLS to reject a connection with no client certificate")
 	}
 
-	// A client certificate signed by an UNRELATED CA is rejected.
 	otherPair, err := tls.LoadX509KeyPair(otherCertFile, otherKeyFile)
 	if err != nil {
 		t.Fatal(err)
@@ -258,8 +245,6 @@ func TestConfigMutualTLSRequiresAClientCertificate(t *testing.T) {
 		t.Fatal("expected mTLS to reject a client certificate from an unrelated CA")
 	}
 
-	// The legitimate client certificate, signed by clientCAFile's own
-	// CA, is accepted.
 	clientPair, err := tls.LoadX509KeyPair(clientCertFile, clientKeyFile)
 	if err != nil {
 		t.Fatal(err)
@@ -312,9 +297,8 @@ func copyFile(t *testing.T, src, dst string) {
 	}
 }
 
-// crl issues a CRL signed by ca, revoking exactly revokedSerials, valid
-// until nextUpdate, and writes it (PEM-encoded, the common on-disk
-// shape) to dir/name.
+// crl writes a PEM CRL signed by ca to dir/name, revoking revokedSerials
+// and valid until nextUpdate.
 func (ca testCA) crl(t *testing.T, dir, name string, revokedSerials []int64, nextUpdate time.Time) string {
 	t.Helper()
 	var entries []x509.RevocationListEntry
@@ -343,11 +327,8 @@ func (ca testCA) crl(t *testing.T, dir, name string, revokedSerials []int64, nex
 	return path
 }
 
-// TestServeReloadsRotatedServerCertificateWithoutRestart reproduces the
-// real rotation gap: before Serve's GetCertificate reload, a server
-// loaded CertFile/KeyFile exactly once at startup, so an operator
-// rotating a cert in place (the normal cert-manager/ACME renewal shape)
-// had no effect until the process was restarted.
+// TestServeReloadsRotatedServerCertificateWithoutRestart covers in-place
+// rotation as done by cert-manager or ACME renewals.
 func TestServeReloadsRotatedServerCertificateWithoutRestart(t *testing.T) {
 	dir := t.TempDir()
 	ca := newTestCA(t, "test-ca")
@@ -391,9 +372,8 @@ func TestServeReloadsRotatedServerCertificateWithoutRestart(t *testing.T) {
 	}
 
 	issue("server-v2")
-	// Some filesystems have coarse mtime resolution; force a visibly
-	// later modtime so the reload check is exercised deterministically
-	// rather than depending on scheduling luck.
+	// Some filesystems have coarse mtime resolution; force a later modtime
+	// so the reload is deterministic.
 	later := time.Now().Add(2 * time.Second)
 	if err := os.Chtimes(certFile, later, later); err != nil {
 		t.Fatal(err)
@@ -455,10 +435,8 @@ func TestServeRejectsRevokedClientCertificate(t *testing.T) {
 	}
 }
 
-// TestServeRejectsAllMTLSWhenCRLIsStale reproduces the fail-closed
-// requirement: a CRL past its own NextUpdate must never be silently
-// treated as "nothing is revoked" -- every mTLS connection is refused
-// until a current CRL is back in place.
+// TestServeRejectsAllMTLSWhenCRLIsStale: a CRL past NextUpdate fails
+// closed rather than meaning "nothing is revoked".
 func TestServeRejectsAllMTLSWhenCRLIsStale(t *testing.T) {
 	dir := t.TempDir()
 	serverCA := newTestCA(t, "server-ca")
@@ -566,5 +544,137 @@ func TestConfigValidateRejectsCRLOrAllowlistWithoutClientCA(t *testing.T) {
 		if err == nil {
 			t.Fatalf("expected %+v to be rejected without ClientCAFile set", c)
 		}
+	}
+}
+
+// TestServeRejectsClientRevokedAfterItsSessionWasIssued: Go skips
+// VerifyPeerCertificate on a resumed TLS session, so the revocation and
+// allowlist checks must also run for resumed connections.
+func TestServeRejectsClientRevokedAfterItsSessionWasIssued(t *testing.T) {
+	dir := t.TempDir()
+	serverCA := newTestCA(t, "server-ca")
+	certFile, keyFile := serverCA.leaf(t, dir, "server", []string{"server.test"}, true, 2)
+	clientCA := newTestCA(t, "client-ca")
+	clientCAFile := clientCA.writePEM(t, dir)
+	clientCertFile, clientKeyFile := clientCA.leaf(t, dir, "client", nil, false, 30)
+	crlFile := clientCA.crl(t, dir, "clients", nil, time.Now().Add(time.Hour))
+
+	c := Config{CertFile: certFile, KeyFile: keyFile, ClientCAFile: clientCAFile, CRLFile: crlFile}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })}
+	go c.Serve(server, listener)
+	defer server.Close()
+	time.Sleep(50 * time.Millisecond)
+
+	leafPEM, err := os.ReadFile(certFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trust := x509.NewCertPool()
+	trust.AppendCertsFromPEM(leafPEM)
+	pair, err := tls.LoadX509KeyPair(clientCertFile, clientKeyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache := tls.NewLRUClientSessionCache(4)
+	dial := func() (tls.ConnectionState, error) {
+		conn, err := tls.Dial("tcp", listener.Addr().String(), &tls.Config{RootCAs: trust, ServerName: "server.test", Certificates: []tls.Certificate{pair}, ClientSessionCache: cache})
+		if err != nil {
+			return tls.ConnectionState{}, err
+		}
+		defer conn.Close()
+		// TLS 1.3 reports a client-certificate rejection on the first read.
+		conn.SetDeadline(time.Now().Add(time.Second))
+		if _, err := conn.Write([]byte("GET / HTTP/1.1\r\nHost: server.test\r\nConnection: close\r\n\r\n")); err != nil {
+			return tls.ConnectionState{}, err
+		}
+		buf := make([]byte, 12)
+		if _, err := io.ReadFull(conn, buf); err != nil {
+			return tls.ConnectionState{}, err
+		}
+		return conn.ConnectionState(), nil
+	}
+	if _, err := dial(); err != nil {
+		t.Fatalf("first connection: %v", err)
+	}
+	// Prove resumption actually happens while the certificate is valid.
+	if cs, err := dial(); err != nil || !cs.DidResume {
+		t.Fatalf("expected a resumed session before revocation (resumed=%v, err=%v)", cs.DidResume, err)
+	}
+	// Revoke the client; replace the CRL file the server reloads.
+	time.Sleep(10 * time.Millisecond)
+	clientCA.crl(t, dir, "clients", []int64{30}, time.Now().Add(time.Hour))
+	future := time.Now().Add(2 * time.Second)
+	os.Chtimes(crlFile, future, future)
+	if cs, err := dial(); err == nil {
+		t.Fatalf("revoked client was accepted (resumed=%v)", cs.DidResume)
+	}
+}
+
+func TestCertReloaderServesThePreviousPairDuringAHalfRotation(t *testing.T) {
+	dir := t.TempDir()
+	ca := newTestCA(t, "test-ca")
+	certFile := filepath.Join(dir, "server.crt")
+	keyFile := filepath.Join(dir, "server.key")
+	v1Cert, v1Key := ca.leaf(t, dir, "server-v1", []string{"server.test"}, true, 2)
+	copyFile(t, v1Cert, certFile)
+	copyFile(t, v1Key, keyFile)
+	r := newCertReloader(certFile, keyFile)
+	cn := func() string {
+		t.Helper()
+		cert, err := r.get()
+		if err != nil {
+			t.Fatal(err)
+		}
+		leaf, err := x509.ParseCertificate(cert.Certificate[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return leaf.Subject.CommonName
+	}
+	if got := cn(); got != "server-v1" {
+		t.Fatal(got)
+	}
+	// Only the certificate is replaced so far: the pair no longer matches.
+	v2Cert, v2Key := ca.leaf(t, dir, "server-v2", []string{"server.test"}, true, 3)
+	copyFile(t, v2Cert, certFile)
+	later := time.Now().Add(2 * time.Second)
+	if err := os.Chtimes(certFile, later, later); err != nil {
+		t.Fatal(err)
+	}
+	if got := cn(); got != "server-v1" {
+		t.Fatalf("a mismatched half-rotated pair must keep serving v1, got %q", got)
+	}
+	// The key arrives later: its change alone triggers the reload.
+	copyFile(t, v2Key, keyFile)
+	evenLater := later.Add(2 * time.Second)
+	if err := os.Chtimes(keyFile, evenLater, evenLater); err != nil {
+		t.Fatal(err)
+	}
+	if got := cn(); got != "server-v2" {
+		t.Fatalf("the completed rotation must be picked up, got %q", got)
+	}
+}
+
+func TestCRLReloadFailureStaysFailClosed(t *testing.T) {
+	dir := t.TempDir()
+	ca := newTestCA(t, "client-ca")
+	crlFile := ca.crl(t, dir, "clients", nil, time.Now().Add(time.Hour))
+	c := &fileCache[*x509.RevocationList]{path: crlFile, parse: parseCRL}
+	if _, err := c.get(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(crlFile, []byte("garbage"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	later := time.Now().Add(2 * time.Second)
+	if err := os.Chtimes(crlFile, later, later); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.get(); err == nil {
+		t.Fatal("an unreadable revocation list must be an error, never the stale cached one")
 	}
 }

@@ -1,16 +1,7 @@
-// Package servetls is the single place every HTTP server in this
-// project optionally terminates TLS, and optionally requires mutual TLS
-// -- so each server's own Serve function calls one shared helper
-// instead of its own near-identical "load a cert, maybe load a client
-// CA pool, ServeTLS vs Serve" implementation. This is a THIRD option
-// for an operator who needs an endpoint reachable past loopback,
-// alongside the two this project already supports: a service mesh
-// sidecar providing mTLS transparently (already validated elsewhere in
-// this project -- see charts/k8g/values.yaml's meshInjection and
-// per-mode listenAddress comments), or accepting plaintext explicitly
-// via --allow-nonloopback-bind. Neither of those is replaced; this
-// exists for operators who have neither a working mesh nor an
-// acceptable plaintext trust story.
+// Package servetls lets every HTTP server in this project optionally
+// terminate TLS or require mutual TLS through one shared helper. It is an
+// alternative to a service mesh sidecar or explicit plaintext
+// (--allow-nonloopback-bind) for endpoints reachable beyond loopback.
 package servetls
 
 import (
@@ -18,55 +9,37 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"time"
 )
 
-// Config is the zero value by default, which preserves plain HTTP
-// exactly as every server in this project already behaves -- TLS is
-// opt-in per server instance, never implied by any other flag.
+// Config configures TLS for one server. The zero value serves plain HTTP.
 type Config struct {
 	CertFile string
 	KeyFile  string
-	// ClientCAFile, if set, requires and verifies a client certificate
-	// signed by this CA on every connection (mutual TLS) -- for a
-	// server-to-server endpoint (A2A, metrics scraping from a trusted
-	// Prometheus) where the caller's identity should be established by
-	// the TLS handshake itself, not only a bearer token layered on top.
+	// ClientCAFile, if set, requires a client certificate signed by this
+	// CA on every connection (mutual TLS).
 	ClientCAFile string
-	// CRLFile, if set, is a PEM- or DER-encoded Certificate Revocation
-	// List checked, on every handshake, against the serial number of the
-	// client certificate ClientCAFile's CA verified -- so a single
-	// certificate issued by that CA (a compromised key, an offboarded
-	// caller) can be revoked without reissuing or distrusting the whole
-	// CA. Re-read from disk whenever its modification time changes, so
-	// an operator updating the CRL file takes effect without restarting
-	// the server. Checked only once ClientAuth has already verified the
-	// certificate chains to ClientCAFile; ignored unless ClientCAFile is
-	// also set. A CRL past its own NextUpdate is treated as stale
-	// revocation information, not as "nothing is revoked" -- every mTLS
-	// connection is refused until a current CRL is in place, since
-	// silently trusting an expired revocation list would be exactly the
-	// kind of guessed-at safety this project's design refuses to do.
+	// CRLFile, if set, is a PEM or DER CRL checked against the verified
+	// client certificate's serial on every handshake, so one certificate
+	// can be revoked without distrusting the CA. It is reloaded when the
+	// file changes and must be signed by a ClientCAFile CA. A CRL past its
+	// NextUpdate refuses every connection (fail closed). Requires
+	// ClientCAFile.
 	CRLFile string
-	// AllowedClientNames, if set, additionally requires the verified
-	// client certificate's Subject.CommonName to exactly match one
-	// entry -- for when ClientCAFile's CA is shared by more identities
-	// than this one endpoint should accept, the same granular-isolation
-	// need this project already solved for the local model advisor's
-	// non-loopback allowlist (see internal/llm/local.Advisor's
-	// AllowedHosts/allowedModelHost). Empty means every certificate the
-	// CA signs is accepted, exactly as before this field existed.
+	// AllowedClientNames, if set, requires the verified client
+	// certificate's Subject.CommonName to match one entry, for when the CA
+	// signs more identities than this endpoint should accept. Empty
+	// accepts every certificate the CA signs. Requires ClientCAFile.
 	AllowedClientNames []string
 }
 
-// Enabled reports whether TLS was configured at all (CertFile or
-// KeyFile set) -- used to decide whether Validate/Serve's stricter
-// checks even apply, so a caller that never touched TLS flags gets the
-// exact same behavior as before this package existed.
+// Enabled reports whether TLS was configured (CertFile or KeyFile set).
 func (c Config) Enabled() bool { return c.CertFile != "" || c.KeyFile != "" }
 
 func (c Config) validate() error {
@@ -91,10 +64,8 @@ func loadCertPool(path string) (*x509.CertPool, error) {
 	return pool, nil
 }
 
-// loadCACerts parses every PEM certificate block in path, returning them
-// individually (in addition to loadCertPool's *x509.CertPool) so a CRL
-// can be checked for a valid signature from the exact CA that issued
-// it, rather than merely trusted as a bag of root certificates.
+// loadCACerts returns each PEM certificate in path individually so a CRL
+// signature can be checked against a specific CA.
 func loadCACerts(path string) ([]*x509.Certificate, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -122,54 +93,65 @@ func loadCACerts(path string) ([]*x509.Certificate, error) {
 	return certs, nil
 }
 
-// fileCache reloads a parsed value from disk whenever the file's
-// modification time changes, so a long-running server picks up a
-// rotated certificate or an updated revocation list without a restart.
-// Cheap to call on every handshake: the common case is just an
-// os.Stat plus a modtime comparison, not a reparse.
+// fileCache reloads a parsed value when a file's modification time or
+// size changes, so a server picks up a rotated certificate or CRL without
+// a restart. The unchanged case costs only an os.Stat per file.
 type fileCache[T any] struct {
-	path  string
+	path string
+	// also lists further files whose changes trigger a reload (the key
+	// that goes with a certificate).
+	also  []string
 	parse func([]byte) (T, error)
+	// keepLastGood keeps serving the last successfully parsed value while
+	// a reload fails (a half-rotated certificate/key pair); the reload is
+	// retried on the next call. Off, a failed reload is an error (fail
+	// closed, as a revocation list requires).
+	keepLastGood bool
 
-	mu      sync.Mutex
-	value   T
-	modTime time.Time
-	loaded  bool
+	mu     sync.Mutex
+	value  T
+	stamp  string
+	loaded bool
 }
 
 func (c *fileCache[T]) get() (T, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	info, err := os.Stat(c.path)
-	if err != nil {
-		var zero T
-		return zero, err
+	var zero T
+	var stamp strings.Builder
+	for _, path := range append([]string{c.path}, c.also...) {
+		info, err := os.Stat(path)
+		if err != nil {
+			if c.keepLastGood && c.loaded {
+				return c.value, nil
+			}
+			return zero, err
+		}
+		fmt.Fprintf(&stamp, "%d/%d;", info.ModTime().UnixNano(), info.Size())
 	}
-	if c.loaded && info.ModTime().Equal(c.modTime) {
+	if c.loaded && stamp.String() == c.stamp {
 		return c.value, nil
 	}
 	raw, err := os.ReadFile(c.path)
-	if err != nil {
-		var zero T
-		return zero, err
+	if err == nil {
+		var value T
+		if value, err = c.parse(raw); err == nil {
+			c.value, c.stamp, c.loaded = value, stamp.String(), true
+			return c.value, nil
+		}
 	}
-	value, err := c.parse(raw)
-	if err != nil {
-		var zero T
-		return zero, err
+	if c.keepLastGood && c.loaded {
+		return c.value, nil
 	}
-	c.value = value
-	c.modTime = info.ModTime()
-	c.loaded = true
-	return c.value, nil
+	return zero, err
 }
 
 // newCertReloader builds a fileCache that reloads the server's own
-// certificate/key pair whenever certFile's modtime changes (an operator
-// rotating both files together, the standard cert-manager/rotation
-// shape); keyFile is re-read alongside it on every reload.
+// certificate/key pair whenever either file changes. While the pair is
+// mid-rotation (one file updated, the other not yet), the previous pair
+// keeps serving.
 func newCertReloader(certFile, keyFile string) *fileCache[*tls.Certificate] {
-	return &fileCache[*tls.Certificate]{path: certFile, parse: func([]byte) (*tls.Certificate, error) {
+	return &fileCache[*tls.Certificate]{path: certFile, also: []string{keyFile}, keepLastGood: true, parse: func([]byte) (*tls.Certificate, error) {
 		cert, err := tls.LoadX509KeyPair(certFile, keyFile)
 		if err != nil {
 			return nil, err
@@ -185,11 +167,9 @@ func parseCRL(raw []byte) (*x509.RevocationList, error) {
 	return x509.ParseRevocationList(raw)
 }
 
-// verifyNotRevokedAndAllowed builds the VerifyPeerCertificate callback
-// enforcing CRLFile/AllowedClientNames on top of the chain validation
-// ClientAuth: RequireAndVerifyClientCert already performed -- this is
-// never the only check, always layered on a connection whose
-// certificate already verified against ClientCAFile.
+// verifyNotRevokedAndAllowed builds the callback enforcing CRLFile and
+// AllowedClientNames on a chain that RequireAndVerifyClientCert has
+// already verified against ClientCAFile.
 func (c Config) verifyNotRevokedAndAllowed(caCerts []*x509.Certificate) (func([][]byte, [][]*x509.Certificate) error, error) {
 	var crlCache *fileCache[*x509.RevocationList]
 	if c.CRLFile != "" {
@@ -243,14 +223,9 @@ func (c Config) verifyNotRevokedAndAllowed(caCerts []*x509.Certificate) (func([]
 	}, nil
 }
 
-// Serve wraps server.Serve(listener): plain HTTP when c is the zero
-// value (Enabled() false), TLS -- mutual TLS when ClientCAFile is set,
-// additionally checked against CRLFile/AllowedClientNames when those are
-// set -- otherwise. Identical server.Shutdown/context-cancellation
-// behavior either way; only the transport changes. The server's own
-// certificate is reloaded from CertFile/KeyFile on every handshake if
-// its modtime has changed, so rotating it in place takes effect without
-// restarting the server.
+// Serve serves plain HTTP when TLS is not enabled, otherwise TLS (mutual
+// TLS when ClientCAFile is set). The server certificate is reloaded when
+// CertFile or KeyFile changes, so in-place rotation needs no restart.
 func (c Config) Serve(server *http.Server, listener net.Listener) error {
 	if !c.Enabled() {
 		return server.Serve(listener)
@@ -278,18 +253,20 @@ func (c Config) Serve(server *http.Server, listener net.Listener) error {
 		if err != nil {
 			return err
 		}
-		tlsConfig.VerifyPeerCertificate = verify
+		// VerifyConnection, unlike VerifyPeerCertificate, also runs when a
+		// client resumes a TLS session, so a certificate revoked (or removed
+		// from the allowlist) after its session was issued is refused too.
+		tlsConfig.VerifyConnection = func(cs tls.ConnectionState) error {
+			return verify(nil, cs.VerifiedChains)
+		}
 	}
 	server.TLSConfig = tlsConfig
 	return server.ServeTLS(listener, "", "")
 }
 
-// TrustConfig builds a *tls.Config an HTTPS client can use to verify a
-// server certificate signed by trustFile's CA -- this project's own
-// Health checks assert a literal loopback target (never a real public
-// CA's concern), so they need to trust exactly the one CA/certificate a
-// TLS-enabled server was actually configured with, never a weakened
-// InsecureSkipVerify.
+// TrustConfig returns a client *tls.Config that trusts only the CA or
+// certificate in trustFile, so health checks against a TLS-enabled
+// loopback server verify it without InsecureSkipVerify.
 func TrustConfig(trustFile string) (*tls.Config, error) {
 	pool, err := loadCertPool(trustFile)
 	if err != nil {

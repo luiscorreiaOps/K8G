@@ -1,12 +1,3 @@
-// HTTP transport for the same read-only MCP tool registry Serve (stdio)
-// already exposes -- one authenticated JSON-RPC 2.0 request per POST,
-// loopback-only by default, same auth/rate-limit/concurrency posture
-// internal/localapi and internal/a2a already use. handle() itself (the
-// actual tool dispatch) is completely transport-agnostic and shared
-// unchanged with the stdio path -- this file is only ever the HTTP
-// envelope around it, including the MCP Streamable HTTP session lifecycle
-// (initialize issues an Mcp-Session-Id, every later request must echo it,
-// and DELETE ends it) that only this transport needs.
 package mcp
 
 import (
@@ -23,22 +14,23 @@ import (
 	"time"
 
 	"golang.org/x/time/rate"
+
+	"github.com/luiscorreiaOps/K8G/internal/logx"
 )
 
-// HTTPOptions is Options plus the credential this transport requires --
-// stdio has no equivalent concept (a local process pipe is already
-// trusted), so this is a distinct, additive type rather than a change to
-// Options itself.
+// HTTPOptions is Options plus the credentials the HTTP transport requires;
+// stdio needs none.
 type HTTPOptions struct {
+	// Logger reports limits that refused work and timeouts that cut it
+	// short (rate limited); nil discards them.
+	Logger *logx.Logger
+
 	Options
-	// Token is this server's own static bearer credential (same shape and
-	// generation as internal/localapi.GenerateToken/LoadToken -- reuse
-	// those, do not mint a separate format).
+	// Token is the static bearer credential, in the format of
+	// internal/localapi.GenerateToken/LoadToken.
 	Token string
-	// TokenReviewer, if set, is an additional accepted credential exactly
-	// like internal/localapi.Options.TokenReviewer -- a real Kubernetes
-	// identity, independently authorized, accepted alongside the static
-	// Token. Optional: nil preserves static-token-only behavior.
+	// TokenReviewer, if set, checks bearer tokens that do not match Token
+	// (see internal/localapi.Options.TokenReviewer).
 	TokenReviewer func(ctx context.Context, token string) (string, error)
 }
 
@@ -49,25 +41,23 @@ type HTTPHandler struct {
 	sessions *sessionStore
 }
 
-// maxHTTPBodyBytes bounds one request body -- a JSON-RPC call here is
-// always small (a tool name plus a handful of short string/int
-// arguments), the same reasoning internal/localapi already applies to
-// its own POST bodies.
+// maxHTTPBodyBytes bounds one request body; tool calls carry only a few
+// short arguments.
 const maxHTTPBodyBytes = 4096
 
-// sessionIdleTTL is how long a session survives without any request before
-// it is treated as expired; this server's own documented concurrency
-// budget (2 in-flight slots, 2 req/s) keeps the number of concurrently
-// live sessions small, so a generous idle window costs little and avoids
-// forcing a real client to re-initialize in the middle of a slow
-// investigation.
+// sessionIdleTTL is how long a session survives without a request. It is
+// generous so a client is not forced to re-initialize during a slow
+// investigation; maxSessions bounds the cost.
 const sessionIdleTTL = 30 * time.Minute
 
-// sessionStore tracks the MCP sessions this server has issued, per the
-// Streamable HTTP transport's session-negotiation lifecycle: a session is
-// created on initialize, its id must be echoed back via the
-// Mcp-Session-Id header on every subsequent request, and it can be ended
-// either by idling past sessionIdleTTL or by an explicit client DELETE.
+// maxSessions bounds live sessions; initialize is refused while it is reached.
+const maxSessions = 1024
+
+var errTooManySessions = errors.New("too many live sessions")
+
+// sessionStore tracks MCP Streamable HTTP sessions: created on initialize,
+// echoed in the Mcp-Session-Id header on every later request, and ended by
+// idling past sessionIdleTTL or by a client DELETE.
 type sessionStore struct {
 	mu       sync.Mutex
 	lastSeen map[string]time.Time
@@ -87,9 +77,8 @@ func (s *sessionStore) sweep(now time.Time) {
 	}
 }
 
-// create allocates a fresh, cryptographically random session id (32 bytes,
-// hex-encoded -- 64 visible ASCII characters, well within what the MCP
-// spec allows for Mcp-Session-Id) and records it as live.
+// create records a new random session id (32 bytes, hex-encoded: visible
+// ASCII, as the MCP spec requires for Mcp-Session-Id).
 func (s *sessionStore) create() (string, error) {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
@@ -100,6 +89,9 @@ func (s *sessionStore) create() (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.sweep(now)
+	if len(s.lastSeen) >= maxSessions {
+		return "", errTooManySessions
+	}
 	s.lastSeen[id] = now
 	return id, nil
 }
@@ -118,9 +110,8 @@ func (s *sessionStore) touch(id string) bool {
 	return true
 }
 
-// terminate ends a session immediately (idempotent: reports whether it was
-// live beforehand), used both to honor an explicit client DELETE and to
-// avoid leaking a session id for an initialize call that itself failed.
+// terminate ends a session and reports whether it was live. It serves a
+// client DELETE and discards the session of a failed initialize.
 func (s *sessionStore) terminate(id string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -179,6 +170,7 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !h.limit.Allow() {
+		h.options.Logger.WarnEvery("rate", "request rate limit reached; requests are refused with 429")
 		w.Header().Set("Retry-After", "1")
 		writeRPCError(w, nil, 429, &rpcError{Code: -32000, Message: "request rate exhausted"})
 		return
@@ -187,11 +179,11 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case h.slots <- struct{}{}:
 		defer func() { <-h.slots }()
 	default:
+		h.options.Logger.WarnEvery("concurrency", "all concurrent request slots are busy; requests are refused with 429")
 		writeRPCError(w, nil, 429, &rpcError{Code: -32000, Message: "concurrency budget exhausted"})
 		return
 	}
-	// DELETE Mcp-Session-Id explicitly ends a session (MCP Streamable HTTP
-	// session lifecycle); it carries no JSON-RPC body.
+	// DELETE with Mcp-Session-Id ends a session; it has no JSON-RPC body.
 	if r.Method == http.MethodDelete {
 		if id := r.Header.Get("Mcp-Session-Id"); id == "" || !h.sessions.terminate(id) {
 			writeRPCError(w, nil, 404, &rpcError{Code: -32000, Message: "session not found"})
@@ -217,15 +209,22 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	isNotification := len(req.ID) == 0 || string(req.ID) == "null"
 	ctx, cancel := context.WithTimeout(r.Context(), h.options.Timeout)
 	defer cancel()
+	defer func() {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			h.options.Logger.WarnEvery("timeout", "%s %s hit the %s request timeout; results may be partial (raise --timeout)", r.Method, r.URL.Path, h.options.Timeout)
+		}
+	}()
 
-	// initialize starts a new session regardless of any session id the
-	// request happens to carry; every other method must present the live
-	// session id that a prior initialize returned (MCP Streamable HTTP
-	// session negotiation), and gets a 404 -- not a JSON-RPC error result
-	// -- when it doesn't, so a real client knows to re-initialize rather
-	// than retry the same call.
+	// initialize always starts a new session. Other methods must present a
+	// live session id; an unknown or expired one gets HTTP 404, which tells
+	// the client to re-initialize (MCP Streamable HTTP).
 	if req.Method == "initialize" {
 		sessionID, err := h.sessions.create()
+		if errors.Is(err, errTooManySessions) {
+			h.options.Logger.WarnEvery("sessions", "%d live sessions reached; initialize is refused until one ends or idles out", maxSessions)
+			writeRPCError(w, req.ID, 503, &rpcError{Code: -32000, Message: "too many live sessions; end an idle one with DELETE or retry later"})
+			return
+		}
 		if err != nil {
 			writeRPCError(w, req.ID, 500, &rpcError{Code: -32000, Message: "failed to allocate a session"})
 			return
@@ -263,11 +262,8 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: result, Error: rpcErr})
 }
 
-// writeRPCError writes the HTTP status line only (headers already set by
-// the caller); when rpcErr is non-nil it also writes a complete
-// JSON-RPC error body, otherwise the caller writes its own body next
-// (used for the ordinary dispatch path, where the body is the full
-// rpcResponse envelope including a possible Result).
+// writeRPCError writes status and, when rpcErr is non-nil, a JSON-RPC
+// error body. Headers must already be set.
 func writeRPCError(w http.ResponseWriter, id json.RawMessage, status int, rpcErr *rpcError) {
 	w.WriteHeader(status)
 	if rpcErr != nil {
@@ -275,9 +271,8 @@ func writeRPCError(w http.ResponseWriter, id json.RawMessage, status int, rpcErr
 	}
 }
 
-// ServeHTTPTransport binds a literal loopback address (unless
-// allowNonLoopback is set) and serves h until ctx is cancelled -- the
-// exact same posture internal/a2a.Serve already uses.
+// ServeHTTPTransport serves h on address, which must be a literal loopback
+// IP unless allowNonLoopback is set, until ctx is canceled.
 func ServeHTTPTransport(ctx context.Context, address string, h *HTTPHandler, allowNonLoopback bool, ready func(string)) error {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
@@ -294,15 +289,15 @@ func ServeHTTPTransport(ctx context.Context, address string, h *HTTPHandler, all
 	if err != nil {
 		return err
 	}
-	server := &http.Server{Handler: h, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: h.options.Timeout + 2*time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192}
+	server := &http.Server{Handler: logx.AccessLog(h.options.Logger, h), ErrorLog: logx.ServerErrorLog(h.options.Logger), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: h.options.Timeout + 2*time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192}
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
 		select {
 		case <-ctx.Done():
-			shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
-			server.Shutdown(shutdown)
+			_ = server.Shutdown(shutdown) // Serve reports the outcome
 		case <-done:
 		}
 	}()

@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -115,10 +116,8 @@ func TestServeHTTPRequiresResourceHeader(t *testing.T) {
 	if resp := post(t, srv, secret, "issue", body); resp.StatusCode != http.StatusAccepted {
 		t.Fatalf("correct resource header: got %d", resp.StatusCode)
 	}
-	// The third request above triggers a real async h.investigate goroutine
-	// (valid resource + first sighting of this issue ID) -- wait for it to
-	// finish before returning, otherwise it can still be writing to the
-	// store when t.Cleanup closes it and removes the backing TempDir.
+	// The third request starts a background investigation; wait for it so
+	// it is not writing when t.Cleanup closes the store.
 	if _, _, called := wait(); !called {
 		t.Fatal("expected Notify to be called after the background investigation finished")
 	}
@@ -265,11 +264,8 @@ func TestCreatedIssueInOwnNamespaceTriggersPersistedIncident(t *testing.T) {
 	}
 }
 
-// TestResolvedIssueAlsoTriggersAFreshInvestigation mirrors
-// internal/alertwebhook's own resolved-alert test: a resolved Sentry issue
-// carries no new evidence of its own, but the persisted incident still
-// needs a fresh collect-analyze-persist pass to promptly reflect the
-// resolution.
+// TestResolvedIssueAlsoTriggersAFreshInvestigation: the re-scan is what
+// lets the persisted incident resolve promptly.
 func TestResolvedIssueAlsoTriggersAFreshInvestigation(t *testing.T) {
 	wait, notify := waitForNotify(t, 5*time.Second)
 	h, secret, _ := newTestHandler(t, notify)
@@ -324,9 +320,8 @@ func TestNamespaceMismatchIsSkippedAndAbsentNamespaceIsAccepted(t *testing.T) {
 	if out["accepted"] != 1 {
 		t.Fatalf("expected an issue with no namespace tag to be accepted, got %d", out["accepted"])
 	}
-	// Wait for the background investigation triggered by the accepted
-	// delivery to finish before the test's store is closed -- otherwise
-	// its goroutine can still be writing when t.Cleanup closes the store.
+	// Wait for the background investigation before t.Cleanup closes the
+	// store.
 	if _, _, called := wait(); !called {
 		t.Fatal("expected Notify to be called after the background investigation finished")
 	}
@@ -358,11 +353,6 @@ func countingNotify() (notify func(int, error), count func() int, waitForAtLeast
 	return
 }
 
-// TestDuplicateDeliveryWithinWindowIsNotReinvestigated confirms the
-// receipt-time dedup window suppresses an exact repeat delivery of the
-// same (issue ID, action) -- noise suppression for Sentry's own routine
-// redeliveries, documented in package doc as NOT a replay-protection
-// mechanism (Sentry's signing scheme has no timestamp to bind against).
 func TestDuplicateDeliveryWithinWindowIsNotReinvestigated(t *testing.T) {
 	notify, count, waitForAtLeast := countingNotify()
 	h, secret, _ := newTestHandler(t, notify)
@@ -385,10 +375,6 @@ func TestDuplicateDeliveryWithinWindowIsNotReinvestigated(t *testing.T) {
 	}
 }
 
-// TestActionTransitionAlwaysTriggersEvenForSameIssue confirms the dedup
-// key includes the action: a real created->resolved transition for the
-// same issue must never be swallowed by the duplicate suppression meant
-// only for exact repeats.
 func TestActionTransitionAlwaysTriggersEvenForSameIssue(t *testing.T) {
 	notify, count, waitForAtLeast := countingNotify()
 	h, secret, _ := newTestHandler(t, notify)
@@ -413,10 +399,8 @@ func TestResumeReinvestigatesAfterSimulatedRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Simulates the process being killed after accepting a webhook (which
-	// durably marks an investigation owed) but before that investigation
-	// ever ran to completion -- store1 is closed with the marker still
-	// set, exactly as an unclean process exit would leave it.
+	// Close store1 with the pending marker still set, as an unclean exit
+	// would leave it.
 	if err := store1.SetPendingInvestigation(context.Background(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -439,5 +423,25 @@ func TestResumeReinvestigatesAfterSimulatedRestart(t *testing.T) {
 	}
 	if _, _, called := wait(); !called {
 		t.Fatal("expected Resume to re-trigger the owed investigation left pending by the simulated restart")
+	}
+}
+
+func TestDedupTableIsBounded(t *testing.T) {
+	h := &Handler{lastSeen: map[string]time.Time{}}
+	now := time.Now()
+	for i := 0; i < maxDedupKeys+100; i++ {
+		if !h.shouldTrigger(fmt.Sprint(i), "created", now.Add(time.Duration(i)*time.Millisecond)) {
+			t.Fatalf("issue %d is new and must trigger", i)
+		}
+	}
+	if len(h.lastSeen) != maxDedupKeys {
+		t.Fatalf("want the table capped at %d, got %d", maxDedupKeys, len(h.lastSeen))
+	}
+	latest := fmt.Sprint(maxDedupKeys + 99)
+	if h.shouldTrigger(latest, "created", now.Add(time.Duration(maxDedupKeys+100)*time.Millisecond)) {
+		t.Fatal("the newest key must still be deduplicated")
+	}
+	if !h.shouldTrigger("0", "created", now.Add(time.Duration(maxDedupKeys+101)*time.Millisecond)) {
+		t.Fatal("the oldest key was evicted, so it triggers again")
 	}
 }

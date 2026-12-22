@@ -6,37 +6,28 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"strings"
+	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 )
 
-// This file implements the one part of the Runtime Guardian design
-// that genuinely cannot be built from Kubernetes API objects
-// alone: RBAC rule changes, impersonation, and exec/attach/port-forward
-// calls only ever appear in the API server's own audit log, never in any
-// object this project's read-only collector lists or watches.
+// Audit-log signals: RBAC changes, impersonation and exec/attach/
+// port-forward appear only in the API server audit log, never in objects
+// the collector can list.
 //
-// This is a deliberate, narrow exception to this project's "API client
-// only, no node or control-plane access" design (see README's top-level
-// description): it reads a caller-supplied audit log FILE (the standard
-// Kubernetes audit.k8s.io/v1 newline-delimited JSON "log" backend format),
-// never a live tail, never anything requiring a node agent, hostPath mount
-// or elevated Pod privilege inside this process itself -- getting that file
-// onto disk where an operator can point `--audit-log` at it (a sidecar, a
-// log-shipping pipeline, a manual copy) is explicitly left to the operator's
-// own infrastructure, exactly like `--before`/`--after` already leave
-// getting two evidence bundles onto disk to the caller.
+// This is a narrow exception to the API-client-only design: it reads a
+// caller-supplied audit.k8s.io/v1 JSON-lines file (once, or polled via
+// continuous.go) and needs no node agent, hostPath or privilege. Getting
+// the file onto disk (sidecar, log shipper, copy) is left to the operator.
 
 const MaxAuditBytes = 64 << 20
 const MaxAuditEvents = 100000
 
-// AuditUser and AuditObjectRef are the minimal subset of audit.k8s.io/v1's
-// Event this project reads. Fields are deliberately not hashed (unlike
-// Observation.Labels): a username is exactly the actionable information an
-// operator needs here, this is a targeted security-signal source rather
-// than the bulk per-resource label collection the hashing exists to bound,
-// and no audit event body/payload is ever read (Metadata audit level
-// records no request/response object content to begin with).
+// AuditUser, AuditObjectRef and AuditEvent are the subset of the
+// audit.k8s.io/v1 Event this project reads. Usernames are kept in clear
+// (unlike Observation.Labels) because they are the actionable signal;
+// request and response bodies are never read.
 type AuditUser struct {
 	Username string   `json:"username"`
 	Groups   []string `json:"groups,omitempty"`
@@ -60,16 +51,12 @@ type AuditEvent struct {
 	} `json:"responseStatus,omitempty"`
 }
 
-// ParseAuditLog reads newline-delimited audit.k8s.io/v1 Event JSON, bounded
-// to MaxAuditBytes read and MaxAuditEvents decoded events. truncated
-// reports whether either bound was hit, so a caller does not mistake a
-// partial read for a complete one. Decoding is deliberately lenient
-// (unknown fields are ignored, not rejected): this project only ever reads
-// a narrow, specific subset of an external, API-server-owned format it does
-// not control the full shape of. A malformed line is a hard error UNLESS it
-// is the very last line of input, which is tolerated as a live log still
-// being written to, or this function's own byte budget cutting a line in
-// half -- a genuinely corrupt EARLIER line still fails loudly.
+// ParseAuditLog reads newline-delimited audit.k8s.io/v1 Events, or the
+// managed-cloud exports handled by cloudWatchMessages and gcpAuditEvent,
+// bounded by MaxAuditBytes and MaxAuditEvents; truncated reports whether a
+// bound was hit. Unknown fields are ignored. Only events at stage
+// ResponseComplete (or with no stage) are kept. A malformed last line is
+// treated as cut off (truncated); a malformed earlier line is an error.
 func ParseAuditLog(r io.Reader) (events []AuditEvent, truncated bool, err error) {
 	raw, err := io.ReadAll(io.LimitReader(r, MaxAuditBytes+1))
 	if err != nil {
@@ -80,13 +67,18 @@ func ParseAuditLog(r io.Reader) (events []AuditEvent, truncated bool, err error)
 		truncated = true
 	}
 	lines := bytes.Split(bytes.TrimRight(raw, "\n"), []byte("\n"))
+	if exported, ok := cloudWatchMessages(raw); ok {
+		lines = exported
+	}
 	for i, line := range lines {
 		line = bytes.TrimSpace(line)
 		if len(line) == 0 {
 			continue
 		}
 		var e AuditEvent
-		if decodeErr := json.Unmarshal(line, &e); decodeErr != nil {
+		if converted, ok := gcpAuditEvent(line); ok {
+			e = converted
+		} else if decodeErr := json.Unmarshal(line, &e); decodeErr != nil {
 			if i == len(lines)-1 {
 				truncated = true
 				break
@@ -110,11 +102,8 @@ var mutatingVerbs = map[string]bool{"create": true, "update": true, "patch": tru
 var subresourceCategory = map[string]string{"exec": "exec-attach-portforward", "attach": "exec-attach-portforward", "portforward": "exec-attach-portforward"}
 var sensitiveReadVerbs = map[string]bool{"get": true, "list": true, "watch": true}
 
-// classifyPrivilegedAction reports which action category, if any, an audit
-// event matches -- independent of whether the request ultimately succeeded.
-// Called for both outcomes in DetectFromAudit below, so a denied attempt at
-// one of these actions is still recognized as the same category of
-// sensitive/privileged behavior, not silently dropped.
+// classifyPrivilegedAction reports which category, if any, an audit event
+// matches, regardless of whether the request succeeded.
 func classifyPrivilegedAction(e AuditEvent) (category string, matched bool) {
 	if e.ObjectRef == nil {
 		return "", false
@@ -132,41 +121,32 @@ func classifyPrivilegedAction(e AuditEvent) (category string, matched bool) {
 	return "", false
 }
 
-// DetectFromAudit reports OBSERVATION-only signals for audit-log-only
-// categories that genuinely cannot be built from Kubernetes API objects
-// alone: "rbac-rule-change", "impersonation-detected",
+// DetectFromAudit reports observation-only signals for categories visible
+// only in the audit log: "rbac-rule-change", "impersonation-detected",
 // "exec-attach-portforward", "sensitive-secret-access" and
-// "serviceaccount-token-issued". Like Detect, it never blocks, denies or
-// mutates anything -- it can only ever report "detected".
+// "serviceaccount-token-issued". Like Detect, it never blocks or mutates.
 //
-// A request that matched one of these categories but was denied by RBAC
-// (status code >= 300) still produces a signal, in the same category name
-// with a "-denied" suffix, rather than being dropped: the action never
-// happened, so it is not evidence of a successful change, but a denied
-// attempt at a privileged or sensitive action is itself worth surfacing --
-// exactly the same reasoning this file already applies to impersonation
-// (see below), extended to every category instead of just that one.
+// A matching request that was denied (status >= 300) is reported under the
+// category with a "-denied" suffix: not evidence of a change, but repeated
+// denied attempts can indicate probing.
 func DetectFromAudit(events []AuditEvent) []Signal {
 	var signals []Signal
 	seen := map[string]bool{}
+	var current AuditEvent
 	add := func(category, explanation string, parts ...string) {
 		id := domain.Hash(append([]string{"guardian-audit", category}, parts...))
 		if seen[id] {
 			return
 		}
 		seen[id] = true
-		signals = append(signals, Signal{ID: id, Category: category, Status: "detected", Explanation: explanation})
+		signals = append(signals, Signal{ID: id, Category: category, Status: "detected", Resource: auditResource(current), Explanation: explanation, DetectedAt: auditTime(current)})
 	}
 	for _, e := range events {
+		current = e
 		succeeded := e.ResponseStatus == nil || e.ResponseStatus.Code < 300
-		// Impersonation is deliberately NOT gated on the overall response
-		// status: the act of impersonating another identity already
-		// happened (the audit event's ImpersonatedUser field is only ever
-		// populated once impersonation itself was authorized) regardless of
-		// whether the impersonated identity could then actually perform the
-		// requested action -- a denied follow-up action is still evidence
-		// someone used impersonation, arguably more suspicious (probing for
-		// permissions), not less.
+		// Impersonation is reported regardless of the response status:
+		// ImpersonatedUser is only set once impersonation was authorized,
+		// so it happened even if the impersonated request was denied.
 		if e.ImpersonatedUser != nil {
 			add("impersonation-detected",
 				fmt.Sprintf("%s impersonated %s (verb %s) at %s -- could be a legitimate break-glass or automation identity, or a credential compromise; inspect before treating as either", e.User.Username, e.ImpersonatedUser.Username, e.Verb, e.RequestReceivedTimestamp),
@@ -188,4 +168,165 @@ func DetectFromAudit(events []AuditEvent) []Signal {
 	}
 	sort.Slice(signals, func(i, j int) bool { return signals[i].ID < signals[j].ID })
 	return signals
+}
+
+// auditKinds maps objectRef resources to Kinds so audit signals name
+// resources like Falco and Tetragon signals do, letting Correlate tie a
+// pods/exec request to runtime events in the same Pod.
+var auditKinds = map[string]string{
+	"pods": "Pod", "secrets": "Secret", "serviceaccounts": "ServiceAccount",
+	"roles": "Role", "rolebindings": "RoleBinding",
+	"clusterroles": "ClusterRole", "clusterrolebindings": "ClusterRoleBinding",
+}
+
+func auditResource(e AuditEvent) *domain.ResourceRef {
+	if e.ObjectRef == nil || e.ObjectRef.Name == "" || auditKinds[e.ObjectRef.Resource] == "" {
+		return nil
+	}
+	return &domain.ResourceRef{Kind: auditKinds[e.ObjectRef.Resource], Namespace: e.ObjectRef.Namespace, Name: e.ObjectRef.Name}
+}
+
+func auditTime(e AuditEvent) *time.Time {
+	t, err := time.Parse(time.RFC3339Nano, e.RequestReceivedTimestamp)
+	if err != nil {
+		return nil
+	}
+	t = t.UTC()
+	return &t
+}
+
+// cloudWatchMessages accepts audit events exported by managed control
+// planes: the JSON output of "aws logs filter-log-events" (EKS,
+// {"events":[{"message":"<event>"}...]}), a JSON array of those messages
+// (--query 'events[].message'), Cloud Logging JSON exports of GKE audit
+// entries (see gcpAuditEvent), and Azure diagnostic-log exports (AKS
+// kube-audit, {"records":[{"properties":{"log":"<event>"}}...]}). Each
+// message is one audit event; anything else is left to the newline-delimited
+// parser.
+func cloudWatchMessages(raw []byte) ([][]byte, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	var messages []string
+	switch {
+	case bytes.HasPrefix(trimmed, []byte("[")):
+		var items []json.RawMessage
+		if json.Unmarshal(trimmed, &items) != nil {
+			return nil, false
+		}
+		lines := make([][]byte, 0, len(items))
+		for _, item := range items {
+			var text string
+			if json.Unmarshal(item, &text) == nil {
+				messages = append(messages, text)
+				continue
+			}
+			var wrapped struct {
+				Message string `json:"message"`
+			}
+			if json.Unmarshal(item, &wrapped) == nil && wrapped.Message != "" {
+				messages = append(messages, wrapped.Message)
+				continue
+			}
+			// A full log entry, such as a Cloud Logging export of GKE audit
+			// logs; the per-line parser converts it.
+			lines = append(lines, item)
+		}
+		for _, m := range messages {
+			if m = strings.TrimSpace(m); m != "" {
+				lines = append(lines, []byte(m))
+			}
+		}
+		return lines, true
+	case bytes.HasPrefix(trimmed, []byte("{")):
+		var export struct {
+			Events *[]struct {
+				Message string `json:"message"`
+			} `json:"events"`
+			Records *[]struct {
+				Properties struct {
+					Log string `json:"log"`
+				} `json:"properties"`
+			} `json:"records"`
+		}
+		if json.Unmarshal(trimmed, &export) != nil || (export.Events == nil && export.Records == nil) {
+			return nil, false
+		}
+		if export.Events != nil {
+			for _, e := range *export.Events {
+				messages = append(messages, e.Message)
+			}
+		}
+		if export.Records != nil {
+			for _, rec := range *export.Records {
+				messages = append(messages, rec.Properties.Log)
+			}
+		}
+	default:
+		return nil, false
+	}
+	lines := make([][]byte, 0, len(messages))
+	for _, m := range messages {
+		if m = strings.TrimSpace(m); m != "" {
+			lines = append(lines, []byte(m))
+		}
+	}
+	return lines, true
+}
+
+// gcpAuditEvent converts one Google Cloud Audit Logs entry for GKE (the
+// output of "gcloud logging read --format=json", or one line of a Logging
+// sink export) into an AuditEvent. GKE records the Kubernetes request in
+// protoPayload: the verb is the last segment of methodName (for example
+// io.k8s.core.v1.pods.exec.create) and the object path is resourceName
+// (core/v1/namespaces/demo/pods/web/exec). A non-zero status.code is a gRPC
+// error, reported here as HTTP 403.
+func gcpAuditEvent(line []byte) (AuditEvent, bool) {
+	if !bytes.Contains(line, []byte(`"protoPayload"`)) {
+		return AuditEvent{}, false
+	}
+	var entry struct {
+		Timestamp    string `json:"timestamp"`
+		ProtoPayload struct {
+			MethodName         string `json:"methodName"`
+			ResourceName       string `json:"resourceName"`
+			AuthenticationInfo struct {
+				PrincipalEmail string `json:"principalEmail"`
+			} `json:"authenticationInfo"`
+			Status *struct {
+				Code int `json:"code"`
+			} `json:"status"`
+		} `json:"protoPayload"`
+	}
+	if json.Unmarshal(line, &entry) != nil || !strings.HasPrefix(entry.ProtoPayload.MethodName, "io.k8s.") {
+		return AuditEvent{}, false
+	}
+	p := entry.ProtoPayload
+	verb := p.MethodName[strings.LastIndex(p.MethodName, ".")+1:]
+	ref := &AuditObjectRef{}
+	parts := strings.Split(strings.Trim(p.ResourceName, "/"), "/")
+	if len(parts) >= 3 {
+		if parts[0] != "core" {
+			ref.APIGroup = parts[0]
+		}
+		rest := parts[2:]
+		if rest[0] == "namespaces" && len(rest) >= 3 {
+			ref.Namespace = rest[1]
+			rest = rest[2:]
+		}
+		ref.Resource = rest[0]
+		if len(rest) > 1 {
+			ref.Name = rest[1]
+		}
+		if len(rest) > 2 {
+			ref.Subresource = rest[2]
+		}
+	}
+	code := 200
+	if p.Status != nil && p.Status.Code != 0 {
+		code = 403
+	}
+	e := AuditEvent{Stage: "ResponseComplete", Verb: verb, User: AuditUser{Username: p.AuthenticationInfo.PrincipalEmail}, ObjectRef: ref, RequestReceivedTimestamp: entry.Timestamp}
+	e.ResponseStatus = &struct {
+		Code int `json:"code"`
+	}{Code: code}
+	return e, true
 }
