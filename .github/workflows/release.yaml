@@ -126,8 +126,8 @@ jobs:
           case "$out" in "k8g $VERSION commit="*) ;; *) echo "::error::unexpected version output" >&2; exit 1;; esac
       - name: Install Helm
         run: |
-          curl -fsSLO "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz"
-          curl -fsSL "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz.sha256sum" | sha256sum -c -
+          curl -fsSLO --retry 3 --retry-all-errors "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz"
+          curl -fsSL --retry 3 --retry-all-errors "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz.sha256sum" | sha256sum -c -
           tar -xzf "helm-${HELM_VERSION}-linux-amd64.tar.gz" linux-amd64/helm
           echo "HELM=$PWD/linux-amd64/helm" >> "$GITHUB_ENV"
       - name: Validate and package Helm chart (unpinned image)
@@ -293,8 +293,8 @@ jobs:
           persist-credentials: false
       - name: Install Helm
         run: |
-          curl -fsSLO "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz"
-          curl -fsSL "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz.sha256sum" | sha256sum -c -
+          curl -fsSLO --retry 3 --retry-all-errors "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz"
+          curl -fsSL --retry 3 --retry-all-errors "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz.sha256sum" | sha256sum -c -
           tar -xzf "helm-${HELM_VERSION}-linux-amd64.tar.gz" linux-amd64/helm
           echo "HELM=$PWD/linux-amd64/helm" >> "$GITHUB_ENV"
       - name: Package chart pinned to the published image digest

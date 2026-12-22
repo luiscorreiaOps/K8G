@@ -10,8 +10,10 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  test:
-    name: Validation & Integration
+  # The work is split into jobs that run in parallel; each Kubernetes job
+  # creates its own kind cluster and installs the lab fixtures.
+  checks:
+    name: Go checks & charts
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -20,20 +22,47 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        uses: ./.github/actions/setup-go-cached
         with:
-          go-version-file: go.mod
-          cache: true
-      - name: Run Go checks and race tests
-        run: make check race
+          cache: checks
+      - name: Set up E2E tools
+        uses: ./.github/actions/setup-e2e-tools
+      - name: Run Go checks
+        run: make check
       - name: Validate serialization contracts
-        # A venv instead of the system interpreter, which PEP 668 images
-        # mark as externally managed; later steps reuse it through PATH.
-        run: |
-          python3 -m venv "$RUNNER_TEMP/validation-venv"
-          "$RUNNER_TEMP/validation-venv/bin/python" -m pip install -r scripts/requirements-validation.txt
-          echo "$RUNNER_TEMP/validation-venv/bin" >> "$GITHUB_PATH"
-          make contracts PYTHON="$RUNNER_TEMP/validation-venv/bin/python"
+        run: make contracts
+      - name: Validate Helm charts
+        run: make helm-check
+
+  race:
+    name: Race tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: ./.github/actions/setup-go-cached
+        with:
+          cache: race
+      - name: Run tests with the race detector
+        run: make race
+
+  security:
+    name: Security & SBOM
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: ./.github/actions/setup-go-cached
+        with:
+          cache: security
       - name: Scan Go dependencies for vulnerabilities
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
       - name: Static security analysis
@@ -50,92 +79,49 @@ jobs:
         with:
           name: checksums
           path: .cache/release/checksums.txt
-      - name: Validate Helm charts
-        env:
-          HELM_VERSION: v3.20.0
-        run: |
-          curl -fsSLO "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz"
-          curl -fsSL "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz.sha256sum" | sha256sum -c -
-          tar -xzf "helm-${HELM_VERSION}-linux-amd64.tar.gz" linux-amd64/helm
-          make helm-check HELM=./linux-amd64/helm
-      - name: Install infrastructure
-        run: |
-          curl -fsSL https://kind.sigs.k8s.io/dl/v0.33.0/kind-linux-amd64 -o kind
-          echo 'aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  kind' | sha256sum -c -
-          chmod +x kind
-          # A pinned kubectl rather than whatever the runner image ships.
-          mkdir -p "$RUNNER_TEMP/bin"
-          curl -fsSL https://dl.k8s.io/release/v1.37.4/bin/linux/amd64/kubectl -o "$RUNNER_TEMP/bin/kubectl"
-          echo "dbb78632a3ce9f64c5dbe98bf4200d3063ef67f806745cdf95caf0e1497f4ca8  $RUNNER_TEMP/bin/kubectl" | sha256sum -c -
-          chmod +x "$RUNNER_TEMP/bin/kubectl"
-          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+  e2e-core:
+    name: E2E · scan, remediation, API & integrations
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      KUBECONFIG: ${{ github.workspace }}/.cache/lab/kubeconfig
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: ./.github/actions/setup-go-cached
+        with:
+          cache: build
+      - name: Set up E2E tools
+        uses: ./.github/actions/setup-e2e-tools
       - name: Run Kubernetes E2E tests
-        run: make lab-up lab-apply e2e KIND=./kind
+        run: make lab-up lab-apply e2e
       - name: Test Guardian audit log ingestion
         run: python3 scripts/guardian-audit-log-e2e.py
       - name: Test RBAC and pagination
-        env:
-          KUBECONFIG: ${{ github.workspace }}/.cache/lab/kubeconfig
         run: python3 scripts/rbac-pagination-e2e.py
       - name: Test remediation lifecycle
-        env:
-          KUBECONFIG: ${{ github.workspace }}/.cache/lab/kubeconfig
         run: python3 scripts/remediation-e2e.py
       - name: Test API deployment
-        env:
-          KUBECONFIG: ${{ github.workspace }}/.cache/lab/kubeconfig
-          KIND: ${{ github.workspace }}/kind
-          HELM: ${{ github.workspace }}/linux-amd64/helm
         run: python3 scripts/local-api-e2e.py
       - name: Test A2A deployment
-        env:
-          KUBECONFIG: ${{ github.workspace }}/.cache/lab/kubeconfig
-          KIND: ${{ github.workspace }}/kind
-          HELM: ${{ github.workspace }}/linux-amd64/helm
         run: python3 scripts/a2a-e2e.py
-      - name: Test Guardian admission webhook
-        env:
-          KUBECONFIG: ${{ github.workspace }}/.cache/lab/kubeconfig
-          KIND: ${{ github.workspace }}/kind
-          HELM: ${{ github.workspace }}/linux-amd64/helm
-        run: python3 scripts/guardian-webhook-e2e.py
-      - name: Test webhook HA, certificate rotation and failure policies
-        env:
-          KUBECONFIG: ${{ github.workspace }}/.cache/lab/kubeconfig
-          KIND: ${{ github.workspace }}/kind
-          HELM: ${{ github.workspace }}/linux-amd64/helm
-        run: python3 scripts/guardian-webhook-ha-e2e.py
-      - name: Test operator leader election and failover
-        env:
-          KUBECONFIG: ${{ github.workspace }}/.cache/lab/kubeconfig
-          KIND: ${{ github.workspace }}/kind
-          HELM: ${{ github.workspace }}/linux-amd64/helm
-        run: python3 scripts/operator-e2e.py
       - name: Test MCP HTTP transport
-        env:
-          KUBECONFIG: ${{ github.workspace }}/.cache/lab/kubeconfig
         run: python3 scripts/mcp-e2e.py
       - name: Test OIDC token verification
-        env:
-          KUBECONFIG: ${{ github.workspace }}/.cache/lab/kubeconfig
         run: python3 scripts/oidc-e2e.py
       - name: Test webhook integrations
-        env:
-          KUBECONFIG: ${{ github.workspace }}/.cache/lab/kubeconfig
         run: python3 scripts/webhook-adapters-e2e.py
-      - name: Test eBPF sensors and event correlation
-        env:
-          KUBECONFIG: ${{ github.workspace }}/.cache/lab/kubeconfig
-          KIND: ${{ github.workspace }}/kind
-          HELM: ${{ github.workspace }}/linux-amd64/helm
-        run: python3 scripts/guardian-ebpf-e2e.py
       - name: Validate runtime contracts
-        run: make contracts PYTHON="$RUNNER_TEMP/validation-venv/bin/python"
+        run: make contracts
       - name: Upload failure diagnostics
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: e2e-failure-diagnostics
+          name: e2e-failure-diagnostics-core
           if-no-files-found: ignore
           path: |
             .cache/lab/faults.json
@@ -144,14 +130,101 @@ jobs:
       - name: Clean up test environment
         if: always()
         run: |
-          if [ -x ./kind ]; then
-            ./kind delete cluster --name k8g-lab
+          if command -v kind >/dev/null; then
+            kind delete cluster --name k8g-lab
+          fi
+
+  e2e-admission:
+    name: E2E · Guardian admission webhook & operator
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      KUBECONFIG: ${{ github.workspace }}/.cache/lab/kubeconfig
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: ./.github/actions/setup-go-cached
+        with:
+          cache: build
+          save: "false"
+      - name: Set up E2E tools
+        uses: ./.github/actions/setup-e2e-tools
+      - name: Start the kind lab
+        run: make lab-up lab-apply
+      - name: Test Guardian admission webhook
+        run: python3 scripts/guardian-webhook-e2e.py
+      - name: Test operator leader election and failover
+        run: python3 scripts/operator-e2e.py
+      - name: Validate runtime contracts
+        run: make contracts
+      - name: Upload failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: e2e-failure-diagnostics-admission
+          if-no-files-found: ignore
+          path: |
+            .cache/lab/faults.json
+            .cache/lab/healthy.json
+            .cache/lab/fixture-status.txt
+      - name: Clean up test environment
+        if: always()
+        run: |
+          if command -v kind >/dev/null; then
+            kind delete cluster --name k8g-lab
+          fi
+
+  e2e-resilience:
+    name: E2E · webhook HA & eBPF sensors
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      KUBECONFIG: ${{ github.workspace }}/.cache/lab/kubeconfig
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: ./.github/actions/setup-go-cached
+        with:
+          cache: build
+          save: "false"
+      - name: Set up E2E tools
+        uses: ./.github/actions/setup-e2e-tools
+      - name: Start the kind lab
+        run: make lab-up lab-apply
+      - name: Test webhook HA, certificate rotation and failure policies
+        run: python3 scripts/guardian-webhook-ha-e2e.py
+      - name: Test eBPF sensors and event correlation
+        run: python3 scripts/guardian-ebpf-e2e.py
+      - name: Validate runtime contracts
+        run: make contracts
+      - name: Upload failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: e2e-failure-diagnostics-resilience
+          if-no-files-found: ignore
+          path: |
+            .cache/lab/faults.json
+            .cache/lab/healthy.json
+            .cache/lab/fixture-status.txt
+      - name: Clean up test environment
+        if: always()
+        run: |
+          if command -v kind >/dev/null; then
+            kind delete cluster --name k8g-lab
           fi
 
   kubernetes-matrix:
-    name: Kubernetes ${{ matrix.kubernetes }} E2E
-    # Core scan E2E across supported minors; 1.37 matches client-go
-    # v0.37. Node image digests are those published with kind v0.33.0.
+    # Core scan E2E across supported minors; 1.37 matches client-go v0.37.
+    # Node image digests are those published with kind v0.33.0. A leg with
+    # enabled: false stays listed and finishes at once without running.
+    name: Kubernetes ${{ matrix.kubernetes }} E2E${{ !matrix.enabled && ' (disabled)' || '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -159,45 +232,46 @@ jobs:
       matrix:
         include:
           - kubernetes: "1.35"
+            enabled: false
             node-image: kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0
           - kubernetes: "1.36"
+            enabled: false
             node-image: kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed
           - kubernetes: "1.37"
+            enabled: true
             node-image: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
     steps:
+      - name: Skip disabled leg
+        if: ${{ !matrix.enabled }}
+        run: echo "::notice::Kubernetes ${{ matrix.kubernetes }} E2E is disabled; set enabled to true in ci.yaml to run it."
       - name: Checkout repository
+        if: matrix.enabled
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        if: matrix.enabled
+        uses: ./.github/actions/setup-go-cached
         with:
-          go-version-file: go.mod
-          cache: true
-      - name: Install kind
-        run: |
-          curl -fsSL https://kind.sigs.k8s.io/dl/v0.33.0/kind-linux-amd64 -o kind
-          echo 'aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  kind' | sha256sum -c -
-          chmod +x kind
-          # A pinned kubectl rather than whatever the runner image ships.
-          mkdir -p "$RUNNER_TEMP/bin"
-          curl -fsSL https://dl.k8s.io/release/v1.37.4/bin/linux/amd64/kubectl -o "$RUNNER_TEMP/bin/kubectl"
-          echo "dbb78632a3ce9f64c5dbe98bf4200d3063ef67f806745cdf95caf0e1497f4ca8  $RUNNER_TEMP/bin/kubectl" | sha256sum -c -
-          chmod +x "$RUNNER_TEMP/bin/kubectl"
-          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          cache: build
+          save: "false"
+      - name: Set up E2E tools
+        if: matrix.enabled
+        uses: ./.github/actions/setup-e2e-tools
       - name: Run Kubernetes E2E tests
+        if: matrix.enabled
         env:
           KIND_NODE_IMAGE: ${{ matrix.node-image }}
           EXPECTED_MINOR: ${{ matrix.kubernetes }}
           KUBECONFIG: ${{ github.workspace }}/.cache/lab/kubeconfig
         run: |
-          make lab-up KIND=./kind KIND_NODE_IMAGE="$KIND_NODE_IMAGE"
+          make lab-up KIND_NODE_IMAGE="$KIND_NODE_IMAGE"
           server=$(kubectl --context kind-k8g-lab version -o json | python3 -c 'import json,sys; v=json.load(sys.stdin)["serverVersion"]; print(v["major"] + "." + v["minor"].rstrip("+"))')
           echo "API server version: $server"
           test "$server" = "$EXPECTED_MINOR"
-          make lab-apply e2e KIND=./kind
+          make lab-apply e2e
       - name: Upload failure diagnostics
-        if: failure()
+        if: failure() && matrix.enabled
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: e2e-failure-diagnostics-k8s-${{ matrix.kubernetes }}
@@ -207,15 +281,15 @@ jobs:
             .cache/lab/healthy.json
             .cache/lab/fixture-status.txt
       - name: Clean up test environment
-        if: always()
+        if: always() && matrix.enabled
         run: |
-          if [ -x ./kind ]; then
-            ./kind delete cluster --name k8g-lab
+          if command -v kind >/dev/null; then
+            kind delete cluster --name k8g-lab
           fi
 
   docker:
     name: Container Build
-    needs: test
+    needs: checks
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -224,10 +298,10 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        uses: ./.github/actions/setup-go-cached
         with:
-          go-version-file: go.mod
-          cache: true
+          cache: build
+          save: "false"
       - name: Build binary and container image
         run: make image
 

@@ -7,7 +7,7 @@ authentication, the operator, the Guardian webhook) add cluster-scoped
 permissions or separate identities. Review the selected values and the rendered
 manifests before installing.
 
-CI installs it on kind with Kubernetes 1.35, 1.36 and 1.37; it has also been
+CI installs it on kind with Kubernetes 1.37; it has also been
 validated on Amazon EKS 1.37 with Karpenter, EKS Auto Mode storage and the AWS
 Load Balancer Controller.
 

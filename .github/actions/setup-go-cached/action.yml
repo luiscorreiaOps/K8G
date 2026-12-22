@@ -1,0 +1,41 @@
+name: Set up Go with a per-job cache
+description: >-
+  Installs the Go version from go.mod and restores a module and build cache
+  owned by one job, so a job that builds less never overwrites the cache of a
+  job that builds more. A go.mod or go.sum change falls back to the previous
+  cache instead of starting cold.
+inputs:
+  cache:
+    description: Cache name. Jobs that build the same things share one.
+    required: true
+  save:
+    description: Save the cache at the end of the job when the key missed. Only one job per cache name should save.
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+      with:
+        go-version-file: go.mod
+        cache: false
+    - id: paths
+      shell: bash
+      run: |
+        echo "mod=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+        echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+    - if: inputs.save == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ${{ steps.paths.outputs.mod }}
+          ${{ steps.paths.outputs.build }}
+        key: go-${{ inputs.cache }}-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+        restore-keys: go-${{ inputs.cache }}-${{ runner.os }}-
+    - if: inputs.save != 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ${{ steps.paths.outputs.mod }}
+          ${{ steps.paths.outputs.build }}
+        key: go-${{ inputs.cache }}-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+        restore-keys: go-${{ inputs.cache }}-${{ runner.os }}-

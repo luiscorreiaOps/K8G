@@ -14,8 +14,9 @@ through a runbook to rank the likely causes. Every conclusion points to the
 evidence behind it. A language model is optional and never makes decisions.
 
 It is built for SREs, platform engineers and on-call developers. It runs as a
-CLI on a laptop, as a Job or service inside the cluster, or as a tool for AI
-agents through MCP and A2A.
+CLI, as a Job or service inside the cluster, or as a tool for AI agents through
+MCP and A2A. It works with any conformant Kubernetes cluster, managed or
+self-hosted.
 
 ```text
 $ k8g scan -n demo          # explanations shortened
@@ -58,9 +59,6 @@ warning   Pod/demo/crash                   pod.crash-loop         Container app 
 git clone https://github.com/luiscorreiaOps/K8G && cd K8G
 make build && export PATH="$PWD/bin:$PATH"
 ```
-
-On the first run K8G prints a short welcome message with this repository's
-address; `k8g doctor` checks the installation and lists what to fix.
 
 **2. Try it without a cluster** by replaying the bundled evidence snapshot:
 
@@ -155,33 +153,9 @@ always behind a signed approval.
 
 ### Operational logs
 
-Every long-running mode logs to stderr: a banner with its effective
-configuration (never secrets), one line per event, and a closing line with its
-uptime. Limits that refuse work, timeouts, rejected credentials and 5xx answers
-are reported as warnings, at most once a minute per condition with a count of
-the rest.
-
-```text
-=== K8G alertmanager-webhook-serve =====================================
-  version       0.1.0 (commit 99e578a)
-  pid           1
-  listen        0.0.0.0:8096
-  namespace     shop
-  timeout       30s
-  auth          token-file
-  incidents db  /var/lib/k8g/incidents.db
-========================================================================
-2026-12-21T10:00:01.112Z  INFO   [alertmanager-webhook] :: Authenticated Alertmanager webhook receiver listening on 0.0.0.0:8096
-2026-12-21T10:04:12.540Z  INFO   [alertmanager-webhook] :: 2 alert(s) accepted and persisted
-2026-12-21T10:09:30.003Z  WARN   [alertmanager-webhook] !! investigation hit the 30s timeout (raise --timeout)
---- 2026-12-21T11:00:00Z  shutdown requested; finishing in-flight work ---
-=== alertmanager-webhook-serve stopped cleanly after 1h0m0s ============
-```
-
-`--log-level debug` (or `--debug`) adds every HTTP request, each collected
-resource list with its object count and the outbound calls. `--log-format json`
-writes one JSON object per line for Loki, Elasticsearch or CloudWatch. The
-chart sets both through `log.level` and `log.format`.
+Long-running modes log to stderr and warn when a limit or timeout cuts work
+short. `--log-level debug` adds request detail and `--log-format json` suits log
+pipelines; the chart sets both through `log.level` and `log.format`.
 
 ## Commands
 
@@ -201,15 +175,6 @@ chart sets both through `log.level` and `log.format`.
 | `doctor`, `cloud-context` | Check K8G's own state (versions, coverage, NetworkPolicy enforcement, notification queue, integrations); detect the cloud provider |
 
 Run `k8g <command> --help` for flags.
-
-## Compatibility
-
-CI runs the end-to-end suite on kind with Kubernetes 1.35, 1.36 and 1.37.
-K8G has also been validated on Amazon EKS 1.37 with Karpenter, EKS Auto Mode
-storage, the AWS Load Balancer Controller, Kuma, Kyverno, Falco, Tetragon,
-CloudWatch audit logs, Mimir, Loki and Tempo. Telemetry probes accept both
-Kubernetes and [OpenTelemetry](https://opentelemetry.io/docs/specs/semconv/resource/k8s/)
-label conventions.
 
 ## Data handling
 
