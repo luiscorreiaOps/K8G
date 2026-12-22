@@ -1,10 +1,6 @@
-// Package loki is a read-only LogQL query CLIENT against an existing,
-// operator-configured Grafana Loki server. Same posture as
-// internal/observability/prometheus: it
-// only reads, a query result is decoded into typed values and never
-// executed, and log lines returned by the server are untrusted data, never
-// instructions -- this project's own logging/rendering never interprets
-// them.
+// Package loki is a read-only LogQL client for an operator-configured
+// Grafana Loki server. Results are decoded into typed values; log lines are
+// untrusted data and are never interpreted.
 package loki
 
 import (
@@ -15,27 +11,24 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
+	"strings"
 	"time"
+
+	"github.com/luiscorreiaOps/K8G/internal/observability/podnames"
 )
 
-// maxResponseBytes mirrors prometheus.Client's own bound -- the same
-// defense-in-depth against an unexpectedly huge response, independent of
-// whatever the server claims to send. Loki responses can legitimately be
-// larger than a typical Prometheus metrics response (log lines, not just
-// numeric samples), so this is a higher ceiling.
+// maxResponseBytes caps a response body regardless of what the server
+// claims. It is higher than Prometheus's because log lines are larger than
+// samples.
 const maxResponseBytes = 64 << 20
 
 type Client struct {
 	BaseURL    string
 	HTTPClient *http.Client
-	// Headers are sent on every request after this client is constructed
-	// (set the field directly; New's signature is unchanged). Exists for
-	// multi-tenant backends that are otherwise wire-compatible with plain
-	// Loki but require their own scoping header (e.g. Grafana Loki's own
-	// multi-tenant mode also expects "X-Scope-OrgID", the same convention
-	// confirmed live against Mimir this session). Values here are never
-	// logged or echoed back.
+	// Headers are sent on every request, e.g. "X-Scope-OrgID" for
+	// multi-tenant Loki. Values are never logged.
 	Headers map[string]string
 }
 
@@ -50,27 +43,21 @@ func New(baseURL string, timeout time.Duration) (*Client, error) {
 	return &Client{BaseURL: baseURL, HTTPClient: &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect denied") }}}, nil
 }
 
-// LogEntry is one log line at one nanosecond-precision timestamp, exactly
-// as Loki itself timestamps log queries (unlike Prometheus's second-level
-// float timestamps).
+// LogEntry is one log line with Loki's nanosecond-precision timestamp.
 type LogEntry struct {
 	Timestamp time.Time `json:"timestamp"`
 	Line      string    `json:"line"`
 }
 
-// Stream is one labeled log stream (a "streams" result, i.e. an ordinary
-// LogQL log query, as opposed to a LogQL metric query like `rate(...)`).
+// Stream is one labeled log stream from a LogQL log query.
 type Stream struct {
 	Labels  map[string]string `json:"labels"`
 	Entries []LogEntry        `json:"entries"`
 }
 
-// Sample/Series mirror prometheus.Sample/Series for LogQL metric queries
-// (e.g. `rate({job="x"}[5m])`), which Loki returns in the same vector/
-// matrix shape Prometheus uses for its own metric results. Kept local
-// rather than importing internal/observability/prometheus: two independent
-// external wire formats that currently happen to look alike are not
-// reason enough to couple these packages together if one format changes.
+// Sample and Series hold LogQL metric query results (e.g.
+// `rate({job="x"}[5m])`), which Loki returns in Prometheus's vector/matrix
+// shape. They are kept local so the two wire formats can evolve separately.
 type Sample struct {
 	Timestamp time.Time `json:"timestamp"`
 	Value     string    `json:"value"`
@@ -108,14 +95,14 @@ func parsePair(raw []any) (time.Time, string, error) {
 	}
 	switch ts := raw[0].(type) {
 	case string:
-		// Log entries: a nanosecond-precision UNIX timestamp as a string.
+		// Log entries: nanosecond UNIX timestamp as a string.
 		ns, err := strconv.ParseInt(ts, 10, 64)
 		if err != nil {
 			return time.Time{}, "", errors.New("malformed entry timestamp")
 		}
 		return time.Unix(0, ns).UTC(), v, nil
 	case float64:
-		// Metric query samples: a float seconds timestamp, Prometheus-style.
+		// Metric samples: float seconds, as in Prometheus.
 		sec := int64(ts)
 		nsec := int64((ts - float64(sec)) * 1e9)
 		return time.Unix(sec, nsec).UTC(), v, nil
@@ -193,7 +180,7 @@ func (c *Client) do(ctx context.Context, path string, query url.Values) (Result,
 	}
 	client := c.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
+		client = &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect denied") }}
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -220,10 +207,8 @@ func (c *Client) do(ctx context.Context, path string, query url.Values) (Result,
 	return decodeResult(parsed.Data.ResultType, parsed.Data.Result)
 }
 
-// Query runs an instant LogQL query (an instant query against Loki still
-// returns the most recent matching entries up to limit, not one point like
-// Prometheus's instant query -- this is Loki's own semantics, not a
-// simplification here).
+// Query runs an instant LogQL query. Loki 3.x rejects instant queries for
+// log selectors, so use QueryRange for log lines.
 func (c *Client) Query(ctx context.Context, logql string, limit int, at time.Time) (Result, error) {
 	v := url.Values{"query": {logql}}
 	if limit > 0 {
@@ -235,19 +220,160 @@ func (c *Client) Query(ctx context.Context, logql string, limit int, at time.Tim
 	return c.do(ctx, "/loki/api/v1/query", v)
 }
 
-// Probe adapts *Client to the shape every caller running it as a real,
-// network-backed concurrent worker alongside a sequential snapshot-probe
-// loop expects (query, limit) -> (lines, error) -- e.g.
-// internal/planner.ExternalProbe, satisfied structurally with no import
-// of that package needed here. Shared by every caller that wires a real
-// Loki backend into an investigation this way (the k8g CLI's own
-// `investigate --adaptive --loki-endpoint`, and the authenticated local
-// API's equivalent operator-configured option), so the one real,
-// previously CLI-only adapter is not duplicated per caller.
-type Probe struct{ Client *Client }
+// Probe adapts *Client to the (query, limit) -> (lines, error) shape of
+// internal/planner.ExternalProbe, used by investigations with a Loki backend.
+//
+// Lookback bounds the log window searched, ending now; zero uses
+// DefaultProbeLookback. Probe runs a range query because Loki 3.x rejects
+// instant queries for log selectors ("log queries are not supported as an
+// instant query type").
+type Probe struct {
+	Client   *Client
+	Lookback time.Duration
+}
+
+// DefaultProbeLookback is the log window a Probe searches when Lookback is
+// unset: recent enough for the current failure, short enough to stay cheap.
+const DefaultProbeLookback = 15 * time.Minute
+
+// Labels returns the label names the Loki server indexes
+// (/loki/api/v1/labels).
+func (c *Client) Labels(ctx context.Context) ([]string, error) {
+	u, err := url.Parse(c.BaseURL)
+	if err != nil {
+		return nil, err
+	}
+	u.Path += "/loki/api/v1/labels"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	for k, v := range c.Headers {
+		req.Header.Set(k, v)
+	}
+	client := c.HTTPClient
+	if client == nil {
+		client = &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect denied") }}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > maxResponseBytes {
+		return nil, errors.New("loki response exceeded size budget")
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("loki labels request failed: HTTP %d", resp.StatusCode)
+	}
+	var parsed struct {
+		Status string   `json:"status"`
+		Data   []string `json:"data"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return nil, fmt.Errorf("invalid loki labels response: %w", err)
+	}
+	if parsed.Status != "success" {
+		return nil, fmt.Errorf("loki labels request failed: status=%s", parsed.Status)
+	}
+	return parsed.Data, nil
+}
+
+// labelConventions lists, in preference order, the (namespace, Pod name)
+// stream label pair each known Kubernetes log-shipping convention sets:
+//   - Promtail, Grafana Agent/Alloy Kubernetes discovery relabeling, the
+//     Loki Helm chart's defaults: namespace, pod;
+//   - OpenTelemetry Collector / Grafana Alloy k8sattributes through Loki
+//     3.x native OTLP ingestion: k8s_namespace_name, k8s_pod_name;
+//   - Fluent Bit's and Fluentd's Loki outputs with Kubernetes metadata:
+//     kubernetes_namespace_name, kubernetes_pod_name;
+//   - other common relabeling/Vector conventions.
+//
+// Labels are always chosen as a pair from one convention: a Loki fed by
+// several pipelines can index "pod" from one and "k8s_namespace_name" from
+// another, and mixing them builds a selector no stream matches.
+var labelConventions = [][2]string{
+	{"namespace", "pod"},
+	{"k8s_namespace_name", "k8s_pod_name"},
+	{"kubernetes_namespace_name", "kubernetes_pod_name"},
+	{"kubernetes_namespace", "kubernetes_pod"},
+	{"namespace_name", "pod_name"},
+	{"k8s_namespace", "k8s_pod"},
+}
+
+// isNamespaceLabel is the fallback for a namespace convention
+// labelConventions does not list: a label whose name ends in "namespace"
+// or "namespace_name" (e.g. "pod_namespace"), excluding OTel's
+// service_namespace, which names a logical service namespace rather than a
+// Kubernetes one.
+func isNamespaceLabel(name string) bool {
+	if name == "service_namespace" {
+		return false
+	}
+	return strings.HasSuffix(name, "namespace") || strings.HasSuffix(name, "namespace_name")
+}
+
+// StreamLabels reports which stream labels this Loki server uses for a
+// Kubernetes namespace and Pod name, read from the labels endpoint:
+//  1. the first convention whose namespace and Pod labels are both indexed;
+//  2. else the first convention whose namespace label alone is indexed;
+//  3. else the alphabetically first label isNamespaceLabel accepts;
+//  4. else (or when the list is unreadable) "namespace".
+//
+// pod is "" unless a complete pair was found (step 1).
+func StreamLabels(ctx context.Context, c *Client) (namespace, pod string) {
+	names, err := c.Labels(ctx)
+	if err != nil {
+		return labelConventions[0][0], ""
+	}
+	indexed := map[string]bool{}
+	for _, n := range names {
+		indexed[n] = true
+	}
+	for _, pair := range labelConventions {
+		if indexed[pair[0]] && indexed[pair[1]] {
+			return pair[0], pair[1]
+		}
+	}
+	for _, pair := range labelConventions {
+		if indexed[pair[0]] {
+			return pair[0], ""
+		}
+	}
+	sorted := append([]string(nil), names...)
+	sort.Strings(sorted)
+	for _, n := range sorted {
+		if isNamespaceLabel(n) {
+			return n, ""
+		}
+	}
+	return labelConventions[0][0], ""
+}
+
+// TargetQuery builds the LogQL query an investigation probe runs for one
+// target. When the server indexes a Pod-name label, the selector matches
+// the target's Pods (podnames.Pattern), since log lines rarely contain their
+// Pod's name. Otherwise it uses the namespace selector plus a line filter on
+// the target's name.
+func TargetQuery(ctx context.Context, c *Client, kind, namespace, name string) string {
+	nsLabel, podLabel := StreamLabels(ctx, c)
+	if podLabel != "" {
+		return fmt.Sprintf(`{%s=%q, %s=~%q}`, nsLabel, namespace, podLabel, podnames.Pattern(kind, name))
+	}
+	return fmt.Sprintf(`{%s=%q} |= %q`, nsLabel, namespace, name)
+}
 
 func (p Probe) Query(ctx context.Context, query string, limit int) ([]string, error) {
-	result, err := p.Client.Query(ctx, query, limit, time.Now())
+	lookback := p.Lookback
+	if lookback <= 0 {
+		lookback = DefaultProbeLookback
+	}
+	end := time.Now()
+	result, err := p.Client.QueryRange(ctx, query, end.Add(-lookback), end, limit, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -260,7 +386,7 @@ func (p Probe) Query(ctx context.Context, query string, limit int) ([]string, er
 	return lines, nil
 }
 
-// QueryRange runs a ranged LogQL query across real log/time-series data.
+// QueryRange runs a LogQL range query. step applies to metric queries.
 func (c *Client) QueryRange(ctx context.Context, logql string, start, end time.Time, limit int, step time.Duration) (Result, error) {
 	if !end.After(start) {
 		return Result{}, errors.New("query range requires end after start")

@@ -1,13 +1,8 @@
-// Package grafana is a read-only CLIENT against an existing, operator-
-// configured Grafana server -- same posture as
-// internal/observability/prometheus and internal/observability/loki: it
-// only reads two of Grafana's own stable HTTP APIs (alert rule evaluation
-// state, and dashboard search), decodes them into typed values, and never
-// executes, alerts, or writes anything. Unlike those two siblings, most
-// real Grafana deployments reject anonymous API access entirely, so this
-// client (unlike its siblings) takes an explicit bearer Token -- a Grafana
-// service account token or API key the caller already holds, never
-// something this project mints or stores.
+// Package grafana is a read-only client for an operator-configured Grafana
+// server: alert rule state, dashboard search and the datasource list, plus
+// datasource proxy URLs. Most Grafana deployments reject anonymous API
+// access, so the client takes a bearer Token (a service account token or
+// API key the caller already holds).
 package grafana
 
 import (
@@ -21,29 +16,22 @@ import (
 	"time"
 )
 
-// maxResponseBytes mirrors the same defense-in-depth bound used by this
-// project's other observability-backend clients, independent of whatever
-// the server claims to send.
+// maxResponseBytes caps a response body regardless of what the server
+// claims.
 const maxResponseBytes = 16 << 20
 
 type Client struct {
 	BaseURL    string
 	Token      string
 	HTTPClient *http.Client
-	// Headers are sent on every request after this client is constructed
-	// (set the field directly; New's signature is unchanged), applied
-	// before Token's own Authorization header so an explicit Token always
-	// wins if both are set. Exists for anything beyond the single bearer
-	// token this client already models explicitly. Values here are never
-	// logged or echoed back.
+	// Headers are sent on every request. They are applied before Token, so
+	// Token wins over an Authorization header here. Values are never logged.
 	Headers map[string]string
 }
 
-// New validates baseURL (http/https, a host, no embedded credentials) and
-// returns a Client with a bounded default timeout if none is supplied.
-// token may be empty for a Grafana instance with anonymous Viewer access
-// enabled for these specific read endpoints; most real deployments require
-// one.
+// New validates baseURL (http/https, a host, no embedded credentials). A
+// timeout outside (0, 60s] defaults to 15s. token may be empty when
+// anonymous Viewer access is enabled.
 func New(baseURL, token string, timeout time.Duration) (*Client, error) {
 	u, err := url.Parse(baseURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
@@ -76,7 +64,7 @@ func (c *Client) get(ctx context.Context, path string, query url.Values) ([]byte
 	}
 	client := c.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
+		client = &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect denied") }}
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -96,11 +84,9 @@ func (c *Client) get(ctx context.Context, path string, query url.Values) ([]byte
 	return body, nil
 }
 
-// AlertRule is one rule's current evaluation state, decoded from
-// Grafana's own Prometheus-rules-API-compatible endpoint
-// (/api/prometheus/grafana/api/v1/rules) -- the same contract Grafana
-// exposes for its unified alerting regardless of which datasource(s) the
-// underlying rule queries. State is one of "firing", "pending" or
+// AlertRule is one rule's evaluation state from Grafana's
+// Prometheus-compatible unified alerting endpoint
+// (/api/prometheus/grafana/api/v1/rules). State is "firing", "pending" or
 // "inactive"; Health is "ok", "error" or "nodata".
 type AlertRule struct {
 	Name           string            `json:"name"`
@@ -132,10 +118,9 @@ type rulesResponse struct {
 	} `json:"data"`
 }
 
-// ListAlertRules returns every alert rule's current evaluation state
-// across every folder/group Grafana's unified alerting knows about. An
-// empty result is not evidence that nothing is configured -- it may just
-// as well mean the token's role cannot see any rule group.
+// ListAlertRules returns the evaluation state of every alert rule visible
+// to the token. An empty result may mean the token cannot see any rule
+// group.
 func (c *Client) ListAlertRules(ctx context.Context) ([]AlertRule, error) {
 	body, err := c.get(ctx, "/api/prometheus/grafana/api/v1/rules", nil)
 	if err != nil {
@@ -164,8 +149,8 @@ func (c *Client) ListAlertRules(ctx context.Context) ([]AlertRule, error) {
 	return out, nil
 }
 
-// DashboardHit is one /api/search result -- a real, clickable Grafana
-// dashboard, never a claim that it covers any specific resource.
+// DashboardHit is one /api/search result. A hit does not imply the
+// dashboard covers any particular resource.
 type DashboardHit struct {
 	UID         string   `json:"uid"`
 	Title       string   `json:"title"`
@@ -174,10 +159,9 @@ type DashboardHit struct {
 	Tags        []string `json:"tags,omitempty"`
 }
 
-// SearchDashboards runs a real Grafana dashboard search (the same
-// endpoint Grafana's own UI search box uses) and returns a bounded
-// (limit, default 20, capped at 100) list of matches. query may be empty
-// to list recent/starred dashboards per Grafana's own default ordering.
+// SearchDashboards searches dashboards (/api/search). limit defaults to 20
+// and is capped at 100; an empty query lists dashboards in Grafana's
+// default order.
 func (c *Client) SearchDashboards(ctx context.Context, query string, limit int) ([]DashboardHit, error) {
 	if limit <= 0 {
 		limit = 20
@@ -210,9 +194,8 @@ func (c *Client) SearchDashboards(ctx context.Context, query string, limit int) 
 	return out, nil
 }
 
-// joinPath joins baseURL and p (an absolute "/..." path) correctly
-// regardless of a trailing slash on baseURL -- shared by DashboardLink
-// and (*Client).ProxyURL so both build a URL the exact same way.
+// joinPath joins baseURL and the path p regardless of trailing or leading
+// slashes.
 func joinPath(baseURL, p string) string {
 	b := baseURL
 	for len(b) > 0 && b[len(b)-1] == '/' {
@@ -224,32 +207,25 @@ func joinPath(baseURL, p string) string {
 	return b + p
 }
 
-// DashboardLink builds a direct link to a dashboard from its own
-// /api/search result -- no additional request, just baseURL+hit.URL
-// joined correctly regardless of a trailing slash on either side. Grafana
-// itself already returns URL as an absolute path (e.g. "/d/<uid>/<slug>"),
-// so this is never a guess at Grafana's own URL scheme.
+// DashboardLink builds a dashboard link from baseURL and the hit's URL,
+// which Grafana returns as an absolute path (e.g. "/d/<uid>/<slug>").
 func DashboardLink(baseURL string, hit DashboardHit) string {
 	return joinPath(baseURL, hit.URL)
 }
 
-// Datasource is one Grafana-configured datasource, decoded from
-// /api/datasources -- enough to know what UID to pass ProxyURL and which
-// wire format (Type) it actually speaks, never a claim that the
-// datasource is reachable or correctly provisioned.
+// Datasource is one entry from /api/datasources: the UID to pass to
+// ProxyURL and the wire format it speaks. It says nothing about
+// reachability.
 type Datasource struct {
 	UID  string `json:"uid"`
 	Name string `json:"name"`
-	// Type is Grafana's own datasource plugin ID, e.g. "loki",
-	// "prometheus", "tempo" -- whatever the operator configured Grafana
-	// with, not something this project infers.
+	// Type is Grafana's datasource plugin ID, e.g. "loki", "prometheus",
+	// "tempo".
 	Type string `json:"type"`
 }
 
-// ListDatasources returns every datasource this token's role can see,
-// exactly as Grafana's own datasource list shows it. An empty result is
-// not evidence that nothing is configured -- the token's role may simply
-// lack permission to list datasources.
+// ListDatasources returns the datasources visible to the token. An empty
+// result may mean the token lacks permission to list them.
 func (c *Client) ListDatasources(ctx context.Context) ([]Datasource, error) {
 	body, err := c.get(ctx, "/api/datasources", nil)
 	if err != nil {
@@ -270,18 +246,11 @@ func (c *Client) ListDatasources(ctx context.Context) ([]Datasource, error) {
 	return out, nil
 }
 
-// ProxyURL builds the base URL of Grafana's own datasource-proxy API for
-// one datasource UID (/api/datasources/proxy/uid/<uid>): Grafana forwards
-// everything under this prefix byte-for-byte to the underlying
-// datasource's own native API, unmodified. This project never
-// reimplements a second decoder for a wire format it already has one
-// for -- passing this URL (plus this Client's own Authorization header)
-// as the base URL of internal/observability/loki.New or
-// internal/observability/prometheus.New reuses that exact, already-tested
-// decode logic to query a Grafana-managed Loki/Prometheus datasource
-// instead of talking to it directly. Any other Grafana datasource Type
-// (Elasticsearch, InfluxDB, CloudWatch, ...) has no such decoder in this
-// project and is deliberately never guessed at.
+// ProxyURL returns the datasource proxy base URL for uid
+// (/api/datasources/proxy/uid/<uid>), which Grafana forwards unmodified to
+// the datasource's native API. Passing it, with this Client's Authorization
+// header, as the base URL of e.g. loki.New or prometheus.New queries a
+// Grafana-managed datasource with the existing decoders.
 func (c *Client) ProxyURL(uid string) string {
 	return joinPath(c.BaseURL, "/api/datasources/proxy/uid/"+uid)
 }

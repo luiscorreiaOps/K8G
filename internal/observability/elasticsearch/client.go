@@ -1,11 +1,7 @@
-// Package elasticsearch is a read-only log-search CLIENT against an
-// existing, operator-configured Elasticsearch (or wire-compatible)
-// cluster -- same posture as this project's other observability-backend
-// clients (internal/observability/loki/prometheus/tempo): it only reads
-// one of Elasticsearch's own stable HTTP APIs (the URI Search API),
-// decodes it into typed values, and never writes, deletes or executes
-// anything. A returned document's own fields are untrusted data from
-// whatever shipped it there, never instructions.
+// Package elasticsearch is a read-only log-search client for an
+// operator-configured Elasticsearch (or wire-compatible) cluster. It uses
+// only the URI Search API and decodes results into typed values; document
+// fields are untrusted data.
 package elasticsearch
 
 import (
@@ -21,33 +17,23 @@ import (
 	"time"
 )
 
-// maxResponseBytes mirrors this project's other observability-backend
-// clients' own bound -- the same defense-in-depth against an
-// unexpectedly huge response, independent of whatever the server claims
-// to send. A log search can legitimately return many sizable documents,
-// so this is the same higher ceiling Loki uses.
+// maxResponseBytes caps a response body regardless of what the server
+// claims; log documents can be large, so it matches Loki's ceiling.
 const maxResponseBytes = 64 << 20
 
 type Client struct {
 	BaseURL string
-	// Index is the index (or index pattern/alias, e.g. "logs-*") every
-	// Search call reads from -- required at construction so a caller
-	// cannot accidentally search every index on the cluster.
+	// Index is the index, pattern or alias (e.g. "logs-*") searched. It is
+	// required so a caller cannot search every index by accident.
 	Index      string
 	HTTPClient *http.Client
-	// Headers are sent on every request after this client is
-	// constructed (set the field directly; New's signature is
-	// unchanged). Exists for clusters that require their own auth
-	// header (e.g. "Authorization: ApiKey ..."), same convention this
-	// project's Loki/Tempo clients already use for their own
-	// multi-tenant/authenticated backends. Values here are never
-	// logged or echoed back.
+	// Headers are sent on every request, e.g. "Authorization: ApiKey ...".
+	// Values are never logged.
 	Headers map[string]string
 }
 
-// New validates baseURL (http/https, a host, no embedded credentials)
-// and requires a non-empty index, returning a Client with a bounded
-// default timeout if none is supplied.
+// New validates baseURL (http/https, a host, no embedded credentials) and
+// requires a non-empty index. A timeout outside (0, 60s] defaults to 15s.
 func New(baseURL, index string, timeout time.Duration) (*Client, error) {
 	u, err := url.Parse(baseURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
@@ -65,12 +51,9 @@ func New(baseURL, index string, timeout time.Duration) (*Client, error) {
 	}, nil
 }
 
-// Hit is one decoded _search hit. Timestamp/Message are best-effort
-// extractions from the document's own "@timestamp"/"message" fields
-// (the conventional ECS field names Elasticsearch, Logstash, Filebeat
-// and Fluent Bit all default to) -- Source always carries the complete
-// raw document regardless of whether those two fields were present, so
-// no information is lost when a document uses a different schema.
+// Hit is one _search hit. Timestamp and Message are best-effort reads of
+// the ECS "@timestamp" and "message" fields; Source always holds the full
+// document.
 type Hit struct {
 	Index     string         `json:"index"`
 	ID        string         `json:"id"`
@@ -112,7 +95,7 @@ func (c *Client) do(ctx context.Context, query url.Values) ([]byte, error) {
 	}
 	client := c.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
+		client = &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect denied") }}
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -161,26 +144,17 @@ func extractMessage(source map[string]any) string {
 	return ""
 }
 
-// escapeLuceneRange guards against query-string injection into the
-// range clause Search appends: a value containing Lucene's own special
-// characters (quotes, brackets, boolean operators) could otherwise
-// widen or replace the intended time bound. start/end are always
-// produced by this package itself from a time.Time, never from
-// caller-supplied text, but this stays defense-in-depth independent of
-// that.
+// escapeLuceneRange renders t as epoch milliseconds. The result is only
+// digits, so it cannot inject Lucene syntax into the range clause.
 func escapeLuceneRange(t time.Time) string {
 	return strconv.FormatInt(t.UnixMilli(), 10)
 }
 
-// Search runs a real Elasticsearch URI Search API query (Lucene query
-// string syntax, e.g. "message:timeout" or "*" for everything) and
-// returns a bounded (limit, default 20, capped at 200) list of matching
-// documents in the cluster's own relevance-score order -- this package
-// deliberately never forces a sort (e.g. by "@timestamp"), since not
-// every index maps that field, and a forced sort would error on those
-// that don't. start/end are optional (zero value omits the bound); when
-// supplied, they are ANDed onto query as a millisecond-epoch range
-// clause against "@timestamp".
+// Search runs a URI Search API query in Lucene syntax (e.g.
+// "message:timeout", or "*"). limit defaults to 20 and is capped at 200.
+// Results keep relevance order: sorting by "@timestamp" would fail on
+// indices that do not map it. A non-zero start or end is ANDed onto query
+// as an epoch-millisecond range on "@timestamp".
 func (c *Client) Search(ctx context.Context, query string, start, end time.Time, limit int) ([]Hit, error) {
 	if query == "" {
 		return nil, errors.New("elasticsearch search requires a query, e.g. *")
@@ -222,20 +196,11 @@ func (c *Client) Search(ctx context.Context, query string, start, end time.Time,
 	return out, nil
 }
 
-// probeSearchWindow bounds Probe's own Search call to a fixed, bounded
-// recent window ending now -- same "bounded, read-only, recent" posture
-// as this project's Tempo probe.
+// probeSearchWindow is the recent window, ending now, that Probe searches.
 const probeSearchWindow = 15 * time.Minute
 
-// Probe adapts *Client to the shape every caller running it as a real,
-// network-backed concurrent worker alongside a sequential snapshot-probe
-// loop expects (query, limit) -> (lines, error) -- e.g.
-// internal/planner.ExternalProbe, satisfied structurally with no import
-// of that package needed here. Shared by every caller that wires a real
-// Elasticsearch backend into an investigation this way (the k8g CLI's
-// own `investigate --adaptive --elasticsearch-endpoint`, and the
-// authenticated local API's/MCP server's equivalent operator-configured
-// option).
+// Probe adapts *Client to the (query, limit) -> (lines, error) shape of
+// internal/planner.ExternalProbe.
 type Probe struct{ Client *Client }
 
 func (p Probe) Query(ctx context.Context, query string, limit int) ([]string, error) {

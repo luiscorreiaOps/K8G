@@ -1,33 +1,22 @@
-// Package rbacauth computes one subject's effective RBAC permission purely
-// from already-collected Role/ClusterRole/RoleBinding/ClusterRoleBinding
-// evidence inside a domain.Bundle -- never a live SubjectAccessReview
-// against the apiserver, and never a reimplementation of admission-time
-// defaulting. RBAC's own rule semantics (a fixed, small, purely additive
-// allow-list grammar: verbs/apiGroups/resources/resourceNames with "*"
-// wildcards, no deny rules, no precedence) are simple and fully specified
-// enough to replicate correctly -- unlike, say, the kube-scheduler's
-// predicates (deliberately left unreplicated elsewhere in this project for
-// exactly that reason).
+// Package rbacauth computes a subject's effective RBAC permission from the
+// Role, ClusterRole, RoleBinding and ClusterRoleBinding evidence in a
+// domain.Bundle, without a live SubjectAccessReview. RBAC rules are purely
+// additive (verbs, apiGroups, resources and resourceNames with "*"
+// wildcards, no deny rules), so they can be evaluated offline.
 //
-// The one question this package is built to answer correctly is
-// distinguishing a genuine, evidence-backed "denied" from "unknown" (the
-// relevant Role/ClusterRole/RoleBinding/
-// ClusterRoleBinding collection was incomplete -- commonly because
-// chart's rbacInsight.enabled is off, or the collecting identity itself
-// lacks read access to Roles/Bindings). RBAC is purely additive: finding
-// one authoritative granting rule is always a definitive "yes" regardless
-// of what else might be missing; only the absence of a grant needs this
-// distinction, since an incomplete view could easily be hiding the one
-// binding that would have granted it.
+// Because RBAC is additive, one matching grant is a definite "allowed". The
+// absence of a grant is only a definite "denied" when the relevant RBAC
+// collection was complete; otherwise the result is "unknown", since a missing
+// binding could hold the grant (for example, rbacInsight.enabled is off or
+// the collector cannot read Roles/Bindings).
 package rbacauth
 
 import (
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 )
 
-// Decision is the outcome of Effective. Known false means Allowed is
-// meaningless -- the evidence available was not sufficient to tell denied
-// apart from simply never having been collected.
+// Decision is the outcome of Effective. When Known is false, Allowed is
+// meaningless: the evidence could not tell denied from uncollected.
 type Decision struct {
 	Allowed      bool
 	Known        bool
@@ -45,12 +34,8 @@ func contains(list []string, want string) bool {
 }
 
 // matchRule reports whether one PolicyRule grants (verb, group, resource,
-// resourceName). An empty resourceName means "the general ability, not any
-// one named object" -- a rule scoped to specific ResourceNames can never
-// answer that blanket question with "yes" (it grants some objects of this
-// resource, not all of them), so such a rule is skipped rather than
-// treated as a grant; it only counts once the caller names the exact
-// object it is asking about.
+// resourceName). An empty resourceName asks about all objects of the
+// resource, which a rule restricted to ResourceNames does not grant.
 func matchRule(r domain.PolicyRule, verb, group, resource, resourceName string) bool {
 	if !contains(r.Verbs, verb) || !contains(r.APIGroups, group) || !contains(r.Resources, resource) {
 		return false
@@ -61,11 +46,9 @@ func matchRule(r domain.PolicyRule, verb, group, resource, resourceName string) 
 	return resourceName != "" && contains(r.ResourceNames, resourceName)
 }
 
-// subjectMatches reports whether one collected binding Subject refers to
-// want. A ServiceAccount subject that omits its own Namespace defaults to
-// the binding's own namespace, the same defaulting Kubernetes itself
-// applies at admission for a RoleBinding; want itself must always be
-// explicit (it is the caller's query, never defaulted).
+// subjectMatches reports whether a binding Subject refers to want. A
+// ServiceAccount subject without a namespace defaults to the binding's
+// namespace, as Kubernetes does; want is never defaulted.
 func subjectMatches(have domain.Subject, bindingNamespace string, want domain.Subject) bool {
 	if have.Kind != want.Kind || have.Name != want.Name {
 		return false
@@ -91,12 +74,10 @@ func findRole(b domain.Bundle, kind, namespace, name string) (domain.Observation
 	return domain.Observation{}, false
 }
 
-// Effective resolves whether subject can perform verb on resource
-// (apiGroup group, optionally one specific resourceName) in namespace --
-// namespace empty means a cluster-scoped request, which only a
-// ClusterRoleBinding can ever grant (a RoleBinding's grant is always
-// confined to its own namespace, regardless of what its referenced
-// ClusterRole's rules themselves target).
+// Effective resolves whether subject can perform verb on resource in API
+// group group (optionally a single resourceName) in namespace. An empty
+// namespace means a cluster-scoped request, which only a ClusterRoleBinding
+// can grant; a RoleBinding's grant is confined to its own namespace.
 func Effective(b domain.Bundle, complete func(resource string) bool, subject domain.Subject, verb, group, resource, resourceName, namespace string) Decision {
 	foundGrant := false
 	missingEvidence := false
@@ -132,7 +113,7 @@ func Effective(b domain.Bundle, complete func(resource string) bool, subject dom
 	}
 
 	if namespace != "" {
-		if !complete("rolebindings") || (b.Namespace != "" && b.Namespace != namespace) {
+		if !complete("rolebindings") || (b.Namespace != "" && b.Namespace != "*" && b.Namespace != namespace) {
 			missingEvidence = true
 		} else {
 			for _, e := range b.Evidence {

@@ -1,7 +1,9 @@
 package kubernetes
 
 import (
+	"math"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,6 +21,21 @@ func integer(m map[string]any, p ...string) int64 {
 	n, _, _ := unstructured.NestedInt64(m, p...)
 	return n
 }
+
+// int32Field reads an int32 Kubernetes field. Values outside the int32 range
+// (only possible in a hand-edited bundle) saturate instead of wrapping.
+func int32Field(m map[string]any, p ...string) int32 { return toInt32(integer(m, p...)) }
+
+func toInt32(n int64) int32 {
+	switch {
+	case n > math.MaxInt32:
+		return math.MaxInt32
+	case n < math.MinInt32:
+		return math.MinInt32
+	}
+	return int32(n)
+}
+
 func objects(m map[string]any, p ...string) []any {
 	v, _, _ := unstructured.NestedSlice(m, p...)
 	return v
@@ -43,14 +60,10 @@ func optionalInteger(m map[string]any, p ...string) *int64 {
 	return &n
 }
 
-// hpaResourceMetrics reads an autoscaling/v2 HorizontalPodAutoscaler's
-// spec.metrics[] and status.currentMetrics[], keeping only type: Resource
-// entries (see domain.HPAResourceMetric for why Pods/Object/External are
-// excluded), and pairs each one's target with its current value by
-// resource name -- the two lists are independently ordered/sized (a
-// metric freshly added to spec, or one the controller hasn't reported a
-// current value for yet, appears in only one of them) so they cannot be
-// zipped index-wise.
+// hpaResourceMetrics pairs each type: Resource entry of spec.metrics[] with
+// status.currentMetrics[] by resource name (see domain.HPAResourceMetric).
+// The two lists can differ in order and length, so they are not zipped by
+// index.
 func hpaResourceMetrics(m map[string]any) []domain.HPAResourceMetric {
 	byResource := map[string]*domain.HPAResourceMetric{}
 	var order []string
@@ -102,27 +115,11 @@ func hpaResourceMetrics(m map[string]any) []domain.HPAResourceMetric {
 	return out
 }
 
-// templateContainers reads spec.template.spec.containers[].livenessProbe and
-// .resources.limits.memory for a Deployment/StatefulSet/DaemonSet -- the
-// workload's own DESIRED template, not any one live Pod instance's current
-// status (which may lag a rollout, or simply not exist yet). Only Name,
-// MemoryLimit and the three LivenessProbe* fields are populated (Waiting/
-// Terminated/Restarts describe a live Pod's own runtime state, meaningless
-// at the template level) -- used by internal/remediation's "fix-probe" and
-// "bump-memory-limit" typed operations to verify their own baseline
-// precondition directly against the same object they patch, the same "test
-// the exact field it is about to change" discipline scale/restart already
-// apply.
-// riskySecurityContext applies the exact same hostNetwork/hostPID/
-// hostIPC/hostPath-volume/privileged/dangerous-added-capability checks a
-// bare Pod's own spec gets, to whatever map sits at podSpecPath --
-// "spec" for a Pod, "spec", "template", "spec" for a Deployment/
-// StatefulSet/DaemonSet's pod template. Without this, editing a
-// controller's OWN pod template to add one of these was invisible to
-// internal/guardian.Detect until a new, actually-risky Pod eventually
-// rolled out (which might never happen at all -- 0 replicas, a paused
-// or stuck rollout -- while the dangerous template already sat
-// declared and ready to spawn one the moment it could).
+// riskySecurityContext applies the Pod security checks (host namespaces,
+// hostPath volumes, privileged, dangerous added capabilities) to the pod spec
+// at podSpecPath: "spec" for a Pod, "spec", "template", "spec" for a
+// workload. Checking templates lets internal/guardian.Detect flag a risky
+// template even when no Pod has rolled out from it.
 func riskySecurityContext(m map[string]any, podSpecPath ...string) bool {
 	hostNS, _, _ := unstructured.NestedBool(m, append(append([]string{}, podSpecPath...), "hostNetwork")...)
 	hostPID, _, _ := unstructured.NestedBool(m, append(append([]string{}, podSpecPath...), "hostPID")...)
@@ -152,6 +149,10 @@ func riskySecurityContext(m map[string]any, podSpecPath ...string) bool {
 	return false
 }
 
+// templateContainers reads the name, memory limit and liveness probe
+// settings of each container in a workload's pod template, the desired state
+// that internal/remediation's fix-probe and bump-memory-limit operations
+// check before patching. Runtime fields stay empty.
 func templateContainers(m map[string]any) []domain.Container {
 	var out []domain.Container
 	for _, v := range objects(m, "spec", "template", "spec", "containers") {
@@ -160,9 +161,9 @@ func templateContainers(m map[string]any) []domain.Container {
 		cont := domain.Container{Name: name, MemoryLimit: str(c, "resources", "limits", "memory")}
 		if lp, ok := c["livenessProbe"]; ok {
 			p := asMap(lp)
-			cont.LivenessProbeFailureThreshold = int32(integer(p, "failureThreshold"))
-			cont.LivenessProbePeriodSeconds = int32(integer(p, "periodSeconds"))
-			cont.LivenessProbeInitialDelaySeconds = int32(integer(p, "initialDelaySeconds"))
+			cont.LivenessProbeFailureThreshold = int32Field(p, "failureThreshold")
+			cont.LivenessProbePeriodSeconds = int32Field(p, "periodSeconds")
+			cont.LivenessProbeInitialDelaySeconds = int32Field(p, "initialDelaySeconds")
 		}
 		out = append(out, cont)
 	}
@@ -185,6 +186,16 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 	switch r.Kind {
 	case "Pod":
 		o.Phase = str(m, "status", "phase")
+		for _, cv := range objects(m, "spec", "containers") {
+			for _, pv := range objects(asMap(cv), "ports") {
+				p := asMap(pv)
+				pp := domain.PodPort{Name: evidence.Safe(str(p, "name")), Port: integer(p, "containerPort"), Protocol: str(p, "protocol")}
+				if pp.Protocol == "" {
+					pp.Protocol = "TCP"
+				}
+				o.PodPorts = append(o.PodPorts, pp)
+			}
+		}
 		o.Node = str(m, "spec", "nodeName")
 		o.ServiceAccountName = str(m, "spec", "serviceAccountName")
 		o.RiskySecurityContext = riskySecurityContext(m, "spec")
@@ -229,7 +240,7 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 						ready = "False"
 					}
 				}
-				o.Containers = append(o.Containers, domain.Container{Name: name, Waiting: str(c, "state", "waiting", "reason"), Terminated: str(c, "state", "terminated", "reason"), PreviousTermination: str(c, "lastState", "terminated", "reason"), Restarts: int32(integer(c, "restartCount")), MemoryLimit: limits[name], Ready: ready, LivenessProbeFailureThreshold: int32(lp.failureThreshold), LivenessProbePeriodSeconds: int32(lp.periodSeconds), LivenessProbeInitialDelaySeconds: int32(lp.initialDelaySeconds), IsInit: field == "initContainerStatuses", CPURequest: cpuRequests[name], MemoryRequest: memRequests[name]})
+				o.Containers = append(o.Containers, domain.Container{Name: name, Waiting: str(c, "state", "waiting", "reason"), Terminated: str(c, "state", "terminated", "reason"), PreviousTermination: str(c, "lastState", "terminated", "reason"), Restarts: int32Field(c, "restartCount"), MemoryLimit: limits[name], Ready: ready, LivenessProbeFailureThreshold: toInt32(lp.failureThreshold), LivenessProbePeriodSeconds: toInt32(lp.periodSeconds), LivenessProbeInitialDelaySeconds: toInt32(lp.initialDelaySeconds), IsInit: field == "initContainerStatuses", CPURequest: cpuRequests[name], MemoryRequest: memRequests[name]})
 			}
 		}
 	case "Deployment", "StatefulSet", "ReplicaSet":
@@ -258,19 +269,38 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 		o.Selector = hashedMap(sel)
 		o.ServiceType = str(m, "spec", "type")
 		o.ServiceClusterIP = str(m, "spec", "clusterIP")
+		for _, v := range objects(m, "spec", "ports") {
+			p := asMap(v)
+			sp := domain.ServicePort{Name: evidence.Safe(str(p, "name")), Port: integer(p, "port"), Protocol: str(p, "protocol")}
+			if sp.Protocol == "" {
+				sp.Protocol = "TCP"
+			}
+			switch t := p["targetPort"].(type) {
+			case int64:
+				sp.TargetPort = strconv.FormatInt(t, 10)
+			case float64:
+				sp.TargetPort = strconv.FormatInt(int64(t), 10)
+			case string:
+				sp.TargetPort = evidence.Safe(t)
+			}
+			o.ServicePorts = append(o.ServicePorts, sp)
+		}
+	case "CiliumNetworkPolicy", "CiliumClusterwideNetworkPolicy":
+		normalizeCiliumPolicy(&o, m, r.Kind == "CiliumClusterwideNetworkPolicy")
 	case "ConfigMap":
-		// Only the one specifically-named "coredns" ConfigMap is ever
-		// parsed (see domain.Observation.CoreDNSForwardTargets's own doc
-		// comment) -- this project never lists or interprets arbitrary
-		// ConfigMaps, so an unrelated ConfigMap reaching Normalize (e.g.
-		// if this function were ever reused elsewhere) is simply left
-		// with no derived fields at all.
+		// Only the "coredns" ConfigMap is parsed; others get no derived
+		// fields.
 		if u.GetName() == "coredns" {
 			o.CoreDNSForwardTargets = coreDNSForwardTargets(m)
 		}
 	case "NetworkPolicy":
 		sel, _, _ := unstructured.NestedStringMap(m, "spec", "podSelector", "matchLabels")
 		o.Selector = hashedMap(sel)
+		if expr, _, _ := unstructured.NestedSlice(m, "spec", "podSelector", "matchExpressions"); len(expr) > 0 {
+			o.NetPolSelectorUnsupported = true
+		}
+		o.NetPolIngress = netPolRules(m, "ingress", "from")
+		o.NetPolEgress = netPolRules(m, "egress", "to")
 		types, _, _ := unstructured.NestedStringSlice(m, "spec", "policyTypes")
 		o.NetPolPolicyTypes = types
 		egress := objects(m, "spec", "egress")
@@ -279,8 +309,7 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 			rule := asMap(v)
 			ports, hasPorts, _ := unstructured.NestedSlice(rule, "ports")
 			if !hasPorts || len(ports) == 0 {
-				// No ports restriction on this rule at all: it allows
-				// every port (including 53) to whatever it targets.
+				// No port restriction: every port, including 53, is allowed.
 				o.NetPolEgressMayAllowDNS = true
 				continue
 			}
@@ -295,8 +324,7 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 				}
 				portRaw, has := p["port"]
 				if !has {
-					// Protocol restricted but no port restricted: every
-					// port of this protocol is allowed, including 53.
+					// Protocol without port: every port of it is allowed.
 					o.NetPolEgressMayAllowDNS = true
 					continue
 				}
@@ -358,10 +386,10 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 		o.CertNotBefore = str(m, "status", "notBefore")
 	case "DataplaneInsight":
 		o.KumaMTLSCertExpiration = str(m, "status", "mTLS", "certificateExpirationTime")
-		// subscriptions[] is append-only (one entry per xDS connect to
-		// the control plane) -- the last entry is the sidecar's current
-		// or most recent subscription; its own disconnectTime is only
-		// ever set once that specific connection has dropped.
+		o.KumaMTLSCertRegeneratedAt = str(m, "status", "mTLS", "lastCertificateRegeneration")
+		// subscriptions[] gains one entry per xDS connection; the last is
+		// the current or most recent one, and its disconnectTime is set
+		// only after that connection dropped.
 		if subs := objects(m, "status", "subscriptions"); len(subs) > 0 {
 			o.KumaDataplaneDisconnectedAt = str(asMap(subs[len(subs)-1]), "disconnectTime")
 		}
@@ -370,15 +398,11 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 		o.PDBExpectedPods = integer(m, "status", "expectedPods")
 		o.PDBCurrentHealthy = integer(m, "status", "currentHealthy")
 		o.PDBDesiredHealthy = integer(m, "status", "desiredHealthy")
-	case "PolicyReport":
-		// A report-level "scope" (one target resource for every result in
-		// this report -- how Kyverno's own reports-controller emits one
-		// PolicyReport per scanned resource, confirmed live against a real
-		// Kyverno v1.20 install) is the fallback target for any result
-		// that does not specify its own "resources" -- the wgpolicyk8s.io
-		// spec supports both shapes (a per-result override for reports
-		// that genuinely cover more than one resource), so both are
-		// honored rather than assuming only one.
+	case "PolicyReport", "ClusterPolicyReport":
+		// Kyverno's reports-controller emits one report per resource with a
+		// report-level "scope"; the spec also allows per-result
+		// "resources". Results without their own resources fall back to
+		// the scope.
 		var reportScope *domain.ResourceRef
 		if s := asMap(m["scope"]); s != nil {
 			if ref := (domain.ResourceRef{Cluster: cluster, APIVersion: str(s, "apiVersion"), Kind: str(s, "kind"), Namespace: str(s, "namespace"), Name: str(s, "name"), UID: str(s, "uid")}); ref.Kind != "" && ref.Name != "" {
@@ -411,11 +435,8 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 				refs = []domain.ResourceRef{*reportScope}
 			}
 			if len(refs) == 0 {
-				// A cluster-wide/background-scan result with no specific
-				// target resource at all (no per-result "resources", no
-				// report-level "scope") is not something this project's
-				// per-resource Finding model can attach anywhere; never
-				// invented against the PolicyReport object itself.
+				// A result without any target cannot be attached to a
+				// resource, and is not attributed to the report itself.
 				continue
 			}
 			for _, target := range refs {
@@ -423,14 +444,9 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 			}
 		}
 	case "VulnerabilityReport":
-		// Trivy Operator's reports-controller labels every
-		// VulnerabilityReport with the real workload it scanned --
-		// trivy-operator.resource.kind/name/namespace (no UID; a
-		// weaker identity than PolicyResult's Kyverno-sourced targets
-		// get). Missing kind/name means this report cannot be
-		// attributed anywhere, same "never invented against the
-		// report object itself" rule PolicyReport's own report-scope
-		// fallback follows.
+		// Trivy Operator labels each report with the scanned workload
+		// (trivy-operator.resource.kind/name/namespace, no UID). Reports
+		// without kind or name are not attributed.
 		labels := u.GetLabels()
 		targetKind := labels["trivy-operator.resource.kind"]
 		targetName := labels["trivy-operator.resource.name"]
@@ -449,17 +465,10 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 			}
 		}
 	case "HTTPRoute", "GRPCRoute":
-		// Unlike GatewayClass/Gateway (whose own top-level
-		// status.conditions is already collected generically, above),
-		// an HTTPRoute/GRPCRoute's real readiness lives under
-		// status.parents[].conditions -- one entry per parent Gateway
-		// this route attaches to. Flattened into the same o.Conditions
-		// every other Kind already uses; which parent a given condition
-		// came from is not tracked separately (Type names -- "Accepted,"
-		// "ResolvedRefs" -- are specific enough for this project's
-		// per-Kind Finding rules without it). GRPCRoute uses the exact
-		// same status.parents[].conditions shape as HTTPRoute (both
-		// implement the Gateway API's RouteStatus).
+		// Route readiness lives in status.parents[].conditions, one entry
+		// per parent Gateway (the RouteStatus shape shared by HTTPRoute
+		// and GRPCRoute). They are flattened into Conditions without
+		// tracking which parent each came from.
 		for _, v := range objects(m, "status", "parents") {
 			parent := asMap(v)
 			for _, cv := range objects(parent, "conditions") {
@@ -520,16 +529,19 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 			}
 		}
 		backendNames := map[string]bool{}
-		if name := str(m, "spec", "defaultBackend", "service", "name"); name != "" {
+		annotations := u.GetAnnotations()
+		addBackend := func(backend map[string]any) {
+			name := str(backend, "service", "name")
+			if name == "" || isALBActionBackend(backend, annotations) {
+				return
+			}
 			backendNames[name] = true
 		}
+		addBackend(asMap(asMap(m["spec"])["defaultBackend"]))
 		for _, v := range objects(m, "spec", "rules") {
 			rule := asMap(v)
 			for _, pv := range objects(asMap(rule["http"]), "paths") {
-				path := asMap(pv)
-				if name := str(path, "backend", "service", "name"); name != "" {
-					backendNames[name] = true
-				}
+				addBackend(asMap(asMap(pv)["backend"]))
 			}
 		}
 		for name := range backendNames {
@@ -576,6 +588,8 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 		o.VolumeName = str(m, "spec", "volumeName")
 	case "PersistentVolume":
 		o.Phase = str(m, "status", "phase")
+	case "StorageClass":
+		o.VolumeBindingMode = str(m, "volumeBindingMode")
 	case "Event":
 		o.EventReason = str(m, "reason")
 		o.EventCount = integer(m, "count")
@@ -590,22 +604,11 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 		o.EventCategory = EventCategory(msg)
 	}
 	if u.GroupVersionKind().Group == "constraints.gatekeeper.sh" {
-		// Gatekeeper's own Constraint Kind names are dynamic -- one per
-		// installed ConstraintTemplate (e.g. "K8sRequiredLabels") -- so
-		// this is matched by GROUP here, unlike every other case above
-		// which switches on a single, statically-known r.Kind. Each
-		// status.violations[] entry (confirmed live against a real
-		// Gatekeeper v3.17 audit run) carries its own target
-		// group/version/kind/name and an optional namespace (omitted
-		// entirely for a cluster-scoped violating resource) -- no UID,
-		// a weaker identity than PolicyResult's own Kyverno-sourced
-		// targets get. A violation naming neither kind nor name cannot
-		// be attributed anywhere, same "never invented against the
-		// Constraint object itself" rule PolicyReport's own fallback
-		// follows above. Only enforcementAction is kept alongside the
-		// target identity; each violation's own free-form "message" is
-		// never collected at all (see GatekeeperViolation's own doc
-		// comment).
+		// Constraint Kinds are dynamic (one per ConstraintTemplate), so they
+		// are matched by group. Each status.violations[] entry names its
+		// target by group/version/kind/name and, if namespaced, namespace
+		// (no UID). Violations without kind or name are skipped, and the
+		// free-form message is never collected.
 		for _, v := range objects(m, "status", "violations") {
 			violation := asMap(v)
 			kind := str(violation, "kind")
@@ -624,24 +627,10 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 	return o
 }
 
-// coreDNSForwardTargets parses the "coredns" ConfigMap's own Corefile
-// (Caddyfile v1 syntax) using CoreDNS's own upstream parser --
-// github.com/coredns/caddy -- rather than a hand-rolled reimplementation
-// (see this project's own precedent, applied elsewhere to scheduler
-// predicates and NetworkPolicy `to` fields: a partial, "almost right"
-// reimplementation of someone else's grammar/evaluator is worse than no
-// reimplementation at all). The raw Corefile text itself is read only
-// here, transiently, and never kept on the returned Observation -- only
-// the derived, deduplicated, sorted target list survives.
-//
-// A directive can legally repeat within one server block (two separate
-// `forward` lines), but caddyfile.ServerBlock.Tokens key is the
-// directive name alone, so both invocations' tokens are concatenated
-// under the same "forward" key with no boundary marker between them.
-// This is a genuinely rare Corefile shape this project deliberately does
-// not attempt to disambiguate; the literal keyword "forward" is simply
-// filtered out of the result below so a second invocation's own
-// directive token is never mistaken for an upstream target.
+// coreDNSForwardTargets returns the sorted, deduplicated upstream targets of
+// every forward directive in the Corefile, parsed with CoreDNS's own
+// github.com/coredns/caddy parser. The raw Corefile is not kept on the
+// Observation.
 func coreDNSForwardTargets(m map[string]any) []string {
 	corefile, ok, _ := unstructured.NestedString(m, "data", "Corefile")
 	if !ok || strings.TrimSpace(corefile) == "" {
@@ -655,16 +644,11 @@ func coreDNSForwardTargets(m map[string]any) []string {
 	var targets []string
 	for _, block := range blocks {
 		tokens := block.Tokens["forward"]
-		// A directive can legally repeat within one server block (e.g.
-		// split-horizon DNS: "forward example.com 10.0.0.1" followed by
-		// "forward . 10.0.0.2"), and caddyfile.ServerBlock.Tokens key is
-		// the directive name alone, so every invocation's tokens are
-		// concatenated under this one "forward" slice with no boundary
-		// marker beyond the repeated "forward" keyword itself. Re-sync
-		// on every "forward" keyword occurrence -- not just tokens[0] --
-		// treating the token right after it as that invocation's own
-		// FROM zone (skipped), so a later invocation's FROM zone is never
-		// mistaken for an upstream TO target.
+		// Tokens are keyed by directive name only, so repeated forward
+		// directives (for example split-horizon DNS) are concatenated
+		// into one slice. Each "forward" keyword starts a new
+		// invocation whose next token is the FROM zone, which is
+		// skipped.
 		skipNext := false
 		for i := 0; i < len(tokens); i++ {
 			text := tokens[i].Text
@@ -677,10 +661,8 @@ func coreDNSForwardTargets(m map[string]any) []string {
 				continue
 			}
 			if text == "{" {
-				// Skip to this flag block's own closing brace without
-				// misreading its contents (e.g. "tls_servername") as a
-				// further upstream target, then resume scanning for any
-				// subsequent repeated "forward" invocation.
+				// Skip the options block (e.g. tls_servername) up to its
+				// closing brace.
 				depth := 1
 				for i++; i < len(tokens) && depth > 0; i++ {
 					switch tokens[i].Text {
@@ -712,4 +694,76 @@ func EventCategory(message string) string {
 		}
 	}
 	return "unclassified"
+}
+
+// isALBActionBackend reports whether an Ingress backend is an AWS Load
+// Balancer Controller action rather than a Service: service.port.name
+// "use-annotation" with service.name naming an
+// alb.ingress.kubernetes.io/actions.<name> annotation. Only the annotation's
+// presence is checked; without it the backend stays a Service reference so a
+// misnamed backend is still reported.
+func isALBActionBackend(backend map[string]any, annotations map[string]string) bool {
+	name := str(backend, "service", "name")
+	if name == "" || str(backend, "service", "port", "name") != "use-annotation" {
+		return false
+	}
+	_, ok := annotations["alb.ingress.kubernetes.io/actions."+name]
+	return ok
+}
+
+// netPolRules reads spec.<section>[] of a NetworkPolicy, hashing selector
+// labels the same way Labels and Selector are hashed.
+func netPolRules(m map[string]any, section, peersField string) []domain.NetPolRule {
+	var rules []domain.NetPolRule
+	for _, v := range objects(m, "spec", section) {
+		raw := asMap(v)
+		rule := domain.NetPolRule{}
+		for _, pv := range objects(raw, peersField) {
+			peer := asMap(pv)
+			out := domain.NetPolPeer{}
+			if ps, ok := peer["podSelector"].(map[string]any); ok {
+				out.HasPodSelector = true
+				labels, _, _ := unstructured.NestedStringMap(ps, "matchLabels")
+				out.PodSelector = hashedMap(labels)
+				if expr, _, _ := unstructured.NestedSlice(ps, "matchExpressions"); len(expr) > 0 {
+					out.Unsupported = true
+				}
+			}
+			if ns, ok := peer["namespaceSelector"].(map[string]any); ok {
+				out.HasNamespaceSelector = true
+				labels, _, _ := unstructured.NestedStringMap(ns, "matchLabels")
+				out.NamespaceSelector = hashedMap(labels)
+				if expr, _, _ := unstructured.NestedSlice(ns, "matchExpressions"); len(expr) > 0 {
+					out.Unsupported = true
+				}
+			}
+			if _, ok := peer["ipBlock"]; ok {
+				out.IPBlock = true
+			}
+			rule.Peers = append(rule.Peers, out)
+		}
+		for _, pv := range objects(raw, "ports") {
+			p := asMap(pv)
+			port := domain.NetPolPort{Protocol: str(p, "protocol")}
+			if port.Protocol == "" {
+				port.Protocol = "TCP"
+			}
+			switch v := p["port"].(type) {
+			case int64:
+				port.Port = strconv.FormatInt(v, 10)
+			case float64:
+				port.Port = strconv.FormatInt(int64(v), 10)
+			case string:
+				port.Port = evidence.Safe(v)
+			}
+			if end, ok := p["endPort"].(int64); ok {
+				port.EndPort = end
+			} else if end, ok := p["endPort"].(float64); ok {
+				port.EndPort = int64(end)
+			}
+			rule.Ports = append(rule.Ports, port)
+		}
+		rules = append(rules, rule)
+	}
+	return rules
 }

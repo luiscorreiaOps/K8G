@@ -1,19 +1,13 @@
-// Package incidentstore persists domain.Incident records across process
-// runs in a local embedded SQLite file, tracking lifecycle, recurring
-// fingerprints, persistent dedup and retention/TTL. It is entirely
-// optional: nothing in this project requires a Store to exist, and
-// every CLI command that can write to one works identically without it.
+// Package incidentstore persists domain.Incident records across runs in an
+// optional local SQLite file, tracking lifecycle, recurring fingerprints,
+// dedup and retention.
 //
-// An Incident's ID (see internal/incidents.Group) already is a stable
-// fingerprint -- hash("ownership-v1", root-resource-key-by-UID) -- so the
-// same underlying resource produces the same row across runs until it is
-// actually deleted and recreated (a new UID), which is exactly the
-// recurring-fingerprint identity this package persists against.
+// An Incident's ID (see internal/incidents.Group) is a stable fingerprint
+// derived from the root resource UID, so the same resource maps to the same
+// row until it is recreated with a new UID.
 //
-// domain.Incident.Status is NOT a lifecycle field here -- it already means
-// the analysis Report's completeness ("complete"/"partial") at Group time,
-// unrelated to this package's own open/resolved lifecycle tracking, which
-// is this package's own concern.
+// domain.Incident.Status describes report completeness ("complete" or
+// "partial"), not the open/resolved lifecycle tracked here.
 package incidentstore
 
 import (
@@ -48,12 +42,8 @@ type Record struct {
 	ResolvedAt   *time.Time      `json:"resolvedAt,omitempty"`
 	Occurrences  int             `json:"occurrences"`
 	Incident     domain.Incident `json:"incident"`
-	// SnapshotPath is the most recent non-empty path a caller passed to
-	// Upsert for this incident ID -- typically a store.Store.Save result,
-	// i.e. the Evidence Vault bundle (plain or *.json.enc) that produced
-	// this row's latest observation. Empty when no caller ever saved one
-	// (e.g. 'incidents --db' without '--store-dir', or a webhook path
-	// that never persists bundles at all).
+	// SnapshotPath is the latest non-empty Evidence Vault bundle path
+	// passed to Upsert for this incident; empty if none was ever saved.
 	SnapshotPath string `json:"snapshotPath,omitempty"`
 }
 
@@ -65,8 +55,8 @@ type Store struct {
 }
 
 // Open creates (if needed) and migrates the SQLite file at path. An empty
-// path is rejected -- callers deciding whether persistence is wanted at all
-// should simply not call Open, not pass "" expecting an in-memory no-op.
+// path is rejected; callers that do not want persistence should not call
+// Open.
 func Open(path string) (*Store, error) {
 	if path == "" {
 		return nil, errors.New("incidentstore: path must not be empty")
@@ -78,7 +68,7 @@ func Open(path string) (*Store, error) {
 	db.SetMaxOpenConns(1) // SQLite: avoid concurrent-writer busy errors from this process's own pool
 	s := &Store{db: db}
 	if err := s.migrate(); err != nil {
-		db.Close()
+		_ = db.Close()
 		return nil, err
 	}
 	return s, nil
@@ -86,11 +76,9 @@ func Open(path string) (*Store, error) {
 
 func (s *Store) Close() error { return s.db.Close() }
 
-// migrations[i] upgrades the database from schema version i to i+1
-// (index 0 is unused -- "migrations[1]" takes version 0 -> 1). Applied
-// incrementally from whatever PRAGMA user_version already is, not just
-// run-once-from-zero, so a database created by an earlier version of this
-// package upgrades in place rather than needing a fresh file.
+// migrations[i] upgrades the schema from version i-1 to i (index 0 is
+// unused). They are applied incrementally from the current PRAGMA
+// user_version, so older databases upgrade in place.
 var migrations = []string{
 	1: `
 CREATE TABLE IF NOT EXISTS incidents (
@@ -276,8 +264,7 @@ func (s *Store) ensureKnowledgeNodeNamespaceColumn() error {
 }
 
 // ensureRunbookDocumentsEntityLinksColumn makes migration 12 safe for
-// databases whose schema already contains the column, mirroring
-// ensureKnowledgeNodeNamespaceColumn's own reasoning.
+// databases whose schema already contains the column.
 func (s *Store) ensureRunbookDocumentsEntityLinksColumn() error {
 	var count int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('runbook_documents') WHERE name = ?`, "entity_links").Scan(&count); err != nil {
@@ -290,30 +277,18 @@ func (s *Store) ensureRunbookDocumentsEntityLinksColumn() error {
 	return err
 }
 
-// Upsert records one run's full set of grouped incidents for the given
-// cluster/namespace scope (namespace "" meaning all-namespaces, matching
-// this project's own --all-namespaces convention). Every incident in
-// current either inserts a new row (lifecycle=open, occurrences=1) or
-// updates an existing one (last_seen/occurrences/severity/data refreshed,
-// lifecycle reopened to "open" if it had been resolved). Any PREVIOUSLY
-// open row in this exact scope whose ID is absent from current is marked
-// resolved with resolvedAt=observedAt -- this is the only place lifecycle
-// transitions to resolved, and it only ever happens for the same
-// cluster/namespace scope a caller actually re-observed, never globally.
+// Upsert records one run's grouped incidents for a cluster/namespace scope
+// (namespace "" means all namespaces). Each incident is inserted as open or
+// refreshed, reopening it if it was resolved. Open rows in the same scope
+// that are absent from current are marked resolved at observedAt; this is
+// the only transition to resolved.
 //
-// complete must be false whenever the snapshot that produced current is
-// known partial (missing permissions, a failed collector, etc) -- e.g.
-// analyzers.Report.Status == "partial". A partial snapshot upserts/reopens
-// every incident it did observe exactly as a complete one would, but never
-// resolves a previously open row just because that run's collection could
-// not see it.
+// complete must be false when the snapshot is partial (for example missing
+// permissions or a failed collector). A partial run still upserts what it
+// saw but never resolves rows it could not see.
 //
-// snapshotPath, when non-empty, is recorded on every row in current as its
-// SnapshotPath (see Record) -- the Evidence Vault bundle path that produced
-// this exact observation, if a caller saved one for this run. Passing ""
-// leaves any existing SnapshotPath on an already-present row untouched,
-// since "" only ever means "this caller did not save a bundle this time",
-// never "clear the previously known one".
+// A non-empty snapshotPath is stored on every row in current; "" leaves an
+// existing SnapshotPath unchanged.
 func (s *Store) Upsert(ctx context.Context, cluster, namespace string, current []domain.Incident, observedAt time.Time, complete bool, snapshotPath string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -348,20 +323,18 @@ func (s *Store) Upsert(ctx context.Context, cluster, namespace string, current [
 			return err
 		}
 		var stale []string
-		for rows.Next() {
+		if err := eachRow(rows, func() error {
 			var id string
 			if err := rows.Scan(&id); err != nil {
-				rows.Close()
 				return err
 			}
 			if !seen[id] {
 				stale = append(stale, id)
 			}
-		}
-		if err := rows.Err(); err != nil {
+			return nil
+		}); err != nil {
 			return err
 		}
-		rows.Close()
 		for _, id := range stale {
 			if _, err := tx.ExecContext(ctx, `UPDATE incidents SET lifecycle=?, resolved_at=? WHERE id=?`, StatusResolved, observedAt.UTC().Format(time.RFC3339Nano), id); err != nil {
 				return err
@@ -378,8 +351,7 @@ type ListFilter struct {
 }
 
 // List returns matching rows, most recently seen first. Limit <= 0 defaults
-// to 100 and is always capped at 1000, so an unbounded filter can never
-// return an unbounded result.
+// to 100 and is capped at 1000.
 func (s *Store) List(ctx context.Context, f ListFilter) ([]Record, error) {
 	limit := f.Limit
 	if limit <= 0 {
@@ -426,15 +398,10 @@ func (s *Store) Get(ctx context.Context, id string) (Record, error) {
 	return scanRecord(row)
 }
 
-// PriorKnowledge looks up a past, persisted Incident sharing incidentID
-// (the SAME fingerprint -- same root resource UID, per
-// internal/incidents.Group) and reports it with real invalidation
-// bookkeeping: nil, nil when nothing is on record (not an error -- "no
-// prior knowledge" is the common, expected case for a resource seen for
-// the first time); otherwise Stale is set whenever the record's own
-// LastSeen is older than maxAge, since the underlying root resource/state
-// could easily have changed since without its UID (and thus this exact
-// fingerprint) ever changing.
+// PriorKnowledge returns the persisted incident with the same fingerprint,
+// or nil, nil if there is none. Stale is set when LastSeen is older than
+// maxAge, because the resource's state may have changed without its UID
+// changing.
 func (s *Store) PriorKnowledge(ctx context.Context, incidentID string, now time.Time, maxAge time.Duration) (*domain.PriorIncidentKnowledge, error) {
 	r, err := s.Get(ctx, incidentID)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -454,20 +421,11 @@ func (s *Store) PriorKnowledge(ctx context.Context, incidentID string, now time.
 	}, nil
 }
 
-// ConcurrentIncidents finds OTHER incidents in the same cluster and
-// namespace whose own [FirstSeen,LastSeen] window overlaps window --
-// cross-service/cross-dependency correlation BEYOND ownership (this
-// project's existing topology graph only ever relates resources that are
-// actually owned by/selected by/routed to one another). Two resources
-// with no ownership relation at all can still genuinely share an
-// external cause (a Node problem, a shared dependency neither owns the
-// other) -- having no owner edge between them is not evidence that they
-// are unrelated, only that this project cannot establish a causal link.
-// Deliberately named "Concurrent", not "Correlated" or "Caused-by": this
-// is temporal co-occurrence only, exactly as uncertain as any other
-// correlation-not-causation signal elsewhere in this project. excludeID
-// is always omitted from the result (never correlate an incident with
-// itself); results are ordered by FirstSeen, most recent overlap first.
+// ConcurrentIncidents finds other incidents in the same cluster and
+// namespace whose [FirstSeen, LastSeen] overlaps window. This catches
+// shared causes the topology graph cannot relate (a Node problem, a shared
+// dependency), but it is temporal co-occurrence only, not causation.
+// excludeID is omitted; results are ordered by FirstSeen, newest first.
 func (s *Store) ConcurrentIncidents(ctx context.Context, cluster, namespace, excludeID string, window [2]time.Time, limit int) ([]Record, error) {
 	if limit <= 0 {
 		limit = 20
@@ -523,9 +481,9 @@ func scanRecord(row rowScanner) (Record, error) {
 	return r, nil
 }
 
-// Prune permanently deletes resolved rows whose resolved_at is older than
-// now.Add(-olderThan) (retention/TTL); it never touches open
-// rows regardless of age. Returns how many rows were removed.
+// Prune deletes resolved rows whose resolved_at is before
+// now.Add(-olderThan) and returns how many were removed. Open rows are
+// never pruned.
 func (s *Store) Prune(ctx context.Context, olderThan time.Duration, now time.Time) (int64, error) {
 	cutoff := now.Add(-olderThan).UTC().Format(time.RFC3339Nano)
 	res, err := s.db.ExecContext(ctx, `DELETE FROM incidents WHERE lifecycle = ? AND resolved_at IS NOT NULL AND resolved_at < ?`, StatusResolved, cutoff)
@@ -535,12 +493,9 @@ func (s *Store) Prune(ctx context.Context, olderThan time.Duration, now time.Tim
 	return res.RowsAffected()
 }
 
-// RemediationRecord is one persisted remediation attempt: the full draft
-// Plan and the Execute Result, both kept as opaque JSON -- this package
-// deliberately does not import internal/actionplan or internal/remediation
-// to avoid coupling the database schema to those packages' exact Go types;
-// a caller marshals its own Plan/Result and this package only persists and
-// returns bytes, decoded by the caller.
+// RemediationRecord is one persisted remediation attempt. Plan and Result
+// are opaque JSON so the schema is not coupled to the actionplan and
+// remediation Go types.
 type RemediationRecord struct {
 	PlanID            string          `json:"planID"`
 	Operation         string          `json:"operation"`
@@ -553,32 +508,19 @@ type RemediationRecord struct {
 	FinishedAt        *time.Time      `json:"finishedAt,omitempty"`
 	Plan              json.RawMessage `json:"plan"`
 	Result            json.RawMessage `json:"result"`
-	// IncidentID optionally carries the actionplan.Plan.IncidentID this
-	// attempt's own plan was drafted with ("" when the plan was not
-	// associated with one) -- pure bookkeeping, exactly as advisory here as
-	// it is on the plan itself. Whether the named incident actually
-	// resolved is answered ONLY by looking up its current lifecycle via
-	// Get/List on the incidents table (populated by Upsert's own
-	// independent re-observation), never by this record's own Status.
+	// IncidentID is the plan's advisory incident ID, if any. Whether that
+	// incident resolved is determined by its lifecycle in the incidents
+	// table, never by this record's Status.
 	IncidentID string `json:"incidentID,omitempty"`
-	// Identity is the authenticated caller this attempt's own request was
-	// attributed to -- "" for the shared static-token sentinel (see
-	// internal/execgateway's own TokenReviewer-based authenticate), a
-	// stable per-credential subject string otherwise. Purely advisory
-	// bookkeeping like IncidentID, but it is what IdentityNoProgress reads
-	// to decide whether ONE identity has kept retrying the SAME incident
-	// without it ever reaching StatusResolved.
+	// Identity is the authenticated caller ("" for the shared static
+	// token). IdentityNoProgress uses it to detect one identity retrying
+	// the same incident without progress.
 	Identity string `json:"identity,omitempty"`
 }
 
-// UpsertRemediation records one remediation attempt -- its plan and
-// result, persisted alongside incident history. A plan ID is a one-shot,
-// single-use identity per this project's own approval model
-// (internal/remediation's nonce/TTL/consumed-approval design), so this is
-// always a fresh insert in practice; REPLACE is used only so re-persisting
-// the exact same plan ID (e.g. a retried CLI invocation after a transient
-// database error) overwrites rather than erroring, never silently
-// duplicating.
+// UpsertRemediation records one remediation attempt. Plan IDs are
+// single-use, so this is normally an insert; REPLACE lets a retried write
+// of the same plan ID overwrite instead of failing.
 func (s *Store) UpsertRemediation(ctx context.Context, r RemediationRecord) error {
 	finishedAt := sql.NullString{}
 	if r.FinishedAt != nil {
@@ -650,16 +592,10 @@ func (s *Store) GetRemediation(ctx context.Context, planID string) (RemediationR
 	return scanRemediationRecord(row)
 }
 
-// IdentityNoProgress reports whether identity has attempted remediation
-// on incidentID at least minAttempts times at or after since, while that
-// incident's own lifecycle (populated independently by Upsert's own
-// re-observation on every fresh collection pass, never by a
-// RemediationRecord's own reported Status) has never reached
-// StatusResolved. This is the "repeated remediation without progress"
-// signal: callers (execgateway) use a true result to trip that
-// identity's kill switch (State.Suspend) automatically. It is
-// deliberately silent on WHY progress stalled -- that diagnosis is for a
-// human, this is only the trigger.
+// IdentityNoProgress reports whether identity attempted remediation on
+// incidentID at least minAttempts times since since while the incident,
+// as re-observed by Upsert, is not resolved. execgateway uses a true
+// result to suspend that identity.
 func (s *Store) IdentityNoProgress(ctx context.Context, incidentID, identity string, since time.Time, minAttempts int) (bool, error) {
 	if incidentID == "" || minAttempts < 1 {
 		return false, nil
@@ -681,32 +617,21 @@ func (s *Store) IdentityNoProgress(ctx context.Context, incidentID, identity str
 	return inc.Lifecycle != StatusResolved, nil
 }
 
-// pendingInvestigationID is the fixed row key for the single durable
-// "an investigation is owed" marker this package tracks for
-// internal/alertwebhook. There is exactly one logical unit of pending work
-// at a time (a fresh collect-analyze-persist pass over this process's own
-// configured cluster/namespace scope, not per-alert evidence), so a single
-// fixed-id row -- set before the work starts, cleared once it returns,
-// regardless of success or failure -- is enough to let a process that was
-// killed mid-investigation (or between accepting a webhook and starting
-// one) resume that one outstanding pass on its next startup, matching the
-// in-memory inFlight guard's own one-at-a-time semantics.
+// pendingInvestigationID keys the single "investigation owed" marker used
+// by internal/alertwebhook. Pending work is one fresh pass over the
+// process's configured scope, not per-alert, so one row set before the
+// pass and cleared after it lets a killed process resume on restart.
 const pendingInvestigationID = "webhook"
 
-// SetPendingInvestigation durably records that a fresh investigation is
-// owed, before the caller starts running one. Idempotent: calling it again
-// while already pending is a harmless no-op (the accepted_at timestamp is
-// refreshed, nothing else changes).
+// SetPendingInvestigation records that an investigation is owed. It is
+// idempotent; a repeat call only refreshes accepted_at.
 func (s *Store) SetPendingInvestigation(ctx context.Context, now time.Time) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO pending_investigations (id, accepted_at) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET accepted_at = excluded.accepted_at`, pendingInvestigationID, now.UTC().Format(time.RFC3339Nano))
 	return err
 }
 
-// ClearPendingInvestigation removes the durable marker once the
-// investigation it recorded has returned (regardless of outcome -- an
-// error there already surfaces through the caller's own Notify hook, and
-// retrying automatically is not this method's concern, only restart
-// durability is).
+// ClearPendingInvestigation removes the marker once the investigation has
+// returned, whatever its outcome.
 func (s *Store) ClearPendingInvestigation(ctx context.Context) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM pending_investigations WHERE id = ?`, pendingInvestigationID)
 	return err
@@ -737,15 +662,9 @@ type InvestigationRecord struct {
 	Investigation domain.Investigation
 }
 
-// SaveInvestigation records one investigation run against incidentID.
-// Unlike Upsert on incidents (which overwrites the latest snapshot of a
-// recurring fingerprint), this always INSERTs a new row: the whole point
-// of this table is answering "every hypothesis/plan this incident has
-// ever been investigated with", not just the latest one, mirroring how
-// ListRemediations already preserves one row per attempt rather than
-// collapsing them. id is derived from incidentID and startedAt (at
-// nanosecond precision) rather than a caller-supplied identity, since a
-// planner.Result carries no identity of its own.
+// SaveInvestigation inserts a new history row for incidentID; unlike
+// Upsert it keeps every run. The row ID is incidentID plus startedAt at
+// nanosecond precision, since an investigation has no ID of its own.
 func (s *Store) SaveInvestigation(ctx context.Context, incidentID, cluster, namespace, resourceKind, resourceName string, startedAt time.Time, inv domain.Investigation) error {
 	data, err := json.Marshal(inv)
 	if err != nil {

@@ -9,12 +9,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 )
@@ -203,14 +205,9 @@ func TestClusterScopedResourceIgnoresNamespaceScope(t *testing.T) {
 	}
 }
 
-// TestCertManagerCertificatesAreOptIn reproduces a real regression: adding
-// cert-manager.io/v1 Certificates to Resources unconditionally made every
-// scan of a cluster WITHOUT cert-manager installed report partial
-// coverage (the CRD not existing surfaces as "unavailable"/"not-discovered",
-// which counts against overall completeness the same as any other
-// incomplete resource). Confirms the opt-in fix: default collection never
-// even attempts it (so an absent CRD can never affect completeness), and
-// explicitly opting in does attempt it and reports its own coverage.
+// TestCertManagerCertificatesAreOptIn: a missing CRD would mark coverage
+// incomplete, so default collection must not request Certificates while
+// opting in must request them and report their coverage.
 func TestCertManagerCertificatesAreOptIn(t *testing.T) {
 	var sawCertManagerRequest bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -247,11 +244,8 @@ func TestCertManagerCertificatesAreOptIn(t *testing.T) {
 	}
 }
 
-// TestKumaMeshInsightIsOptIn mirrors TestCertManagerCertificatesAreOptIn's
-// own regression coverage for Kuma's dataplaneinsights.kuma.io CRD: a
-// cluster without Kuma installed must never attempt the request (and so
-// never have that absence count against overall completeness) unless
-// --include-kuma-mesh explicitly opts in.
+// TestKumaMeshInsightIsOptIn: dataplaneinsights.kuma.io is requested only
+// with KumaMeshInsight set.
 func TestKumaMeshInsightIsOptIn(t *testing.T) {
 	var sawKumaRequest bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -288,14 +282,9 @@ func TestKumaMeshInsightIsOptIn(t *testing.T) {
 	}
 }
 
-// TestFluxCDIsOptInAndSurfacesControllerReadyCondition confirms the same
-// opt-in-only-when-requested discipline as TestCertManagerCertificatesAreOptIn
-// for Flux's own Kustomization/HelmRelease CRDs, and that a Kustomization's
-// real Ready=False condition flows through Normalize's existing generic
-// status.conditions extraction into the collected Observation -- the real,
-// controller-reported signal domain.GitOpsManagedFromHashedLabels
-// deliberately cannot provide on its own (see KustomizationsGVR's own doc
-// comment).
+// TestFluxCDIsOptInAndSurfacesControllerReadyCondition: Flux CRDs are
+// requested only when opted in, and a Kustomization's Ready=False condition
+// reaches the Observation through generic condition extraction.
 func TestFluxCDIsOptInAndSurfacesControllerReadyCondition(t *testing.T) {
 	var sawFluxRequest bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -349,28 +338,18 @@ func TestFluxCDIsOptInAndSurfacesControllerReadyCondition(t *testing.T) {
 }
 
 // realGatekeeperDiscoveryResponse and realGatekeeperListResponse are
-// byte-for-byte captures from a real local OPA Gatekeeper v3.17.1 install
-// (kind-k8g-lab): a real K8sRequiredLabels ConstraintTemplate/Constraint
-// deployed, with a real Constraint named "require-team-label"
-// (enforcementAction "dryrun", matching Pods in namespace "demo"), captured
-// after Gatekeeper's own audit controller ran against 5 real unlabeled
-// pods. realGatekeeperDiscoveryResponse is "kubectl get --raw
-// /apis/constraints.gatekeeper.sh/v1beta1" -- confirming the "/status"
-// subresource entry (no "list" verb) is naturally excluded by
-// collectResource/gatekeeperConstraintGVRs' existing "list"-verb filter.
-// realGatekeeperListResponse is "kubectl get --raw
-// /apis/constraints.gatekeeper.sh/v1beta1/k8srequiredlabels".
+// captured from Gatekeeper v3.17.1 with a K8sRequiredLabels Constraint
+// "require-team-label" (enforcementAction "dryrun", matching Pods in "demo")
+// after an audit of 5 unlabeled Pods. The discovery response, from
+// /apis/constraints.gatekeeper.sh/v1beta1, includes a "/status" subresource
+// without the list verb, which must be filtered out. The list response is
+// from .../v1beta1/k8srequiredlabels.
 const realGatekeeperDiscoveryResponse = `{"kind":"APIResourceList","apiVersion":"v1","groupVersion":"constraints.gatekeeper.sh/v1beta1","resources":[{"name":"k8srequiredlabels","singularName":"k8srequiredlabels","namespaced":false,"kind":"K8sRequiredLabels","verbs":["delete","deletecollection","get","list","patch","create","update","watch"],"categories":["constraint","constraints"],"storageVersionHash":"Q3wNdD5YNSc="},{"name":"k8srequiredlabels/status","singularName":"","namespaced":false,"kind":"K8sRequiredLabels","verbs":["get","patch","update"]}]}`
 const realGatekeeperListResponse = `{"apiVersion":"constraints.gatekeeper.sh/v1beta1","items":[{"apiVersion":"constraints.gatekeeper.sh/v1beta1","kind":"K8sRequiredLabels","metadata":{"annotations":{"kubectl.kubernetes.io/last-applied-configuration":"{\"apiVersion\":\"constraints.gatekeeper.sh/v1beta1\",\"kind\":\"K8sRequiredLabels\",\"metadata\":{\"annotations\":{},\"name\":\"require-team-label\"},\"spec\":{\"enforcementAction\":\"dryrun\",\"match\":{\"kinds\":[{\"apiGroups\":[\"\"],\"kinds\":[\"Pod\"]}],\"namespaces\":[\"demo\"]},\"parameters\":{\"labels\":[\"team\"]}}}\n"},"creationTimestamp":"2026-12-13T04:08:18Z","generation":1,"managedFields":[{"apiVersion":"constraints.gatekeeper.sh/v1beta1","fieldsType":"FieldsV1","fieldsV1":{"f:metadata":{"f:annotations":{".":{},"f:kubectl.kubernetes.io/last-applied-configuration":{}}},"f:spec":{".":{},"f:enforcementAction":{},"f:match":{".":{},"f:kinds":{},"f:namespaces":{}},"f:parameters":{".":{},"f:labels":{}}}},"manager":"kubectl-client-side-apply","operation":"Update","time":"2026-12-13T04:08:18Z"},{"apiVersion":"constraints.gatekeeper.sh/v1beta1","fieldsType":"FieldsV1","fieldsV1":{"f:status":{".":{},"f:auditTimestamp":{},"f:byPod":{},"f:totalViolations":{},"f:violations":{}}},"manager":"gatekeeper","operation":"Update","subresource":"status","time":"2026-12-13T04:08:51Z"}],"name":"require-team-label","resourceVersion":"42981","uid":"6affc65e-e388-4904-b206-732cf868a924"},"spec":{"enforcementAction":"dryrun","match":{"kinds":[{"apiGroups":[""],"kinds":["Pod"]}],"namespaces":["demo"]},"parameters":{"labels":["team"]}},"status":{"auditTimestamp":"2026-12-13T04:08:51Z","byPod":[{"constraintUID":"6affc65e-e388-4904-b206-732cf868a924","enforced":true,"id":"gatekeeper-audit-6d4bc797fb-l2f28","observedGeneration":1,"operations":["audit","mutation-status","status"]},{"constraintUID":"6affc65e-e388-4904-b206-732cf868a924","enforced":true,"id":"gatekeeper-controller-manager-57467dbdfb-469l7","observedGeneration":1,"operations":["mutation-webhook","webhook"]},{"constraintUID":"6affc65e-e388-4904-b206-732cf868a924","enforced":true,"id":"gatekeeper-controller-manager-57467dbdfb-4txlw","observedGeneration":1,"operations":["mutation-webhook","webhook"]},{"constraintUID":"6affc65e-e388-4904-b206-732cf868a924","enforced":true,"id":"gatekeeper-controller-manager-57467dbdfb-7fcd9","observedGeneration":1,"operations":["mutation-webhook","webhook"]}],"totalViolations":5,"violations":[{"enforcementAction":"dryrun","group":"","kind":"Pod","message":"you must provide labels: {\"team\"}","name":"pending","namespace":"demo","version":"v1"},{"enforcementAction":"dryrun","group":"","kind":"Pod","message":"you must provide labels: {\"team\"}","name":"oom-test","namespace":"demo","version":"v1"},{"enforcementAction":"dryrun","group":"","kind":"Pod","message":"you must provide labels: {\"team\"}","name":"image-pull","namespace":"demo","version":"v1"},{"enforcementAction":"dryrun","group":"","kind":"Pod","message":"you must provide labels: {\"team\"}","name":"gk-violator","namespace":"demo","version":"v1"},{"enforcementAction":"dryrun","group":"","kind":"Pod","message":"you must provide labels: {\"team\"}","name":"checkout-6bfd994b7d-fmhdc","namespace":"demo","version":"v1"}]}}],"kind":"K8sRequiredLabelsList","metadata":{"continue":"","resourceVersion":"43040"}}`
 
-// TestGatekeeperConstraintsAreOptInAndDynamicallyDiscovered confirms the
-// same opt-in-only-when-requested discipline as
-// TestCertManagerCertificatesAreOptIn/TestFluxCDIsOptInAndSurfacesControllerReadyCondition,
-// but against OPA Gatekeeper's own dynamic-Kind discovery-then-list
-// mechanism rather than one static GVR: the real captured discovery
-// response above is served for GETs to the group-version's own discovery
-// endpoint, and the real captured list response (5 real violations) for
-// GETs to the dynamically-discovered "k8srequiredlabels" resource.
+// TestGatekeeperConstraintsAreOptInAndDynamicallyDiscovered serves the
+// captured responses above to check that constraint Kinds are discovered and
+// listed only when opted in.
 func TestGatekeeperConstraintsAreOptInAndDynamicallyDiscovered(t *testing.T) {
 	var sawGatekeeperDiscovery, sawGatekeeperList bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -430,12 +409,9 @@ func TestGatekeeperConstraintsAreOptInAndDynamicallyDiscovered(t *testing.T) {
 	}
 }
 
-// TestGatekeeperConstraintsWithNoRegisteredKindsIsCompleteNotUnavailable
-// confirms a cluster with Gatekeeper's CRDs installed but zero
-// ConstraintTemplates deployed yet does not spuriously fail a
-// --require-complete scan: gatekeeperConstraintGVRs deliberately reports
-// "complete"/"no-constraint-kinds-registered" for this case, not
-// "unavailable" (which Complete would treat as missing coverage).
+// TestGatekeeperConstraintsWithNoRegisteredKindsIsCompleteNotUnavailable:
+// Gatekeeper installed without ConstraintTemplates must report complete, so
+// --require-complete does not fail.
 func TestGatekeeperConstraintsWithNoRegisteredKindsIsCompleteNotUnavailable(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -466,12 +442,9 @@ func TestGatekeeperConstraintsWithNoRegisteredKindsIsCompleteNotUnavailable(t *t
 	}
 }
 
-// TestCoreDNSInsightIsAttemptedOnlyWhenACoreDNSDeploymentWasFound confirms
-// the same always-attempted-only-RBAC-is-opt-in discipline as Node/
-// PersistentVolume/StorageClass/ClusterRole/ClusterRoleBinding (see
-// collectCoreDNSInsight's own doc comment): there is no Options flag
-// gating this at all, only whether a Deployment literally named "coredns"
-// was already found among this same Collect call's own evidence.
+// TestCoreDNSInsightIsAttemptedOnlyWhenACoreDNSDeploymentWasFound: no
+// Options flag gates the CoreDNS ConfigMap Get; it runs only when a
+// Deployment named "coredns" was collected.
 func TestCoreDNSInsightIsAttemptedOnlyWhenACoreDNSDeploymentWasFound(t *testing.T) {
 	var sawConfigMapGet bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -598,5 +571,104 @@ func TestCoreDNSInsightConfigMapForbiddenIsPartial(t *testing.T) {
 	b := Collect(context.Background(), client, nil, "test", Options{Namespace: "demo", PageSize: 50, MaxObjects: 200})
 	if Complete(b, "configmaps") {
 		t.Fatal("expected configmaps coverage to not be complete when forbidden")
+	}
+}
+
+// TestAllNamespacesCoreDNSCoverageMatchesBundleScope: in an all-namespaces
+// bundle, CoreDNS coverage must use the "*" scope (evidence.Validate rejects
+// a "kube-system" entry) and must not be duplicated across namespaces.
+func TestAllNamespacesCoreDNSCoverageMatchesBundleScope(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/apis/apps/v1/deployments":
+			fmt.Fprint(w, `{"apiVersion":"apps/v1","kind":"DeploymentList","items":[
+				{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"coredns","namespace":"kube-system","uid":"dep-1"}},
+				{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"coredns","namespace":"dns-two","uid":"dep-2"}}
+			]}`)
+		case r.URL.Path == "/api/v1/namespaces/kube-system/configmaps/coredns":
+			fmt.Fprint(w, `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"coredns","namespace":"kube-system","uid":"cm-1"},
+				"data":{"Corefile":".:53 {\n  forward . /etc/resolv.conf\n}"}}`)
+		case r.URL.Path == "/api/v1/namespaces/dns-two/configmaps/coredns":
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, `{"apiVersion":"v1","kind":"Status","status":"Failure","reason":"Forbidden","code":403}`)
+		default:
+			fmt.Fprint(w, `{"apiVersion":"v1","kind":"List","items":[]}`)
+		}
+	}))
+	defer server.Close()
+	client, err := dynamic.NewForConfig(&rest.Config{Host: server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := Collect(context.Background(), client, nil, "test", Options{AllNamespaces: true, PageSize: 50, MaxObjects: 200})
+	var cm []domain.Coverage
+	for _, c := range b.Coverage {
+		if c.Resource == CoreDNSConfigMapGVR.String() {
+			cm = append(cm, c)
+		}
+	}
+	if len(cm) != 1 {
+		t.Fatalf("want exactly one configmaps coverage entry, got %+v", cm)
+	}
+	if cm[0].Namespace != "*" || cm[0].Status != "partial" || cm[0].Objects != 1 {
+		t.Fatalf("unexpected merged coverage: %+v", cm[0])
+	}
+	if err := evidence.Validate(b); err != nil {
+		t.Fatalf("all-namespaces bundle with CoreDNS insight must validate: %v", err)
+	}
+}
+
+func TestMergeScopedCoverage(t *testing.T) {
+	if _, ok := mergeScopedCoverage(nil, "*"); ok {
+		t.Fatal("no entries must yield no coverage")
+	}
+	got, _ := mergeScopedCoverage([]domain.Coverage{{Resource: "r", Namespace: "a", Status: "complete", Objects: 1}, {Resource: "r", Namespace: "b", Status: "complete", Objects: 1}}, "*")
+	if got.Status != "complete" || got.Objects != 2 || got.Namespace != "*" {
+		t.Fatalf("all-complete merge: %+v", got)
+	}
+	got, _ = mergeScopedCoverage([]domain.Coverage{{Resource: "r", Status: "unavailable", Reason: "resource-unavailable"}, {Resource: "r", Status: "unavailable", Reason: "resource-unavailable"}}, "ns")
+	if got.Status != "unavailable" || got.Reason != "resource-unavailable" {
+		t.Fatalf("same-status merge: %+v", got)
+	}
+	got, _ = mergeScopedCoverage([]domain.Coverage{{Resource: "r", Status: "unavailable"}, {Resource: "r", Status: "partial"}}, "ns")
+	if got.Status != "partial" {
+		t.Fatalf("mixed-status merge: %+v", got)
+	}
+}
+
+// TestCollectZeroBudgetsUseDefaults: a caller that builds Options without
+// PageSize/MaxObjects (as the operator does) must still collect objects,
+// with a bounded page size on every list request.
+func TestCollectZeroBudgetsUseDefaults(t *testing.T) {
+	var limits []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		limits = append(limits, r.URL.Query().Get("limit"))
+		if r.URL.Path == "/apis/apps/v1/namespaces/demo/deployments" {
+			fmt.Fprint(w, `{"apiVersion":"apps/v1","kind":"DeploymentList","items":[{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"web","namespace":"demo","uid":"d1"}}]}`)
+			return
+		}
+		fmt.Fprint(w, `{"apiVersion":"v1","kind":"List","items":[]}`)
+	}))
+	defer server.Close()
+	client, err := dynamic.NewForConfig(&rest.Config{Host: server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := Collect(context.Background(), client, nil, "test", Options{Namespace: "demo"})
+	found := false
+	for _, e := range b.Evidence {
+		if e.Observation.Ref.Kind == "Deployment" && e.Observation.Ref.Name == "web" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("zero-valued budgets must not stop collection; evidence=%d coverage=%+v", len(b.Evidence), b.Coverage)
+	}
+	for _, l := range limits {
+		if l != strconv.FormatInt(DefaultPageSize, 10) {
+			t.Fatalf("list request limit = %q, want %d", l, DefaultPageSize)
+		}
 	}
 }

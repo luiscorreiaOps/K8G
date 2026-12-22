@@ -12,20 +12,11 @@ import (
 	"k8s.io/client-go/dynamic"
 )
 
-// collectCoreDNSInsight attempts a single targeted Get of the "coredns"
-// ConfigMap, once per distinct namespace a Deployment literally named
-// "coredns" was already observed in among this same Collect call's own
-// evidence (never "kube-dns": that legacy predecessor architecture does
-// not use Corefile/Caddyfile syntax at all, so there would be nothing
-// for Normalize's "ConfigMap" case to parse). Gating on already-
-// collected Deployment evidence -- rather than guessing a namespace
-// (kube-system is the common default, but not universal) or listing
-// Deployments cluster-wide just to find one named "coredns" -- means
-// this is a genuine zero-cost no-op on any investigation whose own
-// --namespace/--all-namespaces scope never brought CoreDNS's own
-// Deployment into view, exactly like every other opt-in insight in this
-// package degrading to nothing rather than erroring when its
-// precondition isn't met.
+// collectCoreDNSInsight Gets the "coredns" ConfigMap in each namespace where
+// this Collect call already observed a Deployment named "coredns". Gating on
+// collected evidence avoids guessing the namespace or listing Deployments
+// cluster-wide; when CoreDNS is out of scope it does nothing. kube-dns is
+// skipped because it has no Corefile to parse.
 func collectCoreDNSInsight(ctx context.Context, client dynamic.Interface, existing []domain.Evidence, cluster string, o Options, total, bytesUsed *int) ([]domain.Evidence, []domain.Coverage) {
 	namespaceSet := map[string]bool{}
 	for _, e := range existing {
@@ -79,4 +70,33 @@ func collectCoreDNSInsight(ctx context.Context, client dynamic.Interface, existi
 		coverage = append(coverage, c)
 	}
 	return evs, coverage
+}
+
+// mergeScopedCoverage folds the per-namespace CoreDNS coverage into one entry
+// labeled with the bundle scope, since evidence.Validate rejects coverage
+// whose namespace differs from the bundle's (for example "kube-system" in an
+// all-namespaces bundle) as well as duplicates. The result is complete only
+// if every entry was; otherwise it takes the shared failure status, or
+// "partial" when failures differ.
+func mergeScopedCoverage(entries []domain.Coverage, scope string) (domain.Coverage, bool) {
+	if len(entries) == 0 {
+		return domain.Coverage{}, false
+	}
+	merged := domain.Coverage{Resource: entries[0].Resource, Namespace: scope, Status: "complete"}
+	for _, c := range entries {
+		merged.Objects += c.Objects
+		merged.Pages += c.Pages
+		if c.Status == "complete" {
+			continue
+		}
+		switch merged.Status {
+		case "complete":
+			merged.Status = c.Status
+			merged.Reason = c.Reason
+		case c.Status:
+		default:
+			merged.Status = "partial"
+		}
+	}
+	return merged, true
 }

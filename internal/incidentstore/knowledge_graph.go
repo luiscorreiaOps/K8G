@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
@@ -37,9 +36,7 @@ const (
 // persists ResourceRef values and edge provenance only; observations,
 // manifests, labels, annotations, logs and credentials are not copied into
 // the knowledge graph. Edges retain their observation time so a caller can
-// distinguish a repeated relationship from a current one. The operation is
-// opt-in through --incidents-db, sharing the existing local SQLite lifecycle
-// rather than creating a second persistence service.
+// distinguish a repeated relationship from a current one.
 func (s *Store) SaveKnowledgeGraph(ctx context.Context, cluster, namespace string, g domain.Graph, observedAt time.Time) error {
 	if cluster == "" {
 		return errors.New("incidentstore: graph cluster must not be empty")
@@ -169,14 +166,11 @@ func formatKnowledgeTime(t time.Time) string {
 }
 
 // KnowledgeSubgraph returns the undirected neighborhood of roots in one
-// cluster. The caller chooses a namespace, depth and freshness window;
-// bounds prevent graph history from turning one investigation into an
-// unbounded SQLite traversal or response. Expansion is breadth-first and
-// stops as soon as the visited-node or distinct-neighbor-pair cap is hit;
-// each hop's SQL also has a row limit. For a namespaced request, only
-// same-namespace and cluster-scoped resources may participate, including
-// edges saved by a previous all-namespaces collection. Associations remain
-// topology evidence, not causal claims.
+// cluster, for a caller-chosen namespace, depth and freshness window.
+// Expansion is breadth-first and stops at the node or neighbor-pair cap;
+// each hop's query is also row-limited. A namespaced request only includes
+// same-namespace and cluster-scoped resources, even from edges saved by an
+// all-namespaces collection. Edges are topology, not causal claims.
 func (s *Store) KnowledgeSubgraph(ctx context.Context, cluster, namespace string, roots []string, maxDepth int, since time.Time, limit int) (domain.Graph, error) {
 	if cluster == "" {
 		return domain.Graph{}, errors.New("incidentstore: graph cluster must not be empty")
@@ -220,35 +214,28 @@ func (s *Store) KnowledgeSubgraph(ctx context.Context, cluster, namespace string
 	}
 	cutoff := formatKnowledgeTime(since)
 
-	marks := strings.TrimSuffix(strings.Repeat("?,", len(roots)), ",")
-	rootQuery := `SELECT node_id FROM knowledge_nodes WHERE cluster=? AND node_id IN (` + marks + `) AND (?='' OR resource_namespace='' OR resource_namespace=?)`
-	rootArgs := []any{cluster}
-	for _, id := range roots {
-		rootArgs = append(rootArgs, id)
+	rootList, err := idList(roots)
+	if err != nil {
+		return domain.Graph{}, err
 	}
-	rootArgs = append(rootArgs, namespace, namespace)
-	rootRows, err := s.db.QueryContext(ctx, rootQuery, rootArgs...)
+	rootRows, err := s.db.QueryContext(ctx, `SELECT node_id FROM knowledge_nodes WHERE cluster=? AND node_id IN (SELECT value FROM json_each(?)) AND (?='' OR resource_namespace='' OR resource_namespace=?)`,
+		cluster, rootList, namespace, namespace)
 	if err != nil {
 		return domain.Graph{}, err
 	}
 	visited := make(map[string]bool, limit)
 	frontier := make([]string, 0, len(roots))
-	for rootRows.Next() {
+	if err := eachRow(rootRows, func() error {
 		var id string
 		if err := rootRows.Scan(&id); err != nil {
-			rootRows.Close()
-			return domain.Graph{}, err
+			return err
 		}
 		if !visited[id] {
 			visited[id] = true
 			frontier = append(frontier, id)
 		}
-	}
-	if err := rootRows.Err(); err != nil {
-		rootRows.Close()
-		return domain.Graph{}, err
-	}
-	if err := rootRows.Close(); err != nil {
+		return nil
+	}); err != nil {
 		return domain.Graph{}, err
 	}
 	if len(visited) > limit {
@@ -260,7 +247,10 @@ func (s *Store) KnowledgeSubgraph(ctx context.Context, cluster, namespace string
 	sort.Strings(frontier)
 	seenPairs := make(map[string]bool)
 	for depth := 0; depth < maxDepth && len(frontier) > 0; depth++ {
-		frontierMarks := strings.TrimSuffix(strings.Repeat("?,", len(frontier)), ",")
+		frontierList, err := idList(frontier)
+		if err != nil {
+			return domain.Graph{}, err
+		}
 		query := `SELECT DISTINCT e.from_id, e.to_id
 FROM knowledge_edges e
 JOIN knowledge_nodes nf ON nf.cluster=e.cluster AND nf.node_id=e.from_id
@@ -268,38 +258,28 @@ JOIN knowledge_nodes nt ON nt.cluster=e.cluster AND nt.node_id=e.to_id
 WHERE e.cluster=? AND (?='' OR e.namespace='' OR e.namespace=?) AND e.observed_at>=?
   AND (?='' OR nf.resource_namespace='' OR nf.resource_namespace=?)
   AND (?='' OR nt.resource_namespace='' OR nt.resource_namespace=?)
-  AND (e.from_id IN (` + frontierMarks + `) OR e.to_id IN (` + frontierMarks + `))
+  AND (e.from_id IN (SELECT value FROM json_each(?)) OR e.to_id IN (SELECT value FROM json_each(?)))
 ORDER BY e.from_id, e.to_id LIMIT ?`
-		args := []any{cluster, namespace, namespace, cutoff, namespace, namespace, namespace, namespace}
-		for _, id := range frontier {
-			args = append(args, id)
-		}
-		for _, id := range frontier {
-			args = append(args, id)
-		}
-		args = append(args, maxKnowledgeQueryEdges+1)
+		args := []any{cluster, namespace, namespace, cutoff, namespace, namespace, namespace, namespace, frontierList, frontierList, maxKnowledgeQueryEdges + 1}
 		rows, err := s.db.QueryContext(ctx, query, args...)
 		if err != nil {
 			return domain.Graph{}, err
 		}
 		nextSet := make(map[string]bool)
 		rowCount := 0
-		for rows.Next() {
+		if err := eachRow(rows, func() error {
 			var from, to string
 			if err := rows.Scan(&from, &to); err != nil {
-				rows.Close()
-				return domain.Graph{}, err
+				return err
 			}
 			rowCount++
 			if rowCount > maxKnowledgeQueryEdges {
-				rows.Close()
-				return domain.Graph{}, fmt.Errorf("incidentstore: graph neighborhood exceeds edge limit %d", maxKnowledgeQueryEdges)
+				return fmt.Errorf("incidentstore: graph neighborhood exceeds edge limit %d", maxKnowledgeQueryEdges)
 			}
 			pair := from + "\x00" + to
 			seenPairs[pair] = true
 			if len(seenPairs) > maxKnowledgeQueryEdges {
-				rows.Close()
-				return domain.Graph{}, fmt.Errorf("incidentstore: graph neighborhood exceeds edge limit %d", maxKnowledgeQueryEdges)
+				return fmt.Errorf("incidentstore: graph neighborhood exceeds edge limit %d", maxKnowledgeQueryEdges)
 			}
 			candidate := ""
 			if visited[from] && !visited[to] {
@@ -309,18 +289,13 @@ ORDER BY e.from_id, e.to_id LIMIT ?`
 			}
 			if candidate != "" && !nextSet[candidate] {
 				if len(visited) >= limit {
-					rows.Close()
-					return domain.Graph{}, fmt.Errorf("incidentstore: graph neighborhood exceeds node limit %d", limit)
+					return fmt.Errorf("incidentstore: graph neighborhood exceeds node limit %d", limit)
 				}
 				visited[candidate] = true
 				nextSet[candidate] = true
 			}
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return domain.Graph{}, err
-		}
-		if err := rows.Close(); err != nil {
+			return nil
+		}); err != nil {
 			return domain.Graph{}, err
 		}
 		frontier = frontier[:0]
@@ -335,93 +310,67 @@ ORDER BY e.from_id, e.to_id LIMIT ?`
 	}
 	sort.Strings(ids)
 
-	idMarks := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
-	nodeQuery := `SELECT node_id, schema_version, resource_data, observed FROM knowledge_nodes WHERE cluster=? AND node_id IN (` + idMarks + `)`
-	nodeArgs := []any{cluster}
-	for _, id := range ids {
-		nodeArgs = append(nodeArgs, id)
+	nodeList, err := idList(ids)
+	if err != nil {
+		return domain.Graph{}, err
 	}
-	nodeRows, err := s.db.QueryContext(ctx, nodeQuery, nodeArgs...)
+	nodeRows, err := s.db.QueryContext(ctx, `SELECT node_id, schema_version, resource_data, observed FROM knowledge_nodes WHERE cluster=? AND node_id IN (SELECT value FROM json_each(?))`, cluster, nodeList)
 	if err != nil {
 		return domain.Graph{}, err
 	}
 	result := domain.Graph{Nodes: make([]domain.Node, 0, len(ids)), Edges: []domain.Edge{}}
-	for nodeRows.Next() {
+	if err := eachRow(nodeRows, func() error {
 		var id, schemaVersion, data string
 		var observed int
 		if err := nodeRows.Scan(&id, &schemaVersion, &data, &observed); err != nil {
-			nodeRows.Close()
-			return domain.Graph{}, err
+			return err
 		}
 		if schemaVersion != domain.Version {
-			nodeRows.Close()
-			return domain.Graph{}, fmt.Errorf("incidentstore: unsupported graph node schema %q", schemaVersion)
+			return fmt.Errorf("incidentstore: unsupported graph node schema %q", schemaVersion)
 		}
 		var ref domain.ResourceRef
 		if err := json.Unmarshal([]byte(data), &ref); err != nil {
-			nodeRows.Close()
-			return domain.Graph{}, err
+			return err
 		}
 		if ref.Key() != id {
-			nodeRows.Close()
-			return domain.Graph{}, fmt.Errorf("incidentstore: graph node identity mismatch %q", id)
+			return fmt.Errorf("incidentstore: graph node identity mismatch %q", id)
 		}
 		result.Nodes = append(result.Nodes, domain.Node{ID: id, Resource: ref, Observed: observed != 0})
-	}
-	if err := nodeRows.Err(); err != nil {
-		nodeRows.Close()
-		return domain.Graph{}, err
-	}
-	if err := nodeRows.Close(); err != nil {
+		return nil
+	}); err != nil {
 		return domain.Graph{}, err
 	}
 
 	edgeQuery := `SELECT from_id, to_id, relation, schema_version, observed_at, confidence, evidence_refs FROM knowledge_edges
 WHERE cluster=? AND (?='' OR namespace='' OR namespace=?) AND observed_at>=?
-AND from_id IN (` + idMarks + `) AND to_id IN (` + idMarks + `)
+AND from_id IN (SELECT value FROM json_each(?)) AND to_id IN (SELECT value FROM json_each(?))
 ORDER BY observed_at DESC LIMIT ?`
-	edgeArgs := []any{cluster, namespace, namespace, cutoff}
-	for _, id := range ids {
-		edgeArgs = append(edgeArgs, id)
-	}
-	for _, id := range ids {
-		edgeArgs = append(edgeArgs, id)
-	}
-	edgeArgs = append(edgeArgs, maxKnowledgeQueryEdges+1)
+	edgeArgs := []any{cluster, namespace, namespace, cutoff, nodeList, nodeList, maxKnowledgeQueryEdges + 1}
 	edgeRows, err := s.db.QueryContext(ctx, edgeQuery, edgeArgs...)
 	if err != nil {
 		return domain.Graph{}, err
 	}
-	for edgeRows.Next() {
+	if err := eachRow(edgeRows, func() error {
 		var e domain.Edge
 		var schemaVersion, observedAt, refs string
 		if err := edgeRows.Scan(&e.From, &e.To, &e.Relation, &schemaVersion, &observedAt, &e.Confidence, &refs); err != nil {
-			edgeRows.Close()
-			return domain.Graph{}, err
+			return err
 		}
 		if len(result.Edges) == maxKnowledgeQueryEdges {
-			edgeRows.Close()
-			return domain.Graph{}, fmt.Errorf("incidentstore: graph neighborhood exceeds edge limit %d", maxKnowledgeQueryEdges)
+			return fmt.Errorf("incidentstore: graph neighborhood exceeds edge limit %d", maxKnowledgeQueryEdges)
 		}
 		if schemaVersion != domain.Version {
-			edgeRows.Close()
-			return domain.Graph{}, fmt.Errorf("incidentstore: unsupported graph edge schema %q", schemaVersion)
+			return fmt.Errorf("incidentstore: unsupported graph edge schema %q", schemaVersion)
 		}
 		if e.ObservedAt, err = time.Parse(time.RFC3339Nano, observedAt); err != nil {
-			edgeRows.Close()
-			return domain.Graph{}, err
+			return err
 		}
 		if err := json.Unmarshal([]byte(refs), &e.EvidenceRefs); err != nil {
-			edgeRows.Close()
-			return domain.Graph{}, err
+			return err
 		}
 		result.Edges = append(result.Edges, e)
-	}
-	if err := edgeRows.Err(); err != nil {
-		edgeRows.Close()
-		return domain.Graph{}, err
-	}
-	if err := edgeRows.Close(); err != nil {
+		return nil
+	}); err != nil {
 		return domain.Graph{}, err
 	}
 	sort.Slice(result.Nodes, func(i, j int) bool { return result.Nodes[i].ID < result.Nodes[j].ID })
@@ -432,23 +381,12 @@ ORDER BY observed_at DESC LIMIT ?`
 	return result, nil
 }
 
-// GraphRelatedIncidents finds OTHER persisted incidents in the same
-// cluster whose own root resource is a real dependency-graph neighbor of
-// one of roots -- within maxDepth hops of a persisted topology edge
-// (owns/selects/scales/mounts/attaches_to/binds/routes_to/schedules_on,
-// see internal/graph.Build), not merely co-occurring in time. Unlike
-// ConcurrentIncidents (same cluster AND namespace, temporal overlap
-// only), this deliberately crosses NAMESPACES -- a cross-namespace
-// Service->Pod routes_to, or two Pods schedules_on the same Node, are
-// exactly the "cross-service/cross-dependency" cases ConcurrentIncidents
-// cannot see -- but, same as KnowledgeSubgraph, never crosses CLUSTERS.
-// window[0] is reused as KnowledgeSubgraph's own edge-freshness bound
-// (since): an edge last observed before the correlation window opened is
-// exactly as stale as an incident that ended before it, so no separate
-// threshold is invented here. A real edge is still not causal proof --
-// it records a declared/observed relationship, never that one side
-// caused the other's failure. excludeID and roots themselves are always
-// omitted from the result.
+// GraphRelatedIncidents finds other incidents in the same cluster that
+// overlap window and whose resource is within maxDepth persisted topology
+// edges of one of roots. Unlike ConcurrentIncidents it crosses namespaces
+// (e.g. a Service routing to a Pod elsewhere, or Pods on the same Node),
+// but never clusters. window[0] also bounds edge freshness. An edge is a
+// relationship, not proof of causation. excludeID and roots are omitted.
 func (s *Store) GraphRelatedIncidents(ctx context.Context, cluster string, roots []string, excludeID string, window [2]time.Time, maxDepth int, limit int) ([]Record, error) {
 	if limit <= 0 {
 		limit = 20
@@ -502,14 +440,10 @@ func (s *Store) GraphRelatedIncidents(ctx context.Context, cluster string, roots
 	return out, nil
 }
 
-// CorrelateIncidents combines ConcurrentIncidents (temporal overlap, same
-// cluster/namespace) with GraphRelatedIncidents (real persisted
-// dependency-graph edges, crossing namespaces within the same cluster)
-// into one deduplicated, already-domain-shaped list ready for a caller's
-// Investigation.ConcurrentIncidents field -- the single implementation
-// shared by the CLI, MCP and local API investigate paths, so the three
-// never drift from each other on how these two signals are combined. An
-// incident found by both is reported once, with GraphRelated set.
+// CorrelateIncidents merges ConcurrentIncidents and GraphRelatedIncidents
+// (two hops) into one deduplicated list for
+// Investigation.ConcurrentIncidents, shared by the CLI, MCP and API paths.
+// An incident found by both is reported once with GraphRelated set.
 func (s *Store) CorrelateIncidents(ctx context.Context, cluster, namespace string, root domain.ResourceRef, excludeID string, window [2]time.Time, limit int) ([]domain.ConcurrentIncident, error) {
 	temporal, err := s.ConcurrentIncidents(ctx, cluster, namespace, excludeID, window, limit)
 	if err != nil {
@@ -538,4 +472,28 @@ func (s *Store) CorrelateIncidents(ctx context.Context, cluster, namespace strin
 		out = out[:limit]
 	}
 	return out, nil
+}
+
+// eachRow calls fn for every row, then closes rows. It returns the first
+// error from fn, iteration or Close.
+func eachRow(rows *sql.Rows, fn func() error) (err error) {
+	defer func() {
+		if closeErr := rows.Close(); err == nil {
+			err = closeErr
+		}
+	}()
+	for rows.Next() {
+		if err := fn(); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+// idList encodes ids as one JSON array parameter for
+// "IN (SELECT value FROM json_each(?))", which keeps the SQL text constant
+// and avoids SQLite's limit on bound variables.
+func idList(ids []string) (string, error) {
+	raw, err := json.Marshal(ids)
+	return string(raw), err
 }

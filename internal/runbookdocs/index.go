@@ -94,7 +94,7 @@ func Load(root string) (string, []Document, error) {
 		}
 		openedInfo, err := file.Stat()
 		if err != nil || !os.SameFile(info, openedInfo) || !openedInfo.Mode().IsRegular() {
-			file.Close()
+			_ = file.Close()
 			return fmt.Errorf("runbookdocs: Markdown file changed during indexing: %q", rel)
 		}
 		content, err := io.ReadAll(io.LimitReader(file, MaxDocument+1))
@@ -151,18 +151,15 @@ var entityKinds = []string{
 	"Node", "Namespace", "HorizontalPodAutoscaler", "NetworkPolicy", "Endpoints",
 }
 
-// entityLinkPattern matches "Kind/name" or "Kind/namespace/name", the same
-// slash-separated convention this codebase already uses for readable
-// resource keys (see internal/monitor.Classifier.Classify). Segment syntax
-// mirrors a DNS-1123 label.
+// entityLinkPattern matches "Kind/name" or "Kind/namespace/name". Segments
+// follow DNS-1123 subdomain syntax (lowercase alphanumerics, '-' and '.',
+// up to 253 characters).
 var entityLinkPattern = regexp.MustCompile(
 	`\b(` + strings.Join(entityKinds, "|") + `)/([a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?)(?:/([a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?))?\b`,
 )
 
-// EntityLink is a Kubernetes resource reference recognized inside a runbook
-// document's Markdown content. Namespace is empty when the document only
-// names a Kind and a resource name (common in runbooks authored before a
-// specific namespace is known).
+// EntityLink is a Kubernetes resource reference found in a runbook
+// document. Namespace is empty when the document names only Kind and name.
 type EntityLink struct {
 	Kind      string
 	Namespace string
@@ -175,9 +172,9 @@ func (link EntityLink) Token() string {
 	return link.Kind + "/" + link.Namespace + "/" + link.Name
 }
 
-// ExtractEntityLinks recognizes whitelisted Kubernetes resource references
-// inside content, deduplicated and capped at MaxEntityLinks. It never
-// executes or otherwise interprets content -- it only pattern-matches text.
+// ExtractEntityLinks returns the whitelisted resource references in
+// content, deduplicated and capped at MaxEntityLinks. It only
+// pattern-matches text.
 func ExtractEntityLinks(content string) []EntityLink {
 	matches := entityLinkPattern.FindAllStringSubmatch(content, -1)
 	seen := make(map[EntityLink]bool, len(matches))

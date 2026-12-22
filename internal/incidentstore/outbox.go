@@ -17,22 +17,17 @@ func randomOutboxID() (string, error) {
 	return hex.EncodeToString(raw), nil
 }
 
-// Outbox statuses. A row starts Pending, moves to Sent on a successful
-// delivery, or to Dead once it has exhausted its delivery attempts --
-// Dead is a terminal state only an explicit RetryDeadLetter call reverses.
+// Outbox statuses. A row starts Pending and moves to Sent on delivery or to
+// Dead after exhausting its attempts. Only RetryDeadLetter reverses Dead.
 const (
 	OutboxPending = "pending"
 	OutboxSent    = "sent"
 	OutboxDead    = "dead"
 )
 
-// OutboxRecord is one notification delivery attempt tracked durably
-// across process restarts -- unlike notify.Dedup (purely in-memory, reset
-// on every restart), a Pending row here survives a crash or restart and
-// is retried by the next DrainOutbox call, and a Dead row stays visible
-// (via ListOutbox/"k8g outbox list") until an operator decides what to
-// do with it, rather than silently vanishing the moment the in-process
-// retry budget was exhausted.
+// OutboxRecord is a durable notification delivery. A Pending row survives
+// restarts and is retried by DrainOutbox; a Dead row stays visible through
+// ListOutbox until an operator acts on it.
 type OutboxRecord struct {
 	ID          string    `json:"id"`
 	Destination string    `json:"destination"`
@@ -46,13 +41,9 @@ type OutboxRecord struct {
 	UpdatedAt   time.Time `json:"updatedAt"`
 }
 
-// EnqueueNotification durably records one pending notification for
-// (destination, fingerprint) unless a row for that exact pair is
-// already Pending -- a fingerprint whose PRIOR delivery already reached
-// a terminal state (Sent or Dead) always gets a fresh row, which is
-// exactly what lets a recurring incident (resolved, then reopened under
-// the same fingerprint) notify again instead of being suppressed
-// forever by a long-since-delivered row for the same ID.
+// EnqueueNotification records a pending notification for (destination,
+// fingerprint) unless one is already Pending. A fingerprint whose earlier
+// row is Sent or Dead gets a new row, so a reopened incident notifies again.
 func (s *Store) EnqueueNotification(ctx context.Context, destination, fingerprint, event string, payload []byte, now time.Time) error {
 	var exists int
 	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM outbox WHERE destination = ? AND fingerprint = ? AND status = ?`, destination, fingerprint, OutboxPending).Scan(&exists)
@@ -90,19 +81,16 @@ func (s *Store) DrainOutbox(ctx context.Context, maxAttempts int, now time.Time,
 		attempts                        int
 	}
 	var batch []pending
-	for rows.Next() {
+	if err := eachRow(rows, func() error {
 		var p pending
 		if err := rows.Scan(&p.id, &p.destination, &p.event, &p.payload, &p.attempts); err != nil {
-			rows.Close()
-			return sent, dead, err
+			return err
 		}
 		batch = append(batch, p)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
+		return nil
+	}); err != nil {
 		return sent, dead, err
 	}
-	rows.Close()
 	ts := now.UTC().Format(time.RFC3339Nano)
 	for _, p := range batch {
 		sendErr := send(p.destination, p.event, []byte(p.payload))
@@ -167,10 +155,8 @@ func (s *Store) ListOutbox(ctx context.Context, f OutboxFilter) ([]OutboxRecord,
 	return out, rows.Err()
 }
 
-// RetryDeadLetter resets one Dead row back to Pending with its attempt
-// count cleared, so the next DrainOutbox call gives it a fresh full
-// budget of attempts -- the only way a Dead row (a terminal state) ever
-// moves again, always an explicit operator decision.
+// RetryDeadLetter resets a Dead row to Pending with its attempt count
+// cleared, giving it a full attempt budget on the next DrainOutbox.
 func (s *Store) RetryDeadLetter(ctx context.Context, id string, now time.Time) error {
 	res, err := s.db.ExecContext(ctx, `UPDATE outbox SET status = ?, attempts = 0, last_error = NULL, updated_at = ? WHERE id = ? AND status = ?`,
 		OutboxPending, now.UTC().Format(time.RFC3339Nano), id, OutboxDead)

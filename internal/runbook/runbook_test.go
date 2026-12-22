@@ -14,9 +14,7 @@ func TestBuiltins(t *testing.T) {
 	for _, p := range list {
 		for _, trigger := range p.Triggers {
 			if p.Precondition != "" {
-				// A conditional variant is never Lookup's own result (that
-				// stays the trigger's default procedure) -- see
-				// TestSelectVariantChoosesTheConditionalVariant below.
+				// Lookup never returns a conditional variant.
 				count++
 				continue
 			}
@@ -27,7 +25,7 @@ func TestBuiltins(t *testing.T) {
 			count++
 		}
 	}
-	if count != 11 {
+	if count != 20 {
 		t.Fatal(count)
 	}
 	if _, ok := Lookup("delete-everything"); ok {
@@ -110,9 +108,8 @@ func TestLookupSimilarExactMatchIsLookupItself(t *testing.T) {
 }
 
 func TestLookupSimilarFindsATextuallyCloseKnownTrigger(t *testing.T) {
-	// "workload.replicas-not-created" has no exact trigger in this
-	// project's own runbooks, but shares the "workload" token with
-	// "workload.unavailable" (the workload-availability procedure).
+	// "workload.replicas-not-created" has no exact trigger but shares the
+	// "workload" token with "workload.unavailable".
 	if _, ok := Lookup("workload.replicas-not-created"); ok {
 		t.Fatal("test fixture assumption broken: this analyzer now has an exact runbook trigger")
 	}
@@ -165,9 +162,8 @@ func TestRejectUnsafeProcedures(t *testing.T) {
 		strings.Replace(valid, `"steps":["inspect-related-events","inspect-workload-status"]`, `"steps":["inspect-related-topology","inspect-related-topology"]`, 1), // both steps become Topology: a repeat
 		valid[:len(valid)-1] + `,` + strings.Replace(valid[1:], `"safe"`, `"other"`, 1),
 		strings.Replace(valid, `"triggers"`, `"precondition":"nonsense","triggers"`, 1),
-		// A trigger with ONLY a conditional variant and no default
-		// procedure at all is rejected -- Lookup must always have a
-		// guaranteed fallback for any known trigger.
+		// A trigger with only a conditional variant and no default
+		// procedure is rejected.
 		strings.Replace(valid, `"triggers"`, `"precondition":"no-related-events","triggers"`, 1),
 	}
 	for i, raw := range cases {

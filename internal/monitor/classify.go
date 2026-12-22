@@ -9,36 +9,27 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 )
 
-// mlForestSeed derives a deterministic Forest seed from a tracked
-// resource's own "Kind/namespace/name" key, so the same resource always
-// gets the same fixed tree structure (see mlforest's package doc) across
-// process restarts, while different resources still get different trees
-// rather than all sharing one global shape.
+// mlForestSeed derives a Forest seed from a resource key, so a resource
+// keeps the same tree structure across restarts while different resources
+// get different trees.
 func mlForestSeed(key string) int64 {
 	h := fnv.New64a()
-	h.Write([]byte(key))
-	return int64(h.Sum64())
+	_, _ = h.Write([]byte(key))
+	return int64(h.Sum64()) // #nosec G115 -- wrap-around intended: the hash bits are the seed
 }
 
-// Classifier owns the per-resource restart-count anomaly.Detector pool
-// (plus the three fixed global series) across however many Classify
-// calls it is given -- one per watch sample, or exactly one for a single
-// investigate scan loaded against a persisted --baseline-file. Extracted
-// out of Run's own inline loop so both callers share the identical
-// EWMA/MAD/CUSUM classification and Finding-shaping logic rather than a
-// second copy of it ever drifting from the first.
+// Classifier owns the per-resource detectors and the three global series
+// across Classify calls: one per watch sample, or one for an investigate
+// scan against a persisted --baseline-file.
 type Classifier struct {
 	global     map[string]*anomaly.Detector
 	resources  map[string]*trackedResource
 	exceptions map[string]string
 }
 
-// NewClassifier builds a Classifier, optionally restoring previously
-// persisted detector state from loaded (see LoadBaseline) -- nil starts
-// every series cold, identical to Run's own pre-baseline behavior.
-// exceptions mirrors Run's own --anomaly-exclude map: a "kind/namespace/
-// name" key excluded entirely from per-resource tracking; nil or empty
-// excludes nothing.
+// NewClassifier builds a Classifier, restoring detector state from loaded
+// if non-nil. exceptions lists "kind/namespace/name" keys excluded from
+// per-resource tracking (see Run).
 func NewClassifier(loaded *Baseline, exceptions map[string]string) *Classifier {
 	c := &Classifier{
 		global:     map[string]*anomaly.Detector{},
@@ -68,21 +59,13 @@ func NewClassifier(loaded *Baseline, exceptions map[string]string) *Classifier {
 	return c
 }
 
-// Classify runs one per-resource classification pass over b/report: one
-// Observe() call per tracked Pod restart-count series, appending a
-// synthetic "behavior.restart-count-anomalous" Finding to report.Findings
-// for every per-resource anomaly found (identical shape to Run's own
-// prior inline logic). Returns those new Findings (for an optional AI
-// explanation pass -- see internal/cli -- matched back to report.Findings
-// by their own stable ID), the raw per-resource anomaly.Observation map
-// (for Sample.ResourceAnomaly) and the total restart count across every
-// observed Pod (for a later ClassifyGlobal call, which needs
-// report.Findings/report.Incidents in their OWN final, already-sorted-
-// and-grouped state -- see ClassifyGlobal's own doc comment for why that
-// must happen strictly after this method, never inside it). Findings/
-// observations are never computed from a "partial" sample -- its restart
-// counts are themselves untrustworthy, the same reasoning baseline
-// pruning below already relies on.
+// Classify observes each tracked Pod and appends a Finding to
+// report.Findings for every anomaly: "behavior.restart-count-anomalous"
+// from the restart-count detector and "behavior.ml-anomaly" from the
+// multivariate forest. It returns those Findings, the restart-count
+// observations for Sample.ResourceAnomaly, and the total restart count for
+// ClassifyGlobal. Partial samples are not observed, since their counts are
+// unreliable.
 func (c *Classifier) Classify(report *domain.Report, b domain.Bundle) (anomalyFindings []domain.Finding, resourceAnomaly map[string]anomaly.Observation, totalRestarts int) {
 	resourceAnomaly = map[string]anomaly.Observation{}
 	seen := map[string]bool{}
@@ -119,10 +102,8 @@ func (c *Classifier) Classify(report *domain.Report, b domain.Bundle) (anomalyFi
 			tracked = &trackedResource{uid: e.Observation.Ref.UID, detector: anomaly.New(0.3, 5), forest: mlforest.New(mlForestSeed(key))}
 			c.resources[key] = tracked
 		case tracked.uid != e.Observation.Ref.UID:
-			// Same "Kind/namespace/name" key but a different UID: this is
-			// a recreated resource, not a continuation of the one the
-			// baseline was built from. Reset rather than silently inherit
-			// stale history.
+			// Same key, different UID: a recreated resource gets a fresh
+			// baseline.
 			tracked.uid = e.Observation.Ref.UID
 			tracked.detector = anomaly.New(0.3, 5)
 			tracked.forest = mlforest.New(mlForestSeed(key))
@@ -140,9 +121,8 @@ func (c *Classifier) Classify(report *domain.Report, b domain.Bundle) (anomalyFi
 		}
 	}
 	if report.Status == "complete" {
-		// Only a COMPLETE sample's absence of a key is trustworthy proof
-		// the underlying Pod is actually gone -- pruning here is also
-		// what keeps maxTrackedResources from permanently saturating.
+		// Only a complete sample proves a missing Pod is gone. Pruning keeps
+		// maxTrackedResources from saturating.
 		for key := range c.resources {
 			if !seen[key] {
 				delete(c.resources, key)
@@ -206,18 +186,11 @@ func (c *Classifier) Classify(report *domain.Report, b domain.Bundle) (anomalyFi
 	return anomalyFindings, resourceAnomaly, totalRestarts
 }
 
-// ClassifyGlobal observes the three fixed global series (findings.count,
-// incidents.count, pods.restarts.total) against report in its OWN final
-// state -- called only once report.Findings has been fully sorted and
-// report.Incidents (re)computed, exactly mirroring Run's original
-// ordering: a sample's own Finding/incident totals must reflect every
-// Finding this sample will ever report (its own synthetic anomaly
-// Findings from Classify included), not a snapshot taken mid-assembly.
-// totalRestarts is Classify's own return value, passed through rather
-// than recomputed. Callers that never call this (e.g. a single
-// investigate scan, which does not compute report.Incidents at all) simply
-// never advance these three series -- their persisted State, if any, is
-// left exactly as loaded.
+// ClassifyGlobal observes the global series (findings.count,
+// incidents.count, pods.restarts.total). Call it after Classify, once
+// report.Findings and report.Incidents are final, so the totals include the
+// anomaly Findings. totalRestarts is Classify's return value. Callers that
+// skip it (e.g. investigate) leave these series as loaded.
 func (c *Classifier) ClassifyGlobal(report *domain.Report, totalRestarts int) map[string]anomaly.Observation {
 	return map[string]anomaly.Observation{
 		"findings.count":      c.global["findings.count"].Observe(float64(len(report.Findings))),
@@ -226,9 +199,7 @@ func (c *Classifier) ClassifyGlobal(report *domain.Report, totalRestarts int) ma
 	}
 }
 
-// Capture returns a Baseline snapshot of every detector this Classifier
-// currently maintains, ready for SaveBaseline -- identical shape to what
-// Run itself used to build inline.
+// Capture returns a Baseline snapshot of every detector, for SaveBaseline.
 func (c *Classifier) Capture(cluster string) Baseline {
 	b := Baseline{Cluster: cluster, Detectors: map[string]anomaly.State{}}
 	for name, det := range c.global {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -177,5 +178,119 @@ func TestProbePropagatesQueryErrors(t *testing.T) {
 	}
 	if _, err := (Probe{Client: c}).Query(context.Background(), `{app="x"}`, 10); err == nil {
 		t.Fatal("expected the probe to disclose the backend error rather than swallow it")
+	}
+}
+
+// TestProbeRunsARangeQuery: Loki 3.x rejects instant queries with a log
+// stream selector, so the probe must use query_range over a bounded
+// lookback.
+func TestProbeRunsARangeQuery(t *testing.T) {
+	var path string
+	var start, end int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.Path
+		start, _ = strconv.ParseInt(r.URL.Query().Get("start"), 10, 64)
+		end, _ = strconv.ParseInt(r.URL.Query().Get("end"), 10, 64)
+		if r.URL.Path == "/loki/api/v1/query" {
+			w.WriteHeader(http.StatusBadRequest)
+			w.Write([]byte("log queries are not supported as an instant query type"))
+			return
+		}
+		w.Write([]byte(`{"status":"success","data":{"resultType":"streams","result":[{"stream":{"k8s_namespace_name":"dev"},"values":[["1700000000000000000","boom"]]}]}}`))
+	}))
+	defer srv.Close()
+	c, err := New(srv.URL, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines, err := (Probe{Client: c}).Query(context.Background(), `{k8s_namespace_name="dev"} |= "api"`, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path != "/loki/api/v1/query_range" || len(lines) != 1 || lines[0] != "boom" {
+		t.Fatalf("path=%s lines=%v", path, lines)
+	}
+	if got := time.Duration(end - start); got != DefaultProbeLookback {
+		t.Fatalf("default lookback window = %s, want %s", got, DefaultProbeLookback)
+	}
+	if _, err := (Probe{Client: c, Lookback: time.Minute}).Query(context.Background(), `{a="b"}`, 1); err != nil {
+		t.Fatal(err)
+	}
+	if got := time.Duration(end - start); got != time.Minute {
+		t.Fatalf("custom lookback window = %s, want 1m", got)
+	}
+}
+
+func labelsServer(t *testing.T, status int, body string) *Client {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/loki/api/v1/labels" {
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+		w.WriteHeader(status)
+		w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	c, err := New(srv.URL, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// TestTargetQueryPicksTheIndexedLabels covers each known log-shipping
+// convention, the heuristic fallback for unknown ones, and the default when
+// the label list is unreadable or empty. With a Pod-name label indexed, a
+// workload target selects its own Pods.
+func TestTargetQueryPicksTheIndexedLabels(t *testing.T) {
+	const dep = `api-[a-z0-9]+-[a-z0-9]{5}`
+	cases := []struct {
+		name   string
+		status int
+		body   string
+		want   string
+	}{
+		{"promtail", 200, `{"status":"success","data":["job","namespace","pod"]}`, `{namespace="dev", pod=~"` + dep + `"}`},
+		{"otel-alloy", 200, `{"status":"success","data":["k8s_namespace_name","k8s_pod_name","service_namespace"]}`, `{k8s_namespace_name="dev", k8s_pod_name=~"` + dep + `"}`},
+		{"fluent-bit", 200, `{"status":"success","data":["kubernetes_namespace_name","kubernetes_pod_name"]}`, `{kubernetes_namespace_name="dev", kubernetes_pod_name=~"` + dep + `"}`},
+		{"both-prefers-promtail", 200, `{"status":"success","data":["k8s_namespace_name","k8s_pod_name","namespace","pod"]}`, `{namespace="dev", pod=~"` + dep + `"}`},
+		// "pod" from one pipeline and the OTel pair from another: the
+		// labels of one convention must not be mixed with another's.
+		{"mixed-pipelines", 200, `{"status":"success","data":["k8s_namespace_name","k8s_pod_name","pod","service_namespace"]}`, `{k8s_namespace_name="dev", k8s_pod_name=~"` + dep + `"}`},
+		{"namespace-without-its-pod-label", 200, `{"status":"success","data":["k8s_namespace_name","pod"]}`, `{k8s_namespace_name="dev"} |= "api"`},
+		{"unknown-convention", 200, `{"status":"success","data":["kube_pod","pod_namespace","pod_uid","service_namespace"]}`, `{pod_namespace="dev"} |= "api"`},
+		{"namespace-only", 200, `{"status":"success","data":["namespace","job"]}`, `{namespace="dev"} |= "api"`},
+		{"service-namespace-only", 200, `{"status":"success","data":["service_namespace"]}`, `{namespace="dev"} |= "api"`},
+		{"no-labels", 200, `{"status":"success","data":[]}`, `{namespace="dev"} |= "api"`},
+		{"labels-unreadable", 500, `oops`, `{namespace="dev"} |= "api"`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := TargetQuery(context.Background(), labelsServer(t, c.status, c.body), "Deployment", "dev", "api"); got != c.want {
+				t.Fatalf("got %s, want %s", got, c.want)
+			}
+		})
+	}
+	pod := TargetQuery(context.Background(), labelsServer(t, 200, `{"status":"success","data":["namespace","pod"]}`), "Pod", "dev", "api-7d9c8b6f5-x2k4p")
+	if pod != `{namespace="dev", pod=~"api-7d9c8b6f5-x2k4p"}` {
+		t.Fatalf("Pod target: %s", pod)
+	}
+}
+
+func TestLabelsForwardsHeaders(t *testing.T) {
+	var tenant string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tenant = r.Header.Get("X-Scope-OrgID")
+		w.Write([]byte(`{"status":"success","data":["namespace"]}`))
+	}))
+	defer srv.Close()
+	c, err := New(srv.URL, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Headers = map[string]string{"X-Scope-OrgID": "tenant-a"}
+	names, err := c.Labels(context.Background())
+	if err != nil || len(names) != 1 || tenant != "tenant-a" {
+		t.Fatalf("names=%v err=%v tenant=%q", names, err, tenant)
 	}
 }

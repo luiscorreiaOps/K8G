@@ -13,55 +13,36 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 )
 
+// Compiled operations a Procedure step may name.
 const Events = "inspect-related-events"
 const Status = "inspect-workload-status"
 
-// Topology is a third compiled operation, distinct from Events/Status:
-// evidence for resources topologically NEIGHBORING the investigation's
-// own target (its owning controller, the Node it is scheduled on, a
-// Service selecting it -- see internal/graph.Neighbors), never the
-// target's own evidence (Status) or Event evidence about it (Events). A
-// Procedure MAY declare it as one of its own two Steps, in place of
-// either Events or Status (see service-no-endpoints-topology in
-// procedures.json for a builtin example) -- planner.run honors that
-// choice in every mode, typed or adaptive. planner.RunAdaptive ALSO
-// always explores whichever one of these three compiled ops a matched
-// Procedure did NOT declare, as a genuine extra candidate on top of the
-// Procedure's own two -- Topology only when the Procedure stuck to the
-// Events/Status default, same as before this field could name it
-// directly.
+// Topology inspects resources adjacent to the target (owning controller,
+// scheduling Node, selecting Services; see internal/graph.Neighbors), not
+// the target itself. A Procedure may declare it as one of its two Steps.
+// The adaptive planner also explores whichever of the three operations the
+// matched Procedure did not declare.
 const Topology = "inspect-related-topology"
 
-// PreconditionNoRelatedEvents is the one fixed, compiled-in precondition
-// a Procedure may declare today: "select this variant only when the
-// investigation's own target has NO related Event evidence already
-// collected" -- a real, if narrow, deterministic fact about the
-// ALREADY-collected evidence bundle (never a new query), used by
-// SelectVariant to choose a more useful step order for a trigger's first
-// probe without needing the adaptive information-gain reorder or any
-// model call at all. Exactly one other value is valid: "" (no
-// precondition -- the trigger's own default/fallback procedure).
+// PreconditionNoRelatedEvents selects a variant only when the already
+// collected evidence has no Event regarding the target. It is the only
+// precondition besides "" (the trigger's default procedure).
 const PreconditionNoRelatedEvents = "no-related-events"
 
+// Procedure is a versioned runbook: the analyzer triggers it applies to and
+// the two compiled operations it runs.
 type Procedure struct {
 	ID       string   `json:"id"`
 	Version  string   `json:"version"`
 	Triggers []string `json:"triggers"`
 	Steps    []string `json:"steps"`
-	// Precondition (omitempty) distinguishes multiple procedures sharing
-	// the SAME trigger as conditional variants of one another -- see
-	// SelectVariant. Empty means "the trigger's own default procedure",
-	// Lookup's exact same behavior as before this field existed. Only a
-	// fixed, compiled-in vocabulary is accepted (PreconditionNoRelatedEvents
-	// today); an unrecognized value is rejected by Decode, same "only the
-	// compiled operation registry can interpret" discipline as Steps.
+	// Precondition marks a conditional variant of the trigger's default
+	// procedure (see SelectVariant). Only compiled values are accepted.
 	Precondition string `json:"precondition,omitempty"`
 }
 
-// Facts are deterministic properties of an investigation's ALREADY
-// collected evidence bundle, computed once by the caller (see
-// planner.run) and passed to SelectVariant -- never derived from a new
-// probe, never from a model.
+// Facts are deterministic properties of the already collected evidence,
+// used by SelectVariant. They never come from a new probe or a model.
 type Facts struct {
 	// HasRelatedEvents is true when the bundle already has at least one
 	// Event observation regarding the investigation's own target.
@@ -103,15 +84,11 @@ func Decode(raw []byte) ([]Procedure, error) {
 	}
 	ids := map[string]bool{}
 	allowedSteps := map[string]bool{Events: true, Status: true, Topology: true}
-	// triggerPreconditions tracks, per trigger, which Precondition values
-	// have already claimed it -- a trigger MAY be shared by more than one
-	// Procedure now (conditional variants), but never by two with the
-	// SAME Precondition (that would be a genuinely ambiguous selection,
-	// not a real variant), and a plain duplicate trigger entry with no
-	// Precondition at all (the old, pre-variant shape) stays rejected
-	// exactly as before.
+	// A trigger may be shared by several procedures only with distinct
+	// Preconditions; a duplicate pair would make selection ambiguous.
 	triggerPreconditions := map[string]map[string]bool{}
-	allowed := map[string]bool{"pod.crash-loop": true, "pod.oom-killed": true, "pod.image-pull": true, "pod.pending": true, "workload.unavailable": true, "storage.pvc-pending": true, "service.no-endpoints": true, "event.warning": true}
+	allowed := map[string]bool{"pod.crash-loop": true, "pod.oom-killed": true, "pod.image-pull": true, "pod.pending": true, "workload.unavailable": true, "storage.pvc-pending": true, "service.no-endpoints": true, "event.warning": true,
+		"pod.dns-resolution-failure": true, "networkpolicy.blocks-dns-egress": true, "coredns.unavailable": true, "pod.node-disrupting": true, "node.interruption": true, "poddisruptionbudget.blocking-disruptions": true, "hpa.unable-to-scale": true, "hpa.at-ceiling-above-target": true, "quota.exceeded": true}
 	allowedPreconditions := map[string]bool{"": true, PreconditionNoRelatedEvents: true}
 	for _, p := range list {
 		if p.Version != "1" || p.ID == "" || len(p.ID) > 64 || ids[p.ID] || len(p.Triggers) == 0 || len(p.Steps) != 2 || !allowedPreconditions[p.Precondition] {
@@ -147,11 +124,8 @@ func Decode(raw []byte) ([]Procedure, error) {
 	return list, nil
 }
 
-// Lookup returns the trigger's own default procedure (Precondition == "")
-// -- a conditional variant (see SelectVariant) is never returned here,
-// regardless of its position in the embedded registry, so every existing
-// caller of Lookup keeps the exact same behavior it always had, whether
-// or not a trigger has gained variants since.
+// Lookup returns the trigger's default procedure (Precondition == ""),
+// never a conditional variant.
 func Lookup(rule string) (Procedure, bool) {
 	list, err := Decode(builtins)
 	if err != nil {
@@ -170,15 +144,10 @@ func Lookup(rule string) (Procedure, bool) {
 	return Procedure{}, false
 }
 
-// SelectVariant is Lookup plus real, deterministic, evidence-based
-// variant selection: if any OTHER procedure shares rule as a trigger with
-// a non-empty Precondition that facts satisfies, that variant is
-// returned instead of the trigger's own default procedure -- precondition
-// discloses which one (empty string means the default was used, same
-// procedure Lookup itself would have returned). Never an approximate
-// match (see LookupSimilar for that, a wholly separate, explicitly-
-// fuzzy fallback); an exact trigger with no matching variant still
-// falls back to the plain default, same as Lookup.
+// SelectVariant returns a variant for rule whose Precondition facts
+// satisfies, or else the default procedure. precondition names the variant
+// chosen ("" for the default). Matching is exact; see LookupSimilar for
+// approximate matches.
 func SelectVariant(rule string, facts Facts) (p Procedure, precondition string, ok bool) {
 	list, err := Decode(builtins)
 	if err != nil {
@@ -206,25 +175,16 @@ func SelectVariant(rule string, facts Facts) (p Procedure, precondition string, 
 	return Procedure{}, "", false
 }
 
-// MinSimilarityScore is LookupSimilar's own minimum word-overlap score to
-// consider an approximate match trustworthy enough to return at all (a
-// plain Jaccard index over "."/"-"-separated tokens, e.g.
-// "workload.replicas-not-created" vs "workload.unavailable" share the
-// token "workload" out of 5 distinct tokens total: 1/5 = 0.2). Below this,
-// LookupSimilar reports no match, same as Lookup.
+// MinSimilarityScore is the minimum Jaccard index over "."/"-" tokens for
+// LookupSimilar to return a match. For example
+// "workload.replicas-not-created" and "workload.unavailable" share 1 of 5
+// tokens: 0.2.
 const MinSimilarityScore = 0.2
 
-// LookupSimilar is this package's own local, real "RAG local com busca
-// textual" piece: a plain deterministic word-overlap score over known
-// trigger names, no embeddings, no vector store, no model required. It
-// is Lookup's EXACT behavior for an exact trigger match (score 1); for
-// anything else, it is a new, separate, explicitly-approximate fallback
-// -- it never silently substitutes for Lookup (every existing caller of
-// Lookup is unaffected; only a caller that explicitly wants this
-// approximate fallback, see planner.RunAdaptive, uses it at all).
-// matchedTrigger is the known trigger that actually scored highest (NOT
-// necessarily rule itself), so a caller can disclose exactly what was
-// substituted.
+// LookupSimilar returns Lookup's result with score 1 on an exact match, and
+// otherwise the procedure whose trigger has the highest token overlap with
+// rule (no embeddings or model). matchedTrigger is that trigger, so callers
+// can disclose the substitution.
 func LookupSimilar(rule string) (p Procedure, matchedTrigger string, score float64, ok bool) {
 	if p, ok := Lookup(rule); ok {
 		return p, rule, 1, true
@@ -250,9 +210,7 @@ func LookupSimilar(rule string) (p Procedure, matchedTrigger string, score float
 	return best, bestTrigger, bestScore, true
 }
 
-// tokenize splits an analyzer rule name like "pod.crash-loop" into its
-// component words (["pod","crash","loop"]) on "." and "-" -- the only
-// separators this project's own analyzer names ever use.
+// tokenize splits a rule name such as "pod.crash-loop" on "." and "-".
 func tokenize(rule string) map[string]bool {
 	out := map[string]bool{}
 	var word []rune

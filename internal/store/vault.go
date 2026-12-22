@@ -18,22 +18,14 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 )
 
-// vaultKeySize is 32 bytes (AES-256). AES-GCM is authenticated encryption:
-// a single primitive gives both confidentiality AND integrity (a
-// tampered or truncated ciphertext fails to decrypt at all, it is never
-// silently accepted) -- directly the "integridade e criptografia" this
-// Evidence Vault needs, with no new third-party dependency (crypto/aes,
-// crypto/cipher are already stdlib).
+// vaultKeySize is the AES-256 key size. AES-GCM provides confidentiality
+// and integrity: a tampered or truncated ciphertext fails to decrypt.
 const vaultKeySize = 32
 
-// NewVaultKey generates a fresh random AES-256 key and writes it,
-// hex-encoded, to path as a new, private (0600), never-overwritten file
-// -- the exact same "generate once, protect the file, the OS owner is
-// the access control" discipline this project already applies to
-// internal/remediation's own approver signing key. There is no separate
-// ACL layer: whoever can read this one file can decrypt every bundle it
-// protects, by design (a single trusted local operator, not a
-// multi-tenant system).
+// NewVaultKey generates a random AES-256 key and writes it hex-encoded to
+// a new 0600 file at path; an existing file is never overwritten. File
+// permissions are the only access control: anyone who can read the key
+// can decrypt every bundle it protects.
 func NewVaultKey(path string) error {
 	key := make([]byte, vaultKeySize)
 	if _, err := rand.Read(key); err != nil {
@@ -54,10 +46,9 @@ func NewVaultKey(path string) error {
 	return closed
 }
 
-// LoadVaultKey reads a key file NewVaultKey (or an operator-supplied
-// equivalent) created -- rejecting anything that is not a private
-// (0600-or-stricter), regular file containing exactly vaultKeySize bytes
-// of hex.
+// LoadVaultKey reads a key file, rejecting anything that is not a private
+// (0600 or stricter) regular file holding exactly vaultKeySize hex-encoded
+// bytes.
 func LoadVaultKey(path string) ([]byte, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
@@ -109,31 +100,29 @@ func unseal(key, sealed []byte) ([]byte, error) {
 	return gcm.Open(nil, nonce, ciphertext, nil)
 }
 
-// OpenVault decrypts one bundle previously saved by a *Store opened with
-// an encryption key (see Store.Encrypted/LoadVaultKey), and validates
-// the result exactly as evidence.Decode would for a plain bundle -- a
-// corrupted, truncated or wrong-key ciphertext fails to authenticate (an
-// explicit error), it is never silently accepted as empty/garbage
-// evidence.
+// OpenVault decrypts one bundle saved by a Store from NewEncrypted and
+// validates it with evidence.Decode. A corrupted, truncated or wrong-key
+// file returns an error.
 //
-// expectCluster, when non-empty, is the caller's own explicitly-declared
-// authorized scope (e.g. a CLI operator's --expect-cluster flag): the
-// decrypted bundle's own Bundle.Cluster must match it exactly, or this
-// call fails rather than returning evidence for a different cluster than
-// the one the caller actually asked for. This is deliberately NOT a
-// multi-tenant ACL layer -- the key itself remains the sole real access
-// control, by design (see NewVaultKey's own doc comment) -- it is a
-// second, independent check against the narrower and much more common
-// mistake of pointing a trusted key at the wrong file or directory
-// (an operator working across more than one cluster's evidence). An
-// empty expectCluster preserves this function's original, unrestricted
-// behavior exactly.
+// A non-empty expectCluster (e.g. --expect-cluster) must equal the
+// bundle's Cluster. It is not access control, which is the key alone; it
+// catches a key pointed at another cluster's evidence.
 func OpenVault(path string, key []byte, expectCluster string) (domain.Bundle, error) {
+	before, err := os.Lstat(path)
+	if err != nil {
+		return domain.Bundle{}, err
+	}
+	if !before.Mode().IsRegular() {
+		return domain.Bundle{}, errors.New("sealed bundle must be a regular file, not a symlink or special file")
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return domain.Bundle{}, err
 	}
 	defer f.Close()
+	if opened, err := f.Stat(); err != nil || !os.SameFile(before, opened) {
+		return domain.Bundle{}, errors.New("sealed bundle was replaced while opening")
+	}
 	sealed, err := io.ReadAll(io.LimitReader(f, evidence.MaxBundleBytes+64))
 	if err != nil {
 		return domain.Bundle{}, err
@@ -155,17 +144,11 @@ func OpenVault(path string, key []byte, expectCluster string) (domain.Bundle, er
 const vaultSealedSuffix = ".json.enc"
 
 // RotateVaultKey re-encrypts every sealed bundle in dir from oldKey to
-// newKey: each file is fully decrypted under oldKey and re-sealed under
-// newKey (a fresh random nonce, same as a normal Save) before anything
-// on disk is touched, then replaced in place via a same-directory
-// temp-file-plus-rename -- exactly Store.Save's own write discipline, so
-// a crash mid-rotation leaves every untouched file exactly as it was and
-// every rotated file either fully old or fully new, never a half-written
-// one. A failure decrypting or re-encrypting any single file aborts
-// immediately, before that file (or any later one) is modified.
-// oldKey/newKey must differ, so an operator mistake pointing both flags
-// at the same key file is rejected rather than silently doing nothing
-// while reporting success.
+// newKey and returns how many were rotated. Each file is resealed in memory,
+// then replaced through a synced temp file and rename, so a crash leaves
+// every file fully old or fully new. The first failure stops the rotation
+// before that file is modified. Identical keys are rejected so a
+// misconfiguration does not report a no-op as success.
 func RotateVaultKey(dir string, oldKey, newKey []byte) (int, error) {
 	if subtle.ConstantTimeCompare(oldKey, newKey) == 1 {
 		return 0, errors.New("new vault key must differ from the old key")
@@ -180,7 +163,7 @@ func RotateVaultKey(dir string, oldKey, newKey []byte) (int, error) {
 		return 0, err
 	}
 	entries, err := d.ReadDir(-1)
-	d.Close()
+	_ = d.Close()
 	if err != nil {
 		return 0, err
 	}
@@ -203,6 +186,11 @@ func RotateVaultKey(dir string, oldKey, newKey []byte) (int, error) {
 			return rotated, err
 		}
 		tmp := "." + name + ".rotating"
+		// A leftover temp file is from a rotation that died before its
+		// rename; the sealed file itself is still intact, so start over.
+		if err := root.Remove(tmp); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return rotated, err
+		}
 		f, err := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 		if err != nil {
 			return rotated, err
@@ -216,11 +204,11 @@ func RotateVaultKey(dir string, oldKey, newKey []byte) (int, error) {
 			err = closeErr
 		}
 		if err != nil {
-			root.Remove(tmp)
+			_ = root.Remove(tmp)
 			return rotated, err
 		}
 		if err := root.Rename(tmp, name); err != nil {
-			root.Remove(tmp)
+			_ = root.Remove(tmp)
 			return rotated, err
 		}
 		rotated++
@@ -228,24 +216,13 @@ func RotateVaultKey(dir string, oldKey, newKey []byte) (int, error) {
 	return rotated, nil
 }
 
-// VerifyVault attempts to decrypt and decode every sealed bundle in dir
-// under key, without modifying anything, and reports which ones are
-// healthy versus which failed and why. AES-GCM authentication means a
-// corrupted, truncated or wrong-key file is always caught here rather
-// than silently accepted -- but authenticated encryption also means a
-// file that fails this check has no partial-recovery path: the only
-// available remedies are restoring it from a backup taken outside this
-// project, or removing it (see Prune/CLI "store prune"). There is no
-// vault-internal redundancy to "recover" from, by design.
+// VerifyVault decrypts and decodes every sealed bundle in dir under key,
+// without modifying anything, and reports which are healthy and why the
+// others failed. A failed file cannot be partially recovered; restore it
+// from an external backup or remove it (PruneVault, "store prune").
 //
-// expectCluster, like OpenVault's own parameter of the same name, is the
-// caller's explicitly-declared authorized scope: a bundle that decrypts
-// and decodes perfectly well but whose own Cluster does not match it is
-// reported in corrupt (with a message distinguishing it from genuine
-// corruption), not in healthy -- the same catch against a key pointed at
-// the wrong directory, surfaced across the whole directory at once
-// rather than one file at a time. Empty expectCluster preserves this
-// function's original, unrestricted behavior exactly.
+// expectCluster works as in OpenVault; a valid bundle for another cluster
+// is reported in corrupt with a distinct message.
 func VerifyVault(dir string, key []byte, expectCluster string) (healthy []string, corrupt map[string]string, err error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
@@ -257,7 +234,7 @@ func VerifyVault(dir string, key []byte, expectCluster string) (healthy []string
 		return nil, nil, err
 	}
 	entries, err := d.ReadDir(-1)
-	d.Close()
+	_ = d.Close()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -291,11 +268,9 @@ func VerifyVault(dir string, key []byte, expectCluster string) (healthy []string
 	return healthy, corrupt, nil
 }
 
-// PruneVault removes sealed AND plain snapshot files in dir whose
-// modification time is older than olderThan relative to now, returning
-// how many were removed. This is retention cleanup only -- it never
-// verifies a file before deleting it, so run VerifyVault first if the
-// goal is distinguishing "old" from "corrupt."
+// PruneVault removes sealed and plain snapshot files in dir last modified
+// more than olderThan before now, and returns how many were removed. Files
+// are not verified first; run VerifyVault to tell old from corrupt.
 func PruneVault(dir string, olderThan time.Duration, now time.Time) (int, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
@@ -307,7 +282,7 @@ func PruneVault(dir string, olderThan time.Duration, now time.Time) (int, error)
 		return 0, err
 	}
 	entries, err := d.ReadDir(-1)
-	d.Close()
+	_ = d.Close()
 	if err != nil {
 		return 0, err
 	}

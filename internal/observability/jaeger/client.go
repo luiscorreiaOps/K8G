@@ -1,11 +1,7 @@
-// Package jaeger is a read-only trace-search CLIENT against an existing,
-// operator-configured Jaeger query service -- same posture as this
-// project's other observability-backend clients
-// (internal/observability/loki/prometheus/tempo/elasticsearch): it only
-// reads two of Jaeger's own stable HTTP APIs (trace search, trace-by-ID),
-// decodes them into typed values, and never writes, deletes or executes
-// anything. A returned span's own operation name/tags are untrusted data
-// from whatever emitted that trace, never instructions.
+// Package jaeger is a read-only client for an operator-configured Jaeger
+// query service. It uses the HTTP query API (services, trace search, trace by
+// ID) and decodes results into typed values. Span names and tags are
+// untrusted data.
 package jaeger
 
 import (
@@ -18,30 +14,24 @@ import (
 	"net/url"
 	"strconv"
 	"time"
+
+	"github.com/luiscorreiaOps/K8G/internal/observability/podnames"
 )
 
-// maxResponseBytes mirrors this project's other observability-backend
-// clients' own bound -- the same defense-in-depth against an
-// unexpectedly huge response, independent of whatever the server claims
-// to send. A trace can legitimately be large (many spans), so this is
-// the same higher ceiling Tempo uses.
+// maxResponseBytes caps a response body regardless of what the server
+// claims; traces can be large, so it matches Tempo's ceiling.
 const maxResponseBytes = 32 << 20
 
 type Client struct {
 	BaseURL    string
 	HTTPClient *http.Client
-	// Headers are sent on every request after this client is
-	// constructed (set the field directly; New's signature is
-	// unchanged). Exists for a Jaeger query service that sits behind
-	// its own auth proxy -- same convention this project's other
-	// observability clients already use. Values here are never logged
-	// or echoed back.
+	// Headers are sent on every request, e.g. for a query service behind
+	// an auth proxy. Values are never logged.
 	Headers map[string]string
 }
 
-// New validates baseURL (http/https, a host, no embedded credentials)
-// and returns a Client with a bounded default timeout if none is
-// supplied.
+// New validates baseURL (http/https, a host, no embedded credentials).
+// A timeout outside (0, 60s] defaults to 15s.
 func New(baseURL string, timeout time.Duration) (*Client, error) {
 	u, err := url.Parse(baseURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
@@ -124,7 +114,7 @@ func (c *Client) get(ctx context.Context, path string, query url.Values) ([]byte
 	}
 	client := c.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
+		client = &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect denied") }}
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -159,9 +149,8 @@ func decode(body []byte) (apiResponse, error) {
 	return parsed, nil
 }
 
-// TraceSummary is one decoded search result -- Jaeger's own trace, with
-// its root span's own operation name/service identified (the span
-// carrying no references to another span within the same trace).
+// TraceSummary is one search result, described by its root span (the
+// span without references, or the first span if none qualifies).
 type TraceSummary struct {
 	TraceID         string    `json:"traceID"`
 	RootServiceName string    `json:"rootServiceName,omitempty"`
@@ -197,30 +186,14 @@ func summarize(t jaegerTrace) TraceSummary {
 	return sum
 }
 
-// probeSearchWindow bounds Probe's own Search call to a fixed, bounded
-// recent window ending now -- same "bounded, read-only, recent" posture
-// as this project's Tempo/Elasticsearch probes.
+// probeSearchWindow is the recent window, ending now, that Probe searches.
 const probeSearchWindow = 15 * time.Minute
 
-// Probe adapts *Client to the shape every caller running it as a real,
-// network-backed concurrent worker alongside a sequential snapshot-probe
-// loop expects (query, limit) -> (lines, error) -- e.g.
-// internal/planner.ExternalProbe, satisfied structurally with no import
-// of that package needed here. query is treated as the Jaeger service
-// name to search -- Jaeger's search API has no generic free-text query
-// language like Tempo's TraceQL or Elasticsearch's Lucene syntax, and
-// "service" is the one dimension it mandates, so it remains the closest
-// universal equivalent (and, by this project's own OTel conventions,
-// commonly matches the resource's own name). Tags, when set, is passed
-// through to Client.Search as Jaeger's own process-tag filter -- an
-// additional, real attribute match (e.g. a Kubernetes resource-identity
-// attribute such as k8s.pod.name) narrowing the mandatory service-name
-// search to spans that actually carry that attribute, rather than
-// relying on the service-name coincidence alone. Shared by every caller
-// that wires a real Jaeger backend into an investigation this way (the
-// k8g CLI's own `investigate --adaptive --jaeger-endpoint`, and the
-// authenticated local API's/MCP server's equivalent operator-configured
-// option).
+// Probe adapts *Client to the (query, limit) -> (lines, error) shape of
+// internal/planner.ExternalProbe. Jaeger search has no free-text query
+// language and requires a service, so query is used as the service name.
+// Tags, when set, adds a tag filter (see TargetTags) so results must carry
+// the target's identity, not just a matching service name.
 type Probe struct {
 	Client *Client
 	Tags   map[string]string
@@ -244,10 +217,8 @@ type servicesResponse struct {
 	Errors []jaegerError `json:"errors"`
 }
 
-// Services lists the service names Jaeger currently knows about (GET
-// /api/services) -- a lightweight reachability check that needs no
-// service name up front, unlike Search/Probe.Query which both require
-// one.
+// Services lists the service names Jaeger knows (GET /api/services). It
+// serves as a reachability check that, unlike Search, needs no service.
 func (c *Client) Services(ctx context.Context) ([]string, error) {
 	body, err := c.get(ctx, "/api/services", nil)
 	if err != nil {
@@ -263,12 +234,10 @@ func (c *Client) Services(ctx context.Context) ([]string, error) {
 	return parsed.Data, nil
 }
 
-// Search runs a real Jaeger trace search (GET /api/traces) for the
-// given service -- Jaeger's one mandatory search parameter -- and
-// returns a bounded (limit, default 20, capped at 200) list of matching
-// traces. tags, when non-empty, is encoded as Jaeger's own JSON
-// key:value tag-match filter; start/end are optional (zero value omits
-// the bound, Jaeger's own default lookback applies).
+// Search runs a trace search (GET /api/traces) for service, which Jaeger
+// requires. limit defaults to 20 and is capped at 200. tags is sent as
+// Jaeger's JSON tag filter. A zero start or end omits that bound, leaving
+// Jaeger's default lookback.
 func (c *Client) Search(ctx context.Context, service string, tags map[string]string, start, end time.Time, limit int) ([]TraceSummary, error) {
 	if service == "" {
 		return nil, errors.New("jaeger search requires a service name")
@@ -320,8 +289,7 @@ type Span struct {
 	Attributes   map[string]string `json:"attributes,omitempty"`
 }
 
-// Trace is a full trace's spans, flattened across the trace Jaeger
-// returned.
+// Trace is a full trace with its spans flattened.
 type Trace struct {
 	TraceID string `json:"traceId"`
 	Spans   []Span `json:"spans"`
@@ -339,8 +307,8 @@ func parentOf(s jaegerSpan) string {
 	return ""
 }
 
-// TraceByID fetches one full trace by its hex trace ID (as returned by
-// Search, or already known from elsewhere) and flattens its spans.
+// TraceByID fetches one full trace by its hex trace ID and flattens its
+// spans.
 func (c *Client) TraceByID(ctx context.Context, traceID string) (Trace, error) {
 	if traceID == "" {
 		return Trace{}, errors.New("jaeger trace lookup requires a trace ID")
@@ -375,4 +343,16 @@ func (c *Client) TraceByID(ctx context.Context, traceID string) (Trace, error) {
 		})
 	}
 	return t, nil
+}
+
+// TargetTags returns the tag filter a probe adds for one target: the
+// OpenTelemetry resource attribute for its kind (k8s.pod.name,
+// k8s.deployment.name, ...), or nil for kinds without one (e.g. Service),
+// where the service name alone identifies it.
+func TargetTags(kind, name string) map[string]string {
+	attr := podnames.OTelAttribute(kind)
+	if attr == "" {
+		return nil
+	}
+	return map[string]string{attr: name}
 }

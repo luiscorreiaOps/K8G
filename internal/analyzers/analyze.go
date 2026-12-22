@@ -12,12 +12,9 @@ import (
 	apiresource "k8s.io/apimachinery/pkg/api/resource"
 )
 
-// lingeringFailureThreshold is how long a Job's Failed condition or a
-// Pod's Failed phase must persist before it is additionally flagged as
-// "lingering" (on top of whatever finding already explains the failure
-// itself) -- long enough that it is clearly not still mid-cleanup, short
-// enough to still be a useful signal. 24h matches a commonly used
-// production threshold for exactly this kind of check.
+// lingeringFailureThreshold is how long a Job's Failed condition or a Pod's
+// Failed phase must persist before it is also flagged as lingering, i.e.
+// left behind rather than still being cleaned up.
 const lingeringFailureThreshold = 24 * time.Hour
 
 func hpaStateContext(o domain.Observation) string {
@@ -42,16 +39,11 @@ func hpaStateContext(o domain.Observation) string {
 	return " (" + strings.Join(details, ", ") + ")"
 }
 
-// coreDNSForwardTargetHost strips an optional ":port" suffix and a
-// trailing "." from one of ConfigMap.CoreDNSForwardTargets own raw
-// entries, for a plain, case-insensitive host comparison against a
-// Service's own ClusterIP or cluster-DNS name (see
-// coredns.corefile-forward-loop below). A bracketed IPv6 literal
-// ("[::1]:53") has its port stripped the same way a bracket-free
-// host:port pair does; a bare, bracket-free IPv6 literal with no port
-// ("::1", "fd00::1") is deliberately left whole rather than guessed at,
-// since a single trailing ":NNN" cannot be told apart from one more
-// hextet of the address itself without brackets.
+// coreDNSForwardTargetHost lowercases one Observation.CoreDNSForwardTargets
+// entry and strips its trailing "." and optional ":port", for comparison
+// with a Service's ClusterIP or cluster-DNS name. A bracketed IPv6 literal
+// ("[::1]:53") loses its port; a bare IPv6 literal ("fd00::1") is left
+// whole, since without brackets a port cannot be told apart from a hextet.
 func coreDNSForwardTargetHost(target string) string {
 	t := strings.ToLower(strings.TrimSuffix(target, "."))
 	if strings.HasPrefix(t, "[") {
@@ -67,13 +59,14 @@ func coreDNSForwardTargetHost(target string) string {
 }
 
 // cronJobStaleGracePeriod is how long after a CronJob's lastScheduleTime
-// to wait before considering an unsuccessful run unresolved rather than
-// still in progress. 1h matches a commonly used production threshold for
-// exactly this kind of check.
+// to wait before treating an unsuccessful run as unresolved rather than
+// still in progress.
 const cronJobStaleGracePeriod = time.Hour
 
+// Analyze applies the rule-based analyzers to a collected bundle and returns
+// a report whose findings are ordered by severity, then by ID.
 func Analyze(b domain.Bundle) domain.Report {
-	r := domain.Report{SchemaVersion: domain.Version, Cluster: b.Cluster, Namespace: b.Namespace, Status: "complete", Findings: []domain.Finding{}, Coverage: b.Coverage, Evidence: b.Evidence, Topology: graph.Build(b), Remediation: "not_executed", Limitations: []string{"Read-only snapshot; no runtime enforcement or remediation.", "No logs, metrics, Secret data, cloud evidence or causal proof collected.", "Cluster identity hashes endpoint and CA; it is not an immutable cluster UID.", "Event history can expire; complete means requested lists completed, not complete operational visibility.", "Node objects and their Ready/MemoryPressure/DiskPressure/PIDPressure conditions are collected when RBAC permits it (cluster-scoped, opt-in in the chart -- see nodeInsight.enabled); graph edges to an unobserved Node still only ever declare a reference, never fabricated health."}}
+	r := domain.Report{SchemaVersion: domain.Version, Cluster: b.Cluster, Namespace: b.Namespace, Status: "complete", Findings: []domain.Finding{}, Coverage: b.Coverage, Evidence: b.Evidence, Topology: graph.Build(b), Remediation: "not_executed", Limitations: []string{"Read-only snapshot; no runtime enforcement or remediation.", "The snapshot collects no logs, metrics, Secret data, cloud evidence or causal proof; telemetry probes, when configured, are reported under investigation.externalProbes.", "Cluster identity hashes endpoint and CA; it is not an immutable cluster UID.", "Event history can expire; complete means requested lists completed, not complete operational visibility.", "Node objects and their Ready/MemoryPressure/DiskPressure/PIDPressure conditions are collected when RBAC permits it (cluster-scoped, opt-in in the chart -- see nodeInsight.enabled); graph edges to an unobserved Node still only ever declare a reference, never fabricated health."}}
 	r.Model.Mode = "off"
 	for _, c := range b.Coverage {
 		if c.Status != "complete" {
@@ -94,21 +87,34 @@ func Analyze(b domain.Bundle) domain.Report {
 			events[key] = append(events[key], e)
 		}
 	}
+	disruptingNodes := map[string]domain.Evidence{}
+	for _, e := range b.Evidence {
+		if e.Observation.Ref.Kind == "Node" && nodeDisruption(e.Observation) != "" {
+			disruptingNodes[e.Observation.Ref.Name] = e
+		}
+	}
 	for _, e := range b.Evidence {
 		o := e.Observation
 		switch o.Ref.Kind {
 		case "Pod":
+			if ne, ok := disruptingNodes[o.Node]; ok && o.Node != "" && o.Phase != "Succeeded" && o.Phase != "Failed" {
+				add("pod.node-disrupting", "warning", fmt.Sprintf("Pod runs on Node %s, which is being removed or drained (%s); the Pod will be evicted and rescheduled.", o.Node, nodeDisruption(ne.Observation)), "Make sure the owning workload has spare replicas and a PodDisruptionBudget that allows the eviction, and check the autoscaler or interruption handler for why the Node is leaving.", e, ne.ID)
+			}
 			for _, c := range o.Containers {
 				kind := "Container"
 				if c.IsInit {
 					kind = "Init container"
 				}
-				if c.Waiting == "CrashLoopBackOff" {
+				if inCrashLoop(c) {
 					next := "Inspect authorized previous container logs, probes and recent changes."
 					if c.IsInit {
 						next = "Inspect authorized previous init container logs and recent changes; the Pod's regular containers will never start while this init container keeps failing."
 					}
-					add("pod.crash-loop", "warning", fmt.Sprintf("%s %s is in CrashLoopBackOff (%d restarts). Cause is unresolved.", kind, c.Name, c.Restarts), next, e)
+					state := "is in CrashLoopBackOff"
+					if c.Waiting != "CrashLoopBackOff" {
+						state = fmt.Sprintf("keeps exiting (%s) and is backing off before its next restart", c.Terminated)
+					}
+					add("pod.crash-loop", "warning", fmt.Sprintf("%s %s %s (%d restarts). Cause is unresolved.", kind, c.Name, state, c.Restarts), next, e)
 				}
 				if c.Terminated == "OOMKilled" || c.PreviousTermination == "OOMKilled" {
 					next := "Compare memory usage and limits before proposing resource changes."
@@ -128,20 +134,14 @@ func Analyze(b domain.Bundle) domain.Report {
 					}
 					add("pod.image-pull", "warning", explanation, "Verify image reference, registry connectivity and credential configuration without exposing secrets.", e, refs...)
 				}
-				// CreateContainerConfigError is the kubelet's own waiting
-				// reason when a referenced ConfigMap/Secret (envFrom, a
-				// specific key, or a projected volume) does not exist or
-				// is missing the referenced key -- distinct from
-				// CrashLoopBackOff/ImagePullBackOff: the container has
-				// never even started once.
+				// CreateContainerConfigError: a referenced ConfigMap/Secret or one
+				// of its keys is missing, so the container has never started.
 				if c.Waiting == "CreateContainerConfigError" {
 					add("pod.container-config-error", "warning", fmt.Sprintf("Container %s has never started: the kubelet reports CreateContainerConfigError, typically a referenced ConfigMap/Secret (or one of its keys) that does not exist. Cause is unresolved.", c.Name), "Verify every ConfigMap/Secret this container's envFrom, env[].valueFrom and volumes actually reference exists in this namespace with the expected keys.", e)
 				}
-				// CreateContainerError is a distinct, later-stage kubelet
-				// waiting reason: the container runtime itself failed
-				// while creating the container (e.g. an invalid volume
-				// mount or device request), after config resolution
-				// already succeeded.
+				// CreateContainerError: config resolved, but the container
+				// runtime failed to create the container (e.g. an invalid volume
+				// mount or device request).
 				if c.Waiting == "CreateContainerError" {
 					add("pod.container-create-error", "warning", fmt.Sprintf("Container %s has never started: the kubelet reports CreateContainerError, a container runtime failure distinct from a missing ConfigMap/Secret. Cause is unresolved.", c.Name), "Inspect this container's volumeMounts, devices and runtime-specific requirements for a real mismatch.", e)
 				}
@@ -166,16 +166,10 @@ func Analyze(b domain.Bundle) domain.Report {
 				}
 				add("pod.pending", "warning", reason, "Review scheduler events, resource requests, taints and PVC binding.", e)
 			}
-			// o.SchedulingCandidates (only ever populated when
-			// --include-scheduling-simulation collected this Pod, see its
-			// own doc comment) is a materially higher-confidence signal than
-			// the FailedScheduling event-category findings below: a real,
-			// this-run simulation against every actual candidate Node, not
-			// just a repeat of the category the scheduler's own event text
-			// already named. These two findings are strictly additional,
-			// never a replacement for the event-based ones, since they fire
-			// from different evidence and can both legitimately be present
-			// at once.
+			// SchedulingCandidates is set only with
+			// --include-scheduling-simulation. The simulation against every
+			// candidate Node is stronger evidence than the FailedScheduling event
+			// category, and these findings are emitted in addition to it.
 			if len(o.SchedulingCandidates) > 0 {
 				blocked := true
 				var openNodes []string
@@ -202,18 +196,10 @@ func Analyze(b domain.Bundle) domain.Report {
 					add("pod.unschedulable.candidate-exists", "info", fmt.Sprintf("Real scheduling simulation found %d candidate Node(s) (%s) that currently satisfy every node affinity/taint-toleration/pod affinity-anti-affinity/topology-spread constraint this Pod has, yet it remains Pending. The likely cause is something this simulation does not check (resource-fit against Node Allocatable, volume topology) or scheduler lag, not an affinity/taint/topology-spread conflict.", len(openNodes), strings.Join(openNodes, ", ")), "Compare this Pod's resource requests against the listed candidate Node(s)' Allocatable, and check for a pending PVC binding or scheduler backlog.", e)
 				}
 			}
-			// A container with no CPU and/or memory request configured at
-			// all is a distinct, static config fact from any live
-			// saturation signal (internal/metricsprobe's pod.cpu-saturated/
-			// pod.memory-saturated, which require a configured LIMIT and a
-			// running Prometheus, and say nothing about requests): the
-			// scheduler reserves no capacity for this container and the
-			// kubelet gives it no priority protection under node memory
-			// pressure, regardless of whether it is currently under strain.
-			// Only checked for a Pod still actually running or pending --
-			// a Succeeded/Failed Pod's own template is not itself
-			// actionable (the fix belongs in its owning controller's
-			// spec, not this one Pod instance).
+			// Without requests the scheduler reserves no capacity for the
+			// container and it gets no protection under node memory pressure.
+			// Completed Pods are skipped: the fix belongs in the owning
+			// controller's template.
 			if o.Phase == "Running" || o.Phase == "Pending" {
 				for _, c := range o.Containers {
 					var missing []string
@@ -232,12 +218,10 @@ func Analyze(b domain.Bundle) domain.Report {
 					}
 				}
 			}
-			// FailedMount (kubelet, mount stage) and FailedAttachVolume
-			// (attach-detach controller, attach stage) are two distinct
-			// CSI lifecycle stages reported against this Pod -- a more
-			// specific, actionable signal than the generic event.warning
-			// bucket below, and distinguished from each other since their
-			// likely causes and the component to inspect differ.
+			// Pod events with a specific cause get their own findings instead
+			// of the generic event.warning. FailedMount (kubelet) and
+			// FailedAttachVolume (attach-detach controller) are separate stages
+			// with different components to inspect.
 			for _, ev := range events[o.Ref.Key()] {
 				switch ev.Observation.EventReason {
 				case "FailedMount":
@@ -245,14 +229,9 @@ func Analyze(b domain.Bundle) domain.Report {
 				case "FailedAttachVolume":
 					add("volume.failed-attach", "warning", "The attach-detach controller failed to attach a volume for this Pod to its node (FailedAttachVolume). Cause is unresolved.", "Inspect the CSI controller plugin, the node's volume attachment limit, and whether the volume is already attached elsewhere (common with ReadWriteOnce).", e, ev.ID)
 				case "Unhealthy":
-					// Unhealthy is the kubelet's own event reason for a
-					// failing liveness/readiness/startup probe -- a more
-					// specific, actionable signal than the generic
-					// event.warning bucket below. The probe's own
-					// configured failureThreshold/periodSeconds/
-					// initialDelaySeconds (collected but otherwise unused
-					// by any analyzer) turn this into a concrete check
-					// instead of a bare "a probe failed".
+					// Unhealthy is the kubelet's event for a failing probe. The
+					// configured liveness thresholds are included so the reader can
+					// judge whether they leave enough margin.
 					var probes []string
 					for _, c := range o.Containers {
 						if c.LivenessProbeFailureThreshold > 0 || c.LivenessProbePeriodSeconds > 0 {
@@ -265,17 +244,10 @@ func Analyze(b domain.Bundle) domain.Report {
 					}
 					add("pod.probe-failing", "warning", explanation, "Inspect the probe's path/port/command against what the application actually serves, and whether failureThreshold/periodSeconds/initialDelaySeconds leave enough margin for slow startup or load.", e, ev.ID)
 				case "FailedScheduling":
-					// The scheduler's own FailedScheduling message already
-					// names the exact predicate it could not satisfy;
-					// EventCategory (internal/collect/kubernetes.EventCategory)
-					// turns that into a stable category this analyzer can
-					// switch on, so affinity/anti-affinity/taint/topology-
-					// spread causes each get their own specific, actionable
-					// finding. FailedScheduling is handled here, not in the
-					// generic event.warning bucket below, so every such
-					// event produces exactly one finding (the default case
-					// below covers any category this analyzer does not yet
-					// name specifically, e.g. insufficient CPU/memory).
+					// EventCategory classifies the scheduler's message into the
+					// unmet predicate. Each FailedScheduling event yields exactly
+					// one finding; the default case covers other causes such as
+					// insufficient CPU/memory.
 					switch ev.Observation.EventCategory {
 					case "node-affinity":
 						add("pod.unschedulable", "warning", "Scheduler could not place this Pod: no node currently matches its required node affinity/selector (FailedScheduling). Cause is unresolved.", "Check this Pod's spec.affinity.nodeAffinity/nodeSelector against the labels actually present on candidate nodes.", e, ev.ID)
@@ -291,27 +263,17 @@ func Analyze(b domain.Bundle) domain.Report {
 						add("pod.unschedulable", "warning", "Scheduler could not place this Pod (FailedScheduling); category: "+ev.Observation.EventCategory+". Historical evidence may no longer describe current health.", "Inspect the FailedScheduling event's own message for the scheduler's exact reason (e.g. insufficient CPU/memory, volume topology) and correlate event time and target UID with current Pod status.", e, ev.ID)
 					}
 				default:
-					// EventCategory "dns" ("no such host" in the raw message)
-					// is a cross-cutting signal, not tied to one EventReason
-					// the way FailedMount/Unhealthy/FailedScheduling above
-					// are -- today it only ever surfaces as free text inside
-					// pod.image-pull's own explanation (see that case above),
-					// so any OTHER DNS failure (e.g. an application's own
-					// lookup failing, reported via a generic "Failed" event)
-					// produced no finding at all. FailedCreate/FailedBinding
-					// are excluded here even though they fall into this
-					// default case, since the generic event.warning bucket
-					// below already covers them regardless of category --
-					// this avoids ever double-firing on the same event.
+					// EventCategory "dns" ("no such host") can appear under any
+					// reason. FailedCreate/FailedBinding are excluded because
+					// event.warning already reports them.
 					if ev.Observation.EventCategory == "dns" && ev.Observation.EventReason != "FailedCreate" && ev.Observation.EventReason != "FailedBinding" {
 						add("pod.dns-resolution-failure", "warning", fmt.Sprintf("Kubelet reported a %s event for this Pod indicating a DNS lookup failure (no such host). Cause is unresolved.", ev.Observation.EventReason), "Verify this Pod's dnsPolicy/dnsConfig, CoreDNS's own health and reachability from this Pod's node, and that the hostname being resolved is correct.", e, ev.ID)
 					}
 				}
 			}
-			// A Pod in phase Failed (e.g. Evicted) is never cleaned up by
-			// Kubernetes itself -- one lingering a long time past its own
-			// creation is a real, separate signal from any analyzer above
-			// that already explains WHY it failed.
+			// Failed Pods (e.g. Evicted) are not garbage-collected promptly;
+			// one left long after creation is reported separately from
+			// whatever explains the failure.
 			if o.Phase == "Failed" && o.CreatedAt != "" {
 				if t, err := time.Parse(time.RFC3339, o.CreatedAt); err == nil && time.Since(t) > lingeringFailureThreshold {
 					add("pod.failed-lingering", "warning", fmt.Sprintf("Pod has been in phase Failed since it was created at %s (over %s ago) and was never cleaned up.", o.CreatedAt, lingeringFailureThreshold), "Inspect the reason it failed (e.g. Evicted), then remove it once the underlying cause is addressed.", e)
@@ -324,75 +286,47 @@ func Analyze(b domain.Bundle) domain.Report {
 					msg += " Controller has not observed the current generation."
 				}
 				add("workload.unavailable", "warning", msg, "Inspect owned Pods and rollout conditions; do not infer a root cause from replica counts alone.", e)
-				// CoreDNS (or its GKE predecessor kube-dns) is the single
-				// cluster-wide DNS resolver almost every other workload
-				// depends on -- unlike an arbitrary Deployment's own
-				// unavailability, this one has a blast radius spanning the
-				// whole cluster, so it deserves a named, specifically-
-				// addressed finding alongside the generic one above rather
-				// than making a reader infer that from the Deployment's
-				// name alone.
+				// CoreDNS (or kube-dns) serves cluster-wide DNS, so its
+				// unavailability gets a dedicated finding.
 				if o.Ref.Kind == "Deployment" && (o.Ref.Name == "coredns" || o.Ref.Name == "kube-dns") {
 					add("coredns.unavailable", "warning", fmt.Sprintf("CoreDNS has only %d/%d available replicas; cluster-wide DNS resolution may be degraded or unavailable for every other workload. Cause is unresolved.", o.Available, o.Desired), "Treat this as cluster-wide impact, not a single workload issue: inspect CoreDNS's own Pods/logs for crash-looping or config errors (e.g. a malformed Corefile) before investigating any Pod reporting DNS failures as a separate, unrelated problem.", e)
 				}
 			}
-			// A different, earlier-stage signal than workload.unavailable
-			// above: the controller could not even CREATE the requested
-			// Pods at all (not "created but not ready yet"). DaemonSet is
-			// excluded -- its "desired" (status.desiredNumberScheduled) is
-			// node-topology-driven, not a simple requested count the way
-			// spec.replicas is for Deployment/StatefulSet.
+			// The controller could not create the requested Pods at all.
+			// DaemonSets are excluded: their desired count follows Node
+			// topology, not spec.replicas.
 			if o.Ref.Kind != "DaemonSet" && o.Desired > o.CreatedReplicas {
 				add("workload.replicas-not-created", "warning", fmt.Sprintf("%s requests %d replicas but only %d were created. A common cause is the namespace's ResourceQuota denying Pod creation; cause is otherwise unresolved.", o.Ref.Kind, o.Desired, o.CreatedReplicas), "Check for a FailedCreate event mentioning quota, and the namespace's ResourceQuota usage.", e)
 			}
-			// A DaemonSet reporting Pods scheduled onto a Node that no
-			// longer matches its own current nodeSelector/affinity -- a
-			// server-computed count, not inferred from replica math.
+			// status.numberMisscheduled is computed by the controller.
 			if o.Ref.Kind == "DaemonSet" && o.Misscheduled > 0 {
 				add("daemonset.misscheduled", "warning", fmt.Sprintf("DaemonSet reports %d Pod(s) running on a Node that no longer matches its current nodeSelector/affinity (status.numberMisscheduled). These Pods will be removed by the controller; cause of the mismatch (e.g. a recent spec or Node label change) is unresolved.", o.Misscheduled), "Compare this DaemonSet's spec.template.spec.nodeSelector/affinity against the Node labels of the misscheduled Pod(s).", e)
 			}
-			// A StatefulSet whose currentRevision/updateRevision differ
-			// while fewer than the desired count are on the new revision:
-			// at least one Pod is still running the previous
-			// ControllerRevision. This is a different, more specific
-			// signal than workload.unavailable above (which only compares
-			// ready vs desired, blind to which revision a ready Pod is
-			// actually running).
+			// Differing current/update revisions with fewer than desired
+			// replicas updated means some Pods still run the previous
+			// ControllerRevision, even if they are ready.
 			if o.Ref.Kind == "StatefulSet" && o.CurrentRevision != "" && o.UpdateRevision != "" && o.CurrentRevision != o.UpdateRevision && o.UpdatedReplicas < o.Desired {
 				add("statefulset.outdated-revision", "warning", fmt.Sprintf("StatefulSet has only %d/%d replicas on its current update revision; at least one Pod is still running the previous revision. This may be a rollout in progress or a stuck rollout (e.g. OrderedReady waiting on an unready predecessor).", o.UpdatedReplicas, o.Desired), "Inspect the Pod(s) still on the previous controller-revision-hash and whether the rollout is actively progressing.", e)
 			}
 		case "PodDisruptionBudget":
-			// disruptionsAllowed==0 only means something once the
-			// controller has actually observed current spec (otherwise a
-			// brand-new PDB reads as 0 before its first reconcile) AND it
-			// currently matches at least one Pod (expectedPods>0) --
-			// otherwise 0 just means "no Pods match this selector yet",
-			// not "voluntary disruption is blocked."
+			// disruptionsAllowed is 0 before the first reconcile and when no
+			// Pod matches, so it only signals blocked disruptions once the
+			// generation is observed and expectedPods > 0.
 			if o.ObservedGeneration >= o.Generation && o.PDBExpectedPods > 0 && o.PDBDisruptionsAllowed == 0 {
 				add("poddisruptionbudget.blocking-disruptions", "warning", fmt.Sprintf("PodDisruptionBudget allows 0 disruptions right now (%d/%d Pods healthy, %d expected). Any voluntary disruption (node drain, eviction) of a matching Pod will be rejected until this recovers.", o.PDBCurrentHealthy, o.PDBDesiredHealthy, o.PDBExpectedPods), "Inspect why fewer Pods are healthy than desired before attempting a drain/rollout that touches a matching Pod; do not bypass the PDB without authorization.", e)
 			}
 		case "PersistentVolumeClaim":
-			if o.Phase == "Pending" {
+			if o.Phase == "Pending" && !awaitingFirstConsumer(b, o) {
 				add("storage.pvc-pending", "warning", "PVC is Pending; binding/provisioning cause is unresolved.", "Inspect storage class, provisioner events and consumer scheduling.", e)
 			}
-			// ProvisioningFailed is the external-provisioner sidecar's own
-			// event, reported against the PVC it is trying to satisfy --
-			// a more specific, actionable signal than the generic
-			// storage.pvc-pending above (dynamic provisioning was actually
-			// attempted and rejected, not merely unbound).
+			// ProvisioningFailed comes from the CSI external-provisioner:
+			// dynamic provisioning was attempted and rejected.
 			for _, ev := range events[o.Ref.Key()] {
 				if ev.Observation.EventReason == "ProvisioningFailed" {
 					add("storage.provisioning-failed", "warning", "Dynamic provisioning for this PersistentVolumeClaim was attempted and failed (ProvisioningFailed). Cause is unresolved.", "Inspect the CSI external-provisioner Pod's own logs and this PVC's StorageClass parameters, reclaimPolicy and any provisioner-side quota.", e, ev.ID)
 				}
 			}
-			// A different, earlier/more-specific signal than
-			// storage.pvc-pending's own "cause is unresolved": the
-			// referenced StorageClass itself was never observed at all,
-			// a common real typo/renamed-class cause -- only asserted
-			// once StorageClass coverage is actually complete, same
-			// "absence means something only once the list itself is
-			// trustworthy" rule Ingress's own missing-backend-service
-			// check already follows.
+			// Absence is only meaningful when the StorageClass list is complete.
 			if o.StorageClassName != "" && collector.Complete(b, "storageclasses") {
 				exists := false
 				for _, sv := range b.Evidence {
@@ -413,12 +347,8 @@ func Analyze(b domain.Bundle) domain.Report {
 			for _, c := range o.Conditions {
 				if c.Type == "Failed" && c.Status == "True" {
 					add("job.failed", "warning", fmt.Sprintf("Job reached a Failed condition (%s); backoffLimit or activeDeadlineSeconds was exceeded. Cause is unresolved.", c.Reason), "Inspect Pod template, container logs and backoffLimit/activeDeadlineSeconds configuration.", e)
-					// failedJobsHistoryLimit does not expire old failure
-					// history on its own -- a Job that failed a long time
-					// ago and was never cleaned up can linger silently
-					// indefinitely. A distinct, additional finding once the
-					// failure itself is stale, not a replacement for
-					// job.failed above.
+					// A failed Job is not removed by time alone, so a stale
+					// failure gets an additional finding.
 					if t, err := time.Parse(time.RFC3339, c.LastTransitionTime); err == nil && time.Since(t) > lingeringFailureThreshold {
 						add("job.failed-lingering", "warning", fmt.Sprintf("Job has been in a Failed condition since %s (over %s ago) and was never cleaned up.", c.LastTransitionTime, lingeringFailureThreshold), "Investigate the cause, then remove the Job once resolved; failedJobsHistoryLimit does not expire old failures on its own.", e)
 					}
@@ -430,34 +360,20 @@ func Analyze(b domain.Bundle) domain.Report {
 				if c.Type == "ScalingActive" && c.Status == "False" {
 					add("hpa.scaling-inactive", "warning", fmt.Sprintf("HorizontalPodAutoscaler is not actively scaling (%s); it is not currently adjusting replicas.%s Cause is unresolved.", c.Reason, state), "Verify the target's resource requests and that a metrics source (e.g. metrics-server) is installed and reachable.", e)
 				}
-				// A different, EARLIER-stage signal than ScalingActive
-				// above: the controller cannot even attempt to compute
-				// a desired replica count at all (a missing/invalid
-				// scale subresource on the target, most commonly) --
-				// distinct from ScalingActive=False, which means the
-				// controller CAN compute one but metrics are
-				// unavailable/stale.
+				// AbleToScale=False: the controller cannot act on the target at
+				// all (commonly a missing scale subresource), unlike
+				// ScalingActive=False, which usually means missing metrics.
 				if c.Type == "AbleToScale" && c.Status == "False" {
 					add("hpa.unable-to-scale", "warning", fmt.Sprintf("HorizontalPodAutoscaler cannot scale its target at all (%s); this is earlier-stage than a metrics problem.%s Cause is unresolved.", c.Reason, state), "Verify the scaleTargetRef exists, has a scale subresource, and this HPA's own ServiceAccount can read/patch it.", e)
 				}
-				// ScalingLimited=True is not a failure: the HPA IS
-				// actively scaling, but its own computed desired
-				// replica count was clamped by minReplicas/maxReplicas
-				// -- real, actionable (the configured bounds may be too
-				// narrow for actual demand), but never conflated with
-				// hpa.scaling-inactive/unable-to-scale above, which both
-				// mean scaling is not happening at all.
+				// ScalingLimited=True: the HPA is scaling, but its desired
+				// replica count was clamped by minReplicas/maxReplicas.
 				if c.Type == "ScalingLimited" && c.Status == "True" {
 					add("hpa.scaling-limited", "warning", fmt.Sprintf("HorizontalPodAutoscaler's desired replica count is being clamped by its own minReplicas/maxReplicas bounds (%s).%s It would scale further if allowed to.", c.Reason, state), "Review whether this HPA's own minReplicas/maxReplicas still match real demand.", e)
 				}
 			}
-			// A sharper, metric-level version of hpa.scaling-limited above:
-			// that finding fires on the Conditions alone and says only
-			// "clamped by bounds". Here the HPA's OWN reported current vs.
-			// target utilization proves the clamp is actually biting --
-			// replicas are pinned at maxReplicas AND the metric this HPA
-			// scales on is still above its target, i.e. real unmet demand,
-			// not just a ceiling that happens to match current load.
+			// At maxReplicas with a metric still above target is unmet
+			// demand, not just a ceiling that happens to match current load.
 			if o.HPABoundsObserved && o.HPAObservedReplicas && o.HPACurrentReplicas == o.HPAMaxReplicas {
 				for _, hrm := range o.HPAResourceMetrics {
 					if hrm.CurrentAverageUtilization == nil || hrm.TargetAverageUtilization == nil {
@@ -490,83 +406,40 @@ func Analyze(b domain.Bundle) domain.Report {
 				}
 			}
 		case "Kustomization":
-			// Flux's own Ready condition on a Kustomization directly
-			// confirms (or refutes) real, current reconciliation --
-			// unlike GitOpsManagedFromHashedLabels, which only ever
-			// detects a well-known ownership label KEY's presence and
-			// is silent on whether the owning controller is actually
-			// still reconciling. Flux's own Reason vocabulary for a
-			// failed reconciliation (BuildFailed, ReconciliationFailed,
-			// HealthCheckFailed, ArtifactFailed, DependencyNotReady,
-			// ...) is large and version-dependent, so it is surfaced
-			// verbatim rather than enumerated here -- same reasoning as
-			// hpa.scaling-inactive/hpa.unable-to-scale above, which
-			// embed c.Reason directly instead of branching on it.
+			// Flux's Ready condition shows whether reconciliation succeeds,
+			// which ownership labels alone cannot. Its Reason vocabulary is
+			// large and version-dependent, so it is reported verbatim.
 			for _, c := range o.Conditions {
 				if c.Type == "Ready" && c.Status == "False" {
 					add("gitops.kustomization-not-ready", "warning", fmt.Sprintf("Flux Kustomization is not Ready (%s); its managed resources may be out of sync with source control.", c.Reason), "Inspect this Kustomization's own events and its sourceRef's last fetch status.", e)
 				}
 			}
 		case "HelmRelease":
-			// Same reasoning as the Kustomization case above, for Flux's
-			// other primary GitOps controller Kind.
 			for _, c := range o.Conditions {
 				if c.Type == "Ready" && c.Status == "False" {
 					add("gitops.helmrelease-not-ready", "warning", fmt.Sprintf("Flux HelmRelease is not Ready (%s); its release may be out of sync with source control.", c.Reason), "Inspect this HelmRelease's own events and its chart source's last fetch status.", e)
 				}
 			}
 		case "CronJob":
-			// lastScheduleTime/lastSuccessfulTime are both real, documented
-			// CronJobStatus fields: the former is set the moment the
-			// controller creates a Job from the schedule, the latter only
-			// once one of those Jobs actually completes successfully --
-			// necessarily LATER than its own lastScheduleTime, never equal
-			// to it (creation always precedes completion). So on an
-			// ordinary success, lastSuccessfulTime ends up AFTER
-			// lastScheduleTime, not equal to it -- confirmed live against
-			// kind-k8g-lab, where an exact-equality check this analyzer
-			// initially used produced a false positive on every successful
-			// run. The correct signal is instead: has lastSuccessfulTime
-			// caught up to (or passed) the CURRENT lastScheduleTime yet? If
-			// not -- either still empty, or still referring to an older,
-			// now-superseded run -- the most recent scheduled run has not
-			// (yet) recorded success, which may simply mean it's still in
-			// progress, so this is explicitly NOT "the run failed," only
-			// "unresolved." No cron expression parsing is done here; this
-			// never claims a run was missed on schedule, only that the
-			// last one the controller did create has not succeeded yet.
+			// lastScheduleTime is set when a Job is created and
+			// lastSuccessfulTime when one completes, so a successful latest run
+			// leaves lastSuccessfulTime after lastScheduleTime. If it is not,
+			// the latest run has not succeeded (it may still be running). The
+			// schedule itself is not parsed, so missed runs are not detected.
 			if !o.Suspend && o.Schedule != "" && o.LastScheduleTime != "" {
 				scheduled, schedErr := time.Parse(time.RFC3339, o.LastScheduleTime)
 				succeeded, succErr := time.Parse(time.RFC3339, o.LastSuccessfulTime)
-				// A minimum elapsed-time gate (not just "hasn't succeeded
-				// yet") avoids flagging a run that is simply still
-				// legitimately in progress -- most scheduled Jobs complete
-				// within minutes, so requiring at least this long since
-				// the schedule fired before considering it unresolved
-				// suppresses the still-running case almost entirely,
-				// rather than only hedging around it in the wording.
+				// The grace period keeps runs still in progress from being flagged.
 				if schedErr == nil && (succErr != nil || !succeeded.After(scheduled)) && time.Since(scheduled) > cronJobStaleGracePeriod {
 					add("cronjob.last-run-not-successful", "warning", fmt.Sprintf("CronJob's most recent scheduled run (lastScheduleTime=%s, over %s ago) has not recorded a success (lastSuccessfulTime=%q). Cause is unresolved.", o.LastScheduleTime, cronJobStaleGracePeriod, o.LastSuccessfulTime), "Inspect the most recent Job owned by this CronJob and its Pod logs.", e)
 				}
 			}
 		case "Node":
-			// MemoryPressure/DiskPressure/PIDPressure are real, documented
-			// NodeCondition types the kubelet itself maintains -- unlike
-			// most Conditions elsewhere in this project, True here means a
-			// PROBLEM (inverted from the usual Ready-style "True is good"
-			// convention), so each needs its own check rather than reusing
-			// a generic "Status==True is bad" rule. Already collected for
-			// free by Normalize's generic Conditions extraction; no
-			// Node-specific normalize.go case was needed for Conditions.
+			// For the kubelet's pressure conditions, True means a problem.
 			//
-			// deliberatelyDrained covers a Node that is intentionally
-			// cordoned (spec.unschedulable) or carrying a well-known
-			// shutdown/maintenance taint -- an expected state during
-			// rolling maintenance or scale-down, not an incident. Only
-			// node.not-ready is gated on this: MemoryPressure/DiskPressure/
-			// PIDPressure remain real problems worth surfacing even on an
-			// intentionally-drained node (existing Pods still running
-			// there are still affected).
+			// A cordoned Node or one with a shutdown/out-of-service taint is
+			// expected to go NotReady, so only node.not-ready is suppressed for
+			// it; pressure still affects the Pods running there.
 			deliberatelyDrained := o.NodeUnschedulable
 			for _, taint := range o.NodeTaints {
 				if taint == "node.kubernetes.io/unschedulable" || taint == "node.cloudprovider.kubernetes.io/shutdown" || taint == "node.kubernetes.io/out-of-service" {
@@ -586,13 +459,7 @@ func Analyze(b domain.Bundle) domain.Report {
 				}
 			}
 		case "ResourceQuota":
-			// status.hard/status.used are both real, API-server-maintained
-			// quota accounting -- no metrics server or cAdvisor needed,
-			// unlike CPU throttling (not attempted: actual throttling
-			// events aren't visible from API objects alone).
-			// Quantities are compared via resource.Quantity's own exact
-			// arithmetic (AsApproximateFloat64 avoided -- a Quantity's
-			// textual forms like "100m" vs "0.1" must compare correctly).
+			// status.hard/status.used are maintained by the API server.
 			keys := make([]string, 0, len(o.QuotaHard))
 			for k := range o.QuotaHard {
 				keys = append(keys, k)
@@ -608,9 +475,7 @@ func Analyze(b domain.Bundle) domain.Report {
 				if err != nil {
 					continue
 				}
-				// Scaled-integer comparison (milli-units) rather than
-				// floating point, so "100m" vs "0.1"-style textual
-				// differences never cause a spurious mismatch.
+				// Compare in milli-units, not floats, so "100m" and "0.1" are equal.
 				usedMilli, hardMilli := used.MilliValue(), hard.MilliValue()
 				switch {
 				case usedMilli >= hardMilli:
@@ -620,12 +485,8 @@ func Analyze(b domain.Bundle) domain.Report {
 				}
 			}
 		case "Certificate":
-			// status.notAfter is maintained by cert-manager itself --
-			// no Secret access needed, unlike parsing tls.crt directly.
-			// Readiness (cert-manager's "Ready" condition) is intentionally
-			// not alerted on here: a Certificate can be transiently
-			// not-Ready during an ordinary renewal without being a
-			// problem, whereas an actual expiry date is unambiguous.
+			// status.notAfter comes from cert-manager, so no Secret is read.
+			// The Ready condition is not used: it flaps during normal renewal.
 			if o.CertNotAfter != "" {
 				notAfter, err := time.Parse(time.RFC3339, o.CertNotAfter)
 				if err == nil {
@@ -638,39 +499,41 @@ func Analyze(b domain.Bundle) domain.Report {
 				}
 			}
 		case "DataplaneInsight":
-			// status.mTLS.certificateExpirationTime is maintained by
-			// Kuma's own control plane -- same cert-expiry reasoning and
-			// thresholds as cert-manager's "Certificate" case above.
+			// status.mTLS.certificateExpirationTime is set by the Kuma
+			// control plane.
 			if o.KumaMTLSCertExpiration != "" {
 				notAfter, err := time.Parse(time.RFC3339, o.KumaMTLSCertExpiration)
 				if err == nil {
+					threshold, window := kumaCertWarnThreshold(notAfter, o.KumaMTLSCertRegeneratedAt)
 					switch until := time.Until(notAfter); {
 					case until <= 0:
 						add("kuma.mtls-cert-expired", "critical", fmt.Sprintf("Kuma dataplane mTLS certificate expired at %s. mTLS connections depending on it may now fail verification.", o.KumaMTLSCertExpiration), "Inspect the Kuma control plane's CA backend and this dataplane's certificate rotation.", e)
-					case until <= 30*24*time.Hour:
-						add("kuma.mtls-cert-expiring-soon", "warning", fmt.Sprintf("Kuma dataplane mTLS certificate expires at %s (within 30 days).", o.KumaMTLSCertExpiration), "Verify the Kuma control plane's automatic certificate rotation is functioning before expiry.", e)
+					case until <= threshold:
+						add("kuma.mtls-cert-expiring-soon", "warning", fmt.Sprintf("Kuma dataplane mTLS certificate expires at %s (%s) and has not been rotated.", o.KumaMTLSCertExpiration, window), "Verify the Kuma control plane's automatic certificate rotation is functioning before expiry.", e)
 					}
 				}
 			}
-			// A non-empty disconnectTime on the most recent subscription
-			// means this sidecar has dropped its xDS connection to the
-			// control plane -- it keeps serving its last-received Envoy
-			// config rather than failing closed, a silent traffic-black-
-			// hole / stale-config risk distinct from the Pod/container
-			// itself being unhealthy.
+			// A disconnectTime on the latest subscription means the sidecar lost
+			// its xDS connection and keeps serving its last, possibly stale,
+			// Envoy config.
 			if o.KumaDataplaneDisconnectedAt != "" {
 				add("kuma.dataplane-disconnected", "warning", fmt.Sprintf("Kuma dataplane disconnected from the control plane at %s. It continues serving its last-received Envoy configuration, which may now be stale.", o.KumaDataplaneDisconnectedAt), "Check the Kuma control plane's reachability from this node and this dataplane proxy's (kuma-dp/envoy) logs for the disconnect reason.", e)
 			}
-		case "PolicyReport":
-			// Each result is about a DIFFERENT resource than this
-			// Observation's own Ref (the PolicyReport object itself) --
-			// Resource/EvidenceRefs/correlation queries below are all
-			// scoped to that target, never to the PolicyReport. Only the
-			// policy's own structured name/rule/result/category/severity
-			// feed the Explanation; a PolicyReport result's free-form
-			// "message" was never collected in the first place (see
-			// Normalize's "PolicyReport" case).
+		case "PolicyReport", "ClusterPolicyReport":
+			// Each result is about another resource, so findings are attached
+			// to that resource rather than to the PolicyReport. The free-form
+			// result message is not collected.
 			for _, pr := range o.PolicyResults {
+				// A ClusterPolicyReport can name namespaced resources too;
+				// a namespace-scoped report only reports on its own scope. A
+				// result about a Namespace object belongs to that namespace.
+				scope := pr.Resource.Namespace
+				if pr.Resource.Kind == "Namespace" {
+					scope = pr.Resource.Name
+				}
+				if scope != "" && b.Namespace != "*" && scope != b.Namespace {
+					continue
+				}
 				explanation := fmt.Sprintf("Kyverno policy %q", pr.Policy)
 				if pr.Rule != "" {
 					explanation += fmt.Sprintf(" (rule %q)", pr.Rule)
@@ -796,15 +659,10 @@ func Analyze(b domain.Bundle) domain.Report {
 				add("service.no-endpoints", "warning", msg, "Verify selectors and readiness; missing endpoints alone do not prove a network failure.", e, refs...)
 			}
 		case "ConfigMap":
-			// Only ever populated for the one specifically-named
-			// "coredns" ConfigMap (see Normalize's own "ConfigMap" case
-			// and domain.Observation.CoreDNSForwardTargets's doc
-			// comment). A narrow, deterministic self-forwarding check,
-			// not a simulation of CoreDNS's own runtime loop plugin
-			// (which does live, dynamic probing this static analysis
-			// cannot reach): flags a forward target that is loopback, or
-			// that resolves back to the kube-dns/coredns Service's own
-			// ClusterIP or cluster-DNS name in this same namespace.
+			// Static self-forwarding check on the "coredns" ConfigMap: flags a
+			// forward target that is loopback or the kube-dns/coredns Service's
+			// own ClusterIP or DNS name. It does not replace CoreDNS's runtime
+			// loop plugin.
 			if o.Ref.Name != "coredns" {
 				continue
 			}
@@ -836,14 +694,8 @@ func Analyze(b domain.Bundle) domain.Report {
 				add("coredns.corefile-forward-loop", "critical", fmt.Sprintf("CoreDNS's own Corefile forwards queries back to itself: %s. This causes a cluster-wide DNS resolution loop.", strings.Join(reasons, "; ")), "Point the forward directive's upstream(s) at the node's real upstream resolver (commonly /etc/resolv.conf) or an external DNS server, never back at this cluster's own kube-dns/coredns Service or loopback.", e, refs...)
 			}
 		case "NetworkPolicy":
-			// A non-empty spec.podSelector (a specific label subset, as
-			// distinct from "{}" which deliberately selects every Pod in
-			// the namespace and is never flagged here) that currently
-			// matches zero observed Pods: this security control has no
-			// effect right now, a purely structural fact independent of
-			// any one Pod's traffic actually being blocked or allowed
-			// (NetworkPolicies are additive; this project never claims to
-			// evaluate the combined effect of multiple policies).
+			// A non-empty podSelector that matches no Pod makes the policy a
+			// no-op. An empty selector ("{}") selects every Pod and is skipped.
 			if len(o.Selector) > 0 && collector.Complete(b, "pods") {
 				matches := 0
 				refs := []string{}
@@ -856,14 +708,9 @@ func Analyze(b domain.Bundle) domain.Report {
 				if matches == 0 {
 					add("networkpolicy.selects-no-pods", "info", "NetworkPolicy's spec.podSelector currently matches zero observed Pods in this namespace; it has no effect right now. This does not establish whether any other NetworkPolicy already permits or denies the intended traffic.", "Verify this NetworkPolicy's podSelector still matches the labels of the Pod(s) it was meant to protect.", e, refs...)
 				} else if hasPolicyType(o.NetPolPolicyTypes, "Egress") {
-					// Only asserted once this policy actually selects real
-					// Pods (matches>0 above) and is genuinely restricting
-					// egress (Egress declared in policyTypes) -- see
-					// domain.Observation.NetPolEgressMayAllowDNS for why
-					// this check is conservative: it only fires when DNS
-					// is unambiguously unreachable, never on a rule this
-					// project cannot fully evaluate (e.g. one restricted
-					// to a specific destination it did not enumerate).
+					// Fires only when DNS is certainly blocked: no egress rules,
+					// or every rule lists ports and none is 53 (see
+					// domain.Observation.NetPolEgressMayAllowDNS).
 					if o.NetPolEgressRuleCount == 0 {
 						add("networkpolicy.blocks-dns-egress", "warning", fmt.Sprintf("NetworkPolicy declares Egress with no egress rules at all, denying ALL outbound traffic (including DNS) from the %d Pod(s) it selects.", matches), "Add an egress rule allowing UDP/TCP port 53 to kube-dns/CoreDNS if these Pods need to resolve any name, plus whatever other egress they actually need.", e, refs...)
 					} else if !o.NetPolEgressMayAllowDNS {
@@ -872,13 +719,9 @@ func Analyze(b domain.Bundle) domain.Report {
 				}
 			}
 		case "RoleBinding":
-			// A purely structural fact, independent of any subject's actual
-			// effective permissions: this RoleBinding's own roleRef no
-			// longer resolves to a real Role/ClusterRole, so it currently
-			// grants nothing to any of its subjects. ClusterRole existence
-			// is only checked when ClusterRole collection is itself
-			// complete (rbacInsight.enabled) -- never treated as "unknown
-			// therefore dangling".
+			// A roleRef that does not resolve grants nothing. Absence is only
+			// asserted when the Role/ClusterRole list is complete (ClusterRoles
+			// need rbacInsight.enabled).
 			if o.RoleRefKind == "Role" && collector.Complete(b, "roles") {
 				found := false
 				for _, p := range b.Evidence {
@@ -903,9 +746,7 @@ func Analyze(b domain.Bundle) domain.Report {
 				}
 			}
 		case "ClusterRoleBinding":
-			// ClusterRoleBinding's own roleRef.kind is always ClusterRole
-			// (the Kubernetes API rejects any other value at admission),
-			// same structural reasoning as RoleBinding above.
+			// A ClusterRoleBinding's roleRef.kind is always ClusterRole.
 			if collector.Complete(b, "clusterroles") {
 				found := false
 				for _, p := range b.Evidence {
@@ -920,31 +761,25 @@ func Analyze(b domain.Bundle) domain.Report {
 			}
 		case "Event":
 			switch o.EventReason {
-			// FailedMount, FailedAttachVolume, Unhealthy, FailedScheduling
-			// and ProvisioningFailed get their own specific, resource-
-			// correlated findings above (volume.failed-mount/
-			// volume.failed-attach/pod.probe-failing/pod.unschedulable on
-			// the Pod, storage.provisioning-failed on the PVC); this
-			// generic bucket is for reasons that do not yet have one.
+			// Reasons with a dedicated finding on the Pod or PVC are not
+			// repeated here.
 			case "FailedCreate", "FailedBinding":
 				add("event.warning", "warning", "Observed "+o.EventReason+" event; category: "+o.EventCategory+". Historical evidence may no longer describe current health.", "Correlate event time and target UID with current workload status.", e)
 			}
+			if what, ok := nodeInterruptionReasons[o.EventReason]; ok && o.Regarding != nil && (o.Regarding.Kind == "Node" || o.Regarding.Kind == "NodeClaim") {
+				explanation := fmt.Sprintf("%s %s: %s (event %s at %s). Pods on it are evicted and rescheduled.", o.Regarding.Kind, o.Regarding.Name, what, o.EventReason, o.EventTime)
+				r.Findings = append(r.Findings, domain.Finding{
+					ID: domain.Hash([]string{"node.interruption", o.Regarding.Key(), explanation}), Analyzer: "node.interruption", AnalyzerVersion: "1", Severity: "warning",
+					Resource: *o.Regarding, EvidenceRefs: []string{e.ID}, Confidence: "high", Explanation: explanation,
+					NextSteps:    []string{"Correlate the event time with Pod restarts and failed requests; for Spot capacity, spread replicas across capacity types and zones and keep PodDisruptionBudgets realistic."},
+					Completeness: r.Status, CorrelationQueries: correlationQueriesFor(*o.Regarding),
+				})
+			}
 		}
-		// Gatekeeper's own Constraint Kind names are dynamic (one per
-		// installed ConstraintTemplate), so this cannot be a case in the
-		// switch above (which matches a single, statically-known
-		// r.Kind) -- o.GatekeeperViolations is instead populated for
-		// ANY Kind under the constraints.gatekeeper.sh group (see
-		// Normalize's own group-matched case), and checked directly
-		// here. Same "each entry is about a DIFFERENT resource than
-		// this Observation's own Ref" pattern as PolicyReport above:
-		// Resource/EvidenceRefs/correlation queries are all scoped to
-		// the violation's own target, never to the Constraint object.
-		// enforcementAction is surfaced in the Explanation so a reader
-		// can tell a "dryrun"/"warn" constraint (not yet blocking
-		// anything) apart from "deny"; a violation's own free-form
-		// "message" was never collected in the first place (see
-		// GatekeeperViolation's own doc comment).
+		// Gatekeeper constraint Kinds are dynamic (one per
+		// ConstraintTemplate), so violations are checked outside the switch.
+		// Findings are attached to the violating resource, and non-deny
+		// enforcement actions are named because they do not block admission.
 		for _, gv := range o.GatekeeperViolations {
 			explanation := fmt.Sprintf("Gatekeeper constraint %q (%s) reports a violation against this resource.", gv.ConstraintName, gv.ConstraintKind)
 			severity := "warning"
@@ -964,14 +799,35 @@ func Analyze(b domain.Bundle) domain.Report {
 		}
 	}
 	correlateReplicasNotCreatedWithQuota(r.Findings)
-	// Severity first, then ID as the stable tie-break within the same
-	// severity (unchanged from before this ranking existed) -- an
-	// advisory "info" finding (e.g. pod.missing-resource-requests) must
-	// never win Findings[0] over an actual "warning"/"critical" symptom
-	// on the same resource just because its hash happens to sort lower;
-	// callers (internal/planner, internal/localapi's scope()) treat
-	// Findings[0] as THE primary finding to investigate for a
-	// single-resource target.
+	// Policies that the network plugin does not enforce have no effect: one
+	// finding per namespace, on the first policy by name.
+	if enf := b.NetworkPolicyEnforcement; enf != nil && enf.Status == "not-enforced" {
+		byNamespace := map[string][]domain.Evidence{}
+		for _, e := range b.Evidence {
+			switch e.Observation.Ref.Kind {
+			case "NetworkPolicy", "CiliumNetworkPolicy", "CiliumClusterwideNetworkPolicy":
+				byNamespace[e.Observation.Ref.Namespace] = append(byNamespace[e.Observation.Ref.Namespace], e)
+			}
+		}
+		for ns, policies := range byNamespace {
+			sort.Slice(policies, func(i, j int) bool { return policies[i].Observation.Ref.Name < policies[j].Observation.Ref.Name })
+			var extra []string
+			for _, p := range policies[1:] {
+				extra = append(extra, p.ID)
+			}
+			scope := "namespace " + ns
+			if ns == "" {
+				scope = "the cluster"
+			}
+			add("networkpolicy.not-enforced", "warning",
+				fmt.Sprintf("%s in %s %s no effect: the network plugin does not enforce NetworkPolicy (%s). All Pod traffic is currently allowed regardless of policy.", policyCount(len(policies)), scope, map[bool]string{true: "has", false: "have"}[len(policies) == 1], enf.Source),
+				"Enable NetworkPolicy enforcement in the network plugin (on EKS, set enableNetworkPolicy to true in the VPC CNI add-on configuration), or install a policy engine such as Calico or Cilium.",
+				policies[0], extra...)
+		}
+	}
+	// Sort by severity, then ID. Callers such as internal/planner treat
+	// Findings[0] as the primary finding, so an info finding must not
+	// outrank a warning on the same resource.
 	severityRank := map[string]int{"critical": 0, "warning": 1, "info": 2}
 	sort.Slice(r.Findings, func(i, j int) bool {
 		si, sj := severityRank[r.Findings[i].Severity], severityRank[r.Findings[j].Severity]
@@ -983,16 +839,6 @@ func Analyze(b domain.Bundle) domain.Report {
 	return r
 }
 
-// correlationQueriesFor builds ready-to-run PromQL/LogQL queries scoped to
-// one resource -- bridging a Finding to "k8g query prometheus/loki"
-// (internal/observability) with a literal query, not a generic "go check
-// your metrics" suggestion. Only uses conventions near-universal across
-// real Kubernetes observability setups: the "namespace"/"pod" Loki labels
-// essentially every log shipper (Promtail, Grafana Alloy, Fluent Bit)
-// adds via its own Kubernetes service-discovery relabeling, and
-// kube-state-metrics' own well-known metric names. A cluster-scoped
-// resource (empty Namespace, e.g. Node) has no reliable namespace-scoped
-// query to suggest, so it gets none.
 func hasPolicyType(types []string, want string) bool {
 	for _, t := range types {
 		if t == want {
@@ -1002,6 +848,10 @@ func hasPolicyType(types []string, want string) bool {
 	return false
 }
 
+// correlationQueriesFor builds PromQL/LogQL queries scoped to one resource,
+// for use with "k8g query prometheus/loki". It relies only on the common
+// "namespace"/"pod" Loki labels and kube-state-metrics metric names.
+// Cluster-scoped resources get no queries.
 func correlationQueriesFor(ref domain.ResourceRef) []domain.CorrelationQuery {
 	if ref.Namespace == "" {
 		return nil
@@ -1022,14 +872,9 @@ func correlationQueriesFor(ref domain.ResourceRef) []domain.CorrelationQuery {
 	return queries
 }
 
-// correlateReplicasNotCreatedWithQuota makes an existing correlation
-// explicit instead of leaving two disconnected findings for a human to
-// manually connect: a workload.replicas-not-created finding commonly has
-// the same root cause as a quota.exceeded/quota.near-limit finding in the
-// SAME namespace, since a ResourceQuota denial is the most common reason a
-// controller cannot create the Pods it wants to. This only annotates the
-// explanation when both already exist from the checks above -- it never
-// infers a quota problem that wasn't independently found.
+// correlateReplicasNotCreatedWithQuota notes on each
+// workload.replicas-not-created finding when its namespace also has a
+// quota finding, since a ResourceQuota denial is the most common cause.
 func correlateReplicasNotCreatedWithQuota(findings []domain.Finding) {
 	quotaNamespaces := map[string]bool{}
 	for _, f := range findings {
@@ -1040,10 +885,115 @@ func correlateReplicasNotCreatedWithQuota(findings []domain.Finding) {
 	for i, f := range findings {
 		if f.Analyzer == "workload.replicas-not-created" && quotaNamespaces[f.Resource.Namespace] {
 			findings[i].Explanation += " This namespace also has a ResourceQuota finding, a likely related cause."
-			// Finding.ID is a hash of (analyzer, resource, explanation);
-			// recompute it after changing Explanation so the ID never
-			// silently stops matching its own content.
+			// The ID hashes the explanation, so it must be recomputed.
 			findings[i].ID = domain.Hash([]string{findings[i].Analyzer, findings[i].Resource.Key(), findings[i].Explanation})
 		}
 	}
+}
+
+// kumaCertWarnThreshold returns how close to expiry a Kuma dataplane
+// certificate must be to be reported as expiring, and a description of
+// that window. Kuma certificates are short-lived (24h by default) and
+// rotated early, so when the issue time is known the window is the last
+// 10% of the lifetime; otherwise it is 30 days.
+func kumaCertWarnThreshold(notAfter time.Time, regeneratedAt string) (time.Duration, string) {
+	if issued, err := time.Parse(time.RFC3339, regeneratedAt); err == nil {
+		if lifetime := notAfter.Sub(issued); lifetime > 0 {
+			return lifetime / 10, fmt.Sprintf("within the last 10%% of its %s lifetime", lifetime.Round(time.Minute))
+		}
+	}
+	return 30 * 24 * time.Hour, "within 30 days"
+}
+
+// awaitingFirstConsumer reports whether a Pending PVC is simply waiting for
+// its first consumer, as designed: its StorageClass binds
+// WaitForFirstConsumer (the EBS CSI / EKS Auto Mode default) and no
+// collected Pod uses the claim yet. Only asserted when StorageClasses and
+// Pods were both completely collected; if any Pod does use the claim, a
+// Pending PVC is a real problem and still reported.
+func awaitingFirstConsumer(b domain.Bundle, pvc domain.Observation) bool {
+	if pvc.StorageClassName == "" || !collector.Complete(b, "storageclasses") || !collector.Complete(b, "pods") {
+		return false
+	}
+	waits := false
+	for _, e := range b.Evidence {
+		o := e.Observation
+		switch {
+		case o.Ref.Kind == "StorageClass" && o.Ref.Name == pvc.StorageClassName:
+			waits = o.VolumeBindingMode == "WaitForFirstConsumer"
+		case o.Ref.Kind == "Pod" && o.Ref.Namespace == pvc.Ref.Namespace:
+			for _, name := range o.PVCNames {
+				if name == pvc.Ref.Name {
+					return false
+				}
+			}
+		}
+	}
+	return waits
+}
+
+// crashLoopMinRestarts is how many restarts a stopped container needs
+// before it counts as crash-looping when the kubelet does not report the
+// CrashLoopBackOff waiting reason.
+const crashLoopMinRestarts = 3
+
+// inCrashLoop reports whether a container is crash-looping. Besides the
+// "CrashLoopBackOff" waiting reason, newer kubelets (Kubernetes 1.37) keep
+// the container in state.terminated during backoff, so a stopped container
+// with repeated restarts also counts.
+func inCrashLoop(c domain.Container) bool {
+	if c.Waiting == "CrashLoopBackOff" {
+		return true
+	}
+	return c.Waiting == "" && c.Terminated != "" && c.Restarts >= crashLoopMinRestarts
+}
+
+// nodeInterruptionReasons are Event reasons that announce a Node is about to
+// be interrupted or removed by the cloud provider or a node lifecycle
+// controller (Karpenter on AWS, AWS Node Termination Handler).
+var nodeInterruptionReasons = map[string]string{
+	"SpotInterrupted":             "Spot capacity interruption notice",
+	"SpotRebalanceRecommendation": "Spot rebalance recommendation (elevated interruption risk)",
+	"InstanceStopping":            "the instance is stopping",
+	"InstanceTerminating":         "the instance is terminating",
+	"InstanceUnhealthy":           "the instance failed provider health checks",
+	"SpotInterruption":            "Spot capacity interruption notice",
+	"RebalanceRecommendation":     "Spot rebalance recommendation (elevated interruption risk)",
+	"ScheduledEvent":              "a scheduled provider maintenance event",
+	"ASGLifecycle":                "an Auto Scaling group termination lifecycle hook",
+}
+
+// nodeDrainTaints are taints node lifecycle controllers set while removing a
+// Node: Karpenter (v1 and pre-v1), Cluster Autoscaler, AWS Node Termination
+// Handler and GKE graceful node shutdown.
+var nodeDrainTaints = map[string]string{
+	"karpenter.sh/disrupted":                                 "Karpenter disruption",
+	"karpenter.sh/disruption":                                "Karpenter disruption",
+	"ToBeDeletedByClusterAutoscaler":                         "Cluster Autoscaler scale-down",
+	"aws-node-termination-handler/spot-itn":                  "Spot interruption notice",
+	"aws-node-termination-handler/rebalance-recommendation":  "Spot rebalance recommendation",
+	"aws-node-termination-handler/scheduled-maintenance":     "scheduled maintenance",
+	"aws-node-termination-handler/asg-lifecycle-termination": "Auto Scaling group termination",
+	"cloud.google.com/impending-node-termination":            "impending node termination",
+	"node.kubernetes.io/out-of-service":                      "out-of-service",
+	"node.cloudprovider.kubernetes.io/shutdown":              "cloud provider shutdown",
+}
+
+// nodeDisruption describes why a Node is leaving, or returns "" when it is
+// not being drained or removed. A plain cordon is not enough: it stops new
+// scheduling but does not evict running Pods.
+func nodeDisruption(o domain.Observation) string {
+	for _, t := range o.NodeTaints {
+		if why, ok := nodeDrainTaints[t]; ok {
+			return why + ", taint " + t
+		}
+	}
+	return ""
+}
+
+func policyCount(n int) string {
+	if n == 1 {
+		return "1 network policy"
+	}
+	return fmt.Sprintf("%d network policies", n)
 }

@@ -2,6 +2,7 @@ package kubernetes
 
 import (
 	"encoding/json"
+	"math"
 	"strings"
 	"testing"
 
@@ -60,8 +61,8 @@ func TestNormalizeHPACollectsResourceMetricsPairingTargetAndCurrentByResourceNam
 						"target": map[string]any{"type": "Utilization", "averageUtilization": int64(80)},
 					},
 				},
-				// memory target has no current counterpart yet (controller
-				// hasn't reported one) -- must still appear, target-only.
+				// memory has no current value yet; it must still
+				// appear, target only.
 				map[string]any{
 					"type": "Resource",
 					"resource": map[string]any{
@@ -69,7 +70,7 @@ func TestNormalizeHPACollectsResourceMetricsPairingTargetAndCurrentByResourceNam
 						"target": map[string]any{"type": "AverageValue", "averageValue": "512Mi"},
 					},
 				},
-				// Pods-type metric: deliberately out of scope, must be dropped.
+				// Pods-type metrics are out of scope and dropped.
 				map[string]any{
 					"type": "Pods",
 					"pods": map[string]any{"metric": map[string]any{"name": "requests-per-second"}},
@@ -83,7 +84,7 @@ func TestNormalizeHPACollectsResourceMetricsPairingTargetAndCurrentByResourceNam
 					"type":     "Resource",
 					"resource": map[string]any{"name": "cpu", "current": map[string]any{"averageUtilization": int64(95)}},
 				},
-				// disk has no spec.metrics[] counterpart -- current-only.
+				// disk has no spec.metrics[] entry: current only.
 				map[string]any{
 					"type":     "Resource",
 					"resource": map[string]any{"name": "disk", "current": map[string]any{"averageValue": "1Gi"}},
@@ -133,9 +134,7 @@ func TestNormalizeHPAWithoutResourceMetricsLeavesSliceEmpty(t *testing.T) {
 	}
 }
 
-// deployment builds a minimal Deployment whose pod template's own spec
-// is podSpec -- used to prove riskySecurityContext is also applied at
-// "spec.template.spec", not only a bare Pod's "spec".
+// deployment builds a minimal Deployment whose pod template spec is podSpec.
 func deployment(podSpec map[string]any) unstructured.Unstructured {
 	return unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "apps/v1", "kind": "Deployment",
@@ -391,13 +390,9 @@ func TestNormalizeDoesNotFlagOrdinaryPod(t *testing.T) {
 	}
 }
 
-// TestNormalizeFlagsRiskyDeploymentTemplate reproduces a real gap:
-// riskySecurityContext was only ever applied to a bare Pod's own
-// "spec", never to a Deployment/StatefulSet/DaemonSet's OWN pod
-// template ("spec.template.spec") -- so editing a controller's template
-// to add hostNetwork/privileged/a dangerous capability was invisible
-// until a new, actually-risky Pod eventually rolled out, which might
-// never happen at all (0 replicas, a paused or stuck rollout).
+// TestNormalizeFlagsRiskyDeploymentTemplate: a risky workload pod template
+// must be flagged even before any Pod rolls out from it (for example, with 0
+// replicas or a paused rollout).
 func TestNormalizeFlagsRiskyDeploymentTemplate(t *testing.T) {
 	cases := []struct {
 		name string
@@ -565,9 +560,7 @@ func TestNormalizeHTTPRouteCollectsParentAndBackendRefsDefaultingNamespaceAndKin
 }
 
 func TestNormalizeGatewayClassUsesGenericTopLevelConditions(t *testing.T) {
-	// GatewayClass needs no dedicated Normalize case at all: its own
-	// top-level status.conditions is already collected generically for
-	// every Kind, the same path Node/Job/HPA already rely on.
+	// GatewayClass relies on generic top-level status.conditions.
 	gc := unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "gateway.networking.k8s.io/v1", "kind": "GatewayClass",
 		"metadata": map[string]any{"name": "example-gateway-class"},
@@ -630,12 +623,9 @@ func TestNormalizePolicyReportFansOutResultsToTheirOwnTargetResources(t *testing
 	}
 }
 
-// TestNormalizePolicyReportFallsBackToReportScope mirrors the real shape a
-// live Kyverno v1.20 reports-controller actually emits (confirmed against
-// kind-k8g-lab): one PolicyReport per scanned resource, a report-level
-// top-level "scope" naming that resource, and results[] entries that carry
-// no per-result "resources" field at all -- unlike the synthetic,
-// spec-only "multi-resource report" shape the sibling test above covers.
+// TestNormalizePolicyReportFallsBackToReportScope uses the Kyverno v1.20
+// reports-controller shape: one report per resource, a report-level "scope",
+// and results without per-result "resources".
 func TestNormalizePolicyReportFallsBackToReportScope(t *testing.T) {
 	report := unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "wgpolicyk8s.io/v1alpha2", "kind": "PolicyReport",
@@ -663,13 +653,10 @@ func TestNormalizePolicyReportFallsBackToReportScope(t *testing.T) {
 	}
 }
 
-// TestNormalizeGatekeeperConstraintFansOutViolationsToTheirOwnTargets mirrors
-// the real shape a live OPA Gatekeeper v3.17.1 audit controller actually
-// emits (confirmed against kind-k8g-lab: a real K8sRequiredLabels Constraint
-// with enforcementAction "dryrun" matching Pods in namespace "demo", after a
-// real audit run against 5 real unlabeled pods). Constraint Kind names are
-// dynamic (one per installed ConstraintTemplate), so this is matched by
-// Normalize's own constraints.gatekeeper.sh GROUP case, not a Kind switch.
+// TestNormalizeGatekeeperConstraintFansOutViolationsToTheirOwnTargets uses
+// the Gatekeeper v3.17.1 audit shape (K8sRequiredLabels, enforcementAction
+// "dryrun", 5 unlabeled Pods in "demo"). Constraints are matched by group
+// because their Kinds are dynamic.
 func TestNormalizeGatekeeperConstraintFansOutViolationsToTheirOwnTargets(t *testing.T) {
 	constraint := unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "constraints.gatekeeper.sh/v1beta1", "kind": "K8sRequiredLabels",
@@ -714,11 +701,9 @@ func TestNormalizeGatekeeperConstraintFansOutViolationsToTheirOwnTargets(t *test
 	}
 }
 
-// TestNormalizeGatekeeperConstraintViolationWithNonCoreGroupKeepsGroupPrefix
-// confirms a violation against a non-core resource (e.g. "apps/v1"
-// Deployment) correctly combines group+version, unlike the real captured
-// core-API-group ("") Pod violations above which must NOT get a leading
-// slash.
+// TestNormalizeGatekeeperConstraintViolationWithNonCoreGroupKeepsGroupPrefix:
+// a non-core violation gets "group/version" (apps/v1), while core-group
+// violations get the bare version without a leading slash.
 func TestNormalizeGatekeeperConstraintViolationWithNonCoreGroupKeepsGroupPrefix(t *testing.T) {
 	constraint := unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "constraints.gatekeeper.sh/v1beta1", "kind": "K8sRequiredLabels",
@@ -886,24 +871,24 @@ func dataplaneInsight(status map[string]any) unstructured.Unstructured {
 }
 
 // TestNormalizeDataplaneInsightCollectsMTLSCertExpiration covers Kuma's
-// real protojson shape (confirmed against kumahq/kuma's
-// api/mesh/v1alpha1/dataplane_insight.proto): status.mTLS.
-// certificateExpirationTime, directly analogous to cert-manager's own
-// status.notAfter.
+// status.mTLS.certificateExpirationTime (kumahq/kuma
+// api/mesh/v1alpha1/dataplane_insight.proto).
 func TestNormalizeDataplaneInsightCollectsMTLSCertExpiration(t *testing.T) {
 	di := dataplaneInsight(map[string]any{
-		"mTLS": map[string]any{"certificateExpirationTime": "2027-01-01T00:00:00Z"},
+		"mTLS": map[string]any{"certificateExpirationTime": "2027-01-01T00:00:00Z", "lastCertificateRegeneration": "2026-12-31T00:00:00Z"},
 	})
 	o := Normalize(di, "c1")
 	if o.KumaMTLSCertExpiration != "2027-01-01T00:00:00Z" {
 		t.Fatalf("expected KumaMTLSCertExpiration 2027-01-01T00:00:00Z, got %q", o.KumaMTLSCertExpiration)
 	}
+	if o.KumaMTLSCertRegeneratedAt != "2026-12-31T00:00:00Z" {
+		t.Fatalf("expected KumaMTLSCertRegeneratedAt 2026-12-31T00:00:00Z, got %q", o.KumaMTLSCertRegeneratedAt)
+	}
 }
 
-// TestNormalizeDataplaneInsightCollectsLastSubscriptionDisconnectTime
-// covers the append-only status.subscriptions[] list: only the LAST
-// entry's own disconnectTime is read (the sidecar's current or most
-// recent xDS subscription), never an earlier, already-superseded one.
+// TestNormalizeDataplaneInsightCollectsLastSubscriptionDisconnectTime: only
+// the last status.subscriptions[] entry, the current or most recent xDS
+// connection, is read.
 func TestNormalizeDataplaneInsightCollectsLastSubscriptionDisconnectTime(t *testing.T) {
 	di := dataplaneInsight(map[string]any{
 		"subscriptions": []any{
@@ -926,5 +911,194 @@ func TestNormalizeDataplaneInsightStillConnectedLeavesDisconnectedAtEmpty(t *tes
 	o := Normalize(di, "c1")
 	if o.KumaDataplaneDisconnectedAt != "" {
 		t.Fatalf("expected empty KumaDataplaneDisconnectedAt for a still-connected subscription, got %q", o.KumaDataplaneDisconnectedAt)
+	}
+}
+
+// TestIngressALBActionBackendIsNotAService: an AWS Load Balancer Controller
+// action backend (service.port.name "use-annotation" naming an
+// alb.ingress.kubernetes.io/actions.<name> annotation) is not a Service.
+func TestIngressALBActionBackendIsNotAService(t *testing.T) {
+	u := unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "networking.k8s.io/v1", "kind": "Ingress",
+		"metadata": map[string]any{"name": "vault", "namespace": "vault", "uid": "u1",
+			"annotations": map[string]any{"alb.ingress.kubernetes.io/actions.block-metrics": `{"type":"fixed-response"}`}},
+		"spec": map[string]any{
+			"defaultBackend": map[string]any{"service": map[string]any{"name": "block-metrics", "port": map[string]any{"name": "use-annotation"}}},
+			"rules": []any{map[string]any{"http": map[string]any{"paths": []any{
+				map[string]any{"backend": map[string]any{"service": map[string]any{"name": "block-metrics", "port": map[string]any{"name": "use-annotation"}}}},
+				map[string]any{"backend": map[string]any{"service": map[string]any{"name": "vault-active", "port": map[string]any{"number": int64(8200)}}}},
+				// use-annotation without a matching annotation is still a
+				// Service reference, so a misnamed backend is reported.
+				map[string]any{"backend": map[string]any{"service": map[string]any{"name": "typo-action", "port": map[string]any{"name": "use-annotation"}}}},
+			}}}},
+		},
+	}}
+	o := Normalize(u, "c")
+	want := []string{"typo-action", "vault-active"}
+	if strings.Join(o.IngressBackendServices, ",") != strings.Join(want, ",") {
+		t.Fatalf("IngressBackendServices = %v, want %v", o.IngressBackendServices, want)
+	}
+}
+
+func TestNormalizeStorageClassBindingMode(t *testing.T) {
+	sc := unstructured.Unstructured{Object: map[string]any{"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass", "metadata": map[string]any{"name": "auto-ebs-sc"}, "volumeBindingMode": "WaitForFirstConsumer"}}
+	if got := Normalize(sc, "c").VolumeBindingMode; got != "WaitForFirstConsumer" {
+		t.Fatalf("VolumeBindingMode = %q", got)
+	}
+}
+
+func TestNormalizeClusterPolicyReport(t *testing.T) {
+	report := unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "wgpolicyk8s.io/v1alpha2", "kind": "ClusterPolicyReport",
+		"metadata": map[string]any{"name": "cpol-ns-demo"},
+		"scope":    map[string]any{"apiVersion": "v1", "kind": "Namespace", "name": "demo", "uid": "ns-uid"},
+		"results": []any{
+			map[string]any{"policy": "require-ns-labels", "rule": "owner", "result": "fail", "severity": "medium"},
+			map[string]any{"policy": "other", "rule": "x", "result": "pass"},
+		},
+	}}
+	o := Normalize(report, "c")
+	if len(o.PolicyResults) != 1 {
+		t.Fatalf("want one failing result, got %+v", o.PolicyResults)
+	}
+	if r := o.PolicyResults[0]; r.Resource.Kind != "Namespace" || r.Resource.Name != "demo" || r.Resource.Namespace != "" || r.Policy != "require-ns-labels" {
+		t.Fatalf("unexpected result %+v", r)
+	}
+}
+
+func TestNormalizeNetworkPolicyRules(t *testing.T) {
+	np := unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
+		"metadata": map[string]any{"name": "api", "namespace": "shop"},
+		"spec": map[string]any{
+			"podSelector": map[string]any{"matchLabels": map[string]any{"app": "api"}},
+			"policyTypes": []any{"Ingress", "Egress"},
+			"ingress": []any{map[string]any{
+				"from": []any{
+					map[string]any{"podSelector": map[string]any{"matchLabels": map[string]any{"app": "web"}}},
+					map[string]any{"namespaceSelector": map[string]any{}, "podSelector": map[string]any{"matchExpressions": []any{map[string]any{"key": "tier", "operator": "Exists"}}}},
+					map[string]any{"ipBlock": map[string]any{"cidr": "10.0.0.0/8"}},
+				},
+				"ports": []any{map[string]any{"port": int64(8000), "endPort": int64(8100)}, map[string]any{"protocol": "UDP", "port": "dns"}},
+			}},
+			"egress": []any{map[string]any{}},
+		},
+	}}
+	o := Normalize(np, "c")
+	if len(o.NetPolIngress) != 1 || len(o.NetPolEgress) != 1 || o.NetPolSelectorUnsupported {
+		t.Fatalf("%+v", o)
+	}
+	rule := o.NetPolIngress[0]
+	if len(rule.Peers) != 3 || !rule.Peers[0].HasPodSelector || rule.Peers[0].PodSelector[domain.Hash("app")] != domain.Hash("web") || rule.Peers[0].HasNamespaceSelector {
+		t.Fatalf("peer 0: %+v", rule.Peers[0])
+	}
+	if p := rule.Peers[1]; !p.HasNamespaceSelector || len(p.NamespaceSelector) != 0 || !p.Unsupported {
+		t.Fatalf("peer 1: %+v", p)
+	}
+	if !rule.Peers[2].IPBlock {
+		t.Fatalf("peer 2: %+v", rule.Peers[2])
+	}
+	if p := rule.Ports; len(p) != 2 || p[0].Protocol != "TCP" || p[0].Port != "8000" || p[0].EndPort != 8100 || p[1].Protocol != "UDP" || p[1].Port != "dns" {
+		t.Fatalf("ports: %+v", p)
+	}
+	if r := o.NetPolEgress[0]; len(r.Peers) != 0 || len(r.Ports) != 0 {
+		t.Fatalf("allow-all egress rule: %+v", r)
+	}
+}
+
+func TestClassifyEnforcement(t *testing.T) {
+	cases := []struct {
+		present  map[string][]string
+		readable bool
+		want     string
+	}{
+		{nil, false, "unknown"},
+		{map[string][]string{"aws-node": {"--enable-network-policy=false"}}, true, "not-enforced"},
+		{map[string][]string{"aws-node": {"--enable-network-policy=true"}}, true, "enforced"},
+		{map[string][]string{"aws-node": {"--enable-network-policy=false"}, "calico-node": nil}, true, "enforced"},
+		{map[string][]string{"cilium": nil}, true, "enforced"},
+		{map[string][]string{}, true, "unknown"},
+		{map[string][]string{"kindnet": {"image=docker.io/kindest/kindnetd:v20260820-69b56db7"}}, true, "enforced"},
+		{map[string][]string{"kindnet": {"image=docker.io/kindest/kindnetd:v20230511-dc714da8"}}, true, "not-enforced"},
+		{map[string][]string{"kindnet": {"image=registry.local/kindnet:latest"}}, true, "unknown"},
+	}
+	for _, c := range cases {
+		if got := ClassifyEnforcement(c.present, c.readable); got.Status != c.want {
+			t.Fatalf("%v: got %+v, want %s", c.present, got, c.want)
+		}
+	}
+}
+
+func TestNormalizeCiliumPolicies(t *testing.T) {
+	cnp := unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "cilium.io/v2", "kind": "CiliumNetworkPolicy",
+		"metadata": map[string]any{"name": "api", "namespace": "shop"},
+		"spec": map[string]any{
+			"endpointSelector": map[string]any{"matchLabels": map[string]any{"k8s:app": "api"}},
+			"ingress": []any{
+				map[string]any{
+					"fromEndpoints": []any{
+						map[string]any{"matchLabels": map[string]any{"app": "web"}},
+						map[string]any{"matchLabels": map[string]any{"k8s:io.kubernetes.pod.namespace": "ops", "app": "probe"}},
+					},
+					"toPorts": []any{map[string]any{"ports": []any{map[string]any{"port": "8080", "protocol": "TCP"}}, "rules": map[string]any{"http": []any{}}}},
+				},
+				map[string]any{"fromEntities": []any{"world"}},
+				map[string]any{},
+				map[string]any{"fromCIDR": []any{"10.0.0.0/8"}},
+			},
+			"egressDeny":        []any{map[string]any{"toEntities": []any{"cluster"}, "toPorts": []any{map[string]any{"ports": []any{map[string]any{"port": "22"}}}}}},
+			"enableDefaultDeny": map[string]any{"egress": false},
+		},
+	}}
+	o := Normalize(cnp, "c")
+	if o.NetPolSelectorUnsupported || o.Selector[domain.Hash("app")] != domain.Hash("api") {
+		t.Fatalf("selector: %+v", o.Selector)
+	}
+	if len(o.NetPolPolicyTypes) != 2 || len(o.NetPolNoDefaultDeny) != 1 || o.NetPolNoDefaultDeny[0] != "Egress" {
+		t.Fatalf("types %v noDefaultDeny %v", o.NetPolPolicyTypes, o.NetPolNoDefaultDeny)
+	}
+	// world-only and empty rules never match Pods; the CIDR rule is kept as
+	// unevaluable.
+	if len(o.NetPolIngress) != 2 || !o.NetPolIngress[1].Peers[0].IPBlock {
+		t.Fatalf("ingress rules: %+v", o.NetPolIngress)
+	}
+	peers := o.NetPolIngress[0].Peers
+	if peers[0].HasNamespaceSelector || !peers[1].HasNamespaceSelector || peers[1].PodSelector[domain.Hash(CiliumNamespaceLabel)] != domain.Hash("ops") {
+		t.Fatalf("peers: %+v", peers)
+	}
+	if p := o.NetPolIngress[0].Ports; len(p) != 1 || p[0].Port != "8080" || p[0].Protocol != "TCP" {
+		t.Fatalf("ports: %+v", p)
+	}
+	if d := o.NetPolEgressDeny; len(d) != 1 || !d[0].Peers[0].HasNamespaceSelector || d[0].Ports[0].Protocol != "ANY" {
+		t.Fatalf("egressDeny: %+v", d)
+	}
+	host := unstructured.Unstructured{Object: map[string]any{"apiVersion": "cilium.io/v2", "kind": "CiliumClusterwideNetworkPolicy", "metadata": map[string]any{"name": "h"},
+		"spec": map[string]any{"nodeSelector": map[string]any{}, "ingress": []any{map[string]any{}}}}}
+	if o := Normalize(host, "c"); len(o.NetPolPolicyTypes) != 1 || o.NetPolPolicyTypes[0] != HostOnlyPolicyType {
+		t.Fatalf("host policy: %+v", o.NetPolPolicyTypes)
+	}
+	multi := unstructured.Unstructured{Object: map[string]any{"apiVersion": "cilium.io/v2", "kind": "CiliumNetworkPolicy", "metadata": map[string]any{"name": "m", "namespace": "shop"},
+		"specs": []any{map[string]any{}, map[string]any{}}}}
+	if !Normalize(multi, "c").NetPolSelectorUnsupported {
+		t.Fatal("multiple specs must be unsupported")
+	}
+	svc := unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Service", "metadata": map[string]any{"name": "api", "namespace": "shop"},
+		"spec": map[string]any{"selector": map[string]any{"app": "api"}, "ports": []any{map[string]any{"port": int64(80), "targetPort": "http"}, map[string]any{"port": int64(9000), "targetPort": int64(9001), "protocol": "UDP"}}}}}
+	if p := Normalize(svc, "c").ServicePorts; len(p) != 2 || p[0].TargetPort != "http" || p[0].Protocol != "TCP" || p[1].TargetPort != "9001" || p[1].Protocol != "UDP" {
+		t.Fatalf("service ports: %+v", p)
+	}
+	pod := unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Pod", "metadata": map[string]any{"name": "api-0", "namespace": "shop"},
+		"spec": map[string]any{"containers": []any{map[string]any{"name": "c", "ports": []any{map[string]any{"name": "http", "containerPort": int64(8080)}}}}}}}
+	if p := Normalize(pod, "c").PodPorts; len(p) != 1 || p[0].Name != "http" || p[0].Port != 8080 || p[0].Protocol != "TCP" {
+		t.Fatalf("pod ports: %+v", p)
+	}
+}
+
+func TestToInt32Saturates(t *testing.T) {
+	for in, want := range map[int64]int32{5: 5, -3: -3, 1 << 40: math.MaxInt32, -(1 << 40): math.MinInt32} {
+		if got := toInt32(in); got != want {
+			t.Fatalf("toInt32(%d) = %d, want %d", in, got, want)
+		}
 	}
 }

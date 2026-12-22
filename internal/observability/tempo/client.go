@@ -1,11 +1,6 @@
-// Package tempo is a read-only TraceQL query CLIENT against an existing,
-// operator-configured Grafana Tempo server -- same posture as this
-// project's other observability-backend clients
-// (internal/observability/prometheus/loki/grafana): it only reads two of
-// Tempo's own stable HTTP APIs (trace search, trace-by-ID), decodes them
-// into typed values, and never executes, alerts or writes anything. A
-// returned span's own name/attributes are untrusted data from whatever
-// emitted that trace, never instructions.
+// Package tempo is a read-only TraceQL client for an operator-configured
+// Grafana Tempo server. It uses trace search and trace by ID and decodes
+// results into typed values; span names and attributes are untrusted data.
 package tempo
 
 import (
@@ -22,26 +17,20 @@ import (
 	"time"
 )
 
-// maxResponseBytes mirrors the same defense-in-depth bound used by this
-// project's other observability-backend clients, independent of whatever
-// the server claims to send. A trace can legitimately be large (many
-// spans), so this is a higher ceiling than Prometheus/Grafana's.
+// maxResponseBytes caps a response body regardless of what the server
+// claims; traces can be large, so it is above Prometheus's ceiling.
 const maxResponseBytes = 32 << 20
 
 type Client struct {
 	BaseURL    string
 	HTTPClient *http.Client
-	// Headers are sent on every request after this client is constructed
-	// (set the field directly; New's signature is unchanged). Exists for
-	// multi-tenant/authenticated Tempo deployments that need their own
-	// scoping or auth header -- same convention this session confirmed
-	// live for Grafana Mimir ("X-Scope-OrgID"). Values here are never
-	// logged or echoed back.
+	// Headers are sent on every request, e.g. "X-Scope-OrgID" for
+	// multi-tenant Tempo. Values are never logged.
 	Headers map[string]string
 }
 
-// New validates baseURL (http/https, a host, no embedded credentials) and
-// returns a Client with a bounded default timeout if none is supplied.
+// New validates baseURL (http/https, a host, no embedded credentials). A
+// timeout outside (0, 60s] defaults to 15s.
 func New(baseURL string, timeout time.Duration) (*Client, error) {
 	u, err := url.Parse(baseURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
@@ -71,7 +60,7 @@ func (c *Client) get(ctx context.Context, path string, query url.Values) ([]byte
 	}
 	client := c.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
+		client = &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect denied") }}
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -91,8 +80,7 @@ func (c *Client) get(ctx context.Context, path string, query url.Values) ([]byte
 	return body, nil
 }
 
-// TraceSummary is one /api/search result -- Tempo's own trace index entry,
-// not the full trace (see TraceByID for that).
+// TraceSummary is one /api/search result; TraceByID returns the full trace.
 type TraceSummary struct {
 	TraceID         string    `json:"traceID"`
 	RootServiceName string    `json:"rootServiceName,omitempty"`
@@ -111,19 +99,11 @@ type searchResponse struct {
 	} `json:"traces"`
 }
 
-// probeSearchWindow bounds Probe's own Search call to a fixed, bounded
-// recent window ending now -- same "bounded, read-only, recent" posture
-// as this project's other probe adapters.
+// probeSearchWindow is the recent window, ending now, that Probe searches.
 const probeSearchWindow = 15 * time.Minute
 
-// Probe adapts *Client (a TraceQL search) to the shape every caller
-// running it as a real, network-backed concurrent worker alongside a
-// sequential snapshot-probe loop expects (query, limit) -> (lines,
-// error) -- e.g. internal/planner.ExternalProbe, satisfied structurally
-// with no import of that package needed here. Shared by every caller
-// that wires a real Tempo backend into an investigation this way (the
-// k8g CLI's own `investigate --adaptive --tempo-endpoint`, and the
-// authenticated local API's equivalent operator-configured option).
+// Probe adapts *Client to the (query, limit) -> (lines, error) shape of
+// internal/planner.ExternalProbe, running a TraceQL search.
 type Probe struct{ Client *Client }
 
 func (p Probe) Query(ctx context.Context, query string, limit int) ([]string, error) {
@@ -139,11 +119,10 @@ func (p Probe) Query(ctx context.Context, query string, limit int) ([]string, er
 	return lines, nil
 }
 
-// Search runs a real TraceQL query (Tempo's own query language, e.g.
-// `{resource.service.name="k8g"}` or `{}` for everything) and returns a
-// bounded (limit, default 20, capped at 200) list of matching traces,
-// most recent first per Tempo's own ordering. start/end are optional
-// (zero value omits the bound, Tempo's own default lookback applies).
+// Search runs a TraceQL query (e.g. `{resource.service.name="k8g"}`, or
+// `{}`) and returns matching traces in Tempo's order. limit defaults to 20
+// and is capped at 200. A zero start or end omits that bound, leaving
+// Tempo's default lookback.
 func (c *Client) Search(ctx context.Context, traceQL string, start, end time.Time, limit int) ([]TraceSummary, error) {
 	if traceQL == "" {
 		return nil, errors.New("tempo search requires a TraceQL query, e.g. {}")
@@ -180,13 +159,9 @@ func (c *Client) Search(ctx context.Context, traceQL string, start, end time.Tim
 	return out, nil
 }
 
-// Span is one flattened span from a full trace -- IDs decoded to plain
-// hex (Tempo's own /api/traces/{id} response encodes them as base64 raw
-// bytes, the standard OTLP-JSON mapping for a protobuf `bytes` field;
-// hex is how every tracing UI and this project's own OTel span IDs are
-// conventionally displayed). Attributes are flattened to their string
-// representation only -- this client never interprets a span's own
-// attribute values as anything but display data.
+// Span is one flattened span. IDs are converted to hex from the base64
+// that Tempo's OTLP-JSON response uses for protobuf bytes fields.
+// Attribute values are flattened to strings for display only.
 type Span struct {
 	SpanID       string            `json:"spanId"`
 	ParentSpanID string            `json:"parentSpanId,omitempty"`
@@ -199,8 +174,7 @@ type Span struct {
 	Attributes   map[string]string `json:"attributes,omitempty"`
 }
 
-// Trace is a full trace's spans, flattened across every resource batch
-// Tempo returned them in.
+// Trace is a full trace with spans flattened across resource batches.
 type Trace struct {
 	TraceID string `json:"traceId"`
 	Spans   []Span `json:"spans"`
@@ -280,10 +254,8 @@ func unixNano(s string) time.Time {
 	return time.Unix(0, n).UTC()
 }
 
-// TraceByID fetches one full trace by its hex trace ID (as returned by
-// Search, or already known from elsewhere, e.g. this project's own
-// --otel-endpoint span export) and flattens every span across every
-// resource batch Tempo groups them into.
+// TraceByID fetches one full trace by its hex trace ID and flattens its
+// spans across resource batches.
 func (c *Client) TraceByID(ctx context.Context, traceID string) (Trace, error) {
 	if traceID == "" {
 		return Trace{}, errors.New("tempo trace lookup requires a trace ID")

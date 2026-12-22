@@ -249,6 +249,9 @@
         "storageClassName": {
           "type": "string"
         },
+        "volumeBindingMode": {
+          "type": "string"
+        },
         "createdReplicas": {
           "type": "integer"
         },
@@ -298,6 +301,9 @@
           "type": "string"
         },
         "kumaMtlsCertExpiration": {
+          "type": "string"
+        },
+        "kumaMtlsCertRegeneratedAt": {
           "type": "string"
         },
         "kumaDataplaneDisconnectedAt": {
@@ -445,6 +451,318 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/SchedulingNodeVerdict"
+          }
+        },
+        "netPolIngress": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "peers": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "podSelector": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    },
+                    "hasPodSelector": {
+                      "type": "boolean"
+                    },
+                    "namespaceSelector": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    },
+                    "hasNamespaceSelector": {
+                      "type": "boolean"
+                    },
+                    "ipBlock": {
+                      "type": "boolean"
+                    },
+                    "unsupported": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              },
+              "ports": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "protocol"
+                  ],
+                  "properties": {
+                    "protocol": {
+                      "type": "string"
+                    },
+                    "port": {
+                      "type": "string"
+                    },
+                    "endPort": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "netPolEgress": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "peers": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "podSelector": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    },
+                    "hasPodSelector": {
+                      "type": "boolean"
+                    },
+                    "namespaceSelector": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    },
+                    "hasNamespaceSelector": {
+                      "type": "boolean"
+                    },
+                    "ipBlock": {
+                      "type": "boolean"
+                    },
+                    "unsupported": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              },
+              "ports": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "protocol"
+                  ],
+                  "properties": {
+                    "protocol": {
+                      "type": "string"
+                    },
+                    "port": {
+                      "type": "string"
+                    },
+                    "endPort": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "netPolSelectorUnsupported": {
+          "type": "boolean"
+        },
+        "netPolIngressDeny": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "peers": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "podSelector": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    },
+                    "hasPodSelector": {
+                      "type": "boolean"
+                    },
+                    "namespaceSelector": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    },
+                    "hasNamespaceSelector": {
+                      "type": "boolean"
+                    },
+                    "ipBlock": {
+                      "type": "boolean"
+                    },
+                    "unsupported": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              },
+              "ports": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "protocol"
+                  ],
+                  "properties": {
+                    "protocol": {
+                      "type": "string"
+                    },
+                    "port": {
+                      "type": "string"
+                    },
+                    "endPort": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "netPolEgressDeny": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "peers": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "podSelector": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    },
+                    "hasPodSelector": {
+                      "type": "boolean"
+                    },
+                    "namespaceSelector": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    },
+                    "hasNamespaceSelector": {
+                      "type": "boolean"
+                    },
+                    "ipBlock": {
+                      "type": "boolean"
+                    },
+                    "unsupported": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              },
+              "ports": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "protocol"
+                  ],
+                  "properties": {
+                    "protocol": {
+                      "type": "string"
+                    },
+                    "port": {
+                      "type": "string"
+                    },
+                    "endPort": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "netPolNoDefaultDeny": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "Ingress",
+              "Egress"
+            ]
+          }
+        },
+        "servicePorts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "port",
+              "protocol"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "port": {
+                "type": "integer"
+              },
+              "targetPort": {
+                "type": "string"
+              },
+              "protocol": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "podPorts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "port",
+              "protocol"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "port": {
+                "type": "integer"
+              },
+              "protocol": {
+                "type": "string"
+              }
+            }
           }
         }
       },
@@ -825,7 +1143,16 @@
             "workload.unavailable",
             "storage.pvc-pending",
             "service.no-endpoints",
-            "event.warning"
+            "event.warning",
+            "pod.dns-resolution-failure",
+            "networkpolicy.blocks-dns-egress",
+            "coredns.unavailable",
+            "pod.node-disrupting",
+            "node.interruption",
+            "poddisruptionbudget.blocking-disruptions",
+            "hpa.unable-to-scale",
+            "hpa.at-ceiling-above-target",
+            "quota.exceeded"
           ]
         },
         "maxSteps": {

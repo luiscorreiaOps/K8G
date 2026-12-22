@@ -155,3 +155,26 @@ func TestEffectiveRoleBindingInADifferentNamespaceDoesNotGrant(t *testing.T) {
 		t.Fatalf("expected denied, a RoleBinding in a different namespace must never grant this namespace's request, got %+v", d)
 	}
 }
+
+// TestEffectiveAllNamespacesBundleCoversEveryNamespace: an all-namespaces
+// ("*") bundle holds every namespace's RoleBindings, so a namespaced check is
+// decidable; a bundle scoped to a different namespace is not.
+func TestEffectiveAllNamespacesBundleCoversEveryNamespace(t *testing.T) {
+	evs := []domain.Evidence{
+		ev("role", domain.Observation{Ref: domain.ResourceRef{Kind: "Role", Namespace: "dev", Name: "reader"}, Rules: []domain.PolicyRule{{APIGroups: []string{""}, Resources: []string{"secrets"}, Verbs: []string{"get"}}}}),
+		ev("rb", domain.Observation{Ref: domain.ResourceRef{Kind: "RoleBinding", Namespace: "dev", Name: "rb"}, RoleRefKind: "Role", RoleRefName: "reader", Subjects: []domain.Subject{{Kind: "ServiceAccount", Name: "app", Namespace: "dev"}}}),
+	}
+	subject := domain.Subject{Kind: "ServiceAccount", Name: "app", Namespace: "dev"}
+	d := Effective(domain.Bundle{Namespace: "*", Evidence: evs}, allComplete, subject, "get", "", "secrets", "", "dev")
+	if !d.Allowed || !d.Known {
+		t.Fatalf("all-namespaces bundle: expected allowed+known, got %+v", d)
+	}
+	d = Effective(domain.Bundle{Namespace: "*", Evidence: evs}, allComplete, subject, "delete", "", "secrets", "", "dev")
+	if d.Allowed || !d.Known {
+		t.Fatalf("all-namespaces bundle: expected denied+known, got %+v", d)
+	}
+	d = Effective(domain.Bundle{Namespace: "other", Evidence: evs}, allComplete, subject, "get", "", "secrets", "", "dev")
+	if d.Known {
+		t.Fatalf("bundle scoped to another namespace must stay unknown, got %+v", d)
+	}
+}

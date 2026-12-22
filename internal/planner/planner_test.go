@@ -123,8 +123,8 @@ func TestRunAdaptiveStopsEarlyOnceConfident(t *testing.T) {
 		t.Fatalf("expected a BlastRadius rooted at the investigation target with no related resources, got %+v", got.BlastRadius)
 	}
 
-	// The same fixture through RunBounded must be completely unaffected: it
-	// always spends its full budget and never ranks or stops early.
+	// RunBounded on the same fixture spends its full budget and never
+	// ranks or stops early.
 	bounded, err := RunBounded(context.Background(), b, r, nil, 2)
 	if err != nil {
 		t.Fatal(err)
@@ -145,13 +145,9 @@ func TestRunAdaptiveReordersProbesByInformationGain(t *testing.T) {
 	event := func(id string) domain.Evidence {
 		return domain.Evidence{ID: id, Observation: domain.Observation{Ref: domain.ResourceRef{Kind: "Event"}, Regarding: &ref}}
 	}
-	// pod-lifecycle's own Steps are ["inspect-workload-status",
-	// "inspect-related-events"], so RunBounded (and the unmodified
-	// model-chosen order) always tries workload-status FIRST for this
-	// analyzer -- but this fixture gives "events" far more available
-	// evidence (5 matching Events) than workload-status (0 non-Event
-	// evidence for the target at all), so RunAdaptive's information-gain
-	// reorder should run "events" first instead.
+	// pod-lifecycle declares workload-status first, but this fixture has 5
+	// matching Events and no other target evidence, so the information-gain
+	// reorder should run events first.
 	b := domain.Bundle{Evidence: []domain.Evidence{event("e1"), event("e2"), event("e3"), event("e4"), event("e5")}}
 	r := domain.Report{Findings: []domain.Finding{{Analyzer: "pod.crash-loop", Resource: ref}}}
 
@@ -175,11 +171,8 @@ func TestRunAdaptiveReordersProbesByInformationGain(t *testing.T) {
 func TestRunAdaptiveExploresTopologyAsAGenuineThirdCandidate(t *testing.T) {
 	pod := domain.ResourceRef{Cluster: "c", Kind: "Pod", Namespace: "ns", Name: "p", UID: "p"}
 	rs := domain.ResourceRef{Cluster: "c", Kind: "ReplicaSet", Namespace: "ns", Name: "rs", UID: "rs"}
-	// The target Pod has no Event evidence and no evidence about itself
-	// beyond the owner reference -- the OWNING ReplicaSet (a topology
-	// neighbor, never in `targets`, never reachable through the Events or
-	// Status probes) has 5 separate evidence entries instead, so Topology
-	// is the only candidate with any real information gain at all.
+	// Only the owning ReplicaSet, a topology neighbor, has evidence, so
+	// Topology is the only candidate with any information gain.
 	b := domain.Bundle{Cluster: "c", Evidence: append([]domain.Evidence{
 		{ID: "pod", Observation: domain.Observation{Ref: pod, Owners: []domain.ResourceRef{rs}}},
 	}, rsEvidence(rs, 5)...)}
@@ -202,17 +195,10 @@ func TestRunAdaptiveExploresTopologyAsAGenuineThirdCandidate(t *testing.T) {
 	}
 }
 
-// TestRunAdaptiveOffersTheModelAGenuineThirdCandidate reproduces the real
-// gap this test closes: previously, RunAdaptive's advisor prompt only
-// ever offered a binary A/B choice between Events and Status, even
-// though its own candidate list already holds a genuine third candidate
-// (Topology) -- the model could never express "prioritize Topology" at
-// all, no matter how it answered. With all 3 candidates tied at zero
-// estimated information gain (an empty bundle: no Events, Status or
-// Topology evidence for anything), the final order is decided purely by
-// which one the model put first (sort.SliceStable preserves ties), so a
-// "C" answer selecting Topology first is observable only if the model
-// was actually asked about it.
+// TestRunAdaptiveOffersTheModelAGenuineThirdCandidate checks that the
+// adaptive prompt offers Topology as "C". With an empty bundle all three
+// candidates tie on information gain, so the stable sort keeps the model's
+// choice first.
 func TestRunAdaptiveOffersTheModelAGenuineThirdCandidate(t *testing.T) {
 	pod := domain.ResourceRef{Cluster: "c", Kind: "Pod", Namespace: "ns", Name: "p", UID: "p"}
 	b := domain.Bundle{Cluster: "c"}
@@ -229,8 +215,7 @@ func TestRunAdaptiveOffersTheModelAGenuineThirdCandidate(t *testing.T) {
 		t.Fatalf("expected the model's C choice to prioritize Topology first among tied candidates, got %+v", got.Steps)
 	}
 
-	// ABSTAIN and the existing fallback semantics are unaffected by the
-	// extra label: the deterministic default (never "C") is used.
+	// ABSTAIN falls back to the deterministic default, which is never "C".
 	abstained, err := RunAdaptive(context.Background(), b, r, fake{"ABSTAIN", nil}, 1)
 	if err != nil {
 		t.Fatal(err)
@@ -239,9 +224,7 @@ func TestRunAdaptiveOffersTheModelAGenuineThirdCandidate(t *testing.T) {
 		t.Fatalf("expected ABSTAIN to be honestly disclosed and never fall back to C, got %+v", abstained)
 	}
 
-	// A bare "C" must still be rejected as invalid in non-adaptive mode,
-	// where only A/B are ever offered -- RunBounded's own fixed
-	// two-candidate behavior is completely unaffected.
+	// "C" is invalid in bounded mode, where only A and B are offered.
 	bounded, err := RunBounded(context.Background(), b, r, fake{"C", nil}, 1)
 	if err != nil {
 		t.Fatal(err)
@@ -251,11 +234,9 @@ func TestRunAdaptiveOffersTheModelAGenuineThirdCandidate(t *testing.T) {
 	}
 }
 
-// RunAdaptive's own step budget is one higher than RunBounded's
-// (maxAdaptiveSteps vs maxBoundedSteps): its candidate list holds a third
-// compiled probe, Topology, that RunBounded never considers at all. A
-// budget of 3 must be accepted and spend all three candidates when no
-// early stop fires.
+// TestRunAdaptiveAcceptsAThirdStepBudgetForItsOwnExtraTopologyCandidate
+// checks that a budget of 3 runs all three candidates when no early stop
+// fires.
 func TestRunAdaptiveAcceptsAThirdStepBudgetForItsOwnExtraTopologyCandidate(t *testing.T) {
 	pod := domain.ResourceRef{Cluster: "c", Kind: "Pod", Namespace: "ns", Name: "p", UID: "p"}
 	rs := domain.ResourceRef{Cluster: "c", Kind: "ReplicaSet", Namespace: "ns", Name: "rs", UID: "rs"}
@@ -280,8 +261,7 @@ func TestRunAdaptiveAcceptsAThirdStepBudgetForItsOwnExtraTopologyCandidate(t *te
 		t.Fatalf("expected exactly the 3 known compiled candidates, got %+v", got.Steps)
 	}
 
-	// RunBounded must still reject the same budget: its own candidate
-	// list never grows a 3rd entry, Topology or otherwise.
+	// RunBounded has only two candidates and must reject a budget of 3.
 	if _, err := RunBounded(context.Background(), b, r, nil, 3); err == nil {
 		t.Fatal("expected RunBounded to still reject a 3-step budget")
 	}
@@ -297,10 +277,8 @@ func rsEvidence(rs domain.ResourceRef, n int) []domain.Evidence {
 
 func TestRunAdaptiveFallsBackToApproximateRunbookMatch(t *testing.T) {
 	ref := domain.ResourceRef{Cluster: "c", Kind: "Deployment", Name: "checkout", UID: "u"}
-	// "workload.replicas-not-created" has no exact runbook trigger (same
-	// real gap this project found live earlier), but shares the
-	// "workload" token with "workload.unavailable" (workload-availability
-	// procedure).
+	// "workload.replicas-not-created" has no exact trigger but shares the
+	// "workload" token with "workload.unavailable".
 	r := domain.Report{Findings: []domain.Finding{{Analyzer: "workload.replicas-not-created", Resource: ref}}}
 	b := domain.Bundle{Evidence: []domain.Evidence{{ID: "status", Observation: domain.Observation{Ref: ref}}}}
 
@@ -327,20 +305,14 @@ func TestRunAdaptiveFallsBackToApproximateRunbookMatch(t *testing.T) {
 	}
 }
 
-// TestRunAdaptiveFallsBackToGenericProbesForATrulyUnknownFailure covers the
-// real remaining gap this test closes: even runbook.LookupSimilar's own
-// fuzzy fallback (TestRunAdaptiveFallsBackToApproximateRunbookMatch above)
-// still gives up on a genuinely novel failure mode sharing zero tokens with
-// every known trigger -- RunAdaptive used to stop immediately with zero
-// evidence collected in that case. Events/Status/Topology are universal,
-// runbook-independent reads, always safe to run regardless of which
-// failure mode this is, so RunAdaptive must fall back to them instead.
+// TestRunAdaptiveFallsBackToGenericProbesForATrulyUnknownFailure checks that
+// a failure with no exact or approximate runbook match still runs the
+// generic Events/Status/Topology probes.
 func TestRunAdaptiveFallsBackToGenericProbesForATrulyUnknownFailure(t *testing.T) {
 	ref := domain.ResourceRef{Cluster: "c", Kind: "Deployment", Name: "api", UID: "u"}
-	// Shares zero tokens ("network","dns","resolution","failure") with any
-	// compiled trigger (runbook.Decode's allowed set) -- LookupSimilar's
-	// own score for this is exactly 0, below MinSimilarityScore.
-	r := domain.Report{Findings: []domain.Finding{{Analyzer: "network.dns-resolution-failure", Resource: ref}}}
+	// Shares no tokens with any compiled trigger, so LookupSimilar scores
+	// it 0.
+	r := domain.Report{Findings: []domain.Finding{{Analyzer: "gpu.thermal-throttling", Resource: ref}}}
 	b := domain.Bundle{Evidence: []domain.Evidence{{ID: "status", Observation: domain.Observation{Ref: ref}}}}
 
 	bounded, err := RunBounded(context.Background(), b, r, nil, 1)
@@ -401,11 +373,9 @@ func TestRunAdaptiveWithProbesFoldsInAFastConcurrentProbe(t *testing.T) {
 	if logs == nil || logs.Query != `{app="p"}` || len(logs.Lines) != 2 || logs.Err != "" {
 		t.Fatalf("expected a real log sample folded into the result, got %+v", got.ExternalProbes)
 	}
-	// The existing, already-tested synchronous investigation behavior
-	// must be completely unaffected by the concurrent probe. StopReason is
-	// "snapshot-query-budget-exhausted", not "runbook-complete": adaptive
-	// mode's 3rd compiled candidate (Topology) is still left unexplored by
-	// this budget of 2.
+	// The concurrent probe must not affect the synchronous result. A budget
+	// of 2 leaves Topology unexplored, hence
+	// "snapshot-query-budget-exhausted".
 	if len(got.Steps) != 2 || got.StopReason != "snapshot-query-budget-exhausted" {
 		t.Fatalf("expected the existing sequential investigation to proceed exactly as before, got %+v", got)
 	}
@@ -439,10 +409,6 @@ func TestRunAdaptiveWithProbesFoldsInMultipleNamedProbesConcurrently(t *testing.
 	}
 }
 
-// TestRunAdaptiveWithProbesIncorporatesResultsIntoHypothesesNotJustTheReport
-// confirms external probe results are incorporated into the evaluator's own
-// Hypotheses (see evaluator.AttachExternalProbes), not merely appended to
-// ExternalProbes as a disconnected report attachment.
 func TestRunAdaptiveWithProbesIncorporatesResultsIntoHypothesesNotJustTheReport(t *testing.T) {
 	ref := domain.ResourceRef{Cluster: "c", Kind: "Pod", Name: "checkout-abc123", UID: "checkout-abc123"}
 	r := domain.Report{Findings: []domain.Finding{{Analyzer: "pod.crash-loop", Resource: ref}}}
@@ -507,13 +473,9 @@ func TestRunAdaptiveWithProbesNeverBlocksOnASlowProbe(t *testing.T) {
 	}
 }
 
-// TestRunAdaptiveWithProbesRecordsAndCorrelatesByTraceID confirms
-// RunAdaptiveWithProbes (1) stamps a real, non-zero Start/End window on
-// each ExternalProbeResult and (2) re-ranks after folding probes in, so a
-// trace ID two different probes corroborate for the same resource (see
-// evaluator.CorrelateByTraceID) actually raises that hypothesis's own
-// Confidence above a plain EvidenceRefs-only baseline -- not just
-// disclosed via ExternalProbeRefs the way a single-probe mention is.
+// TestRunAdaptiveWithProbesRecordsAndCorrelatesByTraceID checks that each
+// result has a Start/End window and that a trace ID corroborated by two
+// probes raises the hypothesis's Confidence.
 func TestRunAdaptiveWithProbesRecordsAndCorrelatesByTraceID(t *testing.T) {
 	ref := domain.ResourceRef{Cluster: "c", Kind: "Pod", Name: "checkout-abc123", UID: "checkout-abc123"}
 	r := domain.Report{Findings: []domain.Finding{{Analyzer: "pod.crash-loop", Resource: ref}}}
@@ -561,12 +523,9 @@ func TestRunAdaptiveWithProbesSkipsWhenNotConfigured(t *testing.T) {
 	}
 }
 
-// TestRunAdaptiveWithProbesPerProbeTimeoutCutsThatProbeOffEarly confirms a
-// probe's own Timeout bounds it independently of the shared ctx: a probe
-// whose backend would take an hour, given a 20ms Timeout under a ctx with
-// no deadline of its own at all, still fails promptly with its own result
-// recorded (disclosed, never silently dropped) rather than ever running
-// for the parent's (here, unbounded) budget.
+// TestRunAdaptiveWithProbesPerProbeTimeoutCutsThatProbeOffEarly checks that
+// a 20ms Timeout under a ctx without deadline ends an hour-long probe
+// promptly and records its error.
 func TestRunAdaptiveWithProbesPerProbeTimeoutCutsThatProbeOffEarly(t *testing.T) {
 	ref := domain.ResourceRef{Cluster: "c", Kind: "Pod", Name: "p", UID: "p"}
 	r := domain.Report{Findings: []domain.Finding{{Analyzer: "pod.crash-loop", Resource: ref}}}
@@ -591,9 +550,6 @@ func TestRunAdaptiveWithProbesPerProbeTimeoutCutsThatProbeOffEarly(t *testing.T)
 	}
 }
 
-// TestRunAdaptiveWithProbesTimeoutNeverExceedsTheSharedDeadline confirms a
-// probe's Timeout longer than the shared ctx deadline never overrides it:
-// the shared deadline still governs, exactly as before Timeout existed.
 func TestRunAdaptiveWithProbesTimeoutNeverExceedsTheSharedDeadline(t *testing.T) {
 	ref := domain.ResourceRef{Cluster: "c", Kind: "Pod", Name: "p", UID: "p"}
 	r := domain.Report{Findings: []domain.Finding{{Analyzer: "pod.crash-loop", Resource: ref}}}
@@ -616,11 +572,8 @@ func TestRunAdaptiveWithProbesTimeoutNeverExceedsTheSharedDeadline(t *testing.T)
 	}
 }
 
-// TestRunAdaptiveWithProbesSendsProgressForEveryFinishedProbe confirms
-// progress receives exactly one event per configured probe, matching that
-// probe's own final ExternalProbeResult, once RunAdaptiveWithProbes
-// returns -- a real, observable "evento de progresso" distinct from (and
-// available before) the folded-in final Result.
+// TestRunAdaptiveWithProbesSendsProgressForEveryFinishedProbe checks that
+// progress receives one event per probe, matching its final result.
 func TestRunAdaptiveWithProbesSendsProgressForEveryFinishedProbe(t *testing.T) {
 	ref := domain.ResourceRef{Cluster: "c", Kind: "Pod", Name: "p", UID: "p"}
 	r := domain.Report{Findings: []domain.Finding{{Analyzer: "pod.crash-loop", Resource: ref}}}
@@ -653,10 +606,8 @@ func TestRunAdaptiveWithProbesSendsProgressForEveryFinishedProbe(t *testing.T) {
 	}
 }
 
-// TestRunAdaptiveWithProbesProgressSendNeverBlocks confirms an unbuffered,
-// never-drained progress channel can never stall a probe's own goroutine
-// or this function's return -- the same "never blocks" guarantee the
-// internal completion channel already had before progress existed.
+// TestRunAdaptiveWithProbesProgressSendNeverBlocks uses an unbuffered,
+// never-drained progress channel.
 func TestRunAdaptiveWithProbesProgressSendNeverBlocks(t *testing.T) {
 	ref := domain.ResourceRef{Cluster: "c", Kind: "Pod", Name: "p", UID: "p"}
 	r := domain.Report{Findings: []domain.Finding{{Analyzer: "pod.crash-loop", Resource: ref}}}
@@ -693,19 +644,14 @@ func TestRunAdaptiveRejectsInvalidBudgetAndRespectsCancellation(t *testing.T) {
 	}
 }
 
-// TestRunBoundedHonorsATopologyStepDeclaredByTheProcedureItself reproduces
-// the real gap this closes: a runbook.Procedure can now name Topology as
-// one of its own two Steps (service-no-endpoints-topology, selected when
-// a "service.no-endpoints" finding has no related Events yet), and
-// RunBounded -- never RunAdaptive -- must actually run it, surfacing
-// topology evidence with no model call and no adaptive-only machinery
-// involved at all.
+// TestRunBoundedHonorsATopologyStepDeclaredByTheProcedureItself checks that
+// RunBounded runs a Topology step declared by a Procedure
+// (service-no-endpoints-topology).
 func TestRunBoundedHonorsATopologyStepDeclaredByTheProcedureItself(t *testing.T) {
 	pod := domain.ResourceRef{Cluster: "c", Kind: "Pod", Namespace: "ns", Name: "p", UID: "p"}
 	rs := domain.ResourceRef{Cluster: "c", Kind: "ReplicaSet", Namespace: "ns", Name: "rs", UID: "rs"}
-	// No Event evidence at all, so the no-related-events precondition
-	// selects service-no-endpoints-topology (Steps: Status, Topology)
-	// over the plain default (Status, Events).
+	// Without Event evidence, the no-related-events precondition selects
+	// service-no-endpoints-topology (Status, Topology).
 	b := domain.Bundle{Cluster: "c", Evidence: append([]domain.Evidence{
 		{ID: "pod", Observation: domain.Observation{Ref: pod, Owners: []domain.ResourceRef{rs}}},
 	}, rsEvidence(rs, 3)...)}
@@ -726,9 +672,7 @@ func TestRunBoundedHonorsATopologyStepDeclaredByTheProcedureItself(t *testing.T)
 		t.Fatalf("expected RunBounded itself (never RunAdaptive) to resolve topology neighbors and surface the owning ReplicaSet's own evidence, got %+v", got.Steps[1])
 	}
 
-	// Once related Events exist, the plain default (Events/Status, no
-	// Topology at all) applies instead -- completely unaffected by this
-	// variant's existence.
+	// With related Events, the default Events/Status procedure applies.
 	b.Evidence = append(b.Evidence, domain.Evidence{ID: "ev", Observation: domain.Observation{Ref: domain.ResourceRef{Kind: "Event"}, Regarding: &pod}})
 	fallback, err := RunBounded(context.Background(), b, r, nil, 2)
 	if err != nil {

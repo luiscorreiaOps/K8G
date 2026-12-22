@@ -97,14 +97,38 @@ func TestDeclaredNodeEventAndCrossNamespaceEvent(t *testing.T) {
 	}
 }
 
-// TestClusterScopedNodeRefAcceptedRegardlessOfBundleNamespace reproduces a
-// real failure found live against kind-k8g-lab: internal/collect/kubernetes
-// collects Node (cluster-scoped, Ref.Namespace always "") regardless of
-// --namespace, but Validate's scope check originally required every
-// Evidence's Ref.Namespace to equal the bundle's own namespace unless the
-// bundle was all-namespaces ("*") -- rejecting every single-namespace scan
-// that collected a Node at all. Only Kind=="Node" gets this carve-out; any
-// other Kind with an empty namespace must still be rejected.
+// TestEventRegardingClusterScopedCustomResource: a namespaced Event may
+// regard a cluster-scoped custom resource (e.g. a Karpenter NodeClaim).
+func TestEventRegardingClusterScopedCustomResource(t *testing.T) {
+	for _, ref := range []domain.ResourceRef{
+		{APIVersion: "karpenter.sh/v1", Kind: "NodeClaim", Name: "apps-abcde"},
+		{APIVersion: "external-secrets.io/v1", Kind: "ClusterSecretStore", Name: "vault"},
+	} {
+		b := sample()
+		e := &b.Evidence[0]
+		ref.Cluster = b.Cluster
+		e.Observation.Regarding = &ref
+		e.ID = Digest(*e)
+		if err := Validate(b); err != nil {
+			t.Fatalf("Event regarding cluster-scoped %s rejected: %v", ref.Kind, err)
+		}
+		e.Observation.Regarding.Namespace = "other"
+		e.ID = Digest(*e)
+		if err := Validate(b); err == nil {
+			t.Fatalf("accepted %s Event regarding another namespace", ref.Kind)
+		}
+		e.Observation.Regarding.Namespace = ""
+		e.Observation.Regarding.Cluster = "another-cluster"
+		e.ID = Digest(*e)
+		if err := Validate(b); err == nil {
+			t.Fatalf("accepted %s Event regarding another cluster", ref.Kind)
+		}
+	}
+}
+
+// TestClusterScopedNodeRefAcceptedRegardlessOfBundleNamespace: a Node is
+// accepted in a single-namespace bundle, while a namespaced Kind such as
+// ConfigMap with an empty namespace is still rejected.
 func TestClusterScopedNodeRefAcceptedRegardlessOfBundleNamespace(t *testing.T) {
 	b := sample() // Namespace: "demo", not "*"
 	node := New(domain.Observation{Ref: domain.ResourceRef{Cluster: "test", APIVersion: "v1", Kind: "Node", Name: "node-1"}}, time.Now().UTC())
@@ -122,15 +146,8 @@ func TestClusterScopedNodeRefAcceptedRegardlessOfBundleNamespace(t *testing.T) {
 	}
 }
 
-// TestAllClusterScopedKindsAcceptedRegardlessOfBundleNamespace covers a real
-// bug found running the real-cluster e2e: internal/collect/kubernetes.
-// ClusterScopedResources always collects Node, PersistentVolume,
-// StorageClass, ClusterRole and ClusterRoleBinding regardless of
-// --namespace, but Validate's empty-namespace carve-out only recognized
-// "Node" -- so any bundle collected against a real cluster with RBAC broad
-// enough to read one of the other four (the common case for an admin
-// kubeconfig) failed export/replay with "invalid evidence hash, duplicate,
-// identity or scope" despite being collected correctly.
+// TestAllClusterScopedKindsAcceptedRegardlessOfBundleNamespace: every Kind
+// in ClusterScopedResources is accepted in a single-namespace bundle.
 func TestAllClusterScopedKindsAcceptedRegardlessOfBundleNamespace(t *testing.T) {
 	for _, kind := range []string{"Node", "PersistentVolume", "StorageClass", "ClusterRole", "ClusterRoleBinding"} {
 		t.Run(kind, func(t *testing.T) {

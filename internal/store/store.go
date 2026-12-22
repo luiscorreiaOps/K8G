@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 
@@ -13,18 +14,49 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 )
 
-// Store has a single writer and no automatic deletion or retention policy.
+// Store has a single writer. By default nothing is ever deleted; KeepNewest
+// turns on count-based retention.
 type Store struct {
 	root      *os.Root
 	path      string
 	remaining int64
-	// key, if set, is this Store's own Evidence Vault AES-256 key (see
-	// vault.go/NewVaultKey) -- every Save call then writes an
-	// AES-GCM-sealed "snapshot-<nonce>.json.enc" file instead of plain
-	// JSON, and OpenVault (with the same key) is required to read it
-	// back. nil preserves this package's original plain-JSON behavior
-	// exactly.
+	// key, if set, is the Evidence Vault AES-256 key: Save then writes
+	// AES-GCM-sealed "snapshot-<nonce>.json.enc" files, readable only with
+	// OpenVault. nil writes plain JSON.
 	key []byte
+	// keep, when positive, is the number of newest bundles retained; saved
+	// lists this run's bundles, oldest first.
+	keep  int
+	saved []savedFile
+}
+
+type savedFile struct {
+	name string
+	size int64
+}
+
+// MaxKeep bounds KeepNewest.
+const MaxKeep = 10000
+
+// KeepNewest retains only the newest n bundles written by this Store: older
+// ones are deleted after each Save, and also before one when the byte budget
+// would otherwise be exceeded. 0 (the default) never deletes anything.
+func (s *Store) KeepNewest(n int) error {
+	if n < 0 || n > MaxKeep {
+		return fmt.Errorf("store retention must be between 0 and %d bundles", MaxKeep)
+	}
+	s.keep = n
+	return nil
+}
+
+func (s *Store) evictOldest() error {
+	oldest := s.saved[0]
+	if err := s.root.Remove(oldest.name); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	s.saved = s.saved[1:]
+	s.remaining += oldest.size
+	return nil
 }
 
 func New(path string, maxBytes int64) (*Store, error) {
@@ -44,18 +76,15 @@ func New(path string, maxBytes int64) (*Store, error) {
 	}
 	current, err := root.Stat(".")
 	if err != nil || !os.SameFile(original, current) || !current.IsDir() || current.Mode().Perm()&0077 != 0 {
-		root.Close()
+		_ = root.Close()
 		return nil, errors.New("store directory identity or private permissions invalid")
 	}
 	return &Store{root: root, path: path, remaining: maxBytes}, nil
 }
 
-// NewEncrypted is New plus Evidence Vault encryption: keyPath must
-// already exist (see NewVaultKey) -- this function never silently
-// generates one, so a caller always knows exactly which file protects a
-// given run's evidence. Every Save call from the returned *Store writes
-// an AES-256-GCM-sealed file; only OpenVault with this same key can read
-// it back.
+// NewEncrypted is New plus Evidence Vault encryption. keyPath must already
+// exist (see NewVaultKey); no key is generated implicitly, so the caller
+// always knows which file protects the evidence.
 func NewEncrypted(path string, maxBytes int64, keyPath string) (*Store, error) {
 	key, err := LoadVaultKey(keyPath)
 	if err != nil {
@@ -92,7 +121,7 @@ func (s *Store) Save(b domain.Bundle) (string, error) {
 	if len(raw) > evidence.MaxBundleBytes {
 		return "", errors.New("bundle exceeds 10 MiB")
 	}
-	if int64(len(raw)) > s.remaining {
+	if s.keep == 0 && int64(len(raw)) > s.remaining {
 		return "", errors.New("store byte budget exhausted")
 	}
 	nonce := make([]byte, 16)
@@ -107,6 +136,16 @@ func (s *Store) Save(b domain.Bundle) (string, error) {
 			return "", err
 		}
 		raw, final = sealed, stem+".json.enc"
+	}
+	if s.keep > 0 {
+		for int64(len(raw)) > s.remaining && len(s.saved) > 0 {
+			if err := s.evictOldest(); err != nil {
+				return "", err
+			}
+		}
+		if int64(len(raw)) > s.remaining {
+			return "", errors.New("store byte budget exhausted")
+		}
 	}
 	pending := "." + stem + ".pending"
 	f, err := s.root.OpenFile(pending, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
@@ -129,5 +168,11 @@ func (s *Store) Save(b domain.Bundle) (string, error) {
 		return "", err
 	}
 	s.remaining -= int64(len(raw))
+	s.saved = append(s.saved, savedFile{name: final, size: int64(len(raw))})
+	for s.keep > 0 && len(s.saved) > s.keep {
+		if err := s.evictOldest(); err != nil {
+			return "", err
+		}
+	}
 	return filepath.Join(s.path, final), nil
 }

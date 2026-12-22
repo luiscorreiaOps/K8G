@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"os"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/graph"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 var update = flag.Bool("update", false, "Update sanitized replay fixture")
@@ -92,12 +94,9 @@ func TestKnownFaultsAndReplay(t *testing.T) {
 	}
 }
 
-// TestCorrelationQueries covers the ready-to-run PromQL/LogQL queries every
-// Finding carries, scoped to its own Resource: a Pod gets both a
-// kube-state-metrics restart-count PromQL query and a pod-scoped LogQL
-// query; any other namespaced Kind gets only a namespace-scoped LogQL
-// query (no reliable pod-label convention can be assumed for an arbitrary
-// Kind's own name); a cluster-scoped resource (no Namespace) gets none.
+// TestCorrelationQueries: a Pod gets a restart-count PromQL query and a
+// pod-scoped LogQL query, other namespaced Kinds get a namespace-scoped
+// LogQL query, and cluster-scoped resources get none.
 func TestCorrelationQueries(t *testing.T) {
 	t.Run("pod-gets-promql-and-pod-scoped-logql", func(t *testing.T) {
 		qs := correlationQueriesFor(domain.ResourceRef{Kind: "Pod", Namespace: "demo", Name: "checkout-abc"})
@@ -125,9 +124,6 @@ func TestCorrelationQueries(t *testing.T) {
 	})
 }
 
-// TestFindingsCarryCorrelationQueries confirms a real Analyze() call
-// actually attaches these to every Finding, not just the helper function
-// in isolation.
 func TestFindingsCarryCorrelationQueries(t *testing.T) {
 	b := fixture(t)
 	r := Analyze(b)
@@ -146,12 +142,8 @@ func jobEvidence(name string, failedTransitionTime string) domain.Evidence {
 	return evidence.New(o, time.Now().UTC())
 }
 
-// TestJobFailedLingering covers a real gap found reviewing a production
-// alerting setup: failedJobsHistoryLimit never expires old failure history
-// on its own, so a Job that failed a long time ago and was never cleaned
-// up can linger silently indefinitely. job.failed-lingering is additional
-// to (not a replacement for) job.failed, which must still fire regardless
-// of how long ago the failure happened.
+// TestJobFailedLingering: job.failed-lingering is added on top of
+// job.failed, which fires regardless of the failure's age.
 func TestJobFailedLingering(t *testing.T) {
 	now := time.Now().UTC()
 	cases := []struct {
@@ -192,9 +184,6 @@ func podFailedEvidence(name, createdAt string) domain.Evidence {
 	return evidence.New(domain.Observation{Ref: ref, Phase: "Failed", CreatedAt: createdAt}, time.Now().UTC())
 }
 
-// TestPodFailedLingering is the Pod-phase equivalent of job.failed-lingering:
-// a Pod in phase Failed (e.g. Evicted) is never cleaned up by Kubernetes
-// itself.
 func TestPodFailedLingering(t *testing.T) {
 	now := time.Now().UTC()
 	cases := []struct {
@@ -229,11 +218,6 @@ func cronJobEvidence(name string, suspend bool, schedule, lastScheduleTime, last
 	return evidence.New(o, time.Now().UTC())
 }
 
-// TestCronJobLastRunNotSuccessful covers CronJob staleness detection
-// without parsing cron expressions: lastScheduleTime and
-// lastSuccessfulTime are both real CronJobStatus fields the API server
-// itself maintains, so a mismatch between them is a direct, already-correct
-// signal that the most recent scheduled run has not (yet) recorded success.
 func TestCronJobLastRunNotSuccessful(t *testing.T) {
 	cases := []struct {
 		name                                           string
@@ -242,12 +226,8 @@ func TestCronJobLastRunNotSuccessful(t *testing.T) {
 		wantFinding                                    bool
 	}{
 		{"never-scheduled", false, "*/5 * * * *", "", "", false},
-		// Realistic success: lastSuccessfulTime is a few seconds AFTER
-		// lastScheduleTime (creation always precedes completion) --
-		// reproduces a real false positive found live against
-		// kind-k8g-lab, where an earlier version of this check compared
-		// the two timestamps for exact equality and flagged every
-		// successful run.
+		// On success, lastSuccessfulTime is a few seconds after
+		// lastScheduleTime, never equal to it.
 		{"succeeded", false, "*/5 * * * *", "2026-12-09T00:05:00Z", "2026-12-09T00:05:04Z", false},
 		{"failed-or-running", false, "*/5 * * * *", "2026-12-09T00:05:00Z", "2026-12-09T00:00:04Z", true},
 		{"never-succeeded", false, "*/5 * * * *", "2026-12-09T00:05:00Z", "", true},
@@ -271,12 +251,6 @@ func TestCronJobLastRunNotSuccessful(t *testing.T) {
 	}
 }
 
-// TestCronJobGracePeriodSuppressesStillRunning covers the minimum-elapsed-
-// time gate added on top of TestCronJobLastRunNotSuccessful: a schedule
-// that fired only moments ago, with no success recorded yet, must not be
-// flagged -- it may simply still be running. Only once it's been longer
-// than the grace period does the exact same "not yet successful" state
-// become a real finding.
 func TestCronJobGracePeriodSuppressesStillRunning(t *testing.T) {
 	now := time.Now().UTC()
 	cases := []struct {
@@ -311,10 +285,8 @@ func nodeEvidence(name string, conditions []domain.Condition) domain.Evidence {
 	return evidence.New(domain.Observation{Ref: ref, Conditions: conditions}, time.Now().UTC())
 }
 
-// TestNodePressureConditions covers node memory/disk/PID pressure
-// detection: MemoryPressure/DiskPressure/PIDPressure are inverted
-// from the usual Ready-style convention (True means a problem here), and
-// Ready itself is only a problem when NOT True.
+// TestNodePressureConditions: pressure conditions are problems when True,
+// Ready when not True.
 func TestNodePressureConditions(t *testing.T) {
 	cases := []struct {
 		name       string
@@ -355,13 +327,9 @@ func TestNodePressureConditions(t *testing.T) {
 	}
 }
 
-// TestNodeNotReadySuppressedForDeliberatelyDrainedNodes covers a real
-// false-positive class found while reviewing a production alerting setup:
-// a Node that is cordoned or carrying a known shutdown/maintenance taint
-// is an expected state during rolling maintenance or scale-down, not an
-// incident -- node.not-ready must not fire for it, while pressure
-// conditions (which still affect any Pods actually running there) must
-// still fire regardless.
+// TestNodeNotReadySuppressedForDeliberatelyDrainedNodes: a cordoned or
+// shutdown-tainted Node suppresses node.not-ready but not the pressure
+// findings, which still affect its running Pods.
 func TestNodeNotReadySuppressedForDeliberatelyDrainedNodes(t *testing.T) {
 	notReady := []domain.Condition{{Type: "Ready", Status: "False", Reason: "KubeletNotReady"}, {Type: "MemoryPressure", Status: "True", Reason: "KubeletHasInsufficientMemory"}}
 	cases := []struct {
@@ -407,11 +375,6 @@ func deploymentReplicasEvidence(name string, desired, created int64) domain.Evid
 	return evidence.New(domain.Observation{Ref: ref, Desired: desired, Available: created, CreatedReplicas: created}, time.Now().UTC())
 }
 
-// TestReplicasNotCreated covers a real gap found reviewing a production
-// alerting setup: Desired > CreatedReplicas means the controller could not
-// even CREATE the requested Pods at all (commonly a ResourceQuota denial)
-// -- a different, earlier-stage signal than the existing
-// workload.unavailable (created but not yet ready/available).
 func TestReplicasNotCreated(t *testing.T) {
 	t.Run("all-created-no-finding", func(t *testing.T) {
 		b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{deploymentReplicasEvidence("ok", 3, 3)}, Coverage: []domain.Coverage{{Resource: "deployments", Namespace: "demo", Status: "complete"}}}
@@ -466,10 +429,8 @@ func quotaEvidence(name string, hard, used map[string]string) domain.Evidence {
 	return evidence.New(domain.Observation{Ref: ref, QuotaHard: hard, QuotaUsed: used}, time.Now().UTC())
 }
 
-// TestResourceQuotaThresholds covers ResourceQuota threshold detection:
-// status.hard/status.used are real API-server-maintained fields, compared
-// via resource.Quantity's own exact arithmetic (never floating point) so
-// textual forms like "100m" and "0.1" compare correctly.
+// TestResourceQuotaThresholds also checks that equivalent quantities such
+// as "100m" and "0.1" compare equal.
 func TestResourceQuotaThresholds(t *testing.T) {
 	cases := []struct {
 		name       string
@@ -526,8 +487,6 @@ func certificateEvidence(name, notAfter string) domain.Evidence {
 	return evidence.New(domain.Observation{Ref: ref, CertNotAfter: notAfter}, time.Now().UTC())
 }
 
-// TestCertificateExpiry covers cert-manager Certificate expiry detection:
-// status.notAfter is read directly, no Secret access involved.
 func TestCertificateExpiry(t *testing.T) {
 	now := time.Now().UTC()
 	cases := []struct {
@@ -567,11 +526,8 @@ func TestCertificateExpiry(t *testing.T) {
 	}
 }
 
-// TestIngressNoAddressAndMissingBackend covers Ingress detection:
-// no-address uses only the Ingress's own
-// status (no cross-reference needed); missing-backend-service requires
-// Service collection to be complete first, mirroring how Service's own
-// no-endpoints check already requires EndpointSlice/Pod completeness.
+// TestIngressNoAddressAndMissingBackend: missing-backend-service is only
+// reported when Service collection is complete.
 func TestIngressNoAddressAndMissingBackend(t *testing.T) {
 	t.Run("no-address", func(t *testing.T) {
 		b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{ingressEvidence("no-addr", nil, nil)}, Coverage: []domain.Coverage{{Resource: "ingresses", Namespace: "demo", Status: "complete"}}}
@@ -756,9 +712,8 @@ func TestHPABelowCeilingWithHighUtilizationProducesNoCeilingFinding(t *testing.T
 	o := domain.Observation{
 		Ref:               ref,
 		HPABoundsObserved: true, HPAMinReplicas: 2, HPAMaxReplicas: 8,
-		// Not yet at the ceiling (current < max): the ceiling finding must
-		// not fire even though utilization is above target, since the HPA
-		// still has room left to scale on its own.
+		// Below the ceiling the HPA can still scale, so utilization above
+		// target alone must not produce the ceiling finding.
 		HPAObservedReplicas: true, HPACurrentReplicas: 5, HPADesiredReplicas: 6,
 		HPAResourceMetrics: []domain.HPAResourceMetric{
 			{Resource: "cpu", TargetType: "Utilization", TargetAverageUtilization: &target, CurrentAverageUtilization: &above},
@@ -1246,9 +1201,8 @@ func TestPodRunningButNotReady(t *testing.T) {
 	}
 }
 
-// A Container whose Ready was never collected at all (e.g. a bundle replayed
-// from before this field existed) must never be treated as "not ready" --
-// absence is not evidence of a failing probe.
+// An uncollected Ready (e.g. an older bundle) is not evidence of a failing
+// probe.
 func TestPodRunningWithUnknownReadinessProducesNoFinding(t *testing.T) {
 	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{runningPodEvidence("web", []domain.Container{{Name: "app"}})}, Coverage: []domain.Coverage{{Resource: "pods", Namespace: "demo", Status: "complete"}}}
 	r := Analyze(b)
@@ -1269,9 +1223,8 @@ func TestPodRunningAndReadyProducesNoFinding(t *testing.T) {
 	}
 }
 
-// A container that is Waiting (e.g. CrashLoopBackOff) is already covered by
-// pod.crash-loop; it must not also double-report as pod.not-ready just
-// because Ready happens to be false too in that same state.
+// A Waiting container is reported by pod.crash-loop and must not also be
+// reported as pod.not-ready.
 func TestPodWaitingContainerDoesNotAlsoReportNotReady(t *testing.T) {
 	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{runningPodEvidence("web", []domain.Container{{Name: "app", Ready: "False", Waiting: "CrashLoopBackOff", Restarts: 5}})}, Coverage: []domain.Coverage{{Resource: "pods", Namespace: "demo", Status: "complete"}}}
 	r := Analyze(b)
@@ -1376,8 +1329,8 @@ func networkPolicyEvidence(name string, selector map[string]string) domain.Evide
 	return evidence.New(domain.Observation{Ref: ref, Selector: hashSelectorForTest(selector)}, time.Now().UTC())
 }
 
-// hashSelectorForTest mirrors the collector's own hashedMap, since
-// Observation.Selector is always stored hashed, never plain label text.
+// hashSelectorForTest mirrors the collector's hashedMap: Observation.Selector
+// is stored hashed.
 func hashSelectorForTest(sel map[string]string) map[string]string {
 	out := map[string]string{}
 	for k, v := range sel {
@@ -1418,9 +1371,7 @@ func TestNetworkPolicyMatchingAPodProducesNoFinding(t *testing.T) {
 	}
 }
 
-// An empty podSelector ("{}") deliberately selects every Pod in the
-// namespace -- it must never be treated as "selects no pods" just because
-// Observation.Selector itself is empty.
+// An empty podSelector ("{}") selects every Pod, not none.
 func TestNetworkPolicyEmptySelectorNeverFlagged(t *testing.T) {
 	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{networkPolicyEvidence("deny-all", nil)}, Coverage: []domain.Coverage{{Resource: "networking.k8s.io/v1, Resource=networkpolicies", Namespace: "demo", Status: "complete"}, {Resource: "/v1, Resource=pods", Namespace: "demo", Status: "complete"}}}
 	r := Analyze(b)
@@ -1552,9 +1503,8 @@ func TestRoleBindingMatchingRoleProducesNoFinding(t *testing.T) {
 	}
 }
 
-// ClusterRole existence must never be checked when its own collection is
-// incomplete (e.g. rbacInsight disabled) -- "unknown" must never be reported
-// as "dangling".
+// With ClusterRole collection incomplete (e.g. rbacInsight disabled), an
+// unknown ClusterRole must not be reported as dangling.
 func TestRoleBindingClusterRoleRefSkippedWhenClusterRolesIncomplete(t *testing.T) {
 	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{roleBindingEvidence("app-binding", "ClusterRole", "missing-clusterrole")}}
 	r := Analyze(b)
@@ -1682,10 +1632,8 @@ func TestStorageProvisioningFailedCorrelatesToThePVC(t *testing.T) {
 }
 
 func TestEventWarningStillCoversUncorrelatedReasons(t *testing.T) {
-	// FailedScheduling now has its own dedicated, categorized finding
-	// (pod.unschedulable -- see TestUnschedulableCategorizesSchedulerReason
-	// below), so it no longer exercises this generic fallback; FailedBinding
-	// still has no dedicated analyzer.
+	// FailedBinding has no dedicated analyzer, so it uses the generic
+	// fallback.
 	pod := plainPodEvidence("scheduler-starved")
 	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{
 		pod,
@@ -1989,11 +1937,6 @@ func TestPodDisruptionBudgetNotBlockingWhenStatusStale(t *testing.T) {
 	}
 }
 
-// TestCoreDNSUnavailableGetsANamedFinding covers a real gap: an unavailable
-// CoreDNS Deployment previously only produced the generic
-// workload.unavailable finding, giving a reader no signal that THIS
-// Deployment's unavailability has cluster-wide DNS blast radius, unlike any
-// other Deployment's.
 func TestCoreDNSUnavailableGetsANamedFinding(t *testing.T) {
 	for _, name := range []string{"coredns", "kube-dns"} {
 		t.Run(name, func(t *testing.T) {
@@ -2127,11 +2070,6 @@ func dataplaneInsightEvidence(name, mtlsCertExpiration, disconnectedAt string) d
 	return evidence.New(domain.Observation{Ref: ref, KumaMTLSCertExpiration: mtlsCertExpiration, KumaDataplaneDisconnectedAt: disconnectedAt}, time.Now().UTC())
 }
 
-// TestKumaDataplaneInsightFindings covers Kuma service mesh's own mTLS
-// certificate expiry (status.mTLS.certificateExpirationTime, same
-// reasoning and thresholds as TestCertificateExpiry above) and dataplane
-// disconnection (the most recent status.subscriptions[] entry's own
-// disconnectTime) detection.
 func TestKumaDataplaneInsightFindings(t *testing.T) {
 	now := time.Now().UTC()
 	cases := []struct {
@@ -2173,5 +2111,225 @@ func TestKumaDataplaneInsightFindings(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestKumaShortLivedCertificateRotation: Kuma's default 24h certificates
+// always expire within a day, so only one past 90% of its lifetime
+// (rotation overdue) is reported.
+func TestKumaShortLivedCertificateRotation(t *testing.T) {
+	now := time.Now().UTC()
+	cases := []struct {
+		name         string
+		issued, exp  time.Time
+		wantExpiring bool
+	}{
+		{"freshly-rotated-24h", now.Add(-2 * time.Hour), now.Add(22 * time.Hour), false},
+		{"rotation-overdue-24h", now.Add(-22*time.Hour - 30*time.Minute), now.Add(90 * time.Minute), true},
+		{"long-lived-90d-healthy", now.Add(-30 * 24 * time.Hour), now.Add(60 * 24 * time.Hour), false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e := dataplaneInsightEvidence(c.name, c.exp.Format(time.RFC3339), "")
+			e.Observation.KumaMTLSCertRegeneratedAt = c.issued.Format(time.RFC3339)
+			e.ID = evidence.Digest(e)
+			b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: now, Evidence: []domain.Evidence{e}, Coverage: []domain.Coverage{{Resource: "dataplaneinsights", Namespace: "demo", Status: "complete"}}}
+			got := false
+			for _, f := range Analyze(b).Findings {
+				if f.Analyzer == "kuma.mtls-cert-expiring-soon" {
+					got = true
+				}
+			}
+			if got != c.wantExpiring {
+				t.Fatalf("expiring-soon = %v, want %v", got, c.wantExpiring)
+			}
+		})
+	}
+}
+
+// TestPVCPendingWaitForFirstConsumer: an unused PVC on a
+// WaitForFirstConsumer StorageClass is Pending by design; one a Pod uses,
+// or one under Immediate binding, is reported.
+func TestPVCPendingWaitForFirstConsumer(t *testing.T) {
+	now := time.Now().UTC()
+	ref := func(kind, ns, name string) domain.ResourceRef {
+		return domain.ResourceRef{Cluster: "c", APIVersion: "v1", Kind: kind, Namespace: ns, Name: name, UID: kind + name}
+	}
+	pvc := evidence.New(domain.Observation{Ref: ref("PersistentVolumeClaim", "demo", "data"), Phase: "Pending", StorageClassName: "auto-ebs-sc"}, now)
+	consumer := evidence.New(domain.Observation{Ref: ref("Pod", "demo", "db-0"), PVCNames: []string{"data"}}, now)
+	complete := []domain.Coverage{}
+	for _, r := range []string{"pods", "storageclasses", "persistentvolumeclaims"} {
+		for _, g := range append(append([]schema.GroupVersionResource{}, collector.Resources...), collector.ClusterScopedResources...) {
+			if g.Resource == r {
+				complete = append(complete, domain.Coverage{Resource: g.String(), Namespace: "demo", Status: "complete"})
+			}
+		}
+	}
+	pending := func(mode string, extra []domain.Evidence, coverage []domain.Coverage) bool {
+		sc := evidence.New(domain.Observation{Ref: ref("StorageClass", "", "auto-ebs-sc"), VolumeBindingMode: mode}, now)
+		b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "c", Namespace: "demo", CollectedAt: now, Evidence: append([]domain.Evidence{pvc, sc}, extra...), Coverage: coverage}
+		for _, f := range Analyze(b).Findings {
+			if f.Analyzer == "storage.pvc-pending" {
+				return true
+			}
+		}
+		return false
+	}
+	if pending("WaitForFirstConsumer", nil, complete) {
+		t.Fatal("an unused WaitForFirstConsumer PVC is Pending by design")
+	}
+	if !pending("WaitForFirstConsumer", []domain.Evidence{consumer}, complete) {
+		t.Fatal("a Pending PVC that a Pod already uses must be reported")
+	}
+	if !pending("Immediate", nil, complete) {
+		t.Fatal("a Pending PVC under Immediate binding must be reported")
+	}
+	if !pending("WaitForFirstConsumer", nil, nil) {
+		t.Fatal("without complete Pod/StorageClass coverage the PVC must still be reported")
+	}
+}
+
+// TestCrashLoopWithoutBackOffWaitingReason: newer kubelets (Kubernetes 1.37)
+// keep a crash-looping container in state.terminated during backoff instead
+// of reporting waiting=CrashLoopBackOff.
+func TestCrashLoopWithoutBackOffWaitingReason(t *testing.T) {
+	cases := []struct {
+		name string
+		c    domain.Container
+		want bool
+	}{
+		{"classic-waiting-reason", domain.Container{Name: "app", Waiting: "CrashLoopBackOff", Restarts: 1}, true},
+		{"terminated-during-backoff", domain.Container{Name: "app", Terminated: "Error", PreviousTermination: "Error", Restarts: 4}, true},
+		{"terminated-first-failures", domain.Container{Name: "app", Terminated: "Error", Restarts: 1}, false},
+		{"running-after-restarts", domain.Container{Name: "app", Ready: "True", Restarts: 9}, false},
+		{"waiting-other-reason", domain.Container{Name: "app", Waiting: "ContainerCreating", Restarts: 5}, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{runningPodEvidence("web", []domain.Container{c.c})}, Coverage: []domain.Coverage{{Resource: "pods", Namespace: "demo", Status: "complete"}}}
+			got := false
+			for _, f := range Analyze(b).Findings {
+				if f.Analyzer == "pod.crash-loop" {
+					got = true
+				}
+			}
+			if got != c.want {
+				t.Fatalf("pod.crash-loop = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+// TestClusterPolicyReportResultsRespectReportScope: cluster-scoped targets
+// always surface; namespaced targets from a ClusterPolicyReport surface only
+// in their own namespace or in an all-namespaces report.
+func TestClusterPolicyReportResultsRespectReportScope(t *testing.T) {
+	ref := domain.ResourceRef{Cluster: "c", APIVersion: "wgpolicyk8s.io/v1alpha2", Kind: "ClusterPolicyReport", Name: "cpol"}
+	nsTarget := domain.ResourceRef{Cluster: "c", APIVersion: "v1", Kind: "Namespace", Name: "demo"}
+	other := domain.ResourceRef{Cluster: "c", APIVersion: "v1", Kind: "Pod", Namespace: "other", Name: "p"}
+	mk := func(scope string) []string {
+		b := domain.Bundle{Cluster: "c", Namespace: scope, CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{{
+			ID: "cpol-evidence",
+			Observation: domain.Observation{Ref: ref, PolicyResults: []domain.PolicyResult{
+				{Resource: nsTarget, Policy: "require-ns-labels", Result: "fail"},
+				{Resource: other, Policy: "no-latest", Result: "fail"},
+			}},
+		}}}
+		var names []string
+		for _, f := range Analyze(b).Findings {
+			if f.Analyzer == "policy.violation" {
+				names = append(names, f.Resource.Kind+"/"+f.Resource.Name)
+			}
+		}
+		sort.Strings(names)
+		return names
+	}
+	if got := mk("demo"); len(got) != 1 || got[0] != "Namespace/demo" {
+		t.Fatalf("namespace-scoped report: %v", got)
+	}
+	if got := mk("*"); len(got) != 2 {
+		t.Fatalf("all-namespaces report: %v", got)
+	}
+	if got := mk("default"); len(got) != 0 {
+		t.Fatalf("a result about Namespace/demo leaked into another namespace: %v", got)
+	}
+}
+
+func TestNodeDisruptionAndInterruptionFindings(t *testing.T) {
+	node := func(name string, taints []string, cordoned bool) domain.Evidence {
+		return domain.Evidence{ID: "node-" + name, Observation: domain.Observation{Ref: domain.ResourceRef{Cluster: "c", APIVersion: "v1", Kind: "Node", Name: name}, NodeTaints: taints, NodeUnschedulable: cordoned}}
+	}
+	pod := func(name, nodeName, phase string) domain.Evidence {
+		return domain.Evidence{ID: "pod-" + name, Observation: domain.Observation{Ref: domain.ResourceRef{Cluster: "c", APIVersion: "v1", Kind: "Pod", Namespace: "demo", Name: name}, Node: nodeName, Phase: phase}}
+	}
+	claim := domain.ResourceRef{Cluster: "c", APIVersion: "karpenter.sh/v1", Kind: "NodeClaim", Name: "spot-abc"}
+	b := domain.Bundle{Cluster: "c", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{
+		node("leaving", []string{"karpenter.sh/disrupted"}, false),
+		node("cordoned", nil, true),
+		node("healthy", []string{"node-role.kubernetes.io/worker"}, false),
+		pod("on-leaving", "leaving", "Running"),
+		pod("on-cordoned", "cordoned", "Running"),
+		pod("on-healthy", "healthy", "Running"),
+		pod("finished", "leaving", "Succeeded"),
+		{ID: "ev-spot", Observation: domain.Observation{Ref: domain.ResourceRef{Cluster: "c", APIVersion: "v1", Kind: "Event", Namespace: "demo", Name: "spot.1"}, EventReason: "SpotInterrupted", EventTime: "2026-01-01T00:00:00Z", Regarding: &claim}},
+	}}
+	got := map[string]domain.Finding{}
+	for _, f := range Analyze(b).Findings {
+		if f.Analyzer == "pod.node-disrupting" || f.Analyzer == "node.interruption" {
+			got[f.Analyzer+"/"+f.Resource.Name] = f
+		}
+	}
+	if len(got) != 2 {
+		t.Fatalf("want 1 pod.node-disrupting and 1 node.interruption, got %v", got)
+	}
+	f, ok := got["pod.node-disrupting/on-leaving"]
+	if !ok || !strings.Contains(f.Explanation, "Karpenter disruption") || len(f.EvidenceRefs) != 2 {
+		t.Fatalf("pod on a disrupted node: %+v", f)
+	}
+	if _, ok := got["pod.node-disrupting/on-cordoned"]; ok {
+		t.Fatal("a plain cordon does not evict Pods and must not be reported as a disruption")
+	}
+	if f := got["node.interruption/spot-abc"]; f.Resource.Kind != "NodeClaim" || !strings.Contains(f.Explanation, "Spot capacity interruption") {
+		t.Fatalf("interruption finding: %+v", f)
+	}
+}
+
+func TestNetworkPolicyNotEnforcedFinding(t *testing.T) {
+	np := func(ns, name string) domain.Evidence {
+		return domain.Evidence{ID: ns + "-" + name, Observation: domain.Observation{Ref: domain.ResourceRef{Cluster: "c", APIVersion: "networking.k8s.io/v1", Kind: "NetworkPolicy", Namespace: ns, Name: name}}}
+	}
+	b := domain.Bundle{Cluster: "c", Namespace: "*", Evidence: []domain.Evidence{np("shop", "b-deny"), np("shop", "a-allow"), np("ops", "x")}}
+	count := func(b domain.Bundle) []domain.Finding {
+		var out []domain.Finding
+		for _, f := range Analyze(b).Findings {
+			if f.Analyzer == "networkpolicy.not-enforced" {
+				out = append(out, f)
+			}
+		}
+		return out
+	}
+	if got := count(b); len(got) != 0 {
+		t.Fatalf("no enforcement information must not produce findings: %+v", got)
+	}
+	b.NetworkPolicyEnforcement = &domain.NetworkPolicyEnforcement{Status: "enforced", Source: "kube-system/cilium"}
+	if got := count(b); len(got) != 0 {
+		t.Fatalf("enforced: %+v", got)
+	}
+	b.NetworkPolicyEnforcement = &domain.NetworkPolicyEnforcement{Status: "not-enforced", Source: "kube-system/aws-node network policy agent is disabled"}
+	got := count(b)
+	if len(got) != 2 {
+		t.Fatalf("want one finding per namespace, got %+v", got)
+	}
+	for _, f := range got {
+		if f.Resource.Namespace == "shop" && (f.Resource.Name != "a-allow" || len(f.EvidenceRefs) != 2 || !strings.Contains(f.Explanation, "2 network policies in namespace shop have no effect")) {
+			t.Fatalf("shop finding: %+v", f)
+		}
+		if f.Severity != "warning" || !strings.Contains(f.NextSteps[0], "enableNetworkPolicy") {
+			t.Fatalf("%+v", f)
+		}
+	}
+	b.NetworkPolicyEnforcement.Status = "unknown"
+	if got := count(b); len(got) != 0 {
+		t.Fatalf("unknown must not produce findings: %+v", got)
 	}
 }

@@ -121,3 +121,111 @@ func TestOpenedRootSurvivesPathReplacement(t *testing.T) {
 		t.Fatal(entries)
 	}
 }
+
+func snapshotFiles(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names
+}
+
+func TestKeepNewestRetainsOnlyTheNewestBundles(t *testing.T) {
+	for _, encrypted := range []bool{false, true} {
+		dir := filepath.Join(t.TempDir(), "run")
+		var s *Store
+		var err error
+		if encrypted {
+			keyPath := filepath.Join(t.TempDir(), "vault.key")
+			if err := NewVaultKey(keyPath); err != nil {
+				t.Fatal(err)
+			}
+			s, err = NewEncrypted(dir, 1<<20, keyPath)
+		} else {
+			s, err = New(dir, 1<<20)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.KeepNewest(2); err != nil {
+			t.Fatal(err)
+		}
+		b := testBundle(t)
+		var paths []string
+		for i := 0; i < 5; i++ {
+			p, err := s.Save(b)
+			if err != nil {
+				t.Fatalf("save %d: %v", i, err)
+			}
+			paths = append(paths, filepath.Base(p))
+		}
+		got := snapshotFiles(t, dir)
+		if len(got) != 2 {
+			t.Fatalf("encrypted=%v: want the 2 newest bundles, got %v", encrypted, got)
+		}
+		for _, newest := range paths[3:] {
+			if _, err := os.Stat(filepath.Join(dir, newest)); err != nil {
+				t.Fatalf("encrypted=%v: newest bundle %s missing", encrypted, newest)
+			}
+		}
+		s.Close()
+	}
+}
+
+func TestKeepNewestEvictsToStayWithinTheByteBudget(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "run")
+	s, err := New(dir, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	b := testBundle(t)
+	first, err := s.Save(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Room for exactly one more bundle; without retention the third save fails.
+	s.remaining = info.Size()
+	if _, err := s.Save(b); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Save(b); err == nil {
+		t.Fatal("without KeepNewest the budget must still stop the run")
+	}
+	if err := s.KeepNewest(10); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		if _, err := s.Save(b); err != nil {
+			t.Fatalf("with KeepNewest the oldest bundle should make room: %v", err)
+		}
+	}
+	if got := snapshotFiles(t, dir); len(got) != 2 {
+		t.Fatalf("the budget fits two bundles, got %v", got)
+	}
+	if s.remaining < 0 {
+		t.Fatalf("budget went negative: %d", s.remaining)
+	}
+}
+
+func TestKeepNewestRejectsInvalidCounts(t *testing.T) {
+	s, err := New(filepath.Join(t.TempDir(), "run"), 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, n := range []int{-1, MaxKeep + 1} {
+		if err := s.KeepNewest(n); err == nil {
+			t.Fatalf("KeepNewest(%d) should fail", n)
+		}
+	}
+}

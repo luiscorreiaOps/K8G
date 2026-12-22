@@ -251,8 +251,7 @@ func TestRotateVaultKeyAbortsWithoutTouchingFilesOnWrongOldKey(t *testing.T) {
 	if _, err := RotateVaultKey(storeDir, wrongOldKey, newKey); err == nil {
 		t.Fatal("expected rotation under the wrong old key to fail")
 	}
-	// The file must still be readable under its real, original key --
-	// nothing was partially rewritten.
+	// The file must still open under the original key.
 	if _, err := OpenVault(paths[0], realKey, ""); err != nil {
 		t.Fatalf("expected the bundle untouched after a failed rotation, got %v", err)
 	}
@@ -274,7 +273,7 @@ func TestVerifyVaultReportsHealthyAndCorrupt(t *testing.T) {
 	if len(healthy) != 2 || len(corrupt) != 0 {
 		t.Fatalf("expected 2 healthy, 0 corrupt before tampering, got healthy=%v corrupt=%v", healthy, corrupt)
 	}
-	// Tamper with one file's raw bytes -- GCM authentication must catch it.
+	// GCM authentication must catch tampering.
 	raw, err := os.ReadFile(paths[0])
 	if err != nil {
 		t.Fatal(err)
@@ -339,5 +338,60 @@ func TestPruneVaultRemovesOnlyFilesOlderThanCutoff(t *testing.T) {
 	}
 	if _, err := os.Stat(recent); err != nil {
 		t.Fatal("expected the recent file to survive")
+	}
+}
+
+func TestRotateVaultKeyRecoversFromAnInterruptedRotation(t *testing.T) {
+	dir := t.TempDir()
+	keyPath := filepath.Join(dir, "vault.key")
+	storeDir := filepath.Join(dir, "store")
+	paths := newEncryptedStoreWithNBundles(t, storeDir, keyPath, 2)
+	oldKey, err := LoadVaultKey(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A rotation that died after writing its temp file but before the rename.
+	stale := filepath.Join(storeDir, "."+filepath.Base(paths[0])+".rotating")
+	if err := os.WriteFile(stale, []byte("partial"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	newKeyPath := filepath.Join(dir, "vault-new.key")
+	if err := NewVaultKey(newKeyPath); err != nil {
+		t.Fatal(err)
+	}
+	newKey, err := LoadVaultKey(newKeyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := RotateVaultKey(storeDir, oldKey, newKey); err != nil || n != 2 {
+		t.Fatalf("rotation after an interrupted one: n=%d err=%v", n, err)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("stale temp file must be gone, got %v", err)
+	}
+	for _, p := range paths {
+		if _, err := OpenVault(p, newKey, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestOpenVaultRefusesSymlinks(t *testing.T) {
+	dir := t.TempDir()
+	keyPath := filepath.Join(dir, "vault.key")
+	paths := newEncryptedStoreWithNBundles(t, filepath.Join(dir, "store"), keyPath, 1)
+	key, err := LoadVaultKey(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link.json.enc")
+	if err := os.Symlink(paths[0], link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenVault(link, key, ""); err == nil {
+		t.Fatal("a symlinked bundle must be refused")
+	}
+	if _, err := OpenVault(paths[0], key, ""); err != nil {
+		t.Fatal(err)
 	}
 }

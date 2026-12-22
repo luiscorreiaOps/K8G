@@ -24,63 +24,46 @@ type Options struct {
 	Timeout       time.Duration
 	PageSize      int64
 	MaxObjects    int
-	// CertManager opts into collecting cert-manager.io/v1 Certificates
-	// (see CertManagerCertificates's own doc comment for why this is
-	// opt-in rather than always attempted).
+	// CertManager and the flags below opt into CRDs that may not be
+	// installed. CertManager collects cert-manager.io/v1 Certificates.
 	CertManager bool
-	// PolicyReports opts into collecting wgpolicyk8s.io/v1alpha2
-	// PolicyReports (see PolicyReports's own doc comment).
+	// PolicyReports collects wgpolicyk8s.io/v1alpha2 PolicyReports.
 	PolicyReports bool
-	// TrivyReports opts into collecting Trivy Operator's
-	// aquasecurity.github.io/v1alpha1 VulnerabilityReports (see
-	// TrivyVulnerabilityReportsGVR's own doc comment).
+	// ClusterPolicyReports collects cluster-scoped wgpolicyk8s.io/v1alpha2
+	// ClusterPolicyReports.
+	ClusterPolicyReports bool
+	// TrivyReports collects Trivy Operator's
+	// aquasecurity.github.io/v1alpha1 VulnerabilityReports.
 	TrivyReports bool
-	// GatewayAPI opts into collecting gateway.networking.k8s.io/v1
-	// GatewayClasses/Gateways/HTTPRoutes (see GatewaysGVR's own doc
-	// comment).
+	// GatewayAPI collects gateway.networking.k8s.io/v1 GatewayClasses,
+	// Gateways, HTTPRoutes and GRPCRoutes.
 	GatewayAPI bool
-	// VPA opts into collecting autoscaling.k8s.io/v1
-	// VerticalPodAutoscalers (see VerticalPodAutoscalersGVR's own doc
-	// comment).
+	// VPA collects autoscaling.k8s.io/v1 VerticalPodAutoscalers.
 	VPA bool
-	// FluxCD opts into collecting kustomize.toolkit.fluxcd.io/v1
-	// Kustomizations and helm.toolkit.fluxcd.io/v2 HelmReleases, to
-	// confirm GitOps reconciliation health from the controller's own
-	// status rather than only a well-known ownership label's presence
-	// (see KustomizationsGVR's own doc comment).
+	// FluxCD collects kustomize.toolkit.fluxcd.io/v1 Kustomizations and
+	// helm.toolkit.fluxcd.io/v2 HelmReleases, so GitOps health comes from
+	// controller status rather than ownership labels.
 	FluxCD bool
-	// GatekeeperConstraints opts into collecting OPA Gatekeeper's own
-	// constraints.gatekeeper.sh/v1beta1 Constraint custom resources (see
-	// Collect's own Gatekeeper discovery block, and Normalize's
-	// constraints.gatekeeper.sh-group case). Unlike every other opt-in
-	// CRD in this file, Gatekeeper Constraint Kind names are DYNAMIC --
-	// one distinct Kind per installed ConstraintTemplate -- so there is
-	// no single fixed GVR to gate; this flag instead gates a dynamic
-	// discovery-then-list of every Kind registered under that one
-	// group-version. Same opt-in reasoning as PolicyReports/TrivyReports
-	// above: Gatekeeper may not be installed at all.
+	// GatekeeperConstraints collects OPA Gatekeeper
+	// constraints.gatekeeper.sh/v1beta1 Constraints. Their Kinds are
+	// dynamic (one per ConstraintTemplate), so they are discovered first
+	// and then listed.
 	GatekeeperConstraints bool
-	// KumaMeshInsight opts into collecting Kuma service mesh's own
-	// kuma.io/v1alpha1 DataplaneInsight custom resources (see
-	// KumaDataplaneInsightsGVR's own doc comment).
+	// KumaMeshInsight collects kuma.io/v1alpha1 DataplaneInsights.
 	KumaMeshInsight bool
-	// SchedulingSimulation opts into a real, per-Node predicate
-	// simulation (node affinity/nodeSelector, taint/toleration, pod
-	// affinity/anti-affinity, topology spread) for every Pending,
-	// not-yet-placed Pod this run collects (see
-	// domain.Observation.SchedulingCandidates's own doc comment for full
-	// methodology/scope). Unlike every other opt-in flag in this struct,
-	// enabling this makes Collect additionally list ALL Pods and
-	// Namespaces in the ENTIRE cluster (see simulateScheduling's own doc
-	// comment for why: pod affinity/anti-affinity and topology spread are
-	// inherently cluster-wide concerns, and scoping that list to one
-	// namespace would silently produce an incomplete, wrong verdict --
-	// exactly the "quase certo e incorreto" failure mode this project
-	// never accepts), a materially larger RBAC footprint gated by its own
-	// opt-in chart block, same reasoning as nodeInsight's own separate
-	// ClusterRole.
+	// CiliumPolicies collects CiliumNetworkPolicy and
+	// CiliumClusterwideNetworkPolicy for reachability checks.
+	CiliumPolicies bool
+	// SchedulingSimulation runs a per-Node predicate simulation for each
+	// collected Pending Pod (see domain.Observation.SchedulingCandidates).
+	// Pod affinity and topology spread are cluster-wide, so this also lists
+	// all Pods and Namespaces in the cluster, which needs the broader RBAC
+	// of its own chart block.
 	SchedulingSimulation bool
 }
+
+// getOnly is the read-only guard of Connect: it rejects non-GET requests and
+// caps each response body at 16 MiB.
 type getOnly struct{ next http.RoundTripper }
 
 func (t getOnly) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -92,7 +75,7 @@ func (t getOnly) RoundTrip(r *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	if resp.ContentLength > 16<<20 {
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		return nil, errors.New("API response exceeds 16 MiB")
 	}
 	if resp.Body != nil {
@@ -110,41 +93,22 @@ func Connect(o Options) (dynamic.Interface, *rest.Config, string, error) {
 	return client, cfg, identity, err
 }
 
-// ConnectForAuthChecks returns a validated rest.Config for internal/k8sauth
-// ONLY -- TokenReview/SubjectAccessReview both use Kubernetes' Create verb
-// (HTTP POST) despite being ephemeral, side-effect-free checks ("is this
-// token valid," "is this identity allowed to do X"), neither persists any
-// object, and Connect's own getOnly transport (deliberately, correctly)
-// rejects every non-GET request -- so a TokenReviewer built from Connect's
-// own rest.Config always fails with "read-only transport denied non-GET
-// request", confirmed live against kind-k8g-lab. This is NOT a weaker
-// transport-level trust boundary: the real boundary stays RBAC, exactly
-// as it does for every other request this project makes -- the
-// ServiceAccount using this rest.Config is granted create on
-// tokenreviews.authentication.k8s.io/subjectaccessreviews.authorization.k8s.io
-// and nothing else beyond whatever its own chart-granted Role/ClusterRoles
-// already allow, so it remains unable to mutate any other cluster object
-// regardless of this function's own lack of a transport-level guard.
+// ConnectForAuthChecks returns a validated rest.Config without the getOnly
+// guard, for internal/k8sauth only. TokenReview and SubjectAccessReview are
+// side-effect-free but use POST, which getOnly rejects. RBAC remains the
+// boundary: the chart grants only create on tokenreviews and
+// subjectaccessreviews beyond the read-only roles.
 func ConnectForAuthChecks(o Options) (*rest.Config, string, error) {
 	return buildRESTConfig(o)
 }
 
-// ConnectForConnectivityProbe returns a validated rest.Config plus a typed
-// kubernetes.Clientset for internal/connectivity ONLY -- C2 connectivity
-// probing (pods/exec, ephemeral debug containers, dedicated probe Pods) all
-// require non-GET requests (an exec stream upgrade, PUT, POST, DELETE) that
-// Connect's own getOnly transport deliberately rejects, and pods/exec's SPDY
-// upgrade additionally needs a *rest.Config directly (dynamic.Interface has
-// no equivalent to remotecommand.Executor). Exactly like ConnectForAuthChecks
-// above, this is NOT a weaker transport-level trust boundary: the real
-// boundary stays RBAC -- every mechanism under internal/connectivity is
-// gated by its own narrow, default-false connectivityProbe.* opt-in chart
-// value, each granting only the verbs that one specific mechanism needs (see
-// charts/k8g/templates/rbac.yaml's connectivityProbe block) -- and this
-// function is never reachable from the ordinary, always-read-only
-// collection path in collector.go. The distinct "k8g/connectivity-probe"
-// user agent (rather than configure's own "k8g/read-only") keeps these
-// requests separately identifiable in the API server's own audit log.
+// ConnectForConnectivityProbe returns a validated rest.Config and typed
+// Clientset without the getOnly guard, for internal/connectivity only. Its
+// probes need non-GET requests (exec upgrade, POST, PUT, DELETE), and the
+// SPDY exec executor needs a *rest.Config. RBAC remains the boundary: each
+// mechanism's verbs are granted only by its default-false connectivityProbe.*
+// chart value. The "k8g/connectivity-probe" user agent separates these
+// requests in the API server audit log.
 func ConnectForConnectivityProbe(o Options) (*rest.Config, *kubernetes.Clientset, string, error) {
 	cfg, identity, err := buildRESTConfig(o)
 	if err != nil {
