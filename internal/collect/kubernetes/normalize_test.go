@@ -221,6 +221,32 @@ func TestNormalizePodExtractsServiceAccountName(t *testing.T) {
 	}
 }
 
+func TestNormalizePodFlagsGracefulNodeShutdownWithoutKeepingTheMessage(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status map[string]any
+		want   bool
+	}{
+		{"graceful node shutdown", map[string]any{"phase": "Failed", "reason": "Terminated", "message": "Pod was terminated in response to imminent node shutdown."}, true},
+		{"other Terminated reason", map[string]any{"phase": "Failed", "reason": "Terminated", "message": "token=s3cr3t"}, false},
+		{"eviction", map[string]any{"phase": "Failed", "reason": "Evicted", "message": "The node was low on resource: memory."}, false},
+		{"running", map[string]any{"phase": "Running"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			u := pod(map[string]any{"nodeName": "gke-spot-1"})
+			u.Object["status"] = tc.status
+			o := Normalize(u, "c1")
+			if o.TerminatedByNodeShutdown != tc.want {
+				t.Fatalf("TerminatedByNodeShutdown = %v, want %v", o.TerminatedByNodeShutdown, tc.want)
+			}
+			raw, _ := json.Marshal(o)
+			if strings.Contains(string(raw), "imminent") || strings.Contains(string(raw), "s3cr3t") {
+				t.Fatalf("Pod status message leaked into the observation: %s", raw)
+			}
+		})
+	}
+}
+
 func TestNormalizeFlagsHostNamespaceAccess(t *testing.T) {
 	o := Normalize(pod(map[string]any{"hostNetwork": true}), "c1")
 	if !o.RiskySecurityContext {

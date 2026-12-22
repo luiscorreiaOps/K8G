@@ -89,7 +89,7 @@ func Analyze(b domain.Bundle) domain.Report {
 	}
 	disruptingNodes := map[string]domain.Evidence{}
 	for _, e := range b.Evidence {
-		if e.Observation.Ref.Kind == "Node" && nodeDisruption(e.Observation) != "" {
+		if why, _ := nodeDisruption(e.Observation); e.Observation.Ref.Kind == "Node" && why != "" {
 			disruptingNodes[e.Observation.Ref.Name] = e
 		}
 	}
@@ -98,7 +98,15 @@ func Analyze(b domain.Bundle) domain.Report {
 		switch o.Ref.Kind {
 		case "Pod":
 			if ne, ok := disruptingNodes[o.Node]; ok && o.Node != "" && o.Phase != "Succeeded" && o.Phase != "Failed" {
-				add("pod.node-disrupting", "warning", fmt.Sprintf("Pod runs on Node %s, which is being removed or drained (%s); the Pod will be evicted and rescheduled.", o.Node, nodeDisruption(ne.Observation)), "Make sure the owning workload has spare replicas and a PodDisruptionBudget that allows the eviction, and check the autoscaler or interruption handler for why the Node is leaving.", e, ne.ID)
+				why, next := nodeDisruption(ne.Observation)
+				add("pod.node-disrupting", "warning", fmt.Sprintf("Pod runs on Node %s, which is being removed or drained (%s); the Pod will be evicted and rescheduled.", o.Node, why), next, e, ne.ID)
+			}
+			if o.TerminatedByNodeShutdown {
+				var extra []string
+				if ne, ok := disruptingNodes[o.Node]; ok && o.Node != "" {
+					extra = append(extra, ne.ID)
+				}
+				add("pod.node-disrupting", "warning", fmt.Sprintf("Pod was terminated by graceful node shutdown on Node %s (status reason Terminated, imminent node shutdown), as when GKE reclaims a Spot or preemptible VM or another provider shuts the Node down. A controller-owned Pod is recreated elsewhere; a bare Pod is not.", o.Node), "Make sure the workload shuts down within the node's shutdown grace period (about 15 seconds for regular Pods on GKE Spot and preemptible VMs), keeps spare replicas across zones and node pools, and is not the only copy on Spot capacity.", e, extra...)
 			}
 			for _, c := range o.Containers {
 				kind := "Container"
@@ -456,7 +464,12 @@ func Analyze(b domain.Bundle) domain.Report {
 					add("node.pid-pressure", "warning", fmt.Sprintf("Node is under PID pressure (%s); it may be unable to start new processes. Cause is unresolved.", c.Reason), "Inspect node-level process count and any runaway workload consuming PIDs.", e)
 				case c.Type == "Ready" && c.Status != "True" && !deliberatelyDrained:
 					add("node.not-ready", "critical", fmt.Sprintf("Node is not Ready (%s). Pods scheduled here may be evicted or unreachable. Cause is unresolved.", c.Reason), "Inspect kubelet health, node conditions and recent node-level events.", e)
+				case c.Type == "VMEventScheduled" && c.Status == "True":
+					add("node.interruption", "warning", fmt.Sprintf("Node has an Azure scheduled event pending (Node Problem Detector condition VMEventScheduled=True since %s). The FreezeScheduled, RebootScheduled, RedeployScheduled, PreemptScheduled or TerminateScheduled Node event names the kind; AKS node auto-drain cordons and drains the Node for Redeploy and Preempt.", c.LastTransitionTime), aksScheduledEventNext, e)
 				}
+			}
+			if _, ok := o.Labels[gkeScheduledMaintenanceLabel]; ok {
+				add("node.interruption", "info", "Node has a pending GKE host maintenance event (label cloud.google.com/scheduled-maintenance-time). When it starts, GKE taints the Node with cloud.google.com/impending-node-termination and evicts its Pods.", gkeMaintenanceNext, e)
 			}
 		case "ResourceQuota":
 			// status.hard/status.used are maintained by the API server.
@@ -766,12 +779,13 @@ func Analyze(b domain.Bundle) domain.Report {
 			case "FailedCreate", "FailedBinding":
 				add("event.warning", "warning", "Observed "+o.EventReason+" event; category: "+o.EventCategory+". Historical evidence may no longer describe current health.", "Correlate event time and target UID with current workload status.", e)
 			}
-			if what, ok := nodeInterruptionReasons[o.EventReason]; ok && o.Regarding != nil && (o.Regarding.Kind == "Node" || o.Regarding.Kind == "NodeClaim") {
-				explanation := fmt.Sprintf("%s %s: %s (event %s at %s). Pods on it are evicted and rescheduled.", o.Regarding.Kind, o.Regarding.Name, what, o.EventReason, o.EventTime)
+			if sig, ok := nodeInterruptionReasons[o.EventReason]; ok && o.Regarding != nil && (o.Regarding.Kind == "Node" || o.Regarding.Kind == "NodeClaim") {
+				sig = sig.withDefaults()
+				explanation := fmt.Sprintf("%s %s: %s (event %s at %s). %s", o.Regarding.Kind, o.Regarding.Name, sig.what, o.EventReason, o.EventTime, sig.impact)
 				r.Findings = append(r.Findings, domain.Finding{
-					ID: domain.Hash([]string{"node.interruption", o.Regarding.Key(), explanation}), Analyzer: "node.interruption", AnalyzerVersion: "1", Severity: "warning",
+					ID: domain.Hash([]string{"node.interruption", o.Regarding.Key(), explanation}), Analyzer: "node.interruption", AnalyzerVersion: "1", Severity: sig.severity,
 					Resource: *o.Regarding, EvidenceRefs: []string{e.ID}, Confidence: "high", Explanation: explanation,
-					NextSteps:    []string{"Correlate the event time with Pod restarts and failed requests; for Spot capacity, spread replicas across capacity types and zones and keep PodDisruptionBudgets realistic."},
+					NextSteps:    []string{sig.next},
 					Completeness: r.Status, CorrelationQueries: correlationQueriesFor(*o.Regarding),
 				})
 			}
@@ -948,47 +962,117 @@ func inCrashLoop(c domain.Container) bool {
 	return c.Waiting == "" && c.Terminated != "" && c.Restarts >= crashLoopMinRestarts
 }
 
-// nodeInterruptionReasons are Event reasons that announce a Node is about to
-// be interrupted or removed by the cloud provider or a node lifecycle
-// controller (Karpenter on AWS, AWS Node Termination Handler).
-var nodeInterruptionReasons = map[string]string{
-	"SpotInterrupted":             "Spot capacity interruption notice",
-	"SpotRebalanceRecommendation": "Spot rebalance recommendation (elevated interruption risk)",
-	"InstanceStopping":            "the instance is stopping",
-	"InstanceTerminating":         "the instance is terminating",
-	"InstanceUnhealthy":           "the instance failed provider health checks",
-	"SpotInterruption":            "Spot capacity interruption notice",
-	"RebalanceRecommendation":     "Spot rebalance recommendation (elevated interruption risk)",
-	"ScheduledEvent":              "a scheduled provider maintenance event",
-	"ASGLifecycle":                "an Auto Scaling group termination lifecycle hook",
+// nodeLifecycleSignal describes a platform signal that a Node is about to be
+// interrupted, drained or removed. Empty impact, next and severity fall back
+// to the defaults used for the original AWS signals.
+type nodeLifecycleSignal struct {
+	what, impact, next, severity string
+}
+
+const (
+	defaultInterruptionImpact = "Pods on it are evicted and rescheduled."
+	defaultInterruptionNext   = "Correlate the event time with Pod restarts and failed requests; for Spot capacity, spread replicas across capacity types and zones and keep PodDisruptionBudgets realistic."
+	defaultDisruptionNext     = "Make sure the owning workload has spare replicas and a PodDisruptionBudget that allows the eviction, and check the autoscaler or interruption handler for why the Node is leaving."
+
+	aksScheduledEventNext = "Correlate the event time with Pod restarts and failed requests; keep spare replicas across zones and PodDisruptionBudgets that allow one eviction so AKS node auto-drain can proceed, and use AKS planned maintenance windows to steer platform maintenance away from peak hours."
+	aksSpotNext           = "Run only interruption-tolerant workloads on Spot node pools (kubernetes.azure.com/scalesetpriority=spot), keep regular-priority capacity for the rest, and enable the cluster autoscaler on the Spot pool so evicted nodes are replaced."
+	aksAutoRepairNext     = "Find out why the Node went NotReady (kubelet, container runtime, disk or network) before the repair hides the cause; repeated repairs point to a node image, VM size or workload problem."
+	aksUpgradeNext        = "Correlate the drain with Pod restarts; keep PodDisruptionBudgets that allow at least one eviction, a node pool max surge suited to the workload (AKS recommends 33% for production), a drain timeout longer than the slowest Pod shutdown, and a planned maintenance window for auto-upgrades."
+	gkeMaintenanceNext    = "Keep spare replicas across zones and PodDisruptionBudgets that allow one eviction; on GKE use maintenance windows and exclusions to schedule upgrades, and Spot or preemptible node pools only for interruption-tolerant workloads."
+	clusterAutoscalerNext = "Correlate the scale-down with Pod restarts; protect Pods that must not move with PodDisruptionBudgets or the cluster-autoscaler.kubernetes.io/safe-to-evict=\"false\" annotation, and review the autoscaler's scale-down thresholds."
+)
+
+func (s nodeLifecycleSignal) withDefaults() nodeLifecycleSignal {
+	if s.impact == "" {
+		s.impact = defaultInterruptionImpact
+	}
+	if s.next == "" {
+		s.next = defaultInterruptionNext
+	}
+	if s.severity == "" {
+		s.severity = "warning"
+	}
+	return s
+}
+
+// nodeInterruptionReasons are Event reasons, recorded on a Node or NodeClaim,
+// that announce the Node is about to be interrupted or removed by the cloud
+// provider or a node lifecycle controller: Karpenter and AWS Node Termination
+// Handler on AWS; the AKS Node Problem Detector (Azure Scheduled Events), AKS
+// node auto-repair and AKS node pool upgrades on Azure; and Cluster
+// Autoscaler. GKE records preemption and host maintenance through taints,
+// labels and Pod status instead (see nodeDrainTaints and nodeDisruption).
+var nodeInterruptionReasons = map[string]nodeLifecycleSignal{
+	"SpotInterrupted":             {what: "Spot capacity interruption notice"},
+	"SpotRebalanceRecommendation": {what: "Spot rebalance recommendation (elevated interruption risk)"},
+	"InstanceStopping":            {what: "the instance is stopping"},
+	"InstanceTerminating":         {what: "the instance is terminating"},
+	"InstanceUnhealthy":           {what: "the instance failed provider health checks"},
+	"SpotInterruption":            {what: "Spot capacity interruption notice"},
+	"RebalanceRecommendation":     {what: "Spot rebalance recommendation (elevated interruption risk)"},
+	"ScheduledEvent":              {what: "a scheduled provider maintenance event"},
+	"ASGLifecycle":                {what: "an Auto Scaling group termination lifecycle hook"},
+
+	"PreemptScheduled":   {what: "Azure Spot eviction scheduled (Preempt scheduled event)", impact: "AKS node auto-drain cordons and drains it; Pods on it are evicted and rescheduled.", next: aksSpotNext},
+	"RedeployScheduled":  {what: "Azure scheduled redeploy to another host (Redeploy scheduled event; ephemeral disks are lost)", impact: "AKS node auto-drain cordons and drains it; Pods on it are evicted and rescheduled.", next: aksScheduledEventNext},
+	"TerminateScheduled": {what: "Azure scheduled VM deletion (Terminate scheduled event)", impact: "Pods on it stop when the VM is deleted; AKS drains it first only when Virtual Machine Scale Set terminate notifications are enabled.", next: aksScheduledEventNext},
+	"RebootScheduled":    {what: "Azure scheduled VM reboot (Reboot scheduled event)", impact: "AKS does not drain it; Pods on it stop during the reboot and restart when the Node is back, losing non-persistent memory.", next: aksScheduledEventNext},
+	"FreezeScheduled":    {what: "Azure scheduled VM freeze of a few seconds (Freeze scheduled event)", impact: "CPU and network may pause briefly; Pods are not evicted unless AKS pod eviction on freeze events is enabled.", next: aksScheduledEventNext, severity: "info"},
+
+	"NodeRebootStart":   {what: "AKS node auto-repair reboot (Node NotReady for more than five minutes)", impact: "Pods on it are unavailable until the Node is Ready again.", next: aksAutoRepairNext},
+	"NodeReimageStart":  {what: "AKS node auto-repair reimage (Node still NotReady after reboot)", impact: "Pods on it are unavailable until the Node is Ready again and node-local data is lost.", next: aksAutoRepairNext},
+	"NodeRedeployStart": {what: "AKS node auto-repair redeploy (Node still NotReady after reimage)", impact: "Pods on it are unavailable until the Node is Ready again and node-local data is lost.", next: aksAutoRepairNext},
+	"NodeRebootError":   {what: "AKS node auto-repair reboot failed", impact: "The Node is likely still NotReady and Pods on it are not serving.", next: aksAutoRepairNext},
+	"NodeReimageError":  {what: "AKS node auto-repair reimage failed", impact: "The Node is likely still NotReady and Pods on it are not serving.", next: aksAutoRepairNext},
+	"NodeRedeployError": {what: "AKS node auto-repair redeploy failed", impact: "The Node is likely still NotReady and Pods on it are not serving.", next: aksAutoRepairNext},
+
+	"Drain": {what: "node drain (AKS node pool upgrade)", next: aksUpgradeNext},
+
+	"ScaleDown": {what: "Cluster Autoscaler scale-down (node removal)", next: clusterAutoscalerNext},
 }
 
 // nodeDrainTaints are taints node lifecycle controllers set while removing a
 // Node: Karpenter (v1 and pre-v1), Cluster Autoscaler, AWS Node Termination
-// Handler and GKE graceful node shutdown.
-var nodeDrainTaints = map[string]string{
-	"karpenter.sh/disrupted":                                 "Karpenter disruption",
-	"karpenter.sh/disruption":                                "Karpenter disruption",
-	"ToBeDeletedByClusterAutoscaler":                         "Cluster Autoscaler scale-down",
-	"aws-node-termination-handler/spot-itn":                  "Spot interruption notice",
-	"aws-node-termination-handler/rebalance-recommendation":  "Spot rebalance recommendation",
-	"aws-node-termination-handler/scheduled-maintenance":     "scheduled maintenance",
-	"aws-node-termination-handler/asg-lifecycle-termination": "Auto Scaling group termination",
-	"cloud.google.com/impending-node-termination":            "impending node termination",
-	"node.kubernetes.io/out-of-service":                      "out-of-service",
-	"node.cloudprovider.kubernetes.io/shutdown":              "cloud provider shutdown",
+// Handler, AKS node auto-drain and GKE host maintenance/graceful node
+// shutdown.
+var nodeDrainTaints = map[string]nodeLifecycleSignal{
+	"karpenter.sh/disrupted":                                 {what: "Karpenter disruption"},
+	"karpenter.sh/disruption":                                {what: "Karpenter disruption"},
+	"ToBeDeletedByClusterAutoscaler":                         {what: "Cluster Autoscaler scale-down", next: clusterAutoscalerNext},
+	"aws-node-termination-handler/spot-itn":                  {what: "Spot interruption notice"},
+	"aws-node-termination-handler/rebalance-recommendation":  {what: "Spot rebalance recommendation"},
+	"aws-node-termination-handler/scheduled-maintenance":     {what: "scheduled maintenance"},
+	"aws-node-termination-handler/asg-lifecycle-termination": {what: "Auto Scaling group termination"},
+	"cloud.google.com/impending-node-termination":            {what: "GKE impending node termination", next: gkeMaintenanceNext},
+	"remediator.kubernetes.azure.com/unschedulable":          {what: "AKS node auto-drain for an Azure scheduled event", next: aksScheduledEventNext},
+	"node.kubernetes.io/out-of-service":                      {what: "out-of-service"},
+	"node.cloudprovider.kubernetes.io/shutdown":              {what: "cloud provider shutdown"},
 }
 
-// nodeDisruption describes why a Node is leaving, or returns "" when it is
-// not being drained or removed. A plain cordon is not enough: it stops new
-// scheduling but does not evict running Pods.
-func nodeDisruption(o domain.Observation) string {
+// GKE host maintenance labels. Label keys and values are hashed in evidence,
+// so they are compared by hash.
+var (
+	gkeActiveMaintenanceLabel    = domain.Hash("cloud.google.com/active-node-maintenance")
+	gkeScheduledMaintenanceLabel = domain.Hash("cloud.google.com/scheduled-maintenance-time")
+	gkeActiveMaintenanceValues   = map[string]string{domain.Hash("ONGOING"): "ONGOING", domain.Hash("terminating"): "terminating"}
+)
+
+// nodeDisruption describes why a Node is leaving and what to check next, or
+// returns "" when it is not being drained or removed. A plain cordon is not
+// enough: it stops new scheduling but does not evict running Pods.
+func nodeDisruption(o domain.Observation) (why, next string) {
 	for _, t := range o.NodeTaints {
-		if why, ok := nodeDrainTaints[t]; ok {
-			return why + ", taint " + t
+		if sig, ok := nodeDrainTaints[t]; ok {
+			if sig.next == "" {
+				sig.next = defaultDisruptionNext
+			}
+			return sig.what + ", taint " + t, sig.next
 		}
 	}
-	return ""
+	if v, ok := gkeActiveMaintenanceValues[o.Labels[gkeActiveMaintenanceLabel]]; ok {
+		return "GKE host maintenance, label cloud.google.com/active-node-maintenance=" + v, gkeMaintenanceNext
+	}
+	return "", ""
 }
 
 func policyCount(n int) string {

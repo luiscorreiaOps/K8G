@@ -97,6 +97,32 @@ that regard cluster-scoped custom resources (Karpenter NodeClaims),
 `WaitForFirstConsumer` storage classes, ALB Ingress action backends and
 short-lived mesh certificates.
 
+**Node lifecycle signals.** `node.interruption` and `pod.node-disrupting`
+recognise what each platform actually writes to the cluster, with
+platform-specific next steps:
+
+- EKS: Karpenter disruption taints and interruption events on Nodes and
+  NodeClaims, and AWS Node Termination Handler taints and events.
+- GKE: the `cloud.google.com/impending-node-termination` taint,
+  `cloud.google.com/active-node-maintenance` (in progress) and
+  `cloud.google.com/scheduled-maintenance-time` (pending) host maintenance
+  labels, and Pods that graceful node shutdown terminated (status reason
+  `Terminated`), which is how Spot and preemptible VM preemption shows up.
+  GKE records node auto-upgrade and auto-repair only in Cloud Logging and
+  operations, so they are seen as plain cordons and are not reported.
+- AKS: Node Problem Detector Azure Scheduled Events (`PreemptScheduled`,
+  `RedeployScheduled`, `TerminateScheduled`, `RebootScheduled`,
+  `FreezeScheduled` and the `VMEventScheduled` condition), the node auto-drain
+  taint `remediator.kubernetes.azure.com/unschedulable`, node auto-repair
+  events (`NodeRebootStart`, `NodeReimageStart`, `NodeRedeployStart` and their
+  `*Error` counterparts) and node pool upgrade `Drain` events.
+- Any platform: Cluster Autoscaler `ScaleDown` events and its
+  `ToBeDeletedByClusterAutoscaler` taint, and the Kubernetes shutdown and
+  out-of-service taints.
+
+Only Node and NodeClaim objects, their taint keys, hashed labels, conditions
+and event reasons are read; event messages are not collected.
+
 **Investigation budget.** Runbooks declare their steps; `--max-steps` and a
 shared deadline bound them. `--adaptive` re-ranks hypotheses after each step,
 stops early once the leader is confident, and can add a topology probe and

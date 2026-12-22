@@ -186,6 +186,7 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 	switch r.Kind {
 	case "Pod":
 		o.Phase = str(m, "status", "phase")
+		o.TerminatedByNodeShutdown = str(m, "status", "reason") == "Terminated" && strings.Contains(str(m, "status", "message"), "imminent node shutdown")
 		for _, cv := range objects(m, "spec", "containers") {
 			for _, pv := range objects(asMap(cv), "ports") {
 				p := asMap(pv)

@@ -330,6 +330,9 @@
             "type": "string"
           }
         },
+        "terminatedByNodeShutdown": {
+          "type": "boolean"
+        },
         "policyResults": {
           "type": "array",
           "items": {

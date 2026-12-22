@@ -231,6 +231,11 @@ type Observation struct {
 	// distinguish a cordoned or shutting-down Node from a Ready failure.
 	NodeUnschedulable bool     `json:"nodeUnschedulable,omitempty"`
 	NodeTaints        []string `json:"nodeTaints,omitempty"`
+	// TerminatedByNodeShutdown is Pod-only: the kubelet's graceful node
+	// shutdown terminated it (status.reason Terminated with the "imminent
+	// node shutdown" message, as on a preempted Spot VM). The message itself
+	// is not collected.
+	TerminatedByNodeShutdown bool `json:"terminatedByNodeShutdown,omitempty"`
 	// PolicyResults is PolicyReport-only (wgpolicyk8s.io/v1alpha2 .results[]):
 	// one entry per failing result and target, pass/skip excluded. Each entry
 	// is about another resource, like Regarding for Events. Free-text messages
