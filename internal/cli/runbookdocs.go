@@ -11,6 +11,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/genericwebhook"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/localapi"
+	"github.com/luiscorreiaOps/K8G/internal/logx"
 	"github.com/luiscorreiaOps/K8G/internal/runbookdocs"
 	"github.com/spf13/cobra"
 )
@@ -22,10 +23,8 @@ func runbookDocsCommand(out, errOut io.Writer) *cobra.Command {
 }
 
 // reindexRunbookDocs loads root and atomically replaces its collection in
-// dbPath -- the single code path shared by the one-shot "docs index"
-// command and the webhook-triggered automatic reindex (see
-// genericwebhook.go's docs-reindex-webhook-serve), so both ways of
-// triggering a reindex apply identical bounds and entity-link extraction.
+// dbPath. It is shared by "docs index" and "docs reindex-webhook-serve" so
+// both apply the same bounds and entity-link extraction.
 func reindexRunbookDocs(ctx context.Context, root, dbPath string) (collectionID string, documents int, err error) {
 	collectionID, docs, err := runbookdocs.Load(root)
 	if err != nil {
@@ -128,18 +127,10 @@ func runbookDocsReindexWebhookSecretCommand(out io.Writer) *cobra.Command {
 }
 
 // runbookDocsReindexWebhookServeCommand reuses internal/genericwebhook
-// verbatim (identical signature, replay-protection and rate-limiting
-// guarantees as "generic-webhook-serve" -- see genericwebhook.go) to let an
-// external change/version signal (a GitOps post-sync hook, a CI job that
-// just updated the runbooks repo, etc) trigger an automatic re-index,
-// closing the gap between "a runbook file changed on disk" and "k8g's index
-// still reflects the old content" without a human remembering to run "docs
-// index" by hand. --path and --db are configured here, by the operator
-// starting the server, and are never choosable by the remote caller --
-// the same reasoning already applied to this project's backend-endpoint and
-// connectivity-probe flags, so a compromised or misconfigured webhook
-// sender can at most re-trigger a reindex of the one collection this
-// server was started to watch, never redirect it elsewhere.
+// (signature, replay protection, rate limiting) so an external change
+// signal, such as a GitOps post-sync hook or a CI job, can trigger a
+// reindex. --path and --db are fixed by the operator, never by the caller,
+// so a compromised sender can at most re-trigger this one collection.
 func runbookDocsReindexWebhookServeCommand(out, errOut io.Writer) *cobra.Command {
 	var credential, address, root, dbPath string
 	var allowNonLoopback bool
@@ -160,23 +151,26 @@ func runbookDocsReindexWebhookServeCommand(out, errOut io.Writer) *cobra.Command
 		if err != nil {
 			return fail(2, "secret file does not contain a valid hex secret: "+err.Error())
 		}
+		log := logFor(cmd, "docs-reindex")
 		handle := func(ctx context.Context, event string, data json.RawMessage) error {
 			collectionID, documents, err := reindexRunbookDocs(ctx, root, dbPath)
 			if err != nil {
-				fmt.Fprintf(errOut, "docs-reindex-webhook: event %q accepted, reindex failed: %s\n", event, err.Error())
+				log.Errorf("event %q accepted, reindex failed: %s", event, err)
 				return err
 			}
-			fmt.Fprintf(errOut, "docs-reindex-webhook: event %q accepted, reindexed collection %s (%d documents)\n", event, collectionID, documents)
+			log.Infof("event %q accepted, reindexed collection %s (%d documents)", event, collectionID, documents)
 			return nil
 		}
-		handler, err := genericwebhook.New(genericwebhook.Options{Secret: secret, Handle: handle, Timeout: timeout, RateLimit: rateLimit, RateLimitWindow: rateLimitWindow})
+		handler, err := genericwebhook.New(genericwebhook.Options{Secret: secret, Handle: handle, Timeout: timeout, RateLimit: rateLimit, RateLimitWindow: rateLimitWindow, Logger: log})
 		if err != nil {
 			return fail(2, err.Error())
 		}
-		if err = genericwebhook.Serve(cmd.Context(), address, handler, allowNonLoopback, func(a string) { fmt.Fprintln(errOut, "Authenticated docs-reindex webhook receiver listening on", a) }); err != nil {
-			return fail(1, err.Error())
-		}
-		return nil
+		return runLogged(cmd, log, "docs reindex-webhook-serve", []logx.Field{logx.F("listen", address), logx.F("collection", root), logx.F("db", dbPath), logx.F("timeout", timeout), logx.F("rate limit", fmt.Sprintf("%d per %s per source", rateLimit, rateLimitWindow))}, func() error {
+			if err := genericwebhook.Serve(cmd.Context(), address, handler, allowNonLoopback, func(a string) { log.Infof("Authenticated docs-reindex webhook receiver listening on %s", a) }); err != nil {
+				return fail(1, err.Error())
+			}
+			return nil
+		})
 	}}
 	serve.Flags().StringVar(&credential, "secret-file", "", "Private docs-reindex-webhook HMAC secret file (see 'k8g docs reindex-webhook-secret')")
 	serve.Flags().StringVar(&root, "path", "", "Local directory containing trusted-to-index Markdown reference files; fixed for this server's lifetime, never caller-supplied")

@@ -4,19 +4,19 @@ import (
 	"context"
 	"time"
 
+	"github.com/luiscorreiaOps/K8G/internal/logx"
 	"github.com/luiscorreiaOps/K8G/internal/oidc"
 )
 
-// oidcFlags holds --oidc-issuer-url/--oidc-audience, shared across every
-// server mode (serve/mcp serve-http/a2a-serve) that accepts an
-// additional TokenReviewer -- kept as one small struct so each command's
-// own flag registration stays a one-line call.
+// oidcFlags holds --oidc-issuer-url/--oidc-audience, shared by the server
+// modes (serve, mcp serve-http, a2a-serve) that accept an extra
+// TokenReviewer.
 type oidcFlags struct {
 	issuerURL string
 	audience  string
 }
 
-func (f *oidcFlags) reviewer() (func(ctx context.Context, token string) (string, error), error) {
+func (f *oidcFlags) reviewer(log *logx.Logger) (func(ctx context.Context, token string) (string, error), error) {
 	if f.issuerURL == "" {
 		return nil, nil
 	}
@@ -24,5 +24,6 @@ func (f *oidcFlags) reviewer() (func(ctx context.Context, token string) (string,
 	if err != nil {
 		return nil, err
 	}
+	v.Logger = log
 	return v.Verify, nil
 }

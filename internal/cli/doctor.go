@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/analyzers"
+	collector "github.com/luiscorreiaOps/K8G/internal/collect/kubernetes"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/guardianwebhook"
@@ -28,6 +29,9 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/servetls"
 	"github.com/luiscorreiaOps/K8G/internal/store"
 	"github.com/spf13/cobra"
+	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/yaml"
 )
 
@@ -35,22 +39,26 @@ const (
 	doctorOK            = "ok"
 	doctorFail          = "fail"
 	doctorNotConfigured = "not_configured"
+	// doctorWarn reports a working installation with something worth
+	// attention; it does not affect the exit code.
+	doctorWarn = "warn"
+	// doctorSkipped marks a check that depends on another failing check.
+	doctorSkipped = "skipped"
 )
 
-// doctorCheck is one named health check's result: a dependency that was
-// never configured is reported as not_configured, never as a failure --
-// only a configured dependency that actually misbehaves is "fail", and
-// only those count toward doctorCommand's exit code.
+// doctorCheck is one named check's result. An unconfigured dependency is
+// not_configured; only a configured dependency that misbehaves is "fail",
+// and only failures affect doctorCommand's exit code.
 type doctorCheck struct {
 	Name   string `json:"name"`
 	Status string `json:"status"`
 	Detail string `json:"detail"`
+	// Fix tells the user what to change when Status is fail or warn.
+	Fix string `json:"fix,omitempty"`
 }
 
-// doctorTLSClient mirrors 'guardian-webhook status': an https:// origin
-// plus exactly one of a CA file (preferred) or the explicit
-// --insecure-skip-verify escape hatch -- never a silent default either
-// way.
+// doctorTLSClient requires an https:// origin and either a CA file or the
+// explicit --insecure-skip-verify flag; there is no silent default.
 func doctorTLSClient(endpoint, caFile string, insecure bool, timeout time.Duration) (*http.Client, error) {
 	u, err := url.Parse(endpoint)
 	if err != nil || u.Scheme != "https" || u.Host == "" {
@@ -65,7 +73,7 @@ func doctorTLSClient(endpoint, caFile string, insecure bool, timeout time.Durati
 		}
 		tlsConfig = cfg
 	case insecure:
-		tlsConfig.InsecureSkipVerify = true
+		tlsConfig.InsecureSkipVerify = true // #nosec G402 -- only with an explicit *-insecure-skip-verify flag
 	default:
 		return nil, errors.New("requires a --ca file (preferred) or the explicit --insecure-skip-verify escape hatch")
 	}
@@ -74,205 +82,306 @@ func doctorTLSClient(endpoint, caFile string, insecure bool, timeout time.Durati
 
 func checkModelEndpoint(ctx context.Context, endpoint, model string, allowNonLoopback bool, allowedHosts []string, tlsTrustFile string) doctorCheck {
 	if endpoint == "" && model == "" {
-		return doctorCheck{"model-endpoint", doctorNotConfigured, "--model-endpoint/--model not set"}
+		return doctorCheck{Name: "model-endpoint", Status: doctorNotConfigured, Detail: "--model-endpoint/--model not set"}
 	}
 	if endpoint == "" || model == "" {
-		return doctorCheck{"model-endpoint", doctorFail, "requires both --model-endpoint and --model"}
+		return doctorCheck{Name: "model-endpoint", Status: doctorFail, Detail: "requires both --model-endpoint and --model"}
 	}
 	advisor := local.Advisor{Endpoint: endpoint, Model: model, Timeout: 10 * time.Second, AllowNonLoopback: allowNonLoopback, AllowedHosts: allowedHosts, TLSTrustFile: tlsTrustFile}
 	answer, err := advisor.Choose(ctx, "Reachability check: reply with the letter that is simply a placeholder choice.", []string{"A", "B"})
 	if err != nil {
-		return doctorCheck{"model-endpoint", doctorFail, err.Error()}
+		return doctorCheck{Name: "model-endpoint", Status: doctorFail, Detail: err.Error()}
 	}
-	return doctorCheck{"model-endpoint", doctorOK, fmt.Sprintf("model %q responded (%s)", model, answer)}
+	return doctorCheck{Name: "model-endpoint", Status: doctorOK, Detail: fmt.Sprintf("model %q responded (%s)", model, answer)}
 }
 
 func checkLoki(ctx context.Context, endpoint string) doctorCheck {
 	if endpoint == "" {
-		return doctorCheck{"loki", doctorNotConfigured, "--loki-endpoint not set"}
+		return doctorCheck{Name: "loki", Status: doctorNotConfigured, Detail: "--loki-endpoint not set"}
 	}
 	c, err := loki.New(endpoint, 10*time.Second)
 	if err != nil {
-		return doctorCheck{"loki", doctorFail, err.Error()}
+		return doctorCheck{Name: "loki", Status: doctorFail, Detail: err.Error()}
 	}
-	if _, err := c.Query(ctx, `{job=~".+"}`, 1, time.Now()); err != nil {
-		return doctorCheck{"loki", doctorFail, "cannot query Loki: " + err.Error()}
+	// The labels endpoint works on every Loki version; Loki 3.x rejects an
+	// instant log query.
+	if _, err := c.Labels(ctx); err != nil {
+		return doctorCheck{Name: "loki", Status: doctorFail, Detail: "cannot query Loki: " + err.Error()}
 	}
-	return doctorCheck{"loki", doctorOK, "reachable"}
+	return doctorCheck{Name: "loki", Status: doctorOK, Detail: "reachable"}
 }
 
 func checkPrometheus(ctx context.Context, endpoint string) doctorCheck {
 	if endpoint == "" {
-		return doctorCheck{"prometheus", doctorNotConfigured, "--prometheus-endpoint not set"}
+		return doctorCheck{Name: "prometheus", Status: doctorNotConfigured, Detail: "--prometheus-endpoint not set"}
 	}
 	c, err := prometheus.New(endpoint, 10*time.Second)
 	if err != nil {
-		return doctorCheck{"prometheus", doctorFail, err.Error()}
+		return doctorCheck{Name: "prometheus", Status: doctorFail, Detail: err.Error()}
 	}
 	if _, err := c.Query(ctx, "1", time.Now()); err != nil {
-		return doctorCheck{"prometheus", doctorFail, "cannot query Prometheus: " + err.Error()}
+		return doctorCheck{Name: "prometheus", Status: doctorFail, Detail: "cannot query Prometheus: " + err.Error()}
 	}
-	return doctorCheck{"prometheus", doctorOK, "reachable"}
+	return doctorCheck{Name: "prometheus", Status: doctorOK, Detail: "reachable"}
 }
 
 func checkTempo(ctx context.Context, endpoint string) doctorCheck {
 	if endpoint == "" {
-		return doctorCheck{"tempo", doctorNotConfigured, "--tempo-endpoint not set"}
+		return doctorCheck{Name: "tempo", Status: doctorNotConfigured, Detail: "--tempo-endpoint not set"}
 	}
 	c, err := tempo.New(endpoint, 10*time.Second)
 	if err != nil {
-		return doctorCheck{"tempo", doctorFail, err.Error()}
+		return doctorCheck{Name: "tempo", Status: doctorFail, Detail: err.Error()}
 	}
 	now := time.Now()
 	if _, err := c.Search(ctx, "{}", now.Add(-5*time.Minute), now, 1); err != nil {
-		return doctorCheck{"tempo", doctorFail, "cannot query Tempo: " + err.Error()}
+		return doctorCheck{Name: "tempo", Status: doctorFail, Detail: "cannot query Tempo: " + err.Error()}
 	}
-	return doctorCheck{"tempo", doctorOK, "reachable"}
+	return doctorCheck{Name: "tempo", Status: doctorOK, Detail: "reachable"}
 }
 
 func checkElasticsearch(ctx context.Context, endpoint, index string) doctorCheck {
 	if endpoint == "" {
-		return doctorCheck{"elasticsearch", doctorNotConfigured, "--elasticsearch-endpoint not set"}
+		return doctorCheck{Name: "elasticsearch", Status: doctorNotConfigured, Detail: "--elasticsearch-endpoint not set"}
 	}
 	if index == "" {
-		return doctorCheck{"elasticsearch", doctorFail, "--elasticsearch-endpoint set without --elasticsearch-index"}
+		return doctorCheck{Name: "elasticsearch", Status: doctorFail, Detail: "--elasticsearch-endpoint set without --elasticsearch-index"}
 	}
 	c, err := elasticsearch.New(endpoint, index, 10*time.Second)
 	if err != nil {
-		return doctorCheck{"elasticsearch", doctorFail, err.Error()}
+		return doctorCheck{Name: "elasticsearch", Status: doctorFail, Detail: err.Error()}
 	}
 	if _, err := c.Search(ctx, "*", time.Time{}, time.Time{}, 1); err != nil {
-		return doctorCheck{"elasticsearch", doctorFail, "cannot query Elasticsearch: " + err.Error()}
+		return doctorCheck{Name: "elasticsearch", Status: doctorFail, Detail: "cannot query Elasticsearch: " + err.Error()}
 	}
-	return doctorCheck{"elasticsearch", doctorOK, "reachable"}
+	return doctorCheck{Name: "elasticsearch", Status: doctorOK, Detail: "reachable"}
 }
 
-// checkJaeger needs no service name -- unlike the real Search/Probe
-// path, GET /api/services is a lightweight reachability check that
-// works before any particular service is known.
+// checkJaeger uses GET /api/services, which needs no service name.
 func checkJaeger(ctx context.Context, endpoint string) doctorCheck {
 	if endpoint == "" {
-		return doctorCheck{"jaeger", doctorNotConfigured, "--jaeger-endpoint not set"}
+		return doctorCheck{Name: "jaeger", Status: doctorNotConfigured, Detail: "--jaeger-endpoint not set"}
 	}
 	c, err := jaeger.New(endpoint, 10*time.Second)
 	if err != nil {
-		return doctorCheck{"jaeger", doctorFail, err.Error()}
+		return doctorCheck{Name: "jaeger", Status: doctorFail, Detail: err.Error()}
 	}
 	if _, err := c.Services(ctx); err != nil {
-		return doctorCheck{"jaeger", doctorFail, "cannot query Jaeger: " + err.Error()}
+		return doctorCheck{Name: "jaeger", Status: doctorFail, Detail: "cannot query Jaeger: " + err.Error()}
 	}
-	return doctorCheck{"jaeger", doctorOK, "reachable"}
+	return doctorCheck{Name: "jaeger", Status: doctorOK, Detail: "reachable"}
 }
 
 func checkGuardianWebhook(ctx context.Context, endpoint, caFile string, insecure bool) doctorCheck {
 	if endpoint == "" {
-		return doctorCheck{"guardian-webhook", doctorNotConfigured, "--guardian-webhook-endpoint not set"}
+		return doctorCheck{Name: "guardian-webhook", Status: doctorNotConfigured, Detail: "--guardian-webhook-endpoint not set"}
 	}
 	client, err := doctorTLSClient(endpoint, caFile, insecure, 10*time.Second)
 	if err != nil {
-		return doctorCheck{"guardian-webhook", doctorFail, err.Error()}
+		return doctorCheck{Name: "guardian-webhook", Status: doctorFail, Detail: err.Error()}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(endpoint, "/")+"/status", nil)
 	if err != nil {
-		return doctorCheck{"guardian-webhook", doctorFail, "invalid --guardian-webhook-endpoint"}
+		return doctorCheck{Name: "guardian-webhook", Status: doctorFail, Detail: "invalid --guardian-webhook-endpoint"}
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return doctorCheck{"guardian-webhook", doctorFail, "cannot reach webhook: " + err.Error()}
+		return doctorCheck{Name: "guardian-webhook", Status: doctorFail, Detail: "cannot reach webhook: " + err.Error()}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return doctorCheck{"guardian-webhook", doctorFail, fmt.Sprintf("webhook returned status %d", resp.StatusCode)}
+		return doctorCheck{Name: "guardian-webhook", Status: doctorFail, Detail: fmt.Sprintf("webhook returned status %d", resp.StatusCode)}
 	}
 	var s guardianwebhook.Status
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&s); err != nil {
-		return doctorCheck{"guardian-webhook", doctorFail, "invalid status response: " + err.Error()}
+		return doctorCheck{Name: "guardian-webhook", Status: doctorFail, Detail: "invalid status response: " + err.Error()}
 	}
 	detail := fmt.Sprintf("mode=%s policyVersion=%s rules=%d", s.Mode, s.PolicyVersion, s.RuleCount)
 	if s.PolicyLoadFailing {
-		return doctorCheck{"guardian-webhook", doctorFail, "policy load failing; " + detail}
+		return doctorCheck{Name: "guardian-webhook", Status: doctorFail, Detail: "policy load failing; " + detail}
 	}
-	return doctorCheck{"guardian-webhook", doctorOK, detail}
+	return doctorCheck{Name: "guardian-webhook", Status: doctorOK, Detail: detail}
 }
 
-// checkExecGateway only establishes that the gateway process is up and
-// speaking HTTPS -- it deliberately sends no credentials, so an
-// unauthenticated 401 counts as reachable; only a transport-level
-// failure (refused connection, TLS handshake failure, timeout) is a
-// fail. Confirming the gateway actually authorizes and executes
-// correctly is a functional concern for its own tests, not this
-// reachability probe.
+// checkExecGateway only checks that the gateway is up and speaking HTTPS.
+// It sends no credentials, so any HTTP response, including 401, counts as
+// reachable; only transport failures fail.
 func checkExecGateway(ctx context.Context, endpoint, caFile string, insecure bool) doctorCheck {
 	if endpoint == "" {
-		return doctorCheck{"exec-gateway", doctorNotConfigured, "--exec-gateway-endpoint not set"}
+		return doctorCheck{Name: "exec-gateway", Status: doctorNotConfigured, Detail: "--exec-gateway-endpoint not set"}
 	}
 	client, err := doctorTLSClient(endpoint, caFile, insecure, 10*time.Second)
 	if err != nil {
-		return doctorCheck{"exec-gateway", doctorFail, err.Error()}
+		return doctorCheck{Name: "exec-gateway", Status: doctorFail, Detail: err.Error()}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(endpoint, "/")+"/", nil)
 	if err != nil {
-		return doctorCheck{"exec-gateway", doctorFail, "invalid --exec-gateway-endpoint"}
+		return doctorCheck{Name: "exec-gateway", Status: doctorFail, Detail: "invalid --exec-gateway-endpoint"}
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return doctorCheck{"exec-gateway", doctorFail, "cannot reach execution gateway: " + err.Error()}
+		return doctorCheck{Name: "exec-gateway", Status: doctorFail, Detail: "cannot reach execution gateway: " + err.Error()}
 	}
 	defer resp.Body.Close()
-	return doctorCheck{"exec-gateway", doctorOK, fmt.Sprintf("reachable (HTTP %d; credentials required for real requests, none were sent)", resp.StatusCode)}
+	return doctorCheck{Name: "exec-gateway", Status: doctorOK, Detail: fmt.Sprintf("reachable (HTTP %d; credentials required for real requests, none were sent)", resp.StatusCode)}
 }
 
 func checkIncidentsDB(path string) doctorCheck {
 	if path == "" {
-		return doctorCheck{"incidents-db", doctorNotConfigured, "--incidents-db not set"}
+		return doctorCheck{Name: "incidents-db", Status: doctorNotConfigured, Detail: "--incidents-db not set"}
 	}
 	s, err := incidentstore.Open(path)
 	if err != nil {
-		return doctorCheck{"incidents-db", doctorFail, err.Error()}
+		return doctorCheck{Name: "incidents-db", Status: doctorFail, Detail: err.Error()}
 	}
 	defer s.Close()
-	return doctorCheck{"incidents-db", doctorOK, "opened and schema-checked"}
+	pending, err := s.ListOutbox(context.Background(), incidentstore.OutboxFilter{Status: incidentstore.OutboxPending, Limit: 1000})
+	if err != nil {
+		return doctorCheck{Name: "incidents-db", Status: doctorFail, Detail: "cannot read the notification outbox: " + err.Error()}
+	}
+	dead, err := s.ListOutbox(context.Background(), incidentstore.OutboxFilter{Status: incidentstore.OutboxDead, Limit: 1000})
+	if err != nil {
+		return doctorCheck{Name: "incidents-db", Status: doctorFail, Detail: "cannot read the notification outbox: " + err.Error()}
+	}
+	detail := fmt.Sprintf("opened and schema-checked; outbox: %d pending, %d dead-lettered", len(pending), len(dead))
+	if len(dead) > 0 {
+		return doctorCheck{Name: "incidents-db", Status: doctorWarn, Detail: detail + " (see 'k8g outbox list --status dead')"}
+	}
+	return doctorCheck{Name: "incidents-db", Status: doctorOK, Detail: detail}
+}
+
+// coverageDetail names up to five resources whose collection was not
+// complete, with the reason when one was recorded.
+func coverageDetail(status string, coverage []domain.Coverage) string {
+	detail := "coverage=" + status
+	var gaps []string
+	for _, c := range coverage {
+		if c.Status == "complete" {
+			continue
+		}
+		resource := c.Resource
+		if i := strings.LastIndex(resource, "Resource="); i >= 0 {
+			resource = resource[i+len("Resource="):]
+		}
+		gap := resource + " " + c.Status
+		if c.Reason != "" {
+			gap += " (" + c.Reason + ")"
+		}
+		gaps = append(gaps, gap)
+	}
+	if len(gaps) == 0 {
+		return detail
+	}
+	more := ""
+	if len(gaps) > 5 {
+		more = fmt.Sprintf(" and %d more", len(gaps)-5)
+		gaps = gaps[:5]
+	}
+	return detail + "; incomplete: " + strings.Join(gaps, ", ") + more
+}
+
+// checkVersions reports the K8G build and the API server version.
+func checkVersions(restCfg *rest.Config, connectErr error) doctorCheck {
+	detail := fmt.Sprintf("k8g %s (commit %s)", Version, Commit)
+	if connectErr != nil || restCfg == nil {
+		return doctorCheck{Name: "versions", Status: doctorWarn, Detail: detail + "; Kubernetes version unavailable"}
+	}
+	dc, err := discovery.NewDiscoveryClientForConfig(restCfg)
+	if err != nil {
+		return doctorCheck{Name: "versions", Status: doctorWarn, Detail: detail + "; Kubernetes version unavailable"}
+	}
+	v, err := dc.ServerVersion()
+	if err != nil {
+		return doctorCheck{Name: "versions", Status: doctorWarn, Detail: detail + "; Kubernetes version unavailable: " + err.Error()}
+	}
+	return doctorCheck{Name: "versions", Status: doctorOK, Detail: detail + "; Kubernetes " + v.GitVersion}
+}
+
+// checkNetworkPolicyEnforcement reports whether the network plugin applies
+// NetworkPolicy, which decides whether 'k8g reach' verdicts take effect.
+func checkNetworkPolicyEnforcement(ctx context.Context, restCfg *rest.Config, connectErr error) doctorCheck {
+	if connectErr != nil || restCfg == nil {
+		return doctorCheck{Name: "networkpolicy-enforcement", Status: doctorWarn, Detail: "unknown: no cluster connection"}
+	}
+	client, err := dynamic.NewForConfig(restCfg)
+	if err != nil {
+		return doctorCheck{Name: "networkpolicy-enforcement", Status: doctorWarn, Detail: "unknown: " + err.Error()}
+	}
+	e := collector.DetectNetworkPolicyEnforcement(ctx, client)
+	status := doctorOK
+	if e.Status != "enforced" {
+		status = doctorWarn
+	}
+	return doctorCheck{Name: "networkpolicy-enforcement", Status: status, Detail: e.Status + ": " + e.Source}
+}
+
+// checkJira verifies credentials and project access with a read-only GET.
+func checkJira(ctx context.Context, url, project, issueType, credentialsFile string) doctorCheck {
+	if url == "" && project == "" && credentialsFile == "" {
+		return doctorCheck{Name: "jira", Status: doctorNotConfigured, Detail: "--notify-jira-url not set"}
+	}
+	jira, err := jiraFromFlags(url, project, issueType, credentialsFile)
+	if err != nil {
+		return doctorCheck{Name: "jira", Status: doctorFail, Detail: err.Error()}
+	}
+	if err := jira.SendTest(ctx); err != nil {
+		return doctorCheck{Name: "jira", Status: doctorFail, Detail: err.Error()}
+	}
+	return doctorCheck{Name: "jira", Status: doctorOK, Detail: "project " + project + " reachable with the configured credentials"}
+}
+
+// checkPagerDuty validates the routing key file. PagerDuty has no
+// read-only endpoint, so nothing is sent; 'k8g integrations test' sends a
+// real test alert.
+func checkPagerDuty(keyFile string) doctorCheck {
+	if keyFile == "" {
+		return doctorCheck{Name: "pagerduty", Status: doctorNotConfigured, Detail: "--notify-pagerduty-routing-key-file not set"}
+	}
+	if _, err := readPrivateSecret(keyFile); err != nil {
+		return doctorCheck{Name: "pagerduty", Status: doctorFail, Detail: err.Error()}
+	}
+	return doctorCheck{Name: "pagerduty", Status: doctorOK, Detail: "routing key file valid (not sent; use 'k8g integrations test' to deliver a test alert)"}
 }
 
 func checkVault(keyFile, dir string) doctorCheck {
 	if keyFile == "" {
-		return doctorCheck{"evidence-vault", doctorNotConfigured, "--vault-key-file not set"}
+		return doctorCheck{Name: "evidence-vault", Status: doctorNotConfigured, Detail: "--vault-key-file not set"}
 	}
 	key, err := store.LoadVaultKey(keyFile)
 	if err != nil {
-		return doctorCheck{"evidence-vault", doctorFail, err.Error()}
+		return doctorCheck{Name: "evidence-vault", Status: doctorFail, Detail: err.Error()}
 	}
 	if dir == "" {
-		return doctorCheck{"evidence-vault", doctorOK, "key present and valid"}
+		return doctorCheck{Name: "evidence-vault", Status: doctorOK, Detail: "key present and valid"}
 	}
 	healthy, corrupt, err := store.VerifyVault(dir, key, "")
 	if err != nil {
-		return doctorCheck{"evidence-vault", doctorFail, "cannot verify --vault-dir: " + err.Error()}
+		return doctorCheck{Name: "evidence-vault", Status: doctorFail, Detail: "cannot verify --vault-dir: " + err.Error()}
 	}
 	if len(corrupt) > 0 {
-		return doctorCheck{"evidence-vault", doctorFail, fmt.Sprintf("%d of %d bundle(s) failed verification", len(corrupt), len(healthy)+len(corrupt))}
+		return doctorCheck{Name: "evidence-vault", Status: doctorFail, Detail: fmt.Sprintf("%d of %d bundle(s) failed verification", len(corrupt), len(healthy)+len(corrupt))}
 	}
-	return doctorCheck{"evidence-vault", doctorOK, fmt.Sprintf("key valid; %d bundle(s) verified", len(healthy))}
+	return doctorCheck{Name: "evidence-vault", Status: doctorOK, Detail: fmt.Sprintf("key valid; %d bundle(s) verified", len(healthy))}
 }
 
 func checkAuditChain(policyPath string) doctorCheck {
 	if policyPath == "" {
-		return doctorCheck{"audit-chain", doctorNotConfigured, "--remediation-policy not set"}
+		return doctorCheck{Name: "audit-chain", Status: doctorNotConfigured, Detail: "--remediation-policy not set"}
 	}
 	var policy remediation.Policy
 	if err := remediation.ReadPrivate(policyPath, &policy); err != nil {
-		return doctorCheck{"audit-chain", doctorFail, err.Error()}
+		return doctorCheck{Name: "audit-chain", Status: doctorFail, Detail: err.Error()}
 	}
 	state, err := remediation.OpenState(policy)
 	if err != nil {
-		return doctorCheck{"audit-chain", doctorFail, err.Error()}
+		return doctorCheck{Name: "audit-chain", Status: doctorFail, Detail: err.Error()}
 	}
 	defer state.Close()
 	count, err := state.VerifyChain()
 	if err != nil {
-		return doctorCheck{"audit-chain", doctorFail, fmt.Sprintf("chain broken after %d verified record(s): %s", count, err.Error())}
+		return doctorCheck{Name: "audit-chain", Status: doctorFail, Detail: fmt.Sprintf("chain broken after %d verified record(s): %s", count, err.Error())}
 	}
-	return doctorCheck{"audit-chain", doctorOK, fmt.Sprintf("%d record(s) verified", count)}
+	return doctorCheck{Name: "audit-chain", Status: doctorOK, Detail: fmt.Sprintf("%d record(s) verified", count)}
 }
 
 func renderDoctor(out io.Writer, checks []doctorCheck, format string) error {
@@ -295,17 +404,31 @@ func renderDoctor(out io.Writer, checks []doctorCheck, format string) error {
 	}
 	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(w, "CHECK\tSTATUS\tDETAIL")
+	var attention []doctorCheck
 	for _, c := range checks {
 		fmt.Fprintf(w, "%s\t%s\t%s\n", c.Name, c.Status, evidence.Safe(c.Detail))
+		if c.Fix != "" {
+			attention = append(attention, c)
+		}
 	}
-	return w.Flush()
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	if len(attention) == 0 {
+		_, err := fmt.Fprintln(out, "\nEverything configured is working.")
+		return err
+	}
+	fmt.Fprintf(out, "\nNeeds attention (%d):\n", len(attention))
+	for i, c := range attention {
+		fmt.Fprintf(out, "%d. %s [%s]: %s\n   Fix: %s\n", i+1, c.Name, c.Status, evidence.Safe(c.Detail), c.Fix)
+	}
+	return nil
 }
 
-// doctorCommand expands the original API-discovery-only doctor into a
-// real installation health check: every dependency below is optional
-// and reported as not_configured (never as a failure) when its flags
-// are left empty, so a fresh/minimal install still exits 0.
-func doctorCommand(out io.Writer, output *string, collect func(context.Context) (domain.Bundle, error)) *cobra.Command {
+// doctorCommand checks the installation. Every dependency is optional and
+// reported as not_configured when its flags are empty, so a minimal install
+// exits 0.
+func doctorCommand(out io.Writer, output *string, collect func(context.Context) (domain.Bundle, error), connect func() (*rest.Config, string, error)) *cobra.Command {
 	var modelEndpoint, modelName, modelTLSTrustFile string
 	var modelAllowNonLoopback bool
 	var modelAllowedHosts []string
@@ -319,19 +442,45 @@ func doctorCommand(out io.Writer, output *string, collect func(context.Context) 
 	var incidentsDB string
 	var vaultKeyFile, vaultDir string
 	var remediationPolicy string
+	var jiraURL, jiraProject, jiraIssueType, jiraCredentialsFile, pagerDutyKeyFile string
 	cmd := &cobra.Command{Use: "doctor", Short: "Health-check this installation: API discovery/collection coverage plus every configured optional dependency", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := cmd.Context()
+		// A connection failure is reported as a check with its fix instead
+		// of aborting, so every other check still runs.
+		connection := doctorCheck{Name: "cluster-connection", Status: doctorOK, Detail: "connected"}
+		var coverage doctorCheck
 		b, err := collect(ctx)
 		if err != nil {
-			return err
+			connection = doctorCheck{Name: "cluster-connection", Status: doctorFail, Detail: err.Error()}
+			coverage = doctorCheck{Name: "api-discovery", Status: doctorSkipped, Detail: "needs cluster-connection"}
+		} else {
+			r := analyzers.Analyze(b)
+			coverage = doctorCheck{Name: "api-discovery", Status: doctorOK, Detail: coverageDetail(r.Status, b.Coverage)}
+			if r.Status != "complete" {
+				coverage.Status = doctorFail
+			}
 		}
-		r := analyzers.Analyze(b)
-		coverage := doctorCheck{Name: "api-discovery", Status: doctorOK, Detail: fmt.Sprintf("coverage=%s", r.Status)}
-		if r.Status != "complete" {
-			coverage.Status = doctorFail
+		var restCfg *rest.Config
+		connectErr := errors.New("no connector")
+		if connect != nil {
+			restCfg, _, connectErr = connect()
+		}
+		if err != nil {
+			// Without a working collection the connector would fail the same
+			// way; skip its checks instead of repeating the error.
+			restCfg, connectErr = nil, err
+		}
+		versions := doctorCheck{Name: "versions", Status: doctorSkipped, Detail: fmt.Sprintf("k8g %s (commit %s); Kubernetes version needs cluster-connection", Version, Commit)}
+		enforcement := doctorCheck{Name: "networkpolicy-enforcement", Status: doctorSkipped, Detail: "needs cluster-connection"}
+		if err == nil {
+			versions = checkVersions(restCfg, connectErr)
+			enforcement = checkNetworkPolicyEnforcement(ctx, restCfg, connectErr)
 		}
 		checks := []doctorCheck{
+			connection,
+			versions,
 			coverage,
+			enforcement,
 			checkModelEndpoint(ctx, modelEndpoint, modelName, modelAllowNonLoopback, modelAllowedHosts, modelTLSTrustFile),
 			checkLoki(ctx, lokiEndpoint),
 			checkPrometheus(ctx, prometheusEndpoint),
@@ -343,7 +492,10 @@ func doctorCommand(out io.Writer, output *string, collect func(context.Context) 
 			checkIncidentsDB(incidentsDB),
 			checkVault(vaultKeyFile, vaultDir),
 			checkAuditChain(remediationPolicy),
+			checkJira(ctx, jiraURL, jiraProject, jiraIssueType, jiraCredentialsFile),
+			checkPagerDuty(pagerDutyKeyFile),
 		}
+		checks = withFixes(checks, b.Coverage)
 		if err := renderDoctor(out, checks, *output); err != nil {
 			return fail(1, "cannot write output")
 		}
@@ -379,5 +531,7 @@ func doctorCommand(out io.Writer, output *string, collect func(context.Context) 
 	cmd.Flags().StringVar(&vaultKeyFile, "vault-key-file", "", "Evidence Vault AES-256 key file to validate; omit to skip this check")
 	cmd.Flags().StringVar(&vaultDir, "vault-dir", "", "Evidence Vault directory to verify against --vault-key-file (optional; requires --vault-key-file)")
 	cmd.Flags().StringVar(&remediationPolicy, "remediation-policy", "", "Private lab remediation policy file to verify the audit hash chain of its state directory; omit to skip this check")
+	addJiraFlags(cmd, &jiraURL, &jiraProject, &jiraIssueType, &jiraCredentialsFile)
+	cmd.Flags().StringVar(&pagerDutyKeyFile, "notify-pagerduty-routing-key-file", "", "PagerDuty routing key file to validate (nothing is sent); omit to skip this check")
 	return cmd
 }

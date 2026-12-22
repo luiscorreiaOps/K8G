@@ -21,11 +21,8 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// tickTraced wraps one guardian continuous-ingestion tick (Tick/TickFalco/
-// TickTetragon) with a span and a signal-count counter, shared by every
-// watch-*-log/watch-runtime command below -- the single chokepoint for
-// "instrument the Guardian continuous flow" regardless of which log source
-// produced the tick.
+// tickTraced wraps one continuous-ingestion tick with a span and a
+// per-source signal counter.
 func tickTraced(ctx context.Context, source string, tick func(string, guardian.Checkpoint) ([]guardian.Signal, guardian.Checkpoint, error), path string, checkpoint guardian.Checkpoint) ([]guardian.Signal, guardian.Checkpoint, error) {
 	_, span := telemetry.Tracer().Start(ctx, "k8g.guardian.tick", trace.WithAttributes(telemetry.String("source", source)))
 	signals, next, err := tick(path, checkpoint)
@@ -36,23 +33,28 @@ func tickTraced(ctx context.Context, source string, tick func(string, guardian.C
 	return signals, next, err
 }
 
-// loadAuditLog mirrors evidence.Load's symlink-rejection pattern: this
-// project never follows a symlink supplied via a CLI flag for any file
-// input.
-func loadAuditLog(path string) ([]guardian.AuditEvent, error) {
-	st, err := os.Lstat(path)
-	if err != nil {
-		return nil, err
+// loadAuditLog reads an audit log file, or standard input when path is "-"
+// so a cloud provider's CLI can be piped in (for example
+// "aws logs filter-log-events ... | k8g guardian --audit-log -").
+// Symlinks are rejected, as for every file supplied via a CLI flag.
+func loadAuditLog(path string, stdin io.Reader) ([]guardian.AuditEvent, error) {
+	var r io.Reader = stdin
+	if path != "-" {
+		st, err := os.Lstat(path)
+		if err != nil {
+			return nil, err
+		}
+		if !st.Mode().IsRegular() {
+			return nil, errors.New("audit log must be a regular file, not a symlink")
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		r = f
 	}
-	if !st.Mode().IsRegular() {
-		return nil, errors.New("audit log must be a regular file, not a symlink")
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	events, truncated, err := guardian.ParseAuditLog(f)
+	events, truncated, err := guardian.ParseAuditLog(r)
 	if err != nil {
 		return nil, err
 	}
@@ -62,8 +64,7 @@ func loadAuditLog(path string) ([]guardian.AuditEvent, error) {
 	return events, nil
 }
 
-// loadFalcoLog mirrors loadAuditLog's symlink-rejection pattern for a
-// local Falco JSON alert log file.
+// loadFalcoLog reads a local Falco JSON alert log, rejecting symlinks.
 func loadFalcoLog(path string) ([]guardian.FalcoEvent, error) {
 	st, err := os.Lstat(path)
 	if err != nil {
@@ -87,8 +88,8 @@ func loadFalcoLog(path string) ([]guardian.FalcoEvent, error) {
 	return events, nil
 }
 
-// loadTetragonLog mirrors loadAuditLog's symlink-rejection pattern for a
-// local Tetragon JSON process-visibility export file.
+// loadTetragonLog reads a local Tetragon JSON process-visibility export,
+// rejecting symlinks.
 func loadTetragonLog(path string) ([]guardian.TetragonEvent, error) {
 	st, err := os.Lstat(path)
 	if err != nil {
@@ -139,7 +140,7 @@ func guardianCommand(out io.Writer, output *string) *cobra.Command {
 			signals = append(signals, snapshotSignals...)
 		}
 		if auditLog != "" {
-			events, err := loadAuditLog(auditLog)
+			events, err := loadAuditLog(auditLog, cmd.InOrStdin())
 			if err != nil {
 				return fail(1, "cannot read audit log: "+err.Error())
 			}
@@ -166,10 +167,10 @@ func guardianCommand(out io.Writer, output *string) *cobra.Command {
 	}}
 	cmd.Flags().StringVar(&before, "before", "", "Earlier evidence bundle")
 	cmd.Flags().StringVar(&after, "after", "", "Later evidence bundle (same cluster and namespace scope)")
-	cmd.Flags().StringVar(&auditLog, "audit-log", "", "Local Kubernetes audit.k8s.io/v1 newline-delimited JSON log file; detects RBAC rule changes, impersonation and exec/attach/port-forward")
+	cmd.Flags().StringVar(&auditLog, "audit-log", "", "Kubernetes audit.k8s.io/v1 events, or - for standard input: newline-delimited JSON, a CloudWatch Logs filter-log-events export (EKS), a Cloud Logging export (GKE) or an Azure diagnostic-logs export (AKS kube-audit); detects RBAC rule changes, impersonation, exec/attach/port-forward, Secret reads and token issuance")
 	cmd.Flags().StringVar(&falcoLog, "falco-log", "", "Local Falco JSON alert log file (falco.json_output=true); detects Warning-and-above severity rule matches")
 	cmd.Flags().StringVar(&tetragonLog, "tetragon-log", "", "Local Tetragon JSON process-visibility export file (tetragon.exportFilename); detects sensitive-file-read, terminal-shell, package-manager and network-tool process execs")
-	cmd.Flags().DurationVar(&correlationWindow, "correlation-window", 0, "When > 0, additionally emit correlated-runtime-signal entries for signals sharing resource identity and a DetectedAt within this duration of each other (only Falco/Tetragon signals carry DetectedAt today)")
+	cmd.Flags().DurationVar(&correlationWindow, "correlation-window", 0, "When > 0, additionally emit correlated-runtime-signal entries for signals sharing resource identity and a DetectedAt within this duration of each other (audit, Falco and Tetragon signals carry both)")
 	cmd.AddCommand(guardianWatchAuditLogCommand(out))
 	cmd.AddCommand(guardianWatchFalcoLogCommand(out))
 	cmd.AddCommand(guardianWatchTetragonLogCommand(out))
@@ -177,19 +178,9 @@ func guardianCommand(out io.Writer, output *string) *cobra.Command {
 	return cmd
 }
 
-// guardianWatchAuditLogCommand CONTINUOUSLY ingests the same audit log
-// --audit-log already reads once, statically: it re-Ticks on an
-// interval for as long as this process runs (or until --samples is
-// reached), persisting a durable Checkpoint between ticks (see
-// internal/guardian/continuous.go) so a restarted process resumes
-// exactly where it left off, and delivers each newly detected Signal to
-// whichever notification destinations are configured -- the same
-// Webhook/Slack/Teams types and per-destination Dedup discipline 'k8g
-// watch' already uses for incidents/guardian signals.
 // guardianWatchCommand is the shared implementation behind watch-audit-log,
-// watch-falco-log and watch-tetragon-log: only the flag name/description
-// advertised for the log file and the Tick function used to advance its
-// checkpoint differ between the three.
+// watch-falco-log and watch-tetragon-log; only the log flag and the Tick
+// function differ.
 func guardianWatchCommand(out io.Writer, use, short, logFlagName, logFlagDesc string, tick func(string, guardian.Checkpoint) ([]guardian.Signal, guardian.Checkpoint, error)) *cobra.Command {
 	var logPath, checkpointPath, webhookURL, webhookSecretFile, slackWebhookURL, teamsWebhookURL string
 	var interval time.Duration
@@ -240,16 +231,13 @@ func guardianWatchCommand(out io.Writer, use, short, logFlagName, logFlagDesc st
 		if teamsWebhookURL != "" {
 			teams = &notify.Teams{WebhookURL: teamsWebhookURL}
 		}
-		// Same "one Dedup per destination, never shared" reasoning
-		// internal/cli/watch.go's own comment already explains: a
-		// destination's own transient failure must never silently
-		// discard a signal's notification to every OTHER destination
-		// too, and each destination needs its own independent retry.
+		// One Dedup per destination so a failure at one destination neither
+		// suppresses delivery to the others nor blocks its own retry.
 		dedupWindow := interval * 1000 // generous: a long-running watch should rarely re-notify the same signal
 		webhookDedup := notify.NewDedup(dedupWindow, 4096)
 		slackDedup := notify.NewDedup(dedupWindow, 4096)
 		teamsDedup := notify.NewDedup(dedupWindow, 4096)
-		errOut := cmd.ErrOrStderr()
+		log := logFor(cmd, "guardian")
 		ctx := cmd.Context()
 		enc := json.NewEncoder(out)
 		for n := 0; samples == 0 || n < samples; n++ {
@@ -257,16 +245,11 @@ func guardianWatchCommand(out io.Writer, use, short, logFlagName, logFlagDesc st
 			if err != nil {
 				return fail(1, "cannot tick --"+logFlagName+": "+err.Error())
 			}
-			// The checkpoint is only persisted AFTER every signal from this
-			// tick has at least been attempted for delivery below, never
-			// before: Tick's own semantics mean a checkpoint saved first
-			// and then a crash (before the signals it covers are even
-			// written out) permanently loses those signals -- the next
-			// restart's Tick call starts strictly after the already-
-			// advanced offset and never re-reads the bytes that produced
-			// them. Saving last instead makes a crash mid-tick re-emit
-			// (safe: deterministic signal IDs, and dedup below is a
-			// courtesy, not a correctness requirement) rather than lose.
+			// The checkpoint is saved only after this tick's signals were
+			// emitted. Saving first would permanently lose them on a crash,
+			// because the next Tick resumes after the advanced offset. Saving
+			// last can re-emit on a crash instead, which is safe: signal IDs
+			// are deterministic.
 			now := time.Now().UTC()
 			for _, s := range signals {
 				if err := enc.Encode(s); err != nil {
@@ -274,19 +257,19 @@ func guardianWatchCommand(out io.Writer, use, short, logFlagName, logFlagDesc st
 				}
 				if webhook != nil && webhookDedup.ShouldSend(s.ID, now) {
 					if err := webhook.Send(ctx, "guardian-signal", s); err != nil {
-						fmt.Fprintln(errOut, "Warning: guardian signal notification delivery failed:", err)
+						log.Warnf("guardian signal notification delivery failed: %s", err)
 						webhookDedup.MarkFailed(s.ID)
 					}
 				}
 				if slack != nil && slackDedup.ShouldSend(s.ID, now) {
 					if err := slack.SendGuardianSignal(ctx, s); err != nil {
-						fmt.Fprintln(errOut, "Warning: Slack guardian signal notification delivery failed:", err)
+						log.Warnf("Slack guardian signal notification delivery failed: %s", err)
 						slackDedup.MarkFailed(s.ID)
 					}
 				}
 				if teams != nil && teamsDedup.ShouldSend(s.ID, now) {
 					if err := teams.SendGuardianSignal(ctx, s); err != nil {
-						fmt.Fprintln(errOut, "Warning: Teams guardian signal notification delivery failed:", err)
+						log.Warnf("Teams guardian signal notification delivery failed: %s", err)
 						teamsDedup.MarkFailed(s.ID)
 					}
 				}
@@ -321,15 +304,9 @@ func guardianWatchCommand(out io.Writer, use, short, logFlagName, logFlagDesc st
 	return cmd
 }
 
-// guardianWatchAuditLogCommand CONTINUOUSLY ingests the same audit log
-// --audit-log already reads once, statically: it re-Ticks on an
-// interval for as long as this process runs (or until --samples is
-// reached), persisting a durable Checkpoint between ticks (see
-// internal/guardian/continuous.go) so a restarted process resumes
-// exactly where it left off, and delivers each newly detected Signal to
-// whichever notification destinations are configured -- the same
-// Webhook/Slack/Teams types and per-destination Dedup discipline 'k8g
-// watch' already uses for incidents/guardian signals.
+// guardianWatchAuditLogCommand tails an audit log continuously, persisting
+// a Checkpoint between ticks so a restart resumes where it left off, and
+// sends each new Signal to the configured notification destinations.
 func guardianWatchAuditLogCommand(out io.Writer) *cobra.Command {
 	return guardianWatchCommand(out, "watch-audit-log",
 		"Continuously tail a local Kubernetes audit log (checkpointed, resumable, deduplicated) and notify on each new OBSERVATION-only signal; never blocks or mutates anything",
@@ -337,9 +314,8 @@ func guardianWatchAuditLogCommand(out io.Writer) *cobra.Command {
 		guardian.Tick)
 }
 
-// guardianWatchFalcoLogCommand is guardianWatchAuditLogCommand's Falco
-// counterpart: see its own doc comment for the continuous-ingestion
-// mechanics this shares via guardianWatchCommand.
+// guardianWatchFalcoLogCommand is the Falco counterpart of
+// guardianWatchAuditLogCommand.
 func guardianWatchFalcoLogCommand(out io.Writer) *cobra.Command {
 	return guardianWatchCommand(out, "watch-falco-log",
 		"Continuously tail a local Falco JSON alert log (checkpointed, resumable, deduplicated) and notify on each new OBSERVATION-only signal; never blocks or mutates anything",
@@ -347,9 +323,8 @@ func guardianWatchFalcoLogCommand(out io.Writer) *cobra.Command {
 		guardian.TickFalco)
 }
 
-// guardianWatchTetragonLogCommand is guardianWatchAuditLogCommand's
-// Tetragon counterpart: see its own doc comment for the continuous-
-// ingestion mechanics this shares via guardianWatchCommand.
+// guardianWatchTetragonLogCommand is the Tetragon counterpart of
+// guardianWatchAuditLogCommand.
 func guardianWatchTetragonLogCommand(out io.Writer) *cobra.Command {
 	return guardianWatchCommand(out, "watch-tetragon-log",
 		"Continuously tail a local Tetragon JSON process-visibility export (checkpointed, resumable, deduplicated) and notify on each new OBSERVATION-only signal; never blocks or mutates anything",
@@ -357,26 +332,15 @@ func guardianWatchTetragonLogCommand(out io.Writer) *cobra.Command {
 		guardian.TickTetragon)
 }
 
-// guardianWatchRuntimeCommand ticks whichever of --audit-log, --falco-log
-// and --tetragon-log are configured TOGETHER on one shared interval (each
-// keeping its own independent Checkpoint, so any subset of the three can
-// be configured and each still resumes correctly after a restart), merges
-// every signal all configured sources produced in that one tick, and --
-// when --correlation-window > 0 -- runs guardian.Correlate over exactly
-// that merged batch before delivering everything to the same
-// Webhook/Slack/Teams notification destinations the single-source watch-
-// *-log commands already use.
+// guardianWatchRuntimeCommand ticks any configured subset of --audit-log,
+// --falco-log and --tetragon-log on one interval, each with its own
+// Checkpoint, merges the tick's signals and, when --correlation-window > 0,
+// runs guardian.Correlate over that batch before notifying.
 //
-// Correlation here is deliberately scoped to one tick's own batch, not a
-// cross-tick rolling window: a real Falco alert and a real Tetragon
-// process_exec for the very same action land within milliseconds of each
-// other in practice, so they are overwhelmingly likely to fall in the
-// same tick already (the default --interval is 10s); extending the
-// window across ticks would mean re-emitting the same correlated-
-// runtime-signal on every subsequent tick for as long as it stays in a
-// rolling buffer, which is the kind of unbounded, stateful complexity
-// this package's existing Tick/Correlate functions deliberately avoid
-// taking on elsewhere.
+// Correlation is scoped to one tick's batch: a Falco alert and a Tetragon
+// process_exec for the same action arrive milliseconds apart, so they
+// almost always share a tick. A cross-tick window would re-emit the same
+// correlated signal on every tick it stays buffered.
 func guardianWatchRuntimeCommand(out io.Writer) *cobra.Command {
 	var auditLog, falcoLog, tetragonLog string
 	var auditCheckpointPath, falcoCheckpointPath, tetragonCheckpointPath string
@@ -459,7 +423,7 @@ func guardianWatchRuntimeCommand(out io.Writer) *cobra.Command {
 		webhookDedup := notify.NewDedup(dedupWindow, 4096)
 		slackDedup := notify.NewDedup(dedupWindow, 4096)
 		teamsDedup := notify.NewDedup(dedupWindow, 4096)
-		errOut := cmd.ErrOrStderr()
+		log := logFor(cmd, "guardian")
 		ctx := cmd.Context()
 		enc := json.NewEncoder(out)
 		for n := 0; samples == 0 || n < samples; n++ {
@@ -487,19 +451,19 @@ func guardianWatchRuntimeCommand(out io.Writer) *cobra.Command {
 				}
 				if webhook != nil && webhookDedup.ShouldSend(sig.ID, now) {
 					if err := webhook.Send(ctx, "guardian-signal", sig); err != nil {
-						fmt.Fprintln(errOut, "Warning: guardian signal notification delivery failed:", err)
+						log.Warnf("guardian signal notification delivery failed: %s", err)
 						webhookDedup.MarkFailed(sig.ID)
 					}
 				}
 				if slack != nil && slackDedup.ShouldSend(sig.ID, now) {
 					if err := slack.SendGuardianSignal(ctx, sig); err != nil {
-						fmt.Fprintln(errOut, "Warning: Slack guardian signal notification delivery failed:", err)
+						log.Warnf("Slack guardian signal notification delivery failed: %s", err)
 						slackDedup.MarkFailed(sig.ID)
 					}
 				}
 				if teams != nil && teamsDedup.ShouldSend(sig.ID, now) {
 					if err := teams.SendGuardianSignal(ctx, sig); err != nil {
-						fmt.Fprintln(errOut, "Warning: Teams guardian signal notification delivery failed:", err)
+						log.Warnf("Teams guardian signal notification delivery failed: %s", err)
 						teamsDedup.MarkFailed(sig.ID)
 					}
 				}

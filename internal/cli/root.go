@@ -21,6 +21,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/incidents"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/llm/local"
+	"github.com/luiscorreiaOps/K8G/internal/logx"
 	"github.com/luiscorreiaOps/K8G/internal/metricsprobe"
 	"github.com/luiscorreiaOps/K8G/internal/monitor"
 	"github.com/luiscorreiaOps/K8G/internal/observability/elasticsearch"
@@ -66,18 +67,12 @@ func Execute(ctx context.Context, args []string, out, errOut io.Writer) int {
 	return 2
 }
 
-// The real, network-backed concurrent probe adapters
-// 'k8g investigate --adaptive --loki-endpoint/--prometheus-endpoint/
-// --tempo-endpoint ...' wires in (loki.Probe/prometheus.Probe/
-// tempo.Probe) are shared with internal/localapi's equivalent
-// operator-configured option -- see each observability client
-// package's own Probe type.
-
+// New returns the k8g root command with every subcommand registered.
 func New(out, errOut io.Writer) *cobra.Command {
 	cfg := config.Default()
 	var path, kubeconfig, output, file, export, failOn, otelEndpoint, prometheusEndpoint string
 	var decryptKeyFile, decryptExpectCluster string
-	var all, allowExec, requireComplete, inCluster, certManager, policyReports, trivyReports, gatewayAPI, vpa, fluxCD, gatekeeperConstraints, kumaMeshInsight, schedulingSimulation, adaptive bool
+	var all, allowExec, requireComplete, inCluster, certManager, policyReports, clusterPolicyReports, trivyReports, gatewayAPI, vpa, fluxCD, gatekeeperConstraints, kumaMeshInsight, schedulingSimulation, ciliumPolicies, adaptive bool
 	var maxSteps int
 	var prometheusThreshold float64
 	var refreshTarget bool
@@ -105,6 +100,8 @@ func New(out, errOut io.Writer) *cobra.Command {
 	root := &cobra.Command{Use: "k8g", Short: "Evidence-driven Kubernetes diagnostics and explicit controlled lab remediation", SilenceUsage: true, SilenceErrors: true}
 	root.SetOut(out)
 	root.SetErr(errOut)
+	logs := &logFlags{}
+	logs.register(root)
 	f := root.PersistentFlags()
 	f.BoolVar(&inCluster, "in-cluster", false, "Use the mounted Kubernetes ServiceAccount explicitly")
 	f.StringVar(&path, "config", "", "Strict JSON configuration file")
@@ -114,6 +111,8 @@ func New(out, errOut io.Writer) *cobra.Command {
 	f.BoolVarP(&all, "all-namespaces", "A", false, "Explicitly collect all namespaces")
 	f.BoolVar(&certManager, "include-cert-manager", false, "Also collect cert-manager.io/v1 Certificates (expiry detection); left off by default since cert-manager may not be installed, which would otherwise make every scan report partial coverage")
 	f.BoolVar(&policyReports, "include-policy-reports", false, "Also collect wgpolicyk8s.io/v1alpha2 PolicyReports (Kyverno and other policy engines implementing the same spec) for policy.violation findings on their own target resources; left off by default since a policy engine may not be installed, which would otherwise make every scan report partial coverage")
+	f.BoolVar(&ciliumPolicies, "include-cilium-policies", false, "Also collect cilium.io/v2 CiliumNetworkPolicies (and, with cluster-scoped read access, CiliumClusterwideNetworkPolicies) so 'reach' and the network policy findings account for them")
+	f.BoolVar(&clusterPolicyReports, "include-cluster-policy-reports", false, "Also collect cluster-scoped wgpolicyk8s.io/v1alpha2 ClusterPolicyReports for policy.violation findings on cluster-scoped resources such as Namespaces and ClusterRoles; needs cluster-scoped read access")
 	f.BoolVar(&trivyReports, "include-trivy-reports", false, "Also collect aquasecurity.github.io/v1alpha1 VulnerabilityReports (Trivy Operator) for image.vulnerable findings on their own target resources; left off by default since Trivy Operator may not be installed, which would otherwise make every scan report partial coverage")
 	f.BoolVar(&gatewayAPI, "include-gateway-api", false, "Also collect gateway.networking.k8s.io/v1 GatewayClasses/Gateways/HTTPRoutes/GRPCRoutes for gatewayclass.not-accepted/gateway.not-programmed/gateway.not-accepted/httproute.not-accepted/httproute.unresolved-refs/grpcroute.not-accepted/grpcroute.unresolved-refs findings; left off by default since the Gateway API CRDs may not be installed, which would otherwise make every scan report partial coverage")
 	f.BoolVar(&vpa, "include-vpa", false, "Also collect autoscaling.k8s.io/v1 VerticalPodAutoscalers for vpa.recommendation-unavailable/vpa.low-confidence/vpa.no-pods-matched/vpa.fetching-history/vpa.config-deprecated/vpa.config-unsupported findings; left off by default since the VPA component may not be installed, which would otherwise make every scan report partial coverage")
@@ -134,14 +133,12 @@ func New(out, errOut io.Writer) *cobra.Command {
 	f.Float64Var(&prometheusThreshold, "prometheus-saturation-threshold", metricsprobe.DefaultThresholdPercent, "Saturation percentage past which --prometheus-endpoint's probe adds a Finding")
 	var otelShutdown func(context.Context) error
 	root.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
-		// Initialized here, not per-command, so every subcommand -- not
-		// only scan/diagnose/investigate/topology/replay/incidents --
-		// shares one real OTel provider for its own lifetime: guardian,
-		// remediate, mcp, a2a and the webhook/metrics servers all call
-		// telemetry.Tracer()/Meter() from their own RunE below, and
-		// PersistentPostRunE shuts this down once that RunE returns
-		// (including a long-running serve loop that blocks until its own
-		// context is cancelled).
+		if err := logs.install(cmd); err != nil {
+			return err
+		}
+		// Initialized once for every subcommand, not per command: long-running
+		// servers also emit spans and metrics, and PersistentPostRunE shuts the
+		// provider down when RunE returns.
 		if otelEndpoint != "" {
 			shutdown, initErr := telemetry.Init(cmd.Context(), otelEndpoint, Version)
 			if initErr != nil {
@@ -238,31 +235,29 @@ func New(out, errOut io.Writer) *cobra.Command {
 		timeout, _ := time.ParseDuration(cfg.Timeout)
 		ctx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
-		opts := collector.Options{InCluster: inCluster, Kubeconfig: kubeconfig, Context: cfg.Context, Namespace: cfg.Namespace, AllNamespaces: all, AllowExecAuth: allowExec, Timeout: timeout, PageSize: cfg.PageSize, MaxObjects: cfg.MaxObjects, CertManager: certManager, PolicyReports: policyReports, TrivyReports: trivyReports, GatewayAPI: gatewayAPI, VPA: vpa, FluxCD: fluxCD, GatekeeperConstraints: gatekeeperConstraints, KumaMeshInsight: kumaMeshInsight, SchedulingSimulation: schedulingSimulation}
+		opts := collector.Options{InCluster: inCluster, Kubeconfig: kubeconfig, Context: cfg.Context, Namespace: cfg.Namespace, AllNamespaces: all, AllowExecAuth: allowExec, Timeout: timeout, PageSize: cfg.PageSize, MaxObjects: cfg.MaxObjects, CertManager: certManager, PolicyReports: policyReports, ClusterPolicyReports: clusterPolicyReports, TrivyReports: trivyReports, GatewayAPI: gatewayAPI, VPA: vpa, FluxCD: fluxCD, GatekeeperConstraints: gatekeeperConstraints, KumaMeshInsight: kumaMeshInsight, SchedulingSimulation: schedulingSimulation, CiliumPolicies: ciliumPolicies}
+		log := logx.From(ctx).Named("collect")
+		started := time.Now()
 		client, restCfg, id, err := collector.Connect(opts)
 		if err != nil {
+			log.Debugf("cannot connect to the cluster: %s", err)
 			return domain.Bundle{}, fail(1, err.Error())
 		}
-		return collector.Collect(ctx, client, restCfg, id, opts), nil
+		b := collector.Collect(ctx, client, restCfg, id, opts)
+		logCollection(log, b, time.Since(started))
+		return b, nil
 	}
-	// connectForWatch establishes one long-lived connection for
-	// kubernetes.WatchTrigger -- deliberately separate from collect's own
-	// per-call Connect, since a watch connection must outlive any single
-	// bounded collection and is only ever used by the `watch` command's
-	// optional --trigger-on-change.
+	// connectForWatch opens the long-lived connection used by watch
+	// --trigger-on-change; it must outlive any single bounded collection.
 	connectForWatch := func() (dynamic.Interface, error) {
 		timeout, _ := time.ParseDuration(cfg.Timeout)
 		client, _, _, err := collector.Connect(collector.Options{InCluster: inCluster, Kubeconfig: kubeconfig, Context: cfg.Context, Namespace: cfg.Namespace, AllNamespaces: all, AllowExecAuth: allowExec, Timeout: timeout, PageSize: cfg.PageSize, MaxObjects: cfg.MaxObjects})
 		return client, err
 	}
-	// connectForAuth establishes a plain Kubernetes REST config for
-	// --serviceaccount-auth (internal/k8sauth): a real TokenReview/
-	// SubjectAccessReview-backed alternative to the static --token-file
-	// secret, deliberately separate from collect's own per-call Connect
-	// since it is only ever needed once at server startup, not per
-	// request. namespace mirrors collect's own AllNamespaces handling ("")
-	// so the authorization check is always scoped to exactly what this
-	// process itself can read, never anything broader.
+	// connectForAuth returns the REST config for --serviceaccount-auth
+	// (TokenReview/SubjectAccessReview). The namespace mirrors collect's
+	// AllNamespaces handling ("" = all) so authorization is scoped to what this
+	// process can read.
 	connectForAuth := func() (*rest.Config, string, error) {
 		timeout, _ := time.ParseDuration(cfg.Timeout)
 		restCfg, _, err := collector.ConnectForAuthChecks(collector.Options{InCluster: inCluster, Kubeconfig: kubeconfig, Context: cfg.Context, Namespace: cfg.Namespace, AllNamespaces: all, AllowExecAuth: allowExec, Timeout: timeout, PageSize: cfg.PageSize, MaxObjects: cfg.MaxObjects})
@@ -290,7 +285,8 @@ func New(out, errOut io.Writer) *cobra.Command {
 	root.AddCommand(investigationsCommand(out, &output))
 	root.AddCommand(runbookDocsCommand(out, errOut))
 	root.AddCommand(queryCommand(out, &output))
-	root.AddCommand(rbacCommand(out, &output, collect))
+	root.AddCommand(rbacCommand(out, &output, &cfg.Namespace, collect))
+	root.AddCommand(reachCommand(out, &output, &cfg.Namespace, &all, collect))
 	root.AddCommand(probeTCPCommand(out))
 	run := func(cmd *cobra.Command, args []string) (err error) {
 		ctx, span := telemetry.Tracer().Start(cmd.Context(), "k8g."+cmd.Name(), trace.WithAttributes(telemetry.String("namespace", cfg.Namespace)))
@@ -363,20 +359,20 @@ func New(out, errOut io.Writer) *cobra.Command {
 			probeFindings, perr := metricsprobe.Probe(probeCtx, promClient, r.Cluster, probeNamespace, prometheusThreshold, r.Status, time.Now().UTC())
 			probeSpan.SetAttributes(telemetry.Int("findingsCount", len(probeFindings)), telemetry.Bool("failed", perr != nil))
 			probeSpan.End()
+			// A failing metrics backend is a coverage gap for this optional
+			// evidence class, not a reason to discard the Kubernetes API
+			// analysis. It is recorded as a limitation, never reported as "no
+			// saturation".
 			if perr != nil {
-				return fail(1, "prometheus metrics probe failed: "+perr.Error())
+				r.Limitations = append(r.Limitations, "Prometheus metrics probe unavailable, so no live CPU/memory/PVC saturation Findings were evaluated this run: "+evidence.Safe(perr.Error()))
 			}
 			if len(probeFindings) > 0 {
 				r.Findings = append(r.Findings, probeFindings...)
 				r.Limitations = append(r.Limitations, "Metrics-probe Findings (pod.cpu-saturated, pod.cpu-throttled, pod.memory-saturated, pod.cpu-overprovisioned, pod.cpu-underprovisioned, pod.memory-overprovisioned, pod.memory-underprovisioned, pvc.capacity-saturated) reflect a live external Prometheus query made at report time, not the Kubernetes API; absence of such a Finding is not proof of healthy resource usage if that backend lacks cAdvisor/kube-state-metrics/kubelet-volume-stats data for a given resource.")
 			}
 		}
-		// anomalyFindings holds whichever new "behavior.*-anomalous"
-		// Findings the block below produced this run, kept outside it so
-		// the investigate-specific advisor block further down can
-		// optionally attach a sanitized AI note to them once an advisor
-		// is actually built -- never built twice, and never wrapped by
-		// graphContextAdvisor (which does not implement local.Explainer).
+		// anomalyFindings is kept outside the baseline block so the investigate
+		// advisor block below can attach AI notes once the advisor is built.
 		var anomalyFindings []domain.Finding
 		if cmd.Name() == "investigate" && baselineFile != "" {
 			anomalyExceptions := map[string]string{}
@@ -398,13 +394,9 @@ func New(out, errOut io.Writer) *cobra.Command {
 				}
 				return fail(2, fmt.Sprintf("baseline file %s: refusing to reuse its learned history for cluster %q -- delete it to start a fresh baseline for this cluster", reason, b.Cluster))
 			}
-			// One Observe() per tracked series against whatever state
-			// loadedBaseline carried in -- a single investigate run is
-			// exactly one sample toward the same baseline --baseline-file
-			// a repeated 'watch' or 'investigate' invocation would also
-			// contribute to; it is only ever USEFUL once enough prior
-			// samples (from either command) have already built up a real
-			// mean/deviation, same as 'watch' itself needs.
+			// Each investigate run contributes one sample to the shared
+			// baseline file; anomalies only surface once earlier runs (watch or
+			// investigate) have built a mean and deviation.
 			anomalyClassifier := monitor.NewClassifier(loadedBaseline, anomalyExceptions)
 			anomalyFindings, _, _ = anomalyClassifier.Classify(&r, b)
 			sort.Slice(r.Findings, func(i, j int) bool { return r.Findings[i].ID < r.Findings[j].ID })
@@ -419,7 +411,8 @@ func New(out, errOut io.Writer) *cobra.Command {
 			r.Incidents = incidents.Group(r)
 			if incidentsDB != "" {
 				// Persist topology only alongside the user's explicitly
-				// configured incident database; the default scan remains stateless.
+				// configured incident database; the default scan remains
+				// stateless.
 				store, err := incidentstore.Open(incidentsDB)
 				if err != nil {
 					return fail(1, "cannot open incidents database: "+err.Error())
@@ -467,10 +460,8 @@ func New(out, errOut io.Writer) *cobra.Command {
 			}
 			r.Findings = filtered
 			if len(anomalyFindings) > 0 {
-				// Never spend an --anomaly-ai-explain model call on an
-				// anomaly Finding that was just scoped out of this
-				// target's own related set above -- it will not be shown
-				// either way.
+				// Skip anomaly Findings scoped out of the target's related set
+				// so no model call is spent on them.
 				stillRelated := anomalyFindings[:0]
 				for _, f := range anomalyFindings {
 					if related[f.Resource.Key()] {
@@ -496,23 +487,17 @@ func New(out, errOut io.Writer) *cobra.Command {
 				advisor = built
 			}
 			if len(anomalyFindings) > 0 && anomalyAIExplain {
-				// Type-asserted against the just-built advisor itself,
-				// strictly BEFORE it is ever wrapped below (graphContextAdvisor
-				// does not implement local.Explainer) -- and never a second,
-				// independently budgeted local.NewGuarded/Router instance for
-				// the same configured endpoint.
+				// Assert on the unwrapped advisor: graphContextAdvisor does not
+				// implement local.Explainer, and reusing it keeps a single
+				// model budget.
 				if explainer, ok := advisor.(local.Explainer); ok {
 					explainAnomalies(cmd.Context(), &r, anomalyFindings, explainer, mf.Model(), anomalyAIMaxFindings)
 				}
 			}
-			// Historical graph context is strictly opt-in with both a configured
-			// advisor and the existing --incidents-db flag; active context
-			// (this investigation's own topology neighborhood and a bounded
-			// Observation snapshot) is a SEPARATE opt-in via --active-context,
-			// needing neither --db nor --runbooks-path. Query/build only for
-			// the selected target; the default investigation prompt and
-			// deterministic planner path remain unchanged when every one of
-			// these flags is absent.
+			// Historical graph context needs an advisor and --db; active
+			// context (target neighborhood plus an Observation snapshot) is a
+			// separate opt-in via --active-context. Without these flags the
+			// default prompt and deterministic planner path are unchanged.
 			if advisor != nil && targetEvidence.Observation.Ref.Name != "" && (incidentsDB != "" || activeContext) {
 				var history domain.Graph
 				var runbookResults []incidentstore.RunbookSearchResult
@@ -528,11 +513,8 @@ func New(out, errOut io.Writer) *cobra.Command {
 						if collectionErr != nil {
 							queryErr = collectionErr
 						} else {
-							// Entity-linked runbooks (documents that explicitly name
-							// this exact Kind/Name -- see internal/runbookdocs.
-							// ExtractEntityLinks) are a precise identity match, so
-							// they take priority over term-frequency matches of the
-							// same document.
+							// Entity-linked runbooks name this exact Kind/Name,
+							// so they rank ahead of term-frequency matches.
 							var entityResults []incidentstore.RunbookSearchResult
 							entityResults, queryErr = store.FindRunbookDocumentsByEntity(cmd.Context(), collectionID, targetEvidence.Observation.Ref.Kind, targetEvidence.Observation.Ref.Namespace, targetEvidence.Observation.Ref.Name, 5)
 							if queryErr == nil {
@@ -576,10 +558,8 @@ func New(out, errOut io.Writer) *cobra.Command {
 				var active domain.Graph
 				var activeMetrics activeObservation
 				if activeContext {
-					// Same ownership/selection/routing neighborhood already
-					// used above to filter r.Findings for this target,
-					// recomputed here since that computation's own `related`
-					// local does not escape its if-block.
+					// Recomputed: the related set used to filter Findings above
+					// is scoped to its own block.
 					related := graph.Related(r.Topology, targetEvidence.Observation.Ref.Key())
 					for _, n := range r.Topology.Nodes {
 						if related[n.ID] {
@@ -602,12 +582,8 @@ func New(out, errOut io.Writer) *cobra.Command {
 			switch {
 			case adaptive && (lokiEndpoint != "" || prometheusEndpoint != "" || tempoEndpoint != "" || elasticsearchEndpoint != "" || jaegerEndpoint != "" || connectivityProbeTo != "" || connectivityProbePodTo != "" || connectivityProbeEphemeralTo != "" || len(connectivityProbePath) > 0):
 				var probes []planner.NamedProbe
-				// tempoClientForGraph/jaegerClientForGraph are captured
-				// from inside the tempoEndpoint/jaegerEndpoint branches
-				// below (if taken) purely so the C5 trace-graph
-				// correlation step after RunAdaptiveWithProbes returns
-				// can reuse the SAME already-constructed client rather
-				// than opening a second connection.
+				// Kept so trace-graph correlation after RunAdaptiveWithProbes
+				// reuses the same clients.
 				var tempoClientForGraph *tempo.Client
 				var jaegerClientForGraph *jaeger.Client
 				if lokiEndpoint != "" {
@@ -615,14 +591,10 @@ func New(out, errOut io.Writer) *cobra.Command {
 					if cerr != nil {
 						return fail(2, cerr.Error())
 					}
-					// {namespace="..."} is the one Loki/promtail label every
-					// Kubernetes log-shipping setup this project knows of
-					// actually sets -- a line filter on the target's own name
-					// is a deliberately conservative, universal heuristic
-					// (never assumes a "pod"/"container" label exists or is
-					// named that way) rather than this package committing to
-					// any one log-shipping convention's exact label schema.
-					query := fmt.Sprintf(`{namespace=%q} |= %q`, targetEvidence.Observation.Ref.Namespace, targetEvidence.Observation.Ref.Name)
+					// TargetQuery detects which namespace label this Loki
+					// indexes (Promtail, OTel/Alloy, Fluent Bit, ...) instead
+					// of assuming one label schema.
+					query := loki.TargetQuery(cmd.Context(), client, targetEvidence.Observation.Ref.Kind, targetEvidence.Observation.Ref.Namespace, targetEvidence.Observation.Ref.Name)
 					probes = append(probes, planner.NamedProbe{Name: "logs", Probe: loki.Probe{Client: client}, Query: query, Limit: logLimit})
 				}
 				if prometheusEndpoint != "" {
@@ -630,13 +602,10 @@ func New(out, errOut io.Writer) *cobra.Command {
 					if cerr != nil {
 						return fail(2, cerr.Error())
 					}
-					// container_memory_working_set_bytes/pod labels are the
-					// cAdvisor-sourced series this project's own saturation
-					// Findings already rely on (see --prometheus-threshold
-					// above) -- reusing that same metric name here keeps this
-					// probe meaningful with no extra backend requirement
-					// beyond what --prometheus-endpoint already needs.
-					query := fmt.Sprintf(`container_memory_working_set_bytes{namespace=%q,pod=%q}`, targetEvidence.Observation.Ref.Namespace, targetEvidence.Observation.Ref.Name)
+					// Uses the cAdvisor series the saturation probe already
+					// requires, so no extra backend data is needed beyond
+					// --prometheus-endpoint.
+					query := prometheus.TargetQuery(targetEvidence.Observation.Ref.Kind, targetEvidence.Observation.Ref.Namespace, targetEvidence.Observation.Ref.Name)
 					probes = append(probes, planner.NamedProbe{Name: "metrics", Probe: prometheus.Probe{Client: client}, Query: query})
 				}
 				if tempoEndpoint != "" {
@@ -644,11 +613,9 @@ func New(out, errOut io.Writer) *cobra.Command {
 					if cerr != nil {
 						return fail(2, cerr.Error())
 					}
-					// A resource-name span attribute is TraceQL's own closest
-					// universal equivalent to the Loki/Prometheus label
-					// filters above -- deliberately conservative, same
-					// "never assume a backend-specific schema" posture.
-					query := fmt.Sprintf(`{resource.k8s.pod.name=%q}`, targetEvidence.Observation.Ref.Name)
+					// Filters on the resource-name span attribute; no
+					// backend-specific schema is assumed.
+					query := tempo.TargetQuery(targetEvidence.Observation.Ref.Kind, targetEvidence.Observation.Ref.Name)
 					probes = append(probes, planner.NamedProbe{Name: "traces", Probe: tempo.Probe{Client: client}, Query: query, Limit: traceLimit})
 					tempoClientForGraph = client
 				}
@@ -660,12 +627,9 @@ func New(out, errOut io.Writer) *cobra.Command {
 					if cerr != nil {
 						return fail(2, cerr.Error())
 					}
-					// A plain resource-name query is the one universal
-					// heuristic across arbitrary log-shipping schemas,
-					// same conservative posture as the Loki/Tempo queries
-					// above -- this never assumes a specific field mapping
-					// (e.g. kubernetes.pod.name) exists on the configured
-					// --elasticsearch-index.
+					// A plain resource-name query works across log-shipping
+					// schemas; no field mapping such as kubernetes.pod.name is
+					// assumed in the index.
 					probes = append(probes, planner.NamedProbe{Name: "logs-elasticsearch", Probe: elasticsearch.Probe{Client: client}, Query: targetEvidence.Observation.Ref.Name, Limit: elasticsearchLimit})
 				}
 				if jaegerEndpoint != "" {
@@ -673,16 +637,11 @@ func New(out, errOut io.Writer) *cobra.Command {
 					if cerr != nil {
 						return fail(2, cerr.Error())
 					}
-					// Jaeger's search API mandates a service name with no
-					// free-text equivalent of the queries above, so the
-					// same plain-resource-name heuristic is still used as
-					// that mandatory search term -- but Probe.Tags adds a
-					// real attribute filter on top (the same
-					// resource.k8s.pod.name attribute the Tempo query
-					// above matches), so a result must also actually carry
-					// this resource's identity as a span tag rather than
-					// relying on the service.name coincidence alone.
-					probes = append(probes, planner.NamedProbe{Name: "traces-jaeger", Probe: jaeger.Probe{Client: client, Tags: map[string]string{"k8s.pod.name": targetEvidence.Observation.Ref.Name}}, Query: targetEvidence.Observation.Ref.Name, Limit: jaegerLimit})
+					// Jaeger search requires a service name, so the resource
+					// name is used as the search term; Tags also filters on
+					// resource.k8s.pod.name so a result must carry the resource
+					// identity, not just a matching service name.
+					probes = append(probes, planner.NamedProbe{Name: "traces-jaeger", Probe: jaeger.Probe{Client: client, Tags: jaeger.TargetTags(targetEvidence.Observation.Ref.Kind, targetEvidence.Observation.Ref.Name)}, Query: targetEvidence.Observation.Ref.Name, Limit: jaegerLimit})
 					jaegerClientForGraph = client
 				}
 				if connectivityProbeTo != "" {
@@ -735,15 +694,10 @@ func New(out, errOut io.Writer) *cobra.Command {
 					probes = append(probes, planner.NamedProbe{Name: "connectivity-ephemeral", Probe: connectivity.EphemeralProbe{Clientset: ephemeralClient, Image: connectivityProbeImage}, Query: query, Limit: 1})
 				}
 				if len(connectivityProbePath) > 0 {
-					// Unlike the three single-destination flags above,
-					// a path hop is never bound to "the investigate
-					// target": each --probe-connectivity-path occurrence
-					// is itself a complete, self-contained query string
-					// in the chosen mechanism's own Format*Query syntax
-					// (namespace/pod[/container] are read from the hop
-					// itself, not from targetEvidence), so an ordered
-					// chain can span arbitrarily many different Pods --
-					// a genuine multi-hop path, not a repeated point probe.
+					// Unlike the single-destination flags above, each path hop
+					// is a complete Format*Query string naming its own
+					// namespace/pod[/container], so one chain can span several
+					// Pods.
 					switch connectivityProbePathMechanism {
 					case "exec", "":
 						connectivityProbePathMechanism = "exec"
@@ -777,26 +731,18 @@ func New(out, errOut io.Writer) *cobra.Command {
 						probes[i].Timeout = probeTimeout
 					}
 				}
-				// progressCh is buffered to len(probes): every configured
-				// probe sends at most once (see planner.RunAdaptiveWithProbes),
-				// so a full buffer here means every real event is actually
-				// captured below rather than dropped by the non-blocking
-				// send -- never created at all (nil) when --probe-progress
-				// was not requested, which keeps that send a guaranteed
-				// no-op, exactly as before this flag existed.
+				// Each probe sends at most once, so a buffer of len(probes)
+				// never drops an event. A nil channel (no --probe-progress)
+				// makes the send a no-op.
 				var progressCh chan domain.ExternalProbeResult
 				if probeProgress {
 					progressCh = make(chan domain.ExternalProbeResult, len(probes))
 				}
 				result, err = planner.RunAdaptiveWithProbes(investigateCtx, b, r, advisor, maxSteps, probes, progressCh)
 				if probeProgress {
-					// RunAdaptiveWithProbes already returned, so every probe
-					// that finished in time already sent here; a probe still
-					// running past ctx's own deadline (see its doc comment)
-					// simply never gets printed, same as it is already
-					// absent from result.ExternalProbes. Draining
-					// non-blocking, never closing progressCh, is exactly the
-					// contract RunAdaptiveWithProbes documents for it.
+					// Probes that outlived ctx's deadline never sent and are
+					// also absent from result.ExternalProbes. Drain without
+					// closing, per RunAdaptiveWithProbes' contract.
 					for drained := len(progressCh); drained > 0; drained-- {
 						p := <-progressCh
 						status := "ok"
@@ -834,21 +780,18 @@ func New(out, errOut io.Writer) *cobra.Command {
 				// The target-scoped diagnosis still uses the full collected
 				// topology as context for later runs against the same database.
 				if err := store.SaveKnowledgeGraph(cmd.Context(), b.Cluster, b.Namespace, r.Topology, b.CollectedAt); err != nil {
-					store.Close()
+					_ = store.Close()
 					return fail(1, "cannot persist knowledge graph: "+err.Error())
 				}
-				// r.Findings was already filtered to exactly this target's own
-				// related set (see graph.Related above), so Group(r) here
-				// produces at most one Incident -- its own Resource is the
-				// common ownership root (e.g. a Pod's owning Deployment),
-				// which need not equal targetKey itself, so this takes
-				// whichever single group comes back rather than matching on
-				// Resource.Key().
+				// r.Findings is already scoped to the target, so Group returns
+				// at most one Incident. Its Resource is the ownership root
+				// (e.g. the owning Deployment), which may differ from the
+				// target, so take the first group.
 				if groups := incidents.Group(r); len(groups) > 0 {
 					now := time.Now().UTC()
 					pk, err := store.PriorKnowledge(cmd.Context(), groups[0].ID, now, priorIncidentMaxAge)
 					if err != nil {
-						store.Close()
+						_ = store.Close()
 						return fail(1, "cannot look up prior incident knowledge: "+err.Error())
 					}
 					r.Investigation.PriorKnowledge = pk
@@ -858,18 +801,15 @@ func New(out, errOut io.Writer) *cobra.Command {
 					}
 					related, err := store.CorrelateIncidents(cmd.Context(), b.Cluster, b.Namespace, groups[0].Resource, groups[0].ID, [2]time.Time{windowStart, now}, 20)
 					if err != nil {
-						store.Close()
+						_ = store.Close()
 						return fail(1, "cannot look up concurrent incidents: "+err.Error())
 					}
 					r.Investigation.ConcurrentIncidents = append(r.Investigation.ConcurrentIncidents, related...)
-					// Appends this run to the incident's own investigation
-					// history rather than overwriting anything -- a later
-					// run against the same recurring fingerprint (e.g. the
-					// issue resurfaced after being marked resolved) must
-					// still find every PAST hypothesis/plan, not just its
-					// most recent one.
+					// Appends to the incident's investigation history so
+					// recurring fingerprints keep every past hypothesis and
+					// plan.
 					if err := store.SaveInvestigation(cmd.Context(), groups[0].ID, b.Cluster, b.Namespace, groups[0].Resource.Kind, groups[0].Resource.Name, now, result); err != nil {
-						store.Close()
+						_ = store.Close()
 						return fail(1, "cannot persist investigation history: "+err.Error())
 					}
 				}
@@ -985,7 +925,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 		}
 		root.AddCommand(cmd)
 	}
-	root.AddCommand(doctorCommand(out, &output, collect))
+	root.AddCommand(doctorCommand(out, &output, collect, connectForAuth))
 	return root
 }
 func render(out io.Writer, r domain.Report, format string, topology bool) error {
@@ -1022,10 +962,8 @@ func render(out io.Writer, r domain.Report, format string, topology bool) error 
 		for _, f := range r.Findings {
 			fmt.Fprintf(w, "%s\t%s/%s/%s\t%s\t%s\n", f.Severity, evidence.Safe(f.Resource.Kind), evidence.Safe(f.Resource.Namespace), evidence.Safe(f.Resource.Name), f.Analyzer, evidence.Safe(f.Explanation))
 			if f.AIExplanation != nil {
-				// Already sanitized once by local.SanitizeExplanation before
-				// ever reaching this Finding; Safe runs again here anyway,
-				// same as every other free-text Finding field above --
-				// defense in depth, never a reason to trust this path alone.
+				// Already sanitized by local.SanitizeExplanation; Safe is
+				// applied again as defense in depth.
 				fmt.Fprintf(w, "\tAI note (unverified): %s\n", evidence.Safe(f.AIExplanation.Text))
 			}
 		}

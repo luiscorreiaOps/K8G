@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/k8sauth"
 	"github.com/luiscorreiaOps/K8G/internal/localapi"
+	"github.com/luiscorreiaOps/K8G/internal/logx"
 	"github.com/luiscorreiaOps/K8G/internal/observability/prometheus"
 	"github.com/luiscorreiaOps/K8G/internal/oidc"
 	"github.com/luiscorreiaOps/K8G/internal/remediation"
@@ -28,14 +30,11 @@ import (
 )
 
 // parseTarget fetches and validates the live state of one --target entry,
-// formatted as "Kind/Name:op1,op2" or, for a target that allows "scale",
+// formatted as "Kind/Name:op1,op2" or, when "scale" is allowed,
 // "Kind/Name:op1,op2:min:max". Each target is read through its own
-// narrowly-scoped Connect (the same transport guard the real executor/
-// verifier later run under), never a broader one. autoRemediate maps
-// "Kind/Name" to that same target's own --auto-remediate operations, and
-// slos maps "Kind/Name" to that same target's own --slo entries, if any
-// were given.
-func parseTarget(ctx context.Context, raw, namespace, executorPath, verifierPath, kubeContext string, autoRemediate map[string][]string, slos map[string][]remediation.SLO) (remediation.Target, error) {
+// narrowly scoped Connect. autoRemediate and slos map "Kind/Name" to that
+// target's --auto-remediate operations and --slo entries.
+func parseTarget(ctx context.Context, raw, namespace, executorPath, verifierPath, kubeContext, remoteEndpoint string, autoRemediate map[string][]string, slos map[string][]remediation.SLO) (remediation.Target, error) {
 	fields := strings.Split(raw, ":")
 	if len(fields) != 2 && len(fields) != 4 {
 		return remediation.Target{}, fmt.Errorf("invalid --target %q: expected Kind/Name:operations[:min:max]", raw)
@@ -60,7 +59,7 @@ func parseTarget(ctx context.Context, raw, namespace, executorPath, verifierPath
 		}
 		t.MinReplicas, t.MaxReplicas = min, max
 	}
-	c, err := remediation.Connect(executorPath, verifierPath, kubeContext, remediation.TargetScope{Namespace: namespace, Kind: kind, Name: name})
+	c, err := remediation.ConnectRemote(executorPath, verifierPath, kubeContext, remoteEndpoint, remediation.TargetScope{Namespace: namespace, Kind: kind, Name: name})
 	if err != nil {
 		return remediation.Target{}, err
 	}
@@ -101,10 +100,9 @@ func parseTarget(ctx context.Context, raw, namespace, executorPath, verifierPath
 	return t, nil
 }
 
-// metricsBackend builds the optional SLOQuerier behind Clients.Metrics
-// from an operator-supplied --metrics-endpoint -- empty (the default)
-// returns a nil querier, valid for any target with no declared SLOs
-// (checkSLOs fails closed otherwise, at Execute time, not here).
+// metricsBackend builds the optional SLOQuerier from --metrics-endpoint.
+// An empty endpoint returns nil, which is valid only for targets without
+// SLOs; checkSLOs fails closed at Execute time otherwise.
 func metricsBackend(endpoint string) (remediation.SLOQuerier, error) {
 	if endpoint == "" {
 		return nil, nil
@@ -112,10 +110,44 @@ func metricsBackend(endpoint string) (remediation.SLOQuerier, error) {
 	return prometheus.New(endpoint, 15*time.Second)
 }
 
+// auditSink builds the signed webhook audit sink from its flags; both empty
+// means none.
+func auditSink(rawURL, secretFile string) (remediation.AuditSink, error) {
+	if rawURL == "" && secretFile == "" {
+		return nil, nil
+	}
+	if rawURL == "" || secretFile == "" {
+		return nil, errors.New("--audit-sink-url and --audit-sink-secret-file must be set together")
+	}
+	secret, err := readPrivateSecret(secretFile)
+	if err != nil {
+		return nil, fmt.Errorf("--audit-sink-secret-file: %w", err)
+	}
+	return remediation.NewAuditWebhook(rawURL, []byte(secret))
+}
+
 func remediateCommand(out io.Writer, output *string, connectForAuth func() (*rest.Config, string, error)) *cobra.Command {
 	root := &cobra.Command{Use: "lab-remediate", Short: "Explicit signed execution for an operator-allowlisted set of disposable lab targets only"}
-	var labContext, labNode string
+	var labContext, labNode, remoteEndpoint string
 	root.PersistentFlags().StringVar(&labContext, "lab-context", "kind-k8g-lab", "Kubeconfig context the executor/verifier credential files must use -- an explicit, operator-set scope authorization (never a hardcoded literal), so a differently-named disposable cluster works identically")
+	root.PersistentFlags().StringVar(&remoteEndpoint, "allow-remote-endpoint", "", "Exact API server host (optionally host:port) of a non-loopback disposable cluster, such as a dev EKS/GKE/AKS endpoint, that the executor/verifier credentials may target; empty keeps execution restricted to a loopback lab API")
+	var auditSinkURL, auditSinkSecretFile string
+	root.PersistentFlags().StringVar(&auditSinkURL, "audit-sink-url", "", "Optional https URL that receives a signed copy (X-K8G-Signature) of every audit record as it is written; when set, a record that cannot be shipped stops the execution, as a local write failure does")
+	root.PersistentFlags().StringVar(&auditSinkSecretFile, "audit-sink-secret-file", "", "File whose trimmed contents (at least 16 bytes) sign --audit-sink-url deliveries")
+	// openState opens the policy's state and attaches the external audit
+	// sink, when one is configured.
+	openState := func(policy remediation.Policy) (*remediation.State, error) {
+		sink, err := auditSink(auditSinkURL, auditSinkSecretFile)
+		if err != nil {
+			return nil, err
+		}
+		state, err := remediation.OpenState(policy)
+		if err != nil {
+			return nil, err
+		}
+		state.SetAuditSink(sink)
+		return state, nil
+	}
 	root.PersistentFlags().StringVar(&labNode, "lab-node", "k8g-lab-control-plane", "Node name 'init' verifies as live-cluster identity confirmation and persists into the resulting policy for every later execute/preflight -- an explicit, operator-set scope authorization (never a hardcoded literal), so a differently-named disposable cluster works identically")
 	var directory, initExecutor, initVerifier, namespace string
 	var enable bool
@@ -149,7 +181,7 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 		}
 		ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Second)
 		defer cancel()
-		envClients, err := remediation.Connect(initExecutor, initVerifier, labContext, remediation.TargetScope{Namespace: namespace, Node: labNode})
+		envClients, err := remediation.ConnectRemote(initExecutor, initVerifier, labContext, remoteEndpoint, remediation.TargetScope{Namespace: namespace, Node: labNode})
 		if err != nil {
 			return fail(3, err.Error())
 		}
@@ -161,7 +193,7 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 		}
 		targets := make([]remediation.Target, 0, len(targetFlags))
 		for _, raw := range targetFlags {
-			t, terr := parseTarget(ctx, raw, namespace, initExecutor, initVerifier, labContext, autoRemediate, slos)
+			t, terr := parseTarget(ctx, raw, namespace, initExecutor, initVerifier, labContext, remoteEndpoint, autoRemediate, slos)
 			if terr != nil {
 				return fail(3, terr.Error())
 			}
@@ -249,14 +281,14 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 		if err != nil {
 			return fail(3, err.Error())
 		}
-		clients, err := remediation.Connect(autoExecutorPath, autoVerifierPath, labContext, scope)
+		clients, err := remediation.ConnectRemote(autoExecutorPath, autoVerifierPath, labContext, remoteEndpoint, scope)
 		if err != nil {
 			return fail(3, err.Error())
 		}
 		if clients.Metrics, err = metricsBackend(autoMetricsEndpoint); err != nil {
 			return fail(2, err.Error())
 		}
-		state, err := remediation.OpenState(policy)
+		state, err := openState(policy)
 		if err != nil {
 			return fail(3, err.Error())
 		}
@@ -347,7 +379,7 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 		ctx, cancel := context.WithTimeout(cmd.Context(), autoRunTimeout)
 		defer cancel()
 		objScope := remediation.TargetScope{Namespace: policy.Namespace, Kind: autoRunKind, Name: autoRunName}
-		objClients, err := remediation.Connect(autoRunExecutor, autoRunVerifier, labContext, objScope)
+		objClients, err := remediation.ConnectRemote(autoRunExecutor, autoRunVerifier, labContext, remoteEndpoint, objScope)
 		if err != nil {
 			return fail(3, err.Error())
 		}
@@ -397,7 +429,7 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 		}
 		podSelector := remediation.PodSelectorForMatchLabels(matchLabels)
 		detectScope := remediation.TargetScope{Namespace: policy.Namespace, Kind: autoRunKind, Name: autoRunName, PodSelector: podSelector}
-		detectClients, err := remediation.Connect(autoRunExecutor, autoRunVerifier, labContext, detectScope)
+		detectClients, err := remediation.ConnectRemote(autoRunExecutor, autoRunVerifier, labContext, remoteEndpoint, detectScope)
 		if err != nil {
 			return fail(3, err.Error())
 		}
@@ -421,7 +453,7 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 		if err != nil {
 			return fail(3, "cannot draft plan: "+err.Error())
 		}
-		state, err := remediation.OpenState(policy)
+		state, err := openState(policy)
 		if err != nil {
 			return fail(3, err.Error())
 		}
@@ -430,7 +462,7 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 		if err != nil {
 			return fail(3, err.Error())
 		}
-		execClients, err := remediation.Connect(autoRunExecutor, autoRunVerifier, labContext, execScope)
+		execClients, err := remediation.ConnectRemote(autoRunExecutor, autoRunVerifier, labContext, remoteEndpoint, execScope)
 		if err != nil {
 			return fail(3, err.Error())
 		}
@@ -520,7 +552,7 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 			if err != nil {
 				return fail(3, err.Error())
 			}
-			state, err := remediation.OpenState(policy)
+			state, err := openState(policy)
 			if err != nil {
 				return fail(3, err.Error())
 			}
@@ -535,7 +567,7 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 			if err != nil {
 				return fail(3, err.Error())
 			}
-			clients, err := remediation.Connect(executorPath, verifierPath, labContext, scope)
+			clients, err := remediation.ConnectRemote(executorPath, verifierPath, labContext, remoteEndpoint, scope)
 			if err != nil {
 				return fail(3, err.Error())
 			}
@@ -581,15 +613,10 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 				return fail(1, "cannot write execution report")
 			}
 			if runErr != nil {
-				// Status stays "denied" (its initial value) for every
-				// stage that stops before any live mutating effect was
-				// attempted -- exit 4, "denied by safety policy", per this
-				// project's own exit-code convention. Once an apply was
-				// actually attempted, Status becomes "apply-outcome-
-				// unknown"/"verification-failed" (or "audit-failed" from
-				// the deferred audit write) -- exit 5, "verification
-				// failed", since a live effect may have happened and this
-				// project never treats silence as success.
+				// "denied" means the run stopped before any mutating call: exit
+				// 4. Any other status means an apply was attempted and a live
+				// effect may have happened, so it exits 5; silence is never
+				// treated as success.
 				if result.Status == "denied" {
 					return fail(4, fmt.Sprintf("lab action denied at %s: %s", result.Stage, runErr.Error()))
 				}
@@ -624,7 +651,7 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 			if err != nil {
 				return fail(3, err.Error())
 			}
-			state, err := remediation.OpenState(policy)
+			state, err := openState(policy)
 			if err != nil {
 				return fail(3, err.Error())
 			}
@@ -647,7 +674,7 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 		if err := remediation.ReadPrivate(verifyAuditPolicyPath, &policy); err != nil {
 			return fail(3, err.Error())
 		}
-		state, err := remediation.OpenState(policy)
+		state, err := openState(policy)
 		if err != nil {
 			return fail(3, err.Error())
 		}
@@ -675,7 +702,7 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 			return fail(2, err.Error())
 		}
 		connect := func(scope remediation.TargetScope) (remediation.Clients, error) {
-			clients, err := remediation.Connect(gwExecutor, gwVerifier, labContext, scope)
+			clients, err := remediation.ConnectRemote(gwExecutor, gwVerifier, labContext, remoteEndpoint, scope)
 			if err != nil {
 				return clients, err
 			}
@@ -687,6 +714,11 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 			IdentityBudgetMax: gwIdentityBudgetMax, IdentityBudgetWindow: gwIdentityBudgetWindow,
 			NoProgressMinAttempts: gwNoProgressMinAttempts, NoProgressWindow: gwNoProgressWindow,
 		}
+		sink, err := auditSink(auditSinkURL, auditSinkSecretFile)
+		if err != nil {
+			return fail(2, err.Error())
+		}
+		opts.AuditSink = sink
 		if gwDB != "" {
 			store, err := incidentstore.Open(gwDB)
 			if err != nil {
@@ -711,7 +743,7 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 			}
 			reviewers = append(reviewers, verifier.Verify)
 		}
-		oidcReviewer, err := gwOIDC.reviewer()
+		oidcReviewer, err := gwOIDC.reviewer(logFor(cmd, "oidc"))
 		if err != nil {
 			return fail(2, err.Error())
 		}
@@ -721,14 +753,18 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 		if len(reviewers) > 0 {
 			opts.TokenReviewer = oidc.Chain(reviewers...)
 		}
+		log := logFor(cmd, "exec-gateway")
+		opts.Logger = log
 		handler, err := execgateway.New(opts)
 		if err != nil {
 			return fail(2, err.Error())
 		}
-		if err = execgateway.Serve(cmd.Context(), gwAddress, handler, gwAllowNonLoopback, func(a string) { fmt.Fprintln(out, "Authenticated execution gateway listening on", a) }); err != nil {
-			return fail(1, err.Error())
-		}
-		return nil
+		return runLogged(cmd, log, "lab-remediate gateway (execution gateway)", []logx.Field{logx.F("listen", gwAddress), logx.F("policy", gwPolicy), logx.F("timeout", gwTimeout), logx.F("auth", authSummary("token-file", gwServiceAccountAuth, gwOIDC.issuerURL)), logx.F("identity budget", fmt.Sprintf("%d per %s", gwIdentityBudgetMax, gwIdentityBudgetWindow)), logx.F("db", orOff(gwDB))}, func() error {
+			if err := execgateway.Serve(cmd.Context(), gwAddress, handler, gwAllowNonLoopback, func(a string) { log.Infof("Authenticated execution gateway listening on %s", a) }); err != nil {
+				return fail(1, err.Error())
+			}
+			return nil
+		})
 	}}
 	gateway.Flags().StringVar(&gwToken, "token-file", "", "Private gateway token file (same format as 'k8g api-token')")
 	gateway.Flags().StringVar(&gwPolicy, "policy", "", "Trusted private lab policy (re-read fresh on every request)")
@@ -760,7 +796,7 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 		if err := remediation.ReadPrivate(suspendPolicy, &policy); err != nil {
 			return fail(3, err.Error())
 		}
-		state, err := remediation.OpenState(policy)
+		state, err := openState(policy)
 		if err != nil {
 			return fail(3, err.Error())
 		}
@@ -784,7 +820,7 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 		if err := remediation.ReadPrivate(resumePolicy, &policy); err != nil {
 			return fail(3, err.Error())
 		}
-		state, err := remediation.OpenState(policy)
+		state, err := openState(policy)
 		if err != nil {
 			return fail(3, err.Error())
 		}
@@ -807,7 +843,7 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 		if err := remediation.ReadPrivate(suspendedPolicy, &policy); err != nil {
 			return fail(3, err.Error())
 		}
-		state, err := remediation.OpenState(policy)
+		state, err := openState(policy)
 		if err != nil {
 			return fail(3, err.Error())
 		}

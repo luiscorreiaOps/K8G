@@ -60,11 +60,8 @@ func TestGuardianAuditLogRejectsSymlink(t *testing.T) {
 	}
 }
 
-// failingWriter errors on its very first Write, simulating a crash (or any
-// hard delivery failure) exactly at the point watch-audit-log encodes the
-// tick's first signal -- before this fix, the checkpoint for that tick was
-// already persisted by then, so the signal would be gone for good on a
-// real restart.
+// failingWriter fails on its first Write, simulating a crash while the
+// tick's first signal is emitted; the checkpoint must not have advanced.
 type failingWriter struct{}
 
 func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("simulated write failure") }
@@ -88,8 +85,7 @@ func TestGuardianWatchAuditLogDoesNotAdvanceCheckpointPastAFailedDelivery(t *tes
 		t.Fatalf("expected no checkpoint to be persisted after a failed delivery (it must not advance past signals that were never actually delivered), got err=%v", err)
 	}
 
-	// Re-running with a working writer must still see (and now actually
-	// deliver) the exact same signal -- it was never lost, only deferred.
+	// A rerun with a working writer must deliver the same signal.
 	var out, errOut2 bytes.Buffer
 	code = Execute(context.Background(), []string{
 		"guardian", "watch-audit-log",
@@ -109,9 +105,8 @@ func TestGuardianWatchAuditLogDoesNotAdvanceCheckpointPastAFailedDelivery(t *tes
 	}
 }
 
-// rbacAuditLineForCLITest mirrors internal/guardian's own rbacAuditLine
-// helper (unexported there, and this package has no reason to import an
-// internal test helper across packages).
+// rbacAuditLineForCLITest mirrors internal/guardian's unexported
+// rbacAuditLine test helper.
 func rbacAuditLineForCLITest(user, verb, name, timestamp string) string {
 	return `{"stage":"ResponseComplete","verb":"` + verb + `","user":{"username":"` + user + `"},"objectRef":{"apiGroup":"rbac.authorization.k8s.io","resource":"clusterrolebindings","name":"` + name + `"},"requestReceivedTimestamp":"` + timestamp + `","responseStatus":{"code":201}}` + "\n"
 }
@@ -125,5 +120,13 @@ func TestGuardianCombinesSnapshotAndAuditSignals(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "exec-attach-portforward") {
 		t.Fatalf("expected an exec-attach-portforward signal, got %s", out.String())
+	}
+}
+
+func TestLoadAuditLogReadsStandardInput(t *testing.T) {
+	export := `{"events":[{"message":"{\"stage\":\"ResponseComplete\",\"verb\":\"create\",\"user\":{\"username\":\"ops\"},\"objectRef\":{\"resource\":\"pods\",\"subresource\":\"exec\",\"namespace\":\"demo\",\"name\":\"web\"},\"responseStatus\":{\"code\":101}}"}]}`
+	events, err := loadAuditLog("-", strings.NewReader(export))
+	if err != nil || len(events) != 1 || events[0].ObjectRef.Subresource != "exec" {
+		t.Fatalf("events=%+v err=%v", events, err)
 	}
 }

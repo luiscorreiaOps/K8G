@@ -15,20 +15,15 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/incidents"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/localapi"
+	"github.com/luiscorreiaOps/K8G/internal/logx"
 	"github.com/spf13/cobra"
 )
 
 // genericWebhookCommands exposes a source-agnostic authenticated receiver
-// (see internal/genericwebhook's own doc comment for the signature,
-// replay-protection and rate-limiting guarantees) for an external signal
-// that has no dedicated adapter of its own -- unlike
-// "alertmanager-webhook-serve", which only ever accepts Alertmanager's own
-// payload shape under a static bearer token. A signed, fresh, non-replayed
-// event re-runs the exact same read-only collect-analyze-group pipeline
-// "k8g incidents" already runs, persisted to an incidents database --
-// automating that existing pipeline, never a new one, and never a bounded
-// LLM investigation (that stays an explicit, human-triggered "k8g
-// investigate").
+// (see internal/genericwebhook for signature, replay protection and rate
+// limiting) for signals without a dedicated adapter. A valid event re-runs
+// the read-only collect-analyze-group pipeline of "k8g incidents" and
+// persists the result; it never starts an LLM investigation.
 func genericWebhookCommands(out, errOut io.Writer, cfg *config.Config, collect func(context.Context) (domain.Bundle, error)) []*cobra.Command {
 	var secretPath string
 	newSecret := &cobra.Command{Use: "generic-webhook-secret", Short: "Create a new private generic-webhook HMAC secret file without printing it", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
@@ -68,29 +63,32 @@ func genericWebhookCommands(out, errOut io.Writer, cfg *config.Config, collect f
 		}
 		defer store.Close()
 		timeout, _ := time.ParseDuration(cfg.Timeout)
+		log := logFor(cmd, "generic-webhook")
 		handle := func(ctx context.Context, event string, data json.RawMessage) error {
 			b, err := collect(ctx)
 			if err != nil {
-				fmt.Fprintf(errOut, "generic-webhook: event %q accepted, collection failed: %s\n", event, err.Error())
+				log.Errorf("event %q accepted, collection failed: %s", event, err)
 				return err
 			}
 			r := analyzers.Analyze(b)
 			r.Incidents = incidents.Group(r)
 			if err := store.Upsert(ctx, b.Cluster, b.Namespace, r.Incidents, time.Now().UTC(), r.Status != "partial", ""); err != nil {
-				fmt.Fprintf(errOut, "generic-webhook: event %q accepted, persistence failed: %s\n", event, err.Error())
+				log.Errorf("event %q accepted, persistence failed: %s", event, err)
 				return err
 			}
-			fmt.Fprintf(errOut, "generic-webhook: event %q accepted and persisted\n", event)
+			log.Infof("event %q accepted and persisted (%d incident(s))", event, len(r.Incidents))
 			return nil
 		}
-		handler, err := genericwebhook.New(genericwebhook.Options{Secret: secret, Handle: handle, Timeout: timeout, RateLimit: rateLimit, RateLimitWindow: rateLimitWindow})
+		handler, err := genericwebhook.New(genericwebhook.Options{Secret: secret, Handle: handle, Timeout: timeout, RateLimit: rateLimit, RateLimitWindow: rateLimitWindow, Logger: log})
 		if err != nil {
 			return fail(2, err.Error())
 		}
-		if err = genericwebhook.Serve(cmd.Context(), address, handler, allowNonLoopback, func(a string) { fmt.Fprintln(errOut, "Authenticated generic webhook receiver listening on", a) }); err != nil {
-			return fail(1, err.Error())
-		}
-		return nil
+		return runLogged(cmd, log, "generic-webhook-serve", []logx.Field{logx.F("listen", address), logx.F("namespace", cfg.Namespace), logx.F("timeout", cfg.Timeout), logx.F("rate limit", fmt.Sprintf("%d per %s per source", rateLimit, rateLimitWindow)), logx.F("incidents db", incidentsDB)}, func() error {
+			if err := genericwebhook.Serve(cmd.Context(), address, handler, allowNonLoopback, func(a string) { log.Infof("Authenticated generic webhook receiver listening on %s", a) }); err != nil {
+				return fail(1, err.Error())
+			}
+			return nil
+		})
 	}}
 	serve.Flags().StringVar(&credential, "secret-file", "", "Private generic-webhook HMAC secret file (see 'k8g generic-webhook-secret')")
 	serve.Flags().StringVar(&incidentsDB, "incidents-db", "", "SQLite incidents database to persist automatically re-collected Incidents into")

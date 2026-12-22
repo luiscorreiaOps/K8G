@@ -1,14 +1,20 @@
 package cli
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/store"
 )
 
@@ -49,9 +55,17 @@ func TestDoctorModelEndpoint(t *testing.T) {
 	}
 }
 
+// TestDoctorLoki fakes a Loki 3.x server, which rejects instant queries
+// with a log stream selector: the check must still report a healthy Loki
+// as ok, so it must not rely on an instant query.
 func TestDoctorLoki(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `{"status":"success","data":{"resultType":"streams","result":[]}}`)
+		if r.URL.Path != "/loki/api/v1/labels" {
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, "log queries are not supported as an instant query type")
+			return
+		}
+		fmt.Fprint(w, `{"status":"success","data":["namespace"]}`)
 	}))
 	defer srv.Close()
 	ctx := context.Background()
@@ -133,9 +147,7 @@ func TestDoctorExecGateway(t *testing.T) {
 	defer srv.Close()
 	ctx := context.Background()
 
-	// An unauthenticated 401 still counts as reachable: this check only
-	// confirms the process is up and speaking HTTPS, never sends
-	// credentials.
+	// A 401 still counts as reachable; the check sends no credentials.
 	if got := checkExecGateway(ctx, srv.URL, "", true); got.Status != doctorOK {
 		t.Fatalf("expected ok (reachable despite 401), got %s (%s)", got.Status, got.Detail)
 	}
@@ -175,5 +187,145 @@ func TestDoctorAuditChain(t *testing.T) {
 	}
 	if got := checkAuditChain(filepath.Join(t.TempDir(), "missing.json")); got.Status != doctorFail {
 		t.Fatalf("missing policy file should fail, got %s", got.Status)
+	}
+}
+
+func TestDoctorCoverageDetailNamesGaps(t *testing.T) {
+	got := coverageDetail("partial", []domain.Coverage{
+		{Resource: "/v1, Resource=pods", Status: "complete"},
+		{Resource: "rbac.authorization.k8s.io/v1, Resource=roles", Status: "unavailable", Reason: "access-denied"},
+		{Resource: "/v1, Resource=events", Status: "partial", Reason: "object-budget-exhausted"},
+	})
+	want := "coverage=partial; incomplete: roles unavailable (access-denied), events partial (object-budget-exhausted)"
+	if got != want {
+		t.Fatalf("got  %q\nwant %q", got, want)
+	}
+	if got := coverageDetail("complete", nil); got != "coverage=complete" {
+		t.Fatal(got)
+	}
+}
+
+func TestDoctorIncidentsDBWarnsOnDeadLetters(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "incidents.db")
+	s, err := incidentstore.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	now := time.Now().UTC()
+	if err := s.EnqueueNotification(ctx, "webhook", "fp", "incident", []byte(`{}`), now); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.DrainOutbox(ctx, 1, now, func(string, string, []byte) error { return errors.New("down") }); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	got := checkIncidentsDB(path)
+	if got.Status != doctorWarn || !strings.Contains(got.Detail, "0 pending, 1 dead-lettered") {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestDoctorNotificationChecks(t *testing.T) {
+	ctx := context.Background()
+	if got := checkJira(ctx, "", "", "", ""); got.Status != doctorNotConfigured {
+		t.Fatalf("%+v", got)
+	}
+	if got := checkJira(ctx, "https://jira.example.com", "", "", ""); got.Status != doctorFail {
+		t.Fatalf("partial Jira flags: %+v", got)
+	}
+	if got := checkPagerDuty(""); got.Status != doctorNotConfigured {
+		t.Fatalf("%+v", got)
+	}
+	key := filepath.Join(t.TempDir(), "pd")
+	if err := os.WriteFile(key, []byte("k"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := checkPagerDuty(key); got.Status != doctorOK {
+		t.Fatalf("%+v", got)
+	}
+	if err := os.Chmod(key, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := checkPagerDuty(key); got.Status != doctorFail {
+		t.Fatalf("world-readable key: %+v", got)
+	}
+	if got := checkVersions(nil, errors.New("offline")); got.Status != doctorWarn || !strings.Contains(got.Detail, "k8g ") {
+		t.Fatalf("%+v", got)
+	}
+	if got := checkNetworkPolicyEnforcement(ctx, nil, errors.New("offline")); got.Status != doctorWarn {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestDoctorFixesExplainEveryProblem(t *testing.T) {
+	coverage := []domain.Coverage{
+		{Resource: "/v1, Resource=nodes", Status: "unavailable", Reason: "access-denied"},
+		{Resource: "/v1, Resource=events", Status: "partial", Reason: "object-budget-exhausted"},
+		{Resource: "wgpolicyk8s.io/v1alpha2, Resource=policyreports", Status: "unavailable", Reason: "not-discovered"},
+	}
+	checks := withFixes([]doctorCheck{
+		{Name: "cluster-connection", Status: doctorFail, Detail: "exec authentication requires --allow-exec-auth for a trusted kubeconfig"},
+		{Name: "api-discovery", Status: doctorFail, Detail: "coverage=partial"},
+		{Name: "prometheus", Status: doctorFail, Detail: "cannot query Prometheus: status 404"},
+		{Name: "incidents-db", Status: doctorWarn, Detail: "1 dead-lettered"},
+		{Name: "networkpolicy-enforcement", Status: doctorWarn, Detail: "not-enforced: kube-system/aws-node network policy agent is disabled"},
+		{Name: "jira", Status: doctorFail, Detail: "jira project check failed: status 401"},
+		{Name: "pagerduty", Status: doctorFail, Detail: "secret file must not be readable by group or others (chmod 600)"},
+		{Name: "loki", Status: doctorOK, Detail: "reachable"},
+	}, coverage)
+	want := map[string]string{
+		"cluster-connection":        "--allow-exec-auth",
+		"api-discovery":             "nodes: grant list",
+		"prometheus":                "missing or extra URL prefix",
+		"incidents-db":              "k8g outbox retry",
+		"networkpolicy-enforcement": "enableNetworkPolicy",
+		"jira":                      "email:api-token",
+		"pagerduty":                 "chmod 600",
+	}
+	for _, c := range checks {
+		if c.Status == doctorOK {
+			if c.Fix != "" {
+				t.Fatalf("%s is ok but has a fix: %q", c.Name, c.Fix)
+			}
+			continue
+		}
+		if !strings.Contains(c.Fix, want[c.Name]) {
+			t.Fatalf("%s fix %q does not mention %q", c.Name, c.Fix, want[c.Name])
+		}
+	}
+	if fix := checks[1].Fix; !strings.Contains(fix, "events: the namespace holds more objects") || !strings.Contains(fix, "policyreports: the API is not served") {
+		t.Fatalf("coverage fix: %q", fix)
+	}
+	var out bytes.Buffer
+	if err := renderDoctor(&out, checks, "table"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "Needs attention (7):") || !strings.Contains(out.String(), "   Fix: ") {
+		t.Fatalf("summary missing:\n%s", out.String())
+	}
+	out.Reset()
+	if err := renderDoctor(&out, []doctorCheck{{Name: "loki", Status: doctorOK}}, "table"); err != nil || !strings.Contains(out.String(), "Everything configured is working.") {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+}
+
+func TestDoctorReportsConnectionFailureInsteadOfAborting(t *testing.T) {
+	output := "table"
+	var out bytes.Buffer
+	cmd := doctorCommand(&out, &output, func(context.Context) (domain.Bundle, error) {
+		return domain.Bundle{}, errors.New("kubeconfig context not found")
+	}, nil)
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	cmd.SetArgs(nil)
+	err := cmd.Execute()
+	if err == nil {
+		t.Fatal("a failed connection must fail the command")
+	}
+	text := out.String()
+	for _, want := range []string{"cluster-connection", "fail", "kubectl config get-contexts", "Needs attention (1):", "api-discovery              skipped"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("output lacks %q:\n%s", want, text)
+		}
 	}
 }

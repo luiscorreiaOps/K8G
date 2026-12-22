@@ -12,6 +12,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/incidents"
 	"github.com/luiscorreiaOps/K8G/internal/k8sauth"
 	"github.com/luiscorreiaOps/K8G/internal/localapi"
+	"github.com/luiscorreiaOps/K8G/internal/logx"
 	"github.com/luiscorreiaOps/K8G/internal/metrics"
 	"github.com/luiscorreiaOps/K8G/internal/servetls"
 	"github.com/spf13/cobra"
@@ -67,15 +68,19 @@ func metricsCommands(out, errOut io.Writer, cfg *config.Config, collect func(con
 			}
 			opts.TokenReviewer = verifier.Verify
 		}
+		log := logFor(cmd, "metrics")
+		opts.Logger = log
 		handler, err := metrics.New(opts)
 		if err != nil {
 			return fail(2, err.Error())
 		}
 		tlsConfig := servetls.Config{CertFile: tlsCertFile, KeyFile: tlsKeyFile, ClientCAFile: tlsClientCAFile}
-		if err = metrics.Serve(cmd.Context(), address, handler, allowNonLoopback, tlsConfig, func(a string) { fmt.Fprintln(errOut, "Authenticated Prometheus metrics listening on", a) }); err != nil {
-			return fail(1, err.Error())
-		}
-		return nil
+		return runLogged(cmd, log, "metrics-serve", []logx.Field{logx.F("listen", address), logx.F("namespace", cfg.Namespace), logx.F("timeout", cfg.Timeout), logx.F("refresh interval", refreshInterval), logx.F("auth", authSummary("token-file", serviceAccountAuth, "")), logx.F("tls", tlsSummary(tlsCertFile, tlsClientCAFile))}, func() error {
+			if err := metrics.Serve(cmd.Context(), address, handler, allowNonLoopback, tlsConfig, func(a string) { log.Infof("Authenticated Prometheus metrics listening on %s", a) }); err != nil {
+				return fail(1, err.Error())
+			}
+			return nil
+		})
 	}}
 	serve.Flags().StringVar(&credential, "token-file", "", "Private metrics token file")
 	serve.Flags().StringVar(&address, "listen", "127.0.0.1:8098", "Literal IP and port (loopback unless --allow-nonloopback-bind)")

@@ -10,6 +10,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/localapi"
+	"github.com/luiscorreiaOps/K8G/internal/logx"
 	"github.com/luiscorreiaOps/K8G/internal/mcp"
 	"github.com/luiscorreiaOps/K8G/internal/observability/elasticsearch"
 	"github.com/luiscorreiaOps/K8G/internal/observability/jaeger"
@@ -20,13 +21,10 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// mcpOptionsFlags holds the same operator-time-only startup settings as
-// apiCommands' own "serve" command (internal/cli/serve.go) --
-// --model-endpoint/--loki-endpoint/--prometheus-endpoint/--tempo-endpoint/
-// --incidents-db -- registered on both MCP transports (stdio and
-// serve-http) so an MCP/A2A client gets the exact same optional advisor,
-// external probe and incident-memory disclosure as the authenticated HTTP
-// API, still configured and authorized only by this process's own flags.
+// mcpOptionsFlags holds the startup settings (--model-endpoint, the probe
+// endpoints, --incidents-db) shared with the API "serve" command, so both
+// MCP transports offer the same optional advisor, probes and incident
+// memory as the HTTP API, configured only by this process's flags.
 type mcpOptionsFlags struct {
 	mf                                              modelFlags
 	lokiEndpoint, prometheusEndpoint, tempoEndpoint string
@@ -56,9 +54,8 @@ func (f *mcpOptionsFlags) register(cmd *cobra.Command) {
 	cmd.Flags().DurationVar(&f.concurrentIncidentWindow, "concurrent-incident-window", time.Hour, "Look back this far (or further, to cover the target's own prior Incident window if longer) for OTHER incidents in the same cluster/namespace with no ownership relation to this one")
 }
 
-// build resolves every registered flag into the matching mcp.Options
-// fields, mirroring apiCommands' own "serve" command construction
-// (internal/cli/serve.go) field for field.
+// build resolves the flags into mcp.Options, mirroring the API "serve"
+// command's construction.
 func (f *mcpOptionsFlags) build(base mcp.Options) (mcp.Options, func(), error) {
 	noop := func() {}
 	if (f.mf.endpoint == "") != (f.mf.model == "") {
@@ -119,7 +116,7 @@ func (f *mcpOptionsFlags) build(base mcp.Options) (mcp.Options, func(), error) {
 			return base, noop, fmt.Errorf("cannot open incidents database: %w", err)
 		}
 		base.IncidentStore = store
-		closeStore = func() { store.Close() }
+		closeStore = func() { _ = store.Close() }
 	}
 	return base, closeStore, nil
 }
@@ -157,22 +154,25 @@ func mcpCommand(cfg *config.Config, collect func(context.Context) (domain.Bundle
 		}
 		defer closeStore()
 		httpOpts := mcp.HTTPOptions{Options: opts, Token: token}
-		oidcReviewer, err := oidcOpts.reviewer()
+		oidcReviewer, err := oidcOpts.reviewer(logFor(cmd, "oidc"))
 		if err != nil {
 			return fail(2, err.Error())
 		}
 		if oidcReviewer != nil {
 			httpOpts.TokenReviewer = oidcReviewer
 		}
+		log := logFor(cmd, "mcp-http")
+		httpOpts.Logger = log
 		handler, err := mcp.NewHTTP(httpOpts)
 		if err != nil {
 			return fail(2, err.Error())
 		}
-		out := cmd.OutOrStdout()
-		if err = mcp.ServeHTTPTransport(cmd.Context(), address, handler, false, func(addr string) { fmt.Fprintln(out, "Authenticated MCP HTTP endpoint listening on", addr) }); err != nil {
-			return fail(1, err.Error())
-		}
-		return nil
+		return runLogged(cmd, log, "mcp serve-http", []logx.Field{logx.F("listen", address), logx.F("namespace", cfg.Namespace), logx.F("timeout", cfg.Timeout), logx.F("auth", authSummary("token-file", false, oidcOpts.issuerURL))}, func() error {
+			if err := mcp.ServeHTTPTransport(cmd.Context(), address, handler, false, func(a string) { log.Infof("Authenticated MCP HTTP endpoint listening on %s", a) }); err != nil {
+				return fail(1, err.Error())
+			}
+			return nil
+		})
 	}}
 	serveHTTP.Flags().StringVar(&credential, "token-file", "", "Private API token file (same format as 'k8g api-token')")
 	serveHTTP.Flags().StringVar(&address, "listen", "127.0.0.1:8098", "Literal loopback IP and port")

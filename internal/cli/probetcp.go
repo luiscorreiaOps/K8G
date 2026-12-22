@@ -10,17 +10,12 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// probeTCPCommand is deliberately hidden (never shown in --help or shell
-// completion): it is not an operator-facing feature on its own, only the
-// payload k8g's own ephemeral-debug-container and dedicated-probe-pod C2
-// connectivity mechanisms run inside a container built from this exact same
-// pinned k8g image (see internal/connectivity's EphemeralProbe/PodProbe),
-// so neither mechanism depends on any third-party probe image. It takes one
-// positional "host:port" argument, attempts a single bounded TCP connect,
-// and prints exactly one connectivity.FormatResultLine to stdout -- the
-// same single-line, machine-parseable result format every C2 mechanism
-// (including the exec mechanism's own shell fallback chain) reports back
-// through.
+// probeTCPCommand is hidden: it is the payload the ephemeral-container and
+// probe-pod connectivity mechanisms run from the pinned k8g image (see
+// internal/connectivity EphemeralProbe/PodProbe), so no third-party probe
+// image is needed. It makes one bounded TCP connect to "host:port" and
+// prints one connectivity.FormatResultLine, the result format shared by
+// every connectivity mechanism.
 func probeTCPCommand(out io.Writer) *cobra.Command {
 	var timeout time.Duration
 	cmd := &cobra.Command{
@@ -36,7 +31,7 @@ func probeTCPCommand(out io.Writer) *cobra.Command {
 			conn, dialErr := net.DialTimeout("tcp", net.JoinHostPort(host, port), timeout)
 			switch {
 			case dialErr == nil:
-				conn.Close()
+				_ = conn.Close()
 				fmt.Fprintln(out, connectivity.FormatResultLine(connectivity.StatusReachable, "dial"))
 			case isDialTimeout(dialErr):
 				fmt.Fprintln(out, connectivity.FormatResultLine(connectivity.StatusTimeout, "dial"))

@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -37,5 +38,35 @@ func TestCancelledOfflineInvestigation(t *testing.T) {
 	code = Execute(context.Background(), []string{"investigate", "deployment/checkout", "--file", "../../testdata/replay.json", "--refresh-target"}, &out, &err)
 	if code != 2 {
 		t.Fatal("offline live probe allowed", code)
+	}
+}
+
+// TestUnreachablePrometheusDegradesToLimitation: a Prometheus error must not
+// fail the command once the Kubernetes API analysis succeeded; the gap is
+// reported as a limitation.
+func TestUnreachablePrometheusDegradesToLimitation(t *testing.T) {
+	var out, errOut bytes.Buffer
+	code := Execute(context.Background(), []string{"replay", "--file", "../../testdata/replay.json", "--prometheus-endpoint", "http://127.0.0.1:1", "-o", "json"}, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("exit %d, stderr %s", code, errOut.String())
+	}
+	var report struct {
+		Findings    []json.RawMessage `json:"findings"`
+		Limitations []string          `json:"limitations"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Findings) == 0 {
+		t.Fatal("Kubernetes-API findings must survive a metrics-probe failure")
+	}
+	found := false
+	for _, l := range report.Limitations {
+		if strings.HasPrefix(l, "Prometheus metrics probe unavailable") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("missing metrics-probe limitation in %v", report.Limitations)
 	}
 }

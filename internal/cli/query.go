@@ -16,10 +16,8 @@ import (
 )
 
 // parseHeaders turns repeated "Key: Value" or "Key=Value" --header flags
-// into a map, for backends that are otherwise wire-compatible with
-// Prometheus/Loki/Tempo/Grafana but require their own scoping or auth
-// header -- e.g. Grafana Mimir/Loki's own multi-tenant "X-Scope-OrgID",
-// confirmed live this session to be otherwise unreachable from this CLI.
+// into a map, for compatible backends that need a scoping or auth header,
+// such as the multi-tenant "X-Scope-OrgID" of Grafana Mimir and Loki.
 func parseHeaders(raw []string) (map[string]string, error) {
 	if len(raw) == 0 {
 		return nil, nil
@@ -58,11 +56,9 @@ func renderQueryResult(out io.Writer, output *string, result any) error {
 	return enc.Encode(result)
 }
 
-// queryCommand is a read-only PromQL/LogQL query client against an
-// operator-configured Prometheus/Loki server, distinct from this
-// project's own metrics-serve (which EXPOSES its own scan results in
-// Prometheus format, the opposite direction). Nothing returned by a query
-// is ever executed; it is decoded into typed values and rendered.
+// queryCommand is a read-only PromQL/LogQL client for an operator-configured
+// Prometheus/Loki server (metrics-serve is the opposite direction). Results
+// are decoded into typed values and rendered, never executed.
 func queryCommand(out io.Writer, output *string) *cobra.Command {
 	root := &cobra.Command{Use: "query", Short: "Read-only queries against external observability backends"}
 	var url, query, startStr, endStr string
@@ -165,7 +161,11 @@ func queryCommand(out io.Writer, output *string) *cobra.Command {
 			}
 			result, err = client.Query(cmd.Context(), lokiQuery, lokiLimit, at)
 			if err != nil {
-				return fail(1, "query failed: "+err.Error())
+				msg := "query failed: " + err.Error()
+				if strings.Contains(err.Error(), "not supported as an instant query") {
+					msg += " (log selectors need a time range: add --range --start <RFC3339> --end <RFC3339>)"
+				}
+				return fail(1, msg)
 			}
 		}
 		return renderQueryResult(out, output, result)

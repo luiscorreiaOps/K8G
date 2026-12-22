@@ -11,6 +11,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/k8sauth"
 	"github.com/luiscorreiaOps/K8G/internal/localapi"
+	"github.com/luiscorreiaOps/K8G/internal/logx"
 	"github.com/luiscorreiaOps/K8G/internal/observability/elasticsearch"
 	"github.com/luiscorreiaOps/K8G/internal/observability/jaeger"
 	"github.com/luiscorreiaOps/K8G/internal/observability/loki"
@@ -58,12 +59,9 @@ func apiCommands(out, errOut io.Writer, cfg *config.Config, collect func(context
 		}
 		timeout, _ := time.ParseDuration(cfg.Timeout)
 		opts := localapi.Options{Token: token, Timeout: timeout, Version: Version, Collect: collect, LogLimit: logLimit, TraceLimit: traceLimit, TraceGraphLimit: traceGraphLimit, MaxPriorIncidentAge: maxPriorIncidentAge, ConcurrentIncidentWindow: concurrentIncidentWindow}
-		// A --serve process stays up for its own entire lifetime, unlike
-		// one `k8g investigate` invocation -- each profile's own Guarded
-		// cache/circuit-breaker/concurrency-limit state (and, with more
-		// than one profile, the Router's latency tracking) is genuinely
-		// shared across every POST /v1/investigate request this process
-		// ever answers, not just within one call.
+		// The advisor is built once for the process, so Guarded cache,
+		// circuit-breaker and concurrency state (and Router latency
+		// tracking) are shared across all POST /v1/investigate requests.
 		advisor, err := mf.build()
 		if err != nil {
 			return fail(2, err.Error())
@@ -133,7 +131,7 @@ func apiCommands(out, errOut io.Writer, cfg *config.Config, collect func(context
 			}
 			reviewers = append(reviewers, verifier.Verify)
 		}
-		oidcReviewer, err := oidcOpts.reviewer()
+		oidcReviewer, err := oidcOpts.reviewer(logFor(cmd, "oidc"))
 		if err != nil {
 			return fail(2, err.Error())
 		}
@@ -143,14 +141,18 @@ func apiCommands(out, errOut io.Writer, cfg *config.Config, collect func(context
 		if len(reviewers) > 0 {
 			opts.TokenReviewer = oidc.Chain(reviewers...)
 		}
+		log := logFor(cmd, "local-api")
+		opts.Logger = log
 		handler, err := localapi.New(opts)
 		if err != nil {
 			return fail(2, err.Error())
 		}
-		if err = localapi.Serve(cmd.Context(), address, handler, func(address string) { fmt.Fprintln(errOut, "Authenticated read-only API listening on", address) }); err != nil {
-			return fail(1, err.Error())
-		}
-		return nil
+		return runLogged(cmd, log, "serve (read-only REST API)", []logx.Field{logx.F("listen", address), logx.F("namespace", cfg.Namespace), logx.F("timeout", cfg.Timeout), logx.F("auth", authSummary("token-file", serviceAccountAuth, oidcOpts.issuerURL)), logx.F("incidents db", orOff(incidentsDB)), logx.F("model", orOff(mf.endpoint)), logx.F("probes", probeSummary(lokiEndpoint, prometheusEndpoint, tempoEndpoint, elasticsearchEndpoint, jaegerEndpoint))}, func() error {
+			if err := localapi.Serve(cmd.Context(), address, handler, func(a string) { log.Infof("Authenticated read-only API listening on %s", a) }); err != nil {
+				return fail(1, err.Error())
+			}
+			return nil
+		})
 	}}
 	serve.Flags().StringVar(&credential, "token-file", "", "Private API token file")
 	serve.Flags().StringVar(&address, "listen", "127.0.0.1:8099", "Literal loopback IP and port")

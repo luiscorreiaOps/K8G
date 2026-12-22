@@ -17,6 +17,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/graph"
 	"github.com/luiscorreiaOps/K8G/internal/guardian"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
+	"github.com/luiscorreiaOps/K8G/internal/logx"
 	"github.com/luiscorreiaOps/K8G/internal/monitor"
 	"github.com/luiscorreiaOps/K8G/internal/notify"
 	"github.com/luiscorreiaOps/K8G/internal/planner"
@@ -26,28 +27,23 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// outboxMaxAttempts bounds how many DrainOutbox attempts a pending
-// notification gets (across however many watch samples/process restarts
-// it takes) before it is dead-lettered -- deliberately larger than
-// notify.deliver's own in-process retry budget (5), since the whole
-// point of the durable outbox is surviving failures longer than one
-// process's own in-memory retries can.
+// outboxMaxAttempts bounds DrainOutbox attempts per pending notification,
+// across samples and restarts, before it is dead-lettered. It exceeds
+// notify's in-process retry limit (at most 5) because the outbox exists to
+// outlast failures longer than one process's retries.
 const outboxMaxAttempts = 10
 
-// outboxSender dispatches one durably-enqueued notification to the
-// concrete destination it was enqueued for, decoding payload back into
-// the typed domain.Incident/guardian.Signal Slack/Teams need to format a
-// human-readable message (the webhook destination forwards the same
-// bytes as opaque JSON, exactly as it always sent incident/signal data).
-func outboxSender(ctx context.Context, webhook *notify.Webhook, slack *notify.Slack, teams *notify.Teams) func(destination, event string, payload []byte) error {
-	// Each destination's own MaxAttempts is forced to 1 for every call
-	// made through the durable outbox: notify.deliver already retries
-	// in-process with backoff on its own, which is redundant work (and,
-	// at the default of 3, up to 3x slower per drain) once the OUTBOX
-	// itself is providing retry-with-backoff ACROSS samples/restarts --
-	// the two retry layers would otherwise compound instead of adding
-	// anything. One real HTTP attempt per DrainOutbox call is all this
-	// path needs; outboxMaxAttempts bounds the outer retry count.
+// pagerDutyEventsURL overrides the PagerDuty Events API endpoint in tests;
+// empty uses notify.PagerDutyEventsURL.
+var pagerDutyEventsURL string
+
+// outboxSender delivers one outbox entry to its destination, decoding the
+// payload back into domain.Incident or guardian.Signal for the formatted
+// destinations; the webhook forwards the bytes as-is.
+func outboxSender(ctx context.Context, webhook *notify.Webhook, slack *notify.Slack, teams *notify.Teams, pagerDuty *notify.PagerDuty, jira *notify.Jira) func(destination, event string, payload []byte) error {
+	// MaxAttempts is forced to 1: the outbox already retries with backoff
+	// across drains, so in-process retries would only compound and slow each
+	// drain.
 	if webhook != nil {
 		single := *webhook
 		single.MaxAttempts = 1
@@ -62,6 +58,11 @@ func outboxSender(ctx context.Context, webhook *notify.Webhook, slack *notify.Sl
 		single := *teams
 		single.MaxAttempts = 1
 		teams = &single
+	}
+	if pagerDuty != nil {
+		single := *pagerDuty
+		single.MaxAttempts = 1
+		pagerDuty = &single
 	}
 	return func(destination, event string, payload []byte) error {
 		switch destination {
@@ -106,6 +107,44 @@ func outboxSender(ctx context.Context, webhook *notify.Webhook, slack *notify.Sl
 				}
 				return teams.SendGuardianSignal(ctx, signal)
 			}
+		case "jira":
+			if jira == nil {
+				return errors.New("jira destination no longer configured")
+			}
+			var incident domain.Incident
+			if err := json.Unmarshal(payload, &incident); err != nil {
+				return err
+			}
+			switch event {
+			case "incident":
+				return jira.SendIncident(ctx, incident)
+			case "incident-resolved":
+				return jira.ResolveIncident(ctx, incident)
+			}
+		case "pagerduty":
+			if pagerDuty == nil {
+				return errors.New("pagerduty destination no longer configured")
+			}
+			switch event {
+			case "incident":
+				var incident domain.Incident
+				if err := json.Unmarshal(payload, &incident); err != nil {
+					return err
+				}
+				return pagerDuty.SendIncident(ctx, incident)
+			case "incident-resolved":
+				var incident domain.Incident
+				if err := json.Unmarshal(payload, &incident); err != nil {
+					return err
+				}
+				return pagerDuty.ResolveIncident(ctx, incident.ID)
+			case "guardian-signal":
+				var signal guardian.Signal
+				if err := json.Unmarshal(payload, &signal); err != nil {
+					return err
+				}
+				return pagerDuty.SendGuardianSignal(ctx, signal)
+			}
 		}
 		return fmt.Errorf("unknown outbox destination/event %q/%q", destination, event)
 	}
@@ -115,8 +154,10 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 	var count int
 	var interval time.Duration
 	var storeDir, storeKeyFile string
+	var storeKeep int
 	var storeBytes int64
-	var webhookURL, webhookSecretFile, slackWebhookURL, teamsWebhookURL string
+	var webhookURL, webhookSecretFile, slackWebhookURL, teamsWebhookURL, pagerDutyKeyFile string
+	var jiraURL, jiraProject, jiraIssueType, jiraCredentialsFile, jiraResolveTransition string
 	var anomalyExcludeFlags []string
 	var triggerOnChange bool
 	var baselineFile string
@@ -126,6 +167,7 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 		if count < 1 || count > 60 || interval < time.Second || interval > 5*time.Minute {
 			return fail(2, "samples must be 1..60 and interval must be 1s..5m")
 		}
+		log := logFor(cmd, "watch")
 		if investigate && outboxDB == "" {
 			return fail(2, "--investigate requires --db (its own hypotheses/plans are persisted there, by incident ID)")
 		}
@@ -159,22 +201,31 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 		if teamsWebhookURL != "" {
 			teams = &notify.Teams{WebhookURL: teamsWebhookURL}
 		}
-		// One Dedup per destination, not one shared across all of them: a
-		// fingerprint is only ever marked "sent" for the specific
-		// destination that actually accepted it. Previously a single
-		// shared Dedup marked a fingerprint as handled the moment ANY
-		// delivery attempt was made, regardless of whether it actually
-		// succeeded anywhere -- a transient failure on every configured
-		// destination in the same tick would silently discard that
-		// notification for the rest of the run's TTL window, and a
-		// destination that failed while another succeeded would never get
-		// its own retry. Per-destination Dedups fix both: each
-		// destination only ever marks success, so a genuinely undelivered
-		// notification is retried on the next sample regardless of what
-		// happened to any other destination.
+		var pagerDuty *notify.PagerDuty
+		if pagerDutyKeyFile != "" {
+			key, err := readPrivateSecret(pagerDutyKeyFile)
+			if err != nil {
+				return fail(2, "cannot read PagerDuty routing key file: "+err.Error())
+			}
+			pagerDuty = &notify.PagerDuty{RoutingKey: key, EventsURL: pagerDutyEventsURL}
+		}
+		jira, jiraErr := jiraFromFlags(jiraURL, jiraProject, jiraIssueType, jiraCredentialsFile)
+		if jiraErr != nil {
+			return jiraErr
+		}
+		if jira != nil {
+			jira.ResolveTransition = jiraResolveTransition
+		} else if jiraResolveTransition != "" {
+			return fail(2, "--notify-jira-resolve-transition requires --notify-jira-url")
+		}
+		// One Dedup per destination: a fingerprint is marked sent only for the
+		// destination that accepted it, so a failure at one destination is
+		// retried on the next sample regardless of the others.
 		webhookDedup := notify.NewDedup(interval*time.Duration(count+1), 256)
 		slackDedup := notify.NewDedup(interval*time.Duration(count+1), 256)
 		teamsDedup := notify.NewDedup(interval*time.Duration(count+1), 256)
+		pagerDutyDedup := notify.NewDedup(interval*time.Duration(count+1), 256)
+		jiraDedup := notify.NewDedup(interval*time.Duration(count+1), 256)
 		timeout, _ := time.ParseDuration(cfg.Timeout)
 		ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 		defer cancel()
@@ -190,8 +241,11 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 				return fail(1, "cannot create private run directory: "+err.Error())
 			}
 			defer archive.Close()
-		} else if cmd.Flags().Changed("store-max-bytes") || storeKeyFile != "" {
-			return fail(2, "store-max-bytes/store-key-file require store-dir")
+			if err := archive.KeepNewest(storeKeep); err != nil {
+				return fail(2, err.Error())
+			}
+		} else if cmd.Flags().Changed("store-max-bytes") || cmd.Flags().Changed("store-keep") || storeKeyFile != "" {
+			return fail(2, "store-max-bytes/store-keep/store-key-file require store-dir")
 		}
 		var outbox *incidentstore.Store
 		if outboxDB != "" {
@@ -218,18 +272,17 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 			}
 			return b, nil
 		}
-		// investigatedIncidents bounds automatic --investigate runs to once
-		// per incident ID per watch PROCESS invocation, not once per
-		// sample: without it, a long-lived incident still present on every
-		// 5s-interval sample across a 60-sample run would be
-		// re-investigated 60 times for no new information, swamping
-		// investigation_history with duplicate rows. A genuinely new
-		// occurrence of the same fingerprint (after a process restart, or
-		// after it recurs following a resolved gap) is still investigated
-		// again, since this set is never persisted across restarts --
-		// exactly mirroring how the (unrelated) notify Dedup instances
-		// above are also scoped to this one process run.
+		// investigatedIncidents limits automatic --investigate to once per
+		// incident per process, so a long-lived incident is not re-investigated
+		// every sample. It is not persisted, so a restart investigates again.
 		investigatedIncidents := map[string]bool{}
+		// openIncidents holds the incidents notified in the previous sample.
+		// One that is absent from a later complete sample has cleared: its
+		// PagerDuty alert is resolved and its Jira issue commented (and
+		// transitioned when configured). A partial sample resolves nothing,
+		// because an incident may only be missing from what was collected.
+		openIncidents := map[string]domain.Incident{}
+		var clearedIncidents []domain.Incident
 		var trigger chan struct{}
 		if triggerOnChange {
 			client, err := connect()
@@ -239,26 +292,63 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 			trigger = make(chan struct{}, 1)
 			collector.WatchTrigger(ctx, client, cfg.Namespace, *allNamespaces, trigger)
 		}
+		var destinations []string
+		for _, d := range []struct {
+			name string
+			on   bool
+		}{{"webhook", webhook != nil}, {"slack", slack != nil}, {"teams", teams != nil}, {"pagerduty", pagerDuty != nil}, {"jira", jira != nil}} {
+			if d.on {
+				destinations = append(destinations, d.name)
+			}
+		}
+		scope := cfg.Namespace
+		if *allNamespaces {
+			scope = "all namespaces"
+		}
+		storeSummary := orOff(storeDir)
+		if storeDir != "" && storeKeep > 0 {
+			storeSummary += fmt.Sprintf(" (keep newest %d)", storeKeep)
+		}
+		log.Banner("K8G watch", logx.F("version", Version+" (commit "+Commit+")"), logx.F("scope", scope), logx.F("samples", fmt.Sprintf("%d every %s (trigger on change: %t)", count, interval, triggerOnChange)),
+			logx.F("timeout", cfg.Timeout), logx.F("store", storeSummary), logx.F("db", orOff(outboxDB)), logx.F("notify", orOff(strings.Join(destinations, ", "))), logx.F("investigate", investigate))
+		started := time.Now()
 		err := monitor.Run(ctx, count, interval, anomalyExceptions, trigger, baselineFile, collectAndSave, func(s monitor.Sample) error {
 			s.SavedBundle = saved
 			if err := renderSample(out, s, *output); err != nil {
 				return fail(1, "cannot write watch sample")
 			}
+			log.Infof("sample %d: %s collection, %d finding(s), %d incident(s), %d anomaly signal(s)", s.Sequence, s.Report.Status, len(s.Report.Findings), len(s.Report.Incidents), len(s.Anomaly)+len(s.ResourceAnomaly))
+			if s.Report.Status == "partial" {
+				log.WarnEvery("partial", "sample %d collection was partial; incidents are not resolved from it (see the report's coverage)", s.Sequence)
+			}
+			clearedIncidents = clearedIncidents[:0]
+			if pagerDuty != nil || jira != nil {
+				current := map[string]domain.Incident{}
+				for _, incident := range s.Report.Incidents {
+					current[incident.ID] = incident
+				}
+				if s.Report.Status == "complete" {
+					for id, incident := range openIncidents {
+						if _, still := current[id]; !still {
+							clearedIncidents = append(clearedIncidents, incident)
+							delete(openIncidents, id)
+						}
+					}
+				}
+				for id, incident := range current {
+					openIncidents[id] = incident
+				}
+			}
 			if outbox != nil {
-				// Durable path: every incident/signal is enqueued for
-				// each configured destination (EnqueueNotification skips
-				// a destination/fingerprint pair that is already
-				// Pending, and always starts a fresh row once a prior
-				// one reached a terminal state -- see outbox.go), then
-				// DrainOutbox attempts delivery of everything pending,
-				// including anything left over from an EARLIER sample or
-				// process run that failed to send. Unlike the in-memory
-				// Dedup path below, this survives a crash or restart:
-				// nothing enqueued here is ever silently lost, only
-				// eventually dead-lettered after outboxMaxAttempts.
+				// Durable path: enqueue each incident/signal per destination
+				// (EnqueueNotification skips pairs already pending), then drain
+				// everything pending, including leftovers from earlier samples
+				// or runs. Unlike the in-memory Dedup path, entries survive
+				// restarts until delivered or dead-lettered after
+				// outboxMaxAttempts.
 				now := time.Now().UTC()
 				if err := outbox.Upsert(cmd.Context(), s.Report.Cluster, s.Report.Namespace, s.Report.Incidents, now, s.Report.Status != "partial", s.SavedBundle); err != nil {
-					fmt.Fprintln(cmd.ErrOrStderr(), "Warning: cannot persist incidents:", err)
+					log.Warnf("cannot persist incidents: %s", err)
 				}
 				enqueue := func(destination string, configured bool, fingerprint, event string, data any) {
 					if !configured {
@@ -269,64 +359,106 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 						return
 					}
 					if err := outbox.EnqueueNotification(cmd.Context(), destination, fingerprint, event, raw, now); err != nil {
-						fmt.Fprintln(cmd.ErrOrStderr(), "Warning: cannot enqueue outbox notification:", err)
+						log.Warnf("cannot enqueue outbox notification: %s", err)
 					}
 				}
 				for _, incident := range s.Report.Incidents {
 					enqueue("webhook", webhook != nil, incident.ID, "incident", incident)
 					enqueue("slack", slack != nil, incident.ID, "incident", incident)
 					enqueue("teams", teams != nil, incident.ID, "incident", incident)
+					enqueue("pagerduty", pagerDuty != nil, incident.ID, "incident", incident)
+					enqueue("jira", jira != nil, incident.ID, "incident", incident)
+				}
+				for _, incident := range clearedIncidents {
+					enqueue("pagerduty", pagerDuty != nil, "resolved:"+incident.ID, "incident-resolved", incident)
+					enqueue("jira", jira != nil, "resolved:"+incident.ID, "incident-resolved", incident)
 				}
 				for _, signal := range s.Guardian {
 					enqueue("webhook", webhook != nil, signal.ID, "guardian-signal", signal)
 					enqueue("slack", slack != nil, signal.ID, "guardian-signal", signal)
 					enqueue("teams", teams != nil, signal.ID, "guardian-signal", signal)
+					enqueue("pagerduty", pagerDuty != nil, signal.ID, "guardian-signal", signal)
 				}
-				_, dead, err := outbox.DrainOutbox(cmd.Context(), outboxMaxAttempts, now, outboxSender(cmd.Context(), webhook, slack, teams))
+				sent, dead, err := outbox.DrainOutbox(cmd.Context(), outboxMaxAttempts, now, outboxSender(cmd.Context(), webhook, slack, teams, pagerDuty, jira))
+				if sent > 0 {
+					log.Infof("delivered %d notification(s) from the outbox", sent)
+				}
 				if err != nil {
-					fmt.Fprintln(cmd.ErrOrStderr(), "Warning: outbox drain failed:", err)
+					log.Warnf("outbox drain failed: %s", err)
 				} else if dead > 0 {
-					fmt.Fprintf(cmd.ErrOrStderr(), "Warning: %d notification(s) dead-lettered after %d attempts; see 'k8g outbox list --db %s --status dead'\n", dead, outboxMaxAttempts, outboxDB)
+					log.Warnf("%d notification(s) dead-lettered after %d attempts; see 'k8g outbox list --db %s --status dead'", dead, outboxMaxAttempts, outboxDB)
 				}
-			} else if webhook != nil || slack != nil || teams != nil {
+			} else if webhook != nil || slack != nil || teams != nil || pagerDuty != nil || jira != nil {
 				now := time.Now().UTC()
 				for _, incident := range s.Report.Incidents {
 					if webhook != nil && webhookDedup.ShouldSend(incident.ID, now) {
 						if err := webhook.Send(cmd.Context(), "incident", incident); err != nil {
-							fmt.Fprintln(cmd.ErrOrStderr(), "Warning: incident notification delivery failed:", err)
+							log.Warnf("incident notification delivery failed: %s", err)
 							webhookDedup.MarkFailed(incident.ID)
 						}
 					}
 					if slack != nil && slackDedup.ShouldSend(incident.ID, now) {
 						if err := slack.SendIncident(cmd.Context(), incident); err != nil {
-							fmt.Fprintln(cmd.ErrOrStderr(), "Warning: Slack incident notification delivery failed:", err)
+							log.Warnf("Slack incident notification delivery failed: %s", err)
 							slackDedup.MarkFailed(incident.ID)
 						}
 					}
 					if teams != nil && teamsDedup.ShouldSend(incident.ID, now) {
 						if err := teams.SendIncident(cmd.Context(), incident); err != nil {
-							fmt.Fprintln(cmd.ErrOrStderr(), "Warning: Teams incident notification delivery failed:", err)
+							log.Warnf("Teams incident notification delivery failed: %s", err)
 							teamsDedup.MarkFailed(incident.ID)
+						}
+					}
+					if pagerDuty != nil && pagerDutyDedup.ShouldSend(incident.ID, now) {
+						if err := pagerDuty.SendIncident(cmd.Context(), incident); err != nil {
+							log.Warnf("PagerDuty incident notification delivery failed: %s", err)
+							pagerDutyDedup.MarkFailed(incident.ID)
+						}
+					}
+					if jira != nil && jiraDedup.ShouldSend(incident.ID, now) {
+						if err := jira.SendIncident(cmd.Context(), incident); err != nil {
+							log.Warnf("Jira incident delivery failed: %s", err)
+							jiraDedup.MarkFailed(incident.ID)
+						}
+					}
+				}
+				for _, incident := range clearedIncidents {
+					if pagerDuty != nil {
+						if err := pagerDuty.ResolveIncident(cmd.Context(), incident.ID); err != nil {
+							log.Warnf("PagerDuty resolve delivery failed: %s", err)
+							openIncidents[incident.ID] = incident
+						}
+					}
+					if jira != nil {
+						if err := jira.ResolveIncident(cmd.Context(), incident); err != nil {
+							log.Warnf("Jira resolve delivery failed: %s", err)
+							openIncidents[incident.ID] = incident
 						}
 					}
 				}
 				for _, signal := range s.Guardian {
 					if webhook != nil && webhookDedup.ShouldSend(signal.ID, now) {
 						if err := webhook.Send(cmd.Context(), "guardian-signal", signal); err != nil {
-							fmt.Fprintln(cmd.ErrOrStderr(), "Warning: guardian signal notification delivery failed:", err)
+							log.Warnf("guardian signal notification delivery failed: %s", err)
 							webhookDedup.MarkFailed(signal.ID)
 						}
 					}
 					if slack != nil && slackDedup.ShouldSend(signal.ID, now) {
 						if err := slack.SendGuardianSignal(cmd.Context(), signal); err != nil {
-							fmt.Fprintln(cmd.ErrOrStderr(), "Warning: Slack guardian signal notification delivery failed:", err)
+							log.Warnf("Slack guardian signal notification delivery failed: %s", err)
 							slackDedup.MarkFailed(signal.ID)
 						}
 					}
 					if teams != nil && teamsDedup.ShouldSend(signal.ID, now) {
 						if err := teams.SendGuardianSignal(cmd.Context(), signal); err != nil {
-							fmt.Fprintln(cmd.ErrOrStderr(), "Warning: Teams guardian signal notification delivery failed:", err)
+							log.Warnf("Teams guardian signal notification delivery failed: %s", err)
 							teamsDedup.MarkFailed(signal.ID)
+						}
+					}
+					if pagerDuty != nil && pagerDutyDedup.ShouldSend(signal.ID, now) {
+						if err := pagerDuty.SendGuardianSignal(cmd.Context(), signal); err != nil {
+							log.Warnf("PagerDuty guardian signal notification delivery failed: %s", err)
+							pagerDutyDedup.MarkFailed(signal.ID)
 						}
 					}
 				}
@@ -349,19 +481,15 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 					if len(scoped.Findings) == 0 {
 						continue
 					}
-					// RunBounded with maxSteps=1 and no advisor: this
-					// automatic per-incident pass stays a single
-					// deterministic, rule-based snapshot query, exactly as
-					// cheap as the watch loop's own sampling cadence
-					// demands -- never a model call, and never the
-					// --adaptive family's extra Topology probe.
+					// One deterministic step with no advisor keeps the
+					// automatic pass as cheap as a watch sample: no model call.
 					result, err := planner.RunBounded(cmd.Context(), lastBundle, scoped, nil, 1)
 					if err != nil {
-						fmt.Fprintln(cmd.ErrOrStderr(), "Warning: automatic investigation failed:", err)
+						log.Warnf("automatic investigation failed: %s", err)
 						continue
 					}
 					if err := outbox.SaveInvestigation(cmd.Context(), incident.ID, s.Report.Cluster, s.Report.Namespace, incident.Resource.Kind, incident.Resource.Name, time.Now().UTC(), result); err != nil {
-						fmt.Fprintln(cmd.ErrOrStderr(), "Warning: cannot persist investigation history:", err)
+						log.Warnf("cannot persist investigation history: %s", err)
 					}
 				}
 			}
@@ -375,20 +503,32 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 			}
 			return nil
 		})
+		elapsed := time.Since(started).Round(time.Second)
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			log.Warnf("watch stopped by the %s deadline or a cancellation after %s; requested samples may be incomplete (raise --timeout)", cfg.Timeout, elapsed)
+			log.Closing("watch stopped early after %s", elapsed)
 			return fail(3, "watch stopped at deadline or cancellation; requested samples may be incomplete")
 		}
-		return err
+		if err != nil {
+			log.Closing("watch stopped after %s: %s", elapsed, err)
+			return err
+		}
+		log.Closing("watch finished after %s", elapsed)
+		return nil
 	}}
 	cmd.Flags().IntVar(&count, "samples", 2, "Maximum snapshots (1..60)")
 	cmd.Flags().DurationVar(&interval, "interval", 5*time.Second, "Delay between snapshots (1s..5m); timeout bounds the entire run")
 	cmd.Flags().StringVar(&storeDir, "store-dir", "", "Create a NEW private directory for replay bundles (optional)")
-	cmd.Flags().Int64Var(&storeBytes, "store-max-bytes", 64<<20, "Run storage byte budget (1 MiB..1 GiB); never deletes old data")
+	cmd.Flags().Int64Var(&storeBytes, "store-max-bytes", 64<<20, "Run storage byte budget (1 MiB..1 GiB); without --store-keep the run stops when it is spent")
+	cmd.Flags().IntVar(&storeKeep, "store-keep", 0, "Keep only the newest N bundles of this run, deleting older ones and making room within --store-max-bytes (0 keeps everything)")
 	cmd.Flags().StringVar(&storeKeyFile, "store-key-file", "", "Evidence Vault: an existing AES-256 key file (see 'k8g store new-key') -- every saved bundle is AES-GCM-sealed and requires this same key to read back ('k8g replay --decrypt-key-file')")
 	cmd.Flags().StringVar(&webhookURL, "notify-webhook", "", "Optional HTTPS/HTTP URL to POST one signed JSON notification per new incident")
 	cmd.Flags().StringVar(&webhookSecretFile, "notify-webhook-secret-file", "", "Optional file whose trimmed contents HMAC-sign notification bodies (X-K8G-Signature)")
 	cmd.Flags().StringVar(&slackWebhookURL, "notify-slack-webhook", "", "Optional Slack incoming webhook URL; delivers one formatted message per new incident/guardian signal (no X-K8G-Signature -- Slack's webhook URL carries its own secret)")
 	cmd.Flags().StringVar(&teamsWebhookURL, "notify-teams-webhook", "", "Optional Microsoft Teams incoming webhook URL (classic Connector/MessageCard format); delivers one formatted message per new incident/guardian signal (no X-K8G-Signature -- the webhook URL carries its own secret)")
+	cmd.Flags().StringVar(&pagerDutyKeyFile, "notify-pagerduty-routing-key-file", "", "Optional private file (0600) holding a PagerDuty Events API v2 routing key; triggers one alert per new incident/guardian signal, deduplicated by its ID, and resolves an incident's alert once a complete sample no longer contains it")
+	cmd.Flags().StringVar(&jiraResolveTransition, "notify-jira-resolve-transition", "", "Jira workflow transition (for example Done) applied when a complete sample no longer contains the incident; without it the issue only gets a cleared comment")
+	addJiraFlags(cmd, &jiraURL, &jiraProject, &jiraIssueType, &jiraCredentialsFile)
 	cmd.Flags().StringArrayVar(&anomalyExcludeFlags, "anomaly-exclude", nil, `Repeatable "Kind/namespace/name=reason": skip this Pod's restart-count anomaly tracking entirely, recording the reason in each sample`)
 	cmd.Flags().BoolVar(&triggerOnChange, "trigger-on-change", false, "Open a Kubernetes Watch per collected resource type and sample sooner than --interval when real cluster activity is observed (never sooner than --interval since the last sample); requires the watch RBAC verb in addition to get/list -- best-effort, falls back to plain interval polling if watch access is unavailable")
 	cmd.Flags().StringVar(&baselineFile, "baseline-file", "", "Optional path to load/persist anomaly baselines across process restarts (loaded before sample 1, rewritten after every sample); empty always starts cold, same as before this flag existed")

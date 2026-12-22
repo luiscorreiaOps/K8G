@@ -18,11 +18,9 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 )
 
-// seedGitOpsPRBareRepo creates a real bare git repository (acting as a
-// GitOps controller's own remote) seeded with one Deployment manifest
-// that has a liveness probe, a memory limit and a CPU request already
-// configured -- enough to exercise every gitops-pr operation beyond
-// scale, not just replicas.
+// seedGitOpsPRBareRepo creates a bare git repository (the GitOps remote)
+// with one Deployment manifest that already has a liveness probe, a memory
+// limit and a CPU request, so every gitops-pr operation can be exercised.
 func seedGitOpsPRBareRepo(t *testing.T) (bareDir, branch string) {
 	t.Helper()
 	bareDir = t.TempDir()
@@ -80,10 +78,9 @@ spec:
 	return bareDir, head.Name().Short()
 }
 
-// gitOpsManagedBundle loads the project's own shared fixture bundle (the
-// same one incidentstore_test.go and others use) and marks its "checkout"
-// Deployment as GitOps-managed, recomputing that one Evidence's own
-// hash-based ID so the mutated bundle still passes evidence.Validate.
+// gitOpsManagedBundle loads the shared fixture bundle, marks its "checkout"
+// Deployment as GitOps-managed and recomputes that Evidence's hash-based ID
+// so the bundle still passes evidence.Validate.
 func gitOpsManagedBundle(t *testing.T) domain.Bundle {
 	t.Helper()
 	b, err := evidence.Load("../../testdata/replay.json")
@@ -125,11 +122,9 @@ func runGitOpsPR(t *testing.T, bareDir, branchArg, creds string, extraArgs ...st
 	return out, err
 }
 
-// runGitOpsPRPush is runGitOpsPR without --dry-run: it really pushes the
-// drafted branch to bareDir (a real local bare repo, exercised the same
-// way internal/gitops/repo_test.go's own push round trip is) and, when
-// extraArgs set --pr-owner, really calls into a real prprovider.Provider
-// against whatever host extraArgs points --pr-host-url at.
+// runGitOpsPRPush is runGitOpsPR without --dry-run: it pushes the branch to
+// bareDir and, when extraArgs set --pr-owner, calls the PR provider at
+// --pr-host-url.
 func runGitOpsPRPush(t *testing.T, bareDir, branchArg, creds string, extraArgs ...string) (bytes.Buffer, error) {
 	t.Helper()
 	var out bytes.Buffer
@@ -231,14 +226,10 @@ func TestGitOpsPRRejectsMissingContainerForNonScaleOperations(t *testing.T) {
 	}
 }
 
-// TestGitOpsPRRecoversPullRequestAfterAmbiguousCreateFailure exercises the
-// real recovery path end to end: the branch is really pushed to a real
-// local bare repo, the first real HTTP call to the (fake) GitHub host is
-// hijacked and dropped mid-request -- the exact failure mode where the
-// client cannot tell whether the host actually created the pull request
-// -- and the command must recover by finding it open before reporting a
-// hard failure, rather than leaving the operator to guess or retry into
-// a duplicate.
+// TestGitOpsPRRecoversPullRequestAfterAmbiguousCreateFailure drops the first
+// HTTP call to the fake GitHub host mid-request, so the client cannot tell
+// whether the pull request was created; the command must find the open PR
+// instead of failing or creating a duplicate.
 func TestGitOpsPRRecoversPullRequestAfterAmbiguousCreateFailure(t *testing.T) {
 	bareDir, branch := seedGitOpsPRBareRepo(t)
 	creds := writeTestCredentials(t)
@@ -276,10 +267,8 @@ func TestGitOpsPRRecoversPullRequestAfterAmbiguousCreateFailure(t *testing.T) {
 	}
 }
 
-// TestGitOpsPRReportsHardFailureWhenRecoveryFindsNothing is the negative
-// case: an ambiguous create failure where the host genuinely never
-// created anything must still surface as a hard, actionable failure --
-// recovery must never manufacture success.
+// TestGitOpsPRReportsHardFailureWhenRecoveryFindsNothing: when nothing was
+// created, the ambiguous failure must still be reported as a hard failure.
 func TestGitOpsPRReportsHardFailureWhenRecoveryFindsNothing(t *testing.T) {
 	bareDir, branch := seedGitOpsPRBareRepo(t)
 	creds := writeTestCredentials(t)
@@ -306,5 +295,18 @@ func TestGitOpsPRReportsHardFailureWhenRecoveryFindsNothing(t *testing.T) {
 		"--pr-owner", "acme", "--pr-repo", "service", "--pr-provider", "github", "--pr-host-url", host.URL)
 	if err == nil {
 		t.Fatalf("expected a hard failure when recovery finds no existing pull request, got:\n%s", out.String())
+	}
+}
+
+func TestCredentialTransportURL(t *testing.T) {
+	for _, ok := range []string{"", "https://git.example.com/org/repo.git", "http://127.0.0.1:3000/o/r.git", "http://localhost:3000", "/tmp/bare.git", "file:///tmp/bare.git"} {
+		if err := credentialTransportURL(ok); err != nil {
+			t.Errorf("%q: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"http://git.example.com/org/repo.git", "http://10.0.0.5/o/r.git", "https://user:tok@git.example.com/o/r.git", "git://git.example.com/o/r.git", "ssh://git@git.example.com/o/r.git"} {
+		if err := credentialTransportURL(bad); err == nil {
+			t.Errorf("%q must be refused", bad)
+		}
 	}
 }

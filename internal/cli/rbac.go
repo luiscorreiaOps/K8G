@@ -14,16 +14,14 @@ import (
 
 var rbacAsKinds = map[string]bool{"ServiceAccount": true, "User": true, "Group": true}
 
-// rbacCommand exposes internal/rbacauth.Effective as a read-only CLI check
-// against already-collected RBAC evidence (fresh or from --file), never a
-// live SubjectAccessReview -- answering the same question
-// "kubectl auth can-i" answers, but entirely offline against the exact
-// evidence bundle this project's own RCA already works from, distinguishing
-// an evidence-backed "no" from "the relevant Role/Binding evidence was
-// never collected" rather than silently treating the latter as the former.
-func rbacCommand(out io.Writer, output *string, collect func(context.Context) (domain.Bundle, error)) *cobra.Command {
+// rbacCommand answers "kubectl auth can-i" offline from collected RBAC
+// evidence (live or --file) via internal/rbacauth.Effective, never a live
+// SubjectAccessReview. It distinguishes an evidence-backed "no" from
+// missing Role/Binding evidence.
+func rbacCommand(out io.Writer, output *string, collectNamespace *string, collect func(context.Context) (domain.Bundle, error)) *cobra.Command {
 	root := &cobra.Command{Use: "rbac", Short: "Read-only RBAC effective-permission checks against collected evidence"}
-	var file, asKind, asName, asNamespace, group, namespace string
+	var file, asKind, asName, asNamespace, group string
+	var clusterScoped bool
 	canI := &cobra.Command{Use: "can-i verb resource [name]", Short: "Check whether a subject can perform verb on resource, using already-collected Role/Binding evidence", Args: cobra.RangeArgs(2, 3), RunE: func(cmd *cobra.Command, args []string) error {
 		if !rbacAsKinds[asKind] {
 			return fail(2, "--as-kind must be one of ServiceAccount, User, Group")
@@ -51,6 +49,13 @@ func rbacCommand(out io.Writer, output *string, collect func(context.Context) (d
 		if err != nil {
 			return fail(1, "cannot obtain source evidence: "+err.Error())
 		}
+		// The request's namespace is the global -n/--namespace that also scopes
+		// collection. --cluster-scoped checks a cluster-scoped request instead,
+		// which only a ClusterRoleBinding can grant.
+		namespace := *collectNamespace
+		if clusterScoped {
+			namespace = ""
+		}
 		subject := domain.Subject{Kind: asKind, Name: asName, Namespace: asNamespace}
 		d := rbacauth.Effective(b, func(resource string) bool { return collector.Complete(b, resource) }, subject, args[0], group, args[1], resourceName, namespace)
 		if *output == "json" || *output == "yaml" {
@@ -70,7 +75,7 @@ func rbacCommand(out io.Writer, output *string, collect func(context.Context) (d
 	canI.Flags().StringVar(&asName, "as", "", "Subject name to check (required)")
 	canI.Flags().StringVar(&asNamespace, "as-namespace", "", "Subject namespace (required for --as-kind=ServiceAccount)")
 	canI.Flags().StringVar(&group, "group", "", "apiGroup of the resource; empty means the core group")
-	canI.Flags().StringVar(&namespace, "namespace", "", "Target namespace of the check; empty means a cluster-scoped request (only a ClusterRoleBinding can grant it)")
+	canI.Flags().BoolVar(&clusterScoped, "cluster-scoped", false, "Check a cluster-scoped request (only a ClusterRoleBinding can grant it) instead of one in the -n/--namespace namespace")
 	root.AddCommand(canI)
 	return root
 }

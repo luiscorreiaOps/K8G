@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/url"
 	"strings"
 	"time"
 
@@ -20,30 +22,22 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// gitopsPRResult is what this command actually reports -- deliberately
-// not internal/actionplan.Plan: that type is built for the direct
-// cluster-write path (live UID/resourceVersion pinning, a signed
-// approval, a server-side dry-run against the API server) and none of
-// that applies here. The real approval gate for this path is the Git
-// host's own pull-request review -- merging it is the human approval;
-// this project adds no separate approval step of its own on top of that.
+// gitopsPRResult is reported instead of actionplan.Plan, whose live UID
+// pinning, signed approval and server-side dry run belong to the direct
+// cluster-write path. Here the approval gate is the Git host's pull-request
+// review.
 type gitopsPRResult struct {
 	Target    domain.ResourceRef `json:"target"`
 	Operation string             `json:"operation"`
-	// BeforeReplicas/AfterReplicas (operation "scale" only) are the Git
-	// manifest's OWN prior/new value (what the real diff/PR actually
-	// shows) -- deliberately not the cluster's own currently-observed
-	// replica count, which can legitimately differ (the live object may
-	// have already drifted from what Git says, itself useful operator
-	// context, not something to silently conflate with "what this PR
-	// changes").
+	// BeforeReplicas/AfterReplicas (scale only) are the Git manifest's values
+	// as shown in the diff, not the live replica count, which may have drifted.
 	BeforeReplicas int64 `json:"beforeReplicas,omitempty"`
 	AfterReplicas  int64 `json:"afterReplicas,omitempty"`
-	// ClusterObservedReplicas is the Bundle's own current desired replica
-	// count for this Deployment, included only for that drift comparison.
+	// ClusterObservedReplicas is the Bundle's desired replica count, included
+	// for drift comparison.
 	ClusterObservedReplicas int64 `json:"clusterObservedReplicas,omitempty"`
-	// ContainerName (operations "fix-probe", "bump-memory-limit" and
-	// "bump-cpu-request" only) is the one container the patch applies to.
+	// ContainerName (fix-probe, bump-memory-limit and bump-cpu-request only)
+	// is the container the patch applies to.
 	ContainerName          string `json:"containerName,omitempty"`
 	RestartedAt            string `json:"restartedAt,omitempty"`
 	BeforeFailureThreshold int64  `json:"beforeFailureThreshold,omitempty"`
@@ -62,10 +56,9 @@ type gitopsPRResult struct {
 	PullRequestNumber      int    `json:"pullRequestNumber,omitempty"`
 }
 
-// gitopsPROperations are the only operations this command accepts via
-// --operation, mirroring exactly the set of imperative Build* operations
-// internal/actionplan/plan.go denies for a GitOps-managed target and
-// points at this command instead.
+// gitopsPROperations are the operations accepted via --operation: the
+// imperative operations internal/actionplan denies for GitOps-managed
+// targets.
 var gitopsPROperations = map[string]bool{
 	"scale": true, "restart": true, "fix-probe": true,
 	"bump-memory-limit": true, "bump-cpu-request": true,
@@ -102,6 +95,11 @@ func gitopsPRCommand(out io.Writer, output *string, collect func(context.Context
 		}
 		if repoURL == "" || baseBranch == "" || credentialsFile == "" || authorName == "" || authorEmail == "" {
 			return fail(2, "gitops-pr requires --repo-url, --base-branch, --credentials-file, --author-name and --author-email")
+		}
+		for flag, raw := range map[string]string{"--repo-url": repoURL, "--pr-host-url": prHostURL} {
+			if err := credentialTransportURL(raw); err != nil {
+				return fail(2, flag+": "+err.Error())
+			}
 		}
 		if (prOwner == "") != (prRepo == "") || (prOwner != "" && prHostURL == "") {
 			return fail(2, "--pr-owner, --pr-repo and --pr-host-url must all be set together, or all omitted to only push the branch")
@@ -221,10 +219,9 @@ func gitopsPRCommand(out io.Writer, output *string, collect func(context.Context
 		if prOwner != "" {
 			pr, err := provider.CreatePullRequest(cmd.Context(), prprovider.Request{Owner: prOwner, Repository: prRepo, Head: branch, Base: baseBranch, Title: message, Body: "Drafted by k8g (gitops-pr): a GitOps-managed Deployment cannot be patched directly, so this PR is the reviewable alternative. Merging it is the only thing that actually changes the live cluster, once your GitOps controller reconciles it."})
 			if err != nil {
-				// A timeout or lost response does not tell us whether the
-				// host actually created the pull/merge request -- check
-				// before reporting a hard failure, so a retry by the
-				// caller does not end up creating a duplicate.
+				// A timeout or lost response does not tell whether the request
+				// was created; check before failing so a retry does not create
+				// a duplicate.
 				var ambiguous *prprovider.AmbiguousError
 				if errors.As(err, &ambiguous) {
 					if finder, ok := provider.(prprovider.Finder); ok {
@@ -306,4 +303,32 @@ func renderGitOpsPR(out io.Writer, r gitopsPRResult, format string) error {
 	}
 	_, err := fmt.Fprintf(out, "%s\nFile: %s\nBranch: %s (base %s), %s\nPull request: %s\n", change, r.File, r.Branch, r.BaseBranch, pushed, pr)
 	return err
+}
+
+// credentialTransportURL refuses URLs that would send the Git token in clear
+// text or embed credentials: plain http is accepted only for loopback hosts.
+// Local paths (no scheme) carry no credentials and are accepted.
+func credentialTransportURL(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return errors.New("invalid URL")
+	}
+	if u.User != nil {
+		return errors.New("credentials must come from --credentials-file, not the URL")
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "", "https", "file":
+		return nil
+	case "http":
+		host := u.Hostname()
+		if ip := net.ParseIP(host); strings.EqualFold(host, "localhost") || (ip != nil && ip.IsLoopback()) {
+			return nil
+		}
+		return errors.New("plain http would send the token in clear text; use https (http is accepted only for loopback hosts)")
+	default:
+		return fmt.Errorf("unsupported scheme %q; use https", u.Scheme)
+	}
 }

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/guardianwebhook"
+	"github.com/luiscorreiaOps/K8G/internal/logx"
 	guardianv1alpha1 "github.com/luiscorreiaOps/K8G/internal/operator/v1alpha1"
 	"github.com/spf13/cobra"
 	admissionv1 "k8s.io/api/admission/v1"
@@ -43,6 +44,7 @@ func guardianWebhookCommand(out, errOut io.Writer) *cobra.Command {
 	genCert.Flags().StringVar(&service, "service", "", "Kubernetes Service name the webhook will be reached as")
 	genCert.Flags().StringVar(&namespace, "namespace", "", "Namespace the webhook Service runs in")
 	var certFile, keyFile, address, modeFile, policyFile, policyCRDNamespace, policyCRDName string
+	var policyRefresh time.Duration
 	serve := &cobra.Command{Use: "serve", Short: "Serve the HTTPS AdmissionReview endpoint", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if certFile == "" || keyFile == "" {
 			return fail(2, "serve requires --cert and --key")
@@ -58,7 +60,7 @@ func guardianWebhookCommand(out, errOut io.Writer) *cobra.Command {
 		if crdConfigured && policyFile != "" {
 			return fail(2, "--policy-file and --policy-crd-namespace/--policy-crd-name are mutually exclusive policy sources")
 		}
-		handler := &guardianwebhook.Handler{ModeFile: modeFile, PolicyFile: policyFile, PolicyCRDNamespace: policyCRDNamespace, PolicyCRDName: policyCRDName, Log: errOut}
+		handler := &guardianwebhook.Handler{ModeFile: modeFile, PolicyFile: policyFile, PolicyCRDNamespace: policyCRDNamespace, PolicyCRDName: policyCRDName, PolicyRefresh: policyRefresh, Log: errOut, Logger: logFor(cmd, "guardian-webhook")}
 		if crdConfigured {
 			scheme := runtime.NewScheme()
 			if err := guardianv1alpha1.AddToScheme(scheme); err != nil {
@@ -78,23 +80,38 @@ func guardianWebhookCommand(out, errOut io.Writer) *cobra.Command {
 		if _, err := reloader.GetCertificate(nil); err != nil {
 			return fail(1, "cannot load TLS certificate: "+err.Error())
 		}
-		server := &http.Server{Addr: address, Handler: handler, TLSConfig: &tls.Config{GetCertificate: reloader.GetCertificate}, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192}
+		log := handler.Logger
+		server := &http.Server{Addr: address, Handler: logx.AccessLog(log, handler), ErrorLog: logx.ServerErrorLog(log), TLSConfig: &tls.Config{GetCertificate: reloader.GetCertificate}, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192}
 		done := make(chan struct{})
 		defer close(done)
 		go func() {
 			select {
 			case <-cmd.Context().Done():
-				shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				shutdown, cancel := context.WithTimeout(context.WithoutCancel(cmd.Context()), 5*time.Second)
 				defer cancel()
-				_ = server.Shutdown(shutdown)
+				_ = server.Shutdown(shutdown) // Serve reports the outcome
 			case <-done:
 			}
 		}()
-		fmt.Fprintln(errOut, "Scoped Guardian enforcement webhook listening on", address)
-		if err := server.ListenAndServeTLS("", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			return fail(1, err.Error())
+		policySource := "built-in default (k8g-action-lab only)"
+		switch {
+		case policyFile != "":
+			policySource = "file " + policyFile
+		case crdConfigured:
+			policySource = "GuardianPolicy " + policyCRDNamespace + "/" + policyCRDName
 		}
-		return nil
+		return runLogged(cmd, log, "guardian-webhook serve", []logx.Field{logx.F("listen", address), logx.F("mode file", orOff(modeFile)), logx.F("policy", policySource), logx.F("policy refresh", policyRefresh)}, func() error {
+			if handler.PolicyFile != "" || handler.PolicyCRDClient != nil {
+				if !handler.Ready(cmd.Context()) {
+					log.Warnf("the configured policy did not load at startup; /readyz reports not ready until it does")
+				}
+			}
+			log.Infof("Scoped Guardian enforcement webhook listening on %s", address)
+			if err := server.ListenAndServeTLS("", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				return fail(1, err.Error())
+			}
+			return nil
+		})
 	}}
 	serve.Flags().StringVar(&certFile, "cert", "", "TLS certificate file")
 	serve.Flags().StringVar(&keyFile, "key", "", "TLS private key file")
@@ -102,6 +119,7 @@ func guardianWebhookCommand(out, errOut io.Writer) *cobra.Command {
 	serve.Flags().StringVar(&modeFile, "mode-file", "", "Optional file re-read on every request: 'enforce' (default when empty/missing/unreadable), 'shadow' (log would-be-denials but always allow), or 'disabled' (kill switch, always allow)")
 	serve.Flags().StringVar(&policyFile, "policy-file", "", "Optional declarative policy YAML, re-read on every request; empty, missing or invalid falls back to the built-in default policy (protects only k8g-action-lab and its scale-demo Deployment). Mutually exclusive with --policy-crd-namespace/--policy-crd-name")
 	serve.Flags().StringVar(&policyCRDNamespace, "policy-crd-namespace", "", "Alternative to --policy-file: namespace of a GuardianPolicy object re-read on every request (requires --policy-crd-name, and in-cluster credentials with get/list/watch on that one object)")
+	serve.Flags().DurationVar(&policyRefresh, "policy-refresh-interval", 5*time.Second, "Reuse the last --policy-file/GuardianPolicy read for this long instead of reading it on every request (0 reads on every request)")
 	serve.Flags().StringVar(&policyCRDName, "policy-crd-name", "", "Alternative to --policy-file: name of the GuardianPolicy object to enforce (requires --policy-crd-namespace)")
 	var policyValidateFile string
 	policy := &cobra.Command{Use: "policy", Short: "Inspect and validate declarative Guardian webhook policies"}
@@ -184,7 +202,7 @@ func guardianWebhookCommand(out, errOut io.Writer) *cobra.Command {
 			}
 			tlsConfig.RootCAs = pool
 		} else if statusInsecure {
-			tlsConfig.InsecureSkipVerify = true
+			tlsConfig.InsecureSkipVerify = true // #nosec G402 -- only with the explicit --insecure-skip-verify flag
 		} else {
 			return fail(2, "status requires --ca <file> (preferred) or the explicit --insecure-skip-verify escape hatch")
 		}

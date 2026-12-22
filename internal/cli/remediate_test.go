@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -53,7 +54,7 @@ func TestRemediateSuspendResumeSuspendedRoundTrip(t *testing.T) {
 		t.Fatalf("expected agent-a to report suspended:true, got %s", out.String())
 	}
 
-	// A DIFFERENT identity must be entirely unaffected by agent-a's suspension.
+	// A different identity must be unaffected by agent-a's suspension.
 	out.Reset()
 	if code := Execute(context.Background(), []string{"lab-remediate", "suspended", "--policy", policyPath, "--identity", "agent-b"}, &out, &errOut); code != 0 {
 		t.Fatalf("expected exit 0 for an unrelated identity, got %d: %s", code, errOut.String())
@@ -107,5 +108,24 @@ func TestRemediateResumeOfNeverSuspendedIdentityIsNotAnError(t *testing.T) {
 	var out, errOut bytes.Buffer
 	if code := Execute(context.Background(), []string{"lab-remediate", "resume", "--policy", policyPath, "--identity", "never-suspended"}, &out, &errOut); code != 0 {
 		t.Fatalf("expected exit 0, got %d: %s", code, errOut.String())
+	}
+}
+
+func TestAuditSinkFlagsMustBeSetTogether(t *testing.T) {
+	if sink, err := auditSink("", ""); err != nil || sink != nil {
+		t.Fatalf("no flags means no sink: %v", err)
+	}
+	if _, err := auditSink("https://audit.example.com/in", ""); err == nil {
+		t.Fatal("a URL without a secret file must be rejected")
+	}
+	secret := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(secret, []byte("0123456789abcdef\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := auditSink("http://audit.example.com/in", secret); err == nil {
+		t.Fatal("plain http to a remote host must be rejected")
+	}
+	if sink, err := auditSink("https://audit.example.com/in", secret); err != nil || sink == nil {
+		t.Fatalf("a valid pair must build a sink: %v", err)
 	}
 }

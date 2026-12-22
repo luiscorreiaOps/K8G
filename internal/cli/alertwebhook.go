@@ -12,18 +12,16 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/k8sauth"
 	"github.com/luiscorreiaOps/K8G/internal/localapi"
+	"github.com/luiscorreiaOps/K8G/internal/logx"
 	"github.com/spf13/cobra"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 )
 
-// alertmanagerWebhookCommands exposes a receiver for Alertmanager's own
-// webhook_config POST payload: a firing alert for THIS release's own
-// namespace automatically re-runs the exact same read-only collect-
-// analyze-group pipeline "k8g incidents" already runs, persisted to an
-// incidents database -- automating that existing pipeline, not a new one.
-// It never runs a bounded LLM investigation (that stays an explicit,
-// human-triggered "k8g investigate").
+// alertmanagerWebhookCommands exposes a receiver for Alertmanager's
+// webhook_config payload. A firing alert for this release's namespace
+// re-runs the read-only collect-analyze-group pipeline of "k8g incidents"
+// and persists the result; it never starts an LLM investigation.
 func alertmanagerWebhookCommands(out, errOut io.Writer, cfg *config.Config, collect func(context.Context) (domain.Bundle, error), connectForAuth func() (*rest.Config, string, error)) []*cobra.Command {
 	var tokenPath string
 	token := &cobra.Command{Use: "alertmanager-webhook-token", Short: "Create a new private alertmanager-webhook token file without printing the token", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
@@ -56,7 +54,9 @@ func alertmanagerWebhookCommands(out, errOut io.Writer, cfg *config.Config, coll
 		}
 		defer store.Close()
 		timeout, _ := time.ParseDuration(cfg.Timeout)
+		log := logFor(cmd, "alertmanager-webhook")
 		opts := alertwebhook.Options{
+			Logger:    log,
 			Token:     tok,
 			Namespace: cfg.Namespace,
 			Timeout:   timeout,
@@ -64,10 +64,10 @@ func alertmanagerWebhookCommands(out, errOut io.Writer, cfg *config.Config, coll
 			Store:     store,
 			Notify: func(accepted int, err error) {
 				if err != nil {
-					fmt.Fprintf(errOut, "alertmanager-webhook: %d alert(s) accepted, investigation failed: %s\n", accepted, err.Error())
+					log.Errorf("%d alert(s) accepted, investigation failed: %s", accepted, err)
 					return
 				}
-				fmt.Fprintf(errOut, "alertmanager-webhook: %d alert(s) accepted and persisted\n", accepted)
+				log.Infof("%d alert(s) accepted and persisted", accepted)
 			},
 		}
 		if serviceAccountAuth {
@@ -92,10 +92,12 @@ func alertmanagerWebhookCommands(out, errOut io.Writer, cfg *config.Config, coll
 		if err := handler.Resume(cmd.Context()); err != nil {
 			return fail(1, "cannot resume a pending investigation left by a prior run: "+err.Error())
 		}
-		if err = alertwebhook.Serve(cmd.Context(), address, handler, allowNonLoopback, func(a string) { fmt.Fprintln(errOut, "Authenticated Alertmanager webhook receiver listening on", a) }); err != nil {
-			return fail(1, err.Error())
-		}
-		return nil
+		return runLogged(cmd, log, "alertmanager-webhook-serve", []logx.Field{logx.F("listen", address), logx.F("namespace", cfg.Namespace), logx.F("timeout", cfg.Timeout), logx.F("auth", authSummary("token-file", serviceAccountAuth, "")), logx.F("incidents db", incidentsDB)}, func() error {
+			if err := alertwebhook.Serve(cmd.Context(), address, handler, allowNonLoopback, func(a string) { log.Infof("Authenticated Alertmanager webhook receiver listening on %s", a) }); err != nil {
+				return fail(1, err.Error())
+			}
+			return nil
+		})
 	}}
 	serve.Flags().StringVar(&credential, "token-file", "", "Private alertmanager-webhook token file")
 	serve.Flags().StringVar(&incidentsDB, "incidents-db", "", "SQLite incidents database to persist automatically re-collected Incidents into")
