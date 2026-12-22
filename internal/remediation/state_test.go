@@ -77,13 +77,9 @@ func TestAuditChainsEachRecordToThePriorOnesExactBytes(t *testing.T) {
 	}
 }
 
-// TestConcurrentReplicasRaceForTheSameTargetLockExactlyOneWins simulates
-// several independent executor REPLICAS (not goroutines sharing one
-// in-process State -- each opens its own, exactly as a separate process
-// would) racing to lock the identical target at the same instant. Only
-// one must ever win; this is the actual cross-process mutual-exclusion
-// property Lock exists for (os.Root's O_EXCL is filesystem-atomic), not
-// just in-process goroutine safety.
+// TestConcurrentReplicasRaceForTheSameTargetLockExactlyOneWins: several
+// replicas, each with its own State as separate processes would have, race
+// to lock one target; exactly one may win.
 func TestConcurrentReplicasRaceForTheSameTargetLockExactlyOneWins(t *testing.T) {
 	p, _, _ := authority(t)
 	const replicas = 10
@@ -104,18 +100,11 @@ func TestConcurrentReplicasRaceForTheSameTargetLockExactlyOneWins(t *testing.T) 
 				return
 			}
 			successes.Add(1)
-			// Hold the lock briefly so every other replica's own
-			// concurrent attempt genuinely overlaps it (without this,
-			// an immediate release/reacquire relay race would let
-			// several replicas "win" in sequence, which proves nothing
-			// about simultaneous exclusion).
+			// Hold the lock so the other attempts overlap it; an
+			// immediate release would let several win in sequence.
 			time.Sleep(20 * time.Millisecond)
-			// Released here, while this replica's own State is still
-			// open -- the exact same order engine.Execute itself uses
-			// (defer unlock() runs before the caller ever closes the
-			// State it was given). This test is about ordinary release,
-			// not the crash-recovery path the Lock reclaim tests below
-			// exercise separately.
+			// Release while the State is still open, the same order
+			// Execute uses.
 			release()
 		}()
 	}
@@ -123,9 +112,7 @@ func TestConcurrentReplicasRaceForTheSameTargetLockExactlyOneWins(t *testing.T) 
 	if successes.Load() != 1 {
 		t.Fatalf("expected exactly one of %d concurrent replicas to win the target lock, got %d", replicas, successes.Load())
 	}
-	// With the winner's lock released, a fresh replica must be able to
-	// acquire it -- a crashed/finished replica never permanently wedges
-	// the target for every other one.
+	// Once released, a new replica must be able to acquire the lock.
 	fresh, err := OpenState(p)
 	if err != nil {
 		t.Fatal(err)
@@ -136,12 +123,8 @@ func TestConcurrentReplicasRaceForTheSameTargetLockExactlyOneWins(t *testing.T) 
 	}
 }
 
-// TestLockReclaimsALockLeftByAProcessThatNoLongerExists simulates exactly
-// what a crashed replica leaves behind: a lock file on disk whose
-// recorded PID belongs to a process that is simply not running anymore.
-// Before Lock could tell the difference between that and a still-active
-// execution, this situation required a human to delete the lock file by
-// hand; now a fresh Lock call must reclaim it automatically.
+// TestLockReclaimsALockLeftByAProcessThatNoLongerExists: a lock file whose
+// PID is no longer running, as a crashed replica leaves, must be reclaimed.
 func TestLockReclaimsALockLeftByAProcessThatNoLongerExists(t *testing.T) {
 	p, _, s := authority(t)
 	deadPID := spawnAndWaitForExit(t)
@@ -158,10 +141,8 @@ func TestLockReclaimsALockLeftByAProcessThatNoLongerExists(t *testing.T) {
 	release()
 }
 
-// TestLockNeverReclaimsAWhileItsOwnerIsStillAlive is the other half of the
-// same property: a lock recorded under a PID that genuinely IS still
-// running (this test process itself) must never be silently taken away,
-// crash or no crash -- only Lock's normal release function may free it.
+// TestLockNeverReclaimsAWhileItsOwnerIsStillAlive: a lock held by a running
+// PID (this test process) must not be reclaimed.
 func TestLockNeverReclaimsAWhileItsOwnerIsStillAlive(t *testing.T) {
 	p, _, s := authority(t)
 	if err := s.write("lock-"+hashTarget(p), lockRecord{PID: os.Getpid()}); err != nil {
@@ -172,20 +153,15 @@ func TestLockNeverReclaimsAWhileItsOwnerIsStillAlive(t *testing.T) {
 	}
 }
 
-// hashTarget reproduces Lock's own lock file naming for the FIRST
-// configured target, so these tests can plant a lock file directly
-// without duplicating Lock's internals beyond this one line.
+// hashTarget reproduces Lock's lock file name for the first target, so
+// tests can plant a lock file directly.
 func hashTarget(p Policy) string {
 	return domain.Hash([]string{p.Cluster, "Deployment", p.Namespace, p.Targets[0].Name}) + ".json"
 }
 
-// spawnAndWaitForExit starts and fully reaps a trivial child process,
-// returning its PID -- a PID the OS guarantees is no longer in use by
-// that process the instant Wait returns (though the kernel is always free
-// to recycle the PID number itself for an unrelated process at any later
-// point, which is exactly the residual risk pidAlive's own doc comment
-// already calls out; the test below treats that outcome as inconclusive,
-// not a failure).
+// spawnAndWaitForExit runs and reaps a trivial child process and returns
+// its PID. The kernel may recycle that PID later, so a test that finds it
+// alive treats the result as inconclusive.
 func spawnAndWaitForExit(t *testing.T) int {
 	t.Helper()
 	cmd := exec.Command("true")
@@ -195,14 +171,9 @@ func spawnAndWaitForExit(t *testing.T) int {
 	return cmd.Process.Pid
 }
 
-// TestConcurrentAuditWritesFromSeparateReplicasProduceAnUnbrokenChain
-// simulates several independent executor replicas (separate State
-// handles, exactly as separate processes sharing one State directory
-// would) each writing an audit record at the same instant. Before the
-// chain-append lock existed, every one of them could read the same
-// "latest" record and write a sibling claiming the same PrevHash/
-// sequence; this proves the chain that actually lands on disk is total
-// (same count as attempts) and passes VerifyChain.
+// TestConcurrentAuditWritesFromSeparateReplicasProduceAnUnbrokenChain:
+// separate State handles append audit records concurrently; the chain on
+// disk must contain every record and pass VerifyChain.
 func TestConcurrentAuditWritesFromSeparateReplicasProduceAnUnbrokenChain(t *testing.T) {
 	p, _, _ := authority(t)
 	const replicas = 10
@@ -273,11 +244,9 @@ func TestVerifyChainDetectsATamperedRecord(t *testing.T) {
 	if middle == "" {
 		t.Fatal("expected to find the middle record's file")
 	}
-	// Replace the middle record's content (its filename, and so its chain
-	// position, kept identical) -- exactly what an attacker editing a
-	// historical file in place looks like: the NEXT record's PrevHash was
-	// computed over the ORIGINAL bytes, so it can no longer match this
-	// file's new hash.
+	// Edit the middle record in place (same file name and position). The
+	// next record's PrevHash covers the original bytes, so it no longer
+	// matches.
 	if err := s.root.Remove(middle); err != nil {
 		t.Fatal(err)
 	}

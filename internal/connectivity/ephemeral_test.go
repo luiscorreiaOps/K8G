@@ -63,11 +63,8 @@ func TestEphemeralProbeQueryReportsErrorWhenTargetPodNotFound(t *testing.T) {
 }
 
 func TestEphemeralProbeQueryTimesOutWaitingForContainerCompletion(t *testing.T) {
-	// The fake clientset never actually runs any container, so the patched
-	// ephemeral container's status never reaches Terminated on its own --
-	// this exercises the real get/patch/poll lifecycle against the real
-	// client-go fake API semantics, bounded by a short Timeout so the test
-	// itself stays fast.
+	// The fake clientset never runs containers, so the ephemeral container
+	// never terminates and Query must stop at its Timeout.
 	targetPod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: "my-pod", Namespace: "default"},
 	}

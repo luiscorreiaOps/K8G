@@ -1,16 +1,10 @@
-// Package k8sauth authenticates a bearer token as a real, currently-valid
-// Kubernetes identity (via the TokenReview API) and -- critically --
-// separately authorizes that identity for this process's own read scope
-// (via SubjectAccessReview). Authentication alone would NOT be safe to
-// wire in as a drop-in replacement for a shared static token: every server
-// mode this project ships always collects using its OWN ServiceAccount
-// regardless of who is calling, so without the SubjectAccessReview check,
-// ANY currently-valid Kubernetes credential in the whole cluster -- even
-// one with zero RBAC grants of its own -- would gain this process's own,
-// potentially much broader, read access. That is a confused-deputy
-// privilege escalation, not a security improvement. Verify refuses to
-// authenticate a caller it has not also separately confirmed is itself
-// authorized to read Pods in this process's own configured namespace.
+// Package k8sauth authenticates a bearer token through the TokenReview API
+// and then authorizes that identity through SubjectAccessReview. The
+// authorization step is required: server modes always collect with their own
+// ServiceAccount, so authentication alone would let any valid cluster
+// credential borrow this process's read access (a confused deputy). Verify
+// therefore also requires the caller to be allowed to read Pods in this
+// process's configured namespace.
 package k8sauth
 
 import (
@@ -24,11 +18,10 @@ import (
 	"k8s.io/client-go/kubernetes"
 )
 
-// Verifier wraps a real Kubernetes clientset. Namespace is this process's
-// own configured read scope ("" means cluster-wide, matching
-// --all-namespaces) -- never the caller-supplied value, since the whole
-// point is confirming the CALLER is independently authorized for the
-// SAME scope this process itself was already configured to read.
+// Verifier checks bearer tokens against the Kubernetes API. Namespace is
+// this process's configured read scope ("" means cluster-wide), never a
+// caller-supplied value, so the caller is checked against the same scope the
+// process reads.
 type Verifier struct {
 	Client    kubernetes.Interface
 	Namespace string
@@ -41,15 +34,11 @@ func New(client kubernetes.Interface, namespace string) (*Verifier, error) {
 	return &Verifier{Client: client, Namespace: namespace}, nil
 }
 
-// Verify authenticates token as a real Kubernetes identity via
-// TokenReview, then authorizes that exact identity (including its UID,
-// groups and any authenticator-supplied extra attributes -- never just
-// its username, which is not by itself a stable or sufficient subject)
-// via SubjectAccessReview for "get pods" in v.Namespace. Returns the
-// authenticated username on success; any failure at either step is
-// returned as a plain error with no distinction exposed to the caller
-// between "not authenticated" and "authenticated but not authorized" --
-// that distinction is not this project's to leak to an untrusted caller.
+// Verify authenticates token via TokenReview, then authorizes the full
+// identity (username, UID, groups and extra attributes) via
+// SubjectAccessReview for "get pods" in v.Namespace. It returns the username
+// on success. The error text says which step failed, so callers should not
+// pass it on to an untrusted client.
 func (v *Verifier) Verify(ctx context.Context, token string) (string, error) {
 	if token == "" {
 		return "", errors.New("k8sauth: empty token")

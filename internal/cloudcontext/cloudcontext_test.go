@@ -131,13 +131,8 @@ func TestDetectAlwaysDisclaimsNoCloudAPICall(t *testing.T) {
 	}
 }
 
-// TestDetectPaginatesPastASinglePage reproduces a real gap: Detect used
-// to make exactly one List call bounded by Limit, and simply NOTED a
-// leftover Continue token as Partial without ever fetching the rest --
-// so a cluster (or, here, a local simulation) with more Nodes than one
-// page silently lost every Node past the first. 450 synthetic Nodes
-// (more than two full pageSize=200 pages) are served across three real
-// paginated requests, entirely locally -- no cloud API involved.
+// TestDetectPaginatesPastASinglePage serves 450 Nodes (more than two
+// pageSize pages) across three requests to check Continue tokens are followed.
 func TestDetectPaginatesPastASinglePage(t *testing.T) {
 	const total = 450
 	requests := 0

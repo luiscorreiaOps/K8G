@@ -37,9 +37,8 @@ func TestRevokeInvalidatesOutstandingApprovalsEvenAfterReenable(t *testing.T) {
 		t.Fatal("approval verified against disabled revoked policy")
 	}
 
-	// Simulate an operator naively flipping enabled back to true without a
-	// fresh Initialize: the revision must still differ from the one the
-	// approval was signed against, so the old signature stays dead.
+	// Re-enabling without a fresh Initialize must keep the new revision,
+	// so approvals signed before the revocation stay invalid.
 	reenabled := revoked
 	reenabled.Enabled = true
 	if err = reenabled.Validate(); err != nil {

@@ -88,10 +88,8 @@ func TestCorrelateHandlesNoSignals(t *testing.T) {
 }
 
 func TestCorrelateChainsAcrossMultipleSignalsWithinRollingWindow(t *testing.T) {
-	// Each successive signal is within the window of the one immediately
-	// before it, but the first and last are not within the window of each
-	// other directly -- the chained/rolling comparison must still group
-	// all three, not just adjacent pairs.
+	// Consecutive signals are within the window but the first and last are
+	// not; the rolling comparison must still group all three.
 	res := &domain.ResourceRef{Kind: "Pod", Namespace: "demo", Name: "gk-violator"}
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	signals := []Signal{

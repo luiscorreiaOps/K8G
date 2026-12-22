@@ -238,16 +238,9 @@ func TestStatusEndpointReportsModeAndPolicy(t *testing.T) {
 	}
 }
 
-// TestReadPolicyKeepsLastGoodPolicyWhenFileBreaks reproduces a real,
-// confirmed-live gap: before this test, a custom policy that had already
-// loaded successfully (protecting far more than the two built-in lab
-// rules) would be silently REPLACED by DefaultPolicy the moment its file
-// next failed to read/parse/validate -- e.g. a typo'd edit, or an unlucky
-// read mid-ConfigMap-rollout. That is a severe, silent narrowing of what
-// this webhook actually protects, triggered by nothing more than a
-// transient or operator mistake. readPolicy must instead keep enforcing
-// the last known-good policy and only report the failure via
-// Status.PolicyLoadFailing.
+// TestReadPolicyKeepsLastGoodPolicyWhenFileBreaks: a broken file must not
+// narrow protection to DefaultPolicy; the last good policy stays enforced
+// and Status.PolicyLoadFailing reports the failure.
 func TestReadPolicyKeepsLastGoodPolicyWhenFileBreaks(t *testing.T) {
 	dir := t.TempDir()
 	path := writePolicy(t, dir, `
@@ -272,8 +265,7 @@ rules:
 		t.Fatal("expected no failure recorded after a successful load")
 	}
 
-	// Simulate the file breaking (a typo'd edit, or a ConfigMap rollout
-	// caught mid-write) -- it must still fail LoadPolicy's own validation.
+	// Break the file so it fails LoadPolicy's validation.
 	if err := os.WriteFile(path, []byte("rules: [this is not valid"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -289,7 +281,6 @@ rules:
 		t.Fatal("expected the broken read to be recorded as failing")
 	}
 
-	// Fixing the file must resume serving its real, current content.
 	if err := os.WriteFile(path, []byte("version: \"custom-2\"\nrules: []\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -299,12 +290,8 @@ rules:
 	}
 }
 
-// TestReadPolicyFallsBackToDefaultWhenNeverLoadedSuccessfully covers the
-// other half: a PolicyFile that is configured but has NEVER once loaded
-// (e.g. misconfigured from first deployment) has no last-known-good
-// policy to fall back to, so DefaultPolicy remains the correct fail-closed
-// choice -- nothing was ever silently narrowed, since nothing valid was
-// ever actually enforced.
+// TestReadPolicyFallsBackToDefaultWhenNeverLoadedSuccessfully: with no
+// last good policy, DefaultPolicy is the fail-closed choice.
 func TestReadPolicyFallsBackToDefaultWhenNeverLoadedSuccessfully(t *testing.T) {
 	h := &Handler{PolicyFile: filepath.Join(t.TempDir(), "does-not-exist.yaml")}
 	p := h.readPolicy(context.Background())

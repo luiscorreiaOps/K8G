@@ -52,8 +52,7 @@ func TestDetectFromTetragonFlagsInteractiveShellOnly(t *testing.T) {
 }
 
 func TestDetectFromTetragonIgnoresScriptedShellInvocations(t *testing.T) {
-	// `sh -c "..."` is routine entrypoint/healthcheck/cron noise, not an
-	// interactive shell -- must not be flagged as terminal-shell-exec.
+	// `sh -c "..."` is routine entrypoint, probe or cron noise.
 	events, _, err := ParseTetragonLog(strings.NewReader(tetragonExecLine("/bin/sh", `-c "echo hi"`, "demo", "pod", "2026-01-01T00:00:00.000000000Z") + "\n"))
 	if err != nil {
 		t.Fatal(err)

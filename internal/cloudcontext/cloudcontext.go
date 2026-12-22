@@ -1,10 +1,7 @@
-// Package cloudcontext makes a best-effort guess at which cloud (if any) the
-// current cluster's Nodes run on, using only spec.providerID and well-known
-// Node labels already reachable through the ordinary read-only Kubernetes
-// client. It NEVER calls a cloud provider API and is explicitly not a
-// validated native cloud integration -- there is a real distinction
-// between "works via kubeconfig" and "native cloud
-// integration validated".
+// Package cloudcontext guesses which cloud, if any, the cluster's Nodes run
+// on, using only spec.providerID and well-known Node labels read through the
+// read-only Kubernetes client. It never calls a cloud provider API and is not
+// a native cloud integration.
 package cloudcontext
 
 import (
@@ -58,24 +55,16 @@ func detectFromProviderID(providerID string) string {
 	return "unrecognized"
 }
 
-// pageSize is the per-request Limit -- unrelated to maxTotalNodes below,
-// which bounds the whole paginated walk, not any one page.
+// pageSize is the per-request List limit.
 const pageSize = 200
 
-// maxTotalNodes bounds the entire paginated walk Detect performs: a
-// single List call used to silently truncate at this exact number (via
-// Limit) and merely NOTE the truncation (Partial, from a leftover
-// Continue token) without ever actually fetching the rest. Real
-// clusters/simulated local Node counts beyond one page now get every
-// page fetched, up to this much higher ceiling -- Partial is now true
-// only if a cluster genuinely has more Nodes than even that.
+// maxTotalNodes bounds the whole paginated walk; Report.Partial is set when
+// a cluster has more Nodes than this.
 const maxTotalNodes = 20000
 const disclaimer = "Detected from kubeconfig/node metadata only (providerID prefix and well-known labels); this is NOT a validated native cloud integration. No cloud provider API was called."
 
-// Detect lists every Node (paginated via the API server's own Continue
-// token, bounded by maxTotalNodes -- never an unbounded walk) and
-// classifies each by its spec.providerID prefix and common topology/
-// instance labels.
+// Detect lists Nodes page by page, up to maxTotalNodes, and classifies each
+// by its spec.providerID prefix and common topology/instance labels.
 func Detect(ctx context.Context, client dynamic.Interface) (Report, error) {
 	gvr := schema.GroupVersionResource{Group: "", Version: "v1", Resource: "nodes"}
 	report := Report{Disclaimer: disclaimer}

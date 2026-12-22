@@ -52,10 +52,8 @@ func TestCertReloaderPicksUpRotationWithoutRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// A real rotation (a new Helm-managed Secret mounted over the same
-	// path) always lands with a distinctly later mtime; force that here
-	// too so the reloader's own mtime check -- not just a content diff --
-	// is what is actually being exercised.
+	// Force a later mtime, as a real Secret rotation produces, so the
+	// reloader's mtime check is what triggers the reload.
 	writeCert(t, certFile, keyFile)
 	future := time.Now().Add(time.Minute)
 	if err := os.Chtimes(certFile, future, future); err != nil {

@@ -47,12 +47,8 @@ func TestGuardedAvailableReflectsCircuitBreaker(t *testing.T) {
 	}
 }
 
-// TestRouterPicksLowestTierThatSatisfiesComplexity reproduces the real
-// gap this closes: before the Router existed, a genuinely configured
-// bigger/more-capable model had no way to be preferred for a harder
-// (3-way+) decision -- every call always went to whatever single
-// endpoint was configured, regardless of how many candidates it was
-// being asked to arbitrate.
+// TestRouterPicksLowestTierThatSatisfiesComplexity checks that a 3-way or
+// larger decision goes to a higher-tier profile.
 func TestRouterPicksLowestTierThatSatisfiesComplexity(t *testing.T) {
 	small := &fakeChooser{value: "A"}
 	big := &fakeChooser{value: "C"}
@@ -126,9 +122,6 @@ func TestRouterFallsBackToTheNextEligibleProfileOnHardError(t *testing.T) {
 	}
 }
 
-// TestRouterEscalatesOnAbstainWhenEnabled proves the optional
-// small-to-large escalation: a genuine ABSTAIN from the smallest
-// eligible profile gets one retry against a strictly more capable one.
 func TestRouterEscalatesOnAbstainWhenEnabled(t *testing.T) {
 	small := &fakeChooser{value: "ABSTAIN"}
 	big := &fakeChooser{value: "A"}
@@ -143,9 +136,6 @@ func TestRouterEscalatesOnAbstainWhenEnabled(t *testing.T) {
 	}
 }
 
-// TestRouterNeverEscalatesWhenDisabled proves escalation is strictly
-// optional and, disabled, preserves today's ABSTAIN semantics verbatim
-// -- the bigger profile is never even consulted.
 func TestRouterNeverEscalatesWhenDisabled(t *testing.T) {
 	small := &fakeChooser{value: "ABSTAIN"}
 	big := &fakeChooser{value: "A"}
@@ -160,9 +150,8 @@ func TestRouterNeverEscalatesWhenDisabled(t *testing.T) {
 	}
 }
 
-// TestRouterEscalationNeverFabricatesADecision proves that when the
-// bigger profile also fails to help, the original ABSTAIN still comes
-// back rather than an error or an invented choice.
+// TestRouterEscalationNeverFabricatesADecision checks that the original
+// ABSTAIN is returned, not an error, when escalation also abstains.
 func TestRouterEscalationNeverFabricatesADecision(t *testing.T) {
 	small := &fakeChooser{value: "ABSTAIN"}
 	big := &fakeChooser{value: "ABSTAIN"}
@@ -187,11 +176,6 @@ func TestRouterPrefersTheLowerObservedLatencyAmongTiedTiers(t *testing.T) {
 	}
 }
 
-// TestRouterSkipsAProfileOverItsOwnRateLimit covers rate limiting
-// dedicated to the router: a profile with a configured RateLimit must
-// stop receiving calls once that limit is hit within the current
-// window, falling back to the next
-// eligible profile exactly like an unavailable one.
 func TestRouterSkipsAProfileOverItsOwnRateLimit(t *testing.T) {
 	limited := &fakeChooser{value: "A"}
 	fallback := &fakeChooser{value: "B"}
@@ -232,12 +216,6 @@ func TestRouterRateLimitResetsAfterItsWindowElapses(t *testing.T) {
 	}
 }
 
-// TestRouterSkipsAProfileOverItsOwnTokenBudget is TestRouterSkipsAProfileOverItsOwnRateLimit's
-// exact counterpart for TokenLimit: a profile whose estimated token
-// spend (see estimateTokens) would exceed its own TokenLimit within the
-// current TokenWindow must become ineligible, falling back to the next
-// eligible profile exactly like an exhausted RateLimit or an open
-// circuit breaker.
 func TestRouterSkipsAProfileOverItsOwnTokenBudget(t *testing.T) {
 	limited := &fakeChooser{value: "A"}
 	fallback := &fakeChooser{value: "B"}
@@ -251,8 +229,8 @@ func TestRouterSkipsAProfileOverItsOwnTokenBudget(t *testing.T) {
 	if err != nil || choice != "A" {
 		t.Fatalf("expected the first call (11 of a 15-token budget) to use the token-limited profile, got %q %v", choice, err)
 	}
-	// A second call would need another 11 estimated tokens, totaling 22
-	// -- over the profile's 15-token budget for this window.
+	// A second call would need another 11 estimated tokens, totaling 22,
+	// over the profile's 15-token budget.
 	choice, err = r.Choose(context.Background(), prompt, []string{"A", "B"})
 	if err != nil || choice != "B" {
 		t.Fatalf("expected the second call to skip the now-over-budget profile, got %q %v", choice, err)
@@ -282,11 +260,8 @@ func TestRouterTokenBudgetResetsAfterItsWindowElapses(t *testing.T) {
 	}
 }
 
-// sleepingChooser is a fakeChooser that actually spends wall-clock time
-// in Choose, needed to exercise TimeLimit/TimeWindow deterministically --
-// unlike RateLimit/TokenLimit, a time budget is only ever charged the
-// real elapsed duration of a completed call, so a chooser that returns
-// instantly can never be observed exceeding one.
+// sleepingChooser spends real time in Choose, because a time budget is
+// charged the measured duration of completed calls.
 type sleepingChooser struct {
 	calls int
 	value string
@@ -299,12 +274,6 @@ func (s *sleepingChooser) Choose(ctx context.Context, prompt string, labels []st
 	return s.value, nil
 }
 
-// TestRouterSkipsAProfileOverItsOwnTimeBudget is the TimeLimit
-// counterpart of TestRouterSkipsAProfileOverItsOwnRateLimit/
-// TestRouterSkipsAProfileOverItsOwnTokenBudget: a profile whose
-// cumulative real call duration already exceeds its own TimeLimit within
-// the current TimeWindow must become ineligible, falling back to the
-// next eligible profile.
 func TestRouterSkipsAProfileOverItsOwnTimeBudget(t *testing.T) {
 	limited := &sleepingChooser{value: "A", sleep: 10 * time.Millisecond}
 	fallback := &fakeChooser{value: "B"}
@@ -317,8 +286,7 @@ func TestRouterSkipsAProfileOverItsOwnTimeBudget(t *testing.T) {
 	if err != nil || choice != "A" {
 		t.Fatalf("expected the first call to use the time-limited profile, got %q %v", choice, err)
 	}
-	// The first call alone (10ms) already spent more than the profile's
-	// 5ms budget for this window.
+	// The first call (10ms) already exceeds the 5ms budget.
 	choice, err = r.Choose(context.Background(), "p", []string{"A", "B"})
 	if err != nil || choice != "B" {
 		t.Fatalf("expected the second call to skip the now-over-time-budget profile, got %q %v", choice, err)
@@ -376,9 +344,8 @@ func TestRouterHealthCheckReportsEveryProfileIndependentlyOfEligibility(t *testi
 	if results["broken"] == nil {
 		t.Fatal("expected the broken profile's error to be reported")
 	}
-	// "down" is unavailable (its breaker would make it ineligible for
-	// a real request), but HealthCheck still calls it directly to find
-	// out whether it has in fact recovered.
+	// "down" has an open breaker, but HealthCheck still calls it to see
+	// whether it has recovered.
 	if results["down"] != nil {
 		t.Fatalf("expected the fake's Choose to still succeed when called directly, got %v", results["down"])
 	}

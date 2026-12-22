@@ -1,12 +1,9 @@
-// Package operator is this project's first native controller-runtime
-// controller. It is deliberately narrow in scope: today it reconciles
-// exactly one CRD (GuardianPolicy, see internal/operator/v1alpha1) into a
-// Status, reusing internal/guardianwebhook's existing, already-tested
-// validation logic rather than a second, divergent implementation. It does
-// not enforce anything itself and does not change how the standalone
-// guardian-webhook admission server (or any other command) runs --
-// cmd/k8g-operator is a wholly separate, optional process; the standalone
-// CLI keeps working unmodified with or without this operator deployed.
+// Package operator holds the controller-runtime reconcilers run by the
+// optional cmd/k8g-operator process. GuardianPolicyReconciler validates
+// GuardianPolicy objects with internal/guardianwebhook and enforces nothing.
+// IncidentReconciler, InvestigationReconciler and RemediationPlanReconciler
+// drive investigations and approved remediations from the k8g.io CRDs.
+// The CLI works the same with or without the operator.
 package operator
 
 import (
@@ -27,11 +24,8 @@ import (
 // GuardianPolicyReconciler reconciles GuardianPolicy objects.
 type GuardianPolicyReconciler struct {
 	Client client.Client
-	// MaxConcurrentReconciles configures how many workers process this
-	// reconciler's own workqueue concurrently; <= 0 keeps controller-
-	// runtime's default of exactly one. See controllerOptions in
-	// options.go for why this is the only concurrency/backpressure knob
-	// this package exposes.
+	// MaxConcurrentReconciles is the number of workers; <= 0 means one.
+	// See controllerOptions.
 	MaxConcurrentReconciles int
 }
 
@@ -55,10 +49,9 @@ func toWebhookPolicy(spec guardianv1alpha1.GuardianPolicySpec) guardianwebhook.P
 	return guardianwebhook.Policy{Version: spec.Version, Rules: rules}
 }
 
-// Reconcile validates the GuardianPolicy's Spec with the exact same
-// internal/guardianwebhook.ValidatePolicy the standalone admission webhook
-// uses, and records the result in Status. A missing object (already
-// deleted) is not an error -- there is nothing left to reconcile.
+// Reconcile validates the GuardianPolicy's Spec with
+// guardianwebhook.ValidatePolicy, as the standalone webhook does, and records
+// the result in Status. A deleted object is not an error.
 func (r *GuardianPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
 	ctx, span := telemetry.Tracer().Start(ctx, "k8g.operator.reconcile", trace.WithAttributes(
 		telemetry.String("namespace", req.Namespace), telemetry.String("name", req.Name)))
@@ -82,11 +75,8 @@ func (r *GuardianPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	next.Valid = len(problems) == 0
 	next.Message = strings.Join(problems, "; ")
 	if next == policy.Status {
-		// Nothing actually changed -- a Status().Update here would still
-		// write (bumping ResourceVersion), which re-triggers this exact
-		// Reconcile through the very watch that is supposed to be
-		// reacting to real changes, forever reconciling a GuardianPolicy
-		// that nothing is touching.
+		// Skip the write: updating an unchanged Status still bumps
+		// ResourceVersion, which would retrigger Reconcile forever.
 		return ctrl.Result{}, nil
 	}
 	policy.Status = next

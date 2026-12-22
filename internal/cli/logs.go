@@ -12,11 +12,9 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// logsCommand fetches one Pod container's logs directly from the
-// Kubernetes API (pods/log), bounded and sanitized -- see
-// internal/podlogs's own doc comment for how this differs from (and
-// does not replace) --loki-endpoint's separate, operator-deployed-
-// backend log path elsewhere in this project.
+// logsCommand fetches one Pod container's logs from the Kubernetes API
+// (pods/log), bounded and sanitized; see internal/podlogs for how this
+// relates to the --loki-endpoint path.
 func logsCommand(out io.Writer, cfg *config.Config, kubeconfig *string, inCluster, allowExec *bool) *cobra.Command {
 	var container string
 	var tailLines, sinceSeconds int64

@@ -10,19 +10,13 @@ import (
 	"k8s.io/client-go/kubernetes"
 )
 
-// checkDependentServices proves that every Service in namespace selecting
-// podLabels (i.e. a Service that routes traffic to this exact target) has
-// at least one ready EndpointSlice address. Rollout health alone only
-// proves Kubernetes reconciled the desired replica count -- a Service
-// selecting an otherwise-"healthy" target with zero ready endpoints (e.g. a
-// readiness probe that never passes, or a label mismatch) is a real outage.
-// This check is unconditional: unlike SLOs, there is no opt-out, since a
-// Service with no ready endpoint is never an acceptable "Verified" state.
+// checkDependentServices requires every Service in namespace that selects
+// podLabels to have at least one ready EndpointSlice address. Rollout
+// health alone does not catch a Service with no ready endpoints (failing
+// readiness, label mismatch). Unlike SLOs, this check cannot be disabled.
 //
-// EndpointSlices (not the deprecated Endpoints API) are the source of
-// truth: a Service's slices carry the kubernetes.io/service-name label
-// rather than the Service's own name, and a Service can have more than one
-// slice, so readiness is OR'd across every slice naming that Service.
+// Slices are found by the kubernetes.io/service-name label, and a Service
+// may have several, so readiness is OR'd across them.
 func checkDependentServices(ctx context.Context, verifier kubernetes.Interface, namespace string, podLabels map[string]string) error {
 	services, err := verifier.CoreV1().Services(namespace).List(ctx, metav1.ListOptions{Limit: DependencyListLimit})
 	if err != nil {
@@ -51,10 +45,9 @@ func checkDependentServices(ctx context.Context, verifier kubernetes.Interface, 
 	return nil
 }
 
-// selectorMatches reports whether every key in selector is present in
-// labels with the same value. An empty selector never matches here --
-// callers must exclude it before calling, since a Service with no selector
-// is unrelated to any specific target by definition.
+// selectorMatches reports whether labels contain every key/value in
+// selector. An empty selector never matches: a Service without a selector
+// is not tied to any target.
 func selectorMatches(selector, labels map[string]string) bool {
 	if len(selector) == 0 {
 		return false
@@ -82,12 +75,9 @@ func hasReadyAddress(slice discoveryv1.EndpointSlice) bool {
 	return false
 }
 
-// targetPodLabels fetches the live pod template labels for the already-
-// verified target, used as the selector-match input for
-// checkDependentServices. This is a plain Get on the same object run already
-// fetched during rollout verification -- the guard already allows it (the
-// target's own resourcePath, zero query params), so no guard change is
-// needed for this half of the check.
+// targetPodLabels returns the live pod template labels of the target, used
+// to match Services in checkDependentServices. It is a plain Get on the
+// target's own path, which the transport guard already allows.
 func targetPodLabels(ctx context.Context, verifier kubernetes.Interface, namespace, kind, name string) (map[string]string, error) {
 	switch kind {
 	case "Deployment":

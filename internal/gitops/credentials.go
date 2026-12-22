@@ -1,13 +1,7 @@
-// Package gitops drafts a reviewable Git branch/commit/pull request for a
-// GitOps-managed target instead of a denied direct imperative cluster
-// patch -- a genuinely separate path from internal/actionplan/internal/
-// remediation (which remain completely unchanged: a GitOps-managed target
-// is still, and will always be, denied there). Nothing here ever writes
-// to the live cluster; it only writes to a Git working copy and, if a
-// pull-request API is configured, opens a PR through it. The actual
-// cluster change only ever happens if and when a human merges that PR and
-// the owning GitOps controller (Argo CD, Flux, ...) reconciles it --
-// never something this project triggers itself.
+// Package gitops drafts a Git branch, commit and pull request for a
+// GitOps-managed target, which actionplan and remediation deny. Nothing
+// here writes to the cluster: the change lands only when a human merges the
+// pull request and the owning GitOps controller reconciles it.
 package gitops
 
 import (
@@ -19,36 +13,21 @@ import (
 	"path/filepath"
 )
 
-// maxCredentialBytes bounds how much of a credentials file this package
-// will ever read, independent of what the file claims to contain --
-// matches the same defense-in-depth bound used for every other trusted
-// input file in this project (e.g. internal/remediation.ReadPrivate).
+// maxCredentialBytes bounds how much of a credentials file is read.
 const maxCredentialBytes = 1 << 16
 
-// Credentials is a Git host's write credential -- a Personal Access
-// Token (or equivalent), the simplest mechanism common to GitHub, GitLab
-// and Gitea alike, consistent with this project's own existing
-// all-HTTPS, no-SSH-anywhere posture (every other external backend this
-// project talks to -- Prometheus, Loki, Grafana, Tempo, Alertmanager --
-// is HTTPS too). Deliberately NOT a GitHub App / OIDC-based short-lived
-// token: that would need a registered App/OIDC provider per Git host,
-// out of scope for a tool meant to work generically against whichever
-// host an operator's Argo CD Application already points at. An operator
-// mints this token out of band (their Git host's own UI/API), scoped to
-// write access on exactly the one repository this is used against --
-// this package has no way to enforce that scoping itself, only to never
-// widen it (the token is never logged, echoed, or persisted anywhere
-// beyond this one file).
+// Credentials is a Git host write credential: a personal access token over
+// HTTPS, which GitHub, GitLab and Gitea all accept. Operators should scope
+// it to the single target repository; this package cannot enforce that,
+// and never logs or persists the token.
 type Credentials struct {
 	Username string `json:"username"`
 	Token    string `json:"token"`
 }
 
-// LoadCredentials reads a strict, private (0600 or stricter) JSON
-// credentials file -- the same "trusted input file" discipline already
-// used for this project's lab remediation policy/approval files
-// (internal/remediation.ReadPrivate): regular file only, bounded size,
-// no unknown fields, no trailing data, no TOCTOU between stat and open.
+// LoadCredentials reads a private (0600 or stricter) JSON credentials file:
+// regular file only, bounded size, no unknown fields or trailing data, and
+// the opened file must be the one that was stat'ed.
 func LoadCredentials(path string) (Credentials, error) {
 	var c Credentials
 	st, err := os.Lstat(path)

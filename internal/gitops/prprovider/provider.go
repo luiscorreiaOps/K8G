@@ -19,25 +19,18 @@ type Provider interface {
 	CreatePullRequest(context.Context, Request) (PullRequest, error)
 }
 
-// Finder is an optional capability a Provider may also implement: looking
-// up an already-open pull/merge request for a branch, so a caller whose
-// CreatePullRequest attempt failed ambiguously (see AmbiguousError) can
-// recover the real result instead of assuming nothing was created. It
-// only ever reports what the host currently has open for that exact head
-// branch, and it does not resolve a race between two independent
-// creators acting on the same branch at the same time -- that remains a
-// separate, unsolved problem.
+// Finder is an optional Provider capability: it looks up the open pull
+// request for a head branch, so a caller can recover after an ambiguous
+// CreatePullRequest failure. It does not resolve races between concurrent
+// creators on the same branch.
 type Finder interface {
 	FindOpenPullRequest(ctx context.Context, owner, repository, head string) (PullRequest, bool, error)
 }
 
-// AmbiguousError wraps a CreatePullRequest failure that does not tell the
-// caller whether the Git host actually received and processed the
-// request -- a transport failure (timeout, connection reset, a response
-// body that could not be read) -- as opposed to a request the host
-// definitely answered (a non-success status code, a malformed response).
-// A caller holding a Finder can use this to check whether the pull/merge
-// request was in fact created before reporting a hard failure.
+// AmbiguousError wraps a CreatePullRequest failure where the host may have
+// processed the request (timeout, reset connection, unreadable body), as
+// opposed to a definite answer such as an error status. Callers with a
+// Finder can check whether the pull request was created.
 type AmbiguousError struct {
 	Op  string
 	Err error

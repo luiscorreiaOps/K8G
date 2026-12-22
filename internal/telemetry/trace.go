@@ -1,25 +1,14 @@
-// Package telemetry provides opt-in OpenTelemetry tracing and metrics
-// correlating one CLI invocation's collection, analysis and investigation
-// steps, with payload redaction and no secrets.
-// Logs were deliberately not added this pass: the OTLP logs
-// exporter module is still pre-1.0 (v0.24.0 at the time this was written),
-// a full major-version tier behind the traces/metrics exporters this
-// package does depend on (both at the stable v1.48.0) -- not a silent
-// scope cut, a deliberate choice to wait for a stable release.
+// Package telemetry provides opt-in OpenTelemetry tracing and metrics for
+// collection, analysis and investigation steps. Logs are not exported
+// over OTLP.
 //
-// Nothing is exported unless Init is explicitly called with a configured
-// endpoint. Tracer() and Meter() always return valid, working
-// implementations -- OpenTelemetry's default global providers are a
-// documented no-op until a real one is registered, so every span/metric
-// call site in this codebase is unconditional and safe even when telemetry
-// was never configured; only Init itself needs to be gated behind the
-// --otel-endpoint flag.
+// Nothing is exported unless Init is called (--otel-endpoint). Until then
+// the global providers are OpenTelemetry's no-ops, so call sites use
+// Tracer and Meter unconditionally.
 //
-// Span and metric attributes are restricted to fields already considered
-// safe to print in this codebase's own JSON output (namespace name, hashed
-// cluster identity, resource kind, counts, status strings) -- never raw
-// evidence, label values, or error message text that might embed
-// unexpected detail.
+// Attributes are limited to values already safe in K8G's JSON output
+// (namespace, hashed cluster identity, kind, counts, status strings),
+// never raw evidence, label values or error text.
 package telemetry
 
 import (
@@ -45,8 +34,8 @@ func Tracer() trace.Tracer { return otel.Tracer(instrumentationName) }
 // Meter returns this package's meter. Safe to call unconditionally.
 func Meter() metric.Meter { return otel.Meter(instrumentationName) }
 
-// String and Int are thin wrappers so call sites never need to import
-// go.opentelemetry.io/otel/attribute directly just to add one field.
+// String, Int and Bool build attributes without importing
+// go.opentelemetry.io/otel/attribute at call sites.
 func String(key, value string) attribute.KeyValue    { return attribute.String(key, value) }
 func Int(key string, value int) attribute.KeyValue   { return attribute.Int(key, value) }
 func Bool(key string, value bool) attribute.KeyValue { return attribute.Bool(key, value) }
@@ -59,15 +48,11 @@ func validEndpoint(raw string) (*url.URL, error) {
 	return u, nil
 }
 
-// Init configures the global TracerProvider and MeterProvider to export via
-// OTLP/HTTP to endpoint (a full URL, e.g. "http://127.0.0.1:4318" or
-// "http://otel-collector.observability.svc:4318"). The returned shutdown
-// func force-flushes any buffered spans/metrics and must be called
-// (deferred) before the process exits, or telemetry from a short-lived CLI
-// invocation may never actually be sent -- the metric reader's periodic
-// export interval is deliberately set to an hour (i.e. effectively never
-// fires on its own) for exactly this reason; Shutdown is the only thing
-// that actually exports anything in practice.
+// Init configures the global TracerProvider and MeterProvider to export
+// over OTLP/HTTP to endpoint, a full URL such as "http://127.0.0.1:4318".
+// The returned shutdown flushes buffered spans and metrics and must be
+// called before exit: metrics are otherwise exported only hourly (see
+// newMeterProvider).
 func Init(ctx context.Context, endpoint, version string) (shutdown func(context.Context) error, err error) {
 	u, err := validEndpoint(endpoint)
 	if err != nil {

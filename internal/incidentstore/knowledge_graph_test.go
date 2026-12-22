@@ -192,11 +192,11 @@ func TestCorrelateIncidentsMergesTemporalAndGraphSignalsWithoutDuplicatingOverla
 	}
 
 	target := domain.Incident{ID: "inc-target", Resource: domain.ResourceRef{Kind: "Service", Name: "svc"}, Severity: "warning"}
-	// Same cluster+namespace, overlapping window, but NOT a graph neighbor:
-	// temporal-only signal.
+	// Same cluster and namespace, overlapping window, not a graph neighbor:
+	// temporal signal only.
 	temporalOnly := domain.Incident{ID: "inc-temporal", Resource: domain.ResourceRef{Kind: "Node", Name: "node-1"}, Severity: "critical"}
-	// Same cluster+namespace AND a real "owns" edge from the target: found
-	// by both signals, must appear exactly once with GraphRelated=true.
+	// Same namespace and an "owns" edge from the target: found by both
+	// signals, so it must appear once with GraphRelated=true.
 	both := domain.Incident{ID: "inc-both", Resource: domain.ResourceRef{Kind: "Deployment", Name: "dep-y"}, Severity: "critical"}
 	if err := s.Upsert(ctx, "c1", "alpha", []domain.Incident{target, temporalOnly}, t0, true, ""); err != nil {
 		t.Fatal(err)
@@ -204,8 +204,7 @@ func TestCorrelateIncidentsMergesTemporalAndGraphSignalsWithoutDuplicatingOverla
 	if err := s.Upsert(ctx, "c1", "alpha", []domain.Incident{both}, t0.Add(time.Second), true, ""); err != nil {
 		t.Fatal(err)
 	}
-	// Different namespace, found ONLY via the graph edge (ConcurrentIncidents
-	// would never see it).
+	// Different namespace: found only through the graph edge.
 	graphOnly := domain.Incident{ID: "inc-graph", Resource: domain.ResourceRef{Kind: "Pod", Name: "pod-x"}, Severity: "critical"}
 	if err := s.Upsert(ctx, "c1", "beta", []domain.Incident{graphOnly}, t0.Add(2*time.Second), true, ""); err != nil {
 		t.Fatal(err)

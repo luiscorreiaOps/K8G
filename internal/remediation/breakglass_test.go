@@ -7,8 +7,8 @@ import (
 	"time"
 )
 
-// breakGlassAuthority mirrors authority() but with break-glass enabled,
-// returning the normal approver key AND the separate break-glass key.
+// breakGlassAuthority mirrors authority() with break-glass enabled,
+// returning the approver key and the break-glass key.
 func breakGlassAuthority(t *testing.T) (Policy, SigningKey, SigningKey) {
 	t.Helper()
 	directory := filepath.Join(t.TempDir(), "authority")
@@ -53,11 +53,9 @@ func TestBreakGlassSignRejectsShortReason(t *testing.T) {
 }
 
 func TestBreakGlassSignRejectsWhenPolicyHasNoBreakGlassKey(t *testing.T) {
-	p, _, _ := authority(t) // break-glass NOT enabled for this authority
+	p, _, _ := authority(t) // break-glass not enabled
 	plan := draft(t, p)
-	// No break-glass key was ever generated for this policy -- construct
-	// an arbitrary signing key and confirm it is never trusted, since
-	// policy.BreakGlassPublicKey is empty.
+	// policy.BreakGlassPublicKey is empty, so no key may be trusted.
 	_, _, bgKey := breakGlassAuthority(t)
 	if _, err := BreakGlassSign(plan, p, bgKey, plan.ID, "a perfectly good, long-enough reason", time.Now().UTC()); err == nil {
 		t.Fatal("expected break-glass to be rejected when the policy has no BreakGlassPublicKey at all")
@@ -67,9 +65,7 @@ func TestBreakGlassSignRejectsWhenPolicyHasNoBreakGlassKey(t *testing.T) {
 func TestBreakGlassSignRejectsTheNormalApproverKey(t *testing.T) {
 	p, key, _ := breakGlassAuthority(t)
 	plan := draftRestart(t, p)
-	// The ordinary approver key must never be accepted for a break-glass
-	// approval, even on a policy that does have break-glass enabled --
-	// the two credentials are deliberately independent.
+	// The approver key must not be accepted for break-glass.
 	if _, err := BreakGlassSign(plan, p, key, plan.ID, "a perfectly good, long-enough reason", time.Now().UTC()); err == nil {
 		t.Fatal("expected the normal approver key to be rejected for a break-glass approval")
 	}
@@ -83,9 +79,8 @@ func TestVerifyApprovalRejectsAnOrdinaryApprovalCarryingAReason(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Tamper: attach a reason to an otherwise-ordinary approval without
-	// setting BreakGlass -- VerifyApproval must still reject it rather
-	// than silently accepting an ambiguous mixed state.
+	// A Reason without BreakGlass is an inconsistent state and must be
+	// rejected.
 	a.Reason = "trying to sneak a reason into an ordinary approval"
 	if VerifyApproval(plan, p, a, now) == nil {
 		t.Fatal("expected an ordinary approval carrying a reason to be rejected")
@@ -100,11 +95,8 @@ func TestVerifyApprovalRejectsBreakGlassFlagOnAnOrdinarySignature(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Tamper: flip BreakGlass true and forge a reason on an approval
-	// actually signed by the NORMAL approver key -- VerifyApproval must
-	// check the signature against BreakGlassPublicKey once BreakGlass is
-	// set, so this forged combination fails signature verification
-	// rather than being accepted as a legitimate emergency approval.
+	// With BreakGlass set, the signature is checked against
+	// BreakGlassPublicKey, so a normally signed approval must fail.
 	a.BreakGlass = true
 	a.Reason = "forged break-glass flag on a normal signature"
 	if VerifyApproval(plan, p, a, now) == nil {

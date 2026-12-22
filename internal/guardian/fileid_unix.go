@@ -7,15 +7,9 @@ import (
 	"syscall"
 )
 
-// fileIdentity extracts the (device, inode) pair identifying the actual
-// underlying file info refers to -- stable across renames of the path
-// that points at it, and guaranteed different for any two files that are
-// not the exact same inode (the kernel never reuses an inode on a given
-// device while it is still referenced, which is all this needs). ok is
-// false only if the platform's os.FileInfo.Sys() does not carry a
-// syscall.Stat_t (never the case on the unix build-tag targets this
-// covers, but Tick falls back to its size-only heuristic rather than
-// assuming so).
+// fileIdentity returns the (device, inode) of info, which survives renames
+// and differs between files that are both in use. ok is false if Sys() is
+// not a *syscall.Stat_t.
 func fileIdentity(info fs.FileInfo) (dev, ino uint64, ok bool) {
 	st, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {

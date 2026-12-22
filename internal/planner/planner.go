@@ -17,17 +17,15 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
+// Advisor optionally picks one of the labeled candidate steps, or ABSTAIN.
 type Advisor interface {
 	Choose(context.Context, string, []string) (string, error)
 }
 type Step = domain.InvestigationStep
 type Result = domain.Investigation
 
-// attachGraphAndBlastRadius derives HypothesisEdges from result.Hypotheses
-// (evaluator.BuildGraph) and BlastRadius for the investigation's own
-// target (r.Findings[0], the same resource the runbook/advisor prompt
-// already single out) -- called only from RunAdaptive's two return paths,
-// never by RunBounded/Run.
+// attachGraphAndBlastRadius adds hypothesis edges and the blast radius of
+// the primary target (r.Findings[0]). Used only by the adaptive mode.
 func attachGraphAndBlastRadius(result Result, b domain.Bundle, r domain.Report) Result {
 	result.HypothesisEdges = evaluator.BuildGraph(result.Hypotheses)
 	g := graph.Build(b)
@@ -36,15 +34,10 @@ func attachGraphAndBlastRadius(result Result, b domain.Bundle, r domain.Report) 
 	return result
 }
 
-// informationGain estimates how much evidence probeID would actually
-// surface, without running it -- a cheap local count over already-
-// collected evidence, used only by RunAdaptive to select and order its
-// candidate probes: Events counts evidence REGARDING one of targets;
-// Topology counts non-Event evidence about one of neighbors (resources
-// topologically adjacent to the investigation's own target -- see
-// internal/graph.Neighbors -- deliberately a DIFFERENT set from targets,
-// so Topology never just re-counts what Status already would); every
-// other probe (Status) counts non-Event evidence about one of targets.
+// informationGain counts the collected evidence probeID would match,
+// without running it. Events counts evidence regarding targets; Topology
+// counts non-Event evidence about neighbors (a set disjoint from what
+// Status counts); Status counts non-Event evidence about targets.
 func informationGain(b domain.Bundle, targets, neighbors map[string]bool, probeID string) int {
 	count := 0
 	for _, e := range b.Evidence {
@@ -67,10 +60,8 @@ func informationGain(b domain.Bundle, targets, neighbors map[string]bool, probeI
 	return count
 }
 
-// hasRelatedEvents reports whether b already has at least one Event
-// observation regarding target -- the one fact
-// runbook.PreconditionNoRelatedEvents checks, computed from evidence
-// already collected, never a new query.
+// hasRelatedEvents reports whether any collected observation regards
+// target, the fact runbook.PreconditionNoRelatedEvents checks.
 func hasRelatedEvents(b domain.Bundle, target string) bool {
 	for _, e := range b.Evidence {
 		if e.Observation.Regarding != nil && e.Observation.Regarding.Key() == target {
@@ -80,26 +71,16 @@ func hasRelatedEvents(b domain.Bundle, target string) bool {
 	return false
 }
 
+// Run executes one compiled snapshot query without runbook matching.
 func Run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor) Result {
 	return run(ctx, b, r, advisor, 1, false, false)
 }
 
-// maxBoundedSteps is the number of compiled candidate probes RunBounded's
-// (non-adaptive) candidate list ever holds -- exactly the two steps any
-// runbook.Procedure declares, any two of the three compiled Events/
-// Status/Topology probes (see runbook package) -- so this is already the
-// real, full budget for that mode, not an arbitrary round number.
+// maxBoundedSteps is the two steps a runbook.Procedure declares.
 const maxBoundedSteps = 2
 
-// maxAdaptiveSteps is maxBoundedSteps plus the one additional compiled
-// probe the adaptive family alone explores on top of the matched
-// Procedure's own two -- whichever of Events/Status/Topology that
-// Procedure did NOT declare (Topology, for every Procedure that sticks
-// to the Events/Status default) -- see run's own "adaptive" branch
-// below. Raising either bound further requires adding another compiled
-// candidate probe, not just changing a number: a genuinely open-ended,
-// dynamically-selected probe budget is separate, larger work (see
-// internal/planner's own doc comment on adaptiveConfidenceStopThreshold).
+// maxAdaptiveSteps adds the compiled probe the matched Procedure did not
+// declare. Raising either bound requires another compiled probe.
 const maxAdaptiveSteps = maxBoundedSteps + 1
 
 // RunBounded executes at most maxBoundedSteps compiled snapshot queries
@@ -111,96 +92,51 @@ func RunBounded(ctx context.Context, b domain.Bundle, r domain.Report, advisor A
 	return run(ctx, b, r, advisor, maxSteps, true, false), nil
 }
 
-// adaptiveConfidenceStopThreshold is the one new decision RunAdaptive adds
-// on top of RunBounded: after EACH step (not just once at the end), it
-// re-evaluates and ranks hypotheses from the evidence gathered so far, and
-// stops without spending the remaining step budget once the single
-// leading hypothesis is this confident (see evaluator.confidence) -- a
-// real, if modest, "replan on new evidence" loop, scoped to this
-// package's compiled candidate probes (Events/Status, plus Topology --
-// see runbook.Topology) rather than an open-ended probe search.
-// Deliberately the exact same bar evaluator.Rank itself
-// uses to classify a Hypothesis as RoleProbableCause, so this package
-// never stops early on a hypothesis Rank would not also call probable.
+// adaptiveConfidenceStopThreshold stops the adaptive loop early once the
+// leading hypothesis reaches it. It equals the bar evaluator.Rank uses for
+// RoleProbableCause, so the planner never stops on a hypothesis Rank would
+// not call probable.
 const adaptiveConfidenceStopThreshold = evaluator.ProbableCauseThreshold
 
-// RunAdaptive is RunBounded plus one additional behavior: it re-evaluates
-// and ranks hypotheses after every step instead of only once at the end,
-// and stops early (before spending its full maxSteps budget) once the
-// leading hypothesis is confident enough that another compiled snapshot
-// query is unlikely to change the ranking. RunBounded's own behavior and
-// every existing caller of it are completely unaffected -- this is a new,
-// separate entry point, not a change to RunBounded's semantics.
+// RunAdaptive is RunBounded with a third candidate probe, re-ranking of
+// hypotheses after every step, and an early stop once the leading
+// hypothesis is confident (see adaptiveConfidenceStopThreshold).
 func RunAdaptive(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor, maxSteps int) (Result, error) {
 	return RunAdaptiveWithProbes(ctx, b, r, advisor, maxSteps, nil, nil)
 }
 
-// ExternalProbe is a REAL, network-backed probe RunAdaptiveWithProbes can
-// run as a genuine concurrent worker alongside its existing sequential,
-// purely-local snapshot-probe loop -- e.g. internal/observability/loki,
-// prometheus or tempo clients, each wrapped by its own caller (this
-// package has no dependency on any specific observability backend or its
-// query language). query is already a complete, ready-to-run query
-// string; building one from a target Resource is this package's
-// caller's job, not this package's.
+// ExternalProbe is a network-backed query (for example a Loki, Prometheus
+// or Tempo client wrapped by the caller). The caller builds the complete
+// query string; this package has no backend-specific knowledge.
 type ExternalProbe interface {
 	Query(ctx context.Context, query string, limit int) ([]string, error)
 }
 
-// NamedProbe pairs one ExternalProbe with the name it will be reported
-// under (domain.ExternalProbeResult.Probe, e.g. "logs", "metrics",
-// "traces") and the ready-to-run query/limit to run it with.
+// NamedProbe pairs an ExternalProbe with its reported name (e.g. "logs",
+// "metrics", "traces") and the query and limit to run.
 type NamedProbe struct {
 	Name  string
 	Probe ExternalProbe
 	Query string
 	Limit int
-	// Timeout, when non-zero, bounds THIS probe's own Query call with its
-	// own context.WithTimeout derived from RunAdaptiveWithProbes's ctx --
-	// a genuine per-probe budget, distinct from (and never longer than)
-	// the shared ctx deadline every probe already honors. Zero means this
-	// probe is bounded only by the shared ctx, exactly as before this
-	// field existed. There is deliberately no cost/risk score here: every
-	// candidate probe's own backend call is opaque to this package (a
-	// Loki range query and a Prometheus instant query have no common,
-	// non-invented cost unit), so Timeout -- an explicit budget the
-	// CALLER actually knows, e.g. "this log backend is flaky, cut it off
-	// at 3s" -- is the one real, non-guessed differentiator available
-	// today; the local snapshot probes have no such field because their
-	// cost is genuinely identical and fixed (see informationGain).
+	// Timeout, when non-zero, bounds this probe's Query in addition to the
+	// shared ctx deadline. There is no cost score: backend costs have no
+	// common unit, so the caller-known timeout is the only budget.
 	Timeout time.Duration
 }
 
-// RunAdaptiveWithProbes is RunAdaptive plus any number of real concurrent
-// workers: every entry of probes with a non-nil Probe and non-empty Query
-// is started in its OWN goroutine IMMEDIATELY, all sharing this call's own
-// ctx deadline as their budget too ("orçamento compartilhado"), further
-// bounded by that probe's own Timeout when it sets one -- they run
-// alongside, never blocking, the existing sequential snapshot-probe
-// replanning loop (which stays completely synchronous and local, exactly
-// as before), and their results (whichever goroutines finished before ctx
-// expires) are folded in as ExternalProbes only at the very end, never in
-// the middle of the already-tested early-stop decision. A backend that is
-// down, unreachable, too slow (ctx expires first) or over its own Timeout
-// never fails the investigation itself -- its probe is simply absent from
-// ExternalProbes (or present with Err set, if the goroutine did finish,
-// just with an error) and every other result field, including every
-// OTHER probe's own outcome, is completely unaffected.
+// RunAdaptiveWithProbes is RunAdaptive plus external probes. Each probe
+// with a non-nil Probe and non-empty Query runs in its own goroutine,
+// bounded by ctx and its Timeout, concurrently with the synchronous local
+// loop. Results that arrive before ctx expires are added to
+// ExternalProbes at the end, after the early-stop decision. A failed or
+// slow backend never fails the investigation: its result carries Err or
+// is absent.
 //
-// progress, when non-nil, receives each ExternalProbeResult the instant
-// that probe's own goroutine finishes -- a real "evento de progresso" a
-// caller can observe before the whole investigation returns, rather than
-// only ever seeing the final folded-in Result. The send is always
-// non-blocking (select/default): exactly like the internal completion
-// channel this function already used before progress existed, a slow or
-// absent reader can never stall a probe's own goroutine or this
-// function's return. A caller that wants every event delivered should
-// buffer progress to at least len(probes); this function never closes
-// progress (the caller provided it, so the caller decides whether/when to
-// close it) and a probe goroutine still running past this function's own
-// return (see the ctx-expires-first path below) may still send to it
-// afterwards, same as it may still send to the internal channel -- never
-// a panic, since neither channel is ever closed from here.
+// progress, when non-nil, receives each result as its probe finishes. Sends
+// are non-blocking, so buffer it to len(probes) to receive every event.
+// progress is never closed here, and a probe still running after return
+// may send to it later.
 func RunAdaptiveWithProbes(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor, maxSteps int, probes []NamedProbe, progress chan<- domain.ExternalProbeResult) (Result, error) {
 	if maxSteps < 1 || maxSteps > maxAdaptiveSteps {
 		return Result{}, fmt.Errorf("max-steps must be between 1 and %d in adaptive mode", maxAdaptiveSteps)
@@ -235,12 +171,8 @@ func RunAdaptiveWithProbes(ctx context.Context, b domain.Bundle, r domain.Report
 				if err != nil {
 					res.Err = err.Error()
 				} else {
-					// External probe lines are untrusted free text from
-					// whatever backend answered (an application's own log
-					// lines, say) -- never collected/allowlisted the way
-					// every other evidence field is, so a real secret/PII
-					// redaction pass runs here before they ever leave this
-					// package.
+					// Backend lines are untrusted free text that bypassed
+					// the collector allowlist, so redact secrets and PII.
 					res.Lines = evidence.RedactLines(lines)
 				}
 				if progress != nil {
@@ -262,13 +194,8 @@ func RunAdaptiveWithProbes(ctx context.Context, b domain.Bundle, r domain.Report
 			case out := <-ch:
 				collected[out.index] = out.probe
 			case <-ctx.Done():
-				// Any still-running probes simply didn't finish in time
-				// (or ctx was cancelled); the investigation itself is
-				// already complete via the fully synchronous path above,
-				// which was never blocked waiting on these goroutines.
-				// They will still finish and send on ch (buffered to
-				// `active`) -- nothing leaks, the remaining values are
-				// just never read.
+				// Unfinished probes are dropped. ch is buffered to
+				// active, so their goroutines can still send and exit.
 				break collectLoop
 			}
 		}
@@ -277,26 +204,13 @@ func RunAdaptiveWithProbes(ctx context.Context, b domain.Bundle, r domain.Report
 				result.ExternalProbes = append(result.ExternalProbes, res)
 			}
 		}
-		// Incorporates whatever probes actually finished into the
-		// evaluator's own Hypotheses (see evaluator.AttachExternalProbes)
-		// instead of leaving ExternalProbes a dead end only the Report
-		// ever sees -- still never blocks: this only runs over probes
-		// already collected above, never waits on anything new.
 		if len(result.ExternalProbes) > 0 {
 			result.Hypotheses = evaluator.AttachExternalProbes(result.Hypotheses, result.ExternalProbes)
-			// CorrelateByTraceID's signal is strong enough to actually move
-			// Confidence (unlike AttachExternalProbes's plain disclosure
-			// above), so re-rank afterwards -- run() already ranked once
-			// before any external probe had a chance to finish; this is the
-			// one and only re-rank, over the final Hypotheses this Result
-			// will ever report.
+			// Trace correlation can change Confidence, so re-rank.
 			result.Hypotheses = evaluator.CorrelateByTraceID(result.Hypotheses, result.ExternalProbes)
 			result.Hypotheses = evaluator.Rank(result.Hypotheses)
-			// A --probe-connectivity-path run's hops are a disjoint
-			// concern from Hypotheses entirely (an end-to-end path
-			// diagnosis, not a per-resource correlation), so this never
-			// touches Hypotheses/Confidence/Role above -- nil when no
-			// hop was actually configured.
+			// Connectivity-path hops are diagnosed separately from
+			// Hypotheses; nil when no hop was configured.
 			result.ConnectivityPathDiagnosis = evaluator.CorrelateConnectivityPath(result.ExternalProbes)
 		}
 	}
@@ -308,20 +222,12 @@ func run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor,
 	a := Step{ID: "inspect-related-events", ReadOnly: true, Question: "Inspect observed events related to affected resource UIDs.", EvidenceRefs: []string{}, Status: "no-matching-evidence"}
 	c := Step{ID: "inspect-workload-status", ReadOnly: true, Question: "Inspect current workload and container states.", EvidenceRefs: []string{}, Status: "no-matching-evidence"}
 	t := Step{ID: runbook.Topology, ReadOnly: true, Question: "Inspect topologically related resources (owning controller, scheduling node, selecting services).", EvidenceRefs: []string{}, Status: "no-matching-evidence"}
-	// stepByID/opLabel let a matched Procedure name ANY two of these
-	// three compiled ops as its own Steps (see runbook.Topology's own doc
-	// comment) while keeping each op's reported label fixed to its
-	// identity -- Events is always "A", Status always "B", Topology
-	// always "C" -- regardless of the order a Procedure declares them in.
-	// Every existing caller/test asserting a specific Selection letter for
-	// the Events/Status-only Procedures every builtin used before this
-	// stays completely unaffected.
+	// A Procedure may name any two of the three ops, but each op's label is
+	// fixed (Events "A", Status "B", Topology "C") regardless of order.
 	stepByID := map[string]Step{runbook.Events: a, runbook.Status: c, runbook.Topology: t}
 	opLabel := map[string]string{runbook.Events: "A", runbook.Status: "B", runbook.Topology: "C"}
-	// pairOps/thirdOp default to the pre-existing, fixed Events/Status
-	// pair (with Topology as the adaptive-only extra) for every case that
-	// never consults a Procedure at all: Run's untyped mode, and typed
-	// mode with no matching runbook.
+	// Default when no Procedure applies: Events/Status, with Topology as
+	// the adaptive-only third candidate.
 	pairOps := [2]string{runbook.Events, runbook.Status}
 	thirdOp := runbook.Topology
 	if len(r.Findings) == 0 {
@@ -336,11 +242,8 @@ func run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor,
 		facts := runbook.Facts{HasRelatedEvents: hasRelatedEvents(b, r.Findings[0].Resource.Key())}
 		procedure, variant, ok := runbook.SelectVariant(r.Findings[0].Analyzer, facts)
 		if !ok && adaptive {
-			// Local, real "RAG local com busca textual" fallback (see
-			// runbook.LookupSimilar's own doc comment): only in adaptive
-			// mode, and only ever disclosed, never silent -- a caller can
-			// always tell an approximate match from an exact one via
-			// RunbookMatchScore/RunbookMatchTrigger.
+			// Approximate textual match, adaptive mode only. Disclosed via
+			// RunbookMatchScore and RunbookMatchTrigger.
 			if approx, trigger, score, found := runbook.LookupSimilar(r.Findings[0].Analyzer); found {
 				procedure, variant, ok = approx, "", true
 				result.RunbookMatchScore = score
@@ -353,16 +256,9 @@ func run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor,
 				result.StopReason = "no-matching-runbook"
 				return result
 			}
-			// Adaptive mode never depends on a matching trigger at all,
-			// exact or approximate: Events/Status/Topology are universal,
-			// runbook-independent reads, always safe to run regardless of
-			// which failure mode this is. Fall through to them with no
-			// runbook identity at all (RunbookID/Version/Variant stay
-			// empty, same disclosed "no runbook governed this" already
-			// meaningful via their own omitempty) rather than stopping
-			// with zero evidence collected just because this analyzer rule
-			// is genuinely novel. Disclosed, never silent, via
-			// RunbookGenericFallback.
+			// Events/Status/Topology are safe for any failure mode, so
+			// adaptive mode runs them without a runbook instead of stopping
+			// on a novel analyzer rule. Disclosed via RunbookGenericFallback.
 			result.RunbookGenericFallback = true
 		} else {
 			result.RunbookID = procedure.ID
@@ -377,13 +273,8 @@ func run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor,
 			}
 		}
 	}
-	// pairSteps/pairLabels present the matched Procedure's own two
-	// candidates (or the Events/Status default when none matched) in a
-	// fixed canonical order (Events, Status, Topology) regardless of how
-	// the Procedure itself declared them -- result.Selection (set above)
-	// is what actually prefers one over the other; this reproduces
-	// exactly the "A: events, B: status" presentation this package always
-	// used, for whichever two ops are actually in play.
+	// Present the pair in canonical order (Events, Status, Topology);
+	// result.Selection carries the preference.
 	var pairSteps []Step
 	var pairLabels []string
 	for _, id := range []string{runbook.Events, runbook.Status, runbook.Topology} {
@@ -392,12 +283,7 @@ func run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor,
 			pairLabels = append(pairLabels, opLabel[id])
 		}
 	}
-	// labels/prompt grow from a plain two-way decision to a three-way one
-	// the moment a genuine third candidate (whichever compiled op the
-	// matched Procedure did NOT declare, adaptive-only -- see below)
-	// exists to ask about at all: Choose never hardcodes "two", so this
-	// is the one place that decides how many real candidates there are
-	// to put in front of the model.
+	// Adaptive mode adds the third op, making it a three-way choice.
 	labels := append([]string{}, pairLabels...)
 	prompt := "Observed symptom class: " + r.Findings[0].Analyzer
 	for i, s := range pairSteps {
@@ -436,12 +322,8 @@ func run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor,
 			result.Selection = choice
 			result.DecisionSource = "local-model-advisory"
 		} else if choice == "ABSTAIN" {
-			// A real, honestly-disclosed third outcome, distinct from both
-			// "unavailable" (a network/transport failure) and "invalid"
-			// (a response this package could not even parse) -- the model
-			// was reachable and understood the question, and chose not to
-			// guess. The deterministic default Selection computed above is
-			// used unchanged, same as every other fallback path.
+			// Distinct from unavailable or invalid output: the model
+			// declined to guess. The deterministic Selection is kept.
 			result.FallbackReason = "model-abstained"
 		} else {
 			result.FallbackReason = "invalid-choice"
@@ -470,10 +352,8 @@ func run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor,
 			targets[ref.Key()] = true
 		}
 	}
-	// prioritize rotates the model/runbook-chosen label to the front,
-	// keeping the rest in their original relative order -- the same
-	// "swap A and B" this package always did, generalized to however
-	// many labels/candidates are actually in play.
+	// prioritize moves the selected label's step to the front, keeping the
+	// rest in order.
 	prioritize := func(steps []Step, labels []string, selection string) []Step {
 		idx := -1
 		for i, l := range labels {
@@ -495,37 +375,20 @@ func run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor,
 		return ordered
 	}
 	candidates := prioritize(pairSteps, pairLabels, result.Selection)
-	// neighbors is computed whenever Topology is actually in play: always
-	// in adaptive mode (it always explores whichever op the Procedure did
-	// not declare, Topology by default), and also in typed/non-adaptive
-	// mode whenever the matched Procedure declared Topology as one of its
-	// own two Steps -- without this, a Procedure's own Topology step
-	// would silently find zero evidence under RunBounded (nil map reads
-	// as empty), even though the exact same step works under RunAdaptive.
+	// neighbors is needed whenever Topology can run: always in adaptive
+	// mode, and in bounded mode when the Procedure declares it. Otherwise
+	// the nil map would make the Topology step find nothing.
 	var neighbors map[string]bool
 	if adaptive || pairOps[0] == runbook.Topology || pairOps[1] == runbook.Topology {
 		neighbors = graph.Neighbors(r.Topology, r.Findings[0].Resource.Key())
 	}
 	if adaptive {
-		// A genuine extra candidate beyond the matched Procedure's own two
-		// (see runbook.Topology's own doc comment) -- RunAdaptive alone
-		// explores it, so RunBounded/Run's existing, fixed two-candidate
-		// behavior is completely unaffected. Now that the model/runbook
-		// decision itself is already aware of this third label (see
-		// labels above), it is prioritized alongside the Procedure's own
-		// pair rather than only ever being appended after a fixed order.
+		// Add the third op and prioritize all three by Selection.
 		candidates = prioritize(append(append([]Step{}, pairSteps...), stepByID[thirdOp]), append(append([]string{}, pairLabels...), opLabel[thirdOp]), result.Selection)
-		// Probe selection by (estimated) information gain: reorder the
-		// runbook/model-chosen candidates by how much NEW evidence each
-		// probe would actually surface, computed from the evidence
-		// already collected (no extra cluster calls). Cost and risk are
-		// identical for all of this package's candidate probes (all a
-		// fixed-cost, read-only local scan), so information gain is the
-		// only real differentiator available today; novelty/relevance are
-		// implicit in the count itself (a probe that would surface
-		// nothing new sorts last). Ties keep the runbook/model's own
-		// order (sort.SliceStable), so a genuine tie never overrides that
-		// otherwise-meaningful signal for no reason.
+		// Reorder by estimated information gain over collected evidence.
+		// All local probes have the same cost and risk, so gain is the only
+		// differentiator; the stable sort keeps the runbook/model order on
+		// ties.
 		type scoredStep struct {
 			step Step
 			gain int
@@ -585,12 +448,8 @@ func run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor,
 			}
 		}
 	}
-	// "runbook-complete" means every compiled candidate this mode offers
-	// was run without an early stop -- maxSteps==2 for RunBounded (its
-	// candidates list only ever holds 2) or maxSteps==3 for the adaptive
-	// family (3, once Topology is appended above), never a literal "2"
-	// that would silently stay true even once adaptive mode's budget was
-	// raised to include its third compiled candidate.
+	// "runbook-complete" means every candidate of this mode ran without an
+	// early stop.
 	if len(activeCandidates) == len(candidates) {
 		result.StopReason = "runbook-complete"
 	}

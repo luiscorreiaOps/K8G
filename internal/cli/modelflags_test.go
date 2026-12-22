@@ -110,13 +110,9 @@ func TestModelFlagsBuildReturnsAPlainGuardedForExactlyOneProfile(t *testing.T) {
 	}
 }
 
-// TestModelFlagsBuildRoutesALoneRateLimitedProfileThroughTheRouter
-// reproduces a real gap this closes: Router is the only place RateLimit/
-// TokenLimit are ever enforced (see router.go's eligible), so a lone
-// --model-endpoint/--model configured alongside --model-rate-limit with
-// no --model-profile at all used to return the bare *local.Guarded
-// Chooser, silently making --model-rate-limit (and the newer
-// --model-token-limit) do nothing.
+// TestModelFlagsBuildRoutesALoneRateLimitedProfileThroughTheRouter: the
+// Router is the only place budgets are enforced, so a lone primary profile
+// with --model-rate-limit must still be routed.
 func TestModelFlagsBuildRoutesALoneRateLimitedProfileThroughTheRouter(t *testing.T) {
 	m := &modelFlags{endpoint: "http://127.0.0.1:9", model: "m", rateLimit: 1, rateWindow: time.Minute}
 	adv, err := m.build()
@@ -132,8 +128,8 @@ func TestModelFlagsBuildRoutesALoneRateLimitedProfileThroughTheRouter(t *testing
 	}
 }
 
-// TestModelFlagsBuildRoutesALoneTokenLimitedProfileThroughTheRouter is
-// the same fix, for --model-token-limit instead of --model-rate-limit.
+// TestModelFlagsBuildRoutesALoneTokenLimitedProfileThroughTheRouter is the
+// --model-token-limit variant.
 func TestModelFlagsBuildRoutesALoneTokenLimitedProfileThroughTheRouter(t *testing.T) {
 	m := &modelFlags{endpoint: "http://127.0.0.1:9", model: "m", tokenLimit: 100, tokenWindow: time.Minute}
 	adv, err := m.build()
@@ -150,8 +146,7 @@ func TestModelFlagsBuildRoutesALoneTokenLimitedProfileThroughTheRouter(t *testin
 }
 
 // TestModelFlagsBuildRoutesALoneTimeLimitedProfileThroughTheRouter is the
-// same fix, for --model-time-limit instead of --model-rate-limit/
-// --model-token-limit.
+// --model-time-limit variant.
 func TestModelFlagsBuildRoutesALoneTimeLimitedProfileThroughTheRouter(t *testing.T) {
 	m := &modelFlags{endpoint: "http://127.0.0.1:9", model: "m", timeLimit: 5 * time.Minute, timeWindow: time.Hour}
 	adv, err := m.build()
@@ -232,13 +227,10 @@ func TestModelFlagsBuildReturnsARouterForTwoOrMoreProfiles(t *testing.T) {
 	}
 }
 
-// TestInvestigateRoutesBetweenTwoRealModelProfiles proves the Router is
-// genuinely reachable end-to-end through the CLI, not only through
-// direct package-level construction: the small profile only ever
-// answers "A" (satisfies a plain A/B choice), the big one only ever
-// answers "C" -- offline replay data forces a non-adaptive, A/B-only
-// decision here, so this mainly proves --model-profile/--model-escalate
-// parse and wire correctly into a live two-profile Router.
+// TestInvestigateRoutesBetweenTwoRealModelProfiles checks that
+// --model-profile and --model-escalate wire into a two-profile Router
+// through the CLI. The small profile answers "A" and the big one "C"; the
+// replay data forces a plain A/B decision.
 func TestInvestigateRoutesBetweenTwoRealModelProfiles(t *testing.T) {
 	small := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []map[string]any{{"message": map[string]string{"content": "A"}}}})

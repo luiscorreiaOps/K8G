@@ -1,16 +1,8 @@
 // Package tracegraph derives directed caller->callee edges between
-// already-known Kubernetes resources from a distributed trace's own
-// parent/child span structure (C5). Correlate/ExtractTraceIDs are pure and
-// backend-agnostic (no network, no observability-client dependency,
-// trivially unit-testable); FetchAndCorrelate is the thin orchestration
-// layer on top that the three real call sites (CLI/MCP/local API) each run
-// identically immediately after planner.RunAdaptiveWithProbes has already
-// returned -- kept in this one shared place specifically because, unlike
-// the per-call-site NamedProbe construction in internal/cli/root.go/
-// internal/mcp/server.go/internal/localapi/server.go (which legitimately
-// differs by context: different flags, different Options structs), this
-// step's own logic is identical everywhere once it has a probe list and a
-// client.
+// already-known Kubernetes resources from distributed traces' parent/child
+// span structure. Correlate and ExtractTraceIDs are pure and
+// backend-agnostic; FetchAndCorrelate fetches traces and is shared by the
+// CLI, MCP server and local API after planner.RunAdaptiveWithProbes.
 package tracegraph
 
 import (
@@ -24,9 +16,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/observability/tempo"
 )
 
-// Span is one flattened span, reduced to exactly the fields Correlate
-// needs: which span it is, which span (if any) is its parent, and which
-// service reported it.
+// Span is a span reduced to the fields Correlate needs.
 type Span struct {
 	SpanID       string
 	ParentSpanID string
@@ -36,27 +26,19 @@ type Span struct {
 // Trace is one backend's flattened spans for a single trace ID.
 type Trace struct {
 	TraceID string
-	// Backend is the observability backend this trace was fetched from --
-	// "tempo" or "jaeger". Recorded on every edge Correlate derives from
-	// this Trace's own spans.
+	// Backend is "tempo" or "jaeger" and is recorded on derived edges.
 	Backend string
 	Spans   []Span
 }
 
-// traceIDPattern matches a plain hex trace ID: 32 hex characters (the W3C
-// Trace Context / OpenTelemetry / Tempo standard length) or 16 (Jaeger's
-// shorter legacy length), bounded by word boundaries -- the same pattern
-// internal/evaluator.CorrelateByTraceID already uses for its own, weaker
-// text-based trace-ID corroboration (kept as a separate copy here rather
-// than exported from there, since the two packages have no other reason to
-// depend on each other).
+// traceIDPattern matches a hex trace ID of 32 characters (W3C Trace
+// Context / OpenTelemetry) or 16 (Jaeger legacy). internal/evaluator keeps
+// its own copy to avoid coupling the packages.
 var traceIDPattern = regexp.MustCompile(`\b[0-9a-fA-F]{32}\b|\b[0-9a-fA-F]{16}\b`)
 
-// ExtractTraceIDs returns the deduplicated, lower-cased, order-preserved
-// set of hex trace IDs appearing anywhere in lines -- the candidate IDs
-// worth spending a real, bounded TraceByID call on. Callers are expected
-// to cap how many of the result they actually fetch (see
-// DefaultMaxTracesPerInvestigation).
+// ExtractTraceIDs returns the distinct hex trace IDs in lines, lower-cased,
+// in order of first appearance. Callers should cap how many they fetch
+// (see DefaultMaxTracesPerInvestigation).
 func ExtractTraceIDs(lines []string) []string {
 	seen := map[string]bool{}
 	var out []string
@@ -73,20 +55,14 @@ func ExtractTraceIDs(lines []string) []string {
 	return out
 }
 
-// DefaultMaxTracesPerInvestigation bounds how many full traces a caller
-// should fetch (one extra sequential TraceByID HTTP call each, outside the
-// existing probes' own shared deadline) after ExtractTraceIDs -- a
-// deliberately small default since this is additive network cost on top of
-// an investigation that has already completed.
+// DefaultMaxTracesPerInvestigation bounds how many full traces are fetched
+// after an investigation. Each is one sequential HTTP call added to an
+// investigation that has already completed, so the default is small.
 const DefaultMaxTracesPerInvestigation = 5
 
-// resourceMatch reports whether serviceName heuristically names ref -- the
-// same deliberately loose "service name ≈ resource name" heuristic already
-// acknowledged in internal/cli/root.go's own Tempo/Jaeger probe queries
-// (TraceQL's and Jaeger's search APIs both mandate a service name with no
-// free-text equivalent): an exact case-insensitive match, or either string
-// containing the other, so a Deployment/StatefulSet-generated Pod name
-// (e.g. "payments-7d9f8b-abcde") still resolves against a service name of
+// resourceMatch reports whether serviceName loosely names ref: a
+// case-insensitive match or either string containing the other, so a
+// generated Pod name like "payments-7d9f8b-abcde" matches service
 // "payments".
 func resourceMatch(serviceName string, ref domain.ResourceRef) bool {
 	if serviceName == "" || ref.Name == "" {
@@ -96,10 +72,8 @@ func resourceMatch(serviceName string, ref domain.ResourceRef) bool {
 	return s == n || strings.Contains(s, n) || strings.Contains(n, s)
 }
 
-// resolve returns the first of candidates that resourceMatch accepts for
-// serviceName, or the zero value and false if none does. Deliberately
-// never fabricates a ResourceRef for a service a trace mentions but this
-// project never itself collected evidence about.
+// resolve returns the first candidate resourceMatch accepts for
+// serviceName. It never invents a ResourceRef for an uncollected service.
 func resolve(serviceName string, candidates []domain.ResourceRef) (domain.ResourceRef, bool) {
 	for _, c := range candidates {
 		if resourceMatch(serviceName, c) {
@@ -109,19 +83,11 @@ func resolve(serviceName string, candidates []domain.ResourceRef) (domain.Resour
 	return domain.ResourceRef{}, false
 }
 
-// Correlate derives directed caller(parent span)->callee(child span) edges
-// from traces' own parent/child span structure. An edge is only ever
-// recorded when BOTH the parent's and the child's own service name
-// heuristically resolve (see resolve) to a ResourceRef already present in
-// candidates -- this project's own already-collected evidence set, never a
-// resource fabricated purely from a trace's service name. A parent/child
-// pair resolving to the SAME resource (e.g. two spans of the same Pod's own
-// internal work) is never recorded as an edge. Edges are aggregated across
-// every Trace passed in this one call (by From/To/FromService/ToService/
-// Backend); SampleCount counts at most once per Trace, never once per span
-// pair within it. Returns nil if no pair resolves. Deterministically
-// ordered so callers and tests never depend on Go's own map iteration
-// order.
+// Correlate derives caller (parent span) -> callee (child span) edges. An
+// edge is recorded only when both service names resolve to candidates and
+// to different resources. Edges are aggregated by From, To, services and
+// Backend; SampleCount counts each Trace at most once. It returns nil when
+// nothing resolves, and output order is deterministic.
 func Correlate(traces []Trace, candidates []domain.ResourceRef) []domain.TraceCorrelatedEdge {
 	type key struct{ from, to, fromSvc, toSvc, backend string }
 	counts := map[key]int{}
@@ -184,22 +150,13 @@ func Correlate(traces []Trace, candidates []domain.ResourceRef) []domain.TraceCo
 	return out
 }
 
-// FetchAndCorrelate is the shared orchestration step run identically by
-// every call site, immediately after planner.RunAdaptiveWithProbes has
-// already returned: it looks at probes named "traces" (Tempo) and
-// "traces-jaeger" (Jaeger) for candidate trace IDs (ExtractTraceIDs),
-// fetches at most maxTraces of them via TraceByID -- each one extra
-// sequential HTTP call, outside the probes' own shared deadline, which is
-// exactly why this only ever runs after RunAdaptiveWithProbes, never
-// inside it -- converts each into this package's own backend-agnostic
-// Trace shape, and calls Correlate against candidates. tempoClient/
-// jaegerClient may independently be nil (whichever backend's probe was
-// not configured at all); maxTraces <= 0 falls back to
-// DefaultMaxTracesPerInvestigation. A trace that fails to fetch is simply
-// skipped, never surfaced as an error -- the investigation itself already
-// completed successfully by the time this step runs. Returns nil if no
-// probe named "traces"/"traces-jaeger" is present, or none of their
-// trace IDs resolve to an edge.
+// FetchAndCorrelate extracts trace IDs from the "traces" (Tempo) and
+// "traces-jaeger" probe results, fetches at most maxTraces of them
+// sequentially (maxTraces <= 0 uses DefaultMaxTracesPerInvestigation) and
+// correlates them against candidates. Run it after
+// planner.RunAdaptiveWithProbes, since these calls are outside the probes'
+// shared deadline. Either client may be nil. Fetch failures are skipped,
+// since the investigation has already succeeded.
 func FetchAndCorrelate(ctx context.Context, probes []domain.ExternalProbeResult, tempoClient *tempo.Client, jaegerClient *jaeger.Client, candidates []domain.ResourceRef, maxTraces int) []domain.TraceCorrelatedEdge {
 	if maxTraces <= 0 {
 		maxTraces = DefaultMaxTracesPerInvestigation

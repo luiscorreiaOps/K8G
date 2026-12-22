@@ -281,14 +281,9 @@ func TestFiringAlertInOwnNamespaceTriggersPersistedIncident(t *testing.T) {
 	}
 }
 
-// TestResolvedAlertAlsoTriggersAFreshInvestigation reproduces a real
-// gap: a resolved-only batch used to be silently dropped before the
-// namespace check even ran (accepted stayed 0, Notify/investigate never
-// called at all) -- so a resolved alert could never promptly update the
-// persisted incidentstore; only some LATER, unrelated firing alert's own
-// re-scan would eventually catch up to reality. A resolved alert in this
-// server's own namespace must trigger the exact same fresh
-// collect-analyze-persist pass a firing one does.
+// TestResolvedAlertAlsoTriggersAFreshInvestigation checks that a
+// resolved-only batch triggers a re-scan, which is what lets the store
+// resolve the persisted incident promptly.
 func TestResolvedAlertAlsoTriggersAFreshInvestigation(t *testing.T) {
 	wait, notify := waitForNotify(t, 5*time.Second)
 	h, token, store := newTestHandler(t, notify)
@@ -325,9 +320,6 @@ func TestResolvedAlertAlsoTriggersAFreshInvestigation(t *testing.T) {
 	}
 }
 
-// TestAlertWithUnrecognizedStatusIsIgnored confirms status filtering
-// still exists for a value that is neither "firing" nor "resolved" --
-// the fix is "accept firing AND resolved," not "accept everything."
 func TestAlertWithUnrecognizedStatusIsIgnored(t *testing.T) {
 	wait, notify := waitForNotify(t, 500*time.Millisecond)
 	h, token, _ := newTestHandler(t, notify)
@@ -381,9 +373,8 @@ func TestAlertForAnotherNamespaceIsFilteredOut(t *testing.T) {
 	}
 }
 
-// countingNotify returns a Notify callback that records every call
-// (unlike waitForNotify, which assumes exactly one), plus a poll helper
-// that waits until at least n calls have landed or the timeout expires.
+// countingNotify returns a Notify callback that records every call, plus
+// a helper that waits until at least n calls have landed or timeout.
 func countingNotify() (notify func(int, error), count func() int, waitForAtLeast func(n int, timeout time.Duration) bool) {
 	var mu sync.Mutex
 	var calls []struct {
@@ -427,15 +418,9 @@ func postAlert(t *testing.T, srv *httptest.Server, token, body string) int {
 	return resp.StatusCode
 }
 
-// TestDuplicateFingerprintWithinWindowIsNotReinvestigated reproduces the
-// gap this project's own FALTA review found: Alertmanager routinely
-// re-POSTs the exact same still-firing alert (group_interval,
-// repeat_interval, or an unrelated alert in the same group changing)
-// without anything new to report, and each delivery used to kick off a
-// brand new full-cluster collection. An exact repeat of the same
-// (fingerprint, status) within dedupWindow must only trigger one
-// investigation, even though every delivery is still "accepted" in the
-// HTTP response.
+// TestDuplicateFingerprintWithinWindowIsNotReinvestigated checks that
+// Alertmanager re-deliveries of the same (fingerprint, status) within
+// dedupWindow trigger one investigation while each is still accepted.
 func TestDuplicateFingerprintWithinWindowIsNotReinvestigated(t *testing.T) {
 	notify, count, waitForAtLeast := countingNotify()
 	h, token, _ := newTestHandler(t, notify)
@@ -458,10 +443,6 @@ func TestDuplicateFingerprintWithinWindowIsNotReinvestigated(t *testing.T) {
 	}
 }
 
-// TestStatusTransitionAlwaysTriggersEvenForSameFingerprint confirms the
-// dedup key includes status: a real firing->resolved transition for the
-// exact same alert must never be swallowed by the duplicate-suppression
-// meant only for exact repeats.
 func TestStatusTransitionAlwaysTriggersEvenForSameFingerprint(t *testing.T) {
 	notify, _, waitForAtLeast := countingNotify()
 	h, token, _ := newTestHandler(t, notify)
@@ -484,12 +465,8 @@ func TestStatusTransitionAlwaysTriggersEvenForSameFingerprint(t *testing.T) {
 	}
 }
 
-// TestConcurrentInvestigationsAreCoalesced reproduces the other half of
-// the same gap: a burst of webhook deliveries arriving while a
-// collect-analyze-persist pass is still in flight used to spawn an
-// unbounded number of concurrent full-cluster collections. A second
-// delivery arriving mid-investigation must be coalesced (dropped, not
-// queued) rather than starting a second concurrent collection.
+// TestConcurrentInvestigationsAreCoalesced checks that a delivery arriving
+// mid-investigation is dropped, not queued, so no second collection runs.
 func TestConcurrentInvestigationsAreCoalesced(t *testing.T) {
 	var calls int32
 	release := make(chan struct{})
@@ -541,10 +518,8 @@ func TestConcurrentInvestigationsAreCoalesced(t *testing.T) {
 	}
 }
 
-// TestPendingInvestigationClearedAfterSuccess confirms the durable marker
-// set before an investigation starts is gone once it returns -- it must
-// not accumulate forever, or every restart would re-trigger a stale,
-// already-handled investigation.
+// TestPendingInvestigationClearedAfterSuccess: a marker left set would
+// re-trigger a stale investigation on every restart.
 func TestPendingInvestigationClearedAfterSuccess(t *testing.T) {
 	wait, notify := waitForNotify(t, 5*time.Second)
 	h, token, store := newTestHandler(t, notify)
@@ -568,22 +543,16 @@ func TestPendingInvestigationClearedAfterSuccess(t *testing.T) {
 	}
 }
 
-// TestResumeReinvestigatesAfterSimulatedRestart reproduces the gap this
-// feature closes: a process killed between accepting a webhook and its
-// spawned investigation returning used to lose that investigation forever
-// (the in-memory inFlight guard and lastSeen dedup map do not survive a
-// restart). Opening a fresh Store against the same on-disk file a second
-// Handler instance is built against simulates exactly that restart.
+// TestResumeReinvestigatesAfterSimulatedRestart simulates a restart by
+// opening a second Store and Handler on the same on-disk file.
 func TestResumeReinvestigatesAfterSimulatedRestart(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "incidents.db")
 	store1, err := incidentstore.Open(dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Simulates the process being killed after accepting a webhook (which
-	// durably marks an investigation owed) but before that investigation
-	// ever ran to completion -- store1 is closed with the marker still set,
-	// exactly as an unclean process exit would leave it.
+	// Close store1 with the pending marker still set, as an unclean exit
+	// would leave it.
 	if err := store1.SetPendingInvestigation(context.Background(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -625,9 +594,6 @@ func TestResumeReinvestigatesAfterSimulatedRestart(t *testing.T) {
 	}
 }
 
-// TestResumeIsNoopWhenNothingPending confirms the common case (a clean
-// shutdown, or a process that has never had a webhook delivered) never
-// spuriously re-triggers an investigation on startup.
 func TestResumeIsNoopWhenNothingPending(t *testing.T) {
 	notify, count, _ := countingNotify()
 	h, _, _ := newTestHandler(t, notify)

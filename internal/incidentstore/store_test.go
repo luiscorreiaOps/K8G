@@ -117,10 +117,8 @@ func TestUpsertSnapshotPathIsPreservedUnlessExplicitlyOverwritten(t *testing.T) 
 		t.Fatalf("expected snapshot path set on insert, got %q", got.SnapshotPath)
 	}
 
-	// A later re-observation with an empty path must preserve the previously
-	// recorded snapshot rather than clearing it -- most callers (webhooks,
-	// non-exporting CLI runs) never save a bundle at all, and an empty ""
-	// Upsert from one of those must not erase evidence another run recorded.
+	// An empty path must preserve the recorded snapshot: most callers
+	// (webhooks, non-exporting CLI runs) never save a bundle.
 	t1 := t0.Add(5 * time.Minute)
 	if err := s.Upsert(ctx, "c1", "demo", []domain.Incident{inc}, t1, true, ""); err != nil {
 		t.Fatal(err)
@@ -172,9 +170,8 @@ func TestUpsertPartialSnapshotDoesNotResolveMissingIncidents(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// A later run that only partially collected the cluster (missing
-	// permissions, a failed collector) must not resolve inc-b just
-	// because it could not see it this time.
+	// A partial collection (missing permissions, a failed collector) must
+	// not resolve inc-b just because it could not see it.
 	t1 := t0.Add(5 * time.Minute)
 	if err := s.Upsert(ctx, "c1", "demo", []domain.Incident{incA}, t1, false, ""); err != nil {
 		t.Fatal(err)
@@ -421,12 +418,12 @@ func TestIdentityNoProgressTrueOnlyWhileIncidentStaysOpenAndAttemptsMeetTheThres
 	if !noProgress {
 		t.Fatal("expected true once the attempt threshold is met while the incident stays open")
 	}
-	// A DIFFERENT identity's own attempts on the same incident must not count.
+	// Another identity's attempts on the same incident must not count.
 	if noProgress, err := s.IdentityNoProgress(ctx, "inc-loop", "agent-b", since, 3); err != nil || noProgress {
 		t.Fatalf("expected a different identity's own check to be unaffected, got %v %v", noProgress, err)
 	}
-	// Once the incident actually resolves (re-observed absent), no-progress
-	// must report false even though the SAME attempt history remains.
+	// Once the incident resolves, no-progress must report false even though
+	// the attempt history remains.
 	if err := s.Upsert(ctx, "c1", "demo", []domain.Incident{}, t0.Add(10*time.Minute), true, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -437,10 +434,9 @@ func TestIdentityNoProgressTrueOnlyWhileIncidentStaysOpenAndAttemptsMeetTheThres
 
 func TestMigratesIncrementallyFromPriorSchemaVersion(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "incidents.db")
-	// Simulate a database created by an earlier version of this package
-	// (schema version 1, no remediations table) by opening and manually
-	// rolling PRAGMA user_version back down, then confirm a fresh Open
-	// upgrades it in place rather than needing a new file.
+	// Simulate a schema version 1 database (no remediations table) by
+	// rolling back PRAGMA user_version, then check that Open upgrades it in
+	// place.
 	s, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -490,9 +486,8 @@ func TestMigration10AddsMissingKnowledgeNodeNamespaceColumn(t *testing.T) {
 
 func TestMigratesIncidentIDColumnIntoExistingRemediationsTable(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "incidents.db")
-	// Simulate a database created by schema version 3 (remediations table
-	// exists, with real rows, but no incident_id column yet) and confirm a
-	// fresh Open adds the column via ALTER TABLE without losing data.
+	// Simulate schema version 3 (remediations rows without incident_id) and
+	// check that Open adds the column without losing data.
 	s, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -580,16 +575,13 @@ func TestMigratesPendingInvestigationsTableIntoExistingDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Simulate a database created by schema version 4 (no
-	// pending_investigations table yet) and confirm a fresh Open creates it
-	// without disturbing any pre-existing data.
+	// Simulate schema version 4 (no pending_investigations table) and check
+	// that Open creates it without disturbing existing data.
 	if err := s.UpsertRemediation(context.Background(), RemediationRecord{PlanID: "pre-migration", Operation: "x", ResourceKind: "Pod", ResourceNamespace: "demo", ResourceName: "a", Status: "denied", Stage: "approval", StartedAt: time.Now().UTC(), Plan: []byte("{}"), Result: []byte("{}")}); err != nil {
 		t.Fatal(err)
 	}
-	// Also drop the identity column migration 6 adds -- Open already ran
-	// every migration once above, so without this the on-disk schema
-	// would physically have a column that user_version=4 claims does not
-	// exist yet, a state no real database could ever actually be in.
+	// Also drop the column migration 6 adds, so the schema matches
+	// user_version=4.
 	if _, err := s.db.Exec("DROP TABLE pending_investigations; DROP INDEX idx_remediations_identity; ALTER TABLE remediations DROP COLUMN identity; ALTER TABLE incidents DROP COLUMN snapshot_path; PRAGMA user_version = 4"); err != nil {
 		t.Fatal(err)
 	}
@@ -698,12 +690,12 @@ func TestConcurrentIncidentsFindsOverlappingWindowExcludesSelfAndOtherScopes(t *
 		t.Fatal(err)
 	}
 
-	// Different namespace: must never be returned regardless of window.
+	// Different namespace: never returned.
 	otherNamespace := domain.Incident{ID: "inc-other-ns", Resource: domain.ResourceRef{Kind: "Pod", Name: "x"}, Severity: "critical"}
 	if err := s.Upsert(ctx, "c1", "other-ns", []domain.Incident{otherNamespace}, t0, true, ""); err != nil {
 		t.Fatal(err)
 	}
-	// Different cluster: must never be returned regardless of window.
+	// Different cluster: never returned.
 	otherCluster := domain.Incident{ID: "inc-other-cluster", Resource: domain.ResourceRef{Kind: "Pod", Name: "y"}, Severity: "critical"}
 	if err := s.Upsert(ctx, "c2", "demo", []domain.Incident{otherCluster}, t0, true, ""); err != nil {
 		t.Fatal(err)

@@ -10,32 +10,19 @@ import (
 	"k8s.io/client-go/dynamic"
 )
 
-// WatchTrigger opens one Kubernetes Watch per entry in Resources (the exact
-// same bounded GVR list the ordinary List-based Collect already uses) and
-// sends (non-blocking, coalesced) on trigger whenever a real ADDED/MODIFIED/
-// DELETED event is observed -- so a caller like monitor.Run's periodic
-// sampling loop can react to genuine cluster activity sooner than its next
-// scheduled tick.
+// WatchTrigger opens one Watch per entry in Resources and sends a
+// non-blocking, coalesced signal on trigger for each event other than
+// Bookmark and Error, so a caller such as monitor.Run can sample before its
+// next tick.
 //
-// This is deliberately NOT an informer/cache: it never builds or maintains
-// its own view of cluster state from watch events, and the watch's own
-// resourceVersion continuity is never relied on for anything. It is purely
-// a low-latency "something changed" signal; the actual evidence for every
-// triggered sample still comes from the same bounded, paginated, already-
-// validated Collect used everywhere else in this project. This sidesteps
-// the hard correctness problems a real informer has to solve (relist on a
-// stale/expired resourceVersion, maintaining a consistent object cache)
-// because this code never needs any of their guarantees.
+// It is not an informer: no state is built from the events and
+// resourceVersion continuity is not relied on. Evidence still comes from
+// Collect, so relisting and cache consistency are not concerns here.
 //
-// Bounded and best-effort: each of the (at most 9) resource watches
-// reconnects on its own with capped exponential backoff on any error,
-// including a 403 from a ServiceAccount that was never granted the `watch`
-// verb (this project's default RBAC only grants get/list -- `watch` is an
-// explicit, additional opt-in for whoever enables this feature). A watch
-// failure here is never fatal and never surfaces to the caller: at worst,
-// sampling simply falls back to the exact pure-interval-based behavior that
-// existed before this feature, which is what happens if trigger is never
-// signaled at all.
+// Each watch reconnects with capped exponential backoff on any error,
+// including 403 when the ServiceAccount lacks the watch verb (not granted
+// by default). Failures never reach the caller; without signals, sampling
+// stays interval-based.
 func WatchTrigger(ctx context.Context, client dynamic.Interface, namespace string, allNamespaces bool, trigger chan<- struct{}) {
 	ns := namespace
 	if allNamespaces {
@@ -74,10 +61,8 @@ func watchOne(ctx context.Context, client dynamic.Interface, gvr schema.GroupVer
 	}
 }
 
-// drainWatch consumes events until the channel closes (server-side
-// disconnect/expiry, a normal and expected occurrence) or ctx is done.
-// Returns false only when ctx is done, telling the caller to stop
-// reconnecting entirely.
+// drainWatch consumes events until the server closes the channel (normal on
+// timeout or expiry) or ctx is done. It returns false only when ctx is done.
 func drainWatch(ctx context.Context, w watch.Interface, trigger chan<- struct{}) bool {
 	for {
 		select {

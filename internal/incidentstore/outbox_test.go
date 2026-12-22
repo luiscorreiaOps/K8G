@@ -144,10 +144,8 @@ func TestRetryDeadLetterRejectsUnknownOrNonDeadID(t *testing.T) {
 	}
 }
 
-// TestRecurringFingerprintGetsAFreshRowOnceTheFirstIsTerminal reproduces
-// the exact gap this package closes: a resolved-then-reopened incident
-// under the SAME fingerprint must be notified again, not suppressed
-// forever by its own already-delivered row.
+// TestRecurringFingerprintGetsAFreshRowOnceTheFirstIsTerminal checks that a
+// reopened incident with the same fingerprint is notified again.
 func TestRecurringFingerprintGetsAFreshRowOnceTheFirstIsTerminal(t *testing.T) {
 	s := openOutboxStore(t)
 	ctx := context.Background()
@@ -156,7 +154,7 @@ func TestRecurringFingerprintGetsAFreshRowOnceTheFirstIsTerminal(t *testing.T) {
 	if err := s.EnqueueNotification(ctx, "webhook", "inc-1", "incident", []byte(`{"state":"first"}`), t0); err != nil {
 		t.Fatal(err)
 	}
-	// Enqueueing again while the first is still PENDING must not create
+	// Enqueueing again while the first is still pending must not create
 	// a duplicate row.
 	if err := s.EnqueueNotification(ctx, "webhook", "inc-1", "incident", []byte(`{"state":"duplicate"}`), t0.Add(time.Second)); err != nil {
 		t.Fatal(err)
@@ -171,9 +169,8 @@ func TestRecurringFingerprintGetsAFreshRowOnceTheFirstIsTerminal(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The incident "recurs" (resolved, then reopened) under the same
-	// fingerprint -- now that the prior row is terminal (Sent), a new
-	// enqueue must create a genuinely new row, not be swallowed.
+	// The incident recurs under the same fingerprint; the prior row is
+	// Sent, so a new enqueue must create a new row.
 	if err := s.EnqueueNotification(ctx, "webhook", "inc-1", "incident", []byte(`{"state":"reopened"}`), t0.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}

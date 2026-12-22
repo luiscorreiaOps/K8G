@@ -1,24 +1,14 @@
-// Package guardian implements the OBSERVATION layer only of the master
-// spec's Runtime Guardian (section 10): it compares two same-scope snapshots
-// and reports risky-looking changes as signals. It never blocks, denies or
-// mutates anything, has no admission path and no kill switch -- it can only
-// ever report "detected", matching the spec's explicit distinction between
-// enforcement and observation.
+// Package guardian implements the observation layer of the Runtime
+// Guardian: it reports risky-looking changes as signals with status
+// "detected" and never blocks or mutates anything (enforcement lives in
+// internal/guardianwebhook).
 //
-// Detect's detection is bounded by what the read-only evidence schema
-// already captures: desired/available replica counts, resource presence,
-// and each Pod's own spec -- hostNetwork/hostPID/hostIPC, hostPath volumes,
-// container privileged mode and a small deny-list of dangerous added
-// capabilities.
-//
-// DetectFromAudit (audit.go) covers the signals from spec 10.2 that
-// genuinely cannot be built from Kubernetes API objects alone -- RBAC rule
-// changes, impersonation, exec/attach/port-forward, sensitive Secret access
-// and ServiceAccount token issuance -- plus denied attempts at any of them,
-// since those only ever appear in the API server's own audit log. Reading
-// an operator-supplied audit log FILE is a deliberate, narrow exception to
-// this project's "API client only" design: see audit.go's own doc comment
-// for exactly what is and is not implied by that exception.
+// Detect compares two snapshots using what the evidence schema captures:
+// replica counts, resource presence, and Pod or pod-template security
+// settings (host namespaces, hostPath, privileged, dangerous capabilities).
+// DetectFromAudit, DetectFromFalco and DetectFromTetragon read
+// operator-supplied log files for signals the Kubernetes API cannot show
+// (see audit.go). Correlate groups signals by resource and time.
 package guardian
 
 import (
@@ -38,30 +28,22 @@ type Signal struct {
 	Resource     *domain.ResourceRef `json:"resource,omitempty"`
 	Explanation  string              `json:"explanation"`
 	EvidenceRefs []string            `json:"evidenceRefs,omitempty"`
-	// DetectedAt is the source event's own timestamp, when the source
-	// carries one in a structured (not just prose-embedded) form -- Falco
-	// and Tetragon signals always set it; Detect/DetectFromAudit leave it
-	// nil, since Correlate (correlate.go) only needs it on the sources it
-	// is actually meant to tie together. Optional and omitted from JSON
-	// when nil, so adding it here is not a breaking change to any existing
-	// consumer of this struct's shape.
+	// DetectedAt is the source event's own timestamp when the source
+	// carries one in structured form (Falco, Tetragon and audit events);
+	// Detect leaves it nil. Correlate uses it with Resource to group
+	// signals about the same object.
 	DetectedAt *time.Time `json:"detectedAt,omitempty"`
 }
 
 var scalableKinds = map[string]bool{"deployment": true, "statefulset": true}
 var trackedKinds = map[string]bool{"pod": true, "deployment": true, "statefulset": true, "daemonset": true, "service": true}
 
-// templatedWorkloadKinds are the controller kinds whose own pod template
-// (collect/kubernetes.Normalize's "spec.template.spec") can itself be
-// edited to request host namespace access, a hostPath volume, privileged
-// mode or a dangerous added capability -- the "workload-template-
-// security-escalated" check below.
+// templatedWorkloadKinds are the controllers whose pod template is checked
+// by "workload-template-security-escalated".
 var templatedWorkloadKinds = map[string]bool{"deployment": true, "statefulset": true, "daemonset": true}
 
-// Detect compares two bundles of the same cluster/namespace scope. Both must
-// already be validated evidence (callers already validate before analysis
-// elsewhere in this codebase); Detect does not re-collect or re-authorize
-// anything.
+// Detect compares two bundles of the same cluster and namespace scope.
+// Both must already be validated.
 func Detect(before, after domain.Bundle) ([]Signal, error) {
 	if before.Cluster == "" || before.Cluster != after.Cluster || before.ClusterIdentity != after.ClusterIdentity || before.Namespace != after.Namespace {
 		return nil, errors.New("snapshots must share cluster identity and namespace scope")
@@ -112,14 +94,9 @@ func Detect(before, after domain.Bundle) ([]Signal, error) {
 			EvidenceRefs: []string{a.ID},
 		})
 	}
-	// Unlike privileged-pod-appeared (a genuinely NEW Pod, new UID), this
-	// compares the SAME Deployment/StatefulSet/DaemonSet object (key
-	// includes UID) across both snapshots: its own pod template going
-	// from safe to risky is detected the moment it is edited, not only
-	// once new Pods eventually roll out from it -- which might never
-	// happen at all (0 replicas, a paused or stuck rollout) while the
-	// dangerous template already sits declared and ready to spawn one
-	// the instant it can.
+	// Compare the same workload (key includes UID) across snapshots so a
+	// template turning risky is caught when edited, even if no Pod rolls
+	// out (0 replicas, paused or stuck rollout).
 	for key, a := range afterByKey {
 		if !templatedWorkloadKinds[strings.ToLower(a.Observation.Ref.Kind)] || !a.Observation.RiskySecurityContext {
 			continue

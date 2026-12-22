@@ -82,12 +82,9 @@ func TestPerResourceRestartAnomalyTracksAndExcludes(t *testing.T) {
 	}
 }
 
-// TestAnomalousResourceBecomesAnInvestigableFinding covers turning
-// anomalies into investigable findings: a
-// resource flagged anomalous in ResourceAnomaly must also appear as a real
-// domain.Finding (behavior.restart-count-anomalous) in the same sample's
-// Report, grouped into Report.Incidents like any other finding -- not only
-// visible through the separate ResourceAnomaly side-channel.
+// TestAnomalousResourceBecomesAnInvestigableFinding: a resource flagged in
+// ResourceAnomaly must also appear as a behavior.restart-count-anomalous
+// Finding, grouped into Report.Incidents.
 func TestAnomalousResourceBecomesAnInvestigableFinding(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
@@ -133,16 +130,10 @@ func TestAnomalousResourceBecomesAnInvestigableFinding(t *testing.T) {
 	}
 }
 
-// podEvidenceOOM builds a Pod whose single container is either steady
-// (healthy, Ready=true) or degraded across several signals at once (just
-// OOM-killed, not ready, waiting to restart) -- a combined, multi-
-// dimension burst a single-series detector could never classify, which is
-// exactly what the mlforest-based classifier is for. Deliberately NOT a
-// single-dimension burst (unlike the restart-rate tests above): a lone
-// OOM-kill occurrence or a lone not-ready flag is already a common,
-// expected transient any real workload sees occasionally, and shouldn't
-// alone cross the multivariate anomaly threshold -- only several
-// dimensions moving together, never seen in combination before, should.
+// podEvidenceOOM builds a Pod whose container is either healthy or degraded
+// across several signals at once (OOM-killed, not ready, waiting). A lone
+// signal is a common transient; the multivariate classifier should flag
+// only the combination.
 func podEvidenceOOM(name string, degraded bool) domain.Evidence {
 	ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "v1", Kind: "Pod", Namespace: "demo", Name: name, UID: "uid-" + name, ResourceVersion: "1"}
 	ctr := domain.Container{Name: "app", Ready: "True"}
@@ -154,13 +145,9 @@ func podEvidenceOOM(name string, degraded bool) domain.Evidence {
 	return evidence.New(domain.Observation{Ref: ref, Containers: []domain.Container{ctr}}, time.Now().UTC())
 }
 
-// TestMLAnomalyBecomesAnInvestigableFinding covers the ML-based
-// multivariate classifier (internal/anomaly/mlforest), wired in alongside
-// the univariate restart-count detector: a Pod whose combined behavioral
-// signature (here, OOM kills) suddenly deviates from its own learned
-// baseline must surface as a real behavior.ml-anomaly Finding, exactly as
-// investigable (resource, evidence refs, grouped into an Incident) as the
-// existing behavior.restart-count-anomalous Finding.
+// TestMLAnomalyBecomesAnInvestigableFinding: a multivariate deviation must
+// surface as a behavior.ml-anomaly Finding with resource, evidence refs and
+// an Incident.
 func TestMLAnomalyBecomesAnInvestigableFinding(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -203,11 +190,8 @@ func TestMLAnomalyBecomesAnInvestigableFinding(t *testing.T) {
 	}
 }
 
-// TestMLForestStatePersistsAcrossRunInvocations proves the mlforest.State
-// added to ResourceBaseline actually round-trips through SaveBaseline/
-// LoadBaseline, the same persistence contract internal/anomaly.State
-// already relies on -- a process restart must resume classifying against
-// the same learned multivariate history, not silently re-warm from zero.
+// TestMLForestStatePersistsAcrossRunInvocations: forest state must
+// round-trip through SaveBaseline/LoadBaseline.
 func TestMLForestStatePersistsAcrossRunInvocations(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -234,10 +218,8 @@ func TestMLForestStatePersistsAcrossRunInvocations(t *testing.T) {
 	if !rb.MLForest.WarmedUp {
 		t.Fatalf("expected the forest to have completed its first window after %d samples, got %+v", stableSamples, rb.MLForest)
 	}
-	// Second process: load the same baseline, then a single OOM-kill burst
-	// must classify anomalous immediately, proving the restored forest
-	// actually carried over its learned reference masses rather than
-	// silently starting a cold, unwarmed forest.
+	// Second process: a burst must classify anomalous immediately, which
+	// a cold forest could not do.
 	collectBurst := func(context.Context) (domain.Bundle, error) {
 		return domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{podEvidenceOOM("flaky", true)}, Coverage: []domain.Coverage{{Resource: "pods", Namespace: "demo", Status: "complete"}}}, nil
 	}
@@ -256,19 +238,11 @@ func TestMLForestStatePersistsAcrossRunInvocations(t *testing.T) {
 	}
 }
 
-// TestRecreatedResourceResetsBaselineInsteadOfInheritingStaleHistory
-// reproduces identifying resources by UID, to avoid mixing
-// up recreated Pods or restarted counters. Without the UID check, a Pod
-// recreated under the same name (a new UID) would silently keep the old
-// detector's already-past-warmup baseline (mean~=10 here) and immediately
-// flag its own legitimately-reset restart count of 0 as an anomalous drop
-// -- status: "anomalous" and present in the sample's ResourceAnomaly map.
-// With the fix, the new UID resets the detector, so the very first
-// post-recreation sample is "insufficient-baseline" (correctly excluded
-// from ResourceAnomaly, which only ever surfaces "anomalous" entries) --
-// the same observable distinction a stale vs. fresh baseline produces
-// through the public Sample output, with no access to monitor.Run's
-// private per-resource detector map required.
+// TestRecreatedResourceResetsBaselineInsteadOfInheritingStaleHistory: a Pod
+// recreated under the same name (new UID) must not inherit the old baseline
+// (mean ~10), which would flag its reset restart count of 0 as anomalous.
+// With a fresh detector the first sample is insufficient-baseline and so
+// absent from ResourceAnomaly.
 func TestRecreatedResourceResetsBaselineInsteadOfInheritingStaleHistory(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -279,8 +253,7 @@ func TestRecreatedResourceResetsBaselineInsteadOfInheritingStaleHistory(t *testi
 		if i <= 6 {
 			e = podEvidenceWithUID("noisy", "uid-original", 10)
 		} else {
-			// Same name, a different UID: a real recreation, not a
-			// continuation of the same object's history.
+			// Same name, different UID: a recreation.
 			e = podEvidenceWithUID("noisy", "uid-recreated", 0)
 		}
 		return domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{e}, Coverage: []domain.Coverage{{Resource: "pods", Namespace: "demo", Status: "complete"}}}, nil
@@ -410,8 +383,7 @@ func TestTriggerCoalescedBeforeFloorNeverExceedsRate(t *testing.T) {
 	trigger := make(chan struct{}, 1)
 	var sampleTimes []time.Time
 	go func() {
-		// Fire the trigger immediately and repeatedly -- a burst of real
-		// changes must never make Run sample faster than interval allows.
+		// A burst of triggers must not make Run sample faster than allowed.
 		for i := 0; i < 5; i++ {
 			select {
 			case trigger <- struct{}{}:
@@ -439,12 +411,9 @@ func TestTriggerCoalescedBeforeFloorNeverExceedsRate(t *testing.T) {
 	}
 }
 
-// TestBaselinePersistsAcrossRunInvocations reproduces persisting baselines
-// between restarts: a second, independent Run call
-// (standing in for a restarted process) that loads the same --baseline-file
-// a first Run call wrote must resume classifying as if it were a
-// continuation of the same series, not start back over at
-// insufficient-baseline.
+// TestBaselinePersistsAcrossRunInvocations: a second Run (a restarted
+// process) loading the same --baseline-file must continue the series rather
+// than restart at insufficient-baseline.
 func TestBaselinePersistsAcrossRunInvocations(t *testing.T) {
 	path := t.TempDir() + "/baseline.json"
 	seriesA := []int32{10, 10, 10, 10, 10, 10}
@@ -464,11 +433,8 @@ func TestBaselinePersistsAcrossRunInvocations(t *testing.T) {
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("expected baseline file to be written: %v", err)
 	}
-	// A fresh Run call, standing in for a restarted process: the warmup
-	// is 5, so a cold start fed exactly one sample would be
-	// insufficient-baseline; loading the persisted state instead must
-	// already be past warmup, and a value equal to the learned mean must
-	// classify "normal" (never "insufficient-baseline") right away.
+	// Warmup is 5, so one sample on a cold start would be
+	// insufficient-baseline; the restored state must already be past it.
 	ctx2, cancel2 := context.WithTimeout(context.Background(), time.Second)
 	defer cancel2()
 	var last Sample
@@ -481,10 +447,8 @@ func TestBaselinePersistsAcrossRunInvocations(t *testing.T) {
 	if obs, ok := last.ResourceAnomaly["Pod/demo/steady"]; ok {
 		t.Fatalf("a value matching the persisted baseline must not be anomalous: %+v", obs)
 	}
-	// Not directly observable through ResourceAnomaly (which only surfaces
-	// "anomalous" entries), so confirm warmup was actually skipped by
-	// reading the saved file back and checking its restored count exceeds
-	// the single sample this second Run call fed it.
+	// ResourceAnomaly only shows anomalous entries, so check the saved
+	// count instead.
 	reloaded, err := LoadBaseline(path)
 	if err != nil {
 		t.Fatal(err)
@@ -498,11 +462,9 @@ func TestBaselinePersistsAcrossRunInvocations(t *testing.T) {
 	}
 }
 
-// TestBaselineResetsOnResourceRecreationEvenAcrossRestart extends the
-// intra-process UID-reset behavior (TestRecreatedResourceResetsBaselineInsteadOfInheritingStaleHistory)
-// to a persisted-then-reloaded baseline: a Pod recreated (new UID) while the
-// process was stopped must not resume the old UID's stale series just
-// because the key ("Kind/namespace/name") matches.
+// TestBaselineResetsOnResourceRecreationEvenAcrossRestart: a Pod recreated
+// (new UID) while the process was stopped must not resume the persisted
+// series of the old UID.
 func TestBaselineResetsOnResourceRecreationEvenAcrossRestart(t *testing.T) {
 	path := t.TempDir() + "/baseline.json"
 	ctx1, cancel1 := context.WithTimeout(context.Background(), time.Second)
@@ -534,12 +496,9 @@ func TestBaselineResetsOnResourceRecreationEvenAcrossRestart(t *testing.T) {
 	}
 }
 
-// TestRunRejectsABaselineFromADifferentCluster reproduces a real gap: a
-// --baseline-file path reused across two different clusters (e.g. two
-// kind clusters sharing identical lab fixture resource names) would
-// otherwise silently apply one cluster's learned mean/deviation/CUSUM
-// history to a different cluster's resources, matched purely by
-// coincidental "Kind/namespace/name" key collision.
+// TestRunRejectsABaselineFromADifferentCluster: a --baseline-file reused
+// across clusters must not apply one cluster's history to same-named
+// resources in another.
 func TestRunRejectsABaselineFromADifferentCluster(t *testing.T) {
 	path := t.TempDir() + "/baseline.json"
 	podEvidenceInCluster := func(cluster, name string, restarts int32) domain.Evidence {
@@ -564,10 +523,8 @@ func TestRunRejectsABaselineFromADifferentCluster(t *testing.T) {
 	}
 }
 
-// TestRunRejectsALegacyBaselineWithNoRecordedClusterIdentity covers a
-// baseline file written before Baseline.Cluster existed: it cannot be
-// verified safe to reuse, so it is treated the same as a mismatch rather
-// than silently trusted.
+// TestRunRejectsALegacyBaselineWithNoRecordedClusterIdentity: a baseline
+// without Cluster cannot be verified and is treated as a mismatch.
 func TestRunRejectsALegacyBaselineWithNoRecordedClusterIdentity(t *testing.T) {
 	path := t.TempDir() + "/baseline.json"
 	if err := os.WriteFile(path, []byte(`{"schemaVersion":"k8g.monitor.baseline/v1","detectors":{"findings.count":{}}}`), 0600); err != nil {
@@ -581,10 +538,9 @@ func TestRunRejectsALegacyBaselineWithNoRecordedClusterIdentity(t *testing.T) {
 	}
 }
 
-// TestResourceDetectorsExpireWhenGoneOnACompleteSample reproduces the
-// other real gap: once maxTrackedResources distinct keys had ever been
-// seen, a genuinely new resource was silently never tracked again,
-// forever, even after old Pods were deleted and their slots never freed.
+// TestResourceDetectorsExpireWhenGoneOnACompleteSample: once
+// maxTrackedResources keys have been seen, slots for deleted resources must
+// be freed, or a new resource would never be tracked.
 func TestResourceDetectorsExpireWhenGoneOnACompleteSample(t *testing.T) {
 	path := t.TempDir() + "/baseline.json"
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -596,8 +552,7 @@ func TestResourceDetectorsExpireWhenGoneOnACompleteSample(t *testing.T) {
 			// Sample 1: only "old" exists.
 			return domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{podEvidence("old", 0)}, Coverage: []domain.Coverage{{Resource: "pods", Namespace: "demo", Status: "complete"}}}, nil
 		}
-		// Sample 2: "old" is gone (a complete sample), "new" has
-		// appeared instead.
+		// Sample 2 (complete): "old" is gone, "new" appeared.
 		return domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{podEvidence("new", 0)}, Coverage: []domain.Coverage{{Resource: "pods", Namespace: "demo", Status: "complete"}}}, nil
 	}
 	if err := Run(ctx, 2, time.Millisecond, nil, nil, path, collect, func(Sample) error { return nil }); err != nil {
@@ -615,10 +570,9 @@ func TestResourceDetectorsExpireWhenGoneOnACompleteSample(t *testing.T) {
 	}
 }
 
-// TestResourceDetectorsDoNotExpireOnAPartialSample mirrors the
-// incidentstore.Upsert fix: a resource's absence from a PARTIAL sample
-// (missing permissions, a failed collector) must never be trusted as
-// proof it is actually gone, so its learned baseline must survive.
+// TestResourceDetectorsDoNotExpireOnAPartialSample: absence from a partial
+// sample (missing permissions, failed collector) does not prove a resource
+// is gone, so its baseline must survive.
 func TestResourceDetectorsDoNotExpireOnAPartialSample(t *testing.T) {
 	path := t.TempDir() + "/baseline.json"
 	ctx1, cancel1 := context.WithTimeout(context.Background(), time.Second)
@@ -631,9 +585,7 @@ func TestResourceDetectorsDoNotExpireOnAPartialSample(t *testing.T) {
 	}
 	ctx2, cancel2 := context.WithTimeout(context.Background(), time.Second)
 	defer cancel2()
-	// A single partial sample that does not mention "steady" at all --
-	// its own baseline must not be pruned just because this round's
-	// collection could not see it.
+	// A partial sample that omits "steady" must not prune its baseline.
 	collectPartial := func(context.Context) (domain.Bundle, error) {
 		return domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: nil, Coverage: []domain.Coverage{{Resource: "pods", Namespace: "demo", Status: "partial"}}}, nil
 	}
@@ -649,14 +601,9 @@ func TestResourceDetectorsDoNotExpireOnAPartialSample(t *testing.T) {
 	}
 }
 
-// TestPartialSampleNeverTrainsAnomalyDetectors confirms a PARTIAL sample's
-// own numbers (restart counts, findings/incidents counts) never reach
-// anomaly.Detector.Observe at all: a wildly outlying value reported only
-// during a partial collection must leave every detector's learned
-// baseline completely untouched, so a later COMPLETE sample at the real,
-// steady value still classifies as normal -- and the partial sample
-// itself must carry no anomaly classification whatsoever, for either the
-// per-resource or the three sample-level detectors.
+// TestPartialSampleNeverTrainsAnomalyDetectors: an outlier reported only in
+// a partial sample must neither train any detector nor be classified, so a
+// later complete sample at the steady value is still normal.
 func TestPartialSampleNeverTrainsAnomalyDetectors(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -668,8 +615,7 @@ func TestPartialSampleNeverTrainsAnomalyDetectors(t *testing.T) {
 		case i <= 7:
 			return domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{podEvidence("steady", 0)}, Coverage: []domain.Coverage{{Resource: "pods", Namespace: "demo", Status: "complete"}}}, nil
 		case i == 8:
-			// A partial round reporting a massive restart-count outlier
-			// for the SAME pod.
+			// A partial round with a large outlier for the same pod.
 			return domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{podEvidence("steady", 999)}, Coverage: []domain.Coverage{{Resource: "pods", Namespace: "demo", Status: "partial", Reason: "rbac"}}}, nil
 		default:
 			return domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{podEvidence("steady", 0)}, Coverage: []domain.Coverage{{Resource: "pods", Namespace: "demo", Status: "complete"}}}, nil

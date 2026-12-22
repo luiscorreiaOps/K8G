@@ -28,10 +28,9 @@ func TestInvestigateRejectsActiveContextWithoutLLMChoice(t *testing.T) {
 	}
 }
 
-// TestInvestigateActiveContextReachesTheAdvisorPrompt proves --active-context
-// is genuinely wired end-to-end through the CLI: the current investigation's
-// own topology neighborhood and Observation snapshot must reach the model
-// request body, with no --db/--runbooks-path configured at all.
+// TestInvestigateActiveContextReachesTheAdvisorPrompt checks that the
+// target's topology neighborhood and Observation snapshot reach the model
+// request with no --db or --runbooks-path.
 func TestInvestigateActiveContextReachesTheAdvisorPrompt(t *testing.T) {
 	var mu sync.Mutex
 	var capturedPrompt string

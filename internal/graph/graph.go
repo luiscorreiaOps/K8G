@@ -40,19 +40,16 @@ func Build(b domain.Bundle) domain.Graph {
 	for _, e := range b.Evidence {
 		add(e.Observation.Ref, true)
 	}
-	// Node name -> its real collected ResourceRef (with UID), so a Pod's
-	// schedules_on edge lands on the same graph node as the Node's own
-	// evidence instead of a UID-less synthetic stand-in that Key() treats
-	// as a different node entirely.
+	// Map Node name to the collected ResourceRef (with UID) so a Pod's
+	// schedules_on edge reaches the observed Node; Key() treats a UID-less
+	// ref as a different node.
 	nodeRefByName := map[string]domain.ResourceRef{}
 	for _, e := range b.Evidence {
 		if r := e.Observation.Ref; r.Kind == "Node" {
 			nodeRefByName[r.Name] = r
 		}
 	}
-	// Same idea as nodeRefByName, for PersistentVolume -- also
-	// cluster-scoped, also referenced by name only (PVC's own
-	// spec.volumeName) from a namespaced resource.
+	// PVCs reference PersistentVolumes by name only (spec.volumeName).
 	pvRefByName := map[string]domain.ResourceRef{}
 	for _, e := range b.Evidence {
 		if r := e.Observation.Ref; r.Kind == "PersistentVolume" {
@@ -188,18 +185,9 @@ func Related(g domain.Graph, root string) map[string]bool {
 	return found
 }
 
-// Neighbors returns the resources directly connected to root by ANY edge,
-// in EITHER direction, under any known relation ("owns", "selects",
-// "routes_to", "schedules_on") -- unlike Related (which only walks a
-// fixed set of OUTGOING relations, multiple hops deep, to find
-// descendants for blast-radius purposes), Neighbors is a single-hop,
-// relation-agnostic, bidirectional "what else is directly relevant to
-// this one resource" query: an investigation's own target Pod's owning
-// ReplicaSet/Deployment, the Node it is scheduled on, and any Service
-// selecting it are all one call away, none of them reachable through
-// Related starting at that same Pod (a Pod has no outgoing "owns"/
-// "selects"/"routes_to" edges of its own). root itself is never
-// included in the result.
+// Neighbors returns the resources connected to root by a single edge of
+// any relation, in either direction, excluding root. Unlike Related, it
+// finds a Pod's owner, Node and selecting Services.
 func Neighbors(g domain.Graph, root string) map[string]bool {
 	out := map[string]bool{}
 	for _, e := range g.Edges {

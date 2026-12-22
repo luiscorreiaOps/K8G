@@ -7,34 +7,21 @@ import (
 	admissionv1 "k8s.io/api/admission/v1"
 )
 
-// diffPredicates names every risky-change check a Rule.DiffPredicates entry
-// may reference, each comparing the UPDATE request's old and new object
-// (already decoded to a generic JSON tree) and reporting whether THAT
-// specific sub-change happened -- deliberately narrow and purely
-// structural (field-equality, never semantic classification of e.g.
-// "broader" vs "narrower") so a Rule can target exactly the risky change
-// in question (scale-to-zero, RBAC rule/binding edits, NetworkPolicy
-// spec edits, Secret data edits, PVC capacity edits) without denying every
-// other update to the same resource, and without the "quase certo é
-// incorreto" risk of reimplementing semantics (e.g. NetworkPolicy
-// direction, RBAC escalation vs narrowing) this project has already
-// deliberately avoided elsewhere (e.g. CoreDNS Corefile parsing, the
-// scheduler's own predicates, service mesh semantics).
+// diffPredicates is the registry of checks Rule.DiffPredicates may name.
+// Each compares an UPDATE's decoded old and new objects. They are purely
+// structural (field equality) and never classify a change as broader or
+// narrower, so a Rule can target one risky change without denying every
+// other update and without reimplementing Kubernetes semantics.
 var diffPredicates = map[string]func(oldObj, newObj map[string]interface{}) bool{
-	// scale-to-zero: Deployment/StatefulSet/ReplicaSet spec.replicas going
-	// from a positive number to exactly 0. A missing/non-numeric replicas
-	// on either side never fires -- there is nothing to safely compare.
+	// spec.replicas going from positive to 0. A missing or non-numeric
+	// value on either side never fires.
 	"scale-to-zero": func(oldObj, newObj map[string]interface{}) bool {
 		oldReplicas, oldOK := nestedFloat(oldObj, "spec", "replicas")
 		newReplicas, newOK := nestedFloat(newObj, "spec", "replicas")
 		return oldOK && newOK && oldReplicas > 0 && newReplicas == 0
 	},
-	// rbac-changed: Role/ClusterRole .rules, or RoleBinding/
-	// ClusterRoleBinding .subjects/.roleRef, actually changed. Deliberately
-	// does not try to classify the change as an escalation or a narrowing
-	// -- just that the effective permission shape changed at all, so a
-	// Rule can require review on ANY such edit while still letting
-	// metadata-only updates (labels, annotations) through untouched.
+	// Role/ClusterRole .rules, or RoleBinding/ClusterRoleBinding .subjects
+	// or .roleRef, changed. Metadata-only updates do not fire.
 	"rbac-changed": func(oldObj, newObj map[string]interface{}) bool {
 		if _, ok := oldObj["rules"]; ok {
 			return !reflect.DeepEqual(oldObj["rules"], newObj["rules"])
@@ -44,17 +31,15 @@ var diffPredicates = map[string]func(oldObj, newObj map[string]interface{}) bool
 		}
 		return false
 	},
-	// networkpolicy-changed: NetworkPolicy .spec (selector, ingress,
-	// egress, policyTypes together) actually changed.
+	// NetworkPolicy .spec changed.
 	"networkpolicy-changed": func(oldObj, newObj map[string]interface{}) bool {
 		return !reflect.DeepEqual(oldObj["spec"], newObj["spec"])
 	},
-	// secret-data-changed: Secret .data or .stringData actually changed.
+	// Secret .data or .stringData changed.
 	"secret-data-changed": func(oldObj, newObj map[string]interface{}) bool {
 		return !reflect.DeepEqual(oldObj["data"], newObj["data"]) || !reflect.DeepEqual(oldObj["stringData"], newObj["stringData"])
 	},
-	// pvc-storage-changed: PersistentVolumeClaim
-	// .spec.resources.requests.storage actually changed (a resize).
+	// PersistentVolumeClaim .spec.resources.requests.storage changed.
 	"pvc-storage-changed": func(oldObj, newObj map[string]interface{}) bool {
 		oldSize, _ := nestedString(oldObj, "spec", "resources", "requests", "storage")
 		newSize, _ := nestedString(newObj, "spec", "resources", "requests", "storage")
@@ -95,13 +80,10 @@ func nested(obj map[string]interface{}, path ...string) (interface{}, bool) {
 	return cur, true
 }
 
-// matchesDiffPredicates reports whether req carries a decodable UPDATE
-// old/new object pair and at least one of names fires against it. A
-// request with no old/new pair (CREATE, DELETE, CONNECT, or an UPDATE
-// whose Object/OldObject this webhook cannot decode) never matches any
-// DiffPredicates-bearing Rule -- there is no diff to evaluate, and this is
-// a deny-on-match rule system, so "cannot evaluate" must fail toward NOT
-// matching (allowing the request) rather than guessing.
+// matchesDiffPredicates reports whether req is an UPDATE with decodable
+// old and new objects for which at least one of names fires. Empty names
+// always match. A request without a decodable pair does not match, so the
+// rule does not deny it.
 func matchesDiffPredicates(names []string, req *admissionv1.AdmissionRequest) bool {
 	if len(names) == 0 {
 		return true

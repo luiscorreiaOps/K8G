@@ -7,23 +7,13 @@ import (
 	"time"
 )
 
-// CertReloader serves this webhook's TLS certificate/key pair straight
-// from disk, re-stat-ing both files on every TLS handshake (via
-// GetCertificate, not a one-time ListenAndServeTLS load) and only
-// re-parsing them when either file's mtime actually changed -- so a
-// coordinated cert/CA rotation (a Helm upgrade that regenerates the
-// Secret this webhook's cert/key are mounted from, see
-// charts/k8g/templates/_helpers.tpl's k8g.guardianWebhookCert) takes
-// effect on this Pod's very next connection, with no restart required, the
-// same zero-restart discipline readMode/readPolicy already give the mode
-// and policy sources.
+// CertReloader serves the webhook's certificate/key pair from disk,
+// stat-ing both files on every handshake and re-parsing when either mtime
+// changes, so a rotated Secret (see the chart's k8g.guardianWebhookCert)
+// takes effect without a restart.
 //
-// A reload failure (a half-written file mid-rotation, or the mount
-// momentarily gone) never fails the handshake outright: it keeps serving
-// the last successfully loaded certificate, mirroring readPolicy's sticky
-// last-known-good fallback. Only the very first load, with nothing good
-// cached yet, can return an error -- there is no better certificate to
-// serve instead.
+// A failed reload (a half-written file, a missing mount) keeps serving the
+// last good certificate; only the first load can return an error.
 type CertReloader struct {
 	CertFile, KeyFile string
 

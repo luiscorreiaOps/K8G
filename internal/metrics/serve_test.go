@@ -250,10 +250,8 @@ func TestServeAllowsNonLoopbackWhenExplicitlyOptedIn(t *testing.T) {
 	}
 }
 
-// TestServeAndHealthOverRealTLS proves metrics.Serve/Health actually
-// terminate and verify real TLS end to end (not just that servetls's own
-// unit tests do, in isolation) once --tls-cert-file/--tls-key-file (and
-// Health's matching --tls-trust-file/--tls-server-name) are set.
+// TestServeAndHealthOverRealTLS checks that Serve terminates TLS and Health
+// verifies it when a certificate and trust file are configured.
 func TestServeAndHealthOverRealTLS(t *testing.T) {
 	h, token := newTestHandler(t)
 	dir := t.TempDir() + "/certs"
@@ -279,9 +277,8 @@ func TestServeAndHealthOverRealTLS(t *testing.T) {
 	if err := Health(context.Background(), addr, token, caFile, serverName); err != nil {
 		t.Fatalf("expected a trusted TLS health check to succeed, got %v", err)
 	}
-	// Missing tlsTrustFile means Health tries plain HTTP against a TLS
-	// listener -- must fail, never silently "succeed" against the wrong
-	// transport.
+	// Without tlsTrustFile, Health uses plain HTTP and must fail against
+	// a TLS listener.
 	if err := Health(context.Background(), addr, token, "", ""); err == nil {
 		t.Fatal("expected a plain-HTTP health check against a TLS listener to fail")
 	}
@@ -321,10 +318,8 @@ func authedGet(t *testing.T, client *http.Client, url, token string) *http.Respo
 	return resp
 }
 
-// TestServeHTTPServesFromCacheWithoutRecollecting proves a second scrape
-// within RefreshInterval is answered from the cache -- Collect is called
-// exactly once for two requests -- which is the actual gap this feature
-// closes: a scrape must never force a fresh cluster collection.
+// TestServeHTTPServesFromCacheWithoutRecollecting: a second scrape within
+// RefreshInterval is served from the cache, so Collect runs once.
 func TestServeHTTPServesFromCacheWithoutRecollecting(t *testing.T) {
 	token := testToken()
 	var calls int32
@@ -345,11 +340,9 @@ func TestServeHTTPServesFromCacheWithoutRecollecting(t *testing.T) {
 	}
 }
 
-// TestServeHTTPRefreshesStaleCacheInBackground proves a scrape after
-// RefreshInterval still gets an immediate (not blocked) response from the
-// old cache, and that a background refresh eventually brings a fresh
-// Collect call -- the cache self-heals without ever blocking a scraper on
-// cluster collection.
+// TestServeHTTPRefreshesStaleCacheInBackground: a scrape after
+// RefreshInterval gets the old cache immediately while a background
+// refresh calls Collect again.
 func TestServeHTTPRefreshesStaleCacheInBackground(t *testing.T) {
 	token := testToken()
 	var calls int32
@@ -381,10 +374,8 @@ func TestServeHTTPRefreshesStaleCacheInBackground(t *testing.T) {
 	}
 }
 
-// TestServeHTTPKeepsServingStaleCacheWhenRefreshFails proves a cache that
-// was warmed by a prior success keeps being served -- never regressing to
-// 503 -- even once Collect starts failing on every later background
-// refresh attempt.
+// TestServeHTTPKeepsServingStaleCacheWhenRefreshFails: a warm cache keeps
+// being served, not 503, when later background refreshes fail.
 func TestServeHTTPKeepsServingStaleCacheWhenRefreshFails(t *testing.T) {
 	token := testToken()
 	var calls int32

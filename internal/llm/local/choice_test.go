@@ -101,8 +101,7 @@ func TestChooseLeavesGenAIUsageUnreportedWithoutAUsageObjectOrSink(t *testing.T)
 		fmt.Fprint(w, `{"model":"qwen3-0.6b","choices":[{"message":{"content":"A"}}]}`)
 	}))
 	defer server.Close()
-	// No sink attached at all: Choose must never panic or behave
-	// differently just because nothing is listening.
+	// No usage sink attached: Choose must behave normally.
 	if choice, err := (Advisor{Endpoint: server.URL, Model: "m", Timeout: time.Second}).Choose(context.Background(), "test", []string{"A", "B"}); choice != "A" || err != nil {
 		t.Fatal(choice, err)
 	}
@@ -111,21 +110,16 @@ func TestChooseLeavesGenAIUsageUnreportedWithoutAUsageObjectOrSink(t *testing.T)
 	if choice, err := (Advisor{Endpoint: server.URL, Model: "m", Timeout: time.Second}).Choose(ctx, "test", []string{"A", "B"}); choice != "A" || err != nil {
 		t.Fatal(choice, err)
 	}
-	// The backend never reported a usage object: Reported must still be
-	// true (a real call did happen and we know the response model), but
-	// token counts must never be guessed at anything but zero.
+	// No usage object in the response: the call is still reported, but
+	// token counts stay zero rather than guessed.
 	if !usage.Reported || usage.InputTokens != 0 || usage.OutputTokens != 0 {
 		t.Fatalf("expected no guessed token counts absent a usage object, got %+v", usage)
 	}
 }
 
-// TestValidateEndpointNonLoopback exercises every branch of the
-// non-loopback decision directly -- deliberately with no real network
-// dial, since whether an endpoint is even reachable is irrelevant to
-// whether Choose should be willing to try it at all. "model.internal"
-// is not a literal IP, so net.ParseIP rejects it and this always takes
-// the non-loopback branch, exactly like a real on-premises hostname
-// would.
+// TestValidateEndpointNonLoopback covers the non-loopback branches without
+// dialing. "model.internal" is not a literal IP, so it always takes the
+// non-loopback path like a real on-premises hostname.
 func TestValidateEndpointNonLoopback(t *testing.T) {
 	certDir := filepath.Join(t.TempDir(), "certs")
 	if err := guardianwebhook.GenerateCert(certDir, "model", "internal"); err != nil {

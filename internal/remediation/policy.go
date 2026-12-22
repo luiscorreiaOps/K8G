@@ -1,11 +1,9 @@
-// Package remediation implements explicitly approved, allowlisted actions
-// against a disposable lab namespace. It is not a general Kubernetes
-// executor or an admission controller: every target this policy can ever
-// act on lives in exactly one operator-designated namespace, is
-// individually allowlisted by Kind/Name/TemplateDigest/Operations, and is
-// still bounded by this project's own transport-level guard (see
-// client.go) on top of whatever real Kubernetes RBAC the executor/
-// verifier ServiceAccounts are actually granted.
+// Package remediation executes explicitly approved, allowlisted actions in
+// a disposable lab namespace. It is not a general Kubernetes executor or an
+// admission controller: targets live in one operator-designated namespace,
+// are allowlisted by Kind, Name, TemplateDigest and Operations, and every
+// request passes a transport guard (client.go) on top of the executor and
+// verifier ServiceAccounts' RBAC.
 package remediation
 
 import (
@@ -28,11 +26,8 @@ import (
 
 const PolicyVersion = "k8g-lab-policy-v3"
 
-// maxReplicaCeiling bounds every Target's own MaxReplicas -- independent
-// of whatever an operator configures, the disposable-lab executor never
-// permits scaling any single target past this, the same "small, bounded
-// blast radius" reasoning the original single-fixture policy already
-// applied (that one hardcoded a 1..9 range).
+// maxReplicaCeiling caps every Target's MaxReplicas to keep the blast
+// radius small regardless of configuration.
 const maxReplicaCeiling = 50
 
 var validOperations = map[string]bool{"scale": true, "restart": true, "fix-probe": true, "bump-memory-limit": true, "bump-cpu-request": true}
@@ -40,41 +35,29 @@ var scalableKinds = map[string]bool{"Deployment": true, "StatefulSet": true}
 var restartableKinds = map[string]bool{"Deployment": true, "StatefulSet": true, "DaemonSet": true}
 var resourceNames = map[string]string{"Deployment": "deployments", "StatefulSet": "statefulsets", "DaemonSet": "daemonsets"}
 
-// Target is one allowlisted (Kind, Name) pair within a Policy's own
-// single Namespace -- the unit this whole package's safety model is
-// scoped to. TemplateDigest pins the exact pod template this target must
-// still match at execution time (see engine.go's checkWorkload); Operations
-// is the subset of {"scale","restart","fix-probe","bump-memory-limit","bump-cpu-request"} this specific target
-// permits.
+// Target is one allowlisted (Kind, Name) in the policy's namespace.
+// TemplateDigest pins the pod template the target must still match at
+// execution time (see checkWorkload). Operations is the subset of
+// {"scale","restart","fix-probe","bump-memory-limit","bump-cpu-request"}
+// the target permits.
 type Target struct {
 	Kind           string   `json:"kind"`
 	Name           string   `json:"name"`
 	TemplateDigest string   `json:"templateDigest"`
 	Operations     []string `json:"operations"`
-	// MinReplicas/MaxReplicas bound "scale" only (ignored, and required to
-	// be zero, for a target that does not allow it) -- ANY requested
-	// AfterReplicas, including the still-enforced "+1 from current only"
-	// rule in internal/actionplan, must additionally fall within
-	// [MinReplicas, MaxReplicas].
+	// MinReplicas/MaxReplicas bound "scale" and must be zero when scale is
+	// not allowed. The requested AfterReplicas must fall within them in
+	// addition to actionplan's +1 rule.
 	MinReplicas int64 `json:"minReplicas,omitempty"`
 	MaxReplicas int64 `json:"maxReplicas,omitempty"`
-	// AutoRemediate is an explicit, operator-configured, opt-in SUBSET of
-	// this target's own already-allowlisted Operations that may be
-	// signed and executed automatically (see AutoApprove), without a
-	// human running `lab-remediate approve` each time. Empty (the
-	// default) disables automatic remediation for this target entirely
-	// -- every operation still requires the exact same human-signed
-	// approval it always has. A target that opts any operation in here
-	// is additionally bound by its Policy's own AutoCooldown/
-	// AutoBudgetWindow/AutoBudgetMax.
+	// AutoRemediate is the opt-in subset of Operations that may be signed
+	// and executed without a human (see AutoApprove), bounded by the
+	// policy's AutoCooldown/AutoBudgetWindow/AutoBudgetMax. Empty disables
+	// automatic remediation for the target.
 	AutoRemediate []string `json:"autoRemediate,omitempty"`
-	// SLOs is an explicit, operator-configured, opt-in set of real
-	// service-level objectives checked against a metrics backend after
-	// this target's own rollout-health verification already reports
-	// stable (see checkSLOs in engine.go) -- empty (the default) leaves
-	// post-execution verification exactly as it was: rollout health
-	// only. Declaring any SLO here additionally requires it to hold
-	// before Execute reports this attempt Verified.
+	// SLOs are optional objectives checked against a metrics backend after
+	// rollout health is stable (see checkSLOs). When declared, they must
+	// hold before Execute reports Verified.
 	SLOs []SLO `json:"slos,omitempty"`
 }
 
@@ -134,53 +117,34 @@ type Policy struct {
 	Enabled   bool   `json:"enabled"`
 	Cluster   string `json:"cluster"`
 	Namespace string `json:"namespace"`
-	// Node is the operator-designated control-plane (or other
-	// representative) Node this policy's CheckEnvironment confirms live on
-	// every call, in place of a single fixed literal -- two different
-	// disposable clusters, each with their own Node name, can each run
-	// their own policy with no code change. Set once at "lab-remediate
-	// init" time (see Initialize) and never changed afterward: like
-	// Cluster/Namespace, it is part of this policy's own pinned, explicitly
-	// authorized scope, not a per-request parameter a caller can vary.
+	// Node is the operator-designated Node that CheckEnvironment verifies
+	// on every call. It is set at "lab-remediate init" and, like
+	// Cluster/Namespace, is part of the pinned scope rather than a request
+	// parameter.
 	Node              string   `json:"node"`
 	Targets           []Target `json:"targets"`
 	ApproverPublicKey string   `json:"approverPublicKey"`
 	StateDirectory    string   `json:"stateDirectory"`
 	StateID           string   `json:"stateID"`
-	// AutoCooldown/AutoBudgetWindow/AutoBudgetMax bound EVERY target's own
-	// AutoRemediate, policy-wide: the minimum time between two automatic
-	// attempts for the SAME target (AutoCooldown), and the maximum
-	// number of automatic attempts any one target may have in the
-	// trailing AutoBudgetWindow (AutoBudgetMax) -- both enforced from
-	// durable State (see State.autoAttempts), never an in-memory counter
-	// a process restart would silently reset. Required (and bounded) only
-	// when at least one target actually declares a non-empty
-	// AutoRemediate; left zero otherwise.
+	// AutoCooldown/AutoBudgetWindow/AutoBudgetMax bound automatic
+	// remediation per target: minimum time between attempts, and maximum
+	// attempts within the trailing window. They are enforced from durable
+	// State and required only when some target declares AutoRemediate.
 	AutoCooldown     time.Duration `json:"autoCooldown,omitempty"`
 	AutoBudgetWindow time.Duration `json:"autoBudgetWindow,omitempty"`
 	AutoBudgetMax    int           `json:"autoBudgetMax,omitempty"`
-	// BreakGlassPublicKey, if set, is a SEPARATE Ed25519 public key (never
-	// ApproverPublicKey) that BreakGlassSign/VerifyApproval accept for an
-	// emergency approval -- empty (the default) disables break-glass for
-	// this policy entirely. A break-glass approval is still bound by
-	// every other check CheckPlan already applies (the plan's own target/
-	// operation must still be allowlisted; this is never a way to act
-	// outside the policy, only a differently-authenticated way to get the
-	// one Approval any execution already requires), plus a mandatory,
-	// audited Reason.
+	// BreakGlassPublicKey, if set, is a separate Ed25519 key accepted for
+	// emergency approvals; empty disables break-glass. Break-glass
+	// approvals still pass every CheckPlan check and require a Reason.
 	BreakGlassPublicKey string `json:"breakGlassPublicKey,omitempty"`
 }
 
-// minBreakGlassReasonLength bounds how little justification a break-glass
-// approval may carry -- "auditable" requires an actual reason, not an
-// empty string or a single throwaway character.
+// minBreakGlassReasonLength is the minimum break-glass justification
+// length, so the audit trail holds an actual reason.
 const minBreakGlassReasonLength = 10
 
-// autoCooldownFloor/autoBudgetWindowCeiling/autoBudgetMaxCeiling bound
-// how permissive an operator's own AutoCooldown/AutoBudgetWindow/
-// AutoBudgetMax may ever be -- the same "small, bounded blast radius"
-// reasoning maxReplicaCeiling already applies, so a misconfigured policy
-// can never grant effectively-unlimited automatic remediation.
+// autoCooldownFloor/autoBudgetWindowCeiling/autoBudgetMaxCeiling limit how
+// permissive the automatic-remediation settings may be.
 const autoCooldownFloor = time.Minute
 const autoBudgetWindowCeiling = 7 * 24 * time.Hour
 const autoBudgetMaxCeiling = 20
@@ -234,8 +198,7 @@ func (p Policy) ValidateIdentity() error {
 	return nil
 }
 
-// find returns the one allowlisted Target matching kind/name, or an error
-// if it is not allowlisted at all.
+// find returns the allowlisted Target matching kind/name.
 func (p Policy) find(kind, name string) (Target, error) {
 	for _, t := range p.Targets {
 		if t.Kind == kind && t.Name == name {
@@ -245,10 +208,9 @@ func (p Policy) find(kind, name string) (Target, error) {
 	return Target{}, errors.New("target is outside laboratory policy: " + kind + "/" + name)
 }
 
-// CheckPlan confirms plan is both structurally valid on its own terms AND
-// within THIS policy's own allowlist -- the policy's own namespace, one
-// of its allowlisted targets, an operation that target actually permits,
-// and (for scale) within that target's own replica bounds.
+// CheckPlan checks that plan is valid and within this policy: its
+// namespace, an allowlisted target, an operation that target permits, and
+// for scale the target's replica bounds.
 func (p Policy) CheckPlan(plan actionplan.Plan, now time.Time) error {
 	if err := p.Validate(); err != nil {
 		return err

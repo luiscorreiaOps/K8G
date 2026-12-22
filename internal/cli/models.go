@@ -10,19 +10,11 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// modelsCommand lists and tests a single configured local model endpoint.
-// There is exactly one provider type wired into this project: local.Advisor,
-// a loopback-only OpenAI-compatible chat/completions client -- the same
-// wire format Ollama, llama.cpp's server, LM Studio and vLLM all already
-// speak, so one adapter already covers all four without duplicating
-// per-backend code. --model-endpoint/--model accept any loopback origin +
-// model name; investigate/serve's --model-profile (modelflags.go) can
-// configure several such endpoints at once behind a local.Router, which
-// picks between them by case complexity, availability and latency -- this
-// command stays a single-endpoint connectivity/capability check,
-// independent of whether a Router is configured. "list" is intentionally
-// a static description of that one provider's capability profile, not a
-// live probe -- "test" is the live probe.
+// modelsCommand lists and tests one configured local model endpoint. The
+// only provider is local.Advisor, a loopback OpenAI-compatible
+// chat/completions client, which covers Ollama, llama.cpp server, LM Studio
+// and vLLM. "list" describes that provider statically; "test" is the live
+// probe. Multi-profile routing (--model-profile) is not involved here.
 func modelsCommand(out io.Writer) *cobra.Command {
 	root := &cobra.Command{Use: "models", Short: "List and test the configured local model endpoint"}
 	list := &cobra.Command{Use: "list", Short: "Describe the one supported provider type and its capabilities (no network call)", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
@@ -51,8 +43,7 @@ func modelsCommand(out io.Writer) *cobra.Command {
 			return local.Advisor{Endpoint: ep, Model: mdl, Timeout: timeout, AllowNonLoopback: allowNonLoopback, AllowedHosts: allowedHosts, TLSTrustFile: tlsTrustFile}
 		}
 		if len(profiles) == 0 {
-			// Preserve today's exact single-endpoint output -- no
-			// health-check table involved for the common case.
+			// Single endpoint: no health-check table.
 			advisor := guard(endpoint, model)
 			choice, err := advisor.Choose(cmd.Context(), "Connectivity test: this is not a real investigation decision. Reply with either letter.", []string{"A", "B"})
 			if err != nil {

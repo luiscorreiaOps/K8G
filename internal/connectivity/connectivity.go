@@ -1,24 +1,16 @@
-// Package connectivity implements C2-class pod-to-pod/network reachability
-// probing (planner.ExternalProbe implementations named "connectivity-exec",
-// "connectivity-ephemeral", "connectivity-pod").
+// Package connectivity implements in-cluster TCP reachability probes
+// (planner.ExternalProbe implementations "connectivity-exec",
+// "connectivity-ephemeral" and "connectivity-pod").
 //
-// This is the one collection-adjacent area of k8g that is deliberately NOT
-// read-only: confirming whether host:port is reachable from inside the
-// cluster's own network requires either executing a command in an existing
-// container, patching a Pod to add an ephemeral debug container, or
-// creating a short-lived dedicated probe Pod. Each mechanism is its own
-// struct here, each gated by its own default-false
-// connectivityProbe.<mechanism>.enabled chart value, each using
-// internal/collect/kubernetes.ConnectForConnectivityProbe's narrowly-scoped,
-// separately-audited client rather than the hardened read-only transport
-// every other collector in this project uses.
+// Unlike the rest of collection this is not read-only: a probe execs into an
+// existing container, adds an ephemeral container to a Pod, or creates a
+// short-lived probe Pod. Each mechanism is gated by its own default-false
+// connectivityProbe.<mechanism>.enabled chart value and uses the client from
+// collect/kubernetes.ConnectForConnectivityProbe instead of the read-only
+// transport.
 //
-// All three mechanisms report through the same single-line, machine
-// parseable result format ("k8g-probe-result:<status>:<detail>") so a
-// finding never has to guess at the shape of free-text command output --
-// ParseResultLine is the one place that format is interpreted, and an
-// output line that does not match it is always treated as inconclusive,
-// never silently promoted into a false "reachable" or "refused".
+// All mechanisms print one result line, "k8g-probe-result:<status>:<detail>",
+// interpreted only by ParseResultLine; unrecognized output is inconclusive.
 package connectivity
 
 import (
@@ -26,60 +18,44 @@ import (
 	"strings"
 )
 
-// Status is the outcome of one TCP reachability probe. It is deliberately a
-// closed, small set: callers (analyzers) must never branch on free-text
-// detail, only on Status.
+// Status is the outcome of one TCP reachability probe. Callers branch on
+// Status only, never on the free-text detail.
 type Status string
 
 const (
 	// StatusReachable means a TCP connection to host:port was established.
 	StatusReachable Status = "reachable"
-	// StatusRefused means the destination actively refused the
-	// connection (e.g. ECONNREFUSED) -- the network path itself works,
-	// but nothing is listening on that port.
+	// StatusRefused means the connection attempt failed, typically with
+	// ECONNREFUSED (nothing listening). The exec script's bash and nc
+	// paths also report timeouts as refused.
 	StatusRefused Status = "refused"
-	// StatusTimeout means no response was received within the probe's
-	// own bounded deadline -- consistent with a NetworkPolicy or
-	// firewall silently dropping the packets, but also with simple
-	// network congestion; callers must not treat this as conclusive
-	// proof of a block.
+	// StatusTimeout means no response arrived before the deadline. It is
+	// consistent with a NetworkPolicy or firewall dropping packets but is
+	// not proof of a block.
 	StatusTimeout Status = "timeout"
-	// StatusInconclusive means the probe could not run a reachability
-	// check at all (e.g. no bash/nc/python3 available in a distroless
-	// exec target) -- never promoted into reachable/refused/timeout.
+	// StatusInconclusive means the probe ran but could not test the
+	// network (for example, no bash, nc or python3 in the exec target).
 	StatusInconclusive Status = "inconclusive"
 	// StatusError means the probe mechanism itself failed (exec stream
-	// error, Pod never scheduled, log fetch failed) -- distinct from
-	// StatusInconclusive, which means the probe ran but could not test
-	// the network.
+	// error, Pod lookup or creation failed, log fetch failed).
 	StatusError Status = "error"
 )
 
-// ResultLinePrefix is the literal marker every probe mechanism's payload
-// writes to stdout. Kept exported so internal/cli's hidden probe-tcp
-// subcommand (the ephemeral-container/dedicated-pod payload) and the exec
-// mechanism's shell fallback chain (its payload is constructed in-process,
-// not via this constant, since it must remain valid POSIX sh) both target
-// the exact same literal string.
+// ResultLinePrefix marks the result line every probe payload writes to
+// stdout. execProbeScript repeats the literal because it is a static shell
+// script.
 const ResultLinePrefix = "k8g-probe-result:"
 
-// FormatResultLine renders the one line of output every mechanism's payload
-// prints, in the exact form ParseResultLine expects back.
+// FormatResultLine renders a result line in the form ParseResultLine reads.
 func FormatResultLine(status Status, detail string) string {
 	detail = strings.ReplaceAll(detail, "\n", " ")
 	return ResultLinePrefix + string(status) + ":" + detail
 }
 
-// ParseResultLine extracts the Status and detail from a mechanism's raw
-// captured output (stdout, possibly with other noise lines mixed in, e.g.
-// shell startup banners or a container runtime's own log lines). It scans
-// every line for the last occurrence of ResultLinePrefix -- the last, not
-// the first, since a fallback chain may print intermediate informational
-// lines before its final, authoritative result -- and never trusts
-// anything else in the output as a status signal. A line whose status word
-// does not match one of the known constants, or no matching line at all, is
-// always reported as StatusInconclusive: this function must never invent a
-// reachable/refused/timeout verdict out of unrecognized text.
+// ParseResultLine extracts the Status and detail from a probe's captured
+// output, which may contain unrelated lines. The last line with a known
+// status wins, since a fallback chain may print earlier results. Without a
+// recognized result line it returns StatusInconclusive.
 func ParseResultLine(output string) (Status, string) {
 	var lastStatus Status
 	var lastDetail string
@@ -109,26 +85,18 @@ func ParseResultLine(output string) (Status, string) {
 	return lastStatus, lastDetail
 }
 
-// ConnectivityPathHopPrefix + a 1-based index is the literal
-// planner.NamedProbe.Name convention internal/cli's --probe-connectivity-path
-// flag uses for each ordered hop's probe, and
-// internal/evaluator.CorrelateConnectivityPath filters on -- kept here,
-// not duplicated, so producer (cli) and consumer (evaluator) can never
-// drift out of sync on the prefix string itself.
+// ConnectivityPathHopPrefix followed by a 1-based index names each hop probe
+// of --probe-connectivity-path (planner.NamedProbe.Name). It is shared by
+// internal/cli, which produces the names, and
+// internal/evaluator.CorrelateConnectivityPath, which filters on them.
 const ConnectivityPathHopPrefix = "connectivity-path-hop-"
 
-// FormatQueryLine renders the NamedProbe.Query string every mechanism's
-// Query method expects: the probe target, as host:port. Kept as its own
-// function (trivial today) so every call site constructs this the same way
-// and a future mechanism-specific prefix has one place to change.
+// FormatQueryLine renders a probe target as the host:port query string.
 func FormatQueryLine(hostPort string) string { return hostPort }
 
-// SplitHostPort validates query as a plain "host:port" pair (no scheme, no
-// path) and returns the parts, erroring on anything that is not a
-// syntactically valid TCP destination -- this is the one validation gate
-// every mechanism's Query method runs before it ever reaches a shell
-// command or exec payload argument, so a malformed query can never reach
-// cluster-side execution.
+// SplitHostPort validates query as a plain "host:port" pair (no scheme or
+// path, numeric port) and returns its parts. Every Query method calls it
+// before the target reaches a command argument in the cluster.
 func SplitHostPort(query string) (host, port string, err error) {
 	i := strings.LastIndex(query, ":")
 	if i < 0 {

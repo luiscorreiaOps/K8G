@@ -1,10 +1,13 @@
-// Package v1alpha1 is this project's first versioned CRD API type,
-// GuardianPolicy -- the same declarative admission rule set
-// internal/guardianwebhook already loads from a file, now also
-// expressible as a native Kubernetes object so a controller-runtime
-// operator (see internal/operator and cmd/k8g-operator) can reconcile it.
-// Deliberately minimal: one Kind, hand-written (de)serialization, no
-// codegen tooling assumed.
+// Package v1alpha1 defines the operator's CRD types, with hand-written
+// DeepCopy methods:
+//
+//   - GuardianPolicy (guardian.k8g.io): the guardian-webhook admission rule
+//     set as a Kubernetes object.
+//   - Incident, Investigation and RemediationPlan (k8g.io): objects whose
+//     reconciliation runs an investigation or a remediation. Each object's
+//     Status is the record that makes this restart-safe: once Status holds a
+//     terminal Phase for the current Generation, the side effect is not
+//     repeated.
 package v1alpha1
 
 import (
@@ -18,13 +21,8 @@ const Version = "v1alpha1"
 
 var SchemeGroupVersion = schema.GroupVersion{Group: GroupName, Version: Version}
 
-// AddToScheme registers GuardianPolicy/GuardianPolicyList (group
-// "guardian.k8g.io") AND Incident/Investigation/RemediationPlan and their
-// List types (group "k8g.io", see engine_types.go) with scheme, so a
-// single controller-runtime client/manager (see cmd/k8g-operator) can
-// Get/List/Update either CRD family -- two Groups sharing one AddToScheme
-// entry point, rather than a second call site main.go would have to
-// remember to also invoke.
+// AddToScheme registers both API groups (guardian.k8g.io and k8g.io) with
+// scheme.
 func AddToScheme(scheme *runtime.Scheme) error {
 	scheme.AddKnownTypes(SchemeGroupVersion, &GuardianPolicy{}, &GuardianPolicyList{})
 	metav1.AddToGroupVersion(scheme, SchemeGroupVersion)
@@ -33,9 +31,8 @@ func AddToScheme(scheme *runtime.Scheme) error {
 	return nil
 }
 
-// RuleSpec mirrors internal/guardianwebhook.Rule field for field: this
-// package never redefines matching semantics, only how the same rule
-// shape is expressed as a Kubernetes object instead of a YAML file.
+// RuleSpec mirrors guardianwebhook.Rule field for field; matching semantics
+// are defined there.
 type RuleSpec struct {
 	Name           string   `json:"name"`
 	APIGroups      []string `json:"apiGroups,omitempty"`
@@ -55,12 +52,9 @@ type GuardianPolicySpec struct {
 	Rules   []RuleSpec `json:"rules"`
 }
 
-// GuardianPolicyStatus is written only by the reconciler
-// (internal/operator), never by a client: Valid/Message/RuleCount report
-// the exact same validation internal/guardianwebhook.ValidatePolicy
-// already performs for the file-based form, so a GuardianPolicy's status
-// can never silently diverge from what the standalone webhook would
-// actually enforce.
+// GuardianPolicyStatus is written by the reconciler. Valid/Message/RuleCount
+// come from guardianwebhook.ValidatePolicy, the same validation the
+// standalone webhook applies to its policy file.
 type GuardianPolicyStatus struct {
 	ObservedGeneration int64  `json:"observedGeneration,omitempty"`
 	Valid              bool   `json:"valid"`

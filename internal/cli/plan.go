@@ -15,11 +15,9 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// canonicalKind maps the lowercase kind/name positional argument style this
-// project uses everywhere else (e.g. "k8g diagnose deployment/checkout") to
-// the exact capitalized Kind string actionplan.Build/BuildRestart requires
-// (domain.ResourceRef.Kind is always populated with standard Kubernetes Kind
-// casing, and actionplan.findTarget matches it exactly).
+// canonicalKind maps the lowercase kind/name argument style (e.g.
+// "deployment/checkout") to the Kubernetes Kind casing that actionplan
+// matches exactly.
 var canonicalKind = map[string]string{"deployment": "Deployment", "statefulset": "StatefulSet", "daemonset": "DaemonSet"}
 
 func parseKindName(arg string) (kind, name string, err error) {
@@ -240,10 +238,8 @@ func renderPlan(out io.Writer, p actionplan.Plan, format string) error {
 		_, err = out.Write(raw)
 		return err
 	}
-	// A GitOps-managed target can never reach here: Build and Validate both
-	// deny it outright (see internal/actionplan/plan.go) rather than just
-	// warning, so p.GitOpsManaged is always false for any Plan this
-	// renderer is ever actually called with.
+	// GitOps-managed targets never reach here: Build and Validate deny them,
+	// so p.GitOpsManaged is always false.
 	effect := fmt.Sprintf("Replicas: %d -> %d", p.BeforeReplicas, p.AfterReplicas)
 	switch p.Operation {
 	case "restart":

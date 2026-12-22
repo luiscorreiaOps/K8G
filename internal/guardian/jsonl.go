@@ -6,16 +6,11 @@ import (
 	"io"
 )
 
-// parseJSONLines is the shared bounded, lenient-trailing-line newline-
-// delimited JSON decoder behind ParseFalcoLog and ParseTetragonLog (see
-// ParseAuditLog's own doc comment in audit.go for the exact rationale this
-// mirrors: a malformed EARLIER line is a hard error, a malformed trailing
-// line is tolerated as a live log still being appended to, and the read
-// itself is bounded to maxBytes/maxEvents so a single call can never load
-// an unbounded amount of sensor-controlled data). ParseAuditLog itself is
-// deliberately left untouched by this helper -- it predates it and already
-// has its own passing tests; duplicating its dozen lines once was safer
-// than risking a behavior change to an audited, working parser.
+// parseJSONLines decodes newline-delimited JSON for ParseFalcoLog and
+// ParseTetragonLog, bounded by maxBytes and maxEvents. A malformed last
+// line is treated as cut off (truncated); a malformed earlier line is an
+// error. ParseAuditLog has its own copy because it also handles cloud
+// export formats.
 func parseJSONLines[T any](r io.Reader, maxBytes int64, maxEvents int, decode func([]byte, *T) error) (events []T, truncated bool, err error) {
 	raw, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
 	if err != nil {

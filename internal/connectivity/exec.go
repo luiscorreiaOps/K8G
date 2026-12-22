@@ -14,14 +14,11 @@ import (
 	"k8s.io/client-go/tools/remotecommand"
 )
 
-// execProbeScript is a POSIX sh script, passed to the target container's
-// shell entirely via positional arguments ($1=host, $2=port) -- never via
-// string interpolation -- so a hostile or malformed host:port value can
-// never be interpreted as shell syntax. It tries, in order, bash's /dev/tcp
-// pseudo-device, then nc, then python3's socket module, and reports
-// StatusInconclusive if none of those tools exist in the target container
-// (expected for minimal/distroless application images) rather than ever
-// guessing at reachability.
+// execProbeScript is a POSIX sh script that receives host and port as
+// positional arguments ($1, $2), never by interpolation, so they cannot be
+// parsed as shell syntax. It uses the first available of bash /dev/tcp, nc
+// and python3, and reports inconclusive when none exists (common in
+// distroless images).
 const execProbeScript = `
 host="$1"
 port="$2"
@@ -62,28 +59,22 @@ fi
 echo "k8g-probe-result:inconclusive:no-tool-available"
 `
 
-// ExecProbe implements planner.ExternalProbe by running execProbeScript
-// inside an already-running container via the pods/exec subresource. This
-// is the narrowest-RBAC of the three C2 connectivity mechanisms -- it
-// creates and patches nothing, only attaches to a command execution in a
-// container that already exists -- but it depends on a shell (or python3)
-// being present in the target image, which a distroless/scratch-based
-// application image will not have; that case is reported as
-// StatusInconclusive, never as a false negative.
+// ExecProbe implements planner.ExternalProbe by running execProbeScript in
+// an existing container through the pods/exec subresource. It needs the
+// least RBAC of the three mechanisms (it creates nothing) but requires a
+// shell in the target image; without one the result is inconclusive.
 //
-// Query must be formatted as "namespace/pod/container->host:port" (see
-// FormatExecQuery). Limit is accepted to satisfy planner.ExternalProbe but
-// ignored: this probe always returns exactly one result line.
+// The query is "namespace/pod/container->host:port" (see FormatExecQuery).
+// The limit argument is ignored; Query returns one result line.
 type ExecProbe struct {
 	Config    *rest.Config
 	Clientset kubernetes.Interface
-	// Timeout bounds the exec stream itself, distinct from (and
-	// expected to be shorter than) any NamedProbe.Timeout the caller
-	// also sets; zero means 10 seconds.
+	// Timeout bounds the exec stream and should be shorter than the
+	// caller's NamedProbe.Timeout. Zero means 10 seconds.
 	Timeout time.Duration
 }
 
-// FormatExecQuery builds the one query string ExecProbe.Query accepts.
+// FormatExecQuery builds the query string ExecProbe.Query accepts.
 func FormatExecQuery(namespace, pod, container, hostPort string) string {
 	return namespace + "/" + pod + "/" + container + "->" + hostPort
 }

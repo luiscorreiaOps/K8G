@@ -1,6 +1,6 @@
-// Package github implements the narrow GitHub Pull Request API operation
-// required by gitops-pr. It does not push branches, merge requests or
-// manage repository settings.
+// Package github implements the GitHub Pull Request API calls needed by
+// gitops-pr. It does not push branches, merge, or change repository
+// settings.
 package github
 
 import (
@@ -97,10 +97,9 @@ func (c *Client) CreatePullRequest(ctx context.Context, pr prprovider.Request) (
 	return prprovider.PullRequest{Number: result.Number, URL: result.URL}, nil
 }
 
-// FindOpenPullRequest looks up an existing open pull request for head,
-// using GitHub's own head filter (owner:branch, scoped to this repo's
-// default branch namespace since head is always a branch of this same
-// repository in this project's usage).
+// FindOpenPullRequest looks up an open pull request for head using GitHub's
+// owner:branch head filter; head is assumed to be a branch of the same
+// repository.
 func (c *Client) FindOpenPullRequest(ctx context.Context, owner, repository, head string) (prprovider.PullRequest, bool, error) {
 	if owner == "" || repository == "" || head == "" {
 		return prprovider.PullRequest{}, false, errors.New("github: owner, repository and head are required")

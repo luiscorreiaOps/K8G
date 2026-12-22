@@ -61,9 +61,7 @@ func TestFetchRejectsMissingNamespaceOrPod(t *testing.T) {
 }
 
 func TestSanitizeStripsControlCharactersButKeepsNewlinesAndTabs(t *testing.T) {
-	// \x1b is ESC, the start of a terminal escape sequence -- a
-	// malicious workload logging one must never reach whatever later
-	// renders this text.
+	// \x1b (ESC) starts a terminal escape sequence.
 	in := "line one\n\tindented\x1b[31mred text\x07bell"
 	out := sanitize(in)
 	if strings.Contains(out, "\x1b") || strings.Contains(out, "\x07") {
@@ -78,10 +76,8 @@ func TestSanitizeStripsControlCharactersButKeepsNewlinesAndTabs(t *testing.T) {
 }
 
 func TestSanitizeDoesNotTruncateLongText(t *testing.T) {
-	// Unlike evidence.Safe (a short-field sanitizer that truncates at
-	// 256 runes), sanitize must never truncate -- Fetch's own MaxBytes
-	// is the only size bound, applied separately at a scale appropriate
-	// for multi-line log bodies.
+	// Unlike evidence.Safe, sanitize must not truncate; Fetch's MaxBytes
+	// is the only size bound.
 	long := strings.Repeat("x", 10000)
 	if got := sanitize(long); len(got) != len(long) {
 		t.Fatalf("expected no truncation, got length %d, want %d", len(got), len(long))

@@ -14,7 +14,11 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 )
 
+// FreshnessWindow is the maximum age, relative to collection time, of an
+// Event counted as supporting evidence.
 const FreshnessWindow = 10 * time.Minute
+
+// MaxHypotheses bounds Evaluate's result; reaching it reports truncation.
 const MaxHypotheses = 32
 
 // Evaluate only considers evidence visited by the planner. Absence never refutes
@@ -127,30 +131,16 @@ func Evaluate(b domain.Bundle, r domain.Report, steps []domain.InvestigationStep
 	return result, false
 }
 
-// pvcFact is one PersistentVolumeClaim's own observed Phase, as evaluated
-// independently of any scheduler Event -- see pvcBoundnessEvidence.
+// pvcFact is a PersistentVolumeClaim's observed Phase.
 type pvcFact struct {
 	ID    string
 	Phase string
 }
 
-// pvcBoundnessEvidence classifies, for an "unbound-pvc" Hypothesis whose
-// own Resource is the Pod itself (see Evaluate's category=="unbound-pvc"
-// caller), each of that Pod's own PVCNames (matched to a
-// PersistentVolumeClaim's OWN Evidence by namespace+name, the identical
-// match internal/graph.Build already uses to draw the Pod -> PVC "mounts"
-// edge) against that PVC's independently-observed Phase:
-//   - "Bound" is a positive fact this specific PVC is not, in fact,
-//     blocking this Pod -- contradicting evidence, never inferred from
-//     silence (a PVC this project never collected is simply absent from
-//     pvcFacts and contributes neither list).
-//   - "Pending" independently agrees with an "unbound-pvc" scheduler
-//     Event from a second, different evidence source (the PVC object's
-//     own state, not the Event that triggered this category at all) --
-//     confirming evidence.
-//   - Any other Phase (e.g. "Lost") or none observed at all is neither:
-//     this project never guesses what an unfamiliar or absent phase
-//     would mean for this hypothesis.
+// pvcBoundnessEvidence checks an "unbound-pvc" hypothesis on a Pod against
+// the observed Phase of each of its PVCs (matched by namespace and name):
+// "Bound" contradicts it, "Pending" independently confirms it, and any
+// other or missing phase counts as neither.
 func pvcBoundnessEvidence(resource domain.ResourceRef, pvcNames []string, pvcFacts map[string]pvcFact) (contradicting, confirming []string) {
 	for _, name := range pvcNames {
 		fact, ok := pvcFacts[resource.Namespace+"\x00"+name]
@@ -169,29 +159,17 @@ func pvcBoundnessEvidence(resource domain.ResourceRef, pvcNames []string, pvcFac
 	return contradicting, confirming
 }
 
-// podProbeFact is one Pod's own current container Ready status, as
-// evaluated independently of any Event -- see probeFailureEvidence. Only
-// recorded when at least one container actually reported a Ready value
-// (Evaluate's own anyReadyObserved check): a Pod whose containers never
-// disclosed Ready at all contributes no fact, never a guessed "healthy".
+// podProbeFact is a Pod's container readiness, recorded only when at least
+// one container reported Ready, so silence is never read as healthy.
 type podProbeFact struct {
 	ID            string
 	AnyReadyFalse bool
 }
 
-// probeFailureEvidence classifies, for a "probe-failure" Hypothesis whose
-// own Resource is the Pod itself (see Evaluate's category=="probe-failure"
-// caller), that Pod's own current container Ready status -- reported by
-// the kubelet independently of the Event that triggered this category at
-// all -- against the hypothesis:
-//   - At least one container currently Ready: "False" independently
-//     confirms an active readiness-probe failure, from a second source
-//     (the Pod's own live container status) distinct from the Event.
-//   - Every container that reported a Ready value currently showing
-//     "True" is a positive fact the probe is not, right now, failing --
-//     contradicting evidence, never inferred from silence (a Pod whose
-//     containers never reported Ready at all simply has no entry in
-//     podProbeFacts and contributes neither list).
+// probeFailureEvidence checks a "probe-failure" hypothesis on a Pod against
+// its container Ready status, a source independent of the Event: any
+// container with Ready "False" confirms it; all reported containers Ready
+// contradicts it; no reported status counts as neither.
 func probeFailureEvidence(resource domain.ResourceRef, podProbeFacts map[string]podProbeFact) (contradicting, confirming []string) {
 	fact, ok := podProbeFacts[resource.Key()]
 	if !ok {
@@ -203,44 +181,22 @@ func probeFailureEvidence(resource domain.ResourceRef, podProbeFacts map[string]
 	return []string{fact.ID}, nil
 }
 
-// confidence is a bounded, deterministic function of how much fresh
-// supporting evidence a hypothesis has: never a claim of proof, and never
-// pushed toward zero by the absence of evidence or by stale
-// (ExcludedEvidenceRefs) events -- that would contradict this package's
-// own "absence never refutes a hypothesis" rule. A hypothesis with no
-// evidence at all stays at a neutral, non-zero floor (there is simply not
-// yet enough information to judge it either way); one with only stale
-// events scores a little higher (a real signal was raised, even if we
-// cannot trust its timing); each additional fresh supporting event raises
-// confidence further, saturating at 1.
-// correlatedTraceIDBoost is the bounded, additive bump a non-empty
-// CorrelatedTraceIDs (see CorrelateByTraceID) gives confidence --
-// deliberately smaller than the jump from zero to one EvidenceRefs
-// (0.55): two external observability backends corroborating the same
-// trace ID near this resource is real corroboration, but weaker than a
-// Kubernetes Event this project collected and verified itself. Applied
-// after the switch below and capped at 1 like every other path, same as
-// the rest of this function.
+// correlatedTraceIDBoost is added when CorrelatedTraceIDs is non-empty. It
+// is smaller than the gain from one fresh Event: trace corroboration from
+// external backends is weaker than an Event collected from the cluster.
 const correlatedTraceIDBoost = 0.2
 
-// independentConfirmationBoost is the bounded, additive bump a non-empty
-// ConfirmingEvidenceRefs (see pvcBoundnessEvidence and
-// probeFailureEvidence) gives confidence -- smaller than
-// correlatedTraceIDBoost: an in-cluster object's own state agreeing with a
-// scheduler Event is real, independent corroboration, but it is a single
-// additional source, same as CorrelatedTraceIDs's own two-probe bar, not
-// stronger evidence than that.
+// independentConfirmationBoost is added when ConfirmingEvidenceRefs is
+// non-empty: one additional in-cluster source agreeing with the Event.
 const independentConfirmationBoost = 0.15
 
+// confidence is a bounded, deterministic score of fresh supporting
+// evidence, never a claim of proof. Absence of evidence or stale events
+// never push it to zero: no evidence keeps a non-zero floor, stale events
+// score slightly higher, and each fresh event raises it, capped at 1.
 func confidence(h domain.Hypothesis) float64 {
-	// ContradictingEvidenceRefs is a positive, independently-collected fact
-	// refuting this category, never mere absence of support -- this is the
-	// one case where confidence is deliberately pushed to zero rather than
-	// held at this function's own non-zero "insufficient-evidence" floor,
-	// and it overrides every other signal below unconditionally: a
-	// contradicted hypothesis must never rank as a probable cause no
-	// matter how much (necessarily stale, since the contradiction is a
-	// CURRENT fact) supporting evidence it also carries.
+	// A contradicting fact is positive evidence, not absence, so it
+	// overrides everything else.
 	if len(h.ContradictingEvidenceRefs) > 0 {
 		return 0
 	}
@@ -265,18 +221,13 @@ func confidence(h domain.Hypothesis) float64 {
 	return c
 }
 
-// RoleCorrelation/RoleProbableCause are domain.Hypothesis.Role's only two
-// possible values -- see that field's own doc comment for why "symptom"
-// and "proven-cause" are deliberately never assigned here.
+// RoleCorrelation and RoleProbableCause are the only values of
+// domain.Hypothesis.Role assigned here.
 const RoleCorrelation = "correlation"
 const RoleProbableCause = "probable-cause"
 
-// ProbableCauseThreshold is the Confidence a ranked Hypothesis needs to be
-// classified RoleProbableCause instead of RoleCorrelation -- deliberately
-// the same bar planner.RunAdaptive uses to decide "confident enough to
-// stop early" (it imports this constant rather than duplicating the
-// number), so Role is never inconsistent with the adaptive loop's own
-// stopping decision.
+// ProbableCauseThreshold is the Confidence needed for RoleProbableCause.
+// The planner's adaptive early stop uses the same constant.
 const ProbableCauseThreshold = 0.85
 
 func role(h domain.Hypothesis) string {
@@ -286,23 +237,11 @@ func role(h domain.Hypothesis) string {
 	return RoleCorrelation
 }
 
-// AttachExternalProbes records, on each hypothesis, which external probes
-// (planner.RunAdaptiveWithProbes's own concurrent logs/metrics/traces
-// queries, see domain.Investigation.ExternalProbes) returned at least one
-// line that literally mentions the hypothesis's own Resource.Name --
-// incorporating those results into the evaluator itself, instead of only
-// ever appending them to the report after the planner already concluded
-// (the previous behavior: ExternalProbes sat on the Result, completely
-// disconnected from Hypotheses). A plain, deterministic, disclosed
-// substring check is the only correlation checked without inventing a
-// category classifier for arbitrary free-text probe lines -- mapping
-// "OOMKilled" or a stack trace to one of this package's own fixed
-// categories (insufficient-memory, registry-auth, ...) would be exactly
-// the kind of approximate reimplementation this project avoids elsewhere
-// ("quase certo seria incorreto"). Never touches Confidence/Role: an
-// external probe only discloses relevance, never new proof. A probe with
-// Err set is skipped (its Lines are meaningless). Returns a new slice;
-// hyps is never mutated.
+// AttachExternalProbes records in ExternalProbeRefs which successful probes
+// returned a line containing the hypothesis's Resource.Name. It is a plain
+// substring check: free-text lines are not classified into categories.
+// Confidence and Role are unchanged, since a mention shows relevance, not
+// proof. hyps is not modified.
 func AttachExternalProbes(hyps []domain.Hypothesis, probes []domain.ExternalProbeResult) []domain.Hypothesis {
 	if len(probes) == 0 {
 		return hyps
@@ -338,31 +277,19 @@ func AttachExternalProbes(hyps []domain.Hypothesis, probes []domain.ExternalProb
 	return out
 }
 
-// traceIDPattern matches a plain hex trace ID: 32 hex characters (the W3C
-// Trace Context / OpenTelemetry / Tempo standard length) or 16 (Jaeger's
-// shorter legacy length), bounded by word boundaries so it never matches
-// part of a longer hex run (e.g. a UID or image digest that happens to
-// embed one).
+// traceIDPattern matches a 32-hex-character trace ID (W3C Trace Context) or
+// a 16-character one (legacy Jaeger). Word boundaries prevent matching part
+// of a longer hex run such as an image digest.
 var traceIDPattern = regexp.MustCompile(`\b[0-9a-fA-F]{32}\b|\b[0-9a-fA-F]{16}\b`)
 
-// traceIDWindowTolerance is added to both ends of one probe's own
-// [Start, End] window before checking overlap against another's -- real
-// backends don't answer at the exact same nanosecond even when queried
-// concurrently in the same planner.RunAdaptiveWithProbes call, so a
-// small, fixed, disclosed slack is allowed. It is NOT a general
-// "same incident" time bound: ExternalProbes on one domain.Result only
-// ever holds the probes gathered during that one call, so there is
-// nothing older for this tolerance to accidentally reach.
+// traceIDWindowTolerance is the slack allowed when comparing two probes'
+// [Start, End] windows, since concurrent backends do not answer at the
+// same instant.
 const traceIDWindowTolerance = 2 * time.Minute
 
-// windowsOverlap reports whether a and b's own [Start, End] windows are
-// within traceIDWindowTolerance of each other -- the disclosed temporal
-// bound CorrelateByTraceID uses before treating two probes' shared trace
-// ID as corroboration. A probe with a zero Start or End (e.g. a test
-// fixture built without planner.RunAdaptiveWithProbes, which is the only
-// real caller that ever sets them) is treated as unbounded rather than
-// silently excluded, so correlation degrades to "trace ID + resource"
-// instead of a confusing always-false when window data is simply absent.
+// windowsOverlap reports whether a and b's windows are within
+// traceIDWindowTolerance of each other. A zero Start or End is treated as
+// unbounded, so missing window data does not prevent correlation.
 func windowsOverlap(a, b domain.ExternalProbeResult) bool {
 	if a.Start.IsZero() || a.End.IsZero() || b.Start.IsZero() || b.End.IsZero() {
 		return true
@@ -370,20 +297,12 @@ func windowsOverlap(a, b domain.ExternalProbeResult) bool {
 	return !a.Start.Add(-traceIDWindowTolerance).After(b.End) && !b.Start.Add(-traceIDWindowTolerance).After(a.End)
 }
 
-// CorrelateByTraceID finds trace IDs that appear in lines from at least
-// two DIFFERENT probe entries whose own windows overlap (see
-// windowsOverlap) -- e.g. a traces probe and a logs probe both returning
-// a line naming the same trace ID for the same request, independently of
-// each other. That is a strictly stronger signal than
-// AttachExternalProbes's plain single-probe substring match (left
-// completely untouched by this function): two sources corroborating the
-// same request, not just one source mentioning a resource by name. For
-// every hypothesis whose own Resource.Name appears in a line carrying one
-// of those corroborated trace IDs, records it in CorrelatedTraceIDs
-// (sorted, deduped) -- which, unlike ExternalProbeRefs, DOES feed
-// Confidence through this package's own confidence function. A probe
-// with Err set is skipped, same as AttachExternalProbes. Returns a new
-// slice; hyps is never mutated.
+// CorrelateByTraceID finds trace IDs seen in lines from at least two
+// different successful probes with overlapping windows, e.g. a traces and a
+// logs probe describing the same request. Each such ID that appears on a
+// line containing a hypothesis's Resource.Name is recorded in its
+// CorrelatedTraceIDs, which, unlike ExternalProbeRefs, raises Confidence.
+// hyps is not modified.
 func CorrelateByTraceID(hyps []domain.Hypothesis, probes []domain.ExternalProbeResult) []domain.Hypothesis {
 	if len(probes) < 2 {
 		return hyps
@@ -450,21 +369,13 @@ func CorrelateByTraceID(hyps []domain.Hypothesis, probes []domain.ExternalProbeR
 	return out
 }
 
-// CorrelateConnectivityPath synthesizes one end-to-end diagnosis from an
-// ordered chain of --probe-connectivity-path hops: planner.NamedProbe
-// entries named connectivity.ConnectivityPathHopPrefix + a 1-based index,
-// set by internal/cli, run concurrently by planner.RunAdaptiveWithProbes
-// exactly like any other ExternalProbe. Returns nil when no hop is
-// present (no path was requested). Never guesses beyond what each hop's
-// own connectivity.ParseResultLine result already established: the path
-// is "healthy" only when every hop reports connectivity.StatusReachable;
-// otherwise this reports the first hop, in order, that did not -- a path
-// can only be trusted reachable up to the point an earlier hop broke
-// down, so a later hop reporting reachable past a broken one is recorded
-// (in Hops) but never used to call the path itself healthy. A hop whose
-// own probe errored (Err set, e.g. exec stream failure, probe Pod never
-// scheduled) is reported as connectivity.StatusError, same as any other
-// probe failure this package treats -- never silently skipped.
+// CorrelateConnectivityPath builds an end-to-end diagnosis from
+// --probe-connectivity-path hops, i.e. probes named
+// connectivity.ConnectivityPathHopPrefix plus a 1-based index. It returns
+// nil when there are no hops. The path is healthy only if every hop is
+// reachable; otherwise the first failing hop in order is reported, and
+// later reachable hops do not change that. A probe error is reported as
+// connectivity.StatusError.
 func CorrelateConnectivityPath(probes []domain.ExternalProbeResult) *domain.ConnectivityPathDiagnosis {
 	type indexedHop struct {
 		idx int
@@ -517,11 +428,8 @@ func CorrelateConnectivityPath(probes []domain.ExternalProbeResult) *domain.Conn
 	return diag
 }
 
-// Rank sets each hypothesis's Confidence (see confidence) and Role (see
-// role), and returns a new slice sorted by Confidence, descending; ties
-// keep their original relative order (sort.SliceStable) so ranking the
-// same input twice is always identical. Never mutates the input slice's
-// backing array.
+// Rank sets Confidence and Role on a copy of hyps and sorts it by
+// Confidence, descending. The sort is stable, so ranking is deterministic.
 func Rank(hyps []domain.Hypothesis) []domain.Hypothesis {
 	out := make([]domain.Hypothesis, len(hyps))
 	copy(out, hyps)

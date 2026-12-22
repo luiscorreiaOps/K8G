@@ -14,43 +14,26 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
-// coverageResourceNames mirrors internal/actionplan's own identically
-// named, unexported map -- the plural API resource name actionplan.Build*
-// (through its own validateSource/evidence.Validate) expects as a Bundle's
-// Coverage.Resource for each supported target Kind. It is not derived from
-// that package (unexported) but is not business logic either: it is the
-// fixed, well-known REST resource name for each Kind, already pinned
-// identically on both sides by Validate/ScopeForPlan's own resourceNames.
+// coverageResourceNames maps each supported Kind to the plural resource
+// name actionplan expects in Coverage.Resource. It duplicates an
+// unexported map in internal/actionplan.
 var coverageResourceNames = map[string]string{"Deployment": "deployments", "StatefulSet": "statefulsets", "DaemonSet": "daemonsets"}
 
-// PodSelectorForMatchLabels returns the one canonical label-selector
-// string a detection connection's TargetScope.PodSelector and the real
-// Pods List call below both use verbatim -- computed once so the lab
-// transport guard's exact-string match (see client.go) can never be
-// tripped by two semantically equal but differently formatted selectors.
+// PodSelectorForMatchLabels returns the canonical selector string. Both
+// TargetScope.PodSelector and the Pods List call must use it verbatim,
+// because the transport guard (client.go) compares selectors as exact
+// strings.
 func PodSelectorForMatchLabels(matchLabels map[string]string) string {
 	return labels.SelectorFromSet(labels.Set(matchLabels)).String()
 }
 
-// BundleForTarget builds the minimal, single-Evidence domain.Bundle
-// actionplan.Build* needs as a baseline for exactly one already-scoped
-// target workload (obj must be the live *appsv1.Deployment/StatefulSet/
-// DaemonSet itself, e.g. already fetched the same way Execute's own
-// precheck fetches it). It reuses internal/collect/kubernetes.Normalize --
-// the exact same Observation construction the project's one full
-// collector uses -- rather than re-deriving container/probe/memory-limit
-// field mapping by hand, so this can never silently drift from what that
-// collector (and so every analyzer and typed operation precondition built
-// against it) actually means by those fields. The returned Bundle carries
-// no Pod, Event or any other resource's evidence -- it is not a general
-// detection Bundle, only a Build* baseline.
+// BundleForTarget builds a single-Evidence Bundle for the live target obj
+// (a Deployment, StatefulSet or DaemonSet), to serve as the baseline for
+// actionplan.Build*. It reuses collector.Normalize so field mapping matches
+// the full collector. The Bundle holds no other resources.
 //
-// kind is required explicitly (rather than read back off obj) because a
-// typed client-go Get -- unlike the dynamic/unstructured client the
-// project's one full collector always uses -- leaves TypeMeta (and so
-// GetObjectKind) empty on the object it returns; Normalize switches on
-// exactly that field, so relying on it here would silently misclassify
-// every real caller.
+// kind must be passed explicitly: typed client-go Gets return objects with
+// empty TypeMeta, and Normalize switches on the kind.
 func BundleForTarget(obj runtime.Object, kind, cluster, namespace string, now time.Time) (domain.Bundle, error) {
 	resource := coverageResourceNames[kind]
 	if resource == "" {
@@ -72,21 +55,12 @@ func BundleForTarget(obj runtime.Object, kind, cluster, namespace string, now ti
 	}, nil
 }
 
-// DetectOOMKilledContainer lists the Pods matching podSelector in
-// namespace -- through an already-scoped Clients.Verifier, see
-// TargetScope.PodSelector/PodSelectorForMatchLabels -- and looks for a
-// container whose current or immediately prior termination reason is
-// OOMKilled, using internal/collect/kubernetes.Normalize to read each
-// Pod's own container statuses and then the exact same predicate
-// internal/analyzers/analyze.go's "pod.oom-killed" rule checks -- never a
-// separate reimplementation of that signal.
-//
-// It returns ("", "", nil) when no container currently qualifies: that is
-// a real, common, non-error outcome (nothing to remediate right now), not
-// a failure. It returns a non-nil error -- never a guess -- when more than
-// one distinct container qualifies, across one or more Pods, since there
-// is then no single unambiguous target for a bounded automatic
-// memory-limit bump.
+// DetectOOMKilledContainer lists Pods matching podSelector through the
+// scoped Clients.Verifier and returns the container whose current or last
+// termination reason is OOMKilled, using the same predicate as the
+// "pod.oom-killed" analyzer. It returns ("", "", nil) when none qualifies,
+// and an error when more than one distinct container does, since there is
+// then no single target.
 func DetectOOMKilledContainer(ctx context.Context, c Clients, namespace, podSelector, cluster string) (podName, containerName string, err error) {
 	if podSelector == "" {
 		return "", "", errors.New("pod selector required")
@@ -125,18 +99,11 @@ func DetectOOMKilledContainer(ctx context.Context, c Clients, namespace, podSele
 	return hits[0].pod, hits[0].container, nil
 }
 
-// SuggestOperation is the entire "detect -> suggest a typed operation"
-// glue this package adds on top of its own already-complete policy/
-// approval/execution/audit machinery (AutoApprove, Execute): today it
-// knows exactly one unambiguous, structurally verifiable signal -- an
-// OOMKilled container, which "bump-memory-limit" directly addresses (see
-// actionplan.BuildBumpMemoryLimit's own doc comment) -- deliberately
-// narrow rather than reusing the general Finding pipeline (internal/
-// analyzers), which also covers signals (crash-looping, unschedulable,
-// probe-failing's own Event dependency, Prometheus-based saturation with
-// no per-container attribution) that have no safe, unambiguous automatic
-// fix today. It returns ("", "", nil) when nothing currently qualifies,
-// never a guess.
+// SuggestOperation maps a live signal to a typed operation. It currently
+// knows only one: an OOMKilled container, addressed by "bump-memory-limit".
+// Other findings (crash loops, unschedulable pods, saturation) have no safe
+// unambiguous automatic fix. It returns ("", "", nil) when nothing
+// qualifies.
 func SuggestOperation(ctx context.Context, c Clients, namespace, podSelector, cluster string) (operation, container string, err error) {
 	_, container, err = DetectOOMKilledContainer(ctx, c, namespace, podSelector, cluster)
 	if err != nil || container == "" {

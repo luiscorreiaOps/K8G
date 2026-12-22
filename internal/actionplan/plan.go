@@ -22,44 +22,25 @@ const MaxBytes = 64 << 10
 const Policy = "draft-v2"
 const Lifetime = 5 * time.Minute
 
-// probeFixFailureThresholdDelta/maxLivenessFailureThreshold bound
-// "fix-probe" the same way scale-up is bounded to a fixed "+1" with a
-// ceiling: the ONLY change this operation ever proposes is increasing a
-// container's own liveness probe failureThreshold (more tolerance before
-// Kubernetes kills it for a transient slow response) by this fixed
-// amount, never decreasing it, never touching periodSeconds/
-// initialDelaySeconds/any other field, and never past the ceiling.
+// fix-probe only ever raises one container's liveness failureThreshold by
+// a fixed delta, up to a ceiling; no other probe field is touched.
 const probeFixFailureThresholdDelta = 2
 const maxLivenessFailureThreshold = 10
 
-// memoryBumpNumerator/memoryBumpDenominator/maxMemoryLimitBytes bound
-// "bump-memory-limit" the same way fix-probe is bounded to a fixed delta
-// with a ceiling: the ONLY change this operation ever proposes is
-// increasing one named container's own memory limit by this fixed ratio
-// (never decreasing it, never touching any other resource field), and
-// never past the ceiling.
+// bump-memory-limit only ever raises one container's memory limit by a
+// fixed ratio, up to a ceiling.
 const memoryBumpNumerator = 3
 const memoryBumpDenominator = 2
 const maxMemoryLimitBytes = 4 << 30 // 4Gi
 
-// cpuRequestBumpNumerator/cpuRequestBumpDenominator/maxCPURequestMillis
-// bound "bump-cpu-request" the same way bump-memory-limit is bounded to a
-// fixed ratio with a ceiling: the ONLY change this operation ever proposes
-// is increasing one named container's own CPU *request* by this fixed
-// ratio (never decreasing it, never touching any limit or any other
-// resource field), and never past the ceiling. CPU quantities are
-// milli-scale (e.g. "100m"), unlike memory's byte-scale, so this
-// operation's arithmetic and ceiling are expressed in millicores via
-// MilliValue/NewMilliQuantity, never Value/NewQuantity.
+// bump-cpu-request only ever raises one container's CPU request (never a
+// limit) by a fixed ratio, up to a ceiling. CPU quantities are milli-scale,
+// so the arithmetic uses MilliValue/NewMilliQuantity.
 const cpuRequestBumpNumerator = 3
 const cpuRequestBumpDenominator = 2
 const maxCPURequestMillis = 8000 // 8 cores
 
-// scalableKinds/restartableKinds define which workload Kinds each operation
-// is even structurally meaningful for -- a DaemonSet has no spec.replicas
-// at all (one Pod per matching Node, not a replica count), so "scale-up"
-// is never valid for one; every one of the three supports a rolling
-// restart via the same spec.template annotation-bump kubectl itself uses.
+// A DaemonSet has no spec.replicas, so it can be restarted but not scaled.
 var scalableKinds = map[string]bool{"Deployment": true, "StatefulSet": true}
 var restartableKinds = map[string]bool{"Deployment": true, "StatefulSet": true, "DaemonSet": true}
 var coverageResourceNames = map[string]string{"Deployment": "deployments", "StatefulSet": "statefulsets", "DaemonSet": "daemonsets"}
@@ -81,21 +62,15 @@ type Plan struct {
 	SourceBundleDigest string             `json:"sourceBundleDigest"`
 	BeforeReplicas     int64              `json:"beforeReplicas,omitempty"`
 	AfterReplicas      int64              `json:"afterReplicas,omitempty"`
-	// RestartedAt (RFC3339) is "restart"-only: the new
-	// kubectl.kubernetes.io/restartedAt pod-template annotation value this
-	// plan sets -- the same mechanism `kubectl rollout restart` itself
-	// uses, bound to this plan's own CreatedAt so a stale, reused
-	// RestartedAt can never be replayed as a fresh plan.
+	// RestartedAt (RFC3339, restart only) is the new
+	// kubectl.kubernetes.io/restartedAt pod-template annotation, the same
+	// mechanism `kubectl rollout restart` uses. It is bound to CreatedAt so
+	// it cannot be replayed in a later plan.
 	RestartedAt string `json:"restartedAt,omitempty"`
-	// ContainerName/ContainerIndex are shared by both container-targeted
-	// operations ("fix-probe" and "bump-memory-limit"): the one container
-	// this plan's patch targets (ContainerIndex resolved from the
-	// baseline's own Observation.Containers, the exact same array
-	// position the live object's spec.template.spec.containers must
-	// still have at execution time -- re-verified against the live
-	// object, same as every other precondition, never just trusted from
-	// this draft). Before/AfterFailureThreshold are "fix-probe"-only;
-	// Before/AfterMemoryLimit are "bump-memory-limit"-only.
+	// ContainerName/ContainerIndex identify the container targeted by
+	// fix-probe, bump-memory-limit and bump-cpu-request. The index comes
+	// from the baseline's Observation.Containers and is re-verified against
+	// the live spec.template.spec.containers at execution time.
 	ContainerName          string           `json:"containerName,omitempty"`
 	ContainerIndex         int              `json:"containerIndex,omitempty"`
 	BeforeFailureThreshold int32            `json:"beforeFailureThreshold,omitempty"`
@@ -108,35 +83,20 @@ type Plan struct {
 	Risk                   string           `json:"risk"`
 	DryRun                 string           `json:"dryRun"`
 	Execution              string           `json:"execution"`
-	// GitOpsManaged signals a preference for GitOps when the workload is
-	// GitOps-managed: detected from the
-	// baseline's already-hashed label KEYS (never decoding any value), same
-	// as domain.Finding.GitOpsManaged. true does not block this draft plan --
-	// it is advisory only, flagging that a direct imperative draft is likely
-	// to be reverted by the owning GitOps controller on its next sync, and a
-	// Git-side change (commit/PR, see "k8g plan gitops-pr") is the better
-	// path for this target.
+	// GitOpsManaged is derived from the baseline's hashed label keys. A
+	// GitOps-managed target is denied a direct draft (the owning controller
+	// would revert it); use "k8g plan gitops-pr" instead.
 	GitOpsManaged  bool     `json:"gitOpsManaged,omitempty"`
 	RequiredChecks []string `json:"requiredChecks"`
-	// IncidentID optionally names the internal/incidentstore incident (a
-	// domain.Hash digest, same 64-hex-char shape as SourceBundleDigest)
-	// this plan is meant to help address -- set via WithIncidentID, never
-	// a precondition or safety check of its own, just bookkeeping
-	// propagated into incidentstore.RemediationRecord at persistence time.
-	// Whether the named incident actually resolved is decided ONLY by that
-	// incident's own lifecycle in the incidents table (Store.Upsert's
-	// independent re-observation on a later fresh collection), never by
-	// this plan's own execution outcome -- a successful PATCH is not,
-	// on its own, evidence of resolution.
+	// IncidentID optionally links the plan to an incidentstore incident.
+	// It is bookkeeping only: whether the incident resolved is decided by
+	// the incident's own re-observation, not by this plan's outcome.
 	IncidentID string `json:"incidentId,omitempty"`
 }
 
-// WithIncidentID returns a copy of p carrying incidentID as advisory
-// bookkeeping (see Plan.IncidentID) and recomputes p.ID to match, since
-// Digest covers the whole plan including this field. Call it right after
-// a Build*/BuildRestart/BuildProbeFix/BuildBumpMemoryLimit call and before
-// Save -- those constructors never set IncidentID themselves, so every
-// existing caller is unaffected by this field's existence.
+// WithIncidentID returns a copy of p with IncidentID set and ID recomputed,
+// since Digest covers the field. Call it after a Build* function and before
+// Save.
 func WithIncidentID(p Plan, incidentID string) Plan {
 	p.IncidentID = incidentID
 	p.ID = Digest(p)
@@ -156,15 +116,10 @@ func scalePatch(ref domain.ResourceRef, before, after int64) []PatchOperation {
 	}
 }
 
-// restartPatch adds (RFC 6902 "add" also replaces an existing member, so
-// this works whether or not a restartedAt annotation already exists)
-// exactly one pod-template annotation -- it deliberately does NOT "test"
-// that annotation's own prior value (restart is idempotent-ish; a
-// concurrent restart is still caught by the uid/resourceVersion tests
-// below, since any live change bumps resourceVersion) and it requires the
-// template's annotations map to already exist (checked against the live
-// object at execution time, not here -- Build only ever sees a minimized
-// Observation, never the raw template structure).
+// restartPatch uses RFC 6902 "add", which also replaces an existing member.
+// It does not test the annotation's prior value: a concurrent change is
+// still caught by the resourceVersion test. The executor checks that the
+// template's annotations map exists on the live object.
 func restartPatch(ref domain.ResourceRef, restartedAt string) []PatchOperation {
 	return []PatchOperation{
 		{Op: "test", Path: "/metadata/uid", Value: rawValue(ref.UID)},
@@ -173,11 +128,8 @@ func restartPatch(ref domain.ResourceRef, restartedAt string) []PatchOperation {
 	}
 }
 
-// probeFixPatch targets the exact container array position the baseline
-// evidence itself resolved containerIndex from -- "test" re-verifies the
-// live object still has this failureThreshold at this position before
-// "replace" ever applies, the same defense the live executor's
-// engine.checkWorkload also performs independently right before dry-run.
+// probeFixPatch tests the current failureThreshold at containerIndex before
+// replacing it; the executor's checkWorkload re-verifies it independently.
 func probeFixPatch(ref domain.ResourceRef, containerIndex int, before, after int32) []PatchOperation {
 	path := "/spec/template/spec/containers/" + strconv.Itoa(containerIndex) + "/livenessProbe/failureThreshold"
 	return []PatchOperation{
@@ -188,12 +140,8 @@ func probeFixPatch(ref domain.ResourceRef, containerIndex int, before, after int
 	}
 }
 
-// memoryLimitPatch targets the exact container array position the
-// baseline evidence itself resolved containerIndex from -- "test"
-// re-verifies the live object still has this memory limit at this
-// position before "replace" ever applies, the same defense
-// probeFixPatch/the live executor's checkWorkload also perform
-// independently right before dry-run.
+// memoryLimitPatch tests the current memory limit at containerIndex before
+// replacing it.
 func memoryLimitPatch(ref domain.ResourceRef, containerIndex int, before, after string) []PatchOperation {
 	path := "/spec/template/spec/containers/" + strconv.Itoa(containerIndex) + "/resources/limits/memory"
 	return []PatchOperation{
@@ -204,12 +152,8 @@ func memoryLimitPatch(ref domain.ResourceRef, containerIndex int, before, after 
 	}
 }
 
-// cpuRequestPatch targets the exact container array position the baseline
-// evidence itself resolved containerIndex from -- "test" re-verifies the
-// live object still has this CPU request at this position before
-// "replace" ever applies, the same defense memoryLimitPatch/the live
-// executor's checkWorkload also perform independently right before
-// dry-run.
+// cpuRequestPatch tests the current CPU request at containerIndex before
+// replacing it.
 func cpuRequestPatch(ref domain.ResourceRef, containerIndex int, before, after string) []PatchOperation {
 	path := "/spec/template/spec/containers/" + strconv.Itoa(containerIndex) + "/resources/requests/cpu"
 	return []PatchOperation{
@@ -233,18 +177,9 @@ func validateSource(b domain.Bundle, now time.Time) error {
 	}
 	for _, c := range b.Coverage {
 		if clusterScopedCoverage[c.Resource] {
-			// collector.ClusterScopedResources (Node) is collected
-			// regardless of whether the caller's RBAC actually grants it,
-			// and the chart's own default Role deliberately does not
-			// (see collector.go's own comment: an under-permissioned
-			// Node collection "degrades to partial coverage, never a
-			// hard error"). A Deployment/StatefulSet/Pod scale, restart
-			// or probe/memory draft reads none of that evidence, so
-			// treating it as a reason to refuse every draft plan from
-			// any standard installation would make this safety check
-			// strictly worse than useless -- it would never actually
-			// pass against real, complete evidence about the target
-			// itself.
+			// Cluster-scoped resources (Node) may be partial because the
+			// default Role does not grant them. Workload drafts do not
+			// read that evidence, so it must not block them.
 			continue
 		}
 		if c.Status != "complete" {
@@ -254,9 +189,8 @@ func validateSource(b domain.Bundle, now time.Time) error {
 	return nil
 }
 
-// clusterScopedCoverage is collector.ClusterScopedResources's own GVR
-// strings, precomputed once so validateSource can recognize them by the
-// exact same Coverage.Resource string Collect itself records.
+// clusterScopedCoverage holds the Coverage.Resource strings of
+// collector.ClusterScopedResources.
 var clusterScopedCoverage = func() map[string]bool {
 	m := make(map[string]bool, len(collector.ClusterScopedResources))
 	for _, gvr := range collector.ClusterScopedResources {
@@ -324,9 +258,9 @@ func Build(b domain.Bundle, kind, name string, replicas int64, now time.Time) (P
 	return p, Validate(p, now)
 }
 
-// BuildRestart drafts a rolling restart (the same spec.template
-// annotation-bump `kubectl rollout restart` itself uses) for a
-// Deployment, StatefulSet or DaemonSet -- never a replica change.
+// BuildRestart drafts a rolling restart (the pod-template annotation bump
+// used by `kubectl rollout restart`) for a Deployment, StatefulSet or
+// DaemonSet.
 func BuildRestart(b domain.Bundle, kind, name string, now time.Time) (Plan, error) {
 	if !restartableKinds[kind] {
 		return Plan{}, errors.New("restart is not a valid operation for kind " + kind)
@@ -350,14 +284,9 @@ func BuildRestart(b domain.Bundle, kind, name string, now time.Time) (Plan, erro
 }
 
 // BuildProbeFix drafts a bounded increase (+probeFixFailureThresholdDelta,
-// never past maxLivenessFailureThreshold) of one named container's own
-// liveness probe failureThreshold -- the baseline's own
-// Observation.Containers (collected from the live
-// spec.template.spec.containers, see
-// internal/collect/kubernetes.templateLivenessProbes) must already show a
-// CONFIGURED probe for that exact container name (FailureThreshold > 0);
-// there is nothing to "fix" on a container with no liveness probe at all,
-// so that is rejected rather than silently adding one.
+// up to maxLivenessFailureThreshold) of one container's liveness probe
+// failureThreshold. The baseline must show a configured probe for that
+// container; a missing probe is rejected rather than added.
 func BuildProbeFix(b domain.Bundle, kind, name, containerName string, now time.Time) (Plan, error) {
 	if !restartableKinds[kind] {
 		return Plan{}, errors.New("fix-probe is not a valid operation for kind " + kind)
@@ -402,17 +331,10 @@ func BuildProbeFix(b domain.Bundle, kind, name, containerName string, now time.T
 }
 
 // BuildBumpMemoryLimit drafts a bounded increase
-// (x memoryBumpNumerator/memoryBumpDenominator, never past
-// maxMemoryLimitBytes) of one named container's own memory limit --
-// directly addresses the "pod.oom-killed" finding (see
-// internal/analyzers), the same way BuildProbeFix directly addresses a
-// probe misconfiguration. The baseline's own Observation.Containers
-// (collected from the live spec.template.spec.containers, see
-// internal/collect/kubernetes.templateContainers) must already show a
-// CONFIGURED, parseable, positive memory limit for that exact container
-// name; there is nothing bounded to increase against an unset
-// (effectively unbounded) limit, so that is rejected rather than
-// inventing one.
+// (x memoryBumpNumerator/memoryBumpDenominator, up to maxMemoryLimitBytes)
+// of one container's memory limit, addressing the "pod.oom-killed" finding.
+// The baseline must show a positive memory limit for that container; an
+// unset limit is rejected rather than invented.
 func BuildBumpMemoryLimit(b domain.Bundle, kind, name, containerName string, now time.Time) (Plan, error) {
 	if !restartableKinds[kind] {
 		return Plan{}, errors.New("bump-memory-limit is not a valid operation for kind " + kind)
@@ -462,20 +384,10 @@ func BuildBumpMemoryLimit(b domain.Bundle, kind, name, containerName string, now
 }
 
 // BuildBumpCPURequest drafts a bounded increase
-// (x cpuRequestBumpNumerator/cpuRequestBumpDenominator, never past
-// maxCPURequestMillis) of one named container's own CPU *request* --
-// mirrors BuildBumpMemoryLimit exactly, except CPU quantities are
-// milli-scale, so the ratio arithmetic and ceiling use
-// MilliValue/NewMilliQuantity rather than Value/NewQuantity. The
-// baseline's own Observation.Containers (collected from the live
-// spec.template.spec.containers, see
-// internal/collect/kubernetes.templateContainers) must already show a
-// CONFIGURED, parseable, positive CPU request for that exact container
-// name; there is nothing bounded to increase against an unset
-// (best-effort/burstable-without-a-floor) request, so that is rejected
-// rather than inventing one. This operation never touches any CPU or
-// memory *limit* -- CPU limit collection does not exist in this codebase
-// today, and that is out of scope here.
+// (x cpuRequestBumpNumerator/cpuRequestBumpDenominator, up to
+// maxCPURequestMillis) of one container's CPU request. The baseline must
+// show a positive CPU request for that container; an unset request is
+// rejected rather than invented. CPU limits are never touched.
 func BuildBumpCPURequest(b domain.Bundle, kind, name, containerName string, now time.Time) (Plan, error) {
 	if !restartableKinds[kind] {
 		return Plan{}, errors.New("bump-cpu-request is not a valid operation for kind " + kind)
@@ -531,11 +443,8 @@ func Validate(p Plan, now time.Time) error {
 	if p.Operation != "scale-up" && p.Operation != "restart" && p.Operation != "fix-probe" && p.Operation != "bump-memory-limit" && p.Operation != "bump-cpu-request" {
 		return errors.New("unsupported operation")
 	}
-	// Defense in depth: Build/BuildRestart already refuse to construct a
-	// GitOps-managed draft at all, but Validate re-checks independently --
-	// a plan loaded from disk is untrusted input, and this is the same
-	// "never trust a single check" discipline this project already
-	// applies to every other invariant in this function.
+	// The Build* functions already refuse GitOps-managed targets; a plan
+	// loaded from disk is untrusted, so check again.
 	if p.GitOpsManaged {
 		return errors.New("GitOps-managed plans are denied, not just advisory")
 	}
@@ -566,10 +475,7 @@ func Validate(p Plan, now time.Time) error {
 			return errors.New("invalid source digest")
 		}
 	}
-	// IncidentID is optional (""), but when set it must already be a
-	// well-formed incident digest -- the same defense-in-depth already
-	// applied to SourceBundleDigest above, since this is untrusted input
-	// once a plan is loaded from disk.
+	// IncidentID is optional but must be a well-formed digest when set.
 	if p.IncidentID != "" {
 		if len(p.IncidentID) != 64 {
 			return errors.New("invalid incident id")

@@ -6,19 +6,11 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 )
 
-// SanitizeExplanation applies this project's existing untrusted-free-text
-// controls (see internal/evidence) to a model's raw Explain response,
-// rather than a new, bespoke sanitizer: newlines/tabs are first collapsed
-// to single spaces (a multi-line "explanation" would break this
-// project's table and tab-separated rendering), then RedactLine strips
-// recognizable secret/PII shapes (the model is never given any -- this
-// is defense in depth, not an expected case, same posture as
-// ExternalProbeResult's own log-line redaction), and finally Safe strips
-// control/format characters (including the ESC byte that starts every
-// ANSI escape sequence) and caps length. Returns "" for input that is
-// empty, or becomes empty, after sanitization -- callers must treat ""
-// as "no explanation available" and never attach or display an AI note
-// at all.
+// SanitizeExplanation makes a raw model response safe to display. It
+// collapses whitespace to single spaces (multi-line text would break table
+// and TSV output), redacts secret/PII shapes as defense in depth, and strips
+// control characters (including ANSI escapes) with a length cap. An empty
+// result means no explanation is available.
 func SanitizeExplanation(raw string) string {
 	s := strings.Join(strings.Fields(raw), " ")
 	s = evidence.RedactLine(s)

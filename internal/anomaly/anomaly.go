@@ -1,18 +1,14 @@
-// Package anomaly implements explainable, non-ML behavioral baselines (EWMA
-// mean and mean-absolute-deviation, i.e. an exponentially weighted analogue
-// of a rolling median/MAD), preferring
-// robust deterministic methods over mandatory model training. State is
-// in-memory, scoped to one Detector instance for the lifetime of one process
-// run -- there is no persistent, cross-run anomaly baseline or poisoning
-// resistance beyond that.
+// Package anomaly implements an explainable, deterministic baseline for one
+// numeric series: EWMA mean and mean absolute deviation for spikes, plus a
+// two-sided CUSUM for sustained drift. A Detector lives in memory; callers
+// may persist it across restarts with Capture and Restore.
 package anomaly
 
 import "math"
 
-// cusumDriftK and cusumThreshold are expressed in standardized (z-score)
-// units, so they stay scale-invariant across different series. These are the
-// commonly cited defaults for a two-sided CUSUM control chart (an allowance
-// of half a standard deviation, triggering at five).
+// cusumDriftK and cusumThreshold are in z-score units, so they are
+// scale-invariant. They are the common two-sided CUSUM defaults (allowance
+// of half a standard deviation, decision interval of five).
 const cusumDriftK = 0.5
 const cusumThreshold = 5.0
 
@@ -23,19 +19,15 @@ type Detector struct {
 	mean                float64
 	deviation           float64
 	cusumHigh, cusumLow float64
-	// referenceMean/referenceDeviation are frozen once, right as warmup
-	// completes, and never updated again (unlike mean/deviation, which keep
-	// adapting). CUSUM needs a fixed target to detect slow drift AWAY from
-	// the originally learned baseline -- comparing against the continuously
-	// adapting EWMA mean instead would let the baseline simply absorb a
-	// sustained small shift within a few observations, defeating the point.
+	// referenceMean/referenceDeviation are frozen when warmup completes.
+	// CUSUM needs a fixed target; the adapting EWMA mean would absorb a
+	// sustained small shift within a few observations.
 	referenceMean, referenceDeviation float64
 	referenceSet                      bool
 	count                             int
 	initialized                       bool
-	// consecutiveAnomalous counts the current unbroken run of Anomalous
-	// classifications. It resets to 0 on any Normal/insufficient-baseline
-	// observation. See Observe's own comment for why this exists.
+	// consecutiveAnomalous is the current run of Anomalous results (see
+	// Observe).
 	consecutiveAnomalous int
 }
 
@@ -59,17 +51,11 @@ type Observation struct {
 	Mean      float64 `json:"mean"`
 	Deviation float64 `json:"deviation"`
 	ZScore    float64 `json:"zScore,omitempty"`
-	// TrendShift is a CUSUM signal: true when a sustained small drift has
-	// accumulated past the trigger threshold, even though no single step's
-	// |z| reached the spike detector's own 3-sigma bar. Complements the
-	// spike check rather than replacing it -- a gradual degradation that
-	// never has one big jump still shows up here.
+	// TrendShift is set when CUSUM detects a sustained small drift that
+	// no single step's |z| >= 3 spike check would catch.
 	TrendShift bool `json:"trendShift,omitempty"`
-	// Recalibrated is true exactly on the observation that triggered a
-	// controlled baseline reset after a sustained anomalous run (see
-	// Observe) -- a one-off incident spike never sets this, since the
-	// mean/deviation/CUSUM state is left untouched for any anomalous run
-	// shorter than a full warmup's worth of consecutive observations.
+	// Recalibrated is true on the observation that triggered a baseline
+	// reset after a sustained anomalous run (see Observe).
 	Recalibrated bool `json:"recalibrated,omitempty"`
 }
 
@@ -79,22 +65,14 @@ const (
 	StatusAnomalous            = "anomalous"
 )
 
-// Observe classifies value against the baseline as it stood BEFORE this
-// observation, then updates the baseline. A value can never normalize
-// itself into looking fine by shifting the mean first.
+// Observe classifies value against the baseline as it stood before this
+// observation, then updates the baseline, so a value cannot normalize
+// itself.
 //
-// The baseline is deliberately NOT updated from an Anomalous observation,
-// unless an unbroken run of them has persisted for a full warmup's worth
-// of consecutive observations: a single incident sample (a real spike, or
-// a sustained-drift tick CUSUM just flagged) must never quietly shift the
-// mean/deviation/CUSUM reference toward itself one observation at a time,
-// which would let the very incident this detector exists to catch get
-// silently absorbed as the new normal. A run that persists that long IS
-// treated as genuine evidence of a real, sustained regime change -- but
-// even then the recalibration is a deliberate, visible reset (Recalibrated
-// becomes true on the observation that triggers it, and classification
-// returns to insufficient-baseline for a fresh warmup period after it),
-// never a quiet drift.
+// Anomalous observations do not update the baseline, so an incident is not
+// absorbed as the new normal. Only after warmup consecutive anomalous
+// observations is the run treated as a regime change: the baseline is
+// reset, Recalibrated is set, and a fresh warmup period follows.
 func (d *Detector) Observe(value float64) Observation {
 	d.count++
 	result := Observation{Value: value}
@@ -140,10 +118,7 @@ func (d *Detector) Observe(value float64) Observation {
 	}
 
 	if result.Status != StatusAnomalous || d.count <= d.warmup {
-		// Normal, insufficient-baseline, or still within initial warmup:
-		// learn as usual. This observation's own non-anomalous status is
-		// also proof that any prior anomalous run did not pan out into a
-		// sustained shift.
+		// Not anomalous (or still warming up): learn, and end any anomalous run.
 		d.consecutiveAnomalous = 0
 		diff := value - d.mean
 		d.mean += d.alpha * diff
@@ -164,11 +139,8 @@ func (d *Detector) Observe(value float64) Observation {
 	return result
 }
 
-// State is a serializable snapshot of a Detector's internal baseline, so it
-// can be persisted across process restarts (see internal/monitor's
-// --baseline-file) and restored later to resume classifying against the
-// exact same learned mean/deviation/CUSUM state rather than re-warming up
-// from scratch every time a watch process happens to restart.
+// State is a serializable snapshot of a Detector, persisted by
+// internal/monitor (--baseline-file) so a restart does not re-warm.
 type State struct {
 	Alpha              float64 `json:"alpha"`
 	Warmup             int     `json:"warmup"`
@@ -181,11 +153,8 @@ type State struct {
 	ReferenceSet       bool    `json:"referenceSet"`
 	Count              int     `json:"count"`
 	Initialized        bool    `json:"initialized"`
-	// ConsecutiveAnomalous is omitted (zero) in a file written before this
-	// field existed, which only ever under-counts a run already in
-	// progress at save time -- it can delay a controlled recalibration by
-	// a few observations after a restart, never cause one to trigger
-	// early or spuriously.
+	// ConsecutiveAnomalous may be absent from older files; zero only delays
+	// a recalibration, never triggers one early.
 	ConsecutiveAnomalous int `json:"consecutiveAnomalous,omitempty"`
 }
 
@@ -200,12 +169,8 @@ func (d *Detector) Capture() State {
 	}
 }
 
-// Restore builds a Detector from a previously Captured State. Alpha/Warmup
-// are passed back through New's own validation (rather than trusted
-// verbatim) since a State may have been round-tripped through a file an
-// operator can edit -- an out-of-range value there must fall back to the
-// same defaults a fresh New call would pick, not silently misclassify every
-// subsequent observation.
+// Restore builds a Detector from a captured State. Alpha and Warmup go
+// through New's validation because the State may come from an edited file.
 func Restore(s State) *Detector {
 	d := New(s.Alpha, s.Warmup)
 	d.mean, d.deviation = s.Mean, s.Deviation

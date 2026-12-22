@@ -12,34 +12,21 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 )
 
-// This file consumes Falco's own JSON alert output (falco.json_output:
-// true), never re-implements syscall-level detection itself: exactly the
-// same "read a caller-supplied log FILE, no node agent or elevated
-// privilege inside THIS process" exception audit.go already documents, now
-// applied to a second external, privileged sensor this project does not
-// and should not run itself. Getting Falco's JSON alerts onto a file this
-// process can read (Falco's own file_output, or a sidecar/log-shipping
-// pipeline redirecting its stdout) is explicitly left to the operator's
-// own infrastructure, exactly like audit.go leaves the audit log there.
+// Falco signals, read from Falco's JSON alert output (json_output: true)
+// in a caller-supplied file, under the same exception as audit.go: this
+// process runs no sensor. Getting the alerts into a file (file_output, a
+// log shipper) is left to the operator.
 //
-// Falco already classifies every event against its own curated rule set
-// before it is ever written out, so unlike DetectFromAudit this file does
-// not re-classify raw syscalls -- it only decides which of Falco's own
-// priorities are worth surfacing as a Signal (Warning and more severe;
-// Notice/Informational/Debug are deliberately dropped as too noisy for an
-// OBSERVATION signal feed) and maps Falco's own k8s.ns.name/k8s.pod.name
-// output fields to this package's Resource identity.
+// Falco has already applied its rules, so this file only filters by
+// priority (Warning and above) and maps k8s.ns.name/k8s.pod.name to a
+// Resource.
 
 const MaxFalcoBytes = 64 << 20
 const MaxFalcoEvents = 100000
 
-// FalcoEvent is the subset of Falco's JSON output schema
-// (https://falco.org/docs/outputs/formats/) this project reads: the
-// formatted Output string, the Rule and Priority that produced it, the
-// event Time, and OutputFields -- a free-form map because Falco's own
-// field set differs per rule (syscall args, k8s.*, container.*, ...) and
-// this project only ever reaches into the handful of keys it needs (see
-// field below), never the whole map.
+// FalcoEvent is the subset of Falco's JSON output
+// (https://falco.org/docs/outputs/formats/) this project reads.
+// OutputFields is free-form because its keys vary per rule.
 type FalcoEvent struct {
 	Output       string         `json:"output"`
 	Priority     string         `json:"priority"`
@@ -56,19 +43,16 @@ func (e FalcoEvent) field(name string) string {
 	return v
 }
 
-// ParseFalcoLog reads Falco's newline-delimited JSON alert log, bounded to
-// MaxFalcoBytes/MaxFalcoEvents and truncation-tolerant exactly like
-// ParseAuditLog -- see its doc comment for the exact rules this mirrors.
+// ParseFalcoLog reads Falco's JSON-lines alert log, bounded by
+// MaxFalcoBytes and MaxFalcoEvents (see parseJSONLines).
 func ParseFalcoLog(r io.Reader) (events []FalcoEvent, truncated bool, err error) {
 	return parseJSONLines(r, MaxFalcoBytes, MaxFalcoEvents, func(line []byte, e *FalcoEvent) error {
 		return json.Unmarshal(line, e)
 	})
 }
 
-// falcoPriorityRank orders Falco's own priority names from most (0) to
-// least (7) severe; an unrecognized priority ranks unknown and is dropped
-// rather than defaulting to always-report, so a future Falco priority
-// string this project does not yet know about fails closed, not open.
+// falcoPriorityRank orders Falco priorities from most (0) to least (7)
+// severe. Unrecognized priorities are dropped.
 var falcoPriorityRank = map[string]int{
 	"emergency": 0, "alert": 1, "critical": 2, "error": 3, "warning": 4,
 	"notice": 5, "informational": 6, "debug": 7,
@@ -76,12 +60,8 @@ var falcoPriorityRank = map[string]int{
 
 const falcoMinRank = 4 // Warning and more severe; Notice/Informational/Debug are dropped as too noisy for a Signal.
 
-// falcoCategory turns Falco's own free-text rule name into a stable,
-// specific Signal Category (e.g. "falco:read-sensitive-file-untrusted"),
-// the same role classifyPrivilegedAction's fixed category strings play for
-// DetectFromAudit -- except here the category comes from Falco's own
-// already-curated rule set rather than from a list this package maintains
-// itself, since Falco ships well over a hundred built-in rules.
+// falcoCategory slugs a Falco rule name into a stable Signal Category,
+// e.g. "falco:read-sensitive-file-untrusted".
 func falcoCategory(rule string) string {
 	slug := strings.Map(func(r rune) rune {
 		switch {
@@ -101,19 +81,10 @@ func falcoCategory(rule string) string {
 	return "falco:" + strings.Trim(slug, "-")
 }
 
-// DetectFromFalco reports one OBSERVATION-only Signal per Falco alert at
-// Warning severity or above, carrying Falco's own rule text verbatim and
-// its output text through the same secret/PII redaction pass
-// (evidence.RedactLine) this project's other untrusted-free-text source
-// (external observability probe lines, see internal/planner) already
-// gets -- Falco's output commonly embeds the offending syscall's own
-// command line, which can carry exactly the same secret shapes. This
-// package's own Resource identity is derived from Falco's
-// k8s.ns.name/k8s.pod.name output fields -- exactly the same "detected,
-// never blocks or mutates" contract every other Detect* in this package
-// already makes. DetectedAt is populated from Falco's own
-// nanosecond-precision Time so Correlate (correlate.go) can group these
-// with Tetragon/other signals for the same resource by time.
+// DetectFromFalco reports one observation-only Signal per alert at Warning
+// or above, with DetectedAt from the event time (used by Correlate). The
+// output text is passed through evidence.RedactLine because it often
+// embeds command lines that may carry secrets.
 func DetectFromFalco(events []FalcoEvent) []Signal {
 	var signals []Signal
 	seen := map[string]bool{}

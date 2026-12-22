@@ -24,11 +24,9 @@ func TestNewRejectsInvalidBaseURLOrMissingIndex(t *testing.T) {
 	}
 }
 
-// realSearchResponse is a byte-for-byte capture of a live Elasticsearch
-// 8.15.0 GET /<index>/_search?q=... response (single-node container,
-// mapped "@timestamp"/"message"/"trace.id" fields), queried right after
-// indexing two real documents sharing one trace ID -- not a guessed/
-// synthetic shape.
+// realSearchResponse is a captured Elasticsearch 8.15.0
+// GET /<index>/_search?q=... response for two documents sharing a trace ID
+// ("@timestamp", "message" and "trace.id" mapped).
 const realSearchResponse = `{"took":188,"timed_out":false,"_shards":{"total":1,"successful":1,"skipped":0,"failed":0},"hits":{"total":{"value":2,"relation":"eq"},"max_score":0.47699267,"hits":[{"_index":"k8g-logs","_id":"dIp_baIBuBsz4wm-3qOI","_score":0.47699267,"_source":{
   "@timestamp": "2026-12-13T10:15:02.123Z",
   "message": "payment-service pod payment-service-7d9f8c6b5-xk2pl: upstream request timed out after 30s",
@@ -41,12 +39,10 @@ const realSearchResponse = `{"took":188,"timed_out":false,"_shards":{"total":1,"
   "trace.id": "4bf92f3577b34da6a3ce929d0e0e4736"
 }}]}}`
 
-// realEmptyResponse is the same live cluster's response to a query with
-// no matching documents.
+// realEmptyResponse is a captured response with no matching documents.
 const realEmptyResponse = `{"took":14,"timed_out":false,"_shards":{"total":1,"successful":1,"skipped":0,"failed":0},"hits":{"total":{"value":0,"relation":"eq"},"max_score":null,"hits":[]}}`
 
-// realIndexNotFoundResponse is the same live cluster's HTTP 404 response
-// when the target index does not exist.
+// realIndexNotFoundResponse is the captured HTTP 404 for a missing index.
 const realIndexNotFoundResponse = `{"error":{"root_cause":[{"type":"index_not_found_exception","reason":"no such index [does-not-exist]","resource.type":"index_or_alias","resource.id":"does-not-exist","index_uuid":"_na_","index":"does-not-exist"}],"type":"index_not_found_exception","reason":"no such index [does-not-exist]","resource.type":"index_or_alias","resource.id":"does-not-exist","index_uuid":"_na_","index":"does-not-exist"},"status":404}`
 
 func TestSearchDecodesARealElasticsearchResponse(t *testing.T) {

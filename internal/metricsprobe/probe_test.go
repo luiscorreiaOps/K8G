@@ -12,9 +12,8 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/observability/prometheus"
 )
 
-// fakePrometheus serves a fixed response per PromQL query string, keyed by
-// matching a substring of the query (the three spec queries are easy to
-// tell apart by their metric names).
+// fakePrometheus serves the response whose key is a substring of the
+// PromQL query.
 func fakePrometheus(t *testing.T, responses map[string]string) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -43,12 +42,8 @@ func contains(s, substr string) bool {
 
 func TestProbeFlagsSaturatedResourcesPastThreshold(t *testing.T) {
 	srv := fakePrometheus(t, map[string]string{
-		// Keyed by the denominator (resource_limits vs resource_requests),
-		// not the shared usage numerator: pod.cpu-overprovisioned and
-		// pod.cpu-underprovisioned below reuse this same
-		// container_cpu_usage_seconds_total numerator against a
-		// different denominator, so a numerator-only key would
-		// ambiguously match both this query and theirs.
+		// Keyed by the denominator: the request-based specs share this
+		// numerator, so a numerator key would match their query too.
 		`kube_pod_container_resource_limits{namespace="demo", resource="cpu"}`: `{"status":"success","data":{"resultType":"vector","result":[
 			{"metric":{"pod":"checkout-abc","namespace":"demo"},"value":[1700000000,"95.5"]},
 			{"metric":{"pod":"healthy-xyz","namespace":"demo"},"value":[1700000000,"10"]}
@@ -153,10 +148,7 @@ func TestProbeSendsNamespaceScopedQueries(t *testing.T) {
 	if _, err := Probe(context.Background(), client, "cluster-hash", "demo", DefaultThresholdPercent, "complete", time.Time{}); err != nil {
 		t.Fatal(err)
 	}
-	// Probe dedupes identical formatted query text (the over/under-
-	// provisioned spec pairs above share one query each), so the
-	// expected count is the number of DISTINCT formatted queries, not
-	// len(specs).
+	// Probe dedupes shared queries, so count distinct queries, not specs.
 	distinct := map[string]bool{}
 	for _, s := range specs {
 		distinct[fmt.Sprintf(s.queryFmt, `namespace="demo", `, `namespace="demo", `)] = true
@@ -212,11 +204,9 @@ func TestProbeEmptyNamespaceMeansClusterWideAndUsesPerSeriesNamespaceLabel(t *te
 	}
 }
 
-// TestProbeCPUThrottlingUsesItsOwnFixedThresholdNotTheCallersSaturationOne
-// reproduces why cpu-throttled cannot share --prometheus-saturation-
-// threshold with the other specs: a 45% throttled-periods ratio is a
-// real, well-known performance problem, but it would never fire if
-// forced through the other specs' typical ~90% saturation threshold.
+// TestProbeCPUThrottlingUsesItsOwnFixedThresholdNotTheCallersSaturationOne:
+// 45% throttled periods must fire even though the caller's saturation
+// threshold is 90%.
 func TestProbeCPUThrottlingUsesItsOwnFixedThresholdNotTheCallersSaturationOne(t *testing.T) {
 	srv := fakePrometheus(t, map[string]string{
 		"container_cpu_usage_seconds_total":  `{"status":"success","data":{"resultType":"vector","result":[]}}`,
@@ -232,10 +222,6 @@ func TestProbeCPUThrottlingUsesItsOwnFixedThresholdNotTheCallersSaturationOne(t 
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A high generic --prometheus-saturation-threshold (90%, the
-	// project's own default) would never let a 45% throttling ratio
-	// through if cpu-throttled shared it -- fixedThreshold must still
-	// catch it.
 	findings, err := Probe(context.Background(), client, "cluster-hash", "demo", DefaultThresholdPercent, "complete", time.Time{})
 	if err != nil {
 		t.Fatal(err)
@@ -249,11 +235,8 @@ func TestProbeCPUThrottlingUsesItsOwnFixedThresholdNotTheCallersSaturationOne(t 
 	}
 }
 
-// TestProbeFlagsCPURequestOverAndUnderProvisioningAndDedupesTheSharedQuery
-// covers pod.cpu-overprovisioned/pod.cpu-underprovisioned: both read the
-// same usage-vs-CPU-request query but fire on opposite ends of it, and
-// Probe must issue that shared query only once even though two specs
-// consume it.
+// TestProbeFlagsCPURequestOverAndUnderProvisioningAndDedupesTheSharedQuery:
+// both specs fire from one shared usage-vs-request query, issued once.
 func TestProbeFlagsCPURequestOverAndUnderProvisioningAndDedupesTheSharedQuery(t *testing.T) {
 	var requestsQueryHits int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -308,8 +291,6 @@ func TestProbeFlagsCPURequestOverAndUnderProvisioningAndDedupesTheSharedQuery(t 
 	}
 }
 
-// TestProbeFlagsMemoryRequestOverAndUnderProvisioning mirrors the CPU test
-// above for pod.memory-overprovisioned/pod.memory-underprovisioned.
 func TestProbeFlagsMemoryRequestOverAndUnderProvisioning(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q, _ := url.QueryUnescape(r.URL.Query().Get("query"))

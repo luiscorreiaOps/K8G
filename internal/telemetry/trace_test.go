@@ -6,9 +6,7 @@ import (
 )
 
 func TestTracerIsSafeWithoutInit(t *testing.T) {
-	// No Init call anywhere in this test: Tracer() must still return a
-	// working no-op tracer, never panic, matching the package's whole
-	// premise that every span-creation call site is unconditional.
+	// Without Init, Tracer must return a working no-op tracer.
 	_, span := Tracer().Start(context.Background(), "unit-test-span")
 	span.SetAttributes(String("k", "v"), Int("n", 1), Bool("b", true))
 	span.End()

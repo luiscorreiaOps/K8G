@@ -15,10 +15,9 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// incidentsListCommand and incidentsShowCommand provide list/show access
-// to internal/incidentstore's persisted lifecycle history -- distinct from
-// the parent "incidents" command's own one-shot snapshot grouping, which
-// never requires a database.
+// incidentsListCommand and incidentsShowCommand read internal/incidentstore's
+// persisted lifecycle history; the parent "incidents" command needs no
+// database.
 func incidentsListCommand(out io.Writer, output *string) *cobra.Command {
 	var dbPath, cluster, namespace, lifecycle string
 	var limit int
@@ -67,14 +66,10 @@ func incidentsShowCommand(out io.Writer, output *string) *cobra.Command {
 	return cmd
 }
 
-// incidentsExportCommand reads back the Evidence Vault bundle that
-// produced an incident's latest observation -- the path recorded as
-// Record.SnapshotPath by 'incidents --db --export' or 'watch --db
-// --store-dir' (see incidentstore.Store.Upsert) -- and writes the full
-// domain.Bundle it names. Nothing here re-derives or filters evidence:
-// this is exactly the same bundle 'replay'/'incidents --file' would read,
-// just located by incident ID instead of a path the operator already
-// has to hand.
+// incidentsExportCommand writes the Evidence Vault bundle recorded as
+// Record.SnapshotPath for an incident's latest observation (by 'incidents
+// --db --export' or 'watch --db --store-dir'), unfiltered: the same bundle
+// 'replay' would read, located by incident ID.
 func incidentsExportCommand(out io.Writer) *cobra.Command {
 	var dbPath, id, vaultKeyFile, expectCluster, outFile string
 	cmd := &cobra.Command{Use: "export", Short: "Export the Evidence Vault bundle recorded for one persisted incident's latest observation", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
@@ -125,8 +120,8 @@ func incidentsExportCommand(out io.Writer) *cobra.Command {
 	return cmd
 }
 
-// remediationsListCommand and remediationsShowCommand read back the
-// plans/results history internal/cli/remediate.go's --db flag persists.
+// remediationsListCommand and remediationsShowCommand read the plan/result
+// history persisted by remediate's --db flag.
 func remediationsListCommand(out io.Writer, output *string) *cobra.Command {
 	var dbPath, namespace, name, status, incidentID string
 	var limit int

@@ -103,11 +103,8 @@ func TestPodProbeQueryReportsErrorWhenReferencePodNotScheduled(t *testing.T) {
 }
 
 func TestPodProbeQueryTimesOutWaitingForProbePodCompletion(t *testing.T) {
-	// The fake clientset never actually runs any container, so a freshly
-	// created probe Pod never reaches a terminal phase on its own -- this
-	// exercises the real create/poll/best-effort-delete lifecycle against
-	// the real client-go fake API semantics, bounded by a short Timeout so
-	// the test itself stays fast.
+	// The fake clientset never runs containers, so the probe Pod never
+	// terminates; Query must stop at its Timeout and still delete it.
 	refPod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: "my-pod", Namespace: "default"},
 		Spec:       corev1.PodSpec{NodeName: "node-1"},

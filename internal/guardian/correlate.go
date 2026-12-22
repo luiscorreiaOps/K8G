@@ -8,24 +8,11 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 )
 
-// Correlate groups signals (from ANY of this package's sources -- snapshot
-// diff, audit log, Falco, Tetragon) that share the same resource identity
-// and whose DetectedAt timestamps fall within window of each other, and
-// returns one ADDITIONAL "correlated-runtime-signal" Signal per such
-// group. It returns ONLY these new synthetic signals, never the input
-// signals themselves -- a caller appends the result to its own
-// already-merged list, exactly like DetectFromAudit's signals are already
-// appended to Detect's in internal/cli/guardian.go. A group of fewer than
-// 2 signals is not a correlation and produces nothing.
-//
-// Only signals with BOTH a non-nil Resource and a non-nil DetectedAt can
-// participate: that is the literal "identidade/recurso/tempo" this
-// correlates on, and it is why falco.go/tetragon.go populate both fields
-// for every signal they produce. Signals from Detect/DetectFromAudit that
-// leave either field unset are simply never considered for grouping -- a
-// deliberate, narrower scope than "correlate everything", matching this
-// package's existing restraint elsewhere (see classifyPrivilegedAction's
-// own bounded category list in audit.go).
+// Correlate returns one "correlated-runtime-signal" per group of two or
+// more signals on the same resource whose consecutive DetectedAt values
+// are within window. It returns only the new signals; callers append them
+// to their list. Signals without both Resource and DetectedAt (e.g. from
+// Detect) are ignored.
 func Correlate(signals []Signal, window time.Duration) []Signal {
 	type bucketed struct {
 		key string

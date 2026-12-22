@@ -40,15 +40,9 @@ rules:
 	}
 }
 
-// TestLoadPolicyFollowsASymlinkChainToARegularFile reproduces a real,
-// confirmed-live bug: this chart's own ConfigMap volume mount represents
-// policy.yaml as a TWO-level symlink chain (key -> ..data/key -> a
-// timestamped directory's real file) -- the standard, kubelet-managed way
-// every ConfigMap/Secret volume supports atomic updates. LoadPolicy used
-// to reject any symlink outright, which meant a custom policy deployed
-// through this project's own Helm chart NEVER actually loaded -- every
-// real deployment silently served DefaultPolicy's two lab-only rules
-// regardless of what .Values.guardianWebhook.policy configured.
+// TestLoadPolicyFollowsASymlinkChainToARegularFile: kubelet mounts
+// ConfigMap keys as a two-level symlink chain, so rejecting symlinks would
+// mean a chart-deployed policy never loads.
 func TestLoadPolicyFollowsASymlinkChainToARegularFile(t *testing.T) {
 	dir := t.TempDir()
 	real := writePolicy(t, dir, `
@@ -60,8 +54,7 @@ rules:
     operations: ["DELETE"]
     reason: "secrets may not be deleted"
 `)
-	// Mirror kubelet's own two-level ConfigMap-mount chain exactly:
-	// link1 -> dataDir/real-file, then link2 -> link1.
+	// Mirror kubelet's chain: link1 -> dataDir/real-file, link2 -> link1.
 	dataDir := filepath.Join(dir, "..data")
 	if err := os.Mkdir(dataDir, 0700); err != nil {
 		t.Fatal(err)
@@ -161,10 +154,8 @@ func TestEvaluatePolicyEmptyRulesAllowsEverything(t *testing.T) {
 	}
 }
 
-// TestEvaluatePolicyMatchesOnSubresource proves Subresources lets a Rule
-// target e.g. "scale" without also matching requests against the main
-// resource -- a request with an empty SubResource (the ordinary case)
-// must never match a rule that explicitly requires one.
+// TestEvaluatePolicyMatchesOnSubresource: a rule requiring a subresource
+// must not match a request on the main resource.
 func TestEvaluatePolicyMatchesOnSubresource(t *testing.T) {
 	p := Policy{Rules: []Rule{
 		{Name: "deny-scale", APIGroups: []string{"apps"}, Resources: []string{"deployments"}, Operations: []string{"UPDATE"}, Subresources: []string{"scale"}, Reason: "scaling is denied"},
@@ -179,10 +170,8 @@ func TestEvaluatePolicyMatchesOnSubresource(t *testing.T) {
 	}
 }
 
-// TestEvaluatePolicyMatchesOnUserAndGroup proves Users requires an exact
-// UserInfo.Username match while Groups matches if ANY of the requester's
-// groups intersects the rule's allowed list (set membership, not equality
-// -- a requester is commonly in several groups at once).
+// TestEvaluatePolicyMatchesOnUserAndGroup: Users matches Username exactly;
+// Groups matches if any of the requester's groups is listed.
 func TestEvaluatePolicyMatchesOnUserAndGroup(t *testing.T) {
 	p := Policy{Rules: []Rule{
 		{Name: "deny-for-group", APIGroups: []string{""}, Resources: []string{"secrets"}, Operations: []string{"DELETE"}, Groups: []string{"system:masters"}, Reason: "only masters may delete secrets"},
@@ -218,11 +207,8 @@ func updateReq(gvr metav1.GroupVersionResource, oldJSON, newJSON string) *admiss
 	}
 }
 
-// TestEvaluatePolicyScaleToZeroDiffPredicate proves a DiffPredicates rule
-// fires only on the specific risky sub-change (replicas dropping to 0),
-// not on every update of the same Deployment -- an unrelated spec/replica
-// change, or a CREATE of an already-zero-replica Deployment (no old
-// object to diff against), must both be allowed.
+// TestEvaluatePolicyScaleToZeroDiffPredicate: other replica changes and a
+// CREATE with zero replicas (nothing to diff) must be allowed.
 func TestEvaluatePolicyScaleToZeroDiffPredicate(t *testing.T) {
 	p := Policy{Rules: []Rule{
 		{Name: "review-scale-to-zero", APIGroups: []string{"apps"}, Resources: []string{"deployments"}, Operations: []string{"UPDATE"}, DiffPredicates: []string{"scale-to-zero"}, Reason: "scaling to zero requires review"},
@@ -245,10 +231,8 @@ func TestEvaluatePolicyScaleToZeroDiffPredicate(t *testing.T) {
 	}
 }
 
-// TestEvaluatePolicyRBACAndSecretAndNetworkPolicyAndPVCDiffPredicates
-// exercises the remaining named predicates together: each must fire on
-// its specific sub-change and allow an unrelated (e.g. metadata-only)
-// update to the same object.
+// TestEvaluatePolicyRBACAndSecretAndNetworkPolicyAndPVCDiffPredicates: each
+// predicate fires on its change and allows a metadata-only update.
 func TestEvaluatePolicyRBACAndSecretAndNetworkPolicyAndPVCDiffPredicates(t *testing.T) {
 	cases := []struct {
 		name          string
@@ -324,10 +308,6 @@ func TestDefaultPolicyIsValid(t *testing.T) {
 	}
 }
 
-// TestHandlerUsesCustomPolicyFile proves the Handler actually enforces a
-// configured --policy-file instead of only the compiled-in default: a
-// resource the default policy does not cover (ConfigMaps) is denied once a
-// custom policy says so.
 func TestHandlerUsesCustomPolicyFile(t *testing.T) {
 	path := writePolicy(t, t.TempDir(), `
 rules:
@@ -342,18 +322,16 @@ rules:
 	if out.Response.Allowed {
 		t.Fatal("expected the custom policy to deny deleting configmaps")
 	}
-	// The default policy's own protection must no longer apply once a
-	// custom policy file is configured -- a configured policy REPLACES the
-	// default, it does not merge with it.
+	// A configured policy replaces the default rather than merging with it.
 	out2 := post(t, h, review("p2", "", "namespaces", "DELETE", "", "k8g-action-lab"))
 	if !out2.Response.Allowed {
 		t.Fatal("expected the custom policy (which never mentions namespaces) to allow deleting k8g-action-lab")
 	}
 }
 
-// TestHandlerFallsBackToDefaultPolicyOnInvalidFile proves a broken or
-// missing --policy-file fails CLOSED to the known-good default rather than
-// either erroring every request or silently allowing everything.
+// TestHandlerFallsBackToDefaultPolicyOnInvalidFile: a policy file that
+// never loads falls back to DefaultPolicy, not to erroring or allowing
+// everything.
 func TestHandlerFallsBackToDefaultPolicyOnInvalidFile(t *testing.T) {
 	h := &Handler{PolicyFile: filepath.Join(t.TempDir(), "does-not-exist.yaml")}
 	out := post(t, h, review("p3", "", "namespaces", "DELETE", "", "k8g-action-lab"))

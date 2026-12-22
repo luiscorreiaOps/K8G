@@ -12,10 +12,8 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// outboxCommand groups inspection and manual recovery of the durable
-// notification outbox 'watch --db' writes to -- separate from
-// 'incidents'/'remediations', which persist a different kind of record
-// in the same SQLite file.
+// outboxCommand inspects and recovers the durable notification outbox
+// written by 'watch --db'.
 func outboxCommand(out io.Writer, output *string) *cobra.Command {
 	root := &cobra.Command{Use: "outbox", Short: "Inspect and manually recover the durable notification outbox written by 'watch --db'"}
 

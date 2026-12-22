@@ -41,9 +41,8 @@ func TestSpikeAfterWarmupIsAnomalous(t *testing.T) {
 }
 
 func TestClassificationUsesBaselineBeforeThisObservation(t *testing.T) {
-	// A single huge jump must be judged against the OLD baseline, not a
-	// baseline the jump itself just shifted -- otherwise a spike could
-	// "normalize itself" by updating the mean first.
+	// The jump must be judged against the baseline before it, or a spike
+	// could normalize itself.
 	d := New(0.3, 5)
 	for i := 0; i < 6; i++ {
 		d.Observe(10)
@@ -110,12 +109,8 @@ func TestCUSUMDoesNotTriggerOnStableNoisySeries(t *testing.T) {
 	}
 }
 
-// TestSingleIncidentSpikeNeverMovesTheBaseline is the core regression this
-// package's controlled-recalibration behavior exists for: before it, every
-// Observe call -- anomalous or not -- updated mean/deviation, so a single
-// incident spike (reported as anomalous, exactly as it should be) still
-// quietly dragged the baseline toward itself. A real incident must never
-// get absorbed as the new normal from one observation.
+// TestSingleIncidentSpikeNeverMovesTheBaseline: an anomalous observation
+// must not drag the baseline toward itself.
 func TestSingleIncidentSpikeNeverMovesTheBaseline(t *testing.T) {
 	d := New(0.3, 5)
 	for _, v := range []float64{10, 11, 9, 10, 10, 10, 10} {
@@ -138,12 +133,8 @@ func TestSingleIncidentSpikeNeverMovesTheBaseline(t *testing.T) {
 	}
 }
 
-// TestSustainedShiftTriggersControlledRecalibration is the other half: a
-// spike that is NOT transient -- the value genuinely moves to a new,
-// sustained level for a full warmup's worth of consecutive observations --
-// must eventually be recognized as a real regime change, not ignored
-// forever. The recalibration must be visible (Recalibrated=true) and reset
-// classification back to insufficient-baseline for a fresh warmup.
+// TestSustainedShiftTriggersControlledRecalibration: warmup consecutive
+// anomalous observations set Recalibrated and restart the warmup.
 func TestSustainedShiftTriggersControlledRecalibration(t *testing.T) {
 	d := New(0.3, 5)
 	for i := 0; i < 6; i++ {
@@ -166,11 +157,9 @@ func TestSustainedShiftTriggersControlledRecalibration(t *testing.T) {
 	}
 }
 
-// TestPartiallyAnomalousRunResetsWithoutRecalibrating confirms the run
-// counter requires an UNBROKEN streak: a single normal observation in the
-// middle of an otherwise-anomalous run must reset the count, so brief
-// noise around an incident's edges can never add up across separate
-// incidents into a false recalibration.
+// TestPartiallyAnomalousRunResetsWithoutRecalibrating: one normal
+// observation resets the anomalous run, so separate incidents never add up
+// to a recalibration.
 func TestPartiallyAnomalousRunResetsWithoutRecalibrating(t *testing.T) {
 	d := New(0.3, 5)
 	for i := 0; i < 6; i++ {
@@ -182,8 +171,7 @@ func TestPartiallyAnomalousRunResetsWithoutRecalibrating(t *testing.T) {
 			t.Fatalf("step %d: recalibrated before a full warmup-length run completed", i)
 		}
 	}
-	// Breaks the run with a normal-looking value relative to the OLD
-	// (still untouched) baseline.
+	// Normal relative to the untouched baseline; breaks the run.
 	if obs := d.Observe(10); obs.Status != StatusNormal {
 		t.Fatalf("expected the interrupting observation to read as normal against the untouched baseline, got %s", obs.Status)
 	}

@@ -23,8 +23,8 @@ func TestExtractTraceIDsDedupesAndLowercases(t *testing.T) {
 }
 
 func TestExtractTraceIDsIgnoresNonTraceHex(t *testing.T) {
-	// A 64-char SHA256 and a short container-ID-like hex run must never
-	// match -- the pattern is word-boundary bounded to exactly 32 or 16.
+	// A 64-char SHA256 and a short hex run must not match: only whole
+	// 32- or 16-character words do.
 	lines := []string{
 		"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 		"container abc123",
@@ -72,8 +72,7 @@ func TestCorrelateAggregatesSampleCountAcrossTraces(t *testing.T) {
 		return Trace{TraceID: id, Backend: "jaeger", Spans: []Span{
 			{SpanID: "root", ServiceName: "payments"},
 			{SpanID: "child", ParentSpanID: "root", ServiceName: "ledger"},
-			// A second, duplicate parent/child pair within the SAME trace
-			// must not inflate SampleCount past 1 for this trace.
+			// A duplicate pair in the same trace must not raise SampleCount.
 			{SpanID: "root2", ServiceName: "payments"},
 			{SpanID: "child2", ParentSpanID: "root2", ServiceName: "ledger"},
 		}}
@@ -124,8 +123,7 @@ func TestCorrelateSkipsOrphanSpans(t *testing.T) {
 		TraceID: "t1",
 		Backend: "tempo",
 		Spans: []Span{
-			// ParentSpanID points at a span never present in this trace's
-			// own Spans -- must be skipped, never treated as a root.
+			// The parent is absent from the trace; the span must be skipped.
 			{SpanID: "child", ParentSpanID: "missing-root", ServiceName: "ledger"},
 		},
 	}}

@@ -14,48 +14,34 @@ import (
 	"k8s.io/client-go/kubernetes"
 )
 
-// podProbeLogByteBudget bounds how much of the probe Pod's single container
-// log this mechanism will ever read back -- the payload prints exactly one
-// short result line, so anything beyond a few KB is already anomalous and
-// must never turn into an unbounded read (same bounded-read discipline
-// internal/podlogs documents for its own, much larger log-tail use case).
+// podProbeLogByteBudget bounds how much probe container log is read back.
+// The payload prints one short line, so more than a few KB is anomalous.
 const podProbeLogByteBudget = 64 << 10
 
-// PodProbe implements planner.ExternalProbe by scheduling a short-lived,
-// dedicated probe Pod (never touching any real application Pod) that runs
-// this same k8g image's hidden "probe-tcp" subcommand, reads its one-line
-// result from the Pod's own log, and always attempts to delete the Pod
-// afterward. This tests reachability from the reference Pod's NODE, not
-// literally from that exact Pod's own network namespace -- a deliberate,
-// documented approximation (see FormatPodQuery's doc comment) -- but unlike
-// EphemeralProbe it creates no change to any existing workload's own spec,
-// and unlike ExecProbe it never depends on any tool being present inside an
-// application image.
+// PodProbe implements planner.ExternalProbe by creating a short-lived probe
+// Pod that runs the k8g image's hidden "probe-tcp" subcommand, reading the
+// result from its log, and then deleting it (best effort). Unlike
+// EphemeralProbe it leaves existing workloads unchanged, and unlike ExecProbe
+// it needs no tools in the application image. It probes from the reference
+// Pod's node, not from the reference Pod itself (see FormatPodQuery).
 //
-// Query must be formatted as "namespace/referencePod->host:port" (see
-// FormatPodQuery). Limit is accepted to satisfy planner.ExternalProbe but
-// ignored: this probe always returns exactly one result line.
+// The query is "namespace/referencePod->host:port". The limit argument is
+// ignored; Query returns one result line.
 type PodProbe struct {
 	Clientset kubernetes.Interface
-	// Image is this exact k8g build's own pinned image reference (e.g.
-	// the same repository/tag/digest the Helm chart's own
-	// .Values.image uses) -- required, never defaulted or guessed, so
-	// this mechanism never silently depends on a third-party image.
+	// Image is the k8g image reference to run (normally the chart's
+	// .Values.image). Required and never defaulted, so the probe never
+	// depends on a third-party image.
 	Image string
-	// Timeout bounds the whole lifecycle: Pod creation, polling for
-	// completion, log fetch, and the best-effort delete. Zero means 60
-	// seconds.
+	// Timeout bounds Pod creation, polling for completion and the log
+	// fetch. Zero means 60 seconds. The delete has its own 30s timeout.
 	Timeout time.Duration
 }
 
-// FormatPodQuery builds the one query string PodProbe.Query accepts.
-// referencePod is used only to read its Spec.NodeName, so the dedicated
-// probe Pod is scheduled onto the SAME node -- this tests node-level
-// network reachability, never literally "from this exact Pod's own network
-// namespace" (which would require sharing its network namespace, something
-// this mechanism deliberately does not do, to avoid any dependency on that
-// Pod's own container runtime state). Callers must treat a PodProbe result
-// as "reachable from this Pod's node," not "reachable from this Pod."
+// FormatPodQuery builds the query string PodProbe.Query accepts.
+// referencePod only supplies Spec.NodeName: the probe Pod runs on the same
+// node with its own network namespace, labels and NetworkPolicies, so a
+// result means "reachable from a Pod on this node", not "from this Pod".
 func FormatPodQuery(namespace, referencePod, hostPort string) string {
 	return namespace + "/" + referencePod + "->" + hostPort
 }
@@ -156,10 +142,8 @@ func parsePodQuery(query string) (namespace, referencePod, hostPort string, err 
 	return parts[0], parts[1], hostPort, nil
 }
 
-// waitForPodTerminal polls a freshly-created Pod until it reaches Succeeded
-// or Failed (RestartPolicyNever guarantees it eventually reaches one of
-// those, never Running indefinitely for a single-shot command) or ctx is
-// done.
+// waitForPodTerminal polls a Pod until it reaches Succeeded or Failed or ctx
+// is done.
 func waitForPodTerminal(ctx context.Context, clientset kubernetes.Interface, namespace, name string) (corev1.PodPhase, error) {
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()

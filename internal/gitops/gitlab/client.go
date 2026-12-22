@@ -1,6 +1,6 @@
-// Package gitlab implements only the GitLab Merge Request API operation
-// required by gitops-pr. It does not push branches, merge requests or
-// change repository settings.
+// Package gitlab implements the GitLab Merge Request API calls needed by
+// gitops-pr. It does not push branches, merge, or change repository
+// settings.
 package gitlab
 
 import (
@@ -101,8 +101,8 @@ func (c *Client) CreatePullRequest(ctx context.Context, pr prprovider.Request) (
 	return prprovider.PullRequest{Number: result.IID, URL: result.URL}, nil
 }
 
-// FindOpenPullRequest looks up an existing opened merge request for
-// head, using GitLab's own source_branch filter scoped to this project.
+// FindOpenPullRequest looks up an opened merge request for head using
+// GitLab's source_branch filter.
 func (c *Client) FindOpenPullRequest(ctx context.Context, owner, repository, head string) (prprovider.PullRequest, bool, error) {
 	if owner == "" || repository == "" || head == "" {
 		return prprovider.PullRequest{}, false, errors.New("gitlab: owner, repository and head are required")

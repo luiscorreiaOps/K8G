@@ -51,11 +51,8 @@ func fixture(t *testing.T) (domain.Bundle, time.Time) {
 }
 
 // withSyntheticWorkload appends a synthetic StatefulSet or DaemonSet
-// Evidence (plus matching Coverage) to a copy of the shared fixture
-// bundle, entirely in Go -- the shared testdata/replay.json golden
-// fixture is deliberately never touched for this, since
-// TestKnownFaultsAndReplay/TestContractFixture elsewhere depend on its
-// exact byte content.
+// Evidence and Coverage to a copy of the fixture bundle. testdata/replay.json
+// is left untouched because other tests depend on its exact bytes.
 func withSyntheticWorkload(t *testing.T, b domain.Bundle, kind, name string, desired int64) domain.Bundle {
 	t.Helper()
 	ref := domain.ResourceRef{Cluster: b.Cluster, APIVersion: "apps/v1", Kind: kind, Namespace: b.Namespace, Name: name, UID: "synthetic-" + name, ResourceVersion: "1"}
@@ -67,10 +64,8 @@ func withSyntheticWorkload(t *testing.T, b domain.Bundle, kind, name string, des
 	return b
 }
 
-// withSyntheticWorkloadAndContainers is withSyntheticWorkload plus a
-// real Observation.Containers slice -- used only by the "fix-probe"
-// tests, which need a baseline liveness-probe reading to build and
-// validate against (every other operation ignores Containers entirely).
+// withSyntheticWorkloadAndContainers is withSyntheticWorkload plus an
+// Observation.Containers slice, for the container-targeted operations.
 func withSyntheticWorkloadAndContainers(t *testing.T, b domain.Bundle, kind, name string, desired int64, containers []domain.Container) domain.Bundle {
 	t.Helper()
 	ref := domain.ResourceRef{Cluster: b.Cluster, APIVersion: "apps/v1", Kind: kind, Namespace: b.Namespace, Name: name, UID: "synthetic-" + name, ResourceVersion: "1"}
@@ -508,16 +503,9 @@ func TestResignedUnsafeRestartPlansStillDenied(t *testing.T) {
 	}
 }
 
-// TestClusterScopedCoverageGapDoesNotBlockADraft reproduces a real,
-// confirmed-live bug: the chart's own default Role never grants read
-// access to Node (nodeInsight is opt-in, see collector.go), so a Deployment
-// scale plan drafted through any standard installation's own
-// ServiceAccount -- A2A, MCP, API mode, the operator -- always had a
-// "nodes" Coverage entry sitting at "partial" even though every piece of
-// evidence this draft actually depends on (the Deployment itself) was
-// collected completely. Before the cluster-scoped exemption in
-// validateSource, that alone made Build reject every draft from a
-// standard deployment, unconditionally.
+// TestClusterScopedCoverageGapDoesNotBlockADraft: the default Role does not
+// grant Node reads, so a standard install records "nodes" coverage as
+// partial. validateSource must not reject a draft over that gap.
 func TestClusterScopedCoverageGapDoesNotBlockADraft(t *testing.T) {
 	b, now := fixture(t)
 	b.Coverage = append(b.Coverage, domain.Coverage{Resource: "/v1, Resource=nodes", Namespace: b.Namespace, Status: "partial", Reason: "access-denied"})

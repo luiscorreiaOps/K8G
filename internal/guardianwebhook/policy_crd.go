@@ -9,30 +9,17 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// PolicyCRDReader is the minimal client surface LoadPolicyFromCRD needs --
-// satisfied by a real sigs.k8s.io/controller-runtime/pkg/client.Client in
-// production and a fake in tests. Building that real client (in-cluster
-// config, scheme registration) is left to the CLI layer, the same way
-// LoadPolicy leaves getting the policy file onto disk to its caller.
+// PolicyCRDReader is the client surface LoadPolicyFromCRD needs, satisfied
+// by a controller-runtime client.Client.
 type PolicyCRDReader interface {
 	Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error
 }
 
-// LoadPolicyFromCRD reads one specific, named GuardianPolicy object,
-// closing a prior gap where the CRD was only ever validated and given a
-// status: the exact same object internal/operator's
-// GuardianPolicyReconciler already validates and reports Status for is
-// now also readable as the LIVE policy this webhook actually enforces,
-// instead of those two systems only ever agreeing by coincidence.
-// Converts GuardianPolicySpec to Policy field for field (the
-// same mapping internal/operator/controller.go's unexported
-// toWebhookPolicy does for Status purposes; duplicated here rather than
-// imported because internal/operator already imports this package, so
-// the reverse import would cycle) and runs it through the exact same
-// ValidatePolicy the file-based LoadPolicy already does, so a malformed
-// CRD Spec is reported as a load failure here too -- never silently
-// enforced as-is just because some other process's Reconcile has not
-// run yet or disagrees.
+// LoadPolicyFromCRD reads the named GuardianPolicy, converts its spec to a
+// Policy and validates it like LoadPolicy, so a malformed spec is a load
+// failure regardless of what the operator's reconciler reported. The
+// conversion duplicates internal/operator's toWebhookPolicy because
+// importing it would create a cycle.
 func LoadPolicyFromCRD(ctx context.Context, c PolicyCRDReader, namespace, name string) (Policy, error) {
 	var obj guardianv1alpha1.GuardianPolicy
 	if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, &obj); err != nil {

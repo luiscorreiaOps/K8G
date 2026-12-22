@@ -12,21 +12,10 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// modelFlags is the one place 'investigate' (root.go) and 'serve'
-// (serve.go) each register the full set of local-model flags and build
-// the resulting Advisor from them -- previously duplicated between the
-// two call sites, and now also the home of the optional multi-profile
-// router across local models: the original --model-endpoint/--model
-// stay the one required, tier-0
-// profile; any --model-profile entries are additional profiles a
-// local.Router selects between by case complexity, availability and
-// observed latency. Configuring none keeps investigate/serve advisor-
-// free exactly as before; configuring exactly one with no rate/token/
-// time budget keeps today's single Guarded-wrapped Advisor with no
-// Router involved at all -- the Router exists once a second profile is
-// configured, or the lone profile itself carries a real --model-rate-
-// limit/--model-token-limit/--model-time-limit (see build, which is the
-// only place those are enforced).
+// modelFlags registers the local-model flags shared by investigate and
+// serve and builds the resulting Advisor. --model-endpoint/--model form
+// the tier-0 profile; each --model-profile adds a profile that a
+// local.Router selects by case complexity, availability and latency.
 type modelFlags struct {
 	endpoint, model                       string
 	profiles                              []string
@@ -44,10 +33,8 @@ type modelFlags struct {
 	timeWindow                            time.Duration
 }
 
-// register adds every model-related flag to cmd's own flag set.
-// endpointHelp/modelHelp let each command phrase the primary two flags
-// in its own words (investigate vs. serve already did, before this
-// refactor) while every other flag's wording is shared verbatim.
+// register adds every model flag to cmd. endpointHelp and modelHelp phrase
+// the two primary flags per command; the other descriptions are shared.
 func (m *modelFlags) register(cmd *cobra.Command, endpointHelp, modelHelp string) {
 	cmd.Flags().StringVar(&m.endpoint, "model-endpoint", "", endpointHelp)
 	cmd.Flags().StringVar(&m.model, "model", "", modelHelp)
@@ -68,20 +55,16 @@ func (m *modelFlags) register(cmd *cobra.Command, endpointHelp, modelHelp string
 	cmd.Flags().DurationVar(&m.timeWindow, "model-time-window", time.Hour, "Window --model-time-limit counts cumulative call duration over")
 }
 
-// Model returns the primary --model value, for CLI code that wants to
-// label AI-generated output (e.g. Finding.AIExplanation.Model) with which
-// model produced it; empty when only --model-profile entries were
-// configured (a request may then be served by any of several different
-// models, so no single name is accurate).
+// Model returns the primary --model value, used to label AI output (e.g.
+// Finding.AIExplanation.Model). It is empty when only --model-profile
+// entries are configured, since any of several models may answer.
 func (m *modelFlags) Model() string { return m.model }
 
-// parsedProfile is one --model-profile value's parsed fields. name
-// defaults to "profile-N" (N is the profile's position among
-// --model-profile values, 1-based) when omitted; rate/rateWindow
-// default to unlimited (0, 0) unless both the "rate" and "ratewindow"
-// keys are present -- a profile's own rate limit is always independent
-// of --model-rate-limit/--model-rate-window, which only ever apply to
-// the primary --model-endpoint/--model profile.
+// parsedProfile holds one parsed --model-profile value. name defaults to
+// "profile-N" (1-based position). The rate limit applies only when both
+// "rate" and "ratewindow" are set, and is independent of
+// --model-rate-limit/--model-rate-window, which apply to the primary
+// profile only.
 type parsedProfile struct {
 	name, endpoint, model string
 	tier, rate            int
@@ -153,12 +136,10 @@ func parseProfile(raw string, n int) (parsedProfile, error) {
 	return p, nil
 }
 
-// build returns nil (no error) when no model endpoint/profile was
-// configured at all -- the caller keeps running with no advisor, same
-// as today. It returns an error only for a genuinely invalid
-// configuration (a lone --model without --model-endpoint or vice versa,
-// or a malformed --model-profile), never for an endpoint simply being
-// unreachable right now -- that is Choose's own, per-call concern.
+// build returns a nil Advisor and no error when no model is configured.
+// It fails only on invalid configuration (--model without --model-endpoint
+// or vice versa, or a malformed --model-profile); unreachable endpoints are
+// handled per call.
 func (m *modelFlags) build() (planner.Advisor, error) {
 	if m.endpoint == "" && m.model == "" && len(m.profiles) == 0 {
 		return nil, nil
@@ -180,14 +161,9 @@ func (m *modelFlags) build() (planner.Advisor, error) {
 		}
 		profiles = append(profiles, local.Profile{Name: p.name, Tier: p.tier, Chooser: guard(p.endpoint, p.model), RateLimit: p.rate, RateWindow: p.rateWindow, TokenLimit: p.tokenLimit, TokenWindow: p.tokenWindow, TimeLimit: p.timeLimit, TimeWindow: p.timeWindow})
 	}
-	// A lone profile with no rate/token/time budget configured skips the
-	// Router entirely -- today's single-Guarded-Chooser behavior,
-	// verbatim. The moment that one profile carries a real budget, it
-	// MUST go through the Router: Router is the only place RateLimit/
-	// TokenLimit/TimeLimit are ever enforced, so returning the bare
-	// Chooser here would silently make --model-rate-limit/--model-token-
-	// limit/--model-time-limit do nothing at all whenever no --model-
-	// profile was also configured.
+	// A single profile without rate/token/time budgets is returned unwrapped.
+	// With a budget it must go through the Router, the only place those limits
+	// are enforced.
 	if len(profiles) == 1 && profiles[0].RateLimit <= 0 && profiles[0].TokenLimit <= 0 && profiles[0].TimeLimit <= 0 {
 		return profiles[0].Chooser, nil
 	}

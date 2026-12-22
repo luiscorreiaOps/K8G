@@ -2,17 +2,10 @@ package evidence
 
 import "regexp"
 
-// secretPatterns are a real, if necessarily incomplete, set of common
-// secret/PII shapes -- applied to external, untrusted free text this
-// project did not otherwise collect (log lines from an operator-
-// configured Loki backend, see internal/planner.ExternalProbeResult).
-// Every other piece of evidence this project collects is already
-// allowlisted/hashed at the source (see Redaction's own documented
-// "allowlisted-status; labels/selectors hashed; free-text omitted"); raw
-// log lines are the one exception, so they get their own pass here
-// instead. Each pattern's matched substring is replaced, never the whole
-// line -- surrounding context (useful for diagnosis) survives; the
-// replacement names WHAT was redacted, never silently drops it.
+// secretPatterns is a best-effort set of secret/PII shapes, applied to
+// untrusted free text that is not allowlisted or hashed at collection,
+// such as Loki log lines. Only the matched substring is replaced, with a
+// marker naming the kind, so the rest of the line stays readable.
 var secretPatterns = []struct {
 	name string
 	re   *regexp.Regexp
@@ -33,8 +26,8 @@ func RedactLine(s string) string {
 	return s
 }
 
-// RedactLines applies RedactLine to every entry of lines, returning a new
-// slice (the input is never mutated in place).
+// RedactLines applies RedactLine to each line and returns a new slice; the
+// input is not modified.
 func RedactLines(lines []string) []string {
 	if lines == nil {
 		return nil

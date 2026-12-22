@@ -9,10 +9,6 @@ import (
 	"testing"
 )
 
-// TestQueryGrafanaDatasourcesListsUIDNameAndType proves 'query grafana
-// datasources' reaches grafana.Client.ListDatasources and renders its
-// result, the same way the pre-existing alert-rules/dashboards
-// subcommands already do.
 func TestQueryGrafanaDatasourcesListsUIDNameAndType(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/datasources" {
@@ -37,12 +33,10 @@ func TestQueryGrafanaDatasourcesListsUIDNameAndType(t *testing.T) {
 	}
 }
 
-// TestQueryGrafanaQueryDatasourceLokiProxiesThroughGrafana proves
-// 'query grafana query-datasource --type loki' builds Grafana's own
-// datasource-proxy URL (/api/datasources/proxy/uid/<uid>/...), reuses
-// internal/observability/loki's own already-tested decoder against it,
-// and forwards the Grafana bearer token -- never a second, approximate
-// decoder for Loki's wire format.
+// TestQueryGrafanaQueryDatasourceLokiProxiesThroughGrafana: the request
+// goes through Grafana's datasource proxy
+// (/api/datasources/proxy/uid/<uid>/...), is decoded by the loki package
+// and carries the Grafana bearer token.
 func TestQueryGrafanaQueryDatasourceLokiProxiesThroughGrafana(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/datasources/proxy/uid/loki-uid/loki/api/v1/query" {
@@ -80,8 +74,6 @@ func TestQueryGrafanaQueryDatasourceLokiProxiesThroughGrafana(t *testing.T) {
 	}
 }
 
-// TestQueryGrafanaQueryDatasourceRejectsUnsupportedType proves this
-// never guesses at a wire format it has no decoder for.
 func TestQueryGrafanaQueryDatasourceRejectsUnsupportedType(t *testing.T) {
 	out := &bytes.Buffer{}
 	output := "json"

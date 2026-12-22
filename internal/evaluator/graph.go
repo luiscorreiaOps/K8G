@@ -6,12 +6,8 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 )
 
-// BuildGraph derives domain.HypothesisEdges from hyps alone (no new
-// evidence is read, no new hypotheses are created) -- see
-// domain.HypothesisEdge for what each relation means. Deterministic: the
-// same input always produces edges in the same order, regardless of map
-// iteration order, so two calls on identical hypotheses always compare
-// equal.
+// BuildGraph derives same-resource and shares-evidence edges between hyps,
+// reading no other evidence. Output order is deterministic.
 func BuildGraph(hyps []domain.Hypothesis) []domain.HypothesisEdge {
 	edges := []domain.HypothesisEdge{}
 	for i := 0; i < len(hyps); i++ {
@@ -28,10 +24,7 @@ func BuildGraph(hyps []domain.Hypothesis) []domain.HypothesisEdge {
 	return edges
 }
 
-// sharedEvidence returns the Evidence IDs present in both a and b's own
-// EvidenceRefs, sorted -- nil when there is no overlap, which BuildGraph
-// takes as "no shares-evidence edge" (replacing the old boolean
-// sharesEvidence check without changing which pairs get an edge).
+// sharedEvidence returns the sorted EvidenceRefs common to a and b, or nil.
 func sharedEvidence(a, b domain.Hypothesis) []string {
 	seen := make(map[string]bool, len(a.EvidenceRefs))
 	for _, ref := range a.EvidenceRefs {

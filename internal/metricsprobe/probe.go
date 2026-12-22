@@ -1,12 +1,9 @@
-// Package metricsprobe queries an operator-configured Prometheus server for
-// real CPU/memory/PVC saturation and turns any result past a threshold into
-// a domain.Finding -- a different evidence class from internal/analyzers
-// (which only ever reasons over already-collected Kubernetes object state):
-// this one reflects live external numeric time series that may not be
-// configured at all, may lag, or may simply have no data for a given
-// resource (no limit set, no PVC present). Read-only: it only ever issues
-// PromQL instant queries and never writes, alerts or executes anything a
-// query returns.
+// Package metricsprobe runs PromQL instant queries against an
+// operator-configured Prometheus for CPU, memory and PVC saturation,
+// throttling and request sizing, and turns results past a threshold into
+// Findings. Unlike internal/analyzers, which reasons over Kubernetes object
+// state, this evidence is external: it may lag or have no data for a
+// resource (no limit set, no PVC mounted).
 package metricsprobe
 
 import (
@@ -20,10 +17,8 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/observability/prometheus"
 )
 
-// DefaultThresholdPercent is the saturation percentage past which a probed
-// resource is flagged -- matches a commonly used production threshold for
-// exactly this kind of check (same reasoning as this project's other
-// threshold constants, e.g. internal/analyzers' lingeringFailureThreshold).
+// DefaultThresholdPercent is the saturation percentage at which a probed
+// resource is flagged, a common production threshold.
 const DefaultThresholdPercent = 90.0
 
 type spec struct {
@@ -34,38 +29,23 @@ type spec struct {
 	description string
 	severity    string
 	explain     func(name string, pct float64) string
-	// fixedThreshold overrides the caller's thresholdPercent for this one
-	// spec when non-zero. CPU throttling is a different metric on a
-	// different severity scale than the saturation/capacity percentages
-	// the other specs share (a CPU limit's own saturation and PVC
-	// capacity are commonly tolerated right up near 90%; a Pod spending
-	// even 25% of its CFS periods throttled is already a widely-cited
-	// real performance problem, well below that), so forcing it onto the
-	// same operator-configured --prometheus-saturation-threshold would
-	// make this spec fire only in extreme cases or never at all,
-	// depending on what that flag happens to be set to for the other
-	// three.
+	// fixedThreshold, when non-zero, replaces the caller's
+	// thresholdPercent for specs on a different scale than limit/capacity
+	// saturation (throttling, usage vs request).
 	fixedThreshold float64
-	// invert makes this spec fire when its sample is AT OR BELOW
-	// fixedThreshold instead of at or above it -- used by the
-	// over-provisioned specs below, where a LOW usage-vs-request
-	// percentage (not a high one) is the problem being detected.
+	// invert fires at or below the threshold instead of at or above it,
+	// for over-provisioning, where low usage is the problem.
 	invert bool
 }
 
-// cpuThrottledThresholdPercent is CPU throttling's own fixed severity
-// threshold -- see spec.fixedThreshold's doc for why this does not share
-// --prometheus-saturation-threshold with the other specs.
+// cpuThrottledThresholdPercent is the throttling threshold. Saturation is
+// commonly tolerated near 90%, but 25% of CFS periods throttled is already
+// a real performance problem.
 const cpuThrottledThresholdPercent = 25.0
 
-// overprovisionedThresholdPercent and underprovisionedThresholdPercent are
-// the request-vs-usage specs' own fixed thresholds -- same reasoning as
-// cpuThrottledThresholdPercent above: these compare live usage against the
-// Pod's own configured REQUEST (never probed anywhere else in this
-// package), not its limit, so they share neither the operator-configured
-// --prometheus-saturation-threshold nor each other's threshold. A request
-// sized sanely usually leaves usage somewhere in the broad middle of these
-// two values; drifting near either edge is the actual signal.
+// overprovisionedThresholdPercent and underprovisionedThresholdPercent bound
+// usage as a percentage of the Pod's request (not its limit). A well-sized
+// request keeps usage between them.
 const (
 	overprovisionedThresholdPercent  = 10.0
 	underprovisionedThresholdPercent = 150.0
@@ -169,31 +149,20 @@ var specs = []spec{
 	},
 }
 
-// Probe runs one instant PromQL query per spec above and returns one
-// Finding per result whose value is a real, non-NaN/Inf number at or above
-// thresholdPercent. An empty namespace means cluster-wide (no namespace
-// matcher in the query, matching this project's own --all-namespaces
-// convention elsewhere) -- every result's own "namespace" label (always
-// present; queries explicitly group by it) becomes that Finding's
-// Resource.Namespace, rather than trusting a single fixed value. cluster is
-// this run's own domain.Report.Cluster (not a raw endpoint or credential),
-// reused as-is for every Finding's Resource.Cluster to match every other
-// Finding in the same Report. A query that errors (the endpoint is
-// unreachable, wrong URL, etc.) is returned immediately -- this capability
-// was explicitly opted into, so a connectivity failure is reported, not
-// silently dropped; a query that simply returns no data (the metric does
-// not exist, or no resource exceeds the threshold) is not an error.
+// Probe runs one instant query per spec and returns a Finding for each
+// finite sample past the spec's threshold (thresholdPercent unless the spec
+// fixes its own; inverted specs fire at or below it). An empty namespace
+// queries cluster-wide; each Finding takes its namespace from the result's
+// label. cluster is the Report's cluster identity. A failing query returns
+// an error, since the probe was explicitly enabled; a query with no data is
+// not an error.
 func Probe(ctx context.Context, client *prometheus.Client, cluster, namespace string, thresholdPercent float64, completeness string, at time.Time) ([]domain.Finding, error) {
 	nsMatcher := ""
 	if namespace != "" {
 		nsMatcher = fmt.Sprintf("namespace=%q, ", namespace)
 	}
 	var findings []domain.Finding
-	// Cached by formatted query text: the over/under-provisioned pairs
-	// above share the identical usage-vs-request query for a given
-	// resource type, differing only in which direction of that same
-	// result each fires on -- without this cache every probe run would
-	// issue that query to the Prometheus endpoint twice for no reason.
+	// Over- and under-provisioned specs share a query; run it once.
 	results := map[string]*prometheus.Result{}
 	for _, s := range specs {
 		effectiveThreshold := thresholdPercent

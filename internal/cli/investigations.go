@@ -11,10 +11,9 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// investigationsCommand exposes the investigation history 'investigate
-// --db' and 'watch --db --investigate' both append to -- every
-// past hypothesis/plan ever recorded for one incident ID, oldest
-// overwritten by nothing (see incidentstore.Store.SaveInvestigation).
+// investigationsCommand shows the investigation history that 'investigate
+// --db' and 'watch --db --investigate' append to: every recorded hypothesis
+// and plan for one incident ID.
 func investigationsCommand(out io.Writer, output *string) *cobra.Command {
 	root := &cobra.Command{Use: "investigations", Short: "Inspect persisted investigation history, by incident ID"}
 

@@ -10,32 +10,18 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// Rule is one declarative deny rule. A request matches a Rule when its
-// group/resource/operation (and, if set, namespace/name/subresource/
-// requesting user/requesting group) all match -- wildcard "*" entries and
-// every empty list both mean "any". Users and Groups match the request's
-// own admissionv1.AdmissionRequest.UserInfo (the authenticated identity
-// Kubernetes itself attached to the request, not anything this webhook
-// derives on its own): Users requires an exact match on UserInfo.Username,
-// while Groups matches if ANY of UserInfo.Groups is in the allowed list
-// (a user is commonly a member of several groups at once, so this is a
-// set-intersection check, unlike every other field here which compares a
-// single value). Subresources matches AdmissionRequest.SubResource (e.g.
-// "scale", "status") the same way Resources matches Resource.Resource;
-// an empty Subresources list means "any subresource AND the main
-// resource", exactly like every other unset field, so existing rules
-// that never set it keep matching subresource requests exactly as before
-// this field was added. DiffPredicates names zero or more checks (see
-// diffpredicates.go for the full registry and rationale) that compare the
-// request's old and new object; when set, the Rule only matches an UPDATE
-// whose old/new pair is decodable AND for which at least one named check
-// fires -- CREATE/DELETE/CONNECT requests, or an UPDATE this webhook
-// cannot decode, never match a DiffPredicates-bearing Rule, since there is
-// no diff to evaluate. An empty DiffPredicates list means "no diff
-// requirement," exactly like every other unset field. The first matching
-// Rule (in file order) wins and its Reason is returned as the denial
-// message; everything not matched by any Rule is allowed, same as the
-// hardcoded version this replaces.
+// Rule is one declarative deny rule. A request matches when every field
+// matches; "*" and an empty list both mean "any".
+//
+// Users and Groups match the authenticated AdmissionRequest.UserInfo:
+// Users compares Username exactly, Groups matches if any of the user's
+// groups is listed. Subresources matches AdmissionRequest.SubResource
+// (e.g. "scale", "status"); empty matches the main resource and every
+// subresource. DiffPredicates (diffpredicates.go) restricts the rule to
+// UPDATEs whose old and new objects decode and trip at least one named
+// check; other operations never match such a rule.
+//
+// The first matching Rule wins and its Reason is the denial message.
 type Rule struct {
 	Name           string   `json:"name"`
 	APIGroups      []string `json:"apiGroups"`
@@ -50,23 +36,19 @@ type Rule struct {
 	Reason         string   `json:"reason"`
 }
 
-// Policy is the full declarative, versioned, configurable rule set this
-// webhook enforces, replacing two previously hardcoded lab rules.
+// Policy is the versioned rule set this webhook enforces.
 type Policy struct {
-	// Version is an operator-supplied free-form label (e.g. a date or a Git
-	// SHA) carried through to log lines and CLI validation output so a
-	// deployed policy's provenance is visible -- it has no effect on
-	// matching.
+	// Version is a free-form label (e.g. a date or Git SHA) shown in logs,
+	// /status and CLI output. It does not affect matching.
 	Version string `json:"version,omitempty"`
 	Rules   []Rule `json:"rules"`
 }
 
 var validOperations = map[string]bool{"CREATE": true, "UPDATE": true, "DELETE": true, "CONNECT": true, "*": true}
 
-// ValidatePolicy returns every problem found, so a validator can report all
-// of them at once rather than stopping at the first. An empty result means
-// the policy is well-formed (not that it is a GOOD policy -- an empty rule
-// list is valid and simply denies nothing).
+// ValidatePolicy returns every problem found rather than stopping at the
+// first. An empty result means well-formed; an empty rule list is valid
+// and denies nothing.
 func ValidatePolicy(p Policy) []string {
 	var problems []string
 	seen := map[string]bool{}
@@ -104,19 +86,11 @@ func ValidatePolicy(p Policy) []string {
 	return problems
 }
 
-// LoadPolicy reads and strictly decodes a YAML policy file, then validates
-// it. Unlike evidence.Load/loadAuditLog (which reject ANY symlink in a
-// path an operator points a flag at directly), this follows symlinks via
-// os.Stat and only requires that whatever the chain ultimately resolves
-// to is a regular file -- a directory, device, FIFO or similar is still
-// rejected. This specifically has to tolerate symlinks because PolicyFile
-// is, in this project's own Helm chart, always a Kubernetes ConfigMap
-// volume mount: kubelet represents every key in it as a symlink chain
-// (key -> "..data/key" -> a timestamped directory's real file) so that
-// updates land atomically, by design, not as an attack surface -- that
-// mechanism IS this policy's entire "helm upgrade rolls out a new policy
-// with no restart" story (see package doc), so rejecting it here would
-// make every real deployment's custom policy silently never load at all.
+// LoadPolicy reads, strictly decodes and validates a YAML policy file.
+// Unlike evidence.Load, it follows symlinks and only requires the target
+// to be a regular file: kubelet mounts ConfigMap keys as a symlink chain
+// (key -> ..data/key -> timestamped dir) to make updates atomic, and that
+// is how a new policy rolls out without a restart.
 func LoadPolicy(path string) (Policy, error) {
 	var p Policy
 	st, err := os.Stat(path)
@@ -140,13 +114,10 @@ func LoadPolicy(path string) (Policy, error) {
 	return p, nil
 }
 
-// DefaultPolicy reproduces, rule for rule, the exact protection this webhook
-// enforced before Policy existed (the two hardcoded k8g-action-lab checks).
-// It is used whenever no --policy-file is configured, and as the fail-safe
-// fallback when one IS configured but fails to load -- a broken or
-// unreadable policy file must never silently widen what is protected to
-// "nothing," since this remains a fail-closed enforcement point for its
-// covered scope (see package doc).
+// DefaultPolicy denies deleting the k8g-action-lab Namespace and its
+// scale-demo Deployment. It applies when no policy source is configured,
+// or when a configured source has never loaded, so a broken source never
+// means "protect nothing".
 func DefaultPolicy() Policy {
 	return Policy{Version: "built-in-default", Rules: []Rule{
 		{Name: "protect-lab-namespace", APIGroups: []string{""}, Resources: []string{"namespaces"}, Operations: []string{"DELETE"}, Names: []string{protectedNamespace}, Reason: "k8g guardian: deleting the disposable-lab namespace k8g-action-lab is denied by this scoped enforcement webhook"},
@@ -166,10 +137,8 @@ func matches(allowed []string, value string) bool {
 	return false
 }
 
-// matchesAny is matches' set-intersection counterpart, for Rule.Groups
-// against the request's own UserInfo.Groups: a user is commonly a member
-// of several groups simultaneously, so this reports a match as soon as
-// ANY one of values is in allowed, rather than comparing a single value.
+// matchesAny reports whether any of values is in allowed (empty or "*"
+// matches anything). Used for UserInfo.Groups.
 func matchesAny(allowed []string, values []string) bool {
 	if len(allowed) == 0 {
 		return true
@@ -187,11 +156,8 @@ func matchesAny(allowed []string, values []string) bool {
 	return false
 }
 
-// EvaluatePolicy is the generalized replacement for the old hardcoded
-// evaluate(): the first Rule (in Policy.Rules order) whose group, resource,
-// operation, namespace, name, subresource, requesting user, requesting
-// group and diff predicates all match the request denies it; anything not
-// matched by any Rule is allowed.
+// EvaluatePolicy denies req with the Reason of the first matching Rule in
+// Policy.Rules order and allows anything no Rule matches.
 func EvaluatePolicy(req *admissionv1.AdmissionRequest, p Policy) *admissionv1.AdmissionResponse {
 	for _, r := range p.Rules {
 		if matches(r.APIGroups, req.Resource.Group) && matches(r.Resources, req.Resource.Resource) && matches(r.Operations, string(req.Operation)) && matches(r.Namespaces, req.Namespace) && matches(r.Names, req.Name) && matches(r.Subresources, req.SubResource) && matches(r.Users, req.UserInfo.Username) && matchesAny(r.Groups, req.UserInfo.Groups) && matchesDiffPredicates(r.DiffPredicates, req) {

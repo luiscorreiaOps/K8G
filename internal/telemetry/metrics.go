@@ -21,10 +21,8 @@ func newMeterProvider(ctx context.Context, host, path string, insecure bool, res
 	if err != nil {
 		return nil, err
 	}
-	// A one-hour export interval is effectively "never fires on its own" --
-	// deliberate, since a CLI invocation is too short-lived to ever reach
-	// it; Init's returned shutdown is what actually force-flushes and
-	// exports every recorded metric exactly once, at the end of the run.
+	// A CLI run never reaches the hourly interval; the shutdown returned by
+	// Init flushes metrics at the end of the run.
 	reader := sdkmetric.NewPeriodicReader(exporter, sdkmetric.WithInterval(time.Hour))
 	return sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader), sdkmetric.WithResource(res)), nil
 }

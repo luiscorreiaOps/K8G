@@ -13,9 +13,8 @@ import (
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 )
 
-// testListKinds maps every GVR this project's bounded Collect already
-// tracks to its List Kind, which the fake dynamic client needs to serve
-// List/Watch for that resource type at all.
+// testListKinds maps each GVR in Resources to its List Kind, which the fake
+// dynamic client needs to serve List and Watch.
 var testListKinds = map[schema.GroupVersionResource]string{
 	{Version: "v1", Resource: "pods"}:                                      "PodList",
 	{Group: "apps", Version: "v1", Resource: "deployments"}:                "DeploymentList",
@@ -34,9 +33,7 @@ func TestWatchTriggerFiresOnRealEvent(t *testing.T) {
 	defer cancel()
 	trigger := make(chan struct{}, 1)
 	WatchTrigger(ctx, client, "demo", false, trigger)
-	// Let the per-GVR watch goroutines actually establish before creating
-	// the object -- a fake client's Watch is effectively instant, but this
-	// keeps the test robust against scheduling jitter instead of racing it.
+	// Give the watch goroutines time to start before creating the object.
 	time.Sleep(100 * time.Millisecond)
 	pod := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "v1", "kind": "Pod",
@@ -61,8 +58,8 @@ func TestWatchTriggerCoalescesBurstsIntoOnePendingSignal(t *testing.T) {
 		events <- watch.Event{Type: watch.Added, Object: &unstructured.Unstructured{}}
 	}
 	close(events)
-	// Drain the entire finite burst before consuming its pending signal.
-	// Concurrent consumption can legitimately allow a later event to signal again.
+	// Drain the whole burst before reading the signal; reading
+	// concurrently could let a later event signal again.
 	if !drainWatch(ctx, watch.NewProxyWatcher(events), trigger) {
 		t.Fatal("expected the finite event stream to finish draining")
 	}
@@ -72,9 +69,8 @@ func TestWatchTriggerCoalescesBurstsIntoOnePendingSignal(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("expected at least one trigger signal after a burst of real events")
 	}
-	// The channel is buffered to exactly 1 and every send is non-blocking
-	// (coalescing): draining it must never find a second pending signal
-	// queued up from the same burst.
+	// trigger has capacity 1 and sends are non-blocking, so one burst
+	// must leave at most one pending signal.
 	select {
 	case <-trigger:
 		t.Fatal("expected the burst to coalesce into a single pending signal, found a second one queued")
@@ -83,11 +79,9 @@ func TestWatchTriggerCoalescesBurstsIntoOnePendingSignal(t *testing.T) {
 }
 
 func TestWatchTriggerToleratesAnUnavailableResourceType(t *testing.T) {
-	// Deliberately register no list kinds at all: every one of the (up to
-	// 9) per-GVR watches will fail immediately and retry with backoff. This
-	// must never panic, block indefinitely, or prevent ctx cancellation
-	// from stopping all of them cleanly -- the whole point of "best-effort,
-	// never fatal" (see WatchTrigger's doc comment).
+	// No list kinds are registered, so every watch fails and retries.
+	// WatchTrigger must not panic or block, and ctx cancellation must
+	// stop all watches.
 	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{})
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()

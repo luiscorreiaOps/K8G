@@ -15,12 +15,9 @@ const maxAdvisorContextBytes = 2048
 const maxAdvisorActiveContextBytes = 1024
 const maxAdvisorPromptBytes = 4000
 
-// activeObservation is a tightly bounded, numeric/status-only snapshot of
-// the CURRENT investigation's own target Observation
-// (internal/domain.Observation) -- never evidence refs, labels,
-// annotations, or raw container command lines/arguments. This is data the
-// base advisor prompt (internal/planner.Run) never includes today: only the
-// observed symptom class and the runbook's fixed pairwise questions.
+// activeObservation is a bounded numeric/status-only snapshot of the
+// current target's Observation; it never carries evidence refs, labels,
+// annotations or container command lines.
 type activeObservation struct {
 	Phase              string `json:"phase,omitempty"`
 	Node               string `json:"node,omitempty"`
@@ -36,19 +33,17 @@ func (a activeObservation) empty() bool {
 	return a == activeObservation{}
 }
 
-// graphContextAdvisor adds small, explicitly labeled JSON reference blocks
-// to the existing choice prompt:
+// graphContextAdvisor adds labeled JSON reference blocks to the choice
+// prompt:
 //
-//   - a HISTORICAL topology/runbook excerpt queried from a past-incidents
-//     database (graph/runbooks), strictly opt-in via --db/--runbooks-path;
-//   - the CURRENT investigation's own topology neighborhood and a bounded
-//     activeObservation snapshot of the target (activeGraph/activeMetrics),
-//     independently opt-in via --active-context.
+//   - a historical topology/runbook excerpt from the incidents database
+//     (graph/runbooks), opt-in via --db/--runbooks-path;
+//   - the current target's topology neighborhood and activeObservation
+//     snapshot (activeGraph/activeMetrics), opt-in via --active-context.
 //
-// Both projections omit evidence refs, labels, annotations and all other
-// free text -- only resource identities, relations and (for the active
-// section) the small fixed numeric/status field set above. Either section
-// may be empty; an empty section adds nothing to the prompt.
+// Both omit evidence refs, labels, annotations and other free text: only
+// resource identities, relations and the fixed activeObservation fields.
+// An empty section adds nothing to the prompt.
 type graphContextAdvisor struct {
 	inner         planner.Advisor
 	graph         domain.Graph
@@ -146,12 +141,10 @@ func appendHistoricalContext(prompt string, g domain.Graph, runbooks []incidents
 	return prompt + prefix + string(encoded)
 }
 
-// appendActiveContext appends the current investigation's own topology
-// neighborhood and activeObservation snapshot, under the SAME shared
-// maxAdvisorPromptBytes budget appendHistoricalContext already consumed
-// from (so the two sections never jointly exceed it), truncating
-// node-by-node/edge-by-edge exactly like appendHistoricalContext; the
-// metrics snapshot is fixed-size and only included whole, never partially.
+// appendActiveContext appends the current topology neighborhood and the
+// activeObservation snapshot, sharing the maxAdvisorPromptBytes budget
+// with appendHistoricalContext and truncating the same way. The snapshot
+// is fixed-size and included whole or not at all.
 func appendActiveContext(prompt string, g domain.Graph, metrics activeObservation) string {
 	type node struct {
 		ID        string `json:"id"`

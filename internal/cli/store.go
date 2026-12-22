@@ -10,9 +10,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// storeCommand groups Evidence Vault key management -- separate from
-// `watch`'s own --store-dir/--store-key-file flags, which only ever
-// consume an already-existing key file, never generate one implicitly.
+// storeCommand manages Evidence Vault keys; watch's --store-key-file only
+// consumes an existing key and never generates one.
 func storeCommand(out io.Writer) *cobra.Command {
 	root := &cobra.Command{Use: "store", Short: "Manage Evidence Vault encryption keys and sealed bundles for private replay bundle storage"}
 	var keyPath string

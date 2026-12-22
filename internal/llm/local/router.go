@@ -8,11 +8,8 @@ import (
 	"time"
 )
 
-// availabler is implemented by *Guarded (its circuit breaker state) --
-// checked by type assertion rather than added to the Chooser interface
-// itself, so a bare Advisor or a test fake with no notion of
-// availability is simply always treated as available, with zero change
-// required to either of those.
+// availabler is implemented by *Guarded. A Chooser that does not implement
+// it is always treated as available.
 type availabler interface{ Available() bool }
 
 func available(c Chooser) bool {
@@ -22,85 +19,55 @@ func available(c Chooser) bool {
 	return true
 }
 
-// Available reports whether Choose would attempt a real call right now
-// (the circuit breaker is not open) -- used by Router to skip a
-// currently-unavailable profile without having to call it just to learn
-// that, and exported so a caller outside this package (e.g. an
-// operator-facing health/status command) can ask the same question.
+// Available reports whether the circuit breaker is closed, i.e. whether
+// Choose would attempt a real call now.
 func (g *Guarded) Available() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.maxConsecutiveFailures <= 0 || !time.Now().Before(g.circuitOpenUntil)
 }
 
-// Profile is one configured local model the Router can send a Choose
-// call to. Tier is the model's own capability tier: 0 is the smallest/
-// fastest configured model, and every candidate step count beyond a
-// plain A/B choice (3-way, 4-way) raises the tier a request requires by
-// one -- so a profile is only ever offered a request at least that
-// demanding (Tier >= required), never asked to arbitrate more
-// candidates than its own configured capability.
+// Profile is one model the Router can route to. Tier is its capability
+// tier, 0 being the smallest. Each label beyond two raises the required
+// tier by one, and only profiles with Tier >= required are offered the
+// request.
 type Profile struct {
 	Name    string
 	Chooser Chooser
 	Tier    int
 
-	// RateLimit caps how many calls this profile may receive within
-	// RateWindow; 0 (the default) leaves it unlimited. Exceeding it
-	// makes the profile temporarily ineligible, exactly like an open
-	// circuit breaker, rather than blocking or queuing the caller.
+	// RateLimit caps calls per RateWindow (0 means unlimited). Reaching
+	// it makes the profile ineligible until the window resets; callers
+	// are never blocked or queued. The same applies to the token and time
+	// budgets below.
 	RateLimit  int
 	RateWindow time.Duration
 
-	// TokenLimit caps the estimated number of prompt tokens (see
-	// estimateTokens: len(prompt)/4, a deterministic, documented
-	// approximation -- no real tokenizer is loaded locally, and a local
-	// server's own reported usage, when any, is never assumed present
-	// across every backend) this profile may be asked to spend within
-	// TokenWindow; 0 (the default) leaves it unlimited. Exceeding it
-	// makes the profile temporarily ineligible, exactly like RateLimit,
-	// rather than blocking, queuing, or truncating the caller's prompt.
+	// TokenLimit caps estimated prompt tokens (see estimateTokens) per
+	// TokenWindow (0 means unlimited).
 	TokenLimit  int
 	TokenWindow time.Duration
 
-	// TimeLimit caps the cumulative wall-clock time this profile may
-	// spend inside real Choose calls within TimeWindow; 0 (the default)
-	// leaves it unlimited. This is independent of any single call's own
-	// fixed timeout (e.g. Advisor.Timeout) -- it is a shared budget
-	// across however many calls land on this profile, not a per-call
-	// deadline. Exceeding it makes the profile temporarily ineligible,
-	// exactly like RateLimit/TokenLimit, rather than cancelling an
-	// in-flight call.
+	// TimeLimit caps cumulative call duration per TimeWindow (0 means
+	// unlimited). It is a shared budget, not a per-call deadline, and
+	// never cancels an in-flight call.
 	TimeLimit  time.Duration
 	TimeWindow time.Duration
 }
 
-// estimateTokens is this package's one, consistently-applied, explicitly
-// approximate token count for a prompt: no real tokenizer is loaded
-// locally (a local server's own reported usage varies by backend and
-// Chooser is too narrow an interface to carry it without reshaping every
-// existing caller), so a plain chars/4 estimate stands in, the same
-// category of deterministic resource accounting this project already
-// applies to byte-bounded request/response budgets elsewhere (e.g.
-// Advisor.Choose's own 4096-char prompt cap) rather than a causal claim
-// about the model itself.
+// estimateTokens approximates a prompt's token count as chars/4. No
+// tokenizer is loaded, and backend-reported usage is not available through
+// the Chooser interface.
 func estimateTokens(prompt string) int {
 	return len(prompt)/4 + 1
 }
 
-// Router is itself a Chooser -- a drop-in replacement anywhere a plain
-// Advisor/Guarded is used today -- that picks which of several
-// configured local model Profiles answers a given Choose call, by case
-// complexity (len(labels)-2, see Profile.Tier), availability (the
-// circuit breaker each Profile's own Guarded already tracks) and
-// observed latency (an exponential moving average per profile, the
-// tie-breaker among multiple equally-eligible available profiles).
-// With Escalate enabled, a genuine ABSTAIN from the smallest eligible
-// profile gets one retry against a strictly more capable available
-// profile -- optional, and never fabricates a decision: if that retry
-// also abstains or fails, the original ABSTAIN is returned unchanged,
-// so disabling Escalate (or configuring only one Profile) preserves
-// exactly today's ABSTAIN/fallback behavior.
+// Router is a Chooser that routes each call to one of several Profiles by
+// required tier, availability, budgets and observed latency (an
+// exponential moving average used as the tie-breaker within a tier). A
+// failing profile falls through to the next eligible one. With escalate
+// enabled, an ABSTAIN is retried on higher-tier profiles; if none gives a
+// decisive answer, the original ABSTAIN is returned.
 type Router struct {
 	mu         sync.Mutex
 	profiles   []Profile
@@ -114,10 +81,8 @@ type Router struct {
 	timeSpent  []time.Duration
 }
 
-// NewRouter builds a Router over profiles (order does not matter --
-// selection is always by tier/availability/latency, never configuration
-// order). escalate enables the optional small-to-large retry on ABSTAIN
-// described above.
+// NewRouter builds a Router over profiles; their order does not matter.
+// escalate enables the retry on ABSTAIN described on Router.
 func NewRouter(profiles []Profile, escalate bool) *Router {
 	cp := make([]Profile, len(profiles))
 	copy(cp, profiles)
@@ -125,10 +90,7 @@ func NewRouter(profiles []Profile, escalate bool) *Router {
 	return &Router{profiles: cp, latency: make([]time.Duration, len(cp)), escalate: escalate, rateStart: make([]time.Time, len(cp)), rateCount: make([]int, len(cp)), tokenStart: make([]time.Time, len(cp)), tokenCount: make([]int, len(cp)), timeStart: make([]time.Time, len(cp)), timeSpent: make([]time.Duration, len(cp))}
 }
 
-// Profiles returns a copy of the Router's own configured profiles,
-// sorted smallest-tier-first (as NewRouter leaves them) -- for
-// introspection (e.g. an operator-facing status command) and tests,
-// never consulted by Choose itself.
+// Profiles returns a copy of the configured profiles, smallest tier first.
 func (r *Router) Profiles() []Profile {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -137,12 +99,9 @@ func (r *Router) Profiles() []Profile {
 	return cp
 }
 
-// withinRateLimit reports whether idx has not yet exceeded its own
-// Profile.RateLimit for the current RateWindow. It never advances the
-// window itself -- only takeRateSlot (called once a call is actually
-// attempted) does that -- so a repeated eligibility check never
-// consumes capacity on its own. Callers must already hold r.mu (it is
-// only ever called from inside eligible, which does).
+// withinRateLimit reports whether idx is under its RateLimit. Checks never
+// consume capacity; only takeRateSlot does, when a call is attempted. The
+// same holds for the token and time budget checks. Caller must hold r.mu.
 func (r *Router) withinRateLimit(idx int) bool {
 	p := r.profiles[idx]
 	if p.RateLimit <= 0 {
@@ -168,11 +127,8 @@ func (r *Router) takeRateSlot(idx int) {
 	r.rateCount[idx]++
 }
 
-// withinTokenBudget reports whether idx has room for one more call
-// estimated to cost tokens more within its own TokenWindow, mirroring
-// withinRateLimit exactly (same "check never advances the window itself"
-// rule -- only takeTokenSlot does, once a call is actually attempted).
-// Callers must already hold r.mu.
+// withinTokenBudget reports whether idx has room for tokens more in its
+// TokenWindow. Caller must hold r.mu.
 func (r *Router) withinTokenBudget(idx, tokens int) bool {
 	p := r.profiles[idx]
 	if p.TokenLimit <= 0 {
@@ -198,11 +154,8 @@ func (r *Router) takeTokenSlot(idx, tokens int) {
 	r.tokenCount[idx] += tokens
 }
 
-// withinTimeBudget reports whether idx has not yet exceeded its own
-// Profile.TimeLimit of cumulative call duration for the current
-// TimeWindow. Mirrors withinRateLimit/withinTokenBudget exactly: this
-// check never advances the window itself (only spendTime, called once a
-// call actually completes, does that). Callers must already hold r.mu.
+// withinTimeBudget reports whether idx is under its TimeLimit. Caller must
+// hold r.mu.
 func (r *Router) withinTimeBudget(idx int) bool {
 	p := r.profiles[idx]
 	if p.TimeLimit <= 0 {
@@ -214,11 +167,8 @@ func (r *Router) withinTimeBudget(idx int) bool {
 	return r.timeSpent[idx] < p.TimeLimit
 }
 
-// spendTime records that idx's most recent call actually took d, against
-// its own TimeWindow -- called once per completed call (success or
-// failure alike both spent real wall-clock time), unlike the prospective,
-// estimated accounting withinTokenBudget/takeTokenSlot do before a call
-// even starts.
+// spendTime charges d to idx's time budget after a call completes,
+// whether it succeeded or failed.
 func (r *Router) spendTime(idx int, d time.Duration) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -233,12 +183,9 @@ func (r *Router) spendTime(idx int, d time.Duration) {
 	r.timeSpent[idx] += d
 }
 
-// eligible returns the indices of every available profile whose Tier is
-// at least minTier and that has room for one more call estimated to cost
-// tokens (see estimateTokens) within its own rate/token/time budgets,
-// ordered smallest-tier-first (never reach for the biggest configured
-// model just because it is capable of everything) and, within a tier,
-// lowest-observed-latency-first.
+// eligible returns available, within-budget profiles with Tier >= minTier,
+// ordered by tier and then by observed latency, so the smallest capable
+// model is tried first.
 func (r *Router) eligible(minTier, tokens int) []int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -264,9 +211,8 @@ func (r *Router) record(idx int, d time.Duration) {
 		r.latency[idx] = d
 		return
 	}
-	// A plain exponential moving average: recent calls matter more than
-	// an endpoint's first (often cold-start-skewed) response, but one
-	// slow or fast outlier never swings the estimate on its own.
+	// Exponential moving average: discounts cold-start latency without
+	// letting a single outlier dominate.
 	r.latency[idx] = r.latency[idx] + (d-r.latency[idx])/3
 }
 
@@ -284,12 +230,9 @@ func (r *Router) call(ctx context.Context, idx int, prompt string, labels []stri
 	return choice, err
 }
 
-// HealthCheck actively pings every configured profile with one real,
-// trivial Choose call -- unlike eligible, it never consults or affects
-// availability, rate limits or latency tracking; it exists purely for
-// an operator to learn which profiles are currently reachable (e.g.
-// `k8g models test --model-profile ...`) independent of whether a real
-// investigation has tripped any profile's circuit breaker yet.
+// HealthCheck sends one trivial Choose call to every profile, bypassing
+// availability, budgets and latency tracking, and returns each result by
+// profile name.
 func (r *Router) HealthCheck(ctx context.Context) map[string]error {
 	r.mu.Lock()
 	profiles := make([]Profile, len(r.profiles))
@@ -303,9 +246,8 @@ func (r *Router) HealthCheck(ctx context.Context) map[string]error {
 	return results
 }
 
-// Choose implements Chooser. required is derived purely from how many
-// candidates the caller is actually choosing among (see Profile.Tier),
-// never from anything about prompt content.
+// Choose implements Chooser. The required tier depends only on the number
+// of labels, never on prompt content.
 func (r *Router) Choose(ctx context.Context, prompt string, labels []string) (string, error) {
 	required := len(labels) - 2
 	if required < 0 {
@@ -336,9 +278,8 @@ func (r *Router) Choose(ctx context.Context, prompt string, labels []string) (st
 	return "", lastErr
 }
 
-// escalateOnce gives one strictly-more-capable, available profile a
-// chance to produce a decisive answer after a smaller one genuinely
-// abstained.
+// escalateOnce tries eligible profiles above fromTier in order and returns
+// the first decisive answer.
 func (r *Router) escalateOnce(ctx context.Context, fromTier int, prompt string, labels []string) (string, bool) {
 	for _, idx := range r.eligible(fromTier+1, estimateTokens(prompt)) {
 		choice, err := r.call(ctx, idx, prompt, labels)
@@ -349,10 +290,8 @@ func (r *Router) escalateOnce(ctx context.Context, fromTier int, prompt string, 
 	return "", false
 }
 
-// explainCall mirrors call exactly (rate/token/time accounting, observed-
-// latency recording) for Explain instead of Choose: there is no tier/
-// labels concept for a free-text explanation request, so unlike call it
-// also resolves whether the profile actually supports Explain at all.
+// explainCall is call for Explain. It fails for a profile whose Chooser
+// does not implement Explainer.
 func (r *Router) explainCall(ctx context.Context, idx int, prompt string) (string, error) {
 	r.mu.Lock()
 	chooser := r.profiles[idx].Chooser
@@ -371,11 +310,9 @@ func (r *Router) explainCall(ctx context.Context, idx int, prompt string) (strin
 	return text, err
 }
 
-// Explain implements Explainer: tries every available, budget-eligible
-// profile (no minimum tier -- there is no multi-candidate complexity to
-// size for, unlike Choose), in the Router's usual
-// smallest-tier/lowest-latency order, skipping (not failing outright) any
-// profile whose own Chooser does not also implement Explainer.
+// Explain implements Explainer. It tries every eligible profile with no
+// minimum tier, in the usual order, skipping profiles that do not support
+// Explain.
 func (r *Router) Explain(ctx context.Context, prompt string) (string, error) {
 	candidates := r.eligible(0, estimateTokens(prompt))
 	if len(candidates) == 0 {

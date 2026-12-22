@@ -41,17 +41,13 @@ func TestCalculateBlastRadiusFullyObservedAndCovered(t *testing.T) {
 
 func TestCalculateBlastRadiusUnobservedNodeIsUncertain(t *testing.T) {
 	b := fixtureBundle()
-	// Drop the Pod's own evidence so it is only ever referenced (via the
-	// owns edge), never independently observed.
+	// Keep only the Deployment so the Pod is referenced but not observed.
 	b.Evidence = []domain.Evidence{b.Evidence[0]}
 	g := Build(b)
 	dep := domain.ResourceRef{Cluster: "c", APIVersion: "apps/v1", Kind: "Deployment", Namespace: "demo", Name: "checkout", UID: "dep"}
 	pod := domain.ResourceRef{Cluster: "c", APIVersion: "v1", Kind: "Pod", Namespace: "demo", Name: "checkout-1", UID: "pod"}
-	// graph.Build only emits an edge (and the referenced node) when it sees
-	// an Owners back-reference on some OTHER piece of evidence; since we
-	// just removed the Pod's own evidence there is nothing left asserting
-	// "Deployment owns Pod" at all, so assert the node directly instead to
-	// keep this test meaningful regardless of that.
+	// The owns edge comes from the Pod's Owners field, which was dropped
+	// with its evidence, so add the node and edge by hand.
 	g.Nodes = append(g.Nodes, domain.Node{ID: pod.Key(), Resource: pod, Observed: false})
 	g.Edges = append(g.Edges, domain.Edge{From: dep.Key(), To: pod.Key(), Relation: "owns"})
 	br := CalculateBlastRadius(g, dep.Key(), b.Coverage)

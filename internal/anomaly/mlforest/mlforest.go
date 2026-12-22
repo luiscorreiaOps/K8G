@@ -1,33 +1,22 @@
 // Package mlforest implements a small, explainable, streaming multivariate
-// anomaly classifier for a Pod's behavior over several signal dimensions at
-// once (restart rate, OOM kills, not-ready containers, waiting containers),
-// as opposed to internal/anomaly.Detector, which tracks exactly one
-// univariate series (restart count) per resource with EWMA/MAD/CUSUM.
+// anomaly classifier for a Pod's behavior across several signals at once
+// (restart rate, OOM kills, not-ready and waiting containers). It
+// complements internal/anomaly.Detector, which tracks one univariate series
+// per resource.
 //
-// This is deliberately NOT a literal implementation of Isolation Forest
-// (Liu, Ting & Zhou 2008) or Half-Space Trees (Tan, Ting & Liu 2011),
-// though it is directly inspired by both: like those methods it partitions
-// the feature space with an ensemble of random binary trees and scores a
-// point by how sparsely populated its leaf has been historically, which is
-// what makes it "learn" normal multivariate behavior rather than apply a
-// fixed rule. The simplification that makes a from-scratch, dependency-free
-// Go implementation tractable and easy to test is: tree STRUCTURE (which
-// dimension each node splits on, and where) is fixed at construction time
-// from the Forest's seed and configured per-dimension ranges, independent
-// of any observed data -- only each leaf's observation MASS is learned
-// online. This trades the classic algorithms' fully data-driven partitioning
-// for a simpler, fully reproducible structure (restoring a Forest from a
-// seed plus persisted masses reconstructs byte-identical trees), at the
-// cost of not adapting the partition boundaries themselves to the data's
-// actual scale -- acceptable here because the four dimensions below have a
-// known, bounded, small range (see DimensionRanges).
+// It is inspired by Isolation Forest (Liu, Ting & Zhou 2008) and Half-Space
+// Trees (Tan, Ting & Liu 2011): an ensemble of random binary trees
+// partitions the feature space and a point is scored by how sparsely its
+// leaf was populated in the reference window. Unlike those algorithms, tree
+// structure is fixed at construction from the seed and dimensionRanges;
+// only node masses are learned online. That keeps state reproducible (a seed
+// plus persisted masses rebuilds identical trees), at the cost of not
+// adapting split points to the data, which is acceptable because every
+// dimension has a small, known range.
 //
-// Per the project's own anomaly-detection posture (see internal/anomaly
-// and K8G-MASTER-SPEC.md): this is optional, explainable, and never the
-// only signal -- internal/monitor.Classifier runs this alongside, never
-// instead of, the existing per-dimension EWMA/CUSUM detector, and a
-// mlforest Finding is exactly as advisory (never authoritative) as any
-// other anomaly Finding in this project.
+// Findings from this package are advisory, like every anomaly signal;
+// internal/monitor runs it alongside the univariate detector, not instead
+// of it.
 package mlforest
 
 import (
@@ -36,10 +25,7 @@ import (
 	"math/rand"
 )
 
-// Dimension identifies one of the four fixed signal dimensions this
-// package's feature vectors carry. Fixed (not a variable-length slice) so
-// Vector, tree structure, and persisted masses never need a length/name
-// to be carried alongside them -- the dimension's meaning is this constant.
+// Dimension identifies one of the fixed signal dimensions of a Vector.
 type Dimension int
 
 const (
@@ -50,9 +36,7 @@ const (
 	NumDimensions
 )
 
-// Name returns the human-readable, stable name used in a Finding's
-// classification text -- never an array index, which would be meaningless
-// to an operator reading a report.
+// Name returns the stable name used in a Finding's classification text.
 func (d Dimension) Name() string {
 	switch d {
 	case DimRestartRate:
@@ -68,12 +52,9 @@ func (d Dimension) Name() string {
 	}
 }
 
-// dimensionRanges bounds each dimension's expected value, in log1p space
-// (see featureValue), at construction time -- used only to lay out the
-// fixed tree structure (see package doc). A real observation outside its
-// raw dimension's range is clamped, not rejected -- an unusually large
-// burst should still land in the extreme leaf of its dimension rather
-// than panic or be silently dropped.
+// dimensionRanges bounds each dimension in log1p space (see featureValue)
+// and lays out the fixed tree structure. Out-of-range observations are
+// clamped, so a large burst lands in the extreme leaf.
 var dimensionRanges = [NumDimensions][2]float64{
 	DimRestartRate: {0, math.Log1p(20)},
 	DimOOMKills:    {0, math.Log1p(5)},
@@ -81,39 +62,23 @@ var dimensionRanges = [NumDimensions][2]float64{
 	DimWaiting:     {0, math.Log1p(5)},
 }
 
-// featureValue maps a Vector's raw value for dim into the log1p-compressed
-// space dimensionRanges and the tree partition actually operate in. Nearly
-// every real sample is small (0-5 restarts/containers per interval); a
-// plain linear bisection of a [0,20]-style range would spend most of its
-// split budget distinguishing bursts nobody will ever see while a single
-// fixed-width band covers the entire 0-5 "normal" neighborhood, making a
-// small but real multi-dimension drift invisible until it happens to cross
-// one of the few coarse linear thresholds. log1p concentrates resolution
-// near zero instead, so even DefaultDepth=6 levels resolve small, gradual
-// changes clustered where almost all legitimate traffic actually lives.
+// featureValue maps a raw value for dim into clamped log1p space. Nearly all
+// samples are small (0-5 per interval); log1p puts split resolution near
+// zero, where linear bisection of a [0,20] range would leave small drifts
+// invisible.
 func featureValue(dim Dimension, raw float64) float64 {
 	return clamp(math.Log1p(raw), dimensionRanges[dim])
 }
 
-// Vector is one observation: a Pod's behavior this sample, across every
-// dimension at once, in RAW units (restart counts, container counts) --
-// never pre-transformed by the caller. This package applies featureValue
-// itself wherever a Vector is consulted.
+// Vector is one observation of a Pod across all dimensions, in raw units
+// (restart and container counts). The package applies featureValue itself.
 type Vector [NumDimensions]float64
 
-// DefaultTrees, DefaultDepth and DefaultWindow are this package's only
-// tuning knobs. 20 trees of depth 6 (64 leaves each) keeps a Forest's
-// persisted state to roughly 10KB (see State), well within the per-
-// resource budget internal/monitor.maxTrackedResources already assumes;
-// windowSize of 30 samples is a deliberately short reference period,
-// since a watch loop already samples far more sparsely than a stream a
-// classic HST deployment would see. 20 trees (rather than literature's
-// more common 10-25 range's low end) is a deliberate choice: with only
-// NumDimensions=4 possible split dimensions, a smaller ensemble has a
-// real chance that too few trees ever split on the one dimension that
-// actually moved, diluting the cross-tree average toward "normal" even
-// for a genuine, large, single-dimension burst (see Observe's own
-// comment on why the score is an average, not a minimum).
+// DefaultTrees, DefaultDepth and DefaultWindow are the tuning knobs. 20
+// trees of depth 6 (64 leaves each) keep persisted state around 10KB per
+// resource. With only four split dimensions, fewer trees risk too few of
+// them splitting on the dimension that moved. The 30-sample window is short
+// because a watch loop samples sparsely.
 const (
 	DefaultTrees  = 20
 	DefaultDepth  = 6
@@ -160,10 +125,8 @@ func buildNode(rng *rand.Rand, b box, depthRemaining int) *node {
 	return n
 }
 
-// path returns the sequence of nodes visited from root to leaf for v,
-// deepest (the leaf itself) last. Returned slice length is always exactly
-// the tree's depth plus one (every internal node on the way down, plus
-// the leaf it ends at).
+// path returns the nodes visited from root to leaf for v, leaf last
+// (depth+1 nodes).
 func path(n *node, v Vector) []*node {
 	var p []*node
 	for !n.isLeaf() {
@@ -188,10 +151,8 @@ func clamp(v float64, r [2]float64) float64 {
 	return v
 }
 
-// Status mirrors internal/anomaly.Status's three-way shape: a Forest that
-// has not yet completed one full reference window has no learned "normal"
-// to compare against yet, and must say so rather than silently score every
-// early observation as either normal or anomalous.
+// Status mirrors internal/anomaly.Status. A Forest reports
+// StatusInsufficientBaseline until one full reference window has completed.
 type Status int
 
 const (
@@ -203,21 +164,18 @@ const (
 // Observation is one Observe call's result.
 type Observation struct {
 	Status Status
-	// Score is in (0, 1]: close to 0 means this Vector landed in regions
-	// every tree has seen a lot of historically (normal), close to 1 means
-	// every tree found it in a historically near-empty region (anomalous).
+	// Score is in (0, 1]: near 0 when the Vector lands in well-populated
+	// leaves (normal), near 1 when its leaves were nearly empty in the
+	// reference window (anomalous).
 	Score float64
-	// TopDimension is the single dimension that most explains why Score is
-	// high -- the dimension whose split, somewhere along the ensemble's
-	// paths, most often sent this Vector toward the less-populated side.
-	// Empty when Status is not StatusAnomalous, or when no dimension shows
-	// a clear imbalance (a genuinely diffuse, no-single-cause anomaly).
+	// TopDimension is the dimension whose splits most sent this Vector
+	// toward the less-populated side. Empty unless Status is
+	// StatusAnomalous and some dimension shows an imbalance.
 	TopDimension string
 }
 
-// Forest is the full online classifier for one resource's multivariate
-// behavior. Not safe for concurrent use -- callers (internal/monitor)
-// already serialize all Classify calls for a given sample.
+// Forest is the online classifier for one resource. It is not safe for
+// concurrent use.
 type Forest struct {
 	seed      int64
 	numTrees  int
@@ -229,15 +187,15 @@ type Forest struct {
 	threshold float64
 }
 
-// New builds a Forest with fresh (zero-mass) trees, deterministically
-// structured from seed -- the same seed always reconstructs identical tree
-// shapes, which is what lets Restore rebuild structure from persisted
-// masses alone rather than needing to serialize the trees themselves.
+// New builds a Forest with zero-mass trees structured deterministically from
+// seed, so Restore can rebuild the trees from the seed and persisted masses.
 func New(seed int64) *Forest {
 	return newForest(seed, DefaultTrees, DefaultDepth, DefaultWindow)
 }
 
 func newForest(seed int64, numTrees, depth, window int) *Forest {
+	// #nosec G404 -- not security-sensitive: the generator sequence for a seed
+	// is part of the persisted format.
 	rng := rand.New(rand.NewSource(seed))
 	f := &Forest{seed: seed, numTrees: numTrees, depth: depth, window: window, threshold: 0.75}
 	f.trees = make([]*tree, numTrees)
@@ -247,41 +205,26 @@ func newForest(seed int64, numTrees, depth, window int) *Forest {
 	return f
 }
 
-// Observe inserts v into the current window and returns this sample's
-// classification against whatever reference window (if any) came before
-// it. Every Observe call -- whether or not it triggers a window swap --
-// first increments every visited leaf's latent (current-window) mass, so
-// the very next window's reference reflects this observation too.
+// Observe classifies v against the previous reference window, if any, and
+// adds it to the current window's mass. When the window fills, current
+// masses become the new reference.
 func (f *Forest) Observe(v Vector) Observation {
 	var imbalance [NumDimensions]float64
 	var scoreSum float64
 	anyRef := f.warmedUp
 	for _, t := range f.trees {
 		p := path(t.root, v)
-		// Every node on the path -- not just the leaf -- accumulates mass:
-		// an internal node's mass is "how many observations passed through
-		// this subtree", which is what makes the sibling/chosen comparison
-		// below (per-dimension imbalance, i.e. classification) meaningful.
-		// Leaving internal nodes at a permanent zero mass (an earlier bug
-		// here) made every such comparison vacuous (0 vs 0) and silently
-		// broke TopDimension attribution while leaving Score unaffected.
+		// Internal nodes accumulate mass too; the sibling comparison below
+		// (TopDimension attribution) depends on it.
 		for _, n := range p {
 			n.latMass++
 		}
 		leaf := p[len(p)-1]
 		if f.warmedUp {
-			// Averaged across trees, not the minimum: with only
-			// NumDimensions=4 possible split choices and DefaultDepth=6
-			// levels, a given tree has a non-trivial chance ((3/4)^6 ≈
-			// 18%) of never once splitting on the one dimension that
-			// actually moved, and so scoring that lone outlier as if it
-			// were routine. A single such tree dominating a min() would
-			// mask an otherwise unanimous anomalous verdict from the
-			// other nine; the mean stays robust to one tree "missing"
-			// the relevant dimension by chance, exactly the way
-			// Isolation Forest's own ensemble score already averages
-			// path length across its trees rather than taking an
-			// extremum.
+			// Score is the mean across trees, not the minimum: a tree has
+			// about an 18% chance ((3/4)^6) of never splitting on the
+			// dimension that moved, and one such tree must not mask the
+			// others' verdict.
 			scoreSum += 1.0 / float64(1+leaf.refMass)
 			for _, n := range p[:len(p)-1] {
 				val := featureValue(n.dim, v[n.dim])
@@ -308,11 +251,6 @@ func (f *Forest) Observe(v Vector) Observation {
 	if !anyRef {
 		return Observation{Status: StatusInsufficientBaseline}
 	}
-	// Each per-tree term is large (near 1) exactly when a leaf's
-	// reference mass is small (rarely visited historically, i.e.
-	// anomalous) and small (near 0) when refMass is large (well-
-	// populated, i.e. normal); averaging across trees is what Score
-	// actually is.
 	score := scoreSum / float64(len(f.trees))
 	obs := Observation{Score: score}
 	if score >= f.threshold {
@@ -349,11 +287,9 @@ func swapMasses(n *node) {
 	swapMasses(n.right)
 }
 
-// State is a Forest's serializable snapshot (see Capture/Restore), stored
-// in monitor.Baseline the same way internal/anomaly.State already is.
-// Masses are flattened per tree in a fixed, deterministic traversal order
-// (pre-order), so the same seed/depth always lines Restore's masses back
-// up with the freshly rebuilt tree it belongs to.
+// State is a Forest's serializable snapshot, stored in monitor.Baseline.
+// Masses are flattened per tree in pre-order, matching the tree Restore
+// rebuilds from the same seed and depth.
 type State struct {
 	Seed      int64     `json:"seed"`
 	NumTrees  int       `json:"numTrees"`
@@ -392,13 +328,10 @@ func collectMasses(n *node, ref, lat *[]int32) {
 	collectMasses(n.right, ref, lat)
 }
 
-// Restore rebuilds a Forest from a previously Captured State: tree
-// structure is rebuilt fresh from st's own seed/depth (see package doc),
-// then masses are replayed back onto it in the same pre-order traversal
-// Capture used. A State whose shape does not match what st.Seed/Depth/
-// NumTrees would freshly build (e.g. hand-edited or from an incompatible
-// package version) falls back to a fresh, cold Forest rather than
-// mismatching masses onto the wrong nodes.
+// Restore rebuilds a Forest from a captured State: trees are rebuilt from
+// the seed and depth, then masses are applied in pre-order. A State whose
+// shape does not match the rebuilt trees yields a fresh, cold Forest rather
+// than masses on the wrong nodes.
 func Restore(st State) *Forest {
 	f := newForest(st.Seed, st.NumTrees, st.Depth, st.Window)
 	f.sinceSwap = st.SinceSwap
@@ -433,7 +366,7 @@ func applyMasses(n *node, ref, lat []int32, ri, li *int) bool {
 	return applyMasses(n.right, ref, lat, ri, li)
 }
 
-// String is a compact debug form, never used in a Finding's own text.
+// String is a compact debug form, not used in Finding text.
 func (o Observation) String() string {
 	return fmt.Sprintf("status=%d score=%.3f top=%q", o.Status, o.Score, o.TopDimension)
 }

@@ -6,10 +6,9 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 )
 
-// CalculateBlastRadius wraps Related with coverage/uncertainty bookkeeping
-// (see domain.BlastRadius). coverage is the source Bundle's own Coverage
-// list (per resource-kind listing completeness); g must be the Graph built
-// from that same Bundle (graph.Build) for the two to line up.
+// CalculateBlastRadius wraps Related with coverage and uncertainty
+// bookkeeping (see domain.BlastRadius). g and coverage must come from the
+// same Bundle.
 func CalculateBlastRadius(g domain.Graph, root string, coverage []domain.Coverage) domain.BlastRadius {
 	related := Related(g, root)
 	nodes := make(map[string]domain.Node, len(g.Nodes))
@@ -51,8 +50,7 @@ func CalculateBlastRadius(g domain.Graph, root string, coverage []domain.Coverag
 }
 
 // resourceKindToCoverageName maps a Kind to the lowercase plural resource
-// name domain.Coverage.Resource uses -- the same convention the collector
-// itself already follows for every Coverage entry this project emits.
+// name used in domain.Coverage.Resource.
 func resourceKindToCoverageName(kind string) string {
 	known := map[string]string{
 		"Pod": "pods", "Service": "services", "Deployment": "deployments",

@@ -10,41 +10,30 @@ import (
 	"k8s.io/client-go/kubernetes"
 )
 
-// EphemeralProbe implements planner.ExternalProbe by patching an ephemeral
-// debug container directly onto the investigation's own target Pod (via the
-// pods/ephemeralcontainers subresource) that runs this same k8g image's
-// hidden "probe-tcp" subcommand, reads its one-line result from the
-// container's own log, then returns. Unlike PodProbe, this tests
-// reachability from literally inside the target Pod's own network
-// namespace -- the most accurate of the three C2 mechanisms -- but at a
-// real, inherent Kubernetes limitation that must be disclosed: an ephemeral
-// container can NEVER be removed via the API once added. It persists in
-// the target Pod's own spec and status (consuming a slot, visible in
-// `kubectl describe`/`get pod -o yaml`) until that Pod itself is restarted
-// or deleted by whatever already manages its lifecycle -- this mechanism
-// has no cleanup step because none exists, unlike PodProbe's own
-// best-effort delete of its throwaway Pod.
+// EphemeralProbe implements planner.ExternalProbe by adding an ephemeral
+// container to the target Pod (pods/ephemeralcontainers subresource) that
+// runs the k8g image's hidden "probe-tcp" subcommand, then reading the result
+// from that container's log. It probes from inside the target Pod's network
+// namespace, the most accurate of the three mechanisms.
 //
-// Query must be formatted as "namespace/pod->host:port" (see
-// FormatEphemeralQuery, which is FormatPodQuery under a mechanism-specific
-// name since the query shape is identical). Limit is accepted to satisfy
-// planner.ExternalProbe but ignored: this probe always returns exactly one
-// result line.
+// Kubernetes cannot remove an ephemeral container once added: it stays in
+// the Pod's spec and status until the Pod is deleted, so there is no cleanup
+// step.
+//
+// The query is "namespace/pod->host:port" (see FormatEphemeralQuery). The
+// limit argument is ignored; Query returns one result line.
 type EphemeralProbe struct {
 	Clientset kubernetes.Interface
-	// Image is this exact k8g build's own pinned image reference --
-	// required, never defaulted or guessed, for the same reason PodProbe
-	// requires it.
+	// Image is the k8g image reference to run; required, never defaulted.
 	Image string
 	// Timeout bounds patching the Pod, polling for the ephemeral
 	// container's completion, and the log fetch. Zero means 60 seconds.
 	Timeout time.Duration
 }
 
-// FormatEphemeralQuery builds the one query string EphemeralProbe.Query
-// accepts: namespace/pod->host:port, identical in shape to FormatPodQuery
-// (this mechanism targets the Pod itself, not a reference Pod on the same
-// node), kept as its own name so call sites read as mechanism-specific.
+// FormatEphemeralQuery builds the query string EphemeralProbe.Query accepts.
+// The shape matches FormatPodQuery, but here the Pod is the probe target
+// itself.
 func FormatEphemeralQuery(namespace, pod, hostPort string) string {
 	return FormatPodQuery(namespace, pod, hostPort)
 }
@@ -103,10 +92,8 @@ func (p EphemeralProbe) Query(ctx context.Context, query string, _ int) ([]strin
 	return []string{FormatResultLine(status, detail)}, nil
 }
 
-// waitForEphemeralContainerTerminal polls the target Pod's own status until
-// the named ephemeral container's status reports a Terminated state (the
-// probe-tcp payload always exits promptly after printing its one result
-// line, so this is never expected to be Running for long) or ctx is done.
+// waitForEphemeralContainerTerminal polls the Pod until the named ephemeral
+// container is Terminated or ctx is done.
 func waitForEphemeralContainerTerminal(ctx context.Context, clientset kubernetes.Interface, namespace, podName, containerName string) error {
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()

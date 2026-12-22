@@ -89,12 +89,9 @@ func TestVerifyRejectsTokenReviewError(t *testing.T) {
 	}
 }
 
-// This is the test that matters most: a token that genuinely belongs to a
-// real, currently-valid Kubernetes identity must still be rejected if that
-// identity is not independently authorized to read Pods in this process's
-// own namespace -- otherwise any valid credential anywhere in the cluster
-// (even a totally unrelated, unprivileged one) would inherit this
-// process's own, potentially much broader, read access.
+// A valid identity without its own permission to read Pods in the
+// configured namespace must be rejected; otherwise any cluster credential
+// would inherit this process's read access.
 func TestVerifyRejectsAuthenticatedButUnauthorizedIdentity(t *testing.T) {
 	client := fake.NewClientset()
 	fakeTokenReview(client, true, authenticationv1.UserInfo{Username: "system:serviceaccount:other-namespace:unrelated-pod"}, "")

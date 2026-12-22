@@ -2,8 +2,7 @@ package mlforest
 
 import "testing"
 
-// stableVector is a Pod living its normal life: no restarts this sample,
-// no OOM kills, nothing unready or waiting.
+// stableVector is a healthy Pod sample: all dimensions zero.
 func stableVector() Vector { return Vector{0, 0, 0, 0} }
 
 func TestObserveReportsInsufficientBaselineDuringTheFirstWindow(t *testing.T) {
@@ -16,9 +15,7 @@ func TestObserveReportsInsufficientBaselineDuringTheFirstWindow(t *testing.T) {
 	}
 }
 
-// TestStableMultivariateBehaviorIsNeverFlagged proves the forest actually
-// learns what "normal" looks like across dimensions at once, rather than
-// flagging everything once warmed up: hundreds of identical stable
+// TestStableMultivariateBehaviorIsNeverFlagged: once warmed up, stable
 // observations must never classify as anomalous.
 func TestStableMultivariateBehaviorIsNeverFlagged(t *testing.T) {
 	f := newForest(1, DefaultTrees, DefaultDepth, 10)
@@ -30,17 +27,14 @@ func TestStableMultivariateBehaviorIsNeverFlagged(t *testing.T) {
 	}
 }
 
-// TestARealOutlierIsFlaggedAndClassifiedByItsDrivingDimension proves both
-// halves of this package's job: detecting a genuine multivariate outlier
-// AND naming which dimension actually drove it (the "classify" part of
-// anomaly detection the user asked for, not just "yes/no anomalous").
+// TestARealOutlierIsFlaggedAndClassifiedByItsDrivingDimension checks both
+// detection and attribution to the dimension that moved.
 func TestARealOutlierIsFlaggedAndClassifiedByItsDrivingDimension(t *testing.T) {
 	f := newForest(1, DefaultTrees, DefaultDepth, 10)
 	for i := 0; i < 200; i++ {
 		f.Observe(stableVector())
 	}
-	// Everything stays nominal except a sudden burst of OOM kills -- the
-	// one dimension that actually moved.
+	// Only OOM kills move.
 	outlier := Vector{0, 5, 0, 0}
 	obs := f.Observe(outlier)
 	if obs.Status != StatusAnomalous {
@@ -51,9 +45,9 @@ func TestARealOutlierIsFlaggedAndClassifiedByItsDrivingDimension(t *testing.T) {
 	}
 }
 
-// TestARealOutlierOnADifferentDimensionIsClassifiedCorrectly guards
-// against a hardcoded or coincidental dimension match above: repeat with
-// restart-rate as the sole mover instead.
+// TestARealOutlierOnADifferentDimensionIsClassifiedCorrectly repeats the
+// previous test with restart-rate as the sole mover, ruling out a
+// coincidental match.
 func TestARealOutlierOnADifferentDimensionIsClassifiedCorrectly(t *testing.T) {
 	f := newForest(2, DefaultTrees, DefaultDepth, 10)
 	for i := 0; i < 200; i++ {
@@ -69,11 +63,8 @@ func TestARealOutlierOnADifferentDimensionIsClassifiedCorrectly(t *testing.T) {
 	}
 }
 
-// TestGradualMultiDimensionalDriftIsEventuallyFlagged covers behavioral
-// correlation across dimensions, not just a single-dimension spike: a Pod
-// that slowly becomes simultaneously flakier (restarts) AND less ready
-// (not-ready containers) together is a different, broader failure mode
-// than a clean single-dimension burst, and must still be caught.
+// TestGradualMultiDimensionalDriftIsEventuallyFlagged: a moderate shift in
+// two dimensions at once (restarts and not-ready) must be flagged.
 func TestGradualMultiDimensionalDriftIsEventuallyFlagged(t *testing.T) {
 	f := newForest(3, DefaultTrees, DefaultDepth, 10)
 	for i := 0; i < 200; i++ {

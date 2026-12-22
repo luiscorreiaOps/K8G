@@ -62,9 +62,8 @@ func TestProbeTCPCommandReportsRefused(t *testing.T) {
 }
 
 func TestProbeTCPCommandReportsTimeout(t *testing.T) {
-	// 10.255.255.1 is a non-routable address reserved for documentation/test
-	// use (RFC 5737-style unreachable target): the dial should hang until
-	// our own short --timeout fires, never actively refuse.
+	// 10.255.255.1 is non-routable, so the dial hangs until --timeout fires
+	// instead of being refused.
 	var buf bytes.Buffer
 	cmd := probeTCPCommand(&buf)
 	cmd.SetArgs([]string{"10.255.255.1:80", "--timeout", "200ms"})

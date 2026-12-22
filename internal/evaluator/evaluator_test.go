@@ -229,8 +229,8 @@ func TestUnboundPVCContradictionRespectsEvidenceGating(t *testing.T) {
 	status := domain.Evidence{ID: "status", Observation: domain.Observation{Ref: podRef, Conditions: []domain.Condition{{Type: "PodScheduled", Status: "False"}}, PVCNames: []string{"data"}}}
 	pvc := domain.Evidence{ID: "pvc", Observation: domain.Observation{Ref: domain.ResourceRef{Cluster: "c", APIVersion: "v1", Kind: "PersistentVolumeClaim", Namespace: podRef.Namespace, Name: "data"}, Phase: "Bound"}}
 	b.Evidence = append(b.Evidence, status, pvc)
-	// "status" is allowed (required for the pod.pending gate itself) but
-	// "pvc" is never visited by any step -- its Bound fact must not count.
+	// "status" is visited (the pod.pending gate needs it) but "pvc" is not,
+	// so its Bound fact must not count.
 	steps[0].EvidenceRefs = append(steps[0].EvidenceRefs, "status")
 	got, _ := Evaluate(b, r, steps)
 	for _, h := range got {
@@ -356,7 +356,7 @@ func TestProbeFailureContradictionRespectsEvidenceGating(t *testing.T) {
 	podRef := r.Findings[0].Resource
 	status := domain.Evidence{ID: "status", Observation: domain.Observation{Ref: podRef, Containers: []domain.Container{{Name: "app", Ready: "True"}}}}
 	b.Evidence = append(b.Evidence, status)
-	// "status" is never visited by any step -- its Ready=True fact must not count.
+	// "status" is not visited, so its Ready=True fact must not count.
 	got, _ := Evaluate(b, r, steps)
 	for _, h := range got {
 		if h.Category == "probe-failure" && (len(h.ContradictingEvidenceRefs) != 0 || h.State == "contradicted") {
@@ -479,7 +479,7 @@ func TestCorrelateByTraceIDRequiresTwoDifferentCorroboratingProbes(t *testing.T)
 	probes := []domain.ExternalProbeResult{
 		{Probe: "traces", Start: now, End: now.Add(time.Second), Lines: []string{"trace " + traceA + " checkout-7f8b 120ms"}},
 		{Probe: "logs", Start: now, End: now.Add(time.Second), Lines: []string{"request " + traceA + " for checkout-7f8b failed"}},
-		// solo-pod's trace ID appears in only ONE probe -- never corroborated.
+		// solo-pod's trace ID appears in only one probe: not corroborated.
 		{Probe: "metrics", Start: now, End: now.Add(time.Second), Lines: []string{traceB + " solo-pod cpu spike"}},
 	}
 	got := CorrelateByTraceID([]domain.Hypothesis{match, onlyOneProbe}, probes)
@@ -505,9 +505,8 @@ func TestCorrelateByTraceIDRejectsNonOverlappingWindows(t *testing.T) {
 	match := domain.Hypothesis{ID: "match", Resource: domain.ResourceRef{Name: "checkout-7f8b"}}
 	probes := []domain.ExternalProbeResult{
 		{Probe: "traces", Start: now, End: now.Add(time.Second), Lines: []string{traceA + " checkout-7f8b"}},
-		// Same trace ID, same resource -- but gathered an hour apart, well
-		// past traceIDWindowTolerance: not real corroboration of the same
-		// request.
+		// Same trace ID and resource, but an hour apart, beyond
+		// traceIDWindowTolerance.
 		{Probe: "logs", Start: now.Add(time.Hour), End: now.Add(time.Hour + time.Second), Lines: []string{traceA + " checkout-7f8b"}},
 	}
 	got := CorrelateByTraceID([]domain.Hypothesis{match}, probes)

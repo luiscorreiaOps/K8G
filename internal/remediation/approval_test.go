@@ -63,12 +63,9 @@ func draftRestart(t *testing.T, p Policy) actionplan.Plan {
 	return plan
 }
 
-// draftProbeFix mirrors draft() but for the "fix-probe" operation --
-// FailureThreshold/PeriodSeconds/InitialDelaySeconds here must match
-// examples/lab/remediation.yaml's own scale-demo liveness probe exactly
-// (deploymentFixture in engine_test.go reads that same file), since the
-// real engine precheck re-verifies this baseline against the live
-// Deployment's own spec.template.
+// draftProbeFix mirrors draft() for "fix-probe". The probe values must
+// match the scale-demo Deployment in examples/lab/remediation.yaml, which
+// the engine precheck compares against.
 func draftProbeFix(t *testing.T, p Policy) actionplan.Plan {
 	t.Helper()
 	now := time.Now().UTC()
@@ -83,12 +80,8 @@ func draftProbeFix(t *testing.T, p Policy) actionplan.Plan {
 	return plan
 }
 
-// draftBumpMemory mirrors draftProbeFix but for the "bump-memory-limit"
-// operation -- the memory limit here must match
-// examples/lab/remediation.yaml's own scale-demo container resources
-// exactly (deploymentFixture in engine_test.go reads that same file),
-// since the real engine precheck re-verifies this baseline against the
-// live Deployment's own spec.template.
+// draftBumpMemory mirrors draft() for "bump-memory-limit". The memory limit
+// must match examples/lab/remediation.yaml.
 func draftBumpMemory(t *testing.T, p Policy) actionplan.Plan {
 	t.Helper()
 	now := time.Now().UTC()
@@ -103,12 +96,8 @@ func draftBumpMemory(t *testing.T, p Policy) actionplan.Plan {
 	return plan
 }
 
-// draftBumpCPU mirrors draftBumpMemory but for the "bump-cpu-request"
-// operation -- the CPU request here must match
-// examples/lab/remediation.yaml's own scale-demo container resources
-// exactly (deploymentFixture in engine_test.go reads that same file),
-// since the real engine precheck re-verifies this baseline against the
-// live Deployment's own spec.template.
+// draftBumpCPU mirrors draft() for "bump-cpu-request". The CPU request must
+// match examples/lab/remediation.yaml.
 func draftBumpCPU(t *testing.T, p Policy) actionplan.Plan {
 	t.Helper()
 	now := time.Now().UTC()

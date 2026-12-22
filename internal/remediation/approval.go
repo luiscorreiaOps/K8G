@@ -27,24 +27,16 @@ type Approval struct {
 	ExpiresAt     time.Time `json:"expiresAt"`
 	Nonce         string    `json:"nonce"`
 	Signature     string    `json:"signature"`
-	// BreakGlass/Reason are set only by BreakGlassSign, never by Sign --
-	// BreakGlass marks that this approval was authenticated against the
-	// policy's own SEPARATE BreakGlassPublicKey rather than its normal
-	// ApproverPublicKey (ApproverKeyID still holds a hash of whichever
-	// key actually signed, so it stays independently checkable), and
-	// Reason is the mandatory, audited justification an emergency
-	// approval must carry.
+	// BreakGlass/Reason are set only by BreakGlassSign. BreakGlass means
+	// the approval was verified against BreakGlassPublicKey instead of
+	// ApproverPublicKey (ApproverKeyID still identifies the signing key);
+	// Reason is the mandatory, audited justification.
 	BreakGlass bool   `json:"breakGlass,omitempty"`
 	Reason     string `json:"reason,omitempty"`
-	// AllowRollback is decided and signed together with the rest of this
-	// Approval, before the apply it authorizes is ever attempted -- never
-	// added after the fact. It is the one and only thing that can make
-	// Execute's recovery path revert an apply whose outcome it could not
-	// confirm and that it independently re-observed to have diverged from
-	// both the expected and the prior state (see
-	// engine.go's buildRollbackPatch); it has no effect on a confirmed or
-	// cleanly-unapplied outcome, which never attempt a rollback regardless
-	// of this flag.
+	// AllowRollback is signed with the rest of the approval, before the
+	// apply. It only lets Execute's recovery path revert an unconfirmed
+	// apply that re-observation shows diverged from both the expected and
+	// the prior state (see buildRollbackPatch). It has no effect otherwise.
 	AllowRollback bool `json:"allowRollback,omitempty"`
 }
 
@@ -55,11 +47,8 @@ func randomID() (string, error) {
 }
 func signedBytes(a Approval) []byte { a.Signature = ""; raw, _ := json.Marshal(a); return raw }
 
-// sign is Sign/BreakGlassSign's shared core: authenticate key against
-// trustedPublicKey (whichever of policy's two independent public keys the
-// caller is using), then issue a short-lived, single-use, plan-and-
-// policy-bound Approval. breakGlass/reason are only ever set by
-// BreakGlassSign.
+// sign verifies key against trustedPublicKey and issues a short-lived,
+// single-use Approval bound to the plan and policy.
 func sign(plan actionplan.Plan, policy Policy, key SigningKey, confirm string, now time.Time, trustedPublicKey string, breakGlass bool, reason string, allowRollback bool) (Approval, error) {
 	var a Approval
 	if err := policy.CheckPlan(plan, now); err != nil {
@@ -93,30 +82,18 @@ func Sign(plan actionplan.Plan, policy Policy, key SigningKey, confirm string, n
 	return sign(plan, policy, key, confirm, now, policy.ApproverPublicKey, false, "", false)
 }
 
-// SignAllowRollback mirrors Sign exactly, except the issued Approval also
-// pre-authorizes Execute's own recovery path to roll this specific plan
-// back -- but only in the one case that path ever considers a rollback at
-// all: an apply whose outcome could not be confirmed and that, once
-// independently re-observed, turns out to have diverged from both the
-// expected and the prior state (see engine.go's buildRollbackPatch). A
-// confirmed-applied or cleanly-unapplied outcome never rolls back,
-// regardless of this flag. There is deliberately no equivalent for
-// BreakGlassSign: an emergency approval already bypasses the normal
-// human-review channel, and compounding that with a standing rollback
-// authorization would widen, not limit, its blast radius.
+// SignAllowRollback is Sign plus AllowRollback (see Approval.AllowRollback).
+// BreakGlassSign has no such variant: adding a standing rollback
+// authorization to an emergency approval would widen its blast radius.
 func SignAllowRollback(plan actionplan.Plan, policy Policy, key SigningKey, confirm string, now time.Time) (Approval, error) {
 	return sign(plan, policy, key, confirm, now, policy.ApproverPublicKey, false, "", true)
 }
 
-// BreakGlassSign issues an Approval authenticated against the policy's
-// own SEPARATE BreakGlassPublicKey instead of its normal ApproverPublicKey
-// -- disabled entirely (an empty trustedPublicKey always fails `sign`'s
-// own check) unless the policy was initialized with break-glass enabled.
-// reason is mandatory (at least minBreakGlassReasonLength bytes): the
-// entire mechanism exists to grant emergency access while staying
-// authenticated, scope-limited (every other CheckPlan restriction still
-// applies in full) and auditable, and an approval with no stated reason
-// would defeat that last property outright.
+// BreakGlassSign issues an Approval verified against the policy's separate
+// BreakGlassPublicKey; it always fails unless break-glass was enabled at
+// initialization. reason (at least minBreakGlassReasonLength bytes) is
+// mandatory so emergency access stays auditable. All CheckPlan
+// restrictions still apply.
 func BreakGlassSign(plan actionplan.Plan, policy Policy, key SigningKey, confirm, reason string, now time.Time) (Approval, error) {
 	if len(strings.TrimSpace(reason)) < minBreakGlassReasonLength {
 		return Approval{}, errors.New("break-glass approval requires an explicit reason of at least " + strconv.Itoa(minBreakGlassReasonLength) + " characters")

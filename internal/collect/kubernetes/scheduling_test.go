@@ -110,7 +110,7 @@ func TestPodAntiAffinityAvoidsSharedDomain(t *testing.T) {
 }
 
 // TestTopologySpreadMatchesUpstreamWorkedExample reproduces
-// TopologySpreadConstraint's own doc-comment example: zone1 has 2 matching
+// the TopologySpreadConstraint API doc example: zone1 has 2 matching
 // Pods, zone2 has 2, zone3 has 1; MaxSkew=1 must allow only a zone3 Node.
 func TestTopologySpreadMatchesUpstreamWorkedExample(t *testing.T) {
 	pod := &corev1.Pod{
@@ -143,15 +143,10 @@ func TestTopologySpreadMatchesUpstreamWorkedExample(t *testing.T) {
 	}
 }
 
-// schedulingTestServer serves a minimal, path-suffix-routed fake API server
-// (mirroring TestPaginationAndForbidden's own style in collector_test.go)
-// good enough for Collect's own per-GVR discovery-less List calls: a nil
-// *rest.Config argument to Collect disables discovery for in-process tests
-// (see Collect's own doc comment), so every GVR in Resources/
-// ClusterScopedResources is attempted and anything not explicitly handled
-// here falls through to an empty List -- never a panic, unlike a fake
-// dynamic.Interface built from NewSimpleDynamicClientWithCustomListKinds,
-// which requires every single one pre-registered.
+// schedulingTestServer is a fake API server routed by path suffix. Collect
+// gets a nil *rest.Config, which disables discovery, so every built-in GVR is
+// listed; unhandled paths return an empty List. A fake dynamic client would
+// require every GVR to be pre-registered.
 func schedulingTestServer(podObj, nodeObj map[string]any) *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

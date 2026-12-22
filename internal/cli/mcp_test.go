@@ -9,11 +9,9 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/localapi"
 )
 
-// TestMCPRejectsAModelEndpointWithoutAModelBeforeTouchingStdin covers the
-// mcpOptionsFlags.build validation added alongside the Advisor/probes/
-// IncidentStore wiring: an incomplete --model-endpoint/--model pair must be
-// rejected before `mcp` ever starts reading its stdio JSON-RPC loop (which
-// would otherwise block this test waiting on stdin).
+// TestMCPRejectsAModelEndpointWithoutAModelBeforeTouchingStdin: an
+// incomplete --model-endpoint/--model pair must fail before the stdio
+// JSON-RPC loop starts, which would otherwise block on stdin.
 func TestMCPRejectsAModelEndpointWithoutAModelBeforeTouchingStdin(t *testing.T) {
 	var out, errOut bytes.Buffer
 	code := Execute(context.Background(), []string{"mcp", "--model-endpoint", "http://127.0.0.1:1"}, &out, &errOut)
@@ -22,9 +20,8 @@ func TestMCPRejectsAModelEndpointWithoutAModelBeforeTouchingStdin(t *testing.T) 
 	}
 }
 
-// TestMCPRejectsAnUnreachableIncidentsDBBeforeTouchingStdin covers the same
-// validation for --incidents-db: an unopenable store must fail fast rather
-// than falling through to mcp.Serve's stdin loop.
+// TestMCPRejectsAnUnreachableIncidentsDBBeforeTouchingStdin: an unopenable
+// --incidents-db must fail before mcp.Serve reads stdin.
 func TestMCPRejectsAnUnreachableIncidentsDBBeforeTouchingStdin(t *testing.T) {
 	var out, errOut bytes.Buffer
 	code := Execute(context.Background(), []string{"mcp", "--incidents-db", "/nonexistent-dir/does-not-exist/incidents.db"}, &out, &errOut)
@@ -33,10 +30,9 @@ func TestMCPRejectsAnUnreachableIncidentsDBBeforeTouchingStdin(t *testing.T) {
 	}
 }
 
-// TestA2AServeRejectsAModelEndpointWithoutAModel confirms a2a-serve shares
-// the exact same mcpOptionsFlags validation as mcp/mcp serve-http, failing
-// before it ever requires a reachable --public-url/--token-file dependent
-// resource.
+// TestA2AServeRejectsAModelEndpointWithoutAModel: a2a-serve shares the
+// mcpOptionsFlags validation and fails before needing --public-url or
+// --token-file.
 func TestA2AServeRejectsAModelEndpointWithoutAModel(t *testing.T) {
 	tokenFile := filepath.Join(t.TempDir(), "token.json")
 	if err := localapi.GenerateToken(tokenFile); err != nil {

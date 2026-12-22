@@ -19,14 +19,12 @@ func TestNewRejectsInvalidBaseURL(t *testing.T) {
 	}
 }
 
-// realSearchResponse is a byte-for-byte capture of a live Tempo 2.9.0
-// /api/search response against kind-k8g-lab (grafana/tempo Helm chart),
-// queried right after a real k8g replay --otel-endpoint export -- not a
-// guessed/synthetic shape.
+// realSearchResponse is a captured Tempo 2.9.0 /api/search response for a
+// trace exported by `k8g replay --otel-endpoint`.
 const realSearchResponse = `{"traces":[{"traceID":"c20427382601e1b0ca14ccf682cfc26","rootServiceName":"k8g","rootTraceName":"k8g.replay","startTimeUnixNano":"1796850048888280787","durationMs":1,"spanSet":{"spans":[{"spanID":"9b3d41ede692f846","startTimeUnixNano":"1796850048889299699","durationNanos":"78539"},{"spanID":"33ccb21fed165ceb","startTimeUnixNano":"1796850048888280787","durationNanos":"1410555"}],"matched":2},"spanSets":[{"spans":[{"spanID":"9b3d41ede692f846","startTimeUnixNano":"1796850048889299699","durationNanos":"78539"},{"spanID":"33ccb21fed165ceb","startTimeUnixNano":"1796850048888280787","durationNanos":"1410555"}],"matched":2}],"serviceStats":{"k8g":{"spanCount":2}}}],"metrics":{"inspectedBytes":"17738","completedJobs":1,"totalJobs":1}}`
 
-// realTraceByIDResponse is likewise a byte-for-byte capture of a live
-// Tempo /api/traces/{id} response for that same trace.
+// realTraceByIDResponse is the captured /api/traces/{id} response for the
+// same trace.
 const realTraceByIDResponse = `{"batches":[{"resource":{"attributes":[{"key":"service.version","value":{"stringValue":"0.1.0-dev"}},{"key":"service.name","value":{"stringValue":"k8g"}}]},"scopeSpans":[{"scope":{"name":"k8g"},"spans":[{"traceId":"DCBCc4JgHhsMoUzPaCz8Jg==","spanId":"mz1B7eaS+EY=","parentSpanId":"M8yyH+0WXOs=","name":"k8g.analyze","kind":"SPAN_KIND_INTERNAL","startTimeUnixNano":"1796850048889299699","endTimeUnixNano":"1796850048889378238","attributes":[{"key":"findingsCount","value":{"intValue":"8"}},{"key":"status","value":{"stringValue":"complete"}}],"status":{}},{"traceId":"DCBCc4JgHhsMoUzPaCz8Jg==","spanId":"M8yyH+0WXOs=","name":"k8g.replay","kind":"SPAN_KIND_INTERNAL","startTimeUnixNano":"1796850048888280787","endTimeUnixNano":"1796850048889691342","attributes":[{"key":"namespace","value":{"stringValue":"default"}}],"status":{}}]}]}]}`
 
 func TestSearchDecodesARealTempoResponse(t *testing.T) {
@@ -95,7 +93,7 @@ func TestTraceByIDDecodesARealTempoResponseAndHexEncodesIDs(t *testing.T) {
 	if analyze.Name != "k8g.analyze" || analyze.ServiceName != "k8g" {
 		t.Fatalf("unexpected first span: %+v", analyze)
 	}
-	// base64 "mz1B7eaS+EY=" must decode to hex, never pass through as-is.
+	// The base64 span ID "mz1B7eaS+EY=" must be converted to hex.
 	if analyze.SpanID != "9b3d41ede692f846" {
 		t.Fatalf("expected spanId decoded to hex, got %q", analyze.SpanID)
 	}

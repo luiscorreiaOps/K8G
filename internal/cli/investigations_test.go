@@ -11,10 +11,9 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 )
 
-// TestInvestigatePersistsHistoryAndInvestigationsCommandReadsItBack covers
-// the full round trip item 121 closes: 'investigate --db' appends this
-// run's own hypotheses to investigation_history keyed by incident ID, and
-// 'investigations history --db --incident-id' reads that back.
+// TestInvestigatePersistsHistoryAndInvestigationsCommandReadsItBack:
+// 'investigate --db' appends hypotheses to investigation_history by
+// incident ID, and 'investigations history --db --incident-id' reads them.
 func TestInvestigatePersistsHistoryAndInvestigationsCommandReadsItBack(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "incidents.db")
 	var out, errOut bytes.Buffer
@@ -56,8 +55,6 @@ func TestInvestigatePersistsHistoryAndInvestigationsCommandReadsItBack(t *testin
 	}
 }
 
-// TestInvestigationsHistoryRequiresDBAndIncidentID guards the flag
-// validation on the new 'investigations history' subcommand.
 func TestInvestigationsHistoryRequiresDBAndIncidentID(t *testing.T) {
 	var out, errOut bytes.Buffer
 	code := Execute(context.Background(), []string{"investigations", "history"}, &out, &errOut)

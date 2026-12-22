@@ -85,11 +85,6 @@ func TestEmpty(t *testing.T) {
 	}
 }
 
-// TestTrivyAndGatekeeperFindingsOnSameResourceCorrelateIntoOneIncident
-// confirms Group needs zero Gatekeeper-specific logic to correlate a
-// gatekeeper.violation finding against an image.vulnerable finding: both
-// are just ordinary Findings whose own Resource is the same Pod, so the
-// generic owner-resolution grouping already merges them into one Incident.
 func TestTrivyAndGatekeeperFindingsOnSameResourceCorrelateIntoOneIncident(t *testing.T) {
 	r := fixture()
 	pod := r.Topology.Nodes[1].Resource

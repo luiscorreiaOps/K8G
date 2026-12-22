@@ -9,21 +9,13 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 )
 
-// countingExplainer records every prompt it was asked to Explain, in call
-// order, so a test can assert both the TOTAL number of real model calls
-// (the --anomaly-ai-max-findings budget) and WHICH findings, in which
-// order, actually received one -- explainAnomalies must never call the
-// model more times than its budget allows, regardless of how many
-// anomalyFindings it was handed.
+// countingExplainer records each Explain prompt in call order, so tests can
+// assert both the number of model calls and which findings received one.
 type countingExplainer struct {
 	prompts []string
-	// failOn, if non-empty, makes Explain return an error for any prompt
-	// containing this substring -- one failing Finding must never abort
-	// the budget loop for the ones after it.
+	// failOn makes Explain fail for prompts containing this substring.
 	failOn string
-	// empty, if true, makes every call return "", nil (a model that ran
-	// but had nothing useful to say) -- also must never attach a note or
-	// abort the loop.
+	// empty makes every call return "", nil.
 	empty bool
 }
 
@@ -52,13 +44,8 @@ func anomalyFindingsFixture(n int) []domain.Finding {
 	return findings
 }
 
-// TestExplainAnomaliesNeverExceedsTheConfiguredBudget covers the
-// --anomaly-ai-max-findings bound itself: given more anomalyFindings than
-// the budget allows, explainAnomalies must stop requesting model calls
-// (and so stop attaching AIExplanation) exactly at the budget, in the
-// same order anomalyFindings was handed in -- never a random subset, and
-// never more real calls than the operator's own configured limit,
-// regardless of how many anomalies a single pass actually detected.
+// TestExplainAnomaliesNeverExceedsTheConfiguredBudget: with more findings
+// than the budget, calls stop exactly at the budget, in input order.
 func TestExplainAnomaliesNeverExceedsTheConfiguredBudget(t *testing.T) {
 	findings := anomalyFindingsFixture(5)
 	report := &domain.Report{Findings: append([]domain.Finding{}, findings...)}
@@ -84,11 +71,9 @@ func TestExplainAnomaliesNeverExceedsTheConfiguredBudget(t *testing.T) {
 	}
 }
 
-// TestExplainAnomaliesSkipsAFailedCallWithoutAbortingTheRemainingBudget
-// covers isolation between findings: one Explain call failing (or
-// returning an empty string, a model that ran but had nothing useful to
-// say) must leave that one Finding's AIExplanation unset without
-// consuming the rest of the operator's budget on the findings after it.
+// TestExplainAnomaliesSkipsAFailedCallWithoutAbortingTheRemainingBudget: a
+// failed or empty Explain leaves that Finding's AIExplanation unset and the
+// loop continues with the next findings.
 func TestExplainAnomaliesSkipsAFailedCallWithoutAbortingTheRemainingBudget(t *testing.T) {
 	findings := anomalyFindingsFixture(3)
 	report := &domain.Report{Findings: append([]domain.Finding{}, findings...)}
@@ -105,10 +90,8 @@ func TestExplainAnomaliesSkipsAFailedCallWithoutAbortingTheRemainingBudget(t *te
 	}
 }
 
-// TestExplainAnomaliesNoopsWithoutAnExplainerOrABudget mirrors the CLI's
-// own gating (--anomaly-ai-explain requires --llm choice and
-// --baseline-file): a nil explainer (no --llm choice/--anomaly-ai-explain)
-// or a non-positive budget must never attempt a single model call.
+// TestExplainAnomaliesNoopsWithoutAnExplainerOrABudget: a nil explainer or
+// a non-positive budget makes no model call.
 func TestExplainAnomaliesNoopsWithoutAnExplainerOrABudget(t *testing.T) {
 	findings := anomalyFindingsFixture(2)
 	report := &domain.Report{Findings: append([]domain.Finding{}, findings...)}

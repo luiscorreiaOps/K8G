@@ -1,35 +1,20 @@
-// Package a2a exposes the same read-only diagnostics as MCP (scan, incidents,
-// investigate, plan) over the Agent2Agent (A2A) protocol v1.0
-// (https://a2a-protocol.org), using the exact same typed tool registry and
-// dispatch as internal/mcp -- this is a second protocol adapter over one
-// stable core, not a second implementation of the underlying operations.
+// Package a2a exposes the read-only diagnostics of internal/mcp (scan,
+// incidents, investigate, plan) over the Agent2Agent (A2A) protocol v1.0
+// (https://a2a-protocol.org), reusing the MCP tool registry and dispatch.
 //
-// Scope is deliberately narrow: only the JSON-RPC 2.0 binding is
-// implemented, and no multi-tenant routing. Within that binding,
-// SendMessage now launches the underlying mcp.CallTool asynchronously --
-// it returns as soon as a TASK_STATE_SUBMITTED task is recorded, rather
-// than blocking until the call completes -- which is what makes the rest
-// of this package's capabilities genuinely real rather than theatrical:
-// CancelTask actually aborts the in-flight call (by canceling the
-// context.Context the background goroutine runs under, the same
-// mechanism that already bounded it by Options.Timeout), SendStreamingMessage
-// / ResubscribeTask stream every real state transition
-// (Submitted -> Working -> a terminal state) over Server-Sent Events, and
-// Set/GetTaskPushNotificationConfig deliver one signed webhook (reusing
-// internal/notify.Webhook's existing HMAC-SHA256 signing, retry and
-// payload-size-cap behavior) once a task reaches a terminal state. No
-// execution or approval capability is exposed, matching MCP's own scope
-// limit exactly.
+// Only the JSON-RPC 2.0 binding is implemented. SendMessage runs the tool
+// call asynchronously and returns a submitted task; CancelTask cancels its
+// context, SendStreamingMessage and ResubscribeTask stream state changes over
+// Server-Sent Events, and push notification configs deliver one signed
+// webhook (internal/notify.Webhook) when the task finishes. No execution or
+// approval capability is exposed.
 package a2a
 
 import "encoding/json"
 
-// JSON field names below follow the A2A v1.0 specification's protobuf ->
-// JSON mapping (lowerCamelCase of the proto's snake_case field names),
-// verified against https://github.com/a2aproject/A2A's specification.md and
-// a2a.proto at implementation time -- not guessed from memory of an older
-// (pre-v1.0) revision of the protocol, which used different method/field
-// naming.
+// JSON field names follow the A2A v1.0 protobuf-to-JSON mapping
+// (lowerCamelCase of the proto field names; see a2a.proto in
+// github.com/a2aproject/A2A). Pre-v1.0 revisions used different names.
 
 type AgentProvider struct {
 	URL          string `json:"url"`
@@ -53,9 +38,8 @@ type HTTPAuthSecurityScheme struct {
 	BearerFormat string `json:"bearerFormat,omitempty"`
 }
 
-// SecurityScheme models the proto's discriminated oneof as a single
-// exported-field struct instead of Go interfaces, since only one scheme
-// (bearer HTTP auth) is ever populated by this server.
+// SecurityScheme models the proto's oneof as a struct; this server only
+// populates bearer HTTP auth.
 type SecurityScheme struct {
 	HTTPAuthSecurityScheme *HTTPAuthSecurityScheme `json:"httpAuthSecurityScheme,omitempty"`
 }
@@ -84,9 +68,8 @@ type AgentCard struct {
 	Skills               []AgentSkill              `json:"skills"`
 }
 
-// Part mirrors the proto's `oneof content`: exactly one of Text/Data should
-// be set by this server (Raw/URL parts are accepted from a client but never
-// produced here).
+// Part mirrors the proto's `oneof content`. This server sets exactly one of
+// Text or Data; Raw and URL parts are only accepted from clients.
 type Part struct {
 	Text      string          `json:"text,omitempty"`
 	Raw       []byte          `json:"raw,omitempty"`
@@ -96,9 +79,8 @@ type Part struct {
 	MediaType string          `json:"mediaType,omitempty"`
 }
 
-// Role values match the proto enum's exact JSON string encoding
-// ("ROLE_USER"/"ROLE_AGENT"), not a lowercased convenience form -- the A2A
-// v1.0 JSON-RPC binding keeps proto enum identifiers verbatim.
+// Role values are the proto enum identifiers, which the A2A v1.0 JSON-RPC
+// binding keeps verbatim.
 const (
 	RoleUser  = "ROLE_USER"
 	RoleAgent = "ROLE_AGENT"
@@ -112,7 +94,7 @@ type Message struct {
 	Parts     []Part `json:"parts"`
 }
 
-// TaskState values match the proto enum's exact JSON string encoding.
+// TaskState values are the proto enum identifiers.
 const (
 	TaskStateSubmitted     = "TASK_STATE_SUBMITTED"
 	TaskStateWorking       = "TASK_STATE_WORKING"
@@ -143,17 +125,10 @@ type Task struct {
 	Status    TaskStatus `json:"status"`
 	Artifacts []Artifact `json:"artifacts,omitempty"`
 	History   []Message  `json:"history,omitempty"`
-	// Owner is the authenticated identity (see Handler.authenticate) that
-	// created this task via SendMessage -- "" for the shared static
-	// Token credential, since that credential has exactly one trust
-	// domain by definition, or whatever string a configured
-	// TokenReviewer returned otherwise. Never serialized: it is this
-	// server's own access-control bookkeeping, not part of the A2A wire
-	// format. GetTask/CancelTask only ever return a task to the same
-	// identity that created it (see server.go's ownerMatches) -- without
-	// this, any authenticated caller could read or cancel any OTHER
-	// caller's task just by knowing its ID, including one created by a
-	// different ServiceAccount/OIDC subject sharing this same server.
+	// Owner is the identity that created the task ("" for the static Token,
+	// otherwise the TokenReviewer result). Task methods only serve the owner,
+	// so one caller cannot read or cancel another's task by ID. It is not part
+	// of the A2A wire format.
 	Owner string `json:"-"`
 }
 
@@ -161,8 +136,8 @@ type SendMessageRequest struct {
 	Message Message `json:"message"`
 }
 
-// SendMessageResult models SendMessageResponse's oneof: this server always
-// populates Task, never Message, since every call here creates a task.
+// SendMessageResult models SendMessageResponse's oneof; this server always
+// returns a Task.
 type SendMessageResult struct {
 	Task *Task `json:"task,omitempty"`
 }
@@ -175,13 +150,10 @@ type CancelTaskRequest struct {
 	ID string `json:"id"`
 }
 
-// SetTaskPushNotificationConfigRequest configures one HMAC-signed webhook
-// delivered when TaskID reaches a terminal state. Deliberately narrower
-// than the proto's general PushNotificationAuthenticationInfo (which
-// allows arbitrary auth schemes/credentials): only an HMAC-SHA256 shared
-// secret is supported, reusing exactly the signing primitive already
-// implemented and tested in internal/notify.Webhook rather than
-// inventing a second one.
+// SetTaskPushNotificationConfigRequest configures one webhook delivered when
+// TaskID reaches a terminal state. Unlike the proto's general
+// PushNotificationAuthenticationInfo, only an HMAC-SHA256 shared secret is
+// supported (internal/notify.Webhook signing).
 type SetTaskPushNotificationConfigRequest struct {
 	TaskID string `json:"taskId"`
 	URL    string `json:"url"`
@@ -192,10 +164,8 @@ type GetTaskPushNotificationConfigRequest struct {
 	TaskID string `json:"taskId"`
 }
 
-// TaskPushNotificationConfig is returned by both Set and Get -- Secret is
-// deliberately absent, matching the write-only-credential convention
-// already used for Options.Token elsewhere in this codebase: a secret
-// that was set can be used, never read back.
+// TaskPushNotificationConfig is returned by both Set and Get. It omits the
+// secret, which is write-only.
 type TaskPushNotificationConfig struct {
 	TaskID string `json:"taskId"`
 	URL    string `json:"url"`

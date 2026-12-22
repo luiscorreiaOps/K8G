@@ -84,10 +84,8 @@ func TestGuardedCacheExpiresAfterTTL(t *testing.T) {
 	}
 }
 
-// TestGuardedCacheRemovesExpiredEntryOnLookup reproduces a real gap: an
-// expired entry used to be merely skipped-over at lookup time, never
-// actually deleted, so a key that expired and was never looked up again
-// stayed in the map forever.
+// TestGuardedCacheRemovesExpiredEntryOnLookup checks that an expired entry
+// is deleted at lookup, not merely skipped.
 func TestGuardedCacheRemovesExpiredEntryOnLookup(t *testing.T) {
 	inner := &counting{value: "A"}
 	g := NewGuarded(inner, "test-model", 10*time.Millisecond, 0, 0, 0)
@@ -112,11 +110,8 @@ func TestGuardedCacheRemovesExpiredEntryOnLookup(t *testing.T) {
 	}
 }
 
-// TestGuardedCacheNeverGrowsPastItsBound reproduces the real unbounded-
-// growth gap: before this fix, one map entry accumulated per distinct
-// prompt forever, with nothing in this package ever removing one. Every
-// prompt here is genuinely distinct and never looked up twice, which is
-// exactly the pattern that used to grow the map without limit.
+// TestGuardedCacheNeverGrowsPastItsBound uses only distinct prompts, each
+// looked up once, which would grow an unbounded cache forever.
 func TestGuardedCacheNeverGrowsPastItsBound(t *testing.T) {
 	inner := &counting{value: "A"}
 	g := NewGuarded(inner, "test-model", time.Hour, 0, 0, 0)
@@ -178,8 +173,8 @@ func TestGuardedSuccessResetsTheFailureCounter(t *testing.T) {
 	if _, err := g.Choose(context.Background(), "p3", []string{"A", "B"}); err == nil {
 		t.Fatal("expected a failure")
 	}
-	// Only 2 consecutive failures ever happened (1, success, 1) -- the
-	// breaker (threshold 2) must still be closed.
+	// A success reset the count between the two failures, so the breaker
+	// (threshold 2) stays closed.
 	inner.err = nil
 	inner.value = "B"
 	if choice, err := g.Choose(context.Background(), "p4", []string{"A", "B"}); err != nil || choice != "B" {
@@ -215,9 +210,8 @@ func TestGuardedBoundsConcurrency(t *testing.T) {
 }
 
 func TestGuardedRejectsImmediatelyWhenConcurrencyBudgetIsFull(t *testing.T) {
-	// Choose never queues for a free slot (which would let callers pile up
-	// unboundedly on a stuck advisor) -- a full budget is rejected right
-	// away, a distinct, cheap failure a caller can retry or give up on.
+	// A full budget is rejected immediately rather than queued, so callers
+	// cannot pile up on a stuck advisor.
 	inner := &counting{value: "A"}
 	g := NewGuarded(inner, "test-model", 0, 0, 0, 1)
 	g.sem <- struct{}{} // occupy the one slot directly

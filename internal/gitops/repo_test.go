@@ -12,14 +12,10 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/object"
 )
 
-// seedBareRepo creates a real bare git repository (acting as "origin",
-// the same role a real GitHub/GitLab/Gitea-hosted repo plays) with one
-// commit containing a Deployment manifest, using go-git directly (not
-// this package's own Clone/CommitAll/Push, so these tests exercise those
-// functions against a genuinely independent git implementation path, not
-// a tautology). Returns the bare repo's own filesystem path (usable
-// directly as a git remote URL) and the real name of its default branch
-// (go-git's own default, deliberately not assumed/hardcoded here).
+// seedBareRepo creates a bare "origin" repository with one commit holding a
+// Deployment manifest, using go-git directly rather than this package's
+// functions. It returns the repository path (usable as a remote URL) and
+// its default branch name.
 func seedBareRepo(t *testing.T) (bareDir, branch string) {
 	t.Helper()
 	bareDir = t.TempDir()
@@ -76,10 +72,8 @@ func TestCloneCreateBranchCommitAndPushRoundTrip(t *testing.T) {
 	}
 	defer repo.Close()
 
-	// CreateBranch must happen on a clean worktree -- before editing any
-	// file, not after (go-git's own Checkout correctly refuses to switch
-	// branches with unstaged changes present, confirmed by this test
-	// initially failing when these two steps were in the other order).
+	// CreateBranch must run before any file is edited: go-git refuses to
+	// switch branches with unstaged changes.
 	if err := repo.CreateBranch("k8g/scale-checkout"); err != nil {
 		t.Fatal(err)
 	}
@@ -99,9 +93,7 @@ func TestCloneCreateBranchCommitAndPushRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Verify independently: clone the bare repo fresh at the pushed
-	// branch and confirm the real content landed, not just that no error
-	// was returned.
+	// Clone the pushed branch independently and check the content landed.
 	verifyDir := t.TempDir()
 	verifyRepo, err := git.PlainClone(verifyDir, false, &git.CloneOptions{URL: bareDir, ReferenceName: "refs/heads/k8g/scale-checkout", SingleBranch: true})
 	if err != nil {

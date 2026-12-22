@@ -198,10 +198,8 @@ func TestDedupMarkFailedAllowsImmediateRetry(t *testing.T) {
 	if !d.ShouldSend("fp1", now) {
 		t.Fatal("first send must be allowed")
 	}
-	// Simulate a failed delivery attempt: the caller must be able to undo
-	// the mark ShouldSend just made, so the SAME fingerprint is retried on
-	// the very next sample instead of being silently discarded for the
-	// rest of the TTL window just because delivery failed everywhere.
+	// After a failed delivery the same fingerprint must be retried on the
+	// next sample.
 	d.MarkFailed("fp1")
 	if !d.ShouldSend("fp1", now.Add(time.Second)) {
 		t.Fatal("a fingerprint whose only delivery attempt failed must be retried, not discarded for the rest of the TTL window")

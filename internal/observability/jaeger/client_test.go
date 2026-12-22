@@ -20,22 +20,16 @@ func TestNewRejectsInvalidBaseURL(t *testing.T) {
 	}
 }
 
-// realSearchResponse is a byte-for-byte capture of a live Jaeger 1.62.0
-// GET /api/traces?service=payment-service response (jaegertracing/
-// all-in-one, OTLP ingestion), queried right after sending a real OTLP
-// span for a "payment-service" GET /charge request -- not a guessed/
-// synthetic shape. The duplicate span (same spanID ingested twice, with
-// Jaeger's own "duplicate span IDs" warning) is a genuine artifact of
-// the live capture, kept as-is rather than trimmed to a cleaner shape.
+// realSearchResponse is a captured Jaeger 1.62.0 GET
+// /api/traces?service=payment-service response (all-in-one, OTLP
+// ingestion). The duplicate span and its warning are part of the capture.
 const realSearchResponse = `{"data":[{"traceID":"4bf92f3577b34da6a3ce929d0e0e4736","spans":[{"traceID":"4bf92f3577b34da6a3ce929d0e0e4736","spanID":"00f067aa0ba902b7","operationName":"GET /charge","references":[],"startTime":1765619000000000,"duration":30000,"tags":[{"key":"http.status_code","type":"int64","value":504},{"key":"internal.span.format","type":"string","value":"otlp"},{"key":"otel.scope.name","type":"string","value":"k8g"},{"key":"span.kind","type":"string","value":"server"}],"logs":[],"processID":"p1","warnings":null},{"traceID":"4bf92f3577b34da6a3ce929d0e0e4736","spanID":"00f067aa0ba902b7","operationName":"GET /charge","references":[],"startTime":1797133821642547,"duration":30000,"tags":[{"key":"http.status_code","type":"int64","value":504},{"key":"internal.span.format","type":"string","value":"otlp"},{"key":"otel.scope.name","type":"string","value":"k8g"},{"key":"span.kind","type":"string","value":"server"}],"logs":[],"processID":"p1","warnings":["duplicate span IDs; skipping clock skew adjustment"]}],"processes":{"p1":{"serviceName":"payment-service","tags":[]}},"warnings":null}],"total":0,"limit":0,"offset":0,"errors":null}`
 
-// realEmptyResponse is the same live Jaeger instance's response to a
-// search for a service with no traces.
+// realEmptyResponse is a captured search for a service with no traces.
 const realEmptyResponse = `{"data":[],"total":0,"limit":0,"offset":0,"errors":null}`
 
-// realMissingServiceErrorResponse is the same live instance's real
-// response (HTTP 400) when the mandatory "service" parameter is
-// omitted.
+// realMissingServiceErrorResponse is the captured HTTP 400 response when
+// the required "service" parameter is omitted.
 const realMissingServiceErrorResponse = `{"data":null,"total":0,"limit":0,"offset":0,"errors":[{"code":400,"msg":"parameter 'service' is required"}]}`
 
 func TestSearchDecodesARealJaegerResponse(t *testing.T) {
@@ -103,8 +97,8 @@ func TestSearchSurfacesARealMissingServiceError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Bypass Search's own client-side empty-service guard to exercise
-	// the server-side error-decoding path with a real captured payload.
+	// Bypass Search's empty-service guard to exercise server error
+	// decoding.
 	body, err := c.get(context.Background(), "/api/traces", nil)
 	if err == nil {
 		t.Fatalf("expected the real HTTP 400 to be surfaced as an error, got body %s", body)
@@ -222,8 +216,7 @@ func TestSearchSendsCustomHeaders(t *testing.T) {
 	}
 }
 
-// realServicesResponse is the same live instance's real response to
-// GET /api/services once the OTLP trace had been ingested.
+// realServicesResponse is a captured GET /api/services response.
 const realServicesResponse = `{"data":["payment-service"],"total":1,"limit":0,"offset":0,"errors":null}`
 
 func TestServicesDecodesARealJaegerResponse(t *testing.T) {

@@ -14,9 +14,8 @@ import (
 // interpreted as a command or executable policy.
 type RunbookDocument struct {
 	ID, Path, Title, ContentHash, Content string
-	// EntityLinks is a list of "Kind/Namespace/Name" tokens (Namespace may
-	// be empty) recognized in Content -- see
-	// internal/runbookdocs.ExtractEntityLinks and EntityLink.Token.
+	// EntityLinks holds "Kind/Namespace/Name" tokens (Namespace may be
+	// empty) found in Content; see runbookdocs.ExtractEntityLinks.
 	EntityLinks []string
 }
 
@@ -140,12 +139,9 @@ func (s *Store) SearchRunbookDocuments(ctx context.Context, collectionID, query 
 	return ranked, nil
 }
 
-// FindRunbookDocumentsByEntity returns documents whose indexed entity links
-// (see ReplaceRunbookDocuments's EntityLinks) name the given Kind/Name --
-// matched both namespace-qualified and bare, since runbook authors often
-// omit a namespace they don't yet know. Results rank namespace-qualified
-// matches first, then by path for determinism; this is a precise identity
-// match, not the term-frequency scoring SearchRunbookDocuments performs.
+// FindRunbookDocumentsByEntity returns documents whose entity links name
+// the given Kind/Name, with or without a namespace (authors often omit
+// it). Namespace-qualified matches rank first, then by path.
 func (s *Store) FindRunbookDocumentsByEntity(ctx context.Context, collectionID, kind, namespace, name string, limit int) ([]RunbookSearchResult, error) {
 	if len(collectionID) != 64 || kind == "" || name == "" {
 		return nil, errors.New("incidentstore: collection ID, kind and name are required")

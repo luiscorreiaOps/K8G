@@ -10,48 +10,22 @@ import (
 	"k8s.io/client-go/kubernetes"
 )
 
-// AutoApprove signs plan with this Policy's own approver key WITHOUT a
-// human running `lab-remediate approve` -- restricted to operations the
-// plan's own target has explicitly opted into its AutoRemediate list, and
-// bounded by this Policy's own AutoCooldown (minimum time since the last
-// automatic attempt for this exact target) and AutoBudgetMax (maximum
-// automatic attempts in the trailing AutoBudgetWindow), both enforced
-// from durable State rather than an in-memory counter a process restart
-// would reset. The attempt is recorded BEFORE signing, so a crash or
-// signing failure never lets a retry exceed the budget.
+// AutoApprove signs plan with the policy's approver key without a human,
+// for operations listed in the target's AutoRemediate. Attempts are bounded
+// by AutoCooldown and AutoBudgetMax per AutoBudgetWindow, tracked in
+// durable State so a restart does not reset them. The attempt is recorded
+// before signing, so a crash or signing failure cannot exceed the budget.
 //
-// Before any of that, AutoApprove also requires the target's CURRENT
-// (pre-change) state to look healthy by the same two signals Execute's own
-// post-execution gate already checks (see checkDependentServices/checkSLOs
-// in engine.go): every Service that selects this target must already have
-// a ready Endpoints address, and every declared SLO must already hold. A
-// target that is already unhealthy by either signal may be in a bigger
-// incident than this pre-approved, unattended playbook was ever evaluated
-// against -- that case is refused here and left to the break-glass/human
-// review path (BreakGlassSign/Sign), which is never subject to this check.
-// This intentionally does NOT examine whether the fix being requested is
-// itself the thing that would resolve the unhealthy signal (e.g. a restart
-// that would restore the missing endpoint) -- distinguishing "an
-// unattended restart during a live incident is still safe" from "it isn't"
-// is exactly the judgment call that requires a human.
+// The target must already look healthy: every Service selecting it has a
+// ready endpoint and every declared SLO holds. An unhealthy target may be
+// part of a larger incident, so it is left to human or break-glass review.
 //
-// This is deliberately the entire safety model for "automatic"
-// remediation: once AutoApprove returns a real Approval, Execute runs
-// through the EXACT SAME precheck/dry-run/apply/verify pipeline as a
-// human-approved plan -- there is no separate, weaker execution path for
-// automatic attempts, only a different, more constrained way of
-// obtaining the one Approval both paths require.
+// The returned Approval goes through the same Execute pipeline as a human
+// one; automation only changes how the Approval is obtained.
 //
-// The budget/cooldown check-then-record sequence below runs under this
-// exact target's own State.Lock -- the SAME per-(cluster,kind,namespace,
-// name) lock Execute itself holds for the whole of a real execution --
-// held only for this brief read-then-write, not across Sign/Execute. Two
-// concurrent AutoApprove calls for the same target (two CLI invocations,
-// or two requests through execgateway) would otherwise both read the same
-// attempt history before either records theirs, and both could pass a
-// budget or cooldown check that should have let only one through. Sharing
-// Execute's own lock also means AutoApprove correctly refuses to run at
-// all while that exact target already has a real execution in flight.
+// The budget check and record run under the target's State.Lock (the lock
+// Execute holds), so concurrent callers cannot both pass the check, and
+// AutoApprove refuses while an execution for the target is in flight.
 func AutoApprove(ctx context.Context, plan actionplan.Plan, policy Policy, key SigningKey, state *State, verifier kubernetes.Interface, metrics SLOQuerier, now time.Time) (Approval, error) {
 	var zero Approval
 	if err := policy.Validate(); err != nil {

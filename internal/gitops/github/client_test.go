@@ -73,11 +73,9 @@ func TestNewRejectsRemoteHTTP(t *testing.T) {
 	}
 }
 
-// TestCreatePullRequestWrapsLostResponseAsAmbiguous simulates a real
-// failure mode this feature must recover from: the host accepted the
-// request but the client never got a response (here, the connection is
-// hijacked and dropped mid-request), so the caller cannot tell whether
-// the pull request was actually created.
+// TestCreatePullRequestWrapsLostResponseAsAmbiguous drops the connection
+// mid-request, so the caller cannot tell whether the pull request was
+// created and must get an AmbiguousError.
 func TestCreatePullRequestWrapsLostResponseAsAmbiguous(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hj, ok := w.(http.Hijacker)

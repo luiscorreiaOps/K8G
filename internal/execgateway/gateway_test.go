@@ -44,9 +44,8 @@ func randomToken(t *testing.T) string {
 	return hex.EncodeToString(raw)
 }
 
-// deploymentFixture mirrors internal/remediation/engine_test.go's own
-// helper of the same name (unexported there, so duplicated here) --
-// reads the same real examples/lab/remediation.yaml fixture.
+// deploymentFixture duplicates the unexported helper in
+// internal/remediation/engine_test.go.
 func deploymentFixture(t *testing.T) *appsv1.Deployment {
 	t.Helper()
 	raw, err := os.ReadFile("../../examples/lab/remediation.yaml")
@@ -76,12 +75,9 @@ func identity(client *fake.Clientset, username string) {
 	})
 }
 
-// testAuthority builds a real on-disk authority (Initialize) whose one
-// target's TemplateDigest already matches the real deployment fixture's
-// own template hash -- unlike internal/remediation's own tests, this
-// package's Handler always re-reads policy.json fresh from disk (see
-// Options.reload), so the correct digest must be baked in from the
-// start rather than patched into an in-memory copy afterward.
+// testAuthority builds an on-disk authority whose target TemplateDigest
+// already matches the deployment fixture. The Handler re-reads policy.json
+// on every request, so the digest must be correct on disk.
 func testAuthority(t *testing.T, d *appsv1.Deployment, autoCooldown, autoBudgetWindow time.Duration, autoBudgetMax int, autoOps []string) (remediation.Policy, string, string) {
 	t.Helper()
 	directory := filepath.Join(t.TempDir(), "authority")
@@ -104,9 +100,7 @@ func restartPlan(t *testing.T, p remediation.Policy, now time.Time) actionplan.P
 	return plan
 }
 
-// fakeConnect returns an Options.Connect closure backed entirely by fake
-// clientsets -- no real kubeconfig file or live cluster, mirroring how
-// internal/remediation's own engine_test.go injects Clients directly.
+// fakeConnect returns an Options.Connect backed by fake clientsets.
 func fakeConnect(d *appsv1.Deployment, restartedAt string) func(remediation.TargetScope) (remediation.Clients, error) {
 	objects := []runtime.Object{d, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: testNamespace, Labels: map[string]string{"k8g.io/action-lab": "true", "pod-security.kubernetes.io/enforce": "restricted"}}}, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "k8g-lab-control-plane", Labels: map[string]string{"kubernetes.io/hostname": "k8g-lab-control-plane"}}}}
 	verifier := fake.NewSimpleClientset(objects...)
@@ -409,11 +403,9 @@ func TestGatewayIdentityBudgetBlocksBurstAcrossAllTargets(t *testing.T) {
 		t.Fatal(err)
 	}
 	token := randomToken(t)
-	// Each attempt builds its OWN Handler (New creates a fresh, independent
-	// rate limiter) sharing the same on-disk policy/state directory, so
-	// the per-identity BUDGET under test -- which is durable, on disk --
-	// is what gets exercised here, never this gateway's own separate,
-	// in-memory per-Handler request-rate limiter.
+	// Each attempt uses a new Handler (and so a fresh rate limiter) over
+	// the same on-disk state, so only the durable per-identity budget is
+	// exercised.
 	attempt := func() int {
 		plan := restartPlan(t, policy, time.Now().UTC())
 		approval, err := remediation.Sign(plan, policy, key, plan.ID, time.Now().UTC())

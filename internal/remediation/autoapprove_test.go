@@ -16,9 +16,8 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 )
 
-// healthyAutoVerifier is a fake verifier clientset carrying just enough --
-// the target Deployment, with no Services at all -- for AutoApprove's
-// pre-check (targetPodLabels + checkDependentServices) to pass trivially.
+// healthyAutoVerifier returns a fake clientset holding only the target
+// Deployment (no Services), so AutoApprove's health pre-check passes.
 func healthyAutoVerifier(t *testing.T) kubernetes.Interface {
 	t.Helper()
 	return fake.NewSimpleClientset(deploymentFixture(t))
@@ -84,7 +83,7 @@ func TestPolicyValidateRequiresBoundedAutoCooldownBudget(t *testing.T) {
 			}
 		})
 	}
-	// A policy with NO autoRemediate target must not carry any bound either.
+	// A policy without autoRemediate targets must not set any bound.
 	noAuto := base
 	noAuto.Targets = []Target{{Kind: "Deployment", Name: "x", TemplateDigest: strings.Repeat("b", 64), Operations: []string{"restart"}}}
 	noAuto.AutoCooldown, noAuto.AutoBudgetWindow, noAuto.AutoBudgetMax = time.Minute, time.Hour, 5
@@ -108,7 +107,7 @@ func TestAutoApproveSignsWithinCooldownAndBudget(t *testing.T) {
 
 func TestAutoApproveRejectsOperationNotOptedIn(t *testing.T) {
 	p, key, state := autoAuthority(t, time.Minute, time.Hour, 2)
-	plan := draft(t, p) // "scale-up" -- allowed by the target's Operations, but not its AutoRemediate
+	plan := draft(t, p) // scale-up is in Operations but not AutoRemediate
 	if _, err := AutoApprove(context.Background(), plan, p, key, state, healthyAutoVerifier(t), nil, time.Now().UTC()); err == nil {
 		t.Fatal("expected an operation outside the target's own AutoRemediate to be rejected")
 	}
@@ -156,13 +155,9 @@ func TestAutoApproveRejectsWhenADeclaredSLOIsAlreadyFailing(t *testing.T) {
 	}
 }
 
-// draftRestartAt is draftRestart with an explicit, caller-chosen "now" --
-// AutoApprove's own cooldown/budget tests simulate time passing between
-// separate automatic attempts, each of which (exactly as a real
-// unattended caller would) re-drafts its OWN fresh plan against that
-// moment's own evidence, rather than reusing one Plan object across a
-// time-shifted "now" (a real plan's own actionplan.Lifetime -- 5 minutes --
-// would otherwise make a later, time-shifted call see it as expired).
+// draftRestartAt is draftRestart at a chosen time. Tests that advance the
+// clock draft a fresh plan per attempt, since a plan expires after
+// actionplan.Lifetime.
 func draftRestartAt(t *testing.T, p Policy, now time.Time) actionplan.Plan {
 	t.Helper()
 	name := p.Targets[0].Name
@@ -206,9 +201,8 @@ func TestAutoApproveEnforcesBudget(t *testing.T) {
 	if _, err := AutoApprove(context.Background(), draftRestartAt(t, p, second), p, key, state, verifier, nil, second); err != nil {
 		t.Fatal(err)
 	}
-	// A third attempt within the same budget window, past the cooldown
-	// both prior attempts have long since cleared, must still be rejected
-	// once the window's own budget is exhausted.
+	// Past the cooldown but within the window, the exhausted budget must
+	// still reject a third attempt.
 	third := now.Add(4 * time.Minute)
 	if _, err := AutoApprove(context.Background(), draftRestartAt(t, p, third), p, key, state, verifier, nil, third); err == nil {
 		t.Fatal("expected a third automatic attempt to exceed the budget and be rejected")

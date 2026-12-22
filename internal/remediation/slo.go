@@ -9,23 +9,18 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/observability/prometheus"
 )
 
-// maxSLOsPerTarget/maxSLONameLength/maxSLOQueryLength bound a declared SLO
-// the same "small, bounded" way every other operator-configured limit in
-// this package is bounded (see maxReplicaCeiling) -- a policy file is
-// hand-editable, so these are real validation limits, not documentation.
+// maxSLOsPerTarget/maxSLONameLength/maxSLOQueryLength validate SLOs in the
+// hand-editable policy file.
 const maxSLOsPerTarget = 10
 const maxSLONameLength = 100
 const maxSLOQueryLength = 500
 
 var validSLOCompare = map[string]bool{"gte": true, "gt": true, "lte": true, "lt": true, "eq": true}
 
-// SLO is one operator-declared service-level objective checked against a
-// real metrics backend AFTER a target's rollout already reports healthy
-// (see checkSLOs) -- rollout health alone only proves Kubernetes
-// reconciled the desired replica count, never that the service itself
-// recovered. Query is evaluated once, at verification time, against the
-// Clients.Metrics backend configured for the running Execute call; its
-// single resulting sample is compared to Threshold using Compare.
+// SLO is an operator-declared objective checked after rollout health is
+// stable, since rollout health does not prove the service recovered. Query
+// is evaluated once against Clients.Metrics and its single sample is
+// compared to Threshold using Compare.
 type SLO struct {
 	Name      string  `json:"name"`
 	Query     string  `json:"query"`
@@ -46,19 +41,15 @@ func (s SLO) validate() error {
 	return nil
 }
 
-// SLOQuerier is the minimal read-only surface checkSLOs needs -- directly
-// satisfied by *prometheus.Client (see Clients.Metrics), and trivially
-// fakeable in tests without a real HTTP server.
+// SLOQuerier is the read-only query surface checkSLOs needs; it is
+// satisfied by *prometheus.Client.
 type SLOQuerier interface {
 	Query(ctx context.Context, query string, at time.Time) (prometheus.Result, error)
 }
 
-// checkSLOs re-queries every SLO a target declares, once the rollout-
-// health verification loop above has already reported stable. A target
-// that declares no SLOs is entirely unaffected (this stays opt-in); a
-// target that DOES declare SLOs with no metrics backend configured fails
-// closed instead of silently skipping the check it was explicitly asked
-// to perform.
+// checkSLOs evaluates every declared SLO after rollout verification. A
+// target without SLOs is unaffected; a target with SLOs but no metrics
+// backend fails closed.
 func checkSLOs(ctx context.Context, querier SLOQuerier, slos []SLO) error {
 	if len(slos) == 0 {
 		return nil

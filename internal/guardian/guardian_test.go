@@ -160,13 +160,8 @@ func TestDetectFlagsPrivilegedPodAppeared(t *testing.T) {
 	}
 }
 
-// TestDetectFlagsWorkloadTemplateSecurityEscalation reproduces a real
-// gap: a Deployment/StatefulSet/DaemonSet's OWN pod template going from
-// safe to risky was invisible to Detect entirely, since
-// privileged-pod-appeared only ever fires for a genuinely NEW Pod (new
-// UID) -- so editing an existing Deployment's template to add
-// hostNetwork/privileged/a dangerous capability went undetected until
-// (if ever) a new Pod actually rolled out from it.
+// TestDetectFlagsWorkloadTemplateSecurityEscalation: privileged-pod-appeared
+// only fires for new Pods, so a template edit must be flagged on its own.
 func TestDetectFlagsWorkloadTemplateSecurityEscalation(t *testing.T) {
 	now := time.Now().UTC()
 	before := bundle("c1", "ns", now, deploymentEvidence("c1", "ns", "app", "uid-a", 1))

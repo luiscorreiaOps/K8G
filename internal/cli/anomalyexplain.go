@@ -8,18 +8,11 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/llm/local"
 )
 
-// explainAnomalies asks explainer (when non-nil) for a short, sanitized
-// AI note on up to maxFindings of anomalyFindings -- the Findings
-// monitor.Classifier.Classify just produced this pass -- attaching it to
-// the matching entry of report.Findings (matched by Finding.ID, a stable
-// hash unaffected by AIExplanation itself). Never more than maxFindings
-// real model calls per investigate run or watch sample, regardless of how
-// many anomalies were actually detected -- an explicit, operator-set
-// budget, the same posture as this project's other model call limits
-// (see --model-rate-limit/--model-token-limit/--model-time-limit). A
-// failed or empty Explain call simply leaves that Finding's AIExplanation
-// unset; it never fails the investigation/sample itself, mirroring the
-// existing "falls back to deterministic" behavior of the A/B advisor.
+// explainAnomalies asks explainer, when non-nil, for a sanitized AI note on
+// at most maxFindings of anomalyFindings and attaches it to the matching
+// report.Findings entry by Finding.ID. maxFindings is the operator's budget
+// of model calls per run or sample. A failed or empty Explain leaves
+// AIExplanation unset and never fails the run.
 func explainAnomalies(ctx context.Context, report *domain.Report, anomalyFindings []domain.Finding, explainer local.Explainer, modelName string, maxFindings int) {
 	if explainer == nil || maxFindings <= 0 {
 		return

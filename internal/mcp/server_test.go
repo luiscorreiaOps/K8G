@@ -223,10 +223,8 @@ func (f *fakeAdvisor) Choose(context.Context, string, []string) (string, error) 
 	return f.value, nil
 }
 
-// TestInvestigateConsultsConfiguredAdvisor covers exposing the advisor
-// over MCP too: an Options.Advisor configured by the server's own
-// operator (never by the tool call) must actually be consulted, the
-// same way internal/localapi's own equivalent Advisor wiring already is.
+// TestInvestigateConsultsConfiguredAdvisor checks that Options.Advisor is
+// consulted by investigate.
 func TestInvestigateConsultsConfiguredAdvisor(t *testing.T) {
 	advisor := &fakeAdvisor{value: "A"}
 	o := testOptions(t)
@@ -250,9 +248,6 @@ func TestInvestigateConsultsConfiguredAdvisor(t *testing.T) {
 	}
 }
 
-// TestInvestigateAdaptiveWithConfiguredExternalProbesFoldsThemIntoTheResponse
-// covers exposing external probes over MCP too, mirroring
-// internal/localapi's TestAdaptiveWithConfiguredExternalProbesFoldsThemIntoTheResponse.
 func TestInvestigateAdaptiveWithConfiguredExternalProbesFoldsThemIntoTheResponse(t *testing.T) {
 	lokiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -284,9 +279,6 @@ func TestInvestigateAdaptiveWithConfiguredExternalProbesFoldsThemIntoTheResponse
 	}
 }
 
-// TestInvestigateAdaptiveWithConfiguredIncidentStoreDisclosesPriorKnowledgeField
-// covers exposing operational incident memory over MCP too, mirroring
-// internal/localapi's TestAdaptiveWithConfiguredIncidentStoreDisclosesPriorKnowledgeField.
 func TestInvestigateAdaptiveWithConfiguredIncidentStoreDisclosesPriorKnowledgeField(t *testing.T) {
 	store, err := incidentstore.Open(filepath.Join(t.TempDir(), "incidents.db"))
 	if err != nil {
@@ -316,9 +308,9 @@ func TestInvestigateAdaptiveWithConfiguredIncidentStoreDisclosesPriorKnowledgeFi
 	}
 }
 
-// TestInvestigateWithoutOperatorConfigurationNeverConsultsAdvisorOrProbes
-// confirms leaving every new Options field unset (testOptions' own default)
-// preserves the exact prior always-deterministic, never-probing behavior.
+// TestInvestigateWithoutOperatorConfigurationNeverConsultsAdvisorOrProbes:
+// with no advisor or clients configured, investigate stays deterministic
+// and runs no external probes.
 func TestInvestigateWithoutOperatorConfigurationNeverConsultsAdvisorOrProbes(t *testing.T) {
 	resp := run(t, testOptions(t), []string{
 		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"investigate","arguments":{"target":"deployment/checkout","maxSteps":2,"adaptive":true}}}`,
@@ -372,9 +364,8 @@ func TestToolsCallPlanHappyPathAndNegatives(t *testing.T) {
 	}
 }
 
-// checkoutRef resolves the same fixture Deployment used by the investigate
-// and plan tests above to its persisted-graph node identity, so graph tests
-// below save/query under the exact ID production code would compute.
+// checkoutRef resolves the fixture Deployment to its graph node identity,
+// so graph tests use the ID production code computes.
 func checkoutRef(t *testing.T) domain.ResourceRef {
 	t.Helper()
 	r := analyzers.Analyze(freshBundle(t))

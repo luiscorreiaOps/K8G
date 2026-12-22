@@ -12,14 +12,10 @@ import (
 	"testing"
 )
 
-// seedAnomalyBaseline writes a monitor.Baseline file whose "Pod/demo/crash"
-// series already has enough learned history (count well past warmup, a
-// tight mean/deviation around zero) that --file testdata/replay.json's own
-// crash Pod (3 real restarts) classifies as a real z-score anomaly on the
-// very first Observe() a single investigate run ever makes against it --
-// exactly the one-sample-at-a-time use a single investigate invocation
-// can realistically exercise, without needing dozens of real prior runs
-// to build up a baseline from scratch first.
+// seedAnomalyBaseline writes a Baseline whose "Pod/demo/crash" series is
+// past warmup with a tight mean and deviation near zero, so the replay
+// fixture's crash Pod (3 restarts) is a z-score anomaly on the first
+// investigate run.
 func seedAnomalyBaseline(t *testing.T, cluster string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "baseline.json")
@@ -81,9 +77,7 @@ func TestInvestigateBaselineFileProducesAnAnomalyFinding(t *testing.T) {
 	if !found {
 		t.Fatalf("expected a behavior.restart-count-anomalous Finding for Pod demo/crash, got: %s", out.String())
 	}
-	// The baseline file must have been rewritten (SaveBaseline), not left
-	// untouched -- a subsequent investigate/watch invocation against the
-	// same path should keep learning from this one.
+	// The baseline must be rewritten so later runs keep learning from it.
 	updated, err := os.ReadFile(baseline)
 	if err != nil {
 		t.Fatal(err)
@@ -149,11 +143,10 @@ func TestInvestigateAnomalyAIExplainRequiresLLMChoiceAndBaselineFile(t *testing.
 	_ = baseline
 }
 
-// TestInvestigateAnomalyAIExplainAttachesASanitizedNote proves
-// --anomaly-ai-explain is wired genuinely end-to-end: a real (fake, local)
-// model server's response ends up sanitized (control characters stripped)
-// and attached to the matching anomaly Finding's aiExplanation field,
-// never altering its deterministic severity/explanation/confidence.
+// TestInvestigateAnomalyAIExplainAttachesASanitizedNote: the fake model's
+// response is sanitized (control characters stripped) and attached to the
+// anomaly Finding's aiExplanation without changing its deterministic
+// severity, explanation or confidence.
 func TestInvestigateAnomalyAIExplainAttachesASanitizedNote(t *testing.T) {
 	baseline := seedAnomalyBaseline(t, "fixture-cluster")
 	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

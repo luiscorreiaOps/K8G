@@ -43,11 +43,9 @@ func TestReconcileValidPolicySetsStatus(t *testing.T) {
 	}
 }
 
-// TestToWebhookPolicyCarriesIdentityAndSubresourceFields guards against the
-// new RuleSpec fields silently being dropped when a GuardianPolicy CRD
-// object is converted to the guardianwebhook.Policy this reconciler
-// validates -- Reconcile only checks Valid/RuleCount, which would stay
-// green even if Subresources/Users/Groups were lost in conversion.
+// TestToWebhookPolicyCarriesIdentityAndSubresourceFields checks the
+// conversion directly: Reconcile only reports Valid/RuleCount, which would
+// not reveal dropped fields.
 func TestToWebhookPolicyCarriesIdentityAndSubresourceFields(t *testing.T) {
 	spec := guardianv1alpha1.GuardianPolicySpec{
 		Rules: []guardianv1alpha1.RuleSpec{{
@@ -128,11 +126,8 @@ func TestReconcileSkipsStatusUpdateWhenNothingChanged(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// A second Reconcile of the exact same, already-correctly-reported
-	// object must not write Status again -- otherwise the resulting
-	// ResourceVersion bump would re-trigger this same Reconcile forever
-	// through the watch that is reacting to it, even though nothing
-	// about the policy or its validity actually changed.
+	// An unchanged Status must not be rewritten: the ResourceVersion bump
+	// would retrigger Reconcile forever.
 	if _, err := r.Reconcile(ctx, req); err != nil {
 		t.Fatal(err)
 	}

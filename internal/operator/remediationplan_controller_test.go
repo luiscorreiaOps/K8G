@@ -19,10 +19,8 @@ import (
 
 const remediationPlanTestDeployment = "api"
 
-// remediationAuthority mirrors internal/remediation's own (unexported)
-// autoAuthority test helper, built here purely from that package's
-// exported surface (Initialize/ReadPrivate/OpenState) -- this package
-// cannot reach its unexported test helpers from outside.
+// remediationAuthority builds a Policy, key and State from
+// internal/remediation's exported API.
 func remediationAuthority(t *testing.T) (remediation.Policy, remediation.SigningKey, *remediation.State) {
 	t.Helper()
 	directory := filepath.Join(t.TempDir(), "authority")
@@ -109,13 +107,9 @@ func TestRemediationPlanReconcileFailsToDraftForANonRestartableKind(t *testing.T
 	}
 }
 
-// TestRemediationPlanReconcileFailsCleanlyWithoutLiveExecutorCredentials
-// exercises the reconciler all the way through a successful draft and
-// Digest computation, stopping only at remediation.Connect's own fast,
-// local failure (a nonexistent executor/verifier kubeconfig file) --
-// reaching an actual live lab cluster from here would require 'kind',
-// confirmed unavailable in this environment, so this is as far as this
-// path can be verified without one.
+// TestRemediationPlanReconcileFailsCleanlyWithoutLiveExecutorCredentials:
+// drafting and Digest succeed; the run stops at remediation.ConnectRemote
+// because the executor/verifier kubeconfig files do not exist.
 func TestRemediationPlanReconcileFailsCleanlyWithoutLiveExecutorCredentials(t *testing.T) {
 	policy, key, state := remediationAuthority(t)
 	rp := newRemediationPlan(policy, "restart")
@@ -143,12 +137,9 @@ func TestRemediationPlanReconcileFailsCleanlyWithoutLiveExecutorCredentials(t *t
 	}
 }
 
-// TestRemediationPlanReconcileSkipsTerminalGenerationWithoutCollecting is
-// the central restart-safety assertion for this reconciler: once a Phase
-// is terminal for the CURRENT Generation, Reconcile must not even call
-// Collect again -- let alone redraft/reapprove/reexecute -- on a resync or
-// a process restart. A fresh reconciler instance against the same
-// persisted object simulates exactly that restart.
+// TestRemediationPlanReconcileSkipsTerminalGenerationWithoutCollecting:
+// once a Phase is terminal for the current Generation, Reconcile must not
+// call Collect again, even from a fresh reconciler (an operator restart).
 func TestRemediationPlanReconcileSkipsTerminalGenerationWithoutCollecting(t *testing.T) {
 	policy, key, state := remediationAuthority(t)
 	rp := newRemediationPlan(policy, "restart")
@@ -174,8 +165,7 @@ func TestRemediationPlanReconcileSkipsTerminalGenerationWithoutCollecting(t *tes
 		t.Fatalf("expected Collect to never be called for an already-terminal Generation, got %d calls", collectCalls)
 	}
 
-	// A fresh reconciler instance (simulating an operator restart) against
-	// the same persisted object must behave identically.
+	// A fresh reconciler simulates an operator restart.
 	fresh := &RemediationPlanReconciler{
 		Client: cl, DefaultCluster: "default",
 		Clusters: map[string]*ClusterRemediation{"default": {
@@ -194,13 +184,6 @@ func TestRemediationPlanReconcileSkipsTerminalGenerationWithoutCollecting(t *tes
 	}
 }
 
-// TestRemediationPlanReconcileDispatchesToNonDefaultClusterRef is the
-// genuine multi-cluster assertion for this reconciler: with two
-// independently-authorized clusters configured, a
-// Spec.Target.ClusterRef naming the non-default one must draft/execute
-// against that cluster's own Collect/Policy/Key/State, never the
-// default's -- confirming per-cluster isolation actually holds at
-// dispatch time, not merely that the map compiles.
 func TestRemediationPlanReconcileDispatchesToNonDefaultClusterRef(t *testing.T) {
 	defaultPolicy, defaultKey, defaultState := remediationAuthority(t)
 	stagingPolicy, stagingKey, stagingState := remediationAuthority(t)
