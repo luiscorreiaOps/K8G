@@ -2,6 +2,10 @@
 """Validate real serialized outputs against the checked-in alpha schemas."""
 import json, pathlib, subprocess
 from jsonschema import Draft202012Validator
+
+import os
+# Suppress the first-run welcome message and its state file.
+os.environ.setdefault("K8G_NO_WELCOME", "1")
 root=pathlib.Path(__file__).resolve().parents[1]
 for name in ('bundle','report'):
     schema=json.loads((root/'schemas'/f'{name}.v1alpha1.json').read_text())

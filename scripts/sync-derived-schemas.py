@@ -21,10 +21,8 @@ definitions=copy.deepcopy(report['$defs'])
 definitions['Report']={k:v for k,v in report.items() if k not in ('$defs','$id','$schema')}
 definitions['Comparison']={k:v for k,v in expected.items() if k not in ('$defs','$id','$schema')}
 expected_watch=copy.deepcopy(watch)
-# GuardianSignal/AnomalyObservation are independent, hand-maintained
-# watch-only definitions (Sample-level additions with no report.v1alpha1.json
-# source of truth to derive from); preserve them as-is instead of overwriting
-# with only the report-derived set.
+# GuardianSignal and AnomalyObservation are maintained by hand in the watch
+# schema and have no source in report.v1alpha1.json; keep them.
 independent_watch_defs={name:watch['$defs'][name] for name in ('GuardianSignal','AnomalyObservation') if name in watch.get('$defs',{})}
 expected_watch['$defs']={**definitions,**independent_watch_defs}
 for name,current,target in [('comparison',comparison,expected),('watch',watch,expected_watch),('plan',plan,expected_plan)]:

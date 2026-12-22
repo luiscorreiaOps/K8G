@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
-"""Real end-to-end validation of the Helm API mode against kind-k8g-lab.
+"""End-to-end test of the chart's API mode on kind-k8g-lab.
 
-Builds the image, loads it into the dedicated kind node, deploys a private
-loopback-only API token Secret and the chart's API-mode Deployment, then
-exercises the authenticated read-only routes through a port-forward. Never
-targets any other cluster or namespace, and never reaches an execution route
-because none exists.
+Deploys the API Deployment with a loopback-only token Secret and exercises
+the authenticated read-only routes through a port-forward. Touches no other
+cluster or namespace.
 """
 import json
 import os
@@ -14,6 +12,9 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+
+# Suppress the first-run welcome message and its state file.
+os.environ.setdefault("K8G_NO_WELCOME", "1")
 
 root = pathlib.Path(__file__).resolve().parents[1]
 os.chdir(root)
@@ -69,11 +70,8 @@ helm(
     "--set",
     "mode=api",
     f"--set=api.existingSecret={secret_name}",
-    # The plan endpoint requires complete coverage, including every
-    # cluster-scoped resource internal/collect/kubernetes.
-    # ClusterScopedResources always collects (Nodes, PersistentVolumes,
-    # StorageClasses, ClusterRoles, ClusterRoleBindings) -- all three
-    # opt-in RBAC flags are required together, not just nodeInsight.
+    # The plan endpoint requires complete coverage, which needs all three
+    # cluster-scoped read grants.
     "--set=nodeInsight.enabled=true",
     "--set=storageInsight.enabled=true",
     "--set=rbacInsight.enabled=true",

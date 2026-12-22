@@ -1,19 +1,11 @@
 #!/usr/bin/env python3
-"""Real end-to-end validation of `k8g guardian --falco-log/--tetragon-log`
-and `k8g guardian watch-runtime` against REAL Falco and Tetragon eBPF
-sensors deployed into kind-k8g-lab -- not a documented-infeasibility
-fallback: this environment's kernel supports eBPF (BTF present, modern
-eBPF driver), and both sensors load real probes against the shared host
-kernel.
+"""End-to-end test of `k8g guardian --falco-log/--tetragon-log` and
+`k8g guardian watch-runtime` with Falco and Tetragon on kind-k8g-lab.
 
-Deploys Falco (falcosecurity/falco, driver.kind=modern_ebpf) and Tetragon
-(cilium/tetragon) via Helm, execs a real `cat /etc/shadow` inside a real
-Pod to trigger one real sensitive-file-read action, retrieves each
-sensor's own JSON event log, and asserts: a real Falco signal, a real
-Tetragon signal, and -- since both fire for the very same resource within
-milliseconds of each other -- a real correlated-runtime-signal tying them
-together, from both the one-shot `guardian` command and the continuous
-`watch-runtime` command.
+Installs Falco (modern_ebpf driver) and Tetragon with Helm, runs
+`cat /etc/shadow` in a Pod, and asserts a Falco signal, a Tetragon signal and
+the correlated-runtime-signal joining them, from both the one-shot and the
+continuous command. Requires a host kernel with eBPF and BTF.
 """
 import json
 import os
@@ -21,6 +13,9 @@ import pathlib
 import subprocess
 import tempfile
 import time
+
+# Suppress the first-run welcome message and its state file.
+os.environ.setdefault("K8G_NO_WELCOME", "1")
 
 root = pathlib.Path(__file__).resolve().parents[1]
 os.chdir(root)
@@ -115,12 +110,12 @@ try:
     kubectl("-n", namespace, "wait", "--for=condition=ready", f"pod/{fpod}", "--timeout=120s")
     kubectl("-n", namespace, "wait", "--for=condition=ready", f"pod/{tpod}", "--timeout=120s")
 
-    # The real target Pod the triggered action runs inside.
+    # Target Pod for the triggered action.
     run(["kubectl", "--context", context, "-n", namespace, "delete", "pod", pod_name, "--ignore-not-found", "--wait=true"])
     kubectl("-n", namespace, "run", pod_name, "--image=alpine:3.20", "--restart=Never", "--", "sleep", "3600")
     kubectl("-n", namespace, "wait", "--for=condition=ready", f"pod/{pod_name}", "--timeout=60s")
 
-    # The one real triggered action both sensors must independently observe.
+    # The action both sensors must observe.
     kubectl("-n", namespace, "exec", pod_name, "--", "cat", "/etc/shadow")
     time.sleep(8)  # let both sensors flush their own event buffers to their logs
 
@@ -129,10 +124,8 @@ try:
     assert falco_lines, f"no JSON lines in Falco logs:\n{falco_raw[-4000:]}"
 
     tetragon_containers = {c["name"] for c in json.loads(kubectl("-n", namespace, "get", "pod", tpod, "-o", "json"))["spec"]["containers"]}
-    # The agent DaemonSet's "tetragon" container runs the real binary and
-    # has /var/log/tetragon/tetragon.log; an optional "export-stdout"
-    # sidecar (cilium/tetragon chart's container.export.stdout) only tails
-    # that file to its own stdout and lacks a full userspace (no `cat`).
+    # Read the log from the "tetragon" container; the optional export-stdout
+    # sidecar has no `cat`.
     tetragon_container = "tetragon" if "tetragon" in tetragon_containers else sorted(tetragon_containers)[0]
     tetragon_raw = kubectl("-n", namespace, "exec", tpod, "-c", tetragon_container, "--", "cat", "/var/log/tetragon/tetragon.log")
     tetragon_lines = [l for l in tetragon_raw.splitlines() if l.strip().startswith("{")]
@@ -160,8 +153,8 @@ try:
         correlated = [s for s in signals if s["category"] == "correlated-runtime-signal"]
         assert any(s.get("resource", {}).get("name") == pod_name for s in correlated), correlated
 
-        # The continuous path: one tick over the same already-written files
-        # must produce the same real signals, including the correlation.
+        # One watch-runtime tick over the same files must produce the same
+        # signals, including the correlation.
         p = run([
             BIN, "guardian", "watch-runtime",
             "--falco-log", str(falco_log),

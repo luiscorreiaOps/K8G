@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
-"""Real end-to-end validation of the Helm A2A mode against kind-k8g-lab.
+"""End-to-end test of the chart's A2A mode on kind-k8g-lab.
 
-Builds the image, loads it into the dedicated kind node, deploys a private
-loopback-only A2A token Secret and the chart's A2A-mode Deployment, then
-speaks the literal A2A v1.0 JSON-RPC wire format through a port-forward:
-Agent Card discovery, SendMessage for all four skills, GetTask, and
-CancelTask on an already-terminal task. Never targets any other cluster or
-namespace, and never reaches an execution route because none exists.
+Deploys the A2A Deployment with a loopback-only token Secret and, through a
+port-forward, exercises Agent Card discovery, SendMessage for every skill,
+GetTask and CancelTask on a terminal task. Touches no other cluster or
+namespace.
 """
 import json
 import os
@@ -15,6 +13,9 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+
+# Suppress the first-run welcome message and its state file.
+os.environ.setdefault("K8G_NO_WELCOME", "1")
 
 root = pathlib.Path(__file__).resolve().parents[1]
 os.chdir(root)

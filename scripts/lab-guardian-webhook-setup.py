@@ -1,19 +1,14 @@
 #!/usr/bin/env python3
-"""Deploy the scoped Guardian ENFORCEMENT webhook into the disposable lab only.
+"""Deploy the Guardian enforcement webhook into the disposable lab only.
 
-Generates a fresh self-signed cert, deploys the webhook Pod/Service into
-k8g-action-lab, and registers a ValidatingWebhookConfiguration that denies
-exactly two things cluster-wide: deleting the k8g-action-lab Namespace, and
-deleting its scale-demo Deployment. Everything else is explicitly allowed by
-the webhook's own handler logic, not just by rule scoping.
+Generates a self-signed certificate, deploys the webhook into
+k8g-action-lab and registers a ValidatingWebhookConfiguration that denies
+only deleting the k8g-action-lab Namespace and its scale-demo Deployment.
 
-The Namespace-delete rule is necessarily cluster-scoped (Namespace is a
-cluster-scoped resource, so namespaceSelector cannot narrow it) and uses
-failurePolicy=Ignore so a webhook outage never blocks deleting any OTHER
-namespace. The Deployment-delete rule is scoped via namespaceSelector to only
-the k8g-action-lab namespace (labeled k8g.io/action-lab=true) and uses
-failurePolicy=Fail, so its blast radius if the webhook is unavailable is
-contained to that one disposable namespace.
+The Namespace rule cannot be narrowed by namespaceSelector, so it uses
+failurePolicy Ignore and a webhook outage never blocks deleting other
+namespaces. The Deployment rule is limited to namespaces labelled
+k8g.io/action-lab=true and uses failurePolicy Fail.
 """
 import base64
 import json
@@ -21,6 +16,9 @@ import os
 import subprocess
 import tempfile
 from pathlib import Path
+
+# Suppress the first-run welcome message and its state file.
+os.environ.setdefault("K8G_NO_WELCOME", "1")
 
 root = Path(__file__).resolve().parents[1]
 os.chdir(root)

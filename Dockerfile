@@ -1,5 +1,5 @@
-# Build Linux static executables first with `make image`; the regular `build`
-# target remains native so local CLI tools can run on the host.
+# Copies prebuilt static Linux binaries from bin/image; `make image` builds
+# them and then the image.
 FROM scratch
 COPY bin/image/k8g /k8g
 COPY bin/image/k8g-operator /k8g-operator

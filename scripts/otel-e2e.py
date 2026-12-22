@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
-"""Real end-to-end validation of --otel-endpoint against a live OTLP/HTTP collector.
+"""End-to-end test of --otel-endpoint against a local OTLP/HTTP collector.
 
-Starts a real otelcol-contrib process with an OTLP/HTTP receiver and a file
-exporter, runs k8g against both a real kind-k8g-lab cluster (scan, to exercise
-the k8g.collect span) and a local fixture (replay/investigate, to exercise the
-analyze/investigate spans), then parses the collector's own OTLP JSON output
-to assert the expected spans and metrics actually arrived -- never trusts a
-zero exit code alone, since a silently-dropped export would still exit 0.
+Runs otelcol-contrib with a file exporter, runs k8g against kind-k8g-lab
+(scan: k8g.collect span) and a local fixture (replay/investigate: analyze and
+investigate spans), then checks the exported spans and metrics. A zero exit
+code alone is not trusted because a dropped export still exits 0.
 """
 import json
 import os
@@ -14,6 +12,9 @@ import pathlib
 import shutil
 import subprocess
 import time
+
+# Suppress the first-run welcome message and its state file.
+os.environ.setdefault("K8G_NO_WELCOME", "1")
 
 root = pathlib.Path(__file__).resolve().parents[1]
 os.chdir(root)

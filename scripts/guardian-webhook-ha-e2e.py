@@ -1,25 +1,13 @@
 #!/usr/bin/env python3
-"""Real end-to-end validation of guardianWebhook HA, coordinated cert/CA
-rotation, and failurePolicy semantics against kind-k8g-lab.
+"""End-to-end test of guardianWebhook HA, certificate rotation and
+failurePolicy on kind-k8g-lab, using `--dry-run=server` deletes.
 
-Three phases, all through the real, live ValidatingWebhookConfiguration and
-the real API server using `--dry-run=server` (no lab fixture mutated):
-
-1. HA: with 2 replicas, deleting one Pod must never open an admission gap --
-   repeated dry-run denies across the disruption window must all still deny.
-2. Coordinated cert/CA rotation: deleting the webhook's cert Secret and
-   re-running `helm upgrade` regenerates both the Secret and the
-   ValidatingWebhookConfiguration's caBundle from the same Helm template
-   call (so they can never drift from each other -- see
-   charts/k8g/templates/_helpers.tpl's k8g.guardianWebhookCert), and thanks
-   to internal/guardianwebhook.CertReloader (GetCertificate re-stat-ing the
-   mounted files on every handshake instead of a one-time
-   ListenAndServeTLS load), the already-running Pod picks up the new
-   leaf cert on its very next connection with NO restart.
-3. Unavailability + failurePolicy: with the Deployment scaled to 0, the
-   documented failurePolicy=Ignore default fails OPEN (allows); switching
-   to failurePolicy=Fail (still at 0 replicas) makes the identical delete
-   fail CLOSED -- as an admission-unavailability error, not a policy denial.
+1. HA: with 2 replicas, deleting one Pod must not let any sample through.
+2. Rotation: deleting the certificate Secret and running `helm upgrade`
+   regenerates the Secret and caBundle together; the running Pods serve the
+   new certificate without a restart.
+3. Unavailability: with 0 replicas, failurePolicy Ignore allows the delete
+   and Fail rejects it with an admission error rather than a policy denial.
 """
 import json
 import os
@@ -112,10 +100,8 @@ try:
     )
     kubectl("-n", namespace, "rollout", "status", f"deployment/{deployment}", "--timeout=60s")
 
-    # Phase 1: HA. Delete one of the two Pods and keep hammering dry-run
-    # denies through the disruption window; the other replica (plus
-    # kube-apiserver's own retry/LB behaviour across endpoints) must mean
-    # not one single sample ever comes back allowed.
+    # Phase 1: HA. Delete one of the two Pods and keep sending dry-run
+    # deletes; every sample must still be denied.
     # Helm's Deployment readiness does not guarantee the API server has
     # observed the newly registered webhook; establish a denial baseline first
     # so propagation delay is not mistaken for an HA gap.
@@ -157,49 +143,31 @@ try:
     restarts = kubectl("-n", namespace, "get", "pods", "-l", f"app.kubernetes.io/name={svc_name}", "-o", "jsonpath={.items[*].status.containerStatuses[0].restartCount}").split()
     assert all(r == "0" for r in restarts), f"expected zero restarts across the cert rotation (CertReloader must avoid needing one): {restarts}"
 
-    # The rotated Secret and the live ValidatingWebhookConfiguration now
-    # both reference the NEW CA; admission must keep working correctly on
-    # the SAME, never-restarted Pods -- this is only possible because
-    # internal/guardianwebhook.CertReloader re-stats the mounted cert/key
-    # files on every handshake instead of loading them once at startup.
-    # The mounted Secret volume's new content can take up to kubelet's own
-    # sync period (well under 2 minutes) to actually land on disk inside
-    # the Pod -- a propagation lag, not a CertReloader bug -- so retry
-    # instead of asserting on the very first sample.
+    # The same Pods must serve the new certificate without a restart. The
+    # kubelet may take up to its sync period to update the mounted Secret,
+    # so retry.
     wait_for(lambda code, stderr: code != 0 and "k8g guardian" in stderr, protected_ns, timeout=150, interval=5)
 
     # Phase 3: unavailability + failurePolicy.
     kubectl("-n", namespace, "scale", "deployment", deployment, "--replicas=0")
     kubectl("-n", namespace, "wait", "--for=delete", "pod", "-l", f"app.kubernetes.io/name={svc_name}", "--timeout=60s")
 
-    # Default failurePolicy: Ignore -- the webhook is unreachable, so the
-    # documented safe default must fail OPEN (the delete is allowed, not
-    # denied with a k8g guardian message).
+    # Default failurePolicy Ignore: an unreachable webhook fails open.
     wait_for(lambda code, stderr: code == 0, protected_ns, timeout=30)
 
-    # The chart's own JSON schema requires guardianWebhook.replicas >= 1 (no
-    # "run zero" footgun through normal values), so flipping failurePolicy
-    # via `helm upgrade --set guardianWebhook.replicas=0` is not an option --
-    # it would fail schema validation, and reusing replicas=1 would fight
-    # the kubectl scale above and bring a Pod straight back up, defeating
-    # this phase's unavailability premise. Patch the live
-    # ValidatingWebhookConfiguration directly instead: that object, not the
-    # Deployment, is what actually carries failurePolicy.
+    # The schema requires replicas >= 1 and a helm upgrade would restore the
+    # Pods, so patch failurePolicy on the live webhook configuration.
     kubectl(
         "patch", "validatingwebhookconfiguration", webhook_config_name, "--type=json",
         "-p", json.dumps([{"op": "replace", "path": "/webhooks/0/failurePolicy", "value": "Fail"}]),
     )
-    # Still 0 replicas -- confirm failurePolicy actually took effect in the
-    # API object before relying on it.
+    # Confirm the patch and that the Deployment is still at 0 replicas.
     assert json.loads(kubectl("get", "validatingwebhookconfiguration", webhook_config_name, "-o", "json"))["webhooks"][0]["failurePolicy"] == "Fail"
     replicas = kubectl("-n", namespace, "get", "deployment", deployment, "-o", "jsonpath={.spec.replicas}").strip()
     assert replicas == "0", f"expected the deployment to stay scaled to 0 for this phase, got {replicas}"
 
     def fails_closed_not_by_policy(code, stderr):
-        # Must be denied, but by admission UNAVAILABILITY (the API server
-        # giving up reaching the webhook), never by this chart's own
-        # "k8g guardian" policy-denial message -- those are two different
-        # failure modes and this assertion must not confuse them.
+        # Denied because the webhook is unreachable, not by a policy message.
         return code != 0 and "k8g guardian" not in stderr
 
     wait_for(fails_closed_not_by_policy, protected_ns, timeout=30)

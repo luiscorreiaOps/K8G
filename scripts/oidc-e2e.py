@@ -1,15 +1,10 @@
 #!/usr/bin/env python3
-"""Real end-to-end validation of internal/oidc's bearer-token verification
-as wired into 'k8g serve' (internal/cli/serve.go), against kind-k8g-lab.
+"""End-to-end test of OIDC bearer-token verification in `k8g serve` on
+kind-k8g-lab.
 
-internal/oidc/verifier_test.go already covers the Verifier type's internal
-logic against an in-process httptest server. This script instead drives
-the whole real path once: a real local HTTP server serving a real
-.well-known/openid-configuration discovery document and a real JWKS, a
-real RSA key pair generated and used for RS256 signing via the system
-openssl binary (no mocked crypto), and the real ./bin/k8g serve process
-authenticating actual HTTP requests against it -- alongside its existing
-static --token-file credential, never instead of it.
+Serves an OIDC discovery document and JWKS from a local HTTP server, signs
+RS256 tokens with an openssl-generated key and checks that `./bin/k8g serve`
+accepts them alongside its static --token-file credential.
 """
 import base64
 import http.server
@@ -23,6 +18,9 @@ import threading
 import time
 import urllib.error
 import urllib.request
+
+# Suppress the first-run welcome message and its state file.
+os.environ.setdefault("K8G_NO_WELCOME", "1")
 
 root = pathlib.Path(__file__).resolve().parents[1]
 os.chdir(root)

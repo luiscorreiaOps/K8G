@@ -1,39 +1,22 @@
 #!/usr/bin/env python3
-"""Real end-to-end validation of the three inbound webhook adapters
-(internal/alertwebhook, internal/genericwebhook, internal/sentrywebhook)
-against kind-k8g-lab.
+"""End-to-end test of the inbound webhook adapters on kind-k8g-lab.
 
-All three have unit tests of their own internal logic, but none have ever
-been driven through the real ./bin/k8g CLI binary, with a real HMAC-signed
-(or token-authenticated) HTTP request, against a real cluster and a real
-SQLite incidents database -- the same "run the real binary directly, no
-Helm mode exists for this" pattern already used by remediation-e2e.py,
-mcp-e2e.py and oidc-e2e.py.
+Runs each server from ./bin/k8g against the lab cluster and an SQLite
+incidents database:
 
-alertmanager-webhook-serve: a firing alert for a real resource re-triggers
-the real collect-analyze-persist pipeline, persisting into --incidents-db;
-wrong token, wrong path/method, and a different-namespace alert are all
-rejected or filtered exactly as internal/alertwebhook promises.
+alertmanager-webhook-serve: a firing alert triggers collection and is
+persisted; a wrong token, path or method and an alert for another namespace
+are rejected or filtered.
 
-generic-webhook-serve: a real HMAC-SHA256 signed request (computed the same
-way internal/genericwebhook itself verifies it, with Python's stdlib hmac --
-no mocked crypto) is accepted and persisted; an invalid signature, a stale
-timestamp, a replayed (timestamp, signature) pair, and exceeding the
-configured rate limit are all rejected exactly as that package promises.
+generic-webhook-serve: an HMAC-SHA256 signed request is accepted and
+persisted; a bad signature, a stale timestamp, a replay and requests beyond
+the rate limit are rejected.
 
-sentry-webhook-serve: a real HMAC-SHA256 signed request matching Sentry's
-own documented Internal Integration "issue" webhook contract (Python's
-stdlib hmac over the raw body, "Sentry-Hook-Signature" and
-"Sentry-Hook-Resource: issue" headers -- no mocked crypto, no fake sender)
-is accepted and persisted; an invalid signature, a wrong/missing resource
-header, an action this adapter does not treat as evidence (e.g. "ignored"),
-and a different-namespace issue are all rejected or filtered exactly as
-that package promises. This does NOT stand up a live Sentry instance (self-
-hosted or SaaS) to send the real request -- this machine does not currently
-have the free RAM self-hosted Sentry's own documented stack requires. What
-IS real here: the compiled k8g binary, its HTTP server, its HMAC
-verification against Sentry's real documented signing scheme, the real
-kind-k8g-lab cluster collection, and real SQLite persistence.
+sentry-webhook-serve: a request signed like a Sentry Internal Integration
+"issue" webhook is accepted and persisted; a bad signature, a wrong or
+missing resource header, a non-evidence action (e.g. "ignored") and an issue
+for another namespace are rejected or filtered. No live Sentry instance is
+used.
 """
 import hashlib
 import hmac
@@ -44,6 +27,9 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+
+# Suppress the first-run welcome message and its state file.
+os.environ.setdefault("K8G_NO_WELCOME", "1")
 
 root = pathlib.Path(__file__).resolve().parents[1]
 os.chdir(root)
@@ -246,8 +232,8 @@ try:
     status, _ = gw_post(replay_body, ts=int(ts_for_replay), signature=replay_sig)
     assert status == 401, "resending the exact same (timestamp, signature) must be rejected as a replay"
 
-    # 5 counted requests so far (valid, bad-sig, stale, replay x2); the
-    # --rate-limit 5 budget for this remote address is now exhausted.
+    # Five requests so far (valid, bad signature, stale, replay x2) exhaust
+    # --rate-limit 5.
     status, _ = gw_post(json.dumps({"event": "e2e-over-budget", "data": {}}).encode())
     assert status == 429, f"a 6th request within the rate-limit window must be rejected, got {status}"
 

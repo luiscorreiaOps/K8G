@@ -1,15 +1,10 @@
 #!/usr/bin/env python3
-"""Real end-to-end validation of the MCP HTTP transport (internal/mcp)
-against kind-k8g-lab.
+"""End-to-end test of the MCP HTTP transport on kind-k8g-lab.
 
-Runs the real ./bin/k8g mcp serve-http process directly against the live
-lab cluster (no Helm deployment mode exists for MCP yet -- this exercises
-the binary the same way scripts/remediation-e2e.py and
-scripts/rbac-pagination-e2e.py already run ./bin/k8g directly rather than
-through a chart), then speaks the literal MCP JSON-RPC 2.0 wire protocol
-over HTTP: initialize, tools/list, and tools/call for scan/investigate/
-plan against the real checkout crash-loop fixture, plus the transport's
-own auth/method/path/parse-error behavior.
+Runs `./bin/k8g mcp serve-http` against the lab cluster (the chart has no MCP
+mode) and speaks MCP JSON-RPC over HTTP: initialize, tools/list and
+tools/call for scan, investigate, plan and query_incident_graph against the
+checkout crash-loop fixture, plus auth, method, path and parse errors.
 """
 import json
 import os
@@ -18,6 +13,9 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+
+# Suppress the first-run welcome message and its state file.
+os.environ.setdefault("K8G_NO_WELCOME", "1")
 
 root = pathlib.Path(__file__).resolve().parents[1]
 os.chdir(root)
@@ -51,8 +49,7 @@ token_path.unlink(missing_ok=True)
 ok(["./bin/k8g", "api-token", "--file", str(token_path)])
 token = json.loads(token_path.read_text())["token"]
 
-# Populate a real knowledge graph from the live cluster so query_incident_graph
-# below has real persisted topology to return, not just an empty neighborhood.
+# Persist a knowledge graph so query_incident_graph has topology to return.
 incidents_db = root / ".cache/lab" / "k8g-mcp-incidents-e2e.db"
 incidents_db.unlink(missing_ok=True)
 ok(["./bin/k8g", "--context", context, "-n", namespace, "incidents", "--db", str(incidents_db)])
@@ -80,11 +77,8 @@ try:
     assert addr, "MCP HTTP server never became ready"
     base = f"http://{addr}/mcp"
 
-    # internal/mcp/http.go's MCP Streamable HTTP session negotiation: the
-    # real initialize response carries an Mcp-Session-Id header that every
-    # later request (including the notifications/initialized notification
-    # a compliant client sends right after initialize) must echo back, so
-    # this script speaks the full real lifecycle instead of bypassing it.
+    # Streamable HTTP sessions: initialize returns an Mcp-Session-Id header
+    # that every later request must echo.
     session_id = {"value": None}
 
     def rpc_once(method, params=None, auth=True, path="/mcp", http_method="POST", raw_body=None):
@@ -106,9 +100,7 @@ try:
             return e.code, (json.loads(raw) if raw else None)
 
     def rpc(*a, **kw):
-        # internal/mcp/http.go rate-limits to 1 req/s with a burst of 2; the
-        # real transport genuinely enforces this, so pace real calls rather
-        # than treating a transient 429-equivalent as a protocol failure.
+        # The server allows 1 req/s with a burst of 2; retry rate-limited calls.
         for _ in range(10):
             status, resp = rpc_once(*a, **kw)
             if isinstance(resp, dict) and resp.get("error", {}).get("code") == -32000:
@@ -124,8 +116,7 @@ try:
     assert status == 200 and resp["result"]["serverInfo"]["name"] == "k8g", resp
     assert session_id["value"], "expected initialize to return an Mcp-Session-Id header"
 
-    # The notification every compliant client sends right after initialize:
-    # no "id", so no JSON-RPC response body is expected -- just a 202.
+    # A notification has no id, so the reply is 202 with no body.
     status, resp = rpc("notifications/initialized", raw_body=json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}).encode())
     assert status == 202 and resp is None, (status, resp)
 
@@ -134,11 +125,9 @@ try:
     names = {t["name"] for t in resp["result"]["tools"]}
     assert names == {"scan", "incidents", "investigate", "plan", "query_incident_graph"}, names
 
-    # pod.crash-loop only fires while a container's Waiting reason is
-    # literally "CrashLoopBackOff" (internal/analyzers/analyze.go); scripts/
-    # e2e.sh already discovered this same fixture can sit outside that exact
-    # window for minutes at a time (it retries up to 60x5s=300s for it), so
-    # mirror that same real budget rather than a short, flaky poll.
+    # pod.crash-loop only fires while the Waiting reason is CrashLoopBackOff,
+    # which the fixture can leave for minutes; poll for up to 300s as e2e.sh
+    # does.
     deadline = time.time() + 300
     report = None
     while time.time() < deadline:
@@ -162,8 +151,7 @@ try:
     plan = json.loads(resp["result"]["content"][0]["text"])
     assert plan["execution"] == "not-authorized" and plan["dryRun"] == "not-performed", plan
 
-    # The real knowledge graph persisted above by `k8g incidents --db` must be
-    # queryable read-only over MCP, scoped to the real checkout Deployment.
+    # The graph persisted above must be queryable for deployment/checkout.
     status, resp = rpc("tools/call", {"name": "query_incident_graph", "arguments": {"target": "deployment/checkout"}})
     assert status == 200 and not resp["result"].get("isError"), resp
     incident_graph = json.loads(resp["result"]["content"][0]["text"])

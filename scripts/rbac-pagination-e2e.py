@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Provision bounded fixtures only in the dedicated kind lab, then assert real RBAC."""
 import json, os, pathlib, subprocess, tempfile
+
+import os
+# Suppress the first-run welcome message and its state file.
+os.environ.setdefault("K8G_NO_WELCOME", "1")
 CTX='kind-k8g-lab'
 assert os.environ.get('KUBECONFIG'), 'dedicated KUBECONFIG required'
 def kubectl(*args, input=None):

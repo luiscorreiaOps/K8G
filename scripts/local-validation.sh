@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# One reviewable entry point for the remaining authorized LOCAL validation.
-# Never pushes, publishes, changes global credentials, or targets another cluster.
+# Local validation against the kind lab. Never pushes, publishes, changes
+# global credentials or targets another cluster.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export KUBECONFIG="$PWD/.cache/lab/kubeconfig"
@@ -12,9 +12,8 @@ case "$mode" in
   regression)
     scripts/local-validation.sh check
     scripts/e2e.sh
-    # model-integration-e2e.py needs an already-running local model; start one
-    # transiently for this self-contained regression run (unlike `finish`,
-    # which leaves a persistent k8g-model service for the rest of the session).
+    # model-integration-e2e.py needs a running model; start a temporary one
+    # (`finish` starts the persistent k8g-model service instead).
     mkdir -p .cache/benchmarks
     .cache/llama/llama-b13046/llama-server -m .cache/models/Qwen3-4B-Q4_K_M.gguf \
       -ngl 99 -c 4096 -t 8 --parallel 1 --host 127.0.0.1 --port 8088 \
@@ -59,9 +58,8 @@ PY
     regression_pod=$(kubectl --context kind-k8g-lab -n demo get pods -l job-name="$job" -o jsonpath='{.items[0].metadata.name}')
     regression_exit=$(kubectl --context kind-k8g-lab -n demo get pod "$regression_pod" -o jsonpath='{.status.containerStatuses[0].state.terminated.exitCode}')
     case "$regression_exit" in
-      # 0: scan reports status=complete. 3: scan reports status=partial, expected by
-      # design without nodeInsight (the chart's default ServiceAccount has no Node
-      # RBAC, so Node-dependent evidence is always partial -- see rbac.yaml).
+      # 0: status complete. 3: status partial, expected because the chart's
+      # default ServiceAccount has no cluster-scoped read RBAC.
       0|3) ;;
       *) echo "k8g regression Job's scan container exited $regression_exit (expected 0 or 3)" >&2; exit 1;;
     esac
@@ -112,7 +110,6 @@ PY
   > .cache/benchmarks/qwen3-14b-bench.json 2> .cache/benchmarks/qwen3-14b-bench.log
 python3 scripts/benchmark-model.py --model .cache/models/Qwen3-14B-Q4_K_M.gguf \
   --label Qwen3-14B-Q4_K_M --output .cache/benchmarks/qwen3-14b-http.json
-# The harness has stopped 14B before deployment and before starting the preferred 4B.
 make image
 server=$(kubectl --context kind-k8g-lab config view --minify -o jsonpath='{.clusters[0].cluster.server}')
 case "$server" in https://127.0.0.1:*|https://localhost:*) ;; *) echo 'Refusing nonlocal cluster' >&2; exit 1;; esac
@@ -130,9 +127,8 @@ done
 smoke_pod=$(kubectl --context kind-k8g-lab -n demo get pods -l job-name="$job" -o jsonpath='{.items[0].metadata.name}')
 smoke_exit=$(kubectl --context kind-k8g-lab -n demo get pod "$smoke_pod" -o jsonpath='{.status.containerStatuses[0].state.terminated.exitCode}')
 case "$smoke_exit" in
-  # 0: scan reports status=complete. 3: scan reports status=partial, expected by
-  # design without nodeInsight (the chart's default ServiceAccount has no Node
-  # RBAC, so Node-dependent evidence is always partial -- see rbac.yaml).
+  # 0: status complete. 3: status partial, expected because the chart's
+  # default ServiceAccount has no cluster-scoped read RBAC.
   0|3) ;;
   *) echo "k8g smoke Job's scan container exited $smoke_exit (expected 0 or 3)" >&2; exit 1;;
 esac

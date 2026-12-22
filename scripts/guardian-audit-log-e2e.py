@@ -1,19 +1,18 @@
 #!/usr/bin/env python3
-"""Real end-to-end validation of `k8g guardian watch-audit-log` against a
-real, growing and rotating local audit log file.
+"""End-to-end test of `k8g guardian watch-audit-log` against a local audit log.
 
-Automates the exact scenario the feature's own commit was manually
-validated against: checkpointed resume across process restarts, a trailing
-incomplete line left for the next tick instead of lost or duplicated, a
-newly appended complete line producing exactly one new signal, and a
-rotated (replaced-with-a-shorter-file) log being detected and re-ingested
-cleanly from its own beginning. Needs no live cluster: this feature reads
-only a local file.
+Covers checkpointed resume across restarts, a trailing incomplete line left
+for the next tick, one signal per newly completed line, and re-ingestion
+after rotation to a shorter file. Needs no cluster.
 """
 import json
 import pathlib
 import subprocess
 import tempfile
+
+import os
+# Suppress the first-run welcome message and its state file.
+os.environ.setdefault("K8G_NO_WELCOME", "1")
 
 BIN = "./bin/k8g"
 
@@ -54,7 +53,7 @@ with tempfile.TemporaryDirectory(prefix="k8g-guardian-audit-e2e-") as d:
     audit_log = pathlib.Path(d) / "audit.log"
     checkpoint = pathlib.Path(d) / "checkpoint.json"
 
-    # Tick 1: two real events already in the log before ingestion ever starts.
+    # Tick 1: two events already in the log before ingestion starts.
     audit_log.write_text(rbac_change + "\n" + impersonation + "\n")
     signals = tick(audit_log, checkpoint)
     categories = sorted(s["category"] for s in signals)
@@ -62,13 +61,12 @@ with tempfile.TemporaryDirectory(prefix="k8g-guardian-audit-e2e-") as d:
     offset_after_1 = json.loads(checkpoint.read_text())["offset"]
     assert offset_after_1 == len(audit_log.read_bytes())
 
-    # Tick 2: nothing new -- a restarted process with no new content must
-    # re-notify nothing.
+    # Tick 2: no new content, so a restarted process reports nothing.
     signals = tick(audit_log, checkpoint)
     assert signals == [], signals
     assert json.loads(checkpoint.read_text())["offset"] == offset_after_1
 
-    # Tick 3: append one real new complete line -- exactly one new signal.
+    # Tick 3: one new complete line yields exactly one signal.
     with audit_log.open("a") as f:
         f.write(exec_call + "\n")
     signals = tick(audit_log, checkpoint)
@@ -76,16 +74,15 @@ with tempfile.TemporaryDirectory(prefix="k8g-guardian-audit-e2e-") as d:
     offset_after_3 = json.loads(checkpoint.read_text())["offset"]
     assert offset_after_3 == len(audit_log.read_bytes())
 
-    # Tick 4: append a line with NO trailing newline yet (still being
-    # written) -- must be left unread, checkpoint must not move.
+    # Tick 4: a line without its trailing newline is left unread and the
+    # checkpoint does not move.
     with audit_log.open("a") as f:
         f.write(rbac_change_2)
     signals = tick(audit_log, checkpoint)
     assert signals == [], signals
     assert json.loads(checkpoint.read_text())["offset"] == offset_after_3
 
-    # Tick 5: the trailing newline finally arrives -- the now-complete line
-    # produces exactly one signal, not zero and not a duplicate.
+    # Tick 5: the newline arrives and the line yields exactly one signal.
     with audit_log.open("a") as f:
         f.write("\n")
     signals = tick(audit_log, checkpoint)
@@ -94,9 +91,8 @@ with tempfile.TemporaryDirectory(prefix="k8g-guardian-audit-e2e-") as d:
     offset_after_5 = json.loads(checkpoint.read_text())["offset"]
     assert offset_after_5 == len(audit_log.read_bytes())
 
-    # Tick 6: rotation -- replace the file with a shorter one. Detected via
-    # "file is now smaller than the checkpoint", ingestion restarts from the
-    # new file's own beginning instead of erroring or skipping it.
+    # Tick 6: rotation to a shorter file restarts ingestion from its
+    # beginning.
     audit_log.write_text(rbac_change_rotated + "\n")
     assert len(audit_log.read_bytes()) < offset_after_5
     signals = tick(audit_log, checkpoint)

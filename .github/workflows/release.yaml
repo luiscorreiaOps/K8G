@@ -1,0 +1,400 @@
+name: Release
+# Publishes a release on a v* tag push, or on dispatch from a tag with
+# dry_run=false. Publishing jobs run in the "release" environment, whose
+# protection rules gate the push. A dry run (the dispatch default) builds and
+# packages everything without signing, pushing or releasing.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build and package only; sign, push and release nothing
+        type: boolean
+        default: true
+permissions: {}
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  HELM_VERSION: v3.20.0
+jobs:
+  prepare:
+    name: Resolve version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      dry_run: ${{ steps.meta.outputs.dry_run }}
+      image: ${{ steps.meta.outputs.image }}
+      chart_repo: ${{ steps.meta.outputs.chart_repo }}
+    steps:
+      - name: Resolve version and target names
+        id: meta
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          DRY_RUN_INPUT: ${{ inputs.dry_run }}
+          SHA: ${{ github.sha }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          dry_run=false
+          if [ "$EVENT" = workflow_dispatch ] && [ "$DRY_RUN_INPUT" != false ]; then
+            dry_run=true
+          fi
+          if [ "$REF_TYPE" = tag ]; then
+            tag=$REF_NAME
+          elif [ "$dry_run" = true ]; then
+            tag="v0.0.0-dryrun.${SHA::12}"
+          else
+            echo "::error::A real release must run from a v* tag ref; dispatch from a tag or use dry_run." >&2
+            exit 1
+          fi
+          if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Tag '$tag' is not vMAJOR.MINOR.PATCH[-PRERELEASE]" >&2
+            exit 1
+          fi
+          prerelease=false
+          [[ "$tag" == *-* ]] && prerelease=true
+          owner=${OWNER,,}
+          {
+            echo "tag=$tag"
+            echo "version=${tag#v}"
+            echo "prerelease=$prerelease"
+            echo "dry_run=$dry_run"
+            echo "image=ghcr.io/$owner/k8g"
+            echo "chart_repo=ghcr.io/$owner/charts"
+          } | tee -a "$GITHUB_OUTPUT"
+
+  verify:
+    name: Verify
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Run Go checks
+        run: make check
+      - name: Scan Go dependencies for vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+      - name: Static security analysis
+        run: make security
+
+  build:
+    name: Build artifacts
+    needs: [prepare, verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write # keyless cosign signing and build provenance
+      attestations: write # actions/attest-build-provenance
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
+      IMAGE: ${{ needs.prepare.outputs.image }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build binaries, SBOM and checksums
+        run: make dist VERSION="$VERSION"
+      - name: Smoke-test the linux/amd64 binary
+        run: |
+          out=$(.cache/dist/build/k8g_linux_amd64/k8g version)
+          echo "$out"
+          case "$out" in "k8g $VERSION commit="*) ;; *) echo "::error::unexpected version output" >&2; exit 1;; esac
+      - name: Install Helm
+        run: |
+          curl -fsSLO "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz"
+          curl -fsSL "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz.sha256sum" | sha256sum -c -
+          tar -xzf "helm-${HELM_VERSION}-linux-amd64.tar.gz" linux-amd64/helm
+          echo "HELM=$PWD/linux-amd64/helm" >> "$GITHUB_ENV"
+      - name: Validate and package Helm chart (unpinned image)
+        run: |
+          make helm-check HELM="$HELM"
+          HELM="$HELM" ./scripts/package-chart.sh "$VERSION" "$IMAGE" "" .cache/chart-check
+      - name: Set up Docker Buildx
+        if: env.DRY_RUN == 'true'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Build container images without pushing (dry run)
+        if: env.DRY_RUN == 'true'
+        run: |
+          for ctx in .cache/dist/image/linux-*; do
+            arch=${ctx##*/linux-}
+            docker buildx build --platform "linux/$arch" --provenance=false --output type=cacheonly "$ctx"
+          done
+      - name: Install cosign
+        if: env.DRY_RUN != 'true'
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign checksums and SBOM (keyless)
+        if: env.DRY_RUN != 'true'
+        working-directory: .cache/dist
+        run: |
+          for f in checksums.txt k8g.cdx.json; do
+            cosign sign-blob --yes --bundle "$f.sigstore.json" "$f"
+          done
+      - name: Generate build provenance for release archives
+        if: env.DRY_RUN != 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: .cache/dist/checksums.txt
+      - name: Upload release files
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-files
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            .cache/dist/*.tar.gz
+            .cache/dist/*.zip
+            .cache/dist/k8g.cdx.json
+            .cache/dist/checksums.txt
+            .cache/dist/*.sigstore.json
+      - name: Upload image build contexts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: image-contexts
+          if-no-files-found: error
+          retention-days: 7
+          path: .cache/dist/image/
+
+  image:
+    name: Publish image
+    needs: [prepare, build]
+    if: needs.prepare.outputs.dry_run != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: read
+      packages: write # push to ghcr.io
+      id-token: write # keyless cosign signing and build provenance
+      attestations: write # actions/attest-build-provenance
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      IMAGE: ${{ needs.prepare.outputs.image }}
+      PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+      SOURCE_URL: ${{ github.server_url }}/${{ github.repository }}
+      REVISION: ${{ github.sha }}
+    steps:
+      - name: Download image build contexts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: image-contexts
+          path: image
+      - name: Download SBOM
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-files
+          path: dist
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Authenticate to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push multi-arch image
+        id: push
+        run: |
+          set -euo pipefail
+          # The Dockerfile only COPYs prebuilt static binaries (no RUN), so
+          # each architecture is built from its own staged context without
+          # emulation, pushed by digest and then joined into one index.
+          refs=()
+          for ctx in image/linux-*; do
+            arch=${ctx##*/linux-}
+            chmod 0755 "$ctx"/bin/image/*
+            docker buildx build --platform "linux/$arch" --provenance=false --sbom=false \
+              --label "org.opencontainers.image.source=$SOURCE_URL" \
+              --label "org.opencontainers.image.revision=$REVISION" \
+              --label "org.opencontainers.image.version=$VERSION" \
+              --label "org.opencontainers.image.licenses=Apache-2.0" \
+              --metadata-file "meta-$arch.json" \
+              --output "type=image,name=$IMAGE,push-by-digest=true,name-canonical=true,push=true" \
+              "$ctx"
+            refs+=("$IMAGE@$(jq -r '."containerimage.digest"' "meta-$arch.json")")
+          done
+          tags=(-t "$IMAGE:$VERSION")
+          if [ "$PRERELEASE" != true ]; then
+            tags+=(-t "$IMAGE:latest")
+          fi
+          docker buildx imagetools create "${tags[@]}" \
+            --annotation "index:org.opencontainers.image.source=$SOURCE_URL" \
+            --annotation "index:org.opencontainers.image.revision=$REVISION" \
+            --annotation "index:org.opencontainers.image.version=$VERSION" \
+            "${refs[@]}"
+          digest=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}' | jq -r .digest)
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Published $IMAGE:$VERSION@$digest"
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign image and attach CycloneDX SBOM attestation (keyless)
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          cosign sign --yes "$IMAGE@$DIGEST"
+          cosign attest --yes --type cyclonedx --predicate dist/k8g.cdx.json "$IMAGE@$DIGEST"
+      - name: Generate image build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ needs.prepare.outputs.image }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+
+  chart:
+    name: Publish Helm chart
+    needs: [prepare, image]
+    if: needs.prepare.outputs.dry_run != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: read
+      packages: write # push to ghcr.io
+      id-token: write # keyless cosign signing and build provenance
+      attestations: write # actions/attest-build-provenance
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      IMAGE: ${{ needs.prepare.outputs.image }}
+      IMAGE_DIGEST: ${{ needs.image.outputs.digest }}
+      CHART_REPO: ${{ needs.prepare.outputs.chart_repo }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install Helm
+        run: |
+          curl -fsSLO "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz"
+          curl -fsSL "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz.sha256sum" | sha256sum -c -
+          tar -xzf "helm-${HELM_VERSION}-linux-amd64.tar.gz" linux-amd64/helm
+          echo "HELM=$PWD/linux-amd64/helm" >> "$GITHUB_ENV"
+      - name: Package chart pinned to the published image digest
+        run: HELM="$HELM" ./scripts/package-chart.sh "$VERSION" "$IMAGE" "$IMAGE_DIGEST" .cache/chart
+      - name: Push chart to GitHub Container Registry
+        id: push
+        env:
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$REGISTRY_TOKEN" | "$HELM" registry login ghcr.io --username "$REGISTRY_USER" --password-stdin
+          "$HELM" push ".cache/chart/k8g-$VERSION.tgz" "oci://$CHART_REPO" 2>&1 | tee push.log
+          digest=$(sed -n 's/^Digest: *\(sha256:[0-9a-f]\{64\}\).*/\1/p' push.log | head -n1)
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - name: Authenticate to GitHub Container Registry
+        # cosign and attest-build-provenance read the Docker credential store,
+        # which helm registry login above does not populate.
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign chart (keyless)
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: cosign sign --yes "$CHART_REPO/k8g@$DIGEST"
+      - name: Generate chart build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ needs.prepare.outputs.chart_repo }}/k8g
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+      - name: Upload packaged chart
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: chart
+          if-no-files-found: error
+          retention-days: 7
+          path: .cache/chart/k8g-${{ needs.prepare.outputs.version }}.tgz
+
+  release:
+    name: GitHub Release
+    needs: [prepare, build, image, chart]
+    if: needs.prepare.outputs.dry_run != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: write # create the GitHub Release and upload assets
+    steps:
+      - name: Download release files
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-files
+          path: dist
+      - name: Download packaged chart
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: chart
+          path: dist
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          IMAGE: ${{ needs.prepare.outputs.image }}
+          IMAGE_DIGEST: ${{ needs.image.outputs.digest }}
+          CHART_REPO: ${{ needs.prepare.outputs.chart_repo }}
+          CHART_DIGEST: ${{ needs.chart.outputs.digest }}
+          WORKFLOW_IDENTITY: ${{ github.server_url }}/${{ github.repository }}/.github/workflows/release.yaml@${{ github.ref }}
+        run: |
+          set -euo pipefail
+          cat > notes.md <<EOF
+          ## Artifacts
+
+          - Container image: \`$IMAGE:$VERSION\` (\`$IMAGE@$IMAGE_DIGEST\`), linux/amd64 + linux/arm64
+          - Helm chart: \`helm install k8g oci://$CHART_REPO/k8g --version $VERSION\` (\`$CHART_REPO/k8g@$CHART_DIGEST\`)
+          - Binaries: \`k8g\` for linux/darwin/windows (amd64, arm64), \`k8g-operator\` for linux; CycloneDX SBOM \`k8g.cdx.json\`
+
+          ## Verify
+
+          \`\`\`sh
+          sha256sum --ignore-missing -c checksums.txt
+          cosign verify-blob --bundle checksums.txt.sigstore.json \\
+            --certificate-identity '$WORKFLOW_IDENTITY' \\
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com checksums.txt
+          cosign verify --certificate-identity '$WORKFLOW_IDENTITY' \\
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com $IMAGE@$IMAGE_DIGEST
+          cosign verify-attestation --type cyclonedx --certificate-identity '$WORKFLOW_IDENTITY' \\
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com $IMAGE@$IMAGE_DIGEST
+          gh attestation verify oci://$IMAGE@$IMAGE_DIGEST --repo $GITHUB_REPOSITORY
+          \`\`\`
+          EOF
+          flags=(--repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes-file notes.md --generate-notes)
+          if [ "$PRERELEASE" = true ]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "$TAG" "${flags[@]}" dist/*

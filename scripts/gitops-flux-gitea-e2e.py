@@ -1,13 +1,10 @@
 #!/usr/bin/env python3
-"""Real end-to-end validation of the `k8g plan gitops-pr` flow against a live
-Flux CD + Gitea round trip on kind-k8g-lab.
+"""End-to-end test of `k8g plan gitops-pr` with Flux CD and Gitea on kind-k8g-lab.
 
-Deploys a disposable Gitea server, lets Flux reconcile a seed Deployment
-from a real repository on it, scales the Deployment through a real
-gitops-pr branch+PR, merges the PR through Gitea's own REST API, and
-confirms Flux reconciles the merge back into the live cluster. Tears down
-everything it creates (the gitea/gitops-demo namespaces and the Flux
-objects) so repeat runs start clean; never touches any other namespace.
+Deploys a disposable Gitea, lets Flux reconcile a seed Deployment from it,
+scales the Deployment through a gitops-pr branch and PR, merges the PR via
+the Gitea API and checks that Flux applies the merge. Removes everything it
+creates (the gitea and gitops-demo namespaces and the Flux objects).
 """
 import base64
 import json
@@ -18,6 +15,9 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+
+# Suppress the first-run welcome message and its state file.
+os.environ.setdefault("K8G_NO_WELCOME", "1")
 
 root = pathlib.Path(__file__).resolve().parents[1]
 os.chdir(root)

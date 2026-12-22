@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Run K8G against an already running local model, then verify the saved report."""
 import json, os, pathlib, subprocess
+
+import os
+# Suppress the first-run welcome message and its state file.
+os.environ.setdefault("K8G_NO_WELCOME", "1")
 assert os.environ.get('KUBECONFIG'),'Use dedicated lab KUBECONFIG'
 base=['./bin/k8g','investigate','pod/image-pull','--context','kind-k8g-lab','-n','demo','--llm','choice','--model','local','--model-endpoint','http://127.0.0.1:8088','-o','json']
 p=subprocess.run(base,capture_output=True,text=True,check=True)
@@ -11,7 +15,7 @@ assert i['decisionSource']=='local-model-advisory',i
 assert len(i['steps'])==1 and i['steps'][0]['readOnly'] is True
 assert i['selection'] in ('A','B') and r['remediation']=='not_executed'
 pathlib.Path('.cache/lab/model-investigation.json').write_text(json.dumps(r,indent=2)+'\n')
-# A deliberately closed local port simulates model outage without disrupting service.
+# A closed local port simulates a model outage.
 base[base.index('http://127.0.0.1:8088')]='http://127.0.0.1:1'
 p=subprocess.run(base,capture_output=True,text=True,check=True)
 f=json.loads(p.stdout)

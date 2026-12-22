@@ -16,22 +16,28 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7, same pin as KTO
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7, same pin as KTO
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           cache: true
       - name: Run Go checks and race tests
         run: make check race
       - name: Validate serialization contracts
+        # A venv instead of the system interpreter, which PEP 668 images
+        # mark as externally managed; later steps reuse it through PATH.
         run: |
-          python3 -m pip install -r scripts/requirements-validation.txt
-          make contracts
+          python3 -m venv "$RUNNER_TEMP/validation-venv"
+          "$RUNNER_TEMP/validation-venv/bin/python" -m pip install -r scripts/requirements-validation.txt
+          echo "$RUNNER_TEMP/validation-venv/bin" >> "$GITHUB_PATH"
+          make contracts PYTHON="$RUNNER_TEMP/validation-venv/bin/python"
       - name: Scan Go dependencies for vulnerabilities
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+      - name: Static security analysis
+        run: make security
       - name: Generate SBOM and release checksums
         run: make checksums
       - name: Upload SBOM
@@ -57,6 +63,12 @@ jobs:
           curl -fsSL https://kind.sigs.k8s.io/dl/v0.33.0/kind-linux-amd64 -o kind
           echo 'aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  kind' | sha256sum -c -
           chmod +x kind
+          # A pinned kubectl rather than whatever the runner image ships.
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL https://dl.k8s.io/release/v1.37.4/bin/linux/amd64/kubectl -o "$RUNNER_TEMP/bin/kubectl"
+          echo "dbb78632a3ce9f64c5dbe98bf4200d3063ef67f806745cdf95caf0e1497f4ca8  $RUNNER_TEMP/bin/kubectl" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/bin/kubectl"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: Run Kubernetes E2E tests
         run: make lab-up lab-apply e2e KIND=./kind
       - name: Test Guardian audit log ingestion
@@ -118,14 +130,77 @@ jobs:
           HELM: ${{ github.workspace }}/linux-amd64/helm
         run: python3 scripts/guardian-ebpf-e2e.py
       - name: Validate runtime contracts
-        run: |
-          python3 -m pip install -r scripts/requirements-validation.txt
-          make contracts
+        run: make contracts PYTHON="$RUNNER_TEMP/validation-venv/bin/python"
       - name: Upload failure diagnostics
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: e2e-failure-diagnostics
+          if-no-files-found: ignore
+          path: |
+            .cache/lab/faults.json
+            .cache/lab/healthy.json
+            .cache/lab/fixture-status.txt
+      - name: Clean up test environment
+        if: always()
+        run: |
+          if [ -x ./kind ]; then
+            ./kind delete cluster --name k8g-lab
+          fi
+
+  kubernetes-matrix:
+    name: Kubernetes ${{ matrix.kubernetes }} E2E
+    # Core scan E2E across supported minors; 1.37 matches client-go
+    # v0.37. Node image digests are those published with kind v0.33.0.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - kubernetes: "1.35"
+            node-image: kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0
+          - kubernetes: "1.36"
+            node-image: kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed
+          - kubernetes: "1.37"
+            node-image: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Install kind
+        run: |
+          curl -fsSL https://kind.sigs.k8s.io/dl/v0.33.0/kind-linux-amd64 -o kind
+          echo 'aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  kind' | sha256sum -c -
+          chmod +x kind
+          # A pinned kubectl rather than whatever the runner image ships.
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL https://dl.k8s.io/release/v1.37.4/bin/linux/amd64/kubectl -o "$RUNNER_TEMP/bin/kubectl"
+          echo "dbb78632a3ce9f64c5dbe98bf4200d3063ef67f806745cdf95caf0e1497f4ca8  $RUNNER_TEMP/bin/kubectl" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/bin/kubectl"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Run Kubernetes E2E tests
+        env:
+          KIND_NODE_IMAGE: ${{ matrix.node-image }}
+          EXPECTED_MINOR: ${{ matrix.kubernetes }}
+          KUBECONFIG: ${{ github.workspace }}/.cache/lab/kubeconfig
+        run: |
+          make lab-up KIND=./kind KIND_NODE_IMAGE="$KIND_NODE_IMAGE"
+          server=$(kubectl --context kind-k8g-lab version -o json | python3 -c 'import json,sys; v=json.load(sys.stdin)["serverVersion"]; print(v["major"] + "." + v["minor"].rstrip("+"))')
+          echo "API server version: $server"
+          test "$server" = "$EXPECTED_MINOR"
+          make lab-apply e2e KIND=./kind
+      - name: Upload failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: e2e-failure-diagnostics-k8s-${{ matrix.kubernetes }}
           if-no-files-found: ignore
           path: |
             .cache/lab/faults.json

@@ -1,14 +1,9 @@
 #!/usr/bin/env python3
-"""Real end-to-end validation of cmd/k8g-operator's leader election and
-failover against kind-k8g-lab.
+"""End-to-end test of k8g-operator leader election and failover on kind-k8g-lab.
 
-scripts/guardian-webhook-e2e.py already exercises the operator's core
-reconciliation (GuardianPolicy Status, sticky last-known-good) at
-replicas=1. This script covers what that one does not: with two replicas
-(forcing --leader-elect=true), only one Pod actually holds the Lease and
-reconciles; killing that Pod must hand the Lease to the survivor, which
-must then keep reconciling GuardianPolicy objects with no manual
-intervention.
+With two replicas, only the Lease holder reconciles; deleting it must move
+the Lease to the other replica, which then keeps reconciling GuardianPolicy
+objects. Single-replica reconciliation is covered by guardian-webhook-e2e.py.
 """
 import json
 import os
@@ -66,10 +61,8 @@ ok([kind_bin, "load", "docker-image", "k8g:dev", "--name", "k8g-lab"])
 operator_deployment = f"{release}-k8g-operator"
 lease_name = "k8g-operator-leader"
 
-# The Lease is a runtime object the operator itself creates, not a Helm
-# template -- it outlives "helm uninstall" and is keyed by a fixed name
-# regardless of release, so a leftover Lease from a prior interrupted run
-# could otherwise be mistaken for this run's own state.
+# The Lease is created by the operator, survives `helm uninstall` and has a
+# fixed name; remove any leftover from an interrupted run.
 run(["kubectl", "--context", context, "-n", namespace, "delete", "lease", lease_name, "--ignore-not-found"])
 
 helm(
@@ -125,8 +118,7 @@ try:
     status = wait_for(lambda: policy_status() if policy_status().get("observedGeneration") else None)
     assert status.get("valid") is True and status.get("ruleCount") == 1, status
 
-    # Kill the Pod that actually holds the Lease -- not just "a" Pod --
-    # proving this is a real leader failover, not a coincidental restart.
+    # Delete the Lease holder specifically to force a leader failover.
     kubectl("-n", namespace, "delete", "pod", first_leader, "--wait=false")
 
     def failed_over():
@@ -136,8 +128,8 @@ try:
     second_leader = wait_for(failed_over, timeout=90, interval=3)
     assert second_leader != first_leader, "Lease never moved to the surviving replica"
 
-    # The new leader must actually be reconciling, not just holding an
-    # inert Lease: break the policy in place and confirm Status flips.
+    # The new leader must reconcile: break the policy and expect the status
+    # to change.
     kubectl(
         "-n", namespace, "patch", "guardianpolicy", policy_name, "--type=merge",
         "-p", json.dumps({"spec": {"rules": [{"name": "broken", "resources": [], "operations": [], "reason": ""}]}}),

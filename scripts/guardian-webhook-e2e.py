@@ -1,17 +1,11 @@
 #!/usr/bin/env python3
-"""Real end-to-end validation of the Helm guardianWebhook path against kind-k8g-lab.
+"""End-to-end test of the chart's guardianWebhook on kind-k8g-lab.
 
-Builds the image, loads it into the dedicated kind node, installs the chart
-with guardianWebhook.enabled=true (Helm-native genCA/genSignedCert path, not
-the older examples/lab/ raw-manifest + external-script path), then exercises
-the real, live ValidatingWebhookConfiguration through the real API server
-using `--dry-run=server` -- this goes through the actual admission chain
-(TLS to the real webhook Pod, the real deployed policy) without mutating any
-lab fixture a resource a different E2E script may depend on. Covers: a
-protected delete denied in enforce mode, an unrelated delete allowed through
-the same rule, shadow mode allowing the same protected delete while (per its
-own contract) still only logging, and the disabled kill switch allowing it
-too -- then confirms switching back to enforce denies it again.
+Installs the chart with guardianWebhook.enabled=true and sends deletes with
+`--dry-run=server`, so requests pass the real admission chain without
+changing lab fixtures. Covers enforce (protected delete denied, unrelated
+delete allowed), shadow and disabled (both allow), the return to enforce,
+and a GuardianPolicy object as the policy source (policyCRD).
 """
 import json
 import os
@@ -54,8 +48,7 @@ assert kubectl("get", "node", "k8g-lab-control-plane", "-o", "name").strip() == 
 ok(["make", "image"])
 ok([kind_bin, "load", "docker-image", "k8g:dev", "--name", "k8g-lab"])
 
-# Ensures the k8g-action-lab namespace and its scale-demo Deployment exist --
-# the chart's default guardianWebhook.policy targets exactly these names.
+# The chart's default guardianWebhook.policy protects these lab objects.
 kubectl("apply", "-f", "examples/lab/remediation.yaml")
 
 helm(
@@ -87,7 +80,9 @@ try:
         p = run(["kubectl", "--context", context, "delete", *args, "--dry-run=server"])
         return p.returncode, p.stderr
 
-    def wait_for(predicate, args, timeout=90, interval=3):
+    # A mounted ConfigMap reaches the Pod after the kubelet sync period plus
+    # its cache delay; on a loaded runner that exceeds 90s.
+    def wait_for(predicate, args, timeout=180, interval=3):
         deadline = time.time() + timeout
         last = None
         while time.time() < deadline:
@@ -127,11 +122,8 @@ try:
     kubectl("-n", namespace, "patch", "configmap", f"{webhook_name}-mode", "--type=merge", "-p", json.dumps({"data": {"mode": "enforce"}}))
     wait_for(lambda code, stderr: code != 0 and "k8g guardian" in stderr, protected_deploy)
 
-    # Phase 2: GuardianPolicy CRD as the live policy source (policyCRD),
-    # connected end to end -- the operator's Status and the webhook's
-    # actual enforcement both read the SAME GuardianPolicy object instead
-    # of only ever agreeing by coincidence (see
-    # internal/guardianwebhook/policy_crd.go).
+    # Phase 2: a GuardianPolicy object as the policy source (policyCRD); the
+    # operator's status and the webhook's enforcement read the same object.
     crd_policy_manifest = {
         "apiVersion": "guardian.k8g.io/v1alpha1",
         "kind": "GuardianPolicy",
@@ -151,15 +143,9 @@ try:
     }
     kubectl("apply", "-f", "-", input=json.dumps(crd_policy_manifest))
 
-    # guardianWebhook.rules controls which requests the API server sends to
-    # this webhook AT ALL, independent of what the active policy (here, the
-    # GuardianPolicy CRD above) actually denies -- see values.yaml's own
-    # comment on this field. The chart's default rules only cover the two
-    # DefaultPolicy resource/operation pairs (namespaces/deployments
-    # delete); a CRD policy protecting anything else -- configmaps delete,
-    # here -- is a silent total bypass unless this is widened to match. A
-    # prior version of this script omitted this and the assertion below
-    # timed out: the delete was never even being forwarded to the webhook.
+    # guardianWebhook.rules decides which requests reach the webhook at all.
+    # The defaults cover only namespace and deployment deletes, so configmap
+    # deletes must be added for the CRD policy's rule to see them.
     crd_vwc_rules = json.dumps([
         {"apiGroups": [""], "apiVersions": ["v1"], "operations": ["DELETE"], "resources": ["namespaces"]},
         {"apiGroups": ["apps"], "apiVersions": ["v1"], "operations": ["DELETE"], "resources": ["deployments"]},
@@ -201,21 +187,17 @@ try:
 
         wait_for(lambda code, stderr: code != 0 and "protected" in stderr, protected_cm)
 
-        # Something the CRD policy does NOT mention must be allowed --
-        # proves this is really enforcing the CRD's own rules, not merely
-        # coinciding with the static chart-default two lab-only rules.
+        # The CRD policy replaces the default one, so the default's protected
+        # namespace is no longer denied.
         code, stderr = dry_run_delete(protected_ns)
         assert code == 0, ("CRD-sourced policy must REPLACE the default, not add to it", code, stderr)
 
         status = wait_for_status(lambda s: s.get("observedGeneration"))
         assert status.get("valid") is True and status.get("ruleCount") == 1, status
 
-        # Sticky last-known-good: break the CRD's Spec in place (an
-        # operator applying garbage directly, bypassing the webhook
-        # admission chain entirely) and confirm the webhook keeps
-        # enforcing the LAST GOOD policy rather than silently reverting to
-        # DefaultPolicy -- which would newly deny deleting k8g-action-lab,
-        # the exact opposite of what correct sticky fallback requires here.
+        # Last known good: after the object becomes invalid, the webhook keeps
+        # enforcing the previous policy instead of falling back to the default
+        # (which would deny deleting k8g-action-lab).
         kubectl(
             "-n", namespace, "patch", "guardianpolicy", "e2e-default", "--type=merge",
             "-p", json.dumps({"spec": {"rules": [{"name": "broken", "resources": [], "operations": [], "reason": ""}]}}),
