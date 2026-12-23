@@ -5,3 +5,5 @@ bin/*
 bin/image/*
 !bin/image/k8g
 !bin/image/k8g-operator
+!proto/**
+!examples/analyzers/python-grpc/**

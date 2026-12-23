@@ -31,6 +31,7 @@ plan   -> review-only draft -> signed approval -> guarded dry-run + apply -> ver
 | Collection | `collect/kubernetes`, `cloudcontext` | Discovery, pagination, budgets, GET-only transport, normalization of allowlisted fields |
 | Evidence | `evidence`, `store` | Strict bounded JSON, integrity hashes, exports, optional AES-256-GCM vault |
 | Analysis | `graph`, `analyzers`, `incidents`, `history`, `netreach`, `rbacauth` | Relationship graph, rule-based findings, incident grouping, snapshot comparison, NetworkPolicy reachability and effective RBAC from evidence |
+| Extension | `extanalyzer`, `proto/` | Validated findings from [external analyzers](external-analyzers.md) over gRPC or exec |
 | Investigation | `runbook`, `planner`, `evaluator`, `llm/local`, `runbookdocs`, `incidentstore` | Typed runbooks, adaptive ranking, hypothesis graph, advisory model, runbook index, prior incidents |
 | Telemetry | `observability/{prometheus,loki,tempo,jaeger,elasticsearch,grafana}`, `telemetryprobes`, `metricsprobe`, `tracegraph`, `podlogs`, `connectivity` | Read-only query clients, target-to-query mapping, saturation probe, container logs, opt-in connectivity probes |
 | Monitoring | `monitor`, `anomaly` | Bounded polling, Watch-triggered sampling, EWMA/MAD/CUSUM and multivariate detectors |

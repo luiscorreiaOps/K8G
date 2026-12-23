@@ -108,6 +108,7 @@ evidence, related logs, metrics and traces, and the blast radius.
 | Runtime activity | RBAC changes, `exec`/`attach`/`port-forward`, Secret reads and token issuance from audit logs (including EKS, GKE and AKS exports), correlated with Falco and Tetragon alerts |
 | Recent changes | New ReplicaSet revisions (with per-container image changes), rescales, Node cordons and condition changes, evictions and GitOps applies that preceded a workload's first failure signal, listed by `investigate` as timing, not cause |
 | Trends | Restart-rate and multivariate anomalies over repeated samples (`watch`) |
+| Your own rules | Checks for proprietary CRDs or internal conventions as [external analyzers](docs/external-analyzers.md) in any language (gRPC sidecar or local program), reported as `ext.<name>.<rule>` |
 
 ## How it works
 

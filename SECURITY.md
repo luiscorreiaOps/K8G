@@ -35,6 +35,13 @@ publicly. There is no response SLA yet.
   audit sink) must use https except on loopback; A2A push URLs must reach a
   public address unless the host is allowlisted. Logs never include tokens,
   secret-bearing URLs or request bodies.
+- **External analyzers are opt-in and contained.** `--external-analyzer` and
+  `--external-analyzer-exec` send only minimized evidence of the declared
+  kinds, never credentials; gRPC needs a Unix socket, loopback or TLS, and
+  exec runs an owner-checked program without a shell in an empty environment.
+  Their findings are validated against the evidence sent, sanitized, capped,
+  never sent to models and never select runbooks or remediation. See
+  [docs/external-analyzers.md](docs/external-analyzers.md).
 - **Admission enforcement is opt-in.** The Guardian webhook enforces configured
   rules for requests routed through Kubernetes admission. It is not a runtime
   firewall and does not protect against sufficiently privileged administrators.
