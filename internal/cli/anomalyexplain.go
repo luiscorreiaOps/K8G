@@ -38,7 +38,7 @@ func explainAnomalies(ctx context.Context, report *domain.Report, anomalyFinding
 			continue
 		}
 		if text == "" {
-			log.Warnf("anomaly explanation for %s was empty after sanitizing (%s); the finding is reported without a note", f.Analyzer, elapsed)
+			log.Warnf("anomaly explanation for %s was empty after sanitizing and the grounding check (%s); the finding is reported without a note", f.Analyzer, elapsed)
 			continue
 		}
 		log.Infof("anomaly explanation for %s from %s in %s (%d chars)", f.Analyzer, modelName, elapsed, len(text))

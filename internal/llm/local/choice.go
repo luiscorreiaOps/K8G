@@ -234,14 +234,16 @@ const maxChoosePromptBytes = 4096
 const maxExplainPromptChars = knowledge.MaxExplainPromptBytes
 
 // Explain asks the model for a short free-text note about an already
-// detected statistical anomaly, sanitized by SanitizeExplanation. An empty
-// result without error means nothing usable and must be treated as no
-// explanation.
+// detected statistical anomaly, sanitized by SanitizeExplanation and then
+// checked by GroundExplanation, which drops a note that cites a URL absent
+// from the prompts or suggests a mutating command. An empty result without
+// error means nothing usable and must be treated as no explanation.
 func (a Advisor) Explain(ctx context.Context, prompt string) (string, error) {
 	if len(prompt) > maxExplainPromptChars {
 		return "", fmt.Errorf("explain prompt is %d bytes, above the %d-byte limit", len(prompt), maxExplainPromptChars)
 	}
-	content, err := a.call(ctx, "explain", knowledge.ExplainSystemPrompt(), prompt, 220)
+	system := knowledge.ExplainSystemPrompt()
+	content, err := a.call(ctx, "explain", system, prompt, 220)
 	if err != nil {
 		return "", err
 	}
@@ -249,7 +251,13 @@ func (a Advisor) Explain(ctx context.Context, prompt string) (string, error) {
 	if a.Guard != nil && a.Guard.Mapper != nil {
 		content = a.Guard.Mapper.Restore(content)
 	}
-	return SanitizeExplanation(content), nil
+	// The grounding check compares against the prompts as built, before
+	// pseudonymization: the answer was restored above.
+	note, reason := GroundExplanation(SanitizeExplanation(content), system+"\n"+prompt)
+	if reason != "" {
+		logx.From(ctx).Named("advisor").WarnEvery("explain-grounding:"+reason, "model note dropped by the grounding check (%s); the finding is reported without a note", reason)
+	}
+	return note, nil
 }
 
 // call sends one chat request and returns the raw content of its single

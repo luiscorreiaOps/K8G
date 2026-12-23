@@ -89,6 +89,27 @@ Each query keeps a fixed letter (events A, status B, topology C). Runbooks
 that pair events with topology, or status with topology, therefore offer
 `A, C` or `B, C`; the advisor accepts any ascending subset of A to D.
 
+### Grounding check on Explain notes
+
+After sanitizing, an Explain note is checked against the system and user
+prompts it answers. The whole note is dropped, and the finding is reported
+without a note, when it:
+
+- cites a URL (any `scheme://…` or `www.…` token) that does not appear
+  verbatim in the prompts;
+- suggests a mutating command: `kubectl` or `oc` followed, after any global
+  flags, by `delete`, `apply`, `patch`, `edit`, `scale`, `replace`,
+  `create`, `drain`, `cordon`, `uncordon`, `taint`, `label`, `annotate`,
+  `set`, `exec`, `cp`, `run`, `expose`, `autoscale`, `rollout undo` or
+  `rollout restart` (and `oc adm drain|cordon|uncordon|taint`), or `helm`
+  followed by `install`, `upgrade`, `uninstall`, `rollback` or `delete`.
+
+Prose that describes an event ("the pod was deleted by the eviction") and
+read-only commands (`kubectl describe`, `kubectl get`, `kubectl rollout
+status`) pass. Dropping the whole note is simpler and safer than cutting
+the offending part out, which could leave a note the model never wrote. A
+drop logs a rate-limited WARN naming the reason only, never the note.
+
 ## Dataset
 
 `k8g ai dataset export --out DIR` writes `train.jsonl`, `validation.jsonl`
@@ -177,7 +198,7 @@ as wrong. A Choose answer is correct only when it equals the expected answer
 exactly: the expected label, or `ABSTAIN` when that is the expected answer.
 Abstaining on an example that has a label counts as wrong, and so does a
 label where `ABSTAIN` is expected. An Explain note is correct when it is
-usable (non-empty after sanitization, no commands or markup) and mentions
+usable (non-empty after sanitization and the grounding check, no commands or markup) and mentions
 one of the rule's keywords that the prompt does not already contain; the
 exporter records only those keywords in `metadata.keywords` and keeps an
 Explain example only when its reference note mentions one of them, and the
