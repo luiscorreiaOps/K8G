@@ -11,13 +11,28 @@ inputs:
   save:
     description: Save the cache at the end of the job when the key missed. Only one job per cache name should save.
     default: "true"
+  go-version:
+    description: >-
+      Go version to install instead of the go.mod one (the minimum), for the
+      newer-toolchain compatibility job. GOTOOLCHAIN=local then keeps it from
+      switching toolchains.
+    default: ""
 runs:
   using: composite
   steps:
-    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+    - if: inputs.go-version == ''
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
       with:
         go-version-file: go.mod
         cache: false
+    - if: inputs.go-version != ''
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+      with:
+        go-version: ${{ inputs.go-version }}
+        cache: false
+    - if: inputs.go-version != ''
+      shell: bash
+      run: echo "GOTOOLCHAIN=local" >> "$GITHUB_ENV"
     - id: paths
       shell: bash
       run: |
@@ -29,13 +44,13 @@ runs:
         path: |
           ${{ steps.paths.outputs.mod }}
           ${{ steps.paths.outputs.build }}
-        key: go-${{ inputs.cache }}-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
-        restore-keys: go-${{ inputs.cache }}-${{ runner.os }}-
+        key: go-${{ inputs.cache }}${{ inputs.go-version }}-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+        restore-keys: go-${{ inputs.cache }}${{ inputs.go-version }}-${{ runner.os }}-
     - if: inputs.save != 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
           ${{ steps.paths.outputs.mod }}
           ${{ steps.paths.outputs.build }}
-        key: go-${{ inputs.cache }}-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
-        restore-keys: go-${{ inputs.cache }}-${{ runner.os }}-
+        key: go-${{ inputs.cache }}${{ inputs.go-version }}-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+        restore-keys: go-${{ inputs.cache }}${{ inputs.go-version }}-${{ runner.os }}-

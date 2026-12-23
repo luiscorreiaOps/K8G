@@ -8,6 +8,19 @@ export GOMODCACHE=/tmp/k8g-gomod
 export GOCACHE=/tmp/k8g-gocache
 export PATH="$PWD/.cache/tools:$PATH"
 mode=${1:-finish}
+
+# kind_load loads a local image into every node of a kind cluster. With
+# Docker's containerd image store, some kind releases fail with "failed to
+# detect containerd snapshotter"; the fallback streams the image into each
+# node's containerd directly.
+kind_load() {
+  local image=$1 cluster=$2 node
+  kind load docker-image "$image" --name "$cluster" && return 0
+  echo "kind load failed; importing $image into each node with ctr" >&2
+  for node in $(kind get nodes --name "$cluster"); do
+    docker save "$image" | docker exec -i "$node" ctr --namespace=k8s.io images import --all-platforms - >/dev/null
+  done
+}
 case "$mode" in
   regression)
     scripts/local-validation.sh check
@@ -47,7 +60,7 @@ PY
     python3 scripts/webhook-adapters-e2e.py
     python3 scripts/guardian-ebpf-e2e.py
     make image
-    kind load docker-image k8g:dev --name k8g-lab
+    kind_load k8g:dev k8g-lab
     job="k8g-regression-$(date +%s)"
     kubectl --context kind-k8g-lab -n demo create job "$job" --from=cronjob/k8g-k8g
     for _ in $(seq 1 60); do
@@ -114,7 +127,7 @@ make image
 server=$(kubectl --context kind-k8g-lab config view --minify -o jsonpath='{.clusters[0].cluster.server}')
 case "$server" in https://127.0.0.1:*|https://localhost:*) ;; *) echo 'Refusing nonlocal cluster' >&2; exit 1;; esac
 [[ $(kubectl --context kind-k8g-lab get node k8g-lab-control-plane -o name) == node/k8g-lab-control-plane ]]
-kind load docker-image k8g:dev --name k8g-lab
+kind_load k8g:dev k8g-lab
 helm upgrade --install k8g charts/k8g --kube-context kind-k8g-lab -n demo \
   --set schedule='*/5 * * * *' --wait --timeout 120s
 job="k8g-smoke-$(date +%s)"

@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"regexp"
-	"syscall"
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/llm/local"
@@ -205,7 +204,7 @@ func loadEgressPolicy(file string) (local.EffectivePolicy, error) {
 			return fmt.Errorf("model egress policy %s: %w", path, err)
 		}
 		if system && requireRootOwnedSystemPolicy {
-			if sys, ok := st.Sys().(*syscall.Stat_t); !ok || sys.Uid != 0 {
+			if !rootOwned(st) {
 				return fmt.Errorf("model egress policy %s: must be owned by root", path)
 			}
 		}

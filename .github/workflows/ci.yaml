@@ -55,6 +55,30 @@ jobs:
       - name: Run tests with the race detector
         run: make race
 
+  go-next:
+    # go.mod sets the minimum (Go 1.26); people also build with the newer
+    # release, so vet, lint, tests and gosec run on it too. The analysis
+    # tools are pinned to releases that read both versions' export data.
+    # Runs on main and on demand, not on every pull request, to keep CI
+    # minutes down: what it catches changes with toolchains, not commits.
+    name: Go 1.27 compatibility
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Set up Go 1.27
+        uses: ./.github/actions/setup-go-cached
+        with:
+          cache: go-next
+          go-version: "1.27"
+      - name: Vet, lint, test and gosec on Go 1.27
+        run: |
+          go version
+          make vet lint test security
   security:
     name: Security & SBOM
     runs-on: ubuntu-latest
