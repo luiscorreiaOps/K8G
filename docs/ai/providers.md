@@ -226,7 +226,7 @@ What each task sends:
 
 | Task | Content |
 |---|---|
-| `choose` | Rule IDs, knowledge pack notes and candidate query names with observation counts. With `--active-context`: kinds and (pseudonymized) names of the topology neighbourhood, status counters, runbook snippets and similar-incident digests. |
+| `choose` | Rule IDs, knowledge pack notes and candidate query names with observation counts. With `--active-context`: kinds and (pseudonymized) names of the topology neighbourhood, status counters, runbook snippets and similar-incident digests, including an operator's unverified resolution note (no actor). |
 | `explain` | The anomaly finding's rule ID, the (pseudonymized) resource and its statistical explanation, plus knowledge pack notes. |
 | `embed` | Runbook chunks chosen for indexing, and retrieval queries. |
 

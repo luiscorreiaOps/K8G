@@ -28,6 +28,17 @@ for name in ('bundle','report'):
             ranked=json.loads(subprocess.check_output([str(root/'bin/k8g'),'incidents','--file',str(root/'testdata/replay.json'),'--db',os.path.join(tmp,'ranking.db'),'--ranking','-o','json']))
         assert all('rank' in f for f in ranked['findings']) and all('rank' in i for i in ranked['incidents']), 'ranked output lacks rank objects'
         docs.append(ranked)
+        # An operator note recorded with an actionable label reaches the
+        # prior-knowledge block of a later investigation of the incident.
+        with tempfile.TemporaryDirectory() as tmp:
+            db=os.path.join(tmp,'notes.db')
+            persisted=json.loads(subprocess.check_output([str(root/'bin/k8g'),'incidents','--file',str(root/'testdata/replay.json'),'--db',db,'-o','json']))
+            checkout=next(i['id'] for i in persisted['incidents'] if i['resource']['name']=='checkout')
+            subprocess.check_output([str(root/'bin/k8g'),'incidents','feedback','--db',db,'--id',checkout,'--label','actionable','--actor','contracts','--note','Raised the memory limit to 512Mi'])
+            noted=json.loads(subprocess.check_output([str(root/'bin/k8g'),'investigate','deployment/checkout','--file',str(root/'testdata/replay.json'),'--db',db,'--max-steps','2','-o','json']))
+        note=noted['investigation']['priorKnowledge']['operatorNote']
+        assert note['text']=='Raised the memory limit to 512Mi' and note['unverified'] is True, 'operator note missing from prior knowledge'
+        docs.append(noted)
         # External analyzers add ext.* findings and, when one fails, an
         # unavailable coverage entry; both must validate.
         with tempfile.TemporaryDirectory() as tmp:

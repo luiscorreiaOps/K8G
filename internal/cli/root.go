@@ -581,10 +581,12 @@ func New(out, errOut io.Writer) *cobra.Command {
 			// context (target neighborhood plus an Observation snapshot) is a
 			// separate opt-in via --active-context. Without these flags the
 			// default prompt and deterministic planner path are unchanged.
+			// similarIncidents, set by hybrid retrieval, also go to the
+			// output (Investigation.SimilarIncidents).
+			var similarIncidents []similarIncident
 			if advisor != nil && targetEvidence.Observation.Ref.Name != "" && (incidentsDB != "" || activeContext) {
 				var history domain.Graph
 				var runbookResults []incidentstore.RunbookSearchResult
-				var similarIncidents []similarIncident
 				if incidentsDB != "" {
 					store, err := incidentstore.Open(incidentsDB)
 					if err != nil {
@@ -876,6 +878,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 			}
 			r.Investigation = &result
 			r.Investigation.RecentChanges = changes.ForTarget(b, r.Topology, allFindings, targetEvidence.Observation.Ref.Key(), changesWindow)
+			r.Investigation.SimilarIncidents = similarIncidents
 			if incidentsDB != "" {
 				store, err := incidentstore.Open(incidentsDB)
 				if err != nil {
@@ -1137,6 +1140,7 @@ func render(out io.Writer, r domain.Report, format string, topology bool) error 
 	if r.Investigation != nil {
 		raw, _ := json.Marshal(r.Investigation)
 		fmt.Fprintf(w, "\nInvestigation: %s\n", raw)
+		renderOperatorNotes(w, r.Investigation)
 	}
 	if len(r.Incidents) > 0 {
 		rankedIncidents := r.Incidents[0].Rank != nil
@@ -1159,4 +1163,20 @@ func render(out io.Writer, r domain.Report, format string, topology bool) error 
 		fmt.Fprintf(w, "%s\t%d\t%d\t%s\t%s\n", evidence.Safe(c.Resource), c.Objects, c.Pages, c.Status, c.Reason)
 	}
 	return w.Flush()
+}
+
+// renderOperatorNotes prints the operator notes of the prior incident and
+// of similar past incidents as plain lines, labelled unverified.
+func renderOperatorNotes(w io.Writer, inv *domain.Investigation) {
+	line := func(subject string, n *domain.OperatorNote) {
+		fmt.Fprintf(w, "Operator note on %s (unverified; %s, %s): %s\n", evidence.Safe(subject), evidence.Safe(n.Actor), n.RecordedAt.UTC().Format(time.RFC3339), evidence.Safe(n.Text))
+	}
+	if pk := inv.PriorKnowledge; pk != nil && pk.OperatorNote != nil {
+		line("prior incident "+pk.IncidentID, pk.OperatorNote)
+	}
+	for _, s := range inv.SimilarIncidents {
+		if s.OperatorNote != nil {
+			line("similar incident "+s.Resource, s.OperatorNote)
+		}
+	}
 }

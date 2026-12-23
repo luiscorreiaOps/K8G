@@ -125,6 +125,12 @@ incident. Notes are whitespace-collapsed, stripped of control characters,
 redacted for secret-shaped tokens and cut at 256 characters. The actor is
 `--actor`, then `K8G_ACTOR`, then `os:<user>`, at most 128 characters.
 
+The newest note recorded with an `actionable` operator label comes back as
+an unverified operator note wherever that incident reappears: the
+`priorKnowledge` of a later investigation, similar past incidents (see
+[rag](rag.md#operator-notes)) and the `search_runbooks` tool. A later
+`noise` label by any operator hides it; implicit labels never carry one.
+
 ## Guards
 
 Applied in order when labels become training examples:

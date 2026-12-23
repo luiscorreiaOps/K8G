@@ -130,9 +130,7 @@ func (s *runbookToolSearcher) search(ctx context.Context, req mcp.RunbookSearchR
 	if err != nil {
 		return out, err
 	}
-	for _, si := range similar {
-		out.SimilarIncidents = append(out.SimilarIncidents, mcp.SimilarIncident(si))
-	}
+	out.SimilarIncidents = append(out.SimilarIncidents, similar...)
 	return out, nil
 }
 

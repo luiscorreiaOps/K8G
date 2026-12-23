@@ -393,7 +393,7 @@ func (g *EgressGuard) admit(provider, host, task string, hosted bool) error {
 func egressContents(task string) string {
 	switch task {
 	case "choose":
-		return "content: rule IDs, knowledge pack notes, candidate query names with observation counts and, when enabled, resource kinds/namespaces/names of the topology neighbourhood, status counters, runbook snippets and similar-incident digests (rule IDs, severities, remediation outcomes); never Secrets, environment variables, logs, Event messages or manifests"
+		return "content: rule IDs, knowledge pack notes, candidate query names with observation counts and, when enabled, resource kinds/namespaces/names of the topology neighbourhood, status counters, runbook snippets and similar-incident digests (rule IDs, severities, remediation outcomes, operator notes); never Secrets, environment variables, logs, Event messages or manifests"
 	case "explain":
 		return "content: the anomaly finding's rule ID, resource kind/namespace/name and its statistical explanation text, plus knowledge pack notes; never Secrets, environment variables, logs or manifests"
 	case "embed":

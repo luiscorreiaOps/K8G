@@ -66,16 +66,9 @@ type RunbookPassage struct {
 	Signals []string `json:"signals"`
 }
 
-// SimilarIncident is an identifier-only record of a past incident.
-type SimilarIncident struct {
-	Resource     string   `json:"resource"`
-	Severity     string   `json:"severity,omitempty"`
-	Lifecycle    string   `json:"lifecycle,omitempty"`
-	Occurrences  int      `json:"occurrences,omitempty"`
-	Rules        []string `json:"rules,omitempty"`
-	Remediations []string `json:"remediations,omitempty"`
-	LastSeen     string   `json:"lastSeen,omitempty"`
-}
+// SimilarIncident is an identifier-only record of a past incident, plus
+// the operator's unverified resolution note when one was recorded.
+type SimilarIncident = domain.SimilarIncident
 
 // RunbookSearchResult is the search_runbooks response. Mode is "hybrid"
 // when embedding similarity took part and "lexical" (BM25 plus entity

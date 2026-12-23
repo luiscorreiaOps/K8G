@@ -7,6 +7,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	"github.com/luiscorreiaOps/K8G/internal/domain"
 )
 
 // Retrieval storage bounds. MaxRunbookChunks matches rag.MaxChunks.
@@ -211,8 +213,10 @@ func (s *Store) DeleteRunbookEmbeddings(ctx context.Context, collectionID, keepM
 // IncidentDigest is the retrieval record of one past incident: resource
 // identity, rule IDs, severity, lifecycle, remediation operations with
 // their outcome and the runbooks investigations used. It deliberately
-// carries no evidence, labels, annotations or free text, so retrieving
-// similar incidents does not widen what reaches a model prompt.
+// carries no evidence, labels or annotations. The one piece of free text
+// is OperatorNote, the operator's own sanitized resolution note: it is
+// shown with the incident but never part of the retrieval text, so it
+// does not change which incidents match.
 type IncidentDigest struct {
 	ID           string
 	Kind         string
@@ -225,6 +229,8 @@ type IncidentDigest struct {
 	Rules        []string
 	Remediations []RemediationOutcome
 	Runbooks     []string
+	// OperatorNote is LatestOperatorNotes' entry for the incident, if any.
+	OperatorNote *domain.OperatorNote
 }
 
 // RemediationOutcome is one remediation attempt's operation and status.
@@ -357,6 +363,16 @@ func (s *Store) IncidentDigests(ctx context.Context, cluster, namespace string, 
 	})
 	if err != nil {
 		return nil, err
+	}
+	notes, err := s.LatestOperatorNotes(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for id, n := range notes {
+		if i, ok := index[id]; ok {
+			n := n
+			out[i].OperatorNote = &n
+		}
 	}
 	return out, nil
 }

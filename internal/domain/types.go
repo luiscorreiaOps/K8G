@@ -615,6 +615,11 @@ type Investigation struct {
 	// (incidentstore.Store.CorrelateIncidents). Association only, not
 	// causation. Set by callers with an incidentstore.Store.
 	ConcurrentIncidents []ConcurrentIncident `json:"concurrentIncidents,omitempty"`
+	// SimilarIncidents are past incidents retrieved for the advisor prompt
+	// (hybrid retrieval with --embedding-model), as they were offered to
+	// the model. Similarity is not causal proof. Set by callers, not by
+	// the planner.
+	SimilarIncidents []SimilarIncident `json:"similarIncidents,omitempty"`
 	// ExternalProbes are results from planner.RunAdaptiveWithProbes's
 	// concurrent log/metric/trace workers. They share the investigation
 	// deadline, run alongside the snapshot-probe loop without blocking it,
@@ -704,6 +709,37 @@ type PriorIncidentKnowledge struct {
 	// resource may have changed state without changing UID, so a stale record
 	// is shown but should not be treated as current.
 	Stale bool `json:"stale"`
+	// OperatorNote is the newest note an operator recorded with an
+	// actionable label on this incident, if any.
+	OperatorNote *OperatorNote `json:"operatorNote,omitempty"`
+}
+
+// SimilarIncident is an identifier-only record of a retrieved past
+// incident (the MCP/A2A search_runbooks tool, the advisor prompt and
+// Investigation.SimilarIncidents), plus the operator's resolution note when
+// one was recorded.
+type SimilarIncident struct {
+	Resource     string        `json:"resource"`
+	Severity     string        `json:"severity,omitempty"`
+	Lifecycle    string        `json:"lifecycle,omitempty"`
+	Occurrences  int           `json:"occurrences,omitempty"`
+	Rules        []string      `json:"rules,omitempty"`
+	Remediations []string      `json:"remediations,omitempty"`
+	LastSeen     string        `json:"lastSeen,omitempty"`
+	OperatorNote *OperatorNote `json:"operatorNote,omitempty"`
+}
+
+// OperatorNote is free text an operator recorded with an actionable label
+// on a past incident ('k8g incidents feedback --note'). K8G does not check
+// it against evidence: Unverified is always true. Text is whitespace-
+// collapsed, secret-redacted, stripped of control characters and capped
+// at 280 characters when read.
+type OperatorNote struct {
+	Text  string `json:"text"`
+	Actor string `json:"actor,omitempty"`
+	// RecordedAt is when the label carrying the note was recorded.
+	RecordedAt time.Time `json:"recordedAt"`
+	Unverified bool      `json:"unverified"`
 }
 
 // ConcurrentIncident is another persisted Incident found by temporal overlap

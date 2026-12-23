@@ -518,7 +518,8 @@ func (s *Store) Get(ctx context.Context, id string) (Record, error) {
 }
 
 // PriorKnowledge returns the persisted incident with the same fingerprint,
-// or nil, nil if there is none. Stale is set when LastSeen is older than
+// with its latest operator note (LatestOperatorNote), or nil, nil if there
+// is none. Stale is set when LastSeen is older than
 // maxAge, because the resource's state may have changed without its UID
 // changing.
 func (s *Store) PriorKnowledge(ctx context.Context, incidentID string, now time.Time, maxAge time.Duration) (*domain.PriorIncidentKnowledge, error) {
@@ -529,14 +530,19 @@ func (s *Store) PriorKnowledge(ctx context.Context, incidentID string, now time.
 	if err != nil {
 		return nil, err
 	}
+	note, err := s.LatestOperatorNote(ctx, r.ID)
+	if err != nil {
+		return nil, err
+	}
 	return &domain.PriorIncidentKnowledge{
-		IncidentID:  r.ID,
-		FirstSeen:   r.FirstSeen,
-		LastSeen:    r.LastSeen,
-		Occurrences: r.Occurrences,
-		Severity:    r.Severity,
-		Lifecycle:   r.Lifecycle,
-		Stale:       now.Sub(r.LastSeen) > maxAge,
+		IncidentID:   r.ID,
+		FirstSeen:    r.FirstSeen,
+		LastSeen:     r.LastSeen,
+		Occurrences:  r.Occurrences,
+		Severity:     r.Severity,
+		Lifecycle:    r.Lifecycle,
+		Stale:        now.Sub(r.LastSeen) > maxAge,
+		OperatorNote: note,
 	}, nil
 }
 

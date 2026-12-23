@@ -119,6 +119,29 @@ are not cached: per run, the 16 best BM25 matches and the most recent
 records, 32 in total, are embedded in the same request as the query. When
 the embedding endpoint fails, the records are ranked by BM25 alone.
 
+The incidents offered to the model are also in the investigate output, as
+`investigation.similarIncidents`.
+
+### Operator notes
+
+A similar incident, and the `priorKnowledge` incident, carry an
+`operatorNote` when an operator labelled it `actionable` with
+`k8g incidents feedback --note` and nobody labelled it `noise` since: the
+newest such note, its actor and when it was recorded, with
+`"unverified": true`. K8G does not check the note against evidence. It is
+re-sanitized when read (whitespace collapsed, secret shapes redacted,
+control characters removed, at most 280 characters) and is never part of
+the retrieval text, so it does not change which incidents match.
+
+- The investigate text output prints each note on its own line, as
+  `Operator note on ... (unverified; <actor>, <time>): <text>`.
+- In the advisor prompt the note stays inside the historical-context JSON
+  block, which the prompt labels untrusted reference data, with its text,
+  the day it was recorded and the unverified mark, but no actor. For a
+  hosted model the egress guard treats it like the rest of the block:
+  registered names are pseudonymized, DLP applies and a denied namespace
+  refuses the request.
+
 ## Agents: the `search_runbooks` tool
 
 `k8g mcp`, `k8g mcp serve-http` and `k8g a2a-serve` expose the same
@@ -150,7 +173,8 @@ at most two per document, and at most three similar incidents.
 {"mode": "hybrid", "embeddingModel": "nomic-embed-text",
  "passages": [{"path": "oom-killed.md", "heading": "Container OOMKilled > Symptoms",
    "snippet": "The container terminated with reason OOMKilled ...", "score": 0.0328, "signals": ["bm25", "vector", "entity"]}],
- "similarIncidents": [{"resource": "Deployment/payments/api", "severity": "critical", "lifecycle": "resolved", "rules": ["pod.oom-killed"], "remediations": ["bump-memory-request:verified"]}]}
+ "similarIncidents": [{"resource": "Deployment/payments/api", "severity": "critical", "lifecycle": "resolved", "rules": ["pod.oom-killed"], "remediations": ["bump-memory-request:verified"],
+   "operatorNote": {"text": "Raised the memory request to 512Mi", "actor": "oncall", "recordedAt": "2026-11-02T14:30:00Z", "unverified": true}}]}
 ```
 
 - `mode` is `hybrid` only when embedding similarity took part. Otherwise it

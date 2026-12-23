@@ -1298,6 +1298,12 @@
             "$ref": "#/$defs/ConcurrentIncident"
           }
         },
+        "similarIncidents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SimilarIncident"
+          }
+        },
         "externalProbes": {
           "type": "array",
           "items": {
@@ -1701,6 +1707,9 @@
         },
         "stale": {
           "type": "boolean"
+        },
+        "operatorNote": {
+          "$ref": "#/$defs/OperatorNote"
         }
       },
       "required": [
@@ -1749,6 +1758,74 @@
         "severity",
         "firstSeen",
         "lastSeen"
+      ]
+    },
+    "SimilarIncident": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "A past incident retrieved for the advisor prompt by hybrid retrieval: identifiers, rule IDs, severity, lifecycle and remediation outcomes, plus the operator's unverified note. Similarity is not causal proof.",
+      "properties": {
+        "resource": {
+          "type": "string"
+        },
+        "severity": {
+          "type": "string"
+        },
+        "lifecycle": {
+          "type": "string"
+        },
+        "occurrences": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rules": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "remediations": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "lastSeen": {
+          "type": "string"
+        },
+        "operatorNote": {
+          "$ref": "#/$defs/OperatorNote"
+        }
+      },
+      "required": [
+        "resource"
+      ]
+    },
+    "OperatorNote": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Free text an operator recorded with an actionable label on a past incident ('k8g incidents feedback --note'). K8G does not check it against evidence; unverified is always true. Whitespace-collapsed, secret-redacted, without control characters and at most 280 characters.",
+      "properties": {
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "actor": {
+          "type": "string"
+        },
+        "recordedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "unverified": {
+          "const": true
+        }
+      },
+      "required": [
+        "text",
+        "recordedAt",
+        "unverified"
       ]
     },
     "ExternalProbeResult": {

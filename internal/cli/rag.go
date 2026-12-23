@@ -598,19 +598,13 @@ func incidentRecordText(d incidentstore.IncidentDigest) string {
 	return strings.Join(parts, " ")
 }
 
-// similarIncident is the prompt form of a retrieved past incident.
-type similarIncident struct {
-	Resource     string   `json:"resource"`
-	Severity     string   `json:"severity,omitempty"`
-	Lifecycle    string   `json:"lifecycle,omitempty"`
-	Occurrences  int      `json:"occurrences,omitempty"`
-	Rules        []string `json:"rules,omitempty"`
-	Remediations []string `json:"remediations,omitempty"`
-	LastSeen     string   `json:"lastSeen,omitempty"`
-}
+// similarIncident is a retrieved past incident, as the investigate output,
+// the search_runbooks tool and (see promptIncidents) the advisor prompt
+// show it.
+type similarIncident = domain.SimilarIncident
 
 func toSimilarIncident(d incidentstore.IncidentDigest) similarIncident {
-	s := similarIncident{Resource: d.Kind + "/" + d.Namespace + "/" + d.Name, Severity: d.Severity, Lifecycle: d.Lifecycle, Occurrences: d.Occurrences, Rules: d.Rules}
+	s := similarIncident{Resource: d.Kind + "/" + d.Namespace + "/" + d.Name, Severity: d.Severity, Lifecycle: d.Lifecycle, Occurrences: d.Occurrences, Rules: d.Rules, OperatorNote: d.OperatorNote}
 	for _, r := range d.Remediations {
 		s.Remediations = append(s.Remediations, r.Operation+":"+r.Status)
 	}

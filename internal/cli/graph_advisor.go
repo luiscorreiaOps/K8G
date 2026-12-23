@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
@@ -43,14 +44,18 @@ func (a activeObservation) empty() bool {
 //
 //   - a historical topology/runbook excerpt from the incidents database
 //     (graph/runbooks), opt-in via --db/--runbooks-path, plus similar past
-//     incidents (identities, rule IDs, severity, lifecycle and remediation
-//     outcomes only) when --embedding-model retrieval is active;
+//     incidents (identities, rule IDs, severity, lifecycle, remediation
+//     outcomes and, see promptIncidents, the operator's unverified note)
+//     when --embedding-model retrieval is active;
 //   - the current target's topology neighborhood and activeObservation
 //     snapshot (activeGraph/activeMetrics), opt-in via --active-context.
 //
 // Both omit evidence refs, labels, annotations and other free text: only
-// resource identities, relations and the fixed activeObservation fields.
-// An empty section adds nothing to the prompt.
+// resource identities, relations and the fixed activeObservation fields,
+// with one exception, an operator's own sanitized note on a similar
+// incident, which stays inside the untrusted-data block and goes through
+// the egress guard like the rest. An empty section adds nothing to the
+// prompt.
 type graphContextAdvisor struct {
 	inner         planner.Advisor
 	graph         domain.Graph
@@ -105,7 +110,7 @@ func (a graphContextAdvisor) Choose(ctx context.Context, prompt string, labels [
 	}
 	base := len(prompt)
 	var kept contextKept
-	prompt = appendHistoricalContext(prompt, a.graph, a.runbooks, a.incidents, &kept)
+	prompt = appendHistoricalContext(prompt, a.graph, a.runbooks, promptIncidents(a.incidents), &kept)
 	historical := len(prompt) - base
 	prompt = appendActiveContext(prompt, a.activeGraph, a.activeMetrics, &kept)
 	log := logx.From(ctx).Named("advisor")
@@ -114,6 +119,20 @@ func (a graphContextAdvisor) Choose(ctx context.Context, prompt string, labels [
 		log.InfoEvery("context-trimmed", "model prompt context trimmed to its budget (%d bytes in all, %d historical, %d active): kept %s", maxAdvisorPromptBytes, maxAdvisorContextBytes, maxAdvisorActiveContextBytes, kept)
 	}
 	return a.inner.Choose(ctx, prompt, labels)
+}
+
+// promptIncidents returns incidents as the prompt carries them: an
+// operator note keeps its text, the day it was recorded and its
+// unverified mark, but not the actor, an identity the model does not need.
+func promptIncidents(incidents []similarIncident) []similarIncident {
+	out := make([]similarIncident, len(incidents))
+	for i, inc := range incidents {
+		if n := inc.OperatorNote; n != nil {
+			inc.OperatorNote = &domain.OperatorNote{Text: n.Text, RecordedAt: n.RecordedAt.UTC().Truncate(24 * time.Hour), Unverified: true}
+		}
+		out[i] = inc
+	}
+	return out
 }
 
 // contextKept counts, per category, what the prompt context kept out of
