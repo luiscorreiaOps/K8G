@@ -5,9 +5,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/luiscorreiaOps/K8G/internal/logx"
 )
 
 // Chooser is the advisor method this package's decorators wrap. It matches
@@ -22,14 +25,16 @@ type Explainer interface {
 	Explain(ctx context.Context, prompt string) (string, error)
 }
 
-// ErrCircuitOpen is returned while the circuit breaker is open; the
-// underlying advisor is not called, so a failing endpoint is not hammered
-// by long-running watch or serve processes.
-var ErrCircuitOpen = errors.New("local model circuit breaker is open")
+// ErrCircuitOpen is wrapped by the error returned while the circuit breaker
+// is open; the underlying advisor is not called, so a failing endpoint is
+// not hammered by long-running watch or serve processes. The breaker logs
+// when it opens and closes, so the error is marked logx.Reported.
+var ErrCircuitOpen = errors.New("model circuit breaker is open")
 
-// ErrConcurrencyBudgetExhausted is returned by Guarded.Choose when its
-// configured concurrent-call budget is already fully in use.
-var ErrConcurrencyBudgetExhausted = errors.New("local model concurrency budget exhausted")
+// ErrConcurrencyBudgetExhausted is wrapped by the error Guarded returns
+// when its concurrent-call budget is already fully in use (logged with
+// WarnEvery and marked logx.Reported).
+var ErrConcurrencyBudgetExhausted = errors.New("model concurrency budget exhausted")
 
 type cacheEntry struct {
 	value     string
@@ -51,6 +56,7 @@ type Guarded struct {
 	maxConsecutiveFailures int
 	cooldown               time.Duration
 	sem                    chan struct{}
+	label                  string
 	mu                     sync.Mutex
 	consecutiveFailures    int
 	circuitOpenUntil       time.Time
@@ -69,6 +75,7 @@ func NewGuarded(advisor Chooser, model string, cacheTTL time.Duration, maxConsec
 		maxConsecutiveFailures: maxConsecutiveFailures,
 		cooldown:               cooldown,
 		cache:                  map[string]cacheEntry{},
+		label:                  model[strings.LastIndexByte(model, 0)+1:],
 	}
 	if g.maxConsecutiveFailures > 0 && g.cooldown <= 0 {
 		g.cooldown = 30 * time.Second
@@ -108,10 +115,12 @@ func (g *Guarded) Explain(ctx context.Context, prompt string) (string, error) {
 func (g *Guarded) do(ctx context.Context, key string, call func() (string, error)) (string, error) {
 	now := time.Now()
 
+	log := logx.From(ctx).Named("advisor")
 	g.mu.Lock()
 	if g.maxConsecutiveFailures > 0 && now.Before(g.circuitOpenUntil) {
+		left := g.circuitOpenUntil.Sub(now).Round(time.Millisecond)
 		g.mu.Unlock()
-		return "", ErrCircuitOpen
+		return "", logx.Reported(fmt.Errorf("%w for model %s: calls resume in %s (--model-circuit-cooldown %s)", ErrCircuitOpen, g.label, left, g.cooldown))
 	}
 	if g.cacheTTL > 0 {
 		if entry, ok := g.cache[key]; ok {
@@ -131,7 +140,8 @@ func (g *Guarded) do(ctx context.Context, key string, call func() (string, error
 		case <-ctx.Done():
 			return "", ctx.Err()
 		default:
-			return "", ErrConcurrencyBudgetExhausted
+			log.WarnEvery("concurrency-budget:"+g.label, "model %s already has %d call(s) in flight; rejecting more until one finishes (--model-max-concurrent %d)", g.label, cap(g.sem), cap(g.sem))
+			return "", logx.Reported(fmt.Errorf("%w: model %s already has %d call(s) in flight (--model-max-concurrent %d)", ErrConcurrencyBudgetExhausted, g.label, cap(g.sem), cap(g.sem)))
 		}
 	}
 
@@ -144,9 +154,15 @@ func (g *Guarded) do(ctx context.Context, key string, call func() (string, error
 			g.consecutiveFailures++
 			if g.consecutiveFailures >= g.maxConsecutiveFailures {
 				g.circuitOpenUntil = time.Now().Add(g.cooldown)
+				// Once per opening: a half-open call that fails again
+				// reopens it, at most once per cooldown.
+				log.Warnf("model %s failed %d consecutive time(s); circuit breaker open, calls skipped for %s (--model-max-consecutive-failures %d, --model-circuit-cooldown %s); last error: %s", g.label, g.consecutiveFailures, g.cooldown, g.maxConsecutiveFailures, g.cooldown, err)
 			}
 		}
 		return "", err
+	}
+	if g.maxConsecutiveFailures > 0 && g.consecutiveFailures >= g.maxConsecutiveFailures {
+		log.Infof("model %s answered again; circuit breaker closed", g.label)
 	}
 	g.consecutiveFailures = 0
 	if g.cacheTTL > 0 {

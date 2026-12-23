@@ -2,14 +2,18 @@ package local
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/guardianwebhook"
+	"github.com/luiscorreiaOps/K8G/internal/knowledge"
 	"github.com/luiscorreiaOps/K8G/internal/telemetry"
 )
 
@@ -161,5 +165,49 @@ func TestNoRedirect(t *testing.T) {
 	defer server.Close()
 	if _, err := (Advisor{Endpoint: server.URL, Model: "test"}).Choose(context.Background(), "test", []string{"A", "B"}); err == nil {
 		t.Fatal("followed redirect")
+	}
+}
+
+// TestChooseAcceptsAscendingLabelSubsets covers procedures that offer the
+// topology query without one of the others (labels A,C or B,C, and A,B,C
+// in adaptive mode); anything not ascending, repeated or beyond D is
+// rejected before any network call.
+func TestChooseAcceptsAscendingLabelSubsets(t *testing.T) {
+	for _, labels := range [][]string{{"A", "C"}, {"B", "C"}, {"A", "B", "C"}, {"A", "B", "C", "D"}, {"B", "D"}} {
+		if !validLabels(labels) {
+			t.Errorf("rejected %v", labels)
+		}
+	}
+	for _, labels := range [][]string{{"A"}, {"C", "A"}, {"A", "A"}, {"A", "E"}, {"A", "B", "C", "D", "E"}, {"AB", "C"}, {"a", "b"}, {"", "B"}} {
+		if validLabels(labels) {
+			t.Errorf("accepted %v", labels)
+		}
+	}
+}
+
+func TestChooseSendsTheKnowledgePackSystemPrompt(t *testing.T) {
+	var system string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []struct{ Role, Content string } `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Messages) != 2 {
+			t.Error("unexpected request body")
+		}
+		system = req.Messages[0].Content
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"C"}}]}`)
+	}))
+	defer server.Close()
+	choice, err := (Advisor{Endpoint: server.URL, Model: "test", Timeout: time.Second}).Choose(context.Background(), "p", []string{"A", "C"})
+	if err != nil || choice != "C" {
+		t.Fatal(choice, err)
+	}
+	if system != knowledge.ChooseSystemPrompt([]string{"A", "C"}) || !strings.Contains(system, "labeled A, C") {
+		t.Fatalf("unexpected system prompt %q", system)
+	}
+	_, err = (Advisor{Endpoint: server.URL, Model: "test", Timeout: time.Second}).Choose(context.Background(), "p", []string{"A", "B"})
+	var invalid *InvalidOutputError
+	if !errors.As(err, &invalid) {
+		t.Fatalf("expected an InvalidOutputError for C among A/B, got %v", err)
 	}
 }

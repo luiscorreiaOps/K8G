@@ -38,3 +38,17 @@ func RedactLines(lines []string) []string {
 	}
 	return out
 }
+
+// RedactLineCounts is RedactLine that also reports how many matches of
+// each kind it replaced, for callers that must log what was removed
+// without logging the values.
+func RedactLineCounts(s string) (string, map[string]int) {
+	counts := map[string]int{}
+	for _, p := range secretPatterns {
+		if n := len(p.re.FindAllStringIndex(s, -1)); n > 0 {
+			counts[p.name] += n
+			s = p.re.ReplaceAllString(s, "[redacted:"+p.name+"]")
+		}
+	}
+	return s, counts
+}

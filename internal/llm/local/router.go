@@ -3,7 +3,9 @@ package local
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -204,6 +206,33 @@ func (r *Router) eligible(minTier, tokens int) []int {
 	return idxs
 }
 
+// noneAvailable is the error for a request no profile is eligible for,
+// with each profile's reason (see eligible).
+func (r *Router) noneAvailable(minTier, tokens int) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	reasons := make([]string, 0, len(r.profiles))
+	for i, p := range r.profiles {
+		var why string
+		switch {
+		case p.Tier < minTier:
+			why = fmt.Sprintf("tier %d, below the required %d", p.Tier, minTier)
+		case !available(p.Chooser):
+			why = "circuit breaker open"
+		case !r.withinRateLimit(i):
+			why = fmt.Sprintf("rate limit of %d call(s) per %s reached", p.RateLimit, p.RateWindow)
+		case !r.withinTokenBudget(i, tokens):
+			why = fmt.Sprintf("token budget of %d per %s would be exceeded", p.TokenLimit, p.TokenWindow)
+		case !r.withinTimeBudget(i):
+			why = fmt.Sprintf("time budget of %s per %s spent", p.TimeLimit, p.TimeWindow)
+		default:
+			continue
+		}
+		reasons = append(reasons, p.Name+": "+why)
+	}
+	return fmt.Errorf("router: no configured model profile is available for this request (%s)", strings.Join(reasons, "; "))
+}
+
 func (r *Router) record(idx int, d time.Duration) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -256,7 +285,7 @@ func (r *Router) Choose(ctx context.Context, prompt string, labels []string) (st
 	tokens := estimateTokens(prompt)
 	candidates := r.eligible(required, tokens)
 	if len(candidates) == 0 {
-		return "", errors.New("router: no configured model profile is available for this request")
+		return "", r.noneAvailable(required, tokens)
 	}
 	var lastErr error
 	for _, idx := range candidates {
@@ -316,7 +345,7 @@ func (r *Router) explainCall(ctx context.Context, idx int, prompt string) (strin
 func (r *Router) Explain(ctx context.Context, prompt string) (string, error) {
 	candidates := r.eligible(0, estimateTokens(prompt))
 	if len(candidates) == 0 {
-		return "", errors.New("router: no configured model profile is available for this request")
+		return "", r.noneAvailable(0, estimateTokens(prompt))
 	}
 	var lastErr error
 	for _, idx := range candidates {

@@ -16,7 +16,10 @@ type GenAIUsage struct {
 	ResponseModel string
 	InputTokens   int
 	OutputTokens  int
-	Reported      bool
+	// ProviderName, when set by a hosted provider client, overrides the
+	// span's gen_ai.provider.name.
+	ProviderName string
+	Reported     bool
 }
 
 // Attributes returns the GenAI attributes, or nil when not Reported, so
@@ -26,6 +29,9 @@ func (u GenAIUsage) Attributes() []attribute.KeyValue {
 		return nil
 	}
 	attrs := []attribute.KeyValue{}
+	if u.ProviderName != "" {
+		attrs = append(attrs, attribute.String("gen_ai.provider.name", u.ProviderName))
+	}
 	if u.RequestModel != "" {
 		attrs = append(attrs, attribute.String("gen_ai.request.model", u.RequestModel))
 	}

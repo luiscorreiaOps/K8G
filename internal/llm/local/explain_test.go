@@ -3,6 +3,7 @@ package local
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -120,7 +121,7 @@ func TestGuardedExplainCachesAndSharesTheCircuitBreakerWithChoose(t *testing.T) 
 			t.Fatal("expected the underlying failure to propagate")
 		}
 	}
-	if _, err := g.Choose(context.Background(), "p", []string{"A", "B"}); err != ErrCircuitOpen {
+	if _, err := g.Choose(context.Background(), "p", []string{"A", "B"}); !errors.Is(err, ErrCircuitOpen) {
 		t.Fatalf("expected Explain's consecutive failures to also open Choose's shared circuit breaker, got %v", err)
 	}
 }
