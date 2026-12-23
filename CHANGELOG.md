@@ -125,18 +125,16 @@ contains.
   instance of a cluster as an external analyzer, reloading new generations.
   The analyzer protocol gains the optional `Routines` call and the
   `routines` and `learned-pack` capabilities, additive within `v1alpha1`.
-- Local rules pinned to a cluster compare the bundle's `cluster` identity;
-  before, they compared the identity method text, the same on every cluster.
+- Learned packs can be signed (Ed25519, `k8g learn keygen`, `--sign-key`)
+  and readers can require trusted keys (`--learned-trust`). Flags, the
+  `--config` file's `learned` section and the Helm values each declare
+  signing on or off for themselves; a flag that contradicts the config file
+  stops the command.
 - Helm: `learned.enabled` serves learned packs from a read-only claim to the
   scan Job through a `k8g learn serve` sidecar; `learned.build.schedule`
   adds a CronJob that rebuilds the pack from Prometheus.
-- Learned packs report how full each limit is and warn near one. Past the
-  series limit a connected model may order only the near-tied series at the
-  cut; notes keep people's words before a model's.
-- Knowledge pack `k8g-knowledge/3`: adds the routine naming and
-  reorganization prompts.
-- `SafeText` caps text in bytes on a rune boundary, so invalid UTF-8 cannot
-  push sanitized text past its limit.
+- Learned packs report how full each limit is and warn near one; notes
+  keep people's words before a model's.
 - `CreateContainerConfigError` investigations use a `pod-config` runbook and a
   `missing-config` hypothesis confirmed by the Pod's status, instead of the
   scheduling runbook.
@@ -151,8 +149,10 @@ contains.
 ### AI
 
 - Knowledge pack (`k8g-knowledge/3`): versioned notes for every finding rule
-  and the prompt templates, so any OpenAI-compatible model gets the domain
-  base without training. The model stays advisory: it picks among fixed
+  and the prompt templates, including routine naming and the reorganization
+  of learned series, so any OpenAI-compatible model gets the domain base
+  without training. Past the learned series limit a connected model may
+  order only the near-tied series at the cut. The model stays advisory: it picks among fixed
   read-only options or writes a note marked as unverified.
 - Hybrid retrieval: runbook chunks and similar past incidents searched with
   BM25 and embeddings, fused with Reciprocal Rank Fusion; `k8g docs eval`

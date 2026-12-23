@@ -1530,14 +1530,17 @@
         "disable",
         "reload",
         "resources",
-        "build"
+        "build",
+        "signing",
+        "verify"
       ],
       "properties": {
         "enabled": {
           "type": "boolean"
         },
         "existingClaim": {
-          "type": "string"
+          "type": "string",
+          "maxLength": 253
         },
         "packs": {
           "type": "array",
@@ -1596,7 +1599,7 @@
             },
             "timezone": {
               "type": "string",
-              "pattern": "^([A-Za-z_]+(/[A-Za-z0-9_+-]+){0,2})?$"
+              "pattern": "^([A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+){0,2})?$"
             },
             "series": {
               "type": "array",
@@ -1604,7 +1607,7 @@
               "items": {
                 "type": "string",
                 "maxLength": 2112,
-                "pattern": "^[a-z0-9][a-z0-9._-]{0,63}=."
+                "pattern": "^[a-z0-9]([a-z0-9._-]{0,62}[a-z0-9])?=."
               }
             },
             "explains": {
@@ -1612,7 +1615,7 @@
               "maxItems": 256,
               "items": {
                 "type": "string",
-                "pattern": "^[a-z0-9][a-z0-9._-]{0,63}=[a-z0-9][a-z0-9.:-]{1,95}$"
+                "pattern": "^[a-z0-9]([a-z0-9._-]{0,62}[a-z0-9])?=[a-z0-9][a-z0-9.:-]{1,95}$"
               }
             },
             "keep": {
@@ -1630,6 +1633,56 @@
                 "limits": {
                   "type": "object"
                 }
+              }
+            }
+          }
+        },
+        "signing": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mode",
+            "existingSecret",
+            "key"
+          ],
+          "properties": {
+            "mode": {
+              "enum": [
+                "on",
+                "off"
+              ]
+            },
+            "existingSecret": {
+              "type": "string",
+              "maxLength": 253
+            },
+            "key": {
+              "type": "string",
+              "pattern": "^[-._a-zA-Z0-9]{1,253}$"
+            }
+          }
+        },
+        "verify": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mode",
+            "publicKeys"
+          ],
+          "properties": {
+            "mode": {
+              "enum": [
+                "required",
+                "off"
+              ]
+            },
+            "publicKeys": {
+              "type": "array",
+              "maxItems": 16,
+              "items": {
+                "type": "string",
+                "pattern": "^-----BEGIN PUBLIC KEY-----\\n[A-Za-z0-9+/=\\n]+-----END PUBLIC KEY-----\\n?$",
+                "maxLength": 4096
               }
             }
           }

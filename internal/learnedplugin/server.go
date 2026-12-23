@@ -8,6 +8,7 @@ package learnedplugin
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,6 +41,7 @@ type Server struct {
 
 	dirs     []string
 	disabled []string
+	trusted  []ed25519.PublicKey
 	reload   time.Duration
 	version  string
 	now      func() time.Time
@@ -60,7 +62,10 @@ type state struct {
 type Options struct {
 	Dirs     []string
 	Disabled []string
-	Reload   time.Duration
+	// Trusted, when set, are the keys a generation must be signed with to
+	// be served; others are skipped with a warning.
+	Trusted []ed25519.PublicKey
+	Reload  time.Duration
 	// Version is K8G's version, reported in Describe.
 	Version string
 	Log     *logx.Logger
@@ -79,7 +84,7 @@ func New(o Options) (*Server, error) {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	s := &Server{dirs: o.Dirs, disabled: o.Disabled, reload: o.Reload, version: o.Version, now: o.Now, log: o.Log}
+	s := &Server{dirs: o.Dirs, disabled: o.Disabled, trusted: o.Trusted, reload: o.Reload, version: o.Version, now: o.Now, log: o.Log}
 	st, err := s.read()
 	if err != nil {
 		return nil, err
@@ -92,9 +97,9 @@ func (s *Server) read() (*state, error) {
 	st := &state{}
 	var gens []string
 	for _, dir := range s.dirs {
-		p, skipped, err := learn.Current(dir, s.now())
+		p, skipped, err := learn.CurrentTrusted(dir, s.now(), s.trusted)
 		for _, sk := range skipped {
-			s.log.Warnf("learned pack generation %d in %s skipped: %v", sk.Generation, dir, sk.Err)
+			s.log.WarnEvery("skipped:"+dir, "learned pack generation %d in %s skipped: %v", sk.Generation, dir, sk.Err)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", dir, err)
@@ -125,7 +130,7 @@ func (s *Server) current() *state {
 	s.loaded = s.now()
 	st, err := s.read()
 	if err != nil {
-		s.log.Warnf("learned packs not reloaded, still serving %s: %v", s.state.version, err)
+		s.log.WarnEvery("reload", "learned packs not reloaded, still serving %s: %v", s.state.version, err)
 		return s.state
 	}
 	if st.version != s.state.version {
@@ -202,8 +207,11 @@ func (s *Server) Analyze(_ context.Context, req *pb.AnalyzeRequest) (*pb.Analyze
 	res := st.rules.Evaluate(b, "complete", s.now())
 	resp := &pb.AnalyzeResponse{Status: pb.Status_STATUS_OK}
 	if res.OtherCluster {
-		s.log.Warnf("learned rules are pinned to another cluster; none was evaluated for cluster %.12s", req.GetCluster())
+		s.log.WarnEvery("other-cluster", "learned rules are pinned to another cluster; none was evaluated for cluster %.12s", req.GetCluster())
 		return resp, nil
+	}
+	if len(res.PinnedElsewhere) > 0 {
+		s.log.WarnEvery("pinned-elsewhere", "learned rules %s are pinned to another cluster and were not evaluated for cluster %.12s", strings.Join(res.PinnedElsewhere, ", "), req.GetCluster())
 	}
 	for _, f := range res.Findings {
 		resp.Findings = append(resp.Findings, &pb.Finding{

@@ -28,6 +28,8 @@ type learnedFlags struct {
 	dirs    []string
 	mode    string
 	disable []string
+	trust   []string
+	decl    *learnedDecl
 
 	loaded bool
 	packs  []*learnedpack.Pack
@@ -36,6 +38,7 @@ type learnedFlags struct {
 func (l *learnedFlags) register(fs *pflag.FlagSet) {
 	fs.StringArrayVar(&l.dirs, "learned-pack", nil, "Repeatable: a directory written by 'k8g learn build' (one per team, cluster or subject); the newest generation of each that verifies adds what K8G learned (advisory local rules, hourly routines). An entry may appear in only one pack. Turn them all off with --learned off or "+learnedOffEnv+"=off to compare with plain K8G")
 	fs.StringVar(&l.mode, "learned", "on", "on or off: off ignores every --learned-pack and skips external analyzers that serve a learned pack ('k8g learn serve'), exactly as if none were given (also "+learnedOffEnv+"=off)")
+	fs.StringArrayVar(&l.trust, "learned-trust", nil, "Repeatable: a public key file ('k8g learn keygen'); only pack generations signed by one of them are used, an unsigned or foreign newer one is skipped with a warning. off declares no check. Must agree with learned.verify in --config when both are set")
 	fs.StringArrayVar(&l.disable, "learned-disable", nil, "Repeatable: one learned entry to leave out for this run, a rule ID (local.<name>) or routine:<series>; to pause it for everyone use 'k8g learn pause'")
 }
 
@@ -62,8 +65,8 @@ func (l *learnedFlags) load(ctx context.Context) ([]*learnedpack.Pack, error) {
 	}
 	l.loaded = true
 	if len(l.dirs) == 0 {
-		if len(l.disable) > 0 {
-			return nil, fail(2, "--learned-disable requires --learned-pack")
+		if len(l.disable) > 0 || len(l.trust) > 0 {
+			return nil, fail(2, "--learned-disable and --learned-trust require --learned-pack")
 		}
 		return nil, nil
 	}
@@ -79,8 +82,12 @@ func (l *learnedFlags) load(ctx context.Context) ([]*learnedpack.Pack, error) {
 		log.Infof("learned packs turned off by %s: running plain K8G", why)
 		return nil, nil
 	}
+	trusted, err := l.decl.trusted(ctx, "--learned-trust", l.trust)
+	if err != nil {
+		return nil, err
+	}
 	for _, dir := range l.dirs {
-		p, skipped, err := learn.Current(dir, time.Now())
+		p, skipped, err := learn.CurrentTrusted(dir, time.Now(), trusted)
 		for _, s := range skipped {
 			log.Warnf("learned pack generation %d in %s skipped: %v", s.Generation, dir, s.Err)
 		}
@@ -91,7 +98,8 @@ func (l *learnedFlags) load(ctx context.Context) ([]*learnedpack.Pack, error) {
 		if p.Routines != nil {
 			series = len(p.Routines.Series)
 		}
-		log.Infof("learned pack %s generation %d (%s): %d rule(s), %d routine series, %d paused; compare with --learned off", dir, p.Manifest.Generation, p.Manifest.CreatedAt.Format(time.RFC3339), p.Rules.Len(), series, len(p.Manifest.Paused))
+		sig, key := signatureState(p, trusted)
+		log.Infof("learned pack %s generation %d (%s, %s %s): %d rule(s), %d routine series, %d paused; compare with --learned off", dir, p.Manifest.Generation, p.Manifest.CreatedAt.Format(time.RFC3339), sig, key, p.Rules.Len(), series, len(p.Manifest.Paused))
 		l.packs = append(l.packs, p)
 	}
 	return l.packs, nil

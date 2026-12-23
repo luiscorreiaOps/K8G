@@ -182,6 +182,7 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 	var investigate bool
 	rf := &rankingFlags{}
 	extFlags := &externalAnalyzerFlags{}
+	extFlags.learned.decl = &learnedDecl{cfg: cfg}
 	var retrainEvery int
 	cmd := &cobra.Command{Use: "watch", Short: "Sample read-only snapshots within count and total time limits", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if count < 1 || count > 60 || interval < time.Second || interval > 5*time.Minute {
@@ -361,7 +362,9 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 				return fail(1, "cannot establish watch connection: "+err.Error())
 			}
 			trigger = make(chan struct{}, 1)
-			collector.WatchTrigger(ctx, client, cfg.Namespace, *allNamespaces, trigger)
+			collector.WatchTriggerWithNotice(ctx, client, cfg.Namespace, *allNamespaces, trigger, func(msg string) {
+				log.Warnf("%s; --interval still applies", msg)
+			})
 		}
 		var destinations []string
 		for _, d := range []struct {
@@ -710,7 +713,7 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 	cmd.Flags().StringVar(&serviceNowOpts.closeCode, "notify-servicenow-close-code", "Resolved by caller", "Resolution code (close_code choice value) used to resolve the ServiceNow incident when a complete sample no longer contains it; empty only adds a work note")
 	cmd.Flags().StringVar(&serviceNowOpts.closeNotes, "notify-servicenow-close-notes", "", "Resolution notes (close_notes) for --notify-servicenow-close-code; empty uses a K8G-generated note naming the incident")
 	cmd.Flags().StringArrayVar(&anomalyExcludeFlags, "anomaly-exclude", nil, `Repeatable "Kind/namespace/name=reason": skip this Pod's restart-count anomaly tracking entirely, recording the reason in each sample`)
-	cmd.Flags().BoolVar(&triggerOnChange, "trigger-on-change", false, "Open a Kubernetes Watch per collected resource type and sample sooner than --interval when real cluster activity is observed (never sooner than --interval since the last sample); requires the watch RBAC verb in addition to get/list -- best-effort, falls back to plain interval polling if watch access is unavailable")
+	cmd.Flags().BoolVar(&triggerOnChange, "trigger-on-change", false, "Open a Kubernetes Watch per collected resource type (one cluster-wide Watch per type for a list of more than 8 namespaces, falling back to one per namespace when that is forbidden) and sample sooner than --interval when real cluster activity is observed (never sooner than --interval since the last sample); requires the watch RBAC verb in addition to get/list -- best-effort: a refused Watch is logged once and not retried, and sampling falls back to --interval")
 	cmd.Flags().StringVar(&baselineFile, "baseline-file", "", "Optional path to load/persist anomaly baselines across process restarts (loaded before sample 1, rewritten after every sample); empty always starts cold, same as before this flag existed")
 	cmd.Flags().Int64Var(&dbMaxBytes, "db-max-bytes", 0, "With --db: keep the database near this size (at least 1 MiB) by deleting its oldest history (resolved incidents, investigations, sent notifications, graph and ranking history) when it grows past 90%, and when a write finds no room on disk; open incidents, pending notifications and remediation records are kept. 0 keeps everything")
 	cmd.Flags().StringVar(&outboxDB, "db", "", "Optional SQLite file: route notifications through a durable outbox (persists pending/dead-lettered deliveries across restarts, notifies each destination once per incident open period, again only after the incident resolved and came back) instead of the in-memory, per-run dedup; see 'k8g outbox list/retry'")

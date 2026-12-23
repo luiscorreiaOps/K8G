@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
@@ -21,6 +23,72 @@ type Config struct {
 	PageSize   int64  `json:"pageSize"`
 	MaxObjects int    `json:"maxObjects"`
 	LLM        string `json:"llm"`
+	// Learned declares how this machine signs and checks learned packs.
+	// It is this machine's own declaration: a cluster's Helm values make
+	// their own, and neither inherits from the other.
+	Learned *Learned `json:"learned,omitempty"`
+	// Source is the file the configuration was loaded from, for messages.
+	Source string `json:"-"`
+}
+
+// Learned is the learned pack signing declaration of a config file.
+type Learned struct {
+	// Signing is "on" (sign new generations with SignKey) or "off" (an
+	// explicit declaration not to sign them).
+	Signing string `json:"signing,omitempty"`
+	SignKey string `json:"signKey,omitempty"`
+	// Verify is "required" (use only generations signed by one of
+	// TrustedKeys) or "off" (an explicit declaration not to check).
+	Verify      string   `json:"verify,omitempty"`
+	TrustedKeys []string `json:"trustedKeys,omitempty"`
+}
+
+// MaxTrustedKeys bounds the trusted keys of one declaration.
+const MaxTrustedKeys = 16
+
+// Validate checks that each declaration is complete and consistent.
+func (l *Learned) Validate() error {
+	if l == nil {
+		return nil
+	}
+	switch l.Signing {
+	case "":
+		if l.SignKey != "" {
+			return errors.New(`learned.signKey needs learned.signing: "on"`)
+		}
+	case "on":
+		if !filepath.IsAbs(l.SignKey) {
+			return errors.New(`learned.signing "on" needs learned.signKey, an absolute path`)
+		}
+	case "off":
+		if l.SignKey != "" {
+			return errors.New(`learned.signing "off" declares no signing: remove learned.signKey`)
+		}
+	default:
+		return errors.New(`learned.signing must be "on" or "off"`)
+	}
+	switch l.Verify {
+	case "":
+		if len(l.TrustedKeys) > 0 {
+			return errors.New(`learned.trustedKeys needs learned.verify: "required"`)
+		}
+	case "required":
+		if len(l.TrustedKeys) == 0 || len(l.TrustedKeys) > MaxTrustedKeys {
+			return fmt.Errorf(`learned.verify "required" needs 1 to %d learned.trustedKeys`, MaxTrustedKeys)
+		}
+		for _, k := range l.TrustedKeys {
+			if !filepath.IsAbs(k) {
+				return errors.New("learned.trustedKeys must be absolute paths")
+			}
+		}
+	case "off":
+		if len(l.TrustedKeys) > 0 {
+			return errors.New(`learned.verify "off" declares no check: remove learned.trustedKeys`)
+		}
+	default:
+		return errors.New(`learned.verify must be "required" or "off"`)
+	}
+	return nil
 }
 
 func Default() Config {
@@ -35,6 +103,9 @@ func (c Config) Validate() error {
 	validNamespaces := len(namespaces) > 0 && len(namespaces) <= domain.MaxNamespaces
 	for _, n := range namespaces {
 		validNamespaces = validNamespaces && len(validation.IsDNS1123Label(n)) == 0
+	}
+	if err := c.Learned.Validate(); err != nil {
+		return err
 	}
 	if c.APIVersion != domain.Version || !validNamespaces || c.PageSize < 1 || c.PageSize > 1000 || c.MaxObjects < 1 || c.MaxObjects > 100000 || (c.LLM != "off" && c.LLM != "choice") {
 		return errors.New("invalid config: supported version, namespace (one name or a comma-separated list of up to 50), pageSize 1..1000, maxObjects 1..100000 and llm=off|choice required")
@@ -63,6 +134,7 @@ func Load(path string) (Config, error) {
 	if err = d.Decode(&c); err != nil {
 		return c, errors.New("invalid config JSON or unknown field")
 	}
+	c.Source = path
 	return c, c.Validate()
 }
 func Save(path string) error {

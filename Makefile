@@ -49,7 +49,7 @@ OP_REM_STATE = --set operator.remediation.statePVC.existingClaim=st --set operat
 # One external analyzer sidecar for the chart checks.
 EXT_ANALYZER = --set-json 'externalAnalyzers.analyzers=[{"name":"owner-label","image":"registry.example.com/owner-label@sha256:0000000000000000000000000000000000000000000000000000000000000000"}]'
 LEARNED := --set learned.enabled=true --set learned.existingClaim=packs
-LEARNED_BUILD := --set prometheusProbe.endpoint=http://prometheus:9090 --set learned.build.schedule='0 3 * * 0' --set-json 'learned.build.series=["restarts=sum(increase(kube_pod_container_status_restarts_total[1h]))"]'
+LEARNED_BUILD := --set prometheusProbe.endpoint=http://prometheus:9090 --set learned.build.schedule='0 3 * * 0' --set learned.build.timezone=America/Sao_Paulo --set-json 'learned.build.series=["restarts=sum(increase(kube_pod_container_status_restarts_total[1h]))"]'
 helm-check:
 	$(HELM) lint --strict charts/k8g
 	$(HELM) template k8g charts/k8g -n demo > /tmp/k8g-chart-job.yaml
@@ -178,6 +178,29 @@ helm-check:
 	! $(HELM) template k8g-learned-dup charts/k8g -n demo $(LEARNED) --set-json 'externalAnalyzers.analyzers=[{"name":"learned","image":"x"}]' >/dev/null 2>&1
 	! $(HELM) template k8g-learned-bad charts/k8g -n demo $(LEARNED) --set-json 'learned.disable=["../x"]' >/dev/null 2>&1
 	! $(HELM) template k8g-off charts/k8g -n demo --set learned.existingClaim=c | grep -q 'learned'
+	$(HELM) template k8g-learned charts/k8g -n demo $(LEARNED) | grep -q -- '--trust=off'
+	$(HELM) template k8g-learned charts/k8g -n demo $(LEARNED) $(LEARNED_BUILD) | grep -q -- '--sign-key=off'
+	$(HELM) template k8g-learned charts/k8g -n demo $(LEARNED) --set learned.verify.mode=required --set-json 'learned.verify.publicKeys=["-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAg814geoh/iiOds0R7u8iuGpx6Bzxfo1QaNFB3UdPYas=\n-----END PUBLIC KEY-----"]' | grep -q -- '--trust=/etc/k8g-learned-trust/key-0.pub'
+	$(HELM) template k8g-learned charts/k8g -n demo $(LEARNED) $(LEARNED_BUILD) --set learned.signing.mode=on --set learned.signing.existingSecret=k | grep -q -- '--sign-key=/etc/k8g-learned-key/learn.key'
+	! $(HELM) template k8g-learned charts/k8g -n demo $(LEARNED) $(LEARNED_BUILD) --set learned.signing.mode=on --set learned.signing.existingSecret=k | grep -B2 -A8 'name: scanner' | grep -q 'learned-key'
+	! $(HELM) template k8g-learned-nokeys charts/k8g -n demo $(LEARNED) --set learned.verify.mode=required >/dev/null 2>&1
+	! $(HELM) template k8g-learned-keysoff charts/k8g -n demo $(LEARNED) --set-json 'learned.verify.publicKeys=["-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAg814geoh/iiOds0R7u8iuGpx6Bzxfo1QaNFB3UdPYas=\n-----END PUBLIC KEY-----"]' >/dev/null 2>&1
+	! $(HELM) template k8g-learned-nosecret charts/k8g -n demo $(LEARNED) $(LEARNED_BUILD) --set learned.signing.mode=on >/dev/null 2>&1
+	! $(HELM) template k8g-learned-secretoff charts/k8g -n demo $(LEARNED) $(LEARNED_BUILD) --set learned.signing.existingSecret=k >/dev/null 2>&1
+	! $(HELM) template k8g-learned-badmode charts/k8g -n demo $(LEARNED) --set learned.verify.mode=maybe >/dev/null 2>&1
+	! $(HELM) template k8g-learned-secretoff-nobuild charts/k8g -n demo $(LEARNED) --set learned.signing.existingSecret=k >/dev/null 2>&1
+	! $(HELM) template k8g-learned-on-nobuild charts/k8g -n demo $(LEARNED) --set learned.signing.mode=on --set learned.signing.existingSecret=k >/dev/null 2>&1
+	! $(HELM) template k8g-learned-notz charts/k8g -n demo $(LEARNED) $(LEARNED_BUILD) --set learned.build.timezone= >/dev/null 2>&1
+	! $(HELM) template k8g-learned-localtz charts/k8g -n demo $(LEARNED) $(LEARNED_BUILD) --set learned.build.timezone=Local >/dev/null 2>&1
+	! $(HELM) template k8g-learned-dupseries charts/k8g -n demo $(LEARNED) $(LEARNED_BUILD) --set-json 'learned.build.series=["a=up","a=down"]' >/dev/null 2>&1
+	! $(HELM) template k8g-learned-badname charts/k8g -n demo $(LEARNED) $(LEARNED_BUILD) --set-json 'learned.build.series=["restarts-=up"]' >/dev/null 2>&1
+	! $(HELM) template k8g-learned-explains charts/k8g -n demo $(LEARNED) $(LEARNED_BUILD) --set-json 'learned.build.explains=["other=pod.crash-loop"]' >/dev/null 2>&1
+	! $(HELM) template k8g-learned-badkey charts/k8g -n demo $(LEARNED) --set learned.verify.mode=required --set-json 'learned.verify.publicKeys=["-----BEGIN PUBLIC KEY-----garbage"]' >/dev/null 2>&1
+	$(HELM) template k8g-learned charts/k8g -n demo $(LEARNED) $(LEARNED_BUILD) | grep -q -- '--timezone=America/Sao_Paulo'
+	$(HELM) template k8g-learned charts/k8g -n demo $(LEARNED) $(LEARNED_BUILD) | grep -A30 'name: k8g-learned-k8g-learn$$' | grep -q 'automountServiceAccountToken: false'
+	$(HELM) template k8g-learned charts/k8g -n demo $(LEARNED) $(LEARNED_BUILD) --set learned.signing.mode=on --set learned.signing.existingSecret=k | grep -q 'defaultMode: 288'
+	$(HELM) template k8g-learned charts/k8g -n demo $(LEARNED) --set learned.verify.mode=required --set-json 'learned.verify.publicKeys=["-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAg814geoh/iiOds0R7u8iuGpx6Bzxfo1QaNFB3UdPYas=\n-----END PUBLIC KEY-----"]' | grep -q 'key-0.pub: '
+	$(HELM) template k8g-learned charts/k8g -n demo $(LEARNED) $(LEARNED_BUILD) --set suspend=true | grep -A3 'name: k8g-learned-k8g-learn$$' | grep -q 'suspend: true'
 image-binary:
 	mkdir -p bin/image
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(IMAGE_GOARCH) $(GO) build -trimpath -o bin/image/k8g ./cmd/k8g

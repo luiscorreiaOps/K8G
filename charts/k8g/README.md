@@ -117,6 +117,8 @@ sidecar runs `k8g learn serve` from the K8G image with the packs of
 `learned.existingClaim` mounted read-only:
 
 ```yaml
+prometheusProbe:
+  endpoint: http://prometheus.monitoring.svc:9090
 learned:
   enabled: true
   existingClaim: k8g-learned
@@ -144,10 +146,24 @@ learned:
   sidecar picks it up on its next start or reload. Without a schedule, build
   the pack elsewhere and copy it into the claim as UID 65532, directories
   0700 and files 0600.
+- `learned.signing` and `learned.verify` are this cluster's own signing
+  declarations, independent of any laptop's config: `on` signs the
+  CronJob's generations with the key in `existingSecret` (mounted 0440 into
+  the builder only), `required` serves only generations signed by one of
+  `publicKeys`, and `off` (the default) is the explicit choice not to.
+  Whenever `learned.enabled` is set, a Secret or keys declared while the
+  mode is `off` fail the install, as does a mode that needs one without it;
+  `signing.mode: on` also needs a build schedule, the only writer it signs.
+- `learned.build.timezone` is required with a schedule: routines keep the
+  zone's name, so every reader judges the same hours.
+- `externalAnalyzers.timeout`, `maxFindings`, `maxSeverity` and
+  `concurrency` apply to the learned sidecar too. `learned` does nothing
+  outside `mode: scan`.
 - The CronJob mounts the claim read-write, so a ReadWriteOnce claim needs it
-  and the scan Pods on one node; prefer ReadWriteMany. Both set
+  and the scan Pods on one node; prefer ReadWriteMany. It sets
   `fsGroupChangePolicy: OnRootMismatch` so the kubelet does not make pack
-  files group-writable, which K8G refuses.
+  files group-writable, which K8G refuses. The scan Pod mounts the claim
+  read-only, so the kubelet never changes it.
 
 ## Pod placement
 

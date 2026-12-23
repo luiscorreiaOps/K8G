@@ -155,6 +155,16 @@ func TestTintLearnColumns(t *testing.T) {
 	}
 }
 
+func TestTintSignatureColumn(t *testing.T) {
+	c := Caps{Color: true}
+	out := Tint("GENERATION  SIGNATURE  KEY   STATE\n3           untrusted  ab12  -\n2           verified   cd34  current\n", c)
+	for _, want := range []string{c.Paint(Critical, "untrusted"), c.Paint(OK, "verified")} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q in %q", want, out)
+		}
+	}
+}
+
 func TestTintLimitStates(t *testing.T) {
 	c := Caps{Color: true}
 	out := Tint("LIMIT   USED  MAX  STATE\nseries  32    32   full\nnotes   240   256  near\nrules   1     200  ok\n\nReorganized: dropped routine:x\n", c)

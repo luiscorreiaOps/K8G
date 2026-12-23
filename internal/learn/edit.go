@@ -1,6 +1,7 @@
 package learn
 
 import (
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +21,8 @@ import (
 
 // Draft is the current generation being turned into the next one.
 type Draft struct {
+	// from is the generation the draft was derived from, nil for none.
+	from       *learnedpack.Pack
 	Rules      *localrules.File
 	Routines   *routine.File
 	Provenance learnedpack.Provenance
@@ -94,10 +97,15 @@ func (d *Draft) Delete(entries []string) error {
 }
 
 // PutRules adds or replaces rules from a rules file; each must have
-// passed 'k8g rules check' (the caller gates them).
-func (d *Draft) PutRules(f localrules.File) {
+// passed 'k8g rules check' (the caller gates them). The file's cluster
+// pin must match the pack's: a rule gated for one cluster is never
+// stored unpinned or under another cluster's pin.
+func (d *Draft) PutRules(f localrules.File) error {
 	if d.Rules == nil {
 		d.Rules = &localrules.File{SchemaVersion: localrules.SchemaVersion, Cluster: f.Cluster}
+	}
+	if f.Cluster != d.Rules.Cluster {
+		return fmt.Errorf("the rules file is pinned to cluster %q and the pack's rules to %q: keep one pin per pack", pinName(f.Cluster), pinName(d.Rules.Cluster))
 	}
 	for _, r := range f.Rules {
 		i := slices.IndexFunc(d.Rules.Rules, func(x localrules.Rule) bool { return x.ID == r.ID })
@@ -109,6 +117,7 @@ func (d *Draft) PutRules(f localrules.File) {
 			d.record("added " + r.ID)
 		}
 	}
+	return nil
 }
 
 // Annotate sets a person's note on an entry, replacing an earlier note
@@ -141,9 +150,50 @@ func Record(p *learnedpack.Provenance, at time.Time, by, action string, generati
 	}
 }
 
+// Signer is how a writer signs new generations: with Key, or not at all
+// when Off declares so. Neither set means nothing was declared.
+type Signer struct {
+	Key ed25519.PrivateKey
+	Off bool
+}
+
+// Keys are the keys a writer derives from: the trusted keys and its own
+// signing key.
+func (s Signer) Keys(trusted []ed25519.PublicKey) []ed25519.PublicKey {
+	keys := slices.Clone(trusted)
+	if s.Key != nil {
+		if pub, ok := s.Key.Public().(ed25519.PublicKey); ok {
+			keys = append(keys, pub)
+		}
+	}
+	return keys
+}
+
+// Check refuses to derive a generation from prev that would silently drop
+// its signature, and one whose signature by this very key does not
+// verify (it was changed after signing).
+func (s Signer) Check(prev *learnedpack.Pack) error {
+	if prev == nil || prev.Signature == nil {
+		return nil
+	}
+	if s.Key != nil {
+		pub, _ := s.Key.Public().(ed25519.PublicKey)
+		if prev.Signature.KeyID == learnedpack.KeyID(pub) {
+			if err := prev.Verify([]ed25519.PublicKey{pub}); err != nil {
+				return fmt.Errorf("generation %d: %w; it was changed after it was signed, so nothing is derived from it", prev.Manifest.Generation, err)
+			}
+		}
+		return nil
+	}
+	if s.Off {
+		return nil
+	}
+	return fmt.Errorf("generation %d is signed (key %s): sign the new generation with --sign-key, or declare signing off (--sign-key off, or \"signing\": \"off\" under learned in the config file)", prev.Manifest.Generation, prev.Signature.KeyID)
+}
+
 // DraftOf copies a pack into a Draft.
 func DraftOf(p *learnedpack.Pack) *Draft {
-	d := &Draft{Provenance: p.Provenance, Paused: slices.Clone(p.Manifest.Paused), Cluster: p.Manifest.Cluster, Keep: p.Manifest.Keep}
+	d := &Draft{from: p, Provenance: p.Provenance, Paused: slices.Clone(p.Manifest.Paused), Cluster: p.Manifest.Cluster, Keep: p.Manifest.Keep}
 	if p.RulesFile != nil {
 		f := *p.RulesFile
 		f.Rules = slices.Clone(f.Rules)
@@ -160,9 +210,12 @@ func DraftOf(p *learnedpack.Pack) *Draft {
 // Commit writes the draft as the next generation of root and returns its
 // number. by is who made the change; it goes in the pack's change
 // history.
-func Commit(root string, d *Draft, by, version string, now time.Time) (int, error) {
+func Commit(root string, d *Draft, by, version string, now time.Time, s Signer) (int, error) {
 	if len(d.Actions) == 0 {
 		return 0, errors.New("nothing changed")
+	}
+	if err := s.Check(d.from); err != nil {
+		return 0, err
 	}
 	dir, n, err := NextDir(root)
 	if err != nil {
@@ -172,7 +225,7 @@ func Commit(root string, d *Draft, by, version string, now time.Time) (int, erro
 	for _, a := range d.Actions {
 		Record(&d.Provenance, now, by, a, n)
 	}
-	c := learnedpack.Contents{Generation: n, Cluster: d.Cluster, K8GVersion: version, CreatedAt: now, Provenance: d.Provenance, Paused: d.Paused, Keep: d.Keep}
+	c := learnedpack.Contents{Generation: n, Cluster: d.Cluster, K8GVersion: version, CreatedAt: now, Provenance: d.Provenance, Paused: d.Paused, Keep: d.Keep, Signer: s.Key}
 	if d.Rules != nil && len(d.Rules.Rules) > 0 {
 		raw, err := json.MarshalIndent(d.Rules, "", "  ")
 		if err != nil {
@@ -194,18 +247,26 @@ func Commit(root string, d *Draft, by, version string, now time.Time) (int, erro
 
 // Rollback writes generation number's content as the next generation, so
 // going back is itself a recorded step and can be undone too.
-func Rollback(root string, number int, by, version string, now time.Time) (int, error) {
+func Rollback(root string, number int, by, version string, now time.Time, s Signer, trusted []ed25519.PublicKey) (int, error) {
 	gens, err := Generations(root)
 	if err != nil {
 		return 0, err
 	}
+	keys := s.Keys(trusted)
 	for _, g := range gens {
 		if g.Number == number {
 			p, err := learnedpack.Read(g.Dir, now)
 			if err != nil {
 				return 0, fmt.Errorf("generation %d: %w", number, err)
 			}
-			cur, _, err := Current(root, now)
+			if p.Manifest.Generation != number {
+				return 0, fmt.Errorf("generation %d: its manifest names generation %d", number, p.Manifest.Generation)
+			}
+			// What is restored is signed again: it must be trusted now.
+			if err := p.Verify(keys); err != nil {
+				return 0, fmt.Errorf("generation %d: %w; it is not restored under a trusted signature", number, err)
+			}
+			cur, _, err := Source(root, now, keys)
 			if err != nil {
 				return 0, err
 			}
@@ -214,8 +275,19 @@ func Rollback(root string, number int, by, version string, now time.Time) (int, 
 			// restored one.
 			d.Provenance.Changes = cur.Provenance.Changes
 			d.record(fmt.Sprintf("rolled back to generation %d", number))
-			return Commit(root, d, by, version, now)
+			// Restoring must not drop the signature the pack has now.
+			if err := s.Check(cur); err != nil {
+				return 0, err
+			}
+			return Commit(root, d, by, version, now, s)
 		}
 	}
 	return 0, fmt.Errorf("generation %d is not in %s", number, root)
+}
+
+func pinName(cluster string) string {
+	if cluster == "" {
+		return "none"
+	}
+	return cluster
 }

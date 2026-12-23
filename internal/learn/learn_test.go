@@ -184,15 +184,26 @@ func TestStoreFallsBackAndPrunes(t *testing.T) {
 	if err != nil || p.Manifest.Generation != 3 || len(skipped) != 1 || skipped[0].Generation != 4 {
 		t.Fatalf("current %v skipped %v err %v", p, skipped, err)
 	}
-	if err := os.Mkdir(filepath.Join(root, ".gen-000005.tmp-123"), 0o700); err != nil {
+	// An old leftover of an interrupted write goes; a fresh one may belong
+	// to a writer still filling it and stays.
+	for _, name := range []string{".gen-000005.tmp-123", ".gen-000005.tmp-456"} {
+		if err := os.Mkdir(filepath.Join(root, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := now.Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(root, ".gen-000005.tmp-123"), old, old); err != nil {
 		t.Fatal(err)
 	}
-	removed, err := Prune(root, 1)
+	removed, err := Prune(root, 1, time.Now(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(removed) != 3 {
+	if len(removed) != 3 || removed[2] != ".gen-000005.tmp-123" {
 		t.Fatalf("removed %v", removed)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".gen-000005.tmp-456")); err != nil {
+		t.Fatal("a fresh temporary directory was removed")
 	}
 	gens, _ := Generations(root)
 	if len(gens) != MinKeep || gens[0].Number != 4 {
@@ -303,5 +314,45 @@ func TestStoreRefusesUnsafeRoots(t *testing.T) {
 		if _, _, err := Current(root, now); err == nil {
 			t.Fatalf("%s accepted for reading", root)
 		}
+	}
+}
+
+// A series a sum() over an empty vector leaves without values on quiet
+// hours: one busy morning a week is not a routine, because every hour of
+// the window counts and a missing one is quiet.
+func TestRunSparseSeriesIsNotARoutine(t *testing.T) {
+	weekly := func(_ context.Context, _ string, start, end time.Time) ([]routine.Point, error) {
+		var out []routine.Point
+		for at := start; at.Before(end); at = at.Add(time.Hour) {
+			if at.Hour() == 8 && at.Weekday() == time.Tuesday {
+				out = append(out, routine.Point{At: at, Value: 120})
+			}
+		}
+		return out, nil
+	}
+	res, err := Run(context.Background(), byQuery{"spikes": weekly}.fetch, plan("spikes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o := res.Outcomes[0]; o.Kept || len(res.Routines.Series) != 0 {
+		t.Fatalf("one busy morning a week became a routine: %+v", o)
+	}
+}
+
+// A query backend's error can span lines; it is recorded on one line and
+// the readable series is still written.
+func TestRunRecordsAMultilineReadError(t *testing.T) {
+	f := byQuery{
+		"logins": history(5, 120, 8, func(int) bool { return true }),
+		"broken": func(context.Context, string, time.Time, time.Time) ([]routine.Point, error) {
+			return nil, errors.New("bad_data: 1:5: parse error\n1:9: unexpected \x1b[31mtoken")
+		},
+	}
+	res, err := Run(context.Background(), f.fetch, plan("logins", "broken"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := learnedpack.Write(filepath.Join(t.TempDir(), "gen-000001"), learnedpack.Contents{Generation: 1, CreatedAt: now, K8GVersion: "t", Routines: res.Routines, Provenance: res.Provenance}); err != nil {
+		t.Fatalf("one unreadable series cost the pack: %v", err)
 	}
 }

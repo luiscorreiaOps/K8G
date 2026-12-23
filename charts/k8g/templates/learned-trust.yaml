@@ -1,0 +1,30 @@
+{{- /*
+The signing declaration is checked whenever learned packs are on, with or
+without a build schedule: a contradictory or incomplete one fails.
+*/}}
+{{- if .Values.learned.enabled }}
+{{- $sign := .Values.learned.signing }}
+{{- if and (eq $sign.mode "on") (not $sign.existingSecret) }}
+{{- fail "learned.signing.mode on needs learned.signing.existingSecret" }}
+{{- end }}
+{{- if and (eq $sign.mode "off") $sign.existingSecret }}
+{{- fail "learned.signing.existingSecret is set but learned.signing.mode is off: declare on, or remove the Secret" }}
+{{- end }}
+{{- if and (eq $sign.mode "on") (not .Values.learned.build.schedule) }}
+{{- fail "learned.signing.mode on signs what learned.build writes: set learned.build.schedule, or declare off" }}
+{{- end }}
+{{- end }}
+{{- /*
+Public keys the learned sidecar trusts (learned.verify). They are not
+secret, so a ConfigMap holds them.
+*/}}
+{{- if and (eq .Values.mode "scan") .Values.learned.enabled (eq .Values.learned.verify.mode "required") }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "k8g.name" . }}-learned-trust
+data:
+  {{- range $i, $k := .Values.learned.verify.publicKeys }}
+  key-{{ $i }}.pub: {{ $k | quote }}
+  {{- end }}
+{{- end }}

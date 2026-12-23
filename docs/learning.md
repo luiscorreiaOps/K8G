@@ -4,7 +4,8 @@ A K8G that has watched a cluster for a year should know that cluster better
 than a fresh install. Learning is how: K8G reads the cluster's own history,
 keeps what repeats and holds up, and stores it in a **learned pack**, a
 directory that outlives the incidents database (`--db` can be trimmed or
-reset without losing what was learned). See ADR 0003 for the design.
+reset without losing what was learned). See
+[ADR 0003](adr/0003-learned-pack.md) for the design.
 
 ```bash
 k8g learn build --dir ~/k8g-learned/prod \
@@ -25,8 +26,8 @@ k8g watch -A --learned-pack ~/k8g-learned/prod --learned-pack ~/k8g-learned/paym
 | `routine:<series>` | hourly history per workday and weekend hour, in the company's time zone | a finding of a rule the series `--explains`, seen at an hour when the routine repeats, is marked `learned.context: routine-hour` with what usually happens then |
 | `local.<name>` | a local rule that passed the replay gate (`k8g learn edit --rules`) | an advisory finding, as with `--local-rules` |
 
-A routine is an hour that is active on most days (at least 5 days, 60% of
-them): for example restarts every workday at 07:00 when the company's first
+A routine is an hour that is active on most days of the learning window
+(at least 5 days, 60% of them; an hour with no value counts as quiet): for example restarts every workday at 07:00 when the company's first
 logins arrive, or Pods scaling up at the start of the day.
 
 ## Serving a pack to several instances
@@ -127,10 +128,56 @@ place only when complete. Before writing, K8G checks free space plus an
 says so with the free and needed bytes and what to do. Nothing partial is
 left, and the previous generation stays in use.
 
+## Signing
+
+A pack can be signed so that only generations from a known key are used:
+
+```bash
+k8g learn keygen --out ~/.config/k8g-keys/learn.key      # learn.key (0600) and learn.key.pub
+k8g learn build --dir D --sign-key ~/.config/k8g-keys/learn.key ...
+k8g scan --learned-pack D --learned-trust ~/.config/k8g-keys/learn.key.pub
+```
+
+The signature (`manifest.sig`, Ed25519) covers `manifest.json`, which pins
+every other file. With trusted keys, an unsigned, foreign or changed newer
+generation is skipped with a warning and the newest trusted one is used.
+
+Each place declares its own choice, and `off` is a declaration too:
+
+| Where | Writes (`build`, `edit`, `pause`, ...) | Reads (`scan`, `watch`, `learn serve/show/list`, and writers too) |
+|---|---|---|
+| flags | `--sign-key FILE` or `--sign-key off` | `--learned-trust FILE` (`--trust` on `learn`) or `off` |
+| `--config` file | `"learned": {"signing": "on", "signKey": "/abs/key"}` or `"signing": "off"` | `"verify": "required", "trustedKeys": ["/abs/key.pub"]` or `"verify": "off"` |
+| Helm | `learned.signing.mode: on` with `existingSecret`, or `off` | `learned.verify.mode: required` with `publicKeys`, or `off` |
+
+- A laptop's config file and a cluster's Helm values are separate: neither
+  inherits from or overrides the other.
+- A flag and the config file may repeat the same declaration; when they
+  differ, the command stops instead of picking one.
+- A pack whose current generation is signed is never written unsigned
+  unless `off` is declared, and a writer refuses to derive from a generation
+  whose signature by its own key no longer verifies.
+- Writers read like readers: with trusted keys or a signing key, they
+  derive from the newest generation that verifies with one of them, so an
+  unsigned or foreign generation written after it is skipped with a
+  warning and never signed into the next one. A directory signed only by
+  keys not trusted here is refused; a pack never signed before is signed
+  from its newest generation. `rollback --to N` refuses a generation that
+  does not verify with these keys.
+- Pruning old generations keeps the newest one that verifies with each of
+  these keys, however many newer unsigned ones follow.
+- Key files must be owned by you or root. The private key must be
+  owner-private or read-only to its group (a mounted Secret, 0440); a
+  public key must not be writable by group or others. `k8g learn list`
+  shows each generation's signature and key.
+
 ## Security
 
 The pack is trusted configuration. Its directory and files must be owned by
 you or root and not writable by group or others; symlinks are refused. The
 manifest pins every file by SHA-256, so a file changed after it was written
-is refused. Routine flags are recomputed on load, so an edited statistic
-cannot invent a routine.
+is refused, and with signing a changed manifest is refused too. Routine
+flags are recomputed from their counts on load, so a flag cannot be set by
+hand, but the counts themselves are only as trustworthy as the pack: protect
+it with file permissions and, where several people or machines write it,
+signing.

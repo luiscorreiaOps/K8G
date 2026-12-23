@@ -142,7 +142,7 @@ func Run(ctx context.Context, fetch Fetcher, p Plan) (Result, error) {
 		points, err := fetched[i].points, fetched[i].err
 		if err != nil {
 			// One unreadable series does not cost the others.
-			o := Outcome{Series: q.Name, Reason: "could not read: " + err.Error()}
+			o := Outcome{Series: q.Name, Reason: gateDetail("could not read: " + err.Error())}
 			res.Outcomes = append(res.Outcomes, o)
 			res.Provenance.Gates = append(res.Provenance.Gates, learnedpack.Gate{Entry: entry(q.Name), Gate: "read", Detail: o.Reason})
 			continue
@@ -153,11 +153,14 @@ func Run(ctx context.Context, fetch Fetcher, p Plan) (Result, error) {
 		// Walk forward: learn from LearnDays, judge the next HoldoutDays,
 		// for every such window the history holds.
 		for fi, f := range folds {
-			learned, err := routine.Learn(q.Name, between(points, f.trainFrom, f.testFrom), p.Location)
+			// Whole windows: an hour with no value is a quiet hour, so
+			// a few busy days never pass for a routine and a missed
+			// routine hour counts as missed.
+			learned, err := routine.LearnWindow(q.Name, between(points, f.trainFrom, f.testFrom), p.Location, f.trainFrom, f.testFrom)
 			if err != nil {
 				continue
 			}
-			h := learned.Test(between(points, f.testFrom, f.testTo), p.Location)
+			h := learned.TestWindow(between(points, f.testFrom, f.testTo), p.Location, f.testFrom, f.testTo)
 			if fi > 0 {
 				h.Examples = nil
 			}
@@ -173,9 +176,9 @@ func Run(ctx context.Context, fetch Fetcher, p Plan) (Result, error) {
 			}
 			o.Holdout = addHoldout(o.Holdout, h)
 		}
-		final, err := routine.Learn(q.Name, between(points, now.AddDate(0, 0, -p.LearnDays), now), p.Location)
+		final, err := routine.LearnWindow(q.Name, between(points, now.AddDate(0, 0, -p.LearnDays), now), p.Location, now.AddDate(0, 0, -p.LearnDays), now)
 		if err != nil {
-			o.Reason = "could not learn: " + err.Error()
+			o.Reason = gateDetail("could not learn: " + err.Error())
 			res.Outcomes = append(res.Outcomes, o)
 			res.Provenance.Gates = append(res.Provenance.Gates, learnedpack.Gate{Entry: entry(q.Name), Gate: "learn", Detail: o.Reason})
 			continue
@@ -368,3 +371,8 @@ func fetchAll(ctx context.Context, fetch Fetcher, queries []Query, start, end ti
 	wg.Wait()
 	return out
 }
+
+// gateDetail makes an error text fit a gate record: one line without
+// control characters, at most 1024 bytes. A query backend's error body can
+// span lines.
+func gateDetail(s string) string { return evidence.SafeText(s, 1024) }

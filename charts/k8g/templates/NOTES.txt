@@ -20,7 +20,8 @@ JSON-RPC credentials come from Secret {{ .Values.a2a.existingSecret }} (token.js
 Listener: {{ .Values.a2a.listenAddress }}:{{ .Values.a2a.port }}{{ if .Values.a2a.tls.enabled }} (TLS){{ end }}. Service: {{ if .Values.a2a.service.enabled }}enabled{{ else }}none{{ end }}. No execution, approval key or ingress is installed.
 {{ else }}
 Reports go to container stdout (kubectl logs). No model or mutation path is enabled.
-{{ if .Values.schedule }}CronJob: {{ include "k8g.name" . }}{{ else }}Job: {{ include "k8g.name" . }}-{{ .Release.Revision }}{{ end }}
+{{ if .Values.schedule }}CronJob: {{ include "k8g.name" . }}{{ else }}Job: {{ include "k8g.name" . }}-{{ .Release.Revision }}{{ end }}{{ if and .Values.learned.enabled .Values.learned.build.schedule }}
+Learned pack rebuild CronJob: {{ include "k8g.name" . }}-learn{{ end }}
 {{ end }}
 {{- if .Values.operator.enabled }}
 Operator: reconciles GuardianPolicy, Incident and Investigation resources{{ $remediates := .Values.operator.remediation.enabled }}{{ range .Values.operator.clusters }}{{ if .remediation }}{{ $remediates = true }}{{ end }}{{ end }}{{ if $remediates }}, and executes approved RemediationPlans where remediation is configured{{ end }}.

@@ -32,7 +32,7 @@ func TestEditsWriteNewGenerationsWithHistory(t *testing.T) {
 		if err := change(d); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := Commit(root, d, by, "t", now); err != nil {
+		if _, err := Commit(root, d, by, "t", now, Signer{}); err != nil {
 			t.Fatal(err)
 		}
 		p, _, err = Current(root, now)
@@ -59,11 +59,14 @@ func TestEditsWriteNewGenerationsWithHistory(t *testing.T) {
 	rule := localrules.Rule{ID: "local.payments-config", Description: "d", Severity: "warning", Created: "2026-12-01T00:00:00Z", Expires: "2027-03-01T00:00:00Z",
 		Match: localrules.Match{Kind: "Pod"}, When: []localrules.Condition{{Field: "phase", Op: localrules.OpEq, Value: ptr("Pending")}}, Explanation: "e", NextSteps: []string{"n"}}
 	p = step("dave@host", func(d *Draft) error {
-		d.PutRules(localrules.File{SchemaVersion: localrules.SchemaVersion, Rules: []localrules.Rule{rule}})
-		return nil
+		return d.PutRules(localrules.File{SchemaVersion: localrules.SchemaVersion, Rules: []localrules.Rule{rule}})
 	})
 	if p.Rules.Len() != 1 {
 		t.Fatal("rule not added")
+	}
+	// A rule gated for another cluster never joins the pack's rules.
+	if err := DraftOf(p).PutRules(localrules.File{SchemaVersion: localrules.SchemaVersion, Cluster: "sha256:other", Rules: []localrules.Rule{rule}}); err == nil {
+		t.Fatal("a rules file pinned to another cluster was merged")
 	}
 	p = step("dave@host", func(d *Draft) error { return d.Delete([]string{"local.payments-config"}) })
 	if p.Rules.Len() != 0 || p.Routines == nil {
@@ -75,16 +78,16 @@ func TestEditsWriteNewGenerationsWithHistory(t *testing.T) {
 	if err := d.Delete([]string{"routine:logins"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Commit(root, d, "x", "t", now); err == nil || !strings.Contains(err.Error(), "empty") {
+	if _, err := Commit(root, d, "x", "t", now, Signer{}); err == nil || !strings.Contains(err.Error(), "empty") {
 		t.Fatalf("empty pack written: %v", err)
 	}
 	if err := DraftOf(cur).Pause([]string{"routine:nope"}); err == nil {
 		t.Fatal("paused an entry that does not exist")
 	}
-	if _, err := Commit(root, DraftOf(cur), "x", "t", now); err == nil {
+	if _, err := Commit(root, DraftOf(cur), "x", "t", now, Signer{}); err == nil {
 		t.Fatal("wrote a generation with no change")
 	}
-	n, err = Rollback(root, 5, "erin@host", "t", now)
+	n, err = Rollback(root, 5, "erin@host", "t", now, Signer{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +135,7 @@ func TestConcurrentWritersNeverOverwrite(t *testing.T) {
 				err = d.Annotate("routine:logins", "writer note")
 			}
 			if err == nil {
-				_, err = Commit(root, d, "w", "t", now)
+				_, err = Commit(root, d, "w", "t", now, Signer{})
 			}
 			errs <- err
 		}()

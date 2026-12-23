@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,20 +28,21 @@ import (
 	"google.golang.org/grpc/credentials/local"
 )
 
-func learnCommand(out io.Writer, output *string) *cobra.Command {
+func learnCommand(out io.Writer, output *string, decl *learnedDecl) *cobra.Command {
 	root := &cobra.Command{Use: "learn", Short: "Learn this cluster's routines into a learned pack (a durable directory of generations, independent of --db) and inspect it"}
-	root.AddCommand(learnBuildCommand(out, output), learnShowCommand(out, output), learnListCommand(out),
-		learnEntriesCommand(out, "pause", "Pause learned entries: they stay in the pack but are not used until resumed", (*learn.Draft).Pause),
-		learnEntriesCommand(out, "resume", "Resume paused learned entries", (*learn.Draft).Resume),
-		learnEntriesCommand(out, "delete", "Delete learned entries from the next generation (older generations keep them for rollback)", (*learn.Draft).Delete),
-		learnEditCommand(out, output), learnRollbackCommand(out), learnServeCommand())
+	root.AddCommand(learnBuildCommand(out, output, decl), learnShowCommand(out, output, decl), learnListCommand(out, output, decl),
+		learnEntriesCommand(out, decl, "pause", "Pause learned entries: they stay in the pack but are not used until resumed", (*learn.Draft).Pause),
+		learnEntriesCommand(out, decl, "resume", "Resume paused learned entries", (*learn.Draft).Resume),
+		learnEntriesCommand(out, decl, "delete", "Delete learned entries from the next generation (older generations keep them for rollback)", (*learn.Draft).Delete),
+		learnEditCommand(out, output, decl), learnRollbackCommand(out, decl), learnServeCommand(decl), learnKeygenCommand(out))
 	return root
 }
 
-func learnBuildCommand(out io.Writer, output *string) *cobra.Command {
+func learnBuildCommand(out io.Writer, output *string, decl *learnedDecl) *cobra.Command {
 	src := &routineSource{}
 	mf := &modelFlags{}
-	var dir string
+	var dir, signKey string
+	var trust []string
 	var holdoutDays, learnDays, keep, maxSeries int
 	var reorganize bool
 	var dryRun bool
@@ -53,6 +55,18 @@ func learnBuildCommand(out io.Writer, output *string) *cobra.Command {
 		}
 		if keep < learn.MinKeep || keep > learn.MaxKeep {
 			return fail(2, fmt.Sprintf("--keep must be %d..%d", learn.MinKeep, learn.MaxKeep))
+		}
+		// Resolved before reading history, so a bad key fails fast.
+		var signer learn.Signer
+		var trusted []ed25519.PublicKey
+		if !dryRun {
+			var err error
+			if signer, err = decl.signer(cmd.Context(), signKey); err != nil {
+				return err
+			}
+			if trusted, err = decl.trusted(cmd.Context(), "--trust", trust); err != nil {
+				return err
+			}
 		}
 		queries, loc, client, err := src.validate()
 		if err != nil {
@@ -112,7 +126,15 @@ func learnBuildCommand(out io.Writer, output *string) *cobra.Command {
 			by := actor()
 			var rules []byte
 			var entries []string
-			if prev, _, err := learn.Current(dir, time.Now()); err == nil {
+			prev, skipped, err := learn.Source(dir, time.Now(), signer.Keys(trusted))
+			logSkipped(cmd.Context(), dir, skipped)
+			if err != nil && !errors.Is(err, learn.ErrNoGeneration) {
+				return fail(1, err.Error())
+			}
+			if err == nil {
+				if err := signer.Check(prev); err != nil {
+					return fail(2, err.Error())
+				}
 				// Rules, the change history, people's notes and pauses
 				// outlive a rebuild of the routines.
 				res.Provenance.Changes = prev.Provenance.Changes
@@ -134,14 +156,14 @@ func learnBuildCommand(out io.Writer, output *string) *cobra.Command {
 			}
 			learn.Fit(&res.Provenance, entries)
 			learn.Record(&res.Provenance, time.Now(), by, fmt.Sprintf("built from %d days of history (%d series kept)", src.days, len(res.Routines.Series)), n)
-			err = learnedpack.Write(next, learnedpack.Contents{Generation: n, K8GVersion: Version, CreatedAt: time.Now(), Rules: rules, Routines: res.Routines, Provenance: res.Provenance, Paused: paused, Keep: keep})
+			err = learnedpack.Write(next, learnedpack.Contents{Generation: n, K8GVersion: Version, CreatedAt: time.Now(), Rules: rules, Routines: res.Routines, Provenance: res.Provenance, Paused: paused, Keep: keep, Signer: signer.Key})
 			if err != nil {
 				return packWriteFailed(cmd.Context(), next, err)
 			}
 			written, gen = next, n
 			logx.From(cmd.Context()).Named("learn").Infof("learned pack %s changed by %s: built generation %d", dir, by, n)
 			warnLimits(cmd.Context(), dir)
-			pruneGenerations(cmd.Context(), dir, keep)
+			pruneGenerations(cmd.Context(), dir, keep, signer.Keys(trusted))
 		}
 		return printLearn(out, *output, res, loc, written, gen, holdoutDays)
 	}}
@@ -155,6 +177,8 @@ func learnBuildCommand(out io.Writer, output *string) *cobra.Command {
 	cmd.Flags().IntVar(&learnDays, "learn-days", learn.DefaultLearnDays, "Recent days a routine is learned from, so learning follows the company as it changes; the rest of --days becomes more held-out windows (walk-forward)")
 	cmd.Flags().IntVar(&keep, "keep", learn.DefaultKeep, "Generations to keep in --dir; older ones are removed after a successful write (at least 2, so the previous one stays as a fallback)")
 	cmd.Flags().IntVar(&maxSeries, "max-series", routine.MaxSeries, "Most series a generation keeps; past it the series that explained the fewest held-out hours are left out")
+	registerSignKey(cmd, &signKey)
+	registerTrust(cmd, &trust)
 	cmd.Flags().BoolVar(&reorganize, "model-reorganize", true, "With --model, past --max-series let the model order the near-tied series at the cut (within 25% of its usefulness); it can never keep a weaker series nor drop a clearly stronger one, and every choice is listed under Reorganized")
 	cmd.Flags().StringArrayVar(&explainsFlags, "explains", nil, "Repeatable series=rule-prefix: findings of matching rules (e.g. restarts=behavior.restart or restarts=pod.crash) that come at one of the series' routine hours are marked as such in scan and watch reports; never hidden or lowered")
 	cmd.Flags().StringVar(&until, "until", "", "With --dry-run: end the window at this RFC 3339 time instead of now, to backtest how learning would have done earlier")
@@ -167,7 +191,7 @@ func learnBuildCommand(out io.Writer, output *string) *cobra.Command {
 func packWriteFailed(ctx context.Context, dir string, err error) error {
 	log := logx.From(ctx).Named("learn")
 	if errors.Is(err, learnedpack.ErrNoSpace) {
-		log.Errorf("learned pack not written, disk full, over quota or over a file size limit: %v. Nothing partial was left and the previous generation is still in use. Free space in that file system, lower --keep or --max-series, or point --dir elsewhere", err)
+		log.Errorf("learned pack %s not written: disk full, over quota or over a file size limit (%v); nothing partial was left and the previous generation is still in use; free space in that file system, lower --keep or --max-series, or point --dir elsewhere", dir, err)
 		return fail(1, "learned pack not written: "+err.Error())
 	}
 	log.Errorf("learned pack %s not written: %v; the previous generation is still in use", dir, err)
@@ -181,10 +205,8 @@ func promFetcher(c *prometheus.Client) learn.Fetcher {
 }
 
 func printLearn(out io.Writer, output string, res learn.Result, loc *time.Location, dir string, gen, holdoutDays int) error {
-	if output == "json" {
-		enc := json.NewEncoder(out)
-		enc.SetIndent("", "  ")
-		return enc.Encode(struct {
+	if output == "json" || output == "yaml" {
+		return writeStructured(out, output, struct {
 			Generation int                    `json:"generation,omitempty"`
 			Dir        string                 `json:"dir,omitempty"`
 			Outcomes   []learn.Outcome        `json:"outcomes"`
@@ -214,7 +236,7 @@ func printLearn(out io.Writer, output string, res learn.Result, loc *time.Locati
 			fmt.Fprintln(out, "  "+r)
 		}
 		if o.Note != "" {
-			fmt.Fprintln(out, "  model note (unverified): "+o.Note)
+			fmt.Fprintln(out, "  AI note (unverified): "+o.Note)
 		}
 	}
 	for _, r := range res.Provenance.Reorganized {
@@ -231,31 +253,54 @@ func printLearn(out io.Writer, output string, res learn.Result, loc *time.Locati
 	return nil
 }
 
-func learnShowCommand(out io.Writer, output *string) *cobra.Command {
+func learnShowCommand(out io.Writer, output *string, decl *learnedDecl) *cobra.Command {
 	var dir string
+	var trust []string
 	cmd := &cobra.Command{Use: "show", Short: "Show the generation of a learned pack in use: its routines, rules, notes and gates", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if dir == "" {
 			return fail(2, "requires --dir")
 		}
-		p, skipped, err := learn.Current(dir, time.Now())
-		for _, s := range skipped {
-			fmt.Fprintf(out, "Generation %d skipped: %v\n", s.Generation, s.Err)
+		trusted, err := decl.trusted(cmd.Context(), "--trust", trust)
+		if err != nil {
+			return err
 		}
+		p, skipped, err := learn.CurrentTrusted(dir, time.Now(), trusted)
+		// Skipped generations go to the log, so structured output stays
+		// parseable; they are also listed in it.
+		logSkipped(cmd.Context(), dir, skipped)
 		if err != nil {
 			return fail(1, err.Error())
 		}
-		if *output == "json" {
-			enc := json.NewEncoder(out)
-			enc.SetIndent("", "  ")
-			return enc.Encode(struct {
+		sigState, keyID := signatureState(p, trusted)
+		if keyID == "-" {
+			keyID = ""
+		}
+		if *output == "json" || *output == "yaml" {
+			type skip struct {
+				Generation int    `json:"generation"`
+				Reason     string `json:"reason"`
+			}
+			var skips []skip
+			for _, s := range skipped {
+				skips = append(skips, skip{s.Generation, s.Err.Error()})
+			}
+			return writeStructured(out, *output, struct {
 				Manifest   learnedpack.Manifest   `json:"manifest"`
 				Rules      []string               `json:"rules"`
 				Routines   *routine.File          `json:"routines,omitempty"`
 				Provenance learnedpack.Provenance `json:"provenance"`
 				Limits     []learn.Use            `json:"limits"`
-			}{p.Manifest, p.Rules.IDs(), p.Routines, p.Provenance, learn.Usage(p)})
+				Signature  string                 `json:"signature"`
+				KeyID      string                 `json:"keyId,omitempty"`
+				Skipped    []skip                 `json:"skipped,omitempty"`
+			}{p.Manifest, p.Rules.IDs(), p.Routines, p.Provenance, learn.Usage(p), sigState, keyID, skips})
 		}
 		fmt.Fprintf(out, "Generation %d, written %s by K8G %s\n", p.Manifest.Generation, p.Manifest.CreatedAt.Format(time.RFC3339), p.Manifest.K8GVersion)
+		if keyID != "" {
+			fmt.Fprintf(out, "Signature: %s (key %s)\n", sigState, keyID)
+		} else {
+			fmt.Fprintf(out, "Signature: %s\n", sigState)
+		}
 		if ids := p.Rules.IDs(); len(ids) > 0 {
 			fmt.Fprintln(out, "Rules: "+strings.Join(ids, ", "))
 		}
@@ -266,7 +311,11 @@ func learnShowCommand(out io.Writer, output *string) *cobra.Command {
 			}
 		}
 		for _, n := range p.Provenance.Notes {
-			fmt.Fprintf(out, "Note on %s (model %s, unverified): %s\n", n.Entry, n.Model, n.Text)
+			if n.Provider == learn.OperatorProvider {
+				fmt.Fprintf(out, "Note on %s (by a person): %s\n", n.Entry, n.Text)
+			} else {
+				fmt.Fprintf(out, "AI note on %s (model %s, unverified): %s\n", n.Entry, n.Model, n.Text)
+			}
 		}
 		if len(p.Manifest.Paused) > 0 {
 			fmt.Fprintln(out, "Paused: "+strings.Join(p.Manifest.Paused, ", "))
@@ -280,7 +329,7 @@ func learnShowCommand(out io.Writer, output *string) *cobra.Command {
 				changes = changes[len(changes)-20:]
 			}
 			for _, c := range changes {
-				fmt.Fprintf(w, "%s\t%s\t%d\t%s\n", c.At.Local().Format("2006-01-02 15:04"), c.By, c.Generation, c.Action)
+				fmt.Fprintf(w, "%s\t%s\t%d\t%s\n", c.At.UTC().Format(time.RFC3339), c.By, c.Generation, c.Action)
 			}
 			if err := w.Flush(); err != nil {
 				return err
@@ -297,42 +346,58 @@ func learnShowCommand(out io.Writer, output *string) *cobra.Command {
 		return nil
 	}}
 	cmd.Flags().StringVar(&dir, "dir", "", "Learned pack directory")
+	registerTrust(cmd, &trust)
 	return cmd
 }
 
 // learnEntriesCommand is pause, resume or delete: each writes the next
 // generation with the change.
-func learnEntriesCommand(out io.Writer, use, short string, apply func(*learn.Draft, []string) error) *cobra.Command {
-	var dir string
+func learnEntriesCommand(out io.Writer, decl *learnedDecl, use, short string, apply func(*learn.Draft, []string) error) *cobra.Command {
+	var dir, signKey string
+	var trust []string
 	cmd := &cobra.Command{Use: use + " ENTRY...", Short: short + "; an entry is a rule ID (local.<name>) or routine:<series>, as 'k8g learn show' lists them", Args: cobra.RangeArgs(1, 64), RunE: func(cmd *cobra.Command, args []string) error {
 		for _, a := range args {
 			if !learnedpack.EntryPattern.MatchString(a) {
 				return fail(2, "invalid entry "+a+": use local.<name> or routine:<series>")
 			}
 		}
-		return deriveGeneration(cmd.Context(), out, dir, use, func(d *learn.Draft) error { return apply(d, args) })
+		return deriveGeneration(cmd.Context(), out, decl, dir, signKey, trust, use, func(d *learn.Draft) error { return apply(d, args) })
 	}}
 	cmd.Flags().StringVar(&dir, "dir", "", "Learned pack directory")
+	registerSignKey(cmd, &signKey)
+	registerTrust(cmd, &trust)
 	return cmd
 }
 
 // deriveGeneration applies change to the generation in use and writes the
 // result as the next one.
-func deriveGeneration(ctx context.Context, out io.Writer, dir, what string, change func(*learn.Draft) error) error {
+func deriveGeneration(ctx context.Context, out io.Writer, decl *learnedDecl, dir, signKey string, trust []string, what string, change func(*learn.Draft) error) error {
 	if dir == "" {
 		return fail(2, "requires --dir")
 	}
+	signer, err := decl.signer(ctx, signKey)
+	if err != nil {
+		return err
+	}
+	trusted, err := decl.trusted(ctx, "--trust", trust)
+	if err != nil {
+		return err
+	}
 	now := time.Now()
-	p, _, err := learn.Current(dir, now)
+	p, skipped, err := learn.Source(dir, now, signer.Keys(trusted))
+	logSkipped(ctx, dir, skipped)
 	if err != nil {
 		return fail(1, err.Error())
+	}
+	if err := signer.Check(p); err != nil {
+		return fail(2, err.Error())
 	}
 	d := learn.DraftOf(p)
 	if err := change(d); err != nil {
 		return fail(2, err.Error())
 	}
 	by := actor()
-	n, err := learn.Commit(dir, d, by, Version, now)
+	n, err := learn.Commit(dir, d, by, Version, now, signer)
 	if err != nil {
 		if errors.Is(err, learnedpack.ErrNoSpace) {
 			return packWriteFailed(ctx, dir, err)
@@ -342,14 +407,15 @@ func deriveGeneration(ctx context.Context, out io.Writer, dir, what string, chan
 	for _, a := range d.Actions {
 		logx.From(ctx).Named("learn").Infof("learned pack %s changed by %s: %s (generation %d)", dir, by, a, n)
 	}
-	pruneGenerations(ctx, dir, p.Manifest.Keep)
+	pruneGenerations(ctx, dir, p.Manifest.Keep, signer.Keys(trusted))
 	warnLimits(ctx, dir)
-	fmt.Fprintf(out, "%s: wrote generation %d from generation %d; undo with 'k8g learn rollback --dir %s --to %d'\n", what, n, p.Manifest.Generation, dir, p.Manifest.Generation)
+	fmt.Fprintf(out, "Wrote generation %d to %s (%s, from generation %d); undo with 'k8g learn rollback --dir %s --to %d'\n", n, dir, what, p.Manifest.Generation, dir, p.Manifest.Generation)
 	return nil
 }
 
-func learnEditCommand(out io.Writer, output *string) *cobra.Command {
-	var dir, rulesFile string
+func learnEditCommand(out io.Writer, output *string, decl *learnedDecl) *cobra.Command {
+	var dir, rulesFile, signKey string
+	var trust []string
 	var notes, positive, healthy []string
 	var minPositive int
 	cmd := &cobra.Command{Use: "edit", Short: "Add or replace learned rules from a rules file that passes the replay gate, or set a person's note on an entry", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
@@ -361,8 +427,13 @@ func learnEditCommand(out io.Writer, output *string) *cobra.Command {
 			if len(positive) == 0 || len(healthy) == 0 || len(positive)+len(healthy) > maxGateBundles {
 				return fail(2, "--rules requires --positive and --healthy bundles (at most 200 in all): a learned rule must pass the replay gate")
 			}
+			// Read once: the bytes gated are the bytes stored.
 			now := time.Now()
-			s, err := localrules.Load(rulesFile, now)
+			raw, err := localrules.ReadFile(rulesFile)
+			if err != nil {
+				return fail(2, "invalid --rules: "+err.Error())
+			}
+			s, err := localrules.Parse(raw, now)
 			if err != nil {
 				return fail(2, "invalid --rules: "+err.Error())
 			}
@@ -381,20 +452,18 @@ func learnEditCommand(out io.Writer, output *string) *cobra.Command {
 						fmt.Fprintf(out, "%s: %s\n", r.ID, r.Reason)
 					}
 				}
-				return fail(1, "the rules did not pass the replay gate; nothing was written")
-			}
-			raw, err := os.ReadFile(rulesFile)
-			if err != nil {
-				return fail(2, err.Error())
+				return fail(3, "the rules did not pass the replay gate; nothing was written")
 			}
 			rules = new(localrules.File)
 			if err := json.Unmarshal(raw, rules); err != nil {
 				return fail(2, err.Error())
 			}
 		}
-		return deriveGeneration(cmd.Context(), out, dir, "edit", func(d *learn.Draft) error {
+		return deriveGeneration(cmd.Context(), out, decl, dir, signKey, trust, "edit", func(d *learn.Draft) error {
 			if rules != nil {
-				d.PutRules(*rules)
+				if err := d.PutRules(*rules); err != nil {
+					return err
+				}
 			}
 			for _, n := range notes {
 				entry, text, ok := strings.Cut(n, "=")
@@ -414,18 +483,34 @@ func learnEditCommand(out io.Writer, output *string) *cobra.Command {
 	cmd.Flags().StringArrayVar(&healthy, "healthy", nil, "Repeatable: a saved bundle of the cluster working normally")
 	cmd.Flags().IntVar(&minPositive, "min-positive", 2, "Positive bundles each rule must fire in")
 	cmd.Flags().StringArrayVar(&notes, "note", nil, "Repeatable ENTRY=text: a person's note on an entry (empty text removes it)")
+	registerSignKey(cmd, &signKey)
+	registerTrust(cmd, &trust)
 	return cmd
 }
 
-func learnRollbackCommand(out io.Writer) *cobra.Command {
-	var dir string
+func learnRollbackCommand(out io.Writer, decl *learnedDecl) *cobra.Command {
+	var dir, signKey string
+	var trust []string
 	var to int
 	cmd := &cobra.Command{Use: "rollback", Short: "Write an older generation's content as the next generation (a rollback is itself undoable)", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if dir == "" || to < 1 {
 			return fail(2, "requires --dir and --to")
 		}
+		signer, err := decl.signer(cmd.Context(), signKey)
+		if err != nil {
+			return err
+		}
+		trusted, err := decl.trusted(cmd.Context(), "--trust", trust)
+		if err != nil {
+			return err
+		}
 		by := actor()
-		n, err := learn.Rollback(dir, to, by, Version, time.Now())
+		// The generation in use now, which undoing restores.
+		var before int
+		if src, _, err := learn.Source(dir, time.Now(), signer.Keys(trusted)); err == nil {
+			before = src.Manifest.Generation
+		}
+		n, err := learn.Rollback(dir, to, by, Version, time.Now(), signer, trusted)
 		if err != nil {
 			if errors.Is(err, learnedpack.ErrNoSpace) {
 				return packWriteFailed(cmd.Context(), dir, err)
@@ -434,18 +519,21 @@ func learnRollbackCommand(out io.Writer) *cobra.Command {
 		}
 		logx.From(cmd.Context()).Named("learn").Infof("learned pack %s changed by %s: rolled back to generation %d (generation %d)", dir, by, to, n)
 		if cur, _, err := learn.Current(dir, time.Now()); err == nil {
-			pruneGenerations(cmd.Context(), dir, cur.Manifest.Keep)
+			pruneGenerations(cmd.Context(), dir, cur.Manifest.Keep, signer.Keys(trusted))
 		}
-		fmt.Fprintf(out, "rolled back: generation %d now has the content of generation %d\n", n, to)
+		fmt.Fprintf(out, "Wrote generation %d to %s (rollback, the content of generation %d); undo with 'k8g learn rollback --dir %s --to %d'\n", n, dir, to, dir, before)
 		return nil
 	}}
 	cmd.Flags().StringVar(&dir, "dir", "", "Learned pack directory")
 	cmd.Flags().IntVar(&to, "to", 0, "Generation whose content to restore")
+	registerSignKey(cmd, &signKey)
+	registerTrust(cmd, &trust)
 	return cmd
 }
 
-func learnListCommand(out io.Writer) *cobra.Command {
+func learnListCommand(out io.Writer, output *string, decl *learnedDecl) *cobra.Command {
 	var dir string
+	var trust []string
 	cmd := &cobra.Command{Use: "list", Short: "List the generations of a learned pack directory and which one is current (in use)", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if dir == "" {
 			return fail(2, "requires --dir")
@@ -455,28 +543,74 @@ func learnListCommand(out io.Writer) *cobra.Command {
 		if err != nil {
 			return fail(1, err.Error())
 		}
-		current, _, _ := learn.Current(dir, now)
-		w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-		fmt.Fprintln(w, "GENERATION\tWRITTEN\tRULES\tROUTINE SERIES\tPAUSED\tSTATE")
+		trusted, err := decl.trusted(cmd.Context(), "--trust", trust)
+		if err != nil {
+			return err
+		}
+		current, _, _ := learn.CurrentTrusted(dir, now, trusted)
+		type row struct {
+			Generation int       `json:"generation"`
+			Written    time.Time `json:"written,omitzero"`
+			Rules      int       `json:"rules"`
+			Series     int       `json:"routineSeries"`
+			Paused     int       `json:"paused"`
+			Signature  string    `json:"signature"`
+			KeyID      string    `json:"keyId,omitempty"`
+			State      string    `json:"state"`
+		}
+		var rows []row
 		for _, g := range gens {
 			p, err := learnedpack.Read(g.Dir, now)
 			if err != nil {
-				fmt.Fprintf(w, "%d\t-\t-\t-\t-\tunreadable\n", g.Number)
+				rows = append(rows, row{Generation: g.Number, Signature: "-", State: "unreadable"})
 				logx.From(cmd.Context()).Named("learn").Warnf("generation %d in %s is unreadable: %v", g.Number, dir, err)
 				continue
 			}
-			series, state := 0, ""
+			r := row{Generation: g.Number, Written: p.Manifest.CreatedAt.UTC(), Rules: p.Rules.Len(), Paused: len(p.Manifest.Paused), State: "-"}
 			if p.Routines != nil {
-				series = len(p.Routines.Series)
+				r.Series = len(p.Routines.Series)
 			}
-			if current != nil && current.Manifest.Generation == g.Number {
-				state = "current"
+			r.Signature, r.KeyID = signatureState(p, trusted)
+			switch {
+			case current != nil && current.Manifest.Generation == g.Number:
+				r.State = "current"
+			case r.Signature == "untrusted":
+				// Readers that trust these keys never use it.
+				r.State = "skipped"
 			}
-			fmt.Fprintf(w, "%d\t%s\t%d\t%d\t%d\t%s\n", g.Number, p.Manifest.CreatedAt.Format(time.RFC3339), p.Rules.Len(), series, len(p.Manifest.Paused), state)
+			rows = append(rows, r)
+		}
+		if *output == "json" || *output == "yaml" {
+			for i := range rows {
+				if rows[i].KeyID == "-" {
+					rows[i].KeyID = ""
+				}
+			}
+			return writeStructured(out, *output, struct {
+				Dir         string `json:"dir"`
+				Generations []row  `json:"generations"`
+			}{dir, rows})
+		}
+		w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(w, "GENERATION\tWRITTEN\tRULES\tROUTINE SERIES\tPAUSED\tSIGNATURE\tKEY\tSTATE")
+		for _, r := range rows {
+			written, key := "-", r.KeyID
+			if !r.Written.IsZero() {
+				written = r.Written.Format(time.RFC3339)
+			}
+			if key == "" {
+				key = "-"
+			}
+			if r.State == "unreadable" {
+				fmt.Fprintf(w, "%d\t-\t-\t-\t-\t-\t-\tunreadable\n", r.Generation)
+				continue
+			}
+			fmt.Fprintf(w, "%d\t%s\t%d\t%d\t%d\t%s\t%s\t%s\n", r.Generation, written, r.Rules, r.Series, r.Paused, r.Signature, key, r.State)
 		}
 		return w.Flush()
 	}}
 	cmd.Flags().StringVar(&dir, "dir", "", "Learned pack directory")
+	registerTrust(cmd, &trust)
 	return cmd
 }
 
@@ -510,12 +644,12 @@ func keptPaused(paused []string, res learn.Result) []string {
 
 // pruneGenerations keeps the newest keep generations (the default when
 // 0) and logs what it removed.
-func pruneGenerations(ctx context.Context, dir string, keep int) {
+func pruneGenerations(ctx context.Context, dir string, keep int, keys []ed25519.PublicKey) {
 	if keep == 0 {
 		keep = learn.DefaultKeep
 	}
 	log := logx.From(ctx).Named("learn")
-	removed, err := learn.Prune(dir, keep)
+	removed, err := learn.Prune(dir, keep, time.Now(), keys)
 	if err != nil {
 		log.Warnf("could not remove old generations in %s: %v", dir, err)
 	}
@@ -524,8 +658,8 @@ func pruneGenerations(ctx context.Context, dir string, keep int) {
 	}
 }
 
-func learnServeCommand() *cobra.Command {
-	var dirs, disabled []string
+func learnServeCommand(decl *learnedDecl) *cobra.Command {
+	var dirs, disabled, trust []string
 	var listen string
 	var reload time.Duration
 	cmd := &cobra.Command{Use: "serve", Short: "Serve learned packs to K8G instances as an external analyzer over gRPC: rules as advisory findings and routines as context; read-only, local only", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
@@ -538,37 +672,55 @@ func learnServeCommand() *cobra.Command {
 		if reload < time.Second || reload > time.Hour {
 			return fail(2, "--reload must be 1s..1h")
 		}
-		log := logx.From(cmd.Context()).Named("learn-serve")
-		srv, err := learnedplugin.New(learnedplugin.Options{Dirs: dirs, Disabled: disabled, Reload: reload, Version: Version, Log: log})
-		if err != nil {
-			return fail(1, err.Error())
-		}
-		ln, err := learnedplugin.Listen(listen)
-		if err != nil {
+		if err := learnedplugin.CheckAddress(listen); err != nil {
 			return fail(2, err.Error())
 		}
-		gs := grpc.NewServer(
-			grpc.Creds(local.NewCredentials()),
-			grpc.MaxRecvMsgSize(extanalyzer.MaxSendBytes),
-			grpc.MaxSendMsgSize(extanalyzer.MaxRecvBytes),
-			grpc.MaxConcurrentStreams(16),
-			grpc.ConnectionTimeout(10*time.Second),
-		)
-		analyzerpb.RegisterAnalyzerServer(gs, srv)
-		go func() {
-			<-cmd.Context().Done()
-			gs.GracefulStop()
-		}()
-		log.Infof("serving %d learned pack(s) on %s; K8G uses it with --external-analyzer %s=%s, and --learned off skips it", len(dirs), listen, learnedplugin.Name, listen)
-		if err := gs.Serve(ln); err != nil {
-			return fail(1, err.Error())
+		log := logx.From(cmd.Context()).Named("learn-serve")
+		trusted, err := decl.trusted(cmd.Context(), "--trust", trust)
+		if err != nil {
+			return err
 		}
-		log.Infof("stopped")
-		return nil
+		trust := "off"
+		if len(trusted) > 0 {
+			trust = fmt.Sprintf("%d key(s) required", len(trusted))
+		}
+		disabledField := "none"
+		if len(disabled) > 0 {
+			disabledField = strings.Join(disabled, ", ")
+		}
+		fields := []logx.Field{logx.F("listen", listen), logx.F("packs", strings.Join(dirs, ", ")), logx.F("disabled", disabledField), logx.F("trust", trust), logx.F("reload", reload)}
+		return runLogged(cmd, log, "learn serve", fields, func() error {
+			srv, err := learnedplugin.New(learnedplugin.Options{Dirs: dirs, Disabled: disabled, Trusted: trusted, Reload: reload, Version: Version, Log: log})
+			if err != nil {
+				return fail(1, err.Error())
+			}
+			ln, err := learnedplugin.Listen(listen)
+			if err != nil {
+				return fail(1, err.Error())
+			}
+			gs := grpc.NewServer(
+				grpc.Creds(local.NewCredentials()),
+				grpc.MaxRecvMsgSize(extanalyzer.MaxSendBytes),
+				grpc.MaxSendMsgSize(extanalyzer.MaxRecvBytes),
+				grpc.MaxConcurrentStreams(16),
+				grpc.ConnectionTimeout(10*time.Second),
+			)
+			analyzerpb.RegisterAnalyzerServer(gs, srv)
+			go func() {
+				<-cmd.Context().Done()
+				gs.GracefulStop()
+			}()
+			log.Infof("serving %d learned pack(s) on %s; K8G uses it with --external-analyzer %s=%s, and --learned off skips it", len(dirs), ln.Addr(), learnedplugin.Name, listen)
+			if err := gs.Serve(ln); err != nil {
+				return fail(1, err.Error())
+			}
+			return nil
+		})
 	}}
 	cmd.Flags().StringArrayVar(&dirs, "dir", nil, "Repeatable: a learned pack directory to serve")
 	cmd.Flags().StringVar(&listen, "listen", "", "unix:///absolute/path.sock (for a sidecar sharing the directory) or a loopback host:port; never a network address")
 	cmd.Flags().StringArrayVar(&disabled, "disable", nil, "Repeatable: a learned entry not to serve, a rule ID or routine:<series>")
+	registerTrust(cmd, &trust)
 	cmd.Flags().DurationVar(&reload, "reload", learnedplugin.DefaultReload, "How often to look for a new generation; a pack that fails to read keeps the previous one in use")
 	return cmd
 }
@@ -577,7 +729,7 @@ func learnServeCommand() *cobra.Command {
 // next write reorganizes the pack (see 'k8g learn build --max-series').
 func printLimits(out io.Writer, uses []learn.Use) error {
 	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "LIMIT	USED	MAX	STATE")
+	fmt.Fprintln(w, "LIMIT\tUSED\tMAX\tSTATE")
 	for _, u := range uses {
 		state := "ok"
 		if u.Used >= u.Limit {
@@ -601,5 +753,40 @@ func warnLimits(ctx context.Context, dir string) {
 		if u.Near() {
 			logx.From(ctx).Named("learn").Warnf("learned pack %s generation %d uses %d of %d %s: past the limit the next write drops the least useful entries (see 'k8g learn show --dir %s')", dir, p.Manifest.Generation, u.Used, u.Limit, u.Item, dir)
 		}
+	}
+}
+
+// registerSignKey adds --sign-key to a command that writes generations.
+func registerSignKey(cmd *cobra.Command, signKey *string) {
+	cmd.Flags().StringVar(signKey, "sign-key", "", "Private key file ('k8g learn keygen') that signs the new generation, or off to declare it unsigned. Must agree with learned.signing in --config when both are set; a signed pack is never written unsigned unless off is declared")
+}
+
+func learnKeygenCommand(out io.Writer) *cobra.Command {
+	var path string
+	cmd := &cobra.Command{Use: "keygen", Short: "Create an Ed25519 key pair to sign learned packs: the private key (0600) signs with --sign-key, the .pub file is what readers trust with --learned-trust", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		if path == "" {
+			return fail(2, "requires --out")
+		}
+		pub, err := learnedpack.GenerateKey(path)
+		if err != nil {
+			return fail(1, err.Error())
+		}
+		logx.From(cmd.Context()).Named("learn").Infof("learned pack signing key %s created by %s at %s", learnedpack.KeyID(pub), actor(), path)
+		fmt.Fprintf(out, "Key %s\nPrivate key: %s (keep it private; sign with --sign-key)\nPublic key:  %s.pub (give it to readers: --learned-trust on scan and watch, --trust on learn commands, or trustedKeys in --config)\n", learnedpack.KeyID(pub), path, path)
+		return nil
+	}}
+	cmd.Flags().StringVar(&path, "out", "", "Path of the new private key; the public key is written beside it as .pub. Neither may exist")
+	return cmd
+}
+
+// registerTrust adds --trust to a command that reads generations.
+func registerTrust(cmd *cobra.Command, trust *[]string) {
+	cmd.Flags().StringArrayVar(trust, "trust", nil, "Repeatable: a public key file; only generations signed by one of them are used. off declares no check. Must agree with learned.verify in --config when both are set")
+}
+
+// logSkipped warns about the generations a command passed over.
+func logSkipped(ctx context.Context, dir string, skipped []learn.Skipped) {
+	for _, s := range skipped {
+		logx.From(ctx).Named("learn").Warnf("learned pack generation %d in %s skipped: %v", s.Generation, dir, s.Err)
 	}
 }

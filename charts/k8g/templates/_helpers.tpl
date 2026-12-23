@@ -132,8 +132,9 @@ spec:
   {{- $pp := .Values.prometheusProbe }}
   {{- $probes := dict "prometheusEndpoint" $pp.endpoint "headers" (dict "prometheus" $pp.headers) "headersSecret" (dict "existingSecret" $pp.headersSecret.existingSecret "prometheusKey" $pp.headersSecret.key) }}
   {{- $headerVolume := include "k8g.probeHeaderVolume" $probes }}
-  {{- /* With external analyzers, the token is mounted into the scanner
-         only (k8g.externalAnalyzerVolumes), never into a sidecar. */}}
+  {{- /* With external analyzers or learned packs, the token is mounted
+         into the scanner only (k8g.externalAnalyzerVolumes), never into a
+         sidecar. */}}
   automountServiceAccountToken: {{ not $side }}
   securityContext:
     runAsNonRoot: true
@@ -168,6 +169,16 @@ spec:
       persistentVolumeClaim:
         claimName: {{ required "learned.existingClaim is required when learned.enabled is true" .Values.learned.existingClaim | quote }}
         readOnly: true
+    {{- if eq .Values.learned.verify.mode "required" }}
+    {{- if not .Values.learned.verify.publicKeys }}
+    {{- fail "learned.verify.mode required needs learned.verify.publicKeys" }}
+    {{- end }}
+    - name: learned-trust
+      configMap:
+        name: {{ include "k8g.name" . }}-learned-trust
+    {{- else if .Values.learned.verify.publicKeys }}
+    {{- fail "learned.verify.publicKeys is set but learned.verify.mode is off: declare required, or remove the keys" }}
+    {{- end }}
     {{- end }}
     {{- with $headerVolume }}{{ . | trim | nindent 4 }}{{ end }}
   {{- end }}
@@ -270,6 +281,8 @@ spec:
 {{- define "k8g.externalAnalyzerSocketDir" -}}/var/run/k8g-analyzers{{- end -}}
 {{- define "k8g.learnedSocket" -}}{{ include "k8g.externalAnalyzerSocketDir" . }}/learned/learned.sock{{- end -}}
 {{- define "k8g.learnedDir" -}}/var/lib/k8g-learned{{- end -}}
+{{- define "k8g.learnedTrustDir" -}}/etc/k8g-learned-trust{{- end -}}
+{{- define "k8g.learnedKeyDir" -}}/etc/k8g-learned-key{{- end -}}
 {{- define "k8g.image" -}}
 {{- if .Values.image.digest }}{{ printf "%s@%s" .Values.image.repository .Values.image.digest | quote }}{{ else }}{{ printf "%s:%s" .Values.image.repository .Values.image.tag | quote }}{{ end }}
 {{- end -}}
@@ -302,12 +315,24 @@ read-only and serves them on a socket in a directory of its own (created
     {{- range .Values.learned.disable }}
     - --disable={{ . }}
     {{- end }}
+    {{- if eq .Values.learned.verify.mode "required" }}
+    {{- range $i, $_ := .Values.learned.verify.publicKeys }}
+    - --trust={{ include "k8g.learnedTrustDir" $ }}/key-{{ $i }}.pub
+    {{- end }}
+    {{- else }}
+    - --trust=off
+    {{- end }}
   volumeMounts:
     - name: external-analyzers
       mountPath: {{ include "k8g.externalAnalyzerSocketDir" . }}
     - name: learned-packs
       mountPath: {{ include "k8g.learnedDir" . }}
       readOnly: true
+    {{- if eq .Values.learned.verify.mode "required" }}
+    - name: learned-trust
+      mountPath: {{ include "k8g.learnedTrustDir" . }}
+      readOnly: true
+    {{- end }}
   securityContext:
     allowPrivilegeEscalation: false
     readOnlyRootFilesystem: true
@@ -385,8 +410,8 @@ provide).
                 fieldPath: metadata.namespace
 {{- end -}}
 {{/*
-K8G_STATE_DIR records that the first-run message was printed. The emptyDir
-lives as long as the Pod, so container restarts do not repeat it.
+K8G_STATE_DIR is K8G's per-Pod state directory. The emptyDir lives as long
+as the Pod, so container restarts keep it.
 */}}
 {{- define "k8g.stateEnv" -}}
 env:

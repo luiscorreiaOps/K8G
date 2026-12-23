@@ -8,11 +8,12 @@ import (
 
 // statusColumns are the table columns whose cells are colored by value.
 var statusColumns = map[string]func(string) Role{
-	"SEVERITY": SeverityRole,
-	"COVERAGE": CoverageRole,
-	"STATUS":   statusRole,
-	"STATE":    stateRole,
-	"KEPT":     keptRole,
+	"SEVERITY":  SeverityRole,
+	"COVERAGE":  CoverageRole,
+	"STATUS":    statusRole,
+	"STATE":     stateRole,
+	"KEPT":      keptRole,
+	"SIGNATURE": signatureRole,
 }
 
 // keptRole colors whether learning kept an entry.
@@ -40,6 +41,19 @@ func statusRole(v string) Role {
 	return CoverageRole(v)
 }
 
+// signatureRole colors a learned pack generation's signature state.
+func signatureRole(v string) Role {
+	switch v {
+	case "verified":
+		return OK
+	case "untrusted":
+		return Critical
+	case "signed", "unsigned":
+		return Meta
+	}
+	return Plain
+}
+
 func stateRole(v string) Role {
 	switch v {
 	case "independently-confirmed", "resolved", "current", "ok":
@@ -48,7 +62,7 @@ func stateRole(v string) Role {
 		return Warning
 	case "contradicted", "unreadable", "full":
 		return Critical
-	case "insufficient-evidence", "unchanged":
+	case "insufficient-evidence", "unchanged", "skipped":
 		return Meta
 	}
 	return Plain

@@ -9,6 +9,7 @@ package learnedpack
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -18,8 +19,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"syscall"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/localrules"
@@ -133,6 +137,10 @@ type Pack struct {
 	RulesFile  *localrules.File
 	Routines   *routine.File
 	Provenance Provenance
+	// Signature is the generation's signature, nil when unsigned; see
+	// Verify.
+	Signature   *Signature
+	manifestRaw []byte
 }
 
 var entryPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9.:/_-]{0,127}$`)
@@ -149,6 +157,8 @@ type Contents struct {
 	Provenance Provenance
 	Paused     []string
 	Keep       int
+	// Signer, when set, signs the manifest (SignatureFile).
+	Signer ed25519.PrivateKey
 }
 
 // ErrNoSpace means the file system had no room for a new pack. Nothing
@@ -222,6 +232,13 @@ func Write(dir string, c Contents) error {
 		return err
 	}
 	files[ManifestFile] = append(manifest, '\n')
+	if c.Signer != nil {
+		sig, err := sign(c.Signer, files[ManifestFile])
+		if err != nil {
+			return err
+		}
+		files[SignatureFile] = sig
+	}
 	if _, err := os.Lstat(dir); err == nil {
 		return fmt.Errorf("%s already exists; a pack generation is never overwritten", dir)
 	}
@@ -240,7 +257,7 @@ func Write(dir string, c Contents) error {
 			_ = os.RemoveAll(tmp)
 		}
 	}()
-	for _, name := range []string{RulesFile, RoutinesFile, ProvenanceFile, ManifestFile} {
+	for _, name := range []string{RulesFile, RoutinesFile, ProvenanceFile, ManifestFile, SignatureFile} {
 		if raw, present := files[name]; present {
 			if err := writeFile(filepath.Join(tmp, name), raw); err != nil {
 				return noSpace(err)
@@ -320,7 +337,10 @@ func Read(dir string, now time.Time) (*Pack, error) {
 	if err != nil {
 		return nil, fmt.Errorf("manifest: %w", err)
 	}
-	p := &Pack{Dir: dir}
+	p := &Pack{Dir: dir, manifestRaw: rawManifest}
+	if p.Signature, err = readSignature(dir); err != nil {
+		return nil, fmt.Errorf("signature: %w", err)
+	}
 	if err := decodeStrict(rawManifest, &p.Manifest); err != nil {
 		return nil, fmt.Errorf("manifest: %w", err)
 	}
@@ -391,12 +411,39 @@ func validateProvenance(p Provenance) error {
 			return errors.New("provenance has an invalid change record")
 		}
 	}
+	// Text is printed by 'learn show' and attached to findings: a pack
+	// whose text carries control or format characters (terminal escape
+	// sequences) is refused even when its hashes match.
 	for _, n := range p.Notes {
-		if !entryPattern.MatchString(n.Entry) || len(n.Text) > MaxNoteBytes {
+		if !entryPattern.MatchString(n.Entry) || len(n.Text) > MaxNoteBytes || !plain(n.Text, MaxNoteBytes) || !plain(n.Provider, 64) || !plain(n.Model, 128) || !plain(n.Template, 128) {
 			return errors.New("provenance has an invalid note")
 		}
 	}
+	for _, r := range p.Reorganized {
+		if !plain(r, MaxNoteBytes) {
+			return errors.New("provenance has an invalid reorganization record")
+		}
+	}
+	for _, g := range p.Gates {
+		if !plain(g.Entry, 128) || !plain(g.Gate, 128) || !plain(g.Detail, 1024) {
+			return errors.New("provenance has an invalid gate record")
+		}
+	}
+	for _, s := range p.Sources {
+		if !plain(s.Kind, 64) || !plain(s.Detail, 1024) {
+			return errors.New("provenance has an invalid source record")
+		}
+	}
 	return nil
+}
+
+// plain reports whether s is at most max bytes with no control or format
+// characters.
+func plain(s string, max int) bool {
+	if len(s) > max || !utf8.ValidString(s) {
+		return false
+	}
+	return !strings.ContainsFunc(s, func(r rune) bool { return unicode.IsControl(r) || unicode.In(r, unicode.Cf) })
 }
 
 func readTrusted(path string) ([]byte, error) {

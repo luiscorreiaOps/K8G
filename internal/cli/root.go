@@ -66,7 +66,13 @@ func Execute(ctx context.Context, args []string, out, errOut io.Writer) int {
 		return 0
 	}
 	label := "Error:"
-	if f, ok := errOut.(*os.File); ok && tui.Detect(f, tui.Auto, func(f *os.File) bool { return term.IsTerminal(int(f.Fd())) }).Color && !hasFlag(args, "--color=never") {
+	// The parsed --color value, whichever form it was given in; an
+	// invalid value falls back to auto.
+	mode := tui.Auto
+	if f := root.PersistentFlags().Lookup("color"); f != nil && (f.Value.String() == string(tui.Always) || f.Value.String() == string(tui.Never)) {
+		mode = tui.Mode(f.Value.String())
+	}
+	if f, ok := errOut.(*os.File); ok && tui.Detect(f, mode, func(f *os.File) bool { return term.IsTerminal(int(f.Fd())) }).Color {
 		label = tui.Caps{Color: true}.Paint(tui.Critical, label)
 	}
 	fmt.Fprintln(errOut, label, evidence.Safe(err.Error()))
@@ -110,7 +116,9 @@ func New(out, errOut io.Writer) *cobra.Command {
 	var explainFindings bool
 	var anomalyAIMaxFindings int
 	rf := &rankingFlags{}
+	learnedConf := &learnedDecl{cfg: &cfg}
 	extFlags := &externalAnalyzerFlags{}
+	extFlags.learned.decl = learnedConf
 	modelSetupState := &modelSetup{}
 	mf := &modelFlags{setup: modelSetupState}
 	embeddingOpts := &embeddingFlags{setup: modelSetupState}
@@ -200,6 +208,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 			if !f.Changed("llm") {
 				cfg.LLM = loaded.LLM
 			}
+			cfg.Learned, cfg.Source = loaded.Learned, loaded.Source
 		}
 		if err := cfg.Validate(); err != nil {
 			return fail(2, err.Error())
@@ -318,7 +327,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 	root.AddCommand(outboxCommand(out, &output))
 	root.AddCommand(dbCommand(out))
 	root.AddCommand(rulesCommand(out, &output))
-	root.AddCommand(learnCommand(out, &output))
+	root.AddCommand(learnCommand(out, &output, learnedConf))
 	root.AddCommand(consoleCommand(out, &cfg, &all, collect, logs))
 	root.AddCommand(investigationsCommand(out, &output))
 	root.AddCommand(runbookDocsCommand(out, errOut, &output))
@@ -1220,14 +1229,4 @@ func renderOperatorNotes(w io.Writer, inv *domain.Investigation) {
 			line("similar incident "+s.Resource, s.OperatorNote)
 		}
 	}
-}
-
-// hasFlag reports whether args contains flag literally.
-func hasFlag(args []string, flag string) bool {
-	for _, a := range args {
-		if a == flag {
-			return true
-		}
-	}
-	return false
 }

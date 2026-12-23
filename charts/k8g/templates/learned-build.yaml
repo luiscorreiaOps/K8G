@@ -12,14 +12,35 @@ the old ones; the scan Pods' sidecar picks it up.
 {{- if not $b.series }}
 {{- fail "learned.build.schedule needs learned.build.series (name=PromQL)" }}
 {{- end }}
+{{- if eq $b.timezone "Local" }}
+{{- fail "learned.build.timezone must name an IANA zone such as America/Sao_Paulo, not Local: each reader would judge the hours in its own zone" }}
+{{- end }}
+{{- if not $b.timezone }}
+{{- fail "learned.build.schedule needs learned.build.timezone, an IANA zone such as America/Sao_Paulo: routines keep the zone's name so every reader judges the same hours" }}
+{{- end }}
+{{- $names := list }}
+{{- range $b.series }}
+{{- $n := index (splitList "=" .) 0 }}
+{{- if has $n $names }}
+{{- fail (printf "learned.build.series names %s twice" $n) }}
+{{- end }}
+{{- $names = append $names $n }}
+{{- end }}
+{{- range $b.explains }}
+{{- if not (has (index (splitList "=" .) 0) $names) }}
+{{- fail (printf "learned.build.explains %s names a series not in learned.build.series" .) }}
+{{- end }}
+{{- end }}
 {{- $probes := dict "prometheusEndpoint" $pp.endpoint "headers" (dict "prometheus" $pp.headers) "headersSecret" (dict "existingSecret" $pp.headersSecret.existingSecret "prometheusKey" $pp.headersSecret.key) }}
 {{- $headerVolume := include "k8g.probeHeaderVolume" $probes }}
+{{- $sign := .Values.learned.signing }}
 apiVersion: batch/v1
 kind: CronJob
 metadata:
   name: {{ include "k8g.name" . }}-learn
 spec:
   schedule: {{ $b.schedule | quote }}
+  suspend: {{ .Values.suspend }}
   concurrencyPolicy: Forbid
   successfulJobsHistoryLimit: 1
   failedJobsHistoryLimit: 2
@@ -55,6 +76,15 @@ spec:
             - name: learned-packs
               persistentVolumeClaim:
                 claimName: {{ required "learned.existingClaim is required when learned.enabled is true" .Values.learned.existingClaim | quote }}
+            {{- if eq $sign.mode "on" }}
+            - name: learned-key
+              secret:
+                secretName: {{ $sign.existingSecret | quote }}
+                defaultMode: 288
+                items:
+                  - key: {{ $sign.key | quote }}
+                    path: learn.key
+            {{- end }}
             {{- with $headerVolume }}{{ . | trim | nindent 12 }}{{ end }}
           containers:
             - name: learn
@@ -70,9 +100,12 @@ spec:
                 {{- with (include "k8g.probeHeaderArgs" $probes) }}{{ . | trim | nindent 16 }}{{ end }}
                 - --days={{ $b.days }}
                 - --keep={{ $b.keep }}
-                {{- with $b.timezone }}
-                - --timezone={{ . }}
+                {{- if eq $sign.mode "on" }}
+                - --sign-key={{ include "k8g.learnedKeyDir" . }}/learn.key
+                {{- else }}
+                - --sign-key=off
                 {{- end }}
+                - --timezone={{ $b.timezone }}
                 {{- range $b.series }}
                 - {{ printf "--series=%s" . | quote }}
                 {{- end }}
@@ -82,6 +115,11 @@ spec:
               volumeMounts:
                 - name: learned-packs
                   mountPath: {{ include "k8g.learnedDir" . }}
+                {{- if eq $sign.mode "on" }}
+                - name: learned-key
+                  mountPath: {{ include "k8g.learnedKeyDir" . }}
+                  readOnly: true
+                {{- end }}
                 {{- with (include "k8g.probeHeaderMount" $probes) }}{{ . | trim | nindent 16 }}{{ end }}
               securityContext:
                 allowPrivilegeEscalation: false
