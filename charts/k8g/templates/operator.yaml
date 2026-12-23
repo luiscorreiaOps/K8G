@@ -1,13 +1,22 @@
 {{- if .Values.operator.enabled }}
 {{- $opName := include "k8g.operatorName" . }}
+{{- $opPDB := and .Values.operator.podDisruptionBudget.enabled (ge (int .Values.operator.replicas) 2) }}
+{{- if and $opPDB (ge (int .Values.operator.podDisruptionBudget.minAvailable) (int .Values.operator.replicas)) }}
+{{- fail "operator.podDisruptionBudget.minAvailable must be lower than operator.replicas, otherwise no replica can ever be evicted and node drains hang" }}
+{{- end }}
 {{- $hasClusters := gt (len .Values.operator.clusters) 0 }}
 {{- $anyRemediation := .Values.operator.remediation.enabled }}
 {{- if $hasClusters }}
 {{- range .Values.operator.clusters }}
 {{- if .remediation }}
 {{- $anyRemediation = true }}
+{{- if not (dig "statePVC" "existingClaim" "" .remediation) }}
+{{- fail (printf "operator.clusters[name=%s].remediation requires statePVC.existingClaim: the operator only starts with the persistent state directory created by 'k8g lab-remediate init' (cooldowns, budgets, nonces, audit log), and the image's root filesystem is read-only" .name) }}
 {{- end }}
 {{- end }}
+{{- end }}
+{{- else if and .Values.operator.remediation.enabled (not .Values.operator.remediation.statePVC.existingClaim) }}
+{{- fail "operator.remediation.enabled requires operator.remediation.statePVC.existingClaim: the operator only starts with the persistent state directory created by 'k8g lab-remediate init' (cooldowns, budgets, nonces, audit log), and the image's root filesystem is read-only" }}
 {{- end }}
 apiVersion: v1
 kind: ServiceAccount
@@ -340,5 +349,19 @@ spec:
               readOnly: true
           {{- end }}
           resources:
-            {{- toYaml .Values.resources | nindent 12 }}
+            {{- toYaml (.Values.operator.resources | default .Values.resources) | nindent 12 }}
+{{- if $opPDB }}
+---
+# Keeps the Lease standby through voluntary disruptions (node drains,
+# cluster upgrades), so a drain cannot stop every replica at once.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $opName }}
+spec:
+  minAvailable: {{ .Values.operator.podDisruptionBudget.minAvailable }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $opName }}
+{{- end }}
 {{- end }}

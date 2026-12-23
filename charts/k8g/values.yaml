@@ -89,11 +89,35 @@ a2a:
     # must trust the Secret's ca.crt.
     enabled: false
 networkPolicy:
-  # Off by default because CNI NetworkPolicy support varies. Denies all
-  # ingress except to the metrics or a2a port when that mode's Service is
-  # enabled with a non-loopback listenAddress. Egress stays open because the
-  # API server address differs between clusters.
+  # Off by default because CNI NetworkPolicy support varies. Selects the scan,
+  # api, metrics or a2a Pods of this release and denies all ingress except to
+  # the metrics or a2a port when that mode's Service is enabled with a
+  # non-loopback listenAddress. When enabled, the operator and the Guardian
+  # webhook get their own policies: the operator accepts ingress only on its
+  # health port (8081) and the webhook only on 8443; the webhook gets no
+  # egress at all unless guardianWebhook.policyCRD is enabled.
   enabled: false
+  # Sources allowed to reach the Guardian webhook on 8443, as NetworkPolicy
+  # "from" peers. Empty allows any source, because the API server is not a
+  # Pod that selectors can match and managed control planes (EKS, GKE, AKS)
+  # call webhooks from addresses that can change. To restrict it, list the
+  # control plane's CIDRs, e.g. [{ipBlock: {cidr: 10.0.0.0/16}}]; kubelet
+  # readiness probes then need the node CIDRs too.
+  guardianWebhookFrom: []
+  # Egress rules, rendered as given. The default [{}] allows all egress
+  # because the API server address differs between clusters. To restrict it,
+  # list the API server (its endpoint IPs, port 443 or 6443: `kubectl get
+  # endpointslices -n default -l kubernetes.io/service-name=kubernetes`), DNS
+  # and every endpoint configured in values (Prometheus, Loki, Tempo, A2A push
+  # receivers). The operator and, with guardianWebhook.policyCRD, the Guardian
+  # webhook use the same rules. An empty list is rejected: it would cut K8G off
+  # from the API server. Example:
+  # - to: [{ipBlock: {cidr: 10.0.0.10/32}}]
+  #   ports: [{port: 443, protocol: TCP}]
+  # - to: [{namespaceSelector: {}, podSelector: {matchLabels: {k8s-app: kube-dns}}}]
+  #   ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+  egress:
+    - {}
 # nodeInsight, storageInsight, rbacInsight and coreDNSInsight add
 # cluster-scoped read RBAC, off by default so a fresh install stays
 # namespace-scoped. K8G still attempts these reads; without the grant they are
@@ -226,14 +250,42 @@ guardianWebhook:
   # its endpoint; otherwise requests in that window fail and, with
   # failurePolicy Ignore, are allowed.
   preStopSleepSeconds: 5
-  # enforce (default) | shadow (log would-be-denials, always allow) |
-  # disabled (kill switch, always allow).
-  mode: enforce
+  # shadow (default: log would-be denials, always allow) | enforce |
+  # disabled (always allow). Start in shadow, review the would-be denials in
+  # the logs, then set enforce. The mode is read from the ConfigMap
+  # <release>-k8g-guardian-webhook-mode on every request, so patching its
+  # `mode` key to `disabled` stops enforcement at once, without a restart.
+  mode: shadow
+  # The release namespace is never sent to the webhook, so it cannot block
+  # upgrading, rolling back or uninstalling K8G itself. List more namespaces
+  # here to exclude them as well.
+  excludeNamespaces: []
   timeoutSeconds: 3
-  # Ignore: a webhook outage never blocks the matched operations. Fail blocks
-  # them whenever the webhook is unreachable; use it only with an HA,
-  # monitored deployment.
+  # Ignore: a webhook outage never blocks the matched operations (fail open).
+  # Fail blocks them whenever the webhook is unreachable; it requires
+  # replicas >= 2 (rendering fails otherwise) and should be paired with
+  # certManager, the PodDisruptionBudget below and alerting on the webhook.
   failurePolicy: Ignore
+  # Rendered only when replicas >= 2, so a node drain cannot evict every
+  # replica at once. minAvailable must be lower than replicas.
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 1
+  # AdmissionReviews read and evaluated at once (--max-in-flight). A review
+  # that finds every slot busy for 1s gets 429 and failurePolicy decides.
+  # Each one can buffer about 9 MiB in the worst case (a 1 MiB UPDATE with
+  # diffPredicates), so raise the memory limit by that much per extra slot.
+  maxInFlight: 4
+  # The webhook holds only its policy and certificates; memory does not grow
+  # with cluster size, only with maxInFlight. GOMEMLIMIT is set from
+  # limits.memory.
+  resources:
+    requests:
+      cpu: 10m
+      memory: 16Mi
+    limits:
+      cpu: 200m
+      memory: 64Mi
   # Serving certificate from cert-manager: renewed before expiry, reloaded
   # without a restart, and injected into the webhook configuration by
   # cainjector. Leave issuerRef.name empty to have the chart create a
@@ -296,6 +348,11 @@ operator:
   replicas: 1
   # Always on when replicas > 1; set it to use a Lease with one replica.
   leaderElection: false
+  # Rendered only when replicas >= 2, so a node drain keeps a standby that can
+  # take over the Lease. minAvailable must be lower than replicas.
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 1
   # Read-only cluster access used by Investigations.
   inCluster: true
   kubeconfig: ""
@@ -313,7 +370,14 @@ operator:
     tempoEndpoint: ""
   # Concurrent reconciles per controller. Requeues are already deduplicated
   # and rate-limited; raise this only if reconcile latency is a bottleneck.
+  # Each concurrent Investigation holds one collection in memory (see
+  # operator.resources).
   maxConcurrentReconciles: 1
+  # Overrides the top-level resources for the operator Pod; empty inherits
+  # them. One collection peaks at roughly 45Mi of heap (it stops at
+  # maxObjects or a 5 MiB evidence budget, whichever comes first), so allow
+  # about 128Mi plus 64Mi per maxConcurrentReconciles.
+  resources: {}
   # RemediationPlan execution against a live cluster, with the same policy
   # and signing key as `k8g lab-remediate auto-run`. The files are not
   # generated by the chart: create them with `k8g lab-remediate init` and
@@ -324,7 +388,7 @@ operator:
     policyFile: policy.json
     keyFile: approver-key.json
     # Key in existingSecret holding an external signer config (KMS, HSM,
-    # Vault; docs/security/external-signer.md). When set it replaces keyFile.
+    # Vault; docs/security/approval-keys.md). When set it replaces keyFile.
     # The k8g image is FROM scratch: the signer command must be added by a
     # derived image.
     signerConfigFile: ""
@@ -339,9 +403,12 @@ operator:
     # Exact API server host of a non-loopback cluster (for example an EKS
     # endpoint) that execution may target; empty keeps it loopback-only.
     remoteEndpoint: ""
-    # Persistent ledger (cooldowns, budgets, nonces) that must survive Pod
-    # rescheduling. existingClaim names a PVC; mountPath must equal the
-    # StateDirectory written to policy.json by `k8g lab-remediate init`.
+    # Persistent ledger (cooldowns, budgets, nonces and the local audit log)
+    # that must survive Pod rescheduling. Required when remediation is
+    # enabled: the operator refuses to start unless the StateDirectory
+    # created by `k8g lab-remediate init` exists, and the image's root
+    # filesystem is read-only. existingClaim names a PVC holding that
+    # directory; mountPath must equal the StateDirectory in policy.json.
     statePVC:
       existingClaim: ""
       mountPath: ""

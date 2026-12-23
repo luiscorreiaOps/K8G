@@ -117,7 +117,14 @@ The server binds to Pod loopback and is reached through an authorized
 port-forward; no Service or Ingress is created. Its namespace is fixed at
 startup, and probes use the authenticated `api-health` command. The token Secret
 is mounted read-only (0440). The API has no approval key, executor credential or
-mutation route. Restart the Deployment after rotating the token.
+mutation route. Restart the Deployment after rotating the token. The Deployment
+runs one replica: a port-forward reaches a single Pod, so more replicas would
+never receive a request.
+
+Each Pod serves at most two diagnostic requests at a time and two per second
+(excess requests get `429`). It is sized for interactive tools, not for a
+dashboard polling every few seconds: put a cache in front of it, or use
+`mode=metrics` for numbers that are scraped.
 
 ## Authenticated Prometheus metrics
 
@@ -131,7 +138,9 @@ helm upgrade --install k8g-metrics charts/k8g -n <namespace> \
 Exposes `k8g_findings_total`, `k8g_incidents_total`, `k8g_coverage_entries_total`
 and `k8g_scan_complete`. By default no Service is created; enable
 `metrics.service` (and `metrics.serviceMonitor` with the Prometheus Operator) to
-scrape it in-cluster. TLS is opt-in.
+scrape it in-cluster. TLS is opt-in. The Deployment runs one replica: each
+replica collects the whole scope, so more would multiply the API server load
+and publish duplicate series; a restart only leaves a gap in the scrape.
 
 A Grafana dashboard for these metrics ships in `dashboards/k8g-overview.json`
 (Prometheus datasource chosen through its `datasource` variable). Import it
@@ -150,18 +159,25 @@ helm upgrade --install k8g-a2a charts/k8g -n <namespace> --set mode=a2a \
 ```
 
 The Agent Card is unauthenticated discovery metadata; JSON-RPC calls require the
-token. Skills are `scan`, `incidents`, `investigate`, `plan` and
-`query_incident_graph`; there is no execution or approval skill. The listener is
+token. Skills are `scan`, `incidents`, `investigate`, `plan`,
+`query_incident_graph`, `search_runbooks` and `describe_rule`; there is no
+execution, approval, feedback or training skill. The listener is
 loopback-only unless a listen address and Service are configured. TLS is opt-in.
 Push notification URLs must be https to a public address; list internal
-receivers in `a2a.pushAllowHosts`.
+receivers in `a2a.pushAllowHosts`. Tasks are kept in memory, at most 256 per
+Pod (oldest evicted first), and are lost on restart; clients that need a
+durable record should store the task result themselves or use push
+notifications. For the same reason the Deployment runs one replica: a second
+one would not know the first one's tasks.
 
 ## Operator
 
 `operator.enabled=true` deploys a controller for the `Incident`,
 `Investigation`, `GuardianPolicy` and `RemediationPlan` CRDs. With
-`operator.replicas > 1` and `operator.leaderElection=true`, one replica holds a
-Lease and another takes over when it stops. An `Incident` creates one child
+`operator.replicas > 1` (leader election is then always on), one replica holds
+a Lease and another takes over when it stops; the chart then also adds a
+PodDisruptionBudget (`operator.podDisruptionBudget`, `minAvailable: 1`) so a
+node drain cannot stop every replica at once. An `Incident` creates one child
 `Investigation` and rolls its result up into its own status. `RemediationPlan`
 execution stays disabled unless `operator.remediation` is configured with its
 own policy, signing key and executor/verifier credentials. `spec.operation` is
@@ -186,6 +202,20 @@ audit record to an https receiver, which can store them immutably (for example
 in S3 with Object Lock); an execution whose record cannot be shipped does not
 proceed.
 
+Remediation requires `operator.remediation.statePVC.existingClaim` (per
+cluster: `operator.clusters[].remediation.statePVC`): a PVC holding the state
+directory created by `k8g lab-remediate init`, with cooldowns, budgets, nonces
+and the local audit log. Rendering fails without it, because the operator
+refuses to start when that directory is missing and the root filesystem is
+read-only. Without `operator.auditSink` the audit log exists only on that PVC;
+the release notes warn about it.
+
+Reconciles run one at a time per controller by default
+(`operator.maxConcurrentReconciles`); Incidents and Investigations queue up
+behind a slow collection. Raising it lets several Investigations collect at
+once, and each holds its own collection in memory (see
+[Sizing](#sizing)).
+
 Helm installs CRDs but never removes them; delete them explicitly after
 uninstalling.
 
@@ -199,10 +229,43 @@ expiry and keeps the `caBundle` current through the cainjector; the webhook
 reloads the renewed pair without restarting. The webhook reports ready only
 after its policy has loaded. Set the rules with
 `--set-file guardianWebhook.policy=<file>` or a `GuardianPolicy` CRD
-(`guardianWebhook.policyCRD`). The default `failurePolicy: Ignore` fails open;
-`Fail` blocks every request matching the webhook rules during an outage. The
-webhook only sees requests that go through admission and cannot protect against
-a sufficiently privileged administrator.
+(`guardianWebhook.policyCRD`). The webhook only sees requests that go through
+admission and cannot protect against a sufficiently privileged administrator.
+
+The webhook starts in `mode: shadow`: it logs the requests it would deny and
+allows them. Review those log lines, then set `guardianWebhook.mode=enforce`.
+The mode is read from the `<release>-k8g-guardian-webhook-mode` ConfigMap on
+every request, so setting its `mode` key to `disabled` stops enforcement at
+once, without a restart (the install notes print the command). The release
+namespace is never sent to the webhook (`namespaceSelector`), so it cannot
+block upgrading, rolling back or uninstalling K8G;
+`guardianWebhook.excludeNamespaces` excludes more. `guardianWebhook.rules`
+must name exact API groups, resources and operations: rendering fails on a
+wildcard, so the webhook never sees unrelated requests.
+
+The default `failurePolicy: Ignore` fails open: while no replica is reachable,
+the matched operations are allowed. `Fail` blocks every matching request during
+an outage instead. Before switching to `Fail`:
+
+- run `guardianWebhook.replicas >= 2` (rendering fails with fewer). From two
+  replicas on, the chart adds a PodDisruptionBudget
+  (`guardianWebhook.podDisruptionBudget`, `minAvailable: 1`) so a node drain
+  evicts one replica at a time; spread the replicas across nodes with
+  `affinity`;
+- use `guardianWebhook.certManager.enabled=true`, especially with GitOps tools
+  that render with `helm template` (each render generates a new certificate);
+- alert on the webhook Deployment's available replicas;
+- run `enforce` with `Ignore` first, so the policy is proven before an outage
+  can block anything.
+
+`guardianWebhook.resources` sets the webhook container's requests and limits
+(default 10m/16Mi requested, 200m/64Mi limit); its memory does not grow with
+cluster size, and `GOMEMLIMIT` follows the memory limit. Each replica reads and
+evaluates at most `guardianWebhook.maxInFlight` (default 4) AdmissionReviews at
+once; a review that finds every slot busy for one second gets `429`, so
+`failurePolicy` decides, and the webhook logs a warning. A worst-case review (a
+1 MiB UPDATE matched by `diffPredicates`) can buffer about 9 MiB: raise the
+memory limit with `maxInFlight`, or add replicas.
 
 ## Logs
 
@@ -213,8 +276,9 @@ refuse work, timeouts, rejected credentials and 5xx answers are warnings.
 ## Network policy insight
 
 - `networkPolicyInsight.enabled=true` adds a Role in `kube-system` with `get`
-  on the network plugin DaemonSets only (`aws-node`, `kindnet`, `calico-node`, `cilium`,
-  `antrea-agent`, `kube-router`, `weave-net`, `canal`). Scans then report
+  on the network plugin DaemonSets only (`aws-node`, `kindnet`,
+  `calico-node`, `cilium`, `antrea-agent`, `kube-router`, `weave-net`,
+  `canal`). Scans then report
   `networkpolicy.not-enforced` when policies exist but nothing enforces them.
 - `ciliumPolicies.enabled=true` collects CiliumNetworkPolicies and, through a
   ClusterRole limited to that resource, CiliumClusterwideNetworkPolicies.
@@ -230,6 +294,77 @@ refuse work, timeouts, rejected credentials and 5xx answers are warnings.
 
 ## NetworkPolicy
 
-`networkPolicy.enabled=true` adds ingress rules for reachable listeners. Egress
-stays open because API-server addressing differs between clusters. Enforcement
-depends on the CNI.
+`networkPolicy.enabled=true` adds a NetworkPolicy for the scan, api, metrics
+or a2a Pods of the release: ingress is denied except to a reachable metrics or
+a2a listener. With the operator or the Guardian webhook enabled, each gets its
+own NetworkPolicy too:
+
+- the operator accepts ingress only on its health port (8081; metrics stay on
+  loopback) and uses `networkPolicy.egress`;
+- the webhook accepts ingress only on 8443, from any source unless
+  `networkPolicy.guardianWebhookFrom` lists peers (the API server is not a Pod
+  that selectors can match, and managed control planes call webhooks from
+  addresses that can change; if you list the control plane's CIDRs, add the
+  node CIDRs for the readiness probe). It gets no egress unless
+  `guardianWebhook.policyCRD` is enabled, which needs the API server through
+  `networkPolicy.egress`.
+
+Egress comes from `networkPolicy.egress`, which defaults to `[{}]` (allow all)
+because the API server address differs between clusters. To restrict it, replace it with
+rules for the API server endpoints, DNS and every endpoint configured in
+values:
+
+```yaml
+networkPolicy:
+  enabled: true
+  egress:
+    # kubectl get endpointslices -n default -l kubernetes.io/service-name=kubernetes
+    - to: [{ipBlock: {cidr: 10.0.0.10/32}}]
+      ports: [{port: 443, protocol: TCP}]
+    - to: [{namespaceSelector: {}, podSelector: {matchLabels: {k8s-app: kube-dns}}}]
+      ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: observability}}}]
+```
+
+An empty list is rejected because it would cut K8G off from the API server.
+On EKS the API server endpoints are the control plane ENIs in your VPC. Some
+CNIs evaluate traffic to the API server before or after NAT differently; check
+that the scan still completes after applying the policy. Enforcement depends
+on the CNI.
+
+## Sizing
+
+Every collection stops at `maxObjects` (default 10000) or at a 5 MiB budget of
+minimized evidence, whichever comes first. The resource that reaches the
+budget reports `object-budget-exhausted` or `evidence-byte-budget-exhausted`
+in its coverage, and resources not yet collected report
+`collection-budget-exhausted`. A collection across all namespaces of about
+5,000 Pods that hits the evidence budget peaks at roughly 45 MiB of Go heap,
+so the default `resources` (64Mi requested, 256Mi limit) covers the scan Job
+and the api, metrics and a2a Deployments on large clusters. The operator holds
+one collection per concurrent Investigation plus its cache of K8G custom
+resources: give it about 128Mi plus 64Mi per `maxConcurrentReconciles`
+through `operator.resources`, which replaces the top-level `resources` for the
+operator Pod when set.
+
+## Production checklist
+
+- **Image.** Build from an audited commit (`make image`), run `govulncheck
+  ./...`, `make security` and an image scanner, push to your registry and set
+  `image.digest`. The release notes warn while the image is not pinned.
+- **Start read-only.** Use `mode=scan` or the operator with
+  `operator.remediation.enabled=false`. Keep `connectivityProbe.exec`,
+  `dedicatedPod` and `ephemeral` disabled (the default): they grant
+  `pods/exec`, Pod create/delete or `pods/ephemeralcontainers` and bypass the
+  read-only transport. Enable only the cluster-scoped insights you need; they
+  grant get/list only.
+- **Network.** Enable `networkPolicy` with explicit `networkPolicy.egress`
+  rules. Keep metrics and a2a on loopback, or use `metrics.tls`/`a2a.tls` or
+  mesh mTLS when exposing them.
+- **Guardian webhook.** Follow the `Fail` prerequisites in
+  [Guardian admission webhook](#guardian-admission-webhook).
+- **Remediation.** Provide `statePVC` and an `operator.auditSink` backed by
+  immutable storage.
+- **Workstations and pipelines.** `--allow-exec-auth` runs the kubeconfig's
+  credential plugin with the user's OS privileges; use it only with trusted
+  kubeconfigs.

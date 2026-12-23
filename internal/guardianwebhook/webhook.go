@@ -23,6 +23,23 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+// DefaultMaxInFlight is Handler.MaxInFlight's default. A worst-case
+// review (an UPDATE just under the 1 MiB body cap whose objects are also
+// decoded for diff predicates) allocates about 9 MiB, so 4 in flight stay
+// within the chart's default 64Mi limit next to the webhook's baseline.
+// Typical reviews are a few KiB and are evaluated in well under a
+// millisecond, so 4 slots still absorb large bursts.
+const DefaultMaxInFlight = 4
+
+// maxReviewBytes caps the AdmissionReview body read into memory.
+const maxReviewBytes = 1 << 20
+
+// inFlightWait is how long a review waits for a free slot before 429. It
+// stays under the API server's webhook timeout (3s in the chart), so the
+// answer arrives before the API server gives up on the call. A variable so
+// tests can shorten it.
+var inFlightWait = time.Second
+
 const protectedNamespace = "k8g-action-lab"
 const protectedDeployment = "scale-demo"
 
@@ -72,10 +89,21 @@ type Handler struct {
 	// GET per request. Zero reads on every request.
 	PolicyRefresh time.Duration
 	Log           io.Writer
-	// Logger reports policy loads that failed and policy changes; nil
+	// Logger reports policy loads that failed, policy changes and
+	// AdmissionReviews refused because every in-flight slot was busy; nil
 	// discards them.
 	Logger *logx.Logger
+	// MaxInFlight bounds how many AdmissionReviews are read, decoded and
+	// evaluated at once, so a burst cannot exhaust the container's memory
+	// (each one buffers up to maxReviewBytes plus its decoded form). A
+	// request that finds every slot busy waits up to inFlightWait, then
+	// gets 429 and the API server applies the webhook's failurePolicy.
+	// Zero or negative means DefaultMaxInFlight. /readyz and /status are
+	// not counted.
+	MaxInFlight int
 
+	slotsOnce      sync.Once
+	slots          chan struct{}
 	mu             sync.Mutex
 	lastGoodPolicy *Policy
 	lastGoodAt     time.Time
@@ -201,7 +229,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	release, ok := h.acquire(r.Context())
+	if !ok {
+		h.Logger.WarnEvery("concurrency", "all %d in-flight AdmissionReview slots stayed busy for %s; answering 429, so the webhook's failurePolicy decides (raise --max-in-flight, guardianWebhook.maxInFlight in the chart, together with the memory limit)", cap(h.slots), inFlightWait)
+		w.Header().Set("Retry-After", "1")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"error":"admission review concurrency limit reached"}` + "\n"))
+		return
+	}
+	defer release()
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxReviewBytes))
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		return
@@ -221,6 +258,33 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	response.UID = review.Request.UID
 	out := admissionv1.AdmissionReview{TypeMeta: review.TypeMeta, Response: response}
 	_ = json.NewEncoder(w).Encode(out)
+}
+
+// acquire takes an in-flight slot, waiting up to inFlightWait or until ctx
+// ends. ok is false when no slot freed up in time.
+func (h *Handler) acquire(ctx context.Context) (release func(), ok bool) {
+	h.slotsOnce.Do(func() {
+		n := h.MaxInFlight
+		if n <= 0 {
+			n = DefaultMaxInFlight
+		}
+		h.slots = make(chan struct{}, n)
+	})
+	select {
+	case h.slots <- struct{}{}:
+		return func() { <-h.slots }, true
+	default:
+	}
+	timer := time.NewTimer(inFlightWait)
+	defer timer.Stop()
+	select {
+	case h.slots <- struct{}{}:
+		return func() { <-h.slots }, true
+	case <-timer.C:
+		return nil, false
+	case <-ctx.Done():
+		return nil, false
+	}
 }
 
 type logLine struct {

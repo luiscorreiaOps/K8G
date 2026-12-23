@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
@@ -54,6 +55,21 @@ type Store struct {
 	db *sql.DB
 }
 
+// connParams apply to every connection database/sql opens, so a
+// connection reopened after an error keeps them:
+//
+//   - busy_timeout waits up to 5s for another process's lock (for example
+//     `k8g watch --db` while a CLI command writes the same file) instead of
+//     failing at once with SQLITE_BUSY;
+//   - WAL lets readers and the single writer proceed together. The mode is
+//     stored in the file, which gains -wal and -shm companions with the
+//     database's own permissions; keep the file on a local filesystem.
+//   - _txlock=immediate takes the write lock when a transaction begins. A
+//     deferred transaction that reads and then writes cannot wait for the
+//     lock (SQLite would deadlock), so it fails with SQLITE_BUSY even with
+//     busy_timeout set.
+const connParams = "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_txlock=immediate"
+
 // Open creates (if needed) and migrates the SQLite file at path. An empty
 // path is rejected; callers that do not want persistence should not call
 // Open.
@@ -61,11 +77,16 @@ func Open(path string) (*Store, error) {
 	if path == "" {
 		return nil, errors.New("incidentstore: path must not be empty")
 	}
-	db, err := sql.Open("sqlite", path)
+	if strings.Contains(path, "?") {
+		// The driver would read everything after '?' as connection
+		// parameters rather than as part of the file name.
+		return nil, errors.New("incidentstore: path must not contain '?'")
+	}
+	db, err := sql.Open("sqlite", path+"?"+connParams)
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(1) // SQLite: avoid concurrent-writer busy errors from this process's own pool
+	db.SetMaxOpenConns(1) // one writer per process; other processes wait on busy_timeout
 	s := &Store{db: db}
 	if err := s.migrate(); err != nil {
 		_ = db.Close()

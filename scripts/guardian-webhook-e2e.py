@@ -62,6 +62,8 @@ helm(
     context,
     "--set",
     "guardianWebhook.enabled=true",
+    "--set",
+    "guardianWebhook.mode=enforce",
     "--wait",
     "--timeout",
     "90s",
@@ -124,6 +126,10 @@ try:
 
     # Phase 2: a GuardianPolicy object as the policy source (policyCRD); the
     # operator's status and the webhook's enforcement read the same object.
+    # The protected ConfigMap lives outside the release namespace: the
+    # webhook's namespaceSelector never sends the release namespace, which a
+    # same-named ConfigMap there proves below.
+    cm_namespace = "k8g-guardian-e2e"
     crd_policy_manifest = {
         "apiVersion": "guardian.k8g.io/v1alpha1",
         "kind": "GuardianPolicy",
@@ -135,7 +141,7 @@ try:
                 "apiGroups": [""],
                 "resources": ["configmaps"],
                 "operations": ["DELETE"],
-                "namespaces": [namespace],
+                "namespaces": [cm_namespace, namespace],
                 "names": ["k8g-guardian-crd-protected"],
                 "reason": "k8g guardian (CRD policy): this configmap is protected",
             }],
@@ -156,6 +162,7 @@ try:
         "upgrade", "--install", release, "charts/k8g", "-n", namespace,
         "--kube-context", context,
         "--set", "guardianWebhook.enabled=true",
+        "--set", "guardianWebhook.mode=enforce",
         "--set-json", f"guardianWebhook.rules={crd_vwc_rules}",
         "--set", "guardianWebhook.policyCRD.enabled=true",
         "--set", f"guardianWebhook.policyCRD.namespace={namespace}",
@@ -167,9 +174,12 @@ try:
     operator_deployment = f"{release}-k8g-operator"
     kubectl("-n", namespace, "rollout", "status", f"deployment/{operator_deployment}", "--timeout=60s")
 
+    kubectl("create", "namespace", cm_namespace)
+    kubectl("-n", cm_namespace, "create", "configmap", "k8g-guardian-crd-protected", "--from-literal=x=1")
     kubectl("-n", namespace, "create", "configmap", "k8g-guardian-crd-protected", "--from-literal=x=1")
     try:
-        protected_cm = ["configmap/k8g-guardian-crd-protected", "-n", namespace]
+        protected_cm = ["configmap/k8g-guardian-crd-protected", "-n", cm_namespace]
+        release_ns_cm = ["configmap/k8g-guardian-crd-protected", "-n", namespace]
 
         def get_status():
             raw = kubectl("-n", namespace, "get", "guardianpolicy", "e2e-default", "-o", "json")
@@ -186,6 +196,8 @@ try:
             raise AssertionError(f"timed out waiting for expected GuardianPolicy status: last={last}")
 
         wait_for(lambda code, stderr: code != 0 and "protected" in stderr, protected_cm)
+        code, stderr = dry_run_delete(release_ns_cm)
+        assert code == 0, ("the release namespace must never reach the webhook", code, stderr)
 
         # The CRD policy replaces the default one, so the default's protected
         # namespace is no longer denied.
@@ -210,6 +222,7 @@ try:
         assert code == 0, ("sticky fallback must not silently widen enforcement to DefaultPolicy", code, stderr)
     finally:
         run(["kubectl", "--context", context, "-n", namespace, "delete", "configmap", "k8g-guardian-crd-protected", "--ignore-not-found"])
+        run(["kubectl", "--context", context, "delete", "namespace", cm_namespace, "--ignore-not-found", "--wait=false"])
         run(["kubectl", "--context", context, "-n", namespace, "delete", "guardianpolicy", "e2e-default", "--ignore-not-found"])
 
     print(

@@ -293,6 +293,12 @@ func (s *State) lockChainAppend() (func(), error) {
 // SHA-256 of that record's raw bytes, so verification does not depend on
 // JSON re-marshaling. Callers appending a record must hold lockChainAppend,
 // or concurrent callers could write two records with the same sequence.
+//
+// It lists the whole state directory on every append. Listing is cheap
+// next to the execution each record describes (tens of thousands of
+// entries list in tens of milliseconds), and the directory is the only
+// source of truth for the tip: a cached tip could disagree with it after a
+// crash or a restore.
 func (s *State) chainTip() (seq int, hash string, err error) {
 	dir, err := s.root.Open(".")
 	if err != nil {
@@ -322,17 +328,35 @@ func (s *State) chainTip() (seq int, hash string, err error) {
 	if latestName == "" {
 		return -1, "", nil
 	}
-	f, err := s.root.Open(latestName)
-	if err != nil {
-		return 0, "", err
-	}
-	defer f.Close()
-	raw, err := io.ReadAll(f)
+	raw, err := s.readAuditRecord(latestName)
 	if err != nil {
 		return 0, "", err
 	}
 	sum := sha256.Sum256(raw)
 	return latestSeq, hex.EncodeToString(sum[:]), nil
+}
+
+// maxAuditRecordBytes caps how much of one audit record is read. Audit
+// writes records of a few KiB; a larger file was not written by it, so it
+// is reported instead of being read whole into memory.
+const maxAuditRecordBytes = 1 << 20
+
+// readAuditRecord returns the raw bytes of one audit record, or an error
+// when it exceeds maxAuditRecordBytes.
+func (s *State) readAuditRecord(name string) ([]byte, error) {
+	f, err := s.root.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, maxAuditRecordBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > maxAuditRecordBytes {
+		return nil, fmt.Errorf("audit record %q exceeds %d bytes; Audit never writes records that large, so inspect the state directory", name, maxAuditRecordBytes)
+	}
+	return raw, nil
 }
 
 // lastAuditHash returns the hash from chainTip.
@@ -379,12 +403,7 @@ func (s *State) VerifyChain() (int, error) {
 		if fl.seq != i {
 			return i, fmt.Errorf("audit hash chain has a gap or duplicate sequence: expected seq %d, found %q with seq %d", i, fl.name, fl.seq)
 		}
-		f, err := s.root.Open(fl.name)
-		if err != nil {
-			return i, err
-		}
-		raw, err := io.ReadAll(f)
-		_ = f.Close()
+		raw, err := s.readAuditRecord(fl.name)
 		if err != nil {
 			return i, err
 		}

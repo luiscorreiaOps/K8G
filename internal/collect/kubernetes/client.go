@@ -2,9 +2,12 @@ package kubernetes
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
@@ -108,18 +111,31 @@ func ConnectForAuthChecks(o Options) (*rest.Config, string, error) {
 }
 
 // ConnectForConnectivityProbe returns a validated rest.Config and typed
-// Clientset without the getOnly guard, for internal/connectivity only. Its
-// probes need non-GET requests (exec upgrade, POST, PUT, DELETE), and the
-// SPDY exec executor needs a *rest.Config. RBAC remains the boundary: each
-// mechanism's verbs are granted only by its default-false connectivityProbe.*
-// chart value. The "k8g/connectivity-probe" user agent separates these
-// requests in the API server audit log.
+// Clientset for internal/connectivity only. Its probes need a few non-GET
+// requests (exec upgrade, Pod create and delete, ephemeral container
+// update), so instead of getOnly the connectivityProbeOnly guard allows
+// GET plus exactly those writes on Pods; anything else fails before it
+// leaves the process. The SPDY exec executor builds its transport from the
+// returned *rest.Config and gets the same guard. In-cluster, RBAC also
+// limits each mechanism to its default-false connectivityProbe.* chart
+// value; from a workstation kubeconfig, which may be cluster-admin, the
+// guard is what keeps the probes to those writes. The
+// "k8g/connectivity-probe" user agent separates these requests in the API
+// server audit log.
 func ConnectForConnectivityProbe(o Options) (*rest.Config, *kubernetes.Clientset, string, error) {
 	cfg, identity, err := buildRESTConfig(o)
 	if err != nil {
 		return nil, nil, "", err
 	}
 	cfg.UserAgent = "k8g/connectivity-probe"
+	host, err := url.Parse(cfg.Host)
+	if err != nil {
+		return nil, nil, "", errors.New("kubernetes endpoint must be a valid URL")
+	}
+	prefix := strings.TrimRight(host.Path, "/")
+	cfg.Wrap(func(next http.RoundTripper) http.RoundTripper {
+		return connectivityProbeOnly{next: next, prefix: prefix}
+	})
 	client, err := kubernetes.NewForConfig(cfg)
 	if err != nil {
 		return nil, nil, "", err
@@ -190,6 +206,44 @@ func configure(cfg *rest.Config, o Options) (*rest.Config, string, error) {
 	return cfg, identity, nil
 }
 func getOnlyWrapper(next http.RoundTripper) http.RoundTripper { return getOnly{next} }
+
+// connectivityProbeWrites are the only non-GET requests the connectivity
+// probes send, matched against the whole URL path after the API server
+// URL's own path prefix (non-empty behind some proxies).
+var connectivityProbeWrites = []struct {
+	method string
+	path   *regexp.Regexp
+}{
+	// ExecProbe: pods/exec, upgraded to SPDY.
+	{http.MethodPost, regexp.MustCompile(`^/api/v1/namespaces/[^/]+/pods/[^/]+/exec$`)},
+	// PodProbe: create the probe Pod, delete it afterwards.
+	{http.MethodPost, regexp.MustCompile(`^/api/v1/namespaces/[^/]+/pods$`)},
+	{http.MethodDelete, regexp.MustCompile(`^/api/v1/namespaces/[^/]+/pods/[^/]+$`)},
+	// EphemeralProbe: add the probe container.
+	{http.MethodPut, regexp.MustCompile(`^/api/v1/namespaces/[^/]+/pods/[^/]+/ephemeralcontainers$`)},
+}
+
+// connectivityProbeOnly is ConnectForConnectivityProbe's guard: GET
+// requests behave as under getOnly, and the only other requests allowed
+// are connectivityProbeWrites under prefix, the API server URL's path.
+type connectivityProbeOnly struct {
+	next   http.RoundTripper
+	prefix string
+}
+
+func (t connectivityProbeOnly) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method == http.MethodGet {
+		return getOnly{t.next}.RoundTrip(r)
+	}
+	if rest, ok := strings.CutPrefix(r.URL.Path, t.prefix); ok {
+		for _, w := range connectivityProbeWrites {
+			if r.Method == w.method && w.path.MatchString(rest) {
+				return t.next.RoundTrip(r)
+			}
+		}
+	}
+	return nil, fmt.Errorf("connectivity probe transport denied %s %s: only GET, pods/exec, Pod create/delete and pods/ephemeralcontainers are allowed", r.Method, r.URL.Path)
+}
 
 type boundedBody struct {
 	io.ReadCloser

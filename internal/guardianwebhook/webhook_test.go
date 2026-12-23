@@ -11,8 +11,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/luiscorreiaOps/K8G/internal/logx"
 	admissionv1 "k8s.io/api/admission/v1"
 )
 
@@ -316,5 +319,67 @@ func TestStatusEndpointRejectsNonGET(t *testing.T) {
 	}
 	if resp.StatusCode != http.StatusMethodNotAllowed {
 		t.Fatalf("expected 405, got %d", resp.StatusCode)
+	}
+}
+
+func TestAdmissionReviewsBeyondMaxInFlightGet429AfterWaiting(t *testing.T) {
+	defer func(old time.Duration) { inFlightWait = old }(inFlightWait)
+	inFlightWait = 50 * time.Millisecond
+	var logs bytes.Buffer
+	h := &Handler{MaxInFlight: 1, Logger: logx.New(&logs, logx.Options{})}
+	release, ok := h.acquire(context.Background())
+	if !ok {
+		t.Fatal("the first slot must be free")
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	start := time.Now()
+	resp, err := http.Post(srv.URL+"/validate", "application/json", bytes.NewReader(review("u1", "", "namespaces", "DELETE", "", "k8g-action-lab")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 while every slot is busy, got %d", resp.StatusCode)
+	}
+	if waited := time.Since(start); waited < inFlightWait {
+		t.Fatalf("expected the request to wait %s for a slot, answered after %s", inFlightWait, waited)
+	}
+	if !strings.Contains(logs.String(), "in-flight") || !strings.Contains(logs.String(), "--max-in-flight") {
+		t.Fatalf("expected a warning naming the limit and its setting, got %q", logs.String())
+	}
+	// /readyz and /status are not counted against the limit.
+	if resp, err := http.Get(srv.URL + "/readyz"); err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("readyz must not be limited, got %v %v", resp, err)
+	}
+	release()
+	if out := post(t, h, review("u2", "", "namespaces", "DELETE", "", "k8g-action-lab")); out.Response == nil || out.Response.Allowed {
+		t.Fatalf("expected the freed slot to serve and deny the protected delete, got %+v", out.Response)
+	}
+}
+
+func TestAdmissionReviewWaitsForASlotToFreeUp(t *testing.T) {
+	defer func(old time.Duration) { inFlightWait = old }(inFlightWait)
+	inFlightWait = 5 * time.Second
+	h := &Handler{MaxInFlight: 1}
+	release, _ := h.acquire(context.Background())
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		release()
+	}()
+	if out := post(t, h, review("u", "", "namespaces", "DELETE", "", "other")); out.Response == nil || !out.Response.Allowed {
+		t.Fatalf("expected the queued review to be served once a slot freed up, got %+v", out.Response)
+	}
+}
+
+func TestDefaultMaxInFlightApplies(t *testing.T) {
+	h := &Handler{}
+	release, ok := h.acquire(context.Background())
+	if !ok {
+		t.Fatal("expected a free slot")
+	}
+	defer release()
+	if cap(h.slots) != DefaultMaxInFlight {
+		t.Fatalf("expected %d slots by default, got %d", DefaultMaxInFlight, cap(h.slots))
 	}
 }

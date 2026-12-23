@@ -45,6 +45,7 @@ func guardianWebhookCommand(out, errOut io.Writer) *cobra.Command {
 	genCert.Flags().StringVar(&namespace, "namespace", "", "Namespace the webhook Service runs in")
 	var certFile, keyFile, address, modeFile, policyFile, policyCRDNamespace, policyCRDName string
 	var policyRefresh time.Duration
+	var maxInFlight int
 	serve := &cobra.Command{Use: "serve", Short: "Serve the HTTPS AdmissionReview endpoint", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if certFile == "" || keyFile == "" {
 			return fail(2, "serve requires --cert and --key")
@@ -53,6 +54,9 @@ func guardianWebhookCommand(out, errOut io.Writer) *cobra.Command {
 		if err != nil || net.ParseIP(host) == nil {
 			return fail(2, "listen address must include a literal IP and port")
 		}
+		if maxInFlight < 1 {
+			return fail(2, "--max-in-flight must be at least 1")
+		}
 		if (policyCRDNamespace == "") != (policyCRDName == "") {
 			return fail(2, "--policy-crd-namespace and --policy-crd-name must be set together")
 		}
@@ -60,7 +64,7 @@ func guardianWebhookCommand(out, errOut io.Writer) *cobra.Command {
 		if crdConfigured && policyFile != "" {
 			return fail(2, "--policy-file and --policy-crd-namespace/--policy-crd-name are mutually exclusive policy sources")
 		}
-		handler := &guardianwebhook.Handler{ModeFile: modeFile, PolicyFile: policyFile, PolicyCRDNamespace: policyCRDNamespace, PolicyCRDName: policyCRDName, PolicyRefresh: policyRefresh, Log: errOut, Logger: logFor(cmd, "guardian-webhook")}
+		handler := &guardianwebhook.Handler{ModeFile: modeFile, PolicyFile: policyFile, PolicyCRDNamespace: policyCRDNamespace, PolicyCRDName: policyCRDName, PolicyRefresh: policyRefresh, MaxInFlight: maxInFlight, Log: errOut, Logger: logFor(cmd, "guardian-webhook")}
 		if crdConfigured {
 			scheme := runtime.NewScheme()
 			if err := guardianv1alpha1.AddToScheme(scheme); err != nil {
@@ -100,7 +104,7 @@ func guardianWebhookCommand(out, errOut io.Writer) *cobra.Command {
 		case crdConfigured:
 			policySource = "GuardianPolicy " + policyCRDNamespace + "/" + policyCRDName
 		}
-		return runLogged(cmd, log, "guardian-webhook serve", []logx.Field{logx.F("listen", address), logx.F("mode file", orOff(modeFile)), logx.F("policy", policySource), logx.F("policy refresh", policyRefresh)}, func() error {
+		return runLogged(cmd, log, "guardian-webhook serve", []logx.Field{logx.F("listen", address), logx.F("mode file", orOff(modeFile)), logx.F("policy", policySource), logx.F("policy refresh", policyRefresh), logx.F("max in flight", maxInFlight)}, func() error {
 			if handler.PolicyFile != "" || handler.PolicyCRDClient != nil {
 				if !handler.Ready(cmd.Context()) {
 					log.Warnf("the configured policy did not load at startup; /readyz reports not ready until it does")
@@ -120,6 +124,7 @@ func guardianWebhookCommand(out, errOut io.Writer) *cobra.Command {
 	serve.Flags().StringVar(&policyFile, "policy-file", "", "Optional declarative policy YAML, re-read on every request; empty, missing or invalid falls back to the built-in default policy (protects only k8g-action-lab and its scale-demo Deployment). Mutually exclusive with --policy-crd-namespace/--policy-crd-name")
 	serve.Flags().StringVar(&policyCRDNamespace, "policy-crd-namespace", "", "Alternative to --policy-file: namespace of a GuardianPolicy object re-read on every request (requires --policy-crd-name, and in-cluster credentials with get/list/watch on that one object)")
 	serve.Flags().DurationVar(&policyRefresh, "policy-refresh-interval", 5*time.Second, "Reuse the last --policy-file/GuardianPolicy read for this long instead of reading it on every request (0 reads on every request)")
+	serve.Flags().IntVar(&maxInFlight, "max-in-flight", guardianwebhook.DefaultMaxInFlight, "AdmissionReviews read and evaluated at once; a review that finds every slot busy for 1s gets 429 and the API server applies the webhook's failurePolicy. Each one can buffer about 9 MiB in the worst case, so raise it together with the memory limit")
 	serve.Flags().StringVar(&policyCRDName, "policy-crd-name", "", "Alternative to --policy-file: name of the GuardianPolicy object to enforce (requires --policy-crd-namespace)")
 	var policyValidateFile string
 	policy := &cobra.Command{Use: "policy", Short: "Inspect and validate declarative Guardian webhook policies"}

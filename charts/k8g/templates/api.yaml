@@ -6,6 +6,9 @@ kind: Deployment
 metadata:
   name: {{ include "k8g.name" . }}
 spec:
+  # One replica on purpose: the API listens on Pod loopback and is reached
+  # by port-forward to a single Pod, so further replicas would never receive
+  # a request.
   replicas: 1
   selector:
     matchLabels:

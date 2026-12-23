@@ -22,8 +22,64 @@ spec:
     {{- end }}
     {{/* mode=api and mode=scan never accept ingress: the API listener is
          always loopback-only. */}}
-  # Egress stays open: the API server address and port differ between
-  # clusters. Add your own egress policy to restrict it.
+  # networkPolicy.egress; the default [{}] allows all egress because the API
+  # server address and port differ between clusters.
   egress:
-    - {}
+    {{- toYaml .Values.networkPolicy.egress | nindent 4 }}
+{{- end }}
+{{- if and .Values.networkPolicy.enabled .Values.operator.enabled }}
+{{- $opName := include "k8g.operatorName" . }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $opName }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $opName }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    # Health probes only; the metrics listener is bound to loopback.
+    - ports:
+        - port: 8081
+          protocol: TCP
+  # API server, telemetry backends and the audit sink: networkPolicy.egress.
+  egress:
+    {{- toYaml .Values.networkPolicy.egress | nindent 4 }}
+{{- end }}
+{{- if and .Values.networkPolicy.enabled .Values.guardianWebhook.enabled }}
+{{- $svcName := include "k8g.guardianWebhookServiceName" . }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $svcName }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $svcName }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    # AdmissionReviews from the API server and the readiness probe; see
+    # networkPolicy.guardianWebhookFrom.
+    - ports:
+        - port: 8443
+          protocol: TCP
+      {{- with .Values.networkPolicy.guardianWebhookFrom }}
+      from:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+  {{- if .Values.guardianWebhook.policyCRD.enabled }}
+  # Reads the GuardianPolicy object from the API server.
+  egress:
+    {{- toYaml .Values.networkPolicy.egress | nindent 4 }}
+  {{- else }}
+  # The policy, mode and certificates are mounted files: no egress at all.
+  egress: []
+  {{- end }}
 {{- end }}

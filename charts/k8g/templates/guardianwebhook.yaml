@@ -4,6 +4,23 @@
 {{- if and $cm.enabled (not (.Capabilities.APIVersions.Has "cert-manager.io/v1/Certificate")) }}
 {{- fail "guardianWebhook.certManager.enabled requires cert-manager (cert-manager.io/v1) in the cluster; with helm template pass --api-versions cert-manager.io/v1/Certificate" }}
 {{- end }}
+{{- $gw := .Values.guardianWebhook }}
+{{- range $rule := $gw.rules }}
+{{- range $field := list "apiGroups" "resources" "operations" }}
+{{- range $item := (get $rule $field | default list) }}
+{{- if contains "*" $item }}
+{{- fail (printf "guardianWebhook.rules: %s %q is a wildcard; list the exact API groups, resources and operations to protect, so the webhook never sees unrelated requests" $field $item) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if and (eq $gw.failurePolicy "Fail") (lt (int $gw.replicas) 2) }}
+{{- fail "guardianWebhook.failurePolicy=Fail requires guardianWebhook.replicas >= 2: with one replica a node drain, eviction or crash blocks the matched operations cluster-wide" }}
+{{- end }}
+{{- $pdb := and $gw.podDisruptionBudget.enabled (ge (int $gw.replicas) 2) }}
+{{- if and $pdb (ge (int $gw.podDisruptionBudget.minAvailable) (int $gw.replicas)) }}
+{{- fail "guardianWebhook.podDisruptionBudget.minAvailable must be lower than guardianWebhook.replicas, otherwise no replica can ever be evicted and node drains hang" }}
+{{- end }}
 {{- $cert := dict }}
 {{- if not $cm.enabled }}
 {{- $cert = include "k8g.guardianWebhookCert" . | fromYaml }}
@@ -173,10 +190,17 @@ spec:
         - name: webhook
           image: {{ if .Values.image.digest }}{{ printf "%s@%s" .Values.image.repository .Values.image.digest | quote }}{{ else }}{{ printf "%s:%s" .Values.image.repository .Values.image.tag | quote }}{{ end }}
           {{- include "k8g.stateEnv" . | nindent 10 }}
+            # The Go GC works harder as the heap nears the container limit
+            # instead of letting garbage push the Pod into an OOM kill.
+            - name: GOMEMLIMIT
+              valueFrom:
+                resourceFieldRef:
+                  resource: limits.memory
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
             - guardian-webhook
             - serve
+            - --max-in-flight={{ $gw.maxInFlight }}
             - --cert=/etc/k8g-webhook-certs/tls.crt
             - --key=/etc/k8g-webhook-certs/tls.key
             - --listen=0.0.0.0:8443
@@ -195,8 +219,7 @@ spec:
             capabilities:
               drop: [ALL]
           resources:
-            requests: {cpu: 10m, memory: 16Mi}
-            limits: {cpu: 200m, memory: 64Mi}
+            {{- toYaml $gw.resources | nindent 12 }}
           readinessProbe:
             # Not ready until the configured policy (file or GuardianPolicy)
             # has loaded once, so a wrong mount or missing object is visible
@@ -241,6 +264,20 @@ spec:
             name: {{ $svcName }}-policy
         {{- end }}
 ---
+{{- if $pdb }}
+# Keeps at least minAvailable replicas through voluntary disruptions (node
+# drains, cluster upgrades), so a drain cannot remove the whole webhook.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $svcName }}
+spec:
+  minAvailable: {{ $gw.podDisruptionBudget.minAvailable }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $svcName }}
+---
+{{- end }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -278,6 +315,12 @@ webhooks:
       {{- if not $cm.enabled }}
       caBundle: {{ $cert.caCrt }}
       {{- end }}
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: NotIn
+          values:
+            {{- toYaml (prepend $gw.excludeNamespaces .Release.Namespace | uniq) | nindent 12 }}
     rules:
       {{- toYaml .Values.guardianWebhook.rules | nindent 6 }}
 {{- end }}

@@ -177,11 +177,26 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "enabled"
+        "enabled",
+        "egress",
+        "guardianWebhookFrom"
       ],
       "properties": {
         "enabled": {
           "type": "boolean"
+        },
+        "egress": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object"
+          }
+        },
+        "guardianWebhookFrom": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
         }
       }
     },
@@ -401,7 +416,10 @@
         "certManager",
         "rules",
         "policy",
-        "policyCRD"
+        "policyCRD",
+        "podDisruptionBudget",
+        "maxInFlight",
+        "resources"
       ],
       "properties": {
         "enabled": {
@@ -513,6 +531,48 @@
               "type": "string"
             }
           }
+        },
+        "podDisruptionBudget": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled",
+            "minAvailable"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "minAvailable": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "maxInFlight": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "resources": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "requests": {
+              "type": "object"
+            },
+            "limits": {
+              "type": "object"
+            }
+          }
+        },
+        "excludeNamespaces": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+            "maxLength": 63
+          },
+          "uniqueItems": true
         }
       }
     },
@@ -787,6 +847,7 @@
         "enabled",
         "replicas",
         "leaderElection",
+        "podDisruptionBudget",
         "inCluster",
         "kubeconfig",
         "context",
@@ -794,6 +855,7 @@
         "collectTimeout",
         "probes",
         "maxConcurrentReconciles",
+        "resources",
         "remediation",
         "auditSink",
         "clusters"
@@ -808,6 +870,23 @@
         },
         "leaderElection": {
           "type": "boolean"
+        },
+        "podDisruptionBudget": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled",
+            "minAvailable"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "minAvailable": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
         },
         "inCluster": {
           "type": "boolean"
@@ -851,6 +930,18 @@
         "maxConcurrentReconciles": {
           "type": "integer",
           "minimum": 1
+        },
+        "resources": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "requests": {
+              "type": "object"
+            },
+            "limits": {
+              "type": "object"
+            }
+          }
         },
         "remediation": {
           "type": "object",

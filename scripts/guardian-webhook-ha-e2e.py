@@ -92,6 +92,7 @@ try:
         "upgrade", "--install", release, "charts/k8g", "-n", namespace,
         "--kube-context", context,
         "--set", "guardianWebhook.enabled=true",
+        "--set", "guardianWebhook.mode=enforce",
         "--set", "guardianWebhook.replicas=2",
         # This E2E is about admission; schedule scan work so a failed scan Job
         # cannot make Helm wait on an unrelated workload.
@@ -130,6 +131,7 @@ try:
         "upgrade", "--install", release, "charts/k8g", "-n", namespace,
         "--kube-context", context,
         "--set", "guardianWebhook.enabled=true",
+        "--set", "guardianWebhook.mode=enforce",
         "--set", "guardianWebhook.replicas=2",
         # Keep the same admission-only release shape during CA rotation.
         "--set", "schedule=*/5 * * * *",

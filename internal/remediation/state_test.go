@@ -360,3 +360,19 @@ func TestIdentityAttemptsSinceCountsOnlyThisIdentityAcrossAllTargets(t *testing.
 		t.Fatalf("expected no attempts in a future-only window, got %d %v", countSince, err)
 	}
 }
+
+func TestOversizedAuditRecordIsReportedNotReadWhole(t *testing.T) {
+	_, _, s := authority(t)
+	if err := s.Audit(Result{Version: "1", AttemptID: "attempt-0", PlanID: "plan-1", Status: "succeeded", StartedAt: time.Now().UTC()}, "apply"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.writeRaw("audit-000000000001-attempt-1-apply.json", []byte(strings.Repeat(" ", maxAuditRecordBytes+1))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.VerifyChain(); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("expected VerifyChain to report the oversized record, got %v", err)
+	}
+	if err := s.Audit(Result{Version: "1", AttemptID: "attempt-2", PlanID: "plan-1", Status: "succeeded", StartedAt: time.Now().UTC()}, "apply"); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("expected Audit to refuse to chain onto an oversized tip, got %v", err)
+	}
+}

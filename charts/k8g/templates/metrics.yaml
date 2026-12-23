@@ -31,6 +31,9 @@ kind: Deployment
 metadata:
   name: {{ include "k8g.name" . }}
 spec:
+  # One replica on purpose: every replica collects the whole scope, so more
+  # would multiply API server load and, scraped through the Service, publish
+  # duplicate series. A restart only leaves a gap in the scrape.
   replicas: 1
   selector:
     matchLabels:

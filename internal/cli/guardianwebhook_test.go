@@ -83,6 +83,14 @@ func TestServeRejectsPolicyCRDNamespaceWithoutName(t *testing.T) {
 	}
 }
 
+func TestServeRejectsMaxInFlightBelowOne(t *testing.T) {
+	var out, errOut bytes.Buffer
+	code := Execute(context.Background(), []string{"guardian-webhook", "serve", "--cert", "/nonexistent-cert", "--key", "/nonexistent-key", "--max-in-flight", "0"}, &out, &errOut)
+	if code != 2 || !strings.Contains(errOut.String(), "--max-in-flight") {
+		t.Fatalf("expected exit 2 naming --max-in-flight, got %d: %s", code, errOut.String())
+	}
+}
+
 func TestPolicyTestRequiresResourceAndOperation(t *testing.T) {
 	var out, errOut bytes.Buffer
 	code := Execute(context.Background(), []string{"guardian-webhook", "policy", "test"}, &out, &errOut)

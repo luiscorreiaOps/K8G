@@ -42,6 +42,8 @@ smoke: build
 	./bin/k8g version
 	./bin/k8g --help >/dev/null
 	./bin/k8g replay --file testdata/replay.json --llm off -o json >/dev/null
+# Persistent remediation state, required whenever remediation is enabled.
+OP_REM_STATE = --set operator.remediation.statePVC.existingClaim=st --set operator.remediation.statePVC.mountPath=/var/lib/k8g-remediation
 helm-check:
 	$(HELM) lint --strict charts/k8g
 	$(HELM) template k8g charts/k8g -n demo > /tmp/k8g-chart-job.yaml
@@ -56,7 +58,7 @@ helm-check:
 	$(HELM) template k8g-storageinsight charts/k8g -n demo --set storageInsight.enabled=true > /tmp/k8g-chart-storageinsight.yaml
 	$(HELM) template k8g-rbacinsight charts/k8g -n demo --set rbacInsight.enabled=true > /tmp/k8g-chart-rbacinsight.yaml
 	! grep -q -- '--require-complete' /tmp/k8g-chart-job.yaml
-	$(HELM) template k8g-op-remote charts/k8g -n demo --set operator.enabled=true --set operator.remediation.enabled=true --set operator.remediation.existingSecret=s --set operator.remediation.remoteEndpoint=api.example.com | grep -q -- '--remediation-remote-endpoint=api.example.com'
+	$(HELM) template k8g-op-remote charts/k8g -n demo --set operator.enabled=true --set operator.remediation.enabled=true --set operator.remediation.existingSecret=s $(OP_REM_STATE) --set operator.remediation.remoteEndpoint=api.example.com | grep -q -- '--remediation-remote-endpoint=api.example.com'
 	$(HELM) template k8g-sm charts/k8g -n demo --set mode=metrics --set metrics.existingSecret=tok --set metrics.service.enabled=true --set metrics.serviceMonitor.enabled=true --set 'metrics.serviceMonitor.secretReaders[0].name=alloy' --set 'metrics.serviceMonitor.secretReaders[0].namespace=observability' | grep -q 'name: k8g-sm-k8g-metrics-token-reader'
 	! $(HELM) template k8g-sm charts/k8g -n demo --set mode=metrics --set metrics.existingSecret=tok --set metrics.service.enabled=true --set metrics.serviceMonitor.enabled=true | grep -q 'metrics-token-reader'
 	$(HELM) template k8g-cil charts/k8g -n demo --set ciliumPolicies.enabled=true | grep -q -- '--include-cilium-policies'
@@ -67,11 +69,11 @@ helm-check:
 	$(HELM) template k8g-ant charts/k8g -n demo --set antreaPolicies.enabled=true | grep -q 'resources: \[clusternetworkpolicies, tiers\]'
 	$(HELM) template k8g-cni charts/k8g -n demo --set networkPolicyInsight.enabled=true | grep -q 'resourceNames: \[aws-node, kindnet, calico-node'
 	! $(HELM) template k8g-cni charts/k8g -n demo | grep -q -- 'cni-reader\|include-cilium-policies\|include-calico-policies\|include-antrea-policies\|projectcalico\|antrea.io'
-	$(HELM) template k8g-op-signer charts/k8g -n demo --set operator.enabled=true --set operator.remediation.enabled=true --set operator.remediation.existingSecret=s --set operator.remediation.signerConfigFile=signer.json | grep -q -- '--remediation-signer-config=/etc/k8g-remediation/signer.json'
-	! $(HELM) template k8g-op-signer charts/k8g -n demo --set operator.enabled=true --set operator.remediation.enabled=true --set operator.remediation.existingSecret=s --set operator.remediation.signerConfigFile=signer.json | grep -q -- '--remediation-key'
-	$(HELM) template k8g-op-mc-signer charts/k8g -n demo --set operator.enabled=true --set operator.clusters[0].name=a --set operator.clusters[0].inCluster=true --set operator.clusters[0].remediation.existingSecret=s --set operator.clusters[0].remediation.policyFile=policy.json --set operator.clusters[0].remediation.signerConfigFile=signer.json --set operator.clusters[0].remediation.executorKubeconfigFile=e --set operator.clusters[0].remediation.verifierKubeconfigFile=v --set operator.clusters[0].remediation.context=c --set operator.clusters[0].remediation.statePVC.existingClaim= --set operator.clusters[0].remediation.statePVC.mountPath= | grep -q '"signerConfigPath":"/etc/k8g-clusters/a/remediation/signer.json"'
-	! $(HELM) template k8g-op-mc-nokey charts/k8g -n demo --set operator.enabled=true --set operator.clusters[0].name=a --set operator.clusters[0].inCluster=true --set operator.clusters[0].remediation.existingSecret=s --set operator.clusters[0].remediation.policyFile=policy.json --set operator.clusters[0].remediation.executorKubeconfigFile=e --set operator.clusters[0].remediation.verifierKubeconfigFile=v --set operator.clusters[0].remediation.context=c --set operator.clusters[0].remediation.statePVC.existingClaim= --set operator.clusters[0].remediation.statePVC.mountPath= >/dev/null 2>&1
-	! $(HELM) template k8g-op-remote-bad charts/k8g -n demo --set operator.enabled=true --set operator.remediation.enabled=true --set operator.remediation.existingSecret=s --set operator.remediation.remoteEndpoint=https://x/y >/dev/null 2>&1
+	$(HELM) template k8g-op-signer charts/k8g -n demo --set operator.enabled=true --set operator.remediation.enabled=true --set operator.remediation.existingSecret=s $(OP_REM_STATE) --set operator.remediation.signerConfigFile=signer.json | grep -q -- '--remediation-signer-config=/etc/k8g-remediation/signer.json'
+	! $(HELM) template k8g-op-signer charts/k8g -n demo --set operator.enabled=true --set operator.remediation.enabled=true --set operator.remediation.existingSecret=s $(OP_REM_STATE) --set operator.remediation.signerConfigFile=signer.json | grep -q -- '--remediation-key'
+	$(HELM) template k8g-op-mc-signer charts/k8g -n demo --set operator.enabled=true --set operator.clusters[0].name=a --set operator.clusters[0].inCluster=true --set operator.clusters[0].remediation.existingSecret=s --set operator.clusters[0].remediation.policyFile=policy.json --set operator.clusters[0].remediation.signerConfigFile=signer.json --set operator.clusters[0].remediation.executorKubeconfigFile=e --set operator.clusters[0].remediation.verifierKubeconfigFile=v --set operator.clusters[0].remediation.context=c --set operator.clusters[0].remediation.statePVC.existingClaim=st --set operator.clusters[0].remediation.statePVC.mountPath=/var/lib/k8g-remediation | grep -q '"signerConfigPath":"/etc/k8g-clusters/a/remediation/signer.json"'
+	! $(HELM) template k8g-op-mc-nokey charts/k8g -n demo --set operator.enabled=true --set operator.clusters[0].name=a --set operator.clusters[0].inCluster=true --set operator.clusters[0].remediation.existingSecret=s --set operator.clusters[0].remediation.policyFile=policy.json --set operator.clusters[0].remediation.executorKubeconfigFile=e --set operator.clusters[0].remediation.verifierKubeconfigFile=v --set operator.clusters[0].remediation.context=c --set operator.clusters[0].remediation.statePVC.existingClaim=st --set operator.clusters[0].remediation.statePVC.mountPath=/var/lib/k8g-remediation >/dev/null 2>&1
+	! $(HELM) template k8g-op-remote-bad charts/k8g -n demo --set operator.enabled=true --set operator.remediation.enabled=true --set operator.remediation.existingSecret=s $(OP_REM_STATE) --set operator.remediation.remoteEndpoint=https://x/y >/dev/null 2>&1
 	$(HELM) template k8g-api-probes charts/k8g -n demo --set mode=api --set api.existingSecret=s --set api.probes.lokiEndpoint=http://loki.observability.svc:3100 --set api.probes.tempoEndpoint=http://tempo.observability.svc:3200 | grep -q -- '--tempo-endpoint=http://tempo.observability.svc:3200'
 	$(HELM) template k8g-cpr charts/k8g -n demo --set clusterPolicyReports.enabled=true | grep -q -- '--include-cluster-policy-reports'
 	$(HELM) template k8g-cpr charts/k8g -n demo --set clusterPolicyReports.enabled=true | grep -q 'resources: \[clusterpolicyreports\]'
@@ -99,8 +101,8 @@ helm-check:
 	$(HELM) template k8g-op-rbac charts/k8g -n demo --set operator.enabled=true | grep -A1 'resources: \[investigations\]' | grep -q 'verbs: \[create, update\]'
 	$(HELM) template k8g-op-crd charts/k8g -n demo --include-crds --set operator.enabled=true | grep -A12 '^ *operation:$$' | grep -q -- '- raise-hpa-max'
 	$(HELM) template k8g-op-crd charts/k8g -n demo --include-crds --set operator.enabled=true | grep -A12 '^ *operation:$$' | grep -q -- '- bump-memory-request'
-	$(HELM) template k8g-op-hpa charts/k8g -n demo --set operator.enabled=true --set operator.remediation.enabled=true --set operator.remediation.existingSecret=s | grep -A1 'resources: \[horizontalpodautoscalers\]' | grep -q 'verbs: \[get, list\]'
-	! $(HELM) template k8g-op-hpa charts/k8g -n demo --set operator.enabled=true --set operator.remediation.enabled=true --set operator.remediation.existingSecret=s | grep -A1 'horizontalpodautoscalers' | grep -q 'patch\|update'
+	$(HELM) template k8g-op-hpa charts/k8g -n demo --set operator.enabled=true --set operator.remediation.enabled=true --set operator.remediation.existingSecret=s $(OP_REM_STATE) | grep -A1 'resources: \[horizontalpodautoscalers\]' | grep -q 'verbs: \[get, list\]'
+	! $(HELM) template k8g-op-hpa charts/k8g -n demo --set operator.enabled=true --set operator.remediation.enabled=true --set operator.remediation.existingSecret=s $(OP_REM_STATE) | grep -A1 'horizontalpodautoscalers' | grep -q 'patch\|update'
 	$(HELM) template k8g-op-kuma charts/k8g -n demo --set operator.enabled=true --set guardianWebhook.enabled=true | grep -c 'kuma.io/sidecar-injection: disabled' | grep -qx 3
 	$(HELM) template k8g-sm-tls charts/k8g -n demo --api-versions monitoring.coreos.com/v1 --set mode=metrics --set metrics.existingSecret=s --set metrics.service.enabled=true --set metrics.serviceMonitor.enabled=true --set metrics.tls.enabled=true --set metrics.listenAddress=0.0.0.0 | grep -q 'scheme: https'
 	$(HELM) template k8g-sm-tls charts/k8g -n demo --api-versions monitoring.coreos.com/v1 --set mode=metrics --set metrics.existingSecret=s --set metrics.service.enabled=true --set metrics.serviceMonitor.enabled=true --set metrics.tls.enabled=true --set metrics.listenAddress=0.0.0.0 --set 'metrics.serviceMonitor.secretReaders[0].name=alloy' --set 'metrics.serviceMonitor.secretReaders[0].namespace=o' | grep -A2 'resources: \[configmaps\]' | grep -q 'k8g-sm-tls-k8g-metrics-ca'
@@ -109,6 +111,34 @@ helm-check:
 	test "$$($(HELM) template k8g-env charts/k8g -n demo --set mode=api --set api.existingSecret=s | grep -c '^ *env:$$')" = 1
 	$(HELM) template k8g-env charts/k8g -n demo --set mode=api --set api.existingSecret=s | grep -A6 '^ *env:$$' | grep -q K8G_STATE_DIR
 	$(HELM) template k8g-env charts/k8g -n demo --set operator.enabled=true | grep -A8 'name: K8G_STATE_DIR' | grep -q K8G_LOG_LEVEL
+	! $(HELM) template k8g-op-nostate charts/k8g -n demo --set operator.enabled=true --set operator.remediation.enabled=true --set operator.remediation.existingSecret=s >/dev/null 2>&1
+	! $(HELM) template k8g-op-mc-nostate charts/k8g -n demo --set operator.enabled=true --set operator.clusters[0].name=a --set operator.clusters[0].inCluster=true --set operator.clusters[0].remediation.existingSecret=s --set operator.clusters[0].remediation.policyFile=policy.json --set operator.clusters[0].remediation.keyFile=k --set operator.clusters[0].remediation.executorKubeconfigFile=e --set operator.clusters[0].remediation.verifierKubeconfigFile=v --set operator.clusters[0].remediation.context=c >/dev/null 2>&1
+	$(HELM) template k8g-op-res charts/k8g -n demo --set operator.enabled=true --set operator.resources.limits.memory=1Gi | grep -q 'memory: 1Gi'
+	$(HELM) template k8g-guardian-res charts/k8g -n demo --set guardianWebhook.enabled=true --set guardianWebhook.resources.limits.memory=128Mi | grep -q 'memory: 128Mi'
+	! $(HELM) template k8g-guardian-1 charts/k8g -n demo --set guardianWebhook.enabled=true | grep -q 'kind: PodDisruptionBudget'
+	$(HELM) template k8g-guardian-ha charts/k8g -n demo --set guardianWebhook.enabled=true --set guardianWebhook.replicas=2 --set guardianWebhook.failurePolicy=Fail | grep -A4 'kind: PodDisruptionBudget' | grep -q 'minAvailable: 1'
+	$(HELM) template k8g-guardian-mif charts/k8g -n demo --set guardianWebhook.enabled=true --set guardianWebhook.maxInFlight=16 | grep -q -- '--max-in-flight=16'
+	$(HELM) template k8g-guardian-mif charts/k8g -n demo --set guardianWebhook.enabled=true | grep -A3 'name: GOMEMLIMIT' | grep -q 'resource: limits.memory'
+	! $(HELM) template k8g-guardian-mif charts/k8g -n demo --set guardianWebhook.enabled=true --set guardianWebhook.maxInFlight=0 >/dev/null 2>&1
+	test "$$($(HELM) template k8g-netpol-all charts/k8g -n demo --set networkPolicy.enabled=true --set operator.enabled=true --set guardianWebhook.enabled=true | grep -c '^kind: NetworkPolicy$$')" = 3
+	$(HELM) template k8g-netpol-all charts/k8g -n demo --set networkPolicy.enabled=true --set guardianWebhook.enabled=true | grep -A20 'name: k8g-netpol-all-k8g-guardian-webhook$$' | grep -qx '  egress: \[\]'
+	$(HELM) template k8g-netpol-all charts/k8g -n demo --set networkPolicy.enabled=true --set guardianWebhook.enabled=true --set 'networkPolicy.guardianWebhookFrom[0].ipBlock.cidr=10.0.0.0/16' | grep -A3 '^      from:$$' | grep -q 'cidr: 10.0.0.0/16'
+	$(HELM) template k8g-netpol-all charts/k8g -n demo --set networkPolicy.enabled=true --set operator.enabled=true | grep -A14 'name: k8g-netpol-all-k8g-operator$$' | grep -q 'port: 8081'
+	! $(HELM) template k8g-netpol-off charts/k8g -n demo --set operator.enabled=true --set guardianWebhook.enabled=true | grep -q 'kind: NetworkPolicy'
+	$(HELM) template k8g-op-ha charts/k8g -n demo --set operator.enabled=true --set operator.replicas=2 | grep -A4 'kind: PodDisruptionBudget' | grep -q 'name: k8g-op-ha-k8g-operator'
+	! $(HELM) template k8g-op-1 charts/k8g -n demo --set operator.enabled=true | grep -q 'kind: PodDisruptionBudget'
+	! $(HELM) template k8g-op-ha charts/k8g -n demo --set operator.enabled=true --set operator.replicas=2 --set operator.podDisruptionBudget.minAvailable=2 >/dev/null 2>&1
+	! $(HELM) template k8g-guardian-fail1 charts/k8g -n demo --set guardianWebhook.enabled=true --set guardianWebhook.failurePolicy=Fail >/dev/null 2>&1
+	$(HELM) template k8g-guardian-safe charts/k8g -n demo --set guardianWebhook.enabled=true | grep -A1 '^  # enforce | shadow | disabled' | grep -q 'mode: shadow'
+	$(HELM) template k8g-guardian-safe charts/k8g -n demo --set guardianWebhook.enabled=true --set 'guardianWebhook.excludeNamespaces[0]=kube-system' | grep -A6 'namespaceSelector:' | tr -d ' ' | grep -qx -- '-demo'
+	$(HELM) template k8g-guardian-safe charts/k8g -n demo --set guardianWebhook.enabled=true --set 'guardianWebhook.excludeNamespaces[0]=kube-system' | grep -A7 'namespaceSelector:' | grep -q -- '- kube-system'
+	! $(HELM) template k8g-guardian-wild charts/k8g -n demo --set guardianWebhook.enabled=true --set-json 'guardianWebhook.rules=[{"apiGroups":[""],"apiVersions":["v1"],"operations":["DELETE"],"resources":["*"]}]' >/dev/null 2>&1
+	! $(HELM) template k8g-guardian-wild charts/k8g -n demo --set guardianWebhook.enabled=true --set-json 'guardianWebhook.rules=[{"apiGroups":["*"],"apiVersions":["v1"],"operations":["DELETE"],"resources":["deployments"]}]' >/dev/null 2>&1
+	! $(HELM) template k8g-guardian-pdb-bad charts/k8g -n demo --set guardianWebhook.enabled=true --set guardianWebhook.replicas=2 --set guardianWebhook.podDisruptionBudget.minAvailable=2 >/dev/null 2>&1
+	$(HELM) template k8g-netpol charts/k8g -n demo --set networkPolicy.enabled=true | grep -A1 '^  egress:$$' | grep -q -- '- {}'
+	$(HELM) template k8g-netpol-egress charts/k8g -n demo --set networkPolicy.enabled=true --set 'networkPolicy.egress[0].ports[0].port=443' | grep -A2 '^  egress:$$' | grep -q 'port: 443'
+	! $(HELM) template k8g-netpol-deny charts/k8g -n demo --set networkPolicy.enabled=true --set-json 'networkPolicy.egress=[]' >/dev/null 2>&1
+	$(HELM) template k8g-digest charts/k8g -n demo --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 | grep -q 'image: "k8g@sha256:0000000000000000000000000000000000000000000000000000000000000000"'
 image-binary:
 	mkdir -p bin/image
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(IMAGE_GOARCH) $(GO) build -trimpath -o bin/image/k8g ./cmd/k8g

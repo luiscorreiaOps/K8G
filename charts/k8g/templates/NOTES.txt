@@ -26,8 +26,24 @@ Reports go to container stdout (kubectl logs). No model or mutation path is enab
 Operator: reconciles GuardianPolicy, Incident and Investigation resources{{ $remediates := .Values.operator.remediation.enabled }}{{ range .Values.operator.clusters }}{{ if .remediation }}{{ $remediates = true }}{{ end }}{{ end }}{{ if $remediates }}, and executes approved RemediationPlans where remediation is configured{{ end }}.
 {{- end }}
 {{- if .Values.guardianWebhook.enabled }}
-Guardian admission webhook: initial mode {{ .Values.guardianWebhook.mode }} (enforce denies, shadow only logs).
+Guardian admission webhook: initial mode {{ .Values.guardianWebhook.mode }} (enforce denies, shadow only logs). Namespace {{ .Release.Namespace }} is never sent to it.
+{{- if eq .Values.guardianWebhook.mode "shadow" }}
+Review the would-be denials in the webhook logs, then set guardianWebhook.mode=enforce.
+{{- end }}
+To stop enforcement at once: kubectl -n {{ .Release.Namespace }} patch configmap {{ include "k8g.guardianWebhookServiceName" . }}-mode --type merge -p '{"data":{"mode":"disabled"}}'
 {{- end }}
 {{- if not (or .Values.operator.enabled .Values.guardianWebhook.enabled) }}
 No operator, executor or admission webhook is deployed.
+{{- end }}
+{{- if not .Values.image.digest }}
+
+WARNING: image {{ .Values.image.repository }}:{{ .Values.image.tag }} is not pinned by digest. For production, build from an audited commit, scan the image and set image.digest (sha256:...).
+{{- end }}
+{{- if and .Values.operator.enabled (not .Values.operator.auditSink.url) }}{{ $rem := and (not .Values.operator.clusters) .Values.operator.remediation.enabled }}{{ range .Values.operator.clusters }}{{ if .remediation }}{{ $rem = true }}{{ end }}{{ end }}{{ if $rem }}
+
+WARNING: remediation is enabled without operator.auditSink.url: the audit log exists only on the state PVC. Ship it to immutable storage with operator.auditSink.
+{{- end }}{{ end }}
+{{- if and .Values.guardianWebhook.enabled (eq .Values.guardianWebhook.failurePolicy "Fail") (not .Values.guardianWebhook.certManager.enabled) }}
+
+WARNING: guardianWebhook.failurePolicy=Fail with a Helm-generated certificate: tools that render with `helm template` (GitOps) generate a new certificate on every render, and a caBundle that does not match the serving Secret blocks the matched operations. Prefer guardianWebhook.certManager.enabled and alert on webhook availability.
 {{- end }}

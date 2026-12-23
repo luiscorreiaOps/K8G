@@ -22,6 +22,9 @@ kind: Deployment
 metadata:
   name: {{ include "k8g.name" . }}
 spec:
+  # One replica on purpose: tasks live in this Pod's memory (see "A2A" in
+  # charts/k8g/README.md), so a second replica would not know the first's
+  # tasks without sticky sessions.
   replicas: 1
   selector:
     matchLabels:
