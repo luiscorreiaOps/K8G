@@ -79,22 +79,14 @@ flowchart LR
     P --> S[Signed approval] --> X[Guarded execution<br/>+ verification]
 ```
 
-Details: [architecture](docs/architecture.md),
-[threat model](docs/security/threat-model.md). Further docs:
-[network reachability](docs/network-reachability.md),
-[remediation operations](docs/remediation-operations.md),
-[approval keys](docs/security/approval-keys.md),
-[local API](docs/openapi.json) and the decision records in [docs/adr](docs/adr).
-An index for AI assistants is in [llms.txt](llms.txt).
+Details in [architecture](docs/architecture.md).
 
 ## AI layer
 
 Optional and evaluation-gated: a knowledge pack for any OpenAI-compatible
 model, hybrid search over your runbooks and past incidents, a learned incident
 ranking, and a fine-tuning kit. Hosted providers get pseudonymized, DLP-scanned
-prompts under an egress policy. See [model foundation](docs/ai/model-foundation.md),
-[retrieval](docs/ai/rag.md), [ranking](docs/ai/ranking.md) and
-[providers](docs/ai/providers.md).
+prompts under an egress policy.
 
 ## Ways to run it
 
@@ -109,6 +101,14 @@ prompts under an egress policy. See [model foundation](docs/ai/model-foundation.
 | Guardian webhook | Admission rules such as "never delete this namespace" |
 
 Run `k8g --help` for every command and `k8g <command> --help` for its flags.
+
+## Documentation
+
+- **Design:** [architecture](docs/architecture.md), [threat model](docs/security/threat-model.md), [decision records](docs/adr)
+- **Features:** [network reachability](docs/network-reachability.md), [external analyzers](docs/external-analyzers.md), [remediation operations](docs/remediation-operations.md), [approval keys](docs/security/approval-keys.md)
+- **AI layer:** [model foundation](docs/ai/model-foundation.md), [retrieval](docs/ai/rag.md), [ranking](docs/ai/ranking.md), [providers](docs/ai/providers.md)
+- **Interfaces:** [local API](docs/openapi.json), [Helm chart](charts/k8g/README.md)
+- **For AI assistants:** [llms.txt](llms.txt)
 
 ## Data handling
 
