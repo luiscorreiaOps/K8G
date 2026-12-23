@@ -168,7 +168,19 @@ func (l *Logger) Errorf(format string, args ...any) { l.log(Error, format, args.
 // says how many were suppressed. condition must be a fixed string (it keys
 // the bookkeeping), never request data.
 func (l *Logger) WarnEvery(condition, format string, args ...any) {
-	if !l.Enabled(Warn) {
+	l.every(Warn, condition, format, args...)
+}
+
+// InfoEvery is WarnEvery at info level, for a notable but expected
+// condition (context trimmed to a budget) that can repeat on every request
+// of a long-running process. It shares WarnEvery's bookkeeping, so use
+// conditions distinct from WarnEvery's.
+func (l *Logger) InfoEvery(condition, format string, args ...any) {
+	l.every(Info, condition, format, args...)
+}
+
+func (l *Logger) every(level Level, condition, format string, args ...any) {
+	if !l.Enabled(level) {
 		return
 	}
 	c := l.core
@@ -188,7 +200,7 @@ func (l *Logger) WarnEvery(condition, format string, args ...any) {
 	if suppressed > 0 {
 		msg += fmt.Sprintf(" (%d more in the last %s)", suppressed, c.interval)
 	}
-	l.write(Warn, msg, nil)
+	l.write(level, msg, nil)
 }
 
 func (l *Logger) log(level Level, format string, args ...any) {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -234,5 +235,40 @@ func TestLogrAdapterMapsLevelsNamesAndValues(t *testing.T) {
 	verbose.V(8).Info("Response Body", "body", `{"kind":"Secret","data":{"token":"c2VjcmV0"}}`)
 	if debug.Len() != 0 {
 		t.Fatalf("V(8) must never be written: %s", debug.String())
+	}
+}
+
+func TestReportedMarksAnErrorWithoutHidingIt(t *testing.T) {
+	base := errors.New("refused")
+	if Reported(nil) != nil || IsReported(nil) || IsReported(base) {
+		t.Fatal("nil and unmarked errors must not count as reported")
+	}
+	marked := Reported(base)
+	if !IsReported(marked) || !errors.Is(marked, base) || marked.Error() != "refused" {
+		t.Fatalf("marked error lost its identity or text: %v", marked)
+	}
+	wrapped := fmt.Errorf("model call: %w", marked)
+	if !IsReported(wrapped) || Reported(marked) != marked {
+		t.Fatal("the mark must survive wrapping and not be applied twice")
+	}
+}
+
+func TestInfoEveryIsRateLimitedAtInfoLevel(t *testing.T) {
+	var out bytes.Buffer
+	l := New(&out, Options{Interval: time.Minute}).Named("advisor")
+	clock := time.Unix(1000, 0)
+	l.core.now = func() time.Time { return clock }
+	l.InfoEvery("trimmed", "context trimmed")
+	l.InfoEvery("trimmed", "context trimmed")
+	clock = clock.Add(time.Minute)
+	l.InfoEvery("trimmed", "context trimmed")
+	got := out.String()
+	if strings.Count(got, "INFO") != 2 || strings.Contains(got, "WARN") || !strings.Contains(got, "(1 more in the last 1m0s)") {
+		t.Fatalf("got:\n%s", got)
+	}
+	var quiet bytes.Buffer
+	New(&quiet, Options{Level: Warn}).InfoEvery("x", "hidden")
+	if quiet.Len() != 0 {
+		t.Fatal("InfoEvery must respect the level")
 	}
 }
