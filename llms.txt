@@ -34,12 +34,14 @@ Pre-release: no published binaries or images, schemas are `v1alpha1`. Every link
 
 - [ADR 0001](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/adr/0001-read-only-core.md): read-only core first
 - [ADR 0002](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/adr/0002-schema-stability.md): stability policy for schemas
+- [ADR 0003](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/adr/0003-learned-pack.md): learning lives in a learned pack outside the database
 
 ## Interfaces
 
 - [Console](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/console.md): `k8g console`, the read-only interactive view: screens, mouse, numbers, keys, commands and terminal support
 - [Console screen map](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/console-screens.md): how console screens and pages connect, generated from the console and checked by a test
 - [Local rules](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/local-rules.md): declarative per-cluster rules, what they can and cannot do, and the replay gate
+- [Learning](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/learning.md): learned packs, routines with walk-forward gates, turning learning off, generations, limits and disk-full behavior
 - [Grafana dashboard](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/grafana.md): the K8G Grafana dashboard, its panels and metrics, and how to check each panel has data
 - [Terminal design](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/design.md): the mark, color roles, symbols and layout shared by tables, logs and the console
 - [Local API](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/openapi.json): OpenAPI 3.1 description of the loopback API served by `k8g serve`

@@ -111,6 +111,19 @@ contains.
   problem and never on a healthy snapshot. Rules run no code, never change
   built-in findings and never reach models, runbooks or remediation
   ([docs/local-rules.md](docs/local-rules.md)).
+- Learning (`k8g learn`, `--learned-pack`): hourly workday and weekend
+  routines learned from Prometheus-compatible history and kept only when
+  they hold on held-out windows (walk-forward), plus rules that passed the
+  replay gate, stored in a learned pack outside `--db`. Findings that come
+  at a routine hour are marked `learned.context: routine-hour`, never hidden
+  or lowered. A model can name routines from statistics only, as unverified
+  notes. Every change is a new generation with who made it; `pause`,
+  `resume`, `delete`, `edit`, `rollback`, `--learned off` and
+  `K8G_LEARNED=off` undo or compare. Writes are atomic and a full disk is
+  logged with what to do ([docs/learning.md](docs/learning.md), ADR 0003).
+- Knowledge pack `k8g-knowledge/3`: adds the routine naming prompt.
+- `SafeText` caps text in bytes on a rune boundary, so invalid UTF-8 cannot
+  push sanitized text past its limit.
 - `CreateContainerConfigError` investigations use a `pod-config` runbook and a
   `missing-config` hypothesis confirmed by the Pod's status, instead of the
   scheduling runbook.
@@ -124,7 +137,7 @@ contains.
 
 ### AI
 
-- Knowledge pack (`k8g-knowledge/2`): versioned notes for every finding rule
+- Knowledge pack (`k8g-knowledge/3`): versioned notes for every finding rule
   and the prompt templates, so any OpenAI-compatible model gets the domain
   base without training. The model stays advisory: it picks among fixed
   read-only options or writes a note marked as unverified.
