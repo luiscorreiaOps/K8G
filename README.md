@@ -208,6 +208,7 @@ pipelines; the chart sets both through `log.level` and `log.format`.
 | `explain`, `--explain` | Plain-language note per finding rule: what it means, likely causes, how to tell them apart and read-only `kubectl` commands to start with |
 | `investigate`, `investigations` | Run a runbook investigation; list past ones |
 | `incidents`, `topology` | Grouped incidents; the resource graph |
+| `incidents list`, `incidents report` | Persisted incidents, filtered by time window (`--since`, `--until`); a postmortem draft in Markdown or JSON from stored records only, with no model |
 | `watch` | Repeated sampling with change triggers and anomaly detection |
 | `scan --export`, `replay`, `compare` | Save, replay offline and diff evidence snapshots |
 | `query`, `logs` | Read-only Prometheus, Loki, Tempo and Grafana queries; container logs |

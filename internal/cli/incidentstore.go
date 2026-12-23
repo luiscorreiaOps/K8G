@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"text/tabwriter"
+	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
@@ -19,18 +20,22 @@ import (
 // persisted lifecycle history; the parent "incidents" command needs no
 // database.
 func incidentsListCommand(out io.Writer, output *string) *cobra.Command {
-	var dbPath, cluster, namespace, lifecycle string
+	var dbPath, cluster, namespace, lifecycle, since, until string
 	var limit int
 	cmd := &cobra.Command{Use: "list", Short: "List persisted incidents from a --db file written by 'incidents --db'", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if dbPath == "" {
 			return fail(2, "incidents list requires --db")
+		}
+		from, to, err := timeWindow(since, until, time.Now())
+		if err != nil {
+			return fail(2, err.Error())
 		}
 		store, err := incidentstore.Open(dbPath)
 		if err != nil {
 			return fail(1, "cannot open incidents database: "+err.Error())
 		}
 		defer store.Close()
-		records, err := store.List(cmd.Context(), incidentstore.ListFilter{Cluster: cluster, Namespace: namespace, Lifecycle: lifecycle, Limit: limit})
+		records, err := store.List(cmd.Context(), incidentstore.ListFilter{Cluster: cluster, Namespace: namespace, Lifecycle: lifecycle, Since: from, Until: to, Limit: limit})
 		if err != nil {
 			return fail(1, "cannot list incidents: "+err.Error())
 		}
@@ -41,6 +46,8 @@ func incidentsListCommand(out io.Writer, output *string) *cobra.Command {
 	cmd.Flags().StringVar(&namespace, "namespace", "", "Filter by namespace scope (empty matches the all-namespaces \"*\" scope exactly, not every namespace)")
 	cmd.Flags().StringVar(&lifecycle, "lifecycle", "", "Filter by lifecycle: open or resolved (empty matches both)")
 	cmd.Flags().IntVar(&limit, "limit", 100, "Maximum rows, most recently seen first (capped at 1000)")
+	cmd.Flags().StringVar(&since, "since", "", "Only incidents last seen at or after this RFC 3339 time or duration ago (e.g. 36h, 7d; at most 3660d)")
+	cmd.Flags().StringVar(&until, "until", "", "Only incidents first seen at or before this RFC 3339 time or duration ago")
 	return cmd
 }
 

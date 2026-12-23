@@ -463,9 +463,12 @@ func (s *Store) Upsert(ctx context.Context, cluster, namespace string, current [
 	return tx.Commit()
 }
 
-// ListFilter narrows List; zero-value fields mean "any".
+// ListFilter narrows List; zero-value fields mean "any". Since and Until
+// select incidents active in that window: last seen at or after Since and
+// first seen at or before Until.
 type ListFilter struct {
 	Cluster, Namespace, Lifecycle string
+	Since, Until                  time.Time
 	Limit                         int
 }
 
@@ -492,6 +495,15 @@ func (s *Store) List(ctx context.Context, f ListFilter) ([]Record, error) {
 	if f.Lifecycle != "" {
 		query += ` AND lifecycle = ?`
 		args = append(args, f.Lifecycle)
+	}
+	// julianday() compares the variable-width RFC3339Nano text as time.
+	if !f.Since.IsZero() {
+		query += ` AND julianday(last_seen) >= julianday(?)`
+		args = append(args, f.Since.UTC().Format(time.RFC3339Nano))
+	}
+	if !f.Until.IsZero() {
+		query += ` AND julianday(first_seen) <= julianday(?)`
+		args = append(args, f.Until.UTC().Format(time.RFC3339Nano))
 	}
 	query += ` ORDER BY last_seen DESC LIMIT ?`
 	args = append(args, limit)

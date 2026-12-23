@@ -206,8 +206,9 @@ func New(out, errOut io.Writer) *cobra.Command {
 		if anomalyAIExplain && cfg.LLM != "choice" {
 			return fail(2, "--anomaly-ai-explain requires --llm choice")
 		}
-		if output != "table" && output != "json" && output != "yaml" {
-			return fail(2, "output must be table, json or yaml")
+		markdownReport := output == "markdown" && cmd.CommandPath() == "k8g incidents report"
+		if output != "table" && output != "json" && output != "yaml" && !markdownReport {
+			return fail(2, "output must be table, json or yaml (markdown only for incidents report)")
 		}
 		if failOn != "" && failOn != "warning" && failOn != "critical" {
 			return fail(2, "fail-on must be warning or critical")
@@ -1046,7 +1047,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 			cmd.Flags().StringVar(&export, "export", "", exportHelp)
 		}
 		if name == "incidents" {
-			cmd.AddCommand(incidentsListCommand(out, &output), incidentsShowCommand(out, &output), incidentsExportCommand(out), incidentsFeedbackCommand(out, &output))
+			cmd.AddCommand(incidentsListCommand(out, &output), incidentsShowCommand(out, &output), incidentsExportCommand(out), incidentsFeedbackCommand(out, &output), incidentsReportCommand(out, &output))
 		}
 		root.AddCommand(cmd)
 	}

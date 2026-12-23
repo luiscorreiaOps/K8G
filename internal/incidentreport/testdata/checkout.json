@@ -1,0 +1,197 @@
+{
+  "schemaVersion": "k8g.incident-report/v1alpha1",
+  "incidentID": "checkout",
+  "basis": "stored-records-only",
+  "sections": [
+    {
+      "title": "Summary",
+      "empty": false,
+      "entries": [
+        {
+          "text": "Deployment/shop/checkout in cluster c1: severity critical, lifecycle resolved, 2 occurrence(s) between 2026-11-02T10:00:00Z and 2026-11-02T10:20:00Z.",
+          "source": "incident record"
+        },
+        {
+          "text": "Rules: pod.oom-killed, pod.crash-loop.",
+          "source": "incident record"
+        }
+      ]
+    },
+    {
+      "title": "Timeline",
+      "empty": false,
+      "entries": [
+        {
+          "at": "2026-11-02T09:55:00Z",
+          "text": "Change (rollout) on Deployment/shop/checkout: image changed to shop/checkout:2.1 *new* \u003cb\u003e",
+          "source": "investigation 2026-11-02T10:02:00Z"
+        },
+        {
+          "at": "2026-11-02T10:00:00Z",
+          "text": "First seen.",
+          "source": "incident record"
+        },
+        {
+          "at": "2026-11-02T10:00:30Z",
+          "text": "First failure signal of Deployment/shop/checkout.",
+          "source": "investigation 2026-11-02T10:02:00Z"
+        },
+        {
+          "at": "2026-11-02T10:01:00Z",
+          "text": "Evidence ev-oom observed on Pod/shop/checkout-7d9f.",
+          "source": "incident record"
+        },
+        {
+          "at": "2026-11-02T10:02:00Z",
+          "text": "Investigation started; stopped with snapshot-query-budget-exhausted.",
+          "source": "investigation 2026-11-02T10:02:00Z"
+        },
+        {
+          "at": "2026-11-02T10:05:00Z",
+          "text": "Remediation bump-memory-request on Deployment/shop/checkout started.",
+          "source": "remediation plan plan-1"
+        },
+        {
+          "at": "2026-11-02T10:16:00Z",
+          "text": "Remediation bump-memory-request finished with status verification-failed.",
+          "source": "remediation plan plan-1"
+        },
+        {
+          "at": "2026-11-02T10:18:00Z",
+          "text": "Remediation bump-memory-request on Deployment/shop/checkout started.",
+          "source": "remediation plan plan-2"
+        },
+        {
+          "at": "2026-11-02T10:19:00Z",
+          "text": "Labelled actionable by system:remediation (remediation-verified).",
+          "source": "ranking label 2"
+        },
+        {
+          "at": "2026-11-02T10:20:00Z",
+          "text": "Last seen.",
+          "source": "incident record"
+        },
+        {
+          "at": "2026-11-02T10:25:00Z",
+          "text": "Labelled actionable by alice (operator).",
+          "source": "ranking label 1"
+        },
+        {
+          "at": "2026-11-02T13:00:00Z",
+          "text": "Marked resolved: a later complete collection no longer observed it.",
+          "source": "incident record"
+        }
+      ]
+    },
+    {
+      "title": "Impact",
+      "empty": false,
+      "entries": [
+        {
+          "text": "Blast radius of Deployment/shop/checkout: 3 related resource(s), 2 of 3 observed (coverage 0.67). It may be larger: part of it was not observed.",
+          "source": "investigation 2026-11-02T10:02:00Z"
+        },
+        {
+          "text": "Concurrent incident cart on Deployment/shop/cart (severity warning) overlapped in time; co-occurrence only.",
+          "source": "investigation 2026-11-02T10:02:00Z"
+        }
+      ]
+    },
+    {
+      "title": "Root cause",
+      "note": "Hypotheses are not causal proof; each keeps the state the evaluator gave it.",
+      "empty": false,
+      "entries": [
+        {
+          "text": "Hypothesis memory-limit on Pod/shop/checkout-7d9f: state supporting-event-observed, role probable-cause, confidence 0.62, 1 supporting, 0 confirming, 0 contradicting evidence reference(s). Not causal proof. Container exceeded its memory limit.",
+          "source": "investigation 2026-11-02T10:02:00Z"
+        },
+        {
+          "text": "Hypothesis probe-failure on Pod/shop/checkout-7d9f: state insufficient-evidence, 0 supporting, 0 confirming, 0 contradicting evidence reference(s). Not causal proof. No probe failure events.",
+          "source": "investigation 2026-11-02T10:02:00Z"
+        }
+      ]
+    },
+    {
+      "title": "Detection",
+      "empty": false,
+      "entries": [
+        {
+          "text": "Detected at 2026-11-02T10:00:00Z from 2 finding(s), correlated by ownership (not causal proof).",
+          "source": "incident record"
+        },
+        {
+          "at": "2026-11-02T10:02:00Z",
+          "text": "Investigation followed runbook oom-killed, step order from deterministic, 1 step(s).",
+          "source": "investigation 2026-11-02T10:02:00Z"
+        }
+      ]
+    },
+    {
+      "title": "Resolution",
+      "empty": false,
+      "entries": [
+        {
+          "at": "2026-11-02T10:05:00Z",
+          "text": "Remediation bump-memory-request on Deployment/shop/checkout: status verification-failed, stage verify.",
+          "source": "remediation plan plan-1"
+        },
+        {
+          "at": "2026-11-02T10:18:00Z",
+          "text": "Remediation bump-memory-request on Deployment/shop/checkout: status verified, stage verify.",
+          "source": "remediation plan plan-2"
+        },
+        {
+          "at": "2026-11-02T10:25:00Z",
+          "text": "Operator note (unverified; alice): Raised the request to 512Mi; see [runbook](http://x) | `kubectl` [redacted:aws-access-key]",
+          "source": "ranking label 1"
+        },
+        {
+          "at": "2026-11-02T13:00:00Z",
+          "text": "Marked resolved: a later complete collection no longer observed it.",
+          "source": "incident record"
+        }
+      ]
+    },
+    {
+      "title": "Action items",
+      "empty": false,
+      "entries": [
+        {
+          "text": "Follow up remediation bump-memory-request on Deployment/shop/checkout: verification failed.",
+          "source": "remediation plan plan-1"
+        },
+        {
+          "text": "Review the operator note (unverified; alice): Raised the request to 512Mi; see [runbook](http://x) | `kubectl` [redacted:aws-access-key]",
+          "source": "ranking label 1"
+        }
+      ]
+    },
+    {
+      "title": "Evidence gaps",
+      "empty": false,
+      "entries": [
+        {
+          "text": "Investigation incomplete: its query budget ran out.",
+          "source": "investigation 2026-11-02T10:02:00Z"
+        },
+        {
+          "text": "Recent changes: Events older than 1h have expired",
+          "source": "investigation 2026-11-02T10:02:00Z"
+        },
+        {
+          "text": "Probe logs failed: loki timeout[2J",
+          "source": "investigation 2026-11-02T10:02:00Z"
+        },
+        {
+          "text": "Hypothesis probe-failure on Pod/shop/checkout-7d9f: no supporting evidence was found.",
+          "source": "investigation 2026-11-02T10:02:00Z"
+        },
+        {
+          "text": "Blast radius uncertain: part of it was not observed.",
+          "source": "investigation 2026-11-02T10:02:00Z"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,92 @@
+{
+  "schemaVersion": "k8g.incident-report/v1alpha1",
+  "incidentID": "bare",
+  "basis": "stored-records-only",
+  "sections": [
+    {
+      "title": "Summary",
+      "empty": false,
+      "entries": [
+        {
+          "text": "Service/edge/api in cluster c1: severity warning, lifecycle open, 1 occurrence(s) between 2026-11-02T10:00:00Z and 2026-11-02T10:00:00Z.",
+          "source": "incident record"
+        },
+        {
+          "text": "Rules: service.no-endpoints.",
+          "source": "incident record"
+        }
+      ]
+    },
+    {
+      "title": "Timeline",
+      "empty": false,
+      "entries": [
+        {
+          "at": "2026-11-02T10:00:00Z",
+          "text": "First seen.",
+          "source": "incident record"
+        }
+      ]
+    },
+    {
+      "title": "Impact",
+      "empty": true,
+      "entries": [
+        {
+          "text": "No evidence recorded."
+        }
+      ]
+    },
+    {
+      "title": "Root cause",
+      "empty": true,
+      "entries": [
+        {
+          "text": "No evidence recorded."
+        }
+      ]
+    },
+    {
+      "title": "Detection",
+      "empty": false,
+      "entries": [
+        {
+          "text": "Detected at 2026-11-02T10:00:00Z from 1 finding(s).",
+          "source": "incident record"
+        }
+      ]
+    },
+    {
+      "title": "Resolution",
+      "empty": true,
+      "entries": [
+        {
+          "text": "No evidence recorded."
+        }
+      ]
+    },
+    {
+      "title": "Action items",
+      "empty": true,
+      "entries": [
+        {
+          "text": "No action items recorded."
+        }
+      ]
+    },
+    {
+      "title": "Evidence gaps",
+      "empty": false,
+      "entries": [
+        {
+          "text": "No investigation is stored for this incident.",
+          "source": "incident record"
+        },
+        {
+          "text": "No evidence snapshot was stored for this incident.",
+          "source": "incident record"
+        }
+      ]
+    }
+  ]
+}
