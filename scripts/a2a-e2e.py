@@ -132,7 +132,7 @@ try:
     status, card = get("/.well-known/agent-card.json")
     assert status == 200, (status, card)
     skill_ids = {s["id"] for s in card["skills"]}
-    assert {"scan", "incidents", "investigate", "plan"} <= skill_ids, card
+    assert {"scan", "incidents", "investigate", "plan", "query_incident_graph", "search_runbooks", "describe_rule"} <= skill_ids, card
     assert card["securitySchemes"]["bearer"]["httpAuthSecurityScheme"]["scheme"] == "Bearer", card
 
     req = urllib.request.Request(

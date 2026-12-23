@@ -18,7 +18,8 @@ before they can depend on these formats.
 2. **Allowed within v1.** Only additive changes:
    - new optional properties;
    - new values in enums documented as open: analyzer IDs, runbook triggers,
-     coverage reasons and Guardian categories;
+     coverage reasons, Guardian categories, anomaly detectors, ranking
+     scopes and ranking feature names;
    - looser validation (longer limits, wider patterns).
 
    Consumers must ignore unknown properties and unknown values of open enums.

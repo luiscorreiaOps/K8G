@@ -1,0 +1,22 @@
+{
+  "apiVersion": "k8g.models/v1",
+  "kind": "ModelEgressPolicy",
+  "allowExternal": true,
+  "allowedProviders": [
+    "anthropic",
+    "azure-openai"
+  ],
+  "allowedHosts": [
+    "api.anthropic.com",
+    "contoso.openai.azure.com"
+  ],
+  "requirePseudonymize": true,
+  "dlpMode": "block",
+  "deniedNamespaces": [
+    "kube-system",
+    "payments-*",
+    "*-pci"
+  ],
+  "maxRequestBytes": 131072,
+  "maxRunBytes": 8388608
+}

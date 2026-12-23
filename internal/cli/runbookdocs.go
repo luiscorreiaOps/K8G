@@ -6,51 +6,40 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"text/tabwriter"
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/genericwebhook"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/localapi"
 	"github.com/luiscorreiaOps/K8G/internal/logx"
+	"github.com/luiscorreiaOps/K8G/internal/rag"
 	"github.com/luiscorreiaOps/K8G/internal/runbookdocs"
 	"github.com/spf13/cobra"
 )
 
-func runbookDocsCommand(out, errOut io.Writer) *cobra.Command {
+func runbookDocsCommand(out, errOut io.Writer, output *string) *cobra.Command {
 	cmd := &cobra.Command{Use: "docs", Short: "Index and search explicitly selected local Markdown runbooks"}
-	cmd.AddCommand(runbookDocsIndexCommand(out), runbookDocsSearchCommand(out), runbookDocsFindEntityCommand(out), runbookDocsReindexWebhookSecretCommand(out), runbookDocsReindexWebhookServeCommand(out, errOut))
+	cmd.AddCommand(runbookDocsIndexCommand(out), runbookDocsSearchCommand(out, output), runbookDocsEvalCommand(out, output), runbookDocsFindEntityCommand(out), runbookDocsReindexWebhookSecretCommand(out), runbookDocsReindexWebhookServeCommand(out, errOut))
 	return cmd
 }
 
-// reindexRunbookDocs loads root and atomically replaces its collection in
-// dbPath. It is shared by "docs index" and "docs reindex-webhook-serve" so
-// both apply the same bounds and entity-link extraction.
+// reindexRunbookDocs loads root and atomically replaces its collection and
+// retrieval chunks in dbPath. It is shared by "docs index" and "docs
+// reindex-webhook-serve" so both apply the same bounds and entity-link
+// extraction. Embeddings of unchanged chunks are kept; changed chunks stay
+// without a vector until the next "docs index --embedding-model".
 func reindexRunbookDocs(ctx context.Context, root, dbPath string) (collectionID string, documents int, err error) {
-	collectionID, docs, err := runbookdocs.Load(root)
+	summary, err := indexRunbookCollection(ctx, root, dbPath, nil, logx.From(ctx))
 	if err != nil {
 		return "", 0, err
 	}
-	store, err := incidentstore.Open(dbPath)
-	if err != nil {
-		return "", 0, err
-	}
-	defer store.Close()
-	stored := make([]incidentstore.RunbookDocument, 0, len(docs))
-	for _, d := range docs {
-		tokens := make([]string, 0, len(d.EntityLinks))
-		for _, link := range d.EntityLinks {
-			tokens = append(tokens, link.Token())
-		}
-		stored = append(stored, incidentstore.RunbookDocument{ID: d.ID, Path: d.Path, Title: d.Title, ContentHash: d.ContentHash, Content: d.Content, EntityLinks: tokens})
-	}
-	if err := store.ReplaceRunbookDocuments(ctx, collectionID, stored); err != nil {
-		return "", 0, err
-	}
-	return collectionID, len(docs), nil
+	return summary.CollectionID, summary.Documents, nil
 }
 
 func runbookDocsIndexCommand(out io.Writer) *cobra.Command {
 	var root, dbPath string
+	ef := &embeddingFlags{}
 	cmd := &cobra.Command{
 		Use:   "index",
 		Short: "Replace one local Markdown runbook collection in the incidents database",
@@ -59,18 +48,21 @@ func runbookDocsIndexCommand(out io.Writer) *cobra.Command {
 			if root == "" || dbPath == "" {
 				return fail(2, "docs index requires --path and --db")
 			}
-			collectionID, documents, err := reindexRunbookDocs(cmd.Context(), root, dbPath)
+			defer ef.setup.close()
+			embedder, err := ef.build(indexEmbeddingTimeout)
+			if err != nil {
+				return fail(2, err.Error())
+			}
+			summary, err := indexRunbookCollection(cmd.Context(), root, dbPath, sourceFrom(embedder), logFor(cmd, "docs-index"))
 			if err != nil {
 				return fail(1, "cannot index Markdown collection: "+err.Error())
 			}
-			return json.NewEncoder(out).Encode(struct {
-				CollectionID string `json:"collectionID"`
-				Documents    int    `json:"documents"`
-			}{collectionID, documents})
+			return json.NewEncoder(out).Encode(summary)
 		},
 	}
 	cmd.Flags().StringVar(&root, "path", "", "Local directory containing trusted-to-index Markdown reference files")
 	cmd.Flags().StringVar(&dbPath, "db", "", "Explicit local SQLite incidents database; indexed Markdown content is stored here")
+	ef.register(cmd, "optional: embed changed chunks for hybrid retrieval")
 	return cmd
 }
 
@@ -183,9 +175,10 @@ func runbookDocsReindexWebhookServeCommand(out, errOut io.Writer) *cobra.Command
 	return serve
 }
 
-func runbookDocsSearchCommand(out io.Writer) *cobra.Command {
-	var root, dbPath, query string
-	var limit int
+func runbookDocsSearchCommand(out io.Writer, output *string) *cobra.Command {
+	var root, dbPath, query, mode, kind, namespace, name string
+	var limit, maxPerDocument int
+	ef := &embeddingFlags{}
 	cmd := &cobra.Command{
 		Use:   "search",
 		Short: "Search one previously indexed local Markdown collection",
@@ -193,6 +186,30 @@ func runbookDocsSearchCommand(out io.Writer) *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if root == "" || dbPath == "" || query == "" {
 				return fail(2, "docs search requires --path, --db and --query")
+			}
+			if mode != "lexical" && mode != "hybrid" {
+				return fail(2, "--mode must be lexical or hybrid")
+			}
+			if mode == "lexical" && (ef.configured() || kind != "" || name != "" || cmd.Flags().Changed("max-per-document")) {
+				return fail(2, "--embedding-*, --kind, --name and --max-per-document require --mode hybrid")
+			}
+			if (kind == "") != (name == "") || (namespace != "" && kind == "") {
+				return fail(2, "--kind and --name go together; --namespace requires them")
+			}
+			if maxPerDocument < 1 || maxPerDocument > 20 {
+				return fail(2, "--max-per-document must be between 1 and 20")
+			}
+			if len(query) > 512 {
+				return fail(2, "--query exceeds 512 bytes")
+			}
+			defer ef.setup.close()
+			embedder, err := ef.build(queryEmbeddingTimeout)
+			if err != nil {
+				return fail(2, err.Error())
+			}
+			table := cmd.Flags().Changed("output") && *output == "table"
+			if cmd.Flags().Changed("output") && *output == "yaml" {
+				return fail(2, "docs search supports -o json or -o table")
 			}
 			collectionID, err := runbookdocs.CollectionID(root)
 			if err != nil {
@@ -203,16 +220,66 @@ func runbookDocsSearchCommand(out io.Writer) *cobra.Command {
 				return fail(1, "cannot open incidents database: "+err.Error())
 			}
 			defer store.Close()
-			results, err := store.SearchRunbookDocuments(cmd.Context(), collectionID, query, limit)
+			if mode == "lexical" {
+				results, err := store.SearchRunbookDocuments(cmd.Context(), collectionID, query, limit)
+				if err != nil {
+					return fail(1, "cannot search indexed runbooks: "+err.Error())
+				}
+				if table {
+					return writeLexicalTable(out, results)
+				}
+				return json.NewEncoder(out).Encode(results)
+			}
+			var entity *entityRef
+			if kind != "" {
+				entity = &entityRef{kind: kind, namespace: namespace, name: name}
+			}
+			outcome, err := hybridRunbookSearch(cmd.Context(), store, collectionID, query, sourceFrom(embedder), entity, limit, maxPerDocument, logFor(cmd, "docs-search"))
 			if err != nil {
 				return fail(1, "cannot search indexed runbooks: "+err.Error())
 			}
-			return json.NewEncoder(out).Encode(results)
+			if table {
+				return writeHybridTable(out, outcome)
+			}
+			return json.NewEncoder(out).Encode(outcome)
 		},
 	}
 	cmd.Flags().StringVar(&root, "path", "", "Same local collection directory passed to 'docs index'")
 	cmd.Flags().StringVar(&dbPath, "db", "", "Explicit local SQLite incidents database")
 	cmd.Flags().StringVar(&query, "query", "", "Terms to search for in indexed Markdown")
-	cmd.Flags().IntVar(&limit, "limit", 5, "Maximum ranked documents to return (capped at 20)")
+	cmd.Flags().IntVar(&limit, "limit", 5, "Maximum ranked documents (lexical) or passages (hybrid) to return (capped at 20)")
+	cmd.Flags().StringVar(&mode, "mode", "lexical", "lexical: whole-document term frequency (default); hybrid: BM25 over heading-aware chunks fused by Reciprocal Rank Fusion with embedding similarity when --embedding-endpoint is set, with citations and a score breakdown")
+	cmd.Flags().IntVar(&maxPerDocument, "max-per-document", 2, "Hybrid mode: maximum passages from one document")
+	cmd.Flags().StringVar(&kind, "kind", "", "Hybrid mode: boost documents that link this Kubernetes Kind/name (with --name)")
+	cmd.Flags().StringVar(&namespace, "namespace", "", "Hybrid mode: namespace for --kind/--name; matches namespace-less links too")
+	cmd.Flags().StringVar(&name, "name", "", "Hybrid mode: resource name for --kind")
+	ef.register(cmd, "hybrid mode: embeds the query")
 	return cmd
+}
+
+func writeLexicalTable(out io.Writer, results []incidentstore.RunbookSearchResult) error {
+	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "RANK\tSCORE\tPATH\tTITLE")
+	for i, r := range results {
+		fmt.Fprintf(w, "%d\t%d\t%s\t%s\n", i+1, r.Score, rag.Snippet(r.Path, 200), rag.Snippet(r.Title, 120))
+	}
+	return w.Flush()
+}
+
+func writeHybridTable(out io.Writer, o hybridOutcome) error {
+	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	vector := "off"
+	if o.VectorSearch {
+		vector = "on (" + rag.Snippet(o.EmbeddingModel, 128) + ")"
+	}
+	fmt.Fprintf(w, "Hybrid retrieval: vector search %s, %d of %d chunks embedded\n", vector, o.EmbeddedChunks, o.Chunks)
+	if o.Fallback != "" {
+		fmt.Fprintf(w, "Note: %s\n", o.Fallback)
+	}
+	fmt.Fprintln(w, "RANK\tFUSED\tBM25\tVECTOR\tENTITY\tCITATION")
+	for i, h := range o.Results {
+		fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\n", i+1, formatScore(h.Score.Score), formatRank(h.Score.BM25Rank), formatRank(h.Score.VectorRank), formatRank(h.Score.BoostRank), h.Citation)
+		fmt.Fprintf(w, "\t\t\t\t\t  %s\n", rag.Snippet(h.Snippet, 160))
+	}
+	return w.Flush()
 }

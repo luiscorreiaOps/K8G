@@ -41,7 +41,7 @@ func a2aCommands(out, errOut io.Writer, cfg *config.Config, collect func(context
 	var tlsCertFile, tlsKeyFile, tlsClientCAFile string
 	var oidcOpts oidcFlags
 	optFlags := &mcpOptionsFlags{}
-	serve := &cobra.Command{Use: "a2a-serve", Short: "Serve read-only diagnostics (scan, incidents, investigate, plan) over the Agent2Agent (A2A) protocol v1.0 JSON-RPC binding; no execution/approval capability exists", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+	serve := &cobra.Command{Use: "a2a-serve", Short: "Serve read-only diagnostics (scan, incidents, investigate, plan, query_incident_graph, search_runbooks, describe_rule) over the Agent2Agent (A2A) protocol v1.0 JSON-RPC binding; no execution/approval capability exists", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if credential == "" {
 			return fail(2, "a2a-serve requires explicit --token-file")
 		}
@@ -63,6 +63,7 @@ func a2aCommands(out, errOut io.Writer, cfg *config.Config, collect func(context
 			Advisor: mcpOpts.Advisor, LokiClient: mcpOpts.LokiClient, PrometheusClient: mcpOpts.PrometheusClient, TempoClient: mcpOpts.TempoClient,
 			LogLimit: mcpOpts.LogLimit, TraceLimit: mcpOpts.TraceLimit,
 			IncidentStore: mcpOpts.IncidentStore, MaxPriorIncidentAge: mcpOpts.MaxPriorIncidentAge, ConcurrentIncidentWindow: mcpOpts.ConcurrentIncidentWindow,
+			RunbookSearch: mcpOpts.RunbookSearch, Ranking: mcpOpts.Ranking, RankingScope: mcpOpts.RankingScope,
 			PushDestinations: notify.Destinations{Hosts: pushAllowHosts},
 		}
 		var reviewers []func(context.Context, string) (string, error)

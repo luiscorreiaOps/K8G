@@ -21,7 +21,7 @@ import (
 func TestDoctorChecksNotConfiguredByDefault(t *testing.T) {
 	ctx := context.Background()
 	for _, got := range []doctorCheck{
-		checkModelEndpoint(ctx, "", "", false, nil, ""),
+		checkModelEndpoint(ctx, nil, "", "", false, nil, ""),
 		checkLoki(ctx, ""),
 		checkPrometheus(ctx, ""),
 		checkTempo(ctx, ""),
@@ -44,13 +44,13 @@ func TestDoctorModelEndpoint(t *testing.T) {
 	defer srv.Close()
 	ctx := context.Background()
 
-	if got := checkModelEndpoint(ctx, srv.URL, "demo-model", false, nil, ""); got.Status != doctorOK {
+	if got := checkModelEndpoint(ctx, nil, srv.URL, "demo-model", false, nil, ""); got.Status != doctorOK {
 		t.Fatalf("expected ok, got %s (%s)", got.Status, got.Detail)
 	}
-	if got := checkModelEndpoint(ctx, srv.URL, "", false, nil, ""); got.Status != doctorFail {
+	if got := checkModelEndpoint(ctx, nil, srv.URL, "", false, nil, ""); got.Status != doctorFail {
 		t.Fatalf("--model-endpoint without --model should fail, got %s", got.Status)
 	}
-	if got := checkModelEndpoint(ctx, "http://127.0.0.1:1", "demo-model", false, nil, ""); got.Status != doctorFail {
+	if got := checkModelEndpoint(ctx, nil, "http://127.0.0.1:1", "demo-model", false, nil, ""); got.Status != doctorFail {
 		t.Fatalf("unreachable endpoint should fail, got %s", got.Status)
 	}
 }

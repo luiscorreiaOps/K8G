@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Validate real serialized outputs against the checked-in alpha schemas."""
-import json, pathlib, re, subprocess
+import json, pathlib, re, subprocess, tempfile
 from jsonschema import Draft202012Validator
 
 import os
@@ -17,6 +17,16 @@ for name in ('bundle','report'):
     if name=='report':
         docs.append(json.loads(subprocess.check_output([str(root/'bin/k8g'),'investigate','deployment/checkout','--file',str(root/'testdata/replay.json'),'--max-steps','2','-o','json'])))
         docs.append(json.loads(subprocess.check_output([str(root/'bin/k8g'),'incidents','--file',str(root/'testdata/replay.json'),'-o','json'])))
+        # Learned ranking adds optional rank (findings and incidents) and
+        # anomalySignal (anomaly findings): a ranked offline run and the
+        # reviewed watch golden's embedded report cover both.
+        with tempfile.TemporaryDirectory() as tmp:
+            ranked=json.loads(subprocess.check_output([str(root/'bin/k8g'),'incidents','--file',str(root/'testdata/replay.json'),'--db',os.path.join(tmp,'ranking.db'),'--ranking','-o','json']))
+        assert all('rank' in f for f in ranked['findings']) and all('rank' in i for i in ranked['incidents']), 'ranked output lacks rank objects'
+        docs.append(ranked)
+        ranked_watch=json.loads((root/'testdata/watch-ranked.json').read_text())
+        assert any('anomalySignal' in f and 'rank' in f for f in ranked_watch['report']['findings']), 'watch golden lacks a ranked anomaly finding'
+        docs.append(ranked_watch['report'])
         for path in (root/'.cache/lab').glob('*.json'):
             candidate=json.loads(path.read_text())
             if isinstance(candidate,dict) and 'findings' in candidate and 'topology' in candidate:
@@ -63,10 +73,11 @@ for name in definitions:
 assert schema['$defs']['Incident']==definitions['Incident'], 'comparison incident schema drift'
 Draft202012Validator.check_schema(watch)
 validator=Draft202012Validator(watch)
+validator.validate(json.loads((root/'testdata/watch-ranked.json').read_text()))
 for path in (root/'.cache/lab').glob('watch-*.jsonl'):
     for line in path.read_text().splitlines(): validator.validate(json.loads(line))
 assert not validator.is_valid({'schemaVersion':'k8g.io/v1alpha1','sequence':61,'report':{}})
-print('PASS: watch schema, available actual samples, budget negative and schema consistency')
+print('PASS: watch schema, ranked golden sample, available actual samples, budget negative and schema consistency')
 
 plan_schema=json.loads((root/'schemas/plan.v1alpha1.json').read_text())
 Draft202012Validator.check_schema(plan_schema)
@@ -112,3 +123,92 @@ for doc in execution_docs:
 tampered=dict(execution_docs[0]);tampered['status']='made-up-status'
 assert not execution_validator.is_valid(tampered), 'execution schema must reject an unknown status'
 print(f'PASS: lab-execution schema, reviewed fixtures and {len(execution_docs)-2} real audit file(s)')
+
+import hashlib, tempfile
+example_schema=json.loads((root/'schemas/ai-dataset-example.v1alpha1.json').read_text())
+manifest_schema=json.loads((root/'schemas/ai-dataset-manifest.v1alpha1.json').read_text())
+for schema in (example_schema,manifest_schema): Draft202012Validator.check_schema(schema)
+example_validator=Draft202012Validator(example_schema)
+manifest_validator=Draft202012Validator(manifest_schema,format_checker=Draft202012Validator.FORMAT_CHECKER)
+golden_examples=[json.loads(line) for line in (root/'testdata/ai-dataset-examples.jsonl').read_text().splitlines() if line.strip()]
+golden_manifest=json.loads((root/'testdata/ai-dataset-manifest.json').read_text())
+for doc in golden_examples: example_validator.validate(doc)
+manifest_validator.validate(golden_manifest)
+assert {d['metadata']['task'] for d in golden_examples}=={'choose','explain'}, 'goldens must cover both tasks'
+assert 'ABSTAIN' in {d['metadata']['expected'] for d in golden_examples}, 'goldens must cover the ABSTAIN class'
+covered={k for d in golden_examples for k in d['metadata']}
+uncovered=sorted(set(example_schema['$defs']['Metadata']['properties'])-covered)
+assert not uncovered, f'example goldens miss metadata properties: {uncovered}'
+assert not sorted(set(manifest_schema['properties'])-set(golden_manifest)), 'manifest golden misses top-level properties'
+with tempfile.TemporaryDirectory() as tmp:
+    out=pathlib.Path(tmp)/'dataset'
+    subprocess.check_output([str(root/'bin/k8g'),'ai','dataset','export','--out',str(out),'--scenarios',str(root/'testdata/scenarios.json'),'-o','json'],env={**os.environ,'HOME':tmp,'XDG_CONFIG_HOME':tmp})
+    manifest=json.loads((out/'manifest.json').read_text())
+    manifest_validator.validate(manifest)
+    lines=0
+    groups={}
+    for name in ('train.jsonl','validation.jsonl'):
+        raw=(out/name).read_bytes()
+        assert hashlib.sha256(raw).hexdigest()==manifest['files'][name]['sha256'], f'{name} hash differs from the manifest'
+        for line in raw.decode().splitlines():
+            doc=json.loads(line)
+            example_validator.validate(doc); lines+=1
+            groups.setdefault((doc['metadata']['task'],doc['metadata']['rule']),set()).add(name)
+            if doc['metadata']['task']=='explain':
+                prompt=doc['messages'][1]['content'].lower()
+                assert doc['messages'][2]['content'].lower() not in prompt, 'an explain answer must not be in its prompt'
+                assert not [k for k in doc['metadata']['keywords'] if k in prompt], 'explain keywords must be absent from the prompt'
+    assert lines==manifest['counts']['total'], 'manifest total differs from the written examples'
+    assert manifest['counts']['validation']>0 and manifest['counts']['train']>0, 'both splits must be non-empty'
+    assert all(len(files)==1 for files in groups.values()), 'a (task, rule) group appears in both splits'
+bad=json.loads(json.dumps(golden_examples[0]));bad['metadata']['expected']='E'
+assert not example_validator.is_valid(bad), 'choose answers outside the labels and ABSTAIN must be rejected'
+bad=json.loads(json.dumps(golden_examples[-1]));bad['metadata'].pop('keywords')
+assert not example_validator.is_valid(bad), 'explain examples need keywords'
+bad=json.loads(json.dumps(golden_examples[0]));bad['messages'].append({'role':'assistant','content':'B'})
+assert not example_validator.is_valid(bad), 'examples have exactly three messages'
+bad=json.loads(json.dumps(golden_manifest));bad['settings']['scenarios']=['/home/user/scenarios.json']
+assert not manifest_validator.is_valid(bad), 'manifests must not record scenario directories'
+bad=json.loads(json.dumps(golden_manifest));bad['settings']['split']='sha256("split\\x00"+metadata.id) < ratio'
+assert not manifest_validator.is_valid(bad), 'manifests must record the group-holdout split method'
+bad=json.loads(json.dumps(golden_manifest));bad['unknownField']=True
+assert not manifest_validator.is_valid(bad), 'unknown manifest fields must be rejected'
+print(f'PASS: ai-dataset example and manifest schemas, reviewed goldens, a real export of {lines} example(s) and negatives')
+
+models_schema=json.loads((root/'schemas/models-config.v1alpha1.json').read_text())
+egress_schema=json.loads((root/'schemas/models-egress-policy.v1alpha1.json').read_text())
+for schema in (models_schema,egress_schema): Draft202012Validator.check_schema(schema)
+models_validator=Draft202012Validator(models_schema)
+egress_validator=Draft202012Validator(egress_schema)
+golden_models=json.loads((root/'testdata/models-config.json').read_text())
+golden_egress=json.loads((root/'testdata/models-egress-policy.json').read_text())
+models_validator.validate(golden_models)
+egress_validator.validate(golden_egress)
+assert {p.get('provider','') for p in golden_models['profiles']}>={'gemini','anthropic','azure-openai','bedrock','openai-compatible',''}, 'models golden must cover every wire format'
+assert not sorted(set(egress_schema['properties'])-set(golden_egress)), 'egress golden misses properties'
+with tempfile.TemporaryDirectory() as tmp:
+    # The binary must accept what the schema accepts: the profile list and
+    # policy goldens load, and the profile file is refused unless private.
+    cfg=pathlib.Path(tmp)/'models.json'; cfg.write_text(json.dumps(golden_models)); cfg.chmod(0o600)
+    pol=pathlib.Path(tmp)/'policy.json'; pol.write_text(json.dumps(golden_egress)); pol.chmod(0o600)
+    env={**os.environ,'HOME':tmp,'XDG_CONFIG_HOME':tmp}
+    listed=subprocess.run([str(root/'bin/k8g'),'models','list','--model-config',str(cfg)],capture_output=True,text=True,env=env)
+    assert listed.returncode==0 and all(p['name'] in listed.stdout for p in golden_models['profiles']), listed.stdout+listed.stderr
+    shown=subprocess.run([str(root/'bin/k8g'),'models','egress-preview','--task','choose','--model-config',str(cfg),'--model-profile-name','local','--model-egress-policy',str(pol)],capture_output=True,text=True,env=env)
+    assert shown.returncode==0, shown.stdout+shown.stderr
+    cfg.chmod(0o644)
+    refused=subprocess.run([str(root/'bin/k8g'),'models','list','--model-config',str(cfg)],capture_output=True,text=True,env=env)
+    assert refused.returncode!=0, 'a group-readable model config must be refused'
+bad=json.loads(json.dumps(golden_models));bad['profiles'][0]['apiKey']='sk-inline'
+assert not models_validator.is_valid(bad), 'an inline API key must be rejected'
+bad=json.loads(json.dumps(golden_models));bad['profiles'][1].pop('apiKeyFile')
+assert not models_validator.is_valid(bad), 'a hosted profile without a key source must be rejected'
+bad=json.loads(json.dumps(golden_models));bad['profiles'][1]['embedding']={'provider':'anthropic','model':'x','apiKeyEnv':'K'}
+assert not models_validator.is_valid(bad), 'anthropic embeddings must be rejected'
+bad=json.loads(json.dumps(golden_models));bad['profiles'][0]['apiKeyEnv']='sk-abc def'
+assert not models_validator.is_valid(bad), 'apiKeyEnv must be a variable name'
+bad=json.loads(json.dumps(golden_egress));bad.pop('allowExternal')
+assert not egress_validator.is_valid(bad), 'allowExternal must be explicit'
+bad=json.loads(json.dumps(golden_egress));bad['dlpMode']='log'
+assert not egress_validator.is_valid(bad), 'unknown DLP modes must be rejected'
+print('PASS: models-config and models-egress-policy schemas, reviewed goldens accepted by the binary, and negatives')

@@ -244,6 +244,12 @@ type Options struct {
 	IncidentStore            *incidentstore.Store
 	MaxPriorIncidentAge      time.Duration
 	ConcurrentIncidentWindow time.Duration
+	// RunbookSearch, Ranking and RankingScope have mcp.Options' meaning:
+	// the search_runbooks skill and learned ranking for the incidents
+	// skill, both configured only at startup.
+	RunbookSearch mcp.RunbookSearcher
+	Ranking       bool
+	RankingScope  string
 	// PushDestinations limits push notification URLs: https to public
 	// addresses only, except for the hosts it explicitly allows.
 	PushDestinations notify.Destinations
@@ -390,6 +396,7 @@ func (h *Handler) run(execCtx context.Context, id string, skillReq skillRequest)
 		Advisor: h.options.Advisor, LokiClient: h.options.LokiClient, PrometheusClient: h.options.PrometheusClient, TempoClient: h.options.TempoClient,
 		LogLimit: h.options.LogLimit, TraceLimit: h.options.TraceLimit,
 		IncidentStore: h.options.IncidentStore, MaxPriorIncidentAge: h.options.MaxPriorIncidentAge, ConcurrentIncidentWindow: h.options.ConcurrentIncidentWindow,
+		RunbookSearch: h.options.RunbookSearch, Ranking: h.options.Ranking, RankingScope: h.options.RankingScope,
 	}
 	result := mcp.CallTool(execCtx, mcpOpts, skillReq.Skill, skillReq.Arguments)
 	if errors.Is(execCtx.Err(), context.DeadlineExceeded) {

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"sort"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -30,6 +29,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/observability/prometheus"
 	"github.com/luiscorreiaOps/K8G/internal/observability/tempo"
 	"github.com/luiscorreiaOps/K8G/internal/planner"
+	"github.com/luiscorreiaOps/K8G/internal/ranking"
 	"github.com/luiscorreiaOps/K8G/internal/runbookdocs"
 	"github.com/luiscorreiaOps/K8G/internal/store"
 	"github.com/luiscorreiaOps/K8G/internal/telemetry"
@@ -96,7 +96,10 @@ func New(out, errOut io.Writer) *cobra.Command {
 	var anomalyExcludeFlags []string
 	var anomalyAIExplain bool
 	var anomalyAIMaxFindings int
-	mf := &modelFlags{}
+	rf := &rankingFlags{}
+	modelSetupState := &modelSetup{}
+	mf := &modelFlags{setup: modelSetupState}
+	embeddingOpts := &embeddingFlags{setup: modelSetupState}
 	root := &cobra.Command{Use: "k8g", Short: "Evidence-driven Kubernetes diagnostics and explicit controlled lab remediation", SilenceUsage: true, SilenceErrors: true}
 	root.SetOut(out)
 	root.SetErr(errOut)
@@ -123,11 +126,11 @@ func New(out, errOut io.Writer) *cobra.Command {
 	f.BoolVar(&kumaMeshInsight, "include-kuma-mesh", false, "Also collect Kuma service mesh's own kuma.io/v1alpha1 DataplaneInsight custom resources for kuma.mtls-cert-expired/kuma.mtls-cert-expiring-soon/kuma.dataplane-disconnected findings; left off by default since Kuma may not be installed, which would otherwise make every scan report partial coverage")
 	f.BoolVar(&schedulingSimulation, "include-scheduling-simulation", false, "Also run a real, per-candidate-Node predicate simulation (node affinity/nodeSelector, taint/toleration, pod affinity/anti-affinity, topology spread -- using official upstream Kubernetes matching code throughout) for every currently-Pending, not-yet-placed Pod, recording only the Node name and failed predicate category onto that Pod's own schedulingCandidates; left off by default since it additionally lists every Pod/Node/Namespace in the entire cluster, a materially larger RBAC footprint than any other flag here")
 	f.StringVarP(&output, "output", "o", "table", "Output: table, json or yaml")
-	f.StringVar(&cfg.Timeout, "timeout", "30s", "Total collection deadline")
+	f.StringVar(&cfg.Timeout, "timeout", "30s", "Total collection deadline; for investigate, the deadline of the whole run including model calls")
 	f.Int64Var(&cfg.PageSize, "page-size", 100, "Objects per API page (1..1000)")
 	f.IntVar(&cfg.MaxObjects, "max-objects", 10000, "Total collection object budget")
 	f.StringVar(&cfg.LLM, "llm", "off", "Model mode: off, or choice for investigate")
-	f.BoolVar(&allowExec, "allow-exec-auth", false, "Allow trusted kubeconfig exec credential plugin")
+	f.BoolVar(&allowExec, "allow-exec-auth", false, "Run the kubeconfig's exec credential plugin (e.g. aws eks get-token) with your OS privileges; only for trusted kubeconfigs")
 	f.BoolVar(&requireComplete, "require-complete", false, "Exit 3 if collection is partial")
 	f.StringVar(&failOn, "fail-on", "", "Exit 6 for findings at threshold: warning or critical")
 	f.StringVar(&otelEndpoint, "otel-endpoint", "", "Optional OTLP/HTTP trace collector URL (e.g. http://127.0.0.1:4318); traces correlate this invocation's collect/analyze/investigate steps with only already-safe identifiers, never raw evidence or secrets")
@@ -190,8 +193,8 @@ func New(out, errOut io.Writer) *cobra.Command {
 		if refreshTarget && file != "" {
 			return fail(2, "refresh-target cannot be used with an offline bundle")
 		}
-		if cfg.LLM == "choice" && (mf.endpoint == "" || mf.model == "") {
-			return fail(2, "choice requires explicit --model-endpoint and --model")
+		if cfg.LLM == "choice" && mf.model == "" && mf.setup.configFile == "" {
+			return fail(2, "choice requires explicit --model-endpoint and --model (or --model-provider and --model, or --model-config)")
 		}
 		if anomalyAIExplain && cfg.LLM != "choice" {
 			return fail(2, "--anomaly-ai-explain requires --llm choice")
@@ -282,14 +285,16 @@ func New(out, errOut io.Writer) *cobra.Command {
 	root.AddCommand(guardianWebhookCommand(out, errOut))
 	root.AddCommand(integrationsCommand(out, errOut))
 	root.AddCommand(modelsCommand(out))
+	root.AddCommand(aiCommand(out, &output))
 	root.AddCommand(storeCommand(out))
 	root.AddCommand(outboxCommand(out, &output))
 	root.AddCommand(investigationsCommand(out, &output))
-	root.AddCommand(runbookDocsCommand(out, errOut))
+	root.AddCommand(runbookDocsCommand(out, errOut, &output))
 	root.AddCommand(queryCommand(out, &output))
 	root.AddCommand(rbacCommand(out, &output, &cfg.Namespace, collect))
 	root.AddCommand(reachCommand(out, &output, &cfg.Namespace, &all, collect))
 	root.AddCommand(probeTCPCommand(out))
+	root.AddCommand(rankingCommand(out, &output))
 	run := func(cmd *cobra.Command, args []string) (err error) {
 		ctx, span := telemetry.Tracer().Start(cmd.Context(), "k8g."+cmd.Name(), trace.WithAttributes(telemetry.String("namespace", cfg.Namespace)))
 		cmd.SetContext(ctx)
@@ -303,6 +308,9 @@ func New(out, errOut io.Writer) *cobra.Command {
 				failedCounter.Add(context.Background(), 1, metric.WithAttributes(telemetry.String("command", cmd.Name())))
 			}
 		}()
+		if err := rf.validate(cmd, incidentsDB); err != nil {
+			return err
+		}
 		if cmd.Name() == "investigate" {
 			timeout, _ := time.ParseDuration(cfg.Timeout)
 			innerCtx, cancel := context.WithTimeout(cmd.Context(), timeout)
@@ -376,6 +384,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 		// anomalyFindings is kept outside the baseline block so the investigate
 		// advisor block below can attach AI notes once the advisor is built.
 		var anomalyFindings []domain.Finding
+		var anomalySignals map[string]domain.AnomalySignal
 		if cmd.Name() == "investigate" && baselineFile != "" {
 			anomalyExceptions := map[string]string{}
 			for _, entry := range anomalyExcludeFlags {
@@ -401,7 +410,8 @@ func New(out, errOut io.Writer) *cobra.Command {
 			// investigate) have built a mean and deviation.
 			anomalyClassifier := monitor.NewClassifier(loadedBaseline, anomalyExceptions)
 			anomalyFindings, _, _ = anomalyClassifier.Classify(&r, b)
-			sort.Slice(r.Findings, func(i, j int) bool { return r.Findings[i].ID < r.Findings[j].ID })
+			anomalySignals = anomalyClassifier.Signals()
+			analyzers.SortFindings(r.Findings)
 			if err := monitor.SaveBaseline(baselineFile, anomalyClassifier.Capture(b.Cluster)); err != nil {
 				return fail(1, "cannot persist anomaly baseline: "+err.Error())
 			}
@@ -427,6 +437,16 @@ func New(out, errOut io.Writer) *cobra.Command {
 				if err := store.SaveKnowledgeGraph(cmd.Context(), b.Cluster, b.Namespace, r.Topology, b.CollectedAt); err != nil {
 					return fail(1, "cannot persist knowledge graph: "+err.Error())
 				}
+				if rf.enabled {
+					if _, err := rankReport(cmd.Context(), store, rf.scope, &r, anomalySignals, true); err != nil {
+						return fail(1, "cannot rank incidents: "+err.Error())
+					}
+				}
+			}
+		}
+		if cmd.Name() == "scan" && rf.enabled {
+			if err := rankWithDB(cmd.Context(), incidentsDB, rf.scope, &r, anomalySignals); err != nil {
+				return err
 			}
 		}
 		if cmd.Name() == "diagnose" || cmd.Name() == "investigate" {
@@ -472,6 +492,15 @@ func New(out, errOut io.Writer) *cobra.Command {
 				}
 				anomalyFindings = stillRelated
 			}
+			if cmd.Name() == "investigate" && rf.enabled {
+				if err := rankWithDB(cmd.Context(), incidentsDB, rf.scope, &r, anomalySignals); err != nil {
+					return err
+				}
+				// The planner treats Findings[0] as the primary finding; it
+				// always receives severity order, and a global order is
+				// restored for output after it runs.
+				r.Findings = ranking.ReorderFindings(r.Findings, ranking.ScopeWithinSeverity)
+			}
 		}
 		if cmd.Name() == "investigate" {
 			if runbooksPath != "" && (incidentsDB == "" || cfg.LLM != "choice") {
@@ -480,6 +509,14 @@ func New(out, errOut io.Writer) *cobra.Command {
 			if activeContext && cfg.LLM != "choice" {
 				return fail(2, "--active-context requires --llm choice")
 			}
+			if embeddingOpts.configured() && runbooksPath == "" {
+				return fail(2, "--embedding-endpoint and --embedding-model require --runbooks-path")
+			}
+			queryEmbedder, eerr := embeddingOpts.build(queryEmbeddingTimeout)
+			if eerr != nil {
+				return fail(2, eerr.Error())
+			}
+			defer modelSetupState.close()
 			var advisor planner.Advisor
 			if cfg.LLM == "choice" {
 				built, berr := mf.build()
@@ -487,6 +524,22 @@ func New(out, errOut io.Writer) *cobra.Command {
 					return fail(2, berr.Error())
 				}
 				advisor = built
+				// Compared after build: with --model-config the profiles'
+				// own timeouts apply, not the --model-timeout flag.
+				if runTimeout, _ := time.ParseDuration(cfg.Timeout); built != nil && mf.maxBuiltTimeout >= runTimeout {
+					logx.From(cmd.Context()).Named("advisor").Warnf("model request timeout %s (--model-timeout or the profile's timeout) is not shorter than --timeout %s, which bounds the whole investigation including model calls; raise --timeout so a slow or cold model can answer", mf.maxBuiltTimeout, runTimeout)
+				}
+			}
+			// With a model outside this machine (hosted or on-premises),
+			// every identifier of the snapshot is registered for
+			// pseudonymization and the deny-list, and a target in a
+			// denied namespace stops the run before any request is built.
+			egressGuard := modelSetupState.externalGuard()
+			if egressGuard != nil {
+				registerBundleIdentifiers(egressGuard, b, r)
+				if egressGuard.NamespaceDenied(b.Namespace) || deniedRef(egressGuard, targetEvidence.Observation.Ref) {
+					return fail(2, "the model egress policy denies sending data about namespace "+targetEvidence.Observation.Ref.Namespace+" to a model outside this machine: rerun with --llm off or a loopback model")
+				}
 			}
 			if len(anomalyFindings) > 0 && anomalyAIExplain {
 				// Assert on the unwrapped advisor: graphContextAdvisor does not
@@ -503,6 +556,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 			if advisor != nil && targetEvidence.Observation.Ref.Name != "" && (incidentsDB != "" || activeContext) {
 				var history domain.Graph
 				var runbookResults []incidentstore.RunbookSearchResult
+				var similarIncidents []similarIncident
 				if incidentsDB != "" {
 					store, err := incidentstore.Open(incidentsDB)
 					if err != nil {
@@ -512,9 +566,23 @@ func New(out, errOut io.Writer) *cobra.Command {
 					history, queryErr = store.KnowledgeSubgraph(cmd.Context(), b.Cluster, b.Namespace, []string{targetEvidence.Observation.Ref.Key()}, 2, time.Time{}, maxAdvisorHistoryNodes)
 					if queryErr == nil && runbooksPath != "" {
 						collectionID, collectionErr := runbookdocs.CollectionID(runbooksPath)
+						hybrid := false
+						if collectionErr == nil && queryEmbedder != nil {
+							// Hybrid retrieval when the collection has vectors
+							// for this model; otherwise, or when the embedding
+							// endpoint fails, the lexical path below runs.
+							currentIncident := ""
+							if groups := incidents.Group(r); len(groups) > 0 {
+								currentIncident = groups[0].ID
+							}
+							var retrieved advisorRetrieval
+							retrieved, queryErr = retrieveAdvisorContext(cmd.Context(), store, collectionID, sourceFrom(queryEmbedder), targetEvidence.Observation.Ref, r.Findings, b.Cluster, b.Namespace, currentIncident, logFor(cmd, "rag"))
+							hybrid = retrieved.hybrid
+							runbookResults, similarIncidents = retrieved.runbooks, retrieved.incidents
+						}
 						if collectionErr != nil {
 							queryErr = collectionErr
-						} else {
+						} else if queryErr == nil && !hybrid {
 							// Entity-linked runbooks name this exact Kind/Name,
 							// so they rank ahead of term-frequency matches.
 							var entityResults []incidentstore.RunbookSearchResult
@@ -576,7 +644,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 					o := targetEvidence.Observation
 					activeMetrics = activeObservation{Phase: o.Phase, Node: o.Node, Desired: o.Desired, Available: o.Available, CreatedReplicas: o.CreatedReplicas, ReadyEndpoints: o.ReadyEndpoints, Generation: o.Generation, ObservedGeneration: o.ObservedGeneration}
 				}
-				advisor = graphContextAdvisor{inner: advisor, graph: history, runbooks: runbookResults, activeGraph: active, activeMetrics: activeMetrics}
+				advisor = graphContextAdvisor{inner: advisor, graph: history, runbooks: runbookResults, incidents: similarIncidents, activeGraph: active, activeMetrics: activeMetrics, guard: egressGuard}
 			}
 			investigateCtx, investigateSpan := telemetry.Tracer().Start(cmd.Context(), "k8g.investigate", trace.WithAttributes(telemetry.Int("maxSteps", maxSteps), telemetry.Bool("advisor", advisor != nil), telemetry.Bool("adaptive", adaptive)))
 			var result planner.Result
@@ -837,6 +905,9 @@ func New(out, errOut io.Writer) *cobra.Command {
 			}
 			r.Model.Mode = result.Mode
 			r.Model.Calls = result.Calls
+			if rf.enabled && rf.scope == ranking.ScopeGlobal {
+				r.Findings = ranking.ReorderFindings(r.Findings, ranking.ScopeGlobal)
+			}
 		}
 		if err := render(out, r, output, cmd.Name() == "topology"); err != nil {
 			return fail(1, "cannot write output")
@@ -875,10 +946,11 @@ func New(out, errOut io.Writer) *cobra.Command {
 			cmd.Flags().StringVar(&file, "file", "", "Offline evidence bundle instead of API collection")
 			cmd.Flags().StringVar(&decryptKeyFile, "decrypt-key-file", "", "Evidence Vault AES-256 key file -- required when --file is an encrypted *.json.enc bundle")
 			cmd.Flags().StringVar(&decryptExpectCluster, "expect-cluster", "", "Reject a decrypted --file bundle whose own Cluster does not match this -- catches a key or file pointed at the wrong cluster's evidence; empty replays without this extra scope check")
-			mf.register(cmd, "Explicit loopback model origin, e.g. http://127.0.0.1:8088", "Model identifier served by the local endpoint")
+			mf.register(cmd, "Explicit loopback model origin, e.g. http://127.0.0.1:8088, or a provider base URL (see --model-provider)", "Model identifier served by the endpoint or provider")
 			cmd.Flags().BoolVar(&adaptive, "adaptive", false, "Re-rank hypotheses by confidence after each step and stop before spending the full --max-steps budget once the leading one is confident enough")
 			cmd.Flags().StringVar(&incidentsDB, "db", "", "Optional SQLite file: look up prior knowledge of a past Incident with this exact same fingerprint (same root resource UID); see 'incidents list'/'incidents show'")
 			cmd.Flags().StringVar(&runbooksPath, "runbooks-path", "", "Optional local Markdown collection indexed by 'docs index'; requires --db and --llm choice")
+			embeddingOpts.register(cmd, "optional: hybrid retrieval of --runbooks-path passages and similar past incidents for the advisor prompt; needs a collection indexed with the same --embedding-model")
 			cmd.Flags().BoolVar(&activeContext, "active-context", false, "With --llm choice, add this investigation's own topology neighborhood and a bounded status/metrics snapshot of the target to the advisor prompt as explicitly labeled, untrusted JSON reference data; independent of --db/--runbooks-path")
 			cmd.Flags().DurationVar(&priorIncidentMaxAge, "max-prior-incident-age", 24*time.Hour, "A looked-up prior Incident older than this is still reported but marked stale")
 			cmd.Flags().DurationVar(&concurrentIncidentWindow, "concurrent-incident-window", time.Hour, "Look back this far (or further, to cover the target's own prior Incident window if longer) for OTHER incidents in the same cluster/namespace with no ownership relation to this one -- correlation, never a causal claim")
@@ -905,10 +977,16 @@ func New(out, errOut io.Writer) *cobra.Command {
 			cmd.Flags().StringArrayVar(&anomalyExcludeFlags, "anomaly-exclude", nil, `Repeatable "Kind/namespace/name=reason": skip this Pod's restart-count anomaly tracking entirely, recording the reason in the persisted baseline; requires --baseline-file`)
 			cmd.Flags().BoolVar(&anomalyAIExplain, "anomaly-ai-explain", false, "With --llm choice and --baseline-file, ask the configured local model for a short, sanitized free-text note on up to --anomaly-ai-max-findings statistical anomaly Findings -- always advisory, never changing severity/explanation/next steps, which are already fully decided by deterministic code")
 			cmd.Flags().IntVar(&anomalyAIMaxFindings, "anomaly-ai-max-findings", 5, "Maximum number of anomaly Findings --anomaly-ai-explain will ever request a model explanation for in one run, regardless of how many were detected")
+			rf.register(cmd)
+		}
+		if name == "scan" {
+			cmd.Flags().StringVar(&incidentsDB, "db", "", "Optional SQLite file written by 'incidents --db'/'watch --db', read for --ranking (active model and incident history); scan itself persists nothing")
+			rf.register(cmd)
 		}
 		if name == "incidents" {
 			cmd.Short = "Group snapshot findings by workload ownership; optional offline bundle and persistent history"
 			cmd.Flags().StringVar(&incidentsDB, "db", "", "Optional SQLite file: persist this run's incidents (lifecycle, occurrences, fingerprint dedup); see 'incidents list'/'incidents show'")
+			rf.register(cmd)
 		}
 		if name == "replay" || name == "incidents" {
 			cmd.Flags().StringVar(&file, "file", "", "Evidence bundle to replay")
@@ -923,13 +1001,40 @@ func New(out, errOut io.Writer) *cobra.Command {
 			cmd.Flags().StringVar(&export, "export", "", exportHelp)
 		}
 		if name == "incidents" {
-			cmd.AddCommand(incidentsListCommand(out, &output), incidentsShowCommand(out, &output), incidentsExportCommand(out))
+			cmd.AddCommand(incidentsListCommand(out, &output), incidentsShowCommand(out, &output), incidentsExportCommand(out), incidentsFeedbackCommand(out, &output))
 		}
 		root.AddCommand(cmd)
 	}
 	root.AddCommand(doctorCommand(out, &output, collect, connectForAuth))
 	return root
 }
+
+// priorityText formats a Rank for table output: score and model version.
+func priorityText(rank *domain.Rank) string {
+	if rank == nil {
+		return "-"
+	}
+	return fmt.Sprintf("%.2f (v%d)", rank.Score, rank.ModelVersion)
+}
+
+// rankWithDB opens dbPath read-mostly for ranking a report that is not
+// persisted (scan, investigate): no feature snapshots are stored.
+func rankWithDB(ctx context.Context, dbPath, scope string, r *domain.Report, signals map[string]domain.AnomalySignal) error {
+	store, err := incidentstore.Open(dbPath)
+	if err != nil {
+		return fail(1, "cannot open incidents database for ranking: "+err.Error())
+	}
+	_, rerr := rankReport(ctx, store, scope, r, signals, false)
+	cerr := store.Close()
+	if rerr != nil {
+		return fail(1, "cannot rank findings: "+rerr.Error())
+	}
+	if cerr != nil {
+		return fail(1, "cannot close incidents database after ranking: "+cerr.Error())
+	}
+	return nil
+}
+
 func render(out io.Writer, r domain.Report, format string, topology bool) error {
 	if format == "json" {
 		enc := json.NewEncoder(out)
@@ -960,9 +1065,20 @@ func render(out io.Writer, r domain.Report, format string, topology bool) error 
 			fmt.Fprintf(w, "%s\t%s\t%s\n", evidence.Safe(names[e.From]), e.Relation, evidence.Safe(names[e.To]))
 		}
 	} else {
-		fmt.Fprintln(w, "SEVERITY\tRESOURCE\tANALYZER\tOBSERVATION")
+		// The PRIORITY column appears only when --ranking attached scores,
+		// so the default table layout is unchanged.
+		ranked := len(r.Findings) > 0 && r.Findings[0].Rank != nil
+		if ranked {
+			fmt.Fprintln(w, "SEVERITY\tPRIORITY\tRESOURCE\tANALYZER\tOBSERVATION")
+		} else {
+			fmt.Fprintln(w, "SEVERITY\tRESOURCE\tANALYZER\tOBSERVATION")
+		}
 		for _, f := range r.Findings {
-			fmt.Fprintf(w, "%s\t%s/%s/%s\t%s\t%s\n", f.Severity, evidence.Safe(f.Resource.Kind), evidence.Safe(f.Resource.Namespace), evidence.Safe(f.Resource.Name), f.Analyzer, evidence.Safe(f.Explanation))
+			if ranked {
+				fmt.Fprintf(w, "%s\t%s\t%s/%s/%s\t%s\t%s\n", f.Severity, priorityText(f.Rank), evidence.Safe(f.Resource.Kind), evidence.Safe(f.Resource.Namespace), evidence.Safe(f.Resource.Name), f.Analyzer, evidence.Safe(f.Explanation))
+			} else {
+				fmt.Fprintf(w, "%s\t%s/%s/%s\t%s\t%s\n", f.Severity, evidence.Safe(f.Resource.Kind), evidence.Safe(f.Resource.Namespace), evidence.Safe(f.Resource.Name), f.Analyzer, evidence.Safe(f.Explanation))
+			}
 			if f.AIExplanation != nil {
 				// Already sanitized by local.SanitizeExplanation; Safe is
 				// applied again as defense in depth.
@@ -978,9 +1094,18 @@ func render(out io.Writer, r domain.Report, format string, topology bool) error 
 		fmt.Fprintf(w, "\nInvestigation: %s\n", raw)
 	}
 	if len(r.Incidents) > 0 {
-		fmt.Fprintln(w, "\nINCIDENT\tWORKLOAD\tSEVERITY\tFINDINGS")
+		rankedIncidents := r.Incidents[0].Rank != nil
+		if rankedIncidents {
+			fmt.Fprintln(w, "\nINCIDENT\tWORKLOAD\tSEVERITY\tPRIORITY\tFINDINGS")
+		} else {
+			fmt.Fprintln(w, "\nINCIDENT\tWORKLOAD\tSEVERITY\tFINDINGS")
+		}
 		for _, i := range r.Incidents {
-			fmt.Fprintf(w, "%s\t%s/%s/%s\t%s\t%d\n", i.ID, evidence.Safe(i.Resource.Kind), evidence.Safe(i.Resource.Namespace), evidence.Safe(i.Resource.Name), i.Severity, len(i.FindingRefs))
+			if rankedIncidents {
+				fmt.Fprintf(w, "%s\t%s/%s/%s\t%s\t%s\t%d\n", i.ID, evidence.Safe(i.Resource.Kind), evidence.Safe(i.Resource.Namespace), evidence.Safe(i.Resource.Name), i.Severity, priorityText(i.Rank), len(i.FindingRefs))
+			} else {
+				fmt.Fprintf(w, "%s\t%s/%s/%s\t%s\t%d\n", i.ID, evidence.Safe(i.Resource.Kind), evidence.Safe(i.Resource.Namespace), evidence.Safe(i.Resource.Name), i.Severity, len(i.FindingRefs))
+			}
 		}
 		fmt.Fprintln(w, "Ownership correlation is not causal proof.")
 	}

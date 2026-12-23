@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/knowledge"
 )
 
 // countingExplainer records each Explain prompt in call order, so tests can
@@ -64,10 +65,16 @@ func TestExplainAnomaliesNeverExceedsTheConfiguredBudget(t *testing.T) {
 			if f.AIExplanation.Model != "test-model" {
 				t.Fatalf("expected the model name threaded through, got %q", f.AIExplanation.Model)
 			}
+			if f.AIExplanation.KnowledgePack != knowledge.Ref() {
+				t.Fatalf("expected the knowledge pack recorded next to the model, got %q", f.AIExplanation.KnowledgePack)
+			}
 		}
 	}
 	if annotated != 2 {
 		t.Fatalf("expected exactly 2 annotated findings, got %d", annotated)
+	}
+	if explainer.prompts[0] != knowledge.ExplainPrompt(findings[0]) || !strings.Contains(explainer.prompts[0], "Resource: Pod/demo/pod-0. anomaly for pod-0") {
+		t.Fatalf("expected the knowledge pack Explain prompt, got %q", explainer.prompts[0])
 	}
 }
 

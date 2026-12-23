@@ -93,7 +93,7 @@
   ],
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://k8g.io/schemas/report.v1alpha1.json",
-  "description": "K8G diagnostic report. Open enums, listed in docs/adr/0002-schema-stability.md: analyzer IDs (#/$defs/Finding/properties/analyzer), runbook triggers (#/$defs/Investigation/properties/runbookMatchTrigger) and coverage reasons (#/$defs/Coverage/properties/reason).",
+  "description": "K8G diagnostic report. Open enums, listed in docs/adr/0002-schema-stability.md: analyzer IDs (#/$defs/Finding/properties/analyzer), runbook triggers (#/$defs/Investigation/properties/runbookMatchTrigger), coverage reasons (#/$defs/Coverage/properties/reason), anomaly detectors (#/$defs/AnomalySignal/properties/detector) and ranking scopes (#/$defs/Rank/properties/scope).",
   "$defs": {
     "ResourceRef": {
       "type": "object",
@@ -1008,6 +1008,12 @@
         },
         "aiExplanation": {
           "$ref": "#/$defs/AIExplanation"
+        },
+        "anomalySignal": {
+          "$ref": "#/$defs/AnomalySignal"
+        },
+        "rank": {
+          "$ref": "#/$defs/Rank"
         }
       },
       "required": [
@@ -1032,6 +1038,11 @@
         },
         "model": {
           "type": "string"
+        },
+        "knowledgePack": {
+          "type": "string",
+          "pattern": "^k8g-knowledge/[1-9][0-9]*\\+sha256:[a-f0-9]{12}$",
+          "description": "Knowledge pack version and content hash prefix whose reference notes were in the model prompt."
         }
       },
       "required": [
@@ -1419,6 +1430,9 @@
               "resource"
             ]
           }
+        },
+        "rank": {
+          "$ref": "#/$defs/Rank"
         }
       }
     },
@@ -2247,6 +2261,96 @@
           ]
         }
       }
+    },
+    "AnomalySignal": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Detector values behind an anomaly-detector Finding. Present only when learned ranking is enabled (--ranking).",
+      "properties": {
+        "detector": {
+          "type": "string",
+          "description": "Detector that produced the Finding: ewma-mad-cusum (univariate restart-count series) or mlforest (multivariate forest). Open enum: new values may appear in any release; consumers must accept values they do not know."
+        },
+        "zScore": {
+          "type": "number",
+          "description": "Univariate deviation from the EWMA baseline in mean-absolute-deviation units."
+        },
+        "trendShift": {
+          "type": "boolean",
+          "description": "A CUSUM sustained drift was detected."
+        },
+        "score": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Multivariate forest anomaly score."
+        },
+        "topDimension": {
+          "type": "string",
+          "description": "Forest dimension that most explains the deviation."
+        }
+      },
+      "required": [
+        "detector"
+      ]
+    },
+    "Rank": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Advisory learned priority (docs/ai/ranking.md). Present only with --ranking. It never changes severity, never removes an item and never triggers remediation.",
+      "properties": {
+        "score": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Model probability that the item is actionable."
+        },
+        "modelVersion": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Ranking model version; 0 is the built-in prior that reproduces severity order."
+        },
+        "scope": {
+          "type": "string",
+          "description": "How items were ordered: within-severity (default) or global. Open enum: new values may appear in any release; consumers must accept values they do not know."
+        },
+        "contributions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RankContribution"
+          },
+          "description": "Largest per-feature terms of the score's logit, by absolute value."
+        }
+      },
+      "required": [
+        "score",
+        "modelVersion",
+        "scope",
+        "contributions"
+      ]
+    },
+    "RankContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "feature": {
+          "type": "string",
+          "description": "Feature name from the ranking feature set. Open enum: new values may appear in any release; consumers must accept values they do not know."
+        },
+        "value": {
+          "type": "number",
+          "minimum": -1,
+          "maximum": 1
+        },
+        "contribution": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "feature",
+        "value",
+        "contribution"
+      ]
     }
   }
 }

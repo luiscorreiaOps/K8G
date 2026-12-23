@@ -17,6 +17,8 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/observability/loki"
 	"github.com/luiscorreiaOps/K8G/internal/observability/prometheus"
 	"github.com/luiscorreiaOps/K8G/internal/observability/tempo"
+	"github.com/luiscorreiaOps/K8G/internal/ranking"
+	"github.com/luiscorreiaOps/K8G/internal/runbookdocs"
 	"github.com/luiscorreiaOps/K8G/internal/tracegraph"
 	"github.com/spf13/cobra"
 )
@@ -34,6 +36,10 @@ type mcpOptionsFlags struct {
 	logLimit, traceLimit, elasticsearchLimit        int
 	jaegerLimit, traceGraphLimit                    int
 	maxPriorIncidentAge, concurrentIncidentWindow   time.Duration
+	runbooksPath                                    string
+	ef                                              embeddingFlags
+	rankingEnabled                                  bool
+	rankingScope                                    string
 }
 
 func (f *mcpOptionsFlags) register(cmd *cobra.Command) {
@@ -52,14 +58,21 @@ func (f *mcpOptionsFlags) register(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.incidentsDB, "incidents-db", "", "Optional SQLite file: look up prior knowledge of a past Incident with this exact same fingerprint and OTHER concurrent incidents for the investigate tool's adaptive mode; held open for this process's entire lifetime, read-only, never written to")
 	cmd.Flags().DurationVar(&f.maxPriorIncidentAge, "max-prior-incident-age", 24*time.Hour, "A looked-up prior Incident older than this is still reported but marked stale")
 	cmd.Flags().DurationVar(&f.concurrentIncidentWindow, "concurrent-incident-window", time.Hour, "Look back this far (or further, to cover the target's own prior Incident window if longer) for OTHER incidents in the same cluster/namespace with no ownership relation to this one")
+	cmd.Flags().StringVar(&f.runbooksPath, "runbooks-path", "", "Local Markdown collection indexed into --incidents-db by 'k8g docs index' -- an operator-time setting (never caller-supplied per call); enables the search_runbooks tool; requires --incidents-db")
+	// The embedding flags share the model flags' profiles file and egress
+	// guard, exactly as in 'investigate'.
+	f.ef.setup = f.mf.setup
+	f.ef.register(cmd, "optional: hybrid retrieval for the search_runbooks tool; needs a collection indexed with the same --embedding-model; requires --runbooks-path")
+	cmd.Flags().BoolVar(&f.rankingEnabled, "ranking", false, "Attach a learned priority (score, model version, top feature contributions) to the incidents tool's findings and incidents and order by it within --ranking-scope, using the active model in --incidents-db; read-only (no snapshot, label or model is written), never changes severity or hides an item (see docs/ai/ranking.md)")
+	cmd.Flags().StringVar(&f.rankingScope, "ranking-scope", ranking.ScopeWithinSeverity, "With --ranking: within-severity reorders only among equal severities; global orders by score alone")
 }
 
 // build resolves the flags into mcp.Options, mirroring the API "serve"
 // command's construction.
 func (f *mcpOptionsFlags) build(base mcp.Options) (mcp.Options, func(), error) {
 	noop := func() {}
-	if (f.mf.endpoint == "") != (f.mf.model == "") {
-		return base, noop, fmt.Errorf("requires both --model-endpoint and --model, or neither")
+	if err := f.validateAI(); err != nil {
+		return base, noop, err
 	}
 	advisor, err := f.mf.build()
 	if err != nil {
@@ -118,12 +131,48 @@ func (f *mcpOptionsFlags) build(base mcp.Options) (mcp.Options, func(), error) {
 		base.IncidentStore = store
 		closeStore = func() { _ = store.Close() }
 	}
-	return base, closeStore, nil
+	base.Ranking, base.RankingScope = f.rankingEnabled, f.rankingScope
+	if f.runbooksPath != "" {
+		collectionID, err := runbookdocs.CollectionID(f.runbooksPath)
+		if err != nil {
+			closeStore()
+			return base, noop, fmt.Errorf("invalid --runbooks-path: %w", err)
+		}
+		embedder, err := f.ef.build(queryEmbeddingTimeout)
+		if err != nil {
+			closeStore()
+			return base, noop, err
+		}
+		base.RunbookSearch = newRunbookToolSearcher(base.IncidentStore, collectionID, sourceFrom(embedder)).search
+	}
+	return base, func() { closeStore(); f.mf.setup.close() }, nil
+}
+
+// validateAI checks the search_runbooks and ranking flags before anything
+// is opened.
+func (f *mcpOptionsFlags) validateAI() error {
+	if !ranking.ValidScope(f.rankingScope) {
+		return fmt.Errorf("--ranking-scope must be within-severity or global")
+	}
+	if !f.rankingEnabled && f.rankingScope != ranking.ScopeWithinSeverity {
+		return fmt.Errorf("--ranking-scope requires --ranking")
+	}
+	if f.rankingEnabled && f.incidentsDB == "" {
+		return fmt.Errorf("--ranking requires --incidents-db (the active model and incident history live there)")
+	}
+	if f.runbooksPath != "" && f.incidentsDB == "" {
+		return fmt.Errorf("--runbooks-path requires --incidents-db (where 'k8g docs index' stored the collection)")
+	}
+	ef := &f.ef
+	if f.runbooksPath == "" && (ef.configured() || ef.allowNonLoopback || len(ef.allowedHosts) > 0 || ef.tlsTrustFile != "" || ef.conn.set()) {
+		return fmt.Errorf("--embedding-* options require --runbooks-path")
+	}
+	return nil
 }
 
 func mcpCommand(cfg *config.Config, collect func(context.Context) (domain.Bundle, error)) *cobra.Command {
 	optFlags := &mcpOptionsFlags{}
-	root := &cobra.Command{Use: "mcp", Short: "Serve read-only MCP tools (scan, incidents, investigate, plan) over stdio; no execution/approval tool exists", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+	root := &cobra.Command{Use: "mcp", Short: "Serve read-only MCP tools (scan, incidents, investigate, plan, query_incident_graph, search_runbooks, describe_rule) over stdio; no execution/approval tool exists", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		timeout, _ := time.ParseDuration(cfg.Timeout)
 		opts, closeStore, err := optFlags.build(mcp.Options{Version: Version, Timeout: timeout, Collect: collect})
 		if err != nil {
@@ -139,6 +188,9 @@ func mcpCommand(cfg *config.Config, collect func(context.Context) (domain.Bundle
 	optFlags.register(root)
 	var credential, address string
 	var oidcOpts oidcFlags
+	// serve-http has its own flag set: the model setup registers its
+	// shared flags (--model-config, egress) on one command only.
+	httpFlags := &mcpOptionsFlags{}
 	serveHTTP := &cobra.Command{Use: "serve-http", Short: "Serve the same read-only MCP tools as an authenticated HTTP JSON-RPC endpoint on loopback instead of stdio", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if credential == "" {
 			return fail(2, "serve-http requires explicit --token-file")
@@ -148,7 +200,7 @@ func mcpCommand(cfg *config.Config, collect func(context.Context) (domain.Bundle
 			return fail(2, err.Error())
 		}
 		timeout, _ := time.ParseDuration(cfg.Timeout)
-		opts, closeStore, err := optFlags.build(mcp.Options{Version: Version, Timeout: timeout, Collect: collect})
+		opts, closeStore, err := httpFlags.build(mcp.Options{Version: Version, Timeout: timeout, Collect: collect})
 		if err != nil {
 			return fail(2, err.Error())
 		}
@@ -178,7 +230,7 @@ func mcpCommand(cfg *config.Config, collect func(context.Context) (domain.Bundle
 	serveHTTP.Flags().StringVar(&address, "listen", "127.0.0.1:8098", "Literal loopback IP and port")
 	serveHTTP.Flags().StringVar(&oidcOpts.issuerURL, "oidc-issuer-url", "", "Also accept any bearer token that is a valid OIDC identity token from this issuer (enables real OIDC verification alongside --token-file)")
 	serveHTTP.Flags().StringVar(&oidcOpts.audience, "oidc-audience", "", "Required token audience when --oidc-issuer-url is set")
-	optFlags.register(serveHTTP)
+	httpFlags.register(serveHTTP)
 	root.AddCommand(serveHTTP)
 	return root
 }

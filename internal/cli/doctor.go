@@ -80,7 +80,10 @@ func doctorTLSClient(endpoint, caFile string, insecure bool, timeout time.Durati
 	return &http.Client{Timeout: timeout, Transport: &http.Transport{TLSClientConfig: tlsConfig}}, nil
 }
 
-func checkModelEndpoint(ctx context.Context, endpoint, model string, allowNonLoopback bool, allowedHosts []string, tlsTrustFile string) doctorCheck {
+// checkModelEndpoint sends one fixed reachability prompt. A non-loopback
+// endpoint gets setup's egress guard like any other request, so the
+// policy, dry run and audit apply to the check too.
+func checkModelEndpoint(ctx context.Context, setup *modelSetup, endpoint, model string, allowNonLoopback bool, allowedHosts []string, tlsTrustFile string) doctorCheck {
 	if endpoint == "" && model == "" {
 		return doctorCheck{Name: "model-endpoint", Status: doctorNotConfigured, Detail: "--model-endpoint/--model not set"}
 	}
@@ -88,6 +91,13 @@ func checkModelEndpoint(ctx context.Context, endpoint, model string, allowNonLoo
 		return doctorCheck{Name: "model-endpoint", Status: doctorFail, Detail: "requires both --model-endpoint and --model"}
 	}
 	advisor := local.Advisor{Endpoint: endpoint, Model: model, Timeout: 10 * time.Second, AllowNonLoopback: allowNonLoopback, AllowedHosts: allowedHosts, TLSTrustFile: tlsTrustFile}
+	if local.NeedsEgressGuard(endpoint) {
+		g, err := setup.egressGuard()
+		if err != nil {
+			return doctorCheck{Name: "model-endpoint", Status: doctorFail, Detail: err.Error()}
+		}
+		advisor.Guard = g
+	}
 	answer, err := advisor.Choose(ctx, "Reachability check: reply with the letter that is simply a placeholder choice.", []string{"A", "B"})
 	if err != nil {
 		return doctorCheck{Name: "model-endpoint", Status: doctorFail, Detail: err.Error()}
@@ -460,8 +470,10 @@ func doctorCommand(out io.Writer, output *string, collect func(context.Context) 
 	var remediationPolicy string
 	var jiraURL, jiraProject, jiraIssueType, jiraCredentialsFile, pagerDutyKeyFile string
 	var serviceNowOpts serviceNowOptions
+	egressSetup := &modelSetup{}
 	cmd := &cobra.Command{Use: "doctor", Short: "Health-check this installation: API discovery/collection coverage plus every configured optional dependency", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := cmd.Context()
+		defer egressSetup.close()
 		// A connection failure is reported as a check with its fix instead
 		// of aborting, so every other check still runs.
 		connection := doctorCheck{Name: "cluster-connection", Status: doctorOK, Detail: "connected"}
@@ -498,7 +510,8 @@ func doctorCommand(out io.Writer, output *string, collect func(context.Context) 
 			versions,
 			coverage,
 			enforcement,
-			checkModelEndpoint(ctx, modelEndpoint, modelName, modelAllowNonLoopback, modelAllowedHosts, modelTLSTrustFile),
+			checkModelEndpoint(ctx, egressSetup, modelEndpoint, modelName, modelAllowNonLoopback, modelAllowedHosts, modelTLSTrustFile),
+			checkModelEgress(egressSetup),
 			checkLoki(ctx, lokiEndpoint),
 			checkPrometheus(ctx, prometheusEndpoint),
 			checkTempo(ctx, tempoEndpoint),
@@ -549,6 +562,7 @@ func doctorCommand(out io.Writer, output *string, collect func(context.Context) 
 	cmd.Flags().StringVar(&vaultKeyFile, "vault-key-file", "", "Evidence Vault AES-256 key file to validate; omit to skip this check")
 	cmd.Flags().StringVar(&vaultDir, "vault-dir", "", "Evidence Vault directory to verify against --vault-key-file (optional; requires --vault-key-file)")
 	cmd.Flags().StringVar(&remediationPolicy, "remediation-policy", "", "Private lab remediation policy file to verify the audit hash chain of its state directory; omit to skip this check")
+	egressSetup.register(cmd)
 	addJiraFlags(cmd, &jiraURL, &jiraProject, &jiraIssueType, &jiraCredentialsFile)
 	addServiceNowFlags(cmd, &serviceNowOpts)
 	cmd.Flags().StringVar(&pagerDutyKeyFile, "notify-pagerduty-routing-key-file", "", "PagerDuty routing key file to validate (nothing is sent); omit to skip this check")

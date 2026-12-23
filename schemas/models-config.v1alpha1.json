@@ -1,0 +1,337 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://k8g.io/schemas/models-config.v1alpha1.json",
+  "description": "Model profiles file read by --model-config. It names endpoints and where API keys live (a private file or an environment variable name), never the keys. K8G refuses the file unless it is a regular file with 0600-style permissions and at most 64 KiB.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "apiVersion",
+    "kind",
+    "profiles"
+  ],
+  "properties": {
+    "apiVersion": {
+      "const": "k8g.models/v1"
+    },
+    "kind": {
+      "const": "ModelProfiles"
+    },
+    "defaultProfile": {
+      "$ref": "#/$defs/Name"
+    },
+    "profiles": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32,
+      "items": {
+        "$ref": "#/$defs/Profile"
+      }
+    }
+  },
+  "$defs": {
+    "Name": {
+      "type": "string",
+      "pattern": "^[a-z0-9]([a-z0-9._-]{0,62}[a-z0-9])?$"
+    },
+    "Duration": {
+      "type": "string",
+      "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$"
+    },
+    "Profile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ],
+      "anyOf": [
+        {
+          "required": [
+            "model"
+          ]
+        },
+        {
+          "required": [
+            "embedding"
+          ]
+        }
+      ],
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "provider"
+            ],
+            "properties": {
+              "provider": {
+                "not": {
+                  "const": "openai-compatible"
+                }
+              }
+            }
+          },
+          "then": {
+            "anyOf": [
+              {
+                "required": [
+                  "apiKeyFile"
+                ]
+              },
+              {
+                "required": [
+                  "apiKeyEnv"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "provider": {
+          "enum": [
+            "openai",
+            "anthropic",
+            "azure-openai",
+            "bedrock",
+            "gemini",
+            "openrouter",
+            "groq",
+            "mistral",
+            "openai-compatible"
+          ],
+          "description": "Provider preset or wire format. Omit for a self-hosted OpenAI-compatible server (Ollama, vLLM, llama.cpp)."
+        },
+        "endpoint": {
+          "type": "string",
+          "maxLength": 2048,
+          "pattern": "^https?://",
+          "description": "Base URL. Presets supply one; azure-openai and openai-compatible need it."
+        },
+        "region": {
+          "type": "string",
+          "pattern": "^[a-z]{2}(-[a-z]+)+-[0-9]{1,2}$",
+          "description": "AWS region for the bedrock preset."
+        },
+        "apiKeyFile": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "description": "Path of a private (0600) file holding the API key."
+        },
+        "apiKeyEnv": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$",
+          "description": "NAME of the environment variable holding the API key. The key itself never appears in this file."
+        },
+        "allowExternal": {
+          "type": "boolean",
+          "description": "Consent to send prompts to a hosted provider outside this machine."
+        },
+        "allowNonLoopback": {
+          "type": "boolean",
+          "description": "Allow an on-premises, non-loopback endpoint (never a known hosted provider)."
+        },
+        "allowedHosts": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 260
+          }
+        },
+        "tlsTrustFile": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "apiVersion": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}(-preview)?$",
+          "description": "Azure OpenAI deployment-style api-version; omit for the v1 API."
+        },
+        "reasoningEffort": {
+          "enum": [
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ]
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "tier": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2,
+          "description": "Router tier; defaults to 2 for a hosted profile, 0 otherwise."
+        },
+        "timeout": {
+          "$ref": "#/$defs/Duration"
+        },
+        "limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "rate": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "rateWindow": {
+              "$ref": "#/$defs/Duration"
+            },
+            "tokens": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "tokenWindow": {
+              "$ref": "#/$defs/Duration"
+            },
+            "time": {
+              "$ref": "#/$defs/Duration"
+            },
+            "timeWindow": {
+              "$ref": "#/$defs/Duration"
+            }
+          }
+        },
+        "embedding": {
+          "$ref": "#/$defs/Embedding"
+        }
+      }
+    },
+    "Embedding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "model"
+      ],
+      "description": "Embedding endpoint for docs index/search/eval. Inherits the profile's connection when it sets neither provider nor endpoint. anthropic and bedrock have no embeddings endpoint.",
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "provider"
+            ],
+            "properties": {
+              "provider": {
+                "not": {
+                  "const": "openai-compatible"
+                }
+              }
+            }
+          },
+          "then": {
+            "anyOf": [
+              {
+                "required": [
+                  "apiKeyFile"
+                ]
+              },
+              {
+                "required": [
+                  "apiKeyEnv"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "properties": {
+            "provider": {
+              "not": {
+                "enum": [
+                  "anthropic",
+                  "bedrock"
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "properties": {
+        "provider": {
+          "enum": [
+            "openai",
+            "anthropic",
+            "azure-openai",
+            "bedrock",
+            "gemini",
+            "openrouter",
+            "groq",
+            "mistral",
+            "openai-compatible"
+          ],
+          "description": "Provider preset or wire format. Omit for a self-hosted OpenAI-compatible server (Ollama, vLLM, llama.cpp)."
+        },
+        "endpoint": {
+          "type": "string",
+          "maxLength": 2048,
+          "pattern": "^https?://",
+          "description": "Base URL. Presets supply one; azure-openai and openai-compatible need it."
+        },
+        "region": {
+          "type": "string",
+          "pattern": "^[a-z]{2}(-[a-z]+)+-[0-9]{1,2}$",
+          "description": "AWS region for the bedrock preset."
+        },
+        "apiKeyFile": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "description": "Path of a private (0600) file holding the API key."
+        },
+        "apiKeyEnv": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$",
+          "description": "NAME of the environment variable holding the API key. The key itself never appears in this file."
+        },
+        "allowExternal": {
+          "type": "boolean",
+          "description": "Consent to send prompts to a hosted provider outside this machine."
+        },
+        "allowNonLoopback": {
+          "type": "boolean",
+          "description": "Allow an on-premises, non-loopback endpoint (never a known hosted provider)."
+        },
+        "allowedHosts": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 260
+          }
+        },
+        "tlsTrustFile": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "apiVersion": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}(-preview)?$",
+          "description": "Azure OpenAI deployment-style api-version; omit for the v1 API."
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "batchSize": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
+        }
+      }
+    }
+  }
+}

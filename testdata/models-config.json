@@ -1,0 +1,82 @@
+{
+  "apiVersion": "k8g.models/v1",
+  "kind": "ModelProfiles",
+  "defaultProfile": "gemini",
+  "profiles": [
+    {
+      "name": "gemini",
+      "provider": "gemini",
+      "model": "gemini-3.5-flash-lite",
+      "apiKeyEnv": "GEMINI_API_KEY",
+      "allowExternal": true,
+      "reasoningEffort": "low",
+      "timeout": "20s",
+      "limits": {
+        "rate": 20,
+        "rateWindow": "1m",
+        "tokens": 200000,
+        "tokenWindow": "1h",
+        "time": "10m",
+        "timeWindow": "1h"
+      },
+      "embedding": {
+        "model": "gemini-embedding-001",
+        "batchSize": 32
+      }
+    },
+    {
+      "name": "claude",
+      "provider": "anthropic",
+      "model": "claude-haiku-5-5",
+      "apiKeyFile": "~/.config/k8g/anthropic.key",
+      "allowExternal": true,
+      "tier": 2
+    },
+    {
+      "name": "azure",
+      "provider": "azure-openai",
+      "endpoint": "https://contoso.openai.azure.com",
+      "model": "gpt-4o-mini",
+      "apiKeyEnv": "AZURE_OPENAI_API_KEY",
+      "allowExternal": true,
+      "apiVersion": "2024-10-21",
+      "embedding": {
+        "provider": "azure-openai",
+        "endpoint": "https://contoso.openai.azure.com",
+        "model": "text-embedding-3-small",
+        "apiKeyEnv": "AZURE_OPENAI_API_KEY",
+        "allowExternal": true
+      }
+    },
+    {
+      "name": "bedrock",
+      "provider": "bedrock",
+      "region": "us-east-1",
+      "model": "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+      "apiKeyEnv": "AWS_BEARER_TOKEN_BEDROCK",
+      "allowExternal": true
+    },
+    {
+      "name": "gateway",
+      "provider": "openai-compatible",
+      "endpoint": "https://llm.internal.example.com/v1",
+      "model": "qwen3-32b",
+      "allowNonLoopback": true,
+      "allowedHosts": [
+        "llm.internal.example.com"
+      ],
+      "tlsTrustFile": "/etc/k8g/llm-ca.pem",
+      "tier": 1
+    },
+    {
+      "name": "local",
+      "endpoint": "http://127.0.0.1:11434",
+      "model": "qwen3:4b",
+      "tier": 0,
+      "embedding": {
+        "endpoint": "http://127.0.0.1:11434",
+        "model": "bge-m3"
+      }
+    }
+  ]
+}

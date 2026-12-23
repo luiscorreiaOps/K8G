@@ -839,3 +839,46 @@ func TestPushConfigSetAfterTaskFinishedDeliversOnce(t *testing.T) {
 		t.Fatalf("want exactly one delivery, got %d", got)
 	}
 }
+
+// TestAIToolsAreSkillsAndDescribeRuleRunsAsATask: the Agent Card mirrors
+// mcp.Tools, so the knowledge tools are skills without extra wiring, and
+// search_runbooks fails as a Task (not a protocol error) when the server
+// has no runbook collection.
+func TestAIToolsAreSkillsAndDescribeRuleRunsAsATask(t *testing.T) {
+	h := testHandler(t)
+	req := httptest.NewRequest(http.MethodGet, "/.well-known/agent-card.json", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	var card AgentCard
+	if err := json.Unmarshal(rec.Body.Bytes(), &card); err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]bool{}
+	for _, s := range card.Skills {
+		names[s.ID] = true
+	}
+	for _, want := range []string{"search_runbooks", "describe_rule", "query_incident_graph"} {
+		if !names[want] {
+			t.Fatalf("expected skill %q in agent card, got %+v", want, card.Skills)
+		}
+	}
+
+	run := func(skill string, args any) Task {
+		resp := call(t, h, true, "SendMessage", sendMessageParams(skill, args))
+		if resp.Error != nil {
+			t.Fatalf("SendMessage %s: %+v", skill, resp.Error)
+		}
+		var result SendMessageResult
+		if err := json.Unmarshal(resp.Result, &result); err != nil {
+			t.Fatal(err)
+		}
+		return awaitTerminal(t, func() rpcMsg { return call(t, h, true, "GetTask", GetTaskRequest{ID: result.Task.ID}) })
+	}
+	task := run("describe_rule", map[string]any{"rule": "pod.crash-loop"})
+	if task.Status.State != TaskStateCompleted || len(task.Artifacts) != 1 || !strings.Contains(string(task.Artifacts[0].Parts[0].Data), `"hasTypedRunbook":true`) {
+		t.Fatalf("expected a completed describe_rule task, got %+v", task)
+	}
+	if task = run("search_runbooks", map[string]any{"query": "oom"}); task.Status.State != TaskStateFailed {
+		t.Fatalf("expected a failed task without --runbooks-path, got %+v", task.Status)
+	}
+}

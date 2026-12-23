@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://k8g.io/schemas/models-egress-policy.v1alpha1.json",
+  "description": "Organization model egress policy, read from /etc/k8g/model-egress-policy.json (root-owned, not group/world writable) and from --model-egress-policy. Every source is merged with the built-in defaults and the most restrictive value wins; a missing or invalid file named on the command line fails closed.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "apiVersion",
+    "kind",
+    "allowExternal"
+  ],
+  "properties": {
+    "apiVersion": {
+      "const": "k8g.models/v1"
+    },
+    "kind": {
+      "const": "ModelEgressPolicy"
+    },
+    "allowExternal": {
+      "type": "boolean",
+      "description": "false blocks every hosted provider call, whatever the flags say, and every other non-loopback model endpoint whose host allowedHosts does not name."
+    },
+    "allowedProviders": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "enum": [
+          "openai",
+          "anthropic",
+          "azure-openai",
+          "bedrock",
+          "gemini",
+          "openrouter",
+          "groq",
+          "mistral",
+          "openai-compatible"
+        ]
+      }
+    },
+    "allowedHosts": {
+      "type": "array",
+      "description": "When set, the only hosts any non-loopback model endpoint (hosted or on-premises) may use. An entry without a port matches any port; with a port it must match exactly (443 by default).",
+      "maxItems": 64,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 260
+      }
+    },
+    "requirePseudonymize": {
+      "type": "boolean",
+      "description": "Refuse --model-send-identifiers."
+    },
+    "dlpMode": {
+      "enum": [
+        "redact",
+        "block"
+      ]
+    },
+    "deniedNamespaces": {
+      "type": "array",
+      "maxItems": 256,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 253
+      },
+      "description": "Glob patterns (path.Match syntax); nothing about a matching namespace is sent to a hosted provider."
+    },
+    "maxRequestBytes": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "maxRunBytes": {
+      "type": "integer",
+      "minimum": 0
+    }
+  }
+}

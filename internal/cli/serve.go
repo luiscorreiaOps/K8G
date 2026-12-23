@@ -50,9 +50,6 @@ func apiCommands(out, errOut io.Writer, cfg *config.Config, collect func(context
 		if credential == "" {
 			return fail(2, "serve requires explicit --token-file")
 		}
-		if (mf.endpoint == "") != (mf.model == "") {
-			return fail(2, "serve requires both --model-endpoint and --model, or neither")
-		}
 		token, err := localapi.LoadToken(credential)
 		if err != nil {
 			return fail(2, err.Error())
@@ -66,6 +63,7 @@ func apiCommands(out, errOut io.Writer, cfg *config.Config, collect func(context
 		if err != nil {
 			return fail(2, err.Error())
 		}
+		defer mf.setup.close()
 		opts.Advisor = advisor
 		if lokiEndpoint != "" {
 			client, err := loki.New(lokiEndpoint, 15*time.Second)
@@ -147,7 +145,7 @@ func apiCommands(out, errOut io.Writer, cfg *config.Config, collect func(context
 		if err != nil {
 			return fail(2, err.Error())
 		}
-		return runLogged(cmd, log, "serve (read-only REST API)", []logx.Field{logx.F("listen", address), logx.F("namespace", cfg.Namespace), logx.F("timeout", cfg.Timeout), logx.F("auth", authSummary("token-file", serviceAccountAuth, oidcOpts.issuerURL)), logx.F("incidents db", orOff(incidentsDB)), logx.F("model", orOff(mf.endpoint)), logx.F("probes", probeSummary(lokiEndpoint, prometheusEndpoint, tempoEndpoint, elasticsearchEndpoint, jaegerEndpoint))}, func() error {
+		return runLogged(cmd, log, "serve (read-only REST API)", []logx.Field{logx.F("listen", address), logx.F("namespace", cfg.Namespace), logx.F("timeout", cfg.Timeout), logx.F("auth", authSummary("token-file", serviceAccountAuth, oidcOpts.issuerURL)), logx.F("incidents db", orOff(incidentsDB)), logx.F("model", mf.describe()), logx.F("probes", probeSummary(lokiEndpoint, prometheusEndpoint, tempoEndpoint, elasticsearchEndpoint, jaegerEndpoint))}, func() error {
 			if err := localapi.Serve(cmd.Context(), address, handler, func(a string) { log.Infof("Authenticated read-only API listening on %s", a) }); err != nil {
 				return fail(1, err.Error())
 			}

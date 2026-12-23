@@ -3,8 +3,9 @@
 
 Runs `./bin/k8g mcp serve-http` against the lab cluster (the chart has no MCP
 mode) and speaks MCP JSON-RPC over HTTP: initialize, tools/list and
-tools/call for scan, investigate, plan and query_incident_graph against the
-checkout crash-loop fixture, plus auth, method, path and parse errors.
+tools/call for scan, investigate, plan, query_incident_graph and describe_rule
+against the checkout crash-loop fixture, search_runbooks' configuration error,
+plus auth, method, path and parse errors.
 """
 import json
 import os
@@ -122,7 +123,7 @@ try:
     status, resp = rpc("tools/list")
     assert status == 200, resp
     names = {t["name"] for t in resp["result"]["tools"]}
-    assert names == {"scan", "incidents", "investigate", "plan", "query_incident_graph"}, names
+    assert names == {"scan", "incidents", "investigate", "plan", "query_incident_graph", "search_runbooks", "describe_rule"}, names
 
     # pod.crash-loop only fires while the Waiting reason is CrashLoopBackOff,
     # which the fixture can leave for minutes; poll for up to 300s as e2e.sh
@@ -158,6 +159,16 @@ try:
 
     status, resp = rpc("tools/call", {"name": "query_incident_graph", "arguments": {"target": "pod/does-not-exist"}})
     assert status == 200 and resp["result"]["isError"] is True, resp
+
+    # describe_rule needs no cluster access; search_runbooks needs
+    # --runbooks-path, which this run does not set.
+    status, resp = rpc("tools/call", {"name": "describe_rule", "arguments": {"rule": "pod.crash-loop"}})
+    assert status == 200 and not resp["result"].get("isError"), resp
+    rule = json.loads(resp["result"]["content"][0]["text"])
+    assert rule["hasTypedRunbook"] is True and rule["pack"]["version"].startswith("k8g-knowledge/"), rule
+
+    status, resp = rpc("tools/call", {"name": "search_runbooks", "arguments": {"query": "oom"}})
+    assert status == 200 and resp["result"]["isError"] is True and "--runbooks-path" in resp["result"]["content"][0]["text"], resp
 
     status, resp = rpc("tools/call", {"name": "execute", "arguments": {}})
     assert status == 200 and resp["result"]["isError"] is True and "no execution or approval tool exists" in resp["result"]["content"][0]["text"], resp

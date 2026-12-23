@@ -1,0 +1,19 @@
+{
+  "queries": [
+    {"query": "container OOMKilled exit code 137", "relevant": ["oom-killed.md"]},
+    {"query": "CrashLoopBackOff restart count", "relevant": ["crash-loop.md"]},
+    {"query": "ImagePullBackOff registry credentials", "relevant": ["image-pull.md"]},
+    {"query": "FailedScheduling insufficient cpu", "relevant": ["pending-pod.md"]},
+    {"query": "StorageClass WaitForFirstConsumer", "relevant": ["pvc-unbound.md"]},
+    {"query": "process killed for using too much RAM", "relevant": ["oom-killed.md"]},
+    {"query": "memória insuficiente no contêiner", "relevant": ["oom-killed.md"]},
+    {"query": "pod reiniciando sem parar", "relevant": ["crash-loop.md"]},
+    {"query": "falha ao baixar a imagem", "relevant": ["image-pull.md"]},
+    {"query": "certificado vencido", "relevant": ["cert-expiry.md"]},
+    {"query": "nó indisponível", "relevant": ["node-notready.md"]},
+    {"query": "volume persistente não vinculado", "relevant": ["pvc-unbound.md"]},
+    {"query": "resolução de nomes falhando", "relevant": ["dns-failure.md"]},
+    {"query": "autoscaler cannot add more pods under load", "relevant": ["hpa-maxed.md"]},
+    {"query": "tráfego bloqueado entre serviços", "relevant": ["network-policy.md"]}
+  ]
+}

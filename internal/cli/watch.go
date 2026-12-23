@@ -21,6 +21,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/monitor"
 	"github.com/luiscorreiaOps/K8G/internal/notify"
 	"github.com/luiscorreiaOps/K8G/internal/planner"
+	"github.com/luiscorreiaOps/K8G/internal/ranking"
 	"github.com/luiscorreiaOps/K8G/internal/store"
 	"github.com/spf13/cobra"
 	"k8s.io/client-go/dynamic"
@@ -178,6 +179,8 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 	var baselineFile string
 	var outboxDB string
 	var investigate bool
+	rf := &rankingFlags{}
+	var retrainEvery int
 	cmd := &cobra.Command{Use: "watch", Short: "Sample read-only snapshots within count and total time limits", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if count < 1 || count > 60 || interval < time.Second || interval > 5*time.Minute {
 			return fail(2, "samples must be 1..60 and interval must be 1s..5m")
@@ -185,6 +188,15 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 		log := logFor(cmd, "watch")
 		if investigate && outboxDB == "" {
 			return fail(2, "--investigate requires --db (its own hypotheses/plans are persisted there, by incident ID)")
+		}
+		if err := rf.validate(cmd, outboxDB); err != nil {
+			return err
+		}
+		if retrainEvery < 1 || retrainEvery > 1000 {
+			return fail(2, "--ranking-retrain-every must be 1..1000")
+		}
+		if !rf.enabled && cmd.Flags().Changed("ranking-retrain-every") {
+			return fail(2, "--ranking-retrain-every requires --ranking")
 		}
 		anomalyExceptions := map[string]string{}
 		for _, entry := range anomalyExcludeFlags {
@@ -276,6 +288,14 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 			}
 			defer outbox.Close()
 		}
+		var learner *watchRanking
+		if rf.enabled {
+			var err error
+			learner, err = newWatchRanking(cmd.Context(), outbox, rf.scope, retrainEvery, log)
+			if err != nil {
+				return fail(1, "cannot start ranking: "+err.Error())
+			}
+		}
 		saved := ""
 		var lastBundle domain.Bundle
 		collectAndSave := func(ctx context.Context) (domain.Bundle, error) {
@@ -331,10 +351,20 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 			storeSummary += fmt.Sprintf(" (keep newest %d)", storeKeep)
 		}
 		log.Banner("K8G watch", logx.F("version", Version+" (commit "+Commit+")"), logx.F("scope", scope), logx.F("samples", fmt.Sprintf("%d every %s (trigger on change: %t)", count, interval, triggerOnChange)),
-			logx.F("timeout", cfg.Timeout), logx.F("store", storeSummary), logx.F("db", orOff(outboxDB)), logx.F("notify", orOff(strings.Join(destinations, ", "))), logx.F("investigate", investigate))
+			logx.F("timeout", cfg.Timeout), logx.F("store", storeSummary), logx.F("db", orOff(outboxDB)), logx.F("notify", orOff(strings.Join(destinations, ", "))), logx.F("investigate", investigate), logx.F("ranking", rankingSummary(rf, retrainEvery)))
 		started := time.Now()
 		err := monitor.Run(ctx, count, interval, anomalyExceptions, trigger, baselineFile, collectAndSave, func(s monitor.Sample) error {
 			s.SavedBundle = saved
+			// With ranking, incidents are persisted before rendering so their
+			// history (occurrences, reopens) is current when they are scored.
+			persisted := false
+			if learner != nil {
+				if err := outbox.Upsert(cmd.Context(), s.Report.Cluster, s.Report.Namespace, s.Report.Incidents, time.Now().UTC(), s.Report.Status != "partial", s.SavedBundle); err != nil {
+					log.Warnf("cannot persist incidents: %s", err)
+				}
+				persisted = true
+				learner.sample(cmd.Context(), &s)
+			}
 			if err := renderSample(out, s, *output); err != nil {
 				return fail(1, "cannot write watch sample")
 			}
@@ -368,8 +398,10 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 				// restarts until delivered or dead-lettered after
 				// outboxMaxAttempts.
 				now := time.Now().UTC()
-				if err := outbox.Upsert(cmd.Context(), s.Report.Cluster, s.Report.Namespace, s.Report.Incidents, now, s.Report.Status != "partial", s.SavedBundle); err != nil {
-					log.Warnf("cannot persist incidents: %s", err)
+				if !persisted {
+					if err := outbox.Upsert(cmd.Context(), s.Report.Cluster, s.Report.Namespace, s.Report.Incidents, now, s.Report.Status != "partial", s.SavedBundle); err != nil {
+						log.Warnf("cannot persist incidents: %s", err)
+					}
 				}
 				enqueue := func(destination string, configured bool, fingerprint, event string, data any) {
 					if !configured {
@@ -516,6 +548,11 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 					if len(scoped.Findings) == 0 {
 						continue
 					}
+					if learner != nil {
+						// The planner's primary finding is Findings[0]; keep it
+						// the highest severity under a global ranking scope.
+						scoped.Findings = ranking.ReorderFindings(scoped.Findings, ranking.ScopeWithinSeverity)
+					}
 					// One deterministic step with no advisor keeps the
 					// automatic pass as cheap as a watch sample: no model call.
 					result, err := planner.RunBounded(cmd.Context(), lastBundle, scoped, nil, 1)
@@ -571,6 +608,8 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 	cmd.Flags().BoolVar(&triggerOnChange, "trigger-on-change", false, "Open a Kubernetes Watch per collected resource type and sample sooner than --interval when real cluster activity is observed (never sooner than --interval since the last sample); requires the watch RBAC verb in addition to get/list -- best-effort, falls back to plain interval polling if watch access is unavailable")
 	cmd.Flags().StringVar(&baselineFile, "baseline-file", "", "Optional path to load/persist anomaly baselines across process restarts (loaded before sample 1, rewritten after every sample); empty always starts cold, same as before this flag existed")
 	cmd.Flags().StringVar(&outboxDB, "db", "", "Optional SQLite file: route notifications through a durable outbox (persists pending/dead-lettered deliveries across restarts, resends a recurring incident once its prior delivery is terminal) instead of the in-memory, per-run dedup; see 'k8g outbox list/retry'")
+	rf.register(cmd)
+	cmd.Flags().IntVar(&retrainEvery, "ranking-retrain-every", 20, "With --ranking, train a candidate from all labels and run the promotion gates after this many new labels (1..1000)")
 	cmd.Flags().BoolVar(&investigate, "investigate", false, "Automatically run one bounded, deterministic investigation (max-steps=1, no model call) per newly observed incident ID and persist its hypotheses to --db, preserving every past run's history; requires --db")
 	return cmd
 }

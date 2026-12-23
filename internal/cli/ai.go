@@ -1,0 +1,229 @@
+package cli
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"sort"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/luiscorreiaOps/K8G/internal/aidataset"
+	"github.com/luiscorreiaOps/K8G/internal/aieval"
+	"github.com/luiscorreiaOps/K8G/internal/knowledge"
+	"github.com/luiscorreiaOps/K8G/internal/llm/local"
+	"github.com/spf13/cobra"
+	"sigs.k8s.io/yaml"
+)
+
+// exitPromotionGateFailed is returned by 'ai eval' when a baseline was
+// given and the candidate did not pass the promotion gate: the tuned model
+// must not be deployed.
+const exitPromotionGateFailed = 7
+
+// aiCommand groups the model-foundation tooling: dataset export for
+// fine-tuning and the evaluation gate. Neither command reads a cluster.
+func aiCommand(out io.Writer, output *string) *cobra.Command {
+	root := &cobra.Command{Use: "ai", Short: "Export a fine-tuning dataset and evaluate advisory models against it (knowledge pack " + knowledge.Version() + ")"}
+	dataset := &cobra.Command{Use: "dataset", Short: "Build fine-tuning datasets from K8G's own data"}
+	dataset.AddCommand(aiDatasetExportCommand(out, output))
+	root.AddCommand(dataset, aiEvalCommand(out, output))
+	return root
+}
+
+func aiDatasetExportCommand(out io.Writer, output *string) *cobra.Command {
+	var opts aidataset.Options
+	cmd := &cobra.Command{Use: "export", Short: "Write train.jsonl, validation.jsonl and manifest.json (OpenAI chat format) from replayed scenarios, investigation history and the knowledge pack", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		if opts.OutDir == "" {
+			return fail(2, "ai dataset export requires --out")
+		}
+		opts.Generator = "k8g " + Version
+		m, err := aidataset.Export(opts)
+		if err != nil {
+			return fail(1, "dataset export failed: "+err.Error())
+		}
+		return renderAI(out, *output, m, func(w *tabwriter.Writer) {
+			fmt.Fprintf(w, "KNOWLEDGE PACK\t%s (sha256 %s)\n", m.KnowledgePack.Version, m.KnowledgePack.SHA256[:12])
+			fmt.Fprintf(w, "EXAMPLES\t%d (train %d, validation %d)\n", m.Counts.Total, m.Counts.Train, m.Counts.Validation)
+			fmt.Fprintf(w, "BY TASK/SOURCE\t%s\n", joinCounts(m.Counts.ByTaskSource))
+			fmt.Fprintf(w, "BY ANSWER\t%s\n", joinCounts(m.Counts.ByExpected))
+			fmt.Fprintf(w, "DROPPED\tduplicates %d, conflicts %d, oversized %d, over limit %d, untrusted history %d\n", m.Dropped.Duplicates, m.Dropped.Conflicts, m.Dropped.Oversized, m.Dropped.OverLimit, m.Dropped.HistoryUntrusted)
+		})
+	}}
+	cmd.Flags().StringVar(&opts.OutDir, "out", "", "Output directory (created 0700 if missing); must not already contain the dataset files")
+	cmd.Flags().StringVar(&opts.DBPath, "db", "", "Optional incidents database ('investigate --db'); investigations whose outcome names one useful query become examples")
+	cmd.Flags().StringArrayVar(&opts.Scenarios, "scenarios", nil, "Repeatable: a bundle file or a JSON list of Kubernetes objects to replay (e.g. testdata/scenarios.json)")
+	cmd.Flags().Float64Var(&opts.ValidationRatio, "validation-ratio", 0.1, "Approximate share of examples assigned to validation.jsonl; whole (task, rule) groups are held out (0 to 0.5)")
+	cmd.Flags().IntVar(&opts.MaxExamples, "max-examples", aidataset.DefaultMaxExamples, fmt.Sprintf("Maximum examples written; higher-trust sources are kept first (1 to %d)", aidataset.MaxMaxExamples))
+	cmd.Flags().IntVar(&opts.HistoryLimit, "history-limit", aidataset.DefaultHistoryLimit, "Most recent investigation history rows read from --db (1 to 10000)")
+	return cmd
+}
+
+func aiEvalCommand(out io.Writer, output *string) *cobra.Command {
+	var dataset, baselineEndpoint, baselineModel, baselineProfile string
+	var timeout, totalTimeout time.Duration
+	var maxExamples, concurrency int
+	var minImprovement float64
+	var skipWarmUp bool
+	mf := &modelFlags{}
+	cmd := &cobra.Command{Use: "eval", Short: "Score a model on an exported dataset through the advisor; with a baseline, exit 7 unless the candidate passes the promotion gate", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		defer mf.setup.close()
+		useConfig := mf.setup.configFile != ""
+		if dataset == "" || (!useConfig && (mf.model == "" || (mf.endpoint == "" && mf.conn.provider == ""))) {
+			return fail(2, "ai eval requires --dataset and --model-endpoint (or --model-provider) and --model, or --model-config")
+		}
+		if useConfig && (mf.endpoint != "" || mf.model != "" || mf.conn.set()) {
+			return fail(2, "--model-config cannot be combined with --model-endpoint, --model or --model-provider flags")
+		}
+		if err := checkRequestTimeout("--timeout", timeout); err != nil {
+			return fail(2, err.Error())
+		}
+		var candidate local.Advisor
+		candidateName := mf.model
+		var err error
+		if useConfig {
+			candidate, _, err = mf.profileAdvisor("", timeout, "--timeout")
+			candidateName = candidate.Model
+		} else {
+			candidate, err = mf.advisorFor(mf.flagSpec(), mf.model, timeout, "--timeout")
+		}
+		if err != nil {
+			return fail(2, "candidate model: "+err.Error())
+		}
+		opts := aieval.Options{Dataset: dataset, Candidate: aieval.Target{Name: candidateName, Advisor: candidate}, MaxExamples: maxExamples, Concurrency: concurrency, TotalTimeout: totalTimeout, MinImprovement: minImprovement, SkipWarmUp: skipWarmUp}
+		var baseline local.Advisor
+		haveBaseline := false
+		switch {
+		case baselineProfile != "":
+			if baselineEndpoint != "" || baselineModel != "" {
+				return fail(2, "--baseline-profile-name cannot be combined with --baseline-endpoint or --baseline-model")
+			}
+			if baseline, _, err = mf.profileAdvisor(baselineProfile, timeout, "--timeout"); err != nil {
+				return fail(2, "baseline model: "+err.Error())
+			}
+			haveBaseline = true
+		case baselineEndpoint != "" || baselineModel != "":
+			spec := mf.flagSpec()
+			model := candidate.Model
+			if useConfig {
+				return fail(2, "with --model-config, name the baseline with --baseline-profile-name")
+			}
+			if baselineEndpoint != "" {
+				spec.Endpoint = baselineEndpoint
+			}
+			if baselineModel != "" {
+				model = baselineModel
+			}
+			if spec.Endpoint == mf.endpoint && model == mf.model {
+				return fail(2, "the baseline must differ from the candidate in --baseline-endpoint or --baseline-model")
+			}
+			if baseline, err = mf.advisorFor(spec, model, timeout, "--timeout"); err != nil {
+				return fail(2, "baseline model: "+err.Error())
+			}
+			haveBaseline = true
+		}
+		if haveBaseline {
+			if baseline.CacheScope() == candidate.CacheScope() {
+				return fail(2, "the baseline must differ from the candidate")
+			}
+			opts.Baseline = &aieval.Target{Name: baseline.Model, Advisor: baseline}
+			if baseline.Model == candidate.Model {
+				opts.Candidate.Name, opts.Baseline.Name = "candidate:"+candidate.Model, "baseline:"+baseline.Model
+			}
+		}
+		rep, err := aieval.Run(cmd.Context(), opts)
+		if err != nil {
+			return fail(2, "evaluation failed: "+err.Error())
+		}
+		if err := renderAI(out, *output, rep, func(w *tabwriter.Writer) {
+			fmt.Fprintf(w, "DATASET\t%s (%d examples, sha256 %s)\n", rep.Dataset.File, rep.Dataset.Examples, rep.Dataset.SHA256[:12])
+			fmt.Fprintf(w, "KNOWLEDGE PACK\t%s\n", rep.KnowledgePack)
+			fmt.Fprintln(w, "MODEL\tACCURACY\tABSTAIN\tINVALID\tERRORS\tP50 MS\tP95 MS\tBY TASK\tBY SOURCE")
+			rows := []aieval.Metrics{rep.Candidate}
+			if rep.Baseline != nil {
+				rows = append(rows, *rep.Baseline)
+			}
+			for _, m := range rows {
+				fmt.Fprintf(w, "%s\t%.4f\t%.4f\t%.4f\t%.4f\t%.1f\t%.1f\t%s\t%s\n", m.Model, m.Accuracy, m.AbstainRate, m.InvalidRate, m.ErrorRate, m.LatencyP50Ms, m.LatencyP95Ms, joinBuckets(m.ByTask), joinBuckets(m.BySource))
+			}
+			if g := rep.Gate; g != nil {
+				verdict := "PASS"
+				if !g.Passed {
+					verdict = "FAIL: " + strings.Join(g.Reasons, "; ")
+				}
+				fmt.Fprintf(w, "GATE\t%s (improvement %+.4f, required %+.4f)\n", verdict, g.Improvement, g.MinImprovement)
+			}
+		}); err != nil {
+			return err
+		}
+		if rep.Gate != nil && !rep.Gate.Passed {
+			return fail(exitPromotionGateFailed, "promotion gate failed: do not deploy the candidate model")
+		}
+		if c := rep.Candidate; c.Errors > 0 || c.Unattempted > 0 {
+			return fail(1, fmt.Sprintf("evaluation incomplete: %d request errors, %d unattempted examples", c.Errors, c.Unattempted))
+		}
+		return nil
+	}}
+	cmd.Flags().StringVar(&dataset, "dataset", "", "JSONL file written by 'k8g ai dataset export' (normally validation.jsonl)")
+	mf.registerConnection(cmd, "Candidate model origin or provider base URL, e.g. http://127.0.0.1:8000 (same rules as 'k8g models test')", "Candidate model name served by --model-endpoint or the provider (e.g. the LoRA adapter's name)")
+	cmd.Flags().StringVar(&baselineEndpoint, "baseline-endpoint", "", "Baseline model origin with the candidate's provider settings; defaults to the candidate's endpoint when only --baseline-model is set")
+	cmd.Flags().StringVar(&baselineModel, "baseline-model", "", "Baseline model name; defaults to --model when only --baseline-endpoint is set")
+	cmd.Flags().StringVar(&baselineProfile, "baseline-profile-name", "", "Baseline from a --model-config profile, so candidate and baseline can use different providers (e.g. a hosted model against a local one)")
+	cmd.Flags().BoolVar(&skipWarmUp, "no-warm-up", false, "Skip the one unscored request each model gets before measuring, which lets a local server load the model so a cold start is not counted as an error (one extra request per model with a hosted provider)")
+	cmd.Flags().Float64Var(&minImprovement, "min-improvement", 0.02, "With a baseline: required accuracy gain of the candidate (absolute, e.g. 0.02 = 2 points); negative values allow a bounded regression")
+	cmd.Flags().IntVar(&maxExamples, "max-examples", aieval.DefaultMaxExamples, fmt.Sprintf("Examples evaluated, from the start of the file (1 to %d)", aieval.MaxMaxExamples))
+	cmd.Flags().IntVar(&concurrency, "concurrency", aieval.DefaultConcurrency, fmt.Sprintf("Concurrent requests per model (1 to %d)", aieval.MaxConcurrency))
+	cmd.Flags().DurationVar(&totalTimeout, "total-timeout", aieval.DefaultTotalTimeout, fmt.Sprintf("Deadline for the whole evaluation (at most %s); unattempted examples fail the gate", aieval.MaxTotalTimeout))
+	cmd.Flags().DurationVar(&timeout, "timeout", 15*time.Second, "Per-request timeout (1s to 2m; a local model loading on first use may need more than the default). With --model-config, a profile's own timeout applies unless this flag is set")
+	return cmd
+}
+
+// renderAI writes v as JSON or YAML, or calls table for the default format.
+func renderAI(out io.Writer, format string, v any, table func(*tabwriter.Writer)) error {
+	switch format {
+	case "json":
+		enc := json.NewEncoder(out)
+		enc.SetIndent("", "  ")
+		return enc.Encode(v)
+	case "yaml":
+		raw, err := json.Marshal(v)
+		if err != nil {
+			return err
+		}
+		if raw, err = yaml.JSONToYAML(raw); err != nil {
+			return err
+		}
+		_, err = out.Write(raw)
+		return err
+	}
+	w := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
+	table(w)
+	return w.Flush()
+}
+
+func joinCounts(m map[string]int) string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, len(keys))
+	for i, k := range keys {
+		parts[i] = fmt.Sprintf("%s=%d", k, m[k])
+	}
+	return strings.Join(parts, " ")
+}
+
+func joinBuckets(m map[string]aieval.Bucket) string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, len(keys))
+	for i, k := range keys {
+		parts[i] = fmt.Sprintf("%s=%.2f", k, m[k].Accuracy)
+	}
+	return strings.Join(parts, " ")
+}

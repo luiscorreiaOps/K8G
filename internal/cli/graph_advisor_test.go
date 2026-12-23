@@ -1,12 +1,15 @@
 package cli
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
+	"github.com/luiscorreiaOps/K8G/internal/logx"
 )
 
 type capturingAdvisor struct {
@@ -142,5 +145,33 @@ func TestGraphContextAdvisorDropsActiveContextWhenNoBudgetRemains(t *testing.T) 
 	}
 	if inner.prompt != base {
 		t.Fatal("expected original prompt when active context has no remaining budget")
+	}
+}
+
+func TestGraphContextAdvisorLogsWhatTheBudgetDropped(t *testing.T) {
+	var nodes []domain.Node
+	for i := 0; i < 200; i++ {
+		nodes = append(nodes, domain.Node{ID: fmt.Sprintf("node-%03d", i), Resource: domain.ResourceRef{Kind: "Pod", Namespace: "demo", Name: fmt.Sprintf("worker-%03d", i)}})
+	}
+	var logs bytes.Buffer
+	ctx := logx.WithLogger(context.Background(), logx.New(&logs, logx.Options{Level: logx.Debug}))
+	advisor := graphContextAdvisor{inner: &capturingAdvisor{}, graph: domain.Graph{Nodes: nodes}}
+	for i := 0; i < 2; i++ {
+		if _, err := advisor.Choose(ctx, "base prompt", []string{"A", "B"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := logs.String()
+	if strings.Count(out, "context trimmed to its budget (4000 bytes in all") != 1 || !strings.Contains(out, "/200, edges 0/0") {
+		t.Fatalf("expected one rate-limited trimming line with kept/offered counts, got:\n%s", out)
+	}
+
+	logs.Reset()
+	small := graphContextAdvisor{inner: &capturingAdvisor{}, graph: domain.Graph{Nodes: nodes[:2]}}
+	if _, err := small.Choose(ctx, "base prompt", []string{"A", "B"}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(logs.String(), "trimmed") || !strings.Contains(logs.String(), "history nodes 2/2") {
+		t.Fatalf("nothing dropped must only log the debug counts, got:\n%s", logs.String())
 	}
 }
