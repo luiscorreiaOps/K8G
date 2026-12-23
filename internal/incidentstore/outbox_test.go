@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/luiscorreiaOps/K8G/internal/domain"
 )
 
 func openOutboxStore(t *testing.T) *Store {
@@ -181,5 +183,82 @@ func TestRecurringFingerprintGetsAFreshRowOnceTheFirstIsTerminal(t *testing.T) {
 	pending, err := s.ListOutbox(ctx, OutboxFilter{Status: OutboxPending})
 	if err != nil || len(pending) != 1 || string(pending[0].Payload) != `{"state":"reopened"}` {
 		t.Fatalf("expected exactly 1 fresh pending row for the reopened incident, got %v %v", pending, err)
+	}
+}
+
+// TestEnqueueNotificationOnceSkipsPendingAndSentButRetriesDead checks that
+// a fingerprint is delivered once: a Pending or Sent row suppresses a new
+// one, a Dead row does not.
+func TestEnqueueNotificationOnceSkipsPendingAndSentButRetriesDead(t *testing.T) {
+	s := openOutboxStore(t)
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+
+	enqueue := func(fp string, at time.Time) bool {
+		t.Helper()
+		ok, err := s.EnqueueNotificationOnce(ctx, "slack", fp, "incident", []byte(`{}`), at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	if !enqueue("inc-1", t0) {
+		t.Fatal("expected the first enqueue to record a row")
+	}
+	if enqueue("inc-1", t0.Add(time.Second)) {
+		t.Fatal("expected a pending row to suppress a second one")
+	}
+	if _, _, err := s.DrainOutbox(ctx, 3, t0.Add(2*time.Second), func(string, string, []byte) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if enqueue("inc-1", t0.Add(time.Minute)) {
+		t.Fatal("expected a sent row to suppress a re-send of the same fingerprint")
+	}
+
+	if !enqueue("inc-2", t0) {
+		t.Fatal("expected the first enqueue of inc-2 to record a row")
+	}
+	failing := func(string, string, []byte) error { return errors.New("down") }
+	if _, dead, err := s.DrainOutbox(ctx, 1, t0.Add(time.Second), failing); err != nil || dead != 1 {
+		t.Fatalf("expected inc-2 dead-lettered, got dead=%d err=%v", dead, err)
+	}
+	if !enqueue("inc-2", t0.Add(time.Hour)) {
+		t.Fatal("expected a dead row not to suppress a new attempt")
+	}
+}
+
+// TestIncidentNotificationFingerprintChangesOnlyOnReopen checks that the
+// fingerprint is stable while an incident stays open and changes once it
+// resolved and came back.
+func TestIncidentNotificationFingerprintChangesOnlyOnReopen(t *testing.T) {
+	s := openOutboxStore(t)
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+	inc := domain.Incident{ID: "inc-1", Severity: "warning", Resource: domain.ResourceRef{Kind: "Pod", Namespace: "demo", Name: "web"}}
+	fingerprint := func() string {
+		t.Helper()
+		fp, err := s.IncidentNotificationFingerprint(ctx, inc.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fp
+	}
+	if err := s.Upsert(ctx, "c", "demo", []domain.Incident{inc}, t0, true, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Upsert(ctx, "c", "demo", []domain.Incident{inc}, t0.Add(time.Minute), true, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := fingerprint(); got != "inc-1" {
+		t.Fatalf("expected the plain incident ID while it stays open, got %q", got)
+	}
+	if err := s.Upsert(ctx, "c", "demo", nil, t0.Add(2*time.Minute), true, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Upsert(ctx, "c", "demo", []domain.Incident{inc}, t0.Add(3*time.Minute), true, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := fingerprint(); got != "inc-1#reopen-1" {
+		t.Fatalf("expected a new fingerprint after the incident reopened, got %q", got)
 	}
 }

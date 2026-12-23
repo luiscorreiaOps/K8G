@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"strconv"
 	"time"
 )
 
@@ -61,6 +62,43 @@ func (s *Store) EnqueueNotification(ctx context.Context, destination, fingerprin
 	_, err = s.db.ExecContext(ctx, `INSERT INTO outbox (id, destination, fingerprint, event, payload, status, attempts, last_error, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)`,
 		id, destination, fingerprint, event, string(payload), OutboxPending, ts, ts)
 	return err
+}
+
+// EnqueueNotificationOnce is EnqueueNotification for a notification that
+// must be delivered once per fingerprint: it records nothing when the
+// destination already has a Pending or Sent row for fingerprint, and
+// reports whether it enqueued. A Dead row does not count, so a delivery
+// that exhausted its attempts is tried again.
+func (s *Store) EnqueueNotificationOnce(ctx context.Context, destination, fingerprint, event string, payload []byte, now time.Time) (bool, error) {
+	var exists int
+	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM outbox WHERE destination = ? AND fingerprint = ? AND status IN (?, ?) LIMIT 1`, destination, fingerprint, OutboxPending, OutboxSent).Scan(&exists)
+	if err == nil {
+		return false, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	if err := s.EnqueueNotification(ctx, destination, fingerprint, event, payload, now); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// IncidentNotificationFingerprint returns the outbox fingerprint of the
+// incident's current open period: the incident ID until it is first
+// reopened, then "<id>#reopen-<n>" after the nth reopen (as counted by
+// Upsert). An incident that stays open across samples keeps one
+// fingerprint, so EnqueueNotificationOnce notifies it once; one that
+// resolved and came back gets a new fingerprint and is notified again.
+func (s *Store) IncidentNotificationFingerprint(ctx context.Context, incidentID string) (string, error) {
+	var reopens int
+	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(reopen_count), 0) FROM incident_reopens WHERE incident_id = ?`, incidentID).Scan(&reopens); err != nil {
+		return "", err
+	}
+	if reopens == 0 {
+		return incidentID, nil
+	}
+	return incidentID + "#reopen-" + strconv.Itoa(reopens), nil
 }
 
 // DrainOutbox attempts delivery of every Pending row via send(destination,

@@ -474,3 +474,64 @@ func TestWatchClosesJiraIssueWhenIncidentClears(t *testing.T) {
 		mu.Unlock()
 	}
 }
+
+// TestWatchOutboxNotifiesOncePerIncidentOpenPeriod: with --db, an incident
+// that stays open across samples is delivered once, not once per sample,
+// and is delivered again only after it resolved and came back.
+func TestWatchOutboxNotifiesOncePerIncidentOpenPeriod(t *testing.T) {
+	b, err := evidence.Load("../../testdata/replay.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	deliveries := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var p struct {
+			Event string `json:"event"`
+			Data  struct {
+				ID string `json:"id"`
+			} `json:"data"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&p)
+		if p.Event == "incident" {
+			mu.Lock()
+			deliveries[p.Data.ID]++
+			mu.Unlock()
+		}
+	}))
+	defer srv.Close()
+	// Samples 1-3 show the incidents, sample 4 is a complete healthy
+	// sample that resolves them, sample 5 shows them again.
+	calls := 0
+	collect := func(context.Context) (domain.Bundle, error) {
+		calls++
+		if calls == 4 {
+			healthy := b
+			healthy.Evidence = nil
+			return healthy, nil
+		}
+		return b, nil
+	}
+	connect := func() (dynamic.Interface, error) { return nil, nil }
+	cfg := config.Default()
+	output, failOn := "json", "none"
+	requireComplete, allNamespaces := false, false
+	cmd := watchCommand(&bytes.Buffer{}, &cfg, &output, &requireComplete, &failOn, &allNamespaces, collect, connect)
+	cmd.SetArgs([]string{"--samples", "5", "--interval", "1s", "--notify-webhook", srv.URL, "--db", filepath.Join(t.TempDir(), "w.db")})
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd.SetContext(ctx)
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(deliveries) == 0 {
+		t.Fatal("expected at least one incident to be delivered")
+	}
+	for id, n := range deliveries {
+		if n != 2 {
+			t.Fatalf("incident %s delivered %d time(s); want 2 (once for each open period, not once per sample)", id, n)
+		}
+	}
+}

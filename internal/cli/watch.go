@@ -425,18 +425,50 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 						log.Warnf("cannot enqueue outbox notification: %s", err)
 					}
 				}
+				// An incident is in every sample while it stays open, so it
+				// is enqueued once per open period (a new period starts when
+				// it resolved and came back), not once per sample.
+				alreadyDelivered := 0
+				enqueueOnce := func(destination string, configured bool, fingerprint, event string, data any) {
+					if !configured {
+						return
+					}
+					raw, err := json.Marshal(data)
+					if err != nil {
+						return
+					}
+					enqueued, err := outbox.EnqueueNotificationOnce(cmd.Context(), destination, fingerprint, event, raw, now)
+					if err != nil {
+						log.Warnf("cannot enqueue outbox notification: %s", err)
+					} else if !enqueued {
+						alreadyDelivered++
+					}
+				}
+				period := func(incident domain.Incident) string {
+					fp, err := outbox.IncidentNotificationFingerprint(cmd.Context(), incident.ID)
+					if err != nil {
+						log.Warnf("cannot read incident history for its notification key: %s", err)
+						return incident.ID
+					}
+					return fp
+				}
 				for _, incident := range s.Report.Incidents {
-					enqueue("webhook", webhook != nil, incident.ID, "incident", incident)
-					enqueue("slack", slack != nil, incident.ID, "incident", incident)
-					enqueue("teams", teams != nil, incident.ID, "incident", incident)
-					enqueue("pagerduty", pagerDuty != nil, incident.ID, "incident", incident)
-					enqueue("jira", jira != nil, incident.ID, "incident", incident)
-					enqueue("servicenow", serviceNow != nil, incident.ID, "incident", incident)
+					fp := period(incident)
+					enqueueOnce("webhook", webhook != nil, fp, "incident", incident)
+					enqueueOnce("slack", slack != nil, fp, "incident", incident)
+					enqueueOnce("teams", teams != nil, fp, "incident", incident)
+					enqueueOnce("pagerduty", pagerDuty != nil, fp, "incident", incident)
+					enqueueOnce("jira", jira != nil, fp, "incident", incident)
+					enqueueOnce("servicenow", serviceNow != nil, fp, "incident", incident)
 				}
 				for _, incident := range clearedIncidents {
-					enqueue("pagerduty", pagerDuty != nil, "resolved:"+incident.ID, "incident-resolved", incident)
-					enqueue("jira", jira != nil, "resolved:"+incident.ID, "incident-resolved", incident)
-					enqueue("servicenow", serviceNow != nil, "resolved:"+incident.ID, "incident-resolved", incident)
+					fp := "resolved:" + period(incident)
+					enqueueOnce("pagerduty", pagerDuty != nil, fp, "incident-resolved", incident)
+					enqueueOnce("jira", jira != nil, fp, "incident-resolved", incident)
+					enqueueOnce("servicenow", serviceNow != nil, fp, "incident-resolved", incident)
+				}
+				if alreadyDelivered > 0 {
+					log.Infof("sample %d: %d notification(s) not re-sent: already queued or delivered for the incident's current open period", s.Sequence, alreadyDelivered)
 				}
 				for _, signal := range s.Guardian {
 					enqueue("webhook", webhook != nil, signal.ID, "guardian-signal", signal)
@@ -617,7 +649,7 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 	cmd.Flags().StringArrayVar(&anomalyExcludeFlags, "anomaly-exclude", nil, `Repeatable "Kind/namespace/name=reason": skip this Pod's restart-count anomaly tracking entirely, recording the reason in each sample`)
 	cmd.Flags().BoolVar(&triggerOnChange, "trigger-on-change", false, "Open a Kubernetes Watch per collected resource type and sample sooner than --interval when real cluster activity is observed (never sooner than --interval since the last sample); requires the watch RBAC verb in addition to get/list -- best-effort, falls back to plain interval polling if watch access is unavailable")
 	cmd.Flags().StringVar(&baselineFile, "baseline-file", "", "Optional path to load/persist anomaly baselines across process restarts (loaded before sample 1, rewritten after every sample); empty always starts cold, same as before this flag existed")
-	cmd.Flags().StringVar(&outboxDB, "db", "", "Optional SQLite file: route notifications through a durable outbox (persists pending/dead-lettered deliveries across restarts, resends a recurring incident once its prior delivery is terminal) instead of the in-memory, per-run dedup; see 'k8g outbox list/retry'")
+	cmd.Flags().StringVar(&outboxDB, "db", "", "Optional SQLite file: route notifications through a durable outbox (persists pending/dead-lettered deliveries across restarts, notifies each destination once per incident open period, again only after the incident resolved and came back) instead of the in-memory, per-run dedup; see 'k8g outbox list/retry'")
 	rf.register(cmd)
 	extFlags.register(cmd)
 	cmd.Flags().IntVar(&retrainEvery, "ranking-retrain-every", 20, "With --ranking, train a candidate from all labels and run the promotion gates after this many new labels (1..1000)")
