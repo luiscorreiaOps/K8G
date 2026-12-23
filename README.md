@@ -80,7 +80,12 @@ flowchart LR
 ```
 
 Details: [architecture](docs/architecture.md),
-[threat model](docs/security/threat-model.md).
+[threat model](docs/security/threat-model.md). Further docs:
+[network reachability](docs/network-reachability.md),
+[remediation operations](docs/remediation-operations.md),
+[approval keys](docs/security/approval-keys.md),
+[local API](docs/openapi.json) and the decision records in [docs/adr](docs/adr).
+An index for AI assistants is in [llms.txt](llms.txt).
 
 ## AI layer
 

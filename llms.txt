@@ -1,0 +1,49 @@
+# K8G
+
+> K8G finds out why a Kubernetes workload is broken and shows the evidence. It reads the cluster (read-only), runs deterministic checks, groups related problems into incidents and walks a runbook to rank the likely causes. A language model is optional and advisory: it never decides or acts. Single Go binary, plus an optional operator and Helm chart.
+
+Pre-release: no published binaries or images, schemas are `v1alpha1`. Every link below is the raw Markdown or JSON of the `main` branch.
+
+## Overview
+
+- [README](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/README.md): what K8G does, quickstart, detections, ways to run it
+- [Architecture](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/architecture.md): the read-only pipeline (collect, minimize, analyze, report), investigations, probes, incidents, remediation and every serving mode
+- [Changelog](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/CHANGELOG.md): unreleased changes
+
+## Features
+
+- [Network reachability](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/network-reachability.md): `k8g reach`, network policy verdicts from collected evidence without sending traffic
+- [External analyzers](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/external-analyzers.md): custom checks in any language over gRPC or exec, protocol and security model
+- [Remediation operations](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/remediation-operations.md): the typed operations the guarded remediation engine can execute
+- [Helm chart](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/charts/k8g/README.md): in-cluster Job, CronJob, API, metrics, A2A and webhook modes
+
+## AI layer
+
+- [Model foundation](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/ai/model-foundation.md): what the advisory model does, knowledge pack, evaluation gate and fine-tuning kit
+- [Model providers](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/ai/providers.md): local, on-premises and hosted providers behind an egress policy
+- [Retrieval](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/ai/rag.md): hybrid search over runbooks and past incidents
+- [Ranking](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/ai/ranking.md): learned ordering of findings and incidents
+
+## Security
+
+- [Security policy](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/SECURITY.md): vulnerability reporting, security model and operating guidance
+- [Threat model](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/security/threat-model.md): trust boundaries and mitigations
+- [Approval keys](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/security/approval-keys.md): external key custody and multi-party approval for remediation
+
+## Decisions
+
+- [ADR 0001](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/adr/0001-read-only-core.md): read-only core first
+- [ADR 0002](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/adr/0002-schema-stability.md): stability policy for schemas
+
+## Interfaces
+
+- [Local API](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/openapi.json): OpenAPI 3.1 description of the loopback API served by `k8g serve`
+- [Analyzer protocol](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/proto/k8g/analyzer/v1alpha1/analyzer.proto): protobuf contract for external analyzers
+- [Report schema](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/schemas/report.v1alpha1.json): JSON schema of scan, diagnose and investigate output
+
+## Optional
+
+- [Contributing](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/CONTRIBUTING.md): development workflow and checks
+- [Bash analyzer example](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/examples/analyzers/exec-bash/README.md): exec analyzer in Bash
+- [Python analyzer example](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/examples/analyzers/exec-python/README.md): exec analyzer in Python
+- [Python gRPC analyzer example](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/examples/analyzers/python-grpc/README.md): gRPC analyzer as a sidecar

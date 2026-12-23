@@ -34,10 +34,12 @@ GOSEC_VERSION ?= v2.31.0
 .PHONY: security
 security:
 	$(GO) run github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VERSION) -quiet -exclude-generated -exclude=G304 ./...
-.PHONY: privacy-check
-check: fmt-check vet lint test test-evaluation privacy-check build smoke
+.PHONY: privacy-check llms-check
+check: fmt-check vet lint test test-evaluation privacy-check llms-check build smoke
 privacy-check:
 	python3 scripts/check-repo-privacy.py
+llms-check:
+	python3 scripts/check-llms-txt.py
 smoke: build
 	./bin/k8g version
 	./bin/k8g --help >/dev/null
