@@ -314,4 +314,10 @@ func TestRecoveryMarksOnlyNodesGettingHealthy(t *testing.T) {
 	if Recovery(domain.RecentChange{Kind: KindRollout, Summary: "condition Ready became True"}) {
 		t.Error("only Node changes can be recoveries")
 	}
+	if !Recovery(domain.RecentChange{Kind: KindCreated, Resource: domain.ResourceRef{Kind: "Node"}, Summary: "joined the cluster (created)"}) {
+		t.Error("a Node joining adds capacity and is not a suspect")
+	}
+	if Recovery(domain.RecentChange{Kind: KindCreated, Resource: domain.ResourceRef{Kind: "Deployment"}, Summary: "created"}) {
+		t.Error("a created workload is not a recovery")
+	}
 }

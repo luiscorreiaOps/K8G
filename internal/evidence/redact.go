@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // secretPatterns is a best-effort set of secret/PII shapes, applied to
@@ -65,7 +66,7 @@ func RedactLineCounts(s string) (string, map[string]int) {
 // SafeText makes text written outside K8G (external analyzers, local rules)
 // safe to store and display: whitespace collapsed to single spaces, secret
 // and PII shapes redacted, control and format characters removed, and the
-// result capped at max runes.
+// result capped at max bytes (UTF-8, cut on a rune boundary).
 func SafeText(s string, max int) string {
 	s = strings.Join(strings.Fields(s), " ")
 	s = RedactLine(s)
@@ -75,8 +76,14 @@ func SafeText(s string, max int) string {
 		}
 		return r
 	}, s)
-	if runes := []rune(s); len(runes) > max {
-		s = string(runes[:max-3]) + "..."
+	// The cap is in bytes, cut on a rune boundary: invalid UTF-8 became
+	// U+FFFD above, three bytes each, so counting runes could overshoot.
+	if len(s) > max {
+		cut := max - 3
+		for cut > 0 && !utf8.RuneStart(s[cut]) {
+			cut--
+		}
+		s = s[:cut] + "..."
 	}
 	return strings.TrimSpace(s)
 }

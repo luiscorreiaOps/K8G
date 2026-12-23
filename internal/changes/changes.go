@@ -519,6 +519,10 @@ func limitations(b domain.Bundle, g domain.Graph, ix index, deps map[string]bool
 // uncordon event. It stays in the timeline, but it neither explains a
 // failure nor disrupts Pods.
 func Recovery(c domain.RecentChange) bool {
+	// A Node joining adds capacity; running Pods do not move to it.
+	if c.Kind == KindCreated && c.Resource.Kind == "Node" {
+		return true
+	}
 	if c.Kind != KindNode {
 		return false
 	}

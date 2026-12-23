@@ -3,6 +3,7 @@ package evidence
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestRedactLineReplacesKnownSecretShapesNotTheWholeLine(t *testing.T) {
@@ -80,5 +81,13 @@ func TestRedactLineCoversProviderKeysAndCredentialShapes(t *testing.T) {
 	}
 	if got := RedactLine("the token expired after rotation"); got != "the token expired after rotation" {
 		t.Fatalf("ordinary prose changed: %q", got)
+	}
+}
+
+func TestSafeTextCapsBytes(t *testing.T) {
+	for _, s := range []string{strings.Repeat("\xea", 600), strings.Repeat("é", 600), strings.Repeat("x", 600)} {
+		if got := SafeText(s, 512); len(got) > 512 || !utf8.ValidString(got) {
+			t.Fatalf("len %d valid %v", len(got), utf8.ValidString(got))
+		}
 	}
 }
