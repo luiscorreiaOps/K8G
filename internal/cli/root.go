@@ -304,6 +304,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 	root.AddCommand(reachCommand(out, &output, &cfg.Namespace, &all, collect))
 	root.AddCommand(probeTCPCommand(out))
 	root.AddCommand(rankingCommand(out, &output))
+	root.AddCommand(dbCommand(out))
 	run := func(cmd *cobra.Command, args []string) (err error) {
 		ctx, span := telemetry.Tracer().Start(cmd.Context(), "k8g."+cmd.Name(), trace.WithAttributes(telemetry.String("namespace", cfg.Namespace)))
 		cmd.SetContext(ctx)

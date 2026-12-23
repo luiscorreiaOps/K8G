@@ -32,7 +32,7 @@ func incidentsListCommand(out io.Writer, output *string) *cobra.Command {
 		}
 		store, err := incidentstore.Open(dbPath)
 		if err != nil {
-			return fail(1, "cannot open incidents database: "+err.Error())
+			return fail(1, "cannot open incidents database: "+storageError(err))
 		}
 		defer store.Close()
 		records, err := store.List(cmd.Context(), incidentstore.ListFilter{Cluster: cluster, Namespace: namespace, Lifecycle: lifecycle, Since: from, Until: to, Limit: limit})
@@ -59,7 +59,7 @@ func incidentsShowCommand(out io.Writer, output *string) *cobra.Command {
 		}
 		store, err := incidentstore.Open(dbPath)
 		if err != nil {
-			return fail(1, "cannot open incidents database: "+err.Error())
+			return fail(1, "cannot open incidents database: "+storageError(err))
 		}
 		defer store.Close()
 		record, err := store.Get(cmd.Context(), id)
@@ -85,7 +85,7 @@ func incidentsExportCommand(out io.Writer) *cobra.Command {
 		}
 		db, err := incidentstore.Open(dbPath)
 		if err != nil {
-			return fail(1, "cannot open incidents database: "+err.Error())
+			return fail(1, "cannot open incidents database: "+storageError(err))
 		}
 		defer db.Close()
 		record, err := db.Get(cmd.Context(), id)
@@ -222,14 +222,37 @@ func renderIncidentRecords(out io.Writer, records []incidentstore.Record, format
 		_, err = out.Write(raw)
 		return err
 	}
+	// One database can hold several clusters and namespaces, so each row
+	// names its resource's namespace and, when more than one cluster is
+	// listed, a short prefix of the cluster identity.
+	clusters := map[string]bool{}
+	for _, r := range records {
+		clusters[r.Cluster] = true
+	}
 	w := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(w, "ID\tLIFECYCLE\tSEVERITY\tRESOURCE\tOCCURRENCES\tFIRST SEEN\tLAST SEEN\tSNAPSHOT")
+	header := "ID\tLIFECYCLE\tSEVERITY\tRESOURCE\tOCCURRENCES\tFIRST SEEN\tLAST SEEN\tSNAPSHOT"
+	if len(clusters) > 1 {
+		header = "ID\tCLUSTER\tLIFECYCLE\tSEVERITY\tRESOURCE\tOCCURRENCES\tFIRST SEEN\tLAST SEEN\tSNAPSHOT"
+	}
+	fmt.Fprintln(w, header)
 	for _, r := range records {
 		snapshot := r.SnapshotPath
 		if snapshot == "" {
 			snapshot = "-"
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s/%s\t%d\t%s\t%s\t%s\n", r.ID, r.Lifecycle, r.Severity, r.ResourceKind, r.ResourceName, r.Occurrences, r.FirstSeen.Format("2006-01-02T15:04:05Z"), r.LastSeen.Format("2006-01-02T15:04:05Z"), snapshot)
+		resource := r.ResourceKind + "/" + r.ResourceName
+		if ns := r.Incident.Resource.Namespace; ns != "" {
+			resource = r.ResourceKind + "/" + evidence.Safe(ns) + "/" + r.ResourceName
+		}
+		cluster := ""
+		if len(clusters) > 1 {
+			cluster = evidence.Safe(r.Cluster)
+			if len(cluster) > 12 {
+				cluster = cluster[:12]
+			}
+			cluster += "\t"
+		}
+		fmt.Fprintf(w, "%s\t%s%s\t%s\t%s\t%d\t%s\t%s\t%s\n", r.ID, cluster, r.Lifecycle, r.Severity, resource, r.Occurrences, r.FirstSeen.Format("2006-01-02T15:04:05Z"), r.LastSeen.Format("2006-01-02T15:04:05Z"), snapshot)
 	}
 	return w.Flush()
 }

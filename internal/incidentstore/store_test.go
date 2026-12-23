@@ -2,8 +2,11 @@ package incidentstore
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -776,5 +779,153 @@ func TestInvestigationHistoryEmptyForUnknownIncident(t *testing.T) {
 	}
 	if len(history) != 0 {
 		t.Fatalf("expected no rows for an incident ID with no saved investigation, got %+v", history)
+	}
+}
+
+// TestConcurrentOpenMigratesOnce: two processes (here, two Stores with
+// their own connections) opening the same new database at once must both
+// succeed; the schema is migrated once.
+func TestConcurrentOpenMigratesOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "shared.db")
+	errs := make(chan error, 8)
+	for range 8 {
+		go func() {
+			s, err := Open(path)
+			if err == nil {
+				err = s.Close()
+			}
+			errs <- err
+		}()
+	}
+	for range 8 {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestTrimKeepsCurrentStateAndFitsBudget: trimming removes the oldest
+// resolved history but never open incidents, and FitBudget brings the
+// live size down once it passes the budget.
+func TestTrimKeepsCurrentStateAndFitsBudget(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "trim.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	pad := strings.Repeat("x", 2000)
+	for i := range 400 {
+		inc := domain.Incident{ID: fmt.Sprintf("%064d", i), Resource: domain.ResourceRef{Kind: "Pod", Namespace: "demo", Name: fmt.Sprintf("p%d-%s", i, pad)}, Severity: "warning", Status: "complete"}
+		at := start.Add(time.Duration(i) * time.Minute)
+		if err := s.Upsert(ctx, "c", "demo", []domain.Incident{inc}, at, false, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Resolve all but the newest 50 with one complete sample naming only them.
+	var open []domain.Incident
+	for i := 350; i < 400; i++ {
+		open = append(open, domain.Incident{ID: fmt.Sprintf("%064d", i), Resource: domain.ResourceRef{Kind: "Pod", Namespace: "demo", Name: fmt.Sprintf("p%d-%s", i, pad)}, Severity: "warning", Status: "complete"})
+	}
+	if err := s.Upsert(ctx, "c", "demo", open, start.Add(time.Hour*10), true, ""); err != nil {
+		t.Fatal(err)
+	}
+	before, err := s.liveBytes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trimmed, err := s.FitBudget(ctx, before/2)
+	if err != nil || trimmed["incidents"] == 0 {
+		t.Fatalf("FitBudget %v %v", trimmed, err)
+	}
+	after, _ := s.liveBytes(ctx)
+	if after > before/2*3/4+64<<10 {
+		t.Fatalf("used %d -> %d, budget %d", before, after, before/2)
+	}
+	recs, err := s.List(ctx, ListFilter{Lifecycle: StatusOpen, Limit: 1000})
+	if err != nil || len(recs) != 50 {
+		t.Fatalf("open incidents must all survive, got %d %v", len(recs), err)
+	}
+}
+
+func TestExportImportReset(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(filepath.Join(dir, "a.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	inc := domain.Incident{ID: strings.Repeat("a", 64), Resource: domain.ResourceRef{Kind: "Pod", Namespace: "demo", Name: "p"}, Severity: "warning", Status: "complete"}
+	if err := s.Upsert(ctx, "c", "demo", []domain.Incident{inc}, time.Now().UTC(), true, ""); err != nil {
+		t.Fatal(err)
+	}
+	backup := filepath.Join(dir, "backup.db")
+	if err := s.Export(ctx, backup); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Export(ctx, backup); err == nil {
+		t.Fatal("export must never overwrite")
+	}
+	if fi, _ := os.Stat(backup); fi.Mode().Perm() != 0o600 {
+		t.Fatalf("backup mode %v", fi.Mode())
+	}
+	if n, err := s.Reset(ctx); err != nil || n == 0 {
+		t.Fatalf("reset %d %v", n, err)
+	}
+	if recs, _ := s.List(ctx, ListFilter{Limit: 10}); len(recs) != 0 {
+		t.Fatal("reset left rows")
+	}
+	s.Close()
+	restored := filepath.Join(dir, "restored.db")
+	if err := Import(ctx, backup, restored); err != nil {
+		t.Fatal(err)
+	}
+	if err := Import(ctx, backup, restored); err == nil {
+		t.Fatal("import must never overwrite")
+	}
+	r, err := Open(restored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if recs, _ := r.List(ctx, ListFilter{Limit: 10}); len(recs) != 1 {
+		t.Fatalf("restored %d incidents", len(recs))
+	}
+	junk := filepath.Join(dir, "junk.db")
+	_ = os.WriteFile(junk, []byte("not a database"), 0o600)
+	if err := Import(ctx, junk, filepath.Join(dir, "x.db")); err == nil {
+		t.Fatal("a non-database must be refused")
+	}
+}
+
+// TestResetRefusesHostileTableNames: an imported file can carry tables of
+// any name; reset never splices such a name into a statement.
+func TestResetRefusesHostileTableNames(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "a.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	if _, err := s.db.ExecContext(ctx, `CREATE TABLE "x""; DROP TABLE incidents; --" (a)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Reset(ctx); err == nil || !strings.Contains(err.Error(), "unexpected name") {
+		t.Fatalf("reset with a hostile table name: %v", err)
+	}
+	var n int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE name = 'incidents'`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("incidents table gone: %d %v", n, err)
+	}
+	for _, name := range []string{"incidents", "knowledge_edges", "a1"} {
+		if !plainIdentifier(name) {
+			t.Fatalf("%s refused", name)
+		}
+	}
+	for _, name := range []string{"", "1a", "A", `a"`, "a b", "a;", strings.Repeat("a", 65)} {
+		if plainIdentifier(name) {
+			t.Fatalf("%q accepted", name)
+		}
 	}
 }

@@ -25,7 +25,7 @@ func outboxCommand(out io.Writer, output *string) *cobra.Command {
 		}
 		store, err := incidentstore.Open(listDB)
 		if err != nil {
-			return fail(1, "cannot open outbox database: "+err.Error())
+			return fail(1, "cannot open outbox database: "+storageError(err))
 		}
 		defer store.Close()
 		rows, err := store.ListOutbox(cmd.Context(), incidentstore.OutboxFilter{Status: listStatus, Limit: listLimit})
@@ -46,7 +46,7 @@ func outboxCommand(out io.Writer, output *string) *cobra.Command {
 		}
 		store, err := incidentstore.Open(retryDB)
 		if err != nil {
-			return fail(1, "cannot open outbox database: "+err.Error())
+			return fail(1, "cannot open outbox database: "+storageError(err))
 		}
 		defer store.Close()
 		if err := store.RetryDeadLetter(cmd.Context(), retryID, time.Now().UTC()); err != nil {

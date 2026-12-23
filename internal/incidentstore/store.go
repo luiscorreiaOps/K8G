@@ -52,7 +52,8 @@ type Record struct {
 // concurrent use (database/sql pools its own connections); SQLite itself
 // serializes concurrent writers at the file level.
 type Store struct {
-	db *sql.DB
+	db   *sql.DB
+	path string
 }
 
 // connParams apply to every connection database/sql opens, so a
@@ -87,12 +88,30 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1) // one writer per process; other processes wait on busy_timeout
-	s := &Store{db: db}
-	if err := s.migrate(); err != nil {
+	s := &Store{db: db, path: path}
+	// Switching a new file to WAL takes an exclusive lock that SQLite does
+	// not wait for with busy_timeout, so a second process opening the same
+	// new file at that moment gets SQLITE_BUSY at once. Retry for as long
+	// as busy_timeout would have waited.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		err = s.migrate()
+		if err == nil || !isBusy(err) || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if err != nil {
 		_ = db.Close()
 		return nil, err
 	}
 	return s, nil
+}
+
+// isBusy reports SQLITE_BUSY / "database is locked" from the driver.
+func isBusy(err error) bool {
+	m := err.Error()
+	return strings.Contains(m, "SQLITE_BUSY") || strings.Contains(m, "database is locked")
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -333,9 +352,22 @@ CREATE TABLE IF NOT EXISTS ranking_feature_history (
 
 var schemaVersion = len(migrations) - 1
 
-func (s *Store) migrate() error {
+// migrate runs in one write transaction (_txlock=immediate), so two
+// processes opening a new or older database at the same time do not both
+// apply the same steps: the second waits on busy_timeout, then reads the
+// version the first committed.
+func (s *Store) migrate() (err error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_ = tx.Rollback()
+		}
+	}()
 	var version int
-	if err := s.db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+	if err = tx.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
 		return err
 	}
 	if version > schemaVersion {
@@ -343,51 +375,37 @@ func (s *Store) migrate() error {
 	}
 	for v := version + 1; v <= schemaVersion; v++ {
 		if v == 10 {
-			if err := s.ensureKnowledgeNodeNamespaceColumn(); err != nil {
+			if err = ensureColumn(tx, "knowledge_nodes", "resource_namespace", `ALTER TABLE knowledge_nodes ADD COLUMN resource_namespace TEXT NOT NULL DEFAULT '__unknown__'`); err != nil {
 				return fmt.Errorf("incidentstore: migration to version %d failed: %w", v, err)
 			}
 		}
 		if v == 12 {
-			if err := s.ensureRunbookDocumentsEntityLinksColumn(); err != nil {
+			if err = ensureColumn(tx, "runbook_documents", "entity_links", `ALTER TABLE runbook_documents ADD COLUMN entity_links TEXT NOT NULL DEFAULT ''`); err != nil {
 				return fmt.Errorf("incidentstore: migration to version %d failed: %w", v, err)
 			}
 		}
-		if _, err := s.db.Exec(migrations[v]); err != nil {
+		if _, err = tx.Exec(migrations[v]); err != nil {
 			return fmt.Errorf("incidentstore: migration to version %d failed: %w", v, err)
 		}
-		if _, err := s.db.Exec(fmt.Sprintf("PRAGMA user_version = %d", v)); err != nil {
+		if _, err = tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", v)); err != nil {
 			return err
 		}
 	}
-	return nil
+	return tx.Commit()
 }
 
-// ensureKnowledgeNodeNamespaceColumn makes migration 10 safe for databases
-// whose schema already contains the column while user_version still reports
-// an older version (for example, after an interrupted/manual migration).
-func (s *Store) ensureKnowledgeNodeNamespaceColumn() error {
+// ensureColumn makes migrations 10 and 12 safe for databases whose schema
+// already contains the column while user_version still reports an older
+// version (for example, after an interrupted or manual migration).
+func ensureColumn(tx *sql.Tx, table, column, alter string) error {
 	var count int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('knowledge_nodes') WHERE name = ?`, "resource_namespace").Scan(&count); err != nil {
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, table, column).Scan(&count); err != nil {
 		return err
 	}
 	if count != 0 {
 		return nil
 	}
-	_, err := s.db.Exec(`ALTER TABLE knowledge_nodes ADD COLUMN resource_namespace TEXT NOT NULL DEFAULT '__unknown__'`)
-	return err
-}
-
-// ensureRunbookDocumentsEntityLinksColumn makes migration 12 safe for
-// databases whose schema already contains the column.
-func (s *Store) ensureRunbookDocumentsEntityLinksColumn() error {
-	var count int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('runbook_documents') WHERE name = ?`, "entity_links").Scan(&count); err != nil {
-		return err
-	}
-	if count != 0 {
-		return nil
-	}
-	_, err := s.db.Exec(`ALTER TABLE runbook_documents ADD COLUMN entity_links TEXT NOT NULL DEFAULT ''`)
+	_, err := tx.Exec(alter)
 	return err
 }
 
