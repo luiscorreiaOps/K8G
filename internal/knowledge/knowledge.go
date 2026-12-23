@@ -62,6 +62,9 @@ type Prompts struct {
 	ExplainSystem string `json:"explainSystem"`
 	// RoutineSystem names a learned hourly routine in an operator's words.
 	RoutineSystem string `json:"routineSystem"`
+	// ReorganizeSystem ranks near-tied learned routines when a pack is
+	// over its series limit.
+	ReorganizeSystem string `json:"reorganizeSystem"`
 }
 
 // Pack is the decoded, validated knowledge pack.
@@ -115,7 +118,7 @@ func Decode(raw []byte) (*Pack, error) {
 	if !versionPattern.MatchString(p.Version) {
 		return nil, errors.New("invalid knowledge pack version")
 	}
-	if p.Prompts.ChooseSystem == "" || p.Prompts.ExplainSystem == "" || p.Prompts.RoutineSystem == "" || len(p.Prompts.ChooseSystem) > maxSystemPromptLen || len(p.Prompts.ExplainSystem) > maxSystemPromptLen || len(p.Prompts.RoutineSystem) > maxSystemPromptLen {
+	if p.Prompts.ChooseSystem == "" || p.Prompts.ExplainSystem == "" || p.Prompts.RoutineSystem == "" || p.Prompts.ReorganizeSystem == "" || len(p.Prompts.ReorganizeSystem) > maxSystemPromptLen || len(p.Prompts.ChooseSystem) > maxSystemPromptLen || len(p.Prompts.ExplainSystem) > maxSystemPromptLen || len(p.Prompts.RoutineSystem) > maxSystemPromptLen {
 		return nil, errors.New("invalid knowledge pack prompts")
 	}
 	if !strings.Contains(p.Prompts.ChooseSystem, "{labels}") || !strings.Contains(p.Prompts.ChooseSystem, "{count}") {

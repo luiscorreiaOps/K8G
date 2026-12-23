@@ -60,7 +60,23 @@ type Plan struct {
 	NamerProvider  string
 	NamerModel     string
 	NamerTemplate  string
+	// Reorganize lets the Namer's model order the near-tied series when
+	// more passed the gates than MaxSeries allows; ReorganizeSystem is its
+	// system message.
+	Reorganize       bool
+	ReorganizeSystem string
 }
+
+// kept is a series that passed the gates, with its held-out usefulness
+// and its index in Result.Outcomes.
+type kept struct {
+	series routine.Series
+	score  float64
+	index  int
+}
+
+// OperatorProvider marks a note a person wrote ('k8g learn edit --note').
+const OperatorProvider = "operator"
 
 // Outcome is what happened to one series.
 type Outcome struct {
@@ -119,11 +135,6 @@ func Run(ctx context.Context, fetch Fetcher, p Plan) (Result, error) {
 	start := now.AddDate(0, 0, -p.Days)
 	folds := walkForward(now, start, p.LearnDays, p.HoldoutDays)
 	res := Result{Routines: &routine.File{SchemaVersion: routine.SchemaVersion, TimeZone: p.Location.String(), LearnedAt: now, From: now.AddDate(0, 0, -p.LearnDays), To: now}}
-	type kept struct {
-		series routine.Series
-		score  float64
-		index  int
-	}
 	var keep []kept
 	fetched := fetchAll(ctx, fetch, p.Queries, start, now)
 	read := 0
@@ -186,15 +197,8 @@ func Run(ctx context.Context, fetch Fetcher, p Plan) (Result, error) {
 		return Result{}, errors.New("no series could be read: " + res.Outcomes[0].Reason)
 	}
 	// Fit the limit: the series whose routines explained the most held-out
-	// hours stay.
-	sort.SliceStable(keep, func(i, j int) bool { return keep[i].score > keep[j].score })
-	for i, k := range keep {
-		if i >= p.MaxSeries {
-			res.Outcomes[k.index].Kept = false
-			res.Outcomes[k.index].Reason = fmt.Sprintf("dropped to fit the limit of %d series", p.MaxSeries)
-			res.Provenance.Reorganized = append(res.Provenance.Reorganized, "dropped "+entry(k.series.Name)+": over the series limit, least useful on the holdout")
-			continue
-		}
+	// hours stay; a model may only order the near-ties at the cut.
+	for _, k := range fitSeries(ctx, p, keep, &res) {
 		res.Routines.Series = append(res.Routines.Series, k.series)
 	}
 	sort.Slice(res.Routines.Series, func(i, j int) bool { return res.Routines.Series[i].Name < res.Routines.Series[j].Name })

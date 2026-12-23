@@ -127,7 +127,11 @@ contains.
   `routines` and `learned-pack` capabilities, additive within `v1alpha1`.
 - Local rules pinned to a cluster compare the bundle's `cluster` identity;
   before, they compared the identity method text, the same on every cluster.
-- Knowledge pack `k8g-knowledge/3`: adds the routine naming prompt.
+- Learned packs report how full each limit is and warn near one. Past the
+  series limit a connected model may order only the near-tied series at the
+  cut; notes keep people's words before a model's.
+- Knowledge pack `k8g-knowledge/3`: adds the routine naming and
+  reorganization prompts.
 - `SafeText` caps text in bytes on a rune boundary, so invalid UTF-8 cannot
   push sanitized text past its limit.
 - `CreateContainerConfigError` investigations use a `pod-config` runbook and a

@@ -122,9 +122,9 @@ func (d *Draft) Annotate(entry, text string) error {
 		return errors.New("note refused: it must be plain text without commands or links")
 	}
 	text = cleaned
-	d.Provenance.Notes = slices.DeleteFunc(d.Provenance.Notes, func(n learnedpack.Note) bool { return n.Entry == entry && n.Provider == "operator" })
+	d.Provenance.Notes = slices.DeleteFunc(d.Provenance.Notes, func(n learnedpack.Note) bool { return n.Entry == entry && n.Provider == OperatorProvider })
 	if text != "" {
-		d.Provenance.Notes = append(d.Provenance.Notes, learnedpack.Note{Entry: entry, Text: text, Provider: "operator"})
+		d.Provenance.Notes = append(d.Provenance.Notes, learnedpack.Note{Entry: entry, Text: text, Provider: OperatorProvider})
 	}
 	d.record("annotated " + entry)
 	return nil
@@ -168,6 +168,7 @@ func Commit(root string, d *Draft, by, version string, now time.Time) (int, erro
 	if err != nil {
 		return 0, err
 	}
+	Fit(&d.Provenance, d.Entries())
 	for _, a := range d.Actions {
 		Record(&d.Provenance, now, by, a, n)
 	}

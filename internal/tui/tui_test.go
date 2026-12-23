@@ -155,6 +155,16 @@ func TestTintLearnColumns(t *testing.T) {
 	}
 }
 
+func TestTintLimitStates(t *testing.T) {
+	c := Caps{Color: true}
+	out := Tint("LIMIT   USED  MAX  STATE\nseries  32    32   full\nnotes   240   256  near\nrules   1     200  ok\n\nReorganized: dropped routine:x\n", c)
+	for _, want := range []string{c.Paint(Critical, "full"), c.Paint(Warning, "near"), c.Paint(OK, "ok"), c.Paint(Meta, "Reorganized: dropped routine:x")} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q in %q", want, out)
+		}
+	}
+}
+
 func TestTintNotesUnderFindings(t *testing.T) {
 	c := Caps{Color: true}
 	out := Tint("SEVERITY  ANALYZER  OBSERVATION\nwarning   a.b       x\n                    Learned (pack, generation 3): routine hour\n", c)

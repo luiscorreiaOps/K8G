@@ -31,7 +31,8 @@ its own base model on K8G's evaluation.
   states the meaning, up to three typical causes, the evidence that
   discriminates between them, up to three safe read-only checks, and, for
   findings, the planner queries ranked from most to least informative;
-- the system prompt templates for Choose and Explain.
+- the system prompt templates for Choose and Explain, and for naming and
+  reorganizing learned routines (see [learning](../learning.md)).
 
 The pack has a version (`k8g-knowledge/3`) and a SHA-256 of its bytes. A
 test pins both, so any content change must bump the version. Model metadata

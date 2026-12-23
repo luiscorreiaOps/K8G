@@ -63,7 +63,7 @@ Every decision is written to the pack's provenance with its numbers, and
 A model can name what was learned (`--model-provider gemini --model ...`).
 It sees only the computed statistics, never resource names, Secrets or logs;
 its text is stored as an unverified note, cleaned of control characters,
-links and command lines, and never changes what is kept.
+links and command lines, and never changes what passes the gates.
 
 ## Learning never hides anything
 
@@ -92,11 +92,25 @@ generation that verifies is used; a damaged one is skipped with a warning.
 
 | Limit | Value | When reached |
 |---|---|---|
-| series per pack | 32 (`--max-series`) | the series that explained the fewest held-out hours are left out, and provenance says so |
+| series per pack | 32 (`--max-series`) | the least useful series on the held-out windows are left out (see below) |
 | rules per pack | 200 | refused |
-| notes | 256, 512 bytes each | refused |
+| notes | 256, 512 bytes each | notes of removed entries go first, then model notes; people's notes are kept |
 | pack size | 4 MiB | refused |
 | change history | newest 1024 changes | oldest dropped |
+
+`k8g learn show` prints how full each limit is (`ok`, `near` from 90%,
+`full`), and every write logs a warning for a limit that is near, so whoever
+runs K8G sees it before entries are dropped. Everything dropped is listed
+under `Reorganized` in the pack's provenance.
+
+Past `--max-series`, the series that explained the most held-out hours
+stay. With a model connected, the model may order the near-ties at the cut:
+series within 25% of the usefulness of the last one kept. It sees only
+their numbers and the findings they explain, so it can prefer two series
+that explain different findings over two that explain the same ones. It can
+never keep a series below that band or drop one above it, anything it
+answers that is not a candidate is ignored, and when it does not answer the
+ranking decides. `--model-reorganize=false` turns this off.
 
 `k8g learn show --dir D` lists who changed the pack, when and how (OS
 account and host), and every change is also logged.

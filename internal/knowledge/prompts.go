@@ -311,3 +311,7 @@ func UnpromptedKeywords(prompt string, keywords []string) []string {
 	}
 	return out
 }
+
+// ReorganizeSystemPrompt is the system message that ranks near-tied
+// learned routines for the series limit.
+func ReorganizeSystemPrompt() string { return mustDefault().Prompts.ReorganizeSystem }

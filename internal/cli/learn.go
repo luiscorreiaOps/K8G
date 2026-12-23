@@ -42,6 +42,7 @@ func learnBuildCommand(out io.Writer, output *string) *cobra.Command {
 	mf := &modelFlags{}
 	var dir string
 	var holdoutDays, learnDays, keep, maxSeries int
+	var reorganize bool
 	var dryRun bool
 	var until string
 	var explainsFlags []string
@@ -95,6 +96,7 @@ func learnBuildCommand(out io.Writer, output *string) *cobra.Command {
 			}
 			plan.Namer, plan.NamerSystem, plan.NamerModel = a, knowledge.RoutineSystemPrompt(), mf.model
 			plan.NamerProvider, plan.NamerTemplate = mf.conn.provider, knowledge.Version()
+			plan.Reorganize, plan.ReorganizeSystem = reorganize, knowledge.ReorganizeSystemPrompt()
 		}
 		res, err := learn.Run(cmd.Context(), promFetcher(client), plan)
 		if err != nil {
@@ -109,13 +111,14 @@ func learnBuildCommand(out io.Writer, output *string) *cobra.Command {
 			}
 			by := actor()
 			var rules []byte
+			var entries []string
 			if prev, _, err := learn.Current(dir, time.Now()); err == nil {
 				// Rules, the change history, people's notes and pauses
 				// outlive a rebuild of the routines.
 				res.Provenance.Changes = prev.Provenance.Changes
 				paused = keptPaused(prev.Manifest.Paused, res)
 				for _, n := range prev.Provenance.Notes {
-					if n.Provider == "operator" && (!strings.HasPrefix(n.Entry, "routine:") || res.Routines != nil) {
+					if n.Provider == learn.OperatorProvider {
 						res.Provenance.Notes = append(res.Provenance.Notes, n)
 					}
 				}
@@ -124,7 +127,12 @@ func learnBuildCommand(out io.Writer, output *string) *cobra.Command {
 						return fail(1, err.Error())
 					}
 				}
+				entries = prev.Rules.IDs()
 			}
+			for _, s := range res.Routines.Series {
+				entries = append(entries, "routine:"+strings.ToLower(s.Name))
+			}
+			learn.Fit(&res.Provenance, entries)
 			learn.Record(&res.Provenance, time.Now(), by, fmt.Sprintf("built from %d days of history (%d series kept)", src.days, len(res.Routines.Series)), n)
 			err = learnedpack.Write(next, learnedpack.Contents{Generation: n, K8GVersion: Version, CreatedAt: time.Now(), Rules: rules, Routines: res.Routines, Provenance: res.Provenance, Paused: paused, Keep: keep})
 			if err != nil {
@@ -132,6 +140,7 @@ func learnBuildCommand(out io.Writer, output *string) *cobra.Command {
 			}
 			written, gen = next, n
 			logx.From(cmd.Context()).Named("learn").Infof("learned pack %s changed by %s: built generation %d", dir, by, n)
+			warnLimits(cmd.Context(), dir)
 			pruneGenerations(cmd.Context(), dir, keep)
 		}
 		return printLearn(out, *output, res, loc, written, gen, holdoutDays)
@@ -146,6 +155,7 @@ func learnBuildCommand(out io.Writer, output *string) *cobra.Command {
 	cmd.Flags().IntVar(&learnDays, "learn-days", learn.DefaultLearnDays, "Recent days a routine is learned from, so learning follows the company as it changes; the rest of --days becomes more held-out windows (walk-forward)")
 	cmd.Flags().IntVar(&keep, "keep", learn.DefaultKeep, "Generations to keep in --dir; older ones are removed after a successful write (at least 2, so the previous one stays as a fallback)")
 	cmd.Flags().IntVar(&maxSeries, "max-series", routine.MaxSeries, "Most series a generation keeps; past it the series that explained the fewest held-out hours are left out")
+	cmd.Flags().BoolVar(&reorganize, "model-reorganize", true, "With --model, past --max-series let the model order the near-tied series at the cut (within 25% of its usefulness); it can never keep a weaker series nor drop a clearly stronger one, and every choice is listed under Reorganized")
 	cmd.Flags().StringArrayVar(&explainsFlags, "explains", nil, "Repeatable series=rule-prefix: findings of matching rules (e.g. restarts=behavior.restart or restarts=pod.crash) that come at one of the series' routine hours are marked as such in scan and watch reports; never hidden or lowered")
 	cmd.Flags().StringVar(&until, "until", "", "With --dry-run: end the window at this RFC 3339 time instead of now, to backtest how learning would have done earlier")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Learn and judge, print the result, write nothing")
@@ -242,7 +252,8 @@ func learnShowCommand(out io.Writer, output *string) *cobra.Command {
 				Rules      []string               `json:"rules"`
 				Routines   *routine.File          `json:"routines,omitempty"`
 				Provenance learnedpack.Provenance `json:"provenance"`
-			}{p.Manifest, p.Rules.IDs(), p.Routines, p.Provenance})
+				Limits     []learn.Use            `json:"limits"`
+			}{p.Manifest, p.Rules.IDs(), p.Routines, p.Provenance, learn.Usage(p)})
 		}
 		fmt.Fprintf(out, "Generation %d, written %s by K8G %s\n", p.Manifest.Generation, p.Manifest.CreatedAt.Format(time.RFC3339), p.Manifest.K8GVersion)
 		if ids := p.Rules.IDs(); len(ids) > 0 {
@@ -274,6 +285,13 @@ func learnShowCommand(out io.Writer, output *string) *cobra.Command {
 			if err := w.Flush(); err != nil {
 				return err
 			}
+		}
+		for _, r := range p.Provenance.Reorganized {
+			fmt.Fprintln(out, "Reorganized: "+r)
+		}
+		fmt.Fprintln(out)
+		if err := printLimits(out, learn.Usage(p)); err != nil {
+			return err
 		}
 		fmt.Fprintln(out, "Turn it off with --learned off or K8G_LEARNED=off; leave one entry out with --learned-disable")
 		return nil
@@ -325,6 +343,7 @@ func deriveGeneration(ctx context.Context, out io.Writer, dir, what string, chan
 		logx.From(ctx).Named("learn").Infof("learned pack %s changed by %s: %s (generation %d)", dir, by, a, n)
 	}
 	pruneGenerations(ctx, dir, p.Manifest.Keep)
+	warnLimits(ctx, dir)
 	fmt.Fprintf(out, "%s: wrote generation %d from generation %d; undo with 'k8g learn rollback --dir %s --to %d'\n", what, n, p.Manifest.Generation, dir, p.Manifest.Generation)
 	return nil
 }
@@ -552,4 +571,35 @@ func learnServeCommand() *cobra.Command {
 	cmd.Flags().StringArrayVar(&disabled, "disable", nil, "Repeatable: a learned entry not to serve, a rule ID or routine:<series>")
 	cmd.Flags().DurationVar(&reload, "reload", learnedplugin.DefaultReload, "How often to look for a new generation; a pack that fails to read keeps the previous one in use")
 	return cmd
+}
+
+// printLimits shows how full each limit of a pack is. Past a limit the
+// next write reorganizes the pack (see 'k8g learn build --max-series').
+func printLimits(out io.Writer, uses []learn.Use) error {
+	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "LIMIT	USED	MAX	STATE")
+	for _, u := range uses {
+		state := "ok"
+		if u.Used >= u.Limit {
+			state = "full"
+		} else if u.Near() {
+			state = "near"
+		}
+		fmt.Fprintf(w, "%s\t%d\t%d\t%s\n", u.Item, u.Used, u.Limit, state)
+	}
+	return w.Flush()
+}
+
+// warnLimits logs, for whoever runs K8G, the limits a pack just written
+// is close to.
+func warnLimits(ctx context.Context, dir string) {
+	p, _, err := learn.Current(dir, time.Now())
+	if err != nil {
+		return
+	}
+	for _, u := range learn.Usage(p) {
+		if u.Near() {
+			logx.From(ctx).Named("learn").Warnf("learned pack %s generation %d uses %d of %d %s: past the limit the next write drops the least useful entries (see 'k8g learn show --dir %s')", dir, p.Manifest.Generation, u.Used, u.Limit, u.Item, dir)
+		}
+	}
 }

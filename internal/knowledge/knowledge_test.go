@@ -19,7 +19,7 @@ import (
 // the old version keep meaning what they meant.
 const (
 	packVersion = "k8g-knowledge/3"
-	packSHA256  = "bf8ecffc9810d84c45dc0423fab961663bde418ebe70f1088ebb574d5ca3e5b7"
+	packSHA256  = "30b21a111a9da64709bbf8c686e5523f6f064f045f3c53ad018ddc1fd2ca190f"
 )
 
 func TestEmbeddedPackIsValidAndPinned(t *testing.T) {
@@ -347,7 +347,7 @@ func TestExplainPromptIsBoundedAndRedacted(t *testing.T) {
 }
 
 func TestDecodeRejectsMalformedPacks(t *testing.T) {
-	base := `{"version":"k8g-knowledge/1","prompts":{"chooseSystem":"{count} {labels}","explainSystem":"x","routineSystem":"r"},"entries":[%s]}`
+	base := `{"version":"k8g-knowledge/1","prompts":{"chooseSystem":"{count} {labels}","explainSystem":"x","routineSystem":"r","reorganizeSystem":"o"},"entries":[%s]}`
 	good := `{"rule":"a.b","source":"analyzers","meaning":"m","causes":["c"],"evidence":"e","checks":["k"],"queries":["status"]}`
 	if _, err := Decode([]byte(strings.Replace(base, "%s", good, 1))); err != nil {
 		t.Fatal(err)

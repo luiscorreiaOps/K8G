@@ -42,11 +42,11 @@ func statusRole(v string) Role {
 
 func stateRole(v string) Role {
 	switch v {
-	case "independently-confirmed", "resolved", "current":
+	case "independently-confirmed", "resolved", "current", "ok":
 		return OK
-	case "supporting-event-observed", "changed", "new":
+	case "supporting-event-observed", "changed", "new", "near":
 		return Warning
-	case "contradicted", "unreadable":
+	case "contradicted", "unreadable", "full":
 		return Critical
 	case "insufficient-evidence", "unchanged":
 		return Meta
@@ -64,6 +64,7 @@ var metaPrefixes = []string{
 	"Every investigation field",
 	"Hypotheses (ranked by evidence",
 	"Candidates without evidence yet",
+	"Reorganized: ",
 }
 
 type column struct {
