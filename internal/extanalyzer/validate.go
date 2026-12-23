@@ -2,7 +2,6 @@ package extanalyzer
 
 import (
 	"strings"
-	"unicode"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
@@ -127,20 +126,5 @@ func resolve(r *pb.ObjectRef, byName map[string][]domain.Evidence) (domain.Evide
 	return domain.Evidence{}, dropAmbiguousResource
 }
 
-// sanitize makes analyzer text safe to store and display: whitespace
-// collapsed to single spaces, secret and PII shapes redacted, control and
-// format characters removed, and the result capped at max runes.
-func sanitize(s string, max int) string {
-	s = strings.Join(strings.Fields(s), " ")
-	s = evidence.RedactLine(s)
-	s = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || unicode.In(r, unicode.Cf) {
-			return -1
-		}
-		return r
-	}, s)
-	if runes := []rune(s); len(runes) > max {
-		s = string(runes[:max-3]) + "..."
-	}
-	return strings.TrimSpace(s)
-}
+// sanitize is evidence.SafeText.
+func sanitize(s string, max int) string { return evidence.SafeText(s, max) }

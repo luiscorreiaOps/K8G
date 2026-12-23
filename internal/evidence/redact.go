@@ -1,6 +1,10 @@
 package evidence
 
-import "regexp"
+import (
+	"regexp"
+	"strings"
+	"unicode"
+)
 
 // secretPatterns is a best-effort set of secret/PII shapes, applied to
 // untrusted free text that is not allowlisted or hashed at collection,
@@ -56,4 +60,23 @@ func RedactLineCounts(s string) (string, map[string]int) {
 		}
 	}
 	return s, counts
+}
+
+// SafeText makes text written outside K8G (external analyzers, local rules)
+// safe to store and display: whitespace collapsed to single spaces, secret
+// and PII shapes redacted, control and format characters removed, and the
+// result capped at max runes.
+func SafeText(s string, max int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	s = RedactLine(s)
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf) {
+			return -1
+		}
+		return r
+	}, s)
+	if runes := []rune(s); len(runes) > max {
+		s = string(runes[:max-3]) + "..."
+	}
+	return strings.TrimSpace(s)
 }

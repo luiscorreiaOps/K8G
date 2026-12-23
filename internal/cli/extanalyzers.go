@@ -6,6 +6,7 @@ import (
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/extanalyzer"
+	"github.com/luiscorreiaOps/K8G/internal/localrules"
 	"github.com/spf13/cobra"
 )
 
@@ -18,6 +19,7 @@ type externalAnalyzerFlags struct {
 	maxFindings, concurrency  int
 	maxSeverity               string
 	caFile, certFile, keyFile string
+	localRules                string
 }
 
 func (f *externalAnalyzerFlags) register(cmd *cobra.Command) {
@@ -31,6 +33,19 @@ func (f *externalAnalyzerFlags) register(cmd *cobra.Command) {
 	fs.StringVar(&f.caFile, "external-analyzer-ca", "", "PEM CA bundle that verifies non-loopback --external-analyzer host:port targets (TLS is required for them)")
 	fs.StringVar(&f.certFile, "external-analyzer-cert", "", "Optional PEM client certificate for TLS external analyzers; requires --external-analyzer-key")
 	fs.StringVar(&f.keyFile, "external-analyzer-key", "", "PEM private key of --external-analyzer-cert")
+	fs.StringVar(&f.localRules, "local-rules", "", "Local declarative rules file ("+localrules.SchemaVersion+"): checks for this cluster that add advisory local.<name> findings, at most warning, never sent to models or used for runbooks or remediation; see docs/local-rules.md. Must not be writable by group or others")
+}
+
+// rules loads --local-rules; nil without it.
+func (f *externalAnalyzerFlags) rules() (*localrules.Set, error) {
+	if f.localRules == "" {
+		return nil, nil
+	}
+	s, err := localrules.Load(f.localRules, time.Now())
+	if err != nil {
+		return nil, fail(2, "invalid --local-rules: "+err.Error())
+	}
+	return s, nil
 }
 
 // build returns nil when no analyzer is configured.

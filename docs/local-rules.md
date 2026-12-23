@@ -1,0 +1,93 @@
+# Local rules
+
+Local rules teach K8G about one cluster without a release: a team's naming
+convention, a job that must run before a service starts, a configuration
+problem that keeps coming back. A rule is data, not code. It compares fields
+of the evidence K8G already collected and, when they match, adds an advisory
+finding with the team's own explanation and next steps.
+
+```bash
+k8g rules check --file rules.json --positive broken-1.json --positive broken-2.json --healthy ok-1.json
+k8g scan -n payments --local-rules rules.json
+```
+
+`--local-rules` works with `scan`, `diagnose`, `investigate`, `replay`,
+`incidents` and `watch`.
+
+## What a rule can and cannot do
+
+| A local rule | |
+|---|---|
+| adds findings named `local.<name>` | never removes, hides or changes a built-in finding |
+| reports `info` or `warning` | never `critical` |
+| reads minimized evidence fields and labels by hash | runs no code, regular expression or template; sees no Secret, log or Event text |
+| has an explanation and next steps written by the team | never reaches a model prompt, never selects a runbook or a remediation operation |
+| expires at most 180 days after it was created | an expired rule is skipped and the report says so |
+
+The rules file is trusted configuration: it must be a regular file, not a
+symlink, not writable by group or others, at most 1 MiB, with at most 200
+rules. Text with control characters or secret shapes is refused.
+
+## Format
+
+```json
+{
+  "schemaVersion": "k8g.io/local-rules/v1alpha1",
+  "cluster": "",
+  "rules": [
+    {
+      "id": "local.payments-config-pending",
+      "description": "Payments API Pods waiting on the configuration the release job creates",
+      "severity": "warning",
+      "created": "2026-12-23T00:00:00Z",
+      "expires": "2027-03-23T00:00:00Z",
+      "match": {"kind": "Pod", "namespaces": ["payments"]},
+      "when": [
+        {"field": "containers[].waiting", "op": "eq", "value": "CreateContainerConfigError"},
+        {"field": "labels.team", "op": "eq", "value": "payments"}
+      ],
+      "explanation": "The payments API reads its database URL from a ConfigMap the release job creates; when the job did not run, every Pod waits here.",
+      "nextSteps": ["Check the last run of the payments release job before editing the Deployment."]
+    }
+  ]
+}
+```
+
+`cluster`, when set, is the `clusterIdentity` of the bundles the rules were
+written for; on any other cluster no rule runs. A rule fires when every
+condition in `when` holds.
+
+### Conditions
+
+`field` is a dot path of the evidence's JSON names, as in a bundle
+(`phase`, `containers[].waiting`, `conditions[].reason`, `desired`,
+`ref.name`). A segment ending in `[]` visits every element of a list.
+`labels.<key>` tests a label by its plaintext key and value; K8G compares
+hashes, because labels are stored hashed.
+
+| op | operand | holds when |
+|---|---|---|
+| `eq`, `in`, `prefix` | `value`, `values`, `value` | any value at the path matches |
+| `ne`, `notIn` | `value`, `values` | no value matches (also when the field is absent) |
+| `gt`, `gte`, `lt`, `lte` | `number` | any numeric value compares |
+| `exists`, `absent` | none | the field has, or has no, non-empty value |
+| `any` | `where` | one element of the list satisfies every `where` condition |
+
+Fields K8G leaves out when empty, zero or false count as absent. `any`
+keeps conditions on the same element: `conditions[]` with `type` `Available`
+and `status` `False` does not match a Deployment whose False condition is a
+different one.
+
+## The replay gate
+
+`k8g rules check` replays each rule over saved bundles (`--export`, or the
+Evidence Vault). A rule passes when it fires in at least `--min-positive`
+(default 2) bundles of the problem it describes and in no bundle of the
+cluster working normally. Without positive bundles nothing passes: a rule is
+accepted on evidence only. The command exits with 1 when any rule fails.
+
+```
+RULE                              POSITIVE  HEALTHY  FINDINGS  RESULT
+local.payments-config-pending     2/2       0/2      4         pass
+local.any-config-pending          2/2       2/2      8         fail: fires in a healthy bundle (false alarm)
+```
