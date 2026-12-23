@@ -571,6 +571,7 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 						}
 					}
 				}
+				reportDedupSuppressed(log, s.Sequence, webhookDedup, slackDedup, teamsDedup, pagerDutyDedup, jiraDedup, serviceNowDedup)
 			}
 			if outbox != nil && investigate {
 				for _, incident := range s.Report.Incidents {
@@ -655,6 +656,28 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 	cmd.Flags().IntVar(&retrainEvery, "ranking-retrain-every", 20, "With --ranking, train a candidate from all labels and run the promotion gates after this many new labels (1..1000)")
 	cmd.Flags().BoolVar(&investigate, "investigate", false, "Automatically run one bounded, deterministic investigation (max-steps=1, no model call) per newly observed incident ID and persist its hypotheses to --db, preserving every past run's history; requires --db")
 	return cmd
+}
+
+// reportDedupSuppressed logs what the in-memory dedup refused since the
+// last call: repeats of an already delivered incident or signal, and new
+// ones never delivered because the bounded dedup table was full.
+func reportDedupSuppressed(log *logx.Logger, sample int, dedups ...*notify.Dedup) {
+	repeats, overflow := 0, 0
+	for _, d := range dedups {
+		r, o := d.TakeSuppressed()
+		repeats += r
+		overflow += o
+	}
+	prefix := ""
+	if sample > 0 {
+		prefix = fmt.Sprintf("sample %d: ", sample)
+	}
+	if repeats > 0 {
+		log.Infof("%s%d repeat notification(s) suppressed: already delivered in this run", prefix, repeats)
+	}
+	if overflow > 0 {
+		log.Warnf("%s%d notification(s) not delivered: the in-memory dedup table is full (--db keeps a durable outbox instead)", prefix, overflow)
+	}
 }
 
 func renderSample(out io.Writer, s monitor.Sample, format string) error {

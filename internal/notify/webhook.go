@@ -16,6 +16,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
@@ -109,9 +111,14 @@ func deliverOnce(ctx context.Context, targetURL string, client *http.Client, max
 		attempts = 3
 	}
 	var lastErr error
+	var retryAfter time.Duration
 	for attempt := 0; attempt < attempts; attempt++ {
 		if attempt > 0 {
-			timer := time.NewTimer(time.Duration(1<<uint(attempt)) * 200 * time.Millisecond)
+			wait := time.Duration(1<<uint(attempt)) * 200 * time.Millisecond
+			if retryAfter > wait {
+				wait = retryAfter
+			}
+			timer := time.NewTimer(wait)
 			select {
 			case <-ctx.Done():
 				timer.Stop()
@@ -142,17 +149,61 @@ func deliverOnce(ctx context.Context, targetURL string, client *http.Client, max
 			return fmt.Errorf("webhook rejected delivery: status %d", resp.StatusCode)
 		}
 		lastErr = fmt.Errorf("webhook delivery failed: status %d", resp.StatusCode)
+		// A 429 or 503 may say when to come back. Waiting longer than
+		// maxRetryAfter here would stall the caller, so the attempt ends
+		// and the delivery is left to the caller's next retry (the next
+		// watch sample or outbox drain).
+		retryAfter = 0
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
+			if d, ok := parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()); ok {
+				if d > maxRetryAfter {
+					return fmt.Errorf("webhook delivery deferred: status %d, server asked to retry after %s", resp.StatusCode, d.Round(time.Second))
+				}
+				retryAfter = d
+			}
+		}
 	}
 	return lastErr
 }
 
+// maxRetryAfter is the longest Retry-After deliverOnce waits in process.
+const maxRetryAfter = 30 * time.Second
+
+// parseRetryAfter reads a Retry-After header: delay-seconds or an
+// HTTP-date. A date in the past means no wait.
+func parseRetryAfter(v string, now time.Time) (time.Duration, bool) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return 0, false
+	}
+	if secs, err := strconv.ParseInt(v, 10, 64); err == nil {
+		if secs < 0 {
+			return 0, false
+		}
+		if secs > int64(24*time.Hour/time.Second) {
+			secs = int64(24 * time.Hour / time.Second)
+		}
+		return time.Duration(secs) * time.Second, true
+	}
+	if at, err := http.ParseTime(v); err == nil {
+		if d := at.Sub(now); d > 0 {
+			return d, true
+		}
+		return 0, true
+	}
+	return 0, false
+}
+
 // Dedup bounds how often the same incident fingerprint triggers a new
 // delivery, avoiding alert storms from repeated identical findings. It is an
-// in-memory, single-process budget, not a durable store.
+// in-memory, single-process budget, not a durable store. Every refusal is
+// counted (see TakeSuppressed) so callers can report it.
 type Dedup struct {
-	seen map[string]time.Time
-	ttl  time.Duration
-	max  int
+	seen     map[string]time.Time
+	ttl      time.Duration
+	max      int
+	repeats  int
+	overflow int
 }
 
 func NewDedup(ttl time.Duration, max int) *Dedup {
@@ -167,6 +218,7 @@ func NewDedup(ttl time.Duration, max int) *Dedup {
 // new fingerprints rather than growing without bound.
 func (d *Dedup) ShouldSend(fingerprint string, now time.Time) bool {
 	if last, ok := d.seen[fingerprint]; ok && now.Sub(last) < d.ttl {
+		d.repeats++
 		return false
 	}
 	if len(d.seen) >= d.max {
@@ -176,11 +228,22 @@ func (d *Dedup) ShouldSend(fingerprint string, now time.Time) bool {
 			}
 		}
 		if len(d.seen) >= d.max {
+			d.overflow++
 			return false
 		}
 	}
 	d.seen[fingerprint] = now
 	return true
+}
+
+// TakeSuppressed returns and resets the refusals since the last call:
+// repeats of a fingerprint already notified within the TTL, and new
+// fingerprints refused because the tracking budget was full (those were
+// never notified at all).
+func (d *Dedup) TakeSuppressed() (repeats, overflow int) {
+	repeats, overflow = d.repeats, d.overflow
+	d.repeats, d.overflow = 0, 0
+	return repeats, overflow
 }
 
 // MarkFailed undoes the mark ShouldSend recorded, so a failed delivery is

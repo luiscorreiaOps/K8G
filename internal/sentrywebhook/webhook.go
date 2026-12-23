@@ -199,6 +199,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	accepted = 1
 	if h.shouldTrigger(payload.Data.Issue.ID, payload.Action, now) {
 		trigger = true
+	} else {
+		h.options.Logger.Infof("repeat Sentry %q event for an issue seen within the %s dedup window; it starts no investigation of its own", payload.Action, dedupWindow)
 	}
 	if trigger {
 		_ = h.options.Store.SetPendingInvestigation(context.WithoutCancel(r.Context()), now)

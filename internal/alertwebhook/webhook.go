@@ -155,7 +155,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid Alertmanager webhook payload", http.StatusBadRequest)
 		return
 	}
-	accepted := 0
+	accepted, repeats := 0, 0
 	trigger := false
 	now := time.Now()
 	for _, a := range payload.Alerts {
@@ -173,7 +173,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Repeats still count as accepted but do not trigger on their own.
 		if h.shouldTrigger(a.Fingerprint, a.Status, now) {
 			trigger = true
+		} else {
+			repeats++
 		}
+	}
+	if repeats > 0 {
+		h.options.Logger.Infof("%d repeat alert(s) seen within the %s dedup window; they start no investigation of their own", repeats, dedupWindow)
 	}
 	// Investigate after responding: Alertmanager's notifier has a short
 	// timeout and a collection can take seconds.

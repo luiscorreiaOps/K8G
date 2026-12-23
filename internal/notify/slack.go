@@ -20,7 +20,9 @@ type Slack struct {
 	MaxAttempts int
 }
 
-func (s Slack) send(ctx context.Context, text string) error {
+// send posts text, cut to slackTextBudget with a pointer to fullTextAt
+// when it is longer.
+func (s Slack) send(ctx context.Context, text, fullTextAt string) error {
 	targetURL, err := validWebhookURL(s.WebhookURL)
 	if err != nil {
 		return err
@@ -29,6 +31,7 @@ func (s Slack) send(ctx context.Context, text string) error {
 	if !credentialSafeURL(targetURL) {
 		return errors.New("slack webhook URL must use https (plain http is accepted only for loopback hosts)")
 	}
+	text = truncateText(text, slackTextBudget, fullTextAt)
 	body, err := json.Marshal(map[string]any{
 		"text": text,
 		"blocks": []map[string]any{
@@ -54,7 +57,7 @@ func (s Slack) SendIncident(ctx context.Context, incident domain.Incident) error
 	text := fmt.Sprintf(":rotating_light: *%s* incident on `%s/%s/%s` (status: %s, %d finding(s))",
 		incident.Severity, incident.Resource.Kind, incident.Resource.Namespace, incident.Resource.Name, incident.Status, len(incident.FindingRefs))
 	text += prioritySuffix(incident.Rank)
-	return s.send(ctx, text)
+	return s.send(ctx, text, incidentPointer(incident.ID))
 }
 
 func (s Slack) SendGuardianSignal(ctx context.Context, signal guardian.Signal) error {
@@ -63,10 +66,10 @@ func (s Slack) SendGuardianSignal(ctx context.Context, signal guardian.Signal) e
 		resource = fmt.Sprintf("%s/%s/%s", signal.Resource.Kind, signal.Resource.Namespace, signal.Resource.Name)
 	}
 	text := fmt.Sprintf(":shield: Guardian *%s* signal on `%s`: %s", signal.Category, resource, signal.Explanation)
-	return s.send(ctx, text)
+	return s.send(ctx, text, signalPointer(signal.ID))
 }
 
 // SendTest delivers a labeled test message for "k8g integrations test".
 func (s Slack) SendTest(ctx context.Context) error {
-	return s.send(ctx, ":white_check_mark: k8g integrations test: connectivity check, not a real incident or signal")
+	return s.send(ctx, ":white_check_mark: k8g integrations test: connectivity check, not a real incident or signal", "")
 }

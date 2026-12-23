@@ -21,7 +21,9 @@ type Teams struct {
 	MaxAttempts int
 }
 
-func (t Teams) send(ctx context.Context, title, text, themeColor string) error {
+// send posts one MessageCard, its text cut to teamsTextBudget with a
+// pointer to fullTextAt when it is longer.
+func (t Teams) send(ctx context.Context, title, text, themeColor, fullTextAt string) error {
 	targetURL, err := validWebhookURL(t.WebhookURL)
 	if err != nil {
 		return err
@@ -30,6 +32,8 @@ func (t Teams) send(ctx context.Context, title, text, themeColor string) error {
 	if !credentialSafeURL(targetURL) {
 		return errors.New("teams webhook URL must use https (plain http is accepted only for loopback hosts)")
 	}
+	title = truncateText(title, 256, fullTextAt)
+	text = truncateText(text, teamsTextBudget, fullTextAt)
 	body, err := json.Marshal(map[string]any{
 		"@type":      "MessageCard",
 		"@context":   "http://schema.org/extensions",
@@ -53,7 +57,7 @@ func (t Teams) SendIncident(ctx context.Context, incident domain.Incident) error
 	if incident.Severity == "critical" {
 		color = "FF0000"
 	}
-	return t.send(ctx, title, text, color)
+	return t.send(ctx, title, text, color, incidentPointer(incident.ID))
 }
 
 func (t Teams) SendGuardianSignal(ctx context.Context, signal guardian.Signal) error {
@@ -63,10 +67,10 @@ func (t Teams) SendGuardianSignal(ctx context.Context, signal guardian.Signal) e
 	}
 	title := fmt.Sprintf("K8G Guardian signal: %s", signal.Category)
 	text := fmt.Sprintf("**%s**: %s", resource, signal.Explanation)
-	return t.send(ctx, title, text, "FFA500")
+	return t.send(ctx, title, text, "FFA500", signalPointer(signal.ID))
 }
 
 // SendTest delivers a labeled test message for "k8g integrations test".
 func (t Teams) SendTest(ctx context.Context) error {
-	return t.send(ctx, "k8g integrations test", "This is a connectivity check, not a real incident or signal.", "36A64F")
+	return t.send(ctx, "k8g integrations test", "This is a connectivity check, not a real incident or signal.", "36A64F", "")
 }

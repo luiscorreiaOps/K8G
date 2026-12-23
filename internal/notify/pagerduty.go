@@ -46,10 +46,8 @@ type pagerDutyEvent struct {
 	Payload     *pagerDutyPayload `json:"payload,omitempty"`
 }
 
-func (p PagerDuty) send(ctx context.Context, dedupKey string, payload pagerDutyPayload) error {
-	if len(payload.Summary) > 1024 {
-		payload.Summary = payload.Summary[:1024]
-	}
+func (p PagerDuty) send(ctx context.Context, dedupKey string, payload pagerDutyPayload, fullTextAt string) error {
+	payload.Summary = truncateText(payload.Summary, pagerDutySummaryBudget, fullTextAt)
 	return p.post(ctx, pagerDutyEvent{EventAction: "trigger", DedupKey: dedupKey, Payload: &payload})
 }
 
@@ -107,7 +105,7 @@ func (p PagerDuty) SendIncident(ctx context.Context, incident domain.Incident) e
 		CustomDetails: map[string]string{
 			"incidentID": incident.ID, "status": incident.Status, "cluster": r.Cluster,
 		},
-	})
+	}, incidentPointer(incident.ID))
 }
 
 // ResolveIncident resolves the alert SendIncident opened for incidentID.
@@ -128,7 +126,7 @@ func (p PagerDuty) SendGuardianSignal(ctx context.Context, signal guardian.Signa
 		Component: component,
 		Group:     group,
 		Class:     signal.Category,
-	})
+	}, signalPointer(signal.ID))
 }
 
 // SendTest triggers one clearly labeled info alert for "k8g integrations
@@ -139,5 +137,5 @@ func (p PagerDuty) SendTest(ctx context.Context) error {
 		Source:   "k8g",
 		Severity: "info",
 		Class:    "k8g-test",
-	})
+	}, "")
 }
