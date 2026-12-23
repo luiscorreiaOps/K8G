@@ -321,8 +321,11 @@ type DescribeResponse struct {
 	// to test. K8G reports, per object, which of them are present
 	// (Object.label_keys_present). Label values are never sent in plaintext.
 	LabelKeys []string `protobuf:"bytes,7,rep,name=label_keys,json=labelKeys,proto3" json:"label_keys,omitempty"`
-	// capabilities lists optional protocol features the analyzer supports.
-	// v1alpha1 defines none; K8G ignores values it does not know.
+	// capabilities lists optional protocol features the analyzer supports;
+	// K8G ignores values it does not know. v1alpha1 defines:
+	//   - "routines": the analyzer answers Routines;
+	//   - "learned-pack": the analyzer serves what K8G learned about the
+	//     cluster, so K8G skips it when learning is turned off (--learned off).
 	Capabilities  []string `protobuf:"bytes,8,rep,name=capabilities,proto3" json:"capabilities,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1033,6 +1036,205 @@ func (x *Finding) GetConfidence() Confidence {
 	return Confidence_CONFIDENCE_UNSPECIFIED
 }
 
+// RoutinesRequest asks what the analyzer's learned routines say about the
+// finding rules of one analysis pass.
+type RoutinesRequest struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	ProtocolVersion string                 `protobuf:"bytes,1,opt,name=protocol_version,json=protocolVersion,proto3" json:"protocol_version,omitempty"`
+	// at is when the evidence was collected: routines are judged at that
+	// hour, in the time zone they were learned in.
+	At *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=at,proto3" json:"at,omitempty"`
+	// rules are the distinct finding rule IDs of the pass, at most 256.
+	Rules         []string `protobuf:"bytes,3,rep,name=rules,proto3" json:"rules,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RoutinesRequest) Reset() {
+	*x = RoutinesRequest{}
+	mi := &file_k8g_analyzer_v1alpha1_analyzer_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RoutinesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RoutinesRequest) ProtoMessage() {}
+
+func (x *RoutinesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_k8g_analyzer_v1alpha1_analyzer_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RoutinesRequest.ProtoReflect.Descriptor instead.
+func (*RoutinesRequest) Descriptor() ([]byte, []int) {
+	return file_k8g_analyzer_v1alpha1_analyzer_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *RoutinesRequest) GetProtocolVersion() string {
+	if x != nil {
+		return x.ProtocolVersion
+	}
+	return ""
+}
+
+func (x *RoutinesRequest) GetAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.At
+	}
+	return nil
+}
+
+func (x *RoutinesRequest) GetRules() []string {
+	if x != nil {
+		return x.Rules
+	}
+	return nil
+}
+
+type RoutinesResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// contexts holds at most one entry per requested rule; rules that no
+	// routine explains at that hour are left out.
+	Contexts      []*RoutineContext `protobuf:"bytes,1,rep,name=contexts,proto3" json:"contexts,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RoutinesResponse) Reset() {
+	*x = RoutinesResponse{}
+	mi := &file_k8g_analyzer_v1alpha1_analyzer_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RoutinesResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RoutinesResponse) ProtoMessage() {}
+
+func (x *RoutinesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_k8g_analyzer_v1alpha1_analyzer_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RoutinesResponse.ProtoReflect.Descriptor instead.
+func (*RoutinesResponse) Descriptor() ([]byte, []int) {
+	return file_k8g_analyzer_v1alpha1_analyzer_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *RoutinesResponse) GetContexts() []*RoutineContext {
+	if x != nil {
+		return x.Contexts
+	}
+	return nil
+}
+
+// RoutineContext says that findings of rule came at an hour when a learned
+// routine repeats. K8G attaches it to the findings as context only: it
+// never hides a finding or changes its severity.
+type RoutineContext struct {
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	Rule       string                 `protobuf:"bytes,1,opt,name=rule,proto3" json:"rule,omitempty"`
+	Pack       string                 `protobuf:"bytes,2,opt,name=pack,proto3" json:"pack,omitempty"`
+	Generation uint32                 `protobuf:"varint,3,opt,name=generation,proto3" json:"generation,omitempty"`
+	// entry is the routine's name in the pack, routine:<series>.
+	Entry         string `protobuf:"bytes,4,opt,name=entry,proto3" json:"entry,omitempty"`
+	Detail        string `protobuf:"bytes,5,opt,name=detail,proto3" json:"detail,omitempty"`
+	Note          string `protobuf:"bytes,6,opt,name=note,proto3" json:"note,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RoutineContext) Reset() {
+	*x = RoutineContext{}
+	mi := &file_k8g_analyzer_v1alpha1_analyzer_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RoutineContext) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RoutineContext) ProtoMessage() {}
+
+func (x *RoutineContext) ProtoReflect() protoreflect.Message {
+	mi := &file_k8g_analyzer_v1alpha1_analyzer_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RoutineContext.ProtoReflect.Descriptor instead.
+func (*RoutineContext) Descriptor() ([]byte, []int) {
+	return file_k8g_analyzer_v1alpha1_analyzer_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *RoutineContext) GetRule() string {
+	if x != nil {
+		return x.Rule
+	}
+	return ""
+}
+
+func (x *RoutineContext) GetPack() string {
+	if x != nil {
+		return x.Pack
+	}
+	return ""
+}
+
+func (x *RoutineContext) GetGeneration() uint32 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
+}
+
+func (x *RoutineContext) GetEntry() string {
+	if x != nil {
+		return x.Entry
+	}
+	return ""
+}
+
+func (x *RoutineContext) GetDetail() string {
+	if x != nil {
+		return x.Detail
+	}
+	return ""
+}
+
+func (x *RoutineContext) GetNote() string {
+	if x != nil {
+		return x.Note
+	}
+	return ""
+}
+
 var File_k8g_analyzer_v1alpha1_analyzer_proto protoreflect.FileDescriptor
 
 const file_k8g_analyzer_v1alpha1_analyzer_proto_rawDesc = "" +
@@ -1102,7 +1304,22 @@ const file_k8g_analyzer_v1alpha1_analyzer_proto_rawDesc = "" +
 	"next_steps\x18\x05 \x03(\tR\tnextSteps\x12A\n" +
 	"\n" +
 	"confidence\x18\x06 \x01(\x0e2!.k8g.analyzer.v1alpha1.ConfidenceR\n" +
-	"confidence*\xcf\x01\n" +
+	"confidence\"~\n" +
+	"\x0fRoutinesRequest\x12)\n" +
+	"\x10protocol_version\x18\x01 \x01(\tR\x0fprotocolVersion\x12*\n" +
+	"\x02at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\x02at\x12\x14\n" +
+	"\x05rules\x18\x03 \x03(\tR\x05rules\"U\n" +
+	"\x10RoutinesResponse\x12A\n" +
+	"\bcontexts\x18\x01 \x03(\v2%.k8g.analyzer.v1alpha1.RoutineContextR\bcontexts\"\x9a\x01\n" +
+	"\x0eRoutineContext\x12\x12\n" +
+	"\x04rule\x18\x01 \x01(\tR\x04rule\x12\x12\n" +
+	"\x04pack\x18\x02 \x01(\tR\x04pack\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x03 \x01(\rR\n" +
+	"generation\x12\x14\n" +
+	"\x05entry\x18\x04 \x01(\tR\x05entry\x12\x16\n" +
+	"\x06detail\x18\x05 \x01(\tR\x06detail\x12\x12\n" +
+	"\x04note\x18\x06 \x01(\tR\x04note*\xcf\x01\n" +
 	"\x0eCoverageStatus\x12\x1f\n" +
 	"\x1bCOVERAGE_STATUS_UNSPECIFIED\x10\x00\x12\x1c\n" +
 	"\x18COVERAGE_STATUS_COMPLETE\x10\x01\x12\x1b\n" +
@@ -1124,10 +1341,11 @@ const file_k8g_analyzer_v1alpha1_analyzer_proto_rawDesc = "" +
 	"\x16CONFIDENCE_UNSPECIFIED\x10\x00\x12\x12\n" +
 	"\x0eCONFIDENCE_LOW\x10\x01\x12\x15\n" +
 	"\x11CONFIDENCE_MEDIUM\x10\x02\x12\x13\n" +
-	"\x0fCONFIDENCE_HIGH\x10\x032\xc1\x01\n" +
+	"\x0fCONFIDENCE_HIGH\x10\x032\x9e\x02\n" +
 	"\bAnalyzer\x12[\n" +
 	"\bDescribe\x12&.k8g.analyzer.v1alpha1.DescribeRequest\x1a'.k8g.analyzer.v1alpha1.DescribeResponse\x12X\n" +
-	"\aAnalyze\x12%.k8g.analyzer.v1alpha1.AnalyzeRequest\x1a&.k8g.analyzer.v1alpha1.AnalyzeResponseBJZHgithub.com/luiscorreiaOps/K8G/internal/extanalyzer/analyzerpb;analyzerpbb\x06proto3"
+	"\aAnalyze\x12%.k8g.analyzer.v1alpha1.AnalyzeRequest\x1a&.k8g.analyzer.v1alpha1.AnalyzeResponse\x12[\n" +
+	"\bRoutines\x12&.k8g.analyzer.v1alpha1.RoutinesRequest\x1a'.k8g.analyzer.v1alpha1.RoutinesResponseBJZHgithub.com/luiscorreiaOps/K8G/internal/extanalyzer/analyzerpb;analyzerpbb\x06proto3"
 
 var (
 	file_k8g_analyzer_v1alpha1_analyzer_proto_rawDescOnce sync.Once
@@ -1142,7 +1360,7 @@ func file_k8g_analyzer_v1alpha1_analyzer_proto_rawDescGZIP() []byte {
 }
 
 var file_k8g_analyzer_v1alpha1_analyzer_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
-var file_k8g_analyzer_v1alpha1_analyzer_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
+var file_k8g_analyzer_v1alpha1_analyzer_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
 var file_k8g_analyzer_v1alpha1_analyzer_proto_goTypes = []any{
 	(CoverageStatus)(0),           // 0: k8g.analyzer.v1alpha1.CoverageStatus
 	(Status)(0),                   // 1: k8g.analyzer.v1alpha1.Status
@@ -1158,13 +1376,16 @@ var file_k8g_analyzer_v1alpha1_analyzer_proto_goTypes = []any{
 	(*ObjectRef)(nil),             // 11: k8g.analyzer.v1alpha1.ObjectRef
 	(*AnalyzeResponse)(nil),       // 12: k8g.analyzer.v1alpha1.AnalyzeResponse
 	(*Finding)(nil),               // 13: k8g.analyzer.v1alpha1.Finding
-	nil,                           // 14: k8g.analyzer.v1alpha1.Object.HashedLabelsEntry
-	(*timestamppb.Timestamp)(nil), // 15: google.protobuf.Timestamp
-	(*structpb.Struct)(nil),       // 16: google.protobuf.Struct
+	(*RoutinesRequest)(nil),       // 14: k8g.analyzer.v1alpha1.RoutinesRequest
+	(*RoutinesResponse)(nil),      // 15: k8g.analyzer.v1alpha1.RoutinesResponse
+	(*RoutineContext)(nil),        // 16: k8g.analyzer.v1alpha1.RoutineContext
+	nil,                           // 17: k8g.analyzer.v1alpha1.Object.HashedLabelsEntry
+	(*timestamppb.Timestamp)(nil), // 18: google.protobuf.Timestamp
+	(*structpb.Struct)(nil),       // 19: google.protobuf.Struct
 }
 var file_k8g_analyzer_v1alpha1_analyzer_proto_depIdxs = []int32{
 	6,  // 0: k8g.analyzer.v1alpha1.DescribeResponse.kinds:type_name -> k8g.analyzer.v1alpha1.ResourceKind
-	15, // 1: k8g.analyzer.v1alpha1.AnalyzeRequest.collected_at:type_name -> google.protobuf.Timestamp
+	18, // 1: k8g.analyzer.v1alpha1.AnalyzeRequest.collected_at:type_name -> google.protobuf.Timestamp
 	8,  // 2: k8g.analyzer.v1alpha1.AnalyzeRequest.scope:type_name -> k8g.analyzer.v1alpha1.Scope
 	9,  // 3: k8g.analyzer.v1alpha1.AnalyzeRequest.coverage:type_name -> k8g.analyzer.v1alpha1.KindCoverage
 	10, // 4: k8g.analyzer.v1alpha1.AnalyzeRequest.objects:type_name -> k8g.analyzer.v1alpha1.Object
@@ -1172,22 +1393,26 @@ var file_k8g_analyzer_v1alpha1_analyzer_proto_depIdxs = []int32{
 	0,  // 6: k8g.analyzer.v1alpha1.KindCoverage.status:type_name -> k8g.analyzer.v1alpha1.CoverageStatus
 	11, // 7: k8g.analyzer.v1alpha1.Object.ref:type_name -> k8g.analyzer.v1alpha1.ObjectRef
 	11, // 8: k8g.analyzer.v1alpha1.Object.owners:type_name -> k8g.analyzer.v1alpha1.ObjectRef
-	14, // 9: k8g.analyzer.v1alpha1.Object.hashed_labels:type_name -> k8g.analyzer.v1alpha1.Object.HashedLabelsEntry
-	16, // 10: k8g.analyzer.v1alpha1.Object.status:type_name -> google.protobuf.Struct
+	17, // 9: k8g.analyzer.v1alpha1.Object.hashed_labels:type_name -> k8g.analyzer.v1alpha1.Object.HashedLabelsEntry
+	19, // 10: k8g.analyzer.v1alpha1.Object.status:type_name -> google.protobuf.Struct
 	1,  // 11: k8g.analyzer.v1alpha1.AnalyzeResponse.status:type_name -> k8g.analyzer.v1alpha1.Status
 	13, // 12: k8g.analyzer.v1alpha1.AnalyzeResponse.findings:type_name -> k8g.analyzer.v1alpha1.Finding
 	2,  // 13: k8g.analyzer.v1alpha1.Finding.severity:type_name -> k8g.analyzer.v1alpha1.Severity
 	11, // 14: k8g.analyzer.v1alpha1.Finding.resource:type_name -> k8g.analyzer.v1alpha1.ObjectRef
 	3,  // 15: k8g.analyzer.v1alpha1.Finding.confidence:type_name -> k8g.analyzer.v1alpha1.Confidence
-	4,  // 16: k8g.analyzer.v1alpha1.Analyzer.Describe:input_type -> k8g.analyzer.v1alpha1.DescribeRequest
-	7,  // 17: k8g.analyzer.v1alpha1.Analyzer.Analyze:input_type -> k8g.analyzer.v1alpha1.AnalyzeRequest
-	5,  // 18: k8g.analyzer.v1alpha1.Analyzer.Describe:output_type -> k8g.analyzer.v1alpha1.DescribeResponse
-	12, // 19: k8g.analyzer.v1alpha1.Analyzer.Analyze:output_type -> k8g.analyzer.v1alpha1.AnalyzeResponse
-	18, // [18:20] is the sub-list for method output_type
-	16, // [16:18] is the sub-list for method input_type
-	16, // [16:16] is the sub-list for extension type_name
-	16, // [16:16] is the sub-list for extension extendee
-	0,  // [0:16] is the sub-list for field type_name
+	18, // 16: k8g.analyzer.v1alpha1.RoutinesRequest.at:type_name -> google.protobuf.Timestamp
+	16, // 17: k8g.analyzer.v1alpha1.RoutinesResponse.contexts:type_name -> k8g.analyzer.v1alpha1.RoutineContext
+	4,  // 18: k8g.analyzer.v1alpha1.Analyzer.Describe:input_type -> k8g.analyzer.v1alpha1.DescribeRequest
+	7,  // 19: k8g.analyzer.v1alpha1.Analyzer.Analyze:input_type -> k8g.analyzer.v1alpha1.AnalyzeRequest
+	14, // 20: k8g.analyzer.v1alpha1.Analyzer.Routines:input_type -> k8g.analyzer.v1alpha1.RoutinesRequest
+	5,  // 21: k8g.analyzer.v1alpha1.Analyzer.Describe:output_type -> k8g.analyzer.v1alpha1.DescribeResponse
+	12, // 22: k8g.analyzer.v1alpha1.Analyzer.Analyze:output_type -> k8g.analyzer.v1alpha1.AnalyzeResponse
+	15, // 23: k8g.analyzer.v1alpha1.Analyzer.Routines:output_type -> k8g.analyzer.v1alpha1.RoutinesResponse
+	21, // [21:24] is the sub-list for method output_type
+	18, // [18:21] is the sub-list for method input_type
+	18, // [18:18] is the sub-list for extension type_name
+	18, // [18:18] is the sub-list for extension extendee
+	0,  // [0:18] is the sub-list for field type_name
 }
 
 func init() { file_k8g_analyzer_v1alpha1_analyzer_proto_init() }
@@ -1201,7 +1426,7 @@ func file_k8g_analyzer_v1alpha1_analyzer_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_k8g_analyzer_v1alpha1_analyzer_proto_rawDesc), len(file_k8g_analyzer_v1alpha1_analyzer_proto_rawDesc)),
 			NumEnums:      4,
-			NumMessages:   11,
+			NumMessages:   14,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

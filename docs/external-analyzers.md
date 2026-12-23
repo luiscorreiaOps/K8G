@@ -19,15 +19,17 @@ not run them.
 
 The protocol is `k8g.analyzer.v1alpha1`, defined in
 [`proto/k8g/analyzer/v1alpha1/analyzer.proto`](../proto/k8g/analyzer/v1alpha1/analyzer.proto).
-It has two calls:
+It has three calls; the third is optional:
 
 1. **Describe.** K8G sends only its protocol version. The analyzer answers with
    the protocol versions it speaks, its name, version, description, the
    resource kinds it wants (API group, optional version, kind; no wildcards,
    at most 32), optional plaintext label keys whose presence it wants to test,
-   an optional lower cap on findings and optional capabilities (none are
-   defined in v1alpha1). K8G refuses an analyzer whose versions do not include
-   `v1alpha1` before it sends any evidence. K8G calls Describe once per process
+   an optional lower cap on findings and optional capabilities: `routines`
+   (the analyzer answers Routines) and `learned-pack` (it serves what K8G
+   learned about the cluster, so `--learned off` skips it). K8G refuses an
+   analyzer whose versions do not include `v1alpha1` before it sends any
+   evidence. K8G calls Describe once per process
    and again after a failed call.
 2. **Analyze.** K8G sends one request per analysis pass, and skips the call
    when no object of the declared kinds was collected:
@@ -54,6 +56,17 @@ It has two calls:
      1-64 characters), a severity (`SEVERITY_INFO`, `SEVERITY_WARNING`,
      `SEVERITY_CRITICAL`), a `resource`, an `explanation`, up to five
      `next_steps` and an optional confidence (low when unset).
+
+3. **Routines** (only with the `routines` capability, gRPC only). After
+   merging findings, K8G sends the collection time and the distinct rule IDs
+   of the pass (at most 256). The analyzer answers, per rule, whether a
+   learned routine repeats at that hour: pack, generation, entry
+   (`routine:<series>`), detail and an optional note. K8G keeps an answer
+   only for a rule it asked about, with a generation and a valid entry,
+   sanitizes its text and attaches it as `learned` context. It never hides
+   a finding, changes a severity or marks the report partial; a failed call
+   adds a limitation. `k8g learn serve` implements this (see
+   [learning](learning.md)).
 
 The request contains no credentials, kubeconfig, Secret data, environment
 variables, Event messages or log text; K8G does not collect them. Label keys

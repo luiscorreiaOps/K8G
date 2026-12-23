@@ -118,8 +118,13 @@ const (
 	OpAny    = "any"
 )
 
-// Set is a validated rules file, ready to evaluate.
+// Set is a validated rules file, or several merged, ready to evaluate.
+// Every rule keeps the cluster pin of the file it came from: merging an
+// unpinned file with one pinned to a cluster never pins the unpinned rules.
 type Set struct {
+	// Cluster is the pin every rule shares; it is empty when the rules are
+	// unpinned, or pinned to different clusters (see Merge). Evaluation
+	// uses each rule's own pin, not this field.
 	Cluster string
 	Digest  string
 	rules   []compiled
@@ -127,6 +132,9 @@ type Set struct {
 
 type compiled struct {
 	Rule
+	// cluster is the rule's pin: the cluster identity of its file, or
+	// empty when it runs on any cluster.
+	cluster          string
 	version          string
 	created, expires time.Time
 	namespaces       map[string]bool
@@ -189,6 +197,7 @@ func Parse(raw []byte, now time.Time) (*Set, error) {
 			return nil, fmt.Errorf("rule %s is defined twice", r.ID)
 		}
 		seen[r.ID] = true
+		c.cluster = f.Cluster
 		s.rules = append(s.rules, c)
 	}
 	return s, nil
@@ -384,8 +393,9 @@ func compileCond(w Condition, top bool) (cond, error) {
 	return c, nil
 }
 
-// Merge combines rule sets (a hand-written file and a learned pack). The
-// sets must name the same cluster, or none, and no rule ID may repeat.
+// Merge combines rule sets (a hand-written file and learned packs). No rule
+// ID may repeat. Each rule keeps its own cluster pin: unpinned rules still
+// run on every cluster, pinned ones only on theirs.
 func Merge(sets ...*Set) (*Set, error) {
 	out := &Set{}
 	seen := map[string]bool{}
@@ -393,12 +403,6 @@ func Merge(sets ...*Set) (*Set, error) {
 	for _, s := range sets {
 		if s == nil {
 			continue
-		}
-		if s.Cluster != "" {
-			if out.Cluster != "" && out.Cluster != s.Cluster {
-				return nil, errors.New("rule sets name different clusters")
-			}
-			out.Cluster = s.Cluster
 		}
 		for _, r := range s.rules {
 			if seen[r.ID] {
@@ -419,7 +423,23 @@ func Merge(sets ...*Set) (*Set, error) {
 	if len(digests) == 1 {
 		out.Digest = digests[0]
 	}
+	out.Cluster = sharedPin(out.rules)
 	return out, nil
+}
+
+// sharedPin is the cluster pin every rule has, or empty when they differ
+// or any rule is unpinned.
+func sharedPin(rules []compiled) string {
+	if len(rules) == 0 {
+		return ""
+	}
+	pin := rules[0].cluster
+	for _, r := range rules[1:] {
+		if r.cluster != pin {
+			return ""
+		}
+	}
+	return pin
 }
 
 // Without returns s minus the rules whose IDs are listed, and the IDs it
@@ -432,7 +452,7 @@ func (s *Set) Without(ids []string) (*Set, []string) {
 	for _, id := range ids {
 		drop[id] = true
 	}
-	out := &Set{Cluster: s.Cluster, Digest: s.Digest}
+	out := &Set{Digest: s.Digest}
 	for _, r := range s.rules {
 		if drop[r.ID] {
 			delete(drop, r.ID)
@@ -440,6 +460,7 @@ func (s *Set) Without(ids []string) (*Set, []string) {
 		}
 		out.rules = append(out.rules, r)
 	}
+	out.Cluster = sharedPin(out.rules)
 	var missing []string
 	for _, id := range ids {
 		if drop[id] {
@@ -450,4 +471,24 @@ func (s *Set) Without(ids []string) (*Set, []string) {
 		return nil, missing
 	}
 	return out, missing
+}
+
+// Kind is a resource kind rules match.
+type Kind struct{ APIVersion, Kind string }
+
+// Kinds lists the distinct kinds s's rules match, in rule order.
+func (s *Set) Kinds() []Kind {
+	if s == nil {
+		return nil
+	}
+	seen := map[Kind]bool{}
+	var out []Kind
+	for _, r := range s.rules {
+		k := Kind{r.Match.APIVersion, r.Match.Kind}
+		if !seen[k] {
+			seen[k] = true
+			out = append(out, k)
+		}
+	}
+	return out
 }

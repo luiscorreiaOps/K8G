@@ -29,6 +29,25 @@ A routine is an hour that is active on most days (at least 5 days, 60% of
 them): for example restarts every workday at 07:00 when the company's first
 logins arrive, or Pods scaling up at the start of the day.
 
+## Serving a pack to several instances
+
+`k8g learn serve` serves one or more packs over gRPC as an external
+analyzer, so every K8G instance watching a cluster uses the same learning
+without a copy of the pack:
+
+```bash
+k8g learn serve --dir /packs/prod --dir /packs/payments --listen unix:///run/k8g/learned.sock
+k8g watch -A --external-analyzer learned=unix:///run/k8g/learned.sock
+```
+
+Rules come back as `ext.learned.local.<name>` findings and routines as the
+same `learned` context, both checked by K8G like any external analyzer's
+answer. The plugin looks for a new generation every `--reload` (30s) and
+keeps serving the previous one when a new one fails to read. It listens only
+on a Unix socket (created 0660, in a directory others cannot write) or a
+loopback address, reads packs and nothing else, and never calls a model or
+the cluster. `--learned off` and `K8G_LEARNED=off` skip it.
+
 ## Gates decide, not the model
 
 `learn build` learns each routine from the most recent `--learn-days`

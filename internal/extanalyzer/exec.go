@@ -52,6 +52,11 @@ func (e *execTransport) Analyze(ctx context.Context, req *pb.AnalyzeRequest) (*p
 	return out, e.run(ctx, "analyze", req, out)
 }
 
+// Routines is not offered over exec: the capability is ignored there.
+func (e *execTransport) Routines(context.Context, *pb.RoutinesRequest) (*pb.RoutinesResponse, error) {
+	return nil, fail(reasonProtocol, errors.New("routines are only served over gRPC"))
+}
+
 func (e *execTransport) Close() error { return nil }
 
 func (e *execTransport) run(ctx context.Context, verb string, req, resp proto.Message) error {

@@ -55,8 +55,11 @@ rules. Text with control characters or secret shapes is refused.
 
 `cluster`, when set, is the `cluster` field of the bundles the rules were
 written for (the SHA-256 of the cluster's API endpoint and CA, as in
-`k8g scan -o json`); on any other cluster no rule runs. A rule fires when every
-condition in `when` holds.
+`k8g scan -o json`); on any other cluster no rule of the file runs. The pin
+belongs to each rule: when `--local-rules` is combined with learned packs, an
+unpinned hand-written rule still runs on every cluster, a pinned one only on
+its cluster, and the report lists the rules it skipped for being pinned
+elsewhere. A rule fires when every condition in `when` holds.
 
 ### Conditions
 
@@ -83,12 +86,19 @@ different one.
 
 `k8g rules check` replays each rule over saved bundles (`--export`, or the
 Evidence Vault). A rule passes when it fires in at least `--min-positive`
-(default 2) bundles of the problem it describes and in no bundle of the
-cluster working normally. Without positive bundles nothing passes: a rule is
-accepted on evidence only. The command exits with 1 when any rule fails.
+(default 2) bundles of the problem it describes and in none of the bundles of
+the cluster working normally. A rule is accepted on evidence only: without at
+least one positive and one healthy bundle nothing passes. Every bundle must
+come from one cluster, and a pinned rule must be pinned to that cluster; a
+rule never runs on another cluster's bundles, so "no false alarm" there would
+prove nothing. The command exits with 3 when any rule fails, like
+`k8g doctor`, and with 2 for an invalid rules file, bundle or flag.
+`-o json` and `-o yaml` print the same result as data.
 
 ```
-RULE                              POSITIVE  HEALTHY  FINDINGS  RESULT
-local.payments-config-pending     2/2       0/2      4         pass
-local.any-config-pending          2/2       2/2      8         fail: fires in a healthy bundle (false alarm)
+RULE                           POSITIVE  HEALTHY  FINDINGS  STATUS  REASON
+local.payments-config-pending  2/2       0/2      4         ok      -
+local.any-config-pending       2/2       2/2      8         fail    fires in a healthy bundle (false alarm)
+
+Rules 3f9c2a7b1d04: 1 of 2 rule(s) passed; each must fire in at least 2 of 2 positive bundle(s) and in none of 2 healthy bundle(s)
 ```

@@ -100,6 +100,9 @@ type outcome struct {
 	version   string
 	converted converted
 	err       error
+	// skipped is a learned-pack analyzer left out by Options.SkipLearned;
+	// routines is whether it answers Routines.
+	skipped, routines bool
 }
 
 // Apply is ApplyScoped with an empty Scope, for runs without a target.
@@ -139,6 +142,10 @@ func (r *Runner) ApplyScoped(ctx context.Context, b domain.Bundle, rep *domain.R
 	var accepted []string
 	failed := false
 	for _, o := range outcomes {
+		if o.skipped {
+			rep.Limitations = append(rep.Limitations, fmt.Sprintf("External analyzer %s serves learned knowledge and was skipped because learning is turned off.", o.name))
+			continue
+		}
 		if o.err != nil {
 			failed = true
 			reason := reasonOf(o.err)
@@ -173,6 +180,11 @@ func (r *Runner) ApplyScoped(ctx context.Context, b domain.Bundle, rep *domain.R
 		rep.Limitations = append(rep.Limitations, "Findings whose analyzer starts with \"ext.\" come from external analyzers ("+strings.Join(accepted, ", ")+"); K8G checked that each refers to a collected object but not its reasoning, they are not sent to models, and they never select typed runbooks or remediation operations.")
 	}
 	analyzers.SortFindings(rep.Findings)
+	for i, o := range outcomes {
+		if o.err == nil && o.routines {
+			r.analyzers[i].annotate(ctx, b, rep, r.opts)
+		}
+	}
 }
 
 func describeDrops(dropped map[string]int) string {
@@ -224,6 +236,11 @@ func (a *analyzer) run(ctx context.Context, b domain.Bundle, o Options, scope Sc
 		return out
 	}
 	out.version = d.version
+	if o.SkipLearned && d.learned {
+		out.skipped = true
+		return out
+	}
+	out.routines = d.routines && a.spec.Transport != TransportExec
 	req, sent, err := buildRequest(b, d, o.Timeout, scope)
 	if err != nil {
 		out.err = fail(reasonError, err)

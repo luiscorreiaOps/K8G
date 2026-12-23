@@ -1,8 +1,7 @@
 # ADR 0003: Learning lives in a learned pack, served by a gRPC plugin
 
-Accepted. Decisions 1, 2 and 4 and the in-process reader are implemented
-(`k8g learn`, `--learned-pack`, see docs/learning.md); the gRPC plugin of
-decision 3 is not.
+Accepted and implemented: `k8g learn`, `--learned-pack` and the plugin
+`k8g learn serve` (see docs/learning.md). Signing packs is still open.
 
 ## Context
 
@@ -51,13 +50,15 @@ act on a cluster or change a built-in finding.
    validated the same way when it is read, and routine flags are recomputed
    from their counts.
 
-3. **A gRPC plugin serves the pack.** `k8g learned serve` speaks the
+3. **A gRPC plugin serves the pack.** `k8g learn serve` speaks the
    external analyzer protocol (`k8g.analyzer.v1alpha1`): K8G instances call
    it with `--external-analyzer learned=unix:///...` and get its findings
    through the existing validation (known objects only, sanitized text,
    severity cap, advisory, never sent to models, never selecting runbooks or
-   remediation). Routines are offered through a protocol capability, so an
-   instance can ask whether a value is within the routine of its hour. One
+   remediation). Routines are offered through the `routines` capability and the
+   additive `Routines` call, so an instance asks which of its findings came
+   at a routine hour; the `learned-pack` capability lets `--learned off` skip
+   the plugin. One
    plugin serves several instances and reloads a new pack without restarting
    them. `--learned-pack <dir>` reads the same pack in process, for a
    laptop.

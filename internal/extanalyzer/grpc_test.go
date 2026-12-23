@@ -19,6 +19,7 @@ type fakeServer struct {
 	pb.UnimplementedAnalyzerServer
 	describe *pb.DescribeResponse
 	analyze  func(*pb.AnalyzeRequest) *pb.AnalyzeResponse
+	routines func(*pb.RoutinesRequest) *pb.RoutinesResponse
 	delay    time.Duration
 
 	mu        sync.Mutex
@@ -45,6 +46,13 @@ func (s *fakeServer) Analyze(ctx context.Context, req *pb.AnalyzeRequest) (*pb.A
 		}
 	}
 	return s.analyze(req), nil
+}
+
+func (s *fakeServer) Routines(_ context.Context, req *pb.RoutinesRequest) (*pb.RoutinesResponse, error) {
+	if s.routines == nil {
+		return &pb.RoutinesResponse{}, nil
+	}
+	return s.routines(req), nil
 }
 
 func (s *fakeServer) analyzeCalls() int {

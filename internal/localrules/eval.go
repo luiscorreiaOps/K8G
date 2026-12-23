@@ -17,7 +17,10 @@ type Result struct {
 	Findings []domain.Finding
 	// Expired lists rules not evaluated because they expired.
 	Expired []string
-	// OtherCluster is true when the file names another cluster identity;
+	// PinnedElsewhere lists rules not evaluated because they are pinned to
+	// another cluster than the bundle's; unpinned rules still run.
+	PinnedElsewhere []string
+	// OtherCluster is true when every rule is pinned to another cluster, so
 	// no rule was evaluated.
 	OtherCluster bool
 	// Capped counts findings dropped by MaxFindingsByRule or MaxFindings.
@@ -26,27 +29,29 @@ type Result struct {
 	Fired map[string]int
 }
 
-// Evaluate runs every unexpired rule over the bundle's evidence.
-// completeness is the report status recorded on each finding.
+// Evaluate runs every unexpired rule pinned to the bundle's cluster, or to
+// none, over the bundle's evidence. completeness is the report status
+// recorded on each finding.
 func (s *Set) Evaluate(b domain.Bundle, completeness string, now time.Time) Result {
 	res := Result{Fired: map[string]int{}}
 	if s == nil {
 		return res
 	}
-	// b.Cluster is the cluster's identity (the SHA-256 of its API endpoint
-	// and CA); b.ClusterIdentity only names how it was derived.
-	if s.Cluster != "" && s.Cluster != b.Cluster {
-		res.OtherCluster = true
-		return res
-	}
 	var active []compiled
 	for _, r := range s.rules {
+		// b.Cluster is the cluster's identity (the SHA-256 of its API
+		// endpoint and CA); b.ClusterIdentity only names how it was derived.
+		if r.cluster != "" && r.cluster != b.Cluster {
+			res.PinnedElsewhere = append(res.PinnedElsewhere, r.ID)
+			continue
+		}
 		if !now.Before(r.expires) {
 			res.Expired = append(res.Expired, r.ID)
 			continue
 		}
 		active = append(active, r)
 	}
+	res.OtherCluster = len(s.rules) > 0 && len(res.PinnedElsewhere) == len(s.rules)
 	if len(active) == 0 {
 		return res
 	}
@@ -87,18 +92,22 @@ func (s *Set) Evaluate(b domain.Bundle, completeness string, now time.Time) Resu
 
 // Apply evaluates s on b and merges the result into rep: findings are
 // added (never replacing or changing built-in ones) and the report says
-// where they come from, which rules expired and how many were capped.
+// where they come from, which rules expired or are pinned to another
+// cluster, and how many findings were capped.
 func (s *Set) Apply(b domain.Bundle, rep *domain.Report, now time.Time) Result {
 	if s == nil || rep == nil {
 		return Result{}
 	}
 	res := s.Evaluate(b, rep.Status, now)
 	short := s.Digest[:12]
-	switch {
-	case res.OtherCluster:
+	if res.OtherCluster {
 		rep.Limitations = append(rep.Limitations, fmt.Sprintf("Local rules %s were written for another cluster, so none was evaluated.", short))
 		return res
-	case len(res.Expired) > 0:
+	}
+	if len(res.PinnedElsewhere) > 0 {
+		rep.Limitations = append(rep.Limitations, fmt.Sprintf("Local rule(s) %s are pinned to another cluster and were not evaluated.", strings.Join(res.PinnedElsewhere, ", ")))
+	}
+	if len(res.Expired) > 0 {
 		rep.Limitations = append(rep.Limitations, fmt.Sprintf("Local rule(s) %s expired and were not evaluated; renew or remove them.", strings.Join(res.Expired, ", ")))
 	}
 	if res.Capped > 0 {

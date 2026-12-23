@@ -88,7 +88,13 @@ func (f *externalAnalyzerFlags) build() (*extanalyzer.Runner, error) {
 	if len(specs) == 0 && (f.caFile != "" || f.certFile != "" || f.keyFile != "") {
 		return nil, fail(2, "--external-analyzer-ca/--external-analyzer-cert/--external-analyzer-key require --external-analyzer")
 	}
-	r, err := extanalyzer.New(specs, extanalyzer.Options{Timeout: f.timeout, MaxFindings: f.maxFindings, MaxSeverity: f.maxSeverity, Concurrency: f.concurrency, CAFile: f.caFile, CertFile: f.certFile, KeyFile: f.keyFile})
+	// --learned off also skips analyzers that serve a learned pack
+	// ('k8g learn serve').
+	off, _, err := f.learned.off()
+	if err != nil {
+		return nil, err
+	}
+	r, err := extanalyzer.New(specs, extanalyzer.Options{Timeout: f.timeout, MaxFindings: f.maxFindings, MaxSeverity: f.maxSeverity, Concurrency: f.concurrency, CAFile: f.caFile, CertFile: f.certFile, KeyFile: f.keyFile, SkipLearned: off})
 	if err != nil {
 		return nil, fail(2, err.Error())
 	}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"slices"
 	"strings"
 	"time"
 
@@ -36,7 +35,7 @@ type learnedFlags struct {
 
 func (l *learnedFlags) register(fs *pflag.FlagSet) {
 	fs.StringArrayVar(&l.dirs, "learned-pack", nil, "Repeatable: a directory written by 'k8g learn build' (one per team, cluster or subject); the newest generation of each that verifies adds what K8G learned (advisory local rules, hourly routines). An entry may appear in only one pack. Turn them all off with --learned off or "+learnedOffEnv+"=off to compare with plain K8G")
-	fs.StringVar(&l.mode, "learned", "on", "on or off: off ignores every --learned-pack, exactly as if none were given (also "+learnedOffEnv+"=off)")
+	fs.StringVar(&l.mode, "learned", "on", "on or off: off ignores every --learned-pack and skips external analyzers that serve a learned pack ('k8g learn serve'), exactly as if none were given (also "+learnedOffEnv+"=off)")
 	fs.StringArrayVar(&l.disable, "learned-disable", nil, "Repeatable: one learned entry to leave out for this run, a rule ID (local.<name>) or routine:<series>; to pause it for everyone use 'k8g learn pause'")
 }
 
@@ -105,38 +104,10 @@ func (l *learnedFlags) rules(ctx context.Context) (*localrules.Set, error) {
 	if err != nil || len(packs) == 0 {
 		return nil, err
 	}
-	found := map[string]bool{}
-	var sets []*localrules.Set
-	for _, p := range packs {
-		var drop []string
-		for _, id := range p.Rules.IDs() {
-			if slices.Contains(l.disable, id) {
-				found[id] = true
-				drop = append(drop, id)
-			} else if p.Manifest.IsPaused(id) {
-				drop = append(drop, id)
-			}
-		}
-		if p.Routines != nil {
-			for _, s := range p.Routines.Series {
-				if e := "routine:" + strings.ToLower(s.Name); slices.Contains(l.disable, e) {
-					found[e] = true
-				}
-			}
-		}
-		s, _ := p.Rules.Without(drop)
-		sets = append(sets, s)
-	}
-	var missing []string
-	for _, id := range l.disable {
-		if !found[id] {
-			missing = append(missing, id)
-		}
-	}
+	s, missing, err := learn.Rules(packs, l.disable)
 	if len(missing) > 0 {
 		return nil, fail(2, "--learned-disable: not in any learned pack: "+strings.Join(missing, ", "))
 	}
-	s, err := localrules.Merge(sets...)
 	if err != nil {
 		return nil, fail(2, "--learned-pack: "+err.Error())
 	}

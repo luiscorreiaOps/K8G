@@ -23,6 +23,12 @@ import (
 // DescribeResponse.protocol_version.
 const ProtocolVersion = "v1alpha1"
 
+// Capabilities an analyzer may declare in Describe.
+const (
+	CapabilityRoutines    = "routines"
+	CapabilityLearnedPack = "learned-pack"
+)
+
 // RulePrefix starts every external analyzer ID. It must stay equal to
 // runbook.ExternalRulePrefix.
 const RulePrefix = "ext."
@@ -124,6 +130,9 @@ type Options struct {
 	// targets. CAFile is required for them; CertFile and KeyFile add a
 	// client certificate and go together.
 	CAFile, CertFile, KeyFile string
+	// SkipLearned skips analyzers that declare the "learned-pack"
+	// capability: learning is turned off for this run.
+	SkipLearned bool
 }
 
 func (o *Options) normalize() error {

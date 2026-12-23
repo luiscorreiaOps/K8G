@@ -12,14 +12,19 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/luiscorreiaOps/K8G/internal/extanalyzer"
+	"github.com/luiscorreiaOps/K8G/internal/extanalyzer/analyzerpb"
 	"github.com/luiscorreiaOps/K8G/internal/knowledge"
 	"github.com/luiscorreiaOps/K8G/internal/learn"
 	"github.com/luiscorreiaOps/K8G/internal/learnedpack"
+	"github.com/luiscorreiaOps/K8G/internal/learnedplugin"
 	"github.com/luiscorreiaOps/K8G/internal/localrules"
 	"github.com/luiscorreiaOps/K8G/internal/logx"
 	"github.com/luiscorreiaOps/K8G/internal/observability/prometheus"
 	"github.com/luiscorreiaOps/K8G/internal/routine"
 	"github.com/spf13/cobra"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/local"
 )
 
 func learnCommand(out io.Writer, output *string) *cobra.Command {
@@ -28,7 +33,7 @@ func learnCommand(out io.Writer, output *string) *cobra.Command {
 		learnEntriesCommand(out, "pause", "Pause learned entries: they stay in the pack but are not used until resumed", (*learn.Draft).Pause),
 		learnEntriesCommand(out, "resume", "Resume paused learned entries", (*learn.Draft).Resume),
 		learnEntriesCommand(out, "delete", "Delete learned entries from the next generation (older generations keep them for rollback)", (*learn.Draft).Delete),
-		learnEditCommand(out, output), learnRollbackCommand(out))
+		learnEditCommand(out, output), learnRollbackCommand(out), learnServeCommand())
 	return root
 }
 
@@ -498,4 +503,53 @@ func pruneGenerations(ctx context.Context, dir string, keep int) {
 	for _, r := range removed {
 		log.Infof("removed %s from %s (keeping the newest %d generations)", r, dir, keep)
 	}
+}
+
+func learnServeCommand() *cobra.Command {
+	var dirs, disabled []string
+	var listen string
+	var reload time.Duration
+	cmd := &cobra.Command{Use: "serve", Short: "Serve learned packs to K8G instances as an external analyzer over gRPC: rules as advisory findings and routines as context; read-only, local only", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		if len(dirs) == 0 || listen == "" {
+			return fail(2, "requires --dir and --listen")
+		}
+		if len(dirs) > maxLearnedPacks {
+			return fail(2, fmt.Sprintf("at most %d --dir", maxLearnedPacks))
+		}
+		if reload < time.Second || reload > time.Hour {
+			return fail(2, "--reload must be 1s..1h")
+		}
+		log := logx.From(cmd.Context()).Named("learn-serve")
+		srv, err := learnedplugin.New(learnedplugin.Options{Dirs: dirs, Disabled: disabled, Reload: reload, Version: Version, Log: log})
+		if err != nil {
+			return fail(1, err.Error())
+		}
+		ln, err := learnedplugin.Listen(listen)
+		if err != nil {
+			return fail(2, err.Error())
+		}
+		gs := grpc.NewServer(
+			grpc.Creds(local.NewCredentials()),
+			grpc.MaxRecvMsgSize(extanalyzer.MaxSendBytes),
+			grpc.MaxSendMsgSize(extanalyzer.MaxRecvBytes),
+			grpc.MaxConcurrentStreams(16),
+			grpc.ConnectionTimeout(10*time.Second),
+		)
+		analyzerpb.RegisterAnalyzerServer(gs, srv)
+		go func() {
+			<-cmd.Context().Done()
+			gs.GracefulStop()
+		}()
+		log.Infof("serving %d learned pack(s) on %s; K8G uses it with --external-analyzer %s=%s, and --learned off skips it", len(dirs), listen, learnedplugin.Name, listen)
+		if err := gs.Serve(ln); err != nil {
+			return fail(1, err.Error())
+		}
+		log.Infof("stopped")
+		return nil
+	}}
+	cmd.Flags().StringArrayVar(&dirs, "dir", nil, "Repeatable: a learned pack directory to serve")
+	cmd.Flags().StringVar(&listen, "listen", "", "unix:///absolute/path.sock (for a sidecar sharing the directory) or a loopback host:port; never a network address")
+	cmd.Flags().StringArrayVar(&disabled, "disable", nil, "Repeatable: a learned entry not to serve, a rule ID or routine:<series>")
+	cmd.Flags().DurationVar(&reload, "reload", learnedplugin.DefaultReload, "How often to look for a new generation; a pack that fails to read keeps the previous one in use")
+	return cmd
 }

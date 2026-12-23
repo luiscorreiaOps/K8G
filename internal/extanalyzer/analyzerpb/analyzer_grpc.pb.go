@@ -33,6 +33,7 @@ const _ = grpc.SupportPackageIsVersion9
 const (
 	Analyzer_Describe_FullMethodName = "/k8g.analyzer.v1alpha1.Analyzer/Describe"
 	Analyzer_Analyze_FullMethodName  = "/k8g.analyzer.v1alpha1.Analyzer/Analyze"
+	Analyzer_Routines_FullMethodName = "/k8g.analyzer.v1alpha1.Analyzer/Routines"
 )
 
 // AnalyzerClient is the client API for Analyzer service.
@@ -45,6 +46,9 @@ const (
 type AnalyzerClient interface {
 	Describe(ctx context.Context, in *DescribeRequest, opts ...grpc.CallOption) (*DescribeResponse, error)
 	Analyze(ctx context.Context, in *AnalyzeRequest, opts ...grpc.CallOption) (*AnalyzeResponse, error)
+	// Routines is called only on an analyzer that declares the "routines"
+	// capability, once per analysis pass that has findings.
+	Routines(ctx context.Context, in *RoutinesRequest, opts ...grpc.CallOption) (*RoutinesResponse, error)
 }
 
 type analyzerClient struct {
@@ -75,6 +79,16 @@ func (c *analyzerClient) Analyze(ctx context.Context, in *AnalyzeRequest, opts .
 	return out, nil
 }
 
+func (c *analyzerClient) Routines(ctx context.Context, in *RoutinesRequest, opts ...grpc.CallOption) (*RoutinesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RoutinesResponse)
+	err := c.cc.Invoke(ctx, Analyzer_Routines_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // AnalyzerServer is the server API for Analyzer service.
 // All implementations must embed UnimplementedAnalyzerServer
 // for forward compatibility.
@@ -85,6 +99,9 @@ func (c *analyzerClient) Analyze(ctx context.Context, in *AnalyzeRequest, opts .
 type AnalyzerServer interface {
 	Describe(context.Context, *DescribeRequest) (*DescribeResponse, error)
 	Analyze(context.Context, *AnalyzeRequest) (*AnalyzeResponse, error)
+	// Routines is called only on an analyzer that declares the "routines"
+	// capability, once per analysis pass that has findings.
+	Routines(context.Context, *RoutinesRequest) (*RoutinesResponse, error)
 	mustEmbedUnimplementedAnalyzerServer()
 }
 
@@ -100,6 +117,9 @@ func (UnimplementedAnalyzerServer) Describe(context.Context, *DescribeRequest) (
 }
 func (UnimplementedAnalyzerServer) Analyze(context.Context, *AnalyzeRequest) (*AnalyzeResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method Analyze not implemented")
+}
+func (UnimplementedAnalyzerServer) Routines(context.Context, *RoutinesRequest) (*RoutinesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method Routines not implemented")
 }
 func (UnimplementedAnalyzerServer) mustEmbedUnimplementedAnalyzerServer() {}
 func (UnimplementedAnalyzerServer) testEmbeddedByValue()                  {}
@@ -158,6 +178,24 @@ func _Analyzer_Analyze_Handler(srv interface{}, ctx context.Context, dec func(in
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Analyzer_Routines_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RoutinesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AnalyzerServer).Routines(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Analyzer_Routines_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AnalyzerServer).Routines(ctx, req.(*RoutinesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // Analyzer_ServiceDesc is the grpc.ServiceDesc for Analyzer service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -172,6 +210,10 @@ var Analyzer_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Analyze",
 			Handler:    _Analyzer_Analyze_Handler,
+		},
+		{
+			MethodName: "Routines",
+			Handler:    _Analyzer_Routines_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

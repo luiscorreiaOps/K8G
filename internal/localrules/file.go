@@ -8,10 +8,21 @@ import (
 	"time"
 )
 
-// Load reads and parses a rules file. The file is trusted configuration:
-// it must be a regular file (not a symlink), not writable by group or
-// others, and at most MaxFileBytes.
+// Load reads and parses a rules file (see ReadFile).
 func Load(path string, now time.Time) (*Set, error) {
+	raw, err := ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return Parse(raw, now)
+}
+
+// ReadFile reads a rules file without parsing it. The file is trusted
+// configuration: it must be a regular file (not a symlink), not writable by
+// group or others, and at most MaxFileBytes. Callers that must gate and
+// then store a rules file read it once with ReadFile and Parse those same
+// bytes, so the file cannot change between the gate and the write.
+func ReadFile(path string) ([]byte, error) {
 	st, err := os.Lstat(path)
 	if err != nil {
 		return nil, err
@@ -37,5 +48,5 @@ func Load(path string, now time.Time) (*Set, error) {
 	if len(raw) > MaxFileBytes {
 		return nil, fmt.Errorf("local rules file is larger than %d bytes", MaxFileBytes)
 	}
-	return Parse(raw, now)
+	return raw, nil
 }

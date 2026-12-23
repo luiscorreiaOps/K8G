@@ -31,9 +31,13 @@ type Gate struct {
 }
 
 // Check replays every rule over saved bundles. A rule passes when it is
-// not expired, fires in at least minPositive positive bundles and in no
-// healthy bundle. Without any bundle the gate cannot pass: a rule is
-// accepted only on evidence.
+// not expired, fires in at least minPositive positive bundles and in none
+// of at least one healthy bundle. Without positive and healthy bundles the
+// gate cannot pass: a rule is accepted only on evidence that it finds its
+// problem and raises no false alarm. Every bundle must come from one
+// cluster, and a pinned rule must be pinned to that cluster: otherwise the
+// rule would never run on the bundles and "no false alarm" would prove
+// nothing.
 func (s *Set) Check(positives, healthy []domain.Bundle, minPositive int, now time.Time) Gate {
 	if minPositive < 1 {
 		minPositive = 1
@@ -46,11 +50,12 @@ func (s *Set) Check(positives, healthy []domain.Bundle, minPositive int, now tim
 	for i := range g.Rules {
 		byID[g.Rules[i].ID] = &g.Rules[i]
 	}
-	other := false
+	clusters := map[string]bool{}
+	var cluster string
 	run := func(bundles []domain.Bundle, count func(*RuleGate)) {
 		for _, b := range bundles {
+			clusters[b.Cluster], cluster = true, b.Cluster
 			res := s.Evaluate(b, "complete", now)
-			other = other || res.OtherCluster
 			for id, n := range res.Fired {
 				if n > 0 {
 					count(byID[id])
@@ -66,10 +71,14 @@ func (s *Set) Check(positives, healthy []domain.Bundle, minPositive int, now tim
 		switch {
 		case !now.Before(r.expires):
 			rg.Reason = "expired"
-		case other && rg.PositiveBundles == 0:
-			rg.Reason = "the rules file names another cluster than the bundles"
+		case len(clusters) > 1:
+			rg.Reason = "the bundles come from different clusters"
+		case len(clusters) == 1 && r.cluster != "" && r.cluster != cluster:
+			rg.Reason = "the rule is pinned to another cluster than the bundles"
 		case len(positives) == 0:
 			rg.Reason = "no positive bundle to show the rule finds its problem"
+		case len(healthy) == 0:
+			rg.Reason = "no healthy bundle to show the rule raises no false alarm"
 		case rg.PositiveBundles < minPositive:
 			rg.Reason = "fires in too few positive bundles"
 		case rg.HealthyBundles > 0:

@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"text/tabwriter"
@@ -48,29 +47,17 @@ func rulesCommand(out io.Writer, output *string) *cobra.Command {
 			return err
 		}
 		g := s.Check(pos, ok, minPositive, now)
-		if *output == "json" {
-			enc := json.NewEncoder(out)
-			enc.SetIndent("", "  ")
-			if err := enc.Encode(g); err != nil {
-				return err
-			}
-		} else {
-			w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-			fmt.Fprintln(w, "RULE\tPOSITIVE\tHEALTHY\tFINDINGS\tRESULT")
-			for _, r := range g.Rules {
-				result := "pass"
-				if !r.Passed {
-					result = "fail: " + r.Reason
-				}
-				fmt.Fprintf(w, "%s\t%d/%d\t%d/%d\t%d\t%s\n", r.ID, r.PositiveBundles, r.Positives, r.HealthyBundles, r.Healthy, r.Findings, result)
-			}
-			if err := w.Flush(); err != nil {
-				return err
-			}
-			fmt.Fprintf(out, "rules %s: %d rule(s), at least %d positive bundle(s) each, no healthy bundle\n", g.Digest[:12], len(g.Rules), g.MinPositive)
+		if err := renderGate(out, g, len(pos), len(ok), *output); err != nil {
+			return err
 		}
 		if !g.Passed {
-			return fail(1, "the rules did not pass the replay gate")
+			failed := 0
+			for _, r := range g.Rules {
+				if !r.Passed {
+					failed++
+				}
+			}
+			return fail(3, fmt.Sprintf("%d of %d rule(s) did not pass the replay gate", failed, len(g.Rules)))
 		}
 		return nil
 	}}
@@ -80,6 +67,32 @@ func rulesCommand(out io.Writer, output *string) *cobra.Command {
 	check.Flags().IntVar(&minPositive, "min-positive", 2, "Positive bundles each rule must fire in")
 	root.AddCommand(check)
 	return root
+}
+
+// renderGate prints a replay gate as json, yaml or a table whose STATUS
+// cells are single tokens (ok or fail) that the terminal tint colors.
+func renderGate(out io.Writer, g localrules.Gate, positives, healthy int, format string) error {
+	switch format {
+	case "json", "yaml":
+		return writeStructured(out, format, g)
+	}
+	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "RULE\tPOSITIVE\tHEALTHY\tFINDINGS\tSTATUS\tREASON")
+	passed := 0
+	for _, r := range g.Rules {
+		status, reason := "ok", "-"
+		if r.Passed {
+			passed++
+		} else {
+			status, reason = "fail", r.Reason
+		}
+		fmt.Fprintf(w, "%s\t%d/%d\t%d/%d\t%d\t%s\t%s\n", r.ID, r.PositiveBundles, r.Positives, r.HealthyBundles, r.Healthy, r.Findings, status, reason)
+	}
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	_, err := fmt.Fprintf(out, "\nRules %s: %d of %d rule(s) passed; each must fire in at least %d of %d positive bundle(s) and in none of %d healthy bundle(s)\n", g.Digest[:12], passed, len(g.Rules), g.MinPositive, positives, healthy)
+	return err
 }
 
 // loadGateBundles loads the saved bundles of a replay gate.

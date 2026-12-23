@@ -24,6 +24,9 @@ option go_package = "github.com/luiscorreiaOps/K8G/internal/extanalyzer/analyzer
 service Analyzer {
   rpc Describe(DescribeRequest) returns (DescribeResponse);
   rpc Analyze(AnalyzeRequest) returns (AnalyzeResponse);
+  // Routines is called only on an analyzer that declares the "routines"
+  // capability, once per analysis pass that has findings.
+  rpc Routines(RoutinesRequest) returns (RoutinesResponse);
 }
 
 // DescribeRequest carries the protocol version K8G speaks ("v1alpha1").
@@ -53,8 +56,11 @@ message DescribeResponse {
   // to test. K8G reports, per object, which of them are present
   // (Object.label_keys_present). Label values are never sent in plaintext.
   repeated string label_keys = 7;
-  // capabilities lists optional protocol features the analyzer supports.
-  // v1alpha1 defines none; K8G ignores values it does not know.
+  // capabilities lists optional protocol features the analyzer supports;
+  // K8G ignores values it does not know. v1alpha1 defines:
+  // - "routines": the analyzer answers Routines;
+  // - "learned-pack": the analyzer serves what K8G learned about the
+  //   cluster, so K8G skips it when learning is turned off (--learned off).
   repeated string capabilities = 8;
 }
 
@@ -195,4 +201,34 @@ message Finding {
   repeated string next_steps = 5;
   // confidence defaults to low when unspecified.
   Confidence confidence = 6;
+}
+
+// RoutinesRequest asks what the analyzer's learned routines say about the
+// finding rules of one analysis pass.
+message RoutinesRequest {
+  string protocol_version = 1;
+  // at is when the evidence was collected: routines are judged at that
+  // hour, in the time zone they were learned in.
+  google.protobuf.Timestamp at = 2;
+  // rules are the distinct finding rule IDs of the pass, at most 256.
+  repeated string rules = 3;
+}
+
+message RoutinesResponse {
+  // contexts holds at most one entry per requested rule; rules that no
+  // routine explains at that hour are left out.
+  repeated RoutineContext contexts = 1;
+}
+
+// RoutineContext says that findings of rule came at an hour when a learned
+// routine repeats. K8G attaches it to the findings as context only: it
+// never hides a finding or changes its severity.
+message RoutineContext {
+  string rule = 1;
+  string pack = 2;
+  uint32 generation = 3;
+  // entry is the routine's name in the pack, routine:<series>.
+  string entry = 4;
+  string detail = 5;
+  string note = 6;
 }

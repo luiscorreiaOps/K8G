@@ -22,6 +22,9 @@ type description struct {
 	kinds       []*pb.ResourceKind
 	labelKeys   []string
 	maxFindings int
+	// routines and learned are the "routines" and "learned-pack"
+	// capabilities.
+	routines, learned bool
 }
 
 func validateDescription(d *pb.DescribeResponse) (description, error) {
@@ -59,7 +62,16 @@ func validateDescription(d *pb.DescribeResponse) (description, error) {
 	if version == "" {
 		version = "unknown"
 	}
-	return description{version: version, kinds: kinds, labelKeys: d.GetLabelKeys(), maxFindings: int(d.GetMaxFindings())}, nil
+	out := description{version: version, kinds: kinds, labelKeys: d.GetLabelKeys(), maxFindings: int(d.GetMaxFindings())}
+	for _, c := range d.GetCapabilities() {
+		switch c {
+		case CapabilityRoutines:
+			out.routines = true
+		case CapabilityLearnedPack:
+			out.learned = true
+		}
+	}
+	return out, nil
 }
 
 func splitAPIVersion(apiVersion string) (group, version string) {

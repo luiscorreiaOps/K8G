@@ -1,0 +1,49 @@
+package learnedplugin
+
+import (
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/luiscorreiaOps/K8G/internal/learnedpack"
+)
+
+// Listen opens address, which must be unix:///absolute/path.sock or a
+// loopback host:port: the plugin serves only processes on the same host or
+// in the same Pod. A socket is created owner-only plus group (for a
+// sidecar sharing the directory), in a directory others cannot write; an
+// existing path is replaced only when it is a socket this user owns.
+func Listen(address string) (net.Listener, error) {
+	if path, ok := strings.CutPrefix(address, "unix://"); ok {
+		return listenUnix(path)
+	}
+	host, port, err := net.SplitHostPort(address)
+	if err != nil || port == "" {
+		return nil, errors.New("--listen must be unix:///path.sock or a loopback host:port")
+	}
+	if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+		return nil, errors.New("--listen must be a loopback address (127.0.0.1, ::1, localhost) or a unix socket: the plugin is not served over the network")
+	}
+	return net.Listen("tcp", address)
+}
+
+func listenUnix(path string) (net.Listener, error) {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return nil, errors.New("the unix socket path must be absolute and clean")
+	}
+	if err := learnedpack.CheckDir(filepath.Dir(path)); err != nil {
+		return nil, fmt.Errorf("socket directory: %w", err)
+	}
+	if st, err := os.Lstat(path); err == nil {
+		if st.Mode()&os.ModeSocket == 0 || !ownedBySelf(st) {
+			return nil, fmt.Errorf("%s exists and is not a socket of this user; refusing to replace it", path)
+		}
+		if err := os.Remove(path); err != nil {
+			return nil, err
+		}
+	}
+	return listenRestricted(path)
+}

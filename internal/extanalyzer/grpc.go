@@ -24,6 +24,7 @@ import (
 type transport interface {
 	Describe(ctx context.Context, req *pb.DescribeRequest) (*pb.DescribeResponse, error)
 	Analyze(ctx context.Context, req *pb.AnalyzeRequest) (*pb.AnalyzeResponse, error)
+	Routines(ctx context.Context, req *pb.RoutinesRequest) (*pb.RoutinesResponse, error)
 	Close() error
 }
 
@@ -190,6 +191,12 @@ func (g *grpcTransport) Describe(ctx context.Context, req *pb.DescribeRequest) (
 func (g *grpcTransport) Analyze(ctx context.Context, req *pb.AnalyzeRequest) (*pb.AnalyzeResponse, error) {
 	return grpcCall(ctx, func(ctx context.Context, opts ...grpc.CallOption) (*pb.AnalyzeResponse, error) {
 		return g.client.Analyze(ctx, req, opts...)
+	})
+}
+
+func (g *grpcTransport) Routines(ctx context.Context, req *pb.RoutinesRequest) (*pb.RoutinesResponse, error) {
+	return grpcCall(ctx, func(ctx context.Context, opts ...grpc.CallOption) (*pb.RoutinesResponse, error) {
+		return g.client.Routines(ctx, req, opts...)
 	})
 }
 

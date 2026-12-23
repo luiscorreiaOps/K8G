@@ -9,6 +9,7 @@ import (
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/learnedpack"
+	"github.com/luiscorreiaOps/K8G/internal/localrules"
 )
 
 // ContextRoutineHour marks a finding seen during a learned routine hour.
@@ -25,12 +26,9 @@ func Annotate(r *domain.Report, packs []*learnedpack.Pack, disabled []string, at
 		if f.Learned != nil {
 			continue
 		}
-		for _, p := range packs {
-			if c := routineContext(p, f.Analyzer, disabled, at); c != nil {
-				f.Learned = c
-				marked++
-				break
-			}
+		if c := Lookup(packs, f.Analyzer, disabled, at); c != nil {
+			f.Learned = c
+			marked++
 		}
 	}
 	if marked > 0 {
@@ -77,4 +75,49 @@ func explains(prefixes []string, rule string) bool {
 		}
 	}
 	return false
+}
+
+// Lookup is the routine context packs give findings of rule at at, or nil.
+func Lookup(packs []*learnedpack.Pack, rule string, disabled []string, at time.Time) *domain.LearnedContext {
+	for _, p := range packs {
+		if c := routineContext(p, rule, disabled, at); c != nil {
+			return c
+		}
+	}
+	return nil
+}
+
+// Rules merges the rules of packs, leaving out paused entries and those in
+// disabled. missing lists disabled entries no pack has.
+func Rules(packs []*learnedpack.Pack, disabled []string) (*localrules.Set, []string, error) {
+	found := map[string]bool{}
+	var sets []*localrules.Set
+	for _, p := range packs {
+		var drop []string
+		for _, id := range p.Rules.IDs() {
+			if slices.Contains(disabled, id) {
+				found[id] = true
+				drop = append(drop, id)
+			} else if p.Manifest.IsPaused(id) {
+				drop = append(drop, id)
+			}
+		}
+		if p.Routines != nil {
+			for _, s := range p.Routines.Series {
+				if e := entry(s.Name); slices.Contains(disabled, e) {
+					found[e] = true
+				}
+			}
+		}
+		s, _ := p.Rules.Without(drop)
+		sets = append(sets, s)
+	}
+	var missing []string
+	for _, id := range disabled {
+		if !found[id] {
+			missing = append(missing, id)
+		}
+	}
+	s, err := localrules.Merge(sets...)
+	return s, missing, err
 }

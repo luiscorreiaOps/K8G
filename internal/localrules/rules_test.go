@@ -1,7 +1,10 @@
 package localrules
 
 import (
+	"bytes"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -300,7 +303,149 @@ func TestGateNeedsPositivesAndNoFalseAlarms(t *testing.T) {
 	if g := s.Check(nil, healthy, 1, now); g.Passed || g.Rules[0].Reason == "" {
 		t.Fatalf("a gate without positive bundles passed: %+v", g)
 	}
-	if g := s.Check(positive[:1], nil, 2, now); g.Rules[0].Passed {
+	if g := s.Check(positive[:1], healthy, 2, now); g.Rules[0].Passed {
 		t.Fatalf("too few positives passed: %+v", g)
+	}
+}
+
+// onCluster is b as collected from another cluster.
+func onCluster(b domain.Bundle, cluster string) domain.Bundle {
+	b.Cluster = cluster
+	ev := make([]domain.Evidence, len(b.Evidence))
+	for i, e := range b.Evidence {
+		e.Observation.Ref.Cluster = cluster
+		ev[i] = e
+	}
+	b.Evidence = ev
+	return b
+}
+
+// TestGateNeedsFalseAlarmEvidenceFromTheRulesCluster: "fires in no healthy
+// bundle" proves nothing when there is no healthy bundle, or when the
+// healthy bundles come from a cluster the rule never runs on.
+func TestGateNeedsFalseAlarmEvidenceFromTheRulesCluster(t *testing.T) {
+	team := map[string]string{"team": "payments"}
+	broken := func(name string) domain.Bundle {
+		return bundle(pod("payments", name, "Pending", "CreateContainerConfigError", team))
+	}
+	positive := []domain.Bundle{broken("a"), broken("b")}
+	healthy := []domain.Bundle{bundle(pod("payments", "c", "Running", "", team))}
+	unpinned, err := Parse(fileOf(baseRule()), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g := unpinned.Check(positive, healthy, 2, now); !g.Passed {
+		t.Fatalf("a rule with positive and healthy evidence failed: %+v", g)
+	}
+	if g := unpinned.Check(positive, nil, 2, now); g.Passed || !strings.Contains(g.Rules[0].Reason, "no healthy bundle") {
+		t.Fatalf("a gate without healthy bundles passed: %+v", g)
+	}
+	// Healthy bundles of another cluster, where this one is broken.
+	if g := unpinned.Check(positive, []domain.Bundle{onCluster(broken("d"), "other")}, 2, now); g.Passed || !strings.Contains(g.Rules[0].Reason, "different clusters") {
+		t.Fatalf("bundles of two clusters passed: %+v", g)
+	}
+
+	raw, _ := json.Marshal(File{SchemaVersion: SchemaVersion, Cluster: "c", Rules: []Rule{baseRule()}})
+	pinned, err := Parse(raw, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g := pinned.Check(positive, healthy, 2, now); !g.Passed {
+		t.Fatalf("a rule pinned to the bundles' cluster failed: %+v", g)
+	}
+	// Before the fix, a rule pinned to "c" never ran on healthy bundles of
+	// another cluster and passed "0/1, no false alarm".
+	if g := pinned.Check(positive, []domain.Bundle{onCluster(broken("d"), "other")}, 2, now); g.Passed {
+		t.Fatalf("healthy bundles of another cluster passed the gate: %+v", g)
+	}
+	elsewhere := []domain.Bundle{onCluster(broken("a"), "other"), onCluster(broken("b"), "other")}
+	if g := pinned.Check(elsewhere, []domain.Bundle{onCluster(healthy[0], "other")}, 2, now); g.Passed || !strings.Contains(g.Rules[0].Reason, "pinned to another cluster") {
+		t.Fatalf("bundles of another cluster than the pin passed: %+v", g)
+	}
+}
+
+// TestMergeKeepsEachRulesPin: an unpinned hand rule merged with learned
+// rules pinned to cluster "c" still runs on every cluster; the pinned rule
+// runs only on "c", and skipping it is reported without hiding the other.
+func TestMergeKeepsEachRulesPin(t *testing.T) {
+	hand, err := Parse(fileOf(baseRule()), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	learned := baseRule()
+	learned.ID = "local.learned-pending"
+	raw, _ := json.Marshal(File{SchemaVersion: SchemaVersion, Cluster: "c", Rules: []Rule{learned}})
+	pack, err := Parse(raw, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := Merge(hand, pack)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Cluster != "" || s.Len() != 2 {
+		t.Fatalf("merged set %q with %d rules", s.Cluster, s.Len())
+	}
+	team := map[string]string{"team": "payments"}
+	here := bundle(pod("payments", "a", "Pending", "CreateContainerConfigError", team))
+	if res := s.Evaluate(here, "complete", now); res.OtherCluster || len(res.PinnedElsewhere) != 0 || res.Fired["local.payments-config-error"] != 1 || res.Fired["local.learned-pending"] != 1 {
+		t.Fatalf("on the pinned cluster: %+v", res)
+	}
+	rep := domain.Report{Status: "complete"}
+	res := s.Apply(onCluster(here, "other"), &rep, now)
+	if res.OtherCluster || res.Fired["local.payments-config-error"] != 1 || res.Fired["local.learned-pending"] != 0 || len(rep.Findings) != 1 {
+		t.Fatalf("on another cluster the unpinned rule must run and the pinned one must not: %+v", res)
+	}
+	if strings.Join(res.PinnedElsewhere, ",") != "local.learned-pending" || !strings.Contains(strings.Join(rep.Limitations, " "), "local.learned-pending are pinned to another cluster") {
+		t.Fatalf("skipped pinned rule not reported: %+v %v", res, rep.Limitations)
+	}
+	// Removing the unpinned rule leaves only rules pinned elsewhere.
+	only, _ := s.Without([]string{"local.payments-config-error"})
+	if only.Cluster != "c" {
+		t.Fatalf("pin of the remaining rules: %q", only.Cluster)
+	}
+	if res := only.Evaluate(onCluster(here, "other"), "complete", now); !res.OtherCluster || len(res.Findings) != 0 {
+		t.Fatalf("%+v", res)
+	}
+	// Sets pinned to different clusters merge; each rule keeps its pin.
+	raw, _ = json.Marshal(File{SchemaVersion: SchemaVersion, Cluster: "other", Rules: []Rule{baseRule()}})
+	far, err := Parse(raw, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	both, err := Merge(far, pack)
+	if err != nil || both.Cluster != "" {
+		t.Fatalf("%v %+v", err, both)
+	}
+	if res := both.Evaluate(here, "complete", now); res.Fired["local.learned-pending"] != 1 || res.Fired["local.payments-config-error"] != 0 {
+		t.Fatalf("%+v", res)
+	}
+}
+
+func TestReadFileIsTheBytesLoadParses(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "rules.json")
+	if err := os.WriteFile(path, fileOf(baseRule()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := ReadFile(path)
+	if err != nil || !bytes.Equal(raw, fileOf(baseRule())) {
+		t.Fatalf("%v %s", err, raw)
+	}
+	if err := os.Chmod(path, 0o620); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadFile(path); err == nil {
+		t.Fatal("a group-writable rules file was read")
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link.json")
+	if err := os.Symlink(path, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadFile(link); err == nil {
+		t.Fatal("a symlink was read")
 	}
 }

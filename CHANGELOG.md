@@ -121,6 +121,12 @@ contains.
   `resume`, `delete`, `edit`, `rollback`, `--learned off` and
   `K8G_LEARNED=off` undo or compare. Writes are atomic and a full disk is
   logged with what to do ([docs/learning.md](docs/learning.md), ADR 0003).
+- `k8g learn serve`: a gRPC plugin that serves learned packs to every K8G
+  instance of a cluster as an external analyzer, reloading new generations.
+  The analyzer protocol gains the optional `Routines` call and the
+  `routines` and `learned-pack` capabilities, additive within `v1alpha1`.
+- Local rules pinned to a cluster compare the bundle's `cluster` identity;
+  before, they compared the identity method text, the same on every cluster.
 - Knowledge pack `k8g-knowledge/3`: adds the routine naming prompt.
 - `SafeText` caps text in bytes on a rune boundary, so invalid UTF-8 cannot
   push sanitized text past its limit.
