@@ -173,7 +173,8 @@ and event reasons are read; event messages are not collected.
 shared deadline bound them. `--adaptive` re-ranks hypotheses after each step,
 stops early once the leader is confident, and can add a topology probe and
 concurrent telemetry probes. REST and the operator accept operator-configured
-probe endpoints; MCP and A2A accept only the `adaptive` flag, a narrower surface
+probe endpoints, with per-backend tenant and auth headers that never leave
+their endpoint; MCP and A2A accept only the `adaptive` flag, a narrower surface
 for external agents. Their knowledge tools (`search_runbooks`,
 `describe_rule`) and the optional ranking of the `incidents` tool are
 likewise configured only by server flags and only read.

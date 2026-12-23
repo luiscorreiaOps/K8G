@@ -35,6 +35,17 @@ publicly. There is no response SLA yet.
   audit sink) must use https except on loopback; A2A push URLs must reach a
   public address unless the host is allowlisted. Logs never include tokens,
   secret-bearing URLs or request bodies.
+- **Probe headers stay with their backend.** `--<backend>-header` and
+  `--<backend>-header-file` (tenant IDs, gateway credentials) go only to that
+  backend's endpoint; probe clients refuse redirects. Header names must be HTTP
+  tokens, client-managed and hop-by-hop headers (`Host`, `Content-Length`,
+  `Transfer-Encoding`, `Connection` and similar) are refused, and values with
+  CR, LF or other control characters are refused. Header files must be regular
+  files, owner-private or read-only to their group (a Secret mounted 0440), and
+  may not be symlinks out of their directory. Values never appear in logs,
+  errors, reports or evidence; names are logged only at debug level. Probe
+  endpoints may be plain http inside a cluster, so send credentials over https
+  when the path leaves the cluster network.
 - **External analyzers are opt-in and contained.** `--external-analyzer` and
   `--external-analyzer-exec` send only minimized evidence of the declared
   kinds, never credentials; gRPC needs a Unix socket, loopback or TLS, and

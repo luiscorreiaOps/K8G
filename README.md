@@ -92,6 +92,24 @@ k8g investigate deployment/checkout -n demo --adaptive \
 The output shows the runbook steps taken, ranked hypotheses with their
 evidence, related logs, metrics and traces, and the blast radius.
 
+A multi-tenant backend (`X-Scope-OrgID` on Loki, Mimir or Tempo) or an
+authenticated gateway gets its headers per backend: `--loki-header`,
+`--prometheus-header`, `--tempo-header`, `--elasticsearch-header` and
+`--jaeger-header` take repeatable `"Key: Value"` entries, and
+`--<backend>-header-file` reads credentials such as `Authorization` from an
+owner-private file instead of the command line. They exist wherever the
+matching `--<backend>-endpoint` does: `scan`, `investigate`, `doctor`, `serve`,
+`mcp`, `a2a-serve` and the operator. Each header goes only to its own endpoint,
+probe clients refuse redirects, and only header names are logged, at debug
+level.
+
+```bash
+printf 'Authorization: Bearer %s\n' "$TOKEN" > mimir.headers && chmod 600 mimir.headers
+k8g investigate deployment/checkout -n demo --adaptive \
+  --prometheus-endpoint http://mimir-gateway.observability.svc/prometheus \
+  --prometheus-header 'X-Scope-OrgID: team-a' --prometheus-header-file mimir.headers
+```
+
 ## What it detects
 
 | Area | Examples |
