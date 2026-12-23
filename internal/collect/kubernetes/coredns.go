@@ -37,9 +37,9 @@ func collectCoreDNSInsight(ctx context.Context, client dynamic.Interface, existi
 	var coverage []domain.Coverage
 	for _, ns := range namespaces {
 		c := domain.Coverage{Resource: CoreDNSConfigMapGVR.String(), Namespace: ns, Status: "complete"}
-		if ctx.Err() != nil || *total >= o.MaxObjects {
+		if reason := budgetReason(ctx, o, *total, *bytesUsed); reason != "" {
 			c.Status = "partial"
-			c.Reason = "collection-budget-exhausted"
+			c.Reason = reason
 			coverage = append(coverage, c)
 			continue
 		}

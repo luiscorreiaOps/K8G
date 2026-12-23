@@ -170,6 +170,7 @@ func templateContainers(m map[string]any) []domain.Container {
 			cont.LivenessProbePeriodSeconds = int32Field(p, "periodSeconds")
 			cont.LivenessProbeInitialDelaySeconds = int32Field(p, "initialDelaySeconds")
 		}
+		cont.Probed = hasProbe(c)
 		out = append(out, cont)
 	}
 	return out
@@ -243,6 +244,7 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 		memRequests := map[string]string{}
 		type probeSpec struct{ failureThreshold, periodSeconds, initialDelaySeconds int64 }
 		livenessProbes := map[string]probeSpec{}
+		probed := map[string]bool{}
 		for _, field := range []string{"containers", "initContainers"} {
 			for _, v := range objects(m, "spec", field) {
 				c := asMap(v)
@@ -254,6 +256,7 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 					p := asMap(lp)
 					livenessProbes[name] = probeSpec{integer(p, "failureThreshold"), integer(p, "periodSeconds"), integer(p, "initialDelaySeconds")}
 				}
+				probed[name] = hasProbe(c)
 			}
 		}
 		for _, field := range []string{"containerStatuses", "initContainerStatuses"} {
@@ -269,7 +272,7 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 						ready = "False"
 					}
 				}
-				o.Containers = append(o.Containers, domain.Container{Name: name, Waiting: str(c, "state", "waiting", "reason"), Terminated: str(c, "state", "terminated", "reason"), PreviousTermination: str(c, "lastState", "terminated", "reason"), Restarts: int32Field(c, "restartCount"), MemoryLimit: limits[name], Ready: ready, LivenessProbeFailureThreshold: toInt32(lp.failureThreshold), LivenessProbePeriodSeconds: toInt32(lp.periodSeconds), LivenessProbeInitialDelaySeconds: toInt32(lp.initialDelaySeconds), IsInit: field == "initContainerStatuses", CPURequest: cpuRequests[name], MemoryRequest: memRequests[name]})
+				o.Containers = append(o.Containers, domain.Container{Name: name, Waiting: str(c, "state", "waiting", "reason"), Terminated: str(c, "state", "terminated", "reason"), PreviousTermination: str(c, "lastState", "terminated", "reason"), Restarts: int32Field(c, "restartCount"), MemoryLimit: limits[name], Ready: ready, LivenessProbeFailureThreshold: toInt32(lp.failureThreshold), LivenessProbePeriodSeconds: toInt32(lp.periodSeconds), LivenessProbeInitialDelaySeconds: toInt32(lp.initialDelaySeconds), IsInit: field == "initContainerStatuses", Probed: probed[name], CPURequest: cpuRequests[name], MemoryRequest: memRequests[name]})
 			}
 		}
 	case "Deployment", "StatefulSet", "ReplicaSet":
@@ -628,6 +631,12 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 		if o.EventTime == "" {
 			o.EventTime = str(m, "eventTime")
 		}
+		// An events.k8s.io series (scheduler, newer controllers) keeps
+		// lastTimestamp unset and eventTime at its first occurrence; the
+		// latest one is series.lastObservedTime.
+		if last := str(m, "series", "lastObservedTime"); last != "" && laterTime(last, o.EventTime) {
+			o.EventTime = last
+		}
 		x := asMap(m["involvedObject"])
 		o.Regarding = &domain.ResourceRef{Cluster: cluster, APIVersion: str(x, "apiVersion"), Kind: str(x, "kind"), Namespace: str(x, "namespace"), Name: str(x, "name"), UID: str(x, "uid")}
 		// Only known categories leave the collector. Raw messages may contain secrets.
@@ -728,9 +737,33 @@ func coreDNSForwardTargets(m map[string]any) []string {
 	return targets
 }
 
+// hasProbe reports whether a container spec configures any probe.
+func hasProbe(c map[string]any) bool {
+	for _, field := range []string{"livenessProbe", "readinessProbe", "startupProbe"} {
+		if p, ok := c[field].(map[string]any); ok && p != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// EventCategory classifies an event message into a coarse category. Two
+// cases are decided before the generic needles: a pull error that ends in
+// "not found" (containerd reports a missing tag or repository that way, for
+// example on ECR) is image-not-found, not the generic not-found of a missing
+// Secret or ConfigMap; and a node autoscaler message that found no
+// compatible pool (Karpenter's "Failed to schedule pod, incompatible with
+// nodepool ...") is autoscaler-no-compatible-pool, since the taints and
+// requirements it lists describe the pools, not what blocked the scheduler.
 func EventCategory(message string) string {
 	m := strings.ToLower(message)
-	for _, rule := range []struct{ needle, category string }{{"exceed limits for nodepool", "autoscaler-limit"}, {"max node group size reached", "autoscaler-limit"}, {"unauthorized", "registry-auth"}, {"pull access denied", "registry-auth"}, {"manifest unknown", "image-not-found"}, {"not found", "not-found"}, {"i/o timeout", "transport-timeout"}, {"no such host", "dns"}, {"insufficient cpu", "insufficient-cpu"}, {"insufficient memory", "insufficient-memory"}, {"unbound immediate persistentvolumeclaims", "unbound-pvc"}, {"didn't match pod's node affinity", "node-affinity"}, {"node affinity/selector", "node-affinity"}, {"didn't match pod anti-affinity rules", "pod-anti-affinity"}, {"didn't satisfy existing pods anti-affinity rules", "pod-anti-affinity"}, {"didn't match pod affinity rules", "pod-affinity"}, {"didn't match pod topology spread constraints", "topology-spread"}, {"untolerated taint", "taint"}, {"taint that the pod didn't tolerate", "taint"}, {"failedmount", "mount"}, {"probe failed", "probe-failure"}} {
+	if strings.Contains(m, "failed to pull") && strings.Contains(m, "not found") && !strings.Contains(m, "unauthorized") && !strings.Contains(m, "pull access denied") {
+		return "image-not-found"
+	}
+	if !strings.Contains(m, "exceed limits for nodepool") && (strings.HasPrefix(m, "failed to schedule pod") || strings.Contains(m, "incompatible with nodepool")) {
+		return "autoscaler-no-compatible-pool"
+	}
+	for _, rule := range []struct{ needle, category string }{{"exceed limits for nodepool", "autoscaler-limit"}, {"max node group size reached", "autoscaler-limit"}, {"unauthorized", "registry-auth"}, {"pull access denied", "registry-auth"}, {"manifest unknown", "image-not-found"}, {"not found", "not-found"}, {"i/o timeout", "transport-timeout"}, {"no such host", "dns"}, {"too many pods", "node-pod-capacity"}, {"insufficient cpu", "insufficient-cpu"}, {"insufficient memory", "insufficient-memory"}, {"unbound immediate persistentvolumeclaims", "unbound-pvc"}, {"didn't match pod's node affinity", "node-affinity"}, {"node affinity/selector", "node-affinity"}, {"didn't match pod anti-affinity rules", "pod-anti-affinity"}, {"didn't satisfy existing pods anti-affinity rules", "pod-anti-affinity"}, {"didn't match pod affinity rules", "pod-affinity"}, {"didn't match pod topology spread constraints", "topology-spread"}, {"untolerated taint", "taint"}, {"taint that the pod didn't tolerate", "taint"}, {"failedmount", "mount"}, {"probe failed", "probe-failure"}} {
 		if strings.Contains(m, rule.needle) {
 			return rule.category
 		}
@@ -808,4 +841,14 @@ func netPolRules(m map[string]any, section, peersField string) []domain.NetPolRu
 		rules = append(rules, rule)
 	}
 	return rules
+}
+
+// laterTime reports whether RFC 3339 time a is after b, or b does not parse.
+func laterTime(a, b string) bool {
+	ta, err := time.Parse(time.RFC3339Nano, a)
+	if err != nil {
+		return false
+	}
+	tb, err := time.Parse(time.RFC3339Nano, b)
+	return err != nil || ta.After(tb)
 }

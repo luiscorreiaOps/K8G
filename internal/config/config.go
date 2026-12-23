@@ -31,8 +31,13 @@ func (c Config) Validate() error {
 	if err != nil || d < time.Second || d > 10*time.Minute {
 		return errors.New("timeout must be between 1s and 10m")
 	}
-	if c.APIVersion != domain.Version || len(validation.IsDNS1123Label(c.Namespace)) > 0 || c.PageSize < 1 || c.PageSize > 1000 || c.MaxObjects < 1 || c.MaxObjects > 100000 || (c.LLM != "off" && c.LLM != "choice") {
-		return errors.New("invalid config: supported version, namespace, pageSize 1..1000, maxObjects 1..100000 and llm=off|choice required")
+	namespaces := domain.SplitNamespaces(c.Namespace)
+	validNamespaces := len(namespaces) > 0 && len(namespaces) <= domain.MaxNamespaces
+	for _, n := range namespaces {
+		validNamespaces = validNamespaces && len(validation.IsDNS1123Label(n)) == 0
+	}
+	if c.APIVersion != domain.Version || !validNamespaces || c.PageSize < 1 || c.PageSize > 1000 || c.MaxObjects < 1 || c.MaxObjects > 100000 || (c.LLM != "off" && c.LLM != "choice") {
+		return errors.New("invalid config: supported version, namespace (one name or a comma-separated list of up to 50), pageSize 1..1000, maxObjects 1..100000 and llm=off|choice required")
 	}
 	return nil
 }

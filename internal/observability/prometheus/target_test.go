@@ -17,8 +17,16 @@ func TestTargetQueryCoversEveryMetricConvention(t *testing.T) {
 			t.Errorf("query missing branch %s\nquery: %s", want, q)
 		}
 	}
-	if strings.Count(q, " or ") != 3 {
-		t.Fatalf("expected four branches joined by or: %s", q)
+	for _, label := range []string{"exported_job", "job", "service_name"} {
+		if !strings.Contains(q, label+`="broker-dev"}[5m]`) {
+			t.Errorf("query lacks the OpenTelemetry %s branch: %s", label, q)
+		}
+	}
+	if strings.Count(q, " or ") != 6 {
+		t.Fatalf("expected seven branches joined by or: %s", q)
+	}
+	if pod := TargetQuery("Pod", "dev", "broker-dev-1"); strings.Contains(pod, "http_server") {
+		t.Fatalf("a Pod is never an OpenTelemetry service name: %s", pod)
 	}
 }
 

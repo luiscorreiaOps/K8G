@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 )
@@ -24,6 +25,75 @@ type ResourceRef struct {
 func (r ResourceRef) Key() string {
 	return Hash([]string{r.Cluster, r.APIVersion, r.Kind, r.Namespace, r.Name, r.UID})
 }
+
+// MaxNamespaces bounds a namespace list (-n a,b,c).
+const MaxNamespaces = 50
+
+// SplitNamespaces turns a namespace flag or config value, one name or a
+// comma-separated list ("a,b,c"), into its names: trimmed, without empty
+// entries or repeats, in the order given.
+func SplitNamespaces(s string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, n := range strings.Split(s, ",") {
+		n = strings.TrimSpace(n)
+		if n == "" || seen[n] {
+			continue
+		}
+		seen[n] = true
+		out = append(out, n)
+	}
+	return out
+}
+
+// NormalEventsDroppedReason is the Event coverage reason when every
+// Warning Event was collected and only Normal Events were cut by a budget.
+const NormalEventsDroppedReason = "normal-events-dropped-by-budget"
+
+// ResolvableCoverage reports whether coverage is complete enough to treat
+// an incident missing from the report as resolved: every list complete,
+// except Event lists that lost only Normal Events. A report can be
+// "partial" and still resolvable this way.
+func ResolvableCoverage(coverage []Coverage) bool {
+	for _, c := range coverage {
+		if c.Status != "complete" && c.Reason != NormalEventsDroppedReason {
+			return false
+		}
+	}
+	return true
+}
+
+// InScope reports whether namespace belongs to a collection scope: "*"
+// (all namespaces) or one name or a comma-separated list of names.
+func InScope(scope, namespace string) bool {
+	if scope == "*" {
+		return true
+	}
+	for _, n := range SplitNamespaces(scope) {
+		if n == namespace {
+			return true
+		}
+	}
+	return false
+}
+
+// ParseTarget splits a target written as kind/name or namespace/kind/name;
+// namespace is "" in the short form. It rejects empty parts and targets
+// longer than 300 bytes.
+func ParseTarget(target string) (namespace, kind, name string, err error) {
+	parts := strings.Split(target, "/")
+	if len(parts) == 3 {
+		namespace, parts = parts[0], parts[1:]
+		if namespace == "" {
+			parts = nil
+		}
+	}
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" || len(target) > 300 {
+		return "", "", "", errors.New("target must be kind/name or namespace/kind/name")
+	}
+	return namespace, parts[0], parts[1], nil
+}
+
 func Hash(v any) string {
 	b, _ := json.Marshal(v)
 	h := sha256.Sum256(b)
@@ -75,6 +145,10 @@ type Container struct {
 	LivenessProbeFailureThreshold    int32 `json:"livenessProbeFailureThreshold,omitempty"`
 	LivenessProbePeriodSeconds       int32 `json:"livenessProbePeriodSeconds,omitempty"`
 	LivenessProbeInitialDelaySeconds int32 `json:"livenessProbeInitialDelaySeconds,omitempty"`
+	// Probed is true when the container spec configures a liveness,
+	// readiness or startup probe. A not-ready container without one is
+	// not evidence of a failing probe.
+	Probed bool `json:"probed,omitempty"`
 	// IsInit marks an init container. A failing init container blocks the
 	// Pod's regular containers from starting at all.
 	IsInit bool `json:"isInit,omitempty"`
@@ -422,6 +496,9 @@ type Coverage struct {
 	Objects               int    `json:"objects"`
 	Pages                 int    `json:"pages"`
 	ContinuationRemaining bool   `json:"continuationRemaining"`
+	// IncompleteNamespaces names, for a namespace list scope, the listed
+	// namespaces whose list was not complete.
+	IncompleteNamespaces []string `json:"incompleteNamespaces,omitempty"`
 }
 type Bundle struct {
 	SchemaVersion   string     `json:"schemaVersion"`
@@ -868,6 +945,9 @@ type RecentChange struct {
 	Containers           []ContainerRestarts `json:"containers,omitempty"`
 	EvidenceRefs         []string            `json:"evidenceRefs"`
 	BeforeFailureSeconds int64               `json:"beforeFailureSeconds"`
+	// Occurrences is the Event's count when the change comes from an Event
+	// that repeated (for example a recurring autoscaler rescale); 0 otherwise.
+	Occurrences int64 `json:"occurrences,omitempty"`
 }
 
 // ContainerRestarts is a container name with its restart count.

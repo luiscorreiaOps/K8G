@@ -232,7 +232,7 @@ func validateSource(b domain.Bundle, now time.Time) error {
 	if err := evidence.Validate(b); err != nil {
 		return err
 	}
-	if b.Namespace == "*" {
+	if b.Namespace == "*" || len(domain.SplitNamespaces(b.Namespace)) != 1 {
 		return errors.New("plan requires one explicit namespace")
 	}
 	if b.CollectedAt.After(now) || now.Sub(b.CollectedAt) > Lifetime {

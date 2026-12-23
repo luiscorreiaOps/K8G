@@ -15,6 +15,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/analyzers"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
+	"github.com/luiscorreiaOps/K8G/internal/graph"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/observability/loki"
 )
@@ -369,7 +370,7 @@ func TestToolsCallPlanHappyPathAndNegatives(t *testing.T) {
 func checkoutRef(t *testing.T) domain.ResourceRef {
 	t.Helper()
 	r := analyzers.Analyze(freshBundle(t))
-	_, ref, err := scope(r, "deployment/checkout")
+	_, ref, err := graph.Scope(r, "deployment/checkout")
 	if err != nil {
 		t.Fatal(err)
 	}

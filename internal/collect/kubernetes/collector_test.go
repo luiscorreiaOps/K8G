@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -83,7 +84,11 @@ func TestRepeatedTokenAndCancellation(t *testing.T) {
 	client, _ := dynamic.NewForConfig(&rest.Config{Host: server.URL})
 	b := Collect(context.Background(), client, nil, "test", Options{Namespace: "demo", PageSize: 1, MaxObjects: 20})
 	for _, c := range b.Coverage {
-		if c.Reason != "repeated-pagination-token" || c.Pages != 2 {
+		pages := 2
+		if c.Resource == eventsGVR.String() {
+			pages = 4 // Warning pass, then Normal pass
+		}
+		if c.Reason != "repeated-pagination-token" || c.Pages != pages {
 			t.Fatal(c)
 		}
 	}
@@ -670,5 +675,266 @@ func TestCollectZeroBudgetsUseDefaults(t *testing.T) {
 		if l != strconv.FormatInt(DefaultPageSize, 10) {
 			t.Fatalf("list request limit = %q, want %d", l, DefaultPageSize)
 		}
+	}
+}
+
+// TestCollectListsEventsLast: Events share the object and byte budget with
+// everything else, and a busy namespace can hold thousands of them. They are
+// listed after the cluster-scoped resources so a budget cut drops Events
+// rather than the Nodes and volumes they describe.
+func TestCollectListsEventsLast(t *testing.T) {
+	events := `{"apiVersion":"v1","kind":"EventList","items":[`
+	for i := range 5 {
+		if i > 0 {
+			events += ","
+		}
+		events += fmt.Sprintf(`{"apiVersion":"v1","kind":"Event","metadata":{"name":"e%d","namespace":"demo","uid":"e%d"},"reason":"BackOff","type":"Warning","involvedObject":{"kind":"Pod","name":"web","namespace":"demo"}}`, i, i)
+	}
+	events += `]}`
+	var paths []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		paths = append(paths, r.URL.Path)
+		switch r.URL.Path {
+		case "/api/v1/namespaces/demo/events":
+			fmt.Fprint(w, events)
+		case "/api/v1/nodes":
+			fmt.Fprint(w, `{"apiVersion":"v1","kind":"NodeList","items":[{"apiVersion":"v1","kind":"Node","metadata":{"name":"n1","uid":"n1"}}]}`)
+		default:
+			fmt.Fprint(w, `{"apiVersion":"v1","kind":"List","items":[]}`)
+		}
+	}))
+	defer server.Close()
+	client, err := dynamic.NewForConfig(&rest.Config{Host: server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := Collect(context.Background(), client, nil, "test", Options{Namespace: "demo", MaxObjects: 3})
+	kinds := map[string]int{}
+	for _, e := range b.Evidence {
+		kinds[e.Observation.Ref.Kind]++
+	}
+	if kinds["Node"] != 1 || kinds["Event"] != 2 {
+		t.Fatalf("want the Node and the 2 Events that fit the budget, got %v", kinds)
+	}
+	if last := paths[len(paths)-1]; last != "/api/v1/namespaces/demo/events" {
+		t.Fatalf("Events must be the last list, got %s after %v", last, paths)
+	}
+	for _, c := range b.Coverage {
+		switch c.Resource {
+		case "/v1, Resource=nodes":
+			if c.Status != "complete" {
+				t.Fatalf("nodes coverage = %+v", c)
+			}
+		case "/v1, Resource=events":
+			if c.Status != "partial" || c.Reason != "object-budget-exhausted" {
+				t.Fatalf("events coverage = %+v", c)
+			}
+		}
+	}
+}
+
+// TestCollectNamespaceList: each listed namespace is listed on its own
+// path, objects another namespace returns are still rejected, and coverage
+// is reported once per resource under the list scope.
+func TestCollectNamespaceList(t *testing.T) {
+	var paths []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		paths = append(paths, r.URL.Path)
+		switch r.URL.Path {
+		case "/apis/apps/v1/namespaces/team-a/deployments":
+			fmt.Fprint(w, `{"apiVersion":"apps/v1","kind":"DeploymentList","items":[{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"a","namespace":"team-a","uid":"a"}}]}`)
+		case "/apis/apps/v1/namespaces/team-b/deployments":
+			// A misbehaving server answering with another namespace's object.
+			fmt.Fprint(w, `{"apiVersion":"apps/v1","kind":"DeploymentList","items":[{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"b","namespace":"team-b","uid":"b"}},{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"x","namespace":"secret-team","uid":"x"}}]}`)
+		default:
+			fmt.Fprint(w, `{"apiVersion":"v1","kind":"List","items":[]}`)
+		}
+	}))
+	defer server.Close()
+	client, err := dynamic.NewForConfig(&rest.Config{Host: server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := Collect(context.Background(), client, nil, "test", Options{Namespace: "team-a, team-b,team-a"})
+	if b.Namespace != "team-a,team-b" {
+		t.Fatalf("scope = %q", b.Namespace)
+	}
+	names := map[string]bool{}
+	for _, e := range b.Evidence {
+		names[e.Observation.Ref.Namespace+"/"+e.Observation.Ref.Name] = true
+	}
+	if !names["team-a/a"] || !names["team-b/b"] || names["secret-team/x"] {
+		t.Fatalf("evidence %v", names)
+	}
+	deployments := 0
+	for _, c := range b.Coverage {
+		if c.Namespace != "team-a,team-b" {
+			t.Fatalf("coverage namespace %q", c.Namespace)
+		}
+		if c.Resource == "apps/v1, Resource=deployments" {
+			deployments++
+			if c.Status != "partial" || c.Reason != "cross-scope-object-rejected" || c.Objects != 2 {
+				t.Fatalf("deployments coverage %+v", c)
+			}
+		}
+	}
+	if deployments != 1 {
+		t.Fatalf("want one merged deployments entry, got %d", deployments)
+	}
+	if err := evidence.Validate(b); err != nil {
+		t.Fatalf("a namespace-list bundle must validate: %v", err)
+	}
+}
+
+// TestCollectClusterScopedBeforeNamespaced: a tight object budget is spent
+// on the few cluster-scoped objects (Nodes) before a large namespaced list
+// (Pods), and the cut list names the object budget as its reason.
+func TestCollectClusterScopedBeforeNamespaced(t *testing.T) {
+	pods := `{"apiVersion":"v1","kind":"PodList","items":[`
+	for i := range 5 {
+		if i > 0 {
+			pods += ","
+		}
+		pods += fmt.Sprintf(`{"apiVersion":"v1","kind":"Pod","metadata":{"name":"p%d","namespace":"demo","uid":"p%d"}}`, i, i)
+	}
+	pods += `]}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/namespaces/demo/pods":
+			fmt.Fprint(w, pods)
+		case "/api/v1/nodes":
+			fmt.Fprint(w, `{"apiVersion":"v1","kind":"NodeList","items":[{"apiVersion":"v1","kind":"Node","metadata":{"name":"n1","uid":"n1"}},{"apiVersion":"v1","kind":"Node","metadata":{"name":"n2","uid":"n2"}}]}`)
+		default:
+			fmt.Fprint(w, `{"apiVersion":"v1","kind":"List","items":[]}`)
+		}
+	}))
+	defer server.Close()
+	client, err := dynamic.NewForConfig(&rest.Config{Host: server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := Collect(context.Background(), client, nil, "test", Options{Namespace: "demo", MaxObjects: 4})
+	kinds := map[string]int{}
+	for _, e := range b.Evidence {
+		kinds[e.Observation.Ref.Kind]++
+	}
+	if kinds["Node"] != 2 || kinds["Pod"] != 2 {
+		t.Fatalf("want both Nodes and the 2 Pods that fit, got %v", kinds)
+	}
+	for _, c := range b.Coverage {
+		if c.Resource == "/v1, Resource=pods" && (c.Status != "partial" || c.Reason != "object-budget-exhausted") {
+			t.Fatalf("pods coverage = %+v", c)
+		}
+		if c.Status != "complete" && c.Resource != "/v1, Resource=pods" && c.Reason != "object-budget-exhausted" {
+			t.Fatalf("a list cut by the object budget must say so, got %+v", c)
+		}
+	}
+}
+
+// TestCollectDeadlineReason: lists that cannot start because the deadline
+// passed say so, instead of a generic budget reason.
+func TestCollectDeadlineReason(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"apiVersion":"v1","kind":"List","items":[]}`)
+	}))
+	defer server.Close()
+	client, err := dynamic.NewForConfig(&rest.Config{Host: server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	b := Collect(ctx, client, nil, "test", Options{Namespace: "demo"})
+	for _, c := range b.Coverage {
+		if c.Status == "partial" && c.Reason != "collection-deadline-exceeded" {
+			t.Fatalf("coverage %+v", c)
+		}
+	}
+}
+
+// TestCollectNamespaceListReadsEveryWarningFirst: with a namespace list,
+// one namespace's Normal Events must not spend the shared budget before
+// another namespace's Warning Events are read: every namespace's Warning
+// pass runs before any Normal pass.
+func TestCollectNamespaceListReadsEveryWarningFirst(t *testing.T) {
+	list := func(ns, typ string, n int) string {
+		items := ""
+		for i := range n {
+			if i > 0 {
+				items += ","
+			}
+			items += fmt.Sprintf(`{"apiVersion":"v1","kind":"Event","metadata":{"name":"%s-%s-%d","namespace":"%s","uid":"%s-%s-%d"},"reason":"R","type":"%s","involvedObject":{"kind":"Pod","name":"web","namespace":"%s"}}`, ns, typ, i, ns, ns, typ, i, typ, ns)
+		}
+		return `{"apiVersion":"v1","kind":"EventList","items":[` + items + `]}`
+	}
+	var mu sync.Mutex
+	var order []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		warning := r.URL.Query().Get("fieldSelector") == "type!=Normal"
+		switch r.URL.Path {
+		case "/api/v1/namespaces/team-a/events":
+			mu.Lock()
+			order = append(order, "team-a "+r.URL.Query().Get("fieldSelector"))
+			mu.Unlock()
+			if warning {
+				fmt.Fprint(w, list("team-a", "Warning", 0))
+			} else {
+				fmt.Fprint(w, list("team-a", "Normal", 4))
+			}
+		case "/api/v1/namespaces/team-b/events":
+			mu.Lock()
+			order = append(order, "team-b "+r.URL.Query().Get("fieldSelector"))
+			mu.Unlock()
+			if warning {
+				fmt.Fprint(w, list("team-b", "Warning", 2))
+			} else {
+				fmt.Fprint(w, list("team-b", "Normal", 0))
+			}
+		default:
+			fmt.Fprint(w, `{"apiVersion":"v1","kind":"List","items":[]}`)
+		}
+	}))
+	defer server.Close()
+	client, err := dynamic.NewForConfig(&rest.Config{Host: server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := Collect(context.Background(), client, nil, "test", Options{Namespace: "team-a,team-b", MaxObjects: 3})
+	warnings, normals := 0, 0
+	for _, e := range b.Evidence {
+		if e.Observation.Ref.Kind != "Event" {
+			continue
+		}
+		if e.Observation.Ref.Namespace == "team-b" {
+			warnings++
+		} else {
+			normals++
+		}
+	}
+	if warnings != 2 || normals != 1 {
+		t.Fatalf("want team-b's 2 Warning Events and 1 Normal Event in the budget of 3, got %d and %d (lists %v)", warnings, normals, order)
+	}
+	if len(order) < 3 || order[0] != "team-a type!=Normal" || order[1] != "team-b type!=Normal" || order[2] != "team-a type=Normal" {
+		t.Fatalf("list order %v: want every Warning pass first", order)
+	}
+	found := false
+	for _, c := range b.Coverage {
+		if c.Resource == eventsGVR.String() {
+			found = true
+			if c.Namespace != "team-a,team-b" || c.Status != "partial" || c.Reason != domain.NormalEventsDroppedReason || c.Objects != 3 {
+				t.Fatalf("events coverage %+v", c)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("no events coverage")
+	}
+	if err := evidence.Validate(b); err != nil {
+		t.Fatalf("bundle must validate: %v", err)
 	}
 }

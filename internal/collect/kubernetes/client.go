@@ -194,8 +194,12 @@ func configure(cfg *rest.Config, o Options) (*rest.Config, string, error) {
 		return nil, "", errors.New("kubernetes endpoint must be HTTPS without userinfo or query")
 	}
 	cfg.Timeout = o.Timeout
-	cfg.QPS = 10
-	cfg.Burst = 20
+	// A namespace list makes one request per resource and namespace, so
+	// the client rate limit grows with the list (up to 50 requests per
+	// second) instead of making a 50-namespace scan take minutes.
+	n := max(len(domain.SplitNamespaces(o.Namespace)), 1)
+	cfg.QPS = float32(min(10+4*(n-1), 50))
+	cfg.Burst = int(cfg.QPS) * 2
 	cfg.UserAgent = "k8g/read-only"
 	if cfg.TLSClientConfig.CAFile != "" {
 		if err := rest.LoadTLSFiles(cfg); err != nil {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
@@ -117,6 +118,50 @@ var ClusterScopedResources = []schema.GroupVersionResource{
 	{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterrolebindings"},
 }
 
+var eventsGVR = schema.GroupVersionResource{Version: "v1", Resource: "events"}
+
+// budgetReason is the coverage reason when a list cannot start or continue:
+// collection-deadline-exceeded (--timeout), object-budget-exhausted
+// (--max-objects) or evidence-byte-budget-exhausted (fixed), or "".
+func budgetReason(ctx context.Context, o Options, total, bytesUsed int) string {
+	switch {
+	case ctx.Err() != nil:
+		return "collection-deadline-exceeded"
+	case total >= o.MaxObjects:
+		return "object-budget-exhausted"
+	case bytesUsed >= evidence.MaxBundleBytes/2:
+		return "evidence-byte-budget-exhausted"
+	}
+	return ""
+}
+
+// mergeNamespaceCoverage reports one resource listed in several namespaces
+// as one coverage entry under scope: objects and pages add up, and any
+// incomplete namespace makes the entry incomplete with its reason.
+func mergeNamespaceCoverage(parts []domain.Coverage, scope string) domain.Coverage {
+	if len(parts) == 1 {
+		c := parts[0]
+		c.Namespace = scope
+		return c
+	}
+	merged, _ := mergeScopedCoverage(parts, scope)
+	for _, c := range parts {
+		if c.Status != "complete" {
+			merged.IncompleteNamespaces = append(merged.IncompleteNamespaces, c.Namespace)
+		}
+		merged.ContinuationRemaining = merged.ContinuationRemaining || c.ContinuationRemaining
+		// A namespace with a worse cut must not hide behind another's
+		// Normal-Events-only cut.
+		if merged.Reason == domain.NormalEventsDroppedReason && c.Status != "complete" && c.Reason != domain.NormalEventsDroppedReason {
+			merged.Reason = c.Reason
+		}
+	}
+	if merged.Status == "complete" {
+		merged.ContinuationRemaining = false
+	}
+	return merged
+}
+
 func ErrorReason(err error) string {
 	switch {
 	case apierrors.IsForbidden(err):
@@ -152,11 +197,19 @@ func Collect(ctx context.Context, client dynamic.Interface, cfg *rest.Config, cl
 	if o.MaxObjects <= 0 {
 		o.MaxObjects = DefaultMaxObjects
 	}
-	ns := o.Namespace
-	scope := ns
+	// A namespace list ("a,b") is listed one namespace at a time, so each
+	// list keeps the per-namespace scope check, and reported under the list
+	// as its scope.
+	namespaces := domain.SplitNamespaces(o.Namespace)
+	if len(namespaces) == 0 {
+		namespaces = []string{o.Namespace}
+	}
+	ns := namespaces[0]
+	scope := strings.Join(namespaces, ",")
 	if o.AllNamespaces {
 		ns = ""
 		scope = "*"
+		namespaces = []string{""}
 	}
 	now := time.Now().UTC()
 	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: cluster, ClusterIdentity: "endpoint-and-CA-sha256; not immutable cluster UID", Namespace: scope, CollectedAt: now, Evidence: []domain.Evidence{}, Coverage: []domain.Coverage{}}
@@ -200,12 +253,9 @@ func Collect(ctx context.Context, client dynamic.Interface, cfg *rest.Config, cl
 	if o.AntreaPolicies {
 		namespacedResources = append(append([]schema.GroupVersionResource{}, namespacedResources...), AntreaNetworkPoliciesGVR)
 	}
-	for _, gvr := range namespacedResources {
-		c, evs := collectResource(ctx, client, discover, available, failed, gvr, true, ns, o, cluster, &total, &bytesUsed)
-		c.Namespace = scope
-		b.Evidence = append(b.Evidence, evs...)
-		b.Coverage = append(b.Coverage, c)
-	}
+	// Cluster-scoped lists (Nodes, volumes, cluster RBAC) are listed
+	// first: they are few, and the namespaced lists of a large scope would
+	// otherwise spend the object budget before them.
 	clusterScopedResources := ClusterScopedResources
 	if o.GatewayAPI {
 		clusterScopedResources = append(append([]schema.GroupVersionResource{}, clusterScopedResources...), GatewayClassesGVR)
@@ -241,10 +291,34 @@ func Collect(ctx context.Context, client dynamic.Interface, cfg *rest.Config, cl
 			b.Coverage = append(b.Coverage, c)
 		}
 	}
+	// Events are listed last: a busy cluster holds thousands of them, and
+	// listing them earlier spent the shared budget before the workloads
+	// they describe were read. A budget cut now drops Events, Normal ones
+	// first, instead of the objects they describe.
+	events := false
+	for _, gvr := range namespacedResources {
+		if gvr == eventsGVR {
+			events = true
+			continue
+		}
+		var parts []domain.Coverage
+		for _, n := range namespaces {
+			c, evs := collectResource(ctx, client, discover, available, failed, gvr, true, n, o, cluster, &total, &bytesUsed)
+			c.Namespace = n
+			b.Evidence = append(b.Evidence, evs...)
+			parts = append(parts, c)
+		}
+		b.Coverage = append(b.Coverage, mergeNamespaceCoverage(parts, scope))
+	}
 	coreDNSEvs, coreDNSCoverage := collectCoreDNSInsight(ctx, client, b.Evidence, cluster, o, &total, &bytesUsed)
 	b.Evidence = append(b.Evidence, coreDNSEvs...)
 	if merged, ok := mergeScopedCoverage(coreDNSCoverage, scope); ok {
 		b.Coverage = append(b.Coverage, merged)
+	}
+	if events {
+		parts, evs := collectEvents(ctx, client, discover, available, failed, namespaces, o, cluster, &total, &bytesUsed)
+		b.Evidence = append(b.Evidence, evs...)
+		b.Coverage = append(b.Coverage, mergeNamespaceCoverage(parts, scope))
 	}
 	if o.SchedulingSimulation {
 		simulateScheduling(ctx, client, o, b.Evidence)
@@ -264,6 +338,54 @@ func Collect(ctx context.Context, client dynamic.Interface, cfg *rest.Config, cl
 // and bytesUsed are shared across one Collect call. namespaced selects
 // Namespace(ns).List and rejects objects outside the requested scope.
 func collectResource(ctx context.Context, client dynamic.Interface, discover *discovery.DiscoveryClient, available map[string]map[string]bool, failed map[string]string, gvr schema.GroupVersionResource, namespaced bool, ns string, o Options, cluster string, total, bytesUsed *int) (domain.Coverage, []domain.Evidence) {
+	return collectSelected(ctx, client, discover, available, failed, gvr, namespaced, ns, o, cluster, total, bytesUsed, "", map[string]bool{})
+}
+
+// collectEvents lists Events in two passes, Warning (any type other than
+// Normal) first, so a budget cut drops routine Normal events before the
+// failure signals the analyzers read. Each pass covers every namespace
+// before the next starts, so one namespace's Normal Events never spend the
+// budget another namespace's Warning Events need. It returns one coverage
+// entry per namespace, in the order given. seen is shared so an API server
+// that ignores the field selector does not yield duplicates.
+func collectEvents(ctx context.Context, client dynamic.Interface, discover *discovery.DiscoveryClient, available map[string]map[string]bool, failed map[string]string, namespaces []string, o Options, cluster string, total, bytesUsed *int) ([]domain.Coverage, []domain.Evidence) {
+	seen := map[string]bool{}
+	passes := make([][]domain.Coverage, len(namespaces))
+	var evs []domain.Evidence
+	for _, selector := range []string{"type!=Normal", "type=Normal"} {
+		for i, ns := range namespaces {
+			if n := len(passes[i]); n > 0 && passes[i][n-1].Status == "unavailable" {
+				continue
+			}
+			c, got := collectSelected(ctx, client, discover, available, failed, eventsGVR, true, ns, o, cluster, total, bytesUsed, selector, seen)
+			passes[i] = append(passes[i], c)
+			evs = append(evs, got...)
+		}
+	}
+	parts := make([]domain.Coverage, len(namespaces))
+	for i, ns := range namespaces {
+		remaining := false
+		for _, c := range passes[i] {
+			remaining = remaining || c.ContinuationRemaining
+		}
+		merged, _ := mergeScopedCoverage(passes[i], "")
+		merged.ContinuationRemaining = remaining && merged.Status != "complete"
+		// Every Warning Event was read and only Normal ones were cut by a
+		// budget: say so, since the findings built on Events are complete.
+		if p := passes[i]; len(p) == 2 && p[0].Status == "complete" && p[1].Status == "partial" && budgetReasons[p[1].Reason] {
+			merged.Reason = domain.NormalEventsDroppedReason
+		}
+		merged.Namespace = ns
+		parts[i] = merged
+	}
+	return parts, evs
+}
+
+// budgetReasons are the coverage reasons of a list cut by a budget rather
+// than by an error or access.
+var budgetReasons = map[string]bool{"object-budget-exhausted": true, "evidence-byte-budget-exhausted": true, "collection-deadline-exceeded": true}
+
+func collectSelected(ctx context.Context, client dynamic.Interface, discover *discovery.DiscoveryClient, available map[string]map[string]bool, failed map[string]string, gvr schema.GroupVersionResource, namespaced bool, ns string, o Options, cluster string, total, bytesUsed *int, fieldSelector string, seenObjects map[string]bool) (domain.Coverage, []domain.Evidence) {
 	c := domain.Coverage{Resource: gvr.String(), Status: "complete"}
 	gv := gvr.GroupVersion().String()
 	if discover != nil {
@@ -298,19 +420,20 @@ func collectResource(ctx context.Context, client dynamic.Interface, discover *di
 	var evs []domain.Evidence
 	continuation := ""
 	seenTokens := map[string]bool{}
-	seenObjects := map[string]bool{}
 	for {
-		if ctx.Err() != nil || *total >= o.MaxObjects || *bytesUsed >= evidence.MaxBundleBytes/2 {
+		// The reason names the limit that stopped the list, so the hint
+		// can say which flag (if any) raises it.
+		if reason := budgetReason(ctx, o, *total, *bytesUsed); reason != "" {
 			c.Status = "partial"
-			c.Reason = "collection-budget-exhausted"
+			c.Reason = reason
 			break
 		}
 		var page *unstructured.UnstructuredList
 		var err error
 		if namespaced {
-			page, err = client.Resource(gvr).Namespace(ns).List(ctx, metav1.ListOptions{Limit: o.PageSize, Continue: continuation})
+			page, err = client.Resource(gvr).Namespace(ns).List(ctx, metav1.ListOptions{Limit: o.PageSize, Continue: continuation, FieldSelector: fieldSelector})
 		} else {
-			page, err = client.Resource(gvr).List(ctx, metav1.ListOptions{Limit: o.PageSize, Continue: continuation})
+			page, err = client.Resource(gvr).List(ctx, metav1.ListOptions{Limit: o.PageSize, Continue: continuation, FieldSelector: fieldSelector})
 		}
 		if err != nil {
 			c.Status = "partial"
@@ -325,7 +448,9 @@ func collectResource(ctx context.Context, client dynamic.Interface, discover *di
 				c.ContinuationRemaining = true
 				break
 			}
-			if namespaced && ((!o.AllNamespaces && u.GetNamespace() != ns) || u.GetNamespace() == "") {
+			// A namespaced list must return its namespace's objects, and a
+			// cluster-scoped list only objects without a namespace.
+			if (namespaced && ((!o.AllNamespaces && u.GetNamespace() != ns) || u.GetNamespace() == "")) || (!namespaced && u.GetNamespace() != "") {
 				c.Status = "partial"
 				c.Reason = "cross-scope-object-rejected"
 				continue

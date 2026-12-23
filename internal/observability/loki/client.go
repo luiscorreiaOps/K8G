@@ -330,6 +330,10 @@ func StreamLabels(ctx context.Context, c *Client) (namespace, pod string) {
 	if err != nil {
 		return labelConventions[0][0], ""
 	}
+	return streamLabels(names)
+}
+
+func streamLabels(names []string) (namespace, pod string) {
 	indexed := map[string]bool{}
 	for _, n := range names {
 		indexed[n] = true
@@ -359,10 +363,31 @@ func StreamLabels(ctx context.Context, c *Client) (namespace, pod string) {
 // the target's Pods (podnames.Pattern), since log lines rarely contain their
 // Pod's name. Otherwise it uses the namespace selector plus a line filter on
 // the target's name.
+//
+// Logs shipped only by OpenTelemetry SDKs through Loki's native OTLP
+// ingestion, without the Collector's k8sattributes processor, carry no
+// Kubernetes label at all; their stream is named by service_name, which
+// deployments commonly set to the workload's name. When no namespace label
+// is indexed but service_name is, a workload or Service target is looked up
+// by that name instead of a namespace selector no stream has.
 func TargetQuery(ctx context.Context, c *Client, kind, namespace, name string) string {
-	nsLabel, podLabel := StreamLabels(ctx, c)
+	names, err := c.Labels(ctx)
+	if err != nil {
+		names = nil
+	}
+	nsLabel, podLabel := streamLabels(names)
 	if podLabel != "" {
 		return fmt.Sprintf(`{%s=%q, %s=~%q}`, nsLabel, namespace, podLabel, podnames.Pattern(kind, name))
+	}
+	indexed := map[string]bool{}
+	for _, n := range names {
+		indexed[n] = true
+	}
+	if !indexed[nsLabel] && indexed["service_name"] {
+		if kind == "Pod" {
+			return fmt.Sprintf(`{service_name=~".+"} |= %q`, name)
+		}
+		return fmt.Sprintf(`{service_name=%q}`, name)
 	}
 	return fmt.Sprintf(`{%s=%q} |= %q`, nsLabel, namespace, name)
 }

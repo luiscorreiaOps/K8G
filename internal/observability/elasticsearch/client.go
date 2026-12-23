@@ -201,11 +201,20 @@ const probeSearchWindow = 15 * time.Minute
 
 // Probe adapts *Client to the (query, limit) -> (lines, error) shape of
 // internal/planner.ExternalProbe.
-type Probe struct{ Client *Client }
+// Probe searches the recent window ending now: Lookback, or
+// probeSearchWindow when zero.
+type Probe struct {
+	Client   *Client
+	Lookback time.Duration
+}
 
 func (p Probe) Query(ctx context.Context, query string, limit int) ([]string, error) {
+	window := p.Lookback
+	if window <= 0 {
+		window = probeSearchWindow
+	}
 	now := time.Now()
-	hits, err := p.Client.Search(ctx, query, now.Add(-probeSearchWindow), now, limit)
+	hits, err := p.Client.Search(ctx, query, now.Add(-window), now, limit)
 	if err != nil {
 		return nil, err
 	}

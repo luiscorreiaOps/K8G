@@ -164,9 +164,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if a.Status != "firing" && a.Status != "resolved" {
 			continue
 		}
-		// The ServiceAccount is scoped to one namespace; alerts labeled
-		// for another namespace are ignored.
-		if ns, ok := a.Labels["namespace"]; ok && ns != h.options.Namespace {
+		// The ServiceAccount is scoped to the configured namespace or
+		// namespaces; alerts labeled for another namespace are ignored.
+		if ns, ok := a.Labels["namespace"]; ok && !domain.InScope(h.options.Namespace, ns) {
 			continue
 		}
 		accepted++
@@ -213,7 +213,7 @@ func (h *Handler) investigate(parent context.Context, accepted int) {
 	if err == nil {
 		r := analyzers.Analyze(b)
 		r.Incidents = incidents.Group(r)
-		err = h.options.Store.Upsert(ctx, b.Cluster, b.Namespace, r.Incidents, time.Now().UTC(), r.Status != "partial", "")
+		err = h.options.Store.Upsert(ctx, b.Cluster, b.Namespace, r.Incidents, time.Now().UTC(), domain.ResolvableCoverage(r.Coverage), "")
 	}
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		h.options.Logger.WarnEvery("timeout", "investigation hit the %s timeout (raise --timeout)", h.options.Timeout)

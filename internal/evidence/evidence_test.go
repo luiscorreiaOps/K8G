@@ -161,3 +161,21 @@ func TestAllClusterScopedKindsAcceptedRegardlessOfBundleNamespace(t *testing.T) 
 		})
 	}
 }
+
+// TestValidateNamespaceListScope: a list scope admits evidence from its
+// namespaces only, and must be written exactly as the collector writes it.
+func TestValidateNamespaceListScope(t *testing.T) {
+	now := time.Now().UTC()
+	make := func(scope, ns string) domain.Bundle {
+		e := New(domain.Observation{Ref: domain.ResourceRef{Cluster: "c", APIVersion: "v1", Kind: "Pod", Namespace: ns, Name: "p"}}, now)
+		return domain.Bundle{SchemaVersion: domain.Version, Cluster: "c", Namespace: scope, CollectedAt: now, Evidence: []domain.Evidence{e}, Coverage: []domain.Coverage{{Resource: "/v1, Resource=pods", Namespace: scope, Status: "complete"}}}
+	}
+	if err := Validate(make("a,b", "b")); err != nil {
+		t.Fatalf("listed namespace rejected: %v", err)
+	}
+	for _, bad := range []domain.Bundle{make("a,b", "c"), make("a, b", "a"), make("a,a", "a"), make("a,../b", "a"), make("a,", "a")} {
+		if Validate(bad) == nil {
+			t.Errorf("scope %q with evidence in %q must be rejected", bad.Namespace, bad.Evidence[0].Observation.Ref.Namespace)
+		}
+	}
+}

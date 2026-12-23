@@ -190,7 +190,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]int{"accepted": 0})
 		return
 	}
-	if ns, ok := payload.namespaceTag(); ok && ns != h.options.Namespace {
+	if ns, ok := payload.namespaceTag(); ok && !domain.InScope(h.options.Namespace, ns) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusAccepted)
 		_ = json.NewEncoder(w).Encode(map[string]int{"accepted": 0})
@@ -230,7 +230,7 @@ func (h *Handler) investigate(parent context.Context, accepted int) {
 	if err == nil {
 		r := analyzers.Analyze(b)
 		r.Incidents = incidents.Group(r)
-		err = h.options.Store.Upsert(ctx, b.Cluster, b.Namespace, r.Incidents, time.Now().UTC(), r.Status != "partial", "")
+		err = h.options.Store.Upsert(ctx, b.Cluster, b.Namespace, r.Incidents, time.Now().UTC(), domain.ResolvableCoverage(r.Coverage), "")
 	}
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		h.options.Logger.WarnEvery("timeout", "investigation hit the %s timeout (raise --timeout)", h.options.Timeout)

@@ -2,6 +2,7 @@ package k8sauth
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	authenticationv1 "k8s.io/api/authentication/v1"
@@ -134,5 +135,39 @@ func TestVerifyChecksAuthorizationForThisProcessOwnNamespaceNotTheCallers(t *tes
 	}
 	if _, err := v.Verify(context.Background(), "token"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestVerifyRequiresEveryListedNamespace: a process reading several
+// namespaces answers with data from all of them, so the caller must be
+// authorized in each; access to some of them is not enough.
+func TestVerifyRequiresEveryListedNamespace(t *testing.T) {
+	for _, tc := range []struct {
+		allowed map[string]bool
+		ok      bool
+	}{
+		{map[string]bool{"team-a": true, "team-b": true}, true},
+		{map[string]bool{"team-a": true}, false},
+		{map[string]bool{"team-b": true}, false},
+	} {
+		client := fake.NewClientset()
+		fakeTokenReview(client, true, authenticationv1.UserInfo{Username: "alice"}, "")
+		var checked []string
+		client.PrependReactor("create", "subjectaccessreviews", func(action ktesting.Action) (bool, runtime.Object, error) {
+			ns := action.(ktesting.CreateAction).GetObject().(*authorizationv1.SubjectAccessReview).Spec.ResourceAttributes.Namespace
+			checked = append(checked, ns)
+			return true, &authorizationv1.SubjectAccessReview{Status: authorizationv1.SubjectAccessReviewStatus{Allowed: tc.allowed[ns]}}, nil
+		})
+		v, err := New(client, "team-a,team-b")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = v.Verify(context.Background(), "token")
+		if (err == nil) != tc.ok {
+			t.Fatalf("allowed=%v: err=%v, checked %v", tc.allowed, err, checked)
+		}
+		if tc.ok && strings.Join(checked, ",") != "team-a,team-b" {
+			t.Fatalf("every namespace must be checked, got %v", checked)
+		}
 	}
 }

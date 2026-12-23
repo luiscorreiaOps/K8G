@@ -262,6 +262,10 @@ func TestTargetQueryPicksTheIndexedLabels(t *testing.T) {
 		{"namespace-only", 200, `{"status":"success","data":["namespace","job"]}`, `{namespace="dev"} |= "api"`},
 		{"service-namespace-only", 200, `{"status":"success","data":["service_namespace"]}`, `{namespace="dev"} |= "api"`},
 		{"no-labels", 200, `{"status":"success","data":[]}`, `{namespace="dev"} |= "api"`},
+		// OpenTelemetry SDKs through native OTLP ingestion, no k8sattributes:
+		// only the service name identifies the stream.
+		{"otel-service-only", 200, `{"status":"success","data":["exporter","instance","job","level","service_name"]}`, `{service_name="api"}`},
+		{"namespace-wins-over-service", 200, `{"status":"success","data":["namespace","service_name"]}`, `{namespace="dev"} |= "api"`},
 		{"labels-unreadable", 500, `oops`, `{namespace="dev"} |= "api"`},
 	}
 	for _, c := range cases {

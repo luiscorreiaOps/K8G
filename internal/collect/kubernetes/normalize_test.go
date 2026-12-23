@@ -150,9 +150,14 @@ func TestEventCategory(t *testing.T) {
 		{"pull access denied for repo/image", "registry-auth"},
 		{"manifest unknown", "image-not-found"},
 		{"secret \"x\" not found", "not-found"},
+		{`Failed to pull image "123.dkr.ecr.us-east-1.amazonaws.com/app:v9": rpc error: code = NotFound desc = failed to pull and unpack image "123.dkr.ecr.us-east-1.amazonaws.com/app:v9": failed to resolve reference "123.dkr.ecr.us-east-1.amazonaws.com/app:v9": 123.dkr.ecr.us-east-1.amazonaws.com/app:v9: not found`, "image-not-found"},
+		{`Error: configmap "settings" not found`, "not-found"},
+		{`Failed to schedule pod, incompatible with nodepool "ci", daemonset overhead={"cpu":"150m"}, did not tolerate taint (role=ci:NoSchedule); incompatible with nodepool "apps", incompatible requirements, label "teste/x" does not have known values`, "autoscaler-no-compatible-pool"},
+		{`Failed to schedule pod, all available instance types exceed limits for nodepool: "ci"`, "autoscaler-limit"},
 		{"dial tcp: i/o timeout", "transport-timeout"},
 		{"dial tcp: lookup registry.example.com: no such host", "dns"},
 		{"0/3 nodes are available: insufficient cpu", "insufficient-cpu"},
+		{"0/1 nodes are available: 1 Too many pods. preemption: 0/1 nodes are available: 1 No preemption victims found for incoming pod.", "node-pod-capacity"},
 		{"0/3 nodes are available: insufficient memory", "insufficient-memory"},
 		{"waiting for first consumer to be created before binding, 1 unbound immediate PersistentVolumeClaims", "unbound-pvc"},
 		{"untolerated taint {node.kubernetes.io/not-ready}", "taint"},
@@ -1169,5 +1174,24 @@ func TestNormalizeRevisionAndTemplateImageHash(t *testing.T) {
 		if c.ImageHash != "" {
 			t.Fatal("Pod containers carry no image hash")
 		}
+	}
+}
+
+func TestEventTimeUsesLatestSeriesObservation(t *testing.T) {
+	event := func(fields map[string]any) domain.Observation {
+		obj := map[string]any{"apiVersion": "v1", "kind": "Event", "metadata": map[string]any{"name": "e", "namespace": "ns", "uid": "e"}, "reason": "FailedScheduling", "involvedObject": map[string]any{"kind": "Pod", "namespace": "ns", "name": "p", "uid": "p"}}
+		for k, v := range fields {
+			obj[k] = v
+		}
+		return Normalize(unstructured.Unstructured{Object: obj}, "c")
+	}
+	if got := event(map[string]any{"eventTime": "2026-12-01T10:00:00.000000Z", "series": map[string]any{"count": int64(9), "lastObservedTime": "2026-12-01T10:30:00.123456Z"}}).EventTime; got != "2026-12-01T10:30:00.123456Z" {
+		t.Fatalf("a series Event is as recent as its last observation, got %q", got)
+	}
+	if got := event(map[string]any{"lastTimestamp": "2026-12-01T11:00:00Z", "series": map[string]any{"lastObservedTime": "2026-12-01T10:30:00Z"}}).EventTime; got != "2026-12-01T11:00:00Z" {
+		t.Fatalf("an older series time never replaces a newer lastTimestamp, got %q", got)
+	}
+	if got := event(map[string]any{"lastTimestamp": "2026-12-01T11:00:00Z"}).EventTime; got != "2026-12-01T11:00:00Z" {
+		t.Fatalf("got %q", got)
 	}
 }

@@ -139,6 +139,9 @@
           "type": "integer",
           "minimum": 0
         },
+        "probed": {
+          "type": "boolean"
+        },
         "isInit": {
           "type": "boolean"
         },
@@ -903,6 +906,13 @@
         },
         "continuationRemaining": {
           "type": "boolean"
+        },
+        "incompleteNamespaces": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 50
         }
       },
       "required": [

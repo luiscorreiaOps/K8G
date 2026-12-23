@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/luiscorreiaOps/K8G/internal/domain"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -19,7 +20,8 @@ import (
 )
 
 // Verifier checks bearer tokens against the Kubernetes API. Namespace is
-// this process's configured read scope ("" means cluster-wide), never a
+// this process's configured read scope ("" means cluster-wide, a
+// comma-separated list means each of those namespaces), never a
 // caller-supplied value, so the caller is checked against the same scope the
 // process reads.
 type Verifier struct {
@@ -36,7 +38,9 @@ func New(client kubernetes.Interface, namespace string) (*Verifier, error) {
 
 // Verify authenticates token via TokenReview, then authorizes the full
 // identity (username, UID, groups and extra attributes) via
-// SubjectAccessReview for "get pods" in v.Namespace. It returns the username
+// SubjectAccessReview for "get pods" in v.Namespace, and in every namespace
+// of a list: a response can carry data from any of them, so one denial
+// rejects the caller. It returns the username
 // on success. The error text says which step failed, so callers should not
 // pass it on to an untrusted client.
 func (v *Verifier) Verify(ctx context.Context, token string) (string, error) {
@@ -59,24 +63,30 @@ func (v *Verifier) Verify(ctx context.Context, token string) (string, error) {
 	if user.Username == "" {
 		return "", errors.New("k8sauth: token review returned no username")
 	}
-	sar, err := v.Client.AuthorizationV1().SubjectAccessReviews().Create(ctx, &authorizationv1.SubjectAccessReview{
-		Spec: authorizationv1.SubjectAccessReviewSpec{
-			User:   user.Username,
-			UID:    user.UID,
-			Groups: user.Groups,
-			Extra:  convertExtra(user.Extra),
-			ResourceAttributes: &authorizationv1.ResourceAttributes{
-				Namespace: v.Namespace,
-				Verb:      "get",
-				Resource:  "pods",
-			},
-		},
-	}, metav1.CreateOptions{})
-	if err != nil {
-		return "", fmt.Errorf("k8sauth: subject access review failed: %w", err)
+	namespaces := domain.SplitNamespaces(v.Namespace)
+	if len(namespaces) == 0 {
+		namespaces = []string{""}
 	}
-	if !sar.Status.Allowed {
-		return "", fmt.Errorf("k8sauth: identity %q is not independently authorized to read pods in namespace %q", user.Username, v.Namespace)
+	for _, namespace := range namespaces {
+		sar, err := v.Client.AuthorizationV1().SubjectAccessReviews().Create(ctx, &authorizationv1.SubjectAccessReview{
+			Spec: authorizationv1.SubjectAccessReviewSpec{
+				User:   user.Username,
+				UID:    user.UID,
+				Groups: user.Groups,
+				Extra:  convertExtra(user.Extra),
+				ResourceAttributes: &authorizationv1.ResourceAttributes{
+					Namespace: namespace,
+					Verb:      "get",
+					Resource:  "pods",
+				},
+			},
+		}, metav1.CreateOptions{})
+		if err != nil {
+			return "", fmt.Errorf("k8sauth: subject access review failed: %w", err)
+		}
+		if !sar.Status.Allowed {
+			return "", fmt.Errorf("k8sauth: identity %q is not independently authorized to read pods in namespace %q", user.Username, namespace)
+		}
 	}
 	return user.Username, nil
 }

@@ -10,6 +10,8 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
@@ -152,14 +154,20 @@ var specs = []spec{
 // Probe runs one instant query per spec and returns a Finding for each
 // finite sample past the spec's threshold (thresholdPercent unless the spec
 // fixes its own; inverted specs fire at or below it). An empty namespace
-// queries cluster-wide; each Finding takes its namespace from the result's
+// queries cluster-wide, a comma-separated list queries those namespaces; each Finding takes its namespace from the result's
 // label. cluster is the Report's cluster identity. A failing query returns
 // an error, since the probe was explicitly enabled; a query with no data is
 // not an error.
 func Probe(ctx context.Context, client *prometheus.Client, cluster, namespace string, thresholdPercent float64, completeness string, at time.Time) ([]domain.Finding, error) {
 	nsMatcher := ""
-	if namespace != "" {
-		nsMatcher = fmt.Sprintf("namespace=%q, ", namespace)
+	if names := domain.SplitNamespaces(namespace); len(names) == 1 {
+		nsMatcher = fmt.Sprintf("namespace=%q, ", names[0])
+	} else if len(names) > 1 {
+		quoted := make([]string, len(names))
+		for i, n := range names {
+			quoted[i] = regexp.QuoteMeta(n)
+		}
+		nsMatcher = fmt.Sprintf("namespace=~%q, ", strings.Join(quoted, "|"))
 	}
 	var findings []domain.Finding
 	// Over- and under-provisioned specs share a query; run it once.

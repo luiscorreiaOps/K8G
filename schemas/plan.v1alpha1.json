@@ -822,6 +822,9 @@
           "type": "integer",
           "minimum": 0
         },
+        "probed": {
+          "type": "boolean"
+        },
         "isInit": {
           "type": "boolean"
         },

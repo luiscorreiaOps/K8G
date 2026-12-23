@@ -1,8 +1,10 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -23,5 +25,25 @@ func TestStrictConfig(t *testing.T) {
 	}
 	if err := Save(p); err == nil {
 		t.Fatal("overwrote config")
+	}
+}
+
+func TestValidateNamespaceList(t *testing.T) {
+	c := Default()
+	for _, ok := range []string{"a", "a,b", "team-a, team-b"} {
+		c.Namespace = ok
+		if err := c.Validate(); err != nil {
+			t.Errorf("%q rejected: %v", ok, err)
+		}
+	}
+	many := strings.Repeat("n,", 50) + "last"
+	for i := range 51 {
+		many = strings.Replace(many, "n,", fmt.Sprintf("n%d,", i), 1)
+	}
+	for _, bad := range []string{"", ",", "a,../prod", "a,B", "a,b c", many} {
+		c.Namespace = bad
+		if c.Validate() == nil {
+			t.Errorf("%q accepted", bad)
+		}
 	}
 }

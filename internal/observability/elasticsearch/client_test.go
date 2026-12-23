@@ -220,3 +220,29 @@ func TestProbeFallsBackToRawSourceWhenMessageFieldMissing(t *testing.T) {
 		t.Fatalf("expected the raw source serialized into the line, got %+v", lines)
 	}
 }
+
+func TestProbeLookbackWidensTheSearchWindow(t *testing.T) {
+	var q string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q = r.URL.Query().Get("q")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"hits":{"hits":[]}}`))
+	}))
+	defer server.Close()
+	c, err := New(server.URL, "logs", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (Probe{Client: c, Lookback: 6 * time.Hour}).Query(context.Background(), "api", 5); err != nil {
+		t.Fatal(err)
+	}
+	_, rest, ok := strings.Cut(q, "@timestamp:[")
+	from, _, _ := strings.Cut(rest, " TO ")
+	ms, err := strconv.ParseInt(from, 10, 64)
+	if !ok || err != nil {
+		t.Fatalf("no timestamp range in q=%q", q)
+	}
+	if age := time.Since(time.UnixMilli(ms)); age < 5*time.Hour || age > 7*time.Hour {
+		t.Fatalf("search started %s ago, want about 6h (q=%q)", age, q)
+	}
+}

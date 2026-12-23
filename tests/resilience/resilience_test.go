@@ -373,7 +373,13 @@ func TestResilience(t *testing.T) {
 				}
 				page(w, []any{}, "")
 			}, options(), true)
-			if collector.Complete(b, "pods") || !strings.HasPrefix(b.Coverage[0].Reason, "discovery-") {
+			pods := domain.Coverage{}
+			for _, c := range b.Coverage {
+				if c.Resource == "/v1, Resource=pods" {
+					pods = c
+				}
+			}
+			if collector.Complete(b, "pods") || !strings.HasPrefix(pods.Reason, "discovery-") {
 				t.Fatal("discovery denial hidden")
 			}
 		}},

@@ -1,7 +1,9 @@
 package graph
 
 import (
+	"errors"
 	"sort"
+	"strings"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 )
@@ -199,4 +201,35 @@ func Neighbors(g domain.Graph, root string) map[string]bool {
 		}
 	}
 	return out
+}
+
+// Scope narrows r to target ([namespace/]kind/name): its Findings become
+// those about the observed target and the resources it relates to. A kind/name
+// matching more than one namespace is ambiguous.
+func Scope(r domain.Report, target string) (domain.Report, domain.ResourceRef, error) {
+	namespace, kind, name, err := domain.ParseTarget(target)
+	if err != nil {
+		return r, domain.ResourceRef{}, err
+	}
+	id, ref := "", domain.ResourceRef{}
+	for _, n := range r.Topology.Nodes {
+		if n.Observed && strings.EqualFold(n.Resource.Kind, kind) && n.Resource.Name == name && (namespace == "" || n.Resource.Namespace == namespace) {
+			if id != "" {
+				return r, ref, errors.New("ambiguous target; name it as namespace/kind/name")
+			}
+			id, ref = n.ID, n.Resource
+		}
+	}
+	if id == "" {
+		return r, ref, errors.New("target not observed in available evidence")
+	}
+	related := Related(r.Topology, id)
+	findings := []domain.Finding{}
+	for _, f := range r.Findings {
+		if related[f.Resource.Key()] {
+			findings = append(findings, f)
+		}
+	}
+	r.Findings = findings
+	return r, ref, nil
 }

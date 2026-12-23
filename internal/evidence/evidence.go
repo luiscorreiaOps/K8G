@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 const MaxBundleBytes = 10 << 20
@@ -35,7 +36,7 @@ func New(o domain.Observation, now time.Time) domain.Evidence {
 }
 func Digest(e domain.Evidence) string { e.ID = ""; return domain.Hash(e) }
 func Validate(b domain.Bundle) error {
-	if b.SchemaVersion != domain.Version || b.Cluster == "" || b.Namespace == "" || b.CollectedAt.IsZero() {
+	if b.SchemaVersion != domain.Version || b.Cluster == "" || !validScope(b.Namespace) || b.CollectedAt.IsZero() {
 		return errors.New("invalid bundle version, identity, scope or timestamp")
 	}
 	if len(b.Coverage) == 0 {
@@ -49,7 +50,7 @@ func Validate(b domain.Bundle) error {
 		// namespace scope. Their empty Ref.Namespace is not a cross-scope leak.
 		clusterScopedKinds := map[string]bool{"Node": true, "PersistentVolume": true, "StorageClass": true, "ClusterRole": true, "ClusterRoleBinding": true}
 		clusterScopedRef := r.Namespace == "" && clusterScopedKinds[r.Kind]
-		if e.SchemaVersion != domain.Version || e.ID != Digest(e) || seen[e.ID] || r.Cluster != b.Cluster || r.Kind == "" || r.Name == "" || r.APIVersion == "" || e.ObservedAt.IsZero() || e.IngestedAt.IsZero() || (b.Namespace != "*" && r.Namespace != b.Namespace && !clusterScopedRef) {
+		if e.SchemaVersion != domain.Version || e.ID != Digest(e) || seen[e.ID] || r.Cluster != b.Cluster || r.Kind == "" || r.Name == "" || r.APIVersion == "" || e.ObservedAt.IsZero() || e.IngestedAt.IsZero() || (!domain.InScope(b.Namespace, r.Namespace) && !clusterScopedRef) {
 			return errors.New("invalid evidence hash, duplicate, identity or scope")
 		}
 		for _, owner := range e.Observation.Owners {
@@ -79,6 +80,26 @@ func Validate(b domain.Bundle) error {
 	}
 	return nil
 }
+
+// validScope accepts "*" or one to domain.MaxNamespaces DNS-1123 namespace
+// names, comma-separated and without repeats, exactly as the collector
+// writes them.
+func validScope(scope string) bool {
+	if scope == "*" {
+		return true
+	}
+	names := domain.SplitNamespaces(scope)
+	if len(names) == 0 || len(names) > domain.MaxNamespaces || strings.Join(names, ",") != scope {
+		return false
+	}
+	for _, n := range names {
+		if len(validation.IsDNS1123Label(n)) > 0 {
+			return false
+		}
+	}
+	return true
+}
+
 func Decode(r io.Reader) (domain.Bundle, error) {
 	var b domain.Bundle
 	raw, err := io.ReadAll(io.LimitReader(r, MaxBundleBytes+1))

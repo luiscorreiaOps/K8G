@@ -108,7 +108,8 @@ func LoadToken(path string) (string, error) {
 	}
 	var token Token
 	if err := decode(raw, &token); err != nil {
-		return "", err
+		// Never echo the content: it may be a token in the wrong format.
+		return "", errors.New("token file is not a K8G token file; create one with the matching k8g *-token command, for example `k8g metrics-token --file`")
 	}
 	decoded, err := hex.DecodeString(token.Token)
 	if err != nil || len(decoded) != 32 {
@@ -333,12 +334,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			target, replicas = request.Target, request.Replicas
 		}
-		parts := strings.Split(target, "/")
-		if len(parts) != 2 || parts[0] == "" || parts[1] == "" || len(target) > 300 {
-			respond(w, 400, map[string]string{"error": "target must be kind/name"})
+		targetNamespace, targetKind, _, err := domain.ParseTarget(target)
+		if err != nil {
+			respond(w, 400, map[string]string{"error": err.Error()})
 			return
 		}
-		if r.URL.Path == "/v1/plan" && parts[0] != "deployment" {
+		if r.URL.Path == "/v1/plan" && targetNamespace != "" {
+			respond(w, 400, map[string]string{"error": "plan target must be kind/name"})
+			return
+		}
+		if r.URL.Path == "/v1/plan" && targetKind != "deployment" {
 			respond(w, 400, map[string]string{"error": "only Deployment plans are supported"})
 			return
 		}
@@ -465,12 +470,15 @@ func respond(w http.ResponseWriter, status int, value any) {
 	_, _ = w.Write(append(raw, '\n'))
 }
 func scope(r domain.Report, target string) (domain.Report, domain.ResourceRef, error) {
-	parts := strings.Split(target, "/")
+	namespace, kind, name, err := domain.ParseTarget(target)
+	if err != nil {
+		return r, domain.ResourceRef{}, err
+	}
 	id, ref := "", domain.ResourceRef{}
 	for _, n := range r.Topology.Nodes {
-		if n.Observed && strings.EqualFold(n.Resource.Kind, parts[0]) && n.Resource.Name == parts[1] {
+		if n.Observed && strings.EqualFold(n.Resource.Kind, kind) && n.Resource.Name == name && (namespace == "" || n.Resource.Namespace == namespace) {
 			if id != "" {
-				return r, ref, errors.New("ambiguous target; configure one namespace")
+				return r, ref, errors.New("ambiguous target; name it as namespace/kind/name")
 			}
 			id, ref = n.ID, n.Resource
 		}

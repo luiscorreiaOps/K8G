@@ -16,7 +16,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strings"
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/actionplan"
@@ -117,7 +116,7 @@ var emptySchema = map[string]any{"type": "object", "properties": map[string]any{
 var investigateSchema = map[string]any{
 	"type": "object", "additionalProperties": false, "required": []string{"target"},
 	"properties": map[string]any{
-		"target":   map[string]any{"type": "string", "description": "kind/name, e.g. deployment/checkout"},
+		"target":   map[string]any{"type": "string", "description": "kind/name, or namespace/kind/name when the server reads several namespaces, e.g. deployment/checkout or shop/deployment/checkout"},
 		"maxSteps": map[string]any{"type": "integer", "minimum": 1, "maximum": 2},
 		"adaptive": map[string]any{"type": "boolean", "description": "Re-rank hypotheses by confidence after each step and stop before spending the full maxSteps budget once the leading one is confident enough; also adds HypothesisEdges, BlastRadius and a third (topology) candidate probe. Whether this also consults a model, runs external network probes (logs/metrics/traces), or discloses prior/concurrent incident knowledge depends entirely on this server's own startup configuration (--model-endpoint, --loki/--prometheus/--tempo-endpoint, --incidents-db) -- never on anything this call can request."},
 	},
@@ -166,37 +165,14 @@ func decode(raw []byte, out any) error {
 	return nil
 }
 
-func scope(r domain.Report, target string) (domain.Report, domain.ResourceRef, error) {
-	parts := strings.Split(target, "/")
-	id, ref := "", domain.ResourceRef{}
-	for _, n := range r.Topology.Nodes {
-		if n.Observed && strings.EqualFold(n.Resource.Kind, parts[0]) && n.Resource.Name == parts[1] {
-			if id != "" {
-				return r, ref, errors.New("ambiguous target; configure one namespace")
-			}
-			id, ref = n.ID, n.Resource
-		}
-	}
-	if id == "" {
-		return r, ref, errors.New("target not observed in available evidence")
-	}
-	related := graph.Related(r.Topology, id)
-	findings := []domain.Finding{}
-	for _, f := range r.Findings {
-		if related[f.Resource.Key()] {
-			findings = append(findings, f)
-		}
-	}
-	r.Findings = findings
-	return r, ref, nil
-}
-
+// targetParts accepts kind/name only, for tools that act within the
+// server's single configured namespace (plans, the incident graph).
 func targetParts(target string) ([]string, error) {
-	parts := strings.Split(target, "/")
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" || len(target) > 300 {
+	namespace, kind, name, err := domain.ParseTarget(target)
+	if err != nil || namespace != "" {
 		return nil, errors.New("target must be kind/name")
 	}
-	return parts, nil
+	return []string{kind, name}, nil
 }
 
 func textResult(v any) CallResult {
@@ -257,7 +233,7 @@ func callTool(ctx context.Context, o Options, name string, arguments json.RawMes
 		if decode(arguments, &request) != nil || request.MaxSteps < 1 || request.MaxSteps > 2 {
 			return errResult("invalid investigation request")
 		}
-		if _, err := targetParts(request.Target); err != nil {
+		if _, _, _, err := domain.ParseTarget(request.Target); err != nil {
 			return errResult(err.Error())
 		}
 		b, err := o.Collect(ctx)
@@ -267,7 +243,7 @@ func callTool(ctx context.Context, o Options, name string, arguments json.RawMes
 		}
 		r := analyzers.Analyze(b)
 		allFindings := r.Findings
-		r, targetRef, err := scope(r, request.Target)
+		r, targetRef, err := graph.Scope(r, request.Target)
 		if err != nil {
 			return errResult(err.Error())
 		}
@@ -383,7 +359,7 @@ func callTool(ctx context.Context, o Options, name string, arguments json.RawMes
 			return errResult("collection failed")
 		}
 		r := analyzers.Analyze(b)
-		_, ref, err := scope(r, request.Target)
+		_, ref, err := graph.Scope(r, request.Target)
 		if err != nil {
 			return errResult(err.Error())
 		}
