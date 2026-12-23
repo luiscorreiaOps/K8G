@@ -2,12 +2,12 @@ package cli
 
 import (
 	"encoding/json"
-	"errors"
 	"io"
 	"strings"
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/observability/grafana"
+	"github.com/luiscorreiaOps/K8G/internal/observability/httpheaders"
 	"github.com/luiscorreiaOps/K8G/internal/observability/loki"
 	"github.com/luiscorreiaOps/K8G/internal/observability/prometheus"
 	"github.com/luiscorreiaOps/K8G/internal/observability/tempo"
@@ -15,27 +15,12 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// parseHeaders turns repeated "Key: Value" or "Key=Value" --header flags
-// into a map, for compatible backends that need a scoping or auth header,
-// such as the multi-tenant "X-Scope-OrgID" of Grafana Mimir and Loki.
+// parseHeaders validates repeated "Key: Value" (or "Key=Value") --header
+// flags, for compatible backends that need a scoping or auth header, such
+// as the multi-tenant "X-Scope-OrgID" of Grafana Mimir and Loki. Errors
+// name the header, never its value.
 func parseHeaders(raw []string) (map[string]string, error) {
-	if len(raw) == 0 {
-		return nil, nil
-	}
-	headers := make(map[string]string, len(raw))
-	for _, h := range raw {
-		sep := strings.IndexAny(h, ":=")
-		if sep <= 0 {
-			return nil, errors.New("invalid --header " + h + ": expected \"Key: Value\" or \"Key=Value\"")
-		}
-		key := strings.TrimSpace(h[:sep])
-		value := strings.TrimSpace(h[sep+1:])
-		if key == "" {
-			return nil, errors.New("invalid --header " + h + ": empty key")
-		}
-		headers[key] = value
-	}
-	return headers, nil
+	return httpheaders.Parse("--header", raw)
 }
 
 func renderQueryResult(out io.Writer, output *string, result any) error {

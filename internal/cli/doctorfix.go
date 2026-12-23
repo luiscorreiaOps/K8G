@@ -142,8 +142,10 @@ func telemetryFix(name, detail string) string {
 		"elasticsearch": "Pass both --elasticsearch-endpoint and --elasticsearch-index, and check that the index pattern exists.",
 	}[name]
 	switch {
+	case strings.Contains(detail, "-header"):
+		return "Fix the --" + name + "-header or --" + name + "-header-file entry named above: \"Key: Value\" lines with HTTP token names, no CR or LF, and a file that is owner-private (chmod 600) or read-only to its group."
 	case strings.Contains(detail, "status 401"), strings.Contains(detail, "status 403"):
-		return hint + " The endpoint rejected the request; it needs credentials or a tenant header."
+		return hint + " The endpoint rejected the request; it needs credentials or a tenant header: pass a tenant header with --" + name + "-header (for example \"X-Scope-OrgID: <tenant>\") and credentials with --" + name + "-header-file."
 	case strings.Contains(detail, "status 404"):
 		return hint + " The path was not found, which usually means a missing or extra URL prefix."
 	case strings.Contains(detail, "invalid character '<'"):

@@ -105,12 +105,18 @@ func checkModelEndpoint(ctx context.Context, setup *modelSetup, endpoint, model 
 	return doctorCheck{Name: "model-endpoint", Status: doctorOK, Detail: fmt.Sprintf("model %q responded (%s)", model, answer)}
 }
 
-func checkLoki(ctx context.Context, endpoint string) doctorCheck {
+func checkLoki(ctx context.Context, endpoint string, hf *probeHeaderFlags) doctorCheck {
 	if endpoint == "" {
+		if _, err := hf.resolve(""); err != nil {
+			return doctorCheck{Name: "loki", Status: doctorFail, Detail: err.Error()}
+		}
 		return doctorCheck{Name: "loki", Status: doctorNotConfigured, Detail: "--loki-endpoint not set"}
 	}
 	c, err := loki.New(endpoint, 10*time.Second)
 	if err != nil {
+		return doctorCheck{Name: "loki", Status: doctorFail, Detail: err.Error()}
+	}
+	if c.Headers, err = hf.resolve(endpoint); err != nil {
 		return doctorCheck{Name: "loki", Status: doctorFail, Detail: err.Error()}
 	}
 	// The labels endpoint works on every Loki version; Loki 3.x rejects an
@@ -121,12 +127,18 @@ func checkLoki(ctx context.Context, endpoint string) doctorCheck {
 	return doctorCheck{Name: "loki", Status: doctorOK, Detail: "reachable"}
 }
 
-func checkPrometheus(ctx context.Context, endpoint string) doctorCheck {
+func checkPrometheus(ctx context.Context, endpoint string, hf *probeHeaderFlags) doctorCheck {
 	if endpoint == "" {
+		if _, err := hf.resolve(""); err != nil {
+			return doctorCheck{Name: "prometheus", Status: doctorFail, Detail: err.Error()}
+		}
 		return doctorCheck{Name: "prometheus", Status: doctorNotConfigured, Detail: "--prometheus-endpoint not set"}
 	}
 	c, err := prometheus.New(endpoint, 10*time.Second)
 	if err != nil {
+		return doctorCheck{Name: "prometheus", Status: doctorFail, Detail: err.Error()}
+	}
+	if c.Headers, err = hf.resolve(endpoint); err != nil {
 		return doctorCheck{Name: "prometheus", Status: doctorFail, Detail: err.Error()}
 	}
 	if _, err := c.Query(ctx, "1", time.Now()); err != nil {
@@ -135,12 +147,18 @@ func checkPrometheus(ctx context.Context, endpoint string) doctorCheck {
 	return doctorCheck{Name: "prometheus", Status: doctorOK, Detail: "reachable"}
 }
 
-func checkTempo(ctx context.Context, endpoint string) doctorCheck {
+func checkTempo(ctx context.Context, endpoint string, hf *probeHeaderFlags) doctorCheck {
 	if endpoint == "" {
+		if _, err := hf.resolve(""); err != nil {
+			return doctorCheck{Name: "tempo", Status: doctorFail, Detail: err.Error()}
+		}
 		return doctorCheck{Name: "tempo", Status: doctorNotConfigured, Detail: "--tempo-endpoint not set"}
 	}
 	c, err := tempo.New(endpoint, 10*time.Second)
 	if err != nil {
+		return doctorCheck{Name: "tempo", Status: doctorFail, Detail: err.Error()}
+	}
+	if c.Headers, err = hf.resolve(endpoint); err != nil {
 		return doctorCheck{Name: "tempo", Status: doctorFail, Detail: err.Error()}
 	}
 	now := time.Now()
@@ -150,8 +168,11 @@ func checkTempo(ctx context.Context, endpoint string) doctorCheck {
 	return doctorCheck{Name: "tempo", Status: doctorOK, Detail: "reachable"}
 }
 
-func checkElasticsearch(ctx context.Context, endpoint, index string) doctorCheck {
+func checkElasticsearch(ctx context.Context, endpoint, index string, hf *probeHeaderFlags) doctorCheck {
 	if endpoint == "" {
+		if _, err := hf.resolve(""); err != nil {
+			return doctorCheck{Name: "elasticsearch", Status: doctorFail, Detail: err.Error()}
+		}
 		return doctorCheck{Name: "elasticsearch", Status: doctorNotConfigured, Detail: "--elasticsearch-endpoint not set"}
 	}
 	if index == "" {
@@ -161,6 +182,9 @@ func checkElasticsearch(ctx context.Context, endpoint, index string) doctorCheck
 	if err != nil {
 		return doctorCheck{Name: "elasticsearch", Status: doctorFail, Detail: err.Error()}
 	}
+	if c.Headers, err = hf.resolve(endpoint); err != nil {
+		return doctorCheck{Name: "elasticsearch", Status: doctorFail, Detail: err.Error()}
+	}
 	if _, err := c.Search(ctx, "*", time.Time{}, time.Time{}, 1); err != nil {
 		return doctorCheck{Name: "elasticsearch", Status: doctorFail, Detail: "cannot query Elasticsearch: " + err.Error()}
 	}
@@ -168,12 +192,18 @@ func checkElasticsearch(ctx context.Context, endpoint, index string) doctorCheck
 }
 
 // checkJaeger uses GET /api/services, which needs no service name.
-func checkJaeger(ctx context.Context, endpoint string) doctorCheck {
+func checkJaeger(ctx context.Context, endpoint string, hf *probeHeaderFlags) doctorCheck {
 	if endpoint == "" {
+		if _, err := hf.resolve(""); err != nil {
+			return doctorCheck{Name: "jaeger", Status: doctorFail, Detail: err.Error()}
+		}
 		return doctorCheck{Name: "jaeger", Status: doctorNotConfigured, Detail: "--jaeger-endpoint not set"}
 	}
 	c, err := jaeger.New(endpoint, 10*time.Second)
 	if err != nil {
+		return doctorCheck{Name: "jaeger", Status: doctorFail, Detail: err.Error()}
+	}
+	if c.Headers, err = hf.resolve(endpoint); err != nil {
 		return doctorCheck{Name: "jaeger", Status: doctorFail, Detail: err.Error()}
 	}
 	if _, err := c.Services(ctx); err != nil {
@@ -461,6 +491,7 @@ func doctorCommand(out io.Writer, output *string, collect func(context.Context) 
 	var lokiEndpoint, prometheusEndpoint, tempoEndpoint string
 	var elasticsearchEndpoint, elasticsearchIndex string
 	var jaegerEndpoint string
+	var headerFlags probeHeaderSet
 	var guardianEndpoint, guardianCA string
 	var guardianInsecure bool
 	var gatewayEndpoint, gatewayCA string
@@ -512,11 +543,11 @@ func doctorCommand(out io.Writer, output *string, collect func(context.Context) 
 			enforcement,
 			checkModelEndpoint(ctx, egressSetup, modelEndpoint, modelName, modelAllowNonLoopback, modelAllowedHosts, modelTLSTrustFile),
 			checkModelEgress(egressSetup),
-			checkLoki(ctx, lokiEndpoint),
-			checkPrometheus(ctx, prometheusEndpoint),
-			checkTempo(ctx, tempoEndpoint),
-			checkElasticsearch(ctx, elasticsearchEndpoint, elasticsearchIndex),
-			checkJaeger(ctx, jaegerEndpoint),
+			checkLoki(ctx, lokiEndpoint, &headerFlags.loki),
+			checkPrometheus(ctx, prometheusEndpoint, &headerFlags.prometheus),
+			checkTempo(ctx, tempoEndpoint, &headerFlags.tempo),
+			checkElasticsearch(ctx, elasticsearchEndpoint, elasticsearchIndex, &headerFlags.elasticsearch),
+			checkJaeger(ctx, jaegerEndpoint, &headerFlags.jaeger),
 			checkGuardianWebhook(ctx, guardianEndpoint, guardianCA, guardianInsecure),
 			checkExecGateway(ctx, gatewayEndpoint, gatewayCA, gatewayInsecure),
 			checkIncidentsDB(incidentsDB),
@@ -552,6 +583,7 @@ func doctorCommand(out io.Writer, output *string, collect func(context.Context) 
 	cmd.Flags().StringVar(&elasticsearchEndpoint, "elasticsearch-endpoint", "", "Elasticsearch base URL to probe with a minimal search; omit to skip this check")
 	cmd.Flags().StringVar(&elasticsearchIndex, "elasticsearch-index", "", "Elasticsearch index (or pattern/alias) to search; required with --elasticsearch-endpoint")
 	cmd.Flags().StringVar(&jaegerEndpoint, "jaeger-endpoint", "", "Jaeger query service base URL to probe with GET /api/services; omit to skip this check")
+	headerFlags.register(cmd.Flags(), "loki", "prometheus", "tempo", "elasticsearch", "jaeger")
 	cmd.Flags().StringVar(&guardianEndpoint, "guardian-webhook-endpoint", "", "Guardian webhook's https:// origin to query GET /status on; omit to skip this check")
 	cmd.Flags().StringVar(&guardianCA, "guardian-webhook-ca", "", "CA certificate file to verify the Guardian webhook's TLS cert")
 	cmd.Flags().BoolVar(&guardianInsecure, "guardian-webhook-insecure-skip-verify", false, "Skip TLS verification for --guardian-webhook-endpoint instead of supplying --guardian-webhook-ca")

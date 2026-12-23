@@ -32,6 +32,7 @@ type mcpOptionsFlags struct {
 	lokiEndpoint, prometheusEndpoint, tempoEndpoint string
 	elasticsearchEndpoint, elasticsearchIndex       string
 	jaegerEndpoint                                  string
+	headers                                         probeHeaderSet
 	incidentsDB                                     string
 	logLimit, traceLimit, elasticsearchLimit        int
 	jaegerLimit, traceGraphLimit                    int
@@ -54,6 +55,7 @@ func (f *mcpOptionsFlags) register(cmd *cobra.Command) {
 	cmd.Flags().IntVar(&f.elasticsearchLimit, "elasticsearch-limit", 50, "Maximum hits to request from --elasticsearch-endpoint")
 	cmd.Flags().StringVar(&f.jaegerEndpoint, "jaeger-endpoint", "", "Jaeger query service base URL -- an operator-time setting (never caller-supplied per call); enables a second, independent real concurrent traces probe for the investigate tool's adaptive mode")
 	cmd.Flags().IntVar(&f.jaegerLimit, "jaeger-limit", 20, "Maximum traces to request from --jaeger-endpoint")
+	f.headers.register(cmd.Flags(), "loki", "prometheus", "tempo", "elasticsearch", "jaeger")
 	cmd.Flags().IntVar(&f.traceGraphLimit, "trace-graph-limit", tracegraph.DefaultMaxTracesPerInvestigation, "(--tempo-endpoint/--jaeger-endpoint only) Maximum full traces to fetch by ID, AFTER the investigation itself already returned, to derive caller->callee edges from their own parent/child span structure (C5) -- bounded separately from --trace-limit/--jaeger-limit since each is one extra sequential call")
 	cmd.Flags().StringVar(&f.incidentsDB, "incidents-db", "", "Optional SQLite file: look up prior knowledge of a past Incident with this exact same fingerprint and OTHER concurrent incidents for the investigate tool's adaptive mode; held open for this process's entire lifetime, read-only, never written to")
 	cmd.Flags().DurationVar(&f.maxPriorIncidentAge, "max-prior-incident-age", 24*time.Hour, "A looked-up prior Incident older than this is still reported but marked stale")
@@ -69,7 +71,7 @@ func (f *mcpOptionsFlags) register(cmd *cobra.Command) {
 
 // build resolves the flags into mcp.Options, mirroring the API "serve"
 // command's construction.
-func (f *mcpOptionsFlags) build(base mcp.Options) (mcp.Options, func(), error) {
+func (f *mcpOptionsFlags) build(log *logx.Logger, base mcp.Options) (mcp.Options, func(), error) {
 	noop := func() {}
 	if err := f.validateAI(); err != nil {
 		return base, noop, err
@@ -82,11 +84,16 @@ func (f *mcpOptionsFlags) build(base mcp.Options) (mcp.Options, func(), error) {
 	base.LogLimit, base.TraceLimit = f.logLimit, f.traceLimit
 	base.TraceGraphLimit = f.traceGraphLimit
 	base.MaxPriorIncidentAge, base.ConcurrentIncidentWindow = f.maxPriorIncidentAge, f.concurrentIncidentWindow
+	headers, err := f.headers.resolve(log, probeEndpoints{loki: f.lokiEndpoint, prometheus: f.prometheusEndpoint, tempo: f.tempoEndpoint, elasticsearch: f.elasticsearchEndpoint, jaeger: f.jaegerEndpoint})
+	if err != nil {
+		return base, noop, err
+	}
 	if f.lokiEndpoint != "" {
 		client, err := loki.New(f.lokiEndpoint, 15*time.Second)
 		if err != nil {
 			return base, noop, err
 		}
+		client.Headers = headers.loki
 		base.LokiClient = client
 	}
 	if f.prometheusEndpoint != "" {
@@ -94,6 +101,7 @@ func (f *mcpOptionsFlags) build(base mcp.Options) (mcp.Options, func(), error) {
 		if err != nil {
 			return base, noop, err
 		}
+		client.Headers = headers.prometheus
 		base.PrometheusClient = client
 	}
 	if f.tempoEndpoint != "" {
@@ -101,6 +109,7 @@ func (f *mcpOptionsFlags) build(base mcp.Options) (mcp.Options, func(), error) {
 		if err != nil {
 			return base, noop, err
 		}
+		client.Headers = headers.tempo
 		base.TempoClient = client
 	}
 	if f.elasticsearchEndpoint != "" {
@@ -111,6 +120,7 @@ func (f *mcpOptionsFlags) build(base mcp.Options) (mcp.Options, func(), error) {
 		if err != nil {
 			return base, noop, err
 		}
+		client.Headers = headers.elasticsearch
 		base.ElasticsearchClient = client
 		base.ElasticsearchLimit = f.elasticsearchLimit
 	}
@@ -119,6 +129,7 @@ func (f *mcpOptionsFlags) build(base mcp.Options) (mcp.Options, func(), error) {
 		if err != nil {
 			return base, noop, err
 		}
+		client.Headers = headers.jaeger
 		base.JaegerClient = client
 		base.JaegerLimit = f.jaegerLimit
 	}
@@ -174,7 +185,7 @@ func mcpCommand(cfg *config.Config, collect func(context.Context) (domain.Bundle
 	optFlags := &mcpOptionsFlags{}
 	root := &cobra.Command{Use: "mcp", Short: "Serve read-only MCP tools (scan, incidents, investigate, plan, query_incident_graph, search_runbooks, describe_rule) over stdio; no execution/approval tool exists", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		timeout, _ := time.ParseDuration(cfg.Timeout)
-		opts, closeStore, err := optFlags.build(mcp.Options{Version: Version, Timeout: timeout, Collect: collect})
+		opts, closeStore, err := optFlags.build(logFor(cmd, "mcp"), mcp.Options{Version: Version, Timeout: timeout, Collect: collect})
 		if err != nil {
 			return fail(2, err.Error())
 		}
@@ -200,7 +211,7 @@ func mcpCommand(cfg *config.Config, collect func(context.Context) (domain.Bundle
 			return fail(2, err.Error())
 		}
 		timeout, _ := time.ParseDuration(cfg.Timeout)
-		opts, closeStore, err := httpFlags.build(mcp.Options{Version: Version, Timeout: timeout, Collect: collect})
+		opts, closeStore, err := httpFlags.build(logFor(cmd, "mcp-http"), mcp.Options{Version: Version, Timeout: timeout, Collect: collect})
 		if err != nil {
 			return fail(2, err.Error())
 		}

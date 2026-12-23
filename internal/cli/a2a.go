@@ -53,7 +53,7 @@ func a2aCommands(out, errOut io.Writer, cfg *config.Config, collect func(context
 			return fail(2, err.Error())
 		}
 		timeout, _ := time.ParseDuration(cfg.Timeout)
-		mcpOpts, closeStore, err := optFlags.build(mcp.Options{})
+		mcpOpts, closeStore, err := optFlags.build(logFor(cmd, "a2a"), mcp.Options{})
 		if err != nil {
 			return fail(2, err.Error())
 		}

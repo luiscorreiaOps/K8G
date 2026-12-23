@@ -39,7 +39,7 @@ func buildToolOptions(t *testing.T, stderr *bytes.Buffer, args ...string) (mcp.O
 		b.CollectedAt = time.Now().UTC()
 		return b, nil
 	}
-	opts, closeFn, err := f.build(mcp.Options{Version: "test", Timeout: 10 * time.Second, Collect: collect})
+	opts, closeFn, err := f.build(nil, mcp.Options{Version: "test", Timeout: 10 * time.Second, Collect: collect})
 	if err == nil {
 		t.Cleanup(closeFn)
 	}

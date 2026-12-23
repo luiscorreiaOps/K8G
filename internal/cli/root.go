@@ -83,6 +83,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 	var priorIncidentMaxAge, concurrentIncidentWindow time.Duration
 	var changesWindow time.Duration
 	var lokiEndpoint, tempoEndpoint string
+	var headerFlags probeHeaderSet
 	var elasticsearchEndpoint, elasticsearchIndex string
 	var jaegerEndpoint string
 	var logLimit, traceLimit, elasticsearchLimit, jaegerLimit int
@@ -140,6 +141,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 	f.StringVar(&failOn, "fail-on", "", "Exit 6 for findings at threshold: warning or critical")
 	f.StringVar(&otelEndpoint, "otel-endpoint", "", "Optional OTLP/HTTP trace collector URL (e.g. http://127.0.0.1:4318); traces correlate this invocation's collect/analyze/investigate steps with only already-safe identifiers, never raw evidence or secrets")
 	f.StringVar(&prometheusEndpoint, "prometheus-endpoint", "", "Optional Prometheus base URL (e.g. http://prometheus.monitoring.svc:9090); adds Findings for live Pod CPU/memory and PVC capacity saturation past --prometheus-saturation-threshold, a different evidence class from the Kubernetes API collection this project otherwise relies on -- requires cAdvisor, kube-state-metrics and kubelet volume stats already scraped by that Prometheus, nothing configured by K8G itself")
+	headerFlags.register(f, "prometheus")
 	f.Float64Var(&prometheusThreshold, "prometheus-saturation-threshold", metricsprobe.DefaultThresholdPercent, "Saturation percentage past which --prometheus-endpoint's probe adds a Finding")
 	var otelShutdown func(context.Context) error
 	root.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
@@ -317,6 +319,10 @@ func New(out, errOut io.Writer) *cobra.Command {
 		if err := rf.validate(cmd, incidentsDB); err != nil {
 			return err
 		}
+		headers, err := headerFlags.resolve(logFor(cmd, "probes"), probeEndpoints{loki: lokiEndpoint, prometheus: prometheusEndpoint, tempo: tempoEndpoint, elasticsearch: elasticsearchEndpoint, jaeger: jaegerEndpoint})
+		if err != nil {
+			return fail(2, err.Error())
+		}
 		extRunner, err := extFlags.build()
 		if err != nil {
 			return err
@@ -378,6 +384,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 			if perr != nil {
 				return fail(2, "invalid --prometheus-endpoint: "+perr.Error())
 			}
+			promClient.Headers = headers.prometheus
 			probeNamespace := cfg.Namespace
 			if all {
 				probeNamespace = ""
@@ -682,6 +689,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 					if cerr != nil {
 						return fail(2, cerr.Error())
 					}
+					client.Headers = headers.loki
 					// TargetQuery detects which namespace label this Loki
 					// indexes (Promtail, OTel/Alloy, Fluent Bit, ...) instead
 					// of assuming one label schema.
@@ -693,6 +701,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 					if cerr != nil {
 						return fail(2, cerr.Error())
 					}
+					client.Headers = headers.prometheus
 					// Uses the cAdvisor series the saturation probe already
 					// requires, so no extra backend data is needed beyond
 					// --prometheus-endpoint.
@@ -704,6 +713,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 					if cerr != nil {
 						return fail(2, cerr.Error())
 					}
+					client.Headers = headers.tempo
 					// Filters on the resource-name span attribute; no
 					// backend-specific schema is assumed.
 					query := tempo.TargetQuery(targetEvidence.Observation.Ref.Kind, targetEvidence.Observation.Ref.Name)
@@ -718,6 +728,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 					if cerr != nil {
 						return fail(2, cerr.Error())
 					}
+					client.Headers = headers.elasticsearch
 					// A plain resource-name query works across log-shipping
 					// schemas; no field mapping such as kubernetes.pod.name is
 					// assumed in the index.
@@ -728,6 +739,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 					if cerr != nil {
 						return fail(2, cerr.Error())
 					}
+					client.Headers = headers.jaeger
 					// Jaeger search requires a service name, so the resource
 					// name is used as the search term; Tags also filters on
 					// resource.k8s.pod.name so a result must carry the resource
@@ -989,6 +1001,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 			cmd.Flags().IntVar(&elasticsearchLimit, "elasticsearch-limit", 50, "Maximum hits to request from --elasticsearch-endpoint")
 			cmd.Flags().StringVar(&jaegerEndpoint, "jaeger-endpoint", "", "Jaeger query service base URL (--adaptive only): run one real, concurrent recent-traces search for the target alongside the existing snapshot-probe investigation, sharing the same deadline")
 			cmd.Flags().IntVar(&jaegerLimit, "jaeger-limit", 20, "Maximum traces to request from --jaeger-endpoint")
+			headerFlags.register(cmd.Flags(), "loki", "tempo", "elasticsearch", "jaeger")
 			cmd.Flags().IntVar(&traceGraphLimit, "trace-graph-limit", tracegraph.DefaultMaxTracesPerInvestigation, "(--tempo-endpoint/--jaeger-endpoint only) Maximum full traces to fetch by ID, AFTER the investigation itself already returned, to derive caller->callee edges from their own parent/child span structure (C5, see TraceCorrelatedEdges) -- each is one extra sequential call outside the probes' own shared deadline, so this is deliberately bounded separately from --trace-limit/--jaeger-limit")
 			cmd.Flags().DurationVar(&probeTimeout, "probe-timeout", 0, "Bound each --*-endpoint probe's own call to this budget, on top of (never longer than) the shared investigation deadline; 0 leaves every probe bounded only by that shared deadline, as before this flag existed")
 			cmd.Flags().BoolVar(&probeProgress, "probe-progress", false, "Print one line to stderr as soon as each --*-endpoint probe finishes, instead of only learning its outcome once the whole investigation returns")

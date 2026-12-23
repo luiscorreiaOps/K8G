@@ -17,9 +17,7 @@ import (
 	collector "github.com/luiscorreiaOps/K8G/internal/collect/kubernetes"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/logx"
-	"github.com/luiscorreiaOps/K8G/internal/observability/loki"
 	"github.com/luiscorreiaOps/K8G/internal/observability/prometheus"
-	"github.com/luiscorreiaOps/K8G/internal/observability/tempo"
 	"github.com/luiscorreiaOps/K8G/internal/operator"
 	guardianv1alpha1 "github.com/luiscorreiaOps/K8G/internal/operator/v1alpha1"
 	"github.com/luiscorreiaOps/K8G/internal/remediation"
@@ -64,9 +62,19 @@ func main() {
 	flag.StringVar(&auditSinkURL, "remediation-audit-sink-url", "", "Optional https URL that receives a signed copy (X-K8G-Signature) of every remediation audit record, for every cluster; a record that cannot be shipped stops that execution")
 	flag.StringVar(&auditSinkSecretFile, "remediation-audit-sink-secret-file", "", "File whose trimmed contents (at least 16 bytes) sign --remediation-audit-sink-url deliveries")
 	var probeLogLimit, probeTraceLimit int
+	var lokiHeaders, prometheusHeaders, tempoHeaders headerList
+	var lokiHeaderFile, prometheusHeaderFile, tempoHeaderFile string
 	flag.StringVar(&lokiEndpoint, "loki-endpoint", "", "Optional Loki base URL; Investigations then also query the target's logs")
 	flag.StringVar(&prometheusEndpoint, "prometheus-endpoint", "", "Optional Prometheus-compatible base URL (for Mimir include the /prometheus prefix); Investigations then also query the target's metrics")
 	flag.StringVar(&tempoEndpoint, "tempo-endpoint", "", "Optional Tempo base URL; Investigations then also query the target's traces")
+	for _, h := range []struct {
+		backend string
+		list    *headerList
+		file    *string
+	}{{"loki", &lokiHeaders, &lokiHeaderFile}, {"prometheus", &prometheusHeaders, &prometheusHeaderFile}, {"tempo", &tempoHeaders, &tempoHeaderFile}} {
+		flag.Var(h.list, h.backend+"-header", fmt.Sprintf("Extra request header \"Key: Value\" sent only to --%s-endpoint (repeatable), e.g. a multi-tenant X-Scope-OrgID; put credentials in --%s-header-file", h.backend, h.backend))
+		flag.StringVar(h.file, h.backend+"-header-file", "", fmt.Sprintf("File of \"Key: Value\" lines sent only to --%s-endpoint, for credentials such as Authorization; owner-private or read-only to its group (a Secret mounted with mode 0440)", h.backend))
+	}
 	flag.IntVar(&probeLogLimit, "probe-log-limit", 50, "Maximum log lines an Investigation requests from --loki-endpoint")
 	flag.IntVar(&probeTraceLimit, "probe-trace-limit", 20, "Maximum traces an Investigation requests from --tempo-endpoint")
 	flag.BoolVar(&inCluster, "in-cluster", true, "Use the mounted Kubernetes ServiceAccount for Collect (the Investigation engine's own read access); false uses --collect-kubeconfig instead, for local testing")
@@ -249,26 +257,19 @@ func main() {
 		ctrl.Log.Error(err, "unable to create Incident controller")
 		os.Exit(1)
 	}
-	var probeSet telemetryprobes.Set
-	if lokiEndpoint != "" {
-		if probeSet.Loki, err = loki.New(lokiEndpoint, 15*time.Second); err != nil {
-			ctrl.Log.Error(err, "invalid --loki-endpoint")
-			os.Exit(1)
-		}
+	probeSet, err := telemetryprobes.Build(telemetryprobes.Config{
+		Loki:       telemetryprobes.Endpoint{URL: lokiEndpoint, Header: lokiHeaders, HeaderFile: lokiHeaderFile},
+		Prometheus: telemetryprobes.Endpoint{URL: prometheusEndpoint, Header: prometheusHeaders, HeaderFile: prometheusHeaderFile},
+		Tempo:      telemetryprobes.Endpoint{URL: tempoEndpoint, Header: tempoHeaders, HeaderFile: tempoHeaderFile},
+		LogLimit:   probeLogLimit, TraceLimit: probeTraceLimit,
+	})
+	if err != nil {
+		ctrl.Log.Error(err, "invalid telemetry probe configuration")
+		os.Exit(1)
 	}
-	if prometheusEndpoint != "" {
-		if probeSet.Prometheus, err = prometheus.New(prometheusEndpoint, 15*time.Second); err != nil {
-			ctrl.Log.Error(err, "invalid --prometheus-endpoint")
-			os.Exit(1)
-		}
+	for backend, names := range probeSet.HeaderNames() {
+		ctrl.Log.V(1).Info("Telemetry probe sends request headers", "backend", backend, "headers", strings.Join(names, ", "))
 	}
-	if tempoEndpoint != "" {
-		if probeSet.Tempo, err = tempo.New(tempoEndpoint, 15*time.Second); err != nil {
-			ctrl.Log.Error(err, "invalid --tempo-endpoint")
-			os.Exit(1)
-		}
-	}
-	probeSet.LogLimit, probeSet.TraceLimit = probeLogLimit, probeTraceLimit
 	investigations := &operator.InvestigationReconciler{Client: mgr.GetClient(), Collectors: collectors, DefaultCluster: defaultCluster, MaxConcurrentReconciles: maxConcurrentReconciles}
 	if !probeSet.Empty() {
 		investigations.Probes = probeSet.For
@@ -315,6 +316,16 @@ func orAll(namespace string) string {
 		return "all (as RBAC allows)"
 	}
 	return namespace
+}
+
+// headerList is a repeatable "Key: Value" flag.
+type headerList []string
+
+func (h *headerList) String() string { return fmt.Sprintf("%d header(s)", len(*h)) }
+
+func (h *headerList) Set(v string) error {
+	*h = append(*h, v)
+	return nil
 }
 
 // probeList names the configured telemetry backends, never their URLs.

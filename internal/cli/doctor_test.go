@@ -22,9 +22,9 @@ func TestDoctorChecksNotConfiguredByDefault(t *testing.T) {
 	ctx := context.Background()
 	for _, got := range []doctorCheck{
 		checkModelEndpoint(ctx, nil, "", "", false, nil, ""),
-		checkLoki(ctx, ""),
-		checkPrometheus(ctx, ""),
-		checkTempo(ctx, ""),
+		checkLoki(ctx, "", nil),
+		checkPrometheus(ctx, "", nil),
+		checkTempo(ctx, "", nil),
 		checkGuardianWebhook(ctx, "", "", false),
 		checkExecGateway(ctx, "", "", false),
 		checkIncidentsDB(""),
@@ -70,10 +70,10 @@ func TestDoctorLoki(t *testing.T) {
 	defer srv.Close()
 	ctx := context.Background()
 
-	if got := checkLoki(ctx, srv.URL); got.Status != doctorOK {
+	if got := checkLoki(ctx, srv.URL, nil); got.Status != doctorOK {
 		t.Fatalf("expected ok, got %s (%s)", got.Status, got.Detail)
 	}
-	if got := checkLoki(ctx, "http://127.0.0.1:1"); got.Status != doctorFail {
+	if got := checkLoki(ctx, "http://127.0.0.1:1", nil); got.Status != doctorFail {
 		t.Fatalf("unreachable endpoint should fail, got %s", got.Status)
 	}
 }
@@ -85,10 +85,10 @@ func TestDoctorPrometheus(t *testing.T) {
 	defer srv.Close()
 	ctx := context.Background()
 
-	if got := checkPrometheus(ctx, srv.URL); got.Status != doctorOK {
+	if got := checkPrometheus(ctx, srv.URL, nil); got.Status != doctorOK {
 		t.Fatalf("expected ok, got %s (%s)", got.Status, got.Detail)
 	}
-	if got := checkPrometheus(ctx, "http://127.0.0.1:1"); got.Status != doctorFail {
+	if got := checkPrometheus(ctx, "http://127.0.0.1:1", nil); got.Status != doctorFail {
 		t.Fatalf("unreachable endpoint should fail, got %s", got.Status)
 	}
 }
@@ -100,10 +100,10 @@ func TestDoctorTempo(t *testing.T) {
 	defer srv.Close()
 	ctx := context.Background()
 
-	if got := checkTempo(ctx, srv.URL); got.Status != doctorOK {
+	if got := checkTempo(ctx, srv.URL, nil); got.Status != doctorOK {
 		t.Fatalf("expected ok, got %s (%s)", got.Status, got.Detail)
 	}
-	if got := checkTempo(ctx, "http://127.0.0.1:1"); got.Status != doctorFail {
+	if got := checkTempo(ctx, "http://127.0.0.1:1", nil); got.Status != doctorFail {
 		t.Fatalf("unreachable endpoint should fail, got %s", got.Status)
 	}
 }
