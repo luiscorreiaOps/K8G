@@ -52,7 +52,7 @@ func metricsCommands(out, errOut io.Writer, cfg *config.Config, collect func(con
 			return fail(2, err.Error())
 		}
 		timeout, _ := time.ParseDuration(cfg.Timeout)
-		opts := metrics.Options{Token: tok, Timeout: timeout, Collect: collect, Analyze: analyzeWithIncidents, RefreshInterval: refreshInterval}
+		opts := metrics.Options{Token: tok, Timeout: timeout, Collect: collect, Analyze: analyzeWithIncidents, RefreshInterval: refreshInterval, Version: Version}
 		if serviceAccountAuth {
 			restCfg, namespace, err := connectForAuth()
 			if err != nil {
@@ -75,7 +75,7 @@ func metricsCommands(out, errOut io.Writer, cfg *config.Config, collect func(con
 			return fail(2, err.Error())
 		}
 		tlsConfig := servetls.Config{CertFile: tlsCertFile, KeyFile: tlsKeyFile, ClientCAFile: tlsClientCAFile}
-		return runLogged(cmd, log, "metrics-serve", []logx.Field{logx.F("listen", address), logx.F("namespace", cfg.Namespace), logx.F("timeout", cfg.Timeout), logx.F("refresh interval", refreshInterval), logx.F("auth", authSummary("token-file", serviceAccountAuth, "")), logx.F("tls", tlsSummary(tlsCertFile, tlsClientCAFile))}, func() error {
+		return runLogged(cmd, log, "metrics-serve", []logx.Field{logx.F("listen", address), namespaceField(cmd, cfg.Namespace), logx.F("timeout", cfg.Timeout), logx.F("refresh interval", refreshInterval), logx.F("auth", authSummary("token-file", serviceAccountAuth, "")), logx.F("tls", tlsSummary(tlsCertFile, tlsClientCAFile))}, func() error {
 			if err := metrics.Serve(cmd.Context(), address, handler, allowNonLoopback, tlsConfig, func(a string) { log.Infof("Authenticated Prometheus metrics listening on %s", a) }); err != nil {
 				return fail(1, err.Error())
 			}

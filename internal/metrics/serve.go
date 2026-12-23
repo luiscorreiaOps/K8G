@@ -69,6 +69,8 @@ type Options struct {
 
 	Token   string
 	Timeout time.Duration
+	// Version is reported as k8g_build_info{version}.
+	Version string
 	Collect func(context.Context) (domain.Bundle, error)
 	Analyze func(domain.Bundle) domain.Report
 	// TokenReviewer, if set, checks bearer tokens that do not match Token
@@ -121,11 +123,14 @@ func (h *Handler) collectAndCache(ctx context.Context) ([]byte, error) {
 	if fresh {
 		return cached, nil
 	}
+	started := time.Now()
 	b, err := h.options.Collect(ctx)
 	if err != nil {
 		return nil, err
 	}
-	body := []byte(Render(h.options.Analyze(b)))
+	report := h.options.Analyze(b)
+	finished := time.Now()
+	body := []byte(Render(report, Scan{At: finished, Duration: finished.Sub(started), Version: h.options.Version}))
 	h.cacheMu.Lock()
 	h.cached, h.cachedAt = body, time.Now()
 	h.cacheMu.Unlock()

@@ -80,10 +80,13 @@ metrics:
     # mode=metrics only: ships the K8G overview dashboard as a ConfigMap
     # labelled grafana_dashboard: "1" (the Grafana chart sidecar's default)
     # in the release namespace. The datasource is a ${datasource} variable.
-    # labels/annotations are added on top (e.g. grafana_folder).
+    # The dashboard is "Overview" (uid sre-k8g); grafana_folder puts it in a
+    # K8G folder when the sidecar's folderAnnotation is grafana_folder (the
+    # kube-prometheus-stack default). labels/annotations are added on top.
     enabled: false
     labels: {}
-    annotations: {}
+    annotations:
+      grafana_folder: K8G
 a2a:
   existingSecret: ""
   port: 8097

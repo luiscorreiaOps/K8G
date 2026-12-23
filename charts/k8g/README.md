@@ -187,8 +187,9 @@ helm upgrade --install k8g-metrics charts/k8g -n <namespace> \
   --set mode=metrics --set metrics.existingSecret=k8g-metrics-token --wait
 ```
 
-Exposes `k8g_findings_total`, `k8g_incidents_total`, `k8g_coverage_entries_total`
-and `k8g_scan_complete`. By default no Service is created; enable
+Exposes findings, incidents and coverage by severity or status, findings per
+rule, scan completeness, objects, time and duration, and the version (see
+[docs/grafana.md](../../docs/grafana.md#metrics)). By default no Service is created; enable
 `metrics.service` (and `metrics.serviceMonitor` with the Prometheus Operator) to
 scrape it in-cluster. TLS is opt-in. The Deployment runs one replica: each
 replica collects the whole scope, so more would multiply the API server load
@@ -197,7 +198,9 @@ and publish duplicate series; a restart only leaves a gap in the scrape.
 A Grafana dashboard for these metrics ships in `dashboards/k8g-overview.json`
 (Prometheus datasource chosen through its `datasource` variable). Import it
 directly, or set `metrics.grafanaDashboard.enabled=true` to render it as a
-ConfigMap labelled `grafana_dashboard: "1"` for the Grafana dashboard sidecar.
+ConfigMap labelled `grafana_dashboard: "1"` for the Grafana dashboard sidecar,
+annotated `grafana_folder: K8G`. [docs/grafana.md](../../docs/grafana.md)
+describes its panels and how to check that each one has data.
 
 `mode` values are mutually exclusive per release; run one release per mode.
 
