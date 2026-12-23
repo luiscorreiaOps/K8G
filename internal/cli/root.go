@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -35,9 +36,11 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/store"
 	"github.com/luiscorreiaOps/K8G/internal/telemetry"
 	"github.com/luiscorreiaOps/K8G/internal/tracegraph"
+	"github.com/luiscorreiaOps/K8G/internal/tui"
 	"github.com/spf13/cobra"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
+	"golang.org/x/term"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/yaml"
@@ -54,13 +57,19 @@ type ExitError struct {
 func (e *ExitError) Error() string        { return e.Message }
 func fail(code int, message string) error { return &ExitError{code, message} }
 func Execute(ctx context.Context, args []string, out, errOut io.Writer) int {
-	root := New(out, errOut)
+	tw := tui.NewWriter(out)
+	root := New(tw, errOut)
 	root.SetArgs(args)
 	err := root.ExecuteContext(ctx)
+	_ = tw.Flush()
 	if err == nil {
 		return 0
 	}
-	fmt.Fprintln(errOut, "Error:", evidence.Safe(err.Error()))
+	label := "Error:"
+	if f, ok := errOut.(*os.File); ok && tui.Detect(f, tui.Auto, func(f *os.File) bool { return term.IsTerminal(int(f.Fd())) }).Color && !hasFlag(args, "--color=never") {
+		label = tui.Caps{Color: true}.Paint(tui.Critical, label)
+	}
+	fmt.Fprintln(errOut, label, evidence.Safe(err.Error()))
 	var e *ExitError
 	if errors.As(err, &e) {
 		return e.Code
@@ -81,7 +90,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 	var runbooksPath string
 	var activeContext bool
 	var priorIncidentMaxAge, concurrentIncidentWindow time.Duration
-	var changesWindow time.Duration
+	var changesWindow, logLookback time.Duration
 	var lokiEndpoint, tempoEndpoint string
 	var headerFlags probeHeaderSet
 	var elasticsearchEndpoint, elasticsearchIndex string
@@ -115,7 +124,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 	f.StringVar(&path, "config", "", "Strict JSON configuration file")
 	f.StringVar(&kubeconfig, "kubeconfig", "", "Trusted kubeconfig path")
 	f.StringVar(&cfg.Context, "context", "", "Kubernetes context")
-	f.StringVarP(&cfg.Namespace, "namespace", "n", "default", "Namespace to collect")
+	f.StringVarP(&cfg.Namespace, "namespace", "n", "default", "Namespace to collect, or a comma-separated list of up to 50 (a,b,c); each is listed separately and must be readable")
 	f.BoolVarP(&all, "all-namespaces", "A", false, "Explicitly collect all namespaces")
 	f.BoolVar(&certManager, "include-cert-manager", false, "Also collect cert-manager.io/v1 Certificates (expiry detection); left off by default since cert-manager may not be installed, which would otherwise make every scan report partial coverage")
 	f.BoolVar(&policyReports, "include-policy-reports", false, "Also collect wgpolicyk8s.io/v1alpha2 PolicyReports (Kyverno and other policy engines implementing the same spec) for policy.violation findings on their own target resources; left off by default since a policy engine may not be installed, which would otherwise make every scan report partial coverage")
@@ -147,6 +156,16 @@ func New(out, errOut io.Writer) *cobra.Command {
 	root.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
 		if err := logs.install(cmd); err != nil {
 			return err
+		}
+		// Table output is tinted after alignment; machine formats and
+		// protocol streams (MCP over stdio, completion scripts) never are.
+		if tw, ok := out.(*tui.Writer); ok {
+			file, _ := tw.Underlying().(*os.File)
+			caps := logs.caps(file)
+			if output == "json" || output == "yaml" || cmd.Name() == "mcp" || cmd.Name() == "console" || cmd.HasParent() && cmd.Parent().Name() == "completion" || cmd.Name() == "completion" {
+				caps.Color = false
+			}
+			tw.Set(caps)
 		}
 		// Initialized once for every subcommand, not per command: long-running
 		// servers also emit spans and metrics, and PersistentPostRunE shuts the
@@ -297,6 +316,10 @@ func New(out, errOut io.Writer) *cobra.Command {
 	root.AddCommand(aiCommand(out, &output))
 	root.AddCommand(storeCommand(out))
 	root.AddCommand(outboxCommand(out, &output))
+	root.AddCommand(dbCommand(out))
+	root.AddCommand(rulesCommand(out, &output))
+	root.AddCommand(routineCommand(out, &output))
+	root.AddCommand(consoleCommand(out, &cfg, &all, collect, logs))
 	root.AddCommand(investigationsCommand(out, &output))
 	root.AddCommand(runbookDocsCommand(out, errOut, &output))
 	root.AddCommand(queryCommand(out, &output))
@@ -304,7 +327,6 @@ func New(out, errOut io.Writer) *cobra.Command {
 	root.AddCommand(reachCommand(out, &output, &cfg.Namespace, &all, collect))
 	root.AddCommand(probeTCPCommand(out))
 	root.AddCommand(rankingCommand(out, &output))
-	root.AddCommand(dbCommand(out))
 	run := func(cmd *cobra.Command, args []string) (err error) {
 		ctx, span := telemetry.Tracer().Start(cmd.Context(), "k8g."+cmd.Name(), trace.WithAttributes(telemetry.String("namespace", cfg.Namespace)))
 		cmd.SetContext(ctx)
@@ -330,7 +352,14 @@ func New(out, errOut io.Writer) *cobra.Command {
 			return err
 		}
 		defer extRunner.Close()
+		localRules, err := extFlags.rules()
+		if err != nil {
+			return err
+		}
 		if cmd.Name() == "investigate" {
+			if logLookback < time.Minute || logLookback > 24*time.Hour {
+				return fail(2, "--log-lookback must be between 1m and 24h")
+			}
 			if err := changes.ValidateWindow(changesWindow); err != nil {
 				return fail(2, "--changes-window: "+err.Error())
 			}
@@ -376,6 +405,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 		r := analyzers.Analyze(b)
 		if cmd.Name() != "topology" {
 			extRunner.ApplyScoped(analyzeCtx, b, &r, externalScope(cmd, args))
+			localRules.Apply(b, &r, time.Now())
 		}
 		analyzeSpan.SetAttributes(telemetry.Int("findingsCount", len(r.Findings)), telemetry.String("status", r.Status))
 		analyzeSpan.End()
@@ -439,7 +469,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 			anomalySignals = anomalyClassifier.Signals()
 			analyzers.SortFindings(r.Findings)
 			if err := monitor.SaveBaseline(baselineFile, anomalyClassifier.Capture(b.Cluster)); err != nil {
-				return fail(1, "cannot persist anomaly baseline: "+err.Error())
+				return fail(1, "cannot persist anomaly baseline: "+storageError(err))
 			}
 		} else if anomalyAIExplain {
 			return fail(2, "--anomaly-ai-explain requires --baseline-file")
@@ -456,15 +486,15 @@ func New(out, errOut io.Writer) *cobra.Command {
 				// stateless.
 				store, err := incidentstore.Open(incidentsDB)
 				if err != nil {
-					return fail(1, "cannot open incidents database: "+err.Error())
+					return fail(1, "cannot open incidents database: "+storageError(err))
 				}
 				defer store.Close()
 				observedAt := time.Now().UTC()
-				if err := store.Upsert(cmd.Context(), b.Cluster, b.Namespace, r.Incidents, observedAt, r.Status != "partial", export); err != nil {
-					return fail(1, "cannot persist incidents: "+err.Error())
+				if err := store.Upsert(cmd.Context(), b.Cluster, b.Namespace, r.Incidents, observedAt, domain.ResolvableCoverage(r.Coverage), export); err != nil {
+					return fail(1, "cannot persist incidents: "+storageError(err))
 				}
 				if err := store.SaveKnowledgeGraph(cmd.Context(), b.Cluster, b.Namespace, r.Topology, b.CollectedAt); err != nil {
-					return fail(1, "cannot persist knowledge graph: "+err.Error())
+					return fail(1, "cannot persist knowledge graph: "+storageError(err))
 				}
 				if rf.enabled {
 					if _, err := rankReport(cmd.Context(), store, rf.scope, &r, anomalySignals, true); err != nil {
@@ -479,16 +509,19 @@ func New(out, errOut io.Writer) *cobra.Command {
 			}
 		}
 		if cmd.Name() == "diagnose" || cmd.Name() == "investigate" {
-			parts := strings.Split(args[0], "/")
-			if len(parts) != 2 || parts[1] == "" {
-				return fail(2, "target must be kind/name")
+			targetNamespace, targetKind, targetName, perr := domain.ParseTarget(args[0])
+			if perr != nil {
+				return fail(2, perr.Error())
 			}
-			kind := strings.ToLower(parts[0])
+			if targetNamespace != "" && !domain.InScope(b.Namespace, targetNamespace) {
+				return fail(2, "the target's namespace must be one of the collected namespaces")
+			}
+			kind := strings.ToLower(targetKind)
 			target := ""
 			for _, node := range r.Topology.Nodes {
-				if strings.ToLower(node.Resource.Kind) == kind && node.Resource.Name == parts[1] && node.Observed {
+				if strings.ToLower(node.Resource.Kind) == kind && node.Resource.Name == targetName && node.Observed && (targetNamespace == "" || node.Resource.Namespace == targetNamespace) {
 					if target != "" {
-						return fail(2, "ambiguous target: select one namespace")
+						return fail(2, "ambiguous target: name it as namespace/kind/name")
 					}
 					target = node.ID
 				}
@@ -592,7 +625,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 				if incidentsDB != "" {
 					store, err := incidentstore.Open(incidentsDB)
 					if err != nil {
-						return fail(1, "cannot open incidents database for graph context: "+err.Error())
+						return fail(1, "cannot open incidents database for graph context: "+storageError(err))
 					}
 					var queryErr error
 					history, queryErr = store.KnowledgeSubgraph(cmd.Context(), b.Cluster, b.Namespace, []string{targetEvidence.Observation.Ref.Key()}, 2, time.Time{}, maxAdvisorHistoryNodes)
@@ -698,7 +731,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 					// indexes (Promtail, OTel/Alloy, Fluent Bit, ...) instead
 					// of assuming one label schema.
 					query := loki.TargetQuery(cmd.Context(), client, targetEvidence.Observation.Ref.Kind, targetEvidence.Observation.Ref.Namespace, targetEvidence.Observation.Ref.Name)
-					probes = append(probes, planner.NamedProbe{Name: "logs", Probe: loki.Probe{Client: client}, Query: query, Limit: logLimit})
+					probes = append(probes, planner.NamedProbe{Name: "logs", Probe: loki.Probe{Client: client, Lookback: logLookback}, Query: query, Limit: logLimit})
 				}
 				if prometheusEndpoint != "" {
 					client, cerr := prometheus.New(prometheusEndpoint, 15*time.Second)
@@ -736,7 +769,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 					// A plain resource-name query works across log-shipping
 					// schemas; no field mapping such as kubernetes.pod.name is
 					// assumed in the index.
-					probes = append(probes, planner.NamedProbe{Name: "logs-elasticsearch", Probe: elasticsearch.Probe{Client: client}, Query: targetEvidence.Observation.Ref.Name, Limit: elasticsearchLimit})
+					probes = append(probes, planner.NamedProbe{Name: "logs-elasticsearch", Probe: elasticsearch.Probe{Client: client, Lookback: logLookback}, Query: targetEvidence.Observation.Ref.Name, Limit: elasticsearchLimit})
 				}
 				if jaegerEndpoint != "" {
 					client, cerr := jaeger.New(jaegerEndpoint, 15*time.Second)
@@ -884,13 +917,13 @@ func New(out, errOut io.Writer) *cobra.Command {
 			if incidentsDB != "" {
 				store, err := incidentstore.Open(incidentsDB)
 				if err != nil {
-					return fail(1, "cannot open incidents database: "+err.Error())
+					return fail(1, "cannot open incidents database: "+storageError(err))
 				}
 				// The target-scoped diagnosis still uses the full collected
 				// topology as context for later runs against the same database.
 				if err := store.SaveKnowledgeGraph(cmd.Context(), b.Cluster, b.Namespace, r.Topology, b.CollectedAt); err != nil {
 					_ = store.Close()
-					return fail(1, "cannot persist knowledge graph: "+err.Error())
+					return fail(1, "cannot persist knowledge graph: "+storageError(err))
 				}
 				// r.Findings is already scoped to the target, so Group returns
 				// at most one Incident. Its Resource is the ownership root
@@ -919,7 +952,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 					// plan.
 					if err := store.SaveInvestigation(cmd.Context(), groups[0].ID, b.Cluster, b.Namespace, groups[0].Resource.Kind, groups[0].Resource.Name, now, result); err != nil {
 						_ = store.Close()
-						return fail(1, "cannot persist investigation history: "+err.Error())
+						return fail(1, "cannot persist investigation history: "+storageError(err))
 					}
 				}
 				if err := store.Close(); err != nil {
@@ -978,7 +1011,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 	for _, name := range []string{"scan", "diagnose", "investigate", "topology", "replay", "incidents"} {
 		cmd := &cobra.Command{Use: name, Short: map[string]string{"scan": "Collect and analyze a read-only snapshot", "diagnose": "Analyze a target and its observed descendants", "topology": "Show declared resource relationships", "replay": "Analyze a local evidence bundle without network access"}[name], Args: cobra.NoArgs, RunE: run}
 		if name == "diagnose" || name == "investigate" {
-			cmd.Use = name + " kind/name"
+			cmd.Use = name + " [namespace/]kind/name"
 			cmd.Args = cobra.ExactArgs(1)
 		}
 		if name == "investigate" {
@@ -999,6 +1032,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 			cmd.Flags().DurationVar(&concurrentIncidentWindow, "concurrent-incident-window", time.Hour, "Look back this far (or further, to cover the target's own prior Incident window if longer) for OTHER incidents in the same cluster/namespace with no ownership relation to this one -- correlation, never a causal claim")
 			cmd.Flags().StringVar(&lokiEndpoint, "loki-endpoint", "", "Loki base URL (--adaptive only): run one real, concurrent recent-log query for the target alongside the existing snapshot-probe investigation, sharing the same deadline")
 			cmd.Flags().IntVar(&logLimit, "log-limit", 50, "Maximum log lines to request from --loki-endpoint")
+			cmd.Flags().DurationVar(&logLookback, "log-lookback", loki.DefaultProbeLookback, "How far back (1m-24h) the --loki-endpoint and --elasticsearch-endpoint log searches reach; widen it for a service that logs rarely")
 			cmd.Flags().StringVar(&tempoEndpoint, "tempo-endpoint", "", "Tempo base URL (--adaptive only): run one real, concurrent recent-trace search for the target alongside the existing snapshot-probe investigation, sharing the same deadline")
 			cmd.Flags().IntVar(&traceLimit, "trace-limit", 20, "Maximum traces to request from --tempo-endpoint")
 			cmd.Flags().StringVar(&elasticsearchEndpoint, "elasticsearch-endpoint", "", "Elasticsearch base URL (--adaptive only): run one real, concurrent recent-log search for the target alongside the existing snapshot-probe investigation, sharing the same deadline")
@@ -1069,7 +1103,7 @@ func priorityText(rank *domain.Rank) string {
 func rankWithDB(ctx context.Context, dbPath, scope string, r *domain.Report, signals map[string]domain.AnomalySignal) error {
 	store, err := incidentstore.Open(dbPath)
 	if err != nil {
-		return fail(1, "cannot open incidents database for ranking: "+err.Error())
+		return fail(1, "cannot open incidents database for ranking: "+storageError(err))
 	}
 	_, rerr := rankReport(ctx, store, scope, r, signals, false)
 	cerr := store.Close()
@@ -1140,8 +1174,7 @@ func render(out io.Writer, r domain.Report, format string, topology bool) error 
 		}
 	}
 	if r.Investigation != nil {
-		raw, _ := json.Marshal(r.Investigation)
-		fmt.Fprintf(w, "\nInvestigation: %s\n", raw)
+		renderInvestigation(w, r.Investigation)
 		renderOperatorNotes(w, r.Investigation)
 	}
 	if len(r.Incidents) > 0 {
@@ -1181,4 +1214,14 @@ func renderOperatorNotes(w io.Writer, inv *domain.Investigation) {
 			line("similar incident "+s.Resource, s.OperatorNote)
 		}
 	}
+}
+
+// hasFlag reports whether args contains flag literally.
+func hasFlag(args []string, flag string) bool {
+	for _, a := range args {
+		if a == flag {
+			return true
+		}
+	}
+	return false
 }

@@ -118,7 +118,7 @@ func apiCommands(out, errOut io.Writer, cfg *config.Config, collect func(context
 		if incidentsDB != "" {
 			store, err := incidentstore.Open(incidentsDB)
 			if err != nil {
-				return fail(1, "cannot open incidents database: "+err.Error())
+				return fail(1, "cannot open incidents database: "+storageError(err))
 			}
 			defer store.Close()
 			opts.IncidentStore = store
@@ -155,7 +155,7 @@ func apiCommands(out, errOut io.Writer, cfg *config.Config, collect func(context
 		if err != nil {
 			return fail(2, err.Error())
 		}
-		return runLogged(cmd, log, "serve (read-only REST API)", []logx.Field{logx.F("listen", address), logx.F("namespace", cfg.Namespace), logx.F("timeout", cfg.Timeout), logx.F("auth", authSummary("token-file", serviceAccountAuth, oidcOpts.issuerURL)), logx.F("incidents db", orOff(incidentsDB)), logx.F("model", mf.describe()), logx.F("probes", probeSummary(lokiEndpoint, prometheusEndpoint, tempoEndpoint, elasticsearchEndpoint, jaegerEndpoint))}, func() error {
+		return runLogged(cmd, log, "serve (read-only REST API)", []logx.Field{logx.F("listen", address), namespaceField(cmd, cfg.Namespace), logx.F("timeout", cfg.Timeout), logx.F("auth", authSummary("token-file", serviceAccountAuth, oidcOpts.issuerURL)), logx.F("incidents db", orOff(incidentsDB)), logx.F("model", mf.describe()), logx.F("probes", probeSummary(lokiEndpoint, prometheusEndpoint, tempoEndpoint, elasticsearchEndpoint, jaegerEndpoint))}, func() error {
 			if err := localapi.Serve(cmd.Context(), address, handler, func(a string) { log.Infof("Authenticated read-only API listening on %s", a) }); err != nil {
 				return fail(1, err.Error())
 			}

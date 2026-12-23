@@ -277,7 +277,7 @@ func guardianWatchCommand(out io.Writer, use, short, logFlagName, logFlagDesc st
 			reportDedupSuppressed(log, 0, webhookDedup, slackDedup, teamsDedup)
 			if next != checkpoint {
 				if err := guardian.SaveCheckpoint(checkpointPath, next); err != nil {
-					return fail(1, "cannot persist checkpoint: "+err.Error())
+					return fail(1, "cannot persist checkpoint: "+storageError(err))
 				}
 				checkpoint = next
 			}
@@ -437,7 +437,7 @@ func guardianWatchRuntimeCommand(out io.Writer) *cobra.Command {
 				all = append(all, signals...)
 				if next != s.checkpoint {
 					if err := guardian.SaveCheckpoint(s.ckptPath, next); err != nil {
-						return fail(1, "cannot persist "+s.name+" checkpoint: "+err.Error())
+						return fail(1, "cannot persist "+s.name+" checkpoint: "+storageError(err))
 					}
 					s.checkpoint = next
 				}

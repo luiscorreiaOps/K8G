@@ -77,8 +77,16 @@ func coverageReasonFix(reason string) string {
 		return "grant list on these resources to the identity K8G uses (check with 'kubectl auth can-i list <resource> -n <namespace>'; in the Helm chart enable nodeInsight, storageInsight and rbacInsight for the cluster-scoped ones)"
 	case reason == "unauthenticated", strings.HasSuffix(reason, "unauthenticated"):
 		return "the credentials were rejected; refresh them (EKS: map the IAM identity with an access entry) and retry"
-	case reason == "object-budget-exhausted", reason == "collection-budget-exhausted", reason == "evidence-byte-budget-exhausted":
-		return "the namespace holds more objects than the collection budget; raise --max-objects (or maxObjects in the config file) or scan a narrower namespace"
+	case reason == "object-budget-exhausted":
+		return "the scope holds more objects than the collection budget; raise --max-objects (or maxObjects in the config file) or scan a narrower namespace"
+	case reason == domain.NormalEventsDroppedReason:
+		return "every Warning Event was collected and only Normal Events were cut by a budget; scan a narrower namespace (-n) for the full Event history"
+	case reason == "evidence-byte-budget-exhausted":
+		return "the evidence reached its fixed size budget; scan a narrower namespace (-n)"
+	case reason == "collection-deadline-exceeded":
+		return "the collection ran out of time; raise --timeout or scan a narrower namespace (-n)"
+	case reason == "collection-budget-exhausted":
+		return "the collection hit its object, size or time budget; scan a narrower namespace (-n), or raise --max-objects or --timeout when those were the limit (the evidence size budget is fixed)"
 	case reason == "not-discovered", strings.HasSuffix(reason, "resource-unavailable"), reason == "discovery-unavailable":
 		return "the API is not served by this cluster (its CRD or add-on is not installed); install it or drop the matching --include-* flag"
 	case reason == "rate-limited", strings.HasSuffix(reason, "rate-limited"):

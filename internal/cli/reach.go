@@ -20,6 +20,9 @@ var reachKinds = map[string]string{"pod": "Pod", "deployment": "Deployment", "st
 func parseEndpoint(raw, defaultNamespace string) (netreach.Endpoint, error) {
 	parts := strings.Split(raw, "/")
 	if len(parts) == 2 {
+		if len(domain.SplitNamespaces(defaultNamespace)) != 1 {
+			return netreach.Endpoint{}, fmt.Errorf("%q needs namespace/kind/name when -n lists several namespaces", raw)
+		}
 		parts = append([]string{defaultNamespace}, parts...)
 	}
 	if len(parts) != 3 || parts[0] == "" || parts[2] == "" {
@@ -75,11 +78,8 @@ restrict the requests) or indeterminate.`,
 			if file != "" {
 				b, err = evidence.Load(file)
 			} else {
-				if from.Namespace != to.Namespace && !*allNamespaces {
-					return fail(2, "endpoints in different namespaces need --all-namespaces")
-				}
-				if from.Namespace != *collectNamespace && !*allNamespaces {
-					return fail(2, "the endpoints' namespace must match -n, or use --all-namespaces")
+				if !*allNamespaces && (!domain.InScope(*collectNamespace, from.Namespace) || !domain.InScope(*collectNamespace, to.Namespace)) {
+					return fail(2, "both endpoints' namespaces must be in -n (one name or a comma-separated list), or use --all-namespaces")
 				}
 				b, err = collect(cmd.Context())
 			}

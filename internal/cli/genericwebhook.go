@@ -59,7 +59,7 @@ func genericWebhookCommands(out, errOut io.Writer, cfg *config.Config, collect f
 		}
 		store, err := incidentstore.Open(incidentsDB)
 		if err != nil {
-			return fail(1, "cannot open incidents database: "+err.Error())
+			return fail(1, "cannot open incidents database: "+storageError(err))
 		}
 		defer store.Close()
 		timeout, _ := time.ParseDuration(cfg.Timeout)
@@ -72,7 +72,7 @@ func genericWebhookCommands(out, errOut io.Writer, cfg *config.Config, collect f
 			}
 			r := analyzers.Analyze(b)
 			r.Incidents = incidents.Group(r)
-			if err := store.Upsert(ctx, b.Cluster, b.Namespace, r.Incidents, time.Now().UTC(), r.Status != "partial", ""); err != nil {
+			if err := store.Upsert(ctx, b.Cluster, b.Namespace, r.Incidents, time.Now().UTC(), domain.ResolvableCoverage(r.Coverage), ""); err != nil {
 				log.Errorf("event %q accepted, persistence failed: %s", event, err)
 				return err
 			}
@@ -83,7 +83,7 @@ func genericWebhookCommands(out, errOut io.Writer, cfg *config.Config, collect f
 		if err != nil {
 			return fail(2, err.Error())
 		}
-		return runLogged(cmd, log, "generic-webhook-serve", []logx.Field{logx.F("listen", address), logx.F("namespace", cfg.Namespace), logx.F("timeout", cfg.Timeout), logx.F("rate limit", fmt.Sprintf("%d per %s per source", rateLimit, rateLimitWindow)), logx.F("incidents db", incidentsDB)}, func() error {
+		return runLogged(cmd, log, "generic-webhook-serve", []logx.Field{logx.F("listen", address), namespaceField(cmd, cfg.Namespace), logx.F("timeout", cfg.Timeout), logx.F("rate limit", fmt.Sprintf("%d per %s per source", rateLimit, rateLimitWindow)), logx.F("incidents db", incidentsDB)}, func() error {
 			if err := genericwebhook.Serve(cmd.Context(), address, handler, allowNonLoopback, func(a string) { log.Infof("Authenticated generic webhook receiver listening on %s", a) }); err != nil {
 				return fail(1, err.Error())
 			}

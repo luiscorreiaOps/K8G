@@ -589,7 +589,7 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 			})
 			closeErr := store.Close()
 			if uerr != nil {
-				return fail(1, "cannot persist remediation record: "+uerr.Error())
+				return fail(1, "cannot persist remediation record: "+storageError(uerr))
 			}
 			if closeErr != nil {
 				return fail(1, "cannot close remediation database: "+closeErr.Error())
@@ -693,7 +693,7 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 				})
 				closeErr := store.Close()
 				if uerr != nil {
-					return fail(1, "cannot persist remediation record: "+uerr.Error())
+					return fail(1, "cannot persist remediation record: "+storageError(uerr))
 				}
 				if closeErr != nil {
 					return fail(1, "cannot close remediation database: "+closeErr.Error())

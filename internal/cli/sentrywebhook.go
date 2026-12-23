@@ -113,7 +113,7 @@ func sentryWebhookCommands(out, errOut io.Writer, cfg *config.Config, collect fu
 		}
 		store, err := incidentstore.Open(incidentsDB)
 		if err != nil {
-			return fail(1, "cannot open incidents database: "+err.Error())
+			return fail(1, "cannot open incidents database: "+storageError(err))
 		}
 		defer store.Close()
 		timeout, _ := time.ParseDuration(cfg.Timeout)
@@ -140,7 +140,7 @@ func sentryWebhookCommands(out, errOut io.Writer, cfg *config.Config, collect fu
 		if err := handler.Resume(cmd.Context()); err != nil {
 			return fail(1, "cannot resume a pending investigation left by a prior run: "+err.Error())
 		}
-		return runLogged(cmd, log, "sentry-webhook-serve", []logx.Field{logx.F("listen", address), logx.F("namespace", cfg.Namespace), logx.F("timeout", cfg.Timeout), logx.F("incidents db", incidentsDB)}, func() error {
+		return runLogged(cmd, log, "sentry-webhook-serve", []logx.Field{logx.F("listen", address), namespaceField(cmd, cfg.Namespace), logx.F("timeout", cfg.Timeout), logx.F("incidents db", incidentsDB)}, func() error {
 			if err := sentrywebhook.Serve(cmd.Context(), address, handler, allowNonLoopback, func(a string) { log.Infof("Authenticated Sentry webhook receiver listening on %s", a) }); err != nil {
 				return fail(1, err.Error())
 			}

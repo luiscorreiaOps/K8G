@@ -83,7 +83,7 @@ func runbookDocsFindEntityCommand(out io.Writer) *cobra.Command {
 			}
 			store, err := incidentstore.Open(dbPath)
 			if err != nil {
-				return fail(1, "cannot open incidents database: "+err.Error())
+				return fail(1, "cannot open incidents database: "+storageError(err))
 			}
 			defer store.Close()
 			results, err := store.FindRunbookDocumentsByEntity(cmd.Context(), collectionID, kind, namespace, name, limit)
@@ -217,7 +217,7 @@ func runbookDocsSearchCommand(out io.Writer, output *string) *cobra.Command {
 			}
 			store, err := incidentstore.Open(dbPath)
 			if err != nil {
-				return fail(1, "cannot open incidents database: "+err.Error())
+				return fail(1, "cannot open incidents database: "+storageError(err))
 			}
 			defer store.Close()
 			if mode == "lexical" {

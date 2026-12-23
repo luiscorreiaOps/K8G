@@ -32,7 +32,7 @@ func incidentsReportCommand(out io.Writer, output *string) *cobra.Command {
 		}
 		store, err := incidentstore.Open(dbPath)
 		if err != nil {
-			return fail(1, "cannot open incidents database: "+err.Error())
+			return fail(1, "cannot open incidents database: "+storageError(err))
 		}
 		defer store.Close()
 		in, err := incidentreport.Load(cmd.Context(), store, id)

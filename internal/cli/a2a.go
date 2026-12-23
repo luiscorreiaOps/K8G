@@ -99,7 +99,7 @@ func a2aCommands(out, errOut io.Writer, cfg *config.Config, collect func(context
 			return fail(2, err.Error())
 		}
 		tlsConfig := servetls.Config{CertFile: tlsCertFile, KeyFile: tlsKeyFile, ClientCAFile: tlsClientCAFile}
-		return runLogged(cmd, log, "a2a-serve", []logx.Field{logx.F("listen", address), logx.F("public url", publicURL), logx.F("namespace", cfg.Namespace), logx.F("timeout", cfg.Timeout), logx.F("auth", authSummary("token-file", serviceAccountAuth, oidcOpts.issuerURL)), logx.F("tls", tlsSummary(tlsCertFile, tlsClientCAFile)), logx.F("push allowed hosts", orOff(strings.Join(pushAllowHosts, ", ")))}, func() error {
+		return runLogged(cmd, log, "a2a-serve", []logx.Field{logx.F("listen", address), logx.F("public url", publicURL), namespaceField(cmd, cfg.Namespace), logx.F("timeout", cfg.Timeout), logx.F("auth", authSummary("token-file", serviceAccountAuth, oidcOpts.issuerURL)), logx.F("tls", tlsSummary(tlsCertFile, tlsClientCAFile)), logx.F("push allowed hosts", orOff(strings.Join(pushAllowHosts, ", ")))}, func() error {
 			if err := a2a.Serve(cmd.Context(), address, handler, allowNonLoopback, tlsConfig, func(a string) { log.Infof("A2A (Agent2Agent protocol) server listening on %s", a) }); err != nil {
 				return fail(1, err.Error())
 			}

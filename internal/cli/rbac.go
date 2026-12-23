@@ -55,6 +55,8 @@ func rbacCommand(out io.Writer, output *string, collectNamespace *string, collec
 		namespace := *collectNamespace
 		if clusterScoped {
 			namespace = ""
+		} else if len(domain.SplitNamespaces(namespace)) != 1 {
+			return fail(2, "can-i checks one namespace: give -n a single name")
 		}
 		subject := domain.Subject{Kind: asKind, Name: asName, Namespace: asNamespace}
 		d := rbacauth.Effective(b, func(resource string) bool { return collector.Complete(b, resource) }, subject, args[0], group, args[1], resourceName, namespace)

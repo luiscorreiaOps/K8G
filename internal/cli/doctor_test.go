@@ -294,7 +294,7 @@ func TestDoctorFixesExplainEveryProblem(t *testing.T) {
 			t.Fatalf("%s fix %q does not mention %q", c.Name, c.Fix, want[c.Name])
 		}
 	}
-	if fix := checks[1].Fix; !strings.Contains(fix, "events: the namespace holds more objects") || !strings.Contains(fix, "policyreports: the API is not served") {
+	if fix := checks[1].Fix; !strings.Contains(fix, "events: the scope holds more objects") || !strings.Contains(fix, "policyreports: the API is not served") {
 		t.Fatalf("coverage fix: %q", fix)
 	}
 	var out bytes.Buffer

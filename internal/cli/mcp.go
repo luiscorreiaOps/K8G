@@ -230,7 +230,7 @@ func mcpCommand(cfg *config.Config, collect func(context.Context) (domain.Bundle
 		if err != nil {
 			return fail(2, err.Error())
 		}
-		return runLogged(cmd, log, "mcp serve-http", []logx.Field{logx.F("listen", address), logx.F("namespace", cfg.Namespace), logx.F("timeout", cfg.Timeout), logx.F("auth", authSummary("token-file", false, oidcOpts.issuerURL))}, func() error {
+		return runLogged(cmd, log, "mcp serve-http", []logx.Field{logx.F("listen", address), namespaceField(cmd, cfg.Namespace), logx.F("timeout", cfg.Timeout), logx.F("auth", authSummary("token-file", false, oidcOpts.issuerURL))}, func() error {
 			if err := mcp.ServeHTTPTransport(cmd.Context(), address, handler, false, func(a string) { log.Infof("Authenticated MCP HTTP endpoint listening on %s", a) }); err != nil {
 				return fail(1, err.Error())
 			}

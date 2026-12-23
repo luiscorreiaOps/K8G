@@ -101,7 +101,7 @@ func incidentsFeedbackCommand(out io.Writer, output *string) *cobra.Command {
 		}
 		store, err := incidentstore.Open(dbPath)
 		if err != nil {
-			return fail(1, "cannot open incidents database: "+err.Error())
+			return fail(1, "cannot open incidents database: "+storageError(err))
 		}
 		defer store.Close()
 		rec, err := ranking.NewService(store).RecordOperatorFeedback(cmd.Context(), id, label, actor, note)
@@ -135,7 +135,7 @@ func rankingCommand(out io.Writer, output *string) *cobra.Command {
 		}
 		store, err := incidentstore.Open(dbPath)
 		if err != nil {
-			return nil, fail(1, "cannot open incidents database: "+err.Error())
+			return nil, fail(1, "cannot open incidents database: "+storageError(err))
 		}
 		return store, nil
 	}

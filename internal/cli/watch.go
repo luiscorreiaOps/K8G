@@ -178,6 +178,7 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 	var triggerOnChange bool
 	var baselineFile string
 	var outboxDB string
+	var dbMaxBytes int64
 	var investigate bool
 	rf := &rankingFlags{}
 	extFlags := &externalAnalyzerFlags{}
@@ -198,9 +199,16 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 			return err
 		}
 		defer extRunner.Close()
+		localRules, err := extFlags.rules()
+		if err != nil {
+			return err
+		}
 		var augment monitor.Augment
-		if extRunner != nil {
-			augment = extRunner.Apply
+		if extRunner != nil || localRules != nil {
+			augment = func(ctx context.Context, b domain.Bundle, r *domain.Report) {
+				extRunner.Apply(ctx, b, r)
+				localRules.Apply(b, r, time.Now())
+			}
 		}
 		if retrainEvery < 1 || retrainEvery > 1000 {
 			return fail(2, "--ranking-retrain-every must be 1..1000")
@@ -269,6 +277,9 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 		jiraDedup := notify.NewDedup(interval*time.Duration(count+1), 256)
 		serviceNowDedup := notify.NewDedup(interval*time.Duration(count+1), 256)
 		timeout, _ := time.ParseDuration(cfg.Timeout)
+		if wait := interval * time.Duration(count-1); count > 1 && wait >= timeout {
+			log.Warnf("--samples %d every --interval %s wait %s between snapshots alone, more than --timeout %s for the whole run: the last samples will not run (raise --timeout above %s plus collection time)", count, interval, wait, cfg.Timeout, wait)
+		}
 		ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 		defer cancel()
 		var archive *store.Store
@@ -289,14 +300,22 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 		} else if cmd.Flags().Changed("store-max-bytes") || cmd.Flags().Changed("store-keep") || storeKeyFile != "" {
 			return fail(2, "store-max-bytes/store-keep/store-key-file require store-dir")
 		}
+		if dbMaxBytes != 0 && (outboxDB == "" || dbMaxBytes < 1<<20) {
+			return fail(2, "--db-max-bytes needs --db and at least 1048576 (1 MiB)")
+		}
 		var outbox *incidentstore.Store
 		if outboxDB != "" {
 			var err error
 			outbox, err = incidentstore.Open(outboxDB)
 			if err != nil {
-				return fail(1, "cannot open outbox database: "+err.Error())
+				return fail(1, "cannot open outbox database: "+storageError(err))
 			}
 			defer outbox.Close()
+			if dbMaxBytes > 0 {
+				if err := outbox.LimitWAL(cmd.Context(), dbMaxBytes); err != nil {
+					return fail(1, "cannot configure --db: "+storageError(err))
+				}
+			}
 		}
 		var learner *watchRanking
 		if rf.enabled {
@@ -363,14 +382,44 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 		log.Banner("K8G watch", logx.F("version", Version+" (commit "+Commit+")"), logx.F("scope", scope), logx.F("samples", fmt.Sprintf("%d every %s (trigger on change: %t)", count, interval, triggerOnChange)),
 			logx.F("timeout", cfg.Timeout), logx.F("store", storeSummary), logx.F("db", orOff(outboxDB)), logx.F("notify", orOff(strings.Join(destinations, ", "))), logx.F("investigate", investigate), logx.F("ranking", rankingSummary(rf, retrainEvery)))
 		started := time.Now()
+		persistFailures := 0
+		// persist runs one write to --db. With --db-max-bytes, a write the
+		// file has no room for trims the oldest history and is retried once,
+		// so a full database never stops the watch.
+		persist := func(write func() error) error {
+			err := write()
+			if err != nil && dbMaxBytes > 0 && incidentstore.IsFull(err) {
+				if t, terr := outbox.Trim(cmd.Context(), 0.25); t.Total() > 0 {
+					log.WarnEvery("db-trim-full", "--db had no room; removed the oldest history (%s) and retried", t)
+					err = write()
+				} else if terr != nil {
+					log.WarnEvery("db-trim-failed", "--db had no room and trimming failed: %s", storageError(terr))
+				}
+			}
+			return err
+		}
+		fitBudget := func() {
+			if dbMaxBytes <= 0 {
+				return
+			}
+			t, err := outbox.FitBudget(cmd.Context(), dbMaxBytes)
+			if err != nil {
+				log.WarnEvery("db-budget", "cannot keep --db within --db-max-bytes: %s", storageError(err))
+			} else if t.Total() > 0 {
+				log.Infof("--db reached its --db-max-bytes budget; removed the oldest history (%s)", t)
+			}
+		}
 		err = monitor.RunAugmented(ctx, count, interval, anomalyExceptions, trigger, baselineFile, collectAndSave, augment, func(s monitor.Sample) error {
 			s.SavedBundle = saved
 			// With ranking, incidents are persisted before rendering so their
 			// history (occurrences, reopens) is current when they are scored.
 			persisted := false
 			if learner != nil {
-				if err := outbox.Upsert(cmd.Context(), s.Report.Cluster, s.Report.Namespace, s.Report.Incidents, time.Now().UTC(), s.Report.Status != "partial", s.SavedBundle); err != nil {
-					log.Warnf("cannot persist incidents: %s", err)
+				if err := persist(func() error {
+					return outbox.Upsert(cmd.Context(), s.Report.Cluster, s.Report.Namespace, s.Report.Incidents, time.Now().UTC(), domain.ResolvableCoverage(s.Report.Coverage), s.SavedBundle)
+				}); err != nil {
+					persistFailures++
+					log.WarnEvery("persist-incidents", "cannot persist incidents: %s", storageError(err))
 				}
 				persisted = true
 				learner.sample(cmd.Context(), &s)
@@ -379,7 +428,7 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 				return fail(1, "cannot write watch sample")
 			}
 			log.Infof("sample %d: %s collection, %d finding(s), %d incident(s), %d anomaly signal(s)", s.Sequence, s.Report.Status, len(s.Report.Findings), len(s.Report.Incidents), len(s.Anomaly)+len(s.ResourceAnomaly))
-			if s.Report.Status == "partial" {
+			if !domain.ResolvableCoverage(s.Report.Coverage) {
 				log.WarnEvery("partial", "sample %d collection was partial; incidents are not resolved from it (see the report's coverage)", s.Sequence)
 			}
 			clearedIncidents = clearedIncidents[:0]
@@ -388,7 +437,7 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 				for _, incident := range s.Report.Incidents {
 					current[incident.ID] = incident
 				}
-				if s.Report.Status == "complete" {
+				if domain.ResolvableCoverage(s.Report.Coverage) {
 					for id, incident := range openIncidents {
 						if _, still := current[id]; !still {
 							clearedIncidents = append(clearedIncidents, incident)
@@ -409,8 +458,11 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 				// outboxMaxAttempts.
 				now := time.Now().UTC()
 				if !persisted {
-					if err := outbox.Upsert(cmd.Context(), s.Report.Cluster, s.Report.Namespace, s.Report.Incidents, now, s.Report.Status != "partial", s.SavedBundle); err != nil {
-						log.Warnf("cannot persist incidents: %s", err)
+					if err := persist(func() error {
+						return outbox.Upsert(cmd.Context(), s.Report.Cluster, s.Report.Namespace, s.Report.Incidents, now, domain.ResolvableCoverage(s.Report.Coverage), s.SavedBundle)
+					}); err != nil {
+						persistFailures++
+						log.WarnEvery("persist-incidents", "cannot persist incidents: %s", storageError(err))
 					}
 				}
 				enqueue := func(destination string, configured bool, fingerprint, event string, data any) {
@@ -603,10 +655,16 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 						log.Warnf("automatic investigation failed: %s", err)
 						continue
 					}
-					if err := outbox.SaveInvestigation(cmd.Context(), incident.ID, s.Report.Cluster, s.Report.Namespace, incident.Resource.Kind, incident.Resource.Name, time.Now().UTC(), result); err != nil {
-						log.Warnf("cannot persist investigation history: %s", err)
+					if err := persist(func() error {
+						return outbox.SaveInvestigation(cmd.Context(), incident.ID, s.Report.Cluster, s.Report.Namespace, incident.Resource.Kind, incident.Resource.Name, time.Now().UTC(), result)
+					}); err != nil {
+						persistFailures++
+						log.WarnEvery("persist-investigations", "cannot persist investigation history: %s", storageError(err))
 					}
 				}
+			}
+			if outbox != nil {
+				fitBudget()
 			}
 			if *requireComplete && s.Report.Status != "complete" {
 				return fail(3, "watch sample has partial coverage")
@@ -627,6 +685,9 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 		if err != nil {
 			log.Closing("watch stopped after %s: %s", elapsed, err)
 			return err
+		}
+		if persistFailures > 0 {
+			log.Warnf("%d write(s) to --db failed during this run; the samples above were analyzed but not all were saved", persistFailures)
 		}
 		log.Closing("watch finished after %s", elapsed)
 		return nil
@@ -650,6 +711,7 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 	cmd.Flags().StringArrayVar(&anomalyExcludeFlags, "anomaly-exclude", nil, `Repeatable "Kind/namespace/name=reason": skip this Pod's restart-count anomaly tracking entirely, recording the reason in each sample`)
 	cmd.Flags().BoolVar(&triggerOnChange, "trigger-on-change", false, "Open a Kubernetes Watch per collected resource type and sample sooner than --interval when real cluster activity is observed (never sooner than --interval since the last sample); requires the watch RBAC verb in addition to get/list -- best-effort, falls back to plain interval polling if watch access is unavailable")
 	cmd.Flags().StringVar(&baselineFile, "baseline-file", "", "Optional path to load/persist anomaly baselines across process restarts (loaded before sample 1, rewritten after every sample); empty always starts cold, same as before this flag existed")
+	cmd.Flags().Int64Var(&dbMaxBytes, "db-max-bytes", 0, "With --db: keep the database near this size (at least 1 MiB) by deleting its oldest history (resolved incidents, investigations, sent notifications, graph and ranking history) when it grows past 90%, and when a write finds no room on disk; open incidents, pending notifications and remediation records are kept. 0 keeps everything")
 	cmd.Flags().StringVar(&outboxDB, "db", "", "Optional SQLite file: route notifications through a durable outbox (persists pending/dead-lettered deliveries across restarts, notifies each destination once per incident open period, again only after the incident resolved and came back) instead of the in-memory, per-run dedup; see 'k8g outbox list/retry'")
 	rf.register(cmd)
 	extFlags.register(cmd)
