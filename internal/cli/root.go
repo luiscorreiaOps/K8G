@@ -95,6 +95,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 	var baselineFile string
 	var anomalyExcludeFlags []string
 	var anomalyAIExplain bool
+	var explainFindings bool
 	var anomalyAIMaxFindings int
 	rf := &rankingFlags{}
 	modelSetupState := &modelSetup{}
@@ -126,6 +127,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 	f.BoolVar(&kumaMeshInsight, "include-kuma-mesh", false, "Also collect Kuma service mesh's own kuma.io/v1alpha1 DataplaneInsight custom resources for kuma.mtls-cert-expired/kuma.mtls-cert-expiring-soon/kuma.dataplane-disconnected findings; left off by default since Kuma may not be installed, which would otherwise make every scan report partial coverage")
 	f.BoolVar(&schedulingSimulation, "include-scheduling-simulation", false, "Also run a real, per-candidate-Node predicate simulation (node affinity/nodeSelector, taint/toleration, pod affinity/anti-affinity, topology spread -- using official upstream Kubernetes matching code throughout) for every currently-Pending, not-yet-placed Pod, recording only the Node name and failed predicate category onto that Pod's own schedulingCandidates; left off by default since it additionally lists every Pod/Node/Namespace in the entire cluster, a materially larger RBAC footprint than any other flag here")
 	f.StringVarP(&output, "output", "o", "table", "Output: table, json or yaml")
+	f.BoolVar(&explainFindings, "explain", false, "With table output, add a plain-language note per finding rule from the built-in knowledge pack: what it means, likely causes, how to tell them apart, checks and read-only kubectl commands; no model involved")
 	f.StringVar(&cfg.Timeout, "timeout", "30s", "Total collection deadline; for investigate, the deadline of the whole run including model calls")
 	f.Int64Var(&cfg.PageSize, "page-size", 100, "Objects per API page (1..1000)")
 	f.IntVar(&cfg.MaxObjects, "max-objects", 10000, "Total collection object budget")
@@ -233,6 +235,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 	conf.AddCommand(initCmd)
 	root.AddCommand(conf)
 	root.AddCommand(compareCommand(out, &output, &requireComplete, &failOn))
+	root.AddCommand(explainCommand(out, &output))
 	root.AddCommand(guardianCommand(out, &output))
 	root.AddCommand(cloudContextCommand(out, &cfg, &kubeconfig, &inCluster, &allowExec, &output))
 	root.AddCommand(logsCommand(out, &cfg, &kubeconfig, &inCluster, &allowExec))
@@ -911,6 +914,9 @@ func New(out, errOut io.Writer) *cobra.Command {
 		}
 		if err := render(out, r, output, cmd.Name() == "topology"); err != nil {
 			return fail(1, "cannot write output")
+		}
+		if explainFindings && output == "table" && cmd.Name() != "topology" {
+			writeExplanations(out, r.Findings)
 		}
 		if requireComplete && r.Status == "partial" {
 			return fail(3, "collection is partial")

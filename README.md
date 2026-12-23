@@ -185,6 +185,7 @@ pipelines; the chart sets both through `log.level` and `log.format`.
 | Command | Purpose |
 |---|---|
 | `scan`, `diagnose` | Report findings for a namespace or one resource |
+| `explain`, `--explain` | Plain-language note per finding rule: what it means, likely causes, how to tell them apart and read-only `kubectl` commands to start with |
 | `investigate`, `investigations` | Run a runbook investigation; list past ones |
 | `incidents`, `topology` | Grouped incidents; the resource graph |
 | `watch` | Repeated sampling with change triggers and anomaly detection |
