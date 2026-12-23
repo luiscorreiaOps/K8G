@@ -1,0 +1,208 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://k8g.io/schemas/ai-dataset-example.v1alpha1.json",
+  "description": "One line of a K8G fine-tuning dataset (train.jsonl or validation.jsonl written by 'k8g ai dataset export'): OpenAI chat fine-tuning messages plus K8G metadata that trainers must strip before training.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "messages",
+    "metadata"
+  ],
+  "properties": {
+    "messages": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "prefixItems": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "role",
+            "content"
+          ],
+          "properties": {
+            "role": {
+              "const": "system"
+            },
+            "content": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "role",
+            "content"
+          ],
+          "properties": {
+            "role": {
+              "const": "user"
+            },
+            "content": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "role",
+            "content"
+          ],
+          "properties": {
+            "role": {
+              "const": "assistant"
+            },
+            "content": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            }
+          }
+        }
+      ],
+      "items": false
+    },
+    "metadata": {
+      "$ref": "#/$defs/Metadata"
+    }
+  },
+  "$defs": {
+    "Metadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "id",
+        "task",
+        "source",
+        "basis",
+        "rule",
+        "expected",
+        "knowledgePack"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "k8g.io/v1alpha1"
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$",
+          "description": "SHA-256 of the task, system and user messages; deduplication key and split key."
+        },
+        "task": {
+          "enum": [
+            "choose",
+            "explain"
+          ]
+        },
+        "source": {
+          "enum": [
+            "history",
+            "replay",
+            "synthetic"
+          ]
+        },
+        "basis": {
+          "enum": [
+            "investigation-outcome",
+            "evaluator",
+            "knowledge-pack",
+            "no-discriminating-evidence"
+          ],
+          "description": "How the expected answer was determined."
+        },
+        "rule": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9.:-]{0,95}$"
+        },
+        "labels": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 4,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "A",
+              "B",
+              "C",
+              "D"
+            ]
+          }
+        },
+        "expected": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "keywords": {
+          "type": "array",
+          "maxItems": 12,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          }
+        },
+        "knowledgePack": {
+          "type": "string",
+          "pattern": "^k8g-knowledge/[1-9][0-9]*\\+sha256:[a-f0-9]{12}$"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "task": {
+                "const": "choose"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "labels"
+            ],
+            "properties": {
+              "expected": {
+                "enum": [
+                  "A",
+                  "B",
+                  "C",
+                  "D",
+                  "ABSTAIN"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "task": {
+                "const": "explain"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "keywords"
+            ],
+            "properties": {
+              "keywords": {
+                "minItems": 1
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

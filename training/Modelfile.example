@@ -1,0 +1,7 @@
+# Ollama: serve a K8G fine-tuned model. Ollama 0.40 and later do not load
+# LoRA adapters: merge the adapter (training/merge_adapter.py), convert
+# the merged model to GGUF with llama.cpp's convert_hf_to_gguf.py, and point
+# FROM at that file (see training/README.md, "Serve it").
+FROM ./models/k8g-qwen-1.5b-q8_0.gguf
+# K8G sends temperature 0 and its own system prompts; keep the template.
+PARAMETER temperature 0

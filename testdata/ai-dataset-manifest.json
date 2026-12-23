@@ -1,0 +1,76 @@
+{
+  "schemaVersion": "k8g.io/v1alpha1",
+  "kind": "AIDatasetManifest",
+  "generator": "k8g 0.1.0-dev",
+  "generatedAt": "2026-12-22T21:13:10Z",
+  "format": "openai-chat-jsonl",
+  "knowledgePack": {
+    "version": "k8g-knowledge/1",
+    "sha256": "088f4d5f2fa22273dd4b4c38c4c1f9c61c111dc7005909e5e30e4cadb96ffeb0"
+  },
+  "settings": {
+    "validationRatio": 0.1,
+    "split": "group-holdout/v1: whole (metadata.task, metadata.rule) groups go to validation; groups in order of sha256(\"split\\x00\"+task+\"\\x00\"+rule), each joining when that brings the validation count closer to ratio*total; at least one group when there are two or more",
+    "maxExamples": 20000,
+    "historyLimit": 5000,
+    "scenarios": [
+      "scenarios.json"
+    ],
+    "database": false,
+    "maxSystemBytes": 1024,
+    "maxChooseUserBytes": 4096,
+    "maxExplainUserBytes": 1536,
+    "maxAssistantBytes": 1024
+  },
+  "files": {
+    "train.jsonl": {
+      "sha256": "7ea2343e5caef0c86b4defad2ce1cde591e357a682618ce69a0e0f18423dbb91",
+      "bytes": 3266841,
+      "examples": 1826
+    },
+    "validation.jsonl": {
+      "sha256": "c63d33884d522fd3c98bf0cf13a90f0cd01cba03b4f623b5c16ae08f7adb5e38",
+      "bytes": 380879,
+      "examples": 209
+    }
+  },
+  "counts": {
+    "total": 2035,
+    "train": 1826,
+    "validation": 209,
+    "byTask": {
+      "choose": 2005,
+      "explain": 30
+    },
+    "bySource": {
+      "replay": 17,
+      "synthetic": 2018
+    },
+    "byTaskSource": {
+      "choose/replay": 17,
+      "choose/synthetic": 1988,
+      "explain/synthetic": 30
+    },
+    "byBasis": {
+      "evaluator": 2,
+      "knowledge-pack": 1868,
+      "no-discriminating-evidence": 165
+    },
+    "byExpected": {
+      "A": 424,
+      "ABSTAIN": 165,
+      "B": 1292,
+      "C": 124
+    }
+  },
+  "dropped": {
+    "duplicates": 219,
+    "conflicts": 0,
+    "oversized": 0,
+    "overLimit": 0,
+    "historyUntrusted": 0,
+    "historyUndecodable": 0,
+    "redactedAndKept": 0,
+    "scenarioFindingsCap": 0
+  }
+}

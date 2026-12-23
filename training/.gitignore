@@ -1,0 +1,8 @@
+# Local training artifacts never belong in Git.
+config.yaml
+Modelfile
+adapters/
+models/
+k8g-dataset/
+*.gguf
+*.safetensors

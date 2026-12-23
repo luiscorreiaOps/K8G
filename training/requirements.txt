@@ -1,0 +1,11 @@
+# Training only; K8G itself needs none of these. Install into a dedicated
+# virtual environment. Validated on Python 3.14 with a CPU-only torch build
+# (LoRA, float32); bitsandbytes is needed only for qlora on a CUDA GPU.
+torch==2.16.0
+transformers==5.27.1
+peft==0.22.0
+trl==1.20.0
+datasets==5.2.0
+accelerate==1.16.0
+bitsandbytes==0.51.0
+PyYAML==6.0.5

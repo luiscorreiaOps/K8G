@@ -1,0 +1,288 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://k8g.io/schemas/ai-dataset-manifest.v1alpha1.json",
+  "description": "manifest.json written by 'k8g ai dataset export' next to train.jsonl and validation.jsonl. Trainers refuse to run without it and verify the file hashes it records.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "kind",
+    "generator",
+    "generatedAt",
+    "format",
+    "knowledgePack",
+    "settings",
+    "files",
+    "counts",
+    "dropped"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "k8g.io/v1alpha1"
+    },
+    "kind": {
+      "const": "AIDatasetManifest"
+    },
+    "generator": {
+      "type": "string",
+      "maxLength": 128
+    },
+    "generatedAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "format": {
+      "const": "openai-chat-jsonl"
+    },
+    "knowledgePack": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "sha256"
+      ],
+      "properties": {
+        "version": {
+          "type": "string",
+          "pattern": "^k8g-knowledge/[1-9][0-9]*$"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      }
+    },
+    "settings": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "validationRatio",
+        "split",
+        "maxExamples",
+        "historyLimit",
+        "scenarios",
+        "database",
+        "maxSystemBytes",
+        "maxChooseUserBytes",
+        "maxExplainUserBytes",
+        "maxAssistantBytes"
+      ],
+      "properties": {
+        "validationRatio": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 0.5
+        },
+        "split": {
+          "type": "string",
+          "pattern": "^group-holdout/v1: ",
+          "description": "How examples were assigned to validation. group-holdout/v1 holds out whole (task, rule) groups, so validation measures generalization to rules absent from train."
+        },
+        "maxExamples": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000
+        },
+        "historyLimit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000
+        },
+        "scenarios": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[^/\\\\]+$"
+          },
+          "description": "Scenario file base names; directories are never recorded."
+        },
+        "database": {
+          "type": "boolean"
+        },
+        "maxSystemBytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "maxChooseUserBytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "maxExplainUserBytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "maxAssistantBytes": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "files": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "train.jsonl",
+        "validation.jsonl"
+      ],
+      "properties": {
+        "train.jsonl": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "sha256",
+            "bytes",
+            "examples"
+          ],
+          "properties": {
+            "sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "bytes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "examples": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "validation.jsonl": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "sha256",
+            "bytes",
+            "examples"
+          ],
+          "properties": {
+            "sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "bytes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "examples": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        }
+      }
+    },
+    "counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "total",
+        "train",
+        "validation",
+        "byTask",
+        "bySource",
+        "byTaskSource",
+        "byBasis",
+        "byExpected"
+      ],
+      "properties": {
+        "total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "train": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "validation": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "byTask": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "bySource": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "byTaskSource": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "byBasis": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "byExpected": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "dropped": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "duplicates",
+        "conflicts",
+        "oversized",
+        "overLimit",
+        "historyUntrusted",
+        "historyUndecodable",
+        "redactedAndKept",
+        "scenarioFindingsCap"
+      ],
+      "properties": {
+        "duplicates": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "conflicts": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "oversized": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "overLimit": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "historyUntrusted": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "historyUndecodable": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "redactedAndKept": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "scenarioFindingsCap": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}
