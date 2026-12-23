@@ -159,6 +159,8 @@ func TestEventCategory(t *testing.T) {
 		{"MountVolume.SetUp failed for volume \"x\" : FailedMount", "mount"},
 		{"Liveness probe failed: HTTP probe failed with statuscode: 500", "probe-failure"},
 		{"Readiness probe failed: dial tcp 10.0.0.1:8080: connect: connection refused", "probe-failure"},
+		{"Failed to schedule pod, all available instance types exceed limits for nodepool (NodePool=apps)", "autoscaler-limit"},
+		{"pod didn't trigger scale-up: 1 max node group size reached", "autoscaler-limit"},
 		{"something entirely unrelated happened", "unclassified"},
 	}
 	for _, c := range cases {

@@ -267,6 +267,8 @@ func Analyze(b domain.Bundle) domain.Report {
 						add("pod.unschedulable", "warning", "Scheduler could not place this Pod: no node satisfies its topology spread constraints (FailedScheduling). Cause is unresolved.", "Check this Pod's spec.topologySpreadConstraints (maxSkew/whenUnsatisfiable) against the number of zones/nodes actually available.", e, ev.ID)
 					case "taint":
 						add("pod.unschedulable", "warning", "Scheduler could not place this Pod: every candidate node carries a taint this Pod does not tolerate (FailedScheduling). Cause is unresolved.", "Check candidate nodes' taints against this Pod's spec.tolerations, and whether the taint is itself intentional (e.g. a dedicated-node or drain taint).", e, ev.ID)
+					case "autoscaler-limit":
+						add("pod.unschedulable", "warning", "Scheduler could not place this Pod and the node autoscaler cannot add capacity: every eligible node pool is at its configured limit (FailedScheduling). Cause is unresolved.", "Check the NodePool spec.limits (Karpenter) or the node group maximum size (Cluster Autoscaler) against current usage, and whether the limit is intentional (for example a pool paused to save cost).", e, ev.ID)
 					default:
 						add("pod.unschedulable", "warning", "Scheduler could not place this Pod (FailedScheduling); category: "+ev.Observation.EventCategory+". Historical evidence may no longer describe current health.", "Inspect the FailedScheduling event's own message for the scheduler's exact reason (e.g. insufficient CPU/memory, volume topology) and correlate event time and target UID with current Pod status.", e, ev.ID)
 					}

@@ -1520,6 +1520,7 @@
             "insufficient-memory",
             "unbound-pvc",
             "taint",
+            "autoscaler-limit",
             "mount",
             "probe-failure",
             "recent-change"

@@ -107,7 +107,7 @@ func TestPendingSchedulingRequiresInspectedFailedScheduling(t *testing.T) {
 			steps[0].EvidenceRefs = append(steps[0].EvidenceRefs, "status")
 			got, _ = Evaluate(b, r, steps)
 			if state == "False" {
-				if len(got) != 4 {
+				if len(got) != 5 {
 					t.Fatal(got)
 				}
 			} else if len(got) != 0 {

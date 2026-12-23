@@ -70,6 +70,23 @@
         "explanation": "Related event category is a supporting signal, not causal proof; alternatives may coexist."
       },
       {
+        "id": "18a449bca6a4b2d56c4f41b385a5bd6f817b00756d9ab1fd3aceaedc50faa410",
+        "resource": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "namespace": "demo",
+          "name": "checkout",
+          "uid": "checkout-uid",
+          "resourceVersion": "1"
+        },
+        "category": "autoscaler-limit",
+        "state": "insufficient-evidence",
+        "evidenceRefs": [],
+        "excludedEvidenceRefs": [],
+        "explanation": "Related event category is a supporting signal, not causal proof; alternatives may coexist."
+      },
+      {
         "id": "65ab8003059c04d492536d8dc311f8939eaea179d91b24725ff1ffdf5f50c689",
         "resource": {
           "cluster": "fixture-cluster",

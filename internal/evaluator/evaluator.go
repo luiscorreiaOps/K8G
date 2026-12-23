@@ -74,10 +74,10 @@ func Evaluate(b domain.Bundle, r domain.Report, steps []domain.InvestigationStep
 	}
 	candidates := map[string][]string{
 		"pod.image-pull":                {"registry-auth", "image-not-found", "transport-timeout", "dns"},
-		"pod.pending":                   {"insufficient-cpu", "insufficient-memory", "unbound-pvc", "taint"},
+		"pod.pending":                   {"insufficient-cpu", "insufficient-memory", "unbound-pvc", "taint", "autoscaler-limit"},
 		"pod.crash-loop":                {"probe-failure"},
 		"workload.unavailable":          {"insufficient-cpu", "insufficient-memory", "unbound-pvc", "taint", "mount", "registry-auth", "image-not-found", "probe-failure"},
-		"workload.replicas-not-created": {"insufficient-cpu", "insufficient-memory", "unbound-pvc", "taint"},
+		"workload.replicas-not-created": {"insufficient-cpu", "insufficient-memory", "unbound-pvc", "taint", "autoscaler-limit"},
 	}
 	result := []domain.Hypothesis{}
 	seen := map[string]bool{}

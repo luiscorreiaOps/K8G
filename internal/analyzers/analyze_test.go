@@ -1867,6 +1867,7 @@ func TestUnschedulableCategorizesSchedulerReason(t *testing.T) {
 		{"pod-anti-affinity", "pod anti-affinity rule"},
 		{"topology-spread", "topology spread constraints"},
 		{"taint", "does not tolerate"},
+		{"autoscaler-limit", "node pool is at its configured limit"},
 	} {
 		t.Run(tc.category, func(t *testing.T) {
 			pod := plainPodEvidence("starved-" + tc.category)
