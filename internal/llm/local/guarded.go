@@ -165,7 +165,9 @@ func (g *Guarded) do(ctx context.Context, key string, call func() (string, error
 		log.Infof("model %s answered again; circuit breaker closed", g.label)
 	}
 	g.consecutiveFailures = 0
-	if g.cacheTTL > 0 {
+	// An empty answer (Explain's "nothing usable") is not cached: the next
+	// call asks again instead of serving "no answer" for the whole TTL.
+	if g.cacheTTL > 0 && strings.TrimSpace(value) != "" {
 		g.setCache(key, value, time.Now().Add(g.cacheTTL))
 	}
 	return value, nil

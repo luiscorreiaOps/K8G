@@ -219,3 +219,32 @@ func TestGuardedRejectsImmediatelyWhenConcurrencyBudgetIsFull(t *testing.T) {
 		t.Fatalf("expected an immediate concurrency-budget rejection, got %v", err)
 	}
 }
+
+type explaining struct {
+	counting
+	answers []string
+}
+
+func (e *explaining) Explain(ctx context.Context, prompt string) (string, error) {
+	n := atomic.AddInt32(&e.calls, 1)
+	return e.answers[int(n)-1], nil
+}
+
+// TestGuardedNeverCachesAnEmptyAnswer: an empty or whitespace answer means
+// no explanation, so the next identical call asks the model again rather
+// than serving "nothing" from the cache for the whole TTL.
+func TestGuardedNeverCachesAnEmptyAnswer(t *testing.T) {
+	inner := &explaining{answers: []string{"", "  ", "a real note", "unused"}}
+	g := NewGuarded(inner, "test-model", time.Minute, 0, 0, 0)
+	var got []string
+	for i := 0; i < 4; i++ {
+		v, err := g.Explain(context.Background(), "same prompt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, v)
+	}
+	if atomic.LoadInt32(&inner.calls) != 3 || got[3] != "a real note" {
+		t.Fatalf("expected the two empty answers to miss the cache and the real one to be cached, got %d calls and %q", inner.calls, got)
+	}
+}
