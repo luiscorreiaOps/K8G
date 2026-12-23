@@ -33,7 +33,9 @@ func (s *Set) Evaluate(b domain.Bundle, completeness string, now time.Time) Resu
 	if s == nil {
 		return res
 	}
-	if s.Cluster != "" && s.Cluster != b.ClusterIdentity {
+	// b.Cluster is the cluster's identity (the SHA-256 of its API endpoint
+	// and CA); b.ClusterIdentity only names how it was derived.
+	if s.Cluster != "" && s.Cluster != b.Cluster {
 		res.OtherCluster = true
 		return res
 	}

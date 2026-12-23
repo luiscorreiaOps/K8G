@@ -51,7 +51,7 @@ func pod(ns, name, phase, waiting string, labels map[string]string) domain.Evide
 }
 
 func bundle(ev ...domain.Evidence) domain.Bundle {
-	return domain.Bundle{SchemaVersion: domain.Version, Cluster: "c", ClusterIdentity: "id-1", Namespace: "*", CollectedAt: now, Evidence: ev}
+	return domain.Bundle{SchemaVersion: domain.Version, Cluster: "c", ClusterIdentity: "endpoint-and-CA-sha256; not immutable cluster UID", Namespace: "*", CollectedAt: now, Evidence: ev}
 }
 
 func TestRuleFiresOnlyWhereEveryConditionHolds(t *testing.T) {
@@ -207,6 +207,24 @@ func TestExpiredAndForeignRulesDoNotRun(t *testing.T) {
 	rep = domain.Report{Status: "complete"}
 	if res := s.Apply(b, &rep, now); !res.OtherCluster || len(rep.Findings) != 0 {
 		t.Fatalf("a rule for another cluster ran: %+v", res)
+	}
+	// Every collected bundle has the same clusterIdentity text; pinning
+	// must use the cluster field, which differs between clusters.
+	raw, _ = json.Marshal(File{SchemaVersion: SchemaVersion, Cluster: b.ClusterIdentity, Rules: []Rule{baseRule()}})
+	if s, err = Parse(raw, now); err != nil {
+		t.Fatal(err)
+	}
+	rep = domain.Report{Status: "complete"}
+	if res := s.Apply(b, &rep, now); !res.OtherCluster {
+		t.Fatal("rules pinned to the identity method text ran on a cluster")
+	}
+	raw, _ = json.Marshal(File{SchemaVersion: SchemaVersion, Cluster: b.Cluster, Rules: []Rule{baseRule()}})
+	if s, err = Parse(raw, now); err != nil {
+		t.Fatal(err)
+	}
+	rep = domain.Report{Status: "complete"}
+	if res := s.Apply(b, &rep, now); res.OtherCluster || len(rep.Findings) == 0 {
+		t.Fatalf("rules pinned to this cluster did not run: %+v", res)
 	}
 }
 

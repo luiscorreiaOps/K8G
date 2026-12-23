@@ -53,8 +53,9 @@ rules. Text with control characters or secret shapes is refused.
 }
 ```
 
-`cluster`, when set, is the `clusterIdentity` of the bundles the rules were
-written for; on any other cluster no rule runs. A rule fires when every
+`cluster`, when set, is the `cluster` field of the bundles the rules were
+written for (the SHA-256 of the cluster's API endpoint and CA, as in
+`k8g scan -o json`); on any other cluster no rule runs. A rule fires when every
 condition in `when` holds.
 
 ### Conditions

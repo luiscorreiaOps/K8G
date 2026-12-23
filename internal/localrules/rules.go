@@ -59,9 +59,9 @@ var (
 // File is a rules file.
 type File struct {
 	SchemaVersion string `json:"schemaVersion"`
-	// Cluster, when set, is the cluster identity (domain.Bundle's
-	// clusterIdentity) the rules were written for; they are not evaluated
-	// on any other cluster.
+	// Cluster, when set, is the identity of the cluster the rules were
+	// written for (domain.Bundle's cluster: the SHA-256 of its API endpoint
+	// and CA); they are not evaluated on any other cluster.
 	Cluster string `json:"cluster,omitempty"`
 	Rules   []Rule `json:"rules"`
 }
