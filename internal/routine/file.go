@@ -30,8 +30,13 @@ type File struct {
 	Series        []Series  `json:"series"`
 }
 
-// Location is the file's time zone.
+// Location is the file's time zone. Only a named zone (an IANA name or
+// UTC) is one: "Local" would be the reader's zone, not the zone the file
+// was learned in, and time.LoadLocation reads "" as UTC.
 func (f File) Location() (*time.Location, error) {
+	if f.TimeZone == "" || f.TimeZone == "Local" {
+		return nil, fmt.Errorf("time zone %q is not a named time zone", f.TimeZone)
+	}
 	return time.LoadLocation(f.TimeZone)
 }
 
@@ -114,8 +119,8 @@ func Parse(raw []byte) (File, error) {
 	if f.SchemaVersion != SchemaVersion {
 		return f, fmt.Errorf("routines file schemaVersion must be %q", SchemaVersion)
 	}
-	if _, err := f.Location(); err != nil || f.TimeZone == "" {
-		return f, errors.New("timeZone must be an IANA time zone such as America/Sao_Paulo")
+	if _, err := f.Location(); err != nil {
+		return f, errors.New("timeZone must be an IANA time zone such as America/Sao_Paulo, or UTC")
 	}
 	if f.LearnedAt.IsZero() || !f.From.Before(f.To) || f.To.After(f.LearnedAt.Add(time.Hour)) {
 		return f, errors.New("learnedAt, from and to must be set, from before to, and to not after learnedAt")
@@ -130,6 +135,14 @@ func Parse(raw []byte) (File, error) {
 			return f, fmt.Errorf("series %d: invalid or duplicate name", i+1)
 		}
 		names[s.Name] = true
+		if len(s.Explains) > MaxExplains {
+			return f, fmt.Errorf("series %s: at most %d explains", s.Name, MaxExplains)
+		}
+		for _, e := range s.Explains {
+			if !ExplainsPattern.MatchString(e) {
+				return f, fmt.Errorf("series %s: invalid explains %q", s.Name, e)
+			}
+		}
 		if !finite(s.Quiet) || !finite(s.Noise) || s.Noise <= 0 || len(s.Buckets) > 48 {
 			return f, fmt.Errorf("series %s: invalid statistics", s.Name)
 		}

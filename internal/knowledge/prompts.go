@@ -156,6 +156,9 @@ func ChooseSystemPrompt(labels []string) string {
 // ExplainSystemPrompt is the system message for an Explain call.
 func ExplainSystemPrompt() string { return mustDefault().Prompts.ExplainSystem }
 
+// RoutineSystemPrompt is the system message that names a learned routine.
+func RoutineSystemPrompt() string { return mustDefault().Prompts.RoutineSystem }
+
 // ChoosePrimer renders the reference notes for rule within
 // MaxChoosePrimerBytes, or "" when the pack has no entry. Lower-value lines
 // are dropped first if an entry would not fit.

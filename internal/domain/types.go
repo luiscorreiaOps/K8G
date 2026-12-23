@@ -552,6 +552,21 @@ type Finding struct {
 	// ranking is enabled. It never changes Severity and never suppresses
 	// or remediates anything.
 	Rank *Rank `json:"rank,omitempty"`
+	// Learned is context a learned pack adds (ADR 0003): it never changes
+	// the finding's severity or hides it.
+	Learned *LearnedContext `json:"learned,omitempty"`
+}
+
+// LearnedContext says what a learned pack knows about a finding.
+type LearnedContext struct {
+	Pack       string `json:"pack"`
+	Generation int    `json:"generation"`
+	Entry      string `json:"entry"`
+	// Context is "routine-hour": the finding came at an hour when the
+	// entry's routine repeats on most days.
+	Context string `json:"context"`
+	Detail  string `json:"detail"`
+	Note    string `json:"note,omitempty"`
 }
 
 // AnomalySignal is the typed output of the anomaly detector that produced

@@ -12,6 +12,18 @@ var statusColumns = map[string]func(string) Role{
 	"COVERAGE": CoverageRole,
 	"STATUS":   statusRole,
 	"STATE":    stateRole,
+	"KEPT":     keptRole,
+}
+
+// keptRole colors whether learning kept an entry.
+func keptRole(v string) Role {
+	switch v {
+	case "yes":
+		return OK
+	case "no":
+		return Meta
+	}
+	return Plain
 }
 
 func statusRole(v string) Role {
@@ -30,11 +42,11 @@ func statusRole(v string) Role {
 
 func stateRole(v string) Role {
 	switch v {
-	case "independently-confirmed", "resolved":
+	case "independently-confirmed", "resolved", "current":
 		return OK
 	case "supporting-event-observed", "changed", "new":
 		return Warning
-	case "contradicted":
+	case "contradicted", "unreadable":
 		return Critical
 	case "insufficient-evidence", "unchanged":
 		return Meta
@@ -169,8 +181,20 @@ func hasMetaPrefix(line string) bool {
 			return true
 		}
 	}
+	// Notes indented under a finding row.
+	indented := strings.TrimLeft(line, " ")
+	if len(indented) < len(line) {
+		for _, p := range notePrefixes {
+			if strings.HasPrefix(indented, p) {
+				return true
+			}
+		}
+	}
 	return false
 }
+
+// notePrefixes start the indented note lines under a finding.
+var notePrefixes = []string{"AI note (unverified): ", "Learned ("}
 
 // parseHeader finds the column offsets of a header. Columns are separated
 // by at least two spaces (tabwriter padding is 2), since names such as

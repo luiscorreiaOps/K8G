@@ -7,8 +7,14 @@
 // Learning is deterministic and explainable: one value per day and hour,
 // robust statistics (median and median absolute deviation), and a bucket
 // becomes a routine only when the series is active in it on most of the
-// distinct days observed, so one busy day, or someone forcing a pattern
-// for a day, never makes a routine. A routine only explains: it never
+// days of the learning window, so one busy day, or someone forcing a
+// pattern for a day, never makes a routine. An hour of the window without
+// a value is a quiet hour (value 0): a query such as sum(...) returns
+// nothing when nothing happened, and those quiet days count.
+//
+// Hours and days are those of a named time zone (an IANA name or UTC),
+// never the machine's "Local" zone, so a file learned on one machine is
+// judged in the same hours on another. A routine only explains: it never
 // hides a finding, and a value far above it still counts as unusual.
 package routine
 
@@ -23,11 +29,11 @@ import (
 
 // Defaults of a Learner.
 const (
-	// MinDays is the minimum number of distinct days a bucket must be
-	// observed on before it can be a routine.
+	// MinDays is the minimum number of days of the learning window a
+	// bucket must span before it can be a routine.
 	MinDays = 5
-	// MinShare is the share of observed days the series must be active on
-	// in a bucket for it to be a routine.
+	// MinShare is the share of the window's days the series must be
+	// active on in a bucket for it to be a routine.
 	MinShare = 0.6
 	// Tolerance is how many robust deviations around the bucket's median
 	// still fit the routine.
@@ -56,8 +62,9 @@ type Point struct {
 type Bucket struct {
 	Class string `json:"class"`
 	Hour  int    `json:"hour"`
-	// Days is how many distinct days had a value in this bucket; Active is
-	// on how many of them the series was above its quiet level.
+	// Days is how many days of the learning window held this hour (an
+	// hour without a value counts as quiet); Active is on how many of them
+	// the series was above its quiet level.
 	Days   int     `json:"days"`
 	Active int     `json:"active"`
 	Median float64 `json:"median"`
@@ -76,44 +83,69 @@ type Series struct {
 	Quiet   float64  `json:"quiet"`
 	Noise   float64  `json:"noise"`
 	Buckets []Bucket `json:"buckets"`
+	// Explains lists finding rule prefixes (e.g. behavior.restart) this
+	// series' routines give context to: a finding of one of them during a
+	// routine hour is marked as such, never hidden or lowered.
+	Explains []string `json:"explains,omitempty"`
 }
 
-// Learn builds a Series from points. Each (local day, hour) keeps its
-// highest value, so one value counts per day.
+// MaxExplains bounds Series.Explains.
+const MaxExplains = 8
+
+// ExplainsPattern is the shape of one Series.Explains prefix.
+var ExplainsPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9.:-]{1,95}$`)
+
+// BucketAt is the bucket covering t, if learned.
+func (s Series) BucketAt(t time.Time, loc *time.Location) (Bucket, bool) {
+	local := t.In(loc)
+	class := ClassOf(local)
+	for _, b := range s.Buckets {
+		if b.Class == class && b.Hour == local.Hour() {
+			return b, true
+		}
+	}
+	return Bucket{}, false
+}
+
+// Learn builds a Series from points over the window they span, from the
+// first point's hour to the end of the last one's. Prefer LearnWindow when
+// the window queried is known: quiet days at its edges have no point to
+// show them.
 func Learn(name string, points []Point, loc *time.Location) (Series, error) {
+	from, to := span(points)
+	return LearnWindow(name, points, loc, from, to)
+}
+
+// LearnWindow builds a Series from the points in [from, to). Each (local
+// day, hour) keeps its highest value, so one value counts per day, and
+// every hour of the window without a value is quiet (0). loc must be a
+// named location (an IANA name or UTC, as time.LoadLocation returns it);
+// time.Local is refused, since its hours depend on the machine that reads
+// the result. The window is at most MaxWindowDays (plus a day of slack).
+func LearnWindow(name string, points []Point, loc *time.Location, from, to time.Time) (Series, error) {
 	if !namePattern.MatchString(name) {
 		return Series{}, fmt.Errorf("series name %q must be 1-64 lowercase letters, digits, '.', '_' or '-'", name)
 	}
-	if loc == nil {
-		return Series{}, errors.New("time zone is required")
+	if err := checkLocation(loc); err != nil {
+		return Series{}, err
+	}
+	if !from.Before(to) || to.Sub(from) > maxWindow {
+		return Series{}, fmt.Errorf("series %s: the learning window must be non-empty and at most %d days", name, MaxWindowDays)
+	}
+	slots, seen := hourSlots(points, loc, from, to)
+	if seen == 0 {
+		return Series{}, fmt.Errorf("series %s has no values", name)
 	}
 	type key struct {
 		class string
 		hour  int
 	}
-	daily := map[key]map[string]float64{}
-	var all []float64
-	for _, p := range points {
-		if math.IsNaN(p.Value) || math.IsInf(p.Value, 0) {
-			continue
-		}
-		t := p.At.In(loc)
-		k := key{ClassOf(t), t.Hour()}
-		if daily[k] == nil {
-			daily[k] = map[string]float64{}
-		}
-		day := t.Format("2006-01-02")
-		if v, ok := daily[k][day]; !ok || p.Value > v {
-			daily[k][day] = p.Value
-		}
-	}
-	for _, days := range daily {
-		for _, v := range days {
-			all = append(all, v)
-		}
-	}
-	if len(all) == 0 {
-		return Series{}, fmt.Errorf("series %s has no values", name)
+	daily := map[key][]float64{}
+	all := make([]float64, 0, len(slots))
+	for _, sl := range slots {
+		k := key{ClassOf(sl.start), sl.start.Hour()}
+		daily[k] = append(daily[k], sl.value)
+		all = append(all, sl.value)
 	}
 	s := Series{Name: name}
 	s.Quiet, s.Noise = robust(all)
@@ -122,14 +154,12 @@ func Learn(name string, points []Point, loc *time.Location) (Series, error) {
 	s.Noise = math.Max(s.Noise, 0.2*math.Abs(s.Quiet))
 	for _, class := range []string{Workday, Weekend} {
 		for hour := 0; hour < 24; hour++ {
-			days := daily[key{class, hour}]
-			if len(days) == 0 {
+			values := daily[key{class, hour}]
+			if len(values) == 0 {
 				continue
 			}
-			values := make([]float64, 0, len(days))
-			b := Bucket{Class: class, Hour: hour, Days: len(days)}
-			for _, v := range days {
-				values = append(values, v)
+			b := Bucket{Class: class, Hour: hour, Days: len(values)}
+			for _, v := range values {
 				if v > s.Quiet+s.Noise {
 					b.Active++
 				}
@@ -141,6 +171,98 @@ func Learn(name string, points []Point, loc *time.Location) (Series, error) {
 		}
 	}
 	return s, nil
+}
+
+// maxWindow bounds a learning or test window: MaxWindowDays and a day of
+// slack for the hour a window may start or end inside of.
+const maxWindow = (MaxWindowDays + 1) * 24 * time.Hour
+
+// checkLocation refuses a missing location and the machine's local one.
+func checkLocation(loc *time.Location) error {
+	if loc == nil || loc == time.Local || loc.String() == "" || loc.String() == "Local" {
+		return errors.New("a named time zone (an IANA name such as America/Sao_Paulo, or UTC) is required, not the machine's local zone")
+	}
+	return nil
+}
+
+// span is the window the points cover: from the first point to an hour
+// after the last one. Without a finite point it is empty.
+func span(points []Point) (from, to time.Time) {
+	for _, p := range points {
+		if !finite(p.Value) {
+			continue
+		}
+		if from.IsZero() || p.At.Before(from) {
+			from = p.At
+		}
+		if to.IsZero() || p.At.After(to) {
+			to = p.At
+		}
+	}
+	if from.IsZero() {
+		return from, from
+	}
+	return from, to.Add(time.Hour)
+}
+
+// slot is one local hour of a window and the highest value seen in it.
+type slot struct {
+	start time.Time
+	value float64
+}
+
+// hourSlots lists, in order, every local hour of loc that overlaps [from,
+// to), with the highest finite value of the points in [from, to) that fall
+// in it, or 0 when none does. An hour is built from its local date and
+// clock (never by truncating an instant, which is wrong in zones half an
+// hour off UTC); an hour a DST change skips is left out, and one it
+// repeats is a single slot. seen counts the points used. The window is
+// cut to maxWindow.
+func hourSlots(points []Point, loc *time.Location, from, to time.Time) (slots []slot, seen int) {
+	if to.Sub(from) > maxWindow {
+		to = from.Add(maxWindow)
+	}
+	type dayHour struct {
+		y    int
+		m    time.Month
+		d, h int
+	}
+	highest := map[dayHour]float64{}
+	for _, p := range points {
+		if !finite(p.Value) || p.At.Before(from) || !p.At.Before(to) {
+			continue
+		}
+		t := p.At.In(loc)
+		k := dayHour{t.Year(), t.Month(), t.Day(), t.Hour()}
+		if v, ok := highest[k]; !ok || p.Value > v {
+			highest[k] = p.Value
+		}
+		seen++
+	}
+	if !from.Before(to) {
+		return nil, seen
+	}
+	first := from.In(loc)
+	for i := 0; ; i++ {
+		// The day's first instant; a skipped midnight moves it forward
+		// within the same date.
+		day := time.Date(first.Year(), first.Month(), first.Day()+i, 0, 0, 0, 0, loc)
+		if !day.Before(to) {
+			break
+		}
+		y, m, d := day.Date()
+		for h := 0; h < 24; h++ {
+			start := time.Date(y, m, d, h, 0, 0, 0, loc)
+			if start.Hour() != h || start.Day() != d {
+				continue // skipped by a DST change
+			}
+			if !start.Before(to) || !start.Add(time.Hour).After(from) {
+				continue
+			}
+			slots = append(slots, slot{start, highest[dayHour{y, m, d, h}]})
+		}
+	}
+	return slots, seen
 }
 
 // robust returns the median and 1.4826 x MAD of values, with a small floor

@@ -1032,6 +1032,9 @@
         },
         "rank": {
           "$ref": "#/$defs/Rank"
+        },
+        "learned": {
+          "$ref": "#/$defs/LearnedContext"
         }
       },
       "required": [
@@ -2597,6 +2600,41 @@
       "required": [
         "name",
         "restarts"
+      ]
+    },
+    "LearnedContext": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pack": {
+          "type": "string"
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "entry": {
+          "type": "string"
+        },
+        "context": {
+          "type": "string",
+          "enum": [
+            "routine-hour"
+          ]
+        },
+        "detail": {
+          "type": "string"
+        },
+        "note": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "pack",
+        "generation",
+        "entry",
+        "context",
+        "detail"
       ]
     }
   }

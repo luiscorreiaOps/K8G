@@ -383,3 +383,71 @@ func compileCond(w Condition, top bool) (cond, error) {
 	}
 	return c, nil
 }
+
+// Merge combines rule sets (a hand-written file and a learned pack). The
+// sets must name the same cluster, or none, and no rule ID may repeat.
+func Merge(sets ...*Set) (*Set, error) {
+	out := &Set{}
+	seen := map[string]bool{}
+	var digests []string
+	for _, s := range sets {
+		if s == nil {
+			continue
+		}
+		if s.Cluster != "" {
+			if out.Cluster != "" && out.Cluster != s.Cluster {
+				return nil, errors.New("rule sets name different clusters")
+			}
+			out.Cluster = s.Cluster
+		}
+		for _, r := range s.rules {
+			if seen[r.ID] {
+				return nil, fmt.Errorf("rule %s is defined in more than one place", r.ID)
+			}
+			seen[r.ID] = true
+			out.rules = append(out.rules, r)
+		}
+		digests = append(digests, s.Digest)
+	}
+	if len(out.rules) == 0 {
+		return nil, nil
+	}
+	if len(out.rules) > MaxRules {
+		return nil, fmt.Errorf("more than %d rules in total", MaxRules)
+	}
+	out.Digest = domain.Hash(digests)
+	if len(digests) == 1 {
+		out.Digest = digests[0]
+	}
+	return out, nil
+}
+
+// Without returns s minus the rules whose IDs are listed, and the IDs it
+// did not find.
+func (s *Set) Without(ids []string) (*Set, []string) {
+	if s == nil || len(ids) == 0 {
+		return s, ids
+	}
+	drop := map[string]bool{}
+	for _, id := range ids {
+		drop[id] = true
+	}
+	out := &Set{Cluster: s.Cluster, Digest: s.Digest}
+	for _, r := range s.rules {
+		if drop[r.ID] {
+			delete(drop, r.ID)
+			continue
+		}
+		out.rules = append(out.rules, r)
+	}
+	var missing []string
+	for _, id := range ids {
+		if drop[id] {
+			missing = append(missing, id)
+		}
+	}
+	if len(out.rules) == 0 {
+		return nil, missing
+	}
+	return out, missing
+}

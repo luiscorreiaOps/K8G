@@ -199,15 +199,16 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 			return err
 		}
 		defer extRunner.Close()
-		localRules, err := extFlags.rules()
+		localRules, err := extFlags.rules(cmd.Context())
 		if err != nil {
 			return err
 		}
 		var augment monitor.Augment
-		if extRunner != nil || localRules != nil {
+		if extRunner != nil || localRules != nil || len(extFlags.learned.dirs) > 0 {
 			augment = func(ctx context.Context, b domain.Bundle, r *domain.Report) {
 				extRunner.Apply(ctx, b, r)
 				localRules.Apply(b, r, time.Now())
+				extFlags.learned.annotate(ctx, r, b.CollectedAt)
 			}
 		}
 		if retrainEvery < 1 || retrainEvery > 1000 {

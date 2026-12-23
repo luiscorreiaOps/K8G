@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"strings"
 	"time"
 
@@ -20,6 +21,7 @@ type externalAnalyzerFlags struct {
 	maxSeverity               string
 	caFile, certFile, keyFile string
 	localRules                string
+	learned                   learnedFlags
 }
 
 func (f *externalAnalyzerFlags) register(cmd *cobra.Command) {
@@ -33,17 +35,28 @@ func (f *externalAnalyzerFlags) register(cmd *cobra.Command) {
 	fs.StringVar(&f.caFile, "external-analyzer-ca", "", "PEM CA bundle that verifies non-loopback --external-analyzer host:port targets (TLS is required for them)")
 	fs.StringVar(&f.certFile, "external-analyzer-cert", "", "Optional PEM client certificate for TLS external analyzers; requires --external-analyzer-key")
 	fs.StringVar(&f.keyFile, "external-analyzer-key", "", "PEM private key of --external-analyzer-cert")
+	f.learned.register(fs)
 	fs.StringVar(&f.localRules, "local-rules", "", "Local declarative rules file ("+localrules.SchemaVersion+"): checks for this cluster that add advisory local.<name> findings, at most warning, never sent to models or used for runbooks or remediation; see docs/local-rules.md. Must not be writable by group or others")
 }
 
-// rules loads --local-rules; nil without it.
-func (f *externalAnalyzerFlags) rules() (*localrules.Set, error) {
-	if f.localRules == "" {
-		return nil, nil
+// rules loads --local-rules and the rules of the learned pack; nil with
+// neither.
+func (f *externalAnalyzerFlags) rules(ctx context.Context) (*localrules.Set, error) {
+	var hand *localrules.Set
+	if f.localRules != "" {
+		s, err := localrules.Load(f.localRules, time.Now())
+		if err != nil {
+			return nil, fail(2, "invalid --local-rules: "+err.Error())
+		}
+		hand = s
 	}
-	s, err := localrules.Load(f.localRules, time.Now())
+	learned, err := f.learned.rules(ctx)
 	if err != nil {
-		return nil, fail(2, "invalid --local-rules: "+err.Error())
+		return nil, err
+	}
+	s, err := localrules.Merge(hand, learned)
+	if err != nil {
+		return nil, fail(2, "--local-rules and the learned pack: "+err.Error())
 	}
 	return s, nil
 }

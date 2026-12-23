@@ -398,6 +398,8 @@ func egressContents(task string) string {
 		return "content: the anomaly finding's rule ID, resource kind/namespace/name and its statistical explanation text, plus knowledge pack notes; never Secrets, environment variables, logs or manifests"
 	case "embed":
 		return "content: runbook text chosen for indexing, retrieval queries (resource kind, rule IDs, severities) and similar-incident digests"
+	case "learn":
+		return "content: learned routine statistics (series names, hours, day classes, typical values, day counts) and the learned pack's inventory and limits; never resource names, Secrets, logs or manifests"
 	}
 	return "content: K8G advisory prompts"
 }

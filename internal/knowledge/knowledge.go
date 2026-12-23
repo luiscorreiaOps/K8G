@@ -60,6 +60,8 @@ type Entry struct {
 type Prompts struct {
 	ChooseSystem  string `json:"chooseSystem"`
 	ExplainSystem string `json:"explainSystem"`
+	// RoutineSystem names a learned hourly routine in an operator's words.
+	RoutineSystem string `json:"routineSystem"`
 }
 
 // Pack is the decoded, validated knowledge pack.
@@ -113,7 +115,7 @@ func Decode(raw []byte) (*Pack, error) {
 	if !versionPattern.MatchString(p.Version) {
 		return nil, errors.New("invalid knowledge pack version")
 	}
-	if p.Prompts.ChooseSystem == "" || p.Prompts.ExplainSystem == "" || len(p.Prompts.ChooseSystem) > maxSystemPromptLen || len(p.Prompts.ExplainSystem) > maxSystemPromptLen {
+	if p.Prompts.ChooseSystem == "" || p.Prompts.ExplainSystem == "" || p.Prompts.RoutineSystem == "" || len(p.Prompts.ChooseSystem) > maxSystemPromptLen || len(p.Prompts.ExplainSystem) > maxSystemPromptLen || len(p.Prompts.RoutineSystem) > maxSystemPromptLen {
 		return nil, errors.New("invalid knowledge pack prompts")
 	}
 	if !strings.Contains(p.Prompts.ChooseSystem, "{labels}") || !strings.Contains(p.Prompts.ChooseSystem, "{count}") {
@@ -201,7 +203,7 @@ func mustDefault() *Pack {
 	return p
 }
 
-// Version is the embedded pack's version, e.g. "k8g-knowledge/2".
+// Version is the embedded pack's version, e.g. "k8g-knowledge/3".
 func Version() string { return mustDefault().Version }
 
 // SHA256 is the hex SHA-256 of the embedded pack's bytes.

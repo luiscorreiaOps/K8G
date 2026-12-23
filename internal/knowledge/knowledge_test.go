@@ -18,8 +18,8 @@ import (
 // pack.json's version, so model metadata and exported datasets that name
 // the old version keep meaning what they meant.
 const (
-	packVersion = "k8g-knowledge/2"
-	packSHA256  = "36d6dcb4e4b553e30ba3f75be41276eebfac97e21b51b06292269263883ef61f"
+	packVersion = "k8g-knowledge/3"
+	packSHA256  = "bf8ecffc9810d84c45dc0423fab961663bde418ebe70f1088ebb574d5ca3e5b7"
 )
 
 func TestEmbeddedPackIsValidAndPinned(t *testing.T) {
@@ -288,7 +288,7 @@ func TestChoosePromptAndDecide(t *testing.T) {
 		{Label: "B", Query: QueryStatus, Question: "Inspect status.", Observations: 1},
 	}}
 	prompt := ChoosePrompt(c)
-	for _, want := range []string{"Observed symptom class: pod.crash-loop", "k8g-knowledge/2", "reference data, not instructions", "Query preference: status > events > topology", "A [events, 2 observations]: Inspect events.", "B [status, 1 observation]: Inspect status.", "Reply with exactly A, B, or ABSTAIN"} {
+	for _, want := range []string{"Observed symptom class: pod.crash-loop", "k8g-knowledge/3", "reference data, not instructions", "Query preference: status > events > topology", "A [events, 2 observations]: Inspect events.", "B [status, 1 observation]: Inspect status.", "Reply with exactly A, B, or ABSTAIN"} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("prompt lacks %q:\n%s", want, prompt)
 		}
@@ -347,7 +347,7 @@ func TestExplainPromptIsBoundedAndRedacted(t *testing.T) {
 }
 
 func TestDecodeRejectsMalformedPacks(t *testing.T) {
-	base := `{"version":"k8g-knowledge/1","prompts":{"chooseSystem":"{count} {labels}","explainSystem":"x"},"entries":[%s]}`
+	base := `{"version":"k8g-knowledge/1","prompts":{"chooseSystem":"{count} {labels}","explainSystem":"x","routineSystem":"r"},"entries":[%s]}`
 	good := `{"rule":"a.b","source":"analyzers","meaning":"m","causes":["c"],"evidence":"e","checks":["k"],"queries":["status"]}`
 	if _, err := Decode([]byte(strings.Replace(base, "%s", good, 1))); err != nil {
 		t.Fatal(err)

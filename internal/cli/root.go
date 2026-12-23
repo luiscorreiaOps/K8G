@@ -318,7 +318,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 	root.AddCommand(outboxCommand(out, &output))
 	root.AddCommand(dbCommand(out))
 	root.AddCommand(rulesCommand(out, &output))
-	root.AddCommand(routineCommand(out, &output))
+	root.AddCommand(learnCommand(out, &output))
 	root.AddCommand(consoleCommand(out, &cfg, &all, collect, logs))
 	root.AddCommand(investigationsCommand(out, &output))
 	root.AddCommand(runbookDocsCommand(out, errOut, &output))
@@ -352,7 +352,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 			return err
 		}
 		defer extRunner.Close()
-		localRules, err := extFlags.rules()
+		localRules, err := extFlags.rules(cmd.Context())
 		if err != nil {
 			return err
 		}
@@ -406,6 +406,9 @@ func New(out, errOut io.Writer) *cobra.Command {
 		if cmd.Name() != "topology" {
 			extRunner.ApplyScoped(analyzeCtx, b, &r, externalScope(cmd, args))
 			localRules.Apply(b, &r, time.Now())
+			// Routine hours are those of when the evidence was collected,
+			// so a replayed bundle is judged at its own time.
+			extFlags.learned.annotate(cmd.Context(), &r, b.CollectedAt)
 		}
 		analyzeSpan.SetAttributes(telemetry.Int("findingsCount", len(r.Findings)), telemetry.String("status", r.Status))
 		analyzeSpan.End()
@@ -1167,6 +1170,9 @@ func render(out io.Writer, r domain.Report, format string, topology bool) error 
 				// Already sanitized by local.SanitizeExplanation; Safe is
 				// applied again as defense in depth.
 				fmt.Fprintf(w, "\tAI note (unverified): %s\n", evidence.Safe(f.AIExplanation.Text))
+			}
+			if f.Learned != nil {
+				fmt.Fprintf(w, "\t\t\tLearned (%s, generation %d): routine hour, %s\n", evidence.Safe(f.Learned.Pack), f.Learned.Generation, evidence.Safe(f.Learned.Detail))
 			}
 		}
 		if len(r.Findings) == 0 {

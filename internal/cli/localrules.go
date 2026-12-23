@@ -38,17 +38,7 @@ func rulesCommand(out io.Writer, output *string) *cobra.Command {
 		if err != nil {
 			return fail(2, "invalid rules file: "+err.Error())
 		}
-		load := func(paths []string) ([]domain.Bundle, error) {
-			var out []domain.Bundle
-			for _, p := range paths {
-				b, err := evidence.Load(p)
-				if err != nil {
-					return nil, fail(2, "cannot load bundle "+p+": "+err.Error())
-				}
-				out = append(out, b)
-			}
-			return out, nil
-		}
+		load := loadGateBundles
 		pos, err := load(positive)
 		if err != nil {
 			return err
@@ -90,4 +80,17 @@ func rulesCommand(out io.Writer, output *string) *cobra.Command {
 	check.Flags().IntVar(&minPositive, "min-positive", 2, "Positive bundles each rule must fire in")
 	root.AddCommand(check)
 	return root
+}
+
+// loadGateBundles loads the saved bundles of a replay gate.
+func loadGateBundles(paths []string) ([]domain.Bundle, error) {
+	var out []domain.Bundle
+	for _, p := range paths {
+		b, err := evidence.Load(p)
+		if err != nil {
+			return nil, fail(2, "cannot load bundle "+p+": "+err.Error())
+		}
+		out = append(out, b)
+	}
+	return out, nil
 }

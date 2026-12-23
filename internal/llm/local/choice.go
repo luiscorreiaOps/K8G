@@ -252,8 +252,19 @@ func (a Advisor) Explain(ctx context.Context, prompt string) (string, error) {
 	if len(prompt) > maxExplainPromptChars {
 		return "", fmt.Errorf("explain prompt is %d bytes, above the %d-byte limit", len(prompt), maxExplainPromptChars)
 	}
-	system := knowledge.ExplainSystemPrompt()
-	content, err := a.call(ctx, "explain", system, prompt, 220)
+	return a.Note(ctx, "explain", knowledge.ExplainSystemPrompt(), prompt, 220)
+}
+
+// Note sends one free-text request for task (a fixed name used in egress
+// audit and metrics) and returns the model's answer: reasoning stripped,
+// pseudonyms restored, sanitized and grounded (see GroundExplanation). A
+// dropped note comes back empty with a nil error. The request goes
+// through the same endpoint checks and egress guard as every other call.
+func (a Advisor) Note(ctx context.Context, task, system, prompt string, maxTokens int) (string, error) {
+	if len(prompt) > maxExplainPromptChars {
+		return "", fmt.Errorf("%s prompt is %d bytes, above the %d-byte limit", task, len(prompt), maxExplainPromptChars)
+	}
+	content, err := a.call(ctx, task, system, prompt, maxTokens)
 	if err != nil {
 		return "", err
 	}
@@ -265,7 +276,7 @@ func (a Advisor) Explain(ctx context.Context, prompt string) (string, error) {
 	// pseudonymization: the answer was restored above.
 	note, reason := GroundExplanation(SanitizeExplanation(content), system+"\n"+prompt)
 	if reason != "" {
-		logx.From(ctx).Named("advisor").WarnEvery("explain-grounding:"+reason, "model note dropped by the grounding check (%s); the finding is reported without a note", reason)
+		logx.From(ctx).Named("advisor").WarnEvery(task+"-grounding:"+reason, "model note dropped by the grounding check (%s); reported without a note", reason)
 	}
 	return note, nil
 }

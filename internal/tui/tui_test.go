@@ -145,3 +145,23 @@ func TestWriterStreamsLinesAndPassesPrompts(t *testing.T) {
 		t.Fatal("color off must pass through")
 	}
 }
+
+func TestTintLearnColumns(t *testing.T) {
+	out := Tint("GENERATION  KEPT  STATE\n2           yes   current\n1           no    unreadable\n", Caps{Color: true})
+	for _, want := range []string{Caps{Color: true}.Paint(OK, "yes"), Caps{Color: true}.Paint(OK, "current"), Caps{Color: true}.Paint(Meta, "no"), Caps{Color: true}.Paint(Critical, "unreadable")} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q in %q", want, out)
+		}
+	}
+}
+
+func TestTintNotesUnderFindings(t *testing.T) {
+	c := Caps{Color: true}
+	out := Tint("SEVERITY  ANALYZER  OBSERVATION\nwarning   a.b       x\n                    Learned (pack, generation 3): routine hour\n", c)
+	if !strings.Contains(out, c.Paint(Meta, "                    Learned (pack, generation 3): routine hour")) {
+		t.Fatalf("%q", out)
+	}
+	if strings.Contains(Tint("Learned (x)\n", c), "\x1b") {
+		t.Fatal("an unindented line is not a note")
+	}
+}
