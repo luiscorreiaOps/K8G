@@ -180,6 +180,7 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 	var outboxDB string
 	var investigate bool
 	rf := &rankingFlags{}
+	extFlags := &externalAnalyzerFlags{}
 	var retrainEvery int
 	cmd := &cobra.Command{Use: "watch", Short: "Sample read-only snapshots within count and total time limits", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if count < 1 || count > 60 || interval < time.Second || interval > 5*time.Minute {
@@ -191,6 +192,15 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 		}
 		if err := rf.validate(cmd, outboxDB); err != nil {
 			return err
+		}
+		extRunner, err := extFlags.build()
+		if err != nil {
+			return err
+		}
+		defer extRunner.Close()
+		var augment monitor.Augment
+		if extRunner != nil {
+			augment = extRunner.Apply
 		}
 		if retrainEvery < 1 || retrainEvery > 1000 {
 			return fail(2, "--ranking-retrain-every must be 1..1000")
@@ -353,7 +363,7 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 		log.Banner("K8G watch", logx.F("version", Version+" (commit "+Commit+")"), logx.F("scope", scope), logx.F("samples", fmt.Sprintf("%d every %s (trigger on change: %t)", count, interval, triggerOnChange)),
 			logx.F("timeout", cfg.Timeout), logx.F("store", storeSummary), logx.F("db", orOff(outboxDB)), logx.F("notify", orOff(strings.Join(destinations, ", "))), logx.F("investigate", investigate), logx.F("ranking", rankingSummary(rf, retrainEvery)))
 		started := time.Now()
-		err := monitor.Run(ctx, count, interval, anomalyExceptions, trigger, baselineFile, collectAndSave, func(s monitor.Sample) error {
+		err = monitor.RunAugmented(ctx, count, interval, anomalyExceptions, trigger, baselineFile, collectAndSave, augment, func(s monitor.Sample) error {
 			s.SavedBundle = saved
 			// With ranking, incidents are persisted before rendering so their
 			// history (occurrences, reopens) is current when they are scored.
@@ -609,6 +619,7 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 	cmd.Flags().StringVar(&baselineFile, "baseline-file", "", "Optional path to load/persist anomaly baselines across process restarts (loaded before sample 1, rewritten after every sample); empty always starts cold, same as before this flag existed")
 	cmd.Flags().StringVar(&outboxDB, "db", "", "Optional SQLite file: route notifications through a durable outbox (persists pending/dead-lettered deliveries across restarts, resends a recurring incident once its prior delivery is terminal) instead of the in-memory, per-run dedup; see 'k8g outbox list/retry'")
 	rf.register(cmd)
+	extFlags.register(cmd)
 	cmd.Flags().IntVar(&retrainEvery, "ranking-retrain-every", 20, "With --ranking, train a candidate from all labels and run the promotion gates after this many new labels (1..1000)")
 	cmd.Flags().BoolVar(&investigate, "investigate", false, "Automatically run one bounded, deterministic investigation (max-steps=1, no model call) per newly observed incident ID and persist its hypotheses to --db, preserving every past run's history; requires --db")
 	return cmd

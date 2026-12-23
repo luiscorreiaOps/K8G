@@ -100,6 +100,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 	var explainFindings bool
 	var anomalyAIMaxFindings int
 	rf := &rankingFlags{}
+	extFlags := &externalAnalyzerFlags{}
 	modelSetupState := &modelSetup{}
 	mf := &modelFlags{setup: modelSetupState}
 	embeddingOpts := &embeddingFlags{setup: modelSetupState}
@@ -316,6 +317,11 @@ func New(out, errOut io.Writer) *cobra.Command {
 		if err := rf.validate(cmd, incidentsDB); err != nil {
 			return err
 		}
+		extRunner, err := extFlags.build()
+		if err != nil {
+			return err
+		}
+		defer extRunner.Close()
 		if cmd.Name() == "investigate" {
 			if err := changes.ValidateWindow(changesWindow); err != nil {
 				return fail(2, "--changes-window: "+err.Error())
@@ -360,6 +366,9 @@ func New(out, errOut io.Writer) *cobra.Command {
 		}
 		analyzeCtx, analyzeSpan := telemetry.Tracer().Start(cmd.Context(), "k8g.analyze")
 		r := analyzers.Analyze(b)
+		if cmd.Name() != "topology" {
+			extRunner.ApplyScoped(analyzeCtx, b, &r, externalScope(cmd, args))
+		}
 		analyzeSpan.SetAttributes(telemetry.Int("findingsCount", len(r.Findings)), telemetry.String("status", r.Status))
 		analyzeSpan.End()
 		findingsHistogram, _ := telemetry.Meter().Int64Histogram("k8g.findings.count", metric.WithDescription("Findings produced by one analysis pass"))
@@ -588,7 +597,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 								currentIncident = groups[0].ID
 							}
 							var retrieved advisorRetrieval
-							retrieved, queryErr = retrieveAdvisorContext(cmd.Context(), store, collectionID, sourceFrom(queryEmbedder), targetEvidence.Observation.Ref, r.Findings, b.Cluster, b.Namespace, currentIncident, logFor(cmd, "rag"))
+							retrieved, queryErr = retrieveAdvisorContext(cmd.Context(), store, collectionID, sourceFrom(queryEmbedder), targetEvidence.Observation.Ref, withoutExternalFindings(r.Findings), b.Cluster, b.Namespace, currentIncident, logFor(cmd, "rag"))
 							hybrid = retrieved.hybrid
 							runbookResults, similarIncidents = retrieved.runbooks, retrieved.incidents
 						}
@@ -601,7 +610,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 							entityResults, queryErr = store.FindRunbookDocumentsByEntity(cmd.Context(), collectionID, targetEvidence.Observation.Ref.Kind, targetEvidence.Observation.Ref.Namespace, targetEvidence.Observation.Ref.Name, 5)
 							if queryErr == nil {
 								var terms []string
-								for i, finding := range r.Findings {
+								for i, finding := range withoutExternalFindings(r.Findings) {
 									if i == 5 {
 										break
 									}
@@ -1004,6 +1013,9 @@ func New(out, errOut io.Writer) *cobra.Command {
 			cmd.Short = "Group snapshot findings by workload ownership; optional offline bundle and persistent history"
 			cmd.Flags().StringVar(&incidentsDB, "db", "", "Optional SQLite file: persist this run's incidents (lifecycle, occurrences, fingerprint dedup); see 'incidents list'/'incidents show'")
 			rf.register(cmd)
+		}
+		if name != "topology" {
+			extFlags.register(cmd)
 		}
 		if name == "replay" || name == "incidents" {
 			cmd.Flags().StringVar(&file, "file", "", "Evidence bundle to replay")

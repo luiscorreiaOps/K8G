@@ -28,6 +28,21 @@ for name in ('bundle','report'):
             ranked=json.loads(subprocess.check_output([str(root/'bin/k8g'),'incidents','--file',str(root/'testdata/replay.json'),'--db',os.path.join(tmp,'ranking.db'),'--ranking','-o','json']))
         assert all('rank' in f for f in ranked['findings']) and all('rank' in i for i in ranked['incidents']), 'ranked output lacks rank objects'
         docs.append(ranked)
+        # External analyzers add ext.* findings and, when one fails, an
+        # unavailable coverage entry; both must validate.
+        with tempfile.TemporaryDirectory() as tmp:
+            bindir=os.path.join(tmp,'bin');os.mkdir(bindir,0o700)
+            def analyzer(name,body):
+                path=os.path.join(bindir,name)
+                with open(path,'w') as f:f.write('#!/bin/sh\nif [ "$1" = describe ]; then echo \'{"protocolVersions":["v1alpha1"],"version":"1.0.0","kinds":[{"group":"apps","kind":"Deployment"}]}\'; exit 0; fi\ncat >/dev/null\n'+body+'\n')
+                os.chmod(path,0o700);return path
+            ok=analyzer('ok','echo \'{"status":"STATUS_OK","findings":[{"ruleId":"deployment-missing-owner","severity":"SEVERITY_WARNING","resource":{"kind":"Deployment","namespace":"demo","name":"checkout"},"explanation":"Deployment has no owner label.","nextSteps":["Add an owner label."]}]}\'')
+            broken=analyzer('broken','echo \'{"status":"STATUS_ERROR","error":"backend unavailable"}\'')
+            external=json.loads(subprocess.check_output([str(root/'bin/k8g'),'replay','--file',str(root/'testdata/replay.json'),'--external-analyzer-exec','acme='+ok,'--external-analyzer-exec','broken='+broken,'-o','json']))
+        assert any(f['analyzer']=='ext.acme.deployment-missing-owner' for f in external['findings']), 'external finding missing'
+        assert any(c['resource']=='external-analyzer/broken' and c['status']=='unavailable' for c in external['coverage']), 'failed external analyzer not in coverage'
+        assert external['status']=='partial', 'failed external analyzer must make the report partial'
+        docs.append(external)
         ranked_watch=json.loads((root/'testdata/watch-ranked.json').read_text())
         assert any('anomalySignal' in f and 'rank' in f for f in ranked_watch['report']['findings']), 'watch golden lacks a ranked anomaly finding'
         docs.append(ranked_watch['report'])

@@ -60,6 +60,16 @@ type trackedResource struct {
 // baselinePath, if non-empty, is loaded before the first sample and
 // rewritten after each one, so detector state survives restarts.
 func Run(ctx context.Context, count int, interval time.Duration, exceptions map[string]string, trigger <-chan struct{}, baselinePath string, collect func(context.Context) (domain.Bundle, error), emit func(Sample) error) error {
+	return RunAugmented(ctx, count, interval, exceptions, trigger, baselinePath, collect, nil, emit)
+}
+
+// Augment adds findings to a sample's report after the built-in analyzers
+// and before anomaly classification and incident grouping (e.g.
+// extanalyzer.Runner.Apply).
+type Augment func(context.Context, domain.Bundle, *domain.Report)
+
+// RunAugmented is Run with an optional augment applied to every sample.
+func RunAugmented(ctx context.Context, count int, interval time.Duration, exceptions map[string]string, trigger <-chan struct{}, baselinePath string, collect func(context.Context) (domain.Bundle, error), augment Augment, emit func(Sample) error) error {
 	if count < 1 || count > 60 || interval < time.Millisecond || interval > 5*time.Minute {
 		return errors.New("invalid sampling count or interval")
 	}
@@ -108,6 +118,9 @@ func Run(ctx context.Context, count int, interval time.Duration, exceptions map[
 			classifier = NewClassifier(loaded, exceptions)
 		}
 		report := analyzers.Analyze(b)
+		if augment != nil {
+			augment(ctx, b, &report)
+		}
 		// Anomaly Findings are added before grouping so they merge into the
 		// same incident as the resource's rule-based Findings (e.g.
 		// pod.crash-loop).
