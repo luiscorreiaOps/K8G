@@ -113,7 +113,7 @@ func Analyze(b domain.Bundle) domain.Report {
 				if c.IsInit {
 					kind = "Init container"
 				}
-				if inCrashLoop(c) {
+				if inCrashLoop(o.Phase, c) {
 					next := "Inspect authorized previous container logs, probes and recent changes."
 					if c.IsInit {
 						next = "Inspect authorized previous init container logs and recent changes; the Pod's regular containers will never start while this init container keeps failing."
@@ -973,10 +973,15 @@ const crashLoopMinRestarts = 3
 // inCrashLoop reports whether a container is crash-looping. Besides the
 // "CrashLoopBackOff" waiting reason, newer kubelets (Kubernetes 1.37) keep
 // the container in state.terminated during backoff, so a stopped container
-// with repeated restarts also counts.
-func inCrashLoop(c domain.Container) bool {
+// with repeated restarts also counts -- unless nothing will restart it: the
+// Pod has finished (a completed Job Pod that needed retries), or it is an
+// init container that finally completed.
+func inCrashLoop(podPhase string, c domain.Container) bool {
 	if c.Waiting == "CrashLoopBackOff" {
 		return true
+	}
+	if podPhase == "Succeeded" || podPhase == "Failed" || (c.IsInit && c.Terminated == "Completed") {
+		return false
 	}
 	return c.Waiting == "" && c.Terminated != "" && c.Restarts >= crashLoopMinRestarts
 }

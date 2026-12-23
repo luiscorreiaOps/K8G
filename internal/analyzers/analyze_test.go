@@ -2333,3 +2333,31 @@ func TestNetworkPolicyNotEnforcedFinding(t *testing.T) {
 		t.Fatalf("unknown must not produce findings: %+v", got)
 	}
 }
+
+// TestCrashLoopNotReportedWhenNothingWillRestartTheContainer: a Job Pod that
+// needed retries and then Succeeded (or gave up and Failed), and an init
+// container that finally completed, show terminated containers with
+// restarts but are not crash-looping.
+func TestCrashLoopNotReportedWhenNothingWillRestartTheContainer(t *testing.T) {
+	cases := []struct {
+		name  string
+		phase string
+		c     domain.Container
+	}{
+		{"succeeded-job-pod", "Succeeded", domain.Container{Name: "job", Terminated: "Completed", PreviousTermination: "Error", Restarts: 4}},
+		{"failed-job-pod", "Failed", domain.Container{Name: "job", Terminated: "Error", PreviousTermination: "Error", Restarts: 6}},
+		{"completed-init-container", "Running", domain.Container{Name: "migrate", IsInit: true, Terminated: "Completed", PreviousTermination: "Error", Restarts: 3}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			ref := domain.ResourceRef{Cluster: "fixture-cluster", APIVersion: "v1", Kind: "Pod", Namespace: "demo", Name: "job-abc", UID: "uid-job-abc", ResourceVersion: "1"}
+			e := evidence.New(domain.Observation{Ref: ref, Phase: c.phase, Containers: []domain.Container{c.c}}, time.Now().UTC())
+			b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{e}, Coverage: []domain.Coverage{{Resource: "pods", Namespace: "demo", Status: "complete"}}}
+			for _, f := range Analyze(b).Findings {
+				if f.Analyzer == "pod.crash-loop" {
+					t.Fatalf("expected no pod.crash-loop finding, got %+v", f)
+				}
+			}
+		})
+	}
+}
