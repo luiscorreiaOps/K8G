@@ -125,7 +125,18 @@ tasks live in process memory: a restart ends them and clients start again, so
 each runs as one instance or behind sticky sessions. The incidents database
 is SQLite in WAL mode with a 5-second busy timeout, so `watch` and CLI
 commands can share one file on a local filesystem; copy it together with its
-`-wal` and `-shm` files, or while no process has it open.
+`-wal` and `-shm` files, or while no process has it open. `k8g db export`
+writes a consistent copy even while `watch` runs, and `db import` restores it
+into a new file. `db size` shows its size and `db trim` deletes the oldest
+history; `watch --db-max-bytes` trims on its own when the file nears that size
+or the disk is full, so real-time work never stops. Open incidents, pending
+notifications and remediation records are always kept. `db reset` empties the
+file after offering a backup, and asks first unless `--yes` is given.
+
+**Scope.** `-n` takes one namespace or a comma-separated list of up to 50,
+each listed separately with the same RBAC a single namespace needs; a list
+that cannot be read completely shows in the coverage table and in a warning.
+`-A` lists every namespace.
 
 **Operational logs.** Every long-running mode logs through one logger
 (`logx`): a `===` banner with the effective configuration, one line per event

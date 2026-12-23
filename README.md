@@ -14,15 +14,7 @@ optional and never decides or acts.
 It runs as a CLI, as a Job or service in the cluster, or as a tool for AI
 agents through MCP and A2A, on any conformant Kubernetes cluster.
 
-```text
-$ k8g scan -n demo
-K8G | scope=demo | coverage=complete | model=off | remediation=not_executed
-SEVERITY  RESOURCE                         ANALYZER               OBSERVATION
-warning   Service/demo/broken              service.no-endpoints   Service has no ready endpoints in the collected EndpointSlices.
-warning   PersistentVolumeClaim/demo/data  storage.pvc-pending    PVC is Pending; binding/provisioning cause is unresolved.
-warning   Pod/demo/crash                   pod.oom-killed         Container app has an OOMKilled termination; memory limit: 64Mi.
-warning   Pod/demo/crash                   pod.crash-loop         Container app is in CrashLoopBackOff (3 restarts). Cause is unresolved.
-```
+![Colored k8g output: findings by severity, resource and rule](docs/images/cli-replay.svg)
 
 ## Why K8G
 
@@ -43,6 +35,7 @@ git clone https://github.com/luiscorreiaOps/K8G && cd K8G
 make build && export PATH="$PWD/bin:$PATH"
 
 k8g replay --file testdata/replay.json     # try it without a cluster
+k8g console --file testdata/replay.json    # interactive view: mouse, numbers, keys
 k8g scan -n <namespace> --explain          # findings plus what they mean
 k8g investigate deployment/<name> -n <namespace> --adaptive \
   --prometheus-endpoint http://prometheus.monitoring.svc:9090 \
@@ -92,13 +85,15 @@ prompts under an egress policy.
 
 | Mode | Use it for |
 |---|---|
-| CLI | Scans and investigations from a workstation |
+| CLI and `console` | Scans, investigations and an interactive [console](docs/console.md) from a workstation |
 | Helm Job or CronJob | Periodic in-cluster reports ([chart](charts/k8g/README.md)) |
 | `serve`, `mcp`, `a2a-serve` | REST API, AI assistants and other agents; token-authenticated and read-only |
-| `metrics-serve` | Prometheus metrics for alerting |
+| `metrics-serve` | Prometheus metrics for alerting and a [Grafana dashboard](docs/grafana.md) |
 | Webhook receivers | Investigations started by Alertmanager, Sentry or a signed caller |
 | Operator | `Incident` and `Investigation` custom resources |
 | Guardian webhook | Admission rules such as "never delete this namespace" |
+
+![k8g console: overview with coverage, findings by severity and incidents](docs/images/console-overview.svg)
 
 Run `k8g --help` for every command and `k8g <command> --help` for its flags.
 
@@ -107,7 +102,7 @@ Run `k8g --help` for every command and `k8g <command> --help` for its flags.
 - **Design:** [architecture](docs/architecture.md), [threat model](docs/security/threat-model.md), [decision records](docs/adr)
 - **Features:** [network reachability](docs/network-reachability.md), [external analyzers](docs/external-analyzers.md), [remediation operations](docs/remediation-operations.md), [approval keys](docs/security/approval-keys.md)
 - **AI layer:** [model foundation](docs/ai/model-foundation.md), [retrieval](docs/ai/rag.md), [ranking](docs/ai/ranking.md), [providers](docs/ai/providers.md)
-- **Interfaces:** [local API](docs/openapi.json), [Helm chart](charts/k8g/README.md)
+- **Interfaces:** [console](docs/console.md), [console screen map](docs/console-screens.md), [terminal design](docs/design.md), [Grafana dashboard](docs/grafana.md), [local rules](docs/local-rules.md), [local API](docs/openapi.json), [Helm chart](charts/k8g/README.md)
 - **Index:** [llms.txt](llms.txt)
 
 ## Data handling

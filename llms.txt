@@ -37,6 +37,11 @@ Pre-release: no published binaries or images, schemas are `v1alpha1`. Every link
 
 ## Interfaces
 
+- [Console](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/console.md): `k8g console`, the read-only interactive view: screens, mouse, numbers, keys, commands and terminal support
+- [Console screen map](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/console-screens.md): how console screens and pages connect, generated from the console and checked by a test
+- [Local rules](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/local-rules.md): declarative per-cluster rules, what they can and cannot do, and the replay gate
+- [Grafana dashboard](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/grafana.md): the K8G Grafana dashboard, its panels and metrics, and how to check each panel has data
+- [Terminal design](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/design.md): the mark, color roles, symbols and layout shared by tables, logs and the console
 - [Local API](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/openapi.json): OpenAPI 3.1 description of the loopback API served by `k8g serve`
 - [Analyzer protocol](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/proto/k8g/analyzer/v1alpha1/analyzer.proto): protobuf contract for external analyzers
 - [Report schema](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/schemas/report.v1alpha1.json): JSON schema of scan, diagnose and investigate output

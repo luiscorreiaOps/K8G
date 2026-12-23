@@ -60,10 +60,71 @@ contains.
   each failing check with the fix to apply.
 - Helm chart with NetworkPolicy, PodDisruptionBudgets, per-component resources
   and render-time guards for unsafe combinations.
+- `k8g console` (`ui`): an interactive read-only view of one snapshot with
+  overview, findings, incidents, a topology map and coverage screens,
+  finding details and investigations. Every action works by mouse, number,
+  arrow keys or a typed command (`:investigate`, `:map`, `:explain`, `:ns`,
+  `:find`); `--plain` (automatic without a terminal or with `TERM=dumb`)
+  prints numbered pages read line by line; `--file` opens an exported
+  bundle. It has no write path, sanitizes cluster text before drawing,
+  never queries the terminal, and restores it on exit, signal or crash.
+  [docs/console-screens.md](docs/console-screens.md) maps every screen; a
+  test walks the console and fails when the map is out of date.
+- Table output and logs are colored on a terminal (severity, coverage and
+  hypothesis states), after alignment and only for anchored tokens, with
+  16-color ANSI and ASCII fallbacks; `--color auto|always|never`,
+  `NO_COLOR` and `TERM=dumb` are honored, and JSON, YAML, MCP and
+  completion output are never colored.
+- `-n` takes a comma-separated list of up to 50 namespaces, each listed and
+  authorized separately; targets can be named `namespace/kind/name`.
+  Coverage names the namespaces whose list was incomplete, the client rate
+  limit grows with the list, and any incomplete coverage (deadline,
+  denial, failure) is warned about with a fix.
+- `k8g db size|trim|export|import|reset` and `watch --db-max-bytes`: the
+  history database trims its oldest history to stay under a size budget
+  and retries a write once after trimming, so a full disk does not stop
+  watching; export and import go through `VACUUM INTO` with an integrity
+  check; `reset` offers a backup first, asks before deleting and refuses a
+  file whose table names are not plain identifiers.
+- Investigations: `oom-killed` and `application-exit` hypotheses confirmed
+  from container status; `node-not-ready` when a resource's Pods run on a
+  not-Ready Node (finding `pod.on-unready-node`); `node-pod-capacity` for
+  `Too many pods`; scheduling hypotheses (node and pod affinity,
+  anti-affinity, topology spread) for Pending Pods and workloads, whose
+  findings now read their Pods' Events; the most specific rule leads the
+  investigation; a continuing BackOff keeps an older cause Event usable;
+  one `pod.unschedulable` finding per Pod with the scheduler's reason.
+- Grafana dashboard (`charts/k8g/dashboards/k8g-overview.json`, uid
+  `sre-k8g`) rebuilt for Grafana 12 and 13: status, findings and rules,
+  incidents, collection health and a per-instance table, with a description
+  on every panel and no empty boxes. `scripts/validate-grafana-dashboard.py`
+  checks that each panel returns data on a live Grafana
+  ([docs/grafana.md](docs/grafana.md)).
+- Metrics: `k8g_findings`, `k8g_incidents` and `k8g_coverage_entries` (gauges
+  no longer use the `_total` suffix) always report every severity and status,
+  0 included; new `k8g_findings_by_rule`, `k8g_scan_objects`,
+  `k8g_scan_timestamp_seconds`, `k8g_scan_duration_seconds` and
+  `k8g_build_info`.
+- Local rules (`--local-rules`, `k8g rules check`): declarative per-cluster
+  checks that add advisory `local.<name>` findings (at most warning, with an
+  expiry), replayed over saved bundles before use: each must fire on the
+  problem and never on a healthy snapshot. Rules run no code, never change
+  built-in findings and never reach models, runbooks or remediation
+  ([docs/local-rules.md](docs/local-rules.md)).
+- `CreateContainerConfigError` investigations use a `pod-config` runbook and a
+  `missing-config` hypothesis confirmed by the Pod's status, instead of the
+  scheduling runbook.
+- Fewer false findings on new clusters and nodes: `pod.unschedulable` only
+  for Pods not scheduled now (FailedScheduling events outlive the problem),
+  a registry name that does not resolve is reported by `pod.image-pull`
+  instead of `pod.dns-resolution-failure`, and `change.preceded-failure`
+  leaves out a new workload's own creation and a Node's recovery (Ready
+  again, pressure gone), which no longer lowers confidence as a disruption.
+  Routine autoscaler rescales are not suspects either.
 
 ### AI
 
-- Knowledge pack (`k8g-knowledge/1`): versioned notes for every finding rule
+- Knowledge pack (`k8g-knowledge/2`): versioned notes for every finding rule
   and the prompt templates, so any OpenAI-compatible model gets the domain
   base without training. The model stays advisory: it picks among fixed
   read-only options or writes a note marked as unverified.
