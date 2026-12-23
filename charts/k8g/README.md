@@ -57,6 +57,31 @@ The backend must already scrape cAdvisor, kube-state-metrics and kubelet volume
 stats. An unreachable endpoint is recorded as a report limitation and does not
 fail the Job.
 
+### Probe tenant and auth headers
+
+A multi-tenant backend (`X-Scope-OrgID` on Mimir, Loki or Tempo) or an
+authenticated gateway needs extra request headers. `prometheusProbe`,
+`api.probes` and `operator.probes` take them per backend, and each header goes
+only to its own endpoint:
+
+- `headers` holds non-secret headers such as a tenant ID; they become
+  `--<backend>-header` arguments, so `Authorization`, `Proxy-Authorization`
+  and `Cookie` are refused there.
+- `headersSecret.existingSecret` names a Secret whose keys hold `Key: Value`
+  lines; set `headersSecret.key` (scan Job) or `headersSecret.<backend>Key`
+  (API, operator) to the key. It is mounted read-only (0440) and passed as
+  `--<backend>-header-file`.
+
+```bash
+kubectl -n <namespace> create secret generic k8g-probe-headers \
+  --from-literal=mimir='Authorization: Bearer <token>'
+helm upgrade --install k8g charts/k8g -n <namespace> \
+  --set prometheusProbe.endpoint=http://mimir-gateway.observability.svc/prometheus \
+  --set-json 'prometheusProbe.headers={"X-Scope-OrgID":"team-a"}' \
+  --set prometheusProbe.headersSecret.existingSecret=k8g-probe-headers \
+  --set prometheusProbe.headersSecret.key=mimir
+```
+
 ### External analyzers
 
 `externalAnalyzers.analyzers` adds your own checks to the scan Job or CronJob
@@ -224,7 +249,8 @@ refuses them.
 `operator.probes` (Loki, Prometheus or Mimir with its `/prometheus` prefix,
 Tempo) makes every `Investigation` also query the target's logs, metrics and
 traces; `status.summary.externalProbes` records how many results each returned
-or why it failed. `operator.auditSink` ships a signed copy of every remediation
+or why it failed. Its `headers` and `headersSecret` add tenant and auth headers
+(see [probe tenant and auth headers](#probe-tenant-and-auth-headers)). `operator.auditSink` ships a signed copy of every remediation
 audit record to an https receiver, which can store them immutably (for example
 in S3 with Object Lock); an execution whose record cannot be shipped does not
 proceed.

@@ -63,6 +63,7 @@ spec:
             {{- with .Values.api.probes.tempoEndpoint }}
             - --tempo-endpoint={{ . }}
             {{- end }}
+            {{- with (include "k8g.probeHeaderArgs" .Values.api.probes) }}{{ . | trim | nindent 12 }}{{ end }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -87,6 +88,7 @@ spec:
             - name: api-token
               mountPath: /var/run/k8g-api
               readOnly: true
+            {{- with (include "k8g.probeHeaderMount" .Values.api.probes) }}{{ . | trim | nindent 12 }}{{ end }}
       volumes:
         {{- include "k8g.stateVolume" . | nindent 8 }}
         - name: api-token
@@ -96,4 +98,5 @@ spec:
             items:
               - key: token.json
                 path: token.json
+        {{- with (include "k8g.probeHeaderVolume" .Values.api.probes) }}{{ . | trim | nindent 8 }}{{ end }}
 {{- end }}

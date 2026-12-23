@@ -26,6 +26,22 @@ api:
     lokiEndpoint: ""
     prometheusEndpoint: ""
     tempoEndpoint: ""
+    # Extra request headers, each sent only to its own backend: a
+    # multi-tenant X-Scope-OrgID, for example. headers holds non-secret
+    # ones and becomes --<backend>-header arguments, so Authorization,
+    # Proxy-Authorization and Cookie are refused there. Credentials go in an
+    # existing Secret: each <backend>Key names a key holding "Key: Value"
+    # lines (for example "Authorization: Bearer ..."), mounted read-only
+    # (0440) as --<backend>-header-file. Values are never logged.
+    headers:
+      loki: {}
+      prometheus: {}
+      tempo: {}
+    headersSecret:
+      existingSecret: ""
+      lokiKey: ""
+      prometheusKey: ""
+      tempoKey: ""
 metrics:
   existingSecret: ""
   port: 8098
@@ -233,6 +249,15 @@ prometheusProbe:
   endpoint: ""
   # Saturation percentage above which a finding is reported.
   saturationThreshold: 90
+  # Extra request headers for endpoint, such as a multi-tenant
+  # X-Scope-OrgID. headers become --prometheus-header arguments, so
+  # credentials (Authorization, Cookie) are refused there: put them as
+  # "Key: Value" lines under key in an existing Secret, mounted read-only
+  # (0440) as --prometheus-header-file.
+  headers: {}
+  headersSecret:
+    existingSecret: ""
+    key: ""
 # External analyzers (docs/external-analyzers.md) for the scan Job/CronJob:
 # each entry runs as a native sidecar (an init container with restartPolicy
 # Always) that serves the k8g.analyzer.v1alpha1 gRPC protocol on a Unix
@@ -396,6 +421,22 @@ operator:
     lokiEndpoint: ""
     prometheusEndpoint: ""
     tempoEndpoint: ""
+    # Extra request headers, each sent only to its own backend: a
+    # multi-tenant X-Scope-OrgID, for example. headers holds non-secret
+    # ones and becomes --<backend>-header arguments, so Authorization,
+    # Proxy-Authorization and Cookie are refused there. Credentials go in an
+    # existing Secret: each <backend>Key names a key holding "Key: Value"
+    # lines (for example "Authorization: Bearer ..."), mounted read-only
+    # (0440) as --<backend>-header-file. Values are never logged.
+    headers:
+      loki: {}
+      prometheus: {}
+      tempo: {}
+    headersSecret:
+      existingSecret: ""
+      lokiKey: ""
+      prometheusKey: ""
+      tempoKey: ""
   # Concurrent reconciles per controller. Requeues are already deduplicated
   # and rate-limited; raise this only if reconcile latency is a bottleneck.
   # Each concurrent Investigation holds one collection in memory (see

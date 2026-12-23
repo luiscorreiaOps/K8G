@@ -127,6 +127,9 @@ spec:
   serviceAccountName: {{ include "k8g.name" . }}
   {{- with (include "k8g.scheduling" .) }}{{ . | trim | nindent 2 }}{{ end }}
   {{- $ext := .Values.externalAnalyzers.analyzers }}
+  {{- $pp := .Values.prometheusProbe }}
+  {{- $probes := dict "prometheusEndpoint" $pp.endpoint "headers" (dict "prometheus" $pp.headers) "headersSecret" (dict "existingSecret" $pp.headersSecret.existingSecret "prometheusKey" $pp.headersSecret.key) }}
+  {{- $headerVolume := include "k8g.probeHeaderVolume" $probes }}
   {{- /* With external analyzers, the token is mounted into the scanner
          only (k8g.externalAnalyzerVolumes), never into a sidecar. */}}
   automountServiceAccountToken: {{ not $ext }}
@@ -134,13 +137,23 @@ spec:
     runAsNonRoot: true
     runAsUser: 65532
     runAsGroup: 65532
+    {{- if $headerVolume }}
+    # Secret volume files are owned by root; the group makes the 0440
+    # header file readable.
+    fsGroup: 65532
+    {{- end }}
     seccompProfile:
       type: RuntimeDefault
   {{- if $ext }}
   initContainers:
     {{- include "k8g.externalAnalyzerSidecars" . | trim | nindent 4 }}
+  {{- end }}
+  {{- if or $ext $headerVolume }}
   volumes:
+    {{- if $ext }}
     {{- include "k8g.externalAnalyzerVolumes" . | nindent 4 }}
+    {{- end }}
+    {{- with $headerVolume }}{{ . | trim | nindent 4 }}{{ end }}
   {{- end }}
   containers:
     - name: scanner
@@ -200,6 +213,7 @@ spec:
         - --prometheus-endpoint={{ . }}
         - --prometheus-saturation-threshold={{ $.Values.prometheusProbe.saturationThreshold }}
         {{- end }}
+        {{- with (include "k8g.probeHeaderArgs" $probes) }}{{ . | trim | nindent 8 }}{{ end }}
         {{- /* Cluster-scoped reads are always attempted; require complete
                coverage only when all three grants exist. */}}
         {{- if and .Values.nodeInsight.enabled .Values.storageInsight.enabled .Values.rbacInsight.enabled }}
@@ -214,13 +228,16 @@ spec:
         - --external-analyzer-max-severity={{ $.Values.externalAnalyzers.maxSeverity }}
         - --external-analyzer-concurrency={{ $.Values.externalAnalyzers.concurrency }}
         {{- end }}
-      {{- if $ext }}
+      {{- if or $ext $headerVolume }}
       volumeMounts:
+        {{- if $ext }}
         - name: external-analyzers
           mountPath: {{ include "k8g.externalAnalyzerSocketDir" . }}
         - name: kube-api-access
           mountPath: /var/run/secrets/kubernetes.io/serviceaccount
           readOnly: true
+        {{- end }}
+        {{- with (include "k8g.probeHeaderMount" $probes) }}{{ . | trim | nindent 8 }}{{ end }}
       {{- end }}
       securityContext:
         allowPrivilegeEscalation: false
@@ -327,3 +344,60 @@ env:
 - name: K8G_LOG_FORMAT
   value: {{ .Values.log.format | quote }}
 {{- end }}
+
+{{/*
+Extra request headers of the telemetry probes. The argument is a probes
+dict: lokiEndpoint/prometheusEndpoint/tempoEndpoint, headers.<backend>
+(non-secret "Key: Value" pairs, passed as --<backend>-header) and
+headersSecret (existingSecret and <backend>Key: a Secret key holding
+"Key: Value" lines, mounted at /etc/k8g-probe-headers/<backend> and passed
+as --<backend>-header-file). Credentials never go into arguments.
+*/}}
+{{- define "k8g.probeHeaderDir" -}}/etc/k8g-probe-headers{{- end -}}
+{{- define "k8g.probeHeaderArgs" -}}
+{{- $p := . }}
+{{- range $b := list "loki" "prometheus" "tempo" }}
+{{- $endpoint := index $p (printf "%sEndpoint" $b) | default "" }}
+{{- $headers := index ($p.headers | default dict) $b | default dict }}
+{{- $key := index ($p.headersSecret | default dict) (printf "%sKey" $b) | default "" }}
+{{- if and (not $endpoint) (or $headers $key) }}
+{{- fail (printf "probe headers for %s are set but its endpoint is empty" $b) }}
+{{- end }}
+{{- range $name, $value := $headers }}
+{{- if has (lower $name) (list "authorization" "proxy-authorization" "cookie") }}
+{{- fail (printf "probe header %s for %s is a credential: put it in headersSecret, not in headers" $name $b) }}
+{{- end }}
+- {{ printf "--%s-header=%s: %s" $b $name (toString $value) | quote }}
+{{- end }}
+{{- if $key }}
+- --{{ $b }}-header-file={{ include "k8g.probeHeaderDir" $ }}/{{ $b }}
+{{- end }}
+{{- end }}
+{{- end -}}
+{{- define "k8g.probeHeaderItems" -}}
+{{- $p := . }}
+{{- range $b := list "loki" "prometheus" "tempo" }}
+{{- $key := index ($p.headersSecret | default dict) (printf "%sKey" $b) | default "" }}
+{{- if and $key (index $p (printf "%sEndpoint" $b)) }}
+- key: {{ $key | quote }}
+  path: {{ $b }}
+{{- end }}
+{{- end }}
+{{- end -}}
+{{- define "k8g.probeHeaderMount" -}}
+{{- if include "k8g.probeHeaderItems" . }}
+- name: probe-headers
+  mountPath: {{ include "k8g.probeHeaderDir" . }}
+  readOnly: true
+{{- end }}
+{{- end -}}
+{{- define "k8g.probeHeaderVolume" -}}
+{{- with include "k8g.probeHeaderItems" . }}
+- name: probe-headers
+  secret:
+    secretName: {{ required "headersSecret.existingSecret is required when a headersSecret key is set" $.headersSecret.existingSecret | quote }}
+    defaultMode: 288
+    items:
+      {{- . | trim | nindent 6 }}
+{{- end }}
+{{- end -}}

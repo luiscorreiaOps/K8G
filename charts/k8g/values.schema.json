@@ -714,7 +714,9 @@
           "required": [
             "lokiEndpoint",
             "prometheusEndpoint",
-            "tempoEndpoint"
+            "tempoEndpoint",
+            "headers",
+            "headersSecret"
           ],
           "properties": {
             "lokiEndpoint": {
@@ -728,6 +730,81 @@
             "tempoEndpoint": {
               "type": "string",
               "pattern": "^(https?://[^\\s]+)?$"
+            },
+            "headers": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "loki",
+                "prometheus",
+                "tempo"
+              ],
+              "properties": {
+                "loki": {
+                  "type": "object",
+                  "propertyNames": {
+                    "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$"
+                  },
+                  "additionalProperties": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "^[^\\x00-\\x08\\x0a-\\x1f\\x7f]+$"
+                  }
+                },
+                "prometheus": {
+                  "type": "object",
+                  "propertyNames": {
+                    "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$"
+                  },
+                  "additionalProperties": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "^[^\\x00-\\x08\\x0a-\\x1f\\x7f]+$"
+                  }
+                },
+                "tempo": {
+                  "type": "object",
+                  "propertyNames": {
+                    "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$"
+                  },
+                  "additionalProperties": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "^[^\\x00-\\x08\\x0a-\\x1f\\x7f]+$"
+                  }
+                }
+              }
+            },
+            "headersSecret": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "existingSecret",
+                "lokiKey",
+                "prometheusKey",
+                "tempoKey"
+              ],
+              "properties": {
+                "existingSecret": {
+                  "type": "string",
+                  "maxLength": 253
+                },
+                "lokiKey": {
+                  "type": "string",
+                  "pattern": "^[-._a-zA-Z0-9]*$",
+                  "maxLength": 253
+                },
+                "prometheusKey": {
+                  "type": "string",
+                  "pattern": "^[-._a-zA-Z0-9]*$",
+                  "maxLength": 253
+                },
+                "tempoKey": {
+                  "type": "string",
+                  "pattern": "^[-._a-zA-Z0-9]*$",
+                  "maxLength": 253
+                }
+              }
             }
           }
         }
@@ -1011,7 +1088,9 @@
           "required": [
             "lokiEndpoint",
             "prometheusEndpoint",
-            "tempoEndpoint"
+            "tempoEndpoint",
+            "headers",
+            "headersSecret"
           ],
           "properties": {
             "lokiEndpoint": {
@@ -1025,6 +1104,81 @@
             "tempoEndpoint": {
               "type": "string",
               "pattern": "^(https?://[^\\s]+)?$"
+            },
+            "headers": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "loki",
+                "prometheus",
+                "tempo"
+              ],
+              "properties": {
+                "loki": {
+                  "type": "object",
+                  "propertyNames": {
+                    "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$"
+                  },
+                  "additionalProperties": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "^[^\\x00-\\x08\\x0a-\\x1f\\x7f]+$"
+                  }
+                },
+                "prometheus": {
+                  "type": "object",
+                  "propertyNames": {
+                    "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$"
+                  },
+                  "additionalProperties": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "^[^\\x00-\\x08\\x0a-\\x1f\\x7f]+$"
+                  }
+                },
+                "tempo": {
+                  "type": "object",
+                  "propertyNames": {
+                    "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$"
+                  },
+                  "additionalProperties": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "^[^\\x00-\\x08\\x0a-\\x1f\\x7f]+$"
+                  }
+                }
+              }
+            },
+            "headersSecret": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "existingSecret",
+                "lokiKey",
+                "prometheusKey",
+                "tempoKey"
+              ],
+              "properties": {
+                "existingSecret": {
+                  "type": "string",
+                  "maxLength": 253
+                },
+                "lokiKey": {
+                  "type": "string",
+                  "pattern": "^[-._a-zA-Z0-9]*$",
+                  "maxLength": 253
+                },
+                "prometheusKey": {
+                  "type": "string",
+                  "pattern": "^[-._a-zA-Z0-9]*$",
+                  "maxLength": 253
+                },
+                "tempoKey": {
+                  "type": "string",
+                  "pattern": "^[-._a-zA-Z0-9]*$",
+                  "maxLength": 253
+                }
+              }
             }
           }
         },
@@ -1259,7 +1413,9 @@
       "additionalProperties": false,
       "required": [
         "endpoint",
-        "saturationThreshold"
+        "saturationThreshold",
+        "headers",
+        "headersSecret"
       ],
       "properties": {
         "endpoint": {
@@ -1270,6 +1426,36 @@
           "type": "number",
           "exclusiveMinimum": 0,
           "maximum": 100
+        },
+        "headers": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x08\\x0a-\\x1f\\x7f]+$"
+          }
+        },
+        "headersSecret": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "existingSecret",
+            "key"
+          ],
+          "properties": {
+            "existingSecret": {
+              "type": "string",
+              "maxLength": 253
+            },
+            "key": {
+              "type": "string",
+              "pattern": "^[-._a-zA-Z0-9]*$",
+              "maxLength": 253
+            }
+          }
         }
       }
     },

@@ -191,6 +191,7 @@ spec:
           type: RuntimeDefault
       volumes:
         {{- include "k8g.stateVolume" . | nindent 8 }}
+        {{- with (include "k8g.probeHeaderVolume" .Values.operator.probes) }}{{ . | trim | nindent 8 }}{{ end }}
       {{- if $hasClusters }}
         - name: clusters-config
           configMap:
@@ -293,6 +294,7 @@ spec:
             {{- with .Values.operator.probes.tempoEndpoint }}
             - --tempo-endpoint={{ . }}
             {{- end }}
+            {{- with (include "k8g.probeHeaderArgs" .Values.operator.probes) }}{{ . | trim | nindent 12 }}{{ end }}
             - --max-concurrent-reconciles={{ .Values.operator.maxConcurrentReconciles }}
           ports:
             - containerPort: 8081
@@ -313,6 +315,7 @@ spec:
               port: healthz
           volumeMounts:
             {{- include "k8g.stateMount" . | nindent 12 }}
+            {{- with (include "k8g.probeHeaderMount" .Values.operator.probes) }}{{ . | trim | nindent 12 }}{{ end }}
           {{- if $hasClusters }}
             - name: clusters-config
               mountPath: /etc/k8g-clusters/clusters.json
