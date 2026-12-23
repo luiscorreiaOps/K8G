@@ -14,8 +14,9 @@ import (
 // Listen opens address, which must be unix:///absolute/path.sock or a
 // loopback host:port: the plugin serves only processes on the same host or
 // in the same Pod. A socket is created owner-only plus group (for a
-// sidecar sharing the directory), in a directory others cannot write; an
-// existing path is replaced only when it is a socket this user owns.
+// sidecar sharing the directory), in a directory others cannot write,
+// which is created 0700 when missing; an existing path is replaced only
+// when it is a socket this user owns.
 func Listen(address string) (net.Listener, error) {
 	if path, ok := strings.CutPrefix(address, "unix://"); ok {
 		return listenUnix(path)
@@ -33,6 +34,11 @@ func Listen(address string) (net.Listener, error) {
 func listenUnix(path string) (net.Listener, error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return nil, errors.New("the unix socket path must be absolute and clean")
+	}
+	// A missing socket directory is created owner-only: a Pod's shared
+	// emptyDir is world-writable, a directory of its own is not.
+	if err := os.Mkdir(filepath.Dir(path), 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		return nil, fmt.Errorf("socket directory: %w", err)
 	}
 	if err := learnedpack.CheckDir(filepath.Dir(path)); err != nil {
 		return nil, fmt.Errorf("socket directory: %w", err)

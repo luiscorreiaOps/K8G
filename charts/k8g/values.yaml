@@ -289,6 +289,52 @@ externalAnalyzers:
     limits:
       cpu: 500m
       memory: 128Mi
+# What K8G learned about this cluster (docs/learning.md) for the scan
+# Job/CronJob. `k8g learn serve`, from the K8G image, runs as a native
+# sidecar: it reads the packs from existingClaim, mounted read-only, and
+# serves them on a Unix socket only the scanner shares. Packs add advisory
+# ext.learned.* findings and routine-hour context; they never hide a
+# finding or change a severity. enabled: false is the chart's --learned
+# off. Pods mounting the claim set fsGroupChangePolicy: OnRootMismatch, so
+# the kubelet does not make pack files group-writable (K8G refuses those).
+learned:
+  enabled: false
+  existingClaim: ""
+  # Pack directories in the claim, served together (1-16).
+  packs: [cluster]
+  # Entries left out: rule IDs (local.<name>) or routine:<series>.
+  disable: []
+  # How often the sidecar looks for a new generation.
+  reload: 30s
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi
+  # Rebuilds packs[0] on a schedule with `k8g learn build`, reading history
+  # from prometheusProbe.endpoint with its headers (read-only queries, no
+  # Kubernetes API access, no model). Empty schedule: no CronJob; build
+  # elsewhere and copy the pack directory into the claim. The builder
+  # mounts the claim read-write: a ReadWriteOnce claim needs it and the scan
+  # Pods on one node, so prefer ReadWriteMany.
+  build:
+    schedule: ""
+    days: 56
+    timezone: ""
+    # name=PromQL, 1-32; see docs/learning.md for examples.
+    series: []
+    # series=rule-prefix: findings the series gives routine context to.
+    explains: []
+    keep: 5
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: "1"
+        memory: 256Mi
 schedulingSimulation:
   # Simulates scheduling of Pending Pods against every Node (affinity,
   # taints, topology spread) with the upstream scheduler's matching code:

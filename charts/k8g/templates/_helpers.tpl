@@ -127,12 +127,14 @@ spec:
   serviceAccountName: {{ include "k8g.name" . }}
   {{- with (include "k8g.scheduling" .) }}{{ . | trim | nindent 2 }}{{ end }}
   {{- $ext := .Values.externalAnalyzers.analyzers }}
+  {{- $learned := .Values.learned.enabled }}
+  {{- $side := or $ext $learned }}
   {{- $pp := .Values.prometheusProbe }}
   {{- $probes := dict "prometheusEndpoint" $pp.endpoint "headers" (dict "prometheus" $pp.headers) "headersSecret" (dict "existingSecret" $pp.headersSecret.existingSecret "prometheusKey" $pp.headersSecret.key) }}
   {{- $headerVolume := include "k8g.probeHeaderVolume" $probes }}
   {{- /* With external analyzers, the token is mounted into the scanner
          only (k8g.externalAnalyzerVolumes), never into a sidecar. */}}
-  automountServiceAccountToken: {{ not $ext }}
+  automountServiceAccountToken: {{ not $side }}
   securityContext:
     runAsNonRoot: true
     runAsUser: 65532
@@ -141,23 +143,37 @@ spec:
     # Secret volume files are owned by root; the group makes the 0440
     # header file readable.
     fsGroup: 65532
+    {{- if $learned }}
+    fsGroupChangePolicy: OnRootMismatch
+    {{- end }}
     {{- end }}
     seccompProfile:
       type: RuntimeDefault
-  {{- if $ext }}
+  {{- if $side }}
   initContainers:
-    {{- include "k8g.externalAnalyzerSidecars" . | trim | nindent 4 }}
-  {{- end }}
-  {{- if or $ext $headerVolume }}
-  volumes:
     {{- if $ext }}
+    {{- include "k8g.externalAnalyzerSidecars" . | trim | nindent 4 }}
+    {{- end }}
+    {{- if $learned }}
+    {{- include "k8g.learnedSidecar" . | trim | nindent 4 }}
+    {{- end }}
+  {{- end }}
+  {{- if or $side $headerVolume }}
+  volumes:
+    {{- if $side }}
     {{- include "k8g.externalAnalyzerVolumes" . | nindent 4 }}
+    {{- end }}
+    {{- if $learned }}
+    - name: learned-packs
+      persistentVolumeClaim:
+        claimName: {{ required "learned.existingClaim is required when learned.enabled is true" .Values.learned.existingClaim | quote }}
+        readOnly: true
     {{- end }}
     {{- with $headerVolume }}{{ . | trim | nindent 4 }}{{ end }}
   {{- end }}
   containers:
     - name: scanner
-      image: {{ if .Values.image.digest }}{{ printf "%s@%s" .Values.image.repository .Values.image.digest | quote }}{{ else }}{{ printf "%s:%s" .Values.image.repository .Values.image.tag | quote }}{{ end }}
+      image: {{ include "k8g.image" . }}
       imagePullPolicy: {{ .Values.image.pullPolicy }}
       env:
       {{- include "k8g.logEnv" . | nindent 8 }}
@@ -219,8 +235,11 @@ spec:
         {{- if and .Values.nodeInsight.enabled .Values.storageInsight.enabled .Values.rbacInsight.enabled }}
         - --require-complete
         {{- end }}
-        {{- with $ext }}
-        {{- range . }}
+        {{- if $learned }}
+        - --external-analyzer=learned=unix://{{ include "k8g.learnedSocket" . }}
+        {{- end }}
+        {{- if $side }}
+        {{- range $ext }}
         - --external-analyzer={{ .name }}=unix://{{ include "k8g.externalAnalyzerSocketDir" $ }}/{{ .name }}.sock
         {{- end }}
         - --external-analyzer-timeout={{ $.Values.externalAnalyzers.timeout }}
@@ -228,9 +247,9 @@ spec:
         - --external-analyzer-max-severity={{ $.Values.externalAnalyzers.maxSeverity }}
         - --external-analyzer-concurrency={{ $.Values.externalAnalyzers.concurrency }}
         {{- end }}
-      {{- if or $ext $headerVolume }}
+      {{- if or $side $headerVolume }}
       volumeMounts:
-        {{- if $ext }}
+        {{- if $side }}
         - name: external-analyzers
           mountPath: {{ include "k8g.externalAnalyzerSocketDir" . }}
         - name: kube-api-access
@@ -249,6 +268,54 @@ spec:
 {{- end -}}
 
 {{- define "k8g.externalAnalyzerSocketDir" -}}/var/run/k8g-analyzers{{- end -}}
+{{- define "k8g.learnedSocket" -}}{{ include "k8g.externalAnalyzerSocketDir" . }}/learned/learned.sock{{- end -}}
+{{- define "k8g.learnedDir" -}}/var/lib/k8g-learned{{- end -}}
+{{- define "k8g.image" -}}
+{{- if .Values.image.digest }}{{ printf "%s@%s" .Values.image.repository .Values.image.digest | quote }}{{ else }}{{ printf "%s:%s" .Values.image.repository .Values.image.tag | quote }}{{ end }}
+{{- end -}}
+
+{{/*
+`k8g learn serve` as a native sidecar of the scan Pod: it reads the packs
+read-only and serves them on a socket in a directory of its own (created
+0700) inside the analyzer socket emptyDir. No ServiceAccount token.
+*/}}
+{{- define "k8g.learnedSidecar" -}}
+{{- range .Values.externalAnalyzers.analyzers }}
+{{- if eq .name "learned" }}
+{{- fail "externalAnalyzers.analyzers: the name learned is used by learned.enabled" }}
+{{- end }}
+{{- end }}
+- name: learned
+  image: {{ include "k8g.image" . }}
+  imagePullPolicy: {{ .Values.image.pullPolicy }}
+  restartPolicy: Always
+  env:
+  {{- include "k8g.logEnv" . | nindent 4 }}
+  args:
+    - learn
+    - serve
+    - --listen=unix://{{ include "k8g.learnedSocket" . }}
+    - --reload={{ .Values.learned.reload }}
+    {{- range .Values.learned.packs }}
+    - --dir={{ include "k8g.learnedDir" $ }}/{{ . }}
+    {{- end }}
+    {{- range .Values.learned.disable }}
+    - --disable={{ . }}
+    {{- end }}
+  volumeMounts:
+    - name: external-analyzers
+      mountPath: {{ include "k8g.externalAnalyzerSocketDir" . }}
+    - name: learned-packs
+      mountPath: {{ include "k8g.learnedDir" . }}
+      readOnly: true
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop: [ALL]
+  resources:
+    {{- toYaml .Values.learned.resources | nindent 4 }}
+{{- end -}}
 
 {{/*
 External analyzer sidecars of the scan Pod: native sidecars, so the Job

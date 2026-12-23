@@ -211,6 +211,17 @@ func TestListenRefusesUnsafeAddresses(t *testing.T) {
 	if raw, _ := os.ReadFile(file); string(raw) != "keep" {
 		t.Fatal("a regular file was replaced")
 	}
+	// In a world-writable directory (a Pod's emptyDir) the socket goes in
+	// a directory of its own.
+	own := filepath.Join(open, "learned", "s.sock")
+	sl, err := Listen("unix://" + own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = sl.Close()
+	if st, err := os.Stat(filepath.Dir(own)); err != nil || st.Mode().Perm() != 0o700 {
+		t.Fatalf("socket directory %v %v", st.Mode(), err)
+	}
 	ln, err := Listen("127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

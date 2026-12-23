@@ -48,6 +48,10 @@ on a Unix socket (created 0660, in a directory others cannot write) or a
 loopback address, reads packs and nothing else, and never calls a model or
 the cluster. `--learned off` and `K8G_LEARNED=off` skip it.
 
+In a cluster, the Helm chart's `learned` values run the plugin as a
+sidecar of the scan Job and, optionally, a CronJob that rebuilds the pack
+from Prometheus (see the chart's README, "Learned packs").
+
 ## Gates decide, not the model
 
 `learn build` learns each routine from the most recent `--learn-days`

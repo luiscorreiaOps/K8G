@@ -109,6 +109,46 @@ externalAnalyzers:
   limitation; the Job still completes.
 - The api, metrics, A2A and operator modes do not run external analyzers.
 
+### Learned packs
+
+`learned.enabled` serves what K8G learned about the cluster
+([learning](../../docs/learning.md)) to the scan Job or CronJob. A native
+sidecar runs `k8g learn serve` from the K8G image with the packs of
+`learned.existingClaim` mounted read-only:
+
+```yaml
+learned:
+  enabled: true
+  existingClaim: k8g-learned
+  packs: [cluster]
+  build:
+    schedule: "0 3 * * 0"
+    timezone: America/Sao_Paulo
+    series:
+      - restarts=sum(increase(kube_pod_container_status_restarts_total[1h]))
+      - running-pods=max_over_time(sum(kube_pod_status_phase{phase="Running"})[1h:5m])
+    explains:
+      - restarts=pod.crash
+```
+
+- The sidecar gets no ServiceAccount token and listens in its own 0700
+  directory of the socket emptyDir. The scanner never mounts the claim.
+- Findings appear as `ext.learned.local.<name>`, and findings at a learned
+  routine hour carry `learned` context. Nothing is hidden and no severity
+  changes; `learned.enabled: false` is the same as `--learned off`.
+- `learned.disable` leaves entries out (`routine:restarts`, `local.<name>`)
+  without rebuilding the pack.
+- `learned.build.schedule` adds a CronJob that rebuilds `packs[0]` from
+  `prometheusProbe.endpoint` and its headers: Prometheus queries only, no
+  Kubernetes credentials, no model. Each run writes a new generation; the
+  sidecar picks it up on its next start or reload. Without a schedule, build
+  the pack elsewhere and copy it into the claim as UID 65532, directories
+  0700 and files 0600.
+- The CronJob mounts the claim read-write, so a ReadWriteOnce claim needs it
+  and the scan Pods on one node; prefer ReadWriteMany. Both set
+  `fsGroupChangePolicy: OnRootMismatch` so the kubelet does not make pack
+  files group-writable, which K8G refuses.
+
 ## Pod placement
 
 `nodeSelector`, `tolerations` and `affinity` apply to every Pod the chart

@@ -127,6 +127,9 @@ contains.
   `routines` and `learned-pack` capabilities, additive within `v1alpha1`.
 - Local rules pinned to a cluster compare the bundle's `cluster` identity;
   before, they compared the identity method text, the same on every cluster.
+- Helm: `learned.enabled` serves learned packs from a read-only claim to the
+  scan Job through a `k8g learn serve` sidecar; `learned.build.schedule`
+  adds a CronJob that rebuilds the pack from Prometheus.
 - Learned packs report how full each limit is and warn near one. Past the
   series limit a connected model may order only the near-tied series at the
   cut; notes keep people's words before a model's.

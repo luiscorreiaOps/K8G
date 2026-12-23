@@ -48,6 +48,8 @@ smoke: build
 OP_REM_STATE = --set operator.remediation.statePVC.existingClaim=st --set operator.remediation.statePVC.mountPath=/var/lib/k8g-remediation
 # One external analyzer sidecar for the chart checks.
 EXT_ANALYZER = --set-json 'externalAnalyzers.analyzers=[{"name":"owner-label","image":"registry.example.com/owner-label@sha256:0000000000000000000000000000000000000000000000000000000000000000"}]'
+LEARNED := --set learned.enabled=true --set learned.existingClaim=packs
+LEARNED_BUILD := --set prometheusProbe.endpoint=http://prometheus:9090 --set learned.build.schedule='0 3 * * 0' --set-json 'learned.build.series=["restarts=sum(increase(kube_pod_container_status_restarts_total[1h]))"]'
 helm-check:
 	$(HELM) lint --strict charts/k8g
 	$(HELM) template k8g charts/k8g -n demo > /tmp/k8g-chart-job.yaml
@@ -163,6 +165,19 @@ helm-check:
 	! $(HELM) template k8g-ext-dup charts/k8g -n demo --set-json 'externalAnalyzers.analyzers=[{"name":"a","image":"x"},{"name":"a","image":"y"}]' >/dev/null 2>&1
 	! $(HELM) template k8g-ext-bad charts/k8g -n demo --set-json 'externalAnalyzers.analyzers=[{"name":"A_b","image":"x"}]' >/dev/null 2>&1
 	! $(HELM) template k8g-ext-timeout charts/k8g -n demo $(EXT_ANALYZER) --set externalAnalyzers.timeout=5m >/dev/null 2>&1
+	$(HELM) template k8g-learned charts/k8g -n demo $(LEARNED) | grep -q -- '--external-analyzer=learned=unix:///var/run/k8g-analyzers/learned/learned.sock'
+	$(HELM) template k8g-learned charts/k8g -n demo $(LEARNED) | grep -A3 'name: learned-packs' | grep -q 'readOnly: true'
+	test "$$($(HELM) template k8g-learned charts/k8g -n demo $(LEARNED) | grep -c 'mountPath: /var/lib/k8g-learned')" = 1
+	test "$$($(HELM) template k8g-learned charts/k8g -n demo $(LEARNED) | grep -c 'name: kube-api-access')" = 2
+	$(HELM) template k8g-learned charts/k8g -n demo $(LEARNED) --set-json 'learned.disable=["routine:restarts"]' | grep -q -- '--disable=routine:restarts'
+	! $(HELM) template k8g-learned charts/k8g -n demo $(LEARNED) | grep -q 'kind: CronJob'
+	$(HELM) template k8g-learned charts/k8g -n demo $(LEARNED) $(LEARNED_BUILD) | grep -q 'fsGroupChangePolicy: OnRootMismatch'
+	$(HELM) template k8g-learned charts/k8g -n demo $(LEARNED) $(LEARNED_BUILD) | grep -q -- '- build$$'
+	! $(HELM) template k8g-learned-noclaim charts/k8g -n demo --set learned.enabled=true >/dev/null 2>&1
+	! $(HELM) template k8g-learned-noprom charts/k8g -n demo $(LEARNED) --set learned.build.schedule='0 3 * * 0' --set-json 'learned.build.series=["a=up"]' >/dev/null 2>&1
+	! $(HELM) template k8g-learned-dup charts/k8g -n demo $(LEARNED) --set-json 'externalAnalyzers.analyzers=[{"name":"learned","image":"x"}]' >/dev/null 2>&1
+	! $(HELM) template k8g-learned-bad charts/k8g -n demo $(LEARNED) --set-json 'learned.disable=["../x"]' >/dev/null 2>&1
+	! $(HELM) template k8g-off charts/k8g -n demo --set learned.existingClaim=c | grep -q 'learned'
 image-binary:
 	mkdir -p bin/image
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(IMAGE_GOARCH) $(GO) build -trimpath -o bin/image/k8g ./cmd/k8g

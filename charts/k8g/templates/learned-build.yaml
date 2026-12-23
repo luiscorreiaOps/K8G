@@ -1,0 +1,93 @@
+{{- /*
+Rebuilds learned.packs[0] with `k8g learn build`: Prometheus queries only,
+no ServiceAccount token, no model. Each run writes a new generation next to
+the old ones; the scan Pods' sidecar picks it up.
+*/}}
+{{- if and (eq .Values.mode "scan") .Values.learned.enabled .Values.learned.build.schedule }}
+{{- $b := .Values.learned.build }}
+{{- $pp := .Values.prometheusProbe }}
+{{- if not $pp.endpoint }}
+{{- fail "learned.build.schedule needs prometheusProbe.endpoint: the history is read from there" }}
+{{- end }}
+{{- if not $b.series }}
+{{- fail "learned.build.schedule needs learned.build.series (name=PromQL)" }}
+{{- end }}
+{{- $probes := dict "prometheusEndpoint" $pp.endpoint "headers" (dict "prometheus" $pp.headers) "headersSecret" (dict "existingSecret" $pp.headersSecret.existingSecret "prometheusKey" $pp.headersSecret.key) }}
+{{- $headerVolume := include "k8g.probeHeaderVolume" $probes }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "k8g.name" . }}-learn
+spec:
+  schedule: {{ $b.schedule | quote }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 2
+  startingDeadlineSeconds: 600
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 3600
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: k8g-learn
+            app.kubernetes.io/instance: {{ .Release.Name }}
+            {{- include "k8g.meshOptOutLabelsForced" . | nindent 12 }}
+          annotations:
+            {{- include "k8g.meshOptOutAnnotationsForced" . | nindent 12 }}
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          {{- with (include "k8g.scheduling" .) }}{{ . | trim | nindent 10 }}{{ end }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            # The group lets the builder create the pack directory in the
+            # claim's root; OnRootMismatch keeps the kubelet from making
+            # existing pack files group-writable on later mounts.
+            fsGroup: 65532
+            fsGroupChangePolicy: OnRootMismatch
+            seccompProfile:
+              type: RuntimeDefault
+          volumes:
+            - name: learned-packs
+              persistentVolumeClaim:
+                claimName: {{ required "learned.existingClaim is required when learned.enabled is true" .Values.learned.existingClaim | quote }}
+            {{- with $headerVolume }}{{ . | trim | nindent 12 }}{{ end }}
+          containers:
+            - name: learn
+              image: {{ include "k8g.image" . }}
+              imagePullPolicy: {{ .Values.image.pullPolicy }}
+              env:
+              {{- include "k8g.logEnv" . | nindent 16 }}
+              args:
+                - learn
+                - build
+                - --dir={{ include "k8g.learnedDir" . }}/{{ first .Values.learned.packs }}
+                - --prometheus-endpoint={{ $pp.endpoint }}
+                {{- with (include "k8g.probeHeaderArgs" $probes) }}{{ . | trim | nindent 16 }}{{ end }}
+                - --days={{ $b.days }}
+                - --keep={{ $b.keep }}
+                {{- with $b.timezone }}
+                - --timezone={{ . }}
+                {{- end }}
+                {{- range $b.series }}
+                - {{ printf "--series=%s" . | quote }}
+                {{- end }}
+                {{- range $b.explains }}
+                - --explains={{ . }}
+                {{- end }}
+              volumeMounts:
+                - name: learned-packs
+                  mountPath: {{ include "k8g.learnedDir" . }}
+                {{- with (include "k8g.probeHeaderMount" $probes) }}{{ . | trim | nindent 16 }}{{ end }}
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              resources:
+                {{- toYaml $b.resources | nindent 16 }}
+{{- end }}
