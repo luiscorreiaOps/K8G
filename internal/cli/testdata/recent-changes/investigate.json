@@ -1,0 +1,1207 @@
+{
+  "investigation": {
+    "recentChanges": {
+      "basis": "reconstructed-from-collected-evidence",
+      "root": {
+        "cluster": "fixture-cluster",
+        "apiVersion": "apps/v1",
+        "kind": "Deployment",
+        "namespace": "demo",
+        "name": "checkout",
+        "uid": "checkout-uid",
+        "resourceVersion": "1"
+      },
+      "window": "30m0s",
+      "windowStart": "2026-12-07T11:12:20Z",
+      "firstFailureAt": "2026-12-07T11:42:20Z",
+      "firstFailureEvidenceRefs": [
+        "60bfdccb4a9fe6ba938c1c5f8119d30098b3eaa533a32b439f45ce1726c6a800"
+      ],
+      "changes": [
+        {
+          "at": "2026-12-07T11:30:00Z",
+          "resource": {
+            "cluster": "fixture-cluster",
+            "apiVersion": "autoscaling/v2",
+            "kind": "HorizontalPodAutoscaler",
+            "namespace": "demo",
+            "name": "checkout",
+            "uid": "checkout-hpa-uid",
+            "resourceVersion": "1"
+          },
+          "kind": "autoscale",
+          "summary": "changed the target's replica count (event SuccessfulRescale)",
+          "evidenceRefs": [
+            "143d6be6e147e2205cfbf5c57879e5a0cf03bbbf31b10851acf8984d699f6f9a"
+          ],
+          "beforeFailureSeconds": 740
+        },
+        {
+          "at": "2026-12-07T11:42:00Z",
+          "resource": {
+            "cluster": "fixture-cluster",
+            "apiVersion": "apps/v1",
+            "kind": "Deployment",
+            "namespace": "demo",
+            "name": "checkout",
+            "uid": "checkout-uid",
+            "resourceVersion": "1"
+          },
+          "kind": "scale",
+          "summary": "scaled a ReplicaSet (event ScalingReplicaSet)",
+          "evidenceRefs": [
+            "ab371ccfc8862c8b11a212ffa42dd8c697f71f77cfe0010a86cbb943ac348056"
+          ],
+          "beforeFailureSeconds": 20
+        },
+        {
+          "at": "2026-12-07T11:42:00Z",
+          "resource": {
+            "cluster": "fixture-cluster",
+            "apiVersion": "apps/v1",
+            "kind": "ReplicaSet",
+            "namespace": "demo",
+            "name": "checkout-7d9",
+            "uid": "checkout-7d9-uid",
+            "resourceVersion": "1"
+          },
+          "kind": "rollout",
+          "summary": "new ReplicaSet (revision 7); image changed for container app",
+          "evidenceRefs": [
+            "b0d7d1aab08c8eddeafa7390d2b8072cd5d70643f0bcb28bb3c094d04eb01ae4",
+            "ed1fb1490c4dab2804624d53acad7403398598c6b85cca39536f936bccbde6cc"
+          ],
+          "beforeFailureSeconds": 20
+        }
+      ],
+      "oldestEventAt": "2026-12-05T10:00:00Z",
+      "limitations": [
+        "Node node-a is referenced but not in the collected evidence; its changes cannot be shown."
+      ]
+    },
+    "hypotheses": [
+      {
+        "id": "cbc5e4e3abc2fbe1d8272fd064709d7b8a6dbe481c15ffdc3f6f3706b525a684",
+        "resource": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "v1",
+          "kind": "Pod",
+          "namespace": "demo",
+          "name": "checkout-7d9-new",
+          "uid": "checkout-7d9-new-uid",
+          "resourceVersion": "1"
+        },
+        "category": "probe-failure",
+        "state": "independently-confirmed",
+        "evidenceRefs": [],
+        "excludedEvidenceRefs": [],
+        "confirmingEvidenceRefs": [
+          "60bfdccb4a9fe6ba938c1c5f8119d30098b3eaa533a32b439f45ce1726c6a800"
+        ],
+        "explanation": "Related event category is a supporting signal, not causal proof; alternatives may coexist."
+      },
+      {
+        "id": "a6d17bdd68048b463b24e832ab69ff314e6188dcbc49ef16b8f85e5c1cb220e5",
+        "resource": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "namespace": "demo",
+          "name": "checkout",
+          "uid": "checkout-uid",
+          "resourceVersion": "1"
+        },
+        "category": "insufficient-cpu",
+        "state": "insufficient-evidence",
+        "evidenceRefs": [],
+        "excludedEvidenceRefs": [],
+        "explanation": "Related event category is a supporting signal, not causal proof; alternatives may coexist."
+      },
+      {
+        "id": "f7c5cbd2a97f8466cf348e99a2142eaa6e0e130e628cd0a9cb09469b104baf53",
+        "resource": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "namespace": "demo",
+          "name": "checkout",
+          "uid": "checkout-uid",
+          "resourceVersion": "1"
+        },
+        "category": "insufficient-memory",
+        "state": "insufficient-evidence",
+        "evidenceRefs": [],
+        "excludedEvidenceRefs": [],
+        "explanation": "Related event category is a supporting signal, not causal proof; alternatives may coexist."
+      },
+      {
+        "id": "3fe68dd31d53410c384614969ba8b596f3d29935dd0eabf15461ef542999e8bc",
+        "resource": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "namespace": "demo",
+          "name": "checkout",
+          "uid": "checkout-uid",
+          "resourceVersion": "1"
+        },
+        "category": "unbound-pvc",
+        "state": "insufficient-evidence",
+        "evidenceRefs": [],
+        "excludedEvidenceRefs": [],
+        "explanation": "Related event category is a supporting signal, not causal proof; alternatives may coexist."
+      },
+      {
+        "id": "b1c7ec6fe91d0f1a0afd45f9ce6180022a65e5130cc08c2503fb84e093be1e7f",
+        "resource": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "namespace": "demo",
+          "name": "checkout",
+          "uid": "checkout-uid",
+          "resourceVersion": "1"
+        },
+        "category": "taint",
+        "state": "insufficient-evidence",
+        "evidenceRefs": [],
+        "excludedEvidenceRefs": [],
+        "explanation": "Related event category is a supporting signal, not causal proof; alternatives may coexist."
+      },
+      {
+        "id": "65ab8003059c04d492536d8dc311f8939eaea179d91b24725ff1ffdf5f50c689",
+        "resource": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "namespace": "demo",
+          "name": "checkout",
+          "uid": "checkout-uid",
+          "resourceVersion": "1"
+        },
+        "category": "mount",
+        "state": "insufficient-evidence",
+        "evidenceRefs": [],
+        "excludedEvidenceRefs": [],
+        "explanation": "Related event category is a supporting signal, not causal proof; alternatives may coexist."
+      },
+      {
+        "id": "160179fad6389598a9f22f62862758b8f84148aa13d57ea7d3fea396a3cb2934",
+        "resource": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "namespace": "demo",
+          "name": "checkout",
+          "uid": "checkout-uid",
+          "resourceVersion": "1"
+        },
+        "category": "registry-auth",
+        "state": "insufficient-evidence",
+        "evidenceRefs": [],
+        "excludedEvidenceRefs": [],
+        "explanation": "Related event category is a supporting signal, not causal proof; alternatives may coexist."
+      },
+      {
+        "id": "bd6d4ed67f7a2d328f837c96e574885c8f11699b7b9fc8e1036e5d3104eb235f",
+        "resource": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "namespace": "demo",
+          "name": "checkout",
+          "uid": "checkout-uid",
+          "resourceVersion": "1"
+        },
+        "category": "image-not-found",
+        "state": "insufficient-evidence",
+        "evidenceRefs": [],
+        "excludedEvidenceRefs": [],
+        "explanation": "Related event category is a supporting signal, not causal proof; alternatives may coexist."
+      },
+      {
+        "id": "7925de37da97ed273a2fb6c562b3fb2cee492c20a11f896716b840c27f5dbeac",
+        "resource": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "namespace": "demo",
+          "name": "checkout",
+          "uid": "checkout-uid",
+          "resourceVersion": "1"
+        },
+        "category": "probe-failure",
+        "state": "insufficient-evidence",
+        "evidenceRefs": [],
+        "excludedEvidenceRefs": [],
+        "explanation": "Related event category is a supporting signal, not causal proof; alternatives may coexist."
+      },
+      {
+        "id": "ca1967fd743e4abc2da0c6d89886427711707fbeda44b8cb949568917699e011",
+        "resource": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "namespace": "demo",
+          "name": "checkout",
+          "uid": "checkout-uid",
+          "resourceVersion": "1"
+        },
+        "category": "recent-change",
+        "state": "supporting-event-observed",
+        "evidenceRefs": [
+          "ab371ccfc8862c8b11a212ffa42dd8c697f71f77cfe0010a86cbb943ac348056"
+        ],
+        "excludedEvidenceRefs": [],
+        "explanation": "3 change(s) to this workload or what it depends on preceded its first failure signal within 30m0s, the closest 20s before (investigation.recentChanges). Timing is a supporting signal, not causal proof."
+      }
+    ],
+    "runbookID": "pod-lifecycle",
+    "runbookVersion": "1",
+    "maxSteps": 2,
+    "mode": "off",
+    "calls": 0,
+    "selection": "B",
+    "decisionSource": "deterministic",
+    "steps": [
+      {
+        "id": "inspect-workload-status",
+        "readOnly": true,
+        "question": "Inspect current workload and container states.",
+        "evidenceRefs": [
+          "60bfdccb4a9fe6ba938c1c5f8119d30098b3eaa533a32b439f45ce1726c6a800",
+          "87ee0d31e5057ccfe25c21a67779e57b7fe592e16886b4e224e52020149b114a"
+        ],
+        "status": "snapshot-evidence-found"
+      },
+      {
+        "id": "inspect-related-events",
+        "readOnly": true,
+        "question": "Inspect observed events related to affected resource UIDs.",
+        "evidenceRefs": [
+          "17fa5e546a3fc23cd78f027eccb956d6b31396841ae8ed69241abc298674d6ff",
+          "5230571b17afa96e404127f00c947b0713edf6c1b5c36751085560238968fe49",
+          "ab371ccfc8862c8b11a212ffa42dd8c697f71f77cfe0010a86cbb943ac348056"
+        ],
+        "status": "snapshot-evidence-found"
+      }
+    ],
+    "stopReason": "runbook-complete"
+  },
+  "schemaVersion": "k8g.io/v1alpha1",
+  "cluster": "fixture-cluster",
+  "namespace": "demo",
+  "status": "complete",
+  "findings": [
+    {
+      "id": "128ec502f3ba1eae34f3f38b33a5c73118b2065e186761c03424e45ebc6976b5",
+      "analyzer": "pod.crash-loop",
+      "analyzerVersion": "1",
+      "severity": "warning",
+      "resource": {
+        "cluster": "fixture-cluster",
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "namespace": "demo",
+        "name": "checkout-7d9-new",
+        "uid": "checkout-7d9-new-uid",
+        "resourceVersion": "1"
+      },
+      "evidenceRefs": [
+        "60bfdccb4a9fe6ba938c1c5f8119d30098b3eaa533a32b439f45ce1726c6a800"
+      ],
+      "confidence": "high",
+      "explanation": "Container app is in CrashLoopBackOff (6 restarts). Cause is unresolved.",
+      "nextSteps": [
+        "Inspect authorized previous container logs, probes and recent changes."
+      ],
+      "completeness": "complete",
+      "correlationQueries": [
+        {
+          "type": "promql",
+          "query": "kube_pod_container_status_restarts_total{namespace=\"demo\", pod=\"checkout-7d9-new\"}",
+          "description": "Restart count for this Pod's containers over time (requires kube-state-metrics)."
+        },
+        {
+          "type": "logql",
+          "query": "{namespace=\"demo\", pod=\"checkout-7d9-new\"}",
+          "description": "Logs for this specific Pod."
+        }
+      ]
+    },
+    {
+      "id": "61de950458c93f130da6e972c6fee4ebe0ec8ae75d4d83882d46e0313d819190",
+      "analyzer": "workload.unavailable",
+      "analyzerVersion": "1",
+      "severity": "warning",
+      "resource": {
+        "cluster": "fixture-cluster",
+        "apiVersion": "apps/v1",
+        "kind": "Deployment",
+        "namespace": "demo",
+        "name": "checkout",
+        "uid": "checkout-uid",
+        "resourceVersion": "1"
+      },
+      "evidenceRefs": [
+        "87ee0d31e5057ccfe25c21a67779e57b7fe592e16886b4e224e52020149b114a"
+      ],
+      "confidence": "high",
+      "explanation": "Deployment has 1/2 available replicas; this may be a rollout in progress.",
+      "nextSteps": [
+        "Inspect owned Pods and rollout conditions; do not infer a root cause from replica counts alone."
+      ],
+      "completeness": "complete",
+      "correlationQueries": [
+        {
+          "type": "logql",
+          "query": "{namespace=\"demo\"}",
+          "description": "Logs across the resource's namespace."
+        }
+      ]
+    },
+    {
+      "id": "75a01be4287fd1bc583b62357d0465af73bd1e1553b529f4e639b21a1ce021d7",
+      "analyzer": "change.preceded-failure",
+      "analyzerVersion": "1",
+      "severity": "info",
+      "resource": {
+        "cluster": "fixture-cluster",
+        "apiVersion": "apps/v1",
+        "kind": "Deployment",
+        "namespace": "demo",
+        "name": "checkout",
+        "uid": "checkout-uid",
+        "resourceVersion": "1"
+      },
+      "evidenceRefs": [
+        "143d6be6e147e2205cfbf5c57879e5a0cf03bbbf31b10851acf8984d699f6f9a",
+        "60bfdccb4a9fe6ba938c1c5f8119d30098b3eaa533a32b439f45ce1726c6a800",
+        "87ee0d31e5057ccfe25c21a67779e57b7fe592e16886b4e224e52020149b114a",
+        "ab371ccfc8862c8b11a212ffa42dd8c697f71f77cfe0010a86cbb943ac348056",
+        "b0d7d1aab08c8eddeafa7390d2b8072cd5d70643f0bcb28bb3c094d04eb01ae4",
+        "ed1fb1490c4dab2804624d53acad7403398598c6b85cca39536f936bccbde6cc"
+      ],
+      "confidence": "high",
+      "explanation": "Changes preceded the first failure signal at 2026-12-07T11:42:20Z: 3 within 30m0s, the closest 20s before (ReplicaSet checkout-7d9: new ReplicaSet (revision 7); image changed for container app). Timing only, not causal proof.",
+      "nextSteps": [
+        "Compare the new ReplicaSet's pod template with the previous revision (kubectl rollout history deployment/checkout -n demo) and check whether only Pods of the new revision fail; consider kubectl rollout undo only after confirming the change is responsible."
+      ],
+      "completeness": "complete",
+      "correlationQueries": [
+        {
+          "type": "logql",
+          "query": "{namespace=\"demo\"}",
+          "description": "Logs across the resource's namespace."
+        }
+      ]
+    }
+  ],
+  "coverage": [
+    {
+      "resource": "/v1, Resource=pods",
+      "namespace": "demo",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "apps/v1, Resource=deployments",
+      "namespace": "demo",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "apps/v1, Resource=replicasets",
+      "namespace": "demo",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "apps/v1, Resource=statefulsets",
+      "namespace": "demo",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "apps/v1, Resource=daemonsets",
+      "namespace": "demo",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "/v1, Resource=services",
+      "namespace": "demo",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "discovery.k8s.io/v1, Resource=endpointslices",
+      "namespace": "demo",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "/v1, Resource=events",
+      "namespace": "demo",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "/v1, Resource=persistentvolumeclaims",
+      "namespace": "demo",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "batch/v1, Resource=jobs",
+      "namespace": "demo",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "batch/v1, Resource=cronjobs",
+      "namespace": "demo",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "autoscaling/v2, Resource=horizontalpodautoscalers",
+      "namespace": "demo",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "/v1, Resource=resourcequotas",
+      "namespace": "demo",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "policy/v1, Resource=poddisruptionbudgets",
+      "namespace": "demo",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "networking.k8s.io/v1, Resource=ingresses",
+      "namespace": "demo",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "networking.k8s.io/v1, Resource=networkpolicies",
+      "namespace": "demo",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "rbac.authorization.k8s.io/v1, Resource=roles",
+      "namespace": "demo",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "rbac.authorization.k8s.io/v1, Resource=rolebindings",
+      "namespace": "demo",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    }
+  ],
+  "evidence": [
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "87ee0d31e5057ccfe25c21a67779e57b7fe592e16886b4e224e52020149b114a",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:00:00Z",
+      "ingestedAt": "2026-12-07T12:00:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "namespace": "demo",
+          "name": "checkout",
+          "uid": "checkout-uid",
+          "resourceVersion": "1"
+        },
+        "labels": {
+          "4e5ef144c51cd25230c144c3e1d8e842b9860b7a3cec2699d4e24e6517fc4b20": "6b259833abafc69bdfec47b8cc4639cfdb71a421e4cc8ade2d1788dcc2e3628c"
+        },
+        "containers": [
+          {
+            "name": "app",
+            "restarts": 0,
+            "memoryLimit": "256Mi",
+            "cpuRequest": "100m",
+            "memoryRequest": "128Mi",
+            "imageHash": "f25dcdf72216f927a4959884d19b79c0c6cd3787943e289632c42253104ff3c5"
+          }
+        ],
+        "conditions": [
+          {
+            "type": "Available",
+            "status": "False",
+            "reason": "MinimumReplicasUnavailable",
+            "lastTransitionTime": "2026-12-07T11:47:10Z"
+          },
+          {
+            "type": "Progressing",
+            "status": "True",
+            "reason": "ReplicaSetUpdated",
+            "lastTransitionTime": "2026-12-05T10:00:00Z"
+          }
+        ],
+        "desired": 2,
+        "available": 1,
+        "createdReplicas": 2,
+        "generation": 7,
+        "observedGeneration": 7,
+        "createdAt": "2026-12-01T09:00:00Z",
+        "revision": "7",
+        "updatedReplicas": 1
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "b0d7d1aab08c8eddeafa7390d2b8072cd5d70643f0bcb28bb3c094d04eb01ae4",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:00:00Z",
+      "ingestedAt": "2026-12-07T12:00:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "apps/v1",
+          "kind": "ReplicaSet",
+          "namespace": "demo",
+          "name": "checkout-6c9",
+          "uid": "checkout-6c9-uid",
+          "resourceVersion": "1"
+        },
+        "owners": [
+          {
+            "cluster": "fixture-cluster",
+            "apiVersion": "apps/v1",
+            "kind": "Deployment",
+            "namespace": "demo",
+            "name": "checkout",
+            "uid": "checkout-uid"
+          }
+        ],
+        "labels": {
+          "4e5ef144c51cd25230c144c3e1d8e842b9860b7a3cec2699d4e24e6517fc4b20": "6b259833abafc69bdfec47b8cc4639cfdb71a421e4cc8ade2d1788dcc2e3628c"
+        },
+        "containers": [
+          {
+            "name": "app",
+            "restarts": 0,
+            "memoryLimit": "256Mi",
+            "cpuRequest": "100m",
+            "memoryRequest": "128Mi",
+            "imageHash": "da57d82768d6d3b08613984a8fb20d9bdc0e97de837aac1c1e378666d9bd7775"
+          }
+        ],
+        "desired": 1,
+        "available": 1,
+        "createdReplicas": 1,
+        "createdAt": "2026-12-05T10:00:00Z",
+        "revision": "6"
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "ed1fb1490c4dab2804624d53acad7403398598c6b85cca39536f936bccbde6cc",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:00:00Z",
+      "ingestedAt": "2026-12-07T12:00:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "apps/v1",
+          "kind": "ReplicaSet",
+          "namespace": "demo",
+          "name": "checkout-7d9",
+          "uid": "checkout-7d9-uid",
+          "resourceVersion": "1"
+        },
+        "owners": [
+          {
+            "cluster": "fixture-cluster",
+            "apiVersion": "apps/v1",
+            "kind": "Deployment",
+            "namespace": "demo",
+            "name": "checkout",
+            "uid": "checkout-uid"
+          }
+        ],
+        "labels": {
+          "4e5ef144c51cd25230c144c3e1d8e842b9860b7a3cec2699d4e24e6517fc4b20": "6b259833abafc69bdfec47b8cc4639cfdb71a421e4cc8ade2d1788dcc2e3628c"
+        },
+        "containers": [
+          {
+            "name": "app",
+            "restarts": 0,
+            "memoryLimit": "256Mi",
+            "cpuRequest": "100m",
+            "memoryRequest": "128Mi",
+            "imageHash": "f25dcdf72216f927a4959884d19b79c0c6cd3787943e289632c42253104ff3c5"
+          }
+        ],
+        "desired": 1,
+        "createdReplicas": 1,
+        "createdAt": "2026-12-07T11:42:00Z",
+        "revision": "7"
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "99f630256ffe4187992e9f35011ecfd10ec7db2128a7a5c89f2e572112574bd1",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:00:00Z",
+      "ingestedAt": "2026-12-07T12:00:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "v1",
+          "kind": "Pod",
+          "namespace": "demo",
+          "name": "checkout-6c9-old",
+          "uid": "checkout-6c9-old-uid",
+          "resourceVersion": "1"
+        },
+        "owners": [
+          {
+            "cluster": "fixture-cluster",
+            "apiVersion": "apps/v1",
+            "kind": "ReplicaSet",
+            "namespace": "demo",
+            "name": "checkout-6c9",
+            "uid": "checkout-6c9-uid"
+          }
+        ],
+        "labels": {
+          "4e5ef144c51cd25230c144c3e1d8e842b9860b7a3cec2699d4e24e6517fc4b20": "6b259833abafc69bdfec47b8cc4639cfdb71a421e4cc8ade2d1788dcc2e3628c"
+        },
+        "node": "node-a",
+        "phase": "Running",
+        "containers": [
+          {
+            "name": "app",
+            "restarts": 0,
+            "memoryLimit": "256Mi",
+            "ready": "True",
+            "cpuRequest": "100m",
+            "memoryRequest": "128Mi"
+          }
+        ],
+        "conditions": [
+          {
+            "type": "Ready",
+            "status": "True",
+            "lastTransitionTime": "2026-12-05T10:00:20Z"
+          }
+        ],
+        "createdAt": "2026-12-05T10:00:05Z"
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "60bfdccb4a9fe6ba938c1c5f8119d30098b3eaa533a32b439f45ce1726c6a800",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:00:00Z",
+      "ingestedAt": "2026-12-07T12:00:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "v1",
+          "kind": "Pod",
+          "namespace": "demo",
+          "name": "checkout-7d9-new",
+          "uid": "checkout-7d9-new-uid",
+          "resourceVersion": "1"
+        },
+        "owners": [
+          {
+            "cluster": "fixture-cluster",
+            "apiVersion": "apps/v1",
+            "kind": "ReplicaSet",
+            "namespace": "demo",
+            "name": "checkout-7d9",
+            "uid": "checkout-7d9-uid"
+          }
+        ],
+        "labels": {
+          "4e5ef144c51cd25230c144c3e1d8e842b9860b7a3cec2699d4e24e6517fc4b20": "6b259833abafc69bdfec47b8cc4639cfdb71a421e4cc8ade2d1788dcc2e3628c"
+        },
+        "node": "node-a",
+        "phase": "Running",
+        "containers": [
+          {
+            "name": "app",
+            "waiting": "CrashLoopBackOff",
+            "previousTermination": "Error",
+            "restarts": 6,
+            "memoryLimit": "256Mi",
+            "ready": "False",
+            "cpuRequest": "100m",
+            "memoryRequest": "128Mi"
+          }
+        ],
+        "conditions": [
+          {
+            "type": "Ready",
+            "status": "False",
+            "reason": "ContainersNotReady",
+            "lastTransitionTime": "2026-12-07T11:42:20Z"
+          },
+          {
+            "type": "ContainersReady",
+            "status": "False",
+            "reason": "ContainersNotReady",
+            "lastTransitionTime": "2026-12-07T11:42:20Z"
+          }
+        ],
+        "createdAt": "2026-12-07T11:42:05Z"
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "d92baba463f9a6652e04b3c3cfba9c82331a0268e5da131f604a89fb7f94544a",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:00:00Z",
+      "ingestedAt": "2026-12-07T12:00:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "autoscaling/v2",
+          "kind": "HorizontalPodAutoscaler",
+          "namespace": "demo",
+          "name": "checkout",
+          "uid": "checkout-hpa-uid",
+          "resourceVersion": "1"
+        },
+        "createdAt": "2026-11-01T00:00:00Z",
+        "hpaTargetRef": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "namespace": "demo",
+          "name": "checkout"
+        },
+        "hpaBoundsObserved": true,
+        "hpaMinReplicas": 2,
+        "hpaMaxReplicas": 6,
+        "hpaObservedReplicas": true,
+        "hpaCurrentReplicas": 2,
+        "hpaDesiredReplicas": 2
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "ab371ccfc8862c8b11a212ffa42dd8c697f71f77cfe0010a86cbb943ac348056",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:00:00Z",
+      "ingestedAt": "2026-12-07T12:00:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "v1",
+          "kind": "Event",
+          "namespace": "demo",
+          "name": "checkout.scaled",
+          "uid": "ev-scaled-uid",
+          "resourceVersion": "1"
+        },
+        "eventReason": "ScalingReplicaSet",
+        "eventCategory": "unclassified",
+        "eventCount": 1,
+        "eventTime": "2026-12-07T11:42:00Z",
+        "regarding": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "namespace": "demo",
+          "name": "checkout",
+          "uid": "checkout-uid"
+        },
+        "createdAt": "2026-12-07T11:42:00Z"
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "143d6be6e147e2205cfbf5c57879e5a0cf03bbbf31b10851acf8984d699f6f9a",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:00:00Z",
+      "ingestedAt": "2026-12-07T12:00:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "v1",
+          "kind": "Event",
+          "namespace": "demo",
+          "name": "checkout.rescale",
+          "uid": "ev-rescale-uid",
+          "resourceVersion": "1"
+        },
+        "eventReason": "SuccessfulRescale",
+        "eventCategory": "unclassified",
+        "eventCount": 1,
+        "eventTime": "2026-12-07T11:30:00Z",
+        "regarding": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "autoscaling/v2",
+          "kind": "HorizontalPodAutoscaler",
+          "namespace": "demo",
+          "name": "checkout",
+          "uid": "checkout-hpa-uid"
+        },
+        "createdAt": "2026-12-07T11:30:00Z"
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "5230571b17afa96e404127f00c947b0713edf6c1b5c36751085560238968fe49",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:00:00Z",
+      "ingestedAt": "2026-12-07T12:00:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "v1",
+          "kind": "Event",
+          "namespace": "demo",
+          "name": "checkout.old-scaled",
+          "uid": "ev-old-scaled-uid",
+          "resourceVersion": "1"
+        },
+        "eventReason": "ScalingReplicaSet",
+        "eventCategory": "unclassified",
+        "eventCount": 1,
+        "eventTime": "2026-12-05T10:00:00Z",
+        "regarding": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "namespace": "demo",
+          "name": "checkout",
+          "uid": "checkout-uid"
+        },
+        "createdAt": "2026-12-05T10:00:00Z"
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "17fa5e546a3fc23cd78f027eccb956d6b31396841ae8ed69241abc298674d6ff",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:00:00Z",
+      "ingestedAt": "2026-12-07T12:00:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "v1",
+          "kind": "Event",
+          "namespace": "demo",
+          "name": "checkout-7d9-new.backoff",
+          "uid": "ev-backoff-uid",
+          "resourceVersion": "1"
+        },
+        "eventReason": "BackOff",
+        "eventCategory": "unclassified",
+        "eventCount": 24,
+        "eventTime": "2026-12-07T11:59:00Z",
+        "regarding": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "v1",
+          "kind": "Pod",
+          "namespace": "demo",
+          "name": "checkout-7d9-new",
+          "uid": "checkout-7d9-new-uid"
+        },
+        "createdAt": "2026-12-07T11:42:30Z"
+      }
+    }
+  ],
+  "topology": {
+    "nodes": [
+      {
+        "id": "167bc005a11ba92acd9cdfaff871e8c42111c50949e60fb9f76abe2d8662a689",
+        "resource": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "apps/v1",
+          "kind": "ReplicaSet",
+          "namespace": "demo",
+          "name": "checkout-7d9",
+          "uid": "checkout-7d9-uid",
+          "resourceVersion": "1"
+        },
+        "observed": true
+      },
+      {
+        "id": "2508fd3304fd03e1e3bc10273e93703b1871d37ad85de9d5a2c268b7a6722ebf",
+        "resource": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "v1",
+          "kind": "Event",
+          "namespace": "demo",
+          "name": "checkout.scaled",
+          "uid": "ev-scaled-uid",
+          "resourceVersion": "1"
+        },
+        "observed": true
+      },
+      {
+        "id": "2b4002627e5ed92ac9175320aac6dbcdee43d894031b15b9ff0bfa1ad7fe6323",
+        "resource": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "v1",
+          "kind": "Event",
+          "namespace": "demo",
+          "name": "checkout.old-scaled",
+          "uid": "ev-old-scaled-uid",
+          "resourceVersion": "1"
+        },
+        "observed": true
+      },
+      {
+        "id": "4f21a3a291baedd3633f891f8f56a8da9f5b29e77a8689db86841f31eba37fd5",
+        "resource": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "v1",
+          "kind": "Event",
+          "namespace": "demo",
+          "name": "checkout-7d9-new.backoff",
+          "uid": "ev-backoff-uid",
+          "resourceVersion": "1"
+        },
+        "observed": true
+      },
+      {
+        "id": "7f2d4a2239a51bd72b9f81008d1c3c48e80fe30f5deb41ba88cecfe59496f5b5",
+        "resource": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "namespace": "demo",
+          "name": "checkout",
+          "uid": "checkout-uid",
+          "resourceVersion": "1"
+        },
+        "observed": true
+      },
+      {
+        "id": "827dacadbf5532673c1ea21d26af7f820af9526259178d16178ff1ba2cf3ef4d",
+        "resource": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "autoscaling/v2",
+          "kind": "HorizontalPodAutoscaler",
+          "namespace": "demo",
+          "name": "checkout",
+          "uid": "checkout-hpa-uid",
+          "resourceVersion": "1"
+        },
+        "observed": true
+      },
+      {
+        "id": "87ca3edbf8381ee40e73bcc2f508b0fc23df3f52cb48be3b4280d2620bd3bbcf",
+        "resource": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "v1",
+          "kind": "Node",
+          "name": "node-a"
+        },
+        "observed": false
+      },
+      {
+        "id": "979c5a48bf93ddfe25ecf4f2a284a689be965693f20b28a93d9ba8ddf041e4bf",
+        "resource": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "v1",
+          "kind": "Event",
+          "namespace": "demo",
+          "name": "checkout.rescale",
+          "uid": "ev-rescale-uid",
+          "resourceVersion": "1"
+        },
+        "observed": true
+      },
+      {
+        "id": "b7b56ab81ada41db015d24e157ada9f43ef8b550384edcbfaf1263a99c2388b2",
+        "resource": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "v1",
+          "kind": "Pod",
+          "namespace": "demo",
+          "name": "checkout-7d9-new",
+          "uid": "checkout-7d9-new-uid",
+          "resourceVersion": "1"
+        },
+        "observed": true
+      },
+      {
+        "id": "dc8fe19404766acb7cdc7eb08ef94cbc7aa570b9eda135b8a01e65b76e8d8f06",
+        "resource": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "v1",
+          "kind": "Pod",
+          "namespace": "demo",
+          "name": "checkout-6c9-old",
+          "uid": "checkout-6c9-old-uid",
+          "resourceVersion": "1"
+        },
+        "observed": true
+      },
+      {
+        "id": "de9fce4ce116857c215cf784b0971958f2e241bccfcd3ec32ea5179845e326f0",
+        "resource": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "apps/v1",
+          "kind": "ReplicaSet",
+          "namespace": "demo",
+          "name": "checkout-6c9",
+          "uid": "checkout-6c9-uid",
+          "resourceVersion": "1"
+        },
+        "observed": true
+      }
+    ],
+    "edges": [
+      {
+        "from": "167bc005a11ba92acd9cdfaff871e8c42111c50949e60fb9f76abe2d8662a689",
+        "to": "b7b56ab81ada41db015d24e157ada9f43ef8b550384edcbfaf1263a99c2388b2",
+        "relation": "owns",
+        "evidenceRefs": [
+          "60bfdccb4a9fe6ba938c1c5f8119d30098b3eaa533a32b439f45ce1726c6a800"
+        ],
+        "confidence": "declared",
+        "observedAt": "2026-12-07T12:00:00Z"
+      },
+      {
+        "from": "7f2d4a2239a51bd72b9f81008d1c3c48e80fe30f5deb41ba88cecfe59496f5b5",
+        "to": "167bc005a11ba92acd9cdfaff871e8c42111c50949e60fb9f76abe2d8662a689",
+        "relation": "owns",
+        "evidenceRefs": [
+          "ed1fb1490c4dab2804624d53acad7403398598c6b85cca39536f936bccbde6cc"
+        ],
+        "confidence": "declared",
+        "observedAt": "2026-12-07T12:00:00Z"
+      },
+      {
+        "from": "7f2d4a2239a51bd72b9f81008d1c3c48e80fe30f5deb41ba88cecfe59496f5b5",
+        "to": "de9fce4ce116857c215cf784b0971958f2e241bccfcd3ec32ea5179845e326f0",
+        "relation": "owns",
+        "evidenceRefs": [
+          "b0d7d1aab08c8eddeafa7390d2b8072cd5d70643f0bcb28bb3c094d04eb01ae4"
+        ],
+        "confidence": "declared",
+        "observedAt": "2026-12-07T12:00:00Z"
+      },
+      {
+        "from": "827dacadbf5532673c1ea21d26af7f820af9526259178d16178ff1ba2cf3ef4d",
+        "to": "7f2d4a2239a51bd72b9f81008d1c3c48e80fe30f5deb41ba88cecfe59496f5b5",
+        "relation": "scales",
+        "evidenceRefs": [
+          "d92baba463f9a6652e04b3c3cfba9c82331a0268e5da131f604a89fb7f94544a"
+        ],
+        "confidence": "declared",
+        "observedAt": "2026-12-07T12:00:00Z"
+      },
+      {
+        "from": "b7b56ab81ada41db015d24e157ada9f43ef8b550384edcbfaf1263a99c2388b2",
+        "to": "87ca3edbf8381ee40e73bcc2f508b0fc23df3f52cb48be3b4280d2620bd3bbcf",
+        "relation": "schedules_on",
+        "evidenceRefs": [
+          "60bfdccb4a9fe6ba938c1c5f8119d30098b3eaa533a32b439f45ce1726c6a800"
+        ],
+        "confidence": "declared",
+        "observedAt": "2026-12-07T12:00:00Z"
+      },
+      {
+        "from": "dc8fe19404766acb7cdc7eb08ef94cbc7aa570b9eda135b8a01e65b76e8d8f06",
+        "to": "87ca3edbf8381ee40e73bcc2f508b0fc23df3f52cb48be3b4280d2620bd3bbcf",
+        "relation": "schedules_on",
+        "evidenceRefs": [
+          "99f630256ffe4187992e9f35011ecfd10ec7db2128a7a5c89f2e572112574bd1"
+        ],
+        "confidence": "declared",
+        "observedAt": "2026-12-07T12:00:00Z"
+      },
+      {
+        "from": "de9fce4ce116857c215cf784b0971958f2e241bccfcd3ec32ea5179845e326f0",
+        "to": "dc8fe19404766acb7cdc7eb08ef94cbc7aa570b9eda135b8a01e65b76e8d8f06",
+        "relation": "owns",
+        "evidenceRefs": [
+          "99f630256ffe4187992e9f35011ecfd10ec7db2128a7a5c89f2e572112574bd1"
+        ],
+        "confidence": "declared",
+        "observedAt": "2026-12-07T12:00:00Z"
+      }
+    ]
+  },
+  "model": {
+    "mode": "off",
+    "calls": 0
+  },
+  "remediation": "not_executed",
+  "limitations": [
+    "Read-only snapshot; no runtime enforcement or remediation.",
+    "The snapshot collects no logs, metrics, Secret data, cloud evidence or causal proof; telemetry probes, when configured, are reported under investigation.externalProbes.",
+    "Cluster identity hashes endpoint and CA; it is not an immutable cluster UID.",
+    "Event history can expire; complete means requested lists completed, not complete operational visibility.",
+    "Node objects and their Ready/MemoryPressure/DiskPressure/PIDPressure conditions are collected when RBAC permits it (cluster-scoped, opt-in in the chart -- see nodeInsight.enabled); graph edges to an unobserved Node still only ever declare a reference, never fabricated health."
+  ]
+}

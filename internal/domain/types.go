@@ -83,6 +83,12 @@ type Container struct {
 	// pressure). Collected for Pod containers and workload pod templates.
 	CPURequest    string `json:"cpuRequest,omitempty"`
 	MemoryRequest string `json:"memoryRequest,omitempty"`
+	// ImageHash is Hash(spec.template.spec.containers[].image), set for
+	// workload pod templates (Deployment, ReplicaSet, StatefulSet,
+	// DaemonSet) only. internal/changes compares it between ReplicaSet
+	// revisions to tell an image change from another template change; the
+	// image reference itself is not collected.
+	ImageHash string `json:"imageHash,omitempty"`
 }
 type Condition struct {
 	Type   string `json:"type"`
@@ -268,6 +274,9 @@ type Observation struct {
 	// Only compared, never dereferenced to actual revision content.
 	CurrentRevision string `json:"currentRevision,omitempty"`
 	UpdateRevision  string `json:"updateRevision,omitempty"`
+	// Revision is the deployment.kubernetes.io/revision annotation of a
+	// Deployment or ReplicaSet, kept only when it is a positive integer.
+	Revision string `json:"revision,omitempty"`
 	// UpdatedReplicas is status.updatedReplicas (DaemonSet:
 	// updatedNumberScheduled): replicas on the current revision.
 	UpdatedReplicas int64 `json:"updatedReplicas,omitempty"`
@@ -583,6 +592,12 @@ type InvestigationStep struct {
 	Status       string   `json:"status"`
 }
 type Investigation struct {
+	// RecentChanges lists what changed on the target's ownership root and
+	// what it depends on shortly before its first failure signal
+	// (internal/changes). Set by callers, not by the planner; nil when no
+	// failing finding in that scope has a timestamped failure signal.
+	RecentChanges *RecentChanges `json:"recentChanges,omitempty"`
+
 	Hypotheses          []Hypothesis `json:"hypotheses,omitempty"`
 	HypothesesTruncated bool         `json:"hypothesesTruncated,omitempty"`
 	// HypothesisEdges relates entries of Hypotheses (evaluator.BuildGraph).
@@ -770,6 +785,61 @@ type TraceCorrelatedEdge struct {
 	SampleCount int `json:"sampleCount"`
 }
 
+// RecentChanges is a time-ordered list of changes between WindowStart and
+// FirstFailureAt, the earliest timestamped failure signal of a warning or
+// critical finding in Root's ownership scope. It is reconstructed from
+// collected evidence only (Basis): Limitations name what that evidence
+// cannot show, so an empty Changes list is never proof that nothing
+// changed. It reports temporal precedence only, never causation.
+type RecentChanges struct {
+	// Basis is always "reconstructed-from-collected-evidence".
+	Basis string `json:"basis"`
+	// Root is the ownership root the view is scoped to (e.g. the Deployment
+	// owning the investigated Pod).
+	Root        ResourceRef `json:"root"`
+	Window      string      `json:"window"`
+	WindowStart string      `json:"windowStart"`
+	// FirstFailureAt (RFC3339) comes from the evidence in
+	// FirstFailureEvidenceRefs: a condition transition or an Event time.
+	FirstFailureAt           string         `json:"firstFailureAt"`
+	FirstFailureEvidenceRefs []string       `json:"firstFailureEvidenceRefs"`
+	Changes                  []RecentChange `json:"changes"`
+	// Truncated is true when more changes matched than are listed; the
+	// ones closest to the failure are kept.
+	Truncated bool `json:"truncated,omitempty"`
+	// OldestEventAt is the earliest Event time in the collected evidence.
+	// Events expire (after one hour by default), so event-based changes
+	// before it cannot be shown.
+	OldestEventAt string `json:"oldestEventAt,omitempty"`
+	// Context is untimed state of the resources the scope depends on, such
+	// as a Node that is cordoned at collection time.
+	Context []string `json:"context,omitempty"`
+	// Limitations name partial, forbidden or missing evidence and expired
+	// Events that may hide changes.
+	Limitations []string `json:"limitations,omitempty"`
+}
+
+// RecentChange is one change in RecentChanges. Kind is an open enum:
+// "rollout", "scale", "autoscale", "created", "node", "disruption" or
+// "gitops". Summary is built from collected fields only (no Event messages,
+// ConfigMap or Secret data). Containers ties a Pod-level change to its
+// containers' names and restart counts when the Pod was collected.
+type RecentChange struct {
+	At                   string              `json:"at"`
+	Resource             ResourceRef         `json:"resource"`
+	Kind                 string              `json:"kind"`
+	Summary              string              `json:"summary"`
+	Containers           []ContainerRestarts `json:"containers,omitempty"`
+	EvidenceRefs         []string            `json:"evidenceRefs"`
+	BeforeFailureSeconds int64               `json:"beforeFailureSeconds"`
+}
+
+// ContainerRestarts is a container name with its restart count.
+type ContainerRestarts struct {
+	Name     string `json:"name"`
+	Restarts int32  `json:"restarts"`
+}
+
 type Hypothesis struct {
 	ID       string      `json:"id"`
 	Resource ResourceRef `json:"resource"`
@@ -778,8 +848,9 @@ type Hypothesis struct {
 	// matching state wins:
 	//   - "contradicted": ContradictingEvidenceRefs is non-empty.
 	//   - "independently-confirmed": ConfirmingEvidenceRefs is non-empty.
-	//   - "supporting-event-observed": EvidenceRefs (fresh, matching Events)
-	//     is non-empty.
+	//   - "supporting-event-observed": EvidenceRefs (fresh, matching Events,
+	//     or visited change evidence for category "recent-change") is
+	//     non-empty.
 	//   - "event-time-unusable": only ExcludedEvidenceRefs (stale or
 	//     unparseable Event timing) was found.
 	//   - "insufficient-evidence": none of the above; never treated as

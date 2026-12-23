@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/analyzers"
+	"github.com/luiscorreiaOps/K8G/internal/changes"
 	collector "github.com/luiscorreiaOps/K8G/internal/collect/kubernetes"
 	"github.com/luiscorreiaOps/K8G/internal/config"
 	"github.com/luiscorreiaOps/K8G/internal/connectivity"
@@ -80,6 +81,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 	var runbooksPath string
 	var activeContext bool
 	var priorIncidentMaxAge, concurrentIncidentWindow time.Duration
+	var changesWindow time.Duration
 	var lokiEndpoint, tempoEndpoint string
 	var elasticsearchEndpoint, elasticsearchIndex string
 	var jaegerEndpoint string
@@ -315,6 +317,9 @@ func New(out, errOut io.Writer) *cobra.Command {
 			return err
 		}
 		if cmd.Name() == "investigate" {
+			if err := changes.ValidateWindow(changesWindow); err != nil {
+				return fail(2, "--changes-window: "+err.Error())
+			}
 			timeout, _ := time.ParseDuration(cfg.Timeout)
 			innerCtx, cancel := context.WithTimeout(cmd.Context(), timeout)
 			defer cancel()
@@ -422,6 +427,9 @@ func New(out, errOut io.Writer) *cobra.Command {
 			return fail(2, "--anomaly-ai-explain requires --baseline-file")
 		}
 		var targetEvidence domain.Evidence
+		// allFindings keeps the unscoped findings for the recent-changes
+		// view, which looks at the target's whole ownership scope.
+		var allFindings []domain.Finding
 		if cmd.Name() == "incidents" {
 			r.Incidents = incidents.Group(r)
 			if incidentsDB != "" {
@@ -477,6 +485,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 					break
 				}
 			}
+			allFindings = r.Findings
 			filtered := []domain.Finding{}
 			for _, finding := range r.Findings {
 				if related[finding.Resource.Key()] {
@@ -845,6 +854,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 				return fail(2, err.Error())
 			}
 			r.Investigation = &result
+			r.Investigation.RecentChanges = changes.ForTarget(b, r.Topology, allFindings, targetEvidence.Observation.Ref.Key(), changesWindow)
 			if incidentsDB != "" {
 				store, err := incidentstore.Open(incidentsDB)
 				if err != nil {
@@ -959,6 +969,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 			embeddingOpts.register(cmd, "optional: hybrid retrieval of --runbooks-path passages and similar past incidents for the advisor prompt; needs a collection indexed with the same --embedding-model")
 			cmd.Flags().BoolVar(&activeContext, "active-context", false, "With --llm choice, add this investigation's own topology neighborhood and a bounded status/metrics snapshot of the target to the advisor prompt as explicitly labeled, untrusted JSON reference data; independent of --db/--runbooks-path")
 			cmd.Flags().DurationVar(&priorIncidentMaxAge, "max-prior-incident-age", 24*time.Hour, "A looked-up prior Incident older than this is still reported but marked stale")
+			cmd.Flags().DurationVar(&changesWindow, "changes-window", changes.DefaultWindow, "Look back this far (1m-24h) before the first failure signal of the target's workload for changes that preceded it (new ReplicaSet revisions, rescales, Node cordons and condition changes, GitOps applies); listed under investigation.recentChanges -- timing, never a causal claim")
 			cmd.Flags().DurationVar(&concurrentIncidentWindow, "concurrent-incident-window", time.Hour, "Look back this far (or further, to cover the target's own prior Incident window if longer) for OTHER incidents in the same cluster/namespace with no ownership relation to this one -- correlation, never a causal claim")
 			cmd.Flags().StringVar(&lokiEndpoint, "loki-endpoint", "", "Loki base URL (--adaptive only): run one real, concurrent recent-log query for the target alongside the existing snapshot-probe investigation, sharing the same deadline")
 			cmd.Flags().IntVar(&logLimit, "log-limit", 50, "Maximum log lines to request from --loki-endpoint")
@@ -1061,6 +1072,9 @@ func render(out io.Writer, r domain.Report, format string, topology bool) error 
 	}
 	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	fmt.Fprintf(w, "K8G | scope=%s | coverage=%s | model=%s | remediation=not_executed\n", evidence.Safe(r.Namespace), r.Status, r.Model.Mode)
+	if r.Investigation != nil && r.Investigation.RecentChanges != nil {
+		renderRecentChanges(w, *r.Investigation.RecentChanges)
+	}
 	if topology {
 		fmt.Fprintln(w, "FROM\tRELATION\tTO")
 		names := map[string]string{}

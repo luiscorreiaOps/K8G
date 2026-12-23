@@ -1128,3 +1128,44 @@ func TestToInt32Saturates(t *testing.T) {
 		}
 	}
 }
+
+// TestNormalizeRevisionAndTemplateImageHash: the ReplicaSet/Deployment
+// revision annotation is kept only as a positive integer, template images
+// only as hashes, and no other annotation or the image text is collected.
+func TestNormalizeRevisionAndTemplateImageHash(t *testing.T) {
+	rs := func(revision string) unstructured.Unstructured {
+		annotations := map[string]any{"kubectl.kubernetes.io/last-applied-configuration": "do-not-export"}
+		if revision != "" {
+			annotations["deployment.kubernetes.io/revision"] = revision
+		}
+		return unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "apps/v1", "kind": "ReplicaSet",
+			"metadata": map[string]any{"name": "web-7d9", "namespace": "demo", "annotations": annotations},
+			"spec": map[string]any{"template": map[string]any{"spec": map[string]any{"containers": []any{
+				map[string]any{"name": "app", "image": "registry.example.invalid/private/web:v1.5.0", "env": []any{map[string]any{"name": "TOKEN", "value": "do-not-export"}}},
+			}}}},
+		}}
+	}
+	for revision, want := range map[string]string{"7": "7", "": "", "0": "", "07": "", "-1": "", "x": "", "99999999999999999999": ""} {
+		if got := Normalize(rs(revision), "c").Revision; got != want {
+			t.Errorf("revision %q: got %q, want %q", revision, got, want)
+		}
+	}
+	got := Normalize(rs("7"), "c")
+	if len(got.Containers) != 1 || got.Containers[0].ImageHash != domain.Hash("registry.example.invalid/private/web:v1.5.0") {
+		t.Fatalf("expected the template image hash, got %+v", got.Containers)
+	}
+	raw, _ := json.Marshal(got)
+	if strings.Contains(string(raw), "registry.example.invalid") || strings.Contains(string(raw), "do-not-export") {
+		t.Fatalf("image text or annotations leaked: %s", raw)
+	}
+	p := Normalize(pod(map[string]any{"containers": []any{map[string]any{"name": "app", "image": "registry.example.invalid/web:v1"}}}), "c")
+	if p.Revision != "" {
+		t.Fatal("a Pod has no revision")
+	}
+	for _, c := range p.Containers {
+		if c.ImageHash != "" {
+			t.Fatal("Pod containers carry no image hash")
+		}
+	}
+}

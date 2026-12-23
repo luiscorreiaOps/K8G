@@ -11,12 +11,16 @@ for name in ('bundle','report'):
     Draft202012Validator.check_schema(schema)
     validator=Draft202012Validator(schema)
     if name=='bundle':
-        docs=[json.loads((root/'testdata'/f).read_text()) for f in ('replay.json','bundle-netpol-enforcement.json')]
+        docs=[json.loads((root/'testdata'/f).read_text()) for f in ('replay.json','bundle-netpol-enforcement.json','bundle-recent-changes.json')]
     else:
         docs=[json.loads(subprocess.check_output([str(root/'bin/k8g'),'replay','--file',str(root/'testdata/replay.json'),'-o','json']))]
     if name=='report':
         docs.append(json.loads(subprocess.check_output([str(root/'bin/k8g'),'investigate','deployment/checkout','--file',str(root/'testdata/replay.json'),'--max-steps','2','-o','json'])))
         docs.append(json.loads(subprocess.check_output([str(root/'bin/k8g'),'incidents','--file',str(root/'testdata/replay.json'),'-o','json'])))
+        changed=json.loads(subprocess.check_output([str(root/'bin/k8g'),'investigate','deployment/checkout','--file',str(root/'testdata/bundle-recent-changes.json'),'--max-steps','2','-o','json']))
+        assert changed['investigation']['recentChanges']['changes'], 'recent-changes golden lacks changes'
+        assert any(f['analyzer']=='change.preceded-failure' for f in changed['findings']), 'recent-changes golden lacks change.preceded-failure'
+        docs.append(changed)
         # Learned ranking adds optional rank (findings and incidents) and
         # anomalySignal (anomaly findings): a ranked offline run and the
         # reviewed watch golden's embedded report cover both.

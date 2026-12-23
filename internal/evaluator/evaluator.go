@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/luiscorreiaOps/K8G/internal/changes"
 	"github.com/luiscorreiaOps/K8G/internal/connectivity"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 )
@@ -128,8 +129,57 @@ func Evaluate(b domain.Bundle, r domain.Report, steps []domain.InvestigationStep
 			result = append(result, h)
 		}
 	}
+	// One "recent-change" hypothesis per ownership root of a failing
+	// finding when internal/changes finds changes before its first failure
+	// signal. Like Event categories, it counts only change evidence the
+	// planner visited, and its Confidence is capped (see confidence).
+	roots := map[string]bool{}
+	for _, f := range findings {
+		if (f.Severity != "warning" && f.Severity != "critical") || f.Analyzer == changes.Rule {
+			continue
+		}
+		root := changes.Root(r.Topology, f.Resource.Key())
+		if roots[root] {
+			continue
+		}
+		roots[root] = true
+		view := changes.ForTarget(b, r.Topology, r.Findings, root, changes.DefaultWindow)
+		if view == nil || len(view.Changes) == 0 {
+			continue
+		}
+		if len(result) == MaxHypotheses {
+			return result, true
+		}
+		closest := view.Changes[len(view.Changes)-1]
+		h := domain.Hypothesis{ID: domain.Hash([]string{"change-hypothesis-v1", root}), Resource: view.Root, Category: CategoryRecentChange, State: "insufficient-evidence", EvidenceRefs: []string{}, ExcludedEvidenceRefs: []string{}, Explanation: fmt.Sprintf("%d change(s) to this workload or what it depends on preceded its first failure signal within %s, the closest %s before (investigation.recentChanges). Timing is a supporting signal, not causal proof.", len(view.Changes), view.Window, time.Duration(closest.BeforeFailureSeconds)*time.Second)}
+		visited := map[string]bool{}
+		for _, c := range view.Changes {
+			for _, id := range c.EvidenceRefs {
+				if allowed[id] && !visited[id] {
+					visited[id] = true
+					h.EvidenceRefs = append(h.EvidenceRefs, id)
+				}
+			}
+		}
+		sort.Strings(h.EvidenceRefs)
+		if len(h.EvidenceRefs) > 0 {
+			h.State = "supporting-event-observed"
+		}
+		result = append(result, h)
+	}
 	return result, false
 }
+
+// CategoryRecentChange is the Hypothesis category for changes that preceded
+// the first failure signal (internal/changes): a bad rollout, a cordoned
+// Node, a rescale or a GitOps apply. Its EvidenceRefs are the visited change
+// observations.
+const CategoryRecentChange = "recent-change"
+
+// recentChangeMaxConfidence caps a "recent-change" hypothesis below
+// ProbableCauseThreshold: timing alone never makes a probable cause nor
+// stops the adaptive planner early.
+const recentChangeMaxConfidence = 0.6
 
 // pvcFact is a PersistentVolumeClaim's observed Phase.
 type pvcFact struct {
@@ -217,6 +267,9 @@ func confidence(h domain.Hypothesis) float64 {
 	}
 	if c > 1 {
 		c = 1
+	}
+	if h.Category == CategoryRecentChange && c > recentChangeMaxConfidence {
+		c = recentChangeMaxConfidence
 	}
 	return c
 }

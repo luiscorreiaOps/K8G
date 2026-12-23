@@ -1,0 +1,457 @@
+[
+  {
+    "apiVersion": "apps/v1",
+    "kind": "Deployment",
+    "metadata": {
+      "name": "checkout",
+      "namespace": "demo",
+      "uid": "checkout-uid",
+      "resourceVersion": "1",
+      "creationTimestamp": "2026-12-01T09:00:00Z",
+      "generation": 7,
+      "annotations": {
+        "deployment.kubernetes.io/revision": "7"
+      },
+      "labels": {
+        "app": "checkout"
+      }
+    },
+    "spec": {
+      "replicas": 2,
+      "selector": {
+        "matchLabels": {
+          "app": "checkout"
+        }
+      },
+      "template": {
+        "metadata": {
+          "labels": {
+            "app": "checkout"
+          }
+        },
+        "spec": {
+          "containers": [
+            {
+              "name": "app",
+              "image": "registry.example.invalid/private/checkout:v1.5.0",
+              "env": [
+                {
+                  "name": "PASSWORD",
+                  "value": "do-not-export"
+                }
+              ],
+              "resources": {
+                "requests": {
+                  "cpu": "100m",
+                  "memory": "128Mi"
+                },
+                "limits": {
+                  "memory": "256Mi"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "status": {
+      "observedGeneration": 7,
+      "replicas": 2,
+      "updatedReplicas": 1,
+      "availableReplicas": 1,
+      "conditions": [
+        {
+          "type": "Available",
+          "status": "False",
+          "reason": "MinimumReplicasUnavailable",
+          "lastTransitionTime": "2026-12-07T11:47:10Z",
+          "message": "do-not-export"
+        },
+        {
+          "type": "Progressing",
+          "status": "True",
+          "reason": "ReplicaSetUpdated",
+          "lastTransitionTime": "2026-12-05T10:00:00Z"
+        }
+      ]
+    }
+  },
+  {
+    "apiVersion": "apps/v1",
+    "kind": "ReplicaSet",
+    "metadata": {
+      "name": "checkout-6c9",
+      "namespace": "demo",
+      "uid": "checkout-6c9-uid",
+      "resourceVersion": "1",
+      "creationTimestamp": "2026-12-05T10:00:00Z",
+      "ownerReferences": [
+        {
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "name": "checkout",
+          "uid": "checkout-uid",
+          "controller": true
+        }
+      ],
+      "annotations": {
+        "deployment.kubernetes.io/revision": "6"
+      },
+      "labels": {
+        "app": "checkout"
+      }
+    },
+    "spec": {
+      "replicas": 1,
+      "template": {
+        "metadata": {
+          "labels": {
+            "app": "checkout"
+          }
+        },
+        "spec": {
+          "containers": [
+            {
+              "name": "app",
+              "image": "registry.example.invalid/private/checkout:v1.4.2",
+              "env": [
+                {
+                  "name": "PASSWORD",
+                  "value": "do-not-export"
+                }
+              ],
+              "resources": {
+                "requests": {
+                  "cpu": "100m",
+                  "memory": "128Mi"
+                },
+                "limits": {
+                  "memory": "256Mi"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "status": {
+      "replicas": 1,
+      "availableReplicas": 1
+    }
+  },
+  {
+    "apiVersion": "apps/v1",
+    "kind": "ReplicaSet",
+    "metadata": {
+      "name": "checkout-7d9",
+      "namespace": "demo",
+      "uid": "checkout-7d9-uid",
+      "resourceVersion": "1",
+      "creationTimestamp": "2026-12-07T11:42:00Z",
+      "ownerReferences": [
+        {
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "name": "checkout",
+          "uid": "checkout-uid",
+          "controller": true
+        }
+      ],
+      "annotations": {
+        "deployment.kubernetes.io/revision": "7"
+      },
+      "labels": {
+        "app": "checkout"
+      }
+    },
+    "spec": {
+      "replicas": 1,
+      "template": {
+        "metadata": {
+          "labels": {
+            "app": "checkout"
+          }
+        },
+        "spec": {
+          "containers": [
+            {
+              "name": "app",
+              "image": "registry.example.invalid/private/checkout:v1.5.0",
+              "env": [
+                {
+                  "name": "PASSWORD",
+                  "value": "do-not-export"
+                }
+              ],
+              "resources": {
+                "requests": {
+                  "cpu": "100m",
+                  "memory": "128Mi"
+                },
+                "limits": {
+                  "memory": "256Mi"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "status": {
+      "replicas": 1,
+      "availableReplicas": 0
+    }
+  },
+  {
+    "apiVersion": "v1",
+    "kind": "Pod",
+    "metadata": {
+      "name": "checkout-6c9-old",
+      "namespace": "demo",
+      "uid": "checkout-6c9-old-uid",
+      "resourceVersion": "1",
+      "creationTimestamp": "2026-12-05T10:00:05Z",
+      "ownerReferences": [
+        {
+          "apiVersion": "apps/v1",
+          "kind": "ReplicaSet",
+          "name": "checkout-6c9",
+          "uid": "checkout-6c9-uid"
+        }
+      ],
+      "labels": {
+        "app": "checkout"
+      }
+    },
+    "spec": {
+      "nodeName": "node-a",
+      "containers": [
+        {
+          "name": "app",
+          "image": "registry.example.invalid/private/checkout:v1.4.2",
+          "resources": {
+            "requests": {
+              "cpu": "100m",
+              "memory": "128Mi"
+            },
+            "limits": {
+              "memory": "256Mi"
+            }
+          }
+        }
+      ]
+    },
+    "status": {
+      "phase": "Running",
+      "conditions": [
+        {
+          "type": "Ready",
+          "status": "True",
+          "lastTransitionTime": "2026-12-05T10:00:20Z"
+        }
+      ],
+      "containerStatuses": [
+        {
+          "name": "app",
+          "ready": true,
+          "restartCount": 0,
+          "state": {
+            "running": {}
+          }
+        }
+      ]
+    }
+  },
+  {
+    "apiVersion": "v1",
+    "kind": "Pod",
+    "metadata": {
+      "name": "checkout-7d9-new",
+      "namespace": "demo",
+      "uid": "checkout-7d9-new-uid",
+      "resourceVersion": "1",
+      "creationTimestamp": "2026-12-07T11:42:05Z",
+      "ownerReferences": [
+        {
+          "apiVersion": "apps/v1",
+          "kind": "ReplicaSet",
+          "name": "checkout-7d9",
+          "uid": "checkout-7d9-uid"
+        }
+      ],
+      "labels": {
+        "app": "checkout"
+      }
+    },
+    "spec": {
+      "nodeName": "node-a",
+      "containers": [
+        {
+          "name": "app",
+          "image": "registry.example.invalid/private/checkout:v1.5.0",
+          "resources": {
+            "requests": {
+              "cpu": "100m",
+              "memory": "128Mi"
+            },
+            "limits": {
+              "memory": "256Mi"
+            }
+          }
+        }
+      ]
+    },
+    "status": {
+      "phase": "Running",
+      "conditions": [
+        {
+          "type": "Ready",
+          "status": "False",
+          "reason": "ContainersNotReady",
+          "lastTransitionTime": "2026-12-07T11:42:20Z"
+        },
+        {
+          "type": "ContainersReady",
+          "status": "False",
+          "reason": "ContainersNotReady",
+          "lastTransitionTime": "2026-12-07T11:42:20Z"
+        }
+      ],
+      "containerStatuses": [
+        {
+          "name": "app",
+          "ready": false,
+          "restartCount": 6,
+          "state": {
+            "waiting": {
+              "reason": "CrashLoopBackOff",
+              "message": "secret-do-not-export"
+            }
+          },
+          "lastState": {
+            "terminated": {
+              "reason": "Error",
+              "exitCode": 1
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "apiVersion": "autoscaling/v2",
+    "kind": "HorizontalPodAutoscaler",
+    "metadata": {
+      "name": "checkout",
+      "namespace": "demo",
+      "uid": "checkout-hpa-uid",
+      "resourceVersion": "1",
+      "creationTimestamp": "2026-11-01T00:00:00Z"
+    },
+    "spec": {
+      "scaleTargetRef": {
+        "apiVersion": "apps/v1",
+        "kind": "Deployment",
+        "name": "checkout"
+      },
+      "minReplicas": 2,
+      "maxReplicas": 6
+    },
+    "status": {
+      "currentReplicas": 2,
+      "desiredReplicas": 2
+    }
+  },
+  {
+    "apiVersion": "v1",
+    "kind": "Event",
+    "metadata": {
+      "name": "checkout.scaled",
+      "namespace": "demo",
+      "uid": "ev-scaled-uid",
+      "resourceVersion": "1",
+      "creationTimestamp": "2026-12-07T11:42:00Z"
+    },
+    "reason": "ScalingReplicaSet",
+    "type": "Normal",
+    "count": 1,
+    "lastTimestamp": "2026-12-07T11:42:00Z",
+    "message": "Scaled up replica set checkout-7d9 from 0 to 1",
+    "involvedObject": {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "namespace": "demo",
+      "name": "checkout",
+      "uid": "checkout-uid"
+    }
+  },
+  {
+    "apiVersion": "v1",
+    "kind": "Event",
+    "metadata": {
+      "name": "checkout.rescale",
+      "namespace": "demo",
+      "uid": "ev-rescale-uid",
+      "resourceVersion": "1",
+      "creationTimestamp": "2026-12-07T11:30:00Z"
+    },
+    "reason": "SuccessfulRescale",
+    "type": "Normal",
+    "count": 1,
+    "lastTimestamp": "2026-12-07T11:30:00Z",
+    "message": "New size: 2; reason: cpu resource utilization above target",
+    "involvedObject": {
+      "apiVersion": "autoscaling/v2",
+      "kind": "HorizontalPodAutoscaler",
+      "namespace": "demo",
+      "name": "checkout",
+      "uid": "checkout-hpa-uid"
+    }
+  },
+  {
+    "apiVersion": "v1",
+    "kind": "Event",
+    "metadata": {
+      "name": "checkout.old-scaled",
+      "namespace": "demo",
+      "uid": "ev-old-scaled-uid",
+      "resourceVersion": "1",
+      "creationTimestamp": "2026-12-05T10:00:00Z"
+    },
+    "reason": "ScalingReplicaSet",
+    "type": "Normal",
+    "count": 1,
+    "lastTimestamp": "2026-12-05T10:00:00Z",
+    "message": "Scaled up replica set checkout-6c9 from 0 to 2",
+    "involvedObject": {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "namespace": "demo",
+      "name": "checkout",
+      "uid": "checkout-uid"
+    }
+  },
+  {
+    "apiVersion": "v1",
+    "kind": "Event",
+    "metadata": {
+      "name": "checkout-7d9-new.backoff",
+      "namespace": "demo",
+      "uid": "ev-backoff-uid",
+      "resourceVersion": "1",
+      "creationTimestamp": "2026-12-07T11:42:30Z"
+    },
+    "reason": "BackOff",
+    "type": "Warning",
+    "count": 24,
+    "lastTimestamp": "2026-12-07T11:59:00Z",
+    "message": "Back-off restarting failed container app",
+    "involvedObject": {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "namespace": "demo",
+      "name": "checkout-7d9-new",
+      "uid": "checkout-7d9-new-uid"
+    }
+  }
+]

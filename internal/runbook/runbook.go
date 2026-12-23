@@ -88,7 +88,7 @@ func Decode(raw []byte) ([]Procedure, error) {
 	// Preconditions; a duplicate pair would make selection ambiguous.
 	triggerPreconditions := map[string]map[string]bool{}
 	allowed := map[string]bool{"pod.crash-loop": true, "pod.oom-killed": true, "pod.image-pull": true, "pod.pending": true, "workload.unavailable": true, "storage.pvc-pending": true, "service.no-endpoints": true, "event.warning": true,
-		"pod.dns-resolution-failure": true, "networkpolicy.blocks-dns-egress": true, "coredns.unavailable": true, "pod.node-disrupting": true, "node.interruption": true, "poddisruptionbudget.blocking-disruptions": true, "hpa.unable-to-scale": true, "hpa.at-ceiling-above-target": true, "quota.exceeded": true}
+		"pod.dns-resolution-failure": true, "networkpolicy.blocks-dns-egress": true, "coredns.unavailable": true, "pod.node-disrupting": true, "node.interruption": true, "poddisruptionbudget.blocking-disruptions": true, "hpa.unable-to-scale": true, "hpa.at-ceiling-above-target": true, "quota.exceeded": true, "change.preceded-failure": true}
 	allowedPreconditions := map[string]bool{"": true, PreconditionNoRelatedEvents: true}
 	for _, p := range list {
 		if p.Version != "1" || p.ID == "" || len(p.ID) > 64 || ids[p.ID] || len(p.Triggers) == 0 || len(p.Steps) != 2 || !allowedPreconditions[p.Precondition] {

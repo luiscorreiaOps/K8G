@@ -153,13 +153,17 @@ func riskySecurityContext(m map[string]any, podSpecPath ...string) bool {
 // templateContainers reads the name, memory limit, CPU and memory requests
 // and liveness probe settings of each container in a workload's pod
 // template, the desired state that internal/remediation's container
-// operations check before patching. Runtime fields stay empty.
+// operations check before patching, and a hash of its image reference
+// (see domain.Container.ImageHash). Runtime fields stay empty.
 func templateContainers(m map[string]any) []domain.Container {
 	var out []domain.Container
 	for _, v := range objects(m, "spec", "template", "spec", "containers") {
 		c := asMap(v)
 		name := str(c, "name")
 		cont := domain.Container{Name: name, MemoryLimit: str(c, "resources", "limits", "memory"), CPURequest: str(c, "resources", "requests", "cpu"), MemoryRequest: str(c, "resources", "requests", "memory")}
+		if image, _, _ := unstructured.NestedString(c, "image"); image != "" {
+			cont.ImageHash = domain.Hash(image)
+		}
 		if lp, ok := c["livenessProbe"]; ok {
 			p := asMap(lp)
 			cont.LivenessProbeFailureThreshold = int32Field(p, "failureThreshold")
@@ -281,6 +285,8 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 		if r.Kind == "StatefulSet" {
 			o.CurrentRevision = str(m, "status", "currentRevision")
 			o.UpdateRevision = str(m, "status", "updateRevision")
+		} else {
+			o.Revision = deploymentRevision(u.GetAnnotations())
 		}
 	case "DaemonSet":
 		o.Desired = integer(m, "status", "desiredNumberScheduled")
@@ -650,6 +656,17 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 		}
 	}
 	return o
+}
+
+// deploymentRevision returns the deployment.kubernetes.io/revision
+// annotation when it is a positive decimal integer, else "". No other
+// annotation is read.
+func deploymentRevision(annotations map[string]string) string {
+	v := annotations["deployment.kubernetes.io/revision"]
+	if n, err := strconv.ParseUint(v, 10, 63); err != nil || n == 0 || strconv.FormatUint(n, 10) != v {
+		return ""
+	}
+	return v
 }
 
 // coreDNSForwardTargets returns the sorted, deduplicated upstream targets of

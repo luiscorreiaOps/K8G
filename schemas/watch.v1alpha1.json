@@ -136,6 +136,10 @@
         },
         "memoryRequest": {
           "type": "string"
+        },
+        "imageHash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
         }
       },
       "required": [
@@ -804,6 +808,10 @@
         },
         "policyTier": {
           "$ref": "#/$defs/PolicyTier"
+        },
+        "revision": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,18}$"
         }
       },
       "required": [
@@ -1139,6 +1147,9 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "recentChanges": {
+          "$ref": "#/$defs/RecentChanges"
+        },
         "mode": {
           "enum": [
             "off",
@@ -1205,7 +1216,8 @@
             "poddisruptionbudget.blocking-disruptions",
             "hpa.unable-to-scale",
             "hpa.at-ceiling-above-target",
-            "quota.exceeded"
+            "quota.exceeded",
+            "change.preceded-failure"
           ],
           "description": "Runbook trigger that matched. Open enum: new values may appear in any release; consumers must accept values they do not know."
         },
@@ -1462,7 +1474,8 @@
             "unbound-pvc",
             "taint",
             "mount",
-            "probe-failure"
+            "probe-failure",
+            "recent-change"
           ]
         },
         "state": {
@@ -2311,6 +2324,136 @@
         "contribution"
       ]
     },
+    "RecentChanges": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Changes within window before the first failure signal of the root's ownership scope (internal/changes), reconstructed from collected evidence only; limitations name what that evidence cannot show. Temporal precedence only, never causation.",
+      "properties": {
+        "basis": {
+          "const": "reconstructed-from-collected-evidence"
+        },
+        "root": {
+          "$ref": "#/$defs/ResourceRef"
+        },
+        "window": {
+          "type": "string"
+        },
+        "windowStart": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "firstFailureAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "firstFailureEvidenceRefs": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        },
+        "changes": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "$ref": "#/$defs/RecentChange"
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "oldestEventAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "context": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "limitations": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "basis",
+        "root",
+        "window",
+        "windowStart",
+        "firstFailureAt",
+        "firstFailureEvidenceRefs",
+        "changes"
+      ]
+    },
+    "RecentChange": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "resource": {
+          "$ref": "#/$defs/ResourceRef"
+        },
+        "kind": {
+          "type": "string",
+          "description": "Change kind. Open enum: rollout, scale, autoscale, created, node, disruption, gitops; new values may appear in any release; consumers must accept values they do not know."
+        },
+        "summary": {
+          "type": "string"
+        },
+        "containers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ContainerRestarts"
+          }
+        },
+        "evidenceRefs": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        },
+        "beforeFailureSeconds": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "at",
+        "resource",
+        "kind",
+        "summary",
+        "evidenceRefs",
+        "beforeFailureSeconds"
+      ]
+    },
+    "ContainerRestarts": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "restarts": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "name",
+        "restarts"
+      ]
+    },
     "Report": {
       "type": "object",
       "additionalProperties": false,
@@ -2404,7 +2547,7 @@
         "remediation",
         "limitations"
       ],
-      "description": "K8G diagnostic report. Open enums, listed in docs/adr/0002-schema-stability.md: analyzer IDs (#/$defs/Finding/properties/analyzer), runbook triggers (#/$defs/Investigation/properties/runbookMatchTrigger), coverage reasons (#/$defs/Coverage/properties/reason), anomaly detectors (#/$defs/AnomalySignal/properties/detector) and ranking scopes (#/$defs/Rank/properties/scope)."
+      "description": "K8G diagnostic report. Open enums, listed in docs/adr/0002-schema-stability.md: analyzer IDs (#/$defs/Finding/properties/analyzer), runbook triggers (#/$defs/Investigation/properties/runbookMatchTrigger), coverage reasons (#/$defs/Coverage/properties/reason), anomaly detectors (#/$defs/AnomalySignal/properties/detector), ranking scopes (#/$defs/Rank/properties/scope) and recent change kinds (#/$defs/RecentChange/properties/kind)."
     },
     "Comparison": {
       "type": "object",

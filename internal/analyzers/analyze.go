@@ -841,6 +841,19 @@ func Analyze(b domain.Bundle) domain.Report {
 				policies[0], extra...)
 		}
 	}
+	// Runs last: it reads every warning and critical finding above.
+	precededFailures := findPrecededFailures(b, r)
+	lowerAfterDisruption(r.Findings, r.Topology, precededFailures)
+	for _, pf := range precededFailures {
+		var extra []string
+		for _, id := range pf.refs {
+			if id != pf.root.ID {
+				extra = append(extra, id)
+			}
+		}
+		add("change.preceded-failure", "info", pf.explanation, pf.next, pf.root, extra...)
+		r.Findings[len(r.Findings)-1].Confidence = pf.confidence
+	}
 	SortFindings(r.Findings)
 	return r
 }

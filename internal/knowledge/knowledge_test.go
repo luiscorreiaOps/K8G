@@ -19,7 +19,7 @@ import (
 // the old version keep meaning what they meant.
 const (
 	packVersion = "k8g-knowledge/1"
-	packSHA256  = "088f4d5f2fa22273dd4b4c38c4c1f9c61c111dc7005909e5e30e4cadb96ffeb0"
+	packSHA256  = "ccdadf44b413c7065e378ecf5cbddc997428e826d4f6da41fbb70d075b3ae888"
 )
 
 func TestEmbeddedPackIsValidAndPinned(t *testing.T) {

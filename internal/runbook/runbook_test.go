@@ -25,7 +25,7 @@ func TestBuiltins(t *testing.T) {
 			count++
 		}
 	}
-	if count != 20 {
+	if count != 21 {
 		t.Fatal(count)
 	}
 	if _, ok := Lookup("delete-everything"); ok {

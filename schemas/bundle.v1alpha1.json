@@ -147,6 +147,10 @@
         },
         "memoryRequest": {
           "type": "string"
+        },
+        "imageHash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
         }
       },
       "required": [
@@ -815,6 +819,10 @@
         },
         "policyTier": {
           "$ref": "#/$defs/PolicyTier"
+        },
+        "revision": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,18}$"
         }
       },
       "required": [

@@ -21,6 +21,7 @@ import (
 
 	"github.com/luiscorreiaOps/K8G/internal/actionplan"
 	"github.com/luiscorreiaOps/K8G/internal/analyzers"
+	"github.com/luiscorreiaOps/K8G/internal/changes"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/graph"
@@ -265,6 +266,7 @@ func callTool(ctx context.Context, o Options, name string, arguments json.RawMes
 			return errResult("collection failed")
 		}
 		r := analyzers.Analyze(b)
+		allFindings := r.Findings
 		r, targetRef, err := scope(r, request.Target)
 		if err != nil {
 			return errResult(err.Error())
@@ -312,6 +314,7 @@ func callTool(ctx context.Context, o Options, name string, arguments json.RawMes
 			return errResult("investigation rejected")
 		}
 		r.Investigation = &investigation
+		r.Investigation.RecentChanges = changes.ForTarget(b, r.Topology, allFindings, targetRef.Key(), changes.DefaultWindow)
 		if request.Adaptive && o.IncidentStore != nil {
 			// r.Findings is already scoped to the target, so Group yields
 			// at most one Incident.

@@ -6,7 +6,7 @@
   "format": "openai-chat-jsonl",
   "knowledgePack": {
     "version": "k8g-knowledge/1",
-    "sha256": "088f4d5f2fa22273dd4b4c38c4c1f9c61c111dc7005909e5e30e4cadb96ffeb0"
+    "sha256": "ccdadf44b413c7065e378ecf5cbddc997428e826d4f6da41fbb70d075b3ae888"
   },
   "settings": {
     "validationRatio": 0.1,

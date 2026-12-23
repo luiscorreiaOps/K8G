@@ -120,7 +120,10 @@ for name in ('runbook-replay','runbook-live'):
     assert all(s['readOnly'] and set(s['evidenceRefs'])<={e['id'] for e in report['evidence']} for s in investigation['steps'])
     assert report['model']=={'mode':'off','calls':0}
 live_hypotheses=load('runbook-live')['investigation']['hypotheses']
-assert len(live_hypotheses)==4
+# A freshly applied lab workload may add one bounded recent-change hypothesis.
+recent=[h for h in live_hypotheses if h['category']=='recent-change']
+assert len(recent)<=1 and all(h['state']!='probable-cause' for h in recent)
+assert len(live_hypotheses)-len(recent)==4
 inspected={ref for step in load('runbook-live')['investigation']['steps'] for ref in step['evidenceRefs']}
 assert all(set(h['evidenceRefs']+h['excludedEvidenceRefs'])<=inspected for h in live_hypotheses)
 assert any(e['relation']=='owns' for e in load('topology')['topology']['edges'])
