@@ -179,6 +179,15 @@ for external agents. Their knowledge tools (`search_runbooks`,
 `describe_rule`) and the optional ranking of the `incidents` tool are
 likewise configured only by server flags and only read.
 
+**Probe headers.** A multi-tenant backend (`X-Scope-OrgID` on Loki, Mimir or
+Tempo) or an authenticated gateway gets headers per backend:
+`--<backend>-header "Key: Value"` (repeatable) or `--<backend>-header-file`
+for credentials, read from an owner-private file instead of the command line.
+They exist wherever `--<backend>-endpoint` does (`scan`, `investigate`,
+`doctor`, `serve`, `mcp`, `a2a-serve`, the operator and the chart). Each header
+goes only to its own endpoint, probe clients refuse redirects, and only header
+names are logged, at debug level.
+
 **Remediation boundary.** A plan binds target UID, resourceVersion, evidence,
 policy version and the exact patch. An Ed25519 approval binds the plan, policy
 revision, validity window and a single-use nonce. The approval key can stay in
