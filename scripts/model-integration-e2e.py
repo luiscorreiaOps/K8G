@@ -3,7 +3,6 @@
 import json, os, pathlib, subprocess
 
 import os
-# Suppress the first-run welcome message and its state file.
 os.environ.setdefault("K8G_NO_WELCOME", "1")
 assert os.environ.get('KUBECONFIG'),'Use dedicated lab KUBECONFIG'
 base=['./bin/k8g','investigate','pod/image-pull','--context','kind-k8g-lab','-n','demo','--llm','choice','--model','local','--model-endpoint','http://127.0.0.1:8088','-o','json']

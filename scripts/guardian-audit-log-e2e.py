@@ -11,7 +11,6 @@ import subprocess
 import tempfile
 
 import os
-# Suppress the first-run welcome message and its state file.
 os.environ.setdefault("K8G_NO_WELCOME", "1")
 
 BIN = "./bin/k8g"

@@ -1,4 +1,3 @@
-// Package welcome prints a one-time welcome message on the first run.
 package welcome
 
 import (
@@ -9,14 +8,10 @@ import (
 	"strings"
 )
 
-// RepoURL is the project's home for documentation, issues and contact.
 const RepoURL = "https://github.com/luiscorreiaOps/K8G"
 
 const markerName = "welcome-shown"
 
-// StateDir returns where the first-run marker is kept: K8G_STATE_DIR when
-// set (the Helm chart points it at a Pod volume), otherwise the user's
-// configuration directory. It returns "" when neither is available.
 func StateDir() string {
 	if dir := os.Getenv("K8G_STATE_DIR"); dir != "" {
 		return dir
@@ -27,7 +22,6 @@ func StateDir() string {
 	return ""
 }
 
-// Message returns the boxed welcome text.
 func Message(component string) string {
 	lines := []string{
 		"",
@@ -56,11 +50,6 @@ func Message(component string) string {
 	return b.String()
 }
 
-// ShowOnce writes the welcome message to w the first time it runs with
-// stateDir and records that in a marker file. It writes nothing when
-// K8G_NO_WELCOME is set, when the marker exists, or when the marker cannot
-// be created: without a place to remember it, the message would repeat on
-// every start.
 func ShowOnce(w io.Writer, stateDir, component string) bool {
 	if os.Getenv("K8G_NO_WELCOME") != "" || stateDir == "" {
 		return false
@@ -70,7 +59,6 @@ func ShowOnce(w io.Writer, stateDir, component string) bool {
 	}
 	f, err := os.OpenFile(filepath.Join(stateDir, markerName), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		// Already shown (the marker exists) or the directory is not writable.
 		return false
 	}
 	_, _ = fmt.Fprintln(f, "K8G welcome message shown; delete this file to show it again.")

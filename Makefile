@@ -8,7 +8,6 @@ IMAGE ?= k8g:dev
 IMAGE_GOARCH ?= $(shell $(GO) env GOARCH)
 KUBECONFIG ?= $(CURDIR)/.cache/lab/kubeconfig
 export KUBECONFIG
-# Builds and tests run the binary; keep the first-run welcome for real use.
 export K8G_NO_WELCOME = 1
 
 .PHONY: build image-binary test race vet fmt fmt-check check smoke helm-check image lab-up lab-apply e2e lab-down lint sbom checksums

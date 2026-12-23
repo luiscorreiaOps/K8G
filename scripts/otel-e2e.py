@@ -13,7 +13,6 @@ import shutil
 import subprocess
 import time
 
-# Suppress the first-run welcome message and its state file.
 os.environ.setdefault("K8G_NO_WELCOME", "1")
 
 root = pathlib.Path(__file__).resolve().parents[1]
