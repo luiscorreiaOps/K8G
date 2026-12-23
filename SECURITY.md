@@ -12,8 +12,18 @@ publicly. There is no response SLA yet.
 - **Diagnostics are read-only.** Scans, investigations and the REST, MCP and A2A
   interfaces use a GET-only transport and expose no mutation route. They do not
   stop other programs using their own credentials from changing the cluster.
-- **Models are advisory.** The optional local model cannot authorize or execute
-  anything, and only loopback model endpoints are accepted.
+  The opt-in connectivity probes (`investigate --probe-connectivity-*`) are the
+  exception: their transport allows GET plus only `pods/exec`, Pod create and
+  delete, and `pods/ephemeralcontainers`.
+- **Models are advisory.** The optional model cannot authorize or execute
+  anything. Model endpoints must be loopback, an allowlisted on-premises host,
+  or a hosted provider that the user explicitly consents to with
+  `--model-allow-external`. Requests to any non-loopback endpoint, hosted or
+  on-premises, receive pseudonymized names and DLP-scanned prompts, obey an
+  optional organization egress policy (`/etc/k8g/model-egress-policy.json`)
+  and can be previewed and audited. API
+  keys come only from a private file or a named environment variable and are
+  never logged. See [docs/ai/providers.md](docs/ai/providers.md#data-protection).
 - **Remediation is explicit.** `lab-remediate`, its execution gateway and the
   operator's `RemediationPlan` run a fixed allowlist of signed, policy-bound
   operations with separate executor and verifier identities and
@@ -47,6 +57,10 @@ publicly. There is no response SLA yet.
   `operator.auditSink`) backed by immutable storage.
 - Local host compromise and a compromised Kubernetes API server are outside the
   enforcement boundary.
+- For in-cluster installs, follow the
+  [chart's production checklist](charts/k8g/README.md#production-checklist):
+  pinned image digest, explicit NetworkPolicy egress, connectivity probes off,
+  and the Guardian webhook's prerequisites for `failurePolicy: Fail`.
 
 ## Supply chain
 

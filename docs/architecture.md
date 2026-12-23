@@ -13,7 +13,9 @@ kubeconfig / in-cluster SA
   -> incidents (grouped by ownership) + timelines
   -> investigation: typed runbook -> bounded evidence queries -> ranked hypotheses
        optional: Loki / Prometheus / Tempo / Jaeger / Elasticsearch probes,
-                 prior incidents, local model (advisory)
+                 prior incidents, hybrid runbook retrieval,
+                 local model with knowledge pack (advisory)
+  -> optional learned priority (ranking model, never changes severity)
   -> report (text / JSON), export bundle, metrics, alerts
 
 export -> SHA-256 checked bundle -> offline replay (same report) / compare
@@ -32,10 +34,11 @@ plan   -> review-only draft -> signed approval -> guarded dry-run + apply -> ver
 | Investigation | `runbook`, `planner`, `evaluator`, `llm/local`, `runbookdocs`, `incidentstore` | Typed runbooks, adaptive ranking, hypothesis graph, advisory model, runbook index, prior incidents |
 | Telemetry | `observability/{prometheus,loki,tempo,jaeger,elasticsearch,grafana}`, `telemetryprobes`, `metricsprobe`, `tracegraph`, `podlogs`, `connectivity` | Read-only query clients, target-to-query mapping, saturation probe, container logs, opt-in connectivity probes |
 | Monitoring | `monitor`, `anomaly` | Bounded polling, Watch-triggered sampling, EWMA/MAD/CUSUM and multivariate detectors |
+| AI | `knowledge`, `rag`, `ranking`, `aidataset`, `aieval` | Knowledge pack and prompt templates, hybrid BM25/embedding retrieval, continuously trained priority model, fine-tuning dataset export, model evaluation gate |
 | Guardian | `guardian`, `guardianwebhook` | Audit/Falco/Tetragon observation, correlation, admission webhook |
 | Remediation | `actionplan`, `remediation`, `execgateway`, `gitops` | Plans, signed execution, audit chain, execution gateway, GitOps pull requests |
 | Interfaces | `cli`, `localapi`, `mcp`, `a2a`, `metrics`, `*webhook`, `notify`, `operator` | Commands, REST, MCP (stdio and HTTP), A2A JSON-RPC, Prometheus export, inbound webhooks, outbound notifications, CRD controllers |
-| Runtime | `logx`, `servetls`, `oidc`, `k8sauth`, `telemetry`, `welcome` | Operational logs, TLS and mTLS with hot reload, OIDC and ServiceAccount authentication, OpenTelemetry self-tracing, first-run message |
+| Runtime | `logx`, `servetls`, `oidc`, `k8sauth`, `telemetry` | Operational logs, TLS and mTLS with hot reload, OIDC and ServiceAccount authentication, OpenTelemetry self-tracing |
 
 ## Design decisions
 
@@ -55,9 +58,20 @@ data. Bundles are hashed and can be replayed offline to the same report.
 
 **Deterministic first.** Findings come from rules over evidence. Hypotheses are
 ranked signals with their supporting evidence, never presented as causal proof.
-The optional model only chooses between fixed options (A/B), or writes a
-sanitized note labeled as unverified; it cannot change severity or authorize
-anything.
+The optional model only chooses between fixed options (A–D or ABSTAIN), or
+writes a sanitized note labeled as unverified; it cannot change severity or
+authorize anything.
+
+**Learned parts are gated by evaluation.** The model's domain base is a
+versioned knowledge pack in the prompt, so it works with any model; a
+fine-tuned adapter is accepted only if `k8g ai eval` shows it beats its base.
+Hybrid retrieval falls back to BM25 when no embedding server answers. The
+ranking model starts from weights that reproduce severity order, and a
+retrained version replaces the active one only when it has enough labels and
+does not score worse on a time-ordered holdout. See [docs/ai](ai/).
+A hosted model provider is reached only through one egress guard
+(consent, pseudonyms, DLP, policy, audit) in `llm/local`; see
+[providers](ai/providers.md).
 
 **Platform-agnostic telemetry.** Probes adapt to what the backend exposes rather
 than assuming one convention:
@@ -80,6 +94,13 @@ rate limits, concurrency slots, request size caps and timeouts; in-memory
 tables (MCP sessions, per-source rate windows, deduplication keys) have fixed
 ceilings; `watch --store-keep` caps saved evidence. Outbound clients never
 follow redirects, and URLs that carry credentials must use https.
+
+**State.** MCP HTTP sessions (at most 1024, 30-minute idle expiry) and A2A
+tasks live in process memory: a restart ends them and clients start again, so
+each runs as one instance or behind sticky sessions. The incidents database
+is SQLite in WAL mode with a 5-second busy timeout, so `watch` and CLI
+commands can share one file on a local filesystem; copy it together with its
+`-wal` and `-shm` files, or while no process has it open.
 
 **Operational logs.** Every long-running mode logs through one logger
 (`logx`): a `===` banner with the effective configuration, one line per event
@@ -128,7 +149,9 @@ shared deadline bound them. `--adaptive` re-ranks hypotheses after each step,
 stops early once the leader is confident, and can add a topology probe and
 concurrent telemetry probes. REST and the operator accept operator-configured
 probe endpoints; MCP and A2A accept only the `adaptive` flag, a narrower surface
-for external agents.
+for external agents. Their knowledge tools (`search_runbooks`,
+`describe_rule`) and the optional ranking of the `incidents` tool are
+likewise configured only by server flags and only read.
 
 **Remediation boundary.** A plan binds target UID, resourceVersion, evidence,
 policy version and the exact patch. An Ed25519 approval binds the plan, policy

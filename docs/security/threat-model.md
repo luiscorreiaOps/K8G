@@ -3,6 +3,8 @@
 Trust boundaries: user configuration -> credential provider -> Kubernetes API ->
 untrusted observations -> minimized evidence -> analysis -> terminal/export.
 Optional model calls add a loopback HTTP boundary, not an authorization boundary.
+An opted-in hosted model provider adds an egress boundary: data leaves the
+machine for a third party ([providers](../ai/providers.md#data-protection)).
 
 ## Diagnostics
 
@@ -17,6 +19,11 @@ Optional model calls add a loopback HTTP boundary, not an authorization boundary
 | Runaway collection | Page, object, byte and time budgets | API responses are decoded transiently |
 | Model prompt injection or tool requests | Fixed prompt vocabulary, exact A/B answers, no executable model output | A model can still pick an unhelpful query |
 | Model endpoint SSRF, redirect or proxy | Literal loopback origin, redirects denied, proxies disabled | The loopback service must be trusted |
+| Accidental data egress to a hosted model provider | Per-run consent (`--model-allow-external`); one guard on every chat and embedding request to a non-loopback endpoint, hosted or declared on-premises, so the on-premises flags cannot bypass it (a known hosted host under them only gets a clearer error); namespace and resource names pseudonymized by default; organization egress policy (provider/host allowlists applied to every non-loopback endpoint, `allowExternal: false` admitting only hosts the policy names, denied namespaces, byte limits) merged most-restrictive and failing closed; `models egress-preview` and `--model-egress-dry-run` | Rule IDs, kinds, counters and runbook text still leave the machine; the provider's retention terms apply |
+| Secrets in hosted model prompts | Collection never stores Secrets, env, logs or Event messages; outbound DLP redacts or blocks key, token, credential, e-mail and IP shapes in every prompt and embedding input | Pattern-based; novel secret formats in runbook text can pass |
+| Model API key leakage | Key only from a 0600 file or a named environment variable, never a flag value; redacted in formatting, errors and logs; excluded from cache keys, telemetry, datasets, previews and audit; provider error bodies never echoed | A key in the environment is visible to same-user processes |
+| Hosted provider unavailability, rate limits or cost | Bounded retry honouring `Retry-After` (at most 5 s); default hosted budgets of 20 requests/min, 200k tokens/h and 10 min of model time/h; response size caps; deterministic fallback | Budgets are per process |
+| Untraceable egress | `--model-egress-audit` 0600 append-only JSONL (provider, host, model, task, bytes, SHA-256, DLP counts, status), never the payload or key; one log summary per run, each attempt at debug level; `doctor` egress posture | The audit file is as trustworthy as the user account |
 | A2A push URL aimed at internal services (SSRF) | https to public addresses only, re-checked on the resolved IP at connect time; no proxy, no redirects; operator allowlist for internal receivers | An allowed host is trusted entirely |
 | Notification or OIDC endpoint downgraded or redirected | Slack, Teams, Jira, ServiceNow, PagerDuty and OIDC require https (loopback excepted); no client follows redirects; ServiceNow error text is shown with the credentials redacted | The operator-configured endpoint is trusted |
 | Free-text model output (`--anomaly-ai-explain`) | Same transport limits as A/B calls; output sanitized (control characters, length, secret shapes), labeled as unverified, capped per run and never fed back into decisions | Sanitization is pattern-based |
@@ -26,6 +33,7 @@ Optional model calls add a loopback HTTP boundary, not an authorization boundary
 | Store path replaced or redirected | `os.Root`, new files only, identity checks, no overwrite | Same-user filesystem compromise is out of scope |
 | Secrets in operational logs | Logs carry destination names, request method and path (never query strings, headers or bodies) and credential types, never their values | Upstream error text is logged as received |
 | External telemetry backend unavailable or slow | Bounded probes; failures become report limitations, never a failed run | Missing metrics are not proof of health |
+| Learned ranking poisoned by feedback (`--ranking`) | Opt-in; scores reorder only, never change severity, hide findings or trigger actions; per-incident and per-actor weight caps, operator labels override implicit ones, bounded learning rate and weights, champion/challenger gates on a time-ordered holdout, rollback ([ranking](../ai/ranking.md)) | Anyone who can write the `--db` file or label as many actors can still bias the order within those caps |
 
 Models, sources and runbooks cannot change policy or grant permissions. Imported
 bundles are untrusted observations, never approvals. Multi-tenant isolation is
@@ -61,7 +69,7 @@ is a validating admission webhook that enforces configured rules.
 | Threat | Control | Limit |
 |---|---|---|
 | Protected request admitted | Versioned policy from a file or `GuardianPolicy` CRD; invalid updates keep the last good policy | Policy scope is the operator's responsibility; only admission traffic is seen |
-| Webhook outage | One webhook with one `failurePolicy`; default `Ignore` fails open | With `Fail`, an outage blocks every matching request |
+| Webhook outage | One webhook with one `failurePolicy`; default `Ignore` fails open; the chart refuses `Fail` with fewer than two replicas and adds a PodDisruptionBudget from two replicas on | With `Fail`, an outage blocks every matching request |
 | Forged AdmissionReview | HTTPS only; a chart-generated or cert-manager-issued certificate for the exact Service DNS name, reloaded on renewal | Whoever can edit the webhook configuration or read its key Secret controls this boundary |
 | Webhook Pod compromise | Read-only root filesystem, non-root, no capabilities; no API token unless CRD policy mode, which reads one named object | A compromised Pod can alter its own admission decisions |
 | Audit, Falco or Tetragon input abuse | Bounded readers (bytes and events); malformed lines rejected except a trailing partial line; observation-only output | Signals are leads for review, not verdicts |

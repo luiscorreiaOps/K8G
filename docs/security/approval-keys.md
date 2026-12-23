@@ -3,17 +3,15 @@
 Every `lab-remediate execute` needs an Ed25519-signed approval bound to the
 exact plan, policy digest, validity window and a single-use nonce. By default
 `lab-remediate init` generates the approver key as a local seed file
-(`approver-key.json`). This page covers two options that keep working with
-everything else unchanged:
+(`approver-key.json`). This page covers two options:
 
 - **External key custody**: the approver (or break-glass) key stays in a KMS,
   HSM or Vault, and K8G asks it for signatures through a command.
 - **Multi-party approval (quorum)**: the policy requires N distinct trusted
   approvers to sign the same approval before it can be executed.
 
-Existing policies, approvals, key files and flags behave exactly as before: a
-policy without the new fields is a single-approver policy with the same digest,
-and an approval without co-signatures has the same signed payload.
+Both are optional: a policy without these fields is a single-approver policy,
+and an approval without co-signatures is signed by one key.
 
 ## External signer
 

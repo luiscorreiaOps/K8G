@@ -39,13 +39,19 @@ warning   Pod/demo/crash                   pod.crash-loop         Container app 
 - **Safe to point at real clusters.** Diagnostics use a GET-only transport and
   namespace-scoped permissions by default, and sensitive data (Secrets, log
   text, environment variables) is never stored.
-- **Works without AI.** All detection and ranking is deterministic. A local
-  model can optionally choose between investigation paths or write a note
-  labeled as unverified.
+- **Works without AI, better with it.** Detection is deterministic. An optional
+  local model gets a built-in knowledge pack and hybrid retrieval over your
+  runbooks and past incidents, and an opt-in ranking model learns from feedback
+  which incidents need attention. None of them can change severity or act.
+- **A small core, everything else opt-in.** The core is the read-only `scan`
+  and `investigate`, which need nothing but access to the Kubernetes API. The
+  operator, admission webhook, remediation, API servers and AI layer are
+  separate modes, all off by default, so an install runs only what it enables.
 - **Fits existing tooling.** It reads Prometheus, Mimir, Loki, Tempo, Jaeger,
   Falco, Tetragon, Kyverno, Gatekeeper, cert-manager, Trivy and Flux data
-  when available, degrades gracefully when it is not, and notifies Slack,
-  Microsoft Teams, PagerDuty, Jira, ServiceNow or any signed webhook.
+  when available; none is required, and a missing one shows up in the report
+  as a limitation, never as a failed run. It notifies Slack, Microsoft Teams,
+  PagerDuty, Jira, ServiceNow or any signed webhook.
 - **Controlled actions.** Fixes are proposed as reviewable plans. Execution
   requires a cryptographically signed approval, separate credentials and
   independent verification, and every step lands in a hash-chained audit log
@@ -131,16 +137,31 @@ flowchart LR
 Details: [architecture](docs/architecture.md) and
 [threat model](docs/security/threat-model.md).
 
+## AI layer
+
+Every part is opt-in and runs against local or allowlisted endpoints. Tuned
+models and retrained ranking models are used only after they pass an
+evaluation gate. The model can be local, on-premises or hosted
+([providers](docs/ai/providers.md)).
+
+| Part | What it does | Evaluation |
+|---|---|---|
+| [Knowledge pack](docs/ai/model-foundation.md) | Versioned domain notes for every finding rule, added to the prompts of any OpenAI-compatible model | Coverage test over all rule IDs |
+| [Hybrid retrieval](docs/ai/rag.md) | BM25 and embedding search over runbook chunks and similar past incidents, fused with Reciprocal Rank Fusion | `k8g docs eval` (recall@k, MRR, nDCG) |
+| [Learned ranking](docs/ai/ranking.md) | Logistic model over anomaly signals, recurrence, blast radius and remediation history, trained continuously from feedback | Champion/challenger on a time-ordered holdout (AUC, NDCG) |
+| [Fine-tuning](docs/ai/model-foundation.md#training) | Dataset export and a LoRA/QLoRA recipe for open-weight models | `k8g ai eval` gate against the base model |
+| [Hosted providers](docs/ai/providers.md) | OpenAI-compatible (OpenAI, Gemini, OpenRouter, Groq, Mistral, LiteLLM), Azure OpenAI, Anthropic and Bedrock, with explicit consent, pseudonymized names, outbound DLP, an org egress policy, dry run and audit | `k8g models test`, `k8g ai eval` against a local baseline |
+
 ## Ways to run it
 
 | Mode | Use it for |
 |---|---|
 | CLI | Ad-hoc scans and investigations from a workstation |
 | Helm `scan` Job or CronJob | Periodic in-cluster reports ([chart](charts/k8g/README.md)) |
-| REST API (`api`) | Dashboards and internal tools ([OpenAPI](docs/openapi.json)) |
-| MCP server (`k8g mcp`) | AI assistants through the [Model Context Protocol](https://modelcontextprotocol.io), over stdio or authenticated HTTP |
-| A2A server (`a2a`) | Other agents through the [Agent2Agent protocol](https://a2a-protocol.org) (JSON-RPC) |
-| Prometheus exporter (`metrics`) | Finding and coverage metrics for alerting |
+| REST API (`k8g serve`, chart mode `api`) | Dashboards and internal tools ([OpenAPI](docs/openapi.json)) |
+| MCP server (`k8g mcp`) | AI assistants through the [Model Context Protocol](https://modelcontextprotocol.io), over stdio or authenticated HTTP; read-only tools `scan`, `incidents`, `investigate`, `plan`, `query_incident_graph`, `search_runbooks` and `describe_rule` |
+| A2A server (`k8g a2a-serve`, chart mode `a2a`) | Other agents through the [Agent2Agent protocol](https://a2a-protocol.org) (JSON-RPC) |
+| Prometheus exporter (`k8g metrics-serve`, chart mode `metrics`) | Finding and coverage metrics for alerting |
 | Webhook receivers | Starting investigations from Alertmanager, Sentry or a signed generic caller |
 | Operator | `Incident` and `Investigation` custom resources that also query logs, metrics and traces, with leader election |
 | Guardian webhook | Admission rules such as "never delete this namespace", with certificates from Helm or cert-manager |
@@ -174,6 +195,9 @@ pipelines; the chart sets both through `log.level` and `log.format`.
 | `guardian` | Analyze audit, Falco and Tetragon logs |
 | `plan`, `lab-remediate` | Draft a change; approve, dry-run, execute, verify, revoke |
 | `store` | Create, rotate and verify Evidence Vault keys; prune old bundles |
+| `docs` | Index, search and evaluate local Markdown runbooks (lexical or hybrid) |
+| `ranking`, `incidents feedback` | Inspect, train, promote or roll back the ranking model; label incidents |
+| `ai dataset export`, `ai eval` | Build a fine-tuning dataset; compare a tuned model with its base |
 | `doctor`, `cloud-context` | Check K8G's own state (versions, coverage, NetworkPolicy enforcement, notification queue, integrations); detect the cloud provider |
 
 Run `k8g <command> --help` for flags.
@@ -183,8 +207,13 @@ Run `k8g <command> --help` for flags.
 K8G stores resource names, status fields and references. It never stores Secret
 values, log text, Event messages, environment variables or full manifests.
 Nothing is sent to an external service unless you configure an endpoint for
-telemetry queries, notifications, a remediation audit sink or a model, and the
-model endpoint must be on loopback. See [SECURITY.md](SECURITY.md).
+telemetry queries, notifications, a remediation audit sink, a model or an
+embedding server. Model and embedding endpoints must be on loopback unless
+explicitly allowlisted. A hosted model provider additionally needs
+`--model-allow-external`, receives pseudonyms instead of namespace and resource
+names, and gets only DLP-scanned prompts within the limits of an optional
+organization egress policy ([data protection](docs/ai/providers.md#data-protection)).
+See [SECURITY.md](SECURITY.md).
 
 ## Project status
 
@@ -202,6 +231,21 @@ make lab-up lab-apply e2e   # end-to-end tests on a local kind cluster
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## References
+
+- G. V. Cormack, C. L. A. Clarke and S. Büttcher. [Reciprocal Rank Fusion
+  outperforms Condorcet and individual rank learning
+  methods](https://doi.org/10.1145/1571941.1572114). SIGIR 2009.
+- S. Robertson and H. Zaragoza. [The Probabilistic Relevance Framework: BM25
+  and Beyond](https://doi.org/10.1561/1500000019). Foundations and Trends in
+  Information Retrieval, 2009.
+- E. J. Hu et al. [LoRA: Low-Rank Adaptation of Large Language
+  Models](https://arxiv.org/abs/2106.09685). 2021.
+- T. Dettmers et al. [QLoRA: Efficient Finetuning of Quantized
+  LLMs](https://arxiv.org/abs/2305.14314). 2023.
+- [Model Context Protocol specification](https://modelcontextprotocol.io/specification)
+  and [Agent2Agent protocol specification](https://a2a-protocol.org/latest/specification/).
 
 ## License
 
