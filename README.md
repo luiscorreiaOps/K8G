@@ -106,6 +106,7 @@ evidence, related logs, metrics and traces, and the blast radius.
 | Certificates and mesh | cert-manager expiry, Kuma mTLS certificate rotation |
 | GitOps | Flux Kustomization and HelmRelease reconciliation status |
 | Runtime activity | RBAC changes, `exec`/`attach`/`port-forward`, Secret reads and token issuance from audit logs (including EKS, GKE and AKS exports), correlated with Falco and Tetragon alerts |
+| Recent changes | New ReplicaSet revisions (with per-container image changes), rescales, Node cordons and condition changes, evictions and GitOps applies that preceded a workload's first failure signal, listed by `investigate` as timing, not cause |
 | Trends | Restart-rate and multivariate anomalies over repeated samples (`watch`) |
 
 ## How it works

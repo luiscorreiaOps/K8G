@@ -62,6 +62,30 @@ The optional model only chooses between fixed options (A–D or ABSTAIN), or
 writes a sanitized note labeled as unverified; it cannot change severity or
 authorize anything.
 
+**Recent changes are timing, not cause.** `investigate` lists what changed on
+the target's ownership root (for example the Deployment of an investigated
+Pod) and what it depends on in a window before the first failure signal
+(`--changes-window`, 1m to 24h, default 30m). The first failure signal is the
+earliest failure condition transition or failure Event of a warning or
+critical finding in that scope. Changes come from collected fields only:
+ReplicaSet creation with its revision and template image hashes (an image
+change is named per container, never by tag), `ScalingReplicaSet`,
+`SuccessfulRescale`, Node cordon, readiness and pressure transitions, Pod
+evictions and kills with container names and restart counts, and the
+Ready transitions and apply events of a Flux Kustomization or HelmRelease
+whose ownership labels the root carries. ConfigMap and Secret content is never
+read. The view is labeled as reconstructed from collected evidence; it states
+partial or denied coverage, dependencies that were not collected and Events
+older than the oldest collected one, so an empty list is never "nothing
+changed". The `change.preceded-failure` rule (info, confidence by proximity:
+high up to 5m, medium up to 15m) and a `recent-change` hypothesis capped below
+probable cause read the same evidence with a fixed 30m window, so `scan`,
+`watch` and MCP report it too; the MCP `investigate` tool also returns the
+view. A Node
+change or Pod disruption lowers `workload.unavailable`, `pod.pending`,
+`pod.unschedulable` and `pod.not-ready` to medium confidence as possible
+rescheduling.
+
 **Learned parts are gated by evaluation.** The model's domain base is a
 versioned knowledge pack in the prompt, so it works with any model; a
 fine-tuned adapter is accepted only if `k8g ai eval` shows it beats its base.
