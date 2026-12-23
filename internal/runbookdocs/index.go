@@ -151,6 +151,18 @@ var entityKinds = []string{
 	"Node", "Namespace", "HorizontalPodAutoscaler", "NetworkPolicy", "Endpoints",
 }
 
+// CanonicalKind returns the entity-link spelling of kind, matched without
+// regard to case ("deployment" gives "Deployment"), and whether kind is one
+// of the Kinds entity links recognize.
+func CanonicalKind(kind string) (string, bool) {
+	for _, k := range entityKinds {
+		if strings.EqualFold(k, kind) {
+			return k, true
+		}
+	}
+	return "", false
+}
+
 // entityLinkPattern matches "Kind/name" or "Kind/namespace/name". Segments
 // follow DNS-1123 subdomain syntax (lowercase alphanumerics, '-' and '.',
 // up to 253 characters).

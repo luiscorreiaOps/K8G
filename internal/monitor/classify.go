@@ -25,6 +25,9 @@ type Classifier struct {
 	global     map[string]*anomaly.Detector
 	resources  map[string]*trackedResource
 	exceptions map[string]string
+	// signals maps the ID of each anomaly Finding from the latest Classify
+	// call to its detector values (see Signals).
+	signals map[string]domain.AnomalySignal
 }
 
 // NewClassifier builds a Classifier, restoring detector state from loaded
@@ -68,6 +71,7 @@ func NewClassifier(loaded *Baseline, exceptions map[string]string) *Classifier {
 // unreliable.
 func (c *Classifier) Classify(report *domain.Report, b domain.Bundle) (anomalyFindings []domain.Finding, resourceAnomaly map[string]anomaly.Observation, totalRestarts int) {
 	resourceAnomaly = map[string]anomaly.Observation{}
+	c.signals = map[string]domain.AnomalySignal{}
 	seen := map[string]bool{}
 	mlAnomaly := map[string]mlforest.Observation{}
 	for _, e := range b.Evidence {
@@ -153,6 +157,7 @@ func (c *Classifier) Classify(report *domain.Report, b domain.Bundle) (anomalyFi
 			}
 			report.Findings = append(report.Findings, finding)
 			anomalyFindings = append(anomalyFindings, finding)
+			c.signals[finding.ID] = domain.AnomalySignal{Detector: "ewma-mad-cusum", ZScore: obs.ZScore, TrendShift: obs.TrendShift}
 			break
 		}
 	}
@@ -180,10 +185,23 @@ func (c *Classifier) Classify(report *domain.Report, b domain.Bundle) (anomalyFi
 			}
 			report.Findings = append(report.Findings, finding)
 			anomalyFindings = append(anomalyFindings, finding)
+			c.signals[finding.ID] = domain.AnomalySignal{Detector: "mlforest", Score: obs.Score, TopDimension: obs.TopDimension}
 			break
 		}
 	}
 	return anomalyFindings, resourceAnomaly, totalRestarts
+}
+
+// Signals returns the detector values of the anomaly Findings produced by
+// the latest Classify call, keyed by Finding ID. They are kept out of the
+// Findings themselves so output is unchanged unless a caller (learned
+// ranking) attaches them.
+func (c *Classifier) Signals() map[string]domain.AnomalySignal {
+	out := make(map[string]domain.AnomalySignal, len(c.signals))
+	for id, s := range c.signals {
+		out[id] = s
+	}
+	return out
 }
 
 // ClassifyGlobal observes the global series (findings.count,

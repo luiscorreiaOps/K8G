@@ -132,3 +132,16 @@ func TestEntityLinkTokenRoundTrip(t *testing.T) {
 		t.Fatalf("Token() = %q, want %q", got, want)
 	}
 }
+
+func TestCanonicalKindMatchesEntityKindsWithoutCase(t *testing.T) {
+	for in, want := range map[string]string{"deployment": "Deployment", "STATEFULSET": "StatefulSet", "Pod": "Pod"} {
+		if got, ok := CanonicalKind(in); !ok || got != want {
+			t.Fatalf("CanonicalKind(%q) = %q, %v", in, got, ok)
+		}
+	}
+	for _, in := range []string{"", "Widget", "deploy%", "Deployment/"} {
+		if _, ok := CanonicalKind(in); ok {
+			t.Fatalf("CanonicalKind(%q) accepted an unknown Kind", in)
+		}
+	}
+}

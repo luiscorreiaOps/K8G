@@ -81,3 +81,29 @@ func TestSlackSendTestDeliversRealMessage(t *testing.T) {
 		t.Fatal("expected the test server to receive a real delivery")
 	}
 }
+
+func TestSlackIncidentPriorityOnlyWhenRanked(t *testing.T) {
+	var texts []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		text, _ := body["text"].(string)
+		texts = append(texts, text)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	s := Slack{WebhookURL: srv.URL}
+	incident := domain.Incident{Severity: "warning", Status: "complete", Resource: domain.ResourceRef{Kind: "Pod", Namespace: "demo", Name: "checkout"}}
+	if err := s.SendIncident(context.Background(), incident); err != nil {
+		t.Fatal(err)
+	}
+	incident.Rank = &domain.Rank{Score: 0.734, ModelVersion: 3, Scope: "within-severity"}
+	if err := s.SendIncident(context.Background(), incident); err != nil {
+		t.Fatal(err)
+	}
+	if len(texts) != 2 || strings.Contains(texts[0], "priority") || !strings.HasSuffix(texts[1], ", priority 0.73 (ranking model v3, advisory)") {
+		t.Fatalf("unexpected texts %q", texts)
+	}
+}

@@ -48,6 +48,7 @@ func (t Teams) SendIncident(ctx context.Context, incident domain.Incident) error
 	title := fmt.Sprintf("K8G incident: %s", incident.Severity)
 	text := fmt.Sprintf("**%s/%s/%s** -- status: %s, %d finding(s)",
 		incident.Resource.Kind, incident.Resource.Namespace, incident.Resource.Name, incident.Status, len(incident.FindingRefs))
+	text += prioritySuffix(incident.Rank)
 	color := "FFA500"
 	if incident.Severity == "critical" {
 		color = "FF0000"

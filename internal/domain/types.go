@@ -458,6 +458,44 @@ type Finding struct {
 	// affects Severity, Confidence, Explanation or NextSteps, and its text is
 	// sanitized by local.SanitizeExplanation.
 	AIExplanation *AIExplanation `json:"aiExplanation,omitempty"`
+	// AnomalySignal carries the detector values behind an anomaly-detector
+	// Finding. It is set only when learned ranking is enabled, which uses
+	// it as model input.
+	AnomalySignal *AnomalySignal `json:"anomalySignal,omitempty"`
+	// Rank is the learned priority (internal/ranking), set only when
+	// ranking is enabled. It never changes Severity and never suppresses
+	// or remediates anything.
+	Rank *Rank `json:"rank,omitempty"`
+}
+
+// AnomalySignal is the typed output of the anomaly detector that produced
+// a Finding. Detector is an open enum: "ewma-mad-cusum" (univariate
+// restart-count series) or "mlforest" (multivariate forest).
+type AnomalySignal struct {
+	Detector     string  `json:"detector"`
+	ZScore       float64 `json:"zScore,omitempty"`
+	TrendShift   bool    `json:"trendShift,omitempty"`
+	Score        float64 `json:"score,omitempty"`
+	TopDimension string  `json:"topDimension,omitempty"`
+}
+
+// Rank is an advisory, learned priority for a Finding or Incident. Score is
+// the model's probability that the item is actionable; ModelVersion 0 is
+// the built-in prior that reproduces severity order. Contributions are the
+// largest per-feature terms of the score's logit.
+type Rank struct {
+	Score         float64            `json:"score"`
+	ModelVersion  int                `json:"modelVersion"`
+	Scope         string             `json:"scope"`
+	Contributions []RankContribution `json:"contributions"`
+}
+
+// RankContribution is one feature's term (weight times value) in a Rank's
+// logit.
+type RankContribution struct {
+	Feature      string  `json:"feature"`
+	Value        float64 `json:"value"`
+	Contribution float64 `json:"contribution"`
 }
 
 // AIExplanation is a sanitized, advisory free-text note from a local model.
@@ -465,6 +503,9 @@ type Finding struct {
 type AIExplanation struct {
 	Text  string `json:"text"`
 	Model string `json:"model,omitempty"`
+	// KnowledgePack identifies the knowledge pack whose reference notes
+	// were in the prompt (internal/knowledge.Ref).
+	KnowledgePack string `json:"knowledgePack,omitempty"`
 }
 
 // CorrelationQuery is one suggested query alongside a Finding.
@@ -520,6 +561,8 @@ type Incident struct {
 	EvidenceRefs []string              `json:"evidenceRefs"`
 	Rules        []string              `json:"rules"`
 	Correlation  string                `json:"correlation"`
+	// Rank is the learned priority; see Finding.Rank.
+	Rank *Rank `json:"rank,omitempty"`
 }
 
 // IncidentObservation records evidence timestamps, never inferred onset/recovery.

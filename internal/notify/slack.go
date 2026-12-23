@@ -41,9 +41,19 @@ func (s Slack) send(ctx context.Context, text string) error {
 	return deliver(ctx, "slack", targetURL, s.Client, s.MaxAttempts, body, nil)
 }
 
+// prioritySuffix describes a learned ranking priority for chat messages; it
+// is empty unless ranking attached one, so default messages are unchanged.
+func prioritySuffix(rank *domain.Rank) string {
+	if rank == nil {
+		return ""
+	}
+	return fmt.Sprintf(", priority %.2f (ranking model v%d, advisory)", rank.Score, rank.ModelVersion)
+}
+
 func (s Slack) SendIncident(ctx context.Context, incident domain.Incident) error {
 	text := fmt.Sprintf(":rotating_light: *%s* incident on `%s/%s/%s` (status: %s, %d finding(s))",
 		incident.Severity, incident.Resource.Kind, incident.Resource.Namespace, incident.Resource.Name, incident.Status, len(incident.FindingRefs))
+	text += prioritySuffix(incident.Rank)
 	return s.send(ctx, text)
 }
 

@@ -36,7 +36,17 @@ type RunbookSearchResult struct {
 
 // ReplaceRunbookDocuments atomically replaces one explicit local collection.
 // This prevents stale files from remaining searchable after an index refresh.
+// It also clears the collection's retrieval chunks; use
+// ReplaceRunbookCollection to store chunks with the documents.
 func (s *Store) ReplaceRunbookDocuments(ctx context.Context, collectionID string, docs []RunbookDocument) error {
+	return s.ReplaceRunbookCollection(ctx, collectionID, docs, nil)
+}
+
+// ReplaceRunbookCollection atomically replaces one collection's documents
+// and retrieval chunks, and drops embeddings whose chunk no longer exists.
+// Embeddings of unchanged chunks are kept so a reindex re-embeds only what
+// changed.
+func (s *Store) ReplaceRunbookCollection(ctx context.Context, collectionID string, docs []RunbookDocument, chunks []RunbookChunk) error {
 	if len(collectionID) != 64 || len(docs) > 500 {
 		return errors.New("incidentstore: invalid runbook collection or document count")
 	}
@@ -60,6 +70,9 @@ func (s *Store) ReplaceRunbookDocuments(ctx context.Context, collectionID string
 			return errors.New("incidentstore: runbook collection exceeds 10 MiB")
 		}
 	}
+	if err := validateRunbookChunks(chunks, seen); err != nil {
+		return err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -73,6 +86,9 @@ func (s *Store) ReplaceRunbookDocuments(ctx context.Context, collectionID string
 		if _, err := tx.ExecContext(ctx, `INSERT INTO runbook_documents(collection_id,document_id,relative_path,title,content_hash,content,indexed_at,entity_links) VALUES(?,?,?,?,?,?,?,?)`, collectionID, d.ID, d.Path, d.Title, d.ContentHash, d.Content, stamp, entityLinksBlob(d.EntityLinks)); err != nil {
 			return err
 		}
+	}
+	if err := replaceRunbookChunks(ctx, tx, collectionID, chunks); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

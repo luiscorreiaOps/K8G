@@ -117,6 +117,14 @@ func TestAnomalousResourceBecomesAnInvestigableFinding(t *testing.T) {
 	if found.Resource.Name != "noisy" || found.Confidence != "medium" || len(found.EvidenceRefs) != 1 {
 		t.Fatalf("unexpected finding shape: %+v", found)
 	}
+	// Detector values are exposed beside the Finding, not inside it, so
+	// output is unchanged unless ranking attaches them.
+	if found.AnomalySignal != nil {
+		t.Fatal("the anomaly signal must not be attached by monitor itself")
+	}
+	if sig, ok := last.AnomalySignals[found.ID]; !ok || sig.Detector != "ewma-mad-cusum" || sig.ZScore < 3 {
+		t.Fatalf("expected the univariate signal for %s, got %+v", found.ID, last.AnomalySignals)
+	}
 	groupedIntoIncident := false
 	for _, inc := range last.Report.Incidents {
 		for _, ref := range inc.FindingRefs {
@@ -176,6 +184,9 @@ func TestMLAnomalyBecomesAnInvestigableFinding(t *testing.T) {
 	}
 	if found.Resource.Name != "flaky" || found.Confidence != "low" || len(found.EvidenceRefs) != 1 {
 		t.Fatalf("unexpected finding shape: %+v", found)
+	}
+	if sig, ok := last.AnomalySignals[found.ID]; !ok || sig.Detector != "mlforest" || !(sig.Score > 0 && sig.Score <= 1) {
+		t.Fatalf("expected the forest signal for %s, got %+v", found.ID, last.AnomalySignals)
 	}
 	groupedIntoIncident := false
 	for _, inc := range last.Report.Incidents {

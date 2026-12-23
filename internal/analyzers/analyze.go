@@ -841,18 +841,22 @@ func Analyze(b domain.Bundle) domain.Report {
 				policies[0], extra...)
 		}
 	}
-	// Sort by severity, then ID. Callers such as internal/planner treat
-	// Findings[0] as the primary finding, so an info finding must not
-	// outrank a warning on the same resource.
+	SortFindings(r.Findings)
+	return r
+}
+
+// SortFindings orders findings by severity, then ID. Callers such as
+// internal/planner treat Findings[0] as the primary finding, so an info
+// finding must not outrank a warning on the same resource.
+func SortFindings(findings []domain.Finding) {
 	severityRank := map[string]int{"critical": 0, "warning": 1, "info": 2}
-	sort.Slice(r.Findings, func(i, j int) bool {
-		si, sj := severityRank[r.Findings[i].Severity], severityRank[r.Findings[j].Severity]
+	sort.Slice(findings, func(i, j int) bool {
+		si, sj := severityRank[findings[i].Severity], severityRank[findings[j].Severity]
 		if si != sj {
 			return si < sj
 		}
-		return r.Findings[i].ID < r.Findings[j].ID
+		return findings[i].ID < findings[j].ID
 	})
-	return r
 }
 
 func hasPolicyType(types []string, want string) bool {

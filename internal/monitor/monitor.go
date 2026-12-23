@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/analyzers"
@@ -33,6 +32,9 @@ type Sample struct {
 	// AnomalyExceptions echoes the --anomaly-exclude entries (key -> reason)
 	// in effect, so exclusions travel with the evidence.
 	AnomalyExceptions map[string]string `json:"anomalyExceptions,omitempty"`
+	// AnomalySignals are Classifier.Signals for this sample. They are not
+	// serialized; learned ranking attaches them to Findings when enabled.
+	AnomalySignals map[string]domain.AnomalySignal `json:"-"`
 }
 
 const maxTrackedResources = 500
@@ -110,9 +112,9 @@ func Run(ctx context.Context, count int, interval time.Duration, exceptions map[
 		// same incident as the resource's rule-based Findings (e.g.
 		// pod.crash-loop).
 		_, resourceAnomaly, totalRestarts := classifier.Classify(&report, b)
-		sort.Slice(report.Findings, func(i, j int) bool { return report.Findings[i].ID < report.Findings[j].ID })
+		analyzers.SortFindings(report.Findings)
 		report.Incidents = incidents.Group(report)
-		sample := Sample{SchemaVersion: domain.Version, Sequence: n, Report: report}
+		sample := Sample{SchemaVersion: domain.Version, Sequence: n, Report: report, AnomalySignals: classifier.Signals()}
 		// Counts from a partial collection neither train the global detectors
 		// nor get classified.
 		if report.Status == "complete" {

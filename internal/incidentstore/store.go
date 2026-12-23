@@ -236,6 +236,99 @@ CREATE INDEX IF NOT EXISTS idx_runbook_documents_collection ON runbook_documents
 	12: `
 CREATE INDEX IF NOT EXISTS idx_runbook_documents_entity_links ON runbook_documents(collection_id, entity_links);
 `,
+	// Retrieval chunks of indexed runbook documents and their embeddings.
+	// An embedding row is reused while its chunk's content_hash is
+	// unchanged; vectors are little-endian float32. Past incidents are not
+	// copied here: their retrieval records are rebuilt from the incident
+	// tables at query time, so this adds no sensitive data.
+	13: `
+CREATE TABLE IF NOT EXISTS rag_chunks (
+	collection_id TEXT NOT NULL,
+	document_id   TEXT NOT NULL,
+	ordinal       INTEGER NOT NULL,
+	chunk_id      TEXT NOT NULL,
+	heading_path  TEXT NOT NULL,
+	content       TEXT NOT NULL,
+	content_hash  TEXT NOT NULL,
+	PRIMARY KEY (collection_id, document_id, ordinal)
+);
+CREATE INDEX IF NOT EXISTS idx_rag_chunks_chunk ON rag_chunks(collection_id, chunk_id);
+CREATE TABLE IF NOT EXISTS rag_embeddings (
+	collection_id TEXT NOT NULL,
+	chunk_id      TEXT NOT NULL,
+	model         TEXT NOT NULL,
+	content_hash  TEXT NOT NULL,
+	dimensions    INTEGER NOT NULL,
+	vector        BLOB NOT NULL,
+	embedded_at   TEXT NOT NULL,
+	PRIMARY KEY (collection_id, chunk_id, model)
+);
+CREATE INDEX IF NOT EXISTS idx_rag_embeddings_model ON rag_embeddings(collection_id, model);
+`,
+	// Learned ranking (internal/ranking): reopen counts, the feature vector
+	// last scored per incident, labels and model versions. Every statement
+	// is idempotent, so a database whose user_version was rolled back can
+	// re-apply it.
+	14: `
+CREATE TABLE IF NOT EXISTS incident_reopens (
+	incident_id  TEXT PRIMARY KEY,
+	reopen_count INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ranking_feature_snapshots (
+	incident_id   TEXT PRIMARY KEY,
+	cluster       TEXT NOT NULL,
+	namespace     TEXT NOT NULL,
+	feature_set   TEXT NOT NULL,
+	features      TEXT NOT NULL,
+	model_version INTEGER NOT NULL,
+	score         REAL NOT NULL,
+	scored_at     TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ranking_feedback (
+	id              INTEGER PRIMARY KEY AUTOINCREMENT,
+	incident_id     TEXT NOT NULL,
+	label           TEXT NOT NULL CHECK (label IN ('actionable', 'noise')),
+	source          TEXT NOT NULL,
+	weight          REAL NOT NULL,
+	actor           TEXT NOT NULL,
+	note            TEXT NOT NULL,
+	feature_set     TEXT NOT NULL,
+	features        TEXT NOT NULL,
+	features_origin TEXT NOT NULL,
+	created_at      TEXT NOT NULL,
+	UNIQUE (incident_id, source, actor)
+);
+CREATE INDEX IF NOT EXISTS idx_ranking_feedback_created ON ranking_feedback(created_at, id);
+CREATE TABLE IF NOT EXISTS ranking_models (
+	version     INTEGER PRIMARY KEY AUTOINCREMENT,
+	status      TEXT NOT NULL CHECK (status IN ('candidate', 'active', 'retired', 'rejected')),
+	feature_set TEXT NOT NULL,
+	weights     TEXT NOT NULL,
+	metrics     TEXT NOT NULL,
+	labels      INTEGER NOT NULL,
+	reason      TEXT NOT NULL,
+	created_at  TEXT NOT NULL,
+	promoted_at TEXT,
+	retired_at  TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_ranking_models_status ON ranking_models(status, version);
+`,
+	// A thinned history of each incident's ranking feature snapshots, so an
+	// implicit label is built from the vector the incident had before the
+	// event that produced it (a remediation, a resolution) rather than from
+	// whatever it was scored with last. Only feature vectors are stored, no
+	// evidence. Timestamps are fixed-width RFC 3339 (see rankingTime).
+	15: `
+CREATE TABLE IF NOT EXISTS ranking_feature_history (
+	incident_id   TEXT NOT NULL,
+	scored_at     TEXT NOT NULL,
+	feature_set   TEXT NOT NULL,
+	features      TEXT NOT NULL,
+	model_version INTEGER NOT NULL,
+	score         REAL NOT NULL,
+	PRIMARY KEY (incident_id, scored_at)
+);
+`,
 }
 
 var schemaVersion = len(migrations) - 1
@@ -323,10 +416,15 @@ func (s *Store) Upsert(ctx context.Context, cluster, namespace string, current [
 		if err != nil {
 			return err
 		}
-		var exists int
-		if err := tx.QueryRowContext(ctx, `SELECT 1 FROM incidents WHERE id = ?`, inc.ID).Scan(&exists); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		var lifecycle string
+		if err := tx.QueryRowContext(ctx, `SELECT lifecycle FROM incidents WHERE id = ?`, inc.ID).Scan(&lifecycle); err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		} else if err == nil {
+			if lifecycle == StatusResolved {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO incident_reopens (incident_id, reopen_count) VALUES (?, 1) ON CONFLICT(incident_id) DO UPDATE SET reopen_count = reopen_count + 1`, inc.ID); err != nil {
+					return err
+				}
+			}
 			if _, err := tx.ExecContext(ctx, `UPDATE incidents SET severity=?, lifecycle=?, last_seen=?, resolved_at=NULL, occurrences=occurrences+1, data=?, snapshot_path=CASE WHEN ?<>'' THEN ? ELSE snapshot_path END WHERE id=?`,
 				inc.Severity, StatusOpen, observedAt.UTC().Format(time.RFC3339Nano), string(raw), snapshotPath, snapshotPath, inc.ID); err != nil {
 				return err
@@ -727,6 +825,40 @@ func (s *Store) InvestigationHistory(ctx context.Context, incidentID string, lim
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// RecentInvestigations returns up to limit investigation history rows
+// across all incidents, most recently started first, for offline uses such
+// as dataset export. Rows whose stored investigation cannot be decoded are
+// skipped and counted rather than failing the whole read.
+func (s *Store) RecentInvestigations(ctx context.Context, limit int) (records []InvestigationRecord, undecodable int, err error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	if limit > 10000 {
+		limit = 10000
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id, incident_id, cluster, namespace, resource_kind, resource_name, started_at, data FROM investigation_history ORDER BY started_at DESC, id LIMIT ?`, limit)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var r InvestigationRecord
+		var startedAt, data string
+		if err := rows.Scan(&r.ID, &r.IncidentID, &r.Cluster, &r.Namespace, &r.ResourceKind, &r.ResourceName, &startedAt, &data); err != nil {
+			return nil, 0, err
+		}
+		var perr, jerr error
+		r.StartedAt, perr = time.Parse(time.RFC3339Nano, startedAt)
+		jerr = json.Unmarshal([]byte(data), &r.Investigation)
+		if perr != nil || jerr != nil {
+			undecodable++
+			continue
+		}
+		records = append(records, r)
+	}
+	return records, undecodable, rows.Err()
 }
 
 func scanRemediationRecord(row rowScanner) (RemediationRecord, error) {
