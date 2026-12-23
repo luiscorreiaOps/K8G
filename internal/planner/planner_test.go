@@ -3,6 +3,7 @@ package planner
 import (
 	"context"
 	"errors"
+	"github.com/luiscorreiaOps/K8G/internal/connectivity"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/graph"
 	"github.com/luiscorreiaOps/K8G/internal/runbook"
@@ -466,8 +467,9 @@ func TestRunAdaptiveWithProbesNeverBlocksOnASlowProbe(t *testing.T) {
 	if elapsed > time.Second {
 		t.Fatalf("expected RunAdaptiveWithProbes to return promptly once ctx expires rather than waiting on the slow probe, took %v", elapsed)
 	}
-	if len(got.ExternalProbes) != 0 {
-		t.Fatalf("expected no probe result at all when the probe never finished in time, got %+v", got.ExternalProbes)
+	logs := externalProbe(got, "logs")
+	if logs == nil || logs.Err != ErrProbeUnfinished.Error() || len(logs.Lines) != 0 {
+		t.Fatalf("expected the unfinished probe disclosed as missing evidence, never silently absent, got %+v", got.ExternalProbes)
 	}
 	if len(got.Steps) != 2 || got.StopReason != "snapshot-query-budget-exhausted" {
 		t.Fatalf("expected the existing sequential investigation to still complete normally despite the slow concurrent probe, got %+v", got)
@@ -568,8 +570,8 @@ func TestRunAdaptiveWithProbesTimeoutNeverExceedsTheSharedDeadline(t *testing.T)
 	if elapsed > time.Second {
 		t.Fatalf("expected the shared ctx deadline to still cut the investigation short despite a much longer per-probe Timeout, took %v", elapsed)
 	}
-	if len(got.ExternalProbes) != 0 {
-		t.Fatalf("expected no probe result at all when the shared ctx expired before the probe's own Timeout, got %+v", got.ExternalProbes)
+	if logs := externalProbe(got, "logs"); logs == nil || logs.Err != ErrProbeUnfinished.Error() {
+		t.Fatalf("expected the probe cut off by the shared deadline disclosed as missing evidence, got %+v", got.ExternalProbes)
 	}
 }
 
@@ -810,5 +812,30 @@ func TestBuildChoiceAndStepEvidenceUseThePromotedPrimary(t *testing.T) {
 		if got := StepEvidence(b, choice.Report, choice.Steps[o.Label]); len(got) != o.Observations {
 			t.Errorf("%s: prompt counts %d observations, StepEvidence visits %v", o.Label, o.Observations, got)
 		}
+	}
+}
+
+// TestRunAdaptiveWithProbesUnfinishedHopIsNotAHealthyPath: a connectivity
+// path whose first hop is still running at the deadline must not be
+// diagnosed healthy from the hops that did answer.
+func TestRunAdaptiveWithProbesUnfinishedHopIsNotAHealthyPath(t *testing.T) {
+	ref := domain.ResourceRef{Cluster: "c", Kind: "Pod", Name: "p", UID: "p"}
+	r := domain.Report{Findings: []domain.Finding{{Analyzer: "pod.crash-loop", Resource: ref}}}
+	b := domain.Bundle{Evidence: []domain.Evidence{{ID: "status", Observation: domain.Observation{Ref: ref}}}}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	reachable := connectivity.FormatResultLine(connectivity.StatusReachable, "ok")
+	probes := []NamedProbe{
+		{Name: connectivity.ConnectivityPathHopPrefix + "1", Probe: fakeLogProbe{delay: time.Hour, lines: []string{reachable}}, Query: "a:80"},
+		{Name: connectivity.ConnectivityPathHopPrefix + "2", Probe: fakeLogProbe{lines: []string{reachable}}, Query: "b:80"},
+	}
+	got, err := RunAdaptiveWithProbes(ctx, b, r, nil, 2, probes, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := got.ConnectivityPathDiagnosis
+	if d == nil || d.Healthy || d.BrokenAtHop != 1 || len(d.Hops) != 2 {
+		t.Fatalf("expected hop 1 reported as the unverified break, got %+v", d)
 	}
 }

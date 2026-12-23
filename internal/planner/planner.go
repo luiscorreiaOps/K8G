@@ -3,6 +3,7 @@ package planner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -127,13 +128,17 @@ type NamedProbe struct {
 	Timeout time.Duration
 }
 
+// ErrProbeUnfinished is the Err of a probe still running when the
+// investigation's deadline expired.
+var ErrProbeUnfinished = errors.New("probe did not finish before the investigation deadline; its evidence is missing, not empty")
+
 // RunAdaptiveWithProbes is RunAdaptive plus external probes. Each probe
 // with a non-nil Probe and non-empty Query runs in its own goroutine,
 // bounded by ctx and its Timeout, concurrently with the synchronous local
 // loop. Results that arrive before ctx expires are added to
 // ExternalProbes at the end, after the early-stop decision. A failed or
-// slow backend never fails the investigation: its result carries Err or
-// is absent.
+// slow backend never fails the investigation: its result carries Err (for
+// a probe still running at the deadline, ErrProbeUnfinished).
 //
 // progress, when non-nil, receives each result as its probe finishes. Sends
 // are non-blocking, so buffer it to len(probes) to receive every event.
@@ -154,6 +159,7 @@ func RunAdaptiveWithProbes(ctx context.Context, b domain.Bundle, r domain.Report
 			active++
 		}
 	}
+	launched := time.Now()
 	if active > 0 {
 		ch = make(chan outcome, active)
 		for i, p := range probes {
@@ -201,9 +207,15 @@ func RunAdaptiveWithProbes(ctx context.Context, b domain.Bundle, r domain.Report
 				break collectLoop
 			}
 		}
-		for i := range probes {
+		for i, p := range probes {
 			if res, ok := collected[i]; ok {
 				result.ExternalProbes = append(result.ExternalProbes, res)
+			} else if p.Probe != nil && p.Query != "" {
+				// A probe cut off by the deadline is a gap in the evidence,
+				// never "the backend had nothing": record it as failed so
+				// no reader (or the connectivity-path diagnosis) mistakes
+				// its absence for a clean result.
+				result.ExternalProbes = append(result.ExternalProbes, domain.ExternalProbeResult{Probe: p.Name, Query: p.Query, Err: ErrProbeUnfinished.Error(), Start: launched, End: time.Now()})
 			}
 		}
 		if len(result.ExternalProbes) > 0 {
