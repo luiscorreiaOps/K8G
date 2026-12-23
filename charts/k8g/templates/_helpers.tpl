@@ -126,13 +126,22 @@ spec:
   restartPolicy: Never
   serviceAccountName: {{ include "k8g.name" . }}
   {{- with (include "k8g.scheduling" .) }}{{ . | trim | nindent 2 }}{{ end }}
-  automountServiceAccountToken: true
+  {{- $ext := .Values.externalAnalyzers.analyzers }}
+  {{- /* With external analyzers, the token is mounted into the scanner
+         only (k8g.externalAnalyzerVolumes), never into a sidecar. */}}
+  automountServiceAccountToken: {{ not $ext }}
   securityContext:
     runAsNonRoot: true
     runAsUser: 65532
     runAsGroup: 65532
     seccompProfile:
       type: RuntimeDefault
+  {{- if $ext }}
+  initContainers:
+    {{- include "k8g.externalAnalyzerSidecars" . | trim | nindent 4 }}
+  volumes:
+    {{- include "k8g.externalAnalyzerVolumes" . | nindent 4 }}
+  {{- end }}
   containers:
     - name: scanner
       image: {{ if .Values.image.digest }}{{ printf "%s@%s" .Values.image.repository .Values.image.digest | quote }}{{ else }}{{ printf "%s:%s" .Values.image.repository .Values.image.tag | quote }}{{ end }}
@@ -196,6 +205,23 @@ spec:
         {{- if and .Values.nodeInsight.enabled .Values.storageInsight.enabled .Values.rbacInsight.enabled }}
         - --require-complete
         {{- end }}
+        {{- with $ext }}
+        {{- range . }}
+        - --external-analyzer={{ .name }}=unix://{{ include "k8g.externalAnalyzerSocketDir" $ }}/{{ .name }}.sock
+        {{- end }}
+        - --external-analyzer-timeout={{ $.Values.externalAnalyzers.timeout }}
+        - --external-analyzer-max-findings={{ $.Values.externalAnalyzers.maxFindings }}
+        - --external-analyzer-max-severity={{ $.Values.externalAnalyzers.maxSeverity }}
+        - --external-analyzer-concurrency={{ $.Values.externalAnalyzers.concurrency }}
+        {{- end }}
+      {{- if $ext }}
+      volumeMounts:
+        - name: external-analyzers
+          mountPath: {{ include "k8g.externalAnalyzerSocketDir" . }}
+        - name: kube-api-access
+          mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+          readOnly: true
+      {{- end }}
       securityContext:
         allowPrivilegeEscalation: false
         readOnlyRootFilesystem: true
@@ -203,6 +229,76 @@ spec:
           drop: [ALL]
       resources:
         {{- toYaml .Values.resources | nindent 8 }}
+{{- end -}}
+
+{{- define "k8g.externalAnalyzerSocketDir" -}}/var/run/k8g-analyzers{{- end -}}
+
+{{/*
+External analyzer sidecars of the scan Pod: native sidecars, so the Job
+completes when the scanner exits. They share only the socket directory and
+get no ServiceAccount token.
+*/}}
+{{- define "k8g.externalAnalyzerSidecars" -}}
+{{- $seen := dict }}
+{{- range .Values.externalAnalyzers.analyzers }}
+{{- if hasKey $seen .name }}
+{{- fail (printf "externalAnalyzers.analyzers: name %s is used twice" .name) }}
+{{- end }}
+{{- $_ := set $seen .name true }}
+- name: analyzer-{{ .name }}
+  image: {{ .image | quote }}
+  imagePullPolicy: {{ .imagePullPolicy | default "IfNotPresent" }}
+  restartPolicy: Always
+  {{- with .args }}
+  args:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  env:
+    - name: ANALYZER_SOCKET
+      value: {{ printf "%s/%s.sock" (include "k8g.externalAnalyzerSocketDir" $) .name | quote }}
+    {{- with .env }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  volumeMounts:
+    - name: external-analyzers
+      mountPath: {{ include "k8g.externalAnalyzerSocketDir" $ }}
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop: [ALL]
+  resources:
+    {{- toYaml (.resources | default $.Values.externalAnalyzers.resources) | nindent 4 }}
+{{- end }}
+{{- end -}}
+
+{{/*
+The socket emptyDir and, because the Pod disables token automounting, the
+scanner's own projected ServiceAccount token (what automounting would
+provide).
+*/}}
+{{- define "k8g.externalAnalyzerVolumes" -}}
+- name: external-analyzers
+  emptyDir:
+    sizeLimit: 1Mi
+- name: kube-api-access
+  projected:
+    defaultMode: 0444
+    sources:
+      - serviceAccountToken:
+          path: token
+          expirationSeconds: 3607
+      - configMap:
+          name: kube-root-ca.crt
+          items:
+            - key: ca.crt
+              path: ca.crt
+      - downwardAPI:
+          items:
+            - path: namespace
+              fieldRef:
+                apiVersion: v1
+                fieldPath: metadata.namespace
 {{- end -}}
 {{/*
 K8G_STATE_DIR records that the first-run message was printed. The emptyDir

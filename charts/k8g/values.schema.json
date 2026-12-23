@@ -39,7 +39,8 @@
     "ciliumPolicies",
     "calicoPolicies",
     "antreaPolicies",
-    "networkPolicyInsight"
+    "networkPolicyInsight",
+    "externalAnalyzers"
   ],
   "properties": {
     "image": {
@@ -388,6 +389,106 @@
       "properties": {
         "enabled": {
           "type": "boolean"
+        }
+      }
+    },
+    "externalAnalyzers": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "analyzers",
+        "timeout",
+        "maxFindings",
+        "maxSeverity",
+        "concurrency",
+        "resources"
+      ],
+      "properties": {
+        "analyzers": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "image"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "pattern": "^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$"
+              },
+              "image": {
+                "type": "string",
+                "minLength": 1
+              },
+              "imagePullPolicy": {
+                "enum": [
+                  "Always",
+                  "IfNotPresent",
+                  "Never"
+                ]
+              },
+              "args": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "env": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              },
+              "resources": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "requests": {
+                    "type": "object"
+                  },
+                  "limits": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "timeout": {
+          "type": "string",
+          "pattern": "^([1-9]|[1-5][0-9]|60)s$"
+        },
+        "maxFindings": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        },
+        "maxSeverity": {
+          "enum": [
+            "info",
+            "warning",
+            "critical"
+          ]
+        },
+        "concurrency": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16
+        },
+        "resources": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "requests": {
+              "type": "object"
+            },
+            "limits": {
+              "type": "object"
+            }
+          }
         }
       }
     },

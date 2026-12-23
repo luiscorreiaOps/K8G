@@ -233,6 +233,34 @@ prometheusProbe:
   endpoint: ""
   # Saturation percentage above which a finding is reported.
   saturationThreshold: 90
+# External analyzers (docs/external-analyzers.md) for the scan Job/CronJob:
+# each entry runs as a native sidecar (an init container with restartPolicy
+# Always) that serves the k8g.analyzer.v1alpha1 gRPC protocol on a Unix
+# socket in an emptyDir shared only with the scanner. With at least one
+# entry, the ServiceAccount token is mounted into the scanner alone, so
+# analyzers never receive K8G's Kubernetes credentials. Empty disables it.
+externalAnalyzers:
+  analyzers: []
+  # - name: owner-label          # 1-32 of [a-z0-9-]; findings are ext.<name>.*
+  #   image: registry.example.com/owner-label-analyzer@sha256:<digest>
+  #   imagePullPolicy: IfNotPresent
+  #   args: []
+  #   env: []                    # the socket path is set as ANALYZER_SOCKET
+  #   resources: {}
+  # Per-call deadline (1s..60s), findings accepted per analyzer, highest
+  # severity an external finding may have, and analyzers run at once.
+  timeout: 10s
+  maxFindings: 200
+  maxSeverity: critical
+  concurrency: 4
+  # Default resources of each analyzer sidecar.
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      cpu: 500m
+      memory: 128Mi
 schedulingSimulation:
   # Simulates scheduling of Pending Pods against every Node (affinity,
   # taints, topology spread) with the upstream scheduler's matching code:

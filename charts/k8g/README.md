@@ -57,6 +57,33 @@ The backend must already scrape cAdvisor, kube-state-metrics and kubelet volume
 stats. An unreachable endpoint is recorded as a report limitation and does not
 fail the Job.
 
+### External analyzers
+
+`externalAnalyzers.analyzers` adds your own checks to the scan Job or CronJob
+without rebuilding K8G ([protocol and security model](../../docs/external-analyzers.md)).
+Each entry becomes a native sidecar (an init container with
+`restartPolicy: Always`) that serves gRPC on
+`/var/run/k8g-analyzers/<name>.sock`, passed to it as `ANALYZER_SOCKET`:
+
+```yaml
+externalAnalyzers:
+  analyzers:
+    - name: owner-label
+      image: registry.example.com/owner-label-analyzer@sha256:<digest>
+```
+
+- The socket directory is an emptyDir shared only by the scanner and the
+  sidecars, which run as the same non-root UID with a read-only root
+  filesystem and no capabilities.
+- With at least one analyzer, the Pod disables token automounting and mounts
+  the ServiceAccount token into the scanner only. Sidecars get no Kubernetes
+  credentials and see only the minimized evidence K8G sends them.
+- Findings appear as `ext.<name>.<rule>`. `timeout`, `maxFindings`,
+  `maxSeverity` and `concurrency` map to the `--external-analyzer-*` flags. An
+  analyzer that fails or times out becomes unavailable coverage and a report
+  limitation; the Job still completes.
+- The api, metrics, A2A and operator modes do not run external analyzers.
+
 ## Pod placement
 
 `nodeSelector`, `tolerations` and `affinity` apply to every Pod the chart

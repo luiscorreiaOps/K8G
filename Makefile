@@ -44,6 +44,8 @@ smoke: build
 	./bin/k8g replay --file testdata/replay.json --llm off -o json >/dev/null
 # Persistent remediation state, required whenever remediation is enabled.
 OP_REM_STATE = --set operator.remediation.statePVC.existingClaim=st --set operator.remediation.statePVC.mountPath=/var/lib/k8g-remediation
+# One external analyzer sidecar for the chart checks.
+EXT_ANALYZER = --set-json 'externalAnalyzers.analyzers=[{"name":"owner-label","image":"registry.example.com/owner-label@sha256:0000000000000000000000000000000000000000000000000000000000000000"}]'
 helm-check:
 	$(HELM) lint --strict charts/k8g
 	$(HELM) template k8g charts/k8g -n demo > /tmp/k8g-chart-job.yaml
@@ -139,6 +141,15 @@ helm-check:
 	$(HELM) template k8g-netpol-egress charts/k8g -n demo --set networkPolicy.enabled=true --set 'networkPolicy.egress[0].ports[0].port=443' | grep -A2 '^  egress:$$' | grep -q 'port: 443'
 	! $(HELM) template k8g-netpol-deny charts/k8g -n demo --set networkPolicy.enabled=true --set-json 'networkPolicy.egress=[]' >/dev/null 2>&1
 	$(HELM) template k8g-digest charts/k8g -n demo --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 | grep -q 'image: "k8g@sha256:0000000000000000000000000000000000000000000000000000000000000000"'
+	$(HELM) template k8g-ext charts/k8g -n demo $(EXT_ANALYZER) | grep -q -- '--external-analyzer=owner-label=unix:///var/run/k8g-analyzers/owner-label.sock'
+	$(HELM) template k8g-ext charts/k8g -n demo $(EXT_ANALYZER) --set schedule='*/5 * * * *' | grep -A4 'name: analyzer-owner-label' | grep -q 'restartPolicy: Always'
+	test "$$($(HELM) template k8g-ext charts/k8g -n demo $(EXT_ANALYZER) | grep -c 'automountServiceAccountToken: false')" = 2
+	test "$$($(HELM) template k8g-ext charts/k8g -n demo $(EXT_ANALYZER) | grep -c 'name: kube-api-access')" = 2
+	$(HELM) template k8g-ext charts/k8g -n demo $(EXT_ANALYZER) | grep -B3 'mountPath: /var/run/secrets/kubernetes.io/serviceaccount' | grep -q 'mountPath: /var/run/k8g-analyzers'
+	! $(HELM) template k8g-ext-off charts/k8g -n demo | grep -q 'external-analyzer\|initContainers'
+	! $(HELM) template k8g-ext-dup charts/k8g -n demo --set-json 'externalAnalyzers.analyzers=[{"name":"a","image":"x"},{"name":"a","image":"y"}]' >/dev/null 2>&1
+	! $(HELM) template k8g-ext-bad charts/k8g -n demo --set-json 'externalAnalyzers.analyzers=[{"name":"A_b","image":"x"}]' >/dev/null 2>&1
+	! $(HELM) template k8g-ext-timeout charts/k8g -n demo $(EXT_ANALYZER) --set externalAnalyzers.timeout=5m >/dev/null 2>&1
 image-binary:
 	mkdir -p bin/image
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(IMAGE_GOARCH) $(GO) build -trimpath -o bin/image/k8g ./cmd/k8g
