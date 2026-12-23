@@ -1,0 +1,259 @@
+package console
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/tui"
+)
+
+// downward relations draw the tree below a resource; the others are
+// listed as links into it.
+var downward = map[string]bool{"owns": true, "mounts": true, "binds": true, "schedules_on": true}
+
+// mapMaxRows bounds the tree so a Node or Namespace root with thousands of
+// descendants stays responsive.
+const mapMaxRows = 400
+
+// workloadKinds are offered as roots when nothing is selected.
+var workloadKinds = map[string]bool{"Deployment": true, "StatefulSet": true, "DaemonSet": true, "CronJob": true, "Job": true, "Service": true}
+
+func (s *state) mapPage() page {
+	g := s.snap.Report.Topology
+	nodes := map[string]domain.Node{}
+	for _, n := range g.Nodes {
+		nodes[n.ID] = n
+	}
+	root := s.mapRoot
+	if _, ok := nodes[root]; !ok {
+		root = ""
+	}
+	if root == "" {
+		return s.mapChooser(nodes)
+	}
+	out := map[string][]domain.Edge{}
+	in := map[string][]domain.Edge{}
+	for _, e := range g.Edges {
+		out[e.From] = append(out[e.From], e)
+		in[e.To] = append(in[e.To], e)
+	}
+	byRes := map[string][]domain.Finding{}
+	for _, f := range s.snap.Report.Findings {
+		byRes[f.Resource.Key()] = append(byRes[f.Resource.Key()], f)
+	}
+	gl := s.caps.G()
+	p := page{title: tabs[tabMap]}
+	p.head = []line{
+		txt(tui.Strong, " MAP ", ref(nodes[root].Resource), tui.Meta, "   Enter focuses a resource; on the root it lists its findings"),
+		txt(tui.Meta, " legend  ", tui.Critical, gl.Dot, tui.Meta, " critical  ", tui.Warning, gl.Dot, tui.Meta, " warning  ", tui.Info, gl.Dot, tui.Meta, " info  ", tui.OK, gl.Empty, tui.Meta, " no finding  ", tui.Meta, "(unobserved) declared only"),
+	}
+	inTree := map[string]bool{}
+	var walk func(id, prefix, branch string, depth int)
+	walk = func(id, prefix, branch string, depth int) {
+		if inTree[id] || len(p.items) >= mapMaxRows {
+			return
+		}
+		inTree[id] = true
+		n := nodes[id]
+		relation := ""
+		p.items = append(p.items, s.mapItem(n, byRes[id], prefix+branch, relation, id == root))
+		var kids []domain.Edge
+		for _, e := range out[id] {
+			if downward[e.Relation] && !inTree[e.To] {
+				kids = append(kids, e)
+			}
+		}
+		sort.Slice(kids, func(i, j int) bool {
+			a, b := nodes[kids[i].To].Resource, nodes[kids[j].To].Resource
+			if a.Kind != b.Kind {
+				return kindRank(a.Kind) < kindRank(b.Kind)
+			}
+			return a.Name < b.Name
+		})
+		if depth >= 5 {
+			if len(kids) > 0 {
+				p.items = append(p.items, item{l: txt(tui.Meta, prefix+childPad(branch, gl)+gl.Ellipsis+fmt.Sprintf(" %d more below", len(kids)))})
+			}
+			return
+		}
+		next := prefix + childPad(branch, gl)
+		for i, e := range kids {
+			b := gl.Tee
+			if i == len(kids)-1 {
+				b = gl.Elbow
+			}
+			walk(e.To, next, b, depth+1)
+		}
+	}
+	walk(root, "", "", 0)
+	if len(p.items) >= mapMaxRows {
+		p.items = append(p.items, item{l: txt(tui.Meta, fmt.Sprintf(" %s map limited to %d rows; focus a resource below to see more", gl.Ellipsis, mapMaxRows))})
+	}
+	// Links: resources outside the tree that select, scale, route to or
+	// own something in it.
+	type link struct{ from, relation string }
+	targets := map[link][]string{}
+	for id := range inTree {
+		for _, e := range in[id] {
+			if !inTree[e.From] {
+				l := link{e.From, e.Relation}
+				targets[l] = append(targets[l], id)
+			}
+		}
+	}
+	links := make([]link, 0, len(targets))
+	for l := range targets {
+		links = append(links, l)
+	}
+	sort.Slice(links, func(i, j int) bool {
+		if links[i].relation != links[j].relation {
+			return links[i].relation < links[j].relation
+		}
+		return links[i].from < links[j].from
+	})
+	if len(links) > 0 {
+		p.items = append(p.items, item{l: nil}, item{l: txt(tui.Strong, " LINKED")})
+		for _, l := range links {
+			l := l
+			n := nodes[l.from]
+			what := fmt.Sprintf("%d resource(s)", len(targets[l]))
+			if len(targets[l]) == 1 {
+				what = ref(nodes[targets[l][0]].Resource)
+			}
+			mark, role := s.mark(byRes[l.from], n.Observed)
+			p.items = append(p.items, item{
+				l:   txt(" ", role, mark, " ", ref(n.Resource), tui.Meta, " "+strings.ReplaceAll(l.relation, "_", " ")+" "+gl.Arrow+" ", what),
+				act: func(st *state) *job { st.mapRoot = l.from; st.cursor[tabMap] = 0; return nil },
+			})
+		}
+	}
+	return p
+}
+
+func childPad(branch string, gl tui.Glyphs) string {
+	switch branch {
+	case "":
+		return ""
+	case gl.Elbow:
+		return strings.Repeat(" ", len([]rune(gl.Elbow)))
+	}
+	return gl.Pipe
+}
+
+var kindOrder = []string{"Deployment", "StatefulSet", "DaemonSet", "CronJob", "Job", "ReplicaSet", "Pod", "PersistentVolumeClaim", "PersistentVolume", "Node"}
+
+func kindRank(kind string) int {
+	for i, k := range kindOrder {
+		if k == kind {
+			return i
+		}
+	}
+	return len(kindOrder)
+}
+
+// mark is a resource's status glyph: its worst finding's dot, or an empty
+// circle with no finding.
+func (s *state) mark(fs []domain.Finding, observed bool) (string, tui.Role) {
+	gl := s.caps.G()
+	worst := ""
+	for _, f := range fs {
+		if worst == "" || severityOrder[f.Severity] < severityOrder[worst] {
+			worst = f.Severity
+		}
+	}
+	if worst != "" {
+		return gl.Dot, tui.SeverityRole(worst)
+	}
+	if !observed {
+		return gl.Empty, tui.Meta
+	}
+	return gl.Empty, tui.OK
+}
+
+func (s *state) mapItem(n domain.Node, fs []domain.Finding, prefix, _ string, isRoot bool) item {
+	mark, role := s.mark(fs, n.Observed)
+	l := txt(" ", tui.Meta, prefix, role, mark, " ", tui.Meta, n.Resource.Kind+" ", safe(n.Resource.Name))
+	if isRoot {
+		l = txt(" ", tui.Meta, prefix, role, mark, " ", tui.Meta, n.Resource.Kind+" ", tui.Strong, safe(n.Resource.Name))
+	}
+	if n.Resource.Kind == "Node" {
+		l = append(l, seg{tui.Meta, "  node"})
+	}
+	if !n.Observed {
+		l = append(l, seg{tui.Meta, "  (unobserved)"})
+	}
+	var rules []string
+	seen := map[string]bool{}
+	for _, f := range fs {
+		if !seen[f.Analyzer] {
+			seen[f.Analyzer] = true
+			rules = append(rules, f.Analyzer)
+		}
+	}
+	if len(rules) > 0 {
+		l = append(l, seg{tui.Plain, "  "}, seg{tui.Keyword, strings.Join(rules, ", ")})
+	}
+	id := n.ID
+	fsCopy := fs
+	return item{l: l, act: func(st *state) *job {
+		if id != st.mapRoot {
+			st.mapRoot = id
+			st.cursor[tabMap] = 0
+			return nil
+		}
+		if len(fsCopy) == 0 {
+			st.flash = "no findings on " + ref(n.Resource)
+			return nil
+		}
+		st.push(st.findingList(ref(n.Resource), fsCopy))
+		return nil
+	}}
+}
+
+// findingList is a page of the given findings.
+func (s *state) findingList(title string, fs []domain.Finding) page {
+	p := page{title: "Findings", head: []line{txt(tui.Strong, " FINDINGS ", title)}}
+	for _, f := range fs {
+		f := f
+		p.items = append(p.items, item{
+			l:   txt(" ", tui.SeverityRole(f.Severity), s.caps.G().Dot+" "+fmt.Sprintf("%-8s", f.Severity), " ", tui.Keyword, fmt.Sprintf("%-30s", f.Analyzer), " ", tui.Meta, safe(f.Explanation)),
+			act: func(st *state) *job { st.push(st.findingDetail(f)); return nil },
+		})
+	}
+	return p
+}
+
+// mapChooser lists the workloads (and Services) to draw a map from, those
+// with findings first.
+func (s *state) mapChooser(nodes map[string]domain.Node) page {
+	byRes := map[string][]domain.Finding{}
+	for _, f := range s.snap.Report.Findings {
+		byRes[f.Resource.Key()] = append(byRes[f.Resource.Key()], f)
+	}
+	var ids []string
+	for id, n := range nodes {
+		if n.Observed && workloadKinds[n.Resource.Kind] {
+			ids = append(ids, id)
+		}
+	}
+	sort.Slice(ids, func(i, j int) bool {
+		a, b := len(byRes[ids[i]]) > 0, len(byRes[ids[j]]) > 0
+		if a != b {
+			return a
+		}
+		return ref(nodes[ids[i]].Resource) < ref(nodes[ids[j]].Resource)
+	})
+	p := page{title: tabs[tabMap], head: []line{txt(tui.Strong, " MAP", tui.Meta, "  choose a workload or Service to draw its topology (or :map <target>)")}, empty: "  No workloads or Services in this snapshot."}
+	for _, id := range ids {
+		id := id
+		n := nodes[id]
+		mark, role := s.mark(byRes[id], true)
+		p.items = append(p.items, item{
+			l:   txt(" ", role, mark, " ", ref(n.Resource), tui.Meta, fmt.Sprintf("  %d finding(s)", len(byRes[id]))),
+			act: func(st *state) *job { st.mapRoot = id; st.cursor[tabMap] = 0; return nil },
+		})
+	}
+	return p
+}

@@ -9,17 +9,20 @@ import (
 	"sync/atomic"
 	"time"
 
+	collector "github.com/luiscorreiaOps/K8G/internal/collect/kubernetes"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/logx"
+	"github.com/luiscorreiaOps/K8G/internal/tui"
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 )
 
 // logFlags are the global --log-level, --log-format and --debug flags; their
 // defaults come from K8G_LOG_LEVEL and K8G_LOG_FORMAT so a Deployment can set
 // them without changing arguments.
 type logFlags struct {
-	level, format string
-	debug         bool
+	level, format, color string
+	debug                bool
 }
 
 func (f *logFlags) register(cmd *cobra.Command) {
@@ -27,6 +30,12 @@ func (f *logFlags) register(cmd *cobra.Command) {
 	pf.StringVar(&f.level, "log-level", envOr("K8G_LOG_LEVEL", "info"), "Operational log level on stderr: debug, info, warn or error (env K8G_LOG_LEVEL)")
 	pf.StringVar(&f.format, "log-format", envOr("K8G_LOG_FORMAT", "pretty"), "Operational log format on stderr: pretty (for people) or json (one object per line, for log pipelines) (env K8G_LOG_FORMAT)")
 	pf.BoolVar(&f.debug, "debug", false, "Shorthand for --log-level debug: also log every HTTP request, collection step and outbound call")
+	pf.StringVar(&f.color, "color", "auto", "Colors in table output, logs and the console: auto (only on a terminal; NO_COLOR and TERM=dumb turn it off), always or never")
+}
+
+// caps returns the terminal capabilities of file under --color.
+func (f *logFlags) caps(file *os.File) tui.Caps {
+	return tui.Detect(file, tui.Mode(f.color), func(f *os.File) bool { return term.IsTerminal(int(f.Fd())) })
 }
 
 // install builds the logger from the flags and attaches it to cmd's context.
@@ -43,11 +52,12 @@ func (f *logFlags) install(cmd *cobra.Command) error {
 	if err != nil {
 		return fail(2, err.Error())
 	}
-	errOut := cmd.ErrOrStderr()
-	color := false
-	if file, ok := errOut.(*os.File); ok {
-		color = logx.ColorFor(file)
+	if f.color != string(tui.Auto) && f.color != string(tui.Always) && f.color != string(tui.Never) {
+		return fail(2, "--color must be auto, always or never")
 	}
+	errOut := cmd.ErrOrStderr()
+	file, _ := errOut.(*os.File)
+	color := f.caps(file).Color
 	ctx := cmd.Context()
 	if ctx == nil {
 		ctx = context.Background()
@@ -154,10 +164,66 @@ func probeSummary(loki, prometheus, tempo, elasticsearch, jaeger string) string 
 	return strings.Join(on, ", ")
 }
 
-// logCollection writes, at debug level, one line per collected resource list
-// and a summary, so a slow or partial collection can be traced to the exact
-// list that caused it.
+// logCollection warns when a collection budget cut resource lists short,
+// and writes at debug level one line per collected resource list and a
+// summary, so a slow or partial collection can be traced to the exact list
+// that caused it.
 func logCollection(log *logx.Logger, b domain.Bundle, took time.Duration) {
+	var cut, failed, denied, clusterDenied, rejected []string
+	objectLimit, deadline := false, false
+	for _, c := range b.Coverage {
+		if c.Status == "complete" {
+			continue
+		}
+		where := c.Resource
+		if len(c.IncompleteNamespaces) > 0 {
+			where += " in " + strings.Join(c.IncompleteNamespaces, ",")
+		}
+		switch {
+		case c.Reason == "object-budget-exhausted", c.Reason == "collection-budget-exhausted", c.Reason == "evidence-byte-budget-exhausted", c.Reason == "collection-deadline-exceeded", c.Reason == domain.NormalEventsDroppedReason:
+			cut = append(cut, where+" ("+c.Reason+")")
+			objectLimit = objectLimit || c.Reason == "object-budget-exhausted"
+			deadline = deadline || c.Reason == "collection-deadline-exceeded"
+		case c.Reason == "access-denied" || c.Reason == "unauthenticated" || c.Reason == "discovery-access-denied":
+			if clusterScopedResource[c.Resource] {
+				clusterDenied = append(clusterDenied, c.Resource)
+			} else {
+				denied = append(denied, where)
+			}
+		case c.Reason == "cross-scope-object-rejected":
+			rejected = append(rejected, where)
+		case c.Status == "unavailable" || c.Reason == "not-discovered" || strings.HasSuffix(c.Reason, "resource-unavailable"):
+			// An optional API this cluster does not serve: expected.
+		default:
+			failed = append(failed, where+" ("+c.Reason+")")
+		}
+	}
+	if len(cut) > 0 {
+		hint := "scan a narrower namespace (-n)"
+		if objectLimit {
+			hint += " or raise --max-objects"
+		}
+		if deadline {
+			hint += " or raise --timeout"
+		}
+		what := "collection budget reached"
+		if deadline && !objectLimit {
+			what = "collection deadline reached"
+		}
+		log.WarnEvery("collection-budget", "%s, %d resource list(s) incomplete: %s; %s", what, len(cut), strings.Join(cut, ", "), hint)
+	}
+	if len(failed) > 0 {
+		log.WarnEvery("collection-failed", "%d resource list(s) failed: %s; raise --timeout, or check the API server's reachability and load (k8g doctor)", len(failed), strings.Join(failed, ", "))
+	}
+	if len(denied) > 0 {
+		log.WarnEvery("collection-denied", "access denied listing %d resource(s): %s; findings about them are missing (check RBAC with 'k8g doctor')", len(denied), strings.Join(denied, ", "))
+	}
+	if len(clusterDenied) > 0 {
+		log.InfoEvery("collection-cluster-denied", "cluster-scoped lists not readable (%s); expected with a namespaced Role, so Node, volume and cluster RBAC findings are skipped", strings.Join(clusterDenied, ", "))
+	}
+	if len(rejected) > 0 {
+		log.WarnEvery("collection-rejected", "the API server returned objects outside the requested scope for %s; they were dropped", strings.Join(rejected, ", "))
+	}
 	if !log.Enabled(logx.Debug) {
 		return
 	}
@@ -178,4 +244,23 @@ func logCollection(log *logx.Logger, b domain.Bundle, took time.Duration) {
 		log.Debugf("%s", line)
 	}
 	log.Debugf("collected %d object(s) from %d resource list(s) in %s; %d list(s) incomplete", objects, len(b.Coverage), took.Round(time.Millisecond), partial)
+}
+
+// clusterScopedResource names the coverage resources of cluster-scoped
+// lists, which a namespaced Role cannot grant.
+var clusterScopedResource = func() map[string]bool {
+	m := map[string]bool{}
+	for _, gvr := range collector.ClusterScopedResources {
+		m[gvr.String()] = true
+	}
+	return m
+}()
+
+// namespaceField is a server banner's namespace line: "all" under
+// --all-namespaces, otherwise the namespace or list in effect.
+func namespaceField(cmd *cobra.Command, namespace string) logx.Field {
+	if all, err := cmd.Flags().GetBool("all-namespaces"); err == nil && all {
+		return logx.F("namespace", "all")
+	}
+	return logx.F("namespace", namespace)
 }

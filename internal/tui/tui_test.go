@@ -1,0 +1,147 @@
+package tui
+
+import (
+	"os"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+var ansi = regexp.MustCompile(`\x1b\[[0-9;]*m`)
+
+func strip(s string) string { return ansi.ReplaceAllString(s, "") }
+
+const table = `K8G | scope=demo | coverage=partial | model=off | remediation=not_executed
+SEVERITY  RESOURCE                  ANALYZER          OBSERVATION
+critical  Pod/demo/api-1            pod.crash-loop    Container restarts.
+warning   Deployment/demo/api       workload.unavail  Fewer replicas than desired.
+info      Service/demo/x            service.no-ready  critical words in free text stay plain
+
+RESOURCE     OBJECTS  PAGES  COVERAGE     REASON
+pods         3        1      complete
+events       0        0      partial      object-budget-exhausted
+certs        0        0      unavailable  not-discovered
+Ownership correlation is not causal proof.
+`
+
+func TestTintKeepsTextAndAlignment(t *testing.T) {
+	c := Caps{Color: true}
+	got := Tint(table, c)
+	if strip(got) != table {
+		t.Fatalf("tint must only add escapes:\n%s", strip(got))
+	}
+	for _, want := range []string{
+		"\x1b[1m\x1b[31mcritical\x1b[0m  Pod/demo/api-1",
+		"\x1b[33mwarning\x1b[0m   Deployment",
+		"\x1b[32mcomplete\x1b[0m",
+		"\x1b[33mpartial\x1b[0m      object-budget-exhausted",
+		"\x1b[2mOwnership correlation",
+		"\x1b[1mSEVERITY",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in\n%q", want, got)
+		}
+	}
+	if strings.Contains(got, "\x1b[1m\x1b[31mcritical\x1b[0m words") {
+		t.Fatal("free text must not be colored")
+	}
+	if Tint(table, Caps{}) != table {
+		t.Fatal("color off must return the text unchanged")
+	}
+}
+
+func TestTintMultibyteAndSpillover(t *testing.T) {
+	c := Caps{Color: true}
+	in := "CHECK  STATUS  DETAIL\nçãõ…   ok      x\nlong-name-spills-over fail detail\nabc    warn    y\n"
+	got := Tint(in, c)
+	if strip(got) != in {
+		t.Fatalf("text changed: %q", strip(got))
+	}
+	if !strings.Contains(got, "\x1b[32mok\x1b[0m") || !strings.Contains(got, "\x1b[33mwarn\x1b[0m") {
+		t.Fatalf("aligned cell must be colored: %q", got)
+	}
+}
+
+func TestDetect(t *testing.T) {
+	yes := func(*os.File) bool { return true }
+	no := func(*os.File) bool { return false }
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("LC_ALL", "")
+	t.Setenv("LC_CTYPE", "")
+	t.Setenv("LANG", "pt_BR.UTF-8")
+	if c := Detect(os.Stdout, Auto, yes); !c.Color || !c.Unicode {
+		t.Fatalf("terminal with UTF-8: %+v", c)
+	}
+	if c := Detect(os.Stdout, Auto, no); c.Color {
+		t.Fatal("a pipe must not get colors")
+	}
+	if c := Detect(os.Stdout, Always, no); !c.Color {
+		t.Fatal("--color=always must force colors")
+	}
+	t.Setenv("NO_COLOR", "1")
+	if c := Detect(os.Stdout, Auto, yes); c.Color {
+		t.Fatal("NO_COLOR must disable colors")
+	}
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("TERM", "dumb")
+	if c := Detect(os.Stdout, Auto, yes); c.Color || c.Unicode {
+		t.Fatalf("TERM=dumb: %+v", c)
+	}
+	t.Setenv("TERM", "xterm")
+	t.Setenv("LANG", "C")
+	if c := Detect(os.Stdout, Auto, yes); c.Unicode {
+		t.Fatal("a C locale must use ASCII glyphs")
+	}
+}
+
+func TestFoxIsSymmetricAndSmall(t *testing.T) {
+	for _, u := range []bool{true, false} {
+		lines := Caps{Unicode: u}.Fox()
+		if len(lines) != 4 {
+			t.Fatalf("fox has %d lines", len(lines))
+		}
+		for _, l := range lines {
+			if n := len([]rune(l)); n > 8 {
+				t.Fatalf("fox line %q is %d columns", l, n)
+			}
+		}
+	}
+}
+
+func TestWriterStreamsLinesAndPassesPrompts(t *testing.T) {
+	var out strings.Builder
+	w := NewWriter(&out)
+	w.Set(Caps{Color: true})
+	for _, chunk := range []string{"SEVERITY  RES", "OURCE\ncritical  Pod/a\n", "Delete? [y/N] ", "", "y\n", "warning   Pod/b\n", "tail"} {
+		if chunk == "" {
+			if !strings.HasSuffix(out.String(), "Pod/a\x1b[0m\n") && !strings.HasSuffix(out.String(), "Pod/a\n") {
+				t.Fatalf("partial line must be held: %q", out.String())
+			}
+			if err := w.Flush(); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		if _, err := w.Write([]byte(chunk)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = w.Flush()
+	if !strings.HasSuffix(out.String(), "tail") {
+		t.Fatalf("Flush must write the held tail: %q", out.String())
+	}
+	got := out.String()
+	if !strings.Contains(got, "Delete? [y/N] y\n") {
+		t.Fatalf("prompt must pass through: %q", got)
+	}
+	if !strings.Contains(got, "\x1b[33mwarning\x1b[0m") {
+		t.Fatalf("table state must persist across writes: %q", got)
+	}
+	var plain strings.Builder
+	pw := NewWriter(&plain)
+	_, _ = pw.Write([]byte(table))
+	if plain.String() != table {
+		t.Fatal("color off must pass through")
+	}
+}

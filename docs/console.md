@@ -1,0 +1,98 @@
+# Console
+
+`k8g console` (alias `k8g ui`) opens a read-only interactive view of one
+snapshot. It uses the same collection and analysis as `scan` and the same
+deterministic investigation as `investigate` (no model, no external probe).
+
+```bash
+k8g console -n shop                      # collect from the current context
+k8g console -n shop,payments --context prod --allow-exec-auth
+k8g console --file bundle.json           # an exported snapshot, offline
+k8g console --plain                      # numbered text pages
+```
+
+## Screens
+
+| Key | Screen | Shows | Enter / click |
+|---|---|---|---|
+| `o` | Overview | source, scope, coverage, findings by severity, top incidents | investigate the incident |
+| `f` | Findings | every finding, most severe first | finding detail |
+| `i` | Incidents | findings grouped by owning workload | investigate the workload |
+| `m` | Map | ownership tree of a workload (ReplicaSets, Pods, volumes, Nodes) and what selects, scales or routes to it | focus that resource; on the root, list its findings |
+| `c` | Coverage | each resource list with status, objects and reason, plus collection notes | |
+| `h` `?` | Help | keys, commands and the safety statement | |
+
+[Console screen map](console-screens.md) shows how screens and pages
+connect, generated from the console and checked by a test.
+
+The finding detail shows the observation, the next step, the rule's entry
+from the built-in knowledge pack and the evidence references, with
+`[1] Investigate` and `[2] Map`. The investigation shows the runbook steps,
+the hypotheses ranked by evidence (confirmed, supporting, contradicted), the
+candidates without evidence yet, recent changes and the findings in scope.
+
+![Investigation page: runbook steps, a confirmed hypothesis and findings in scope](images/console-investigation.svg)
+
+![Map: ownership tree of a Deployment down to its Node, with linked resources](images/console-map.svg)
+
+## Input
+
+Every action works four ways:
+
+- **Mouse:** click a tab or a `[n]` button; click a row to select it and
+  click it again to open it; the wheel scrolls.
+- **Numbers:** type a row's number to open it. With ten or more rows, a
+  first digit waits for a second one or Enter.
+- **Keyboard:** arrows or `j`/`k`, PgUp/PgDn, Home/End, Enter, Esc or
+  Backspace to go back, Tab and Shift+Tab or left/right between screens.
+- **Commands:** `:` opens a command line, Tab completes the command name.
+
+| Command | Does |
+|---|---|
+| `:investigate <target>` (`:inv`) | investigate `[namespace/]kind/name`; alone, the selected row |
+| `:map <target>` | map around a resource |
+| `:explain <rule>` | the knowledge pack entry of a rule |
+| `:ns <a,b>` / `:ns all` | change the namespace scope and collect again; refused while a collection or investigation runs |
+| `:find <text>` (or `/`) | filter findings and incidents; empty clears |
+| `:open <n>` | open row n |
+| `:scan` (or `r`) | collect again |
+| `:overview` ... `:help` | go to a screen |
+| `:quit` (or `q`, Ctrl+C) | leave |
+
+`--plain` mode prints each screen as numbered text and reads one line at a
+time: a number opens a row, `n`/`p` page, `b` goes back, and every command
+above works. It is used automatically when stdin or stdout is not a
+terminal or `TERM=dumb`, so it also works over pipes and with screen readers.
+
+## Terminals
+
+The full-screen view needs at least 50x12 and redraws on every resize; a
+smaller window shows a message until it is enlarged. On a short terminal the
+header gives way so lists keep three visible rows. Colors follow `--color`
+(`auto`, `always`, `never`), `NO_COLOR` and `TERM=dumb`; only the 16 standard
+colors, bold, faint and reverse are used. Symbols need a UTF-8 locale and
+fall back to ASCII (`*` `+` `x` `o` `|-`), also under `TERM=linux`.
+
+The console never queries the terminal (no background-color or cursor
+report), so it and every other command start at once and no reply can
+reach the shell. Input is parsed by a bounded parser: unknown sequences and
+terminal replies are dropped and a paste is capped at 64 KiB. Frames use
+synchronized output where the terminal supports it.
+
+Validated on Linux in bash, zsh, fish, dash, BusyBox ash and sh, on Alpine
+(musl), Debian, Ubuntu, Fedora, Amazon Linux 2023 and BusyBox, under
+`xterm-256color`, `xterm`, `screen`, `vt100` and `linux` terminal types,
+including resizes while running. The release build (`.goreleaser.yaml`)
+targets macOS, and it builds for Windows from source, where it turns on
+escape-sequence processing; it has not been run on either yet.
+
+## Safety
+
+The console has no write path: it lists and analyzes, runs investigations
+in-process and accepts only the commands above, never a shell. Text from the
+cluster is sanitized before it is drawn, so object names,
+reasons or messages cannot carry terminal escapes, bidirectional overrides
+or zero-width characters. A pasted line never submits a command, input is
+bounded, and `:ns` is validated like `--namespace`. The terminal is restored
+(alternate screen, mouse reporting and raw mode off) on exit, Ctrl+C, a
+termination signal or a crash.
