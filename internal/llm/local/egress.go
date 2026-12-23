@@ -21,6 +21,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/knowledge"
 	"github.com/luiscorreiaOps/K8G/internal/logx"
 	"github.com/luiscorreiaOps/K8G/internal/pseudonym"
+	"github.com/luiscorreiaOps/K8G/internal/telemetry"
 )
 
 // EgressPolicyVersion is the apiVersion of a model egress policy file.
@@ -241,7 +242,7 @@ func listed(list []string, v string) bool {
 
 // ErrEgressDryRun is returned instead of sending when the guard is in
 // preview mode; callers treat it like an unavailable model.
-var ErrEgressDryRun = errors.New("model egress dry run: request printed, not sent")
+var ErrEgressDryRun error = &outcomeError{msg: "model egress dry run: request printed, not sent", outcome: telemetry.AdvisorEgressRefused}
 
 // EgressPolicyError is a refusal by the egress guard. The refused request
 // (or, for a retry, the refused attempt) was not sent.
@@ -253,6 +254,9 @@ type EgressPolicyError struct {
 }
 
 func (e *EgressPolicyError) Error() string { return "model egress refused: " + e.reason }
+
+// AdvisorOutcome implements telemetry.AdvisorOutcomer.
+func (e *EgressPolicyError) AdvisorOutcome() string { return telemetry.AdvisorEgressRefused }
 
 func refuse(format string, args ...any) error {
 	return &EgressPolicyError{reason: fmt.Sprintf(format, args...), kind: format}

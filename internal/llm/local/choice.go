@@ -125,6 +125,16 @@ type InvalidOutputError struct{ msg string }
 
 func (e *InvalidOutputError) Error() string { return e.msg }
 
+// AdvisorOutcome implements telemetry.AdvisorOutcomer.
+func (e *InvalidOutputError) AdvisorOutcome() string { return telemetry.AdvisorInvalid }
+
+// outcomeError is a sentinel error with a fixed advisor-metric outcome
+// (telemetry.AdvisorOutcomer).
+type outcomeError struct{ msg, outcome string }
+
+func (e *outcomeError) Error() string          { return e.msg }
+func (e *outcomeError) AdvisorOutcome() string { return e.outcome }
+
 // Parse accepts exactly one of labels or "ABSTAIN" (the model declining to
 // choose). Anything else, including a valid label with extra text, is
 // rejected rather than guessed at.

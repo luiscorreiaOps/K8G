@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/luiscorreiaOps/K8G/internal/telemetry"
 )
 
 // availabler is implemented by *Guarded. A Chooser that does not implement
@@ -212,6 +214,7 @@ func (r *Router) noneAvailable(minTier, tokens int) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	reasons := make([]string, 0, len(r.profiles))
+	allOpen := len(r.profiles) > 0
 	for i, p := range r.profiles {
 		var why string
 		switch {
@@ -228,7 +231,13 @@ func (r *Router) noneAvailable(minTier, tokens int) error {
 		default:
 			continue
 		}
+		allOpen = allOpen && why == "circuit breaker open"
 		reasons = append(reasons, p.Name+": "+why)
+	}
+	if allOpen {
+		// Every profile is resting after failures: callers count it as
+		// an open circuit (errors.Is ErrCircuitOpen), not a new failure.
+		return fmt.Errorf("router: no configured model profile is available for this request (%s): %w", strings.Join(reasons, "; "), ErrCircuitOpen)
 	}
 	return fmt.Errorf("router: no configured model profile is available for this request (%s)", strings.Join(reasons, "; "))
 }
@@ -247,8 +256,11 @@ func (r *Router) record(idx int, d time.Duration) {
 
 func (r *Router) call(ctx context.Context, idx int, prompt string, labels []string) (string, error) {
 	r.mu.Lock()
-	chooser := r.profiles[idx].Chooser
+	chooser, name := r.profiles[idx].Chooser, r.profiles[idx].Name
 	r.mu.Unlock()
+	if sink, ok := telemetry.GenAIUsageSink(ctx); ok {
+		sink.Profile = name
+	}
 	r.takeRateSlot(idx)
 	r.takeTokenSlot(idx, estimateTokens(prompt))
 	start := time.Now()
@@ -323,8 +335,11 @@ func (r *Router) escalateOnce(ctx context.Context, fromTier int, prompt string, 
 // does not implement Explainer.
 func (r *Router) explainCall(ctx context.Context, idx int, prompt string) (string, error) {
 	r.mu.Lock()
-	chooser := r.profiles[idx].Chooser
+	chooser, name := r.profiles[idx].Chooser, r.profiles[idx].Name
 	r.mu.Unlock()
+	if sink, ok := telemetry.GenAIUsageSink(ctx); ok {
+		sink.Profile = name
+	}
 	explainer, ok := chooser.(Explainer)
 	if !ok {
 		return "", errors.New("router: profile does not support explanations")

@@ -8,6 +8,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/knowledge"
 	"github.com/luiscorreiaOps/K8G/internal/llm/local"
 	"github.com/luiscorreiaOps/K8G/internal/logx"
+	"github.com/luiscorreiaOps/K8G/internal/telemetry"
 )
 
 // explainAnomalies asks explainer, when non-nil, for a sanitized AI note on
@@ -27,8 +28,16 @@ func explainAnomalies(ctx context.Context, report *domain.Report, anomalyFinding
 			return
 		}
 		started := time.Now()
-		text, err := explainer.Explain(ctx, knowledge.ExplainPrompt(f))
+		usage := &telemetry.GenAIUsage{}
+		text, err := explainer.Explain(telemetry.WithGenAIUsage(ctx, usage), knowledge.ExplainPrompt(f))
 		elapsed := logx.Duration(time.Since(started))
+		outcome := telemetry.AdvisorSelected
+		if err != nil {
+			outcome = telemetry.AdvisorErrorOutcome(err)
+		} else if text == "" {
+			outcome = telemetry.AdvisorInvalid
+		}
+		telemetry.RecordAdvisorCall(ctx, "explain", outcome, *usage)
 		if err != nil {
 			if logx.IsReported(err) {
 				log.Infof("anomaly explanation for %s not requested (%s); the finding is reported without a note", f.Analyzer, err)

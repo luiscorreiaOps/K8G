@@ -356,6 +356,38 @@ the DLP mode, denied namespaces, limits and audit.
 - It warns on risky combinations: names sent in clear, no audit file, no policy
   file, or DLP in redact mode for a hosted profile.
 
+## Metrics
+
+With `--otel-endpoint`, K8G exports two advisor counters over OTLP next to
+its other self-metrics (`k8g.runs`, `k8g.investigate.runs`,
+`k8g.protocol.tool_calls`, ...). A collector can expose them to Prometheus as
+`k8g_advisor_calls_total` and `k8g_advisor_tokens_total`.
+
+| Metric | Attributes | Counts |
+| --- | --- | --- |
+| `k8g.advisor.calls` | `task`, `profile`, `outcome` | One logical advisor call (cache hits included) |
+| `k8g.advisor.tokens` | `direction` (`input`, `output`) | Tokens the backend reported; nothing when it reported no usage |
+
+- `task` is `choose` (investigation step choice) or `explain` (anomaly note).
+- `profile` is the configured profile that took the call: `primary` for
+  `--model`, the `--model-profile` or `--model-config` profile name, `none`
+  when no profile was reached, and `other` for a name outside
+  `[A-Za-z0-9._-]` or over 64 bytes.
+- `outcome` is one of:
+  - `selected`: the answer was used (a valid choice, or a note that passed
+    sanitizing and the grounding check);
+  - `abstain`: the model answered `ABSTAIN`;
+  - `invalid`: the model answered unusably (a label it was not offered,
+    unparsable output, an empty note, or a note dropped by the grounding
+    check);
+  - `error`: transport, envelope, budget or other failures;
+  - `circuit_open`: skipped while the circuit breaker was open (with several
+    profiles, when every one of them was open);
+  - `egress_refused`: the egress guard refused or held back the request
+    (policy, DLP block, byte budgets, dry run).
+
+Model names, namespaces and resources are never attributes.
+
 ## Provider notes
 
 - **Gemini.** Use bare model IDs (`gemini-3.5-flash-lite`, not

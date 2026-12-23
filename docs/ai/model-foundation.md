@@ -108,7 +108,9 @@ Prose that describes an event ("the pod was deleted by the eviction") and
 read-only commands (`kubectl describe`, `kubectl get`, `kubectl rollout
 status`) pass. Dropping the whole note is simpler and safer than cutting
 the offending part out, which could leave a note the model never wrote. A
-drop logs a rate-limited WARN naming the reason only, never the note.
+drop logs a rate-limited WARN naming the reason only, never the note, and
+counts as an `invalid` outcome in `k8g.advisor.calls` (see
+[providers](providers.md#metrics)).
 
 ## Dataset
 

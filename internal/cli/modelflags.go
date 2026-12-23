@@ -271,7 +271,7 @@ func (m *modelFlags) build() (planner.Advisor, error) {
 	if err != nil {
 		return nil, err
 	}
-	guard := func(conn modelConnection, model string) (local.Chooser, error) {
+	guard := func(conn modelConnection, model, profile string) (local.Chooser, error) {
 		g, err := m.setup.guardFor(conn)
 		if err != nil {
 			return nil, err
@@ -282,7 +282,7 @@ func (m *modelFlags) build() (planner.Advisor, error) {
 		if err := a.Validate(); err != nil && conn.allowExternal {
 			return nil, err
 		}
-		return local.NewGuarded(a, a.CacheScope(), m.cacheTTL, m.maxConsecutiveFailures, m.circuitCooldown, m.maxConcurrent), nil
+		return local.NewGuarded(a, a.CacheScope(), m.cacheTTL, m.maxConsecutiveFailures, m.circuitCooldown, m.maxConcurrent).WithProfile(profile), nil
 	}
 	var profiles []local.Profile
 	if m.model != "" {
@@ -290,7 +290,7 @@ func (m *modelFlags) build() (planner.Advisor, error) {
 		if err != nil {
 			return nil, err
 		}
-		chooser, err := guard(conn, m.model)
+		chooser, err := guard(conn, m.model, "primary")
 		if err != nil {
 			return nil, err
 		}
@@ -313,7 +313,7 @@ func (m *modelFlags) build() (planner.Advisor, error) {
 		if err != nil {
 			return nil, err
 		}
-		chooser, err := guard(conn, p.model)
+		chooser, err := guard(conn, p.model, p.name)
 		if err != nil {
 			return nil, err
 		}
@@ -386,7 +386,7 @@ func (m *modelFlags) buildFromConfig() (planner.Advisor, error) {
 		if sp.Tier != nil {
 			tier = *sp.Tier
 		}
-		p := local.Profile{Name: sp.Name, Tier: tier, Chooser: local.NewGuarded(a, a.CacheScope(), m.cacheTTL, m.maxConsecutiveFailures, m.circuitCooldown, m.maxConcurrent)}
+		p := local.Profile{Name: sp.Name, Tier: tier, Chooser: local.NewGuarded(a, a.CacheScope(), m.cacheTTL, m.maxConsecutiveFailures, m.circuitCooldown, m.maxConcurrent).WithProfile(sp.Name)}
 		if l := sp.Limits; l != nil {
 			p.RateLimit, p.TokenLimit = l.Rate, l.Tokens
 			p.RateWindow, _ = parseOptionalDuration(l.RateWindow, "rateWindow")

@@ -19,7 +19,11 @@ type GenAIUsage struct {
 	// ProviderName, when set by a hosted provider client, overrides the
 	// span's gen_ai.provider.name.
 	ProviderName string
-	Reported     bool
+	// Profile is the configured model profile that took the call (see
+	// internal/llm/local.Guarded.WithProfile), for the advisor metrics; it
+	// is set even when the call never reached the backend.
+	Profile  string
+	Reported bool
 }
 
 // Attributes returns the GenAI attributes, or nil when not Reported, so

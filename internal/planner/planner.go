@@ -532,6 +532,16 @@ func run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor,
 		advisorSpan.SetAttributes(telemetry.Bool("k8g.advisor.failed", err != nil))
 		advisorSpan.SetAttributes(usage.Attributes()...)
 		advisorSpan.End()
+		outcome := telemetry.AdvisorInvalid
+		switch {
+		case err != nil:
+			outcome = telemetry.AdvisorErrorOutcome(err)
+		case validChoice(choice):
+			outcome = telemetry.AdvisorSelected
+		case choice == "ABSTAIN":
+			outcome = telemetry.AdvisorAbstain
+		}
+		telemetry.RecordAdvisorCall(ctx, "choose", outcome, *usage)
 		if err != nil {
 			result.FallbackReason = "local-model-unavailable-or-invalid-output"
 			if logx.IsReported(err) {

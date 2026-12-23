@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/logx"
+	"github.com/luiscorreiaOps/K8G/internal/telemetry"
 )
 
 // Chooser is the advisor method this package's decorators wrap. It matches
@@ -29,7 +30,7 @@ type Explainer interface {
 // is open; the underlying advisor is not called, so a failing endpoint is
 // not hammered by long-running watch or serve processes. The breaker logs
 // when it opens and closes, so the error is marked logx.Reported.
-var ErrCircuitOpen = errors.New("model circuit breaker is open")
+var ErrCircuitOpen error = &outcomeError{msg: "model circuit breaker is open", outcome: telemetry.AdvisorCircuitOpen}
 
 // ErrConcurrencyBudgetExhausted is wrapped by the error Guarded returns
 // when its concurrent-call budget is already fully in use (logged with
@@ -57,6 +58,7 @@ type Guarded struct {
 	cooldown               time.Duration
 	sem                    chan struct{}
 	label                  string
+	profile                string
 	mu                     sync.Mutex
 	consecutiveFailures    int
 	circuitOpenUntil       time.Time
@@ -83,6 +85,14 @@ func NewGuarded(advisor Chooser, model string, cacheTTL time.Duration, maxConsec
 	if maxConcurrent > 0 {
 		g.sem = make(chan struct{}, maxConcurrent)
 	}
+	return g
+}
+
+// WithProfile names the configured profile g serves, for the advisor
+// metrics (telemetry.GenAIUsage.Profile), and returns g. Call it before g
+// is shared.
+func (g *Guarded) WithProfile(name string) *Guarded {
+	g.profile = name
 	return g
 }
 
@@ -114,6 +124,9 @@ func (g *Guarded) Explain(ctx context.Context, prompt string) (string, error) {
 // do applies the circuit breaker, cache and concurrency limit around call.
 func (g *Guarded) do(ctx context.Context, key string, call func() (string, error)) (string, error) {
 	now := time.Now()
+	if sink, ok := telemetry.GenAIUsageSink(ctx); ok && g.profile != "" {
+		sink.Profile = g.profile
+	}
 
 	log := logx.From(ctx).Named("advisor")
 	g.mu.Lock()
