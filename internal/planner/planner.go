@@ -5,13 +5,14 @@ import (
 	"context"
 	"fmt"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evaluator"
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/graph"
+	"github.com/luiscorreiaOps/K8G/internal/knowledge"
+	"github.com/luiscorreiaOps/K8G/internal/logx"
 	"github.com/luiscorreiaOps/K8G/internal/runbook"
 	"github.com/luiscorreiaOps/K8G/internal/telemetry"
 	"go.opentelemetry.io/otel/trace"
@@ -217,27 +218,68 @@ func RunAdaptiveWithProbes(ctx context.Context, b domain.Bundle, r domain.Report
 	return result, nil
 }
 
-func run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor, maxSteps int, typed, adaptive bool) Result {
-	result := Result{Mode: "off", Selection: "A", DecisionSource: "deterministic", Steps: []Step{}, StopReason: "snapshot-query-budget-exhausted"}
+// prepared is everything run decides before any step executes: the
+// matched runbook, the candidate steps and the model prompt.
+type prepared struct {
+	stopReason                                string
+	runbookID, runbookVersion, runbookVariant string
+	matchScore                                float64
+	matchTrigger                              string
+	genericFallback                           bool
+	selection                                 string
+	pairSteps                                 []Step
+	pairLabels                                []string
+	thirdOp                                   string
+	stepByID                                  map[string]Step
+	opLabel                                   map[string]string
+	targets, neighbors                        map[string]bool
+	choose                                    knowledge.ChooseCase
+	prompt                                    string
+}
+
+// withPrimaryFirst returns r with its primary finding at index 0: the
+// first finding of the highest severity that has a typed runbook, or
+// Findings[0] when none of that severity has one. Findings arrive sorted
+// by severity then ID, so without this a statistical anomaly on the same
+// Pod (for example behavior.restart-count-anomalous) would precede the
+// rule finding that has a runbook (pod.crash-loop) and stop the
+// investigation with no-matching-runbook. The caller's slice is not
+// modified.
+func withPrimaryFirst(r domain.Report) domain.Report {
+	top := r.Findings[0].Severity
+	for i, f := range r.Findings {
+		if f.Severity != top {
+			break
+		}
+		if _, _, ok := runbook.SelectVariant(f.Analyzer, runbook.Facts{}); ok {
+			if i == 0 {
+				return r
+			}
+			findings := make([]domain.Finding, 0, len(r.Findings))
+			findings = append(findings, f)
+			findings = append(findings, r.Findings[:i]...)
+			findings = append(findings, r.Findings[i+1:]...)
+			r.Findings = findings
+			return r
+		}
+	}
+	return r
+}
+
+// prepare requires len(r.Findings) > 0.
+func prepare(b domain.Bundle, r domain.Report, typed, adaptive bool) prepared {
+	p := prepared{selection: "A"}
 	a := Step{ID: "inspect-related-events", ReadOnly: true, Question: "Inspect observed events related to affected resource UIDs.", EvidenceRefs: []string{}, Status: "no-matching-evidence"}
 	c := Step{ID: "inspect-workload-status", ReadOnly: true, Question: "Inspect current workload and container states.", EvidenceRefs: []string{}, Status: "no-matching-evidence"}
 	t := Step{ID: runbook.Topology, ReadOnly: true, Question: "Inspect topologically related resources (owning controller, scheduling node, selecting services).", EvidenceRefs: []string{}, Status: "no-matching-evidence"}
 	// A Procedure may name any two of the three ops, but each op's label is
 	// fixed (Events "A", Status "B", Topology "C") regardless of order.
-	stepByID := map[string]Step{runbook.Events: a, runbook.Status: c, runbook.Topology: t}
-	opLabel := map[string]string{runbook.Events: "A", runbook.Status: "B", runbook.Topology: "C"}
+	p.stepByID = map[string]Step{runbook.Events: a, runbook.Status: c, runbook.Topology: t}
+	p.opLabel = map[string]string{runbook.Events: "A", runbook.Status: "B", runbook.Topology: "C"}
 	// Default when no Procedure applies: Events/Status, with Topology as
 	// the adaptive-only third candidate.
 	pairOps := [2]string{runbook.Events, runbook.Status}
-	thirdOp := runbook.Topology
-	if len(r.Findings) == 0 {
-		result.StopReason = "no-findings-in-available-evidence"
-		return result
-	}
-	if ctx.Err() != nil {
-		result.StopReason = "cancelled"
-		return result
-	}
+	p.thirdOp = runbook.Topology
 	if typed {
 		facts := runbook.Facts{HasRelatedEvents: hasRelatedEvents(b, r.Findings[0].Resource.Key())}
 		procedure, variant, ok := runbook.SelectVariant(r.Findings[0].Analyzer, facts)
@@ -246,54 +288,193 @@ func run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor,
 			// RunbookMatchScore and RunbookMatchTrigger.
 			if approx, trigger, score, found := runbook.LookupSimilar(r.Findings[0].Analyzer); found {
 				procedure, variant, ok = approx, "", true
-				result.RunbookMatchScore = score
-				result.RunbookMatchTrigger = trigger
+				p.matchScore = score
+				p.matchTrigger = trigger
 			}
 		}
-		result.MaxSteps = maxSteps
 		if !ok {
 			if !adaptive {
-				result.StopReason = "no-matching-runbook"
-				return result
+				p.stopReason = "no-matching-runbook"
+				return p
 			}
 			// Events/Status/Topology are safe for any failure mode, so
 			// adaptive mode runs them without a runbook instead of stopping
 			// on a novel analyzer rule. Disclosed via RunbookGenericFallback.
-			result.RunbookGenericFallback = true
+			p.genericFallback = true
 		} else {
-			result.RunbookID = procedure.ID
-			result.RunbookVersion = procedure.Version
-			result.RunbookVariant = variant
+			p.runbookID = procedure.ID
+			p.runbookVersion = procedure.Version
+			p.runbookVariant = variant
 			pairOps = [2]string{procedure.Steps[0], procedure.Steps[1]}
-			result.Selection = opLabel[procedure.Steps[0]]
+			p.selection = p.opLabel[procedure.Steps[0]]
 			for _, id := range []string{runbook.Events, runbook.Status, runbook.Topology} {
 				if id != pairOps[0] && id != pairOps[1] {
-					thirdOp = id
+					p.thirdOp = id
 				}
 			}
 		}
 	}
 	// Present the pair in canonical order (Events, Status, Topology);
-	// result.Selection carries the preference.
-	var pairSteps []Step
-	var pairLabels []string
+	// p.selection carries the preference.
 	for _, id := range []string{runbook.Events, runbook.Status, runbook.Topology} {
 		if id == pairOps[0] || id == pairOps[1] {
-			pairSteps = append(pairSteps, stepByID[id])
-			pairLabels = append(pairLabels, opLabel[id])
+			p.pairSteps = append(p.pairSteps, p.stepByID[id])
+			p.pairLabels = append(p.pairLabels, p.opLabel[id])
 		}
 	}
-	// Adaptive mode adds the third op, making it a three-way choice.
-	labels := append([]string{}, pairLabels...)
-	prompt := "Observed symptom class: " + r.Findings[0].Analyzer
-	for i, s := range pairSteps {
-		prompt += "\n" + pairLabels[i] + ": " + s.Question
+	p.targets = map[string]bool{}
+	regarding := map[string]domain.ResourceRef{}
+	for _, e := range b.Evidence {
+		if e.Observation.Regarding != nil {
+			regarding[e.Observation.Ref.Key()] = *e.Observation.Regarding
+		}
 	}
+	for _, f := range r.Findings {
+		p.targets[f.Resource.Key()] = true
+		// Warning-event findings refer to Event objects. Resolve their regarding UID
+		// without treating the event message as an instruction.
+		if ref, ok := regarding[f.Resource.Key()]; ok {
+			p.targets[ref.Key()] = true
+		}
+	}
+	// neighbors is needed whenever Topology can run: always in adaptive
+	// mode, and in bounded mode when the Procedure declares it. Otherwise
+	// the nil map would make the Topology step find nothing.
+	if adaptive || pairOps[0] == runbook.Topology || pairOps[1] == runbook.Topology {
+		p.neighbors = graph.Neighbors(r.Topology, r.Findings[0].Resource.Key())
+	}
+	// Adaptive mode adds the third op, making it a three-way choice. The
+	// options are listed in label order, which is the canonical op order.
+	offered := map[string]bool{pairOps[0]: true, pairOps[1]: true}
 	if adaptive {
-		labels = append(labels, opLabel[thirdOp])
-		prompt += "\n" + opLabel[thirdOp] + ": " + stepByID[thirdOp].Question
+		offered[p.thirdOp] = true
 	}
-	prompt += "\nReply with exactly " + strings.Join(labels, ", ") + ", or ABSTAIN if genuinely uncertain."
+	p.choose = knowledge.ChooseCase{Rule: r.Findings[0].Analyzer}
+	for _, id := range []string{runbook.Events, runbook.Status, runbook.Topology} {
+		if offered[id] {
+			p.choose.Options = append(p.choose.Options, knowledge.Option{Label: p.opLabel[id], Query: knowledge.QueryForOperation(id), Question: p.stepByID[id].Question, Observations: informationGain(b, p.targets, p.neighbors, id)})
+		}
+	}
+	p.prompt = knowledge.ChoosePrompt(p.choose)
+	return p
+}
+
+// Choice is the model decision a bounded or adaptive investigation would
+// request, built by the same code run uses. The dataset exporter
+// (internal/aidataset) relies on it so training prompts match inference
+// prompts exactly.
+type Choice struct {
+	Case   knowledge.ChooseCase
+	Prompt string
+	// Default is the deterministic Selection kept when the model abstains
+	// or fails.
+	Default                   string
+	RunbookID, RunbookVariant string
+	// Steps maps each offered label to its compiled operation.
+	Steps map[string]string
+	// Report is the report the prompt was built for, with its primary
+	// finding first (see withPrimaryFirst). It can differ from the caller's
+	// order: a same-severity finding with a runbook is promoted, and the
+	// prompt names that finding's rule. Callers that label or score the
+	// choice must use it, not their own report.
+	Report domain.Report
+}
+
+// BuildChoice returns the Choose request RunBounded (adaptive false) or
+// RunAdaptive (adaptive true) would send for b and r, and false when that
+// mode stops before calling a model.
+func BuildChoice(b domain.Bundle, r domain.Report, adaptive bool) (Choice, bool) {
+	if len(r.Findings) == 0 {
+		return Choice{}, false
+	}
+	r = withPrimaryFirst(r)
+	p := prepare(b, r, true, adaptive)
+	if p.stopReason != "" {
+		return Choice{}, false
+	}
+	steps := map[string]string{}
+	for op, label := range p.opLabel {
+		for _, o := range p.choose.Options {
+			if o.Label == label {
+				steps[label] = op
+			}
+		}
+	}
+	return Choice{Case: p.choose, Prompt: p.prompt, Default: p.selection, RunbookID: p.runbookID, RunbookVariant: p.runbookVariant, Steps: steps, Report: r}, true
+}
+
+// matchStep returns the sorted IDs of the evidence the compiled operation
+// op visits, or false if ctx ends first.
+func matchStep(ctx context.Context, b domain.Bundle, targets, neighbors map[string]bool, op string) ([]string, bool) {
+	refs := map[string]bool{}
+	for _, e := range b.Evidence {
+		if ctx.Err() != nil {
+			return nil, false
+		}
+		o := e.Observation
+		switch op {
+		case runbook.Events:
+			if o.Regarding != nil && targets[o.Regarding.Key()] {
+				refs[e.ID] = true
+			}
+		case runbook.Topology:
+			if neighbors[o.Ref.Key()] && o.Ref.Kind != "Event" {
+				refs[e.ID] = true
+			}
+		default:
+			if targets[o.Ref.Key()] && o.Ref.Kind != "Event" {
+				refs[e.ID] = true
+			}
+		}
+	}
+	out := make([]string, 0, len(refs))
+	for ref := range refs {
+		out = append(out, ref)
+	}
+	sort.Strings(out)
+	return out, true
+}
+
+// StepEvidence returns the IDs of the collected evidence the compiled
+// operation op would visit when investigating r (see BuildChoice), so
+// callers can score one query in isolation with internal/evaluator. Like
+// BuildChoice and run, it investigates r's primary finding as chosen by
+// withPrimaryFirst.
+func StepEvidence(b domain.Bundle, r domain.Report, op string) []string {
+	if len(r.Findings) == 0 {
+		return nil
+	}
+	p := prepare(b, withPrimaryFirst(r), true, true)
+	refs, _ := matchStep(context.Background(), b, p.targets, p.neighbors, op)
+	return refs
+}
+
+func run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor, maxSteps int, typed, adaptive bool) Result {
+	result := Result{Mode: "off", Selection: "A", DecisionSource: "deterministic", Steps: []Step{}, StopReason: "snapshot-query-budget-exhausted"}
+	if len(r.Findings) == 0 {
+		result.StopReason = "no-findings-in-available-evidence"
+		return result
+	}
+	r = withPrimaryFirst(r)
+	if ctx.Err() != nil {
+		result.StopReason = "cancelled"
+		return result
+	}
+	p := prepare(b, r, typed, adaptive)
+	if typed {
+		result.MaxSteps = maxSteps
+	}
+	result.RunbookMatchScore, result.RunbookMatchTrigger = p.matchScore, p.matchTrigger
+	result.RunbookGenericFallback = p.genericFallback
+	result.RunbookID, result.RunbookVersion, result.RunbookVariant = p.runbookID, p.runbookVersion, p.runbookVariant
+	if p.stopReason != "" {
+		result.StopReason = p.stopReason
+		return result
+	}
+	result.Selection = p.selection
+	pairSteps, pairLabels, thirdOp, stepByID, opLabel := p.pairSteps, p.pairLabels, p.thirdOp, p.stepByID, p.opLabel
+	labels := p.choose.Labels()
+	prompt := p.prompt
 	validChoice := func(choice string) bool {
 		for _, l := range labels {
 			if l == choice {
@@ -310,48 +491,44 @@ func run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor,
 			telemetry.String("gen_ai.provider.name", "local"),
 			telemetry.Int("k8g.advisor.choice_count", len(labels)),
 			telemetry.Int("k8g.advisor.base_prompt_bytes", len(prompt)),
+			telemetry.String("k8g.knowledge.pack", knowledge.Ref()),
 		))
 		usage := &telemetry.GenAIUsage{}
+		log := logx.From(ctx).Named("advisor")
+		started := time.Now()
 		choice, err := advisor.Choose(telemetry.WithGenAIUsage(advisorCtx, usage), prompt, labels)
+		elapsed := logx.Duration(time.Since(started))
 		advisorSpan.SetAttributes(telemetry.Bool("k8g.advisor.failed", err != nil))
 		advisorSpan.SetAttributes(usage.Attributes()...)
 		advisorSpan.End()
 		if err != nil {
 			result.FallbackReason = "local-model-unavailable-or-invalid-output"
+			if logx.IsReported(err) {
+				// The model client already warned about this cause (an
+				// open circuit breaker, an egress refusal, a dry run).
+				log.Infof("model call not sent (%s); keeping the runbook's order, option %s", err, result.Selection)
+			} else {
+				log.Warnf("model call failed after %s (%s); keeping the runbook's order, option %s", elapsed, err, result.Selection)
+			}
 		} else if validChoice(choice) {
+			log.Infof("model chose %s of %v in %s (runbook preference %s, knowledge pack %s)", choice, labels, elapsed, result.Selection, knowledge.Ref())
 			result.Selection = choice
 			result.DecisionSource = "local-model-advisory"
 		} else if choice == "ABSTAIN" {
 			// Distinct from unavailable or invalid output: the model
 			// declined to guess. The deterministic Selection is kept.
 			result.FallbackReason = "model-abstained"
+			log.Infof("model abstained in %s; keeping the runbook's order, option %s", elapsed, result.Selection)
 		} else {
 			result.FallbackReason = "invalid-choice"
+			log.Warnf("model returned a choice outside %v in %s; keeping the runbook's order, option %s", labels, elapsed, result.Selection)
 		}
 	}
 	if ctx.Err() != nil {
 		result.StopReason = "cancelled"
 		return result
 	}
-	targets := map[string]bool{}
-	regarding := map[string]domain.ResourceRef{}
-	for _, e := range b.Evidence {
-		if ctx.Err() != nil {
-			result.StopReason = "cancelled"
-			return result
-		}
-		if e.Observation.Regarding != nil {
-			regarding[e.Observation.Ref.Key()] = *e.Observation.Regarding
-		}
-	}
-	for _, f := range r.Findings {
-		targets[f.Resource.Key()] = true
-		// Warning-event findings refer to Event objects. Resolve their regarding UID
-		// without treating the event message as an instruction.
-		if ref, ok := regarding[f.Resource.Key()]; ok {
-			targets[ref.Key()] = true
-		}
-	}
+	targets, neighbors := p.targets, p.neighbors
 	// prioritize moves the selected label's step to the front, keeping the
 	// rest in order.
 	prioritize := func(steps []Step, labels []string, selection string) []Step {
@@ -375,13 +552,6 @@ func run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor,
 		return ordered
 	}
 	candidates := prioritize(pairSteps, pairLabels, result.Selection)
-	// neighbors is needed whenever Topology can run: always in adaptive
-	// mode, and in bounded mode when the Procedure declares it. Otherwise
-	// the nil map would make the Topology step find nothing.
-	var neighbors map[string]bool
-	if adaptive || pairOps[0] == runbook.Topology || pairOps[1] == runbook.Topology {
-		neighbors = graph.Neighbors(r.Topology, r.Findings[0].Resource.Key())
-	}
 	if adaptive {
 		// Add the third op and prioritize all three by Selection.
 		candidates = prioritize(append(append([]Step{}, pairSteps...), stepByID[thirdOp]), append(append([]string{}, pairLabels...), opLabel[thirdOp]), result.Selection)
@@ -408,31 +578,12 @@ func run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor,
 			result.StopReason = "cancelled"
 			return result
 		}
-		refs := map[string]bool{}
-		for _, e := range b.Evidence {
-			if ctx.Err() != nil {
-				result.StopReason = "cancelled"
-				return result
-			}
-			o := e.Observation
-			switch selected.ID {
-			case runbook.Events:
-				if o.Regarding != nil && targets[o.Regarding.Key()] {
-					refs[e.ID] = true
-				}
-			case runbook.Topology:
-				if neighbors[o.Ref.Key()] && o.Ref.Kind != "Event" {
-					refs[e.ID] = true
-				}
-			default:
-				if targets[o.Ref.Key()] && o.Ref.Kind != "Event" {
-					refs[e.ID] = true
-				}
-			}
+		refs, ok := matchStep(ctx, b, targets, neighbors, selected.ID)
+		if !ok {
+			result.StopReason = "cancelled"
+			return result
 		}
-		for ref := range refs {
-			selected.EvidenceRefs = append(selected.EvidenceRefs, ref)
-		}
+		selected.EvidenceRefs = append(selected.EvidenceRefs, refs...)
 		sort.Strings(selected.EvidenceRefs)
 		if len(selected.EvidenceRefs) > 0 {
 			selected.Status = "snapshot-evidence-found"

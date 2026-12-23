@@ -6,6 +6,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/graph"
 	"github.com/luiscorreiaOps/K8G/internal/runbook"
+	"strings"
 	"testing"
 	"time"
 )
@@ -680,5 +681,134 @@ func TestRunBoundedHonorsATopologyStepDeclaredByTheProcedureItself(t *testing.T)
 	}
 	if fallback.RunbookID != "workload-availability" {
 		t.Fatalf("expected the plain default once related events exist, got %+v", fallback)
+	}
+}
+
+type capturing struct {
+	prompt string
+	labels []string
+	answer string
+}
+
+func (c *capturing) Choose(_ context.Context, prompt string, labels []string) (string, error) {
+	c.prompt, c.labels = prompt, labels
+	return c.answer, nil
+}
+
+// TestBuildChoiceMatchesTheInferencePrompt guards train/serve parity: the
+// dataset exporter's BuildChoice must yield exactly the prompt and labels
+// the planner sends, in bounded and adaptive mode, including procedures
+// whose labels skip a letter.
+func TestBuildChoiceMatchesTheInferencePrompt(t *testing.T) {
+	pod := domain.ResourceRef{Cluster: "c", Kind: "Pod", Namespace: "ns", Name: "p", UID: "p"}
+	b := domain.Bundle{Cluster: "c", Evidence: []domain.Evidence{
+		{ID: "status", Observation: domain.Observation{Ref: pod}},
+		{ID: "event", Observation: domain.Observation{Ref: domain.ResourceRef{Kind: "Event", Name: "e"}, Regarding: &pod}},
+	}}
+	for _, rule := range []string{"pod.crash-loop", "pod.dns-resolution-failure", "pod.node-disrupting", "service.no-endpoints", "novel.rule"} {
+		r := domain.Report{Findings: []domain.Finding{{Analyzer: rule, Resource: pod}}, Topology: graph.Build(b)}
+		for _, adaptive := range []bool{false, true} {
+			c := &capturing{answer: "ABSTAIN"}
+			var err error
+			if adaptive {
+				_, err = RunAdaptive(context.Background(), b, r, c, 1)
+			} else {
+				_, err = RunBounded(context.Background(), b, r, c, 1)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			choice, ok := BuildChoice(b, r, adaptive)
+			if !ok {
+				if c.prompt != "" {
+					t.Fatalf("%s adaptive=%v: planner asked the model but BuildChoice declined", rule, adaptive)
+				}
+				continue
+			}
+			if c.prompt != choice.Prompt || strings.Join(c.labels, ",") != strings.Join(choice.Case.Labels(), ",") {
+				t.Fatalf("%s adaptive=%v: prompt or labels differ\nplanner: %v %q\nbuild:   %v %q", rule, adaptive, c.labels, c.prompt, choice.Case.Labels(), choice.Prompt)
+			}
+			for _, l := range c.labels {
+				if choice.Steps[l] == "" {
+					t.Fatalf("%s: label %s has no operation", rule, l)
+				}
+			}
+		}
+	}
+}
+
+// TestModelChoiceWorksWhenAProcedureSkipsALabel covers the dns-resolution
+// procedure (Events and Topology): the model is offered A and C and its C
+// answer is honored.
+func TestModelChoiceWorksWhenAProcedureSkipsALabel(t *testing.T) {
+	pod := domain.ResourceRef{Cluster: "c", Kind: "Pod", Namespace: "ns", Name: "p", UID: "p"}
+	b := domain.Bundle{Cluster: "c", Evidence: []domain.Evidence{{ID: "event", Observation: domain.Observation{Ref: domain.ResourceRef{Kind: "Event", Name: "e"}, Regarding: &pod}}}}
+	r := domain.Report{Findings: []domain.Finding{{Analyzer: "pod.dns-resolution-failure", Resource: pod}}, Topology: graph.Build(b)}
+	c := &capturing{answer: "C"}
+	got, err := RunBounded(context.Background(), b, r, c, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(c.labels, ",") != "A,C" || got.Selection != "C" || got.DecisionSource != "local-model-advisory" || got.Steps[0].ID != runbook.Topology {
+		t.Fatalf("labels %v, result %+v", c.labels, got)
+	}
+	for _, want := range []string{"A [events, 1 observation]", "C [topology, 0 observations]", "Query preference: events > topology > status", "k8g-knowledge/"} {
+		if !strings.Contains(c.prompt, want) {
+			t.Errorf("prompt lacks %q:\n%s", want, c.prompt)
+		}
+	}
+}
+
+func TestPrimaryFindingPrefersARunbookOfTheTopSeverity(t *testing.T) {
+	pod := domain.ResourceRef{Kind: "Pod", Namespace: "demo", Name: "crash"}
+	r := domain.Report{Findings: []domain.Finding{
+		{ID: "a", Analyzer: "behavior.restart-count-anomalous", Severity: "warning", Resource: pod},
+		{ID: "b", Analyzer: "pod.crash-loop", Severity: "warning", Resource: pod},
+		{ID: "c", Analyzer: "pod.missing-resource-requests", Severity: "info", Resource: pod},
+	}}
+	got := withPrimaryFirst(r)
+	if got.Findings[0].Analyzer != "pod.crash-loop" || got.Findings[1].Analyzer != "behavior.restart-count-anomalous" || len(got.Findings) != 3 {
+		t.Fatalf("unexpected order %+v", got.Findings)
+	}
+	if r.Findings[0].Analyzer != "behavior.restart-count-anomalous" {
+		t.Fatal("the caller's findings must not be reordered")
+	}
+	// A lower severity with a runbook never becomes primary.
+	r.Findings[1].Analyzer = "behavior.other-anomaly"
+	r.Findings[2].Analyzer = "pod.crash-loop"
+	if got := withPrimaryFirst(r); got.Findings[0].ID != "a" {
+		t.Fatalf("primary must stay at the top severity, got %+v", got.Findings[0])
+	}
+}
+
+// TestBuildChoiceAndStepEvidenceUseThePromotedPrimary guards the dataset
+// exporter's labels: when a same-severity finding with a runbook is
+// promoted, BuildChoice returns the reordered report and StepEvidence
+// visits the promoted finding's neighbors, the ones the prompt's counts
+// describe.
+func TestBuildChoiceAndStepEvidenceUseThePromotedPrimary(t *testing.T) {
+	other := domain.ResourceRef{Cluster: "c", Kind: "Pod", Namespace: "ns", Name: "other", UID: "other"}
+	crash := domain.ResourceRef{Cluster: "c", Kind: "Pod", Namespace: "ns", Name: "crash", UID: "crash"}
+	rs := domain.ResourceRef{Cluster: "c", Kind: "ReplicaSet", Namespace: "ns", Name: "rs", UID: "rs"}
+	b := domain.Bundle{Cluster: "c", Evidence: []domain.Evidence{
+		{ID: "other", Observation: domain.Observation{Ref: other}},
+		{ID: "crash", Observation: domain.Observation{Ref: crash, Owners: []domain.ResourceRef{rs}}},
+		{ID: "rs", Observation: domain.Observation{Ref: rs}},
+	}}
+	r := domain.Report{Findings: []domain.Finding{
+		{ID: "a", Analyzer: "pod.probe-failing", Severity: "warning", Resource: other},
+		{ID: "b", Analyzer: "pod.crash-loop", Severity: "warning", Resource: crash},
+	}, Topology: graph.Build(b)}
+	choice, ok := BuildChoice(b, r, true)
+	if !ok || choice.Case.Rule != "pod.crash-loop" || choice.Report.Findings[0].ID != "b" || r.Findings[0].ID != "a" {
+		t.Fatalf("rule %q, report %+v, caller %+v", choice.Case.Rule, choice.Report.Findings, r.Findings)
+	}
+	if got := StepEvidence(b, r, runbook.Topology); strings.Join(got, ",") != "rs" {
+		t.Fatalf("topology must visit the promoted finding's owner, got %v", got)
+	}
+	for _, o := range choice.Case.Options {
+		if got := StepEvidence(b, choice.Report, choice.Steps[o.Label]); len(got) != o.Observations {
+			t.Errorf("%s: prompt counts %d observations, StepEvidence visits %v", o.Label, o.Observations, got)
+		}
 	}
 }

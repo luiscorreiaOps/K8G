@@ -144,6 +144,20 @@ func Lookup(rule string) (Procedure, bool) {
 	return Procedure{}, false
 }
 
+// ByID returns the built-in procedure (default or variant) with id.
+func ByID(id string) (Procedure, bool) {
+	list, err := Decode(builtins)
+	if err != nil {
+		return Procedure{}, false
+	}
+	for _, p := range list {
+		if p.ID == id {
+			return p, true
+		}
+	}
+	return Procedure{}, false
+}
+
 // SelectVariant returns a variant for rule whose Precondition facts
 // satisfies, or else the default procedure. precondition names the variant
 // chosen ("" for the default). Matching is exact; see LookupSimilar for
