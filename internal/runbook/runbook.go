@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 )
@@ -28,6 +29,14 @@ const Topology = "inspect-related-topology"
 // collected evidence has no Event regarding the target. It is the only
 // precondition besides "" (the trigger's default procedure).
 const PreconditionNoRelatedEvents = "no-related-events"
+
+// ExternalRulePrefix starts the analyzer IDs of findings from external
+// analyzers (internal/extanalyzer). Lookup, SelectVariant and LookupSimilar
+// never match such a rule, so an external finding cannot select a typed
+// procedure, even approximately.
+const ExternalRulePrefix = "ext."
+
+func isExternal(rule string) bool { return strings.HasPrefix(rule, ExternalRulePrefix) }
 
 // Procedure is a versioned runbook: the analyzer triggers it applies to and
 // the two compiled operations it runs.
@@ -127,6 +136,9 @@ func Decode(raw []byte) ([]Procedure, error) {
 // Lookup returns the trigger's default procedure (Precondition == ""),
 // never a conditional variant.
 func Lookup(rule string) (Procedure, bool) {
+	if isExternal(rule) {
+		return Procedure{}, false
+	}
 	list, err := Decode(builtins)
 	if err != nil {
 		return Procedure{}, false
@@ -163,6 +175,9 @@ func ByID(id string) (Procedure, bool) {
 // chosen ("" for the default). Matching is exact; see LookupSimilar for
 // approximate matches.
 func SelectVariant(rule string, facts Facts) (p Procedure, precondition string, ok bool) {
+	if isExternal(rule) {
+		return Procedure{}, "", false
+	}
 	list, err := Decode(builtins)
 	if err != nil {
 		return Procedure{}, "", false
@@ -200,6 +215,9 @@ const MinSimilarityScore = 0.2
 // rule (no embeddings or model). matchedTrigger is that trigger, so callers
 // can disclose the substitution.
 func LookupSimilar(rule string) (p Procedure, matchedTrigger string, score float64, ok bool) {
+	if isExternal(rule) {
+		return Procedure{}, "", 0, false
+	}
 	if p, ok := Lookup(rule); ok {
 		return p, rule, 1, true
 	}

@@ -1,0 +1,13 @@
+version: v2
+modules:
+  - path: .
+lint:
+  use:
+    - STANDARD
+  except:
+    # The service is the protocol's only one; "Analyzer" reads better in
+    # plugin code than "AnalyzerService".
+    - SERVICE_SUFFIX
+breaking:
+  use:
+    - FILE

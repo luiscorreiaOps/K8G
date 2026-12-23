@@ -190,3 +190,22 @@ test-evaluation: schema-compat
 # SCHEMA_BASE=<ref> compares with another ref.
 schema-compat:
 	python3 scripts/check-schema-compat.py$(if $(SCHEMA_BASE), --base "$(SCHEMA_BASE)")
+
+# Protobuf code for the external analyzer protocol (proto/). The tools run
+# at pinned versions from the Go module proxy, so these targets need network
+# access and are not part of `make check`; CI runs proto-check.
+.PHONY: proto proto-check
+BUF_VERSION ?= v1.76.0
+PROTOC_GEN_GO_VERSION ?= v1.36.12
+PROTOC_GEN_GO_GRPC_VERSION ?= v1.6.2
+PROTO_BIN = $(CURDIR)/.cache/proto-bin
+proto:
+	GOBIN=$(PROTO_BIN) $(GO) install google.golang.org/protobuf/cmd/protoc-gen-go@$(PROTOC_GEN_GO_VERSION)
+	GOBIN=$(PROTO_BIN) $(GO) install google.golang.org/grpc/cmd/protoc-gen-go-grpc@$(PROTOC_GEN_GO_GRPC_VERSION)
+	cd proto && $(GO) run github.com/bufbuild/buf/cmd/buf@$(BUF_VERSION) lint
+	cd proto && PATH="$(PROTO_BIN):$$PATH" $(GO) run github.com/bufbuild/buf/cmd/buf@$(BUF_VERSION) generate
+# Fails when the committed generated code differs from what `make proto`
+# produces, including files it would add.
+proto-check: proto
+	git diff --exit-code -- internal/extanalyzer/analyzerpb
+	git status --porcelain -- internal/extanalyzer/analyzerpb | (! grep -q .)

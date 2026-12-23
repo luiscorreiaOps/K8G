@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
@@ -237,6 +238,22 @@ type prepared struct {
 	prompt                                    string
 }
 
+// withoutExternal returns r without findings from external analyzers
+// (runbook.ExternalRulePrefix). Their text is written by a program outside
+// K8G, so it never reaches a model prompt, and they never choose the
+// primary finding, the runbook or the options the advisor ranks. The
+// caller's slice is not modified.
+func withoutExternal(r domain.Report) domain.Report {
+	kept := make([]domain.Finding, 0, len(r.Findings))
+	for _, f := range r.Findings {
+		if !strings.HasPrefix(f.Analyzer, runbook.ExternalRulePrefix) {
+			kept = append(kept, f)
+		}
+	}
+	r.Findings = kept
+	return r
+}
+
 // withPrimaryFirst returns r with its primary finding at index 0: the
 // first finding of the highest severity that has a typed runbook, or
 // Findings[0] when none of that severity has one. Findings arrive sorted
@@ -384,6 +401,7 @@ type Choice struct {
 // RunAdaptive (adaptive true) would send for b and r, and false when that
 // mode stops before calling a model.
 func BuildChoice(b domain.Bundle, r domain.Report, adaptive bool) (Choice, bool) {
+	r = withoutExternal(r)
 	if len(r.Findings) == 0 {
 		return Choice{}, false
 	}
@@ -451,6 +469,7 @@ func StepEvidence(b domain.Bundle, r domain.Report, op string) []string {
 
 func run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor, maxSteps int, typed, adaptive bool) Result {
 	result := Result{Mode: "off", Selection: "A", DecisionSource: "deterministic", Steps: []Step{}, StopReason: "snapshot-query-budget-exhausted"}
+	r = withoutExternal(r)
 	if len(r.Findings) == 0 {
 		result.StopReason = "no-findings-in-available-evidence"
 		return result

@@ -32,6 +32,8 @@ jobs:
         uses: ./.github/actions/setup-e2e-tools
       - name: Run Go checks
         run: make check
+      - name: Check generated protobuf code
+        run: make proto-check
       - name: Validate serialization contracts
         run: make contracts
       - name: Validate Helm charts
