@@ -2,12 +2,15 @@
   {"id":"pod-lifecycle","version":"1","triggers":["pod.crash-loop","pod.oom-killed"],"steps":["inspect-workload-status","inspect-related-events"]},
   {"id":"pod-lifecycle-events-first","version":"1","triggers":["pod.crash-loop","pod.oom-killed"],"steps":["inspect-related-events","inspect-workload-status"],"precondition":"no-related-events"},
   {"id":"image-pull","version":"1","triggers":["pod.image-pull"],"steps":["inspect-related-events","inspect-workload-status"]},
+  {"id":"pod-config","version":"1","triggers":["pod.container-config-error"],"steps":["inspect-workload-status","inspect-related-events"]},
+  {"id":"pod-health-probes","version":"1","triggers":["pod.probe-failing"],"steps":["inspect-related-events","inspect-workload-status"]},
+  {"id":"pod-not-ready","version":"1","triggers":["pod.not-ready"],"steps":["inspect-workload-status","inspect-related-events"]},
   {"id":"scheduling-storage","version":"1","triggers":["pod.pending","storage.pvc-pending"],"steps":["inspect-related-events","inspect-workload-status"]},
   {"id":"workload-availability","version":"1","triggers":["workload.unavailable","service.no-endpoints"],"steps":["inspect-workload-status","inspect-related-events"]},
   {"id":"service-no-endpoints-topology","version":"1","triggers":["service.no-endpoints"],"steps":["inspect-workload-status","inspect-related-topology"],"precondition":"no-related-events"},
   {"id":"warning-event","version":"1","triggers":["event.warning"],"steps":["inspect-related-events","inspect-workload-status"]},
   {"id":"dns-resolution","version":"1","triggers":["pod.dns-resolution-failure","networkpolicy.blocks-dns-egress","coredns.unavailable"],"steps":["inspect-related-events","inspect-related-topology"]},
-  {"id":"node-disruption","version":"1","triggers":["pod.node-disrupting","node.interruption","poddisruptionbudget.blocking-disruptions"],"steps":["inspect-related-topology","inspect-related-events"]},
+  {"id":"node-disruption","version":"1","triggers":["pod.node-disrupting","pod.on-unready-node","node.interruption","poddisruptionbudget.blocking-disruptions"],"steps":["inspect-related-topology","inspect-related-events"]},
   {"id":"autoscaling-capacity","version":"1","triggers":["hpa.unable-to-scale","hpa.at-ceiling-above-target","quota.exceeded"],"steps":["inspect-workload-status","inspect-related-events"]},
   {"id":"recent-change","version":"1","triggers":["change.preceded-failure"],"steps":["inspect-related-topology","inspect-related-events"]}
 ]

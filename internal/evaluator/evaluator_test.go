@@ -2,10 +2,12 @@ package evaluator
 
 import (
 	"fmt"
-	"github.com/luiscorreiaOps/K8G/internal/connectivity"
-	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/luiscorreiaOps/K8G/internal/connectivity"
+	"github.com/luiscorreiaOps/K8G/internal/domain"
 )
 
 func fixture() (domain.Bundle, domain.Report, []domain.InvestigationStep) {
@@ -107,7 +109,7 @@ func TestPendingSchedulingRequiresInspectedFailedScheduling(t *testing.T) {
 			steps[0].EvidenceRefs = append(steps[0].EvidenceRefs, "status")
 			got, _ = Evaluate(b, r, steps)
 			if state == "False" {
-				if len(got) != 5 {
+				if len(got) != 10 {
 					t.Fatal(got)
 				}
 			} else if len(got) != 0 {
@@ -245,8 +247,8 @@ func TestWorkloadUnavailableAndCrashLoopHypotheses(t *testing.T) {
 	r.Findings[0].Analyzer = "workload.unavailable"
 	b.Evidence[0].Observation.EventCategory = "probe-failure"
 	got, truncated := Evaluate(b, r, steps)
-	if truncated || len(got) != 8 {
-		t.Fatalf("expected the full workload.unavailable candidate set (8), got %d: %+v", len(got), got)
+	if truncated || len(got) != 15 {
+		t.Fatalf("expected the full workload.unavailable candidate set (15), got %d: %+v", len(got), got)
 	}
 	var sawProbeFailure bool
 	for _, h := range got {
@@ -265,8 +267,8 @@ func TestWorkloadUnavailableAndCrashLoopHypotheses(t *testing.T) {
 
 	r.Findings[0].Analyzer = "pod.crash-loop"
 	got, truncated = Evaluate(b, r, steps)
-	if truncated || len(got) != 1 {
-		t.Fatalf("expected exactly 1 candidate (probe-failure) for pod.crash-loop, got %d: %+v", len(got), got)
+	if truncated || len(got) != 3 || got[0].Category != "probe-failure" || got[1].Category != CategoryOOMKilled || got[2].Category != CategoryApplicationExit {
+		t.Fatalf("expected probe-failure, oom-killed and application-exit candidates for pod.crash-loop, got %d: %+v", len(got), got)
 	}
 	if got[0].Category != "probe-failure" || got[0].State != "supporting-event-observed" {
 		t.Fatalf("unexpected pod.crash-loop hypothesis: %+v", got[0])
@@ -281,8 +283,8 @@ func TestProbeFailureHypothesisContradictedByIndependentlyObservedReadyContainer
 	status := domain.Evidence{ID: "status", Observation: domain.Observation{Ref: podRef, Containers: []domain.Container{{Name: "app", Ready: "True"}}}}
 	b.Evidence = append(b.Evidence, status)
 	steps[0].EvidenceRefs = append(steps[0].EvidenceRefs, "status")
-	got, _ := Evaluate(b, r, steps)
-	if len(got) != 1 || got[0].Category != "probe-failure" {
+	got := onlyCategory(Evaluate(b, r, steps))("probe-failure")
+	if len(got) != 1 {
 		t.Fatalf("expected exactly 1 probe-failure candidate, got %+v", got)
 	}
 	h := got[0]
@@ -306,11 +308,11 @@ func TestProbeFailureHypothesisIndependentlyConfirmedByObservedNotReadyContainer
 	r.Findings[0].Analyzer = "pod.crash-loop"
 	b.Evidence[0].Observation.EventCategory = "probe-failure"
 	podRef := r.Findings[0].Resource
-	status := domain.Evidence{ID: "status", Observation: domain.Observation{Ref: podRef, Containers: []domain.Container{{Name: "sidecar", Ready: "True"}, {Name: "app", Ready: "False"}}}}
+	status := domain.Evidence{ID: "status", Observation: domain.Observation{Ref: podRef, Containers: []domain.Container{{Name: "sidecar", Ready: "True"}, {Name: "app", Ready: "False", Probed: true}}}}
 	b.Evidence = append(b.Evidence, status)
 	steps[0].EvidenceRefs = append(steps[0].EvidenceRefs, "status")
-	got, _ := Evaluate(b, r, steps)
-	if len(got) != 1 || got[0].Category != "probe-failure" {
+	got := onlyCategory(Evaluate(b, r, steps))("probe-failure")
+	if len(got) != 1 {
 		t.Fatalf("expected exactly 1 probe-failure candidate, got %+v", got)
 	}
 	h := got[0]
@@ -336,8 +338,8 @@ func TestProbeFailureHypothesisUnaffectedWhenNoContainerEverReportedReady(t *tes
 	status := domain.Evidence{ID: "status", Observation: domain.Observation{Ref: podRef, Containers: []domain.Container{{Name: "app"}}}}
 	b.Evidence = append(b.Evidence, status)
 	steps[0].EvidenceRefs = append(steps[0].EvidenceRefs, "status")
-	got, _ := Evaluate(b, r, steps)
-	if len(got) != 1 || got[0].Category != "probe-failure" {
+	got := onlyCategory(Evaluate(b, r, steps))("probe-failure")
+	if len(got) != 1 {
 		t.Fatalf("expected exactly 1 probe-failure candidate, got %+v", got)
 	}
 	h := got[0]
@@ -626,5 +628,170 @@ func TestCorrelateConnectivityPathTreatsAnErroredHopAsStatusError(t *testing.T) 
 	}
 	if got.Hops[0].Status != string(connectivity.StatusError) || got.Hops[0].Detail != "exec stream failed" {
 		t.Fatalf("expected the hop's own Err surfaced as StatusError detail, got %+v", got.Hops[0])
+	}
+}
+
+// TestNotReadyWithoutProbeDoesNotConfirmProbeFailure: a crashing container
+// is not Ready whether or not it has a probe; without one, its readiness is
+// no evidence about probes either way.
+func TestNotReadyWithoutProbeDoesNotConfirmProbeFailure(t *testing.T) {
+	b, r, steps := fixture()
+	r.Findings[0].Analyzer = "pod.crash-loop"
+	b.Evidence[0].Observation.EventCategory = "unclassified"
+	status := domain.Evidence{ID: "status", Observation: domain.Observation{Ref: r.Findings[0].Resource, Containers: []domain.Container{{Name: "app", Ready: "False"}}}}
+	b.Evidence = append(b.Evidence, status)
+	steps[0].EvidenceRefs = append(steps[0].EvidenceRefs, "status")
+	got := onlyCategory(Evaluate(b, r, steps))("probe-failure")
+	if len(got) != 1 || got[0].State != "insufficient-evidence" || len(got[0].ConfirmingEvidenceRefs)+len(got[0].ContradictingEvidenceRefs) != 0 {
+		t.Fatalf("a not-ready container without probes must neither confirm nor contradict probe-failure, got %+v", got)
+	}
+}
+
+// onlyCategory filters Evaluate's result to one category.
+func onlyCategory(hyps []domain.Hypothesis, _ bool) func(string) []domain.Hypothesis {
+	return func(category string) []domain.Hypothesis {
+		var out []domain.Hypothesis
+		for _, h := range hyps {
+			if h.Category == category {
+				out = append(out, h)
+			}
+		}
+		return out
+	}
+}
+
+func TestCrashCausesFromContainerStatus(t *testing.T) {
+	b, r, steps := fixture()
+	r.Findings[0].Analyzer = "pod.crash-loop"
+	b.Evidence[0].Observation.EventCategory = "unclassified"
+	ref := r.Findings[0].Resource
+	cases := []struct {
+		name         string
+		containers   []domain.Container
+		oom, appExit string
+	}{
+		{"oom", []domain.Container{{Name: "app", Restarts: 3, PreviousTermination: "OOMKilled", Waiting: "CrashLoopBackOff"}}, "independently-confirmed", "insufficient-evidence"},
+		{"exit without probes", []domain.Container{{Name: "app", Restarts: 3, PreviousTermination: "Error"}}, "insufficient-evidence", "independently-confirmed"},
+		{"init exit", []domain.Container{{Name: "init", IsInit: true, Restarts: 2, Terminated: "Error"}}, "insufficient-evidence", "independently-confirmed"},
+		// A liveness probe can kill a container, so Error is not its own exit.
+		{"exit with probe", []domain.Container{{Name: "app", Restarts: 3, PreviousTermination: "Error", Probed: true}}, "insufficient-evidence", "insufficient-evidence"},
+		// A normally completed init container is not a crash.
+		{"init completed", []domain.Container{{Name: "init", IsInit: true, Terminated: "Completed"}, {Name: "app", Ready: "True"}}, "insufficient-evidence", "insufficient-evidence"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			b2 := b
+			b2.Evidence = append(append([]domain.Evidence(nil), b.Evidence...), domain.Evidence{ID: "status", Observation: domain.Observation{Ref: ref, Containers: tc.containers}})
+			s2 := append([]domain.InvestigationStep(nil), steps...)
+			s2[0].EvidenceRefs = append(append([]string(nil), steps[0].EvidenceRefs...), "status")
+			pick := onlyCategory(Evaluate(b2, r, s2))
+			for category, want := range map[string]string{CategoryOOMKilled: tc.oom, CategoryApplicationExit: tc.appExit} {
+				got := pick(category)
+				if len(got) != 1 || got[0].State != want {
+					t.Fatalf("%s: want %s, got %+v", category, want, got)
+				}
+				if want == "independently-confirmed" {
+					if c := confidence(got[0]); c != 0.7 {
+						t.Fatalf("%s: a status-confirmed crash cause counts as one fresh signal, got confidence %v", category, c)
+					}
+				}
+			}
+		})
+	}
+	// Without a visited Pod status nothing is confirmed.
+	all, _ := Evaluate(b, r, steps)
+	for _, h := range all {
+		if h.State == "independently-confirmed" {
+			t.Fatalf("no status visited, nothing may be confirmed: %+v", h)
+		}
+	}
+}
+
+func TestPendingPodUsesUnschedulableFindingWhenStatusNotVisited(t *testing.T) {
+	b, r, steps := fixture()
+	r.Findings[0].Analyzer = "pod.pending"
+	b.Evidence[0].Observation.EventCategory = "node-affinity"
+	if got, _ := Evaluate(b, r, steps); len(got) != 0 {
+		t.Fatalf("a Pending Pod with no scheduling signal yields no scheduling hypotheses, got %+v", got)
+	}
+	unsched := r.Findings[0]
+	unsched.ID, unsched.Analyzer = "unsched", "pod.unschedulable"
+	r.Findings = append(r.Findings, unsched)
+	got := onlyCategory(Evaluate(b, r, steps))("node-affinity")
+	if len(got) != 1 || got[0].State != "supporting-event-observed" {
+		t.Fatalf("the pod.unschedulable finding stands in for an unvisited Pod status, got %+v", got)
+	}
+	// A visited status that shows the Pod scheduled always decides.
+	b.Evidence = append(b.Evidence, domain.Evidence{ID: "status", Observation: domain.Observation{Ref: unsched.Resource, Conditions: []domain.Condition{{Type: "PodScheduled", Status: "True"}}}})
+	steps[0].EvidenceRefs = append(steps[0].EvidenceRefs, "status")
+	if got := onlyCategory(Evaluate(b, r, steps))("node-affinity"); len(got) != 0 {
+		t.Fatalf("a visited scheduled Pod status must win, got %+v", got)
+	}
+}
+
+// TestStaleCauseCountsWhileBackOffContinues: the kubelet stops refreshing
+// a repeated Event (the pull "not found") but keeps refreshing BackOff, so
+// a stale categorized Event on an object that is still backing off keeps
+// supporting its hypothesis; without a fresh BackOff it stays unusable.
+func TestStaleCauseCountsWhileBackOffContinues(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		backOff time.Duration
+		reason  string
+		regards string
+		want    string
+	}{
+		{"fresh backoff", time.Minute, "BackOff", "app", "supporting-event-observed"},
+		{"stale backoff", 30 * time.Minute, "BackOff", "app", "event-time-unusable"},
+		{"other reason", time.Minute, "Pulling", "app", "event-time-unusable"},
+		{"other object", time.Minute, "BackOff", "other", "event-time-unusable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, r, steps := fixture()
+			b.Evidence[0].Observation.EventCategory = "image-not-found"
+			b.Evidence[0].Observation.EventTime = b.CollectedAt.Add(-20 * time.Minute).Format(time.RFC3339)
+			regarding := *b.Evidence[0].Observation.Regarding
+			if tc.regards != regarding.Name {
+				regarding.Name, regarding.UID = tc.regards, tc.regards
+			}
+			b.Evidence = append(b.Evidence, domain.Evidence{ID: "backoff", Observation: domain.Observation{Ref: domain.ResourceRef{Kind: "Event"}, Regarding: &regarding, EventReason: tc.reason, EventCategory: "unclassified", EventTime: b.CollectedAt.Add(-tc.backOff).Format(time.RFC3339)}})
+			steps[0].EvidenceRefs = append(steps[0].EvidenceRefs, "backoff")
+			got := onlyCategory(Evaluate(b, r, steps))("image-not-found")
+			if len(got) != 1 || got[0].State != tc.want {
+				t.Fatalf("want %s, got %+v", tc.want, got)
+			}
+		})
+	}
+}
+
+// TestMissingConfigFromContainerStatus: a visited Pod status with
+// CreateContainerConfigError confirms missing-config; without that status,
+// or with another waiting reason, it stays insufficient-evidence.
+func TestMissingConfigFromContainerStatus(t *testing.T) {
+	b, r, steps := fixture()
+	r.Findings[0].Analyzer = "pod.container-config-error"
+	b.Evidence[0].Observation.EventCategory = "unclassified"
+	ref := r.Findings[0].Resource
+	for _, tc := range []struct {
+		waiting, want string
+		visited       bool
+	}{
+		{"CreateContainerConfigError", "independently-confirmed", true},
+		{"CreateContainerConfigError", "insufficient-evidence", false},
+		{"ContainerCreating", "insufficient-evidence", true},
+	} {
+		b2 := b
+		b2.Evidence = append(append([]domain.Evidence(nil), b.Evidence...), domain.Evidence{ID: "status", Observation: domain.Observation{Ref: ref, Containers: []domain.Container{{Name: "app", Waiting: tc.waiting}}}})
+		s2 := append([]domain.InvestigationStep(nil), steps...)
+		if tc.visited {
+			s2[0].EvidenceRefs = append(append([]string(nil), steps[0].EvidenceRefs...), "status")
+		}
+		got := onlyCategory(Evaluate(b2, r, s2))(CategoryMissingConfig)
+		if len(got) != 1 || got[0].State != tc.want {
+			t.Fatalf("%s visited=%v: want %s, got %+v", tc.waiting, tc.visited, tc.want, got)
+		}
+		if tc.want == "independently-confirmed" && (confidence(got[0]) != 0.7 || !strings.Contains(got[0].Explanation, "app")) {
+			t.Fatalf("confirmed hypothesis %+v", got[0])
+		}
 	}
 }

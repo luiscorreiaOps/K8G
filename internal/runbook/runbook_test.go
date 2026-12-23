@@ -25,7 +25,7 @@ func TestBuiltins(t *testing.T) {
 			count++
 		}
 	}
-	if count != 21 {
+	if count != 25 {
 		t.Fatal(count)
 	}
 	if _, ok := Lookup("delete-everything"); ok {
@@ -169,6 +169,33 @@ func TestRejectUnsafeProcedures(t *testing.T) {
 	for i, raw := range cases {
 		if _, err := Decode([]byte(raw)); err == nil {
 			t.Fatalf("unsafe case %d accepted", i)
+		}
+	}
+}
+
+// TestLookupSimilarRefusesAmbiguousPrefixOnlyMatch: several procedures cover
+// pod.* rules, so a new pod rule that shares only the "pod" prefix must not
+// borrow one of them (a failing probe once matched scheduling-storage via
+// pod.pending).
+func TestLookupSimilarRefusesAmbiguousPrefixOnlyMatch(t *testing.T) {
+	if _, _, _, ok := LookupSimilar("pod.made-up-thing"); ok {
+		t.Fatal("a pod rule sharing only the pod prefix must not match any pod procedure")
+	}
+	p, ok := Lookup("pod.probe-failing")
+	if !ok || p.ID != "pod-health-probes" {
+		t.Fatalf("pod.probe-failing must have its own runbook, got %+v %v", p, ok)
+	}
+}
+
+// TestLookupSimilarStaysWithinTheResource: approximate matches never cross
+// resource kinds, and "not"/"no" never make two rules look alike.
+func TestLookupSimilarStaysWithinTheResource(t *testing.T) {
+	if p, _, _, ok := LookupSimilar("node.not-ready"); !ok || p.ID != "node-disruption" {
+		t.Fatalf("node.not-ready must use the node runbook, got %+v %v", p, ok)
+	}
+	for _, rule := range []string{"gateway.not-accepted", "gitops.kustomization-not-ready", "ingress.no-address", "vpa.recommendation-unavailable"} {
+		if p, trigger, _, ok := LookupSimilar(rule); ok {
+			t.Errorf("%s must fall back to the generic steps, matched %s via %s", rule, p.ID, trigger)
 		}
 	}
 }

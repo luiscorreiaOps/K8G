@@ -13,11 +13,60 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/changes"
 	"github.com/luiscorreiaOps/K8G/internal/connectivity"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/graph"
 )
 
 // FreshnessWindow is the maximum age, relative to collection time, of an
-// Event counted as supporting evidence.
+// Event counted as supporting evidence, unless the failure is still being
+// retried (see Ongoing).
 const FreshnessWindow = 10 * time.Minute
+
+// fresh reports whether an Event time lies within FreshnessWindow before
+// collectedAt.
+func fresh(eventTime string, collectedAt time.Time) bool {
+	at, err := time.Parse(time.RFC3339Nano, eventTime)
+	return err == nil && !at.After(collectedAt) && collectedAt.Sub(at) <= FreshnessWindow
+}
+
+// Ongoing returns the objects whose failure is still being retried: a
+// fresh BackOff Event regards them, or (for Pods) a container waits in
+// ImagePullBackOff, ErrImagePull or CrashLoopBackOff. The kubelet
+// rate-limits repeated Events per object, so after the first minutes the
+// Event that names the cause (a pull "not found", a failed liveness probe)
+// stops updating while the failure continues; for these objects that older
+// cause still describes it.
+func Ongoing(evidence []domain.Evidence, collectedAt time.Time) map[string]bool {
+	ongoing := map[string]bool{}
+	for _, e := range evidence {
+		o := e.Observation
+		switch o.Ref.Kind {
+		case "Event":
+			if o.Regarding != nil && o.EventReason == "BackOff" && fresh(o.EventTime, collectedAt) {
+				ongoing[o.Regarding.Key()] = true
+			}
+		case "Pod":
+			for _, c := range o.Containers {
+				if c.Waiting == "ImagePullBackOff" || c.Waiting == "ErrImagePull" || c.Waiting == "CrashLoopBackOff" {
+					ongoing[o.Ref.Key()] = true
+				}
+			}
+		}
+	}
+	return ongoing
+}
+
+// Supports reports whether an Event observation can support a hypothesis:
+// it has a category, and it is fresh or regards an object in ongoing.
+func Supports(o domain.Observation, collectedAt time.Time, ongoing map[string]bool) bool {
+	if o.EventCategory == "" || o.EventCategory == "unclassified" {
+		return false
+	}
+	if fresh(o.EventTime, collectedAt) {
+		return true
+	}
+	at, err := time.Parse(time.RFC3339Nano, o.EventTime)
+	return err == nil && !at.After(collectedAt) && o.Regarding != nil && ongoing[o.Regarding.Key()]
+}
 
 // MaxHypotheses bounds Evaluate's result; reaching it reports truncation.
 const MaxHypotheses = 32
@@ -36,12 +85,30 @@ func Evaluate(b domain.Bundle, r domain.Report, steps []domain.InvestigationStep
 	podPVCNames := map[string][]string{}
 	pvcFacts := map[string]pvcFact{}
 	podProbeFacts := map[string]podProbeFact{}
+	podNode := map[string]string{}
+	unreadyNode := map[string]string{}
+	visitedPods := map[string]bool{}
+	exits := map[string]podExitFact{}
 	for _, e := range b.Evidence {
 		if !allowed[e.ID] {
 			continue
 		}
 		o := e.Observation
+		if o.Ref.Kind == "Node" {
+			for _, c := range o.Conditions {
+				if c.Type == "Ready" && c.Status != "True" && c.Status != "" {
+					unreadyNode[o.Ref.Name] = e.ID
+				}
+			}
+		}
+		if o.Ref.Kind == "Pod" && o.Node != "" {
+			podNode[o.Ref.Key()] = o.Node
+		}
 		if o.Ref.Kind == "Pod" {
+			visitedPods[o.Ref.Key()] = true
+			if fact, ok := podExits(e); ok {
+				exits[o.Ref.Key()] = fact
+			}
 			for _, condition := range o.Conditions {
 				if condition.Type == "PodScheduled" && condition.Status == "False" {
 					unscheduled[o.Ref.Key()] = true
@@ -50,18 +117,21 @@ func Evaluate(b domain.Bundle, r domain.Report, steps []domain.InvestigationStep
 			if len(o.PVCNames) > 0 {
 				podPVCNames[o.Ref.Key()] = o.PVCNames
 			}
-			anyReadyObserved, anyReadyFalse := false, false
+			anyReadyObserved, anyReadyFalse, allReady := false, false, true
 			for _, c := range o.Containers {
 				if c.Ready == "" {
 					continue
 				}
 				anyReadyObserved = true
-				if c.Ready == "False" {
+				allReady = allReady && c.Ready == "True"
+				// Only a container that has a probe can be held back by one;
+				// a crashing container without probes is also not Ready.
+				if c.Ready == "False" && c.Probed {
 					anyReadyFalse = true
 				}
 			}
 			if anyReadyObserved {
-				podProbeFacts[o.Ref.Key()] = podProbeFact{ID: e.ID, AnyReadyFalse: anyReadyFalse}
+				podProbeFacts[o.Ref.Key()] = podProbeFact{ID: e.ID, AnyReadyFalse: anyReadyFalse, AllReady: allReady}
 			}
 		}
 		if o.Ref.Kind == "Event" && o.Regarding != nil {
@@ -72,20 +142,53 @@ func Evaluate(b domain.Bundle, r domain.Report, steps []domain.InvestigationStep
 			pvcFacts[o.Ref.Namespace+"\x00"+o.Ref.Name] = pvcFact{ID: e.ID, Phase: o.Phase}
 		}
 	}
+	var visited []domain.Evidence
+	for _, e := range b.Evidence {
+		if allowed[e.ID] {
+			visited = append(visited, e)
+		}
+	}
+	ongoing := Ongoing(visited, b.CollectedAt)
 	candidates := map[string][]string{
 		"pod.image-pull":                {"registry-auth", "image-not-found", "transport-timeout", "dns"},
-		"pod.pending":                   {"insufficient-cpu", "insufficient-memory", "unbound-pvc", "taint", "autoscaler-limit"},
-		"pod.crash-loop":                {"probe-failure"},
-		"workload.unavailable":          {"insufficient-cpu", "insufficient-memory", "unbound-pvc", "taint", "mount", "registry-auth", "image-not-found", "probe-failure"},
-		"workload.replicas-not-created": {"insufficient-cpu", "insufficient-memory", "unbound-pvc", "taint", "autoscaler-limit"},
+		"pod.pending":                   {"insufficient-cpu", "insufficient-memory", "unbound-pvc", "taint", "autoscaler-limit", "node-affinity", "pod-affinity", "pod-anti-affinity", "topology-spread", "node-pod-capacity"},
+		"pod.crash-loop":                {"probe-failure", CategoryOOMKilled, CategoryApplicationExit},
+		"pod.oom-killed":                {CategoryOOMKilled},
+		"pod.container-config-error":    {CategoryMissingConfig},
+		"workload.unavailable":          {"insufficient-cpu", "insufficient-memory", "unbound-pvc", "taint", "autoscaler-limit", "node-affinity", "pod-affinity", "pod-anti-affinity", "topology-spread", "node-pod-capacity", "mount", "registry-auth", "image-not-found", "probe-failure", CategoryMissingConfig},
+		"workload.replicas-not-created": {"insufficient-cpu", "insufficient-memory", "unbound-pvc", "taint", "autoscaler-limit", "node-affinity", "pod-affinity", "pod-anti-affinity", "topology-spread", "node-pod-capacity"},
 	}
 	result := []domain.Hypothesis{}
 	seen := map[string]bool{}
 	findings := append([]domain.Finding(nil), r.Findings...)
 	sort.Slice(findings, func(i, j int) bool { return findings[i].ID < findings[j].ID })
+	// The scheduling runbook reads Events first, so with a one-step budget
+	// the Pod's own PodScheduled condition may not have been visited. The
+	// pod.unschedulable finding (from its FailedScheduling Events) then
+	// stands in for it; a visited Pod status always decides.
+	unschedulableFinding := map[string]bool{}
 	for _, f := range findings {
-		if f.Analyzer == "pod.pending" && !unscheduled[f.Resource.Key()] {
+		if f.Analyzer == "pod.unschedulable" {
+			unschedulableFinding[f.Resource.Key()] = true
+		}
+	}
+	for _, f := range findings {
+		if key := f.Resource.Key(); f.Analyzer == "pod.pending" && !unscheduled[key] && (visitedPods[key] || !unschedulableFinding[key]) {
 			continue
+		}
+		// A workload's Events rarely carry the cause; its Pods' do (for
+		// example FailedScheduling, Unhealthy, Failed pulls). Workload
+		// findings also read the Events of the Pods and ReplicaSets below it.
+		related := eventsFor(f.Resource, events, r.Topology)
+		if unready := unreadyNodesFor(f.Resource, podNode, unreadyNode, r.Topology); len(unready) > 0 && (f.Analyzer == "workload.unavailable" || f.Analyzer == "pod.not-ready" || f.Analyzer == "pod.crash-loop") {
+			id := domain.Hash([]string{"node-hypothesis-v1", f.Resource.Key()})
+			if !seen[id] {
+				seen[id] = true
+				if len(result) == MaxHypotheses {
+					return result, true
+				}
+				result = append(result, domain.Hypothesis{ID: id, Resource: f.Resource, Category: CategoryNodeNotReady, State: "independently-confirmed", EvidenceRefs: []string{}, ExcludedEvidenceRefs: []string{}, ConfirmingEvidenceRefs: unready, Explanation: "A Node this resource's Pods run on is not Ready; their status may be stale and they will be evicted. Correlation with the Node's state, not causal proof."})
+			}
 		}
 		for _, category := range candidates[f.Analyzer] {
 			id := domain.Hash([]string{"event-hypothesis-v1", f.Resource.Key(), category})
@@ -97,12 +200,11 @@ func Evaluate(b domain.Bundle, r domain.Report, steps []domain.InvestigationStep
 				return result, true
 			}
 			h := domain.Hypothesis{ID: id, Resource: f.Resource, Category: category, State: "insufficient-evidence", EvidenceRefs: []string{}, ExcludedEvidenceRefs: []string{}, Explanation: "Related event category is a supporting signal, not causal proof; alternatives may coexist."}
-			for _, e := range events[f.Resource.Key()] {
+			for _, e := range related {
 				if e.Observation.EventCategory != category {
 					continue
 				}
-				at, err := time.Parse(time.RFC3339Nano, e.Observation.EventTime)
-				if err != nil || at.After(b.CollectedAt) || b.CollectedAt.Sub(at) > FreshnessWindow {
+				if !Supports(e.Observation, b.CollectedAt, ongoing) {
 					h.ExcludedEvidenceRefs = append(h.ExcludedEvidenceRefs, e.ID)
 					continue
 				}
@@ -115,6 +217,19 @@ func Evaluate(b domain.Bundle, r domain.Report, steps []domain.InvestigationStep
 			}
 			if category == "probe-failure" && f.Resource.Kind == "Pod" {
 				h.ContradictingEvidenceRefs, h.ConfirmingEvidenceRefs = probeFailureEvidence(f.Resource, podProbeFacts)
+			}
+			if fact, ok := exits[f.Resource.Key()]; ok && f.Resource.Kind == "Pod" {
+				switch {
+				case category == CategoryOOMKilled && len(fact.OOM) > 0:
+					h.ConfirmingEvidenceRefs = []string{fact.ID}
+					h.Explanation = fmt.Sprintf("Container(s) %s were terminated with reason OOMKilled: they reached their memory limit. This does not establish a memory leak.", strings.Join(fact.OOM, ", "))
+				case category == CategoryMissingConfig && len(fact.Config) > 0:
+					h.ConfirmingEvidenceRefs = []string{fact.ID}
+					h.Explanation = fmt.Sprintf("Container(s) %s wait with CreateContainerConfigError: the kubelet cannot build them from a ConfigMap, Secret or key they reference. Which one is in the kubelet's Event message, which K8G does not collect.", strings.Join(fact.Config, ", "))
+				case category == CategoryApplicationExit && len(fact.Exited) > 0:
+					h.ConfirmingEvidenceRefs = []string{fact.ID}
+					h.Explanation = fmt.Sprintf("Container(s) %s exited on their own (reason Error or Completed) and configure no probe that could have killed them: the process ended. Its logs (k8g logs) hold the exit cause.", strings.Join(fact.Exited, ", "))
+				}
 			}
 			switch {
 			case len(h.ContradictingEvidenceRefs) > 0:
@@ -144,12 +259,17 @@ func Evaluate(b domain.Bundle, r domain.Report, steps []domain.InvestigationStep
 		}
 		roots[root] = true
 		view := changes.ForTarget(b, r.Topology, r.Findings, root, changes.DefaultWindow)
-		if view == nil || len(view.Changes) == 0 {
+		if view == nil {
+			continue
+		}
+		relevant := changes.Suspects(b, view)
+		if len(relevant) == 0 {
 			continue
 		}
 		if len(result) == MaxHypotheses {
 			return result, true
 		}
+		view.Changes = relevant
 		closest := view.Changes[len(view.Changes)-1]
 		h := domain.Hypothesis{ID: domain.Hash([]string{"change-hypothesis-v1", root}), Resource: view.Root, Category: CategoryRecentChange, State: "insufficient-evidence", EvidenceRefs: []string{}, ExcludedEvidenceRefs: []string{}, Explanation: fmt.Sprintf("%d change(s) to this workload or what it depends on preceded its first failure signal within %s, the closest %s before (investigation.recentChanges). Timing is a supporting signal, not causal proof.", len(view.Changes), view.Window, time.Duration(closest.BeforeFailureSeconds)*time.Second)}
 		visited := map[string]bool{}
@@ -168,6 +288,61 @@ func Evaluate(b domain.Bundle, r domain.Report, steps []domain.InvestigationStep
 		result = append(result, h)
 	}
 	return result, false
+}
+
+// CategoryOOMKilled and CategoryApplicationExit are crash causes read from
+// the Pod's own container status, not from Events: the kubelet records
+// OOMKilled, and a container without probes that terminates with Error or
+// Completed ended by itself. Without a visited Pod status they stay
+// insufficient-evidence.
+const (
+	CategoryOOMKilled       = "oom-killed"
+	CategoryApplicationExit = "application-exit"
+)
+
+// CategoryMissingConfig is a Pod whose containers cannot be created from
+// the ConfigMaps, Secrets or keys they reference, read from the Pod's own
+// container status (CreateContainerConfigError).
+const CategoryMissingConfig = "missing-config"
+
+// statusCategories are confirmed by an observed status rather than by an
+// Event; one such observation counts like one fresh supporting signal
+// (see confidence).
+var statusCategories = map[string]bool{CategoryOOMKilled: true, CategoryApplicationExit: true, CategoryNodeNotReady: true, CategoryMissingConfig: true}
+
+// podExitFact lists a Pod's restarted containers by how they last ended.
+type podExitFact struct {
+	ID     string
+	OOM    []string
+	Exited []string
+	Config []string
+}
+
+// podExits reads a visited Pod's container states. Only restarted or
+// back-off containers count, so an init container that completed normally
+// is never an "exit".
+func podExits(e domain.Evidence) (podExitFact, bool) {
+	fact := podExitFact{ID: e.ID}
+	for _, c := range e.Observation.Containers {
+		if c.Waiting == "CreateContainerConfigError" {
+			fact.Config = append(fact.Config, c.Name)
+			continue
+		}
+		if c.Restarts == 0 && c.Waiting != "CrashLoopBackOff" {
+			continue
+		}
+		last := c.Terminated
+		if last == "" {
+			last = c.PreviousTermination
+		}
+		switch {
+		case c.Terminated == "OOMKilled" || c.PreviousTermination == "OOMKilled":
+			fact.OOM = append(fact.OOM, c.Name)
+		case (last == "Error" || last == "Completed") && !c.Probed:
+			fact.Exited = append(fact.Exited, c.Name)
+		}
+	}
+	return fact, len(fact.OOM)+len(fact.Exited)+len(fact.Config) > 0
 }
 
 // CategoryRecentChange is the Hypothesis category for changes that preceded
@@ -214,12 +389,14 @@ func pvcBoundnessEvidence(resource domain.ResourceRef, pvcNames []string, pvcFac
 type podProbeFact struct {
 	ID            string
 	AnyReadyFalse bool
+	AllReady      bool
 }
 
 // probeFailureEvidence checks a "probe-failure" hypothesis on a Pod against
 // its container Ready status, a source independent of the Event: any
-// container with Ready "False" confirms it; all reported containers Ready
-// contradicts it; no reported status counts as neither.
+// container that configures a probe and reports Ready "False" confirms it;
+// all reported containers Ready contradicts it; anything else (including a
+// not-ready container without probes) counts as neither.
 func probeFailureEvidence(resource domain.ResourceRef, podProbeFacts map[string]podProbeFact) (contradicting, confirming []string) {
 	fact, ok := podProbeFacts[resource.Key()]
 	if !ok {
@@ -228,7 +405,10 @@ func probeFailureEvidence(resource domain.ResourceRef, podProbeFacts map[string]
 	if fact.AnyReadyFalse {
 		return nil, []string{fact.ID}
 	}
-	return []string{fact.ID}, nil
+	if fact.AllReady {
+		return []string{fact.ID}, nil
+	}
+	return nil, nil
 }
 
 // correlatedTraceIDBoost is added when CorrelatedTraceIDs is non-empty. It
@@ -251,7 +431,12 @@ func confidence(h domain.Hypothesis) float64 {
 		return 0
 	}
 	var c float64
+	// For status categories the status observation is the primary signal,
+	// so it counts as one fresh signal rather than as a boost.
+	statusOnly := len(h.EvidenceRefs) == 0 && len(h.ConfirmingEvidenceRefs) > 0 && statusCategories[h.Category]
 	switch {
+	case statusOnly:
+		c = 0.7
 	case len(h.EvidenceRefs) > 0:
 		c = 0.55 + 0.15*float64(len(h.EvidenceRefs))
 	case len(h.ExcludedEvidenceRefs) > 0:
@@ -259,7 +444,7 @@ func confidence(h domain.Hypothesis) float64 {
 	default:
 		c = 0.1
 	}
-	if len(h.ConfirmingEvidenceRefs) > 0 {
+	if len(h.ConfirmingEvidenceRefs) > 0 && !statusOnly {
 		c += independentConfirmationBoost
 	}
 	if len(h.CorrelatedTraceIDs) > 0 {
@@ -491,5 +676,55 @@ func Rank(hyps []domain.Hypothesis) []domain.Hypothesis {
 		out[i].Role = role(out[i])
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Confidence > out[j].Confidence })
+	return out
+}
+
+// CategoryNodeNotReady is the hypothesis that the Node a resource's Pods
+// run on is not Ready.
+const CategoryNodeNotReady = "node-not-ready"
+
+// workloadKinds own Pods directly or through ReplicaSets.
+var workloadKinds = map[string]bool{"Deployment": true, "StatefulSet": true, "DaemonSet": true, "ReplicaSet": true, "Job": true, "CronJob": true}
+
+// eventsFor returns the visited Events about resource and, for a workload,
+// about the resources below it in the topology (its ReplicaSets and Pods).
+func eventsFor(resource domain.ResourceRef, events map[string][]domain.Evidence, g domain.Graph) []domain.Evidence {
+	key := resource.Key()
+	out := append([]domain.Evidence(nil), events[key]...)
+	if !workloadKinds[resource.Kind] {
+		return out
+	}
+	related := graph.Related(g, key)
+	keys := make([]string, 0, len(related))
+	for k := range related {
+		if k != key {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		out = append(out, events[k]...)
+	}
+	return out
+}
+
+// unreadyNodesFor returns the visited evidence IDs of not-Ready Nodes that
+// resource (a Pod) or the Pods below it (a workload) run on.
+func unreadyNodesFor(resource domain.ResourceRef, podNode, unreadyNode map[string]string, g domain.Graph) []string {
+	keys := []string{resource.Key()}
+	if workloadKinds[resource.Kind] {
+		for k := range graph.Related(g, resource.Key()) {
+			keys = append(keys, k)
+		}
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, k := range keys {
+		if id, ok := unreadyNode[podNode[k]]; ok && podNode[k] != "" && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	sort.Strings(out)
 	return out
 }

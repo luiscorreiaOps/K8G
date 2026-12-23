@@ -310,7 +310,7 @@ func ForTarget(b domain.Bundle, g domain.Graph, findings []domain.Finding, targe
 	windowStart := first.at.Add(-window)
 	view := &domain.RecentChanges{Basis: Basis, Root: rootRef, Window: window.String(), WindowStart: windowStart.Format(time.RFC3339), FirstFailureAt: first.at.Format(time.RFC3339), FirstFailureEvidenceRefs: first.ids, Changes: []domain.RecentChange{}}
 	seen := map[string]bool{}
-	add := func(at time.Time, ref domain.ResourceRef, kind, summary string, containers []domain.ContainerRestarts, ids ...string) {
+	add := func(at time.Time, ref domain.ResourceRef, kind, summary string, occurrences int64, containers []domain.ContainerRestarts, ids ...string) {
 		if at.After(first.at) || first.at.Sub(at) > window {
 			return
 		}
@@ -319,7 +319,7 @@ func ForTarget(b domain.Bundle, g domain.Graph, findings []domain.Finding, targe
 			return
 		}
 		seen[key] = true
-		view.Changes = append(view.Changes, domain.RecentChange{At: at.Format(time.RFC3339), Resource: ref, Kind: kind, Summary: summary, Containers: containers, EvidenceRefs: uniqueSorted(ids), BeforeFailureSeconds: int64(first.at.Sub(at) / time.Second)})
+		view.Changes = append(view.Changes, domain.RecentChange{At: at.Format(time.RFC3339), Resource: ref, Kind: kind, Summary: summary, Containers: containers, EvidenceRefs: uniqueSorted(ids), BeforeFailureSeconds: int64(first.at.Sub(at) / time.Second), Occurrences: occurrences})
 	}
 	all := map[string]bool{}
 	for k := range members {
@@ -360,7 +360,11 @@ func ForTarget(b domain.Bundle, g domain.Graph, findings []domain.Finding, targe
 				if o.EventCount > 1 {
 					summary += fmt.Sprintf("; latest of %d occurrences", o.EventCount)
 				}
-				add(at, ref, c[0], summary, containers, e.ID)
+				var occurrences int64
+				if o.EventCount > 1 {
+					occurrences = o.EventCount
+				}
+				add(at, ref, c[0], summary, occurrences, containers, e.ID)
 			}
 			continue
 		}
@@ -374,20 +378,20 @@ func ForTarget(b domain.Bundle, g domain.Graph, findings []domain.Finding, targe
 				continue
 			}
 			summary, ids := rolloutSummary(e, replicaSets)
-			add(created, o.Ref, KindRollout, summary, nil, ids...)
+			add(created, o.Ref, KindRollout, summary, 0, nil, ids...)
 		case "Node":
 			if hasCreated {
-				add(created, o.Ref, KindCreated, "joined the cluster (created)", nil, e.ID)
+				add(created, o.Ref, KindCreated, "joined the cluster (created)", 0, nil, e.ID)
 			}
 			for _, c := range o.Conditions {
 				if at, ok := parseTime(c.LastTransitionTime); ok && nodeConditions[c.Type] {
-					add(at, o.Ref, KindNode, conditionSummary(c), nil, e.ID)
+					add(at, o.Ref, KindNode, conditionSummary(c), 0, nil, e.ID)
 				}
 			}
 		case "Kustomization", "HelmRelease":
 			for _, c := range o.Conditions {
 				if at, ok := parseTime(c.LastTransitionTime); ok && c.Type == "Ready" {
-					add(at, o.Ref, KindGitOps, conditionSummary(c), nil, e.ID)
+					add(at, o.Ref, KindGitOps, conditionSummary(c), 0, nil, e.ID)
 				}
 			}
 		case "Pod", "Event":
@@ -395,7 +399,7 @@ func ForTarget(b domain.Bundle, g domain.Graph, findings []domain.Finding, targe
 			// consequence, not a change of its own.
 		default:
 			if hasCreated {
-				add(created, o.Ref, KindCreated, "created", nil, e.ID)
+				add(created, o.Ref, KindCreated, "created", 0, nil, e.ID)
 			}
 		}
 	}
@@ -508,6 +512,26 @@ func limitations(b domain.Bundle, g domain.Graph, ix index, deps map[string]bool
 	}
 	sort.Strings(out)
 	return oldestAt, out
+}
+
+// Recovery reports whether a Node change brings the Node back to health:
+// Ready became True, a pressure condition became False, or a Ready or
+// uncordon event. It stays in the timeline, but it neither explains a
+// failure nor disrupts Pods.
+func Recovery(c domain.RecentChange) bool {
+	if c.Kind != KindNode {
+		return false
+	}
+	s := c.Summary
+	if strings.HasPrefix(s, "condition Ready became True") || strings.HasPrefix(s, "uncordoned ") || strings.HasPrefix(s, "reported Ready ") {
+		return true
+	}
+	for _, p := range []string{"MemoryPressure", "DiskPressure", "PIDPressure"} {
+		if strings.HasPrefix(s, "condition "+p+" became False") {
+			return true
+		}
+	}
+	return false
 }
 
 func conditionSummary(c domain.Condition) string {
@@ -643,4 +667,47 @@ func Proximity(before time.Duration) string {
 		return "medium"
 	}
 	return "low"
+}
+
+// routineRescaleOccurrences is how many repeats of an autoscaler rescale
+// Event make it routine (for example a KEDA cron trigger every minute)
+// rather than a change that may explain a failure.
+const routineRescaleOccurrences = 3
+
+// Suspects are the changes that may explain a failure, in the view's
+// order. A workload created within the window is new, not changed: its own
+// creation, first ReplicaSet and scaling are left out, and so are a
+// rescale that keeps repeating and a Node's recovery. The timeline
+// (investigation.recentChanges) still lists every change.
+func Suspects(b domain.Bundle, view *domain.RecentChanges) []domain.RecentChange {
+	rootKey := view.Root.Key()
+	rootNew := false
+	for _, c := range view.Changes {
+		if c.Kind == KindCreated && c.Resource.Key() == rootKey {
+			rootNew = true
+		}
+	}
+	owned := map[string]bool{}
+	for _, e := range b.Evidence {
+		for _, owner := range e.Observation.Owners {
+			if owner.Key() == rootKey {
+				owned[e.Observation.Ref.Key()] = true
+			}
+		}
+	}
+	var out []domain.RecentChange
+	for _, c := range view.Changes {
+		key := c.Resource.Key()
+		if rootNew && (key == rootKey || owned[key]) {
+			continue
+		}
+		if c.Kind == KindAutoscale && c.Occurrences >= routineRescaleOccurrences {
+			continue
+		}
+		if Recovery(c) {
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
 }

@@ -2362,3 +2362,127 @@ func TestCrashLoopNotReportedWhenNothingWillRestartTheContainer(t *testing.T) {
 		})
 	}
 }
+
+// TestUnschedulableOncePerPodPrefersScheduler: the scheduler and a node
+// autoscaler both record FailedScheduling; the Pod gets one finding that
+// takes the scheduler's category, mentions a pool limit, and references
+// every event.
+func TestUnschedulableOncePerPodPrefersScheduler(t *testing.T) {
+	pod := plainPodEvidence("waiting")
+	events := []domain.Evidence{
+		eventEvidenceCategory("FailedScheduling", "node-affinity", pod.Observation.Ref),
+		eventEvidenceCategory("FailedScheduling", "autoscaler-no-compatible-pool", pod.Observation.Ref),
+		eventEvidenceCategory("FailedScheduling", "autoscaler-limit", pod.Observation.Ref),
+		eventEvidenceCategory("FailedScheduling", "unclassified", pod.Observation.Ref),
+	}
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: append([]domain.Evidence{pod}, events...)}
+	var got []domain.Finding
+	for _, f := range Analyze(b).Findings {
+		if f.Analyzer == "pod.unschedulable" {
+			got = append(got, f)
+		}
+	}
+	if len(got) != 1 {
+		t.Fatalf("want one pod.unschedulable, got %d: %+v", len(got), got)
+	}
+	if !strings.Contains(got[0].Explanation, "node affinity/selector") || !strings.Contains(got[0].Explanation, "at its configured limit") {
+		t.Fatalf("explanation %q", got[0].Explanation)
+	}
+	if len(got[0].EvidenceRefs) != 5 {
+		t.Fatalf("want the Pod and all 4 events referenced, got %v", got[0].EvidenceRefs)
+	}
+
+	// Only the autoscaler spoke: its no-compatible-pool category is used.
+	b.Evidence = []domain.Evidence{pod, events[1]}
+	for _, f := range Analyze(b).Findings {
+		if f.Analyzer == "pod.unschedulable" && !strings.Contains(f.Explanation, "no node pool compatible") {
+			t.Fatalf("explanation %q", f.Explanation)
+		}
+	}
+}
+
+// TestRepeatedFindingMergesEvidence: two Unhealthy events (liveness and
+// readiness) on one Pod give one pod.probe-failing finding, never two with
+// the same ID.
+func TestRepeatedFindingMergesEvidence(t *testing.T) {
+	pod := plainPodEvidence("flaky")
+	a := eventEvidenceCategory("Unhealthy", "probe-failure", pod.Observation.Ref)
+	c := eventEvidenceCategory("Unhealthy", "unclassified", pod.Observation.Ref)
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{pod, a, c}}
+	r := Analyze(b)
+	ids := map[string]bool{}
+	probe := 0
+	for _, f := range r.Findings {
+		if ids[f.ID] {
+			t.Fatalf("duplicate finding ID %s (%s)", f.ID, f.Analyzer)
+		}
+		ids[f.ID] = true
+		if f.Analyzer == "pod.probe-failing" {
+			probe++
+			if len(f.EvidenceRefs) != 3 {
+				t.Fatalf("want Pod and both events referenced, got %v", f.EvidenceRefs)
+			}
+		}
+	}
+	if probe != 1 {
+		t.Fatalf("want one pod.probe-failing, got %d", probe)
+	}
+}
+
+// TestUnschedulableIgnoresPodsScheduledSince: FailedScheduling events stay
+// after the Pod is placed (a new Node's not-ready taint at boot); a Pod
+// scheduled now gets no pod.unschedulable, one still Pending does.
+func TestUnschedulableIgnoresPodsScheduledSince(t *testing.T) {
+	cases := []struct {
+		name  string
+		phase string
+		cond  string // PodScheduled status, "" for no condition
+		want  bool
+	}{
+		{"running and scheduled", "Running", "True", false},
+		{"running without conditions", "Running", "", false},
+		{"pending and unscheduled", "Pending", "False", true},
+		{"pending without conditions", "Pending", "", true},
+		{"pending but already bound", "Pending", "True", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pod := plainPodEvidence("boot")
+			pod.Observation.Phase = tc.phase
+			if tc.cond != "" {
+				pod.Observation.Conditions = []domain.Condition{{Type: "PodScheduled", Status: tc.cond}}
+			}
+			ev := eventEvidenceCategory("FailedScheduling", "taint", pod.Observation.Ref)
+			b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{pod, ev}}
+			got := false
+			for _, f := range Analyze(b).Findings {
+				if f.Analyzer == "pod.unschedulable" {
+					got = true
+				}
+			}
+			if got != tc.want {
+				t.Fatalf("pod.unschedulable = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestRegistryLookupFailureIsNotPodDNS: an image pull that cannot resolve
+// the registry is reported by pod.image-pull, not as the Pod's DNS failing.
+func TestRegistryLookupFailureIsNotPodDNS(t *testing.T) {
+	pod := plainPodEvidence("puller")
+	pod.Observation.Containers = []domain.Container{{Name: "app", Waiting: "ImagePullBackOff"}}
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "fixture-cluster", ClusterIdentity: "synthetic", Namespace: "demo", CollectedAt: time.Now().UTC(), Evidence: []domain.Evidence{
+		pod, eventEvidenceCategory("Failed", "dns", pod.Observation.Ref),
+	}}
+	rules := map[string]bool{}
+	for _, f := range Analyze(b).Findings {
+		rules[f.Analyzer] = true
+	}
+	if rules["pod.dns-resolution-failure"] {
+		t.Fatal("a registry lookup failure was reported as the Pod's DNS failing")
+	}
+	if !rules["pod.image-pull"] {
+		t.Fatalf("pod.image-pull missing: %v", rules)
+	}
+}

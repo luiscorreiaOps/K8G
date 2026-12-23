@@ -293,3 +293,25 @@ func TestRootAndWindow(t *testing.T) {
 		t.Fatal("bounds must be accepted")
 	}
 }
+
+func TestRecoveryMarksOnlyNodesGettingHealthy(t *testing.T) {
+	cases := map[string]bool{
+		"condition Ready became True (KubeletReady)":         true,
+		"condition DiskPressure became False":                true,
+		"reported Ready (event NodeReady)":                   true,
+		"uncordoned (event NodeSchedulable)":                 true,
+		"condition Ready became False (KubeletNotReady)":     false,
+		"condition Ready became Unknown (NodeStatusUnknown)": false,
+		"condition MemoryPressure became True":               false,
+		"cordoned (event NodeNotSchedulable)":                false,
+		"rebooted (event Rebooted)":                          false,
+	}
+	for summary, want := range cases {
+		if got := Recovery(domain.RecentChange{Kind: KindNode, Summary: summary}); got != want {
+			t.Errorf("Recovery(%q) = %v, want %v", summary, got, want)
+		}
+	}
+	if Recovery(domain.RecentChange{Kind: KindRollout, Summary: "condition Ready became True"}) {
+		t.Error("only Node changes can be recoveries")
+	}
+}

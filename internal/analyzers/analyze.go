@@ -73,11 +73,32 @@ func Analyze(b domain.Bundle) domain.Report {
 			r.Status = "partial"
 		}
 	}
+	// A finding's ID is (rule, resource, explanation), so the same finding
+	// raised again (for example once per repeated Event) adds its evidence
+	// to the first instead of appearing twice.
+	findingIndex := map[string]int{}
 	add := func(rule, severity, explanation, next string, e domain.Evidence, extra ...string) {
+		id := domain.Hash([]string{rule, e.Observation.Ref.Key(), explanation})
+		if i, ok := findingIndex[id]; ok {
+			f := &r.Findings[i]
+			seen := map[string]bool{}
+			for _, ref := range f.EvidenceRefs {
+				seen[ref] = true
+			}
+			for _, ref := range append([]string{e.ID}, extra...) {
+				if !seen[ref] {
+					seen[ref] = true
+					f.EvidenceRefs = append(f.EvidenceRefs, ref)
+				}
+			}
+			sort.Strings(f.EvidenceRefs)
+			return
+		}
 		refs := []string{e.ID}
 		refs = append(refs, extra...)
 		sort.Strings(refs)
-		f := domain.Finding{ID: domain.Hash([]string{rule, e.Observation.Ref.Key(), explanation}), Analyzer: rule, AnalyzerVersion: "1", Severity: severity, Resource: e.Observation.Ref, EvidenceRefs: refs, Confidence: "high", Explanation: explanation, NextSteps: []string{next}, Completeness: r.Status, GitOpsManaged: domain.GitOpsManagedFromHashedLabels(e.Observation.Labels), CorrelationQueries: correlationQueriesFor(e.Observation.Ref)}
+		f := domain.Finding{ID: id, Analyzer: rule, AnalyzerVersion: "1", Severity: severity, Resource: e.Observation.Ref, EvidenceRefs: refs, Confidence: "high", Explanation: explanation, NextSteps: []string{next}, Completeness: r.Status, GitOpsManaged: domain.GitOpsManagedFromHashedLabels(e.Observation.Labels), CorrelationQueries: correlationQueriesFor(e.Observation.Ref)}
+		findingIndex[id] = len(r.Findings)
 		r.Findings = append(r.Findings, f)
 	}
 	events := map[string][]domain.Evidence{}
@@ -88,6 +109,20 @@ func Analyze(b domain.Bundle) domain.Report {
 		}
 	}
 	disruptingNodes := map[string]domain.Evidence{}
+	// unreadyNodes are Nodes whose Ready condition is False or Unknown; the
+	// Pods on them get their own finding, since their status (last reported
+	// by that node's kubelet) may still look healthy.
+	unreadyNodes := map[string]domain.Evidence{}
+	for _, e := range b.Evidence {
+		if e.Observation.Ref.Kind != "Node" {
+			continue
+		}
+		for _, c := range e.Observation.Conditions {
+			if c.Type == "Ready" && c.Status != "True" && c.Status != "" {
+				unreadyNodes[e.Observation.Ref.Name] = e
+			}
+		}
+	}
 	for _, e := range b.Evidence {
 		if why, _ := nodeDisruption(e.Observation); e.Observation.Ref.Kind == "Node" && why != "" {
 			disruptingNodes[e.Observation.Ref.Name] = e
@@ -97,6 +132,9 @@ func Analyze(b domain.Bundle) domain.Report {
 		o := e.Observation
 		switch o.Ref.Kind {
 		case "Pod":
+			if ne, ok := unreadyNodes[o.Node]; ok && o.Node != "" && o.Phase != "Succeeded" && o.Phase != "Failed" {
+				add("pod.on-unready-node", "warning", fmt.Sprintf("Pod runs on Node %s, which is not Ready; its status may be stale, and the node controller marks such Pods not ready and evicts them after the eviction timeout.", o.Node), "Inspect the Node's kubelet and network reachability (node.not-ready), and whether the workload keeps enough replicas on other Nodes.", e, ne.ID)
+			}
 			if ne, ok := disruptingNodes[o.Node]; ok && o.Node != "" && o.Phase != "Succeeded" && o.Phase != "Failed" {
 				why, next := nodeDisruption(ne.Observation)
 				add("pod.node-disrupting", "warning", fmt.Sprintf("Pod runs on Node %s, which is being removed or drained (%s); the Pod will be evicted and rescheduled.", o.Node, why), next, e, ne.ID)
@@ -230,6 +268,7 @@ func Analyze(b domain.Bundle) domain.Report {
 			// of the generic event.warning. FailedMount (kubelet) and
 			// FailedAttachVolume (attach-detach controller) are separate stages
 			// with different components to inspect.
+			var scheduling []domain.Evidence
 			for _, ev := range events[o.Ref.Key()] {
 				switch ev.Observation.EventReason {
 				case "FailedMount":
@@ -252,34 +291,25 @@ func Analyze(b domain.Bundle) domain.Report {
 					}
 					add("pod.probe-failing", "warning", explanation, "Inspect the probe's path/port/command against what the application actually serves, and whether failureThreshold/periodSeconds/initialDelaySeconds leave enough margin for slow startup or load.", e, ev.ID)
 				case "FailedScheduling":
-					// EventCategory classifies the scheduler's message into the
-					// unmet predicate. Each FailedScheduling event yields exactly
-					// one finding; the default case covers other causes such as
-					// insufficient CPU/memory.
-					switch ev.Observation.EventCategory {
-					case "node-affinity":
-						add("pod.unschedulable", "warning", "Scheduler could not place this Pod: no node currently matches its required node affinity/selector (FailedScheduling). Cause is unresolved.", "Check this Pod's spec.affinity.nodeAffinity/nodeSelector against the labels actually present on candidate nodes.", e, ev.ID)
-					case "pod-affinity":
-						add("pod.unschedulable", "warning", "Scheduler could not place this Pod: no node currently satisfies its required pod affinity rules (FailedScheduling). Cause is unresolved.", "Check this Pod's spec.affinity.podAffinity against the Pods and topology key it depends on being colocated with.", e, ev.ID)
-					case "pod-anti-affinity":
-						add("pod.unschedulable", "warning", "Scheduler could not place this Pod: placing it on any candidate node would violate a pod anti-affinity rule (FailedScheduling). Cause is unresolved.", "Check this Pod's (or its peers') spec.affinity.podAntiAffinity against how many replicas are being spread and how many nodes/zones are actually available.", e, ev.ID)
-					case "topology-spread":
-						add("pod.unschedulable", "warning", "Scheduler could not place this Pod: no node satisfies its topology spread constraints (FailedScheduling). Cause is unresolved.", "Check this Pod's spec.topologySpreadConstraints (maxSkew/whenUnsatisfiable) against the number of zones/nodes actually available.", e, ev.ID)
-					case "taint":
-						add("pod.unschedulable", "warning", "Scheduler could not place this Pod: every candidate node carries a taint this Pod does not tolerate (FailedScheduling). Cause is unresolved.", "Check candidate nodes' taints against this Pod's spec.tolerations, and whether the taint is itself intentional (e.g. a dedicated-node or drain taint).", e, ev.ID)
-					case "autoscaler-limit":
-						add("pod.unschedulable", "warning", "Scheduler could not place this Pod and the node autoscaler cannot add capacity: every eligible node pool is at its configured limit (FailedScheduling). Cause is unresolved.", "Check the NodePool spec.limits (Karpenter) or the node group maximum size (Cluster Autoscaler) against current usage, and whether the limit is intentional (for example a pool paused to save cost).", e, ev.ID)
-					default:
-						add("pod.unschedulable", "warning", "Scheduler could not place this Pod (FailedScheduling); category: "+ev.Observation.EventCategory+". Historical evidence may no longer describe current health.", "Inspect the FailedScheduling event's own message for the scheduler's exact reason (e.g. insufficient CPU/memory, volume topology) and correlate event time and target UID with current Pod status.", e, ev.ID)
-					}
+					scheduling = append(scheduling, ev)
 				default:
 					// EventCategory "dns" ("no such host") can appear under any
 					// reason. FailedCreate/FailedBinding are excluded because
 					// event.warning already reports them.
-					if ev.Observation.EventCategory == "dns" && ev.Observation.EventReason != "FailedCreate" && ev.Observation.EventReason != "FailedBinding" {
+					// A kubelet "Failed" event of a Pod stuck pulling its
+					// image is the registry lookup, which pod.image-pull
+					// reports with this category; it says nothing about the
+					// Pod's own DNS.
+					if ev.Observation.EventCategory == "dns" && ev.Observation.EventReason != "FailedCreate" && ev.Observation.EventReason != "FailedBinding" && !(ev.Observation.EventReason == "Failed" && pullingImage(o)) {
 						add("pod.dns-resolution-failure", "warning", fmt.Sprintf("Kubelet reported a %s event for this Pod indicating a DNS lookup failure (no such host). Cause is unresolved.", ev.Observation.EventReason), "Verify this Pod's dnsPolicy/dnsConfig, CoreDNS's own health and reachability from this Pod's node, and that the hostname being resolved is correct.", e, ev.ID)
 					}
 				}
+			}
+			// FailedScheduling events outlive the problem: a Pod placed
+			// since (for example once a new Node lost its not-ready taint)
+			// is not unschedulable.
+			if len(scheduling) > 0 && !scheduledNow(o) {
+				unschedulable(e, scheduling, add)
 			}
 			// Failed Pods (e.g. Evicted) are not garbage-collected promptly;
 			// one left long after creation is reported separately from
@@ -546,7 +576,7 @@ func Analyze(b domain.Bundle) domain.Report {
 				if pr.Resource.Kind == "Namespace" {
 					scope = pr.Resource.Name
 				}
-				if scope != "" && b.Namespace != "*" && scope != b.Namespace {
+				if scope != "" && !domain.InScope(b.Namespace, scope) {
 					continue
 				}
 				explanation := fmt.Sprintf("Kyverno policy %q", pr.Policy)
@@ -1106,4 +1136,85 @@ func policyCount(n int) string {
 		return "1 network policy"
 	}
 	return fmt.Sprintf("%d network policies", n)
+}
+
+// unschedulable adds one pod.unschedulable finding for a Pod's
+// FailedScheduling events. The scheduler and a node autoscaler (Karpenter)
+// both record that reason with different messages; the autoscaler's lists
+// the taints and requirements of its node pools, not what blocked the
+// scheduler. So the latest scheduler category explains the finding, an
+// autoscaler pool limit is added as context, and autoscaler-only messages
+// are used only when nothing else was recorded. Every event is referenced.
+func unschedulable(e domain.Evidence, events []domain.Evidence, add func(rule, severity, explanation, next string, e domain.Evidence, extra ...string)) {
+	var refs []string
+	var latest *domain.Evidence
+	autoscalerLimit, noCompatiblePool := false, false
+	for i, ev := range events {
+		refs = append(refs, ev.ID)
+		switch ev.Observation.EventCategory {
+		case "autoscaler-limit":
+			autoscalerLimit = true
+		case "autoscaler-no-compatible-pool":
+			noCompatiblePool = true
+		case "unclassified":
+		default:
+			if latest == nil || ev.Observation.EventTime > latest.Observation.EventTime {
+				latest = &events[i]
+			}
+		}
+	}
+	category := "unclassified"
+	switch {
+	case latest != nil:
+		category = latest.Observation.EventCategory
+	case autoscalerLimit:
+		category = "autoscaler-limit"
+	case noCompatiblePool:
+		category = "autoscaler-no-compatible-pool"
+	}
+	explanation, next := "Scheduler could not place this Pod (FailedScheduling); category: "+category+". Historical evidence may no longer describe current health.", "Inspect the FailedScheduling event's own message for the scheduler's exact reason (e.g. insufficient CPU/memory, volume topology) and correlate event time and target UID with current Pod status."
+	switch category {
+	case "node-affinity":
+		explanation, next = "Scheduler could not place this Pod: no node currently matches its required node affinity/selector (FailedScheduling). Cause is unresolved.", "Check this Pod's spec.affinity.nodeAffinity/nodeSelector against the labels actually present on candidate nodes."
+	case "pod-affinity":
+		explanation, next = "Scheduler could not place this Pod: no node currently satisfies its required pod affinity rules (FailedScheduling). Cause is unresolved.", "Check this Pod's spec.affinity.podAffinity against the Pods and topology key it depends on being colocated with."
+	case "pod-anti-affinity":
+		explanation, next = "Scheduler could not place this Pod: placing it on any candidate node would violate a pod anti-affinity rule (FailedScheduling). Cause is unresolved.", "Check this Pod's (or its peers') spec.affinity.podAntiAffinity against how many replicas are being spread and how many nodes/zones are actually available."
+	case "topology-spread":
+		explanation, next = "Scheduler could not place this Pod: no node satisfies its topology spread constraints (FailedScheduling). Cause is unresolved.", "Check this Pod's spec.topologySpreadConstraints (maxSkew/whenUnsatisfiable) against the number of zones/nodes actually available."
+	case "taint":
+		explanation, next = "Scheduler could not place this Pod: every candidate node carries a taint this Pod does not tolerate (FailedScheduling). Cause is unresolved.", "Check candidate nodes' taints against this Pod's spec.tolerations, and whether the taint is itself intentional (e.g. a dedicated-node or drain taint)."
+	case "autoscaler-limit":
+		explanation, next = "Scheduler could not place this Pod and the node autoscaler cannot add capacity: every eligible node pool is at its configured limit (FailedScheduling). Cause is unresolved.", "Check the NodePool spec.limits (Karpenter) or the node group maximum size (Cluster Autoscaler) against current usage, and whether the limit is intentional (for example a pool paused to save cost)."
+	case "node-pod-capacity":
+		explanation, next = "Scheduler could not place this Pod: every candidate node already runs its maximum number of Pods (FailedScheduling: Too many pods). Cause is unresolved.", "Compare the nodes' allocatable pods (kubelet maxPods; on EKS also the per-instance ENI/IP limit or prefix delegation) with what runs there, and whether the node autoscaler can add nodes."
+	case "autoscaler-no-compatible-pool":
+		explanation, next = "Scheduler could not place this Pod and the node autoscaler found no node pool compatible with it (FailedScheduling). Cause is unresolved.", "Compare this Pod's nodeSelector, affinity and tolerations with the requirements and taints of the node pools (Karpenter NodePools) that should run it."
+	}
+	if latest != nil && autoscalerLimit {
+		explanation += " The node autoscaler also reported every eligible node pool at its configured limit."
+	}
+	add("pod.unschedulable", "warning", explanation, next, e, refs...)
+}
+
+// scheduledNow reports whether a Pod is placed on a Node: its PodScheduled
+// condition is True or, without conditions, it has left the Pending phase.
+func scheduledNow(o domain.Observation) bool {
+	for _, c := range o.Conditions {
+		if c.Type == "PodScheduled" {
+			return c.Status == "True"
+		}
+	}
+	return o.Phase != "" && o.Phase != "Pending"
+}
+
+// pullingImage reports whether a container of the Pod waits on an image
+// pull.
+func pullingImage(o domain.Observation) bool {
+	for _, c := range o.Containers {
+		if c.Waiting == "ErrImagePull" || c.Waiting == "ImagePullBackOff" {
+			return true
+		}
+	}
+	return false
 }

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
@@ -40,14 +39,22 @@ func attachGraphAndBlastRadius(result Result, b domain.Bundle, r domain.Report) 
 // informationGain counts the collected evidence probeID would match,
 // without running it. Events counts evidence regarding targets; Topology
 // counts non-Event evidence about neighbors (a set disjoint from what
-// Status counts); Status counts non-Event evidence about targets.
-func informationGain(b domain.Bundle, targets, neighbors map[string]bool, probeID string) int {
+// Status counts); Status counts non-Event evidence about targets. With
+// usableOnly, Events counts only Events that can support a hypothesis
+// (see evaluator.Supports): the adaptive reorder uses that, so a crash loop's
+// unclassified BackOff Events, or Events the kubelet stopped refreshing,
+// never push the container status out of a one-step budget.
+func informationGain(b domain.Bundle, targets, neighbors map[string]bool, probeID string, usableOnly bool) int {
 	count := 0
+	var ongoing map[string]bool
+	if usableOnly && probeID == runbook.Events {
+		ongoing = evaluator.Ongoing(b.Evidence, b.CollectedAt)
+	}
 	for _, e := range b.Evidence {
 		o := e.Observation
 		switch probeID {
 		case runbook.Events:
-			if o.Regarding != nil && targets[o.Regarding.Key()] {
+			if o.Regarding != nil && targets[o.Regarding.Key()] && (!usableOnly || evaluator.Supports(o, b.CollectedAt, ongoing)) {
 				count++
 			}
 		case runbook.Topology:
@@ -250,15 +257,15 @@ type prepared struct {
 	prompt                                    string
 }
 
-// withoutExternal returns r without findings from external analyzers
-// (runbook.ExternalRulePrefix). Their text is written by a program outside
-// K8G, so it never reaches a model prompt, and they never choose the
+// withoutExternal returns r without advisory findings from external
+// analyzers or local rules (runbook.Advisory). Their text is written
+// outside K8G, so it never reaches a model prompt, and they never choose the
 // primary finding, the runbook or the options the advisor ranks. The
 // caller's slice is not modified.
 func withoutExternal(r domain.Report) domain.Report {
 	kept := make([]domain.Finding, 0, len(r.Findings))
 	for _, f := range r.Findings {
-		if !strings.HasPrefix(f.Analyzer, runbook.ExternalRulePrefix) {
+		if !runbook.Advisory(f.Analyzer) {
 			kept = append(kept, f)
 		}
 	}
@@ -266,32 +273,57 @@ func withoutExternal(r domain.Report) domain.Report {
 	return r
 }
 
-// withPrimaryFirst returns r with its primary finding at index 0: the
-// first finding of the highest severity that has a typed runbook, or
+// specificity orders rules that can describe the same broken Pod, most
+// specific failure mode first: a Pod whose init container crashes is also
+// Pending, and an image-pull Pod is also Pending and unavailable. Rules not
+// listed keep their sorted order after these.
+var specificity = map[string]int{
+	"pod.oom-killed":             1,
+	"pod.image-pull":             2,
+	"pod.container-config-error": 3,
+	"pod.crash-loop":             4,
+	"pod.probe-failing":          5,
+	"storage.pvc-pending":        6,
+	"pod.pending":                7,
+	"pod.not-ready":              8,
+}
+
+func rank(rule string) int {
+	if n, ok := specificity[rule]; ok {
+		return n
+	}
+	return len(specificity) + 1
+}
+
+// withPrimaryFirst returns r with its primary finding at index 0: among
+// the findings of the highest severity that have a typed runbook, the one
+// with the most specific rule (see specificity), ties kept in order; or
 // Findings[0] when none of that severity has one. Findings arrive sorted
 // by severity then ID, so without this a statistical anomaly on the same
 // Pod (for example behavior.restart-count-anomalous) would precede the
 // rule finding that has a runbook (pod.crash-loop) and stop the
-// investigation with no-matching-runbook. The caller's slice is not
+// investigation with no-matching-runbook, and the ID hash alone would pick
+// between pod.pending and pod.crash-loop. The caller's slice is not
 // modified.
 func withPrimaryFirst(r domain.Report) domain.Report {
 	top := r.Findings[0].Severity
+	best := -1
 	for i, f := range r.Findings {
 		if f.Severity != top {
 			break
 		}
-		if _, _, ok := runbook.SelectVariant(f.Analyzer, runbook.Facts{}); ok {
-			if i == 0 {
-				return r
-			}
-			findings := make([]domain.Finding, 0, len(r.Findings))
-			findings = append(findings, f)
-			findings = append(findings, r.Findings[:i]...)
-			findings = append(findings, r.Findings[i+1:]...)
-			r.Findings = findings
-			return r
+		if _, _, ok := runbook.SelectVariant(f.Analyzer, runbook.Facts{}); ok && (best < 0 || rank(f.Analyzer) < rank(r.Findings[best].Analyzer)) {
+			best = i
 		}
 	}
+	if best <= 0 {
+		return r
+	}
+	findings := make([]domain.Finding, 0, len(r.Findings))
+	findings = append(findings, r.Findings[best])
+	findings = append(findings, r.Findings[:best]...)
+	findings = append(findings, r.Findings[best+1:]...)
+	r.Findings = findings
 	return r
 }
 
@@ -381,7 +413,7 @@ func prepare(b domain.Bundle, r domain.Report, typed, adaptive bool) prepared {
 	p.choose = knowledge.ChooseCase{Rule: r.Findings[0].Analyzer}
 	for _, id := range []string{runbook.Events, runbook.Status, runbook.Topology} {
 		if offered[id] {
-			p.choose.Options = append(p.choose.Options, knowledge.Option{Label: p.opLabel[id], Query: knowledge.QueryForOperation(id), Question: p.stepByID[id].Question, Observations: informationGain(b, p.targets, p.neighbors, id)})
+			p.choose.Options = append(p.choose.Options, knowledge.Option{Label: p.opLabel[id], Query: knowledge.QueryForOperation(id), Question: p.stepByID[id].Question, Observations: informationGain(b, p.targets, p.neighbors, id, false)})
 		}
 	}
 	p.prompt = knowledge.ChoosePrompt(p.choose)
@@ -596,22 +628,16 @@ func run(ctx context.Context, b domain.Bundle, r domain.Report, advisor Advisor,
 	if adaptive {
 		// Add the third op and prioritize all three by Selection.
 		candidates = prioritize(append(append([]Step{}, pairSteps...), stepByID[thirdOp]), append(append([]string{}, pairLabels...), opLabel[thirdOp]), result.Selection)
-		// Reorder by estimated information gain over collected evidence.
-		// All local probes have the same cost and risk, so gain is the only
-		// differentiator; the stable sort keeps the runbook/model order on
-		// ties.
-		type scoredStep struct {
-			step Step
-			gain int
+		// Move steps that would find nothing that can change a hypothesis
+		// (estimated over collected evidence) behind those that would. All
+		// local probes have the same cost and risk; the stable sort keeps
+		// the runbook/model order among useful steps, so a raw count of
+		// observations never overrides the runbook.
+		useful := make(map[string]bool, len(candidates))
+		for _, s := range candidates {
+			useful[s.ID] = informationGain(b, targets, neighbors, s.ID, true) > 0
 		}
-		scored := make([]scoredStep, len(candidates))
-		for i, s := range candidates {
-			scored[i] = scoredStep{step: s, gain: informationGain(b, targets, neighbors, s.ID)}
-		}
-		sort.SliceStable(scored, func(i, j int) bool { return scored[i].gain > scored[j].gain })
-		for i, s := range scored {
-			candidates[i] = s.step
-		}
+		sort.SliceStable(candidates, func(i, j int) bool { return useful[candidates[i].ID] && !useful[candidates[j].ID] })
 	}
 	activeCandidates := candidates[:maxSteps]
 	for i, selected := range activeCandidates {

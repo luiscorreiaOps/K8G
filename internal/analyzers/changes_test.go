@@ -146,3 +146,27 @@ func TestNodeCordonLowersDisruptionSensitiveConfidence(t *testing.T) {
 		t.Fatalf("the cordon must be counted as a change: %+v", f)
 	}
 }
+
+// TestNewWorkloadOwnCreationIsNotAPrecedingChange: a Deployment created
+// within the window failed from the start; its own creation, first
+// ReplicaSet and scaling are not reported as changes that preceded it.
+func TestNewWorkloadOwnCreationIsNotAPrecedingChange(t *testing.T) {
+	b := recentChangesFixture(t)
+	for i, e := range b.Evidence {
+		o := e.Observation
+		if o.Ref.Kind == "Deployment" && o.Ref.Name == "checkout" {
+			o.CreatedAt = "2026-12-07T11:41:30Z"
+			b.Evidence[i] = evidence.New(o, e.ObservedAt)
+		}
+	}
+	for _, f := range Analyze(b).Findings {
+		if f.Analyzer != "change.preceded-failure" {
+			continue
+		}
+		for _, own := range []string{"ReplicaSet checkout", "Deployment checkout", "(created)"} {
+			if strings.Contains(f.Explanation, own) {
+				t.Fatalf("a new workload's own creation was reported as a change: %s", f.Explanation)
+			}
+		}
+	}
+}

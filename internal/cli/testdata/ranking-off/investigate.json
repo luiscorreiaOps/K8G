@@ -87,6 +87,91 @@
         "explanation": "Related event category is a supporting signal, not causal proof; alternatives may coexist."
       },
       {
+        "id": "4dc2cf4acb27630b2ade0e3faf6367a5a96b945ab08f7754fef143187521114f",
+        "resource": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "namespace": "demo",
+          "name": "checkout",
+          "uid": "checkout-uid",
+          "resourceVersion": "1"
+        },
+        "category": "node-affinity",
+        "state": "insufficient-evidence",
+        "evidenceRefs": [],
+        "excludedEvidenceRefs": [],
+        "explanation": "Related event category is a supporting signal, not causal proof; alternatives may coexist."
+      },
+      {
+        "id": "a2589984c8a8b51201c311691c6437f006268397ec0c851ba1bcb4daffd91af1",
+        "resource": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "namespace": "demo",
+          "name": "checkout",
+          "uid": "checkout-uid",
+          "resourceVersion": "1"
+        },
+        "category": "pod-affinity",
+        "state": "insufficient-evidence",
+        "evidenceRefs": [],
+        "excludedEvidenceRefs": [],
+        "explanation": "Related event category is a supporting signal, not causal proof; alternatives may coexist."
+      },
+      {
+        "id": "685456411e66879d60a6cf3ed93f257102f64238bb16822f881926bef34f1e18",
+        "resource": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "namespace": "demo",
+          "name": "checkout",
+          "uid": "checkout-uid",
+          "resourceVersion": "1"
+        },
+        "category": "pod-anti-affinity",
+        "state": "insufficient-evidence",
+        "evidenceRefs": [],
+        "excludedEvidenceRefs": [],
+        "explanation": "Related event category is a supporting signal, not causal proof; alternatives may coexist."
+      },
+      {
+        "id": "b3cf3b756760720bf4caca2a57c17f01304303888966b88450781ffeeaa50777",
+        "resource": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "namespace": "demo",
+          "name": "checkout",
+          "uid": "checkout-uid",
+          "resourceVersion": "1"
+        },
+        "category": "topology-spread",
+        "state": "insufficient-evidence",
+        "evidenceRefs": [],
+        "excludedEvidenceRefs": [],
+        "explanation": "Related event category is a supporting signal, not causal proof; alternatives may coexist."
+      },
+      {
+        "id": "aad3f1da668acd0e92560266d7b310af8113fedfc0ee4b269dcd4766fef96a13",
+        "resource": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "namespace": "demo",
+          "name": "checkout",
+          "uid": "checkout-uid",
+          "resourceVersion": "1"
+        },
+        "category": "node-pod-capacity",
+        "state": "insufficient-evidence",
+        "evidenceRefs": [],
+        "excludedEvidenceRefs": [],
+        "explanation": "Related event category is a supporting signal, not causal proof; alternatives may coexist."
+      },
+      {
         "id": "65ab8003059c04d492536d8dc311f8939eaea179d91b24725ff1ffdf5f50c689",
         "resource": {
           "cluster": "fixture-cluster",
@@ -155,6 +240,43 @@
         "explanation": "Related event category is a supporting signal, not causal proof; alternatives may coexist."
       },
       {
+        "id": "3b6cb778f77a93b66cb6eadda3a19c52862d79a0edc391bc8c47f7ac436e6fc4",
+        "resource": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "namespace": "demo",
+          "name": "checkout",
+          "uid": "checkout-uid",
+          "resourceVersion": "1"
+        },
+        "category": "missing-config",
+        "state": "insufficient-evidence",
+        "evidenceRefs": [],
+        "excludedEvidenceRefs": [],
+        "explanation": "Related event category is a supporting signal, not causal proof; alternatives may coexist."
+      },
+      {
+        "id": "b22011caa3357688de3922d763c383b01eb1d56a58d503a0bb6e95dc8ff77fbc",
+        "resource": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "v1",
+          "kind": "Pod",
+          "namespace": "demo",
+          "name": "crash",
+          "uid": "crash-uid",
+          "resourceVersion": "1"
+        },
+        "category": "oom-killed",
+        "state": "independently-confirmed",
+        "evidenceRefs": [],
+        "excludedEvidenceRefs": [],
+        "confirmingEvidenceRefs": [
+          "073b2ccb7caec7fb5d321ea8bf073e2185114af790d20b333510b5021848cf4c"
+        ],
+        "explanation": "Container(s) app were terminated with reason OOMKilled: they reached their memory limit. This does not establish a memory leak."
+      },
+      {
         "id": "0df8a3d2f40500e5b88e10afd2ff8e9eea7f41d52a9dfa39ac5f0dae6e8d99c0",
         "resource": {
           "cluster": "fixture-cluster",
@@ -170,16 +292,41 @@
         "evidenceRefs": [],
         "excludedEvidenceRefs": [],
         "explanation": "Related event category is a supporting signal, not causal proof; alternatives may coexist."
+      },
+      {
+        "id": "78e6835c6f6c7b9d8af05db4008c8861caf5c7e174033f8c2323c8b777e67113",
+        "resource": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "v1",
+          "kind": "Pod",
+          "namespace": "demo",
+          "name": "crash",
+          "uid": "crash-uid",
+          "resourceVersion": "1"
+        },
+        "category": "application-exit",
+        "state": "insufficient-evidence",
+        "evidenceRefs": [],
+        "excludedEvidenceRefs": [],
+        "explanation": "Related event category is a supporting signal, not causal proof; alternatives may coexist."
       }
     ],
-    "runbookID": "workload-availability",
+    "runbookID": "pod-lifecycle-events-first",
     "runbookVersion": "1",
+    "runbookVariant": "no-related-events",
     "maxSteps": 2,
     "mode": "off",
     "calls": 0,
-    "selection": "B",
+    "selection": "A",
     "decisionSource": "deterministic",
     "steps": [
+      {
+        "id": "inspect-related-events",
+        "readOnly": true,
+        "question": "Inspect observed events related to affected resource UIDs.",
+        "evidenceRefs": [],
+        "status": "no-matching-evidence"
+      },
       {
         "id": "inspect-workload-status",
         "readOnly": true,
@@ -189,13 +336,6 @@
           "0ac9e171b1147010395681826b1f5d06ea0838d1c852519233fbd58e50fee081"
         ],
         "status": "snapshot-evidence-found"
-      },
-      {
-        "id": "inspect-related-events",
-        "readOnly": true,
-        "question": "Inspect observed events related to affected resource UIDs.",
-        "evidenceRefs": [],
-        "status": "no-matching-evidence"
       }
     ],
     "stopReason": "runbook-complete"

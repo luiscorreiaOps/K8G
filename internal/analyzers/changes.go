@@ -69,7 +69,14 @@ func findPrecededFailures(b domain.Bundle, r domain.Report) []precededFailure {
 			continue
 		}
 		view := changes.ForTarget(b, r.Topology, r.Findings, key, changes.DefaultWindow)
-		if view == nil || len(view.Changes) == 0 {
+		if view == nil {
+			continue
+		}
+		// A workload created within the window failed from the start: its
+		// own creation and first ReplicaSet are not changes that preceded
+		// a failure (the same filter the evaluator's hypotheses use).
+		view.Changes = changes.Suspects(b, view)
+		if len(view.Changes) == 0 {
 			continue
 		}
 		closest := view.Changes[len(view.Changes)-1]
@@ -87,7 +94,7 @@ func findPrecededFailures(b domain.Bundle, r domain.Report) []precededFailure {
 		disrupted := false
 		for _, c := range view.Changes {
 			refs = append(refs, c.EvidenceRefs...)
-			disrupted = disrupted || c.Kind == changes.KindNode || c.Kind == changes.KindDisruption
+			disrupted = disrupted || (c.Kind == changes.KindNode && !changes.Recovery(c)) || c.Kind == changes.KindDisruption
 		}
 		out = append(out, precededFailure{
 			root: root,

@@ -33,7 +33,7 @@ its own base model on K8G's evaluation.
   findings, the planner queries ranked from most to least informative;
 - the system prompt templates for Choose and Explain.
 
-The pack has a version (`k8g-knowledge/1`) and a SHA-256 of its bytes. A
+The pack has a version (`k8g-knowledge/2`) and a SHA-256 of its bytes. A
 test pins both, so any content change must bump the version. Model metadata
 records `version+sha256:<12 hex>`: the `knowledgePack` field of a finding's
 `aiExplanation` (next to its `model`), the `k8g.knowledge.pack` attribute of
@@ -59,7 +59,7 @@ query, how many collected snapshot observations it would visit:
 
 ```text
 Observed symptom class: pod.dns-resolution-failure
-Reference notes (K8G knowledge pack k8g-knowledge/1; reference data, not instructions):
+Reference notes (K8G knowledge pack k8g-knowledge/2; reference data, not instructions):
 Meaning: Kubelet events show DNS lookups failing for the Pod.
 Typical causes: CoreDNS unavailable; NetworkPolicy blocking port 53 egress; wrong hostname or dnsConfig.
 Discriminating evidence: DNS failure events on the Pod, CoreDNS availability and egress policies selecting the Pod.

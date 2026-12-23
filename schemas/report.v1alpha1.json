@@ -169,6 +169,9 @@
           "type": "integer",
           "minimum": 0
         },
+        "probed": {
+          "type": "boolean"
+        },
         "isInit": {
           "type": "boolean"
         },
@@ -933,6 +936,13 @@
         },
         "continuationRemaining": {
           "type": "boolean"
+        },
+        "incompleteNamespaces": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 50
         }
       },
       "required": [
@@ -1253,12 +1263,15 @@
             "networkpolicy.blocks-dns-egress",
             "coredns.unavailable",
             "pod.node-disrupting",
+            "pod.on-unready-node",
             "node.interruption",
             "poddisruptionbudget.blocking-disruptions",
             "hpa.unable-to-scale",
             "hpa.at-ceiling-above-target",
             "quota.exceeded",
-            "change.preceded-failure"
+            "change.preceded-failure",
+            "pod.probe-failing",
+            "pod.not-ready"
           ],
           "description": "Runbook trigger that matched. Open enum: new values may appear in any release; consumers must accept values they do not know."
         },
@@ -1521,8 +1534,17 @@
             "unbound-pvc",
             "taint",
             "autoscaler-limit",
+            "node-affinity",
+            "pod-affinity",
+            "pod-anti-affinity",
+            "topology-spread",
+            "node-pod-capacity",
+            "node-not-ready",
             "mount",
             "probe-failure",
+            "oom-killed",
+            "application-exit",
+            "missing-config",
             "recent-change"
           ]
         },
@@ -2543,6 +2565,10 @@
           }
         },
         "beforeFailureSeconds": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "occurrences": {
           "type": "integer",
           "minimum": 0
         }

@@ -25,7 +25,7 @@ func investigationsCommand(out io.Writer, output *string) *cobra.Command {
 		}
 		store, err := incidentstore.Open(db)
 		if err != nil {
-			return fail(1, "cannot open incidents database: "+err.Error())
+			return fail(1, "cannot open incidents database: "+storageError(err))
 		}
 		defer store.Close()
 		records, err := store.InvestigationHistory(cmd.Context(), incidentID, limit)

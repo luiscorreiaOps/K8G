@@ -92,13 +92,47 @@
           "resourceVersion": "1"
         },
         "category": "probe-failure",
+        "state": "insufficient-evidence",
+        "evidenceRefs": [],
+        "excludedEvidenceRefs": [],
+        "explanation": "Related event category is a supporting signal, not causal proof; alternatives may coexist."
+      },
+      {
+        "id": "8605f94167a083b90f0d5e1f6f5a926fce8e3a796b39dc8cc7fcc231a57fc391",
+        "resource": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "v1",
+          "kind": "Pod",
+          "namespace": "demo",
+          "name": "checkout-7d9-new",
+          "uid": "checkout-7d9-new-uid",
+          "resourceVersion": "1"
+        },
+        "category": "oom-killed",
+        "state": "insufficient-evidence",
+        "evidenceRefs": [],
+        "excludedEvidenceRefs": [],
+        "explanation": "Related event category is a supporting signal, not causal proof; alternatives may coexist."
+      },
+      {
+        "id": "9b533e73a45374ae6fdd9c57946638175492e2344368b0ada69bd170770975da",
+        "resource": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "v1",
+          "kind": "Pod",
+          "namespace": "demo",
+          "name": "checkout-7d9-new",
+          "uid": "checkout-7d9-new-uid",
+          "resourceVersion": "1"
+        },
+        "category": "application-exit",
         "state": "independently-confirmed",
         "evidenceRefs": [],
         "excludedEvidenceRefs": [],
         "confirmingEvidenceRefs": [
           "60bfdccb4a9fe6ba938c1c5f8119d30098b3eaa533a32b439f45ce1726c6a800"
         ],
-        "explanation": "Related event category is a supporting signal, not causal proof; alternatives may coexist."
+        "explanation": "Container(s) app exited on their own (reason Error or Completed) and configure no probe that could have killed them: the process ended. Its logs (k8g logs) hold the exit cause."
       },
       {
         "id": "a6d17bdd68048b463b24e832ab69ff314e6188dcbc49ef16b8f85e5c1cb220e5",
@@ -169,6 +203,108 @@
         "explanation": "Related event category is a supporting signal, not causal proof; alternatives may coexist."
       },
       {
+        "id": "18a449bca6a4b2d56c4f41b385a5bd6f817b00756d9ab1fd3aceaedc50faa410",
+        "resource": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "namespace": "demo",
+          "name": "checkout",
+          "uid": "checkout-uid",
+          "resourceVersion": "1"
+        },
+        "category": "autoscaler-limit",
+        "state": "insufficient-evidence",
+        "evidenceRefs": [],
+        "excludedEvidenceRefs": [],
+        "explanation": "Related event category is a supporting signal, not causal proof; alternatives may coexist."
+      },
+      {
+        "id": "4dc2cf4acb27630b2ade0e3faf6367a5a96b945ab08f7754fef143187521114f",
+        "resource": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "namespace": "demo",
+          "name": "checkout",
+          "uid": "checkout-uid",
+          "resourceVersion": "1"
+        },
+        "category": "node-affinity",
+        "state": "insufficient-evidence",
+        "evidenceRefs": [],
+        "excludedEvidenceRefs": [],
+        "explanation": "Related event category is a supporting signal, not causal proof; alternatives may coexist."
+      },
+      {
+        "id": "a2589984c8a8b51201c311691c6437f006268397ec0c851ba1bcb4daffd91af1",
+        "resource": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "namespace": "demo",
+          "name": "checkout",
+          "uid": "checkout-uid",
+          "resourceVersion": "1"
+        },
+        "category": "pod-affinity",
+        "state": "insufficient-evidence",
+        "evidenceRefs": [],
+        "excludedEvidenceRefs": [],
+        "explanation": "Related event category is a supporting signal, not causal proof; alternatives may coexist."
+      },
+      {
+        "id": "685456411e66879d60a6cf3ed93f257102f64238bb16822f881926bef34f1e18",
+        "resource": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "namespace": "demo",
+          "name": "checkout",
+          "uid": "checkout-uid",
+          "resourceVersion": "1"
+        },
+        "category": "pod-anti-affinity",
+        "state": "insufficient-evidence",
+        "evidenceRefs": [],
+        "excludedEvidenceRefs": [],
+        "explanation": "Related event category is a supporting signal, not causal proof; alternatives may coexist."
+      },
+      {
+        "id": "b3cf3b756760720bf4caca2a57c17f01304303888966b88450781ffeeaa50777",
+        "resource": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "namespace": "demo",
+          "name": "checkout",
+          "uid": "checkout-uid",
+          "resourceVersion": "1"
+        },
+        "category": "topology-spread",
+        "state": "insufficient-evidence",
+        "evidenceRefs": [],
+        "excludedEvidenceRefs": [],
+        "explanation": "Related event category is a supporting signal, not causal proof; alternatives may coexist."
+      },
+      {
+        "id": "aad3f1da668acd0e92560266d7b310af8113fedfc0ee4b269dcd4766fef96a13",
+        "resource": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "namespace": "demo",
+          "name": "checkout",
+          "uid": "checkout-uid",
+          "resourceVersion": "1"
+        },
+        "category": "node-pod-capacity",
+        "state": "insufficient-evidence",
+        "evidenceRefs": [],
+        "excludedEvidenceRefs": [],
+        "explanation": "Related event category is a supporting signal, not causal proof; alternatives may coexist."
+      },
+      {
         "id": "65ab8003059c04d492536d8dc311f8939eaea179d91b24725ff1ffdf5f50c689",
         "resource": {
           "cluster": "fixture-cluster",
@@ -231,6 +367,23 @@
           "resourceVersion": "1"
         },
         "category": "probe-failure",
+        "state": "insufficient-evidence",
+        "evidenceRefs": [],
+        "excludedEvidenceRefs": [],
+        "explanation": "Related event category is a supporting signal, not causal proof; alternatives may coexist."
+      },
+      {
+        "id": "3b6cb778f77a93b66cb6eadda3a19c52862d79a0edc391bc8c47f7ac436e6fc4",
+        "resource": {
+          "cluster": "fixture-cluster",
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "namespace": "demo",
+          "name": "checkout",
+          "uid": "checkout-uid",
+          "resourceVersion": "1"
+        },
+        "category": "missing-config",
         "state": "insufficient-evidence",
         "evidenceRefs": [],
         "excludedEvidenceRefs": [],

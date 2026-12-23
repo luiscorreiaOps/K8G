@@ -144,13 +144,14 @@ func TestRunAdaptiveStopsEarlyOnceConfident(t *testing.T) {
 
 func TestRunAdaptiveReordersProbesByInformationGain(t *testing.T) {
 	ref := domain.ResourceRef{Cluster: "c", Kind: "Pod", Name: "p", UID: "p"}
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	event := func(id string) domain.Evidence {
-		return domain.Evidence{ID: id, Observation: domain.Observation{Ref: domain.ResourceRef{Kind: "Event"}, Regarding: &ref}}
+		return domain.Evidence{ID: id, Observation: domain.Observation{Ref: domain.ResourceRef{Kind: "Event"}, Regarding: &ref, EventCategory: "probe-failure", EventTime: now.Add(-time.Minute).Format(time.RFC3339)}}
 	}
 	// pod-lifecycle declares workload-status first, but this fixture has 5
-	// matching Events and no other target evidence, so the information-gain
-	// reorder should run events first.
-	b := domain.Bundle{Evidence: []domain.Evidence{event("e1"), event("e2"), event("e3"), event("e4"), event("e5")}}
+	// matching categorized, fresh Events and no other target evidence, so
+	// the information-gain reorder should run events first.
+	b := domain.Bundle{CollectedAt: now, Evidence: []domain.Evidence{event("e1"), event("e2"), event("e3"), event("e4"), event("e5")}}
 	r := domain.Report{Findings: []domain.Finding{{Analyzer: "pod.crash-loop", Resource: ref}}}
 
 	bounded, err := RunBounded(context.Background(), b, r, nil, 1)
@@ -173,8 +174,8 @@ func TestRunAdaptiveReordersProbesByInformationGain(t *testing.T) {
 func TestRunAdaptiveExploresTopologyAsAGenuineThirdCandidate(t *testing.T) {
 	pod := domain.ResourceRef{Cluster: "c", Kind: "Pod", Namespace: "ns", Name: "p", UID: "p"}
 	rs := domain.ResourceRef{Cluster: "c", Kind: "ReplicaSet", Namespace: "ns", Name: "rs", UID: "rs"}
-	// Only the owning ReplicaSet, a topology neighbor, has evidence, so
-	// Topology is the only candidate with any information gain.
+	// The owning ReplicaSet, a topology neighbor, has evidence and there
+	// are no Events, so Topology moves ahead of the empty Events step.
 	b := domain.Bundle{Cluster: "c", Evidence: append([]domain.Evidence{
 		{ID: "pod", Observation: domain.Observation{Ref: pod, Owners: []domain.ResourceRef{rs}}},
 	}, rsEvidence(rs, 5)...)}
@@ -185,15 +186,15 @@ func TestRunAdaptiveExploresTopologyAsAGenuineThirdCandidate(t *testing.T) {
 		t.Fatalf("expected RunBounded to never consider Topology at all (RunAdaptive-only), got %+v %v", bounded, err)
 	}
 
-	adaptive, err := RunAdaptive(context.Background(), b, r, nil, 1)
+	adaptive, err := RunAdaptive(context.Background(), b, r, nil, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(adaptive.Steps) != 1 || adaptive.Steps[0].ID != runbook.Topology {
-		t.Fatalf("expected RunAdaptive to explore and select the higher-information-gain Topology candidate, got %+v", adaptive.Steps)
+	if len(adaptive.Steps) != 2 || adaptive.Steps[0].ID != runbook.Status || adaptive.Steps[1].ID != runbook.Topology {
+		t.Fatalf("expected the runbook's status step, then Topology ahead of the empty Events step, got %+v", adaptive.Steps)
 	}
-	if len(adaptive.Steps[0].EvidenceRefs) != 5 {
-		t.Fatalf("expected all 5 neighboring ReplicaSet evidence entries surfaced, got %+v", adaptive.Steps[0].EvidenceRefs)
+	if len(adaptive.Steps[1].EvidenceRefs) != 5 {
+		t.Fatalf("expected all 5 neighboring ReplicaSet evidence entries surfaced, got %+v", adaptive.Steps[1].EvidenceRefs)
 	}
 }
 
@@ -798,7 +799,7 @@ func TestBuildChoiceAndStepEvidenceUseThePromotedPrimary(t *testing.T) {
 		{ID: "rs", Observation: domain.Observation{Ref: rs}},
 	}}
 	r := domain.Report{Findings: []domain.Finding{
-		{ID: "a", Analyzer: "pod.probe-failing", Severity: "warning", Resource: other},
+		{ID: "a", Analyzer: "pod.missing-resource-requests", Severity: "warning", Resource: other},
 		{ID: "b", Analyzer: "pod.crash-loop", Severity: "warning", Resource: crash},
 	}, Topology: graph.Build(b)}
 	choice, ok := BuildChoice(b, r, true)
@@ -837,5 +838,30 @@ func TestRunAdaptiveWithProbesUnfinishedHopIsNotAHealthyPath(t *testing.T) {
 	d := got.ConnectivityPathDiagnosis
 	if d == nil || d.Healthy || d.BrokenAtHop != 1 || len(d.Hops) != 2 {
 		t.Fatalf("expected hop 1 reported as the unverified break, got %+v", d)
+	}
+}
+
+// TestAdaptiveIgnoresEventsThatCannotSupportAHypothesis: a crash loop's
+// unclassified BackOff Events, and categorized Events older than the
+// evaluator's freshness window (the kubelet stops refreshing repeated
+// Events), must not move the Pod status out of a one-step budget.
+func TestAdaptiveIgnoresEventsThatCannotSupportAHypothesis(t *testing.T) {
+	ref := domain.ResourceRef{Cluster: "c", Kind: "Pod", Name: "p", UID: "p"}
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	for name, mod := range map[string]func(*domain.Observation){
+		"unclassified": func(o *domain.Observation) { o.EventCategory = "unclassified" },
+		"stale":        func(o *domain.Observation) { o.EventTime = now.Add(-time.Hour).Format(time.RFC3339) },
+	} {
+		b := domain.Bundle{CollectedAt: now, Evidence: []domain.Evidence{{ID: "pod", Observation: domain.Observation{Ref: ref}}}}
+		for _, id := range []string{"e1", "e2", "e3"} {
+			o := domain.Observation{Ref: domain.ResourceRef{Kind: "Event"}, Regarding: &ref, EventCategory: "probe-failure", EventTime: now.Add(-time.Minute).Format(time.RFC3339)}
+			mod(&o)
+			b.Evidence = append(b.Evidence, domain.Evidence{ID: id, Observation: o})
+		}
+		r := domain.Report{Findings: []domain.Finding{{Analyzer: "pod.crash-loop", Resource: ref}}}
+		got, err := RunAdaptive(context.Background(), b, r, nil, 1)
+		if err != nil || len(got.Steps) != 1 || got.Steps[0].ID != "inspect-workload-status" {
+			t.Fatalf("%s: the runbook's status step must run first, got %+v %v", name, got.Steps, err)
+		}
 	}
 }
