@@ -515,3 +515,18 @@ func TestPseudonymizationNeverRewritesFixedPromptText(t *testing.T) {
 		t.Fatal("a finding in a denied namespace was sent")
 	}
 }
+
+func TestDLPRedactsGrafanaServiceAccountTokenAndKeepsSurroundingText(t *testing.T) {
+	token := "glsa_" + "Xy12AbCdEfGhIjKlMnOpQrStUvWx_0a1b2c3d"
+	counts := map[string]int{}
+	got := dlp("runbook: query Grafana with "+token+" then check panel 4", counts)
+	if strings.Contains(got, "glsa_") || strings.Contains(got, "Xy12AbCd") {
+		t.Fatalf("token reached the outbound text: %q", got)
+	}
+	if !strings.HasPrefix(got, "runbook: query Grafana with [redacted:") || !strings.HasSuffix(got, "] then check panel 4") {
+		t.Fatalf("surrounding text not kept: %q", got)
+	}
+	if counts["grafana-service-account-token"] != 1 {
+		t.Fatalf("unexpected counts: %v", counts)
+	}
+}

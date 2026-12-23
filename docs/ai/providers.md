@@ -239,7 +239,7 @@ Every outbound text is scanned after pseudonymization. The scanner looks for:
 
 - private key blocks
 - credentials in URLs
-- provider API keys (`sk-…`, `AIza…`, `ghp_…`, `xox…`, `glpat-…`)
+- provider API keys (`sk-…`, `AIza…`, `ghp_…`, `xox…`, `glpat-…`, Grafana `glsa_…`)
 - AWS access keys
 - JWTs
 - bearer tokens

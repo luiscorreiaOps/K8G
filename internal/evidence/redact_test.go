@@ -43,3 +43,42 @@ func TestRedactLinesHandlesNilAndPreservesOrder(t *testing.T) {
 		t.Fatalf("unexpected result: %+v", out)
 	}
 }
+
+func TestRedactLineRemovesGrafanaServiceAccountTokenAndKeepsTheRest(t *testing.T) {
+	token := "glsa_" + "Xy12AbCdEfGhIjKlMnOpQrStUvWx_0a1b2c3d"
+	line := "grafana datasource call with " + token + " returned 401"
+	got, counts := RedactLineCounts(line)
+	if strings.Contains(got, token) || strings.Contains(got, "Xy12AbCd") {
+		t.Fatalf("token survived redaction: %q", got)
+	}
+	if want := "grafana datasource call with [redacted:grafana-service-account-token] returned 401"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	if counts["grafana-service-account-token"] != 1 {
+		t.Fatalf("unexpected counts: %v", counts)
+	}
+	if short := "the glsa_short prefix alone"; RedactLine(short) != short {
+		t.Fatalf("a short glsa_ word should stay: %q", RedactLine(short))
+	}
+}
+
+// Notes, logs and reports go through RedactLine, not only model egress, so
+// it must catch the provider keys and credential shapes egress DLP knows.
+func TestRedactLineCoversProviderKeysAndCredentialShapes(t *testing.T) {
+	for _, tc := range []struct{ in, kind, secret string }{
+		{"raised the limit; token=ghp_abcdefghijklmnopqrstuvwxyz0123456789 used", "provider-api-key", "ghp_abcdefghijklmnopqrstuvwxyz0123456789"},
+		{"key sk-proj-abcdefghijklmnopqrstuvwx leaked", "provider-api-key", "sk-proj-abcdefghijklmnopqrstuvwx"},
+		{"pushed with glpat-abcdefghijklmnopqrst12", "provider-api-key", "glpat-abcdefghijklmnopqrst12"},
+		{"db at postgres://app:hunter2secret@db.internal:5432", "url-credentials", "hunter2secret"},
+		{"set password=Sup3rS3cretValue on the pool", "secret-assignment", "Sup3rS3cretValue"},
+		{"Authorization: Bearer abcdefghijklmnopqrstuvwxyz", "bearer-token", "abcdefghijklmnopqrstuvwxyz"},
+	} {
+		got := RedactLine(tc.in)
+		if strings.Contains(got, tc.secret) || !strings.Contains(got, "[redacted:"+tc.kind+"]") {
+			t.Errorf("RedactLine(%q) = %q, want the secret replaced by [redacted:%s]", tc.in, got, tc.kind)
+		}
+	}
+	if got := RedactLine("the token expired after rotation"); got != "the token expired after rotation" {
+		t.Fatalf("ordinary prose changed: %q", got)
+	}
+}
