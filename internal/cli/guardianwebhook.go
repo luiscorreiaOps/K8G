@@ -1,11 +1,9 @@
 package cli
 
 import (
-	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -16,6 +14,7 @@ import (
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/guardianwebhook"
+	"github.com/luiscorreiaOps/K8G/internal/httpserve"
 	"github.com/luiscorreiaOps/K8G/internal/logx"
 	guardianv1alpha1 "github.com/luiscorreiaOps/K8G/internal/operator/v1alpha1"
 	"github.com/spf13/cobra"
@@ -86,17 +85,6 @@ func guardianWebhookCommand(out, errOut io.Writer) *cobra.Command {
 		}
 		log := handler.Logger
 		server := &http.Server{Addr: address, Handler: logx.AccessLog(log, handler), ErrorLog: logx.ServerErrorLog(log), TLSConfig: &tls.Config{GetCertificate: reloader.GetCertificate}, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192}
-		done := make(chan struct{})
-		defer close(done)
-		go func() {
-			select {
-			case <-cmd.Context().Done():
-				shutdown, cancel := context.WithTimeout(context.WithoutCancel(cmd.Context()), 5*time.Second)
-				defer cancel()
-				_ = server.Shutdown(shutdown) // Serve reports the outcome
-			case <-done:
-			}
-		}()
 		policySource := "built-in default (k8g-action-lab only)"
 		switch {
 		case policyFile != "":
@@ -111,7 +99,7 @@ func guardianWebhookCommand(out, errOut io.Writer) *cobra.Command {
 				}
 			}
 			log.Infof("Scoped Guardian enforcement webhook listening on %s", address)
-			if err := server.ListenAndServeTLS("", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			if err := httpserve.Run(cmd.Context(), server, 5*time.Second, func() error { return server.ListenAndServeTLS("", "") }); err != nil {
 				return fail(1, err.Error())
 			}
 			return nil

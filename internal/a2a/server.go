@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/httpserve"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/logx"
 	"github.com/luiscorreiaOps/K8G/internal/mcp"
@@ -731,25 +732,11 @@ func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback boo
 		return err
 	}
 	server := &http.Server{Handler: logx.AccessLog(h.options.Logger, h), ErrorLog: logx.ServerErrorLog(h.options.Logger), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: h.options.Timeout + 2*time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192, BaseContext: func(net.Listener) context.Context { return ctx }}
-	done := make(chan struct{})
-	defer close(done)
-	go func() {
-		select {
-		case <-ctx.Done():
-			shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			defer cancel()
-			_ = server.Shutdown(shutdown) // Serve reports the outcome
-		case <-done:
-		}
-	}()
 	if ready != nil {
 		ready(listener.Addr().String())
 	}
-	err = tlsConfig.Serve(server, listener)
+	err = httpserve.Run(ctx, server, 5*time.Second, func() error { return tlsConfig.Serve(server, listener) })
 	h.waitPushes(10 * time.Second)
-	if errors.Is(err, http.ErrServerClosed) {
-		return nil
-	}
 	return err
 }
 
