@@ -108,7 +108,7 @@ Run `k8g --help` for every command and `k8g <command> --help` for its flags.
 - **Features:** [network reachability](docs/network-reachability.md), [external analyzers](docs/external-analyzers.md), [remediation operations](docs/remediation-operations.md), [approval keys](docs/security/approval-keys.md)
 - **AI layer:** [model foundation](docs/ai/model-foundation.md), [retrieval](docs/ai/rag.md), [ranking](docs/ai/ranking.md), [providers](docs/ai/providers.md)
 - **Interfaces:** [local API](docs/openapi.json), [Helm chart](charts/k8g/README.md)
-- **Index:** [llms.txt](llms.txt), every doc as a plain-text link
+- **Index:** [llms.txt](llms.txt)
 
 ## Data handling
 
