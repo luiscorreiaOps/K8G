@@ -170,10 +170,18 @@ func New(out, errOut io.Writer) *cobra.Command {
 		if tw, ok := out.(*tui.Writer); ok {
 			file, _ := tw.Underlying().(*os.File)
 			caps := logs.caps(file)
-			if output == "json" || output == "yaml" || cmd.Name() == "mcp" || cmd.Name() == "console" || cmd.HasParent() && cmd.Parent().Name() == "completion" || cmd.Name() == "completion" {
+			machine := output == "json" || output == "yaml" || cmd.Name() == "mcp" || cmd.Name() == "console" || cmd.HasParent() && cmd.Parent().Name() == "completion" || cmd.Name() == "completion"
+			if machine {
 				caps.Color = false
 			}
 			tw.Set(caps)
+			// Tables fit a terminal: a long last column wraps under itself.
+			// Pipes, files and machine formats keep every row whole.
+			if machine {
+				tw.SetWidth(0)
+			} else {
+				tw.SetWidth(doctorWidth(tw))
+			}
 		}
 		// Initialized once for every subcommand, not per command: long-running
 		// servers also emit spans and metrics, and PersistentPostRunE shuts the

@@ -97,6 +97,10 @@ contains.
   it differs and the Kubernetes version beside the cluster ID.
 - `k8g version` prints one labelled line per fact (`K8G Version:`,
   `Commit:`).
+- Tables fit the terminal: a long last column wraps under itself (pipes
+  and files keep whole rows). `compare`, `incidents list`, `models list`
+  and `explain RULE` use the report layout: `compare` groups incidents by
+  what happened to them and names rules that are new or gone.
 - Table output and logs are colored on a terminal (severity, coverage and
   hypothesis states), after alignment and only for anchored tokens, with
   16-color ANSI and ASCII fallbacks; `--color auto|always|never`,

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"io"
 	"os"
 	"regexp"
 	"strings"
@@ -239,5 +240,35 @@ func TestBrandRed(t *testing.T) {
 	}
 	if c := Detect(nil, Never, func(*os.File) bool { return true }); c.Rich {
 		t.Fatal("no color means no rich color")
+	}
+}
+
+// A table row wider than the terminal wraps its last column under that
+// column; narrow rows, pipes and a last column with too little room are
+// kept whole.
+func TestWriterFitsTablesToTheTerminal(t *testing.T) {
+	var b strings.Builder
+	w := NewWriter(&b)
+	w.SetWidth(40)
+	in := "RULE        MEANING\npod.x       one two three four five six seven eight nine\nshort       ok\n"
+	if _, err := io.WriteString(w, in); err != nil {
+		t.Fatal(err)
+	}
+	want := "RULE        MEANING\npod.x       one two three four five six\n            seven eight nine\nshort       ok\n"
+	if b.String() != want {
+		t.Fatalf("got\n%s\nwant\n%s", b.String(), want)
+	}
+	b.Reset()
+	w.SetWidth(0)
+	_, _ = io.WriteString(w, in)
+	if b.String() != in {
+		t.Fatalf("a pipe must keep rows whole:\n%s", b.String())
+	}
+	b.Reset()
+	w.SetWidth(30)
+	wide := "RESOURCE                  NOTES\nPod/demo/a-very-long-name  text that cannot wrap here\n"
+	_, _ = io.WriteString(w, wide)
+	if b.String() != wide {
+		t.Fatalf("too little room must keep the row whole:\n%s", b.String())
 	}
 }

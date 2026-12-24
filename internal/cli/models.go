@@ -9,6 +9,7 @@ import (
 
 	"github.com/luiscorreiaOps/K8G/internal/knowledge"
 	"github.com/luiscorreiaOps/K8G/internal/llm/local"
+	"github.com/luiscorreiaOps/K8G/internal/tui"
 	"github.com/spf13/cobra"
 )
 
@@ -69,11 +70,21 @@ k8g models list --model-config models.json`,
 				}
 				return listProfiles(out, cfg)
 			}
-			w := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
-			fmt.Fprintln(w, "PROVIDER\tWIRE FORMAT\tDEFAULT ENDPOINT\tSCOPE\tEMBEDDINGS\tNOTES")
-			fmt.Fprintln(w, "(default)\tOpenAI-compatible /v1/chat/completions\t--model-endpoint origin\tloopback-only (127.0.0.1), or on-premises HTTPS with --model-allow-nonloopback\tyes (/v1/embeddings)\tOllama, llama.cpp server, LM Studio, vLLM; no key")
+			v := newReportView(out)
+			v.title("models", "providers", "nothing is sent", "keys are never read")
+			presets := sortedRows(providerPresets, func(a, b providerPreset) int { return cmp.Compare(a.name, b.name) })
+			v.heading(fmt.Sprintf("Providers (%d)", len(presets)+1))
+			provider := func(name, wire, endpoint, scope, emb, notes string) {
+				v.line("")
+				v.line("   " + v.caps.Paint(tui.Strong, name) + v.caps.Paint(tui.Meta, "  "+wire))
+				v.field(5, 10, "endpoint", endpoint)
+				v.field(5, 10, "scope", scope)
+				v.field(5, 10, "embeddings", emb)
+				v.field(5, 10, "notes", notes)
+			}
 			// The local default first, then the presets by name.
-			for _, p := range sortedRows(providerPresets, func(a, b providerPreset) int { return cmp.Compare(a.name, b.name) }) {
+			provider("(default)", "OpenAI-compatible /v1/chat/completions", "--model-endpoint origin", "loopback-only (127.0.0.1), or on-premises HTTPS with --model-allow-nonloopback", "yes (/v1/embeddings)", "Ollama, llama.cpp server, LM Studio, vLLM; no key")
+			for _, p := range presets {
 				endpoint := p.endpoint
 				switch {
 				case p.regionRequired:
@@ -91,18 +102,18 @@ k8g models list --model-config models.json`,
 				if p.embeddings {
 					emb = "yes"
 				}
+				notes := p.notes
 				if p.keyEnv != "" {
-					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s; key e.g. --model-api-key-env %s\n", p.name, p.wire, endpoint, scope, emb, p.notes, p.keyEnv)
-				} else {
-					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", p.name, p.wire, endpoint, scope, emb, p.notes)
+					notes += "; key e.g. --model-api-key-env " + p.keyEnv
 				}
+				provider(p.name, string(p.wire), endpoint, scope, emb, notes)
 			}
-			fmt.Fprintln(w, "\t\t\t\t\t")
-			fmt.Fprintln(w, "CAPABILITIES\ttext A/B (or A/B/C, A/B/C/D)/ABSTAIN choice and short sanitized anomaly notes; no tool calling, no streaming, no JSON mode\t\t\t\t")
-			fmt.Fprintln(w, "HOSTED EGRESS\tpseudonymized names, DLP scan, egress policy, byte limits, optional audit and dry run ('k8g models egress-preview'); see docs/ai/providers.md\t\t\t\t")
-			fmt.Fprintf(w, "KNOWLEDGE\tprompts carry reference notes from the embedded knowledge pack %s (see 'k8g ai'); evaluate a model with 'k8g ai eval'\t\t\t\t\n", knowledge.Ref())
-			fmt.Fprintln(w, "RESILIENCE\tinvestigate/serve --model-cache-ttl/--model-max-consecutive-failures/--model-circuit-cooldown/--model-max-concurrent; multi-profile routing with --model-profile or --model-config profiles and --model-escalate\t\t\t\t")
-			return w.Flush()
+			v.heading("Every provider")
+			v.field(3, 13, "capabilities", "text A/B (or A/B/C, A/B/C/D)/ABSTAIN choice and short sanitized anomaly notes; no tool calling, no streaming, no JSON mode")
+			v.field(3, 13, "hosted egress", "pseudonymized names, DLP scan, egress policy, byte limits, optional audit and dry run ('k8g models egress-preview'); see docs/ai/providers.md")
+			v.field(3, 13, "knowledge", "prompts carry reference notes from the embedded knowledge pack "+knowledge.Ref()+" (see 'k8g ai'); evaluate a model with 'k8g ai eval'")
+			v.field(3, 13, "resilience", "investigate and serve take --model-cache-ttl, --model-max-consecutive-failures, --model-circuit-cooldown and --model-max-concurrent; multi-profile routing with --model-profile or --model-config profiles and --model-escalate")
+			return v.flush(out)
 		}}
 	list.Flags().StringVar(&listConfig, "model-config", "", "List the profiles of this profiles file instead; key values are never shown")
 	mf := &modelFlags{}

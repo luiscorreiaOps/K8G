@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"text/tabwriter"
+	"slices"
+	"strings"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/history"
+	"github.com/luiscorreiaOps/K8G/internal/tui"
 	"github.com/spf13/cobra"
 	"sigs.k8s.io/yaml"
 )
@@ -86,10 +88,40 @@ func renderComparison(out io.Writer, r history.Comparison, format string) error 
 		_, err = out.Write(raw)
 		return err
 	}
-	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	fmt.Fprintf(w, "K8G snapshot comparison | before=%s | after=%s\n", r.BeforeStatus, r.AfterStatus)
-	fmt.Fprintln(w, "RESOURCE\tSTATE\tRULES BEFORE\tRULES AFTER")
-	for _, c := range comparisonRows(r.Changes) {
+	return renderComparisonText(out, r)
+}
+
+// changeStateTitles name the comparison's sections, in changeStateOrder.
+var changeStateTitles = map[string]string{
+	"newly-observed":         "New in the later snapshot",
+	"previous-state-unknown": "In the later snapshot, earlier state unknown",
+	"observed-in-both":       "In both snapshots",
+	"current-state-unknown":  "Earlier only, current state unknown",
+	"not-observed-after":     "Not seen in the later snapshot",
+}
+
+// renderComparisonText lists incidents by what happened to them, each
+// resource with its rules and, when they changed, which rules are new and
+// which are gone.
+func renderComparisonText(out io.Writer, r history.Comparison) error {
+	v := newReportView(out)
+	v.title("compare", "", "before "+evidence.Safe(r.BeforeStatus), "after "+evidence.Safe(r.AfterStatus))
+	g := v.caps.G()
+	rows := comparisonRows(r.Changes)
+	count := map[string]int{}
+	for _, c := range rows {
+		count[c.State]++
+	}
+	state := ""
+	for _, c := range rows {
+		if c.State != state {
+			state = c.State
+			title := changeStateTitles[state]
+			if title == "" {
+				title = evidence.Safe(state)
+			}
+			v.heading(fmt.Sprintf("%s (%d)", title, count[state]))
+		}
 		i := changeIncident(c)
 		var before, after []string
 		if c.Before != nil {
@@ -98,10 +130,55 @@ func renderComparison(out io.Writer, r history.Comparison, format string) error 
 		if c.After != nil {
 			after = c.After.Rules
 		}
-		fmt.Fprintf(w, "%s/%s/%s\t%s\t%v\t%v\n", evidence.Safe(i.Resource.Kind), evidence.Safe(i.Resource.Namespace), evidence.Safe(i.Resource.Name), c.State, before, after)
+		// Incidents still present take their severity's color; the others
+		// are dim.
+		role := tui.Meta
+		if c.After != nil {
+			_, role = v.severityMark(c.After.Severity)
+		}
+		v.line("   " + v.caps.Paint(role, g.Dot) + " " + v.resource(i.Resource) + v.caps.Paint(tui.Meta, "  "+evidence.Safe(i.Severity)))
+		rules := after
+		if c.After == nil {
+			rules = before
+		}
+		v.field(5, 5, "rules", evidence.Safe(strings.Join(rules, ", ")))
+		if c.Before != nil && c.After != nil {
+			if added := ruleDiff(after, before); len(added) > 0 {
+				v.field(5, 5, "new", evidence.Safe(strings.Join(added, ", ")))
+			}
+			if gone := ruleDiff(before, after); len(gone) > 0 {
+				v.field(5, 5, "gone", evidence.Safe(strings.Join(gone, ", ")))
+			}
+		}
 	}
-	fmt.Fprintln(w, "Not observed does not mean resolved; partial coverage leaves state unknown.")
-	return w.Flush()
+	if len(rows) == 0 {
+		v.heading("Incidents")
+		v.line("   " + v.caps.Paint(tui.Meta, "No incidents in either snapshot."))
+	}
+	v.line("\n" + v.caps.Paint(tui.Meta, " "+strings.Repeat(g.Rule, doctorRuleWidth(v.width))))
+	var parts []string
+	for _, s := range changeStateOrder {
+		if n := count[s]; n > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", n, strings.ReplaceAll(s, "-", " ")))
+		}
+	}
+	if len(parts) == 0 {
+		parts = append(parts, "no incidents")
+	}
+	v.line(" " + strings.Join(parts, "   "))
+	v.line(" " + v.caps.Paint(tui.Meta, "Not observed does not mean resolved; partial coverage leaves state unknown."))
+	return v.flush(out)
+}
+
+// ruleDiff is the rules of a that are not in b, in a's order.
+func ruleDiff(a, b []string) []string {
+	var out []string
+	for _, r := range a {
+		if !slices.Contains(b, r) {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // changeIncident is the latest observation of a change's incident.

@@ -106,6 +106,9 @@ func Tint(text string, c Caps) string {
 type tinter struct {
 	c    Caps
 	cols []column
+	// width is the terminal's columns; a table row wider than it wraps
+	// its last column under itself. Zero keeps rows whole.
+	width int
 }
 
 func (t *tinter) line(line string) string {
@@ -121,9 +124,52 @@ func (t *tinter) line(line string) string {
 	case hasMetaPrefix(line):
 		return t.c.Paint(Meta, line)
 	case t.cols != nil:
-		return tintRow(line, t.cols, t.c)
+		return t.fit(line)
 	}
 	return line
+}
+
+// minLastColumn is the narrowest room a wrapped last column may have;
+// with less, the row is kept whole.
+const minLastColumn = 20
+
+// fit tints a table row and, when it is wider than the terminal, wraps the
+// text of its last column under that column's start.
+func (t *tinter) fit(line string) string {
+	r := []rune(line)
+	start := t.cols[len(t.cols)-1].start
+	// The last cell of a real row follows tabwriter's two-space padding;
+	// a caveat line under the table does not, and is left alone. A row
+	// stops one cell short of the edge, where terminals wrap.
+	room := t.width - 1 - start
+	if t.width <= 0 || len(r) < t.width || room < minLastColumn || len(r) <= start || start < 2 || r[start-1] != ' ' || r[start-2] != ' ' {
+		return tintRow(line, t.cols, t.c)
+	}
+	pieces := wrapRunes(strings.TrimSpace(string(r[start:])), room)
+	out := tintRow(string(r[:start])+pieces[0], t.cols, t.c)
+	for _, p := range pieces[1:] {
+		out += "\n" + strings.Repeat(" ", start) + p
+	}
+	return out
+}
+
+// wrapRunes breaks s at spaces into lines of at most width runes; a word
+// longer than width gets a line of its own.
+func wrapRunes(s string, width int) []string {
+	var lines []string
+	cur := ""
+	for _, w := range strings.Fields(s) {
+		switch {
+		case cur == "":
+			cur = w
+		case len([]rune(cur))+1+len([]rune(w)) <= width:
+			cur += " " + w
+		default:
+			lines = append(lines, cur)
+			cur = w
+		}
+	}
+	return append(lines, cur)
 }
 
 // Writer tints complete lines written to it, keeping table state across
@@ -143,7 +189,11 @@ type Writer struct {
 func NewWriter(w io.Writer) *Writer { return &Writer{w: w} }
 
 // Set changes the capabilities used for later writes.
-func (w *Writer) Set(c Caps) { w.t = tinter{c: c} }
+func (w *Writer) Set(c Caps) { w.t = tinter{c: c, width: w.t.width} }
+
+// SetWidth sets the terminal width that table rows are fitted to; zero (a
+// pipe or a file) keeps every row whole.
+func (w *Writer) SetWidth(n int) { w.t.width = n }
 
 // Caps returns the capabilities in use.
 func (w *Writer) Caps() Caps { return w.t.c }
@@ -152,7 +202,7 @@ func (w *Writer) Caps() Caps { return w.t.c }
 func (w *Writer) Underlying() io.Writer { return w.w }
 
 func (w *Writer) Write(p []byte) (int, error) {
-	if !w.t.c.Color {
+	if !w.t.c.Color && w.t.width <= 0 {
 		return w.w.Write(p)
 	}
 	var b strings.Builder

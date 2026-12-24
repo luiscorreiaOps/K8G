@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/store"
+	"github.com/luiscorreiaOps/K8G/internal/tui"
 	"github.com/spf13/cobra"
 	"sigs.k8s.io/yaml"
 )
@@ -298,39 +300,43 @@ func renderIncidentRecords(out io.Writer, records []incidentstore.Record, format
 		_, err = out.Write(raw)
 		return err
 	}
-	// One database can hold several clusters and namespaces, so each row
-	// names its resource's namespace and, when more than one cluster is
-	// listed, a short prefix of the cluster identity.
+	// One database can hold several clusters and namespaces, so each
+	// incident names its resource's namespace and, when more than one
+	// cluster is listed, a short prefix of the cluster identity.
 	clusters := map[string]bool{}
 	for _, r := range records {
 		clusters[r.Cluster] = true
 	}
-	w := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
-	header := "ID\tLIFECYCLE\tSEVERITY\tRESOURCE\tOCCURRENCES\tFIRST SEEN\tLAST SEEN\tSNAPSHOT"
-	if len(clusters) > 1 {
-		header = "ID\tCLUSTER\tLIFECYCLE\tSEVERITY\tRESOURCE\tOCCURRENCES\tFIRST SEEN\tLAST SEEN\tSNAPSHOT"
+	v := newReportView(out)
+	v.title("incidents list", "", fmt.Sprintf("%d %s", len(records), pluralWord(len(records), "incident", "incidents")))
+	if len(records) == 0 {
+		v.line("\n   " + v.caps.Paint(tui.Meta, "No incidents saved in this database yet."))
+		return v.flush(out)
 	}
-	fmt.Fprintln(w, header)
+	g := v.caps.G()
 	for _, r := range incidentRows(records) {
-		snapshot := r.SnapshotPath
-		if snapshot == "" {
-			snapshot = "-"
-		}
-		resource := r.ResourceKind + "/" + r.ResourceName
-		if ns := r.Incident.Resource.Namespace; ns != "" {
-			resource = r.ResourceKind + "/" + evidence.Safe(ns) + "/" + r.ResourceName
-		}
-		cluster := ""
+		ref := r.Incident.Resource
+		ref.Kind, ref.Name = r.ResourceKind, r.ResourceName
+		_, role := v.severityMark(r.Severity)
+		facts := []string{evidence.Safe(r.Lifecycle), evidence.Safe(r.Severity), fmt.Sprintf("%d %s", r.Occurrences, pluralWord(r.Occurrences, "occurrence", "occurrences"))}
 		if len(clusters) > 1 {
-			cluster = evidence.Safe(r.Cluster)
-			if len(cluster) > 12 {
-				cluster = cluster[:12]
+			c := evidence.Safe(r.Cluster)
+			if len(c) > 12 {
+				c = c[:12]
 			}
-			cluster += "\t"
+			facts = append(facts, "cluster "+c)
 		}
-		fmt.Fprintf(w, "%s\t%s%s\t%s\t%s\t%d\t%s\t%s\t%s\n", r.ID, cluster, r.Lifecycle, r.Severity, resource, r.Occurrences, r.FirstSeen.Format("2006-01-02T15:04:05Z"), r.LastSeen.Format("2006-01-02T15:04:05Z"), snapshot)
+		v.line("")
+		v.line("   " + v.caps.Paint(role, g.Dot) + " " + v.resource(ref) + v.caps.Paint(tui.Meta, "  "+strings.Join(facts, v.sep())))
+		v.line("     " + v.caps.Paint(tui.Meta, r.ID))
+		seen := "first seen " + r.FirstSeen.Format("2006-01-02T15:04:05Z") + v.sep() + "last seen " + r.LastSeen.Format("2006-01-02T15:04:05Z")
+		if r.SnapshotPath != "" {
+			seen += v.sep() + "snapshot " + evidence.Safe(r.SnapshotPath)
+		}
+		v.line("     " + v.caps.Paint(tui.Meta, seen))
 	}
-	return w.Flush()
+	v.line("\n   " + v.caps.Paint(tui.Meta, "Details of one: ") + v.caps.Paint(tui.Keyword, "k8g incidents show ID --db FILE"))
+	return v.flush(out)
 }
 
 // remediationRows orders remediation history newest first, then by plan ID.
@@ -341,13 +347,17 @@ func remediationRows(records []incidentstore.RemediationRecord) []incidentstore.
 }
 
 // incidentRows orders incidents most recently seen first; incidents seen at
-// the same time list open before resolved, critical first, then by ID.
+// the same time list open before resolved, critical first, then by
+// namespace, name and kind as scan lists resources, then by ID.
 func incidentRows(records []incidentstore.Record) []incidentstore.Record {
 	return sortedRows(records, func(a, b incidentstore.Record) int {
 		return cmp.Or(
 			b.LastSeen.Compare(a.LastSeen),
 			cmp.Compare(rankOf(a.Lifecycle, incidentstore.StatusOpen, incidentstore.StatusResolved), rankOf(b.Lifecycle, incidentstore.StatusOpen, incidentstore.StatusResolved)),
 			cmp.Compare(domain.SeverityRank(a.Severity), domain.SeverityRank(b.Severity)),
+			cmp.Compare(a.Incident.Resource.Namespace, b.Incident.Resource.Namespace),
+			cmp.Compare(a.ResourceName, b.ResourceName),
+			cmp.Compare(a.ResourceKind, b.ResourceKind),
 			cmp.Compare(a.ID, b.ID),
 		)
 	})

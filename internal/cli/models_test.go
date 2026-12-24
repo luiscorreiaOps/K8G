@@ -82,13 +82,18 @@ func TestModelsListOrder(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, stderr)
 	}
+	// Each provider starts a line at the item indent.
 	var got []string
-	for _, line := range strings.Split(out, "\n")[1:] {
-		if f := strings.Fields(line); len(f) > 0 && f[0] != "CAPABILITIES" {
-			got = append(got, f[0])
-			continue
+	in := false
+	for _, line := range strings.Split(out, "\n") {
+		switch {
+		case strings.Contains(line, "Providers ("):
+			in = true
+		case strings.Contains(line, "Every provider"):
+			in = false
+		case in && strings.HasPrefix(line, "   ") && len(line) > 3 && line[3] != ' ':
+			got = append(got, strings.Fields(line)[0])
 		}
-		break
 	}
 	want := []string{"(default)"}
 	for _, p := range sortedRows(providerPresets, func(a, b providerPreset) int { return strings.Compare(a.name, b.name) }) {

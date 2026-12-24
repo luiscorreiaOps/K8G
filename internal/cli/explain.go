@@ -14,26 +14,8 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/knowledge"
+	"github.com/luiscorreiaOps/K8G/internal/tui"
 )
-
-func writeEntry(out io.Writer, e knowledge.Entry) {
-	fmt.Fprintln(out, e.Meaning)
-	if len(e.Causes) > 0 {
-		fmt.Fprintln(out, "Likely causes:")
-		for _, c := range e.Causes {
-			fmt.Fprintf(out, "  - %s\n", c)
-		}
-	}
-	if e.Evidence != "" {
-		fmt.Fprintf(out, "How to tell them apart: %s\n", e.Evidence)
-	}
-	if len(e.Checks) > 0 {
-		fmt.Fprintln(out, "Checks:")
-		for _, c := range e.Checks {
-			fmt.Fprintf(out, "  - %s\n", c)
-		}
-	}
-}
 
 // readOnlyCommands returns kubectl commands that only read the resource a
 // finding points at. Names come from collected evidence and are printed
@@ -124,9 +106,11 @@ k8g explain pod.oom-killed -o json`,
 			case "json", "yaml":
 				return writeStructured(out, *output, entry)
 			}
-			fmt.Fprintf(out, "=== %s ===\n", entry.Rule)
-			writeEntry(out, entry)
-			return nil
+			v := newReportView(out)
+			v.title("explain", v.caps.Paint(tui.Rule, evidence.Safe(entry.Rule)), "knowledge pack "+knowledge.Ref())
+			v.line("")
+			v.note(entry)
+			return v.flush(out)
 		},
 	}
 }

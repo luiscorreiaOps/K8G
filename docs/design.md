@@ -45,7 +45,9 @@ keeps them whole. The report of scan, investigate, diagnose, replay,
 incidents, topology and watch follows the same frame: a header, sections
 under a titled rule, text wrapped to the window (at most 100 columns) and a
 closing tally; complete coverage is one line, and only lists that were not
-read in full are named.
+read in full are named. Tables on a terminal wrap a long last column under
+itself and stop one cell short of the edge; pipes and files get whole rows.
+Commands meant to be copied stay on one line.
 
 ## Color
 

@@ -37,7 +37,7 @@ func TestReplayExplainAddsKnowledgePackNotes(t *testing.T) {
 
 func TestExplainCommand(t *testing.T) {
 	out, stderr, code := runCLI(t, "explain", "pod.oom-killed")
-	if code != 0 || !strings.Contains(out, "=== pod.oom-killed ===") || !strings.Contains(out, "Checks:") {
+	if code != 0 || !strings.Contains(out, "explain  pod.oom-killed") || !strings.Contains(out, "Checks") {
 		t.Fatalf("explain pod.oom-killed: %d %s\n%s", code, stderr, out)
 	}
 	if _, stderr, code := runCLI(t, "explain", "no.such-rule"); code != 2 || !strings.Contains(stderr, "k8g explain") {

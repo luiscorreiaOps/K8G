@@ -66,6 +66,13 @@ func renderCloudContext(out io.Writer, r cloudcontext.Report, format string) err
 	for _, n := range r.Nodes {
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", n.Name, n.Provider, n.Region, n.InstanceType, n.Architecture)
 	}
-	fmt.Fprintln(w, r.Disclaimer)
-	return w.Flush()
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	// The caveat is prose under the table, wrapped to the terminal.
+	fmt.Fprintln(out)
+	for _, l := range wrapWords(r.Disclaimer, doctorWidth(out)-1) {
+		fmt.Fprintln(out, l)
+	}
+	return nil
 }

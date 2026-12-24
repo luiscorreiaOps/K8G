@@ -30,11 +30,7 @@ type reportView struct {
 // replay, incidents, topology and watch. command names the command in the
 // header; "topology" lists relations instead of findings.
 func renderReportText(out io.Writer, r domain.Report, command string, explain bool) error {
-	// Text is kept to a readable measure on wide terminals.
-	v := &reportView{width: min(doctorWidth(out), reportMeasure)}
-	if tw, ok := out.(*tui.Writer); ok {
-		v.caps = tw.Caps()
-	}
+	v := newReportView(out)
 	v.header(r, command)
 	if r.Investigation != nil && r.Investigation.RecentChanges != nil {
 		v.recentChanges(*r.Investigation.RecentChanges)
@@ -60,6 +56,52 @@ func renderReportText(out io.Writer, r domain.Report, command string, explain bo
 // reportMeasure is the widest the report's text runs, however wide the
 // terminal.
 const reportMeasure = 100
+
+// newReportView lays out for out: its colors and its terminal width, kept
+// to a readable measure on wide terminals.
+func newReportView(out io.Writer) *reportView {
+	// One cell short of the edge, where terminals wrap.
+	v := &reportView{width: min(max(doctorWidth(out)-1, 0), reportMeasure)}
+	if tw, ok := out.(*tui.Writer); ok {
+		v.caps = tw.Caps()
+	}
+	return v
+}
+
+// title is a report header: the badge, the command, its subject and
+// dimmed facts.
+func (v *reportView) title(command, subject string, facts ...string) {
+	l := "\n " + v.caps.Badge(tui.Fox, "K8G") + " " + v.caps.Paint(tui.Strong, command)
+	if subject != "" {
+		l += "  " + subject
+	}
+	if len(facts) > 0 {
+		l += v.caps.Paint(tui.Meta, "  "+strings.Join(facts, v.sep()))
+	}
+	v.line(l)
+}
+
+// flush writes the report to out.
+func (v *reportView) flush(out io.Writer) error {
+	_, err := io.WriteString(out, v.b.String())
+	return err
+}
+
+// field writes a labelled value under an item: the label dim in a column
+// of labelW cells at indent, the value wrapped beside it.
+func (v *reportView) field(indent, labelW int, label, value string) {
+	room := 0
+	if v.width > 0 {
+		room = v.width - indent - labelW - 3
+	}
+	for i, l := range wrapWords(value, room) {
+		lead := strings.Repeat(" ", indent+labelW+2)
+		if i == 0 {
+			lead = strings.Repeat(" ", indent) + v.caps.Paint(tui.Meta, label) + strings.Repeat(" ", labelW-len(label)+2)
+		}
+		v.line(lead + l)
+	}
+}
 
 func (v *reportView) line(s string) { v.b.WriteString(s + "\n") }
 
@@ -431,11 +473,6 @@ func (v *reportView) explanations(findings []domain.Finding) {
 	slices.SortStableFunc(groups, func(a, b *group) int { return strings.Compare(a.rule, b.rule) })
 	v.heading("What these findings mean")
 	label := func(s string) { v.line("     " + v.caps.Paint(tui.Keyword, s)) }
-	items := func(xs []string) {
-		for _, x := range xs {
-			v.wrapped(7, 2, tui.Plain, "- "+x)
-		}
-	}
 	for i, g := range groups {
 		if i > 0 {
 			v.line("")
@@ -446,19 +483,7 @@ func (v *reportView) explanations(findings []domain.Finding) {
 			v.wrapped(5, 0, tui.Meta, "No built-in note for this rule (for example a rule from an external analyzer); see the finding's own explanation.")
 			continue
 		}
-		v.wrapped(5, 0, tui.Plain, entry.Meaning)
-		if len(entry.Causes) > 0 {
-			label("Likely causes")
-			items(entry.Causes)
-		}
-		if entry.Evidence != "" {
-			label("How to tell them apart")
-			v.wrapped(7, 0, tui.Plain, entry.Evidence)
-		}
-		if len(entry.Checks) > 0 {
-			label("Checks")
-			items(entry.Checks)
-		}
+		v.note(entry)
 		if cmds := readOnlyCommands(g.rule, g.first); len(cmds) > 0 {
 			label("Read-only commands for " + resourceLabel(g.first))
 			// Commands stay on one line so they can be copied.
@@ -466,6 +491,30 @@ func (v *reportView) explanations(findings []domain.Finding) {
 				v.line("       " + v.caps.Paint(tui.Meta, "$ ") + c)
 			}
 		}
+	}
+}
+
+// note writes a knowledge pack entry: its meaning, likely causes, how the
+// evidence tells them apart and read-only checks.
+func (v *reportView) note(e knowledge.Entry) {
+	label := func(s string) { v.line("     " + v.caps.Paint(tui.Keyword, s)) }
+	items := func(xs []string) {
+		for _, x := range xs {
+			v.wrapped(7, 2, tui.Plain, "- "+x)
+		}
+	}
+	v.wrapped(5, 0, tui.Plain, e.Meaning)
+	if len(e.Causes) > 0 {
+		label("Likely causes")
+		items(e.Causes)
+	}
+	if e.Evidence != "" {
+		label("How to tell them apart")
+		v.wrapped(7, 0, tui.Plain, e.Evidence)
+	}
+	if len(e.Checks) > 0 {
+		label("Checks")
+		items(e.Checks)
 	}
 }
 

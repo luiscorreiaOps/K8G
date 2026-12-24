@@ -153,8 +153,9 @@ func helpTerminal(c *cobra.Command, out io.Writer) (tui.Caps, int) {
 	caps := tui.Detect(f, mode, isTerm)
 	width := 80
 	if f != nil && isTerm(f) {
+		// One cell short of the edge, where terminals wrap.
 		if cols, _, err := term.GetSize(int(f.Fd())); err == nil && cols > 0 {
-			width = cols
+			width = cols - 1
 		}
 	}
 	return caps, max(60, min(width, 110))
