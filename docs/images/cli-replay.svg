@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="872" height="868" viewBox="0 0 872 868" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="14">
-<rect width="872" height="868" rx="10" fill="#14161b"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="872" height="749" viewBox="0 0 872 749" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="14">
+<rect width="872" height="749" rx="10" fill="#14161b"/>
 <circle cx="20" cy="18" r="5" fill="#3a3f4b"/><circle cx="38" cy="18" r="5" fill="#3a3f4b"/><circle cx="56" cy="18" r="5" fill="#3a3f4b"/>
 <rect x="24.4" y="44.0" width="42.0" height="17" fill="#d70000"/>
 <text x="24.4" y="57.0" fill="#14161b" font-weight="bold" xml:space="preserve"> K8G </text>
@@ -7,100 +7,83 @@
 <text x="125.2" y="57.0" fill="#d7dae0" xml:space="preserve">  demo</text>
 <text x="175.6" y="57.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  model off · no remediation executed</text>
 <text x="24.4" y="91.0" fill="#d70000" xml:space="preserve">──</text>
-<text x="49.6" y="91.0" fill="#d7dae0" font-weight="bold" xml:space="preserve">Findings (11 on 6 resources)</text>
-<text x="293.2" y="91.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">────────────────────────────────────────────────────────</text>
+<text x="49.6" y="91.0" fill="#d7dae0" font-weight="bold" xml:space="preserve">Findings (9 on 5 resources)</text>
+<text x="284.8" y="91.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">─────────────────────────────────────────────────────────</text>
 <text x="41.2" y="125.0" fill="#e5c07b" xml:space="preserve">●</text>
-<text x="58.0" y="125.0" fill="#c678dd" xml:space="preserve">Service</text>
-<text x="125.2" y="125.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">demo/</text>
-<text x="167.2" y="125.0" fill="#d7dae0" font-weight="bold" xml:space="preserve">broken</text>
-<text x="41.2" y="142.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">└─ </text>
+<text x="58.0" y="125.0" fill="#c678dd" xml:space="preserve">Pod</text>
+<text x="91.6" y="125.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">demo/</text>
+<text x="133.6" y="125.0" fill="#d7dae0" font-weight="bold" xml:space="preserve">image-pull</text>
+<text x="217.6" y="125.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  2 findings</text>
+<text x="41.2" y="142.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">├─ </text>
 <text x="66.4" y="142.0" fill="#e5c07b" xml:space="preserve">! warning</text>
-<text x="167.2" y="142.0" fill="#56b6c2" xml:space="preserve">service.no-endpoints</text>
-<text x="66.4" y="159.0" fill="#d7dae0" xml:space="preserve">  Service has no ready endpoints in the collected EndpointSlices. No observed Pod matches</text>
-<text x="66.4" y="176.0" fill="#d7dae0" xml:space="preserve">  its selector.</text>
-<text x="41.2" y="210.0" fill="#e5c07b" xml:space="preserve">●</text>
-<text x="58.0" y="210.0" fill="#c678dd" xml:space="preserve">Deployment</text>
-<text x="150.4" y="210.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">demo/</text>
-<text x="192.4" y="210.0" fill="#d7dae0" font-weight="bold" xml:space="preserve">checkout</text>
-<text x="259.6" y="210.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  2 findings</text>
-<text x="41.2" y="227.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">├─ </text>
-<text x="66.4" y="227.0" fill="#e5c07b" xml:space="preserve">! warning</text>
-<text x="167.2" y="227.0" fill="#56b6c2" xml:space="preserve">workload.replicas-not-created</text>
-<text x="41.2" y="244.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">│  </text>
-<text x="66.4" y="244.0" fill="#d7dae0" xml:space="preserve">  Deployment requests 2 replicas but only 0 were created. A common cause is the</text>
+<text x="167.2" y="142.0" fill="#56b6c2" xml:space="preserve">pod.image-pull</text>
+<text x="41.2" y="159.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">│  </text>
+<text x="66.4" y="159.0" fill="#d7dae0" xml:space="preserve">  Container app cannot pull its image; registry cause is unresolved.</text>
+<text x="41.2" y="176.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">└─ </text>
+<text x="66.4" y="176.0" fill="#e5c07b" xml:space="preserve">! warning</text>
+<text x="167.2" y="176.0" fill="#56b6c2" xml:space="preserve">pod.pending</text>
+<text x="66.4" y="193.0" fill="#d7dae0" xml:space="preserve">  Pending is a lifecycle state; scheduling or initialization cause is unresolved.</text>
+<text x="41.2" y="227.0" fill="#e5c07b" xml:space="preserve">●</text>
+<text x="58.0" y="227.0" fill="#c678dd" xml:space="preserve">Pod</text>
+<text x="91.6" y="227.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">demo/</text>
+<text x="133.6" y="227.0" fill="#d7dae0" font-weight="bold" xml:space="preserve">oom-test</text>
+<text x="200.8" y="227.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  3 findings</text>
+<text x="41.2" y="244.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">├─ </text>
+<text x="66.4" y="244.0" fill="#e5c07b" xml:space="preserve">! warning</text>
+<text x="167.2" y="244.0" fill="#56b6c2" xml:space="preserve">pod.crash-loop</text>
 <text x="41.2" y="261.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">│  </text>
-<text x="66.4" y="261.0" fill="#d7dae0" xml:space="preserve">  namespace's ResourceQuota denying Pod creation; cause is otherwise unresolved.</text>
-<text x="41.2" y="278.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">└─ </text>
+<text x="66.4" y="261.0" fill="#d7dae0" xml:space="preserve">  Container stress is in CrashLoopBackOff (50 restarts). Cause is unresolved.</text>
+<text x="41.2" y="278.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">├─ </text>
 <text x="66.4" y="278.0" fill="#e5c07b" xml:space="preserve">! warning</text>
-<text x="167.2" y="278.0" fill="#56b6c2" xml:space="preserve">workload.unavailable</text>
-<text x="66.4" y="295.0" fill="#d7dae0" xml:space="preserve">  Deployment has 0/2 available replicas; this may be a rollout in progress.</text>
-<text x="41.2" y="329.0" fill="#e5c07b" xml:space="preserve">●</text>
-<text x="58.0" y="329.0" fill="#c678dd" xml:space="preserve">Pod</text>
-<text x="91.6" y="329.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">demo/</text>
-<text x="133.6" y="329.0" fill="#d7dae0" font-weight="bold" xml:space="preserve">crash</text>
-<text x="175.6" y="329.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  3 findings</text>
-<text x="41.2" y="346.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">├─ </text>
-<text x="66.4" y="346.0" fill="#e5c07b" xml:space="preserve">! warning</text>
-<text x="167.2" y="346.0" fill="#56b6c2" xml:space="preserve">pod.crash-loop</text>
-<text x="41.2" y="363.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">│  </text>
-<text x="66.4" y="363.0" fill="#d7dae0" xml:space="preserve">  Container app is in CrashLoopBackOff (3 restarts). Cause is unresolved.</text>
-<text x="41.2" y="380.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">├─ </text>
-<text x="66.4" y="380.0" fill="#e5c07b" xml:space="preserve">! warning</text>
-<text x="167.2" y="380.0" fill="#56b6c2" xml:space="preserve">pod.oom-killed</text>
-<text x="41.2" y="397.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">│  </text>
-<text x="66.4" y="397.0" fill="#d7dae0" xml:space="preserve">  Container app has an OOMKilled termination; memory limit: 64Mi. This does not establish</text>
+<text x="167.2" y="278.0" fill="#56b6c2" xml:space="preserve">pod.oom-killed</text>
+<text x="41.2" y="295.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">│  </text>
+<text x="66.4" y="295.0" fill="#d7dae0" xml:space="preserve">  Container stress has an OOMKilled termination; memory limit: 20Mi. This does not establish</text>
+<text x="41.2" y="312.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">│  </text>
+<text x="66.4" y="312.0" fill="#d7dae0" xml:space="preserve">  a memory leak.</text>
+<text x="41.2" y="329.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">└─ </text>
+<text x="66.4" y="329.0" fill="#56b6c2" xml:space="preserve">i info</text>
+<text x="167.2" y="329.0" fill="#56b6c2" xml:space="preserve">pod.missing-resource-requests</text>
+<text x="66.4" y="346.0" fill="#d7dae0" xml:space="preserve">  Container stress has no CPU request(s) configured.</text>
+<text x="41.2" y="380.0" fill="#e5c07b" xml:space="preserve">●</text>
+<text x="58.0" y="380.0" fill="#c678dd" xml:space="preserve">Pod</text>
+<text x="91.6" y="380.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">demo/</text>
+<text x="133.6" y="380.0" fill="#d7dae0" font-weight="bold" xml:space="preserve">pending</text>
+<text x="192.4" y="380.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  2 findings</text>
+<text x="41.2" y="397.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">├─ </text>
+<text x="66.4" y="397.0" fill="#e5c07b" xml:space="preserve">! warning</text>
+<text x="167.2" y="397.0" fill="#56b6c2" xml:space="preserve">pod.pending</text>
 <text x="41.2" y="414.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">│  </text>
-<text x="66.4" y="414.0" fill="#d7dae0" xml:space="preserve">  a memory leak.</text>
+<text x="66.4" y="414.0" fill="#d7dae0" xml:space="preserve">  Pod scheduling failed (Unschedulable); inspect scheduler and volume evidence.</text>
 <text x="41.2" y="431.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">└─ </text>
-<text x="66.4" y="431.0" fill="#56b6c2" xml:space="preserve">i info</text>
-<text x="167.2" y="431.0" fill="#56b6c2" xml:space="preserve">pod.missing-resource-requests</text>
-<text x="66.4" y="448.0" fill="#d7dae0" xml:space="preserve">  Container app has no CPU/memory request(s) configured.</text>
-<text x="41.2" y="482.0" fill="#e5c07b" xml:space="preserve">●</text>
-<text x="58.0" y="482.0" fill="#c678dd" xml:space="preserve">PersistentVolumeClaim</text>
-<text x="242.8" y="482.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">demo/</text>
-<text x="284.8" y="482.0" fill="#d7dae0" font-weight="bold" xml:space="preserve">data</text>
-<text x="41.2" y="499.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">└─ </text>
-<text x="66.4" y="499.0" fill="#e5c07b" xml:space="preserve">! warning</text>
-<text x="167.2" y="499.0" fill="#56b6c2" xml:space="preserve">storage.pvc-pending</text>
-<text x="66.4" y="516.0" fill="#d7dae0" xml:space="preserve">  PVC is Pending; binding/provisioning cause is unresolved.</text>
-<text x="41.2" y="550.0" fill="#e5c07b" xml:space="preserve">●</text>
-<text x="58.0" y="550.0" fill="#c678dd" xml:space="preserve">Pod</text>
-<text x="91.6" y="550.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">demo/</text>
-<text x="133.6" y="550.0" fill="#d7dae0" font-weight="bold" xml:space="preserve">pending</text>
-<text x="192.4" y="550.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  2 findings</text>
-<text x="41.2" y="567.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">├─ </text>
-<text x="66.4" y="567.0" fill="#e5c07b" xml:space="preserve">! warning</text>
-<text x="167.2" y="567.0" fill="#56b6c2" xml:space="preserve">pod.pending</text>
-<text x="41.2" y="584.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">│  </text>
-<text x="66.4" y="584.0" fill="#d7dae0" xml:space="preserve">  Pod scheduling failed (Unschedulable); inspect scheduler and volume evidence.</text>
+<text x="66.4" y="431.0" fill="#e5c07b" xml:space="preserve">! warning</text>
+<text x="167.2" y="431.0" fill="#56b6c2" xml:space="preserve">pod.unschedulable</text>
+<text x="66.4" y="448.0" fill="#d7dae0" xml:space="preserve">  Scheduler could not place this Pod: no node currently matches its required node</text>
+<text x="66.4" y="465.0" fill="#d7dae0" xml:space="preserve">  affinity/selector (FailedScheduling). Cause is unresolved.</text>
+<text x="41.2" y="499.0" fill="#e5c07b" xml:space="preserve">●</text>
+<text x="58.0" y="499.0" fill="#c678dd" xml:space="preserve">Service</text>
+<text x="125.2" y="499.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">demo/</text>
+<text x="167.2" y="499.0" fill="#d7dae0" font-weight="bold" xml:space="preserve">selector-mismatch</text>
+<text x="41.2" y="516.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">└─ </text>
+<text x="66.4" y="516.0" fill="#e5c07b" xml:space="preserve">! warning</text>
+<text x="167.2" y="516.0" fill="#56b6c2" xml:space="preserve">service.no-endpoints</text>
+<text x="66.4" y="533.0" fill="#d7dae0" xml:space="preserve">  Service has no ready endpoints in the collected EndpointSlices. No observed Pod matches</text>
+<text x="66.4" y="550.0" fill="#d7dae0" xml:space="preserve">  its selector.</text>
+<text x="41.2" y="584.0" fill="#e5c07b" xml:space="preserve">●</text>
+<text x="58.0" y="584.0" fill="#c678dd" xml:space="preserve">Deployment</text>
+<text x="150.4" y="584.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">demo/</text>
+<text x="192.4" y="584.0" fill="#d7dae0" font-weight="bold" xml:space="preserve">web</text>
 <text x="41.2" y="601.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">└─ </text>
-<text x="66.4" y="601.0" fill="#56b6c2" xml:space="preserve">i info</text>
-<text x="167.2" y="601.0" fill="#56b6c2" xml:space="preserve">pod.missing-resource-requests</text>
-<text x="66.4" y="618.0" fill="#d7dae0" xml:space="preserve">  Container app has no CPU/memory request(s) configured.</text>
-<text x="41.2" y="652.0" fill="#e5c07b" xml:space="preserve">●</text>
-<text x="58.0" y="652.0" fill="#c678dd" xml:space="preserve">Pod</text>
-<text x="91.6" y="652.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">demo/</text>
-<text x="133.6" y="652.0" fill="#d7dae0" font-weight="bold" xml:space="preserve">pull</text>
-<text x="167.2" y="652.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  2 findings</text>
-<text x="41.2" y="669.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">├─ </text>
-<text x="66.4" y="669.0" fill="#e5c07b" xml:space="preserve">! warning</text>
-<text x="167.2" y="669.0" fill="#56b6c2" xml:space="preserve">pod.image-pull</text>
-<text x="41.2" y="686.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">│  </text>
-<text x="66.4" y="686.0" fill="#d7dae0" xml:space="preserve">  Container app cannot pull its image; registry cause is unresolved. Related event</text>
-<text x="41.2" y="703.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">│  </text>
-<text x="66.4" y="703.0" fill="#d7dae0" xml:space="preserve">  category: registry-auth (not causal proof).</text>
-<text x="41.2" y="720.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">└─ </text>
-<text x="66.4" y="720.0" fill="#56b6c2" xml:space="preserve">i info</text>
-<text x="167.2" y="720.0" fill="#56b6c2" xml:space="preserve">pod.missing-resource-requests</text>
-<text x="66.4" y="737.0" fill="#d7dae0" xml:space="preserve">  Container app has no CPU/memory request(s) configured.</text>
-<text x="24.4" y="771.0" fill="#d70000" xml:space="preserve">──</text>
-<text x="49.6" y="771.0" fill="#d7dae0" font-weight="bold" xml:space="preserve">Coverage (18 of 18 lists complete)</text>
-<text x="343.6" y="771.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">──────────────────────────────────────────────────</text>
-<text x="41.2" y="788.0" fill="#98c379" xml:space="preserve">✓</text>
-<text x="49.6" y="788.0" fill="#d7dae0" xml:space="preserve"> 18 lists read in full, 0 objects</text>
-<text x="326.8" y="788.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  (each list: -o json)</text>
-<text x="16.0" y="822.0" fill="#d7dae0" opacity="0.5" xml:space="preserve"> ────────────────────────────────────────────────────────────────────────────────────────</text>
-<text x="24.4" y="839.0" fill="#e5c07b" xml:space="preserve">! 8 warning</text>
-<text x="142.0" y="839.0" fill="#56b6c2" xml:space="preserve">i 3 info</text>
-<text x="234.4" y="839.0" fill="#98c379" xml:space="preserve">✓ coverage complete</text>
+<text x="66.4" y="601.0" fill="#e5c07b" xml:space="preserve">! warning</text>
+<text x="167.2" y="601.0" fill="#56b6c2" xml:space="preserve">workload.unavailable</text>
+<text x="66.4" y="618.0" fill="#d7dae0" xml:space="preserve">  Deployment has 0/1 available replicas; this may be a rollout in progress.</text>
+<text x="24.4" y="652.0" fill="#d70000" xml:space="preserve">──</text>
+<text x="49.6" y="652.0" fill="#d7dae0" font-weight="bold" xml:space="preserve">Coverage (23 of 23 lists complete)</text>
+<text x="343.6" y="652.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">──────────────────────────────────────────────────</text>
+<text x="41.2" y="669.0" fill="#98c379" xml:space="preserve">✓</text>
+<text x="49.6" y="669.0" fill="#d7dae0" xml:space="preserve"> 23 lists read in full, 172 objects</text>
+<text x="343.6" y="669.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  (each list: -o json)</text>
+<text x="16.0" y="703.0" fill="#d7dae0" opacity="0.5" xml:space="preserve"> ────────────────────────────────────────────────────────────────────────────────────────</text>
+<text x="24.4" y="720.0" fill="#e5c07b" xml:space="preserve">! 8 warning</text>
+<text x="142.0" y="720.0" fill="#56b6c2" xml:space="preserve">i 1 info</text>
+<text x="234.4" y="720.0" fill="#98c379" xml:space="preserve">✓ coverage complete</text>
 </svg>

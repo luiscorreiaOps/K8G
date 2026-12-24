@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="872" height="372" viewBox="0 0 872 372" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="14" role="img" aria-label="How K8G works">
+<rect width="872" height="372" rx="10" fill="#14161b"/>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#7f848e"/></marker></defs>
+<rect x="24.0" y="40" width="184" height="52" rx="6" fill="#1f232b" stroke="#3a3f4b"/>
+<text x="116.0" y="62.5" fill="#d7dae0" text-anchor="middle">Kubernetes API</text>
+<text x="116.0" y="79.5" fill="#7f848e" text-anchor="middle">read-only</text>
+<rect x="237.3" y="40" width="184" height="52" rx="6" fill="#1f232b" stroke="#3a3f4b"/>
+<text x="329.3" y="62.5" fill="#d7dae0" text-anchor="middle">Minimized evidence</text>
+<text x="329.3" y="79.5" fill="#7f848e" text-anchor="middle">+ coverage</text>
+<rect x="450.7" y="40" width="184" height="52" rx="6" fill="#1f232b" stroke="#3a3f4b"/>
+<text x="542.7" y="62.5" fill="#d7dae0" text-anchor="middle">Deterministic</text>
+<text x="542.7" y="79.5" fill="#7f848e" text-anchor="middle">analyzers</text>
+<rect x="664.0" y="40" width="184" height="52" rx="6" fill="#1f232b" stroke="#3a3f4b"/>
+<text x="756.0" y="71.0" fill="#d7dae0" text-anchor="middle">Incidents</text>
+<rect x="24.0" y="160" width="184" height="52" rx="6" fill="#1f232b" stroke="#3a3f4b" stroke-dasharray="4 3"/>
+<text x="116.0" y="182.5" fill="#d7dae0" text-anchor="middle">Optional model</text>
+<text x="116.0" y="199.5" fill="#7f848e" text-anchor="middle">advisory only</text>
+<rect x="237.3" y="160" width="184" height="52" rx="6" fill="#1f232b" stroke="#d70000"/>
+<text x="329.3" y="182.5" fill="#d7dae0" text-anchor="middle">Runbook</text>
+<text x="329.3" y="199.5" fill="#7f848e" text-anchor="middle">investigation</text>
+<rect x="450.7" y="160" width="184" height="52" rx="6" fill="#1f232b" stroke="#3a3f4b" stroke-dasharray="4 3"/>
+<text x="542.7" y="182.5" fill="#d7dae0" text-anchor="middle">Logs / metrics /</text>
+<text x="542.7" y="199.5" fill="#7f848e" text-anchor="middle">traces</text>
+<rect x="24.0" y="280" width="184" height="52" rx="6" fill="#1f232b" stroke="#3a3f4b"/>
+<text x="116.0" y="311.0" fill="#d7dae0" text-anchor="middle">Report / API / alerts</text>
+<rect x="237.3" y="280" width="184" height="52" rx="6" fill="#1f232b" stroke="#3a3f4b"/>
+<text x="329.3" y="311.0" fill="#d7dae0" text-anchor="middle">Reviewable plan</text>
+<rect x="450.7" y="280" width="184" height="52" rx="6" fill="#1f232b" stroke="#3a3f4b"/>
+<text x="542.7" y="311.0" fill="#d7dae0" text-anchor="middle">Signed approval</text>
+<rect x="664.0" y="280" width="184" height="52" rx="6" fill="#1f232b" stroke="#3a3f4b"/>
+<text x="756.0" y="302.5" fill="#d7dae0" text-anchor="middle">Guarded execution</text>
+<text x="756.0" y="319.5" fill="#7f848e" text-anchor="middle">+ verification</text>
+<path d="M208.0 66.0 L235.3 66.0" fill="none" stroke="#7f848e" stroke-width="1.5" marker-end="url(#a)"/>
+<path d="M421.3 66.0 L448.7 66.0" fill="none" stroke="#7f848e" stroke-width="1.5" marker-end="url(#a)"/>
+<path d="M634.7 66.0 L662.0 66.0" fill="none" stroke="#7f848e" stroke-width="1.5" marker-end="url(#a)"/>
+<path d="M756.0 92.0 L756.0 126.0 L359.3 126.0 L359.3 158.0" fill="none" stroke="#7f848e" stroke-width="1.5" marker-end="url(#a)"/>
+<path d="M208.0 186.0 L235.3 186.0" fill="none" stroke="#7f848e" stroke-width="1.5" marker-end="url(#a)" stroke-dasharray="5 4"/>
+<path d="M450.7 186.0 L423.3 186.0" fill="none" stroke="#7f848e" stroke-width="1.5" marker-end="url(#a)" stroke-dasharray="5 4"/>
+<path d="M329.3 212.0 L329.3 278.0" fill="none" stroke="#7f848e" stroke-width="1.5" marker-end="url(#a)"/>
+<path d="M299.3 212.0 L299.3 246.0 L116.0 246.0 L116.0 278.0" fill="none" stroke="#7f848e" stroke-width="1.5" marker-end="url(#a)"/>
+<path d="M421.3 306.0 L448.7 306.0" fill="none" stroke="#7f848e" stroke-width="1.5" marker-end="url(#a)"/>
+<path d="M634.7 306.0 L662.0 306.0" fill="none" stroke="#7f848e" stroke-width="1.5" marker-end="url(#a)"/>
+</svg>

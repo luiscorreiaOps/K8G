@@ -59,18 +59,7 @@ Clusters that authenticate through a credential plugin (EKS, GKE) need
 
 ## How it works
 
-```mermaid
-flowchart LR
-    A[Kubernetes API<br/>read-only] --> B[Minimized evidence<br/>+ coverage]
-    B --> C[Deterministic analyzers]
-    C --> D[Incidents]
-    D --> E[Runbook investigation]
-    T[Logs / metrics / traces] -.-> E
-    M[Optional model] -. advisory .-> E
-    E --> R[Report / API / alerts]
-    E --> P[Reviewable plan]
-    P --> S[Signed approval] --> X[Guarded execution<br/>+ verification]
-```
+![How K8G works: read-only collection, deterministic analyzers, runbook investigation with an optional advisory model, reviewable plans and signed, guarded execution](docs/images/how-it-works.svg)
 
 Details in [architecture](docs/architecture.md).
 
