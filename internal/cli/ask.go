@@ -196,8 +196,9 @@ func ruleText(rule string) string {
 
 func askCommand(out io.Writer, output *string, cfg *config.Config, all *bool, collect func(context.Context) (domain.Bundle, error)) *cobra.Command {
 	mf := &modelFlags{}
-	var file, rule, dbPath string
+	var file, rule, dbPath, period string
 	var list bool
+	sf := &sreFlags{}
 	listCatalog := func() error {
 		qs := askq.Catalog()
 		switch *output {
@@ -213,6 +214,10 @@ func askCommand(out io.Writer, output *string, cfg *config.Config, all *bool, co
 				t = "none"
 			case askq.KindCase:
 				t = "incident ID, with --db"
+			case askq.KindSLO:
+				t = "SLO name, with --sre-file"
+			case askq.KindSLA:
+				t = "SLA name, with --sre-file and --period"
 			}
 			fmt.Fprintf(w, "%s\t%s\t%s\n", q.Name(), q.Label, t)
 		}
@@ -239,7 +244,10 @@ with --rule when the resource has several; an incident by its owning
 workload; an investigation by its target, which is investigated first;
 coverage questions take no target; a case question by its incident ID,
 from the --db file 'k8g cases' reads (actors and owners are sent as
-person-1, person-2, ..., never by name).
+person-1, person-2, ..., never by name); an SLO or SLA question by its
+declared name, evaluated first like 'k8g slo status' or 'k8g sla
+status' (an SLA's party is sent as party-1, its owner as person-1, and
+an SLO's PromQL is never sent).
 
 It needs a model, set with the same flags as investigate. A model
 outside this machine gets pseudonyms instead of names, through the
@@ -258,7 +266,10 @@ k8g ask incident/summary shop/deployment/checkout --model-config models.json -o 
 # What could the partial lists hide?
 k8g ask coverage/gaps -n shop --model-config models.json
 # Hand a case over to the next on-call
-k8g ask case/handoff <incident-id> --db k8g.db --model-config models.json`,
+k8g ask case/handoff <incident-id> --db k8g.db --model-config models.json
+# Why is this SLO's budget burning? Why is this SLA at risk?
+k8g ask slo/burn checkout-availability --sre-file sre.yaml --model-config models.json
+k8g ask sla/risk checkout-gold --period current --sre-file sre.yaml --db k8g.db --model-config models.json`,
 		Args: cobra.MaximumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			defer mf.setup.close()
@@ -291,6 +302,13 @@ k8g ask case/handoff <incident-id> --db k8g.db --model-config models.json`,
 			}
 			if q.Kind == askq.KindCase {
 				return askCase(cmd, out, *output, rt, q, target, dbPath)
+			}
+			if q.Kind == askq.KindSLO || q.Kind == askq.KindSLA {
+				sf.db = dbPath
+				return askSRE(cmd, out, *output, cfg, rt, sf, q, target, period)
+			}
+			if cmd.Flags().Changed("sre-file") || cmd.Flags().Changed("period") {
+				return fail(2, "--sre-file and --period are for slo and sla questions")
 			}
 			if dbPath != "" {
 				return fail(2, "--db is for case questions")
@@ -346,7 +364,9 @@ k8g ask list -o json`,
 	}
 	cmd.AddCommand(listCmd)
 	mf.register(cmd, "Model URL: a loopback origin such as http://127.0.0.1:8088, or a provider base URL", "Model name served by --model-endpoint or the provider")
-	cmd.Flags().StringVar(&dbPath, "db", "", "SQLite file 'k8g cases' reads, for case questions")
+	cmd.Flags().StringVar(&dbPath, "db", "", "SQLite file 'k8g cases' reads, for case questions and incident SLIs")
+	cmd.Flags().StringVar(&period, "period", "current", "SLA period for sla questions: current, previous, YYYY-MM or YYYY-Qn")
+	sf.registerOn(cmd.Flags(), false)
 	cmd.Flags().StringVar(&file, "file", "", "Read a saved evidence file (from scan --export) instead of collecting")
 	cmd.Flags().StringVar(&rule, "rule", "", "The finding's rule, when its resource has several (e.g. pod.crash-loop)")
 	cmd.Flags().BoolVar(&list, "list", false, "List the questions and exit")
@@ -427,6 +447,45 @@ func askCase(cmd *cobra.Command, out io.Writer, output string, rt *askRuntime, q
 		return fail(1, "cannot read the case: "+err.Error())
 	}
 	a, err := rt.ask(cmd.Context(), q, askq.FromCase(c), domain.Bundle{}, domain.Report{})
+	if err != nil {
+		return fail(1, "the model did not answer: "+err.Error())
+	}
+	switch output {
+	case "json", "yaml":
+		err = writeStructured(out, output, a)
+	default:
+		err = renderAnswer(out, a)
+	}
+	if err != nil {
+		return err
+	}
+	if a.Status == askq.StatusRefused {
+		return fail(1, "the answer was refused: "+a.Reason)
+	}
+	return nil
+}
+
+// askSRE asks an SLO or SLA question about the declaration named, after
+// evaluating it like 'k8g slo status' or 'k8g sla status'.
+func askSRE(cmd *cobra.Command, out io.Writer, output string, cfg *config.Config, rt *askRuntime, sf *sreFlags, q askq.Question, name, period string) error {
+	if name == "" {
+		return fail(2, q.Name()+" needs the name of a declared "+string(q.Kind)+"; 'k8g "+string(q.Kind)+" list' shows them")
+	}
+	var s askq.Subject
+	if q.Kind == askq.KindSLO {
+		rep, err := runSLOs(cmd, cfg, sf, []string{name})
+		if err != nil {
+			return err
+		}
+		s = askq.FromSLO(rep.SLOs[0])
+	} else {
+		rep, err := runSLAs(cmd, cfg, sf, []string{name}, period)
+		if err != nil {
+			return err
+		}
+		s = askq.FromSLA(rep.SLAs[0])
+	}
+	a, err := rt.ask(cmd.Context(), q, s, domain.Bundle{}, domain.Report{})
 	if err != nil {
 		return fail(1, "the model did not answer: "+err.Error())
 	}

@@ -230,7 +230,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 			if !f.Changed("llm") {
 				cfg.LLM = loaded.LLM
 			}
-			cfg.Learned, cfg.ExternalAnalyzers, cfg.Remediation, cfg.Ranking, cfg.Serve, cfg.Query, cfg.AI, cfg.Source = loaded.Learned, loaded.ExternalAnalyzers, loaded.Remediation, loaded.Ranking, loaded.Serve, loaded.Query, loaded.AI, loaded.Source
+			cfg.Learned, cfg.ExternalAnalyzers, cfg.Remediation, cfg.Ranking, cfg.Serve, cfg.Query, cfg.AI, cfg.SRE, cfg.Source = loaded.Learned, loaded.ExternalAnalyzers, loaded.Remediation, loaded.Ranking, loaded.Serve, loaded.Query, loaded.AI, loaded.SRE, loaded.Source
 		}
 		if err := cfg.Validate(); err != nil {
 			return fail(2, err.Error())
@@ -261,9 +261,9 @@ func New(out, errOut io.Writer) *cobra.Command {
 		if anomalyAIExplain && cfg.LLM != "choice" {
 			return fail(2, "--anomaly-ai-explain requires --llm choice")
 		}
-		markdownReport := output == "markdown" && cmd.CommandPath() == "k8g incidents report"
+		markdownReport := output == "markdown" && (cmd.CommandPath() == "k8g incidents report" || cmd.CommandPath() == "k8g sla report")
 		if output != "table" && output != "json" && output != "yaml" && !markdownReport {
-			return fail(2, "output must be table, json or yaml (markdown only for incidents report)")
+			return fail(2, "output must be table, json or yaml (markdown only for incidents report and sla report)")
 		}
 		if failOn != "" && failOn != "warning" && failOn != "critical" {
 			return fail(2, "fail-on must be warning or critical")
@@ -439,6 +439,7 @@ k8g scan --config shop.json`,
 	root.AddCommand(askCommand(out, &output, &cfg, &all, collect))
 	root.AddCommand(investigationsCommand(out, &output))
 	root.AddCommand(casesCommand(out, &output))
+	root.AddCommand(sloCommand(out, &output, &cfg), slaCommand(out, &output, &cfg))
 	root.AddCommand(runbookDocsCommand(out, errOut, &output, &cfg))
 	root.AddCommand(queryCommand(out, &output, &cfg))
 	root.AddCommand(rbacCommand(out, &output, &cfg.Namespace, collect))

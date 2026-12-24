@@ -1,0 +1,570 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://k8g.io/schemas/sla-report.v1alpha1.json",
+  "description": "Output of 'k8g sla status -o json' and 'k8g sla report -o json': each declared SLA evaluated over one calendar period in its time zone. Availability comes from the referenced SLOs' SLIs with maintenance left out; response from recorded cases. Missing data is unknown, never met. Credits are text only. See docs/sre.md for the formulas.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "evaluatedAt",
+    "slas",
+    "limits"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "k8g.sla-report/v1alpha1"
+    },
+    "evaluatedAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "slas": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/SLAStatus"
+      }
+    },
+    "limits": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "The limits of the method, stated with every report."
+    }
+  },
+  "$defs": {
+    "Interval": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "from",
+        "to"
+      ],
+      "properties": {
+        "from": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "to": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "Period": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "label",
+        "start",
+        "end"
+      ],
+      "properties": {
+        "label": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-(0[1-9]|1[0-2]|Q[1-4])$"
+        },
+        "start": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "end": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "SLAStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "party",
+        "service",
+        "owner",
+        "timezone",
+        "period",
+        "evaluatedUntil",
+        "final",
+        "state",
+        "maintenance",
+        "availability",
+        "failOn",
+        "fails"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
+        },
+        "party": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._:/-]{1,64}$"
+        },
+        "service": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._:/-]{1,64}$"
+        },
+        "owner": {
+          "type": "string",
+          "minLength": 1
+        },
+        "timezone": {
+          "type": "string"
+        },
+        "period": {
+          "$ref": "#/$defs/Period"
+        },
+        "effective": {
+          "$ref": "#/$defs/Interval"
+        },
+        "evaluatedUntil": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "final": {
+          "type": "boolean"
+        },
+        "state": {
+          "enum": [
+            "met",
+            "at-risk",
+            "breached",
+            "unknown",
+            "not-in-effect"
+          ]
+        },
+        "maintenance": {
+          "$ref": "#/$defs/Maintenance"
+        },
+        "availability": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Availability"
+          }
+        },
+        "response": {
+          "$ref": "#/$defs/Response"
+        },
+        "failOn": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "breached",
+              "at-risk",
+              "unknown"
+            ]
+          }
+        },
+        "fails": {
+          "type": "boolean"
+        }
+      }
+    },
+    "Maintenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "seconds",
+        "plannedSeconds",
+        "windowCount"
+      ],
+      "properties": {
+        "seconds": {
+          "type": "number",
+          "minimum": 0
+        },
+        "plannedSeconds": {
+          "type": "number",
+          "minimum": 0
+        },
+        "windows": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "$ref": "#/$defs/Interval"
+          }
+        },
+        "windowCount": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "Availability": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "slos",
+        "target",
+        "state",
+        "results"
+      ],
+      "properties": {
+        "slos": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
+          },
+          "minItems": 1
+        },
+        "target": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "exclusiveMaximum": 100
+        },
+        "state": {
+          "enum": [
+            "met",
+            "at-risk",
+            "breached",
+            "unknown"
+          ]
+        },
+        "results": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AvailabilityResult"
+          }
+        },
+        "credit": {
+          "$ref": "#/$defs/Credit"
+        }
+      }
+    },
+    "AvailabilityResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "slo",
+        "sli",
+        "coveragePercent",
+        "countableSeconds",
+        "elapsedSeconds",
+        "allowedDowntimeSeconds",
+        "downtimeSeconds",
+        "unknownSeconds",
+        "remainingDowntimeMinutes",
+        "maintenanceBad",
+        "unit",
+        "state"
+      ],
+      "properties": {
+        "slo": {
+          "type": "string",
+          "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
+        },
+        "sli": {
+          "enum": [
+            "ratio",
+            "latency",
+            "incidents"
+          ]
+        },
+        "attainmentPercent": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "worstPercent": {
+          "type": "number",
+          "maximum": 100
+        },
+        "bestPercent": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "coveragePercent": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "countableSeconds": {
+          "type": "number",
+          "minimum": 0
+        },
+        "elapsedSeconds": {
+          "type": "number",
+          "minimum": 0
+        },
+        "allowedDowntimeSeconds": {
+          "type": "number",
+          "minimum": 0
+        },
+        "downtimeSeconds": {
+          "type": "number",
+          "minimum": 0
+        },
+        "unknownSeconds": {
+          "type": "number",
+          "minimum": 0
+        },
+        "remainingDowntimeMinutes": {
+          "type": "number"
+        },
+        "recentErrorRatio": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "projectedDowntimeSeconds": {
+          "type": "number",
+          "minimum": 0
+        },
+        "maintenanceBad": {
+          "type": "number",
+          "minimum": 0
+        },
+        "unit": {
+          "enum": [
+            "events",
+            "seconds"
+          ]
+        },
+        "state": {
+          "enum": [
+            "met",
+            "at-risk",
+            "breached",
+            "unknown"
+          ]
+        },
+        "error": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "Credit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "creditPercent",
+        "text",
+        "provisional"
+      ],
+      "properties": {
+        "tier": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "below",
+            "credit"
+          ],
+          "properties": {
+            "below": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "credit": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100
+            }
+          }
+        },
+        "creditPercent": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "text": {
+          "type": "string"
+        },
+        "provisional": {
+          "type": "boolean"
+        }
+      }
+    },
+    "Response": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "clock",
+        "state",
+        "met",
+        "breached",
+        "pending",
+        "unknown",
+        "notCovered",
+        "cases",
+        "casesEvaluated"
+      ],
+      "properties": {
+        "clock": {
+          "enum": [
+            "24x7",
+            "business-hours"
+          ]
+        },
+        "state": {
+          "enum": [
+            "met",
+            "at-risk",
+            "breached",
+            "unknown"
+          ]
+        },
+        "target": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "compliancePercent": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "met": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "breached": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pending": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unknown": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "notCovered": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cases": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "$ref": "#/$defs/CaseResponse"
+          }
+        },
+        "casesEvaluated": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      }
+    },
+    "CaseResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "incidentID",
+        "episode",
+        "detectedAt",
+        "outcome",
+        "timers"
+      ],
+      "properties": {
+        "incidentID": {
+          "type": "string",
+          "minLength": 1
+        },
+        "episode": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "cluster": {
+          "type": "string"
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "resource": {
+          "type": "string"
+        },
+        "severity": {
+          "enum": [
+            "critical",
+            "warning",
+            "info"
+          ]
+        },
+        "slaSeverity": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._:/-]{1,64}$"
+        },
+        "detectedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "outcome": {
+          "enum": [
+            "met",
+            "breached",
+            "pending",
+            "unknown",
+            "not-covered"
+          ]
+        },
+        "timers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Timer"
+          }
+        }
+      }
+    },
+    "Timer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "limit",
+        "limitSeconds",
+        "startedAt",
+        "elapsedSeconds",
+        "outcome"
+      ],
+      "properties": {
+        "name": {
+          "enum": [
+            "acknowledge",
+            "mitigate",
+            "resolve"
+          ]
+        },
+        "limit": {
+          "type": "string"
+        },
+        "limitSeconds": {
+          "type": "number",
+          "minimum": 0
+        },
+        "startedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "stoppedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "elapsedSeconds": {
+          "type": "number",
+          "minimum": 0
+        },
+        "deadline": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "outcome": {
+          "enum": [
+            "met",
+            "breached",
+            "pending",
+            "unknown"
+          ]
+        }
+      }
+    }
+  }
+}

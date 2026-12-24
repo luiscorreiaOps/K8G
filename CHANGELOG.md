@@ -30,6 +30,12 @@ contains.
 - `k8g cases`: incident response (acknowledge, mitigate, resolve, owner,
   notes) in an append-only, hash-chained case log, with MTTD, MTTA, MTTM,
   MTTR and MTBF.
+- `k8g slo` and `k8g sla`: declared SLOs (ratio and latency SLIs from
+  Prometheus, or incident minutes from cases) with error budget, multiwindow
+  burn alerts, forecast and coverage, and SLAs per calendar month or quarter
+  in a time zone with maintenance, response limits on a 24x7 or
+  business-hours clock, credit tiers and Markdown reports; `check` exits 6
+  by policy, and `k8g ask slo/burn` and `sla/risk` explain them.
 
 ### Interfaces
 

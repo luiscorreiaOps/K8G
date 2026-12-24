@@ -1,0 +1,415 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://k8g.io/schemas/slo-report.v1alpha1.json",
+  "description": "Output of 'k8g slo status -o json': each declared SLO evaluated at evaluatedAt from its SLI (a Prometheus ratio or latency query, or incident minutes from --db cases). Numbers are derived from the data K8G read; time without data is reported as coverage, never counted good. See docs/sre.md for the formulas.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "evaluatedAt",
+    "slos",
+    "limits"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "k8g.slo-report/v1alpha1"
+    },
+    "evaluatedAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "slos": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/SLOStatus"
+      }
+    },
+    "limits": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "The limits of the method, stated with every report."
+    }
+  },
+  "$defs": {
+    "Interval": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "from",
+        "to"
+      ],
+      "properties": {
+        "from": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "to": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "SLOStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "sli",
+        "unit",
+        "objective",
+        "window",
+        "step",
+        "windowStart",
+        "windowEnd",
+        "state",
+        "good",
+        "bad",
+        "total",
+        "budget",
+        "coverage",
+        "burnRates",
+        "alerts",
+        "forecast",
+        "quality"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
+        },
+        "description": {
+          "type": "string"
+        },
+        "service": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._:/-]{1,64}$"
+        },
+        "sli": {
+          "enum": [
+            "ratio",
+            "latency",
+            "incidents"
+          ]
+        },
+        "unit": {
+          "enum": [
+            "events",
+            "seconds"
+          ]
+        },
+        "objective": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "exclusiveMaximum": 100
+        },
+        "window": {
+          "type": "string",
+          "pattern": "^([1-9][0-9]?d|calendar-month)$"
+        },
+        "step": {
+          "type": "string"
+        },
+        "windowStart": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "windowEnd": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "state": {
+          "enum": [
+            "ok",
+            "at-risk",
+            "exhausted",
+            "no-data"
+          ]
+        },
+        "attainmentPercent": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "good": {
+          "type": "number",
+          "minimum": 0
+        },
+        "bad": {
+          "type": "number",
+          "minimum": 0
+        },
+        "total": {
+          "type": "number",
+          "minimum": 0
+        },
+        "budget": {
+          "$ref": "#/$defs/ErrorBudget"
+        },
+        "coverage": {
+          "$ref": "#/$defs/Coverage"
+        },
+        "burnRates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BurnRate"
+          }
+        },
+        "alerts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BurnAlert"
+          }
+        },
+        "forecast": {
+          "$ref": "#/$defs/Forecast"
+        },
+        "quality": {
+          "$ref": "#/$defs/DataQuality"
+        },
+        "error": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "ErrorBudget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "fraction",
+        "allowed",
+        "consumed",
+        "remaining"
+      ],
+      "properties": {
+        "fraction": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "exclusiveMaximum": 1
+        },
+        "allowed": {
+          "type": "number",
+          "minimum": 0
+        },
+        "consumed": {
+          "type": "number",
+          "minimum": 0
+        },
+        "remaining": {
+          "type": "number"
+        },
+        "consumedPercent": {
+          "type": "number",
+          "minimum": 0
+        },
+        "remainingPercent": {
+          "type": "number"
+        }
+      }
+    },
+    "Coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "percent",
+        "coveredSeconds",
+        "expectedSeconds",
+        "gapCount"
+      ],
+      "properties": {
+        "percent": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "coveredSeconds": {
+          "type": "number",
+          "minimum": 0
+        },
+        "expectedSeconds": {
+          "type": "number",
+          "minimum": 0
+        },
+        "gaps": {
+          "type": "array",
+          "maxItems": 10,
+          "items": {
+            "$ref": "#/$defs/Interval"
+          }
+        },
+        "gapCount": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "BurnRate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "window",
+        "coveragePercent"
+      ],
+      "properties": {
+        "window": {
+          "type": "string"
+        },
+        "errorRatio": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "burnRate": {
+          "type": "number",
+          "minimum": 0
+        },
+        "coveragePercent": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "unavailable": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "BurnAlert": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "severity",
+        "long",
+        "short",
+        "threshold",
+        "state"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "severity": {
+          "enum": [
+            "page",
+            "ticket"
+          ]
+        },
+        "long": {
+          "type": "string"
+        },
+        "short": {
+          "type": "string"
+        },
+        "threshold": {
+          "type": "number",
+          "minimum": 0
+        },
+        "longBurn": {
+          "type": "number",
+          "minimum": 0
+        },
+        "shortBurn": {
+          "type": "number",
+          "minimum": 0
+        },
+        "state": {
+          "enum": [
+            "ok",
+            "firing",
+            "no-data"
+          ]
+        }
+      }
+    },
+    "Forecast": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "burnWindow",
+        "reason"
+      ],
+      "properties": {
+        "state": {
+          "enum": [
+            "unknown",
+            "exhausted",
+            "none",
+            "at"
+          ]
+        },
+        "burnWindow": {
+          "type": "string"
+        },
+        "burnRate": {
+          "type": "number",
+          "minimum": 0
+        },
+        "secondsLeft": {
+          "type": "number",
+          "minimum": 0
+        },
+        "exhaustsAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "DataQuality": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "series": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "invalidPoints": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "offGridPoints": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "duplicatePoints": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "clampedPoints": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "noTrafficSteps": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cases": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "clusters": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "skippedEpisodes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unknownSeverity": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}

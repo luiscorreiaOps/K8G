@@ -1,4 +1,4 @@
-# SRE: incident cases and response times (`k8g cases`)
+# SRE: cases, response times, SLOs and SLAs (`k8g cases`, `k8g slo`, `k8g sla`)
 
 K8G detects incidents; `k8g cases` tracks the response to them. Each
 incident saved with `--db` has a case: what K8G observed (detected,
@@ -11,13 +11,23 @@ Everything here reads and writes the `--db` SQLite file only. No case
 command touches the cluster, and nothing in a case ever triggers a
 remediation or a notification.
 
+On top of that, `k8g slo` measures declared service level objectives
+(attainment, error budget, burn rates, alert states, forecast) from
+Prometheus or from the cases, and `k8g sla` measures declared agreements
+with a party per calendar month or quarter: availability over SLOs with
+maintenance left out, response limits per severity, credits. See
+[SLOs](#slos-k8g-slo) and [SLAs](#slas-k8g-sla) below.
+
 ## Where the code lives
 
 `internal/sre` is the one place for SRE logic: the case status machine and
 which action is allowed when, the event a detection sample produces, the
 onset of an episode, episode folding, the metric definitions and their
-statistics, and the cleaning of human text. New SRE work (SLOs, error
-budgets and burn rates, recurrence, change-failure rate) goes there too.
+statistics, the cleaning of human text, and the SLO and SLA declarations,
+their validation and every formula below (`declare.go`, `slo.go`,
+`sloincidents.go`, `sla.go`, `slaeval.go`, `interval.go`). The Prometheus
+SLI reader is `internal/sre/promsli`. New SRE work (recurrence,
+change-failure rate) goes there too.
 
 The other layers stay thin. `internal/incidentstore` persists and reads the
 rows (`incident_case_events`) and `Upsert` writes the observed events in the
@@ -102,9 +112,8 @@ two machines disagreeing), is left out of that metric and counted as
   that failed silently leaves none.
 - Human times are what people recorded. An acknowledgement nobody recorded
   is missing, not zero.
-- SLOs, error budgets and burn rates are not computed here. They need
-  declared objectives and time series (Prometheus), and come in a later
-  phase from that data and declared configuration, never from snapshots.
+- The figures above are response times, not SLOs. SLOs and SLAs come
+  from declared objectives and time series (below), never from snapshots.
   The `--slo` checks of `lab-remediate` are post-change verification gates,
   not SLO tracking.
 
@@ -206,6 +215,313 @@ missing timestamp or response time is left out. `cases metrics -o json` is
 schema `k8g.sre-metrics/v1alpha1` with each metric's `n`, `missing`,
 `meanSeconds`, `medianSeconds`, `p90Seconds`, definition and the limits.
 
+## SLOs (`k8g slo`)
+
+An SLO is declared, never inferred: an objective (a percent such as
+`99.9`), a window and an SLI. K8G consumes Prometheus; it does not replace
+it, store its series or write recording rules.
+
+### Declarations
+
+SLOs and SLAs are declared in a file named by `--sre-file`
+(`apiVersion: k8g.sre/v1alpha1`, JSON or YAML) or in the `sre` section of
+`--config` (the same fields without `apiVersion`). Each list (SLOs, SLAs)
+lives in one of the two; declaring a list in both, or `prometheus`
+differently in both, is an error: neither overrides the other. The file is
+read with the config file's rules: owned by you or root, not group- or
+world-writable, at most 256 KiB, one document. Every field is checked;
+unknown, repeated or differently cased keys (`Window` next to `window`) are
+errors.
+
+```yaml
+apiVersion: k8g.sre/v1alpha1
+prometheus:
+  url: https://prometheus.monitoring:9090
+  headerFile: /etc/k8g/prometheus-headers   # absolute; "Authorization: Bearer ..."
+  timeout: 20s                              # per request, 1s to 60s
+slos:
+  - name: checkout-availability
+    service: checkout
+    objective: 99.9
+    window: 30d                             # 1d to 90d, or calendar-month (UTC)
+    sli:
+      ratio:
+        good: sum(increase(http_requests_total{job="checkout",code!~"5.."}[$window]))
+        total: sum(increase(http_requests_total{job="checkout"}[$window]))
+        step: 5m                            # 1m, 5m, 10m, 15m, 30m or 1h
+  - name: checkout-latency
+    objective: 99
+    window: 28d
+    sli:
+      latency:
+        query: histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket{job="checkout"}[$window])))
+        threshold: 300ms
+  - name: payments-up
+    objective: 99.5
+    window: calendar-month
+    sli:
+      incidents:
+        namespace: payments
+        resource: Deployment/api              # optional; also cluster
+        minSeverity: warning                  # optional: critical, warning or info
+        start: detected                       # or onset
+        watchedSince: "2026-11-01T00:00:00Z"  # required: since when K8G watches
+```
+
+In `--config` (JSON):
+
+```json
+{"apiVersion": "k8g.io/v1alpha1",
+ "sre": {"prometheus": {"url": "https://prometheus.monitoring:9090"},
+         "slos": [{"name": "checkout-availability", "objective": 99.9, "window": "30d",
+                   "sli": {"ratio": {"good": "sum(increase(ok[$window]))", "total": "sum(increase(all[$window]))"}}}]}}
+```
+
+Rules: names are lowercase DNS labels; an objective is from 50 to 99.999
+(100 leaves no error budget and is refused); PromQL comes only from the
+declarations, at most 2000 bytes, must use `$window` (replaced by the step,
+such as `5m`), may use no other `$` variable and no control character; a
+latency threshold is above 0 and at most 1h; `ratio` has `good` or `bad`,
+never both. A Prometheus window may span at most 30000 steps (a 30d window
+needs a step of 5m or more).
+
+`--prometheus-url`, `--header-file` and `--header` must agree with what is
+declared; a difference is an error. Credential headers go in a header
+file (0600 or 0440), never on the command line, and are never logged. A
+credential over plain http to a non-loopback host is refused unless
+`--allow-plaintext-credentials` or `query.plaintextCredentials: on` says
+the traffic is encrypted elsewhere (`=false` or `off` declares it off; the
+two disagreeing is an error).
+
+### SLIs and the data read
+
+- **ratio**: one `query_range` per query over the window and the 72 hours
+  of the longest burn window, on a grid aligned to the step. Step `i`
+  covers `[start + i*step, start + (i+1)*step)` and is answered by the
+  point at its end. Series are summed (at most 64). `bad` is turned into
+  `good = total - bad`; `good > total` is clamped and counted.
+- **latency**: one series; a step is good when its value is at or under the
+  threshold, bad above it or when `+Inf`, and has no traffic when `NaN`
+  (no requests). The unit is seconds of good time.
+- **incidents**: time, in seconds. Bad time is the union of the episodes of
+  the matching cases (`start: detected` or the earlier `onset`, to the
+  first of resolved and recovered, or now). Watched time runs from
+  `watchedSince`; before it there is no data, not good time. Cases come
+  from `--db` (all clusters in the file, at most 2000 per read; a
+  truncated read is flagged).
+
+A missing, `NaN` (ratio), infinite (ratio), negative or unparseable point
+is a gap: no data, never good. Points off the grid and repeated points are
+dropped and counted. Counter resets are the query's business: use
+`increase()`/`rate()`, which handle them. Reads go in chunks under
+Prometheus's 11000-point limit, with the declared timeout, and a response
+over 16 MiB is refused.
+
+### Formulas
+
+With `b = 1 - objective/100` and, over the window, `good`, `total` and
+`bad = total - good`:
+
+```
+window      = [end - W, end), end = now truncated to the step
+              (calendar-month: from the 1st, 00:00 UTC)
+attainment  = good / total                       (no data or no traffic: none)
+allowed     = b * total
+consumed    = bad
+remaining   = allowed - consumed
+consumed %  = 100 * (1 - attainment) / b
+burn(w)     = (1 - good_w/total_w) / b over [end - w, end), for w in
+              5m, 30m, 1h, 2h, 6h, 1d, 3d (only when the step divides w)
+coverage    = seconds with data / seconds of the window (gaps listed, max 10)
+```
+
+A step partly inside an interval counts in proportion to its overlap.
+Alerts are the multiwindow pairs, each firing when both burns are at or
+above `share * period / long`:
+
+| Alert | Severity | Long / short | Share of the budget |
+|---|---|---|---|
+| page-1h | page | 1h / 5m | 2% |
+| page-6h | page | 6h / 30m | 5% |
+| ticket-1d | ticket | 1d / 2h | 10% |
+| ticket-3d | ticket | 3d / 6h | 10% |
+
+`period` is the rolling window, or the whole calendar month. With a 30d
+window the thresholds are 14.4, 6, 3 and 1. Alert states are computed and
+shown; K8G sends them nowhere.
+
+Forecast, from the 1h burn `B`: `exhausted` when remaining is 0 or less;
+`none` when `B` is 0, or the window rolls and `B <= 1` (the budget then
+lasts), or a calendar month ends first; otherwise it runs out in
+`remaining% / 100 * period / B` seconds. It is a straight line from the
+last hour, not a prediction.
+
+State: `no-data` (no traffic or no data in the window) before `exhausted`
+(remaining <= 0) before `at-risk` (an alert fires) before `ok`.
+
+### Commands
+
+```
+k8g slo list     [--sre-file F | --config C]
+k8g slo validate [--sre-file F | --config C]
+k8g slo status   [NAME...] [--prometheus-url U] [--header-file F] [--db FILE] [--at T]
+k8g slo check    [NAME...] [--fail-on exhausted,page,ticket,at-risk,no-data,low-coverage] [--min-coverage 90]
+```
+
+`-o json|yaml` everywhere (`status` follows
+`schemas/slo-report.v1alpha1.json`). `check` exits 6 when an SLO meets a
+`--fail-on` condition (default `exhausted,page`), 0 otherwise; a usage or
+declaration error exits 2 and an unknown name 3. `--at` evaluates as of an
+RFC 3339 time.
+
+## SLAs (`k8g sla`)
+
+An SLA is a commitment to a party for a service, measured per calendar
+month or quarter in a declared time zone.
+
+```yaml
+slas:
+  - name: checkout-gold
+    party: customer-a          # a label; sent to a hosted model only as party-1
+    service: checkout
+    owner: team-sre
+    effectiveFrom: "2026-01-01" # optional, inclusive local dates
+    effectiveUntil: "2027-12-31"
+    period: month              # or quarter
+    timezone: America/Sao_Paulo
+    availability:
+      - slos: [checkout-availability]
+        target: 99.5           # must not be above the SLOs' objectives...
+        # allowStricterThanSLO: true   # ...unless declared on purpose
+        credits:               # text only; K8G handles no money
+          - {below: 99.5, credit: 10}
+          - {below: 99.0, credit: 25}
+    maintenance:
+      - name: weekly patching
+        weekly: {days: [sun], start: "02:00", duration: 2h}
+      - once: {from: "2026-12-26T22:00:00-03:00", until: "2026-12-27T02:00:00-03:00"}
+    response:
+      scope: {namespace: shop}  # cluster, namespace, resource
+      clock: business-hours     # or 24x7, declared explicitly
+      businessHours: {days: [mon, tue, wed, thu, fri], start: "09:00", end: "18:00"}
+      severities: {critical: sev1, warning: sev2}   # incident severity -> SLA severity
+      targets:
+        sev1: {acknowledge: 15m, resolve: 4h}
+        sev2: {acknowledge: 1h, mitigate: 8h}
+      target: 95               # optional: percent of cases within the limits
+    failOn: [breached]         # what makes 'sla check' exit 6 (default)
+```
+
+An SLA target stricter than one of its SLOs' objectives is refused: the
+agreement would promise more than the team aims for. Declare
+`allowStricterThanSLO: true` on the commitment to accept it on purpose.
+A Prometheus SLO read by an SLA needs a step that keeps the period under
+30000 steps (5m or more for a quarter).
+
+### Calendar, time zone and DST
+
+A month runs from the 1st at 00:00 to the next 1st at 00:00, local time
+in `timezone` (an IANA name; `Local` is refused); a quarter from Jan, Apr,
+Jul or Oct 1st. Periods are labelled `2026-11` or `2026-Q4`; `current` and
+`previous` are taken in the SLA's time zone. A local time that does not
+exist (spring forward) or exists twice (fall back) is read with the offset
+in effect before the change (as Python's `fold=0`), so periods follow the
+clock: New York's March 2026 lasts 31 days minus one hour, its November 30
+days plus one. Effective dates are inclusive local dates.
+
+### Availability
+
+Maintenance windows (weekly in local time, or one-off with an offset; at
+most 50) are unioned, cut to the period and left out: overlapping windows
+count once, and a window that crosses the period's start or end counts
+only inside. With `L` the countable (non-maintenance) seconds of the
+effective period, `E` those elapsed until the evaluation, `a` the SLI's
+attainment over them, `c` its coverage and `r` the error ratio of the last
+hour:
+
+```
+downtime   = (1 - a) * c * E        equivalent minutes of full outage
+unknown    = (1 - c) * E            time without data
+allowed    = (1 - target/100) * L
+remaining  = (allowed - downtime) / 60 minutes
+worst %    = 100 * (1 - (downtime + unknown) / E)
+best %     = 100 * (1 - downtime / E)
+projected  = downtime + r * (L - E)
+```
+
+- **breached** when downtime > allowed (exactly at the allowance is met);
+- **at risk** while the period runs and projected > allowed;
+- **unknown** when there is no data, when downtime + unknown > allowed (the
+  missing time could breach it), or while the period runs without
+  last-hour data;
+- **met** otherwise. Time without data is never counted as met.
+
+The bad time inside maintenance is shown apart (`maintenanceBad`).
+
+**Credits** are text: the tier with the lowest `below` that the lowest
+attainment among the commitment's SLOs is strictly under (attainment
+exactly at a tier is not under it). A credit is provisional while the
+period runs, while coverage is under 100%, or when the state is unknown.
+
+### Response times
+
+Each episode detected in the effective period, in the scope, is judged by
+its incident severity mapped to an SLA severity (unmapped: `not-covered`;
+no severity recorded: `unknown`). Its timers start at detection and stop
+at the first response (acknowledge, mitigate or resolve recorded with
+`k8g cases`), at mitigated, and at resolved. Elapsed time runs only on the
+clock:
+
+- `24x7`: all time.
+- `business-hours`: the declared days, `start` to `end` local time; an
+  `end` at or before `start` ends the next day (`22:00`-`06:00` covers
+  the night that starts on the declared day); `24:00` is midnight. A case
+  detected on a weekend starts counting on the next business hour.
+
+A timer stopped at or under its limit is **met** (exactly at the limit is
+met), past it **breached** (stopped or still running), and running under
+it **pending**; a stop before the start is **unknown**. The deadline is
+where the clock reaches the limit. Maintenance does not pause timers. A
+case that spans two periods counts in the period it was detected in. A
+reopened case is judged per episode.
+
+Compliance is `met / (met + breached)`. Without a target the response is
+breached when any case is, unknown when any is unknown, met otherwise.
+With a target, from `worst = met / all` and `best = (met + pending +
+unknown) / all`: breached when the period is over and best < target, at
+risk while it runs and best < target, met when worst >= target, otherwise
+at risk or unknown. No case is met.
+
+The SLA's state is the worst of its commitments: breached, at risk,
+unknown, met; `not-in-effect` before its effective dates. Cases are listed
+breached first, at most 200.
+
+### Commands
+
+```
+k8g sla list     [--sre-file F | --config C]
+k8g sla validate [--sre-file F | --config C]
+k8g sla status   [NAME...] [--period current|previous|YYYY-MM|YYYY-Qn] [--db FILE] [--prometheus-url U] [--at T]
+k8g sla report   [NAME...] [--period P] -o text|json|yaml|markdown
+k8g sla check    [NAME...] [--period P] [--fail-on breached,at-risk,unknown]
+```
+
+`report -o json` and `status -o json` follow
+`schemas/sla-report.v1alpha1.json`; `-o markdown` is a document to attach.
+Each report run is logged with who ran it. `check` exits 6 when an SLA's
+state is in its `failOn` (or `--fail-on`; when both are declared and
+differ, the check stops with exit 2).
+
+### Limits
+
+- Figures are as good as the SLI: a ratio is what the query counts, an
+  incident SLI is what K8G detected and people recorded.
+- Watch integration, in-cluster evaluation and an SLO metrics endpoint
+  are not in this version: `k8g slo` and `k8g sla` are CLI evaluations
+  (cron or CI), and the Helm chart declares nothing for them.
+- The forecast and the at-risk projection are straight lines from the
+  last hour.
+
 ## AI
 
 AI questions about a case (for example a handoff summary for the next
@@ -215,6 +531,12 @@ state, episodes, interleaved timeline and response times, the same data as
 the JSON above. A model may draft a note or a summary for a person to read
 and record; it never changes a case. Only a person's `k8g cases` command
 records a state change, and `sre.Decide` is its only gate.
+
+`k8g ask slo/burn NAME` asks why an SLO's budget is burning, and `k8g ask
+sla/risk NAME --period P` why an SLA is at risk. Both evaluate the
+declaration first (same flags as `slo status` and `sla status`) and send
+only the figures: never the PromQL; an SLA's party is sent as `party-1`
+and its owner as `person-1`.
 
 ## In a cluster
 

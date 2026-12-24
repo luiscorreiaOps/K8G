@@ -9,10 +9,12 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
+	"github.com/luiscorreiaOps/K8G/internal/sre"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
@@ -45,6 +47,9 @@ type Config struct {
 	// AI declares how this machine's console asks the focused AI
 	// questions (docs/ai/ask.md).
 	AI *AI `json:"ai,omitempty"`
+	// SRE declares SLOs, SLAs and where Prometheus SLIs are read
+	// (docs/sre.md); a --sre-file may declare them instead, never both.
+	SRE *sre.Declarations `json:"sre,omitempty"`
 	// Source is the file the configuration was loaded from, for messages.
 	Source string `json:"-"`
 }
@@ -326,6 +331,9 @@ func (c Config) Validate() error {
 	if err := c.AI.Validate(); err != nil {
 		return err
 	}
+	if err := c.SRE.Check("sre section of the config"); err != nil {
+		return err
+	}
 	if c.APIVersion != domain.Version || !validNamespaces || c.PageSize < 1 || c.PageSize > 1000 || c.MaxObjects < 1 || c.MaxObjects > 100000 || (c.LLM != "off" && c.LLM != "choice") {
 		return errors.New("invalid config: supported version, namespace (one name or a comma-separated list of up to 50), pageSize 1..1000, maxObjects 1..100000 and llm=off|choice required")
 	}
@@ -368,6 +376,9 @@ func Load(path string) (Config, error) {
 	if err = d.Decode(&c); err != nil {
 		return c, errors.New("invalid config JSON or unknown field")
 	}
+	if err := checkSREKeys(raw); err != nil {
+		return c, err
+	}
 	c.Source = path
 	return c, c.Validate()
 }
@@ -397,4 +408,53 @@ func Save(path string) error {
 		return err
 	}
 	return closeErr
+}
+
+// ReadTrusted reads a declarations file (such as a --sre-file) with the
+// rules of Load: a regular file, owned by the current user or root, not
+// writable by group or others, at most max bytes.
+func ReadTrusted(path string, max int64) ([]byte, error) {
+	st, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := trustedFile(st); err != nil {
+		return nil, err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if opened, err := f.Stat(); err != nil || !os.SameFile(st, opened) {
+		return nil, errors.New("file changed while it was being opened")
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, max+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) > max {
+		return nil, fmt.Errorf("file exceeds %d KiB", max>>10)
+	}
+	return raw, nil
+}
+
+// checkSREKeys applies sre.CheckKeys to the sre section: its keys must be
+// spelled exactly, so a differently cased key cannot override another.
+func checkSREKeys(raw []byte) error {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &top); err != nil {
+		return errors.New("invalid config JSON")
+	}
+	for k, v := range top {
+		if strings.EqualFold(k, "sre") && k != "sre" {
+			return fmt.Errorf("unknown field %q: the section is sre", k)
+		}
+		if k == "sre" {
+			if err := sre.CheckKeys(v); err != nil {
+				return fmt.Errorf("sre section of the config: %v", err)
+			}
+		}
+	}
+	return nil
 }

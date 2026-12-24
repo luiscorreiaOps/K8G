@@ -247,3 +247,40 @@ assert not egress_validator.is_valid(bad), 'allowExternal must be explicit'
 bad=json.loads(json.dumps(golden_egress));bad['dlpMode']='log'
 assert not egress_validator.is_valid(bad), 'unknown DLP modes must be rejected'
 print('PASS: models-config and models-egress-policy schemas, reviewed goldens accepted by the binary, and negatives')
+
+# SLO and SLA reports: real output over incident minutes from a --db made
+# from the replay fixture (its cases are detected now), with an SLA whose
+# response clock has started for them.
+import datetime
+slo_validator=Draft202012Validator(json.loads((root/'schemas/slo-report.v1alpha1.json').read_text()),format_checker=Draft202012Validator.FORMAT_CHECKER)
+sla_validator=Draft202012Validator(json.loads((root/'schemas/sla-report.v1alpha1.json').read_text()),format_checker=Draft202012Validator.FORMAT_CHECKER)
+for schema in (slo_validator.schema,sla_validator.schema): Draft202012Validator.check_schema(schema)
+with tempfile.TemporaryDirectory() as tmp:
+    env={**os.environ,'HOME':tmp,'XDG_CONFIG_HOME':tmp}
+    db=os.path.join(tmp,'sre.db')
+    subprocess.check_output([str(root/'bin/k8g'),'incidents','--file',str(root/'testdata/replay.json'),'--db',db,'-o','json'],env=env)
+    since=(datetime.datetime.now(datetime.timezone.utc)-datetime.timedelta(days=2)).strftime('%Y-%m-%dT%H:%M:%SZ')
+    decl=pathlib.Path(tmp)/'sre.yaml'
+    decl.write_text(json.dumps({'apiVersion':'k8g.sre/v1alpha1',
+        'slos':[{'name':'demo-up','objective':99.5,'window':'7d','sli':{'incidents':{'namespace':'demo','watchedSince':since}}},
+                {'name':'checkout-up','objective':99,'window':'calendar-month','sli':{'incidents':{'resource':'Deployment/checkout','minSeverity':'warning','watchedSince':since}}}],
+        'slas':[{'name':'demo','party':'customer-a','service':'demo','owner':'contracts','period':'month','timezone':'America/Sao_Paulo',
+                 'availability':[{'slos':['demo-up','checkout-up'],'target':99,'credits':[{'below':99,'credit':10}]}],
+                 'maintenance':[{'weekly':{'days':['sun'],'start':'02:00','duration':'2h'}}],
+                 'response':{'scope':{'namespace':'demo'},'clock':'24x7','severities':{'warning':'sev2'},'targets':{'sev2':{'acknowledge':'1h','resolve':'8h'}},'target':90}}]}))
+    decl.chmod(0o600)
+    slo_report=json.loads(subprocess.check_output([str(root/'bin/k8g'),'slo','status','--sre-file',str(decl),'--db',db,'-o','json'],env=env))
+    slo_validator.validate(slo_report)
+    assert slo_report['slos'][0]['quality']['cases']==5, 'the replay cases must reach the incident SLI'
+    sla_report=json.loads(subprocess.check_output([str(root/'bin/k8g'),'sla','report','demo','--sre-file',str(decl),'--db',db,'-o','json'],env=env))
+    sla_validator.validate(sla_report)
+    assert sla_report['slas'][0]['response']['casesEvaluated']==5, 'the replay cases must reach the SLA response'
+bad=json.loads(json.dumps(slo_report));bad['slos'][0]['state']='healthy'
+assert not slo_validator.is_valid(bad), 'an unknown SLO state must be rejected'
+bad=json.loads(json.dumps(slo_report));bad['slos'][0]['coverage']['percent']=101
+assert not slo_validator.is_valid(bad), 'coverage above 100% must be rejected'
+bad=json.loads(json.dumps(sla_report));bad['slas'][0]['availability'][0]['results'][0]['state']='ok'
+assert not sla_validator.is_valid(bad), 'an SLA result is met, at-risk, breached or unknown'
+bad=json.loads(json.dumps(sla_report));bad['slas'][0]['unknownField']=True
+assert not sla_validator.is_valid(bad), 'unknown SLA fields must be rejected'
+print('PASS: slo-report and sla-report schemas, real output over replay cases, and negatives')

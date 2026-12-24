@@ -246,20 +246,24 @@ func (s *Store) ObservedState(ctx context.Context, incidentID string) (*sre.Obse
 }
 
 func observedState(ctx context.Context, q querier, incidentID string) (*sre.ObservedState, error) {
-	var lifecycle, first, last string
+	var lifecycle, first, last, severity string
 	var resolved sql.NullString
-	err := q.QueryRowContext(ctx, `SELECT lifecycle, first_seen, last_seen, resolved_at FROM incidents WHERE id = ?`, incidentID).Scan(&lifecycle, &first, &last, &resolved)
+	err := q.QueryRowContext(ctx, `SELECT lifecycle, first_seen, last_seen, resolved_at, severity FROM incidents WHERE id = ?`, incidentID).Scan(&lifecycle, &first, &last, &resolved, &severity)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	return parseObserved(lifecycle, first, last, resolved), nil
+	return parseObserved(lifecycle, first, last, resolved, severity), nil
 }
 
-func parseObserved(lifecycle, first, last string, resolved sql.NullString) *sre.ObservedState {
+func parseObserved(lifecycle, first, last string, resolved sql.NullString, severity string) *sre.ObservedState {
 	o := &sre.ObservedState{Lifecycle: sre.CleanIdentity(lifecycle)}
+	switch severity {
+	case "critical", "warning", "info":
+		o.Severity = severity
+	}
 	if t, err := time.Parse(time.RFC3339Nano, first); err == nil {
 		o.FirstSeen = t.UTC()
 	}
@@ -438,17 +442,17 @@ func (s *Store) foldCases(ctx context.Context, f CaseFilter, window bool) ([]sre
 		return nil, false, err
 	}
 	observed := map[string]*sre.ObservedState{}
-	rows, err = tx.QueryContext(ctx, `SELECT id, lifecycle, first_seen, last_seen, resolved_at FROM incidents WHERE id IN (SELECT value FROM json_each(?))`, list)
+	rows, err = tx.QueryContext(ctx, `SELECT id, lifecycle, first_seen, last_seen, resolved_at, severity FROM incidents WHERE id IN (SELECT value FROM json_each(?))`, list)
 	if err != nil {
 		return nil, false, err
 	}
 	if err := eachRow(rows, func() error {
-		var id, lifecycle, first, last string
+		var id, lifecycle, first, last, severity string
 		var resolved sql.NullString
-		if err := rows.Scan(&id, &lifecycle, &first, &last, &resolved); err != nil {
+		if err := rows.Scan(&id, &lifecycle, &first, &last, &resolved, &severity); err != nil {
 			return err
 		}
-		observed[id] = parseObserved(lifecycle, first, last, resolved)
+		observed[id] = parseObserved(lifecycle, first, last, resolved, severity)
 		return nil
 	}); err != nil {
 		return nil, false, err

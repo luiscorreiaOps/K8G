@@ -30,6 +30,8 @@ row or the open page; see [Console](../console.md#ai-answers).
 | `coverage/gaps` | the coverage | what K8G could not read and what that hides |
 | `case/handoff` | an SRE case (incident ID, `--db`) | a handoff for the next on-call |
 | `case/response` | an SRE case | which response step took longest and why |
+| `slo/burn` | a declared SLO (`--sre-file` or `--config`) | why the error budget is burning |
+| `sla/risk` | a declared SLA and a `--period` | why the SLA is at risk |
 
 The first question of each kind is its default: the one `--ai-answers
 auto` asks. A finding is named by its resource, with `--rule` when the
@@ -46,6 +48,12 @@ case and script, by the full identity, the bare name without its `os:` or
 gets the label instead. Notes are free text: a name of someone who never
 acted on the case is sent as written, so keep names out of notes. A model never
 changes a case: only a `k8g cases` command does.
+
+`slo/burn` and `sla/risk` evaluate the declaration first, with the flags
+of `k8g slo status` and `k8g sla status` (`--sre-file`, `--prometheus-url`,
+`--db`, `--at`), and send only the figures: attainment, budget, burn rates, alerts, coverage, downtime,
+and the breached and pending cases. The PromQL is never sent; an SLA's
+party is sent as `party-1` and its owner as `person-1`.
 
 A new
 question is one entry in `internal/sre/ask/catalog.go` (kind, ID, label,

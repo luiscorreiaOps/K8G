@@ -1,6 +1,7 @@
 // Package ask holds K8G's focused AI questions: a fixed catalog of
 // questions about one selected item (a finding, an incident, an
-// investigation, the coverage of a snapshot or an SRE case), the prompt each builds
+// investigation, the coverage of a snapshot, an SRE case, an SLO or an
+// SLA period), the prompt each builds
 // from that item's data only, and the validation every answer passes
 // before anyone sees it.
 //
@@ -16,7 +17,9 @@
 // Label and the fixed Ask sent as the instruction. A new kind of item
 // also needs a Subject builder (see FromFinding) that copies only that
 // item's own data. SRE cases (FromCase) send no person's identity: actors
-// and owners become person-1, person-2, ...
+// and owners become person-1, person-2, ... An SLA (FromSLA) sends its
+// party only as "party-1" and its owner as "person-1"; an SLO (FromSLO)
+// sends its figures, never its PromQL.
 package ask
 
 import (
@@ -34,6 +37,10 @@ const (
 	KindCoverage      Kind = "coverage"
 	// KindCase is an SRE case of internal/sre (FromCase).
 	KindCase Kind = "case"
+	// KindSLO is an evaluated SLO (FromSLO).
+	KindSLO Kind = "slo"
+	// KindSLA is an evaluated SLA period (FromSLA).
+	KindSLA Kind = "sla"
 )
 
 // Question is one fixed question.
@@ -70,6 +77,10 @@ var catalog = []Question{
 		Ask: "Write a handoff for the next on-call from this case's data: its status, what was observed and done so far in order, who owns it (by the given labels), and what is still open. Do not invent actions that are not in the timeline."},
 	{Kind: KindCase, ID: "response", Label: "What slowed the response?", MaxLines: 10,
 		Ask: "From this case's timeline and response times, say which step took longest (detection from earliest evidence, acknowledgement, mitigation, resolution or recovery), what in the timeline explains it, and one change to the response process that would shorten it. Say when the data does not show a cause."},
+	{Kind: KindSLO, ID: "burn", Label: "Why is the error budget burning?", MaxLines: 10,
+		Ask: "From this SLO's own figures, say how fast its error budget is burning and since when: compare the burn rates of the short and long windows, name the alert states, say what the forecast means, and say how far the coverage and data quality limit these conclusions. Do not guess causes the figures do not show; name the read-only check that would show one."},
+	{Kind: KindSLA, ID: "risk", Label: "Why is this SLA at risk?", MaxLines: 10,
+		Ask: "From this SLA period's own figures, say which commitment puts it at risk or in breach (availability downtime against the allowed downtime, or response cases past their limits), how much margin is left, what the projection assumes, and what unknown data could change the verdict. Refer to the party only by the given label. Do not invent figures."},
 }
 
 // Reserved are question names kept for kinds that are not answered yet.

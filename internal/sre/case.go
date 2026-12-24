@@ -94,6 +94,9 @@ type ObservedState struct {
 	FirstSeen  time.Time  `json:"firstSeen"`
 	LastSeen   time.Time  `json:"lastSeen"`
 	ResolvedAt *time.Time `json:"resolvedAt,omitempty"`
+	// Severity is the incident row's current severity (critical, warning
+	// or info), for SLO scopes and SLA response targets.
+	Severity string `json:"severity,omitempty"`
 }
 
 // Episode is one period of a case: from detected or reopened to the next

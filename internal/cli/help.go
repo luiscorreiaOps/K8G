@@ -52,6 +52,8 @@ var helpIndex = []struct{ group, name, short string }{
 	{"evidence", "compare", "Compare two saved snapshots"},
 	{"evidence", "investigations", "Show saved investigations of an incident"},
 	{"evidence", "cases", "Acknowledge, resolve and time incidents (MTTA, MTTR)"},
+	{"evidence", "slo", "SLOs: attainment, error budget, burn rates, alerts"},
+	{"evidence", "sla", "SLAs: availability, response times, credits per period"},
 	{"evidence", "db", "Size, trim, export, import or reset a --db file"},
 	{"evidence", "store", "Manage Evidence Vault keys and sealed snapshots"},
 	{"evidence", "outbox", "Inspect and retry pending notifications"},
