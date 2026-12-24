@@ -40,6 +40,7 @@ var helpIndex = []struct{ group, name, short string }{
 	{"diagnose", "diagnose", "Analyze a resource and everything it owns"},
 	{"diagnose", "incidents", "Group findings into incidents by owning workload"},
 	{"diagnose", "explain", "Explain a finding rule: meaning, causes, checks"},
+	{"diagnose", "ask", "Ask the AI model a fixed question about one item"},
 	{"diagnose", "topology", "Show how resources relate to each other"},
 	{"diagnose", "logs", "Read one container's logs, bounded and sanitized"},
 	{"diagnose", "reach", "Check whether NetworkPolicies allow a connection"},

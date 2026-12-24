@@ -42,6 +42,9 @@ type Config struct {
 	// Query declares what 'k8g query' may send over plain http; like
 	// Serve, it is this machine's own declaration.
 	Query *Query `json:"query,omitempty"`
+	// AI declares how this machine's console asks the focused AI
+	// questions (docs/ai/ask.md).
+	AI *AI `json:"ai,omitempty"`
 	// Source is the file the configuration was loaded from, for messages.
 	Source string `json:"-"`
 }
@@ -200,6 +203,26 @@ func (s *Serve) Validate() error {
 	return errors.New(`serve.plaintextListen must be "allowed" or "off"`)
 }
 
+// AI is the focused AI questions declaration of a config file.
+type AI struct {
+	// Answers is "on-demand" (a key asks), "auto" (opening a finding or
+	// an investigation asks its first question) or "off" (an explicit
+	// declaration that nothing is ever sent).
+	Answers string `json:"answers,omitempty"`
+}
+
+// Validate checks the declaration.
+func (a *AI) Validate() error {
+	if a == nil {
+		return nil
+	}
+	switch a.Answers {
+	case "", "on-demand", "auto", "off":
+		return nil
+	}
+	return errors.New(`ai.answers must be "on-demand", "auto" or "off"`)
+}
+
 // Query is the 'k8g query' declaration of a config file.
 type Query struct {
 	// PlaintextCredentials is "allowed" (a token or credential header may
@@ -298,6 +321,9 @@ func (c Config) Validate() error {
 		return err
 	}
 	if err := c.Query.Validate(); err != nil {
+		return err
+	}
+	if err := c.AI.Validate(); err != nil {
 		return err
 	}
 	if c.APIVersion != domain.Version || !validNamespaces || c.PageSize < 1 || c.PageSize > 1000 || c.MaxObjects < 1 || c.MaxObjects > 100000 || (c.LLM != "off" && c.LLM != "choice") {

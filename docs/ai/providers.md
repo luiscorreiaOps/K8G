@@ -229,6 +229,7 @@ What each task sends:
 | `choose` | Rule IDs, knowledge pack notes and candidate query names with observation counts. With `--active-context`: kinds and (pseudonymized) names of the topology neighbourhood, status counters, runbook snippets and similar-incident digests, including an operator's unverified resolution note (no actor). |
 | `explain` | The anomaly finding's rule ID, the (pseudonymized) resource and its statistical explanation, plus knowledge pack notes. |
 | `embed` | Runbook chunks chosen for indexing, and retrieval queries. |
+| `ask` | One [fixed question](ask.md) and one item's data: its (pseudonymized) facts, up to twelve evidence excerpts, timeline, hypotheses, related findings and knowledge pack notes, under 5 KiB. |
 
 Secrets, environment variables, log text, Event messages and manifests are
 never collected, so they are never sent.

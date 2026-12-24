@@ -1,0 +1,76 @@
+package consolecfg
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/luiscorreiaOps/K8G/internal/evidence"
+)
+
+// Entry is one audit record. It never holds a secret: key sources are a
+// variable's name or a file's path, and AI questions are recorded by
+// question and target, never by content.
+type Entry struct {
+	Time  time.Time `json:"time"`
+	Actor string    `json:"actor"`
+	// Event is set, unset, import, export or ask.
+	Event   string `json:"event"`
+	Setting string `json:"setting,omitempty"`
+	Old     string `json:"old,omitempty"`
+	New     string `json:"new,omitempty"`
+	// Question, Target, Model, Status and DataLeftMachine describe an AI
+	// question.
+	Question        string `json:"question,omitempty"`
+	Target          string `json:"target,omitempty"`
+	Model           string `json:"model,omitempty"`
+	Status          string `json:"status,omitempty"`
+	DataLeftMachine *bool  `json:"dataLeftMachine,omitempty"`
+	// Files describe a backup: kinds, paths and checksums.
+	Files []FileRecord `json:"files,omitempty"`
+	// Via is where the change was made: console or cli.
+	Via string `json:"via,omitempty"`
+}
+
+// FileRecord is one file of a backup, for the audit.
+type FileRecord struct {
+	Kind   string `json:"kind"`
+	Path   string `json:"path"`
+	SHA256 string `json:"sha256"`
+}
+
+// Append adds e to the append-only audit log at path (mode 0600). A link
+// at path is refused, so the log cannot be redirected.
+func Append(path string, e Entry) error {
+	if e.Time.IsZero() {
+		e.Time = time.Now().UTC()
+	}
+	e.Old, e.New, e.Target = evidence.Safe(e.Old), evidence.Safe(e.New), evidence.Safe(e.Target)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	if st, err := os.Lstat(path); err == nil {
+		if !st.Mode().IsRegular() {
+			return errors.New("the console audit log must be a regular file, not a link")
+		}
+		if err := ownedByUser(st, "the console audit log"); err != nil {
+			return err
+		}
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(e)
+	if err != nil {
+		f.Close()
+		return err
+	}
+	_, err = f.Write(append(raw, '\n'))
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}

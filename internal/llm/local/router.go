@@ -334,20 +334,33 @@ func (r *Router) escalateOnce(ctx context.Context, fromTier int, prompt string, 
 // explainCall is call for Explain. It fails for a profile whose Chooser
 // does not implement Explainer.
 func (r *Router) explainCall(ctx context.Context, idx int, prompt string) (string, error) {
+	explainer, ok := r.chooser(idx).(Explainer)
+	if !ok {
+		return "", errors.New("router: profile does not support explanations")
+	}
+	return r.noteCall(ctx, idx, prompt, func() (string, error) { return explainer.Explain(ctx, prompt) })
+}
+
+// chooser is profile idx's Chooser.
+func (r *Router) chooser(idx int) Chooser {
 	r.mu.Lock()
-	chooser, name := r.profiles[idx].Chooser, r.profiles[idx].Name
+	defer r.mu.Unlock()
+	return r.profiles[idx].Chooser
+}
+
+// noteCall runs one free-text call on profile idx with the profile's rate,
+// token and time budgets; prompt is what the budgets count.
+func (r *Router) noteCall(ctx context.Context, idx int, prompt string, call func() (string, error)) (string, error) {
+	r.mu.Lock()
+	name := r.profiles[idx].Name
 	r.mu.Unlock()
 	if sink, ok := telemetry.GenAIUsageSink(ctx); ok {
 		sink.Profile = name
 	}
-	explainer, ok := chooser.(Explainer)
-	if !ok {
-		return "", errors.New("router: profile does not support explanations")
-	}
 	r.takeRateSlot(idx)
 	r.takeTokenSlot(idx, estimateTokens(prompt))
 	start := time.Now()
-	text, err := explainer.Explain(ctx, prompt)
+	text, err := call()
 	elapsed := time.Since(start)
 	r.record(idx, elapsed)
 	r.spendTime(idx, elapsed)
@@ -358,13 +371,30 @@ func (r *Router) explainCall(ctx context.Context, idx int, prompt string) (strin
 // minimum tier, in the usual order, skipping profiles that do not support
 // Explain.
 func (r *Router) Explain(ctx context.Context, prompt string) (string, error) {
+	return r.firstNote(ctx, prompt, r.explainCall)
+}
+
+// Answer implements Answerer like Explain: every eligible profile in the
+// usual order, skipping profiles that cannot answer.
+func (r *Router) Answer(ctx context.Context, task, system, prompt string, maxTokens int) (string, error) {
+	return r.firstNote(ctx, system+prompt, func(ctx context.Context, idx int, _ string) (string, error) {
+		answerer, ok := r.chooser(idx).(Answerer)
+		if !ok {
+			return "", errors.New("router: profile does not support answers")
+		}
+		return r.noteCall(ctx, idx, system+prompt, func() (string, error) { return answerer.Answer(ctx, task, system, prompt, maxTokens) })
+	})
+}
+
+// firstNote returns the first answer of call over the eligible profiles.
+func (r *Router) firstNote(ctx context.Context, prompt string, call func(context.Context, int, string) (string, error)) (string, error) {
 	candidates := r.eligible(0, estimateTokens(prompt))
 	if len(candidates) == 0 {
 		return "", r.noneAvailable(0, estimateTokens(prompt))
 	}
 	var lastErr error
 	for _, idx := range candidates {
-		text, err := r.explainCall(ctx, idx, prompt)
+		text, err := call(ctx, idx, prompt)
 		if err != nil {
 			lastErr = err
 			continue

@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/knowledge"
+	"github.com/luiscorreiaOps/K8G/internal/sre/ask"
 	"github.com/luiscorreiaOps/K8G/internal/tui"
 )
 
@@ -19,12 +20,22 @@ const (
 	tabIncidents
 	tabMap
 	tabCoverage
+	tabSettings
 	tabHelp
 	tabCount
 )
 
 // tabs are the screen names; the first letter is the screen's key.
-var tabs = [tabCount]string{"Overview", "Findings", "Incidents", "Map", "Coverage", "Help"}
+var tabs = [tabCount]string{"Overview", "Findings", "Incidents", "Map", "Coverage", "Settings", "Help"}
+
+// tabKey is the key that opens screen t: its first letter, except
+// Settings, whose s is text mode.
+func tabKey(t int) string {
+	if t == tabSettings {
+		return ","
+	}
+	return strings.ToLower(tabs[t][:1])
+}
 
 // detail is a page opened over the current screen (a finding, an
 // investigation, a rule explanation) with its own scroll position.
@@ -60,16 +71,27 @@ type state struct {
 	sort   [tabCount]sortSpec
 	cache  map[int]cachedPage
 	tables map[int]cachedTable
+	// answers are the AI answers of this snapshot (snapSeq counts
+	// snapshots), so a redraw never asks again.
+	answers map[string]aiEntry
+	snapSeq int
+	// baseCaps is what the terminal can show; caps is it with the display
+	// settings applied. messageFor is how long footer messages stay (0:
+	// the default).
+	baseCaps   tui.Caps
+	messageFor time.Duration
 }
 
 func newState(src Source, caps tui.Caps) *state {
-	return &state{src: src, caps: caps}
+	s := &state{src: src, caps: caps, baseCaps: caps}
+	s.applyDisplay()
+	return s
 }
 
 // current returns the page on screen.
 func (s *state) current() page {
 	if n := len(s.stack); n > 0 {
-		return s.stack[n-1].p
+		return s.withAI(s.stack[n-1].p)
 	}
 	return s.screen(s.tab)
 }
@@ -100,6 +122,8 @@ func (s *state) setTab(t int) {
 // over it describe the old snapshot, so they close.
 func (s *state) setSnapshot(snap *Snapshot) {
 	s.snap, s.err, s.stack = snap, "", nil
+	s.snapSeq++
+	s.answers = nil
 	if s.mapRoot != "" && !s.observed(s.mapRoot) {
 		s.mapRoot = ""
 	}
@@ -130,6 +154,9 @@ func (s *state) observed(key string) bool {
 func (s *state) screen(t int) page {
 	if t == tabHelp {
 		return s.help()
+	}
+	if t == tabSettings {
+		return s.settingsPage()
 	}
 	if s.snap == nil {
 		p := page{title: tabs[t]}
@@ -346,7 +373,7 @@ func (s *state) overview() page {
 		heading := []line{txt(tui.Strong, "  SEVERITY"), txt(tui.Strong, "RESOURCE"), txt(tui.Strong, "FINDINGS"), txt(tui.Strong, "RULES")}
 		aligned := align(g.Ellipsis, "  ", incidentCols, append([][]line{heading}, rows...)...)
 		for i, l := range aligned[1:] {
-			p.items = append(p.items, item{l: append(txt(" "), l...), act: acts[i]})
+			p.items = append(p.items, item{l: append(txt(" "), l...), act: acts[i], ai: incidentAI(top[i])})
 		}
 	}
 	return p
@@ -386,6 +413,24 @@ func (s *state) incidentRows(is []domain.Incident) ([][]line, []func(*state) *jo
 	return rows, acts
 }
 
+// findingAI is the AI item of a finding, or nil without a snapshot.
+func (s *state) findingAI(f domain.Finding) *aiItem {
+	if s.snap == nil {
+		return nil
+	}
+	return &aiItem{subj: ask.FromFinding(f, s.snap.Bundle), rep: s.snap.Report}
+}
+
+// incidentAI is the AI item of an incident.
+func incidentAI(inc domain.Incident) func(*state) *aiItem {
+	return func(st *state) *aiItem {
+		if st.snap == nil {
+			return nil
+		}
+		return &aiItem{subj: ask.FromIncident(inc, st.snap.Report, st.snap.Bundle), rep: st.snap.Report}
+	}
+}
+
 var incidentCols = []col{{}, {max: 48}, {}, {}}
 
 func (s *state) incidents() table {
@@ -396,12 +441,13 @@ func (s *state) incidents() table {
 	tb.search = make([]string, len(is))
 	for i := range tb.items {
 		tb.items[i].act = acts[i]
+		tb.items[i].ai = incidentAI(is[i])
 		tb.search[i] = incidentText(is[i])
 	}
 	tb.head = func(n int) []line {
 		return []line{summary(fmt.Sprintf("%d %s", n, plural(n, "incident", "incidents")), filterNote(s.filter)), note("ownership correlation is not causal proof: an incident groups findings by owning workload")}
 	}
-	tb.keys = [][2]string{{"Enter", "investigate"}, {"/", "filter"}}
+	tb.keys = [][2]string{{"Enter", "investigate"}, {"a", "ask AI"}, {"/", "filter"}}
 	return tb
 }
 
@@ -419,12 +465,13 @@ func (s *state) findings() table {
 	for i := range tb.items {
 		f := fs[i]
 		tb.items[i].act = func(st *state) *job { st.push(st.findingDetail(f)); return nil }
+		tb.items[i].ai = func(st *state) *aiItem { return st.findingAI(f) }
 		tb.search[i] = findingText(f)
 	}
 	tb.head = func(n int) []line {
 		return []line{summary(fmt.Sprintf("%d %s", n, plural(n, "finding", "findings")), filterNote(s.filter))}
 	}
-	tb.keys = [][2]string{{"Enter", "open"}, {"/", "filter"}}
+	tb.keys = [][2]string{{"Enter", "open"}, {"a", "ask AI"}, {"/", "filter"}}
 	return tb
 }
 
@@ -440,6 +487,7 @@ func (s *state) coverage() table {
 	head := []line{
 		summary(fmt.Sprintf("%d of %d lists complete", complete, total)),
 		note("a partial list means absence proves nothing: what it misses may exist"),
+		s.keys([2]string{"a", "ask AI what the partial lists may hide"}),
 	}
 	p := page{title: tabs[tabCoverage]}
 	cs := domain.SortedCoverage(s.snap.Report.Coverage)
@@ -495,7 +543,8 @@ func (s *state) findingDetail(f domain.Finding) page {
 	return page{title: "Finding", about: safe(f.Analyzer) + " on " + refLabel(f.Resource), body: body, buttons: []button{
 		{"1", "Investigate", func(st *state) *job { return &job{kind: "investigate", target: t} }},
 		{"2", "Map", func(st *state) *job { st.openMap(f.Resource.Key()); return nil }},
-	}}
+		{"a", "Ask AI", func(st *state) *job { return st.aiChooser() }},
+	}, ai: s.findingAI(f)}
 }
 
 // openMap shows the map rooted at key.
@@ -580,9 +629,13 @@ func (s *state) investigation(r domain.Report, tgt string) page {
 		}
 	}
 	p := page{title: "Investigation", about: targetLabel(tgt), body: body}
+	if s.snap != nil {
+		p.ai = &aiItem{subj: ask.FromInvestigation(r, tgt, s.snap.Bundle), rep: r}
+	}
 	if key != "" {
 		p.buttons = []button{{"1", "Map", func(st *state) *job { st.openMap(key); return nil }}}
 	}
+	p.buttons = append(p.buttons, button{"a", "Ask AI", func(st *state) *job { return st.aiChooser() }})
 	return p
 }
 
@@ -606,11 +659,14 @@ func (s *state) help() page {
 		k("Enter", "open the selected row"),
 		k("Esc  Backspace", "back; on a screen, Esc three times goes to Overview; holding Esc 5s on Overview asks to quit"),
 		k("Tab  Shift+Tab  left/right", "next or previous screen"),
-		k("o f i m c h", "Overview, Findings, Incidents, Map, Coverage, Help"),
+		k("o f i m c , h", "Overview, Findings, Incidents, Map, Coverage, Settings, Help"),
 		k("/", "filter findings and incidents"),
 		k("Shift+left/right  < >", "sort Findings, Incidents or Coverage by the previous or next column"),
 		k("Shift+up/down", "sort ascending or descending; or click a column heading (again flips it)"),
 		k("r", "collect a new snapshot"),
+		k("a", "ask the AI model a fixed question about the selected finding or incident, the open page, or Coverage"),
+		k("x", "cancel the AI questions running"),
+		k("u", "on Settings, unset the selected setting"),
 		k("s", "text mode: the terminal takes the mouse, drag to select and copy; s again or Esc to return (Shift+drag also selects in most terminals)"),
 		k(":", "type a command"),
 		k("q", "asks whether to leave (y or Enter leaves, n stays)"),
@@ -624,15 +680,19 @@ func (s *state) help() page {
 		k(":find <text>", "filter; :find alone clears it"),
 		k(":sort [column] [asc|desc]", "sort the list; :sort alone restores the default order"),
 		k(":open <n>", "open row n"),
+		k(":ask", "the AI questions of the selected item, like a"),
+		k(":cancel", "cancel the AI questions running, like x"),
 		k(":scan", "collect again"),
-		k(":overview ... :help", "go to a screen"),
+		k(":overview ... :help", "go to a screen (:settings opens Settings)"),
 		k(":quit", "leave"),
 		nil,
 	}
 	body = append(body, s.callout("read-only console",
 		"it lists and analyzes; it never changes the cluster, runs no shell",
 		"and accepts only the commands above. Text from the cluster is",
-		"sanitized before display. Correlations are not causal proof.")...)
+		"sanitized before display. Correlations are not causal proof.",
+		"AI answers are fixed questions about one item, unverified;",
+		"K8G's rules decide, and nothing an answer suggests is run.")...)
 	return page{title: tabs[tabHelp], body: body}
 }
 

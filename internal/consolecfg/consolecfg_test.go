@@ -1,0 +1,167 @@
+package consolecfg
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestSaveLoadRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "k8g", "console.json")
+	if _, exists, err := Load(path); err != nil || exists {
+		t.Fatalf("a missing file is the defaults: %v %v", exists, err)
+	}
+	key := filepath.Join(dir, "model.key")
+	if err := os.WriteFile(key, []byte("not-a-real-key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := Default()
+	for name, value := range map[string]string{"ai.provider": "OpenAI", "ai.model": "gpt-test", "ai.key-file": key, "ai.allow-external": "on", "ai.answers": "auto", "display.color": "never", "display.glyphs": "ascii", "display.intro": "off", "display.message-seconds": "7"} {
+		if _, err := s.Set(name, value); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	if err := Save(path, s); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(path)
+	if err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("mode: %v %v", st.Mode(), err)
+	}
+	if d, _ := os.Stat(filepath.Dir(path)); d.Mode().Perm() != 0o700 {
+		t.Fatalf("dir mode: %v", d.Mode())
+	}
+	got, exists, err := Load(path)
+	if err != nil || !exists || got != s || got.AI.Provider != "openai" || got.Display.MessageSeconds != 7 {
+		t.Fatalf("round trip: %+v %v", got, err)
+	}
+	raw, _ := os.ReadFile(path)
+	if strings.Contains(string(raw), "not-a-real-key") {
+		t.Fatal("the key's content reached the settings")
+	}
+	if old, err := got.Unset("ai.model"); err != nil || old != "gpt-test" || got.AI.Model != "" {
+		t.Fatalf("unset: %q %v", old, err)
+	}
+	entries, _ := filepath.Glob(filepath.Join(filepath.Dir(path), ".console.json.tmp-*"))
+	if len(entries) != 0 {
+		t.Fatalf("temporary files left: %v", entries)
+	}
+}
+
+func TestLoadRefusesUntrustedFiles(t *testing.T) {
+	dir := t.TempDir()
+	good := filepath.Join(dir, "good.json")
+	if err := Save(good, Default()); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link.json")
+	if err := os.Symlink(good, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Load(link); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+		t.Fatalf("symlink: %v", err)
+	}
+	open := filepath.Join(dir, "open.json")
+	raw, _ := Encode(Default())
+	if err := os.WriteFile(open, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(open, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Load(open); err == nil || !strings.Contains(err.Error(), "writable by group or others") {
+		t.Fatalf("mode: %v", err)
+	}
+	testOtherOwner = true
+	_, _, err := Load(good)
+	testOtherOwner = false
+	if err == nil || !strings.Contains(err.Error(), "another account") {
+		t.Fatalf("owner: %v", err)
+	}
+	if err := WriteAtomic(link, raw); err == nil {
+		t.Fatal("a symlink was replaced")
+	}
+}
+
+func TestDecodeNamesUnknownAndInvalidFields(t *testing.T) {
+	for raw, want := range map[string]string{
+		`{"apiVersion":"k8g.console/v1","ai":{"apiKey":"sk-123"}}`:                 `unknown field "apiKey"`,
+		`{"apiVersion":"k8g.console/v1","theme":"dark"}`:                           `unknown field "theme"`,
+		`{"apiVersion":"k8g.console/v1","ai":{"answers":"always"}}`:                "ai.answers",
+		`{"apiVersion":"k8g.console/v1","ai":{"apiKeyEnv":"sk-live-123"}}`:         "ai.key-env",
+		`{"apiVersion":"k8g.console/v1","ai":{"apiKeyEnv":"A","apiKeyFile":"/k"}}`: "only one",
+		`{"apiVersion":"k8g.console/v1","ai":{"endpoint":"http://u:p@h"}}`:         "ai.endpoint",
+		`{"apiVersion":"k8g.console/v1","display":{"messageSeconds":99}}`:          "display.message-seconds",
+		`{"apiVersion":"k8g.console/v1","display":{"color":"pink"}}`:               "display.color",
+		`{"apiVersion":"v0"}`:                                                             "apiVersion",
+		`{"apiVersion":"k8g.console/v1"} {}`:                                              "more than one",
+		`{"apiVersion":"k8g.console/v1","ai":{"apiKeyFile":"relative/key"}}`:              "absolute",
+		`{"apiVersion":"k8g.console/v1","ai":{"model":"m; rm -rf /"}}`:                    "ai.model",
+		`{"apiVersion":"k8g.console/v1","ai":{"endpoint":"file:///etc/passwd"}}`:          "ai.endpoint",
+		`{"apiVersion":"k8g.console/v1","ai":{"provider":"evil"}}`:                        "ai.provider",
+		`{"apiVersion":"k8g.console/v1","display":{"glyphs":"emoji"}}`:                    "display.glyphs",
+		`{"apiVersion":"k8g.console/v1","ai":{"allowExternal":"yes"}}`:                    "ai.allow-external",
+		`{"apiVersion":"k8g.console/v1","ai":{"endpoint":"https://h/v1?key=sk-1234567"}}`: "ai.endpoint",
+		`{"apiVersion":"k8g.console/v1","display":{"intro":"maybe"}}`:                     "display.intro",
+		`{"apiVersion":"k8g.console/v1","ai":{"answers":"off"},"ai":{"answers":"auto"}}`:  "",
+	} {
+		_, err := Decode([]byte(raw))
+		if want == "" {
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: got %v, want %q", raw, err, want)
+		}
+	}
+}
+
+func TestKeyFileChecks(t *testing.T) {
+	dir := t.TempDir()
+	f, _ := Lookup("ai.key-file")
+	open := filepath.Join(dir, "open.key")
+	if err := os.WriteFile(open, []byte("k"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Normalize(open); err == nil || !strings.Contains(err.Error(), "chmod 600") {
+		t.Fatalf("readable key file: %v", err)
+	}
+	link := filepath.Join(dir, "link.key")
+	_ = os.Symlink(open, link)
+	if _, err := f.Normalize(link); err == nil {
+		t.Fatal("a linked key file was accepted")
+	}
+	if _, err := f.Normalize(filepath.Join(dir, "missing.key")); err == nil {
+		t.Fatal("a missing key file was accepted")
+	}
+	home, _ := os.UserHomeDir()
+	if p, _ := ExpandHome("~/x"); p != filepath.Join(home, "x") {
+		t.Fatalf("~: %s", p)
+	}
+	if p, _ := ExpandHome("$HOME/x"); !strings.HasSuffix(p, "/$HOME/x") {
+		t.Fatal("variables must not be expanded")
+	}
+}
+
+func TestAuditIsAppendOnlyAndHoldsNoSecret(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "console-audit.log")
+	for _, e := range []Entry{{Actor: "a", Event: "set", Setting: "ai.key-env", Old: "", New: "MY_KEY"}, {Actor: "a", Event: "set", Setting: "ai.model", Old: "x\x1b[31m", New: "y"}} {
+		if err := Append(path, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw, _ := os.ReadFile(path)
+	if strings.Count(string(raw), "\n") != 2 || strings.Contains(string(raw), "\x1b") {
+		t.Fatalf("audit: %q", raw)
+	}
+	if st, _ := os.Stat(path); st.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %v", st.Mode())
+	}
+	link := filepath.Join(dir, "link.log")
+	_ = os.Symlink(path, link)
+	if err := Append(link, Entry{Event: "set"}); err == nil {
+		t.Fatal("the audit log followed a link")
+	}
+}

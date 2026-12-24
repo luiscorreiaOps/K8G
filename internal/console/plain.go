@@ -26,6 +26,7 @@ func RunPlain(ctx context.Context, src Source, caps tui.Caps, in io.Reader, out 
 		width = 100
 	}
 	s := newState(src, caps)
+	caps = s.caps
 	r := bufio.NewReader(io.LimitReader(in, 1<<20))
 	runJob := func(j *job) bool {
 		if j == nil {
@@ -56,6 +57,39 @@ func RunPlain(ctx context.Context, src Source, caps tui.Caps, in io.Reader, out 
 				return true
 			}
 			s.push(s.investigation(rep, j.target))
+		case "ask":
+			a, ok := s.ai()
+			if !ok || s.snap == nil || j.ai == nil || a.AIMode() == AIOff || a.AIModel() == "" {
+				return true
+			}
+			if e, done := s.answers[j.ai.key]; done && e.err == "" {
+				s.push(s.aiPage(e.answer))
+				return true
+			}
+			fmt.Fprintf(out, "%s\n", caps.Paint(tui.Meta, "asking "+safe(a.AIModel())+": "+safe(j.ai.q.Label)+" ..."))
+			ans, err := a.Ask(ctx, s.snap, j.ai.q, j.ai.item.subj, j.ai.item.rep)
+			if err != nil {
+				s.fail("AI question failed: " + safe(err.Error()))
+				return true
+			}
+			s.remember(j.ai.key, aiEntry{answer: ans})
+			s.push(s.aiPage(ans))
+		case "test-ai":
+			b, ok := s.settings()
+			if !ok {
+				return true
+			}
+			fmt.Fprintf(out, "%s\n", caps.Paint(tui.Meta, "testing the AI connection ..."))
+			text, err := b.TestAI(ctx)
+			if err != nil {
+				s.fail("AI connection test failed: " + safe(err.Error()) + "; nothing was changed")
+				return true
+			}
+			s.flash, s.flashRole = safe(text), tui.OK
+		case "input":
+			fmt.Fprint(out, caps.Paint(tui.Keyword, inputPrompt(j.target)+": "))
+			text, _ := r.ReadString('\n')
+			s.inputDone(ctx, j.target, cleanInput(text))
 		}
 		return true
 	}
@@ -108,8 +142,8 @@ func printPlain(out io.Writer, s *state, width int) {
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, ansi.Truncate(c.Paint(tui.Strong, "== "+p.title+" ==")+c.Paint(tui.Meta, "  "+safe(s.src.Label())+"  scope "+safe(scope)+"  read-only"), width, "..."))
 	var tabsLine []string
-	for _, name := range tabs {
-		tabsLine = append(tabsLine, c.Paint(tui.Keyword, strings.ToLower(name[:1]))+" "+name)
+	for t, name := range tabs {
+		tabsLine = append(tabsLine, c.Paint(tui.Keyword, tabKey(t))+" "+name)
 	}
 	fmt.Fprintln(out, c.Paint(tui.Meta, "screens: ")+strings.Join(tabsLine, "  "))
 	for _, l := range p.head {

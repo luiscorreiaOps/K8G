@@ -1,0 +1,571 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/luiscorreiaOps/K8G/internal/backup"
+	"github.com/luiscorreiaOps/K8G/internal/config"
+	"github.com/luiscorreiaOps/K8G/internal/console"
+	"github.com/luiscorreiaOps/K8G/internal/consolecfg"
+	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/evidence"
+	"github.com/luiscorreiaOps/K8G/internal/llm/local"
+	"github.com/luiscorreiaOps/K8G/internal/logx"
+	askq "github.com/luiscorreiaOps/K8G/internal/sre/ask"
+)
+
+// connectionFields are the console settings that name the model; model
+// flags on the command line replace them all.
+var connectionFields = []string{"ai.provider", "ai.endpoint", "ai.model", "ai.key-env", "ai.key-file", "ai.allow-external"}
+
+// consoleAI wraps the console's source with the AI questions and the
+// console settings: the model comes from the model flags or, without
+// them, from the settings file, and can be rebuilt from the Settings
+// screen. It never writes to the terminal: the console owns it, so the
+// questions are recorded in the console's audit log instead.
+type consoleAI struct {
+	console.Source
+	path string
+	// flags are the model flags of the command line; fromFlags is set
+	// when they name a model, which then locks the connection settings.
+	flags     *modelFlags
+	fromFlags bool
+	// locked maps a setting to what set it for this run; lockedValue is
+	// the value it set.
+	locked      map[string]string
+	lockedValue map[string]string
+	// declaredMode is ai.answers of --ai-answers or --config, "" when
+	// neither declared it.
+	declaredMode string
+	colorFlag    string
+	// cliConfig is the --config file, for the console's backup.
+	cliConfig string
+
+	mu       sync.Mutex
+	settings consolecfg.Settings
+	rt       *askRuntime
+	rtErr    error
+	last     *console.Snapshot
+}
+
+// quiet is ctx without a logger: nothing reaches the full-screen
+// terminal.
+func quiet(ctx context.Context) context.Context { return logx.WithLogger(ctx, nil) }
+
+// flagValues are the values the command line gives the settings that
+// have a flag, by setting name; only flags actually given are included.
+func (c *consoleAI) flagValues(cmd *cobra.Command) map[string]string {
+	out := map[string]string{}
+	f := c.flags
+	add := func(setting, flag, value string) {
+		if cmd.Flags().Changed(flag) {
+			out[setting] = value
+		}
+	}
+	add("ai.provider", "model-provider", f.conn.provider)
+	add("ai.endpoint", "model-endpoint", f.endpoint)
+	add("ai.model", "model", f.model)
+	add("ai.key-env", "model-api-key-env", f.conn.apiKeyEnv)
+	add("ai.key-file", "model-api-key-file", f.conn.apiKeyFile)
+	add("ai.allow-external", "model-allow-external", map[bool]string{true: "on", false: "off"}[f.conn.allowExternal])
+	add("display.color", "color", c.colorFlag)
+	return out
+}
+
+// newConsoleAI loads the settings at path and checks them against the
+// command line: a setting the file and a flag (or --config) both declare
+// with different values stops the console, naming both.
+func newConsoleAI(cmd *cobra.Command, src console.Source, path string, mf *modelFlags, cfg *config.Config, answersFlag, colorFlag string) (*consoleAI, error) {
+	if mf.setup.dryRun {
+		return nil, fail(2, "--model-egress-dry-run prints to the terminal the console draws on; preview requests with 'k8g models egress-preview' or the Settings screen instead")
+	}
+	settings, _, err := consolecfg.Load(path)
+	if err != nil {
+		return nil, fail(2, "console settings "+path+": "+err.Error())
+	}
+	c := &consoleAI{Source: src, path: path, flags: mf, settings: settings, colorFlag: colorFlag, locked: map[string]string{}, lockedValue: map[string]string{}}
+	if cfg != nil {
+		c.cliConfig = cfg.Source
+	}
+	c.fromFlags = mf.configured() || mf.conn.set()
+	fromFlags := c.flagValues(cmd)
+	for name, value := range fromFlags {
+		field, _ := consolecfg.Lookup(name)
+		if v := field.Get(&settings); v != "" && v != value {
+			return nil, fail(2, fmt.Sprintf("%s %s conflicts with %s = %s in %s: neither overrides the other, so change one of them (k8g console settings unset %s)", field.Flag, value, name, v, path, name))
+		}
+		c.locked[name], c.lockedValue[name] = field.Flag, value
+	}
+	if c.fromFlags {
+		for _, name := range connectionFields {
+			field, _ := consolecfg.Lookup(name)
+			if _, ok := c.locked[name]; ok {
+				continue
+			}
+			if v := field.Get(&settings); v != "" {
+				return nil, fail(2, fmt.Sprintf("the model flags name the model, but %s sets %s = %s: neither overrides the other, so unset it (k8g console settings unset %s) or drop the model flags", path, name, v, name))
+			}
+			c.locked[name] = "the model flags"
+		}
+	}
+	// ai.answers: --ai-answers, ai.answers of --config and the settings.
+	flagSet := cmd.Flags().Changed(aiAnswersFlag)
+	if _, err := resolveAIAnswers(answersFlag, flagSet, cfg, true); err != nil {
+		return nil, err
+	}
+	switch {
+	case flagSet:
+		c.declaredMode, c.locked["ai.answers"] = answersFlag, "--"+aiAnswersFlag
+	case cfg != nil && cfg.AI != nil && cfg.AI.Answers != "":
+		c.declaredMode, c.locked["ai.answers"] = cfg.AI.Answers, "ai.answers of "+cfg.Source
+	}
+	if c.declaredMode != "" {
+		c.lockedValue["ai.answers"] = c.declaredMode
+		if v := settings.AI.Answers; v != "" && v != c.declaredMode {
+			return nil, fail(2, fmt.Sprintf("%s %s conflicts with ai.answers = %s in %s: neither overrides the other, so change one of them", c.locked["ai.answers"], c.declaredMode, v, path))
+		}
+	}
+	if c.fromFlags {
+		// The flags were checked like every other command's: a model flag
+		// error stops the console.
+		mf.setup.cmd = nil
+		rt, err := newAskRuntime(mf)
+		if err != nil {
+			return nil, fail(2, err.Error())
+		}
+		c.rt = rt
+	} else {
+		c.rt, c.rtErr = settingsRuntime(settings.AI)
+	}
+	return c, nil
+}
+
+// settingsModelFlags turns the AI settings into model flags. A
+// non-loopback endpoint with ai.allow-external on is allowed exactly as
+// --model-allow-nonloopback with --model-allowed-host naming its host.
+func settingsModelFlags(a consolecfg.AI) (*modelFlags, error) {
+	if a.Model == "" {
+		return nil, nil
+	}
+	mf := &modelFlags{setup: &modelSetup{}, endpoint: a.Endpoint, model: a.Model,
+		circuitCooldown: 30 * time.Second, rateWindow: time.Minute, tokenWindow: time.Minute, timeWindow: time.Hour, timeout: local.DefaultRequestTimeout}
+	mf.conn = connFlags{prefix: "model", provider: a.Provider, apiKeyEnv: a.APIKeyEnv, apiKeyFile: a.APIKeyFile, allowExternal: a.AllowExternal == "on"}
+	if a.Endpoint != "" && mf.conn.allowExternal && local.NeedsEgressGuard(a.Endpoint) {
+		u, err := url.Parse(a.Endpoint)
+		if err != nil || u.Host == "" {
+			return nil, errors.New("ai.endpoint is not a URL")
+		}
+		mf.allowNonLoopback, mf.allowedHosts = true, []string{u.Host}
+	}
+	return mf, nil
+}
+
+// settingsRuntime builds the runtime from the AI settings; without a
+// model it has none.
+func settingsRuntime(a consolecfg.AI) (*askRuntime, error) {
+	mf, err := settingsModelFlags(a)
+	if err != nil || mf == nil {
+		return nil, err
+	}
+	rt, err := newAskRuntime(mf)
+	if err != nil {
+		return nil, fmt.Errorf("the AI settings do not work yet: %s", strings.ReplaceAll(err.Error(), "--model-allow-external", "ai.allow-external on"))
+	}
+	return rt, nil
+}
+
+func (c *consoleAI) runtime() (*askRuntime, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.rt, c.rtErr
+}
+
+// close flushes the egress audit of the runtimes built.
+func (c *consoleAI) close() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.rt != nil {
+		c.rt.setup.close()
+	}
+}
+
+func (c *consoleAI) Snapshot(ctx context.Context) (*console.Snapshot, error) {
+	snap, err := c.Source.Snapshot(ctx)
+	if err == nil {
+		c.mu.Lock()
+		c.last = snap
+		c.mu.Unlock()
+	}
+	return snap, err
+}
+
+func (c *consoleAI) AIModel() string {
+	rt, _ := c.runtime()
+	if rt == nil || rt.model == nil {
+		return ""
+	}
+	return rt.name
+}
+
+func (c *consoleAI) AIMode() string {
+	if c.declaredMode != "" {
+		return c.declaredMode
+	}
+	c.mu.Lock()
+	mode := c.settings.AI.Answers
+	c.mu.Unlock()
+	if mode != "" {
+		return mode
+	}
+	if c.AIModel() != "" {
+		return aiOnDemand
+	}
+	return aiOff
+}
+
+func (c *consoleAI) AIExternal() bool {
+	rt, _ := c.runtime()
+	return rt != nil && rt.model != nil && rt.external()
+}
+
+func (c *consoleAI) AIHint() string {
+	if _, err := c.runtime(); err != nil {
+		return err.Error() + "; fix it on the Settings screen (,)"
+	}
+	return "set the AI provider, endpoint and model on the Settings screen (,), or start the console with " + strings.TrimPrefix(noModelHelp, "configure a model with ")
+}
+
+// Ask asks with the current runtime and records the question, never its
+// content, in the console's audit log.
+func (c *consoleAI) Ask(ctx context.Context, snap *console.Snapshot, q askq.Question, s askq.Subject, r domain.Report) (askq.Answer, error) {
+	rt, err := c.runtime()
+	if err != nil {
+		return askq.Answer{}, err
+	}
+	a, err := rt.ask(quiet(ctx), q, s, snap.Bundle, r)
+	left := rt != nil && rt.model != nil && rt.external()
+	status := a.Status
+	if err != nil {
+		status = "error"
+	}
+	entry := consolecfg.Entry{Actor: actor(), Event: "ask", Question: q.Name(), Target: evidence.Safe(s.Target), Status: status, DataLeftMachine: &left, Via: "console"}
+	if rt != nil {
+		entry.Model = rt.name
+	}
+	if aerr := consolecfg.Append(consolecfg.AuditPath(c.path), entry); aerr != nil && err == nil {
+		// An unrecorded question is still answered; the failure shows.
+		a.Reason = strings.TrimSpace(a.Reason + "; not recorded in the console audit log: " + aerr.Error())
+	}
+	return a, err
+}
+
+// SettingsPath is the console settings file.
+func (c *consoleAI) SettingsPath() string { return c.path }
+
+// SettingsRows are the settings with their effective values.
+func (c *consoleAI) SettingsRows() []console.SettingRow {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var rows []console.SettingRow
+	for _, f := range consolecfg.Fields {
+		r := console.SettingRow{Name: f.Name, Label: f.Label, Help: f.Help, Options: f.Options, Value: f.Get(&c.settings), Source: "settings", Locked: c.locked[f.Name]}
+		switch {
+		case r.Locked != "":
+			r.Value, r.Source = c.lockedValue[f.Name], r.Locked
+		case r.Value == "":
+			r.Source = "default: " + f.Default
+		}
+		rows = append(rows, r)
+	}
+	return rows
+}
+
+// SetSetting validates, saves and audits one change, then applies it.
+func (c *consoleAI) SetSetting(name, value string) (string, error) {
+	return c.change(name, value, false)
+}
+
+// UnsetSetting returns one setting to its default.
+func (c *consoleAI) UnsetSetting(name string) (string, error) {
+	return c.change(name, "", true)
+}
+
+func (c *consoleAI) change(name, value string, unset bool) (string, error) {
+	field, err := consolecfg.Lookup(name)
+	if err != nil {
+		return "", err
+	}
+	if by := c.locked[field.Name]; by != "" {
+		return "", fmt.Errorf("%s is set by %s for this run", field.Name, by)
+	}
+	c.mu.Lock()
+	next := c.settings
+	c.mu.Unlock()
+	msg, err := changeSetting(c.path, &next, field.Name, value, unset, "console")
+	if err != nil {
+		return "", err
+	}
+	c.mu.Lock()
+	c.settings = next
+	c.mu.Unlock()
+	if strings.HasPrefix(field.Name, "ai.") && field.Name != "ai.answers" {
+		msg += c.rebuild(next.AI)
+	}
+	return msg, nil
+}
+
+// rebuild replaces the runtime after an AI setting changed; questions
+// already running finish with the old one.
+func (c *consoleAI) rebuild(a consolecfg.AI) string {
+	rt, err := settingsRuntime(a)
+	c.mu.Lock()
+	old := c.rt
+	c.rt, c.rtErr = rt, err
+	c.mu.Unlock()
+	if old != nil {
+		old.setup.close()
+	}
+	switch {
+	case err != nil:
+		return "; AI unavailable: " + err.Error()
+	case rt == nil:
+		return "; no AI model set"
+	}
+	return "; AI model " + rt.name + " ready"
+}
+
+// changeSetting sets (or unsets) one setting of the file at path,
+// validated, saved atomically and audited with the old and new values.
+func changeSetting(path string, s *consolecfg.Settings, name, value string, unset bool, via string) (string, error) {
+	var old string
+	var err error
+	if unset {
+		old, err = s.Unset(name)
+	} else {
+		old, err = s.Set(name, value)
+	}
+	if err != nil {
+		return "", err
+	}
+	field, _ := consolecfg.Lookup(name)
+	now := field.Get(s)
+	if err := consolecfg.Save(path, *s); err != nil {
+		return "", err
+	}
+	event := "set"
+	if unset {
+		event = "unset"
+	}
+	if err := consolecfg.Append(consolecfg.AuditPath(path), consolecfg.Entry{Actor: actor(), Event: event, Setting: name, Old: old, New: now, Via: via}); err != nil {
+		return "", fmt.Errorf("saved, but not recorded in the audit log: %w", err)
+	}
+	if unset {
+		return "unset " + name, nil
+	}
+	return "saved " + name + " = " + now, nil
+}
+
+// Display is the effective display settings: the file's, with --color.
+func (c *consoleAI) Display() consolecfg.Display {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	d := c.settings.Display
+	if v := c.lockedValue["display.color"]; v != "" {
+		d.Color = v
+	}
+	return d
+}
+
+// connectionFlags are the model flags the connection test and the
+// preview use: the command line's, or the settings'.
+func (c *consoleAI) connectionFlags() (*modelFlags, error) {
+	if c.fromFlags {
+		return c.flags, nil
+	}
+	c.mu.Lock()
+	a := c.settings.AI
+	c.mu.Unlock()
+	mf, err := settingsModelFlags(a)
+	if err == nil && mf == nil {
+		err = errors.New("no AI model is set")
+	}
+	return mf, err
+}
+
+// TestAI sends the connectivity question of 'k8g models test'.
+func (c *consoleAI) TestAI(ctx context.Context) (string, error) {
+	mf, err := c.connectionFlags()
+	if err != nil {
+		return "", err
+	}
+	if !c.fromFlags {
+		defer mf.setup.close()
+	}
+	text, failed, err := modelTest(quiet(ctx), mf, 15*time.Second, "--timeout")
+	if err != nil {
+		return "", err
+	}
+	if failed {
+		return "", errors.New(strings.Join(strings.Fields(text), " "))
+	}
+	return strings.TrimSpace(text), nil
+}
+
+// PreviewAI prints, without sending, the request the default question
+// about the coverage of the last snapshot would make to a hosted model,
+// as with ai.allow-external on.
+func (c *consoleAI) PreviewAI(ctx context.Context) (string, error) {
+	c.mu.Lock()
+	a, snap := c.settings.AI, c.last
+	c.mu.Unlock()
+	var mf *modelFlags
+	if c.fromFlags {
+		mf = &modelFlags{setup: &modelSetup{}, endpoint: c.flags.endpoint, model: c.flags.model, conn: c.flags.conn, allowNonLoopback: c.flags.allowNonLoopback, allowedHosts: c.flags.allowedHosts, timeout: c.flags.timeout, circuitCooldown: time.Second, rateWindow: time.Minute, tokenWindow: time.Minute, timeWindow: time.Hour}
+		if c.flags.setup.configFile != "" {
+			return "", errors.New("preview a profiles file with 'k8g models egress-preview --model-config FILE'")
+		}
+	} else {
+		a.AllowExternal = "on"
+		var err error
+		if mf, err = settingsModelFlags(a); err != nil {
+			return "", err
+		}
+		if mf == nil {
+			return "", errors.New("set the AI provider and model first")
+		}
+	}
+	mf.conn.allowExternal = true
+	var out strings.Builder
+	mf.setup.dryRun, mf.setup.dryRunOut = true, &out
+	rt, err := newAskRuntime(mf)
+	if err != nil {
+		return "", err
+	}
+	defer rt.setup.close()
+	if !rt.external() {
+		return "this model runs on this machine: nothing leaves it, nothing to preview", nil
+	}
+	if snap == nil {
+		return "", errors.New("no snapshot yet")
+	}
+	q, _ := askq.Default(askq.KindCoverage)
+	_, _ = rt.ask(quiet(ctx), q, askq.FromCoverage(snap.Report, snap.Notes), snap.Bundle, snap.Report)
+	if out.Len() == 0 {
+		return "", errors.New("nothing was built to preview")
+	}
+	// The console cleans each line it shows.
+	return out.String(), nil
+}
+
+// ExportBackup writes a backup of what this console run knows: the
+// console settings, the --config file and the model profiles file.
+func (c *consoleAI) ExportBackup(ctx context.Context, path string) (string, error) {
+	out, err := consolecfg.ExpandHome(path)
+	if err != nil {
+		return "", err
+	}
+	src := backupSources{console: c.path, cli: c.cliConfig}
+	if c.flags.setup != nil {
+		src.models = c.flags.setup.configFile
+	}
+	files, err := collectBackup(src, time.Now())
+	if err != nil {
+		return "", err
+	}
+	if len(files) == 0 {
+		return "", errors.New("nothing to back up yet: no console settings, --config or --model-config")
+	}
+	m, err := writeBackup(out, files, nil)
+	if err != nil {
+		return "", err
+	}
+	if err := auditBackup(filepath.Dir(c.path), "export", out, m.Entries); err != nil {
+		return "", fmt.Errorf("backup written, but not recorded in the audit log: %w", err)
+	}
+	kinds := make([]string, 0, len(m.Entries))
+	for _, e := range m.Entries {
+		kinds = append(kinds, string(e.Kind))
+	}
+	return fmt.Sprintf("wrote %s (%s; mode 0600, no keys; keep it private). Learned packs, rules and the incidents database: k8g config export", out, strings.Join(kinds, ", ")), nil
+}
+
+// ImportConsole restores only the console settings from a backup. It
+// refuses settings that this run's flags contradict, and asks before it
+// replaces the current file, which it keeps as a .bak copy.
+func (c *consoleAI) ImportConsole(path string, replace bool) (string, string, bool, error) {
+	in, err := consolecfg.ExpandHome(path)
+	if err != nil {
+		return "", "", false, err
+	}
+	rest := "k8g config import " + shellQuote(in) + " --only cli,models,rules,learned,db --dry-run"
+	_, files, err := readBackup(in, "")
+	if err != nil {
+		if strings.Contains(err.Error(), "encrypted") {
+			err = fmt.Errorf("%w; restore it from the shell: k8g config import %s --key-file KEY --only console", err, shellQuote(in))
+		}
+		return "", "", false, err
+	}
+	now := time.Now()
+	items, secrets, err := importPlan(files, []backup.Kind{backup.KindConsole}, c.path, "", now)
+	if err != nil {
+		return "", "", false, err
+	}
+	if len(items) == 0 {
+		return "", rest, false, errors.New("the backup holds no console settings")
+	}
+	it := items[0]
+	next, err := consolecfg.Decode(it.Data)
+	if err != nil {
+		return "", "", false, err
+	}
+	for name, by := range c.locked {
+		field, _ := consolecfg.Lookup(name)
+		if v := field.Get(&next); v != "" && v != c.lockedValue[name] {
+			return "", "", false, fmt.Errorf("the backup sets %s = %s, but %s sets it for this run: restart without it, or import from the shell", name, v, by)
+		}
+	}
+	switch it.action {
+	case "unchanged":
+		return "the console settings already match the backup", rest, false, nil
+	case "replace":
+		if !replace {
+			return fmt.Sprintf("the backup's console settings differ from %s (%s)", c.path, it.summary), rest, true, nil
+		}
+	}
+	if err := applyPlan(items, now); err != nil {
+		return "", "", false, err
+	}
+	it.Origin = toOrigin(it.target)
+	if err := auditBackup(filepath.Dir(c.path), "import", in, []backup.Entry{it.Entry}); err != nil {
+		return "", "", false, fmt.Errorf("restored, but not recorded in the audit log: %w", err)
+	}
+	c.mu.Lock()
+	c.settings = next
+	c.mu.Unlock()
+	msg := "restored the console settings"
+	if !c.fromFlags {
+		msg += c.rebuild(next.AI)
+	}
+	if len(secrets) > 0 {
+		msg += "; provide again: " + strings.Join(secrets, "; ")
+	}
+	return msg, rest, false, nil
+}
+
+// shellQuote quotes s for a POSIX shell when it needs it, for commands
+// shown to be copied.
+func shellQuote(s string) string {
+	if s != "" && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_./~:@%+=,") == "" {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}

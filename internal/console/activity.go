@@ -1,6 +1,7 @@
 package console
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -27,6 +28,8 @@ type activity struct {
 	target  string
 	label   string
 	started time.Time
+	// cancel ends the job early (AI questions).
+	cancel context.CancelFunc
 }
 
 // notice is a short-lived line in the header about a finished job.

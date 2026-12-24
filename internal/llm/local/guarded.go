@@ -26,6 +26,13 @@ type Explainer interface {
 	Explain(ctx context.Context, prompt string) (string, error)
 }
 
+// Answerer is an optional advisor capability (see Advisor.Answer): one
+// free-text answer to a fixed question, returned raw for the caller to
+// sanitize and validate. Detected by type assertion in Guarded and Router.
+type Answerer interface {
+	Answer(ctx context.Context, task, system, prompt string, maxTokens int) (string, error)
+}
+
 // ErrCircuitOpen is wrapped by the error returned while the circuit breaker
 // is open; the underlying advisor is not called, so a failing endpoint is
 // not hammered by long-running watch or serve processes. The breaker logs
@@ -118,6 +125,18 @@ func (g *Guarded) Explain(ctx context.Context, prompt string) (string, error) {
 	}
 	return g.do(ctx, g.cacheKey("explain", prompt, nil), func() (string, error) {
 		return explainer.Explain(ctx, prompt)
+	})
+}
+
+// Answer implements Answerer when the wrapped advisor does, with the same
+// cache, circuit breaker and concurrency limit as Choose.
+func (g *Guarded) Answer(ctx context.Context, task, system, prompt string, maxTokens int) (string, error) {
+	answerer, ok := g.advisor.(Answerer)
+	if !ok {
+		return "", errors.New("underlying advisor does not support answers")
+	}
+	return g.do(ctx, g.cacheKey("answer\x00"+task, system+"\x00"+prompt, []string{fmt.Sprint(maxTokens)}), func() (string, error) {
+		return answerer.Answer(ctx, task, system, prompt, maxTokens)
 	})
 }
 

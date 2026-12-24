@@ -70,8 +70,9 @@ func safeLong(s string) string { return evidence.SafeText(s, 8<<10) }
 
 // job is work an action asks the runner to do outside the state.
 type job struct {
-	kind   string // "investigate", "scan" or "quit"
+	kind   string // "investigate", "scan", "ask" or "quit"
 	target string
+	ai     *aiRequest
 }
 
 // action runs on the state when an item or button is chosen.
@@ -80,6 +81,10 @@ type action func(s *state) *job
 type item struct {
 	l   line
 	act action
+	// ai is the item an AI question about this row is about, if any.
+	ai func(s *state) *aiItem
+	// id names what the row is (a setting's name).
+	id string
 }
 
 type button struct {
@@ -105,6 +110,8 @@ type page struct {
 	// clicks; 0 means no heading.
 	headRow   int
 	sortSpans []span
+	// ai is what the page is about, for the AI key and auto answers.
+	ai *aiItem
 }
 
 // span is a column heading's x range and its sort column.

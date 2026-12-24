@@ -16,7 +16,7 @@ import (
 const maxCommand = 200
 
 // commandNames are the accepted commands, for completion hints.
-var commandNames = []string{"overview", "findings", "incidents", "map", "coverage", "help", "investigate", "inv", "explain", "ns", "find", "sort", "open", "scan", "quit"}
+var commandNames = []string{"overview", "findings", "incidents", "map", "coverage", "help", "investigate", "inv", "explain", "ns", "find", "sort", "open", "scan", "ask", "cancel", "quit"}
 
 // suggest returns the commands that start with the typed word.
 func suggest(input string) []string {
@@ -58,7 +58,7 @@ func (s *state) run(input string) *job {
 		return s.openNumber(n)
 	}
 	for t, name := range tabs {
-		if arg == "" && (word == strings.ToLower(name) || (len(word) == 1 && word == strings.ToLower(name[:1]))) {
+		if arg == "" && (word == strings.ToLower(name) || (len(word) == 1 && word == tabKey(t))) {
 			s.setTab(t)
 			return nil
 		}
@@ -135,6 +135,13 @@ func (s *state) run(input string) *job {
 		return nil
 	case "sort":
 		s.sortCommand(arg)
+		return nil
+	case "ask", "ai":
+		return s.aiChooser()
+	case "cancel":
+		if n := s.cancelAsks(); n == 0 {
+			s.say("no AI question is running")
+		}
 		return nil
 	case "open":
 		n, err := strconv.Atoi(arg)
@@ -260,6 +267,10 @@ func (s *state) jump(end bool, space int) {
 // list then shows without opening anything.
 func (s *state) landCursor(i, space int) {
 	p := s.current()
+	if space <= 0 {
+		// Nothing drawn yet: the whole list counts as visible.
+		space = len(p.items)
+	}
 	i = max(0, min(i, len(p.items)-1))
 	off := *s.offset()
 	if p.items[i].act == nil {

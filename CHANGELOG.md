@@ -93,3 +93,7 @@ contains.
   with a tamper-evident event log and guards against label flooding.
 - Fine-tuning kit: `k8g ai dataset export`, `k8g ai eval` as a promotion
   gate, and LoRA training served through vLLM, llama.cpp or Ollama.
+- Focused AI questions (`k8g ask`, `a` in the console): fixed questions about
+  one finding, incident, investigation or the coverage, answers validated and
+  marked unverified; console Settings (`,`, `k8g console settings`) and
+  settings backups without keys (`k8g config export|import`).

@@ -281,6 +281,33 @@ func (a Advisor) Note(ctx context.Context, task, system, prompt string, maxToken
 	return note, nil
 }
 
+// MaxAnswerPromptBytes bounds the user prompt of one Answer call: one
+// item's data for a fixed question (internal/sre/ask), already bounded
+// there.
+const MaxAnswerPromptBytes = 6 << 10
+
+// Answer sends one free-text request for task (a fixed name used in
+// egress audit and metrics) and returns the model's answer with reasoning
+// stripped and pseudonyms restored, but otherwise raw: unlike Note, it is
+// not sanitized or grounded here, because the caller shows a whole answer
+// page and must validate it itself (internal/sre/ask does: sanitizing,
+// links, citations and suggested commands). The request goes through the
+// same endpoint checks and egress guard as every other call.
+func (a Advisor) Answer(ctx context.Context, task, system, prompt string, maxTokens int) (string, error) {
+	if len(prompt) > MaxAnswerPromptBytes {
+		return "", fmt.Errorf("%s prompt is %d bytes, above the %d-byte limit", task, len(prompt), MaxAnswerPromptBytes)
+	}
+	content, err := a.call(ctx, task, system, prompt, maxTokens)
+	if err != nil {
+		return "", err
+	}
+	content = StripReasoning(content)
+	if a.Guard != nil && a.Guard.Mapper != nil {
+		content = a.Guard.Mapper.Restore(content)
+	}
+	return content, nil
+}
+
 // call sends one chat request and returns the raw content of its single
 // answer. It enforces endpoint validation, a timeout of at most MaxRequestTimeout, no
 // proxy, no redirects and an 8 KiB response limit; a request to any

@@ -2,8 +2,11 @@ package cli
 
 import (
 	"cmp"
+	"context"
+	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -159,41 +162,15 @@ k8g models test \
 			if err := checkRequestTimeout("--timeout", timeout); err != nil {
 				return fail(2, err.Error())
 			}
-			targets, single, err := mf.testTargets(timeout, "--timeout")
-			if err != nil {
+			text, failed, err := modelTest(cmd.Context(), mf, timeout, "--timeout")
+			var single *singleTestError
+			switch {
+			case errors.As(err, &single):
+				return fail(1, err.Error())
+			case err != nil:
 				return fail(2, err.Error())
 			}
-			if single {
-				choice, err := targets[0].Chooser.Choose(cmd.Context(), "Connectivity test: this is not a real investigation decision. Reply with either letter.", []string{"A", "B"})
-				if err != nil {
-					return fail(1, "model endpoint test failed: "+err.Error())
-				}
-				_, err = fmt.Fprintf(out, "OK: endpoint responded with a valid choice (%s)\n", choice)
-				return err
-			}
-			results := local.NewRouter(targets, false).HealthCheck(cmd.Context())
-			w := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
-			fmt.Fprintln(w, "PROFILE\tSTATUS")
-			failed := false
-			// Working profiles first, as doctor lists checks, then failed
-			// ones; by name within each.
-			rank := func(p local.Profile) int {
-				if results[p.Name] != nil {
-					return 1
-				}
-				return 0
-			}
-			for _, p := range sortedRows(targets, func(a, b local.Profile) int {
-				return cmp.Or(cmp.Compare(rank(a), rank(b)), cmp.Compare(a.Name, b.Name))
-			}) {
-				if err := results[p.Name]; err != nil {
-					fmt.Fprintf(w, "%s\tFAIL: %s\n", p.Name, err.Error())
-					failed = true
-				} else {
-					fmt.Fprintf(w, "%s\tOK\n", p.Name)
-				}
-			}
-			if err := w.Flush(); err != nil {
+			if _, err := io.WriteString(out, text); err != nil {
 				return err
 			}
 			if failed {
@@ -265,4 +242,51 @@ func profileRows(cfg *modelsConfig) []modelProfile {
 	return sortedRows(cfg.Profiles, func(a, b modelProfile) int {
 		return cmp.Or(cmp.Compare(rank(a), rank(b)), cmp.Compare(a.Name, b.Name))
 	})
+}
+
+// singleTestError is a lone model's failed connectivity test.
+type singleTestError struct{ err error }
+
+func (e *singleTestError) Error() string { return "model endpoint test failed: " + e.err.Error() }
+
+// modelTest sends the connectivity question to every configured model:
+// one model gives an OK line (or a singleTestError), several a table with
+// failed set when any failed. The console's Settings screen runs it too.
+func modelTest(ctx context.Context, mf *modelFlags, timeout time.Duration, timeoutFlag string) (string, bool, error) {
+	targets, single, err := mf.testTargets(timeout, timeoutFlag)
+	if err != nil {
+		return "", false, err
+	}
+	if single {
+		choice, err := targets[0].Chooser.Choose(ctx, "Connectivity test: this is not a real investigation decision. Reply with either letter.", []string{"A", "B"})
+		if err != nil {
+			return "", false, &singleTestError{err}
+		}
+		return fmt.Sprintf("OK: endpoint responded with a valid choice (%s)\n", choice), false, nil
+	}
+	results := local.NewRouter(targets, false).HealthCheck(ctx)
+	var b strings.Builder
+	w := tabwriter.NewWriter(&b, 0, 2, 2, ' ', 0)
+	fmt.Fprintln(w, "PROFILE\tSTATUS")
+	failed := false
+	// Working profiles first, as doctor lists checks, then failed
+	// ones; by name within each.
+	rank := func(p local.Profile) int {
+		if results[p.Name] != nil {
+			return 1
+		}
+		return 0
+	}
+	for _, p := range sortedRows(targets, func(a, b local.Profile) int {
+		return cmp.Or(cmp.Compare(rank(a), rank(b)), cmp.Compare(a.Name, b.Name))
+	}) {
+		if err := results[p.Name]; err != nil {
+			fmt.Fprintf(w, "%s\tFAIL: %s\n", p.Name, err.Error())
+			failed = true
+		} else {
+			fmt.Fprintf(w, "%s\tOK\n", p.Name)
+		}
+	}
+	_ = w.Flush()
+	return b.String(), failed, nil
 }

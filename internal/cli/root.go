@@ -60,9 +60,18 @@ type ExitError struct {
 func (e *ExitError) Error() string        { return e.Message }
 func fail(code int, message string) error { return &ExitError{code, message} }
 func Execute(ctx context.Context, args []string, out, errOut io.Writer) int {
+	return executeWithInput(ctx, args, nil, out, errOut)
+}
+
+// executeWithInput is Execute reading the console's input from in (nil:
+// standard input).
+func executeWithInput(ctx context.Context, args []string, in io.Reader, out, errOut io.Writer) int {
 	tw := tui.NewWriter(out)
 	root := New(tw, errOut)
 	root.SetArgs(args)
+	if in != nil {
+		root.SetIn(in)
+	}
 	err := root.ExecuteContext(ctx)
 	_ = tw.Flush()
 	if err == nil {
@@ -221,7 +230,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 			if !f.Changed("llm") {
 				cfg.LLM = loaded.LLM
 			}
-			cfg.Learned, cfg.ExternalAnalyzers, cfg.Remediation, cfg.Ranking, cfg.Serve, cfg.Query, cfg.Source = loaded.Learned, loaded.ExternalAnalyzers, loaded.Remediation, loaded.Ranking, loaded.Serve, loaded.Query, loaded.Source
+			cfg.Learned, cfg.ExternalAnalyzers, cfg.Remediation, cfg.Ranking, cfg.Serve, cfg.Query, cfg.AI, cfg.Source = loaded.Learned, loaded.ExternalAnalyzers, loaded.Remediation, loaded.Ranking, loaded.Serve, loaded.Query, loaded.AI, loaded.Source
 		}
 		if err := cfg.Validate(); err != nil {
 			return fail(2, err.Error())
@@ -302,11 +311,17 @@ mode and learning settings. Pass it to any command with --config so you
 do not have to repeat them. A flag given on the command line always wins
 over the file.
 
-Use 'k8g config init' to create a file with the defaults, then edit it.`,
+Use 'k8g config init' to create a file with the defaults, then edit it.
+'k8g config export' and 'k8g config import' back up and restore your
+settings (this file, the console settings, model profiles, local rules,
+learned packs and, if you ask, the incidents database), never keys.`,
 		Example: `# Create k8g-config.json with the defaults
 k8g config init
 # Use it for a scan
-k8g scan --config k8g-config.json`,
+k8g scan --config k8g-config.json
+# Back up your settings, then restore them on a new machine
+k8g config export --out k8g-backup.tgz --config k8g-config.json
+k8g config import k8g-backup.tgz --dry-run`,
 	}
 	var configFile string
 	initCmd := &cobra.Command{
@@ -331,6 +346,7 @@ k8g scan --config shop.json`,
 	}
 	initCmd.Flags().StringVar(&configFile, "file", "k8g-config.json", "Path of the new file; an existing file is never overwritten")
 	conf.AddCommand(initCmd)
+	conf.AddCommand(configBackupCommands(out, errOut)...)
 	root.AddCommand(conf)
 	root.AddCommand(compareCommand(out, &output, &requireComplete, &failOn))
 	root.AddCommand(explainCommand(out, &output))
@@ -420,6 +436,7 @@ k8g scan --config shop.json`,
 		},
 	}
 	root.AddCommand(consoleCommand(out, &cfg, &all, collect, cluster, logs))
+	root.AddCommand(askCommand(out, &output, &cfg, &all, collect))
 	root.AddCommand(investigationsCommand(out, &output))
 	root.AddCommand(casesCommand(out, &output))
 	root.AddCommand(runbookDocsCommand(out, errOut, &output, &cfg))

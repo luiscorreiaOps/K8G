@@ -35,6 +35,8 @@ go test ./internal/console -run TestScreenMapMatchesDocs -update-screen-map
 
 ```mermaid
 flowchart LR
+  AIanswer(["AI answer"])
+  AIquestions(["AI questions"])
   Coverage["Coverage"]
   Explain(["Explain"])
   Findingdetail(["Finding detail"])
@@ -46,18 +48,29 @@ flowchart LR
   Maptree["Map: tree"]
   Overview["Overview"]
   Resourcefindings(["Resource findings"])
+  Setting(["Setting"])
+  Settings["Settings"]
+  AIquestions -->|"Enter or click on a row"| AIanswer
+  Coverage -->|"a, :ask (selected row or open page)"| AIquestions
   Findingdetail -->|"[1] Investigate"| Investigation
   Findingdetail -->|"[2] Map"| Maptree
+  Findingdetail -->|"a, :ask (selected row or open page)"| AIquestions
   Findings -->|"Enter or click on a row"| Findingdetail
   Findings -->|":investigate (selected row)"| Investigation
+  Findings -->|"a, :ask (selected row or open page)"| AIquestions
   Incidents -->|"Enter or click on a row"| Investigation
   Incidents -->|":investigate (selected row)"| Investigation
+  Incidents -->|"a, :ask (selected row or open page)"| AIquestions
   Investigation -->|"[1] Map"| Maptree
+  Investigation -->|"a, :ask (selected row or open page)"| AIquestions
   Mapchooser -->|"Enter or click on a row"| Maptree
   Maptree -->|"Enter or click on a row"| Resourcefindings
   Overview -->|"Enter or click on a row"| Investigation
   Overview -->|":investigate (selected row)"| Investigation
+  Overview -->|"a, :ask (selected row or open page)"| AIquestions
   Resourcefindings -->|"Enter or click on a row"| Findingdetail
+  Setting -->|"Enter or click on a row"| Settings
+  Settings -->|"Enter or click on a row"| Setting
 ```
 
 Square boxes are screens (tabs); rounded boxes are pages opened over a
@@ -65,18 +78,27 @@ screen, which `Esc` closes.
 
 | From | Action | Opens |
 |---|---|---|
+| AI questions | Enter or click on a row | AI answer |
+| Coverage | `a`, `:ask` (selected row or open page) | AI questions |
 | Finding detail | [1] Investigate | Investigation |
 | Finding detail | [2] Map | Map: tree |
+| Finding detail | `a`, `:ask` (selected row or open page) | AI questions |
 | Findings | Enter or click on a row | Finding detail |
 | Findings | `:investigate` (selected row) | Investigation |
+| Findings | `a`, `:ask` (selected row or open page) | AI questions |
 | Incidents | Enter or click on a row | Investigation |
 | Incidents | `:investigate` (selected row) | Investigation |
+| Incidents | `a`, `:ask` (selected row or open page) | AI questions |
 | Investigation | [1] Map | Map: tree |
+| Investigation | `a`, `:ask` (selected row or open page) | AI questions |
 | Map: chooser | Enter or click on a row | Map: tree |
 | Map: tree | Enter or click on a row | Resource findings |
 | Overview | Enter or click on a row | Investigation |
 | Overview | `:investigate` (selected row) | Investigation |
+| Overview | `a`, `:ask` (selected row or open page) | AI questions |
 | Resource findings | Enter or click on a row | Finding detail |
+| Setting | Enter or click on a row | Settings |
+| Settings | Enter or click on a row | Setting |
 
 ### From any screen or page
 
@@ -87,6 +109,7 @@ screen, which `Esc` closes.
 | `i`, `:incidents`, click the tab | Incidents |
 | `m`, `:map`, click the tab | Map: the last tree drawn, or the chooser |
 | `c`, `:coverage`, click the tab | Coverage |
+| `,`, `:settings`, click the tab | Settings |
 | `h` or `?`, `:help`, click the tab | Help |
 | `Tab`, `right` | next screen |
 | `Shift+Tab` | previous screen |

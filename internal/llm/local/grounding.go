@@ -60,6 +60,37 @@ func GroundExplanation(note, promptContext string) (string, string) {
 	return note, ""
 }
 
+// GroundLinks applies GroundExplanation's link and markup checks only: it
+// returns GroundingUngroundedURL or GroundingMarkup for the first problem,
+// or "" for none. A caller that reports suggested commands one by one
+// (internal/sre/ask) checks commands with SuggestsMutatingCommand and
+// SuggestsShellCommand instead of dropping the whole text.
+func GroundLinks(note, promptContext string) string {
+	for _, u := range noteURLs(note) {
+		if !strings.Contains(promptContext, u) {
+			return GroundingUngroundedURL
+		}
+	}
+	for _, h := range noteHosts(note) {
+		if !strings.Contains(strings.ToLower(promptContext), h) {
+			return GroundingUngroundedURL
+		}
+	}
+	if markup.MatchString(note) {
+		return GroundingMarkup
+	}
+	return ""
+}
+
+// SuggestsMutatingCommand reports whether s names kubectl, oc or helm
+// with a subcommand that changes cluster or release state (see
+// GroundExplanation).
+func SuggestsMutatingCommand(s string) bool { return suggestsMutatingCommand(s) }
+
+// SuggestsShellCommand reports whether s names a host tool a note has no
+// reason to suggest, or uses shell syntax (pipes, substitution, chaining).
+func SuggestsShellCommand(s string) bool { return suggestsShellCommand(s) }
+
 // inlineScheme matches URL schemes written without "//" that can carry
 // content or code by themselves.
 var inlineScheme = regexp.MustCompile(`(?i)\b(?:data|javascript|vbscript|file):\S+`)

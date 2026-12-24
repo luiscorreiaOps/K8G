@@ -22,6 +22,7 @@ Pre-release: no published binaries or images, schemas are `v1alpha1`. Every link
 
 - [Model foundation](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/ai/model-foundation.md): what the advisory model does, knowledge pack, evaluation gate and fine-tuning kit
 - [Model providers](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/ai/providers.md): local, on-premises and hosted providers behind an egress policy
+- [Focused AI questions](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/ai/ask.md): fixed questions about one finding, incident, investigation or the coverage, with validated, unverified answers
 - [Retrieval](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/ai/rag.md): hybrid search over runbooks and past incidents
 - [Ranking](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/ai/ranking.md): learned ordering of findings and incidents
 

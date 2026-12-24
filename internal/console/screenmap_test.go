@@ -84,6 +84,7 @@ var localInputs = []input{
 	{"[1]", 1, hasButton(1), pressKeys("1")},
 	{"[2]", 2, hasButton(2), pressKeys("2")},
 	{"`:investigate` (selected row)", 0, always, command("investigate")},
+	{"`a`, `:ask` (selected row or open page)", 0, always, pressKeys("a")},
 }
 
 // globalInput is an action with the same effect from every screen; the
@@ -115,7 +116,7 @@ func toScreen(name string) func(before, after *model, prev string) string {
 var globalInputs = func() []globalInput {
 	var g []globalInput
 	for t, name := range tabs {
-		keys := "`" + strings.ToLower(name[:1]) + "`"
+		keys := "`" + tabKey(t) + "`"
 		if t == tabHelp {
 			keys += " or `?`"
 		}
@@ -123,7 +124,7 @@ var globalInputs = func() []globalInput {
 		if t == tabMap {
 			effect = "Map: the last tree drawn, or the chooser"
 		}
-		g = append(g, globalInput{input{label: keys + ", `:" + strings.ToLower(name) + "`, click the tab", applies: always, do: pressKeys(strings.ToLower(name[:1]))}, effect, toTab(t)})
+		g = append(g, globalInput{input{label: keys + ", `:" + strings.ToLower(name) + "`, click the tab", applies: always, do: pressKeys(tabKey(t))}, effect, toTab(t)})
 	}
 	return append(g,
 		globalInput{input{label: "`Tab`, `right`", applies: always, do: pressKeys("tab")}, "next screen", func(b, a *model, _ string) string {
@@ -174,7 +175,7 @@ type edge struct{ from, via, to string }
 // on a fresh model each time, and returns every screen with the path that
 // reaches it and the screen it was opened from.
 func crawl(t *testing.T) (screens map[string][]input, parent map[string]string, edges []edge) {
-	src := fixture(t)
+	src := aiFixture(t)
 	replay := func(path []input) *model {
 		m := start(t, src, tui.Caps{Color: true, Unicode: true}, 120, 40)
 		for _, in := range path {
@@ -252,7 +253,7 @@ func crawl(t *testing.T) (screens map[string][]input, parent map[string]string, 
 // compares the resulting map with docs/console-screens.md.
 func TestScreenMapMatchesDocs(t *testing.T) {
 	screens, parent, edges := crawl(t)
-	src := fixture(t)
+	src := aiFixture(t)
 	var names []string
 	for name := range screens {
 		names = append(names, name)
@@ -272,7 +273,7 @@ func TestScreenMapMatchesDocs(t *testing.T) {
 			}
 		}
 	}
-	for _, want := range []string{"Overview", "Findings", "Incidents", "Map: chooser", "Map: tree", "Coverage", "Help", "Finding detail", "Investigation", "Explain", "Resource findings"} {
+	for _, want := range []string{"Overview", "Findings", "Incidents", "Map: chooser", "Map: tree", "Coverage", "Help", "Finding detail", "Investigation", "Explain", "Resource findings", "Settings", "Setting", "AI questions", "AI answer"} {
 		if _, ok := screens[want]; !ok {
 			t.Errorf("screen %s is not reachable", want)
 		}

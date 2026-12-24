@@ -61,15 +61,17 @@ type layout struct {
 // model is the full-screen UI around state: input modes, size, the
 // spinner frame and the last layout.
 type model struct {
-	ctx    context.Context
-	s      *state
-	w, h   int
-	mode   string // "", "command" or "filter"
-	input  []rune
-	numBuf string
-	frame  int
-	lay    *layout
-	quit   bool
+	ctx  context.Context
+	s    *state
+	w, h int
+	mode string // "", "command", "filter" or "input"
+	// inputTarget is what the "input" mode asks for (see inputDone).
+	inputTarget string
+	input       []rune
+	numBuf      string
+	frame       int
+	lay         *layout
+	quit        bool
 	// textMode hands the mouse to the terminal so text can be selected and
 	// copied with the terminal's own selection; termModes is an escape
 	// sequence the loop writes before the next frame.
@@ -120,6 +122,9 @@ func held(ctx context.Context, started time.Time, least time.Duration, msg any) 
 // start begins the first collection.
 func (m *model) start() []cmd {
 	m.intro, m.introFrom = true, m.now()
+	if b, ok := m.s.settings(); ok && b.Display().Intro == "off" {
+		m.intro = false
+	}
 	return m.do(&job{kind: "scan"})
 }
 
@@ -158,6 +163,15 @@ func (m *model) do(j *job) []cmd {
 			})
 			return held(ctx, started, least, snapshotMsg{id, snap, err})
 		}}
+	case "ask":
+		return m.askJob(j.ai, now)
+	case "test-ai":
+		return m.testAIJob(now)
+	case "input":
+		m.mode, m.inputTarget = "input", j.target
+		m.input = []rune(m.s.inputValue(j.target))
+		m.blinkFrom = m.frame
+		return nil
 	case "investigate":
 		if m.s.snap == nil {
 			m.s.fail("no snapshot yet; wait for the collection to finish")
@@ -243,15 +257,19 @@ func (m *model) update(msg any) []cmd {
 		}
 		m.s.push(m.s.investigation(msg.report, msg.target))
 		m.s.announce(m.s.caps.G().Check+" investigated "+targetLabel(msg.target)+" in "+took, tui.OK, m.now())
+	case aiMsg:
+		m.aiDone(msg)
+	case testMsg:
+		m.testDone(msg)
 	case mouseMsg:
 		if m.confirmQuit {
 			return nil
 		}
-		return m.mouse(msg)
+		return append(m.mouse(msg), m.autoAsk()...)
 	case keyMsg:
-		return m.key(msg)
+		return append(m.key(msg), m.autoAsk()...)
 	}
-	return nil
+	return m.autoAsk()
 }
 
 func (m *model) key(k keyMsg) []cmd {
@@ -367,6 +385,16 @@ func (m *model) key(k keyMsg) []cmd {
 		return m.do(m.s.open())
 	case "r":
 		return m.do(&job{kind: "scan"})
+	case "a":
+		return m.do(m.s.aiChooser())
+	case ",":
+		m.s.setTab(tabSettings)
+	case "u":
+		m.s.unsetSelected()
+	case "x":
+		if n := m.s.cancelAsks(); n == 0 {
+			m.s.say("no AI question is running")
+		}
 	case ":":
 		m.mode, m.input = "command", nil
 		m.blinkFrom = m.frame
@@ -456,6 +484,10 @@ func (m *model) typing(k keyMsg) []cmd {
 		m.mode, m.input = "", nil
 		if mode == "filter" {
 			return m.do(m.s.run("find " + text))
+		}
+		if mode == "input" {
+			m.s.inputDone(m.ctx, m.inputTarget, text)
+			return nil
 		}
 		return m.do(m.s.run(text))
 	case "backspace":
@@ -569,15 +601,18 @@ func (m *model) view() string {
 	// Tabs: full names, or on a narrow terminal clickable letters plus the
 	// active screen's name.
 	full := 1
-	for _, name := range tabs {
-		full += len(name) + 3
+	for t, name := range tabs {
+		if t == tabSettings {
+			name = gear(c) + " " + name
+		}
+		full += ansi.StringWidth(name) + 3
 	}
 	x := 1
 	tabLine := " "
 	for t, name := range tabs {
 		if full > m.w {
-			label := " " + strings.ToLower(name[:1]) + " "
-			styled := " " + c.Paint(tui.Keyword, strings.ToLower(name[:1])) + " "
+			label := " " + tabKey(t) + " "
+			styled := " " + c.Paint(tui.Keyword, tabKey(t)) + " "
 			if t == m.s.tab {
 				styled = c.Reverse(" " + name + " ")
 				if !c.Color {
@@ -592,16 +627,21 @@ func (m *model) view() string {
 			continue
 		}
 		label := " " + name + " "
-		w := ansi.StringWidth(label)
 		styled := " " + c.Paint(tui.Keyword, name[:1]) + name[1:] + " "
+		if t == tabSettings {
+			// Its key is ",", not its first letter: the gear marks it.
+			label = " " + gear(c) + " " + name + " "
+			styled = " " + c.Paint(tui.Keyword, gear(c)) + " " + name + " "
+		}
+		w := ansi.StringWidth(label)
 		if t == m.s.tab {
 			styled = c.Reverse(label)
 			if !c.Color {
-				styled = "[" + name + "]"
-				w = len(styled)
+				styled = "[" + strings.TrimSpace(label) + "]"
+				w = ansi.StringWidth(styled)
 			}
 		} else if !c.Color {
-			styled = " " + name + " "
+			styled = label
 		}
 		lay.zones = append(lay.zones, zone{y: 1, x0: x, x1: x + w, tab: t, item: -1, button: -1})
 		tabLine += styled + " "
@@ -772,6 +812,8 @@ func (m *model) footer() string {
 			hint = c.Paint(tui.Meta, "   type a command (Tab completes, Enter runs, Esc cancels)")
 		}
 		return ansi.Truncate(" "+c.Paint(tui.Keyword, ":")+string(m.input)+m.cursor()+hint, m.w, "")
+	case m.mode == "input":
+		return ansi.Truncate(" "+c.Paint(tui.Keyword, inputPrompt(m.inputTarget)+": ")+string(m.input)+m.cursor()+c.Paint(tui.Meta, "   Enter saves, Esc cancels; ~ is your home, nothing else is expanded"), m.w, "")
 	case m.mode == "filter":
 		return ansi.Truncate(" "+c.Paint(tui.Keyword, "/")+string(m.input)+m.cursor()+c.Paint(tui.Meta, "   Enter keeps the filter, Esc clears it"), m.w, "")
 	case m.numBuf != "":
@@ -920,8 +962,11 @@ func (m *model) expireFlash() {
 	if m.s.flash != m.flashSeen || m.flashUntil.IsZero() {
 		m.flashSeen = m.s.flash
 		d := flashOther
+		if m.s.messageFor > 0 {
+			d = m.s.messageFor
+		}
 		if m.s.flashRole == tui.Critical {
-			d = flashError
+			d = max(flashError, d+3*time.Second)
 		}
 		m.flashUntil = now.Add(d)
 		return

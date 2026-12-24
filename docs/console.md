@@ -10,6 +10,7 @@ k8g console -n shop                      # one namespace
 k8g console -n shop,payments --context prod --allow-exec-auth
 k8g console --file bundle.json           # an exported snapshot, offline
 k8g console --plain                      # numbered text pages
+k8g console --model-endpoint http://127.0.0.1:11434 --model qwen2.5:7b   # with AI answers
 ```
 
 On a cluster it opens on every namespace unless `-n` or `--config` declares
@@ -29,6 +30,7 @@ by; the names are display only, and a saved snapshot shows the ID alone.
 | `i` | Incidents | findings grouped by owning workload | investigate the workload |
 | `m` | Map | ownership tree of a workload (ReplicaSets, Pods, volumes, Nodes) and what selects, scales or routes to it | focus that resource; on the root, list its findings |
 | `c` | Coverage | each resource list with status, objects and reason, plus collection notes | |
+| `,` | Settings | the console's own settings: its AI model and how it draws | change the setting |
 | `h` `?` | Help | keys, commands and the safety statement | |
 
 [Console screen map](console-screens.md) shows how screens and pages
@@ -114,6 +116,8 @@ selection left on it. Most terminals also select with Shift+drag
 | `:find <text>` (or `/`) | filter findings and incidents; empty clears |
 | `:sort [column] [asc\|desc]` | sort the list; alone, back to the default order |
 | `:open <n>` | open row n |
+| `:ask` (or `a`) | ask the AI a fixed question about the selected row or the open page |
+| `:cancel` (or `x`) | cancel the AI questions running |
 | `:scan` (or `r`) | collect again |
 | `:overview` ... `:help` | go to a screen |
 | `:quit` (or Ctrl+C) | leave at once; `q` asks first |
@@ -122,6 +126,131 @@ selection left on it. Most terminals also select with Shift+drag
 time: a number opens a row, `n`/`p` page, `b` goes back, and every command
 above works. It is used automatically when stdin or stdout is not a
 terminal or `TERM=dumb`, so it also works over pipes and with screen readers.
+
+## AI answers
+
+With a model configured, `a` (or `:ask`) on a finding, an incident, an
+investigation or the Coverage screen offers that item's
+[fixed questions](ai/ask.md); the answer opens as a page with an `AI` badge,
+the model, `unverified`, the evidence it cites and any command it suggests
+as text, marked read-only or "not run and not endorsed". It is never a
+chat and never runs anything.
+
+The model comes from the same flags as `investigate` (`--model-endpoint`
+and `--model`, `--model-provider`, `--model-config`) or, without them,
+from [Settings](#settings). `--ai-answers` (or `ai.answers` in `--config`,
+or the setting) chooses the mode:
+
+- `on-demand` (the default with a model): `a` asks;
+- `auto`: opening a finding or an investigation asks its first question in
+  the background and shows the answer in an AI section of the page; each
+  item is asked once per collection;
+- `off` (the default without a model): nothing is sent.
+
+Questions run in the background like investigations, at most two at a
+time, with a spinner in the header; `x` or `:cancel` stops them. An answer
+is kept for the item and question until the next collection; one that
+finishes after a new collection is dropped with a warning instead of
+showing over newer data. Without a model, `a` says how to set one up.
+
+A model outside this machine gets pseudonyms and the egress guard, as in
+`investigate`; `--model-egress-dry-run` is refused here because it would
+print over the screen (Settings has a preview). Each question is recorded
+in `console-audit.log` next to the settings file: who asked which question
+about what, with which model, and whether data left the machine, never the
+content.
+
+## Settings
+
+`,` (or `:settings`) opens the console's settings; the tab carries a gear
+(`*` without Unicode). Enter, a click or a number changes the selected
+setting: a list of values for a choice, the input line for text (`~` is
+your home; nothing else is expanded); `u` returns it to its default.
+
+| Setting | Values | Flag |
+|---|---|---|
+| `ai.provider` | a provider preset (`openai`, `anthropic`, `gemini`, ...), unset for a model on this machine | `--model-provider` |
+| `ai.endpoint` | the model server URL | `--model-endpoint` |
+| `ai.model` | the model name | `--model` |
+| `ai.key-env` | the NAME of the environment variable holding the key | `--model-api-key-env` |
+| `ai.key-file` | a key file, mode 0600 and yours | `--model-api-key-file` |
+| `ai.allow-external` | `on`, `off` (default) | `--model-allow-external` |
+| `ai.answers` | `on-demand`, `auto`, `off` | `--ai-answers` |
+| `display.color` | `auto`, `always`, `never` | `--color` |
+| `display.glyphs` | `unicode`, `ascii` | |
+| `display.intro` | `on`, `off`: the animation during the first collection | |
+| `display.message-seconds` | 2 to 30: how long footer messages stay (errors a little longer) | |
+
+No setting takes a key: only the name of a variable or the path of a
+private key file, and the key itself is never stored or shown. Turning
+`ai.allow-external` on first says what leaves the machine and offers a
+preview of the exact request, built from the current snapshot and not sent.
+A non-loopback endpoint with it on is allowed for that host only, as
+`--model-allow-nonloopback` with `--model-allowed-host` would. Actions at
+the bottom test the connection (the same request as `k8g models test`; a
+failed test changes nothing), preview the requests, and export or import a
+[backup](#backup). Changes apply at once: a new model is used by the next
+question, and color, glyphs and message time redraw immediately.
+
+The font, its size and the terminal's colors belong to the terminal
+program; a terminal program cannot set them, so they are not settings.
+
+The settings live in `k8g/console.json` in your user config directory
+(`--console-settings` names another file). Only the console reads it: no
+other command, so nothing set here changes the CLI. It is written
+atomically with mode 0600 and refused, with the reason, when it is a link,
+belongs to another account, is writable by others, or has an unknown field
+or invalid value. A flag that declares a setting locks it for that run
+(`set by --model (locked)`), and a flag whose value differs from the file
+stops the console, naming both; model flags lock every AI connection
+setting. Every change goes to `console-audit.log` next to the file, with
+the time, the account, the setting and its old and new values.
+
+From the shell, `k8g console settings show`, `set <setting> <value>` and
+`unset <setting>` do the same, with the same checks and audit.
+
+## Backup
+
+`k8g config export` writes your K8G settings to one new file, and `k8g
+config import` restores them, for example after reinstalling a machine:
+
+```bash
+k8g config export --out k8g-backup.tgz --config k8g-config.json   --model-config models.json --local-rules rules.json --learned-pack ~/k8g/learned
+k8g config import k8g-backup.tgz --dry-run      # the plan, nothing written
+k8g config import k8g-backup.tgz --replace      # replace what differs, keeping .bak copies
+```
+
+It holds the console settings, the `--config` file, the model profiles, a
+local rules file and learned packs; `--include-db --incidents-db FILE` adds
+the incidents database, which holds cluster data and can be large. It never
+holds key material: API keys, key files, the Evidence Vault key, the
+ranking event key, tokens, webhook secrets, or anything of the lab
+remediation state (approvals, nonces, audit chain). Only the names of the
+variables and the paths of the files that hold keys are kept, and the
+import lists each key to provide again and where.
+
+The file is a tar.gz with a `manifest.json` (format version, K8G version,
+time, account, and per entry its kind, origin, size and SHA-256), created
+new with mode 0600. It holds endpoints and host names: keep it private, or
+seal it with `--encrypt-key-file` and a key from `k8g store new-key`
+(import with `--key-file`).
+
+Import writes nothing until the whole backup checks out: the manifest and
+every checksum; no absolute names, `..`, links or devices; known kinds;
+sizes within bounds; a format no newer than this K8G; and each file
+against the checks of the command that owns it. It prints the plan
+(create, replace or unchanged, with a summary of the differences);
+replacing needs `--replace` and keeps the old file as
+`<name>.bak-<time>`; `--only console,models,...` restores some kinds. A
+file returns to where it was under your home directory; one from elsewhere
+needs `--dest DIR`. Exports and imports are recorded in
+`backup-audit.log` next to the console settings, with the account, kinds,
+paths and checksums, never content.
+
+In the console, Settings exports a backup of what the console run uses
+(its settings, `--config` and `--model-config`) and imports only the
+console settings, asking before it replaces them; it shows the `k8g config
+import` command for the rest.
 
 ## Terminals
 
@@ -147,8 +276,11 @@ escape-sequence processing; it has not been run on either yet.
 
 ## Safety
 
-The console has no write path: it lists and analyzes, runs investigations
-in-process and accepts only the commands above, never a shell. Text from the
+The console has no write path to the cluster: it lists and analyzes, runs
+investigations in-process and accepts only the commands above, never a
+shell. The only files it writes are its own settings, their audit log and
+the backups you ask for. An AI answer never triggers an action and never
+changes data. Text from the
 cluster is sanitized before it is drawn, so object names,
 reasons or messages cannot carry terminal escapes, bidirectional overrides
 or zero-width characters. A pasted line never submits a command, input is

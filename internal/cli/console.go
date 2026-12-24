@@ -20,6 +20,7 @@ import (
 
 	"github.com/luiscorreiaOps/K8G/internal/config"
 	"github.com/luiscorreiaOps/K8G/internal/console"
+	"github.com/luiscorreiaOps/K8G/internal/consolecfg"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/logx"
@@ -217,7 +218,8 @@ func consoleAllNamespaces(flags *pflag.FlagSet, all bool) bool {
 
 func consoleCommand(out io.Writer, cfg *config.Config, all *bool, collect func(context.Context) (domain.Bundle, error), cluster consoleCluster, logs *logFlags) *cobra.Command {
 	var plain bool
-	var file string
+	var file, answers, settingsPath string
+	mf := &modelFlags{}
 	cmd := &cobra.Command{
 		Use:     "console",
 		Aliases: []string{"ui"},
@@ -236,6 +238,15 @@ or by typed commands such as :investigate shop/deployment/checkout,
 :map, :explain, :ns and :find. Without a terminal, with TERM=dumb or
 with --plain it shows numbered text pages instead.
 
+With a model configured (the same model flags as investigate, or the
+Settings screen), a asks it one fixed question about the selected
+item; --ai-answers auto asks when you open a finding or investigation.
+Answers are unverified and never run anything.
+
+Settings (the , key) holds the console's own settings: its AI model and
+how it draws. They live in a console-only file that no other command
+reads; 'k8g console settings' shows and changes them from the shell.
+
 The console only reads; it never changes the cluster. See
 docs/console.md.`,
 		Example: `# Explore every namespace
@@ -245,7 +256,9 @@ k8g console -n shop
 # Explore a saved snapshot, offline
 k8g console --file shop-snapshot.json
 # Numbered text pages instead of the full-screen view
-k8g console -n shop --plain`,
+k8g console -n shop --plain
+# Ask a model on this machine about what you select
+k8g console --model-endpoint http://127.0.0.1:11434 --model qwen2.5:7b`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var src console.Source
@@ -259,6 +272,16 @@ k8g console -n shop --plain`,
 				*all = consoleAllNamespaces(cmd.Flags(), *all)
 				src = newLiveSource(cfg, all, collect, cluster)
 			}
+			path, err := consoleSettingsPath(settingsPath)
+			if err != nil {
+				return fail(2, err.Error())
+			}
+			ai, err := newConsoleAI(cmd, src, path, mf, cfg, answers, logs.color)
+			if err != nil {
+				return err
+			}
+			defer ai.close()
+			src = ai
 			w := out
 			if tw, ok := out.(interface{ Underlying() io.Writer }); ok {
 				w = tw.Underlying()
@@ -286,5 +309,17 @@ k8g console -n shop --plain`,
 	}
 	cmd.Flags().BoolVar(&plain, "plain", false, "Show numbered text pages instead of the full-screen view")
 	cmd.Flags().StringVar(&file, "file", "", "Open a saved evidence file (from scan --export) instead of collecting")
+	cmd.Flags().StringVar(&answers, aiAnswersFlag, aiOnDemand, "AI answers: on-demand (a asks), auto (opening a finding or investigation asks) or off (nothing is sent); also ai.answers in --config and the console settings")
+	cmd.PersistentFlags().StringVar(&settingsPath, "console-settings", "", "Console settings file (default: k8g/console.json in your user config directory); only the console reads it")
+	mf.register(cmd, "Model URL for AI answers, e.g. http://127.0.0.1:11434 (as in 'k8g investigate')", "Model name served by the endpoint")
+	cmd.AddCommand(consoleSettingsCommand(out, &settingsPath))
 	return cmd
+}
+
+// consoleSettingsPath is --console-settings, or the default file.
+func consoleSettingsPath(flag string) (string, error) {
+	if flag != "" {
+		return consolecfg.ExpandHome(flag)
+	}
+	return consolecfg.DefaultPath()
 }
