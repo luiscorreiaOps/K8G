@@ -16,6 +16,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"runtime"
 	"strings"
 	"time"
 
@@ -83,8 +85,13 @@ func Open(path string) (*Store, error) {
 		// parameters rather than as part of the file name.
 		return nil, errors.New("incidentstore: path must not contain '?'")
 	}
+	created, err := prepareFile(path)
+	if err != nil {
+		return nil, err
+	}
 	db, err := sql.Open("sqlite", path+"?"+connParams)
 	if err != nil {
+		removeCreated(path, created)
 		return nil, err
 	}
 	db.SetMaxOpenConns(1) // one writer per process; other processes wait on busy_timeout
@@ -103,9 +110,72 @@ func Open(path string) (*Store, error) {
 	}
 	if err != nil {
 		_ = db.Close()
+		// A busy file is another process's database now: keep it.
+		removeCreated(path, created && !isBusy(err))
 		return nil, err
 	}
 	return s, nil
+}
+
+// prepareFile makes sure the database file at path is private before
+// SQLite opens it. A missing file is created empty with mode 0600 (SQLite
+// treats an empty file as a new database and gives its -wal and -shm
+// companions the database file's mode), whatever the umask; created
+// reports that. An existing file must be a regular file; one open to the
+// group or others is made private (0600 and its companions alike), since
+// incidents, notes and the outbox drive what K8G reports and sends.
+func prepareFile(path string) (created bool, err error) {
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
+	if err == nil {
+		if err = f.Close(); err != nil {
+			_ = os.Remove(path)
+			return false, err
+		}
+		return true, nil
+	}
+	if !errors.Is(err, os.ErrExist) {
+		return false, err
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		return false, err
+	}
+	if !st.Mode().IsRegular() {
+		return false, fmt.Errorf("incidentstore: %s is not a regular file", path)
+	}
+	if runtime.GOOS != "windows" && st.Mode().Perm()&0o077 != 0 {
+		// A database an older release or a looser umask left readable or
+		// writable by others is made private; only its owner (or root) can
+		// do that, so a file someone else owns is refused.
+		for _, suffix := range []string{"", "-wal", "-shm"} {
+			cst, err := os.Lstat(path + suffix)
+			if err != nil {
+				if suffix != "" && errors.Is(err, os.ErrNotExist) {
+					continue
+				}
+				return false, err
+			}
+			if !cst.Mode().IsRegular() {
+				return false, fmt.Errorf("incidentstore: %s is not a regular file", path+suffix)
+			}
+			if err := os.Chmod(path+suffix, cst.Mode().Perm()&0o700); err != nil {
+				return false, fmt.Errorf("incidentstore: %s is open to group or others (mode %04o) and cannot be made private: %w", path+suffix, cst.Mode().Perm(), err)
+			}
+		}
+	}
+	return false, nil
+}
+
+// removeCreated deletes the database file Open created, and the journal
+// files SQLite may have left beside it, after Open failed (a full disk,
+// for example), so no empty stub is left to confuse the next run.
+func removeCreated(path string, created bool) {
+	if !created {
+		return
+	}
+	for _, suffix := range []string{"-wal", "-shm", "-journal", ""} {
+		_ = os.Remove(path + suffix)
+	}
 }
 
 // isBusy reports SQLITE_BUSY / "database is locked" from the driver.

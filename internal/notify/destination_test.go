@@ -62,7 +62,16 @@ func TestDestinationsClientRefusesRedirects(t *testing.T) {
 func TestPublicAddr(t *testing.T) {
 	for addr, want := range map[string]bool{"8.8.8.8": true, "2606:4700::1111": true, "127.0.0.1": false, "10.1.2.3": false, "172.16.0.1": false,
 		"192.168.0.1": false, "169.254.169.254": false, "100.100.100.200": false, "0.0.0.0": false, "255.255.255.255": false, "::1": false,
-		"fe80::1": false, "fd00:ec2::254": false, "::ffff:127.0.0.1": false, "64:ff9b::a00:1": false, "224.0.0.1": false} {
+		"fe80::1": false, "fd00:ec2::254": false, "::ffff:127.0.0.1": false, "64:ff9b::a00:1": false, "224.0.0.1": false,
+		// Site-local, local-use NAT64, Teredo, IPv4-compatible and
+		// documentation ranges are never public.
+		"fec0::1": false, "feff::1": false, "64:ff9b:1::a00:1": false, "64:ff9b:1:ffff::808:808": false, "2001:0:4136:e378::1": false,
+		"::a00:1": false, "::808:808": false, "2001:db8::1": false, "192.0.2.1": false, "100::1": false,
+		// IPv4-mapped, NAT64 and 6to4 forms are as public as the IPv4
+		// address they carry.
+		"::ffff:10.0.0.8": false, "::ffff:169.254.169.254": false, "::ffff:8.8.8.8": true,
+		"64:ff9b::a9fe:a9fe": false, "64:ff9b::7f00:1": false, "64:ff9b::c0a8:1": false, "64:ff9b::808:808": true,
+		"2002:a00:1::1": false, "2002:a9fe:a9fe::1": false, "2002:7f00:1::": false, "2002:808:808::1": true} {
 		if got := publicAddr(netip.MustParseAddr(addr)); got != want {
 			t.Errorf("publicAddr(%s) = %v, want %v", addr, got, want)
 		}

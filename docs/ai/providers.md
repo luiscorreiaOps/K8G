@@ -237,13 +237,22 @@ never collected, so they are never sent.
 
 Every outbound text is scanned after pseudonymization. The scanner looks for:
 
-- private key blocks
-- credentials in URLs
-- provider API keys (`sk-…`, `AIza…`, `ghp_…`, `xox…`, `glpat-…`, Grafana `glsa_…`)
-- AWS access keys
+- whole private key blocks (PEM, through the END line)
+- credentials in URLs (`scheme://user:pw@host`, `scheme://:pw@host`); the
+  scheme and host stay
+- provider API keys (`sk-…`, `sk_live_…`, `rk_live_…`, `AIza…`, `ghp_…`,
+  `gho_…`, `ghs_…`, `github_pat_…`, `xox…`, `glpat-…`, Grafana `glsa_…`)
+- AWS access key IDs (`AKIA…`, `ASIA…`)
 - JWTs
-- bearer tokens
-- `password=`/`token:`-style assignments
+- `Authorization` header values: `Bearer`, `Basic` and other schemes; the
+  scheme name stays
+- key/value assignments whose key ends in password, passwd, passphrase, pwd,
+  secret, token, credential(s), a delimited `_pass`, or a secret kind of key
+  (`api_key`, `access_key`, `private_key`, `client_key`, …)
+  (`MYSQL_ROOT_PASSWORD=…`, `aws_secret_access_key = …`, JSON
+  `"password": "…"`, `--password …`); the key name stays and only the value
+  is replaced. Object and array values, booleans, null, file paths and
+  `${VAR}` references are left as they are, so JSON log lines stay valid
 - e-mail addresses
 - IPv4 addresses
 

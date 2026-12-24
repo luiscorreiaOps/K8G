@@ -27,6 +27,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/luiscorreiaOps/K8G/internal/evidence"
 )
 
 // Level orders log events by importance.
@@ -256,9 +258,9 @@ func (l *Logger) Banner(title string, fields ...Field) {
 		keyWidth = max(keyWidth, len(f.Key))
 	}
 	var b strings.Builder
-	b.WriteString(rule('=', " "+title+" "))
+	b.WriteString(rule('=', " "+oneLine(title)+" "))
 	for _, f := range fields {
-		fmt.Fprintf(&b, "  %-*s  %v\n", keyWidth, f.Key, f.Value)
+		fmt.Fprintf(&b, "  %-*s  %s\n", keyWidth, oneLine(f.Key), oneLine(fmt.Sprint(f.Value)))
 	}
 	b.WriteString(strings.Repeat("=", width) + "\n")
 	l.raw(b.String())
@@ -275,7 +277,7 @@ func (l *Logger) Section(format string, args ...any) {
 		l.write(Info, msg, nil)
 		return
 	}
-	l.raw(rule('-', " "+l.core.now().UTC().Format(time.RFC3339)+"  "+msg+" "))
+	l.raw(rule('-', " "+l.core.now().UTC().Format(time.RFC3339)+"  "+oneLine(msg)+" "))
 }
 
 // Closing writes a "===" line ending a run (an info event in JSON).
@@ -288,7 +290,7 @@ func (l *Logger) Closing(format string, args ...any) {
 		l.write(Info, msg, nil)
 		return
 	}
-	l.raw(rule('=', " "+msg+" "))
+	l.raw(rule('=', " "+oneLine(msg)+" "))
 }
 
 func rule(ch byte, text string) string {
@@ -320,7 +322,10 @@ func (l *Logger) write(level Level, msg string, fields []Field) {
 		if err != nil {
 			return
 		}
-		line = string(raw) + "\n"
+		// encoding/json escapes C0 controls but not C1 controls or
+		// format characters (U+202E), which a terminal tailing the log
+		// would act on.
+		line = string(evidence.EscapeJSON(raw)) + "\n"
 	} else {
 		tag := levelTags[level]
 		if c.color {
@@ -338,10 +343,13 @@ func (l *Logger) raw(s string) {
 }
 
 // oneLine keeps every event on a single line, so a multi-line error cannot
-// break line-oriented log parsing or forge a following event.
+// break line-oriented log parsing or forge a following event, and makes
+// every other control or format character visible (evidence.EscapeUnsafe),
+// so text from a request (a URL path, a header) cannot drive the terminal
+// showing the log: no escape sequences, no bidirectional overrides.
 func oneLine(s string) string {
-	if !strings.ContainsAny(s, "\r\n") {
-		return s
+	if strings.ContainsAny(s, "\r\n") {
+		s = strings.NewReplacer("\r\n", " | ", "\n", " | ", "\r", " | ").Replace(s)
 	}
-	return strings.NewReplacer("\r\n", " | ", "\n", " | ", "\r", " | ").Replace(s)
+	return evidence.EscapeUnsafe(s)
 }

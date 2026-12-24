@@ -89,19 +89,47 @@ func (d Destinations) Client(timeout time.Duration) *http.Client {
 }
 
 var nonPublicPrefixes = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"),     // "this network"
-	netip.MustParsePrefix("240.0.0.0/4"),   // reserved, includes broadcast
-	netip.MustParsePrefix("100.64.0.0/10"), // carrier-grade NAT, also used by some cluster networks
-	netip.MustParsePrefix("192.0.0.0/24"),  // IETF protocol assignments
-	netip.MustParsePrefix("198.18.0.0/15"), // benchmarking
-	netip.MustParsePrefix("64:ff9b::/96"),  // NAT64, can embed internal IPv4
+	netip.MustParsePrefix("0.0.0.0/8"),       // "this network"
+	netip.MustParsePrefix("240.0.0.0/4"),     // reserved, includes broadcast
+	netip.MustParsePrefix("100.64.0.0/10"),   // carrier-grade NAT, also used by some cluster networks
+	netip.MustParsePrefix("192.0.0.0/24"),    // IETF protocol assignments
+	netip.MustParsePrefix("198.18.0.0/15"),   // benchmarking
+	netip.MustParsePrefix("192.0.2.0/24"),    // documentation
+	netip.MustParsePrefix("198.51.100.0/24"), // documentation
+	netip.MustParsePrefix("203.0.113.0/24"),  // documentation
+	netip.MustParsePrefix("::/96"),           // deprecated IPv4-compatible IPv6, embeds any IPv4
+	netip.MustParsePrefix("64:ff9b:1::/48"),  // local-use NAT64, operator-defined mapping to internal IPv4
+	netip.MustParsePrefix("100::/64"),        // discard-only
+	netip.MustParsePrefix("2001::/32"),       // Teredo, embeds an obfuscated IPv4
+	netip.MustParsePrefix("2001:db8::/32"),   // documentation
+	netip.MustParsePrefix("fec0::/10"),       // deprecated site-local
 }
 
+// nat64WellKnown and sixToFour embed an IPv4 address that the gateway or
+// relay connects to: the IPv6 address is as public as that IPv4 address.
+var (
+	nat64WellKnown = netip.MustParsePrefix("64:ff9b::/96")
+	sixToFour      = netip.MustParsePrefix("2002::/16")
+)
+
+// publicAddr reports whether a is a public unicast address, so a webhook
+// destination cannot reach the host, the cluster network or the cloud
+// metadata service, directly or through an IPv6 form of an internal
+// IPv4 address (IPv4-mapped, NAT64, 6to4, Teredo, IPv4-compatible).
 func publicAddr(a netip.Addr) bool {
 	a = a.Unmap()
 	if !a.IsValid() || a.IsLoopback() || a.IsPrivate() || a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() ||
 		a.IsInterfaceLocalMulticast() || a.IsMulticast() || a.IsUnspecified() {
 		return false
+	}
+	if a.Is6() {
+		b := a.As16()
+		switch {
+		case nat64WellKnown.Contains(a):
+			return publicAddr(netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]}))
+		case sixToFour.Contains(a):
+			return publicAddr(netip.AddrFrom4([4]byte{b[2], b[3], b[4], b[5]}))
+		}
 	}
 	for _, p := range nonPublicPrefixes {
 		if p.Contains(a) {

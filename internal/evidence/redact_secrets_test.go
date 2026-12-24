@@ -1,0 +1,201 @@
+package evidence
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"unicode/utf8"
+)
+
+// Every case names the secret that must disappear, the marker kind that
+// replaces it, and the readable parts (key names, schemes, hosts) that
+// must stay.
+func TestRedactLineCoversCommonSecretShapes(t *testing.T) {
+	jwt := "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"
+	for _, tc := range []struct {
+		name, in, secret, kind string
+		keep                   []string
+	}{
+		{"env password", "MYSQL_ROOT_PASSWORD=Sup3rS3cret!", "Sup3rS3cret!", "secret-assignment", []string{"MYSQL_ROOT_PASSWORD="}},
+		{"env short password", "export PGPASSWORD=abc", "abc", "secret-assignment", []string{"PGPASSWORD="}},
+		{"env secret", "APP_CLIENT_SECRET=s3cr3tvalue other=1", "s3cr3tvalue", "secret-assignment", []string{"APP_CLIENT_SECRET=", "other=1"}},
+		{"env token", "GITLAB_TOKEN=abcdef123", "abcdef123", "secret-assignment", []string{"GITLAB_TOKEN="}},
+		{"env api key", "STRIPE_API_KEY=whatever123", "whatever123", "secret-assignment", []string{"STRIPE_API_KEY="}},
+		{"env credentials", "GOOGLE_CREDENTIALS=blob123", "blob123", "secret-assignment", []string{"GOOGLE_CREDENTIALS="}},
+		{"env passwd", "ROOT_PASSWD=toor1", "toor1", "secret-assignment", nil},
+		{"env pwd", "DB_PWD=toor1", "toor1", "secret-assignment", nil},
+		{"env pass", "REDIS_PASS=toor1", "toor1", "secret-assignment", nil},
+		{"aws secret", "aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "wJalrXUtnFEMI", "secret-assignment", []string{"aws_secret_access_key = "}},
+		{"json password", `{"user":"app","password":"hunter2 with spaces"}`, "hunter2", "secret-assignment", []string{`"password":"`, `"user":"app"`}},
+		{"json password spaced", `{"password": "p@ss"}`, "p@ss", "secret-assignment", []string{`{"password": "`, `"}`}},
+		{"json escaped", `msg="{\"db_password\":\"hunter2\",\"x\":1}"`, "hunter2", "secret-assignment", []string{`\"db_password\":\"`, `\",\"x\":1`}},
+		{"json apiKey camel", `{"apiKey":"abc123def"}`, "abc123def", "secret-assignment", nil},
+		{"single quoted", `password: 'two words'`, "two words", "secret-assignment", []string{"password: '"}},
+		{"yaml", "  client_secret: abcdefgh", "abcdefgh", "secret-assignment", []string{"client_secret: "}},
+		{"ruby hash", `:password => "hunter2"`, "hunter2", "secret-assignment", nil},
+		{"query string", "GET /cb?code=1&access_token=abc123&state=z", "abc123", "secret-assignment", []string{"&state=z"}},
+		{"cli flag", "mysql --password hunter2 -h db", "hunter2", "secret-assignment", []string{"--password ", " -h db"}},
+		{"basic header", "Authorization: Basic dXNlcjpwYXNzd29yZA==", "dXNlcjpwYXNzd29yZA", "basic-auth", []string{"Authorization: Basic "}},
+		{"basic bare", "sent basic dXNlcjpwYXNz to upstream", "dXNlcjpwYXNz", "basic-auth", []string{"sent basic ", " to upstream"}},
+		{"bearer header", "Authorization: Bearer abcdefghijklmnopqrstuvwxyz", "abcdefghijklmnopqrstuvwxyz", "bearer-token", []string{"Authorization: Bearer "}},
+		{"short bearer", "Authorization: Bearer abc123", "abc123", "authorization-header", []string{"Authorization: Bearer "}},
+		{"json header", `{"Authorization":"Token deadbeef1234"}`, "deadbeef1234", "authorization-header", []string{`"Authorization":"Token `}},
+		{"raw header", "proxy-authorization: 9f8e7d6c5b4a", "9f8e7d6c5b4a", "authorization-header", nil},
+		{"url userinfo", "dial postgres://app:hunter2@db.internal:5432/x", "hunter2", "url-credentials", []string{"postgres://", "@db.internal:5432/x"}},
+		{"url empty user", "redis://:s3cret@cache:6379", "s3cret", "url-credentials", []string{"redis://", "@cache:6379"}},
+		{"url at in password", "amqp://u:p@ss@mq/vhost", "p@ss", "url-credentials", []string{"amqp://", "@mq/vhost"}},
+		{"access key id", "using AKIAIOSFODNN7EXAMPLE now", "AKIAIOSFODNN7EXAMPLE", "aws-access-key", []string{"using ", " now"}},
+		{"temp key id", "ASIAIOSFODNN7EXAMPLE", "ASIAIOSFODNN7EXAMPLE", "aws-access-key", nil},
+		{"live secret key", "charge with sk_live_51Habcdefghij", "sk_live_51Habcdefghij", "provider-api-key", nil},
+		{"restricted key", "rk_live_abcdefghij12", "rk_live_abcdefghij12", "provider-api-key", nil},
+		{"chat bot token", "xoxb-1234567890-abcdefghij", "xoxb-1234567890", "provider-api-key", nil},
+		{"chat user token", "xoxp-1234567890-abc", "xoxp-1234567890", "provider-api-key", nil},
+		{"source token ghp", "ghp_" + strings.Repeat("a1", 18), "ghp_", "provider-api-key", nil},
+		{"source token gho", "gho_" + strings.Repeat("b2", 18), "gho_", "provider-api-key", nil},
+		{"source token ghs", "ghs_" + strings.Repeat("c3", 18), "ghs_", "provider-api-key", nil},
+		{"fine grained", "github_pat_11ABCDEFG0123456789_abcdefghijklmnop", "github_pat_", "provider-api-key", nil},
+		{"pem block", "key: -----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\nabc\n-----END RSA PRIVATE KEY----- done", "MIIEowIBAAKCAQEA", "private-key-block", []string{" done"}},
+		{"pem cut off", "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAA", "b3BlbnNzaC1rZXktdjEAAAA", "private-key-block", nil},
+		{"pem one line", "-----BEGIN PRIVATE KEY----- MIIEvQIBADANBg -----END PRIVATE KEY-----", "MIIEvQIBADANBg", "private-key-block", nil},
+		{"jwt", "id_token " + jwt + " ok", "dozjgNryP4J3", "jwt", []string{"id_token ", " ok"}},
+		{"jwt in assignment", "token=" + jwt, "dozjgNryP4J3", "jwt", []string{"token="}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := RedactLine(tc.in)
+			if strings.Contains(got, tc.secret) {
+				t.Fatalf("secret %q survived: %q", tc.secret, got)
+			}
+			if !strings.Contains(got, "[redacted:"+tc.kind+"]") {
+				t.Fatalf("want marker [redacted:%s], got %q", tc.kind, got)
+			}
+			for _, k := range tc.keep {
+				if !strings.Contains(got, k) {
+					t.Fatalf("readable part %q lost: %q", k, got)
+				}
+			}
+		})
+	}
+}
+
+// Ordinary diagnostic text must pass unchanged.
+func TestRedactLineLeavesOrdinaryTextAlone(t *testing.T) {
+	for _, s := range []string{
+		"the token expired after rotation",
+		"basic troubleshooting steps for the pod",
+		"authorization: denied",
+		"Authorization failed for user",
+		"secretName: db-creds",
+		"valueFrom.secretKeyRef.name=db",
+		"key: app.kubernetes.io/name",
+		"tokenExpirationSeconds: 3600",
+		"max_tokens=1024",
+		"password=",
+		`MountVolume.SetUp failed for volume "aws-token" : configmap not found`,
+		"ssh://example.com:22/org/repo.git",
+		"https://example.com:8443/path?x=1",
+		"risk-assessment-for-the-quarterly-review",
+		"--token-file /var/run/secrets/token",
+		"--password --no-verify",
+		"panic: nil pointer dereference at handler.go:42",
+		"eyJ is not a token",
+		// Object and array values, data keys, booleans, enum words,
+		// variable references and paths are not secrets.
+		`{"secret":{"secretName":"db","optional":false}}`,
+		`{"authorization":{"decision":"allow","reason":""}}`,
+		`{"tokens":["a","b"],"token":["x"]}`,
+		"routing_key=orders.created",
+		"object_key=uploads/2026/12/report.pdf",
+		"cache_key=user:123",
+		"foreign_key=user_id",
+		"primary_key=id",
+		"sort_key=created_at partition_key=tenant idempotency_key=abc-123",
+		"tls.key: 1679 bytes",
+		"client_key: /etc/ssl/client.key",
+		"credentials: include",
+		"allowCredentials: true",
+		"pwd: /app",
+		"PWD=/home/user OLDPWD=~/src",
+		"password: null",
+		"token: none",
+		"password=${DB_PASSWORD}",
+		`ssh_key_path: C:\keys\id`,
+		"secret: ./secrets/db.yaml",
+	} {
+		if got := RedactLine(s); got != s {
+			t.Errorf("ordinary text changed:\n in  %q\n out %q", s, got)
+		}
+	}
+}
+
+func TestRedactLineCountsByKind(t *testing.T) {
+	_, counts := RedactLineCounts("A_PASSWORD=x1 B_TOKEN=y2 Authorization: Bearer abcdefghijklmnopqrstuvwxyz")
+	if counts["secret-assignment"] != 2 || counts["bearer-token"] != 1 || len(counts) != 2 {
+		t.Fatalf("unexpected counts: %v", counts)
+	}
+}
+
+func TestRedactLineIsIdempotentOnKnownInputs(t *testing.T) {
+	for _, s := range []string{
+		"postgres://u:p@h MYSQL_PASSWORD=x Authorization: Basic dXNlcjpwYXNz",
+		`{"password":"a\"b","token":"c"}`,
+		"token: Bearer abcdefghijklmnopqrstuvwxyz",
+		"a@b.co password=a@b.co",
+	} {
+		once := RedactLine(s)
+		if twice := RedactLine(once); twice != once {
+			t.Fatalf("not idempotent:\n once  %q\n twice %q", once, twice)
+		}
+	}
+}
+
+// FuzzRedactLine checks that redaction never panics, is idempotent, keeps
+// valid UTF-8 valid, and never emits a key's value next to its key.
+func FuzzRedactLine(f *testing.F) {
+	for _, s := range []string{
+		"MYSQL_ROOT_PASSWORD=x",
+		`{"password": "a b"}`,
+		`{\"token\":\"abc\"}`,
+		"Authorization: Basic dXNlcjpwYXNz",
+		"Authorization: Bearer abcdefghijklmnopqrstuvwxyz",
+		"redis://:pw@host",
+		"-----BEGIN PRIVATE KEY-----\nabc",
+		"eyJabcdefghij.eyJabcdefghij.sig",
+		"ops@example.com",
+		"--password '' --token \"",
+		"password=[redacted:x",
+	} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		once := RedactLine(s)
+		if twice := RedactLine(once); twice != once {
+			t.Fatalf("not idempotent for %q:\n once  %q\n twice %q", s, once, twice)
+		}
+		if utf8.ValidString(s) && !utf8.ValidString(once) {
+			t.Fatalf("valid UTF-8 became invalid: %q -> %q", s, once)
+		}
+		if got, counts := RedactLineCounts(s); got != once || (got != s) != (len(counts) > 0) {
+			t.Fatalf("RedactLineCounts disagrees: %q %v vs %q", got, counts, once)
+		}
+	})
+}
+
+// A JSON log line whose secret-named keys hold objects must stay valid
+// JSON, with the scalar secrets inside still redacted.
+func TestRedactLineKeepsJSONLogLinesValid(t *testing.T) {
+	line := `{"level":"info","secret":{"secretName":"db","token":"abc123"},"authorization":{"decision":"allow"},"password":"p\"w d","apiKey":"k1","items":[{"client_secret":"zz9"}]}`
+	got := RedactLine(line)
+	if !json.Valid([]byte(got)) {
+		t.Fatalf("redaction broke the JSON: %s", got)
+	}
+	for _, secret := range []string{"abc123", `p\"w d`, "k1", "zz9"} {
+		if strings.Contains(got, secret) {
+			t.Fatalf("secret %q survived: %s", secret, got)
+		}
+	}
+	for _, kept := range []string{`"secretName":"db"`, `"decision":"allow"`} {
+		if !strings.Contains(got, kept) {
+			t.Fatalf("data %q lost: %s", kept, got)
+		}
+	}
+}

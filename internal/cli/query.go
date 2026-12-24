@@ -1,11 +1,13 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"strings"
 	"time"
 
+	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/observability/grafana"
 	"github.com/luiscorreiaOps/K8G/internal/observability/httpheaders"
 	"github.com/luiscorreiaOps/K8G/internal/observability/loki"
@@ -23,10 +25,25 @@ func parseHeaders(raw []string) (map[string]string, error) {
 	return httpheaders.Parse("--header", raw)
 }
 
+// renderQueryResult writes result as indented JSON or as YAML. The data
+// comes from an external backend (log lines, label values), so it must not
+// drive the terminal: JSON keeps every value but escapes C1 controls and
+// format characters such as U+202E as \uNNNN (encoding/json already
+// escapes C0), and YAML, read by people, shows every control or format
+// character as a visible escape (evidence.EscapeUnsafe).
 func renderQueryResult(out io.Writer, output *string, result any) error {
+	raw, err := json.Marshal(result)
+	if err != nil {
+		return err
+	}
 	if *output == "yaml" {
-		raw, err := json.Marshal(result)
-		if err != nil {
+		d := json.NewDecoder(bytes.NewReader(raw))
+		d.UseNumber()
+		var v any
+		if err = d.Decode(&v); err != nil {
+			return err
+		}
+		if raw, err = json.Marshal(escapeStrings(v)); err != nil {
 			return err
 		}
 		raw, err = yaml.JSONToYAML(raw)
@@ -36,9 +53,33 @@ func renderQueryResult(out io.Writer, output *string, result any) error {
 		_, err = out.Write(raw)
 		return err
 	}
-	enc := json.NewEncoder(out)
-	enc.SetIndent("", "  ")
-	return enc.Encode(result)
+	var buf bytes.Buffer
+	if err = json.Indent(&buf, raw, "", "  "); err != nil {
+		return err
+	}
+	buf.WriteByte('\n')
+	_, err = out.Write(evidence.EscapeJSON(buf.Bytes()))
+	return err
+}
+
+// escapeStrings applies evidence.EscapeUnsafe to every string (keys too)
+// in a decoded JSON value.
+func escapeStrings(v any) any {
+	switch t := v.(type) {
+	case string:
+		return evidence.EscapeUnsafe(t)
+	case []any:
+		for i := range t {
+			t[i] = escapeStrings(t[i])
+		}
+	case map[string]any:
+		m := make(map[string]any, len(t))
+		for k, x := range t {
+			m[evidence.EscapeUnsafe(k)] = escapeStrings(x)
+		}
+		return m
+	}
+	return v
 }
 
 // queryCommand is a read-only PromQL/LogQL client for an operator-configured

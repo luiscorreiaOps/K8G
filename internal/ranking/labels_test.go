@@ -99,7 +99,7 @@ func TestBuildExamplesSkipsForeignAndInvalidLabels(t *testing.T) {
 
 func TestSanitizeNoteAndActor(t *testing.T) {
 	note := SanitizeNote("fixed\x1b[31m by   rotating Authorization: " + strings.Repeat("a", 36) + "\n" + strings.Repeat("x", 400))
-	if strings.Contains(note, "aaaaaaaaaaaaaaaa") || strings.ContainsAny(note, "\x1b\n") || len([]rune(note)) > MaxNoteRunes || !strings.HasPrefix(note, "fixed[31m by rotating [redacted") {
+	if strings.Contains(note, "aaaaaaaaaaaaaaaa") || strings.ContainsAny(note, "\x1b\n") || len([]rune(note)) > MaxNoteRunes || !strings.HasPrefix(note, "fixed[31m by rotating Authorization: [redacted") {
 		t.Fatalf("note not sanitized: %q", note)
 	}
 	if got := SanitizeActor("  alice\t\x00 "); got != "alice" {

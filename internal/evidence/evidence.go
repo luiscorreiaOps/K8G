@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 	"unicode"
@@ -138,6 +139,13 @@ func Load(path string) (domain.Bundle, error) {
 	defer f.Close()
 	return Decode(f)
 }
+
+// Save writes b to path as indented JSON, mode 0600, and never replaces an
+// existing file. The bytes go to a temporary file in the same directory
+// first, are synced, and only then are linked into place, so a failed
+// write (a full disk, a size limit) leaves no empty or partial file at
+// path that would block the retry; the temporary file is removed on every
+// path.
 func Save(path string, b domain.Bundle) error {
 	if err := Validate(b); err != nil {
 		return err
@@ -149,26 +157,76 @@ func Save(path string, b domain.Bundle) error {
 	if len(raw) > MaxBundleBytes {
 		return errors.New("bundle exceeds 10 MiB")
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if err != nil {
-		return err
-	}
-	_, err = f.Write(append(raw, '\n'))
-	if err == nil {
-		err = f.Sync()
-	}
-	closeErr := f.Close()
-	if err != nil {
-		return err
-	}
-	return closeErr
+	return writeNew(path, append(raw, '\n'))
 }
+
+// writeData writes b to f; a variable so tests can simulate a full disk.
+var writeData = func(f *os.File, b []byte) (int, error) { return f.Write(b) }
+
+// writeNew creates path with data and mode 0600, failing when path exists,
+// through a synced temporary file in the same directory that is linked
+// into place.
+func writeNew(path string, data []byte) (err error) {
+	if _, err := os.Lstat(path); err == nil {
+		return fmt.Errorf("%s: %w", path, os.ErrExist)
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer func() {
+		if f != nil {
+			_ = f.Close()
+		}
+		_ = os.Remove(tmp)
+	}()
+	if err = f.Chmod(0600); err != nil {
+		return err
+	}
+	if _, err = writeData(f, data); err != nil {
+		return err
+	}
+	if err = f.Sync(); err != nil {
+		return err
+	}
+	err = f.Close()
+	f = nil
+	if err != nil {
+		return err
+	}
+	// A hard link fails when path exists, like O_EXCL, and never exposes
+	// a partial file.
+	if err = os.Link(tmp, path); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return err
+		}
+		// A file system without hard links: rename, after checking again
+		// that nothing appeared at path meanwhile.
+		if _, serr := os.Lstat(path); serr == nil {
+			return fmt.Errorf("%s: %w", path, os.ErrExist)
+		}
+		if err = os.Rename(tmp, path); err != nil {
+			return err
+		}
+	}
+	if d, derr := os.Open(filepath.Dir(path)); derr == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
+	return nil
+}
+
+// MaxJSONDepth is the deepest object/array nesting RejectDuplicates
+// accepts. K8G documents nest a few levels; the cap keeps a hostile
+// document from exhausting the stack.
+const MaxJSONDepth = 64
 
 // RejectDuplicates rejects ambiguous security configuration before typed decoding.
 func RejectDuplicates(raw []byte) error {
 	d := json.NewDecoder(bytes.NewReader(raw))
-	var walk func() error
-	walk = func() error {
+	var walk func(depth int) error
+	walk = func(depth int) error {
 		t, err := d.Token()
 		if err != nil {
 			return err
@@ -176,6 +234,9 @@ func RejectDuplicates(raw []byte) error {
 		delim, ok := t.(json.Delim)
 		if !ok {
 			return nil
+		}
+		if depth >= MaxJSONDepth {
+			return fmt.Errorf("JSON nested deeper than %d levels", MaxJSONDepth)
 		}
 		switch delim {
 		case '{':
@@ -190,13 +251,13 @@ func RejectDuplicates(raw []byte) error {
 					return errors.New("duplicate JSON key")
 				}
 				keys[s] = true
-				if err = walk(); err != nil {
+				if err = walk(depth + 1); err != nil {
 					return err
 				}
 			}
 		case '[':
 			for d.More() {
-				if err := walk(); err != nil {
+				if err := walk(depth + 1); err != nil {
 					return err
 				}
 			}
@@ -206,7 +267,7 @@ func RejectDuplicates(raw []byte) error {
 		_, err = d.Token()
 		return err
 	}
-	if err := walk(); err != nil {
+	if err := walk(0); err != nil {
 		return err
 	}
 	if _, err := d.Token(); err != io.EOF {

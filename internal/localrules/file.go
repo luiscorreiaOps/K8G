@@ -18,8 +18,9 @@ func Load(path string, now time.Time) (*Set, error) {
 }
 
 // ReadFile reads a rules file without parsing it. The file is trusted
-// configuration: it must be a regular file (not a symlink), not writable by
-// group or others, and at most MaxFileBytes. Callers that must gate and
+// configuration: it must be a regular file (not a symlink), owned by the
+// current user or root, not writable by group or others, and at most
+// MaxFileBytes. Callers that must gate and
 // then store a rules file read it once with ReadFile and Parse those same
 // bytes, so the file cannot change between the gate and the write.
 func ReadFile(path string) ([]byte, error) {
@@ -32,6 +33,9 @@ func ReadFile(path string) ([]byte, error) {
 	}
 	if st.Mode().Perm()&0o022 != 0 {
 		return nil, errors.New("local rules file must not be writable by group or others")
+	}
+	if err := ownedByUserOrRoot(st); err != nil {
+		return nil, err
 	}
 	f, err := os.Open(path)
 	if err != nil {

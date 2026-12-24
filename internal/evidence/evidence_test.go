@@ -2,9 +2,11 @@ package evidence
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -73,6 +75,8 @@ func TestStrictDecodeAndTerminal(t *testing.T) {
 func FuzzDecode(f *testing.F) {
 	f.Add(`{}`)
 	f.Add(`{"schemaVersion":"k8g.io/v1alpha1"}`)
+	f.Add(strings.Repeat("[", MaxJSONDepth+1) + strings.Repeat("]", MaxJSONDepth+1))
+	f.Add(strings.Repeat(`{"a":`, 5000) + "1" + strings.Repeat("}", 5000))
 	f.Fuzz(func(t *testing.T, s string) {
 		if len(s) > 65536 {
 			t.Skip()
@@ -177,5 +181,60 @@ func TestValidateNamespaceListScope(t *testing.T) {
 		if Validate(bad) == nil {
 			t.Errorf("scope %q with evidence in %q must be rejected", bad.Namespace, bad.Evidence[0].Observation.Ref.Namespace)
 		}
+	}
+}
+
+// A hostile document nested far beyond any real one must fail fast with an
+// error, not exhaust the stack.
+func TestRejectDuplicatesCapsNesting(t *testing.T) {
+	for _, doc := range []string{
+		strings.Repeat("[", 100000) + strings.Repeat("]", 100000),
+		strings.Repeat(`{"a":`, 100000) + "1" + strings.Repeat("}", 100000),
+		strings.Repeat("[", 5<<20),
+	} {
+		start := time.Now()
+		err := RejectDuplicates([]byte(doc))
+		if err == nil || !strings.Contains(err.Error(), "nested deeper") {
+			t.Fatalf("want a nesting error, got %v", err)
+		}
+		if d := time.Since(start); d > 2*time.Second {
+			t.Fatalf("took %s", d)
+		}
+	}
+	ok := strings.Repeat("[", MaxJSONDepth) + strings.Repeat("]", MaxJSONDepth)
+	if err := RejectDuplicates([]byte(ok)); err != nil {
+		t.Fatalf("rejected nesting at the limit: %v", err)
+	}
+	if _, err := Decode(strings.NewReader(strings.Repeat("[", 1<<20))); err == nil {
+		t.Fatal("Decode accepted a deeply nested bundle")
+	}
+}
+
+// A write that fails midway (a full disk) must leave nothing at the path,
+// so the retry is not blocked, and no temporary file behind.
+func TestSaveLeavesNothingWhenTheWriteFails(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "out.json")
+	orig := writeData
+	t.Cleanup(func() { writeData = orig })
+	writeData = func(f *os.File, b []byte) (int, error) {
+		n, _ := f.Write(b[:len(b)/2])
+		return n, syscall.ENOSPC
+	}
+	if err := Save(path, sample()); !errors.Is(err, syscall.ENOSPC) {
+		t.Fatalf("want ENOSPC, got %v", err)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Fatalf("left files behind: %v", entries)
+	}
+	writeData = orig
+	if err := Save(path, sample()); err != nil {
+		t.Fatalf("retry after the failure: %v", err)
+	}
+	if _, err := Load(path); err != nil {
+		t.Fatal(err)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
+		t.Fatalf("want only the bundle, got %v", entries)
 	}
 }
