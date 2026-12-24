@@ -35,6 +35,7 @@ plan   -> review-only draft -> signed approval -> guarded dry-run + apply -> ver
 | Investigation | `runbook`, `planner`, `evaluator`, `llm/local`, `runbookdocs`, `incidentstore` | Typed runbooks, adaptive ranking, hypothesis graph, advisory model, runbook index, prior incidents |
 | Telemetry | `observability/{prometheus,loki,tempo,jaeger,elasticsearch,grafana}`, `telemetryprobes`, `metricsprobe`, `tracegraph`, `podlogs`, `connectivity` | Read-only query clients, target-to-query mapping, saturation probe, container logs, opt-in connectivity probes |
 | Monitoring | `monitor`, `anomaly` | Bounded polling, Watch-triggered sampling, EWMA/MAD/CUSUM and multivariate detectors |
+| SRE | `sre` | The one place for SRE logic: incident case states, episodes and response-time metrics ([SRE](sre.md)) |
 | AI | `knowledge`, `rag`, `ranking`, `aidataset`, `aieval` | Knowledge pack and prompt templates, hybrid BM25/embedding retrieval, continuously trained priority model, fine-tuning dataset export, model evaluation gate |
 | Guardian | `guardian`, `guardianwebhook` | Audit/Falco/Tetragon observation, correlation, admission webhook |
 | Remediation | `actionplan`, `remediation`, `execgateway`, `gitops` | Plans, signed execution, audit chain, execution gateway, GitOps pull requests |
@@ -131,7 +132,8 @@ writes a consistent copy even while `watch` runs, and `db import` restores it
 into a new file. `db size` shows its size and `db trim` deletes the oldest
 history; `watch --db-max-bytes` trims on its own when the file nears that size
 or the disk is full, so real-time work never stops. Open incidents, pending
-notifications and remediation records are always kept. `db reset` empties the
+notifications, remediation records and the append-only case log
+([SRE](sre.md)) are always kept. `db reset` empties the
 file after offering a backup, and asks first unless `--yes` is given.
 
 **Scope.** `-n` takes one namespace or a comma-separated list of up to 50,

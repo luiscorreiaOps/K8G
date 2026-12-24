@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/sre"
 	_ "modernc.org/sqlite"
 )
 
@@ -454,6 +455,8 @@ CREATE TABLE IF NOT EXISTS ranking_events (
 	17: `
 CREATE INDEX IF NOT EXISTS idx_outbox_claim_owner ON outbox(claim_owner);
 `,
+	// The append-only, hash-chained incident case log (caseevents.go).
+	18: caseEventsMigration,
 }
 
 var schemaVersion = len(migrations) - 1
@@ -543,6 +546,10 @@ func ensureColumn(tx *sql.Tx, table, column, alter string) error {
 //
 // A non-empty snapshotPath is stored on every row in current; "" leaves an
 // existing SnapshotPath unchanged.
+//
+// In the same transaction it appends the observed case events
+// (caseevents.go): detected for a new incident, reopened for a resolved
+// one seen again, recovered for one this call resolves.
 func (s *Store) Upsert(ctx context.Context, cluster, namespace string, current []domain.Incident, observedAt time.Time, complete bool, snapshotPath string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -550,6 +557,10 @@ func (s *Store) Upsert(ctx context.Context, cluster, namespace string, current [
 	}
 	defer tx.Rollback()
 	seen := make(map[string]bool, len(current))
+	// observed are the case events of this sample (internal/sre decides
+	// which); an incident that stays open writes none, so a steady watch
+	// adds no rows.
+	var observed []sre.Event
 	for _, inc := range current {
 		seen[inc.ID] = true
 		raw, err := json.Marshal(inc)
@@ -557,10 +568,22 @@ func (s *Store) Upsert(ctx context.Context, cluster, namespace string, current [
 			return err
 		}
 		var lifecycle string
-		if err := tx.QueryRowContext(ctx, `SELECT lifecycle FROM incidents WHERE id = ?`, inc.ID).Scan(&lifecycle); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		var resolvedAt sql.NullString
+		err = tx.QueryRowContext(ctx, `SELECT lifecycle, resolved_at FROM incidents WHERE id = ?`, inc.ID).Scan(&lifecycle, &resolvedAt)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
-		} else if err == nil {
-			if lifecycle == StatusResolved {
+		}
+		exists := err == nil
+		kind := sre.SeenKind(exists, lifecycle == StatusResolved)
+		if kind != "" {
+			var after time.Time
+			if resolvedAt.Valid {
+				after, _ = time.Parse(time.RFC3339Nano, resolvedAt.String)
+			}
+			observed = append(observed, observedEvent(kind, inc.ID, cluster, inc.Resource, observedAt, sre.Onset(inc.Timeline, after, observedAt)))
+		}
+		if exists {
+			if kind == sre.KindReopened {
 				if _, err := tx.ExecContext(ctx, `INSERT INTO incident_reopens (incident_id, reopen_count) VALUES (?, 1) ON CONFLICT(incident_id) DO UPDATE SET reopen_count = reopen_count + 1`, inc.ID); err != nil {
 					return err
 				}
@@ -577,18 +600,21 @@ func (s *Store) Upsert(ctx context.Context, cluster, namespace string, current [
 		}
 	}
 	if complete {
-		rows, err := tx.QueryContext(ctx, `SELECT id FROM incidents WHERE cluster = ? AND namespace = ? AND lifecycle = ?`, cluster, namespace, StatusOpen)
+		rows, err := tx.QueryContext(ctx, `SELECT id, resource_kind, resource_name, COALESCE(json_extract(data, '$.resource.namespace'), '') FROM incidents WHERE cluster = ? AND namespace = ? AND lifecycle = ?`, cluster, namespace, StatusOpen)
 		if err != nil {
 			return err
 		}
 		var stale []string
+		staleRefs := map[string]domain.ResourceRef{}
 		if err := eachRow(rows, func() error {
 			var id string
-			if err := rows.Scan(&id); err != nil {
+			var ref domain.ResourceRef
+			if err := rows.Scan(&id, &ref.Kind, &ref.Name, &ref.Namespace); err != nil {
 				return err
 			}
 			if !seen[id] {
 				stale = append(stale, id)
+				staleRefs[id] = ref
 			}
 			return nil
 		}); err != nil {
@@ -598,7 +624,11 @@ func (s *Store) Upsert(ctx context.Context, cluster, namespace string, current [
 			if _, err := tx.ExecContext(ctx, `UPDATE incidents SET lifecycle=?, resolved_at=? WHERE id=?`, StatusResolved, observedAt.UTC().Format(time.RFC3339Nano), id); err != nil {
 				return err
 			}
+			observed = append(observed, observedEvent(sre.KindRecovered, id, cluster, staleRefs[id], observedAt, nil))
 		}
+	}
+	if _, err := appendCaseEvents(ctx, tx, observed); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

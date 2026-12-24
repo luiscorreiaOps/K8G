@@ -421,6 +421,7 @@ k8g scan --config shop.json`,
 	}
 	root.AddCommand(consoleCommand(out, &cfg, &all, collect, cluster, logs))
 	root.AddCommand(investigationsCommand(out, &output))
+	root.AddCommand(casesCommand(out, &output))
 	root.AddCommand(runbookDocsCommand(out, errOut, &output, &cfg))
 	root.AddCommand(queryCommand(out, &output, &cfg))
 	root.AddCommand(rbacCommand(out, &output, &cfg.Namespace, collect))

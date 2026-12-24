@@ -113,6 +113,8 @@ func runHelper(role, db, arg string) error {
 		return helperWrite(ctx, s, arg)
 	case "drain":
 		return helperDrain(ctx, s, arg)
+	case "case":
+		return helperCase(ctx, s, arg)
 	}
 	return fmt.Errorf("unknown role %q", role)
 }

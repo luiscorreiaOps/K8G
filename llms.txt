@@ -15,6 +15,7 @@ Pre-release: no published binaries or images, schemas are `v1alpha1`. Every link
 - [Network reachability](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/network-reachability.md): `k8g reach`, network policy verdicts from collected evidence without sending traffic
 - [External analyzers](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/external-analyzers.md): custom checks in any language over gRPC or exec, protocol and security model
 - [Remediation operations](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/remediation-operations.md): the typed operations the guarded remediation engine can execute
+- [SRE](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/sre.md): `k8g cases`, incident cases, the append-only case log, and MTTD, MTTA, MTTM, MTTR and MTBF with exact definitions and limits
 - [Helm chart](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/charts/k8g/README.md): in-cluster Job, CronJob, API, metrics, A2A and webhook modes
 
 ## AI layer

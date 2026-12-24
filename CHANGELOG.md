@@ -27,6 +27,7 @@ contains.
 - Incidents history (`--db`, `k8g incidents`, `k8g db`) with postmortem
   drafts built only from stored records, and a size budget so a full disk
   does not stop `watch`.
+- `k8g cases`: incident response (acknowledge, mitigate, resolve, owner, notes) in an append-only, hash-chained case log, with MTTD, MTTA, MTTM, MTTR and MTBF.
 
 ### Interfaces
 

@@ -14,6 +14,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
+	"github.com/luiscorreiaOps/K8G/internal/sre"
 )
 
 // SchemaVersion identifies the JSON form of Report.
@@ -34,6 +35,7 @@ const (
 	SectionRootCause    = "Root cause"
 	SectionDetection    = "Detection"
 	SectionResolution   = "Resolution"
+	SectionCase         = "Case response"
 	SectionActionItems  = "Action items"
 	SectionEvidenceGaps = "Evidence gaps"
 )
@@ -53,6 +55,9 @@ type Input struct {
 	Investigations []incidentstore.InvestigationRecord
 	Remediations   []incidentstore.RemediationRecord
 	Feedback       []incidentstore.FeedbackRecord
+	// Case is the incident's case when a person recorded something on it
+	// (nil otherwise: the report then has no case section).
+	Case *sre.Case
 }
 
 // Report is the drafted postmortem.
@@ -98,16 +103,26 @@ func Build(in Input) Report {
 	labels := append([]incidentstore.FeedbackRecord(nil), in.Feedback...)
 	sort.SliceStable(labels, func(i, j int) bool { return labels[i].CreatedAt.Before(labels[j].CreatedAt) })
 
+	tl := timeline(in.Record, invs, rems, labels)
+	if in.Case != nil {
+		tl = append(tl, caseTimeline(*in.Case)...)
+		sort.SliceStable(tl, func(i, j int) bool { return tl[i].At.Before(*tl[j].At) })
+	}
 	r.Sections = []Section{
 		section(SectionSummary, "", summary(in.Record), NoEvidence),
-		section(SectionTimeline, "", timeline(in.Record, invs, rems, labels), NoEvidence),
+		section(SectionTimeline, "", tl, NoEvidence),
 		section(SectionImpact, "", impact(invs), NoEvidence),
 		section(SectionRootCause, NotCausal, rootCause(invs), NoEvidence),
 		section(SectionDetection, "", detection(in.Record, invs), NoEvidence),
 		section(SectionResolution, "", resolution(in.Record, rems, labels), NoEvidence),
+	}
+	if in.Case != nil {
+		r.Sections = append(r.Sections, section(SectionCase, CaseNote, caseResponse(*in.Case), NoEvidence))
+	}
+	r.Sections = append(r.Sections,
 		section(SectionActionItems, "", actionItems(rems, labels), NoActionItems),
 		section(SectionEvidenceGaps, "", gaps(in.Record, invs), NoEvidence),
-	}
+	)
 	return r
 }
 
@@ -423,6 +438,65 @@ func gaps(rec incidentstore.Record, invs []incidentstore.InvestigationRecord) []
 		if b := inv.Investigation.BlastRadius; b != nil && b.Uncertain {
 			out = append(out, Entry{Text: "Blast radius uncertain: part of it was not observed.", Source: investigationSource(inv)})
 		}
+	}
+	return out
+}
+
+// CaseNote qualifies the case response section.
+const CaseNote = "Response times as recorded with 'k8g cases' (internal/sre); time to detect is from the earliest stored evidence, not the true start."
+
+func caseSource(e sre.Event) string { return fmt.Sprintf("case event %d", e.Seq) }
+
+// caseTimeline restates the case events: what K8G observed and what
+// people recorded.
+func caseTimeline(c sre.Case) []Entry {
+	var out []Entry
+	for _, e := range c.Timeline {
+		if e.At.IsZero() {
+			continue
+		}
+		var text string
+		if e.Observed() {
+			text = fmt.Sprintf("Case %s, observed by K8G.", safe(e.Kind))
+		} else {
+			text = fmt.Sprintf("Case %s by %s (unverified; recorded by %s).", safe(e.Kind), safe(e.Actor), safe(e.RecordedBy))
+		}
+		if e.Owner != "" {
+			text += " Owner: " + safe(e.Owner) + "."
+		}
+		if n := sre.CleanNote(e.Note); n != "" {
+			text += " Note: " + n
+		}
+		out = append(out, Entry{At: at(e.At), Text: text, Source: caseSource(e)})
+	}
+	return out
+}
+
+// caseResponse states each episode's response times.
+func caseResponse(c sre.Case) []Entry {
+	var out []Entry
+	for _, ep := range c.Episodes {
+		var parts []string
+		for _, m := range []sre.Metric{sre.MTTD, sre.MTTA, sre.MTTM, sre.MTTR, sre.TimeToRecover} {
+			if d, ok := ep.Duration(m); ok {
+				parts = append(parts, fmt.Sprintf("%s %s", strings.ToLower(sre.Labels[m]), d.Round(time.Second)))
+			}
+		}
+		text := fmt.Sprintf("Episode %d (%s), status %s", ep.Number, safe(ep.StartedBy), safe(ep.Status))
+		if len(parts) > 0 {
+			text += ": " + strings.Join(parts, ", ")
+		}
+		if ep.StillObserved {
+			text += "; resolved while K8G still observed it"
+		}
+		start := ep.StartedAt
+		if ep.DetectedAt != nil {
+			start = *ep.DetectedAt
+		}
+		out = append(out, Entry{At: at(start), Text: text + ".", Source: "case"})
+	}
+	if c.Owner != "" {
+		out = append(out, Entry{Text: "Owner: " + safe(c.Owner) + ".", Source: "case"})
 	}
 	return out
 }

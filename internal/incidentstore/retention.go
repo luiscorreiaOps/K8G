@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -420,7 +421,7 @@ func removeDatabaseFiles(path string) {
 // knownSchemaObjects returns the "type name" of every schema object this
 // binary's migrations create, read from a scratch in-memory database.
 // Older schemas create a subset of them.
-func knownSchemaObjects(ctx context.Context) (map[string]bool, error) {
+func knownSchemaObjects(ctx context.Context) (map[string]string, error) {
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		return nil, err
@@ -430,31 +431,38 @@ func knownSchemaObjects(ctx context.Context) (map[string]bool, error) {
 	if err := (&Store{db: db}).migrate(); err != nil {
 		return nil, err
 	}
-	rows, err := db.QueryContext(ctx, `SELECT type, name FROM sqlite_master`)
+	rows, err := db.QueryContext(ctx, `SELECT type, name, COALESCE(sql, '') FROM sqlite_master`)
 	if err != nil {
 		return nil, err
 	}
-	known := map[string]bool{
+	known := map[string]string{
 		// Statistics ANALYZE writes only guide the query planner.
-		"table sqlite_stat1": true,
-		"table sqlite_stat4": true,
+		"table sqlite_stat1": "",
+		"table sqlite_stat4": "",
 	}
 	err = eachRow(rows, func() error {
-		var typ, name string
-		if err := rows.Scan(&typ, &name); err != nil {
+		var typ, name, ddl string
+		if err := rows.Scan(&typ, &name, &ddl); err != nil {
 			return err
 		}
-		known[typ+" "+name] = true
+		known[typ+" "+name] = ""
+		if typ == "trigger" {
+			known[typ+" "+name] = normalizeDDL(ddl)
+		}
 		return nil
 	})
 	return known, err
 }
 
+// normalizeDDL collapses whitespace, so a trigger's stored text compares
+// with the text this binary creates.
+func normalizeDDL(ddl string) string { return strings.Join(strings.Fields(ddl), " ") }
+
 // checkSchemaObjects refuses a database holding a schema object K8G does
 // not create: a trigger would run inside K8G's own writes, a view inside
 // reads, and Reset keeps both; an unknown or virtual table or an unknown
 // index has no business in an incident database either.
-func checkSchemaObjects(ctx context.Context, db *sql.DB, name string, known map[string]bool) error {
+func checkSchemaObjects(ctx context.Context, db *sql.DB, name string, known map[string]string) error {
 	rows, err := db.QueryContext(ctx, `SELECT type, name, COALESCE(sql, '') FROM sqlite_master`)
 	if err != nil {
 		return fmt.Errorf("incidentstore: %s: cannot read its schema: %w", name, err)
@@ -465,7 +473,13 @@ func checkSchemaObjects(ctx context.Context, db *sql.DB, name string, known map[
 			return err
 		}
 		virtual := strings.HasPrefix(strings.ToUpper(strings.Join(strings.Fields(ddl), " ")), "CREATE VIRTUAL TABLE")
-		if !known[typ+" "+object] || virtual {
+		want, ok := known[typ+" "+object]
+		// A trigger runs inside K8G's own writes: its body must be the
+		// one K8G creates, not only its name.
+		if typ == "trigger" && ok && normalizeDDL(ddl) != want {
+			return fmt.Errorf("incidentstore: %s holds a trigger %q whose body K8G does not create; refusing to import it", name, object)
+		}
+		if !ok || virtual {
 			if virtual {
 				typ = "virtual table"
 			}
@@ -509,6 +523,12 @@ func (s *Store) Reset(ctx context.Context) (int64, error) {
 	if err := rows.Err(); err != nil {
 		return 0, err
 	}
+	// The case log refuses deletes; a reset is the one deliberate,
+	// explicit exception, so its triggers are lifted and restored inside
+	// the same transaction.
+	if _, err := tx.ExecContext(ctx, `DROP TRIGGER IF EXISTS incident_case_events_no_update; DROP TRIGGER IF EXISTS incident_case_events_no_delete`); err != nil {
+		return 0, err
+	}
 	var total int64
 	for _, table := range tables {
 		// #nosec G202 -- table is a plain identifier (checked above), quoted.
@@ -518,6 +538,11 @@ func (s *Store) Reset(ctx context.Context) (int64, error) {
 		}
 		n, _ := res.RowsAffected()
 		total += n
+	}
+	if slices.Contains(tables, "incident_case_events") {
+		if _, err := tx.ExecContext(ctx, caseEventsTriggers); err != nil {
+			return 0, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, err
