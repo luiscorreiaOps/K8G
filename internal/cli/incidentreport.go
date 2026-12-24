@@ -12,7 +12,6 @@ import (
 
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/incidentreport"
-	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/spf13/cobra"
 )
 
@@ -45,9 +44,9 @@ k8g incidents report --db k8g.db --id <incident-id> -o json`, Args: cobra.NoArgs
 			if dbPath == "" || id == "" {
 				return fail(2, "incidents report requires --db and --id")
 			}
-			store, err := incidentstore.Open(dbPath)
+			store, err := openExistingStore(dbPath, "incidents report")
 			if err != nil {
-				return fail(1, "cannot open incidents database: "+storageError(err))
+				return err
 			}
 			defer store.Close()
 			in, err := incidentreport.Load(cmd.Context(), store, id)

@@ -57,7 +57,7 @@ func (f *fakeModel) Answer(_ context.Context, task, system, prompt string, maxTo
 }
 
 func TestCatalogHasStableNamesAndDefaults(t *testing.T) {
-	want := []string{"finding/explain", "finding/next-check", "incident/summary", "incident/next-check", "investigation/hypotheses", "coverage/gaps"}
+	want := []string{"finding/explain", "finding/next-check", "incident/summary", "incident/next-check", "investigation/hypotheses", "coverage/gaps", "case/handoff", "case/response"}
 	var got []string
 	for _, q := range Catalog() {
 		got = append(got, q.Name())
@@ -68,13 +68,10 @@ func TestCatalogHasStableNamesAndDefaults(t *testing.T) {
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("catalog changed: %v", got)
 	}
-	for kind, id := range map[Kind]string{KindFinding: "explain", KindIncident: "summary", KindInvestigation: "hypotheses", KindCoverage: "gaps"} {
+	for kind, id := range map[Kind]string{KindFinding: "explain", KindIncident: "summary", KindInvestigation: "hypotheses", KindCoverage: "gaps", KindCase: "handoff"} {
 		if q, ok := Default(kind); !ok || q.ID != id {
 			t.Errorf("default of %s is %v", kind, q.ID)
 		}
-	}
-	if _, ok := Default(KindCase); ok {
-		t.Fatal("case questions must not be answered before a case builder exists")
 	}
 	for _, r := range Reserved {
 		if _, err := Lookup(r); err == nil || !strings.Contains(err.Error(), "reserved") {
@@ -220,21 +217,27 @@ func TestAskSendsTheFixedPromptAndValidates(t *testing.T) {
 
 func TestCommandsAreClassified(t *testing.T) {
 	cases := map[string]bool{
-		"kubectl get pods -n demo":                      true,
-		"kubectl --context dev -n demo describe pod x":  true,
-		"kubectl logs x --previous":                     true,
-		"kubectl top pod x":                             true,
-		"kubectl rollout history deployment/web":        true,
-		"kubectl auth can-i list pods":                  true,
-		"kubectl delete pod x":                          false,
-		"kubectl rollout restart deployment/web":        false,
-		"kubectl -n demo scale deploy/web --replicas=0": false,
-		"kubectl get secret db -o yaml":                 false,
-		"kubectl get pods | grep crash":                 false,
-		"helm rollback web 1":                           false,
-		"oc adm drain node1":                            false,
-		"kubectl cluster-info dump":                     false,
-		"kubectl exec -it x -- sh":                      false,
+		"kubectl get pods -n demo":                             true,
+		"kubectl --context dev -n demo describe pod x":         true,
+		"kubectl logs x --previous":                            true,
+		"kubectl top pod x":                                    true,
+		"kubectl rollout history deployment/web":               true,
+		"kubectl auth can-i list pods":                         true,
+		"kubectl delete pod x":                                 false,
+		"kubectl rollout restart deployment/web":               false,
+		"kubectl -n demo scale deploy/web --replicas=0":        false,
+		"kubectl get secret db -o yaml":                        false,
+		"kubectl get pods | grep crash":                        false,
+		"helm rollback web 1":                                  false,
+		"oc adm drain node1":                                   false,
+		"kubectl cluster-info dump":                            false,
+		"kubectl exec -it x -- sh":                             false,
+		"kubectl get --raw /api/v1/namespaces/demo/secrets/db": false,
+		"kubectl get --raw=/api/v1/namespaces":                 false,
+		"kubectl get all,secrets -n demo":                      false,
+		"kubectl get secrets.v1. -A":                           false,
+		"kubectl get -o yaml secret/db":                        false,
+		"kubectl describe secret db":                           true,
 	}
 	for text, ro := range cases {
 		c := classify(text)

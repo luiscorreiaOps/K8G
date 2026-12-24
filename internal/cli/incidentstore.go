@@ -48,9 +48,9 @@ k8g incidents list --db ~/k8g/incidents.db --namespace '*' -o json`,
 			if err != nil {
 				return fail(2, err.Error())
 			}
-			store, err := incidentstore.Open(dbPath)
+			store, err := openExistingStore(dbPath, "incidents list")
 			if err != nil {
-				return fail(1, "cannot open incidents database: "+storageError(err))
+				return err
 			}
 			defer store.Close()
 			records, err := store.List(cmd.Context(), incidentstore.ListFilter{Cluster: cluster, Namespace: namespace, Lifecycle: lifecycle, Since: from, Until: to, Limit: limit})
@@ -86,9 +86,9 @@ k8g incidents show --db ~/k8g/incidents.db --id <id> -o yaml`,
 			if dbPath == "" || id == "" {
 				return fail(2, "incidents show requires --db and --id")
 			}
-			store, err := incidentstore.Open(dbPath)
+			store, err := openExistingStore(dbPath, "incidents show")
 			if err != nil {
-				return fail(1, "cannot open incidents database: "+storageError(err))
+				return err
 			}
 			defer store.Close()
 			record, err := store.Get(cmd.Context(), id)
@@ -133,9 +133,9 @@ k8g incidents export --db ~/k8g/incidents.db --id <id> \
 			if dbPath == "" || id == "" {
 				return fail(2, "incidents export requires --db and --id")
 			}
-			db, err := incidentstore.Open(dbPath)
+			db, err := openExistingStore(dbPath, "incidents export")
 			if err != nil {
-				return fail(1, "cannot open incidents database: "+storageError(err))
+				return err
 			}
 			defer db.Close()
 			record, err := db.Get(cmd.Context(), id)
@@ -208,9 +208,9 @@ k8g lab-remediate list --db ~/k8g/incidents.db --incident-id <incident-id>`,
 			if dbPath == "" {
 				return fail(2, "remediations list requires --db")
 			}
-			store, err := incidentstore.Open(dbPath)
+			store, err := openExistingStore(dbPath, "remediations list")
 			if err != nil {
-				return fail(1, "cannot open remediation database: "+err.Error())
+				return err
 			}
 			defer store.Close()
 			records, err := store.ListRemediations(cmd.Context(), incidentstore.RemediationFilter{ResourceNamespace: namespace, ResourceName: name, Status: status, IncidentID: incidentID, Limit: limit})
@@ -244,9 +244,9 @@ k8g lab-remediate show --db ~/k8g/incidents.db --plan-id <plan-id> -o json`,
 			if dbPath == "" || planID == "" {
 				return fail(2, "remediations show requires --db and --plan-id")
 			}
-			store, err := incidentstore.Open(dbPath)
+			store, err := openExistingStore(dbPath, "remediations show")
 			if err != nil {
-				return fail(1, "cannot open remediation database: "+err.Error())
+				return err
 			}
 			defer store.Close()
 			record, err := store.GetRemediation(cmd.Context(), planID)

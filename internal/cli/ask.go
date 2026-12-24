@@ -17,6 +17,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/llm/local"
 	"github.com/luiscorreiaOps/K8G/internal/logx"
+	"github.com/luiscorreiaOps/K8G/internal/sre"
 	askq "github.com/luiscorreiaOps/K8G/internal/sre/ask"
 	"github.com/luiscorreiaOps/K8G/internal/tui"
 )
@@ -195,7 +196,7 @@ func ruleText(rule string) string {
 
 func askCommand(out io.Writer, output *string, cfg *config.Config, all *bool, collect func(context.Context) (domain.Bundle, error)) *cobra.Command {
 	mf := &modelFlags{}
-	var file, rule string
+	var file, rule, dbPath string
 	var list bool
 	listCatalog := func() error {
 		qs := askq.Catalog()
@@ -207,8 +208,11 @@ func askCommand(out io.Writer, output *string, cfg *config.Config, all *bool, co
 		fmt.Fprintln(w, "QUESTION\tASKS\tTARGET")
 		for _, q := range qs {
 			t := "[namespace/]kind/name"
-			if q.Kind == askq.KindCoverage {
+			switch q.Kind {
+			case askq.KindCoverage:
 				t = "none"
+			case askq.KindCase:
+				t = "incident ID, with --db"
 			}
 			fmt.Fprintf(w, "%s\t%s\t%s\n", q.Name(), q.Label, t)
 		}
@@ -233,7 +237,9 @@ read-only or "not run and not endorsed". Nothing is ever run.
 'k8g ask list' shows the questions. A finding is named by its resource,
 with --rule when the resource has several; an incident by its owning
 workload; an investigation by its target, which is investigated first;
-coverage questions take no target.
+coverage questions take no target; a case question by its incident ID,
+from the --db file 'k8g cases' reads (actors and owners are sent as
+person-1, person-2, ..., never by name).
 
 It needs a model, set with the same flags as investigate. A model
 outside this machine gets pseudonyms instead of names, through the
@@ -250,7 +256,9 @@ k8g ask finding/next-check demo/pod/web --rule pod.crash-loop --model-config mod
 # Summarize an incident, as JSON
 k8g ask incident/summary shop/deployment/checkout --model-config models.json -o json
 # What could the partial lists hide?
-k8g ask coverage/gaps -n shop --model-config models.json`,
+k8g ask coverage/gaps -n shop --model-config models.json
+# Hand a case over to the next on-call
+k8g ask case/handoff <incident-id> --db k8g.db --model-config models.json`,
 		Args: cobra.MaximumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			defer mf.setup.close()
@@ -280,6 +288,12 @@ k8g ask coverage/gaps -n shop --model-config models.json`,
 			}
 			if rt.model == nil {
 				return fail(2, "k8g ask needs a model: "+noModelHelp)
+			}
+			if q.Kind == askq.KindCase {
+				return askCase(cmd, out, *output, rt, q, target, dbPath)
+			}
+			if dbPath != "" {
+				return fail(2, "--db is for case questions")
 			}
 			var snap *console.Snapshot
 			if file != "" {
@@ -332,6 +346,7 @@ k8g ask list -o json`,
 	}
 	cmd.AddCommand(listCmd)
 	mf.register(cmd, "Model URL: a loopback origin such as http://127.0.0.1:8088, or a provider base URL", "Model name served by --model-endpoint or the provider")
+	cmd.Flags().StringVar(&dbPath, "db", "", "SQLite file 'k8g cases' reads, for case questions")
 	cmd.Flags().StringVar(&file, "file", "", "Read a saved evidence file (from scan --export) instead of collecting")
 	cmd.Flags().StringVar(&rule, "rule", "", "The finding's rule, when its resource has several (e.g. pod.crash-loop)")
 	cmd.Flags().BoolVar(&list, "list", false, "List the questions and exit")
@@ -386,4 +401,46 @@ func yesNo(b bool) string {
 		return "yes"
 	}
 	return "no"
+}
+
+// askCase asks a case question about the case of incident id in dbPath,
+// read with sre.LoadCase; no cluster is read.
+func askCase(cmd *cobra.Command, out io.Writer, output string, rt *askRuntime, q askq.Question, id, dbPath string) error {
+	if dbPath == "" {
+		return fail(2, q.Name()+" needs --db, the file 'k8g cases' reads")
+	}
+	if id == "" {
+		return fail(2, q.Name()+" needs an incident ID; 'k8g cases list' shows them")
+	}
+	store, err := openExistingStore(dbPath, "k8g ask "+q.Name())
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	c, err := sre.LoadCase(cmd.Context(), store, id)
+	switch {
+	case errors.Is(err, sre.ErrNoCase):
+		return fail(3, "no incident or case with this ID")
+	case errors.Is(err, sre.ErrInvalid):
+		return fail(2, err.Error())
+	case err != nil:
+		return fail(1, "cannot read the case: "+err.Error())
+	}
+	a, err := rt.ask(cmd.Context(), q, askq.FromCase(c), domain.Bundle{}, domain.Report{})
+	if err != nil {
+		return fail(1, "the model did not answer: "+err.Error())
+	}
+	switch output {
+	case "json", "yaml":
+		err = writeStructured(out, output, a)
+	default:
+		err = renderAnswer(out, a)
+	}
+	if err != nil {
+		return err
+	}
+	if a.Status == askq.StatusRefused {
+		return fail(1, "the answer was refused: "+a.Reason)
+	}
+	return nil
 }

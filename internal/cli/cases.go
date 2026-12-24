@@ -56,14 +56,7 @@ k8g cases metrics --db ~/k8g/incidents.db --since 30d`}
 	var dbPath string
 	root.PersistentFlags().StringVar(&dbPath, "db", "", "SQLite file written by 'k8g incidents --db' or 'k8g watch --db' (required)")
 	open := func(name string) (*incidentstore.Store, error) {
-		if dbPath == "" {
-			return nil, fail(2, "cases "+name+" requires --db")
-		}
-		store, err := incidentstore.Open(dbPath)
-		if err != nil {
-			return nil, fail(1, "cannot open incidents database: "+storageError(err))
-		}
-		return store, nil
+		return openExistingStore(dbPath, "cases "+name)
 	}
 	root.AddCommand(casesListCommand(out, output, open), casesShowCommand(out, output, open))
 	for _, a := range casesActions {

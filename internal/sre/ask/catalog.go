@@ -1,6 +1,6 @@
 // Package ask holds K8G's focused AI questions: a fixed catalog of
 // questions about one selected item (a finding, an incident, an
-// investigation or the coverage of a snapshot), the prompt each builds
+// investigation, the coverage of a snapshot or an SRE case), the prompt each builds
 // from that item's data only, and the validation every answer passes
 // before anyone sees it.
 //
@@ -15,14 +15,8 @@
 // A question is one entry of catalog with a Kind, a stable ID, a short
 // Label and the fixed Ask sent as the instruction. A new kind of item
 // also needs a Subject builder (see FromFinding) that copies only that
-// item's own data. The SRE cases of internal/sre are the next kind:
-//
-//   - "case/handoff": a summary of the case for the next on-call;
-//   - "case/response": what slowed detection, acknowledgement or
-//     recovery, from the case timeline and its metrics.
-//
-// They are reserved (see Reserved) and not answered until a FromCase
-// builder exists.
+// item's own data. SRE cases (FromCase) send no person's identity: actors
+// and owners become person-1, person-2, ...
 package ask
 
 import (
@@ -38,7 +32,7 @@ const (
 	KindIncident      Kind = "incident"
 	KindInvestigation Kind = "investigation"
 	KindCoverage      Kind = "coverage"
-	// KindCase is reserved for the SRE cases of internal/sre.
+	// KindCase is an SRE case of internal/sre (FromCase).
 	KindCase Kind = "case"
 )
 
@@ -72,10 +66,14 @@ var catalog = []Question{
 		Ask: "Explain why the leading hypothesis leads, from its evidence, and what evidence would change the ranking."},
 	{Kind: KindCoverage, ID: "gaps", Label: "What could the partial lists hide?", MaxLines: 10,
 		Ask: "The lists marked partial or failed were not read completely. Say what kinds of problems they could hide here and which read-only check would fill each gap."},
+	{Kind: KindCase, ID: "handoff", Label: "Summarize this case for the next on-call", MaxLines: 10,
+		Ask: "Write a handoff for the next on-call from this case's data: its status, what was observed and done so far in order, who owns it (by the given labels), and what is still open. Do not invent actions that are not in the timeline."},
+	{Kind: KindCase, ID: "response", Label: "What slowed the response?", MaxLines: 10,
+		Ask: "From this case's timeline and response times, say which step took longest (detection from earliest evidence, acknowledgement, mitigation, resolution or recovery), what in the timeline explains it, and one change to the response process that would shorten it. Say when the data does not show a cause."},
 }
 
 // Reserved are question names kept for kinds that are not answered yet.
-var Reserved = []string{"case/handoff", "case/response"}
+var Reserved []string
 
 // Catalog returns every question, in display order.
 func Catalog() []Question { return append([]Question(nil), catalog...) }

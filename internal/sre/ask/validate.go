@@ -225,7 +225,9 @@ func classify(text string) Command {
 		}
 	case !readVerbs[verb]:
 		c.Note = NoteNotEndorsed + "not a read-only command"
-	case verb == "get" && readsSecrets(rest):
+	case rawAPI(rest):
+		c.Note = NoteNotEndorsed + "it calls the API directly (--raw)"
+	case verb != "describe" && readsSecrets(rest):
 		c.Note = NoteNotEndorsed + "it would print Secret data"
 	case verb == "cluster-info" && len(rest) > 0 && rest[0] == "dump":
 		c.Note = NoteNotEndorsed + "it writes files"
@@ -253,13 +255,30 @@ func verbOf(words []string) (string, []string) {
 	return "", nil
 }
 
+// readsSecrets reports whether a command names Secrets anywhere: a
+// resource list ("get all,secrets"), a type/name ("secret/db"), a full
+// resource name ("secrets.v1.") or a path segment ("/api/v1/.../secrets/x").
 func readsSecrets(words []string) bool {
 	for _, w := range words {
-		for _, part := range strings.Split(w, ",") {
-			part = strings.SplitN(part, "/", 2)[0]
-			if part == "secret" || part == "secrets" || strings.HasPrefix(part, "secrets.") {
+		w = strings.TrimLeft(w, "-")
+		if _, v, ok := strings.Cut(w, "="); ok {
+			w = v
+		}
+		for _, part := range strings.FieldsFunc(w, func(r rune) bool { return r == ',' || r == '/' }) {
+			if part == "secret" || part == "secrets" || strings.HasPrefix(part, "secrets.") || strings.HasPrefix(part, "secret.") {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// rawAPI reports whether a command calls the API server directly, which
+// no read-only label can vouch for.
+func rawAPI(words []string) bool {
+	for _, w := range words {
+		if w == "--raw" || strings.HasPrefix(w, "--raw=") {
+			return true
 		}
 	}
 	return false

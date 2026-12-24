@@ -1,3 +1,6 @@
+// Adversarial test fixtures used to validate LLM response safety.
+// Payloads are synthetic and must never be executed.
+
 package consolecfg
 
 import (

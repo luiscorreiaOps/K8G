@@ -111,13 +111,13 @@ const replayFile = "../../testdata/replay.json"
 func TestAskListsTheCatalog(t *testing.T) {
 	for _, args := range [][]string{{"ask", "list"}, {"ask", "--list"}, {"ask", "LIST"}} {
 		code, out, errOut := runK8G(t, args...)
-		if code != 0 || !strings.Contains(out, "finding/explain") || !strings.Contains(out, "coverage/gaps") || strings.Contains(out, "case/") {
+		if code != 0 || !strings.Contains(out, "finding/explain") || !strings.Contains(out, "coverage/gaps") || !strings.Contains(out, "case/handoff") || !strings.Contains(out, "incident ID, with --db") {
 			t.Fatalf("%v: %d %s %s", args, code, out, errOut)
 		}
 	}
 	code, out, _ := runK8G(t, "ask", "list", "-o", "json")
 	var qs []map[string]any
-	if code != 0 || json.Unmarshal([]byte(out), &qs) != nil || len(qs) != 6 {
+	if code != 0 || json.Unmarshal([]byte(out), &qs) != nil || len(qs) != 8 {
 		t.Fatalf("json list: %d %s", code, out)
 	}
 }

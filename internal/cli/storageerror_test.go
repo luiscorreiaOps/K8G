@@ -16,7 +16,7 @@ func TestDatabaseErrorsSayHowToCreateIt(t *testing.T) {
 		t.Fatalf("exit %d: %s", code, stderr)
 	}
 	_, stderr, code = runCLIErr(t, "incidents", "list", "--db", filepath.Join(dir, "missing", "k8g.db"))
-	if code == 0 || !strings.Contains(stderr, "create the directory first") {
+	if code != 2 || !strings.Contains(stderr, "does not exist") || !strings.Contains(stderr, "'k8g incidents --db") {
 		t.Fatalf("exit %d: %s", code, stderr)
 	}
 }

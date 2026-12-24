@@ -27,7 +27,9 @@ contains.
 - Incidents history (`--db`, `k8g incidents`, `k8g db`) with postmortem
   drafts built only from stored records, and a size budget so a full disk
   does not stop `watch`.
-- `k8g cases`: incident response (acknowledge, mitigate, resolve, owner, notes) in an append-only, hash-chained case log, with MTTD, MTTA, MTTM, MTTR and MTBF.
+- `k8g cases`: incident response (acknowledge, mitigate, resolve, owner,
+  notes) in an append-only, hash-chained case log, with MTTD, MTTA, MTTM,
+  MTTR and MTBF.
 
 ### Interfaces
 
@@ -94,6 +96,6 @@ contains.
 - Fine-tuning kit: `k8g ai dataset export`, `k8g ai eval` as a promotion
   gate, and LoRA training served through vLLM, llama.cpp or Ollama.
 - Focused AI questions (`k8g ask`, `a` in the console): fixed questions about
-  one finding, incident, investigation or the coverage, answers validated and
-  marked unverified; console Settings (`,`, `k8g console settings`) and
-  settings backups without keys (`k8g config export|import`).
+  one finding, incident, investigation, SRE case or the coverage, answers
+  validated and marked unverified; console Settings (`,`, `k8g console
+  settings`) and settings backups without keys (`k8g config export|import`).

@@ -28,14 +28,22 @@ row or the open page; see [Console](../console.md#ai-answers).
 | `incident/next-check` | an incident | the next read-only check |
 | `investigation/hypotheses` | an investigation | which hypotheses the evidence supports or contradicts |
 | `coverage/gaps` | the coverage | what K8G could not read and what that hides |
+| `case/handoff` | an SRE case (incident ID, `--db`) | a handoff for the next on-call |
+| `case/response` | an SRE case | which response step took longest and why |
 
 The first question of each kind is its default: the one `--ai-answers
 auto` asks. A finding is named by its resource, with `--rule` when the
 resource has several; an incident by its owning workload; an
 investigation by its target, which is investigated first; the coverage
-takes no target.
+takes no target; a case question takes an incident ID and the `--db`
+file `k8g cases` reads (CLI only for now). A case is sent with its status,
+response times and timeline; every person (actor, owner) is sent as
+`person-1`, `person-2`, ..., never by name, also where a note names one
+of them. Notes are free text: a name of someone who never acted on the
+case is sent as written, so keep names out of notes. A model never
+changes a case: only a `k8g cases` command does.
 
-`case/handoff` and `case/response` are reserved for SRE cases. A new
+A new
 question is one entry in `internal/sre/ask/catalog.go` (kind, ID, label,
 the instruction and a line budget) and, for a new kind, a subject builder
 in `subject.go`; the prompt, validation, CLI and console pick it up.
