@@ -293,7 +293,7 @@ func rankReport(ctx context.Context, o Options, r *domain.Report) error {
 		scope = ranking.ScopeWithinSeverity
 	}
 	service := ranking.NewService(o.IncidentStore)
-	model, err := service.ActiveModel(ctx)
+	model, err := service.ScoringModel(ctx)
 	if err != nil {
 		return err
 	}

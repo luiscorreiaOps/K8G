@@ -13,6 +13,12 @@ type Gates struct {
 	// it a candidate that orders the holdout worse than chance would be
 	// promoted whenever the champion is equally bad on the same labels.
 	MinAUC float64
+	// MinActors is the fewest distinct operator actors the operator labels
+	// must come from, when there are any; MinSources the fewest distinct
+	// label sources. A candidate below either is stored as rejected. 1 asks
+	// nothing more than one source or actor.
+	MinActors  int
+	MinSources int
 }
 
 // Bounds on Gates.
@@ -23,6 +29,10 @@ const (
 	// MinMinAUC keeps the floor at least at chance level.
 	MinMinAUC = 0.5
 	MaxMinAUC = 0.95
+	// MaxMinActors and MaxMinSources bound the provenance gates; there are
+	// three label sources.
+	MaxMinActors  = 20
+	MaxMinSources = 3
 	// MinHoldoutPerClass is the fewest distinct incidents with an
 	// actionable label and with a noise label the holdout must each contain
 	// for its AUC to mean anything.
@@ -30,7 +40,9 @@ const (
 )
 
 // DefaultGates returns the defaults documented in docs/ai/ranking.md.
-func DefaultGates() Gates { return Gates{MinLabels: 30, Margin: 0.02, MinAUC: 0.6} }
+func DefaultGates() Gates {
+	return Gates{MinLabels: 30, Margin: 0.02, MinAUC: 0.6, MinActors: 1, MinSources: 1}
+}
 
 // Validate rejects gates outside the documented bounds.
 func (g Gates) Validate() error {
@@ -43,7 +55,25 @@ func (g Gates) Validate() error {
 	if !(g.MinAUC >= MinMinAUC && g.MinAUC <= MaxMinAUC) {
 		return fmt.Errorf("ranking: minimum holdout AUC must be within [%g, %g]", MinMinAUC, MaxMinAUC)
 	}
+	if g.MinActors < 1 || g.MinActors > MaxMinActors {
+		return fmt.Errorf("ranking: minimum actors must be within [1, %d]", MaxMinActors)
+	}
+	if g.MinSources < 1 || g.MinSources > MaxMinSources {
+		return fmt.Errorf("ranking: minimum label sources must be within [1, %d]", MaxMinSources)
+	}
 	return nil
+}
+
+// provenance returns why the labels' origin does not meet MinActors or
+// MinSources; empty when it does.
+func (g Gates) provenance(r GuardReport) string {
+	switch {
+	case r.DistinctActors > 0 && r.DistinctActors < g.MinActors:
+		return fmt.Sprintf("operator labels come from %d actor(s), %d required", r.DistinctActors, g.MinActors)
+	case r.DistinctSources < g.MinSources:
+		return fmt.Sprintf("labels come from %d source(s), %d required", r.DistinctSources, g.MinSources)
+	}
+	return ""
 }
 
 // Evaluation is the outcome of training and gating one candidate.

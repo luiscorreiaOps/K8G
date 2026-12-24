@@ -185,6 +185,7 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 	extFlags := &externalAnalyzerFlags{}
 	extFlags.learned.decl = &learnedDecl{cfg: cfg}
 	var retrainEvery int
+	guardFlags := &rankingGuardFlags{}
 	cmd := &cobra.Command{Use: "watch", Short: "Sample read-only snapshots within count and total time limits", Long: watchLong, Example: watchExample, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if count < 1 || count > 60 || interval < time.Second || interval > 5*time.Minute {
 			return fail(2, "samples must be 1..60 and interval must be 1s..5m")
@@ -219,6 +220,17 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 		}
 		if !rf.enabled && cmd.Flags().Changed("ranking-retrain-every") {
 			return fail(2, "--ranking-retrain-every requires --ranking")
+		}
+		guards, gates := ranking.DefaultGuards(), ranking.DefaultGates()
+		for _, name := range []string{"actor-share", "burst-window", "min-actors", "min-sources"} {
+			if !rf.enabled && cmd.Flags().Changed("ranking-"+name) {
+				return fail(2, "--ranking-"+name+" requires --ranking")
+			}
+		}
+		if rf.enabled {
+			if err := guardFlags.apply(cmd.Context(), cmd.Flags(), &guards, &gates); err != nil {
+				return err
+			}
 		}
 		anomalyExceptions := map[string]string{}
 		for _, entry := range anomalyExcludeFlags {
@@ -324,7 +336,10 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 		var learner *watchRanking
 		if rf.enabled {
 			var err error
-			learner, err = newWatchRanking(cmd.Context(), outbox, rf.scope, retrainEvery, log)
+			if err := applyRankingKey(cmd.Context(), outbox); err != nil {
+				return err
+			}
+			learner, err = newWatchRanking(cmd.Context(), outbox, rf.scope, retrainEvery, guards, gates, log)
 			if err != nil {
 				return fail(1, "cannot start ranking: "+err.Error())
 			}
@@ -745,6 +760,7 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 	rf.register(cmd)
 	extFlags.register(cmd)
 	cmd.Flags().IntVar(&retrainEvery, "ranking-retrain-every", 20, "With --ranking, retrain and re-check the ranking model after this many new labels (1-1000)")
+	guardFlags.register(cmd.Flags(), "ranking-")
 	cmd.Flags().BoolVar(&investigate, "investigate", false, "Run one quick investigation (one check, no model) for each new incident and save it; needs --db")
 	return cmd
 }

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/evidence"
 )
 
 // FeatureSet identifies the layout of Vector. A model or label recorded
@@ -106,6 +107,9 @@ func (v Vector) MarshalJSON() ([]byte, error) {
 // a vector from another feature set is never silently misread; missing
 // names are zero.
 func (v *Vector) UnmarshalJSON(raw []byte) error {
+	if err := evidence.RejectDuplicates(raw); err != nil {
+		return fmt.Errorf("ranking: feature vector: %w", err)
+	}
 	var m map[string]float64
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return err

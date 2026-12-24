@@ -56,6 +56,9 @@ type Record struct {
 type Store struct {
 	db   *sql.DB
 	path string
+	// rankingKey authenticates the ranking event log; nil when no key was
+	// declared (see SetRankingEventKey).
+	rankingKey []byte
 }
 
 // connParams apply to every connection database/sql opens, so a
@@ -423,6 +426,28 @@ CREATE TABLE IF NOT EXISTS ranking_feature_history (
 	PRIMARY KEY (incident_id, scored_at)
 );
 `,
+	// The append-only, hash-chained ranking event log (rankingevents.go).
+	// The migration also records the existing models and labels as its
+	// genesis event, so an older database is verified from then on.
+	16: `
+CREATE TABLE IF NOT EXISTS ranking_events (
+	seq            INTEGER PRIMARY KEY,
+	kind           TEXT NOT NULL,
+	model_version  INTEGER NOT NULL,
+	target_version INTEGER NOT NULL,
+	model_hash     TEXT NOT NULL,
+	feedback_id    INTEGER NOT NULL,
+	label_hash     TEXT NOT NULL,
+	actor          TEXT NOT NULL,
+	principal      TEXT NOT NULL,
+	reason         TEXT NOT NULL,
+	detail         TEXT NOT NULL,
+	at             TEXT NOT NULL,
+	prev_hash      TEXT NOT NULL,
+	hash           TEXT NOT NULL,
+	mac            TEXT NOT NULL
+);
+`,
 }
 
 var schemaVersion = len(migrations) - 1
@@ -464,6 +489,11 @@ func (s *Store) migrate() (err error) {
 		}
 		if _, err = tx.Exec(migrations[v]); err != nil {
 			return fmt.Errorf("incidentstore: migration to version %d failed: %w", v, err)
+		}
+		if v == 16 {
+			if err = writeRankingGenesis(context.Background(), tx, time.Now()); err != nil {
+				return fmt.Errorf("incidentstore: migration to version %d failed: %w", v, err)
+			}
 		}
 		if _, err = tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", v)); err != nil {
 			return err

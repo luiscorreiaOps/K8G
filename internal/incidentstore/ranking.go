@@ -255,11 +255,15 @@ type FeedbackRecord struct {
 	Features       json.RawMessage `json:"features"`
 	FeaturesOrigin string          `json:"featuresOrigin"`
 	CreatedAt      time.Time       `json:"createdAt"`
+	// rowHash is the hash of the row as stored, compared with the hash its
+	// event recorded.
+	rowHash string
 }
 
 // RecordFeedback stores r, replacing any earlier label for the same
 // incident, source and actor, and returns its new ID. The replacement gets a
-// new ID so online learners that read by ID see the change.
+// new ID so online learners that read by ID see the change. The label is
+// recorded in the ranking event log in the same transaction.
 func (s *Store) RecordFeedback(ctx context.Context, r FeedbackRecord) (int64, error) {
 	if r.Label != "actionable" && r.Label != "noise" {
 		return 0, fmt.Errorf("incidentstore: invalid ranking label %q", r.Label)
@@ -269,16 +273,24 @@ func (s *Store) RecordFeedback(ctx context.Context, r FeedbackRecord) (int64, er
 		return 0, err
 	}
 	defer tx.Rollback()
+	at := rankingTime(r.CreatedAt)
+	if err := s.ensureRankingLog(ctx, tx, at); err != nil {
+		return 0, err
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM ranking_feedback WHERE incident_id = ? AND source = ? AND actor = ?`, r.IncidentID, r.Source, r.Actor); err != nil {
 		return 0, err
 	}
 	res, err := tx.ExecContext(ctx, `INSERT INTO ranking_feedback (incident_id, label, source, weight, actor, note, feature_set, features, features_origin, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		r.IncidentID, r.Label, r.Source, r.Weight, r.Actor, r.Note, r.FeatureSet, string(r.Features), r.FeaturesOrigin, rankingTime(r.CreatedAt))
+		r.IncidentID, r.Label, r.Source, r.Weight, r.Actor, r.Note, r.FeatureSet, string(r.Features), r.FeaturesOrigin, at)
 	if err != nil {
 		return 0, err
 	}
 	id, err := res.LastInsertId()
 	if err != nil {
+		return 0, err
+	}
+	hash := labelRowHash(id, r.IncidentID, r.Label, r.Source, r.Weight, r.Actor, r.Note, r.FeatureSet, string(r.Features), r.FeaturesOrigin, at)
+	if err := s.appendRankingEvent(ctx, tx, RankingEvent{Kind: EventLabel, FeedbackID: id, LabelHash: hash, Actor: r.Actor, Reason: r.Label + " from " + r.Source, At: at}); err != nil {
 		return 0, err
 	}
 	return id, tx.Commit()
@@ -362,6 +374,7 @@ func scanFeedback(rows *sql.Rows) ([]FeedbackRecord, error) {
 			return err
 		}
 		r.Features = json.RawMessage(features)
+		r.rowHash = labelRowHash(r.ID, r.IncidentID, r.Label, r.Source, r.Weight, r.Actor, r.Note, r.FeatureSet, features, r.FeaturesOrigin, createdAt)
 		var err error
 		if r.CreatedAt, err = time.Parse(time.RFC3339Nano, createdAt); err != nil {
 			return err
@@ -455,11 +468,11 @@ type RankingModelRecord struct {
 }
 
 // SaveRankingModel stores a new model version with status candidate or
-// rejected and returns its version. Versions beyond the newest
-// maxRankingModels are deleted, except the active one and the
-// maxRollbackTargets most recently promoted retired ones that rollback
-// would reactivate.
-func (s *Store) SaveRankingModel(ctx context.Context, r RankingModelRecord) (int, error) {
+// rejected, records it in the ranking event log for actor and returns its
+// version. Versions beyond the newest maxRankingModels are deleted, except
+// the active one and the maxRollbackTargets most recently promoted retired
+// ones that rollback would reactivate.
+func (s *Store) SaveRankingModel(ctx context.Context, r RankingModelRecord, actor string) (int, error) {
 	if r.Status != ModelCandidate && r.Status != ModelRejected {
 		return 0, fmt.Errorf("incidentstore: a new ranking model must be %s or %s", ModelCandidate, ModelRejected)
 	}
@@ -468,13 +481,25 @@ func (s *Store) SaveRankingModel(ctx context.Context, r RankingModelRecord) (int
 		return 0, err
 	}
 	defer tx.Rollback()
+	createdAt := rankingTime(r.CreatedAt)
+	if err := s.ensureRankingLog(ctx, tx, createdAt); err != nil {
+		return 0, err
+	}
 	res, err := tx.ExecContext(ctx, `INSERT INTO ranking_models (status, feature_set, weights, metrics, labels, reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		r.Status, r.FeatureSet, string(r.Weights), string(r.Metrics), r.Labels, r.Reason, rankingTime(r.CreatedAt))
+		r.Status, r.FeatureSet, string(r.Weights), string(r.Metrics), r.Labels, r.Reason, createdAt)
 	if err != nil {
 		return 0, err
 	}
 	version, err := res.LastInsertId()
 	if err != nil {
+		return 0, err
+	}
+	kind := EventCandidate
+	if r.Status == ModelRejected {
+		kind = EventReject
+	}
+	hash := modelRowHash(int(version), r.FeatureSet, string(r.Weights), string(r.Metrics), r.Labels, createdAt)
+	if err := s.appendRankingEvent(ctx, tx, RankingEvent{Kind: kind, ModelVersion: int(version), ModelHash: hash, Actor: actor, Reason: r.Reason, At: createdAt}); err != nil {
 		return 0, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM ranking_models WHERE status <> ?
@@ -492,12 +517,27 @@ const rankingModelColumns = `version, status, feature_set, weights, metrics, lab
 // most recently promoted, whatever the width of its stored timestamp.
 const rollbackOrder = `julianday(promoted_at) DESC, promoted_at DESC, version DESC`
 
-// ActiveRankingModel returns the active model, if any.
+// ActiveRankingModel verifies the ranking event log and the model rows and
+// returns the active model, if any. A state that does not verify (an edited
+// or inserted row, a second active row, a broken chain, a missing or
+// invalid MAC) returns a *RankingVerifyError wrapping ErrRankingTampered.
 func (s *Store) ActiveRankingModel(ctx context.Context) (RankingModelRecord, bool, error) {
-	r, err := scanRankingModel(s.db.QueryRowContext(ctx, `SELECT `+rankingModelColumns+` FROM ranking_models WHERE status = ? ORDER BY version DESC LIMIT 1`, ModelActive))
-	if errors.Is(err, sql.ErrNoRows) {
-		return r, false, nil
+	tx, err := s.readTx(ctx)
+	if err != nil {
+		return RankingModelRecord{}, false, err
 	}
+	defer tx.Rollback()
+	l, _, err := s.verifyRanking(ctx, tx)
+	if err != nil {
+		return RankingModelRecord{}, false, err
+	}
+	if err := l.err(); err != nil {
+		return RankingModelRecord{}, false, err
+	}
+	if l.active == 0 {
+		return RankingModelRecord{}, false, nil
+	}
+	r, err := scanRankingModel(tx.QueryRowContext(ctx, `SELECT `+rankingModelColumns+` FROM ranking_models WHERE version = ?`, l.active))
 	return r, err == nil, err
 }
 
@@ -525,64 +565,113 @@ func (s *Store) ListRankingModels(ctx context.Context, limit int) ([]RankingMode
 	return out, err
 }
 
-// PromoteRankingModel makes version the active model and retires the
-// previous one, atomically. Promoting the active model is an error.
-func (s *Store) PromoteRankingModel(ctx context.Context, version int, reason string, now time.Time) error {
+// RankingChange is an operator or gate action on the model lifecycle.
+type RankingChange struct {
+	// Version is the version to promote (unused by rollback).
+	Version int
+	// Force allows promoting a rejected version; it is recorded as a
+	// force-promote event.
+	Force  bool
+	Actor  string
+	Reason string
+	At     time.Time
+}
+
+// ErrRankingVersionRejected is returned when promoting a rejected version
+// without Force.
+var ErrRankingVersionRejected = errors.New("ranking model version was rejected")
+
+// PromoteRankingModel makes c.Version the active model and retires the
+// previous one, atomically, after verifying the ranking state, and records
+// the promotion in the event log. The model row's reason (why it was
+// trained) is kept; the promotion's reason and actor go to its event.
+// Promoting the active model is an error, and so is promoting a rejected
+// one without c.Force.
+func (s *Store) PromoteRankingModel(ctx context.Context, c RankingChange) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	var status string
-	if err := tx.QueryRowContext(ctx, `SELECT status FROM ranking_models WHERE version = ?`, version).Scan(&status); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("incidentstore: ranking model version %d not found", version)
-		}
+	l, models, err := s.verifyRanking(ctx, tx)
+	if err != nil {
 		return err
 	}
-	if status == ModelActive {
-		return fmt.Errorf("incidentstore: ranking model version %d is already active", version)
+	if err := l.err(); err != nil {
+		return err
 	}
-	at := rankingTime(now)
+	var row *storedModel
+	for i := range models {
+		if models[i].version == c.Version {
+			row = &models[i]
+		}
+	}
+	if row == nil {
+		return fmt.Errorf("incidentstore: ranking model version %d not found", c.Version)
+	}
+	kind := EventPromote
+	switch row.status {
+	case ModelActive:
+		return fmt.Errorf("incidentstore: ranking model version %d is already active", c.Version)
+	case ModelRejected:
+		if !c.Force {
+			return fmt.Errorf("%w: version %d", ErrRankingVersionRejected, c.Version)
+		}
+		kind = EventForcePromote
+	}
+	at := rankingTime(c.At)
 	if _, err := tx.ExecContext(ctx, `UPDATE ranking_models SET status = ?, retired_at = ? WHERE status = ?`, ModelRetired, at, ModelActive); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE ranking_models SET status = ?, promoted_at = ?, retired_at = NULL, reason = ? WHERE version = ?`, ModelActive, at, reason, version); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE ranking_models SET status = ?, promoted_at = ?, retired_at = NULL WHERE version = ?`, ModelActive, at, c.Version); err != nil {
+		return err
+	}
+	if err := s.appendRankingEvent(ctx, tx, RankingEvent{Kind: kind, ModelVersion: c.Version, ModelHash: row.hash, Actor: c.Actor, Reason: c.Reason, At: at}); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
 // RollbackRankingModel rejects the active model and reactivates the most
-// recently promoted retired version. It returns the rejected version and
-// the reactivated one; to is 0 when no earlier version exists, which leaves
-// the built-in prior in effect.
-func (s *Store) RollbackRankingModel(ctx context.Context, reason string, now time.Time) (from, to int, err error) {
+// recently promoted retired version that is still stored, as the verified
+// event log orders promotions (not the editable promoted_at column). It
+// returns the rejected version and the reactivated one; to is 0 when no
+// earlier version exists, which leaves the built-in prior in effect.
+func (s *Store) RollbackRankingModel(ctx context.Context, c RankingChange) (from, to int, err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, 0, err
 	}
 	defer tx.Rollback()
-	if err := tx.QueryRowContext(ctx, `SELECT version FROM ranking_models WHERE status = ? ORDER BY version DESC LIMIT 1`, ModelActive).Scan(&from); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return 0, 0, errors.New("incidentstore: no active ranking model to roll back")
+	l, models, err := s.verifyRanking(ctx, tx)
+	if err != nil {
+		return 0, 0, err
+	}
+	if err := l.err(); err != nil {
+		return 0, 0, err
+	}
+	if l.active == 0 {
+		return 0, 0, errors.New("incidentstore: no active ranking model to roll back")
+	}
+	from = l.active
+	var best int64
+	for _, m := range models {
+		v := l.versions[m.version]
+		if m.status == ModelRetired && v != nil && v.promotedSeq != 0 && (to == 0 || v.promotedSeq > best) {
+			to, best = m.version, v.promotedSeq
 		}
+	}
+	at := rankingTime(c.At)
+	if _, err := tx.ExecContext(ctx, `UPDATE ranking_models SET status = ?, retired_at = ? WHERE version = ?`, ModelRejected, at, from); err != nil {
 		return 0, 0, err
 	}
-	at := rankingTime(now)
-	if _, err := tx.ExecContext(ctx, `UPDATE ranking_models SET status = ?, retired_at = ?, reason = ? WHERE version = ?`, ModelRejected, at, reason, from); err != nil {
-		return 0, 0, err
-	}
-	err = tx.QueryRowContext(ctx, `SELECT version FROM ranking_models WHERE status = ? AND promoted_at IS NOT NULL ORDER BY `+rollbackOrder+` LIMIT 1`, ModelRetired).Scan(&to)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		to = 0
-	case err != nil:
-		return 0, 0, err
-	default:
+	if to != 0 {
 		if _, err := tx.ExecContext(ctx, `UPDATE ranking_models SET status = ?, promoted_at = ?, retired_at = NULL WHERE version = ?`, ModelActive, at, to); err != nil {
 			return 0, 0, err
 		}
+	}
+	if err := s.appendRankingEvent(ctx, tx, RankingEvent{Kind: EventRollback, ModelVersion: from, TargetVersion: to, ModelHash: l.versions[from].hash, Actor: c.Actor, Reason: c.Reason, At: at}); err != nil {
+		return 0, 0, err
 	}
 	return from, to, tx.Commit()
 }

@@ -23,9 +23,10 @@ type watchRanking struct {
 	log          *logx.Logger
 }
 
-func newWatchRanking(ctx context.Context, store *incidentstore.Store, scope string, retrainEvery int, log *logx.Logger) (*watchRanking, error) {
+func newWatchRanking(ctx context.Context, store *incidentstore.Store, scope string, retrainEvery int, guards ranking.GuardConfig, gates ranking.Gates, log *logx.Logger) (*watchRanking, error) {
 	service := ranking.NewService(store)
-	active, err := service.ActiveModel(ctx)
+	service.Guards, service.Gates = guards, gates
+	active, err := service.ScoringModel(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -68,7 +69,7 @@ func (w *watchRanking) sample(ctx context.Context, s *monitor.Sample) {
 	if w.online.Due(w.retrainEvery) {
 		w.train(ctx)
 	}
-	model, err := w.service.ActiveModel(ctx)
+	model, err := w.service.ScoringModel(ctx)
 	if err != nil {
 		w.log.WarnEvery("ranking-model", "cannot load the active ranking model, sample left unranked: %s", err)
 		return
@@ -96,6 +97,8 @@ func (w *watchRanking) train(ctx context.Context) {
 		w.log.Infof("ranking: no candidate trained: %s", ev.Reason)
 	case outcome.Promoted:
 		w.log.Infof("ranking: version %d promoted (%d labels): %s", outcome.Version, ev.Labels, ev.Reason)
+	case outcome.Held != "":
+		w.log.Warnf("ranking: version %d passed the gates but was not promoted (%s); review the labels, then promote it with 'k8g ranking promote --version %d'", outcome.Version, outcome.Held, outcome.Version)
 	default:
 		w.log.Infof("ranking: version %d %s (%d labels): %s", outcome.Version, outcome.Status, ev.Labels, ev.Reason)
 	}
@@ -104,7 +107,7 @@ func (w *watchRanking) train(ctx context.Context) {
 	} else if pruned > 0 {
 		w.log.Debugf("ranking: pruned %d old feature snapshot(s)", pruned)
 	}
-	active, err := w.service.ActiveModel(ctx)
+	active, err := w.service.ScoringModel(ctx)
 	if err != nil {
 		w.log.WarnEvery("ranking-model", "cannot load the active ranking model: %s", err)
 		return

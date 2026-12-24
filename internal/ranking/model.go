@@ -1,6 +1,7 @@
 package ranking
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/evidence"
 )
 
 // PriorVersion is the version reported for the built-in prior model.
@@ -89,15 +91,24 @@ func (m Model) MarshalWeights() ([]byte, error) {
 }
 
 // ParseWeights decodes MarshalWeights output. A different feature set, an
-// unknown feature or a weight outside ±MaxWeightBound is an error, so an
-// edited or foreign row cannot load.
+// unknown, missing or repeated feature, a repeated or unknown key, trailing
+// data, or a weight that is not finite or lies outside ±MaxWeightBound is an
+// error, so an edited or foreign row cannot load.
 func ParseWeights(version int, raw []byte) (Model, error) {
+	if err := evidence.RejectDuplicates(raw); err != nil {
+		return Model{}, fmt.Errorf("ranking: model weights: %w", err)
+	}
 	var doc weightsDocument
-	if err := json.Unmarshal(raw, &doc); err != nil {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&doc); err != nil || d.More() {
 		return Model{}, errors.New("ranking: invalid model weights JSON")
 	}
 	if doc.FeatureSet != FeatureSet {
 		return Model{}, fmt.Errorf("ranking: model feature set %q is not %q", doc.FeatureSet, FeatureSet)
+	}
+	if len(doc.Weights) != NumFeatures {
+		return Model{}, fmt.Errorf("ranking: model has %d weights, %d expected", len(doc.Weights), NumFeatures)
 	}
 	m := Model{Version: version}
 	for name, w := range doc.Weights {

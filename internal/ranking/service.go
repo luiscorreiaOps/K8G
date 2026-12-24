@@ -11,6 +11,7 @@ import (
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
+	"github.com/luiscorreiaOps/K8G/internal/logx"
 )
 
 // Implicit-label heuristics (see docs/ai/ranking.md).
@@ -35,21 +36,35 @@ const (
 // hold.
 var ErrIncidentNotFound = errors.New("incident not found")
 
+// ErrUntrusted is wrapped by every error that comes from ranking state
+// failing verification: the event log, a model row, or a model's weights.
+var ErrUntrusted = incidentstore.ErrRankingTampered
+
+// ActorSystem is the actor recorded for training and promotions the watch
+// loop does on its own.
+const ActorSystem = "system:k8g"
+
 // Service connects the model to an incidentstore database.
 type Service struct {
 	Store  *incidentstore.Store
 	Train  TrainConfig
 	Gates  Gates
 	Guards GuardConfig
-	Now    func() time.Time
+	// Actor is recorded in the event log with the versions TrainAndGate
+	// stores and promotes.
+	Actor string
+	Now   func() time.Time
 }
 
 // NewService returns a Service with the default configuration.
 func NewService(store *incidentstore.Store) *Service {
-	return &Service{Store: store, Train: DefaultTrainConfig(), Gates: DefaultGates(), Guards: DefaultGuards(), Now: func() time.Time { return time.Now().UTC() }}
+	return &Service{Store: store, Train: DefaultTrainConfig(), Gates: DefaultGates(), Guards: DefaultGuards(), Actor: ActorSystem, Now: func() time.Time { return time.Now().UTC() }}
 }
 
-// ActiveModel returns the active model, or the prior when none is active.
+// ActiveModel returns the active model after verifying the ranking state,
+// or the prior when none is active. A state that does not verify, or a
+// verified row whose weights do not load, returns an error wrapping
+// ErrUntrusted.
 func (s *Service) ActiveModel(ctx context.Context) (Model, error) {
 	rec, ok, err := s.Store.ActiveRankingModel(ctx)
 	if err != nil {
@@ -58,7 +73,25 @@ func (s *Service) ActiveModel(ctx context.Context) (Model, error) {
 	if !ok {
 		return Prior(), nil
 	}
-	return ParseWeights(rec.Version, rec.Weights)
+	m, err := ParseWeights(rec.Version, rec.Weights)
+	if err != nil {
+		return Model{}, &incidentstore.RankingVerifyError{Problems: []string{fmt.Sprintf("active model version %d: %v", rec.Version, err)}}
+	}
+	return m, nil
+}
+
+// ScoringModel is ActiveModel for commands that score output. When the
+// ranking state does not verify, it logs a warning and returns the prior,
+// so a tampered or ambiguous database never breaks a scan; scores then
+// follow severity order. Other errors (the database cannot be read) are
+// returned.
+func (s *Service) ScoringModel(ctx context.Context) (Model, error) {
+	m, err := s.ActiveModel(ctx)
+	if errors.Is(err, ErrUntrusted) {
+		logx.From(ctx).Named("ranking").WarnEvery("untrusted-state", "%s; scoring with the built-in prior (severity order) instead. Run 'k8g ranking status' for details", err)
+		return Prior(), nil
+	}
+	return m, err
 }
 
 // History adapts the store to a HistoryLookup.
@@ -171,8 +204,8 @@ func (s *Service) RecordOperatorFeedback(ctx context.Context, incidentID, label,
 		return incidentstore.FeedbackRecord{}, errors.New("label must be actionable or noise")
 	}
 	actor = SanitizeActor(actor)
-	if actor == "" {
-		return incidentstore.FeedbackRecord{}, errors.New("an actor identity is required")
+	if err := ValidateActor(actor); err != nil {
+		return incidentstore.FeedbackRecord{}, err
 	}
 	v, origin, err := s.DecisionVector(ctx, incidentID)
 	if err != nil {
@@ -249,14 +282,23 @@ func (s *Service) recordImplicit(ctx context.Context, incidentID string, at time
 	return err == nil, err
 }
 
-// TrainingExamples loads the newest MaxTrainingLabels labels and applies
-// the guards.
+// TrainingExamples loads the newest MaxTrainingLabels labels, keeps those
+// the ranking event log recorded with the same content, and applies the
+// guards. A ranking state that does not verify is an error.
 func (s *Service) TrainingExamples(ctx context.Context) ([]Example, GuardReport, error) {
 	records, err := s.Store.RecentFeedback(ctx, MaxTrainingLabels)
 	if err != nil {
 		return nil, GuardReport{}, err
 	}
-	examples, report := BuildExamples(records, s.Guards)
+	kept, unrecorded, altered, err := s.Store.FilterRecordedFeedback(ctx, records)
+	if err != nil {
+		return nil, GuardReport{}, err
+	}
+	examples, report := BuildExamples(kept, s.Guards)
+	report.Unrecorded, report.Altered = unrecorded, altered
+	if unrecorded+altered > 0 {
+		logx.From(ctx).Named("ranking").Warnf("%d stored label(s) have no event in the ranking event log and %d differ from theirs; they were left out of training. Run 'k8g ranking status' for details", unrecorded, altered)
+	}
 	return examples, report, nil
 }
 
@@ -267,6 +309,9 @@ type TrainOutcome struct {
 	Promoted   bool        `json:"promoted"`
 	Evaluation Evaluation  `json:"evaluation"`
 	Guards     GuardReport `json:"guards"`
+	// Held explains why a candidate that passed the gates was not promoted
+	// automatically (a label burst); it can be promoted by hand.
+	Held string `json:"held,omitempty"`
 }
 
 type storedMetrics struct {
@@ -289,15 +334,24 @@ func (s *Service) TrainAndGate(ctx context.Context, autoPromote bool) (TrainOutc
 	if err := s.Gates.Validate(); err != nil {
 		return TrainOutcome{}, err
 	}
-	examples, guards, err := s.TrainingExamples(ctx)
-	if err != nil {
+	if err := s.Guards.Validate(); err != nil {
 		return TrainOutcome{}, err
 	}
 	champion, err := s.ActiveModel(ctx)
 	if err != nil {
 		return TrainOutcome{}, err
 	}
+	examples, guards, err := s.TrainingExamples(ctx)
+	if err != nil {
+		return TrainOutcome{}, err
+	}
 	ev := EvaluateCandidate(examples, champion, s.Train, s.Gates)
+	if ev.Promote {
+		if why := s.Gates.provenance(guards); why != "" {
+			ev.Promote = false
+			ev.Reason = why + "; " + ev.Reason
+		}
+	}
 	out := TrainOutcome{Evaluation: ev, Guards: guards}
 	if !ev.trained {
 		return out, nil
@@ -314,13 +368,17 @@ func (s *Service) TrainAndGate(ctx context.Context, autoPromote bool) (TrainOutc
 	if ev.Promote {
 		status = incidentstore.ModelCandidate
 	}
-	out.Version, err = s.Store.SaveRankingModel(ctx, incidentstore.RankingModelRecord{Status: status, FeatureSet: FeatureSet, Weights: weights, Metrics: metrics, Labels: ev.Labels, Reason: ev.Reason, CreatedAt: s.Now()})
+	out.Version, err = s.Store.SaveRankingModel(ctx, incidentstore.RankingModelRecord{Status: status, FeatureSet: FeatureSet, Weights: weights, Metrics: metrics, Labels: ev.Labels, Reason: ev.Reason, CreatedAt: s.Now()}, s.Actor)
 	if err != nil {
 		return out, err
 	}
 	out.Status = status
+	if ev.Promote && autoPromote && guards.Burst != "" {
+		out.Held = "label burst: " + guards.Burst
+		return out, nil
+	}
 	if ev.Promote && autoPromote {
-		if err := s.Store.PromoteRankingModel(ctx, out.Version, "promoted by gates: "+ev.Reason, s.Now()); err != nil {
+		if err := s.Store.PromoteRankingModel(ctx, incidentstore.RankingChange{Version: out.Version, Actor: s.Actor, Reason: "promoted by gates: " + ev.Reason, At: s.Now()}); err != nil {
 			return out, err
 		}
 		out.Promoted = true

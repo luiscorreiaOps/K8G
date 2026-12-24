@@ -210,6 +210,11 @@ contains.
 - Learned incident ranking from anomaly signals, recurrence, blast radius and
   remediation history, trained continuously by `watch --ranking` and
   promoted only when it beats the current model on a time-ordered holdout.
+  Its state is tamper-evident: an append-only, hash-chained event log in
+  the database records every label, version, promotion and rollback; a
+  state that does not verify falls back to severity order with a warning;
+  label bursts and new actor names are weighted down and held for review;
+  an optional event key authenticates the log (`ranking seal`).
 - Fine-tuning: `k8g ai dataset export` (redacted, rule-held-out validation
   split), `k8g ai eval` as a promotion gate against the base model, and a
   LoRA/QLoRA kit in `training/` with serving through vLLM, llama.cpp or

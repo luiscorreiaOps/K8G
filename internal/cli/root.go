@@ -130,6 +130,8 @@ func New(out, errOut io.Writer) *cobra.Command {
 	f := root.PersistentFlags()
 	f.BoolVar(&inCluster, "in-cluster", false, "Use the Pod's mounted ServiceAccount instead of a kubeconfig")
 	f.StringVar(&path, "config", "", "JSON configuration file with defaults for these flags")
+	var rankingEventKey string
+	f.StringVar(&rankingEventKey, rankingEventKeyFlag, "", "Key file (0600) that authenticates the ranking event log in --db, or off; must agree with --config")
 	f.StringVar(&kubeconfig, "kubeconfig", "", "Kubeconfig file to use (default: $KUBECONFIG or ~/.kube/config)")
 	f.StringVar(&cfg.Context, "context", "", "Kubeconfig context to use (default: the current context)")
 	f.StringVarP(&cfg.Namespace, "namespace", "n", "default", "Namespace to check, or a comma-separated list of up to 50")
@@ -216,11 +218,16 @@ func New(out, errOut io.Writer) *cobra.Command {
 			if !f.Changed("llm") {
 				cfg.LLM = loaded.LLM
 			}
-			cfg.Learned, cfg.ExternalAnalyzers, cfg.Remediation, cfg.Source = loaded.Learned, loaded.ExternalAnalyzers, loaded.Remediation, loaded.Source
+			cfg.Learned, cfg.ExternalAnalyzers, cfg.Remediation, cfg.Ranking, cfg.Source = loaded.Learned, loaded.ExternalAnalyzers, loaded.Remediation, loaded.Ranking, loaded.Source
 		}
 		if err := cfg.Validate(); err != nil {
 			return fail(2, err.Error())
 		}
+		decl, err := resolveRankingDecl(rankingEventKey, f.Changed(rankingEventKeyFlag), &cfg)
+		if err != nil {
+			return err
+		}
+		cmd.SetContext(withRankingDecl(cmd.Context(), decl))
 		if cfg.LLM == "choice" && cmd.Name() != "investigate" {
 			return fail(2, "choice mode is supported only by investigate")
 		}

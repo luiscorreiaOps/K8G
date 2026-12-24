@@ -153,14 +153,14 @@ func TestTrainPromoteAndRollback(t *testing.T) {
 	if err != nil || second.Promoted || second.Status != incidentstore.ModelCandidate {
 		t.Fatalf("--no-promote must leave a passing candidate: %+v %v", second, err)
 	}
-	if err := store.PromoteRankingModel(ctx, second.Version, "operator", time.Now()); err != nil {
+	if err := store.PromoteRankingModel(ctx, incidentstore.RankingChange{Version: second.Version, Reason: "operator", At: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	from, to, err := store.RollbackRankingModel(ctx, "bad", time.Now())
+	from, to, err := store.RollbackRankingModel(ctx, incidentstore.RankingChange{Reason: "bad", At: time.Now()})
 	if err != nil || from != second.Version || to != out.Version {
 		t.Fatalf("rollback %d -> %d (%v)", from, to, err)
 	}
-	if from, to, err = store.RollbackRankingModel(ctx, "bad", time.Now()); err != nil || from != out.Version || to != 0 {
+	if from, to, err = store.RollbackRankingModel(ctx, incidentstore.RankingChange{Reason: "bad", At: time.Now()}); err != nil || from != out.Version || to != 0 {
 		t.Fatalf("second rollback %d -> %d (%v)", from, to, err)
 	}
 	if m, err := svc.ActiveModel(ctx); err != nil || m != Prior() {

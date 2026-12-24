@@ -360,11 +360,11 @@ func TestWatchRankedSampleGolden(t *testing.T) {
 	model.Weights[ranking.FFamilyAnomaly] = 0.5
 	model.Weights[ranking.FKindPod] = -0.25
 	weights, _ := model.MarshalWeights()
-	version, err := store.SaveRankingModel(ctx, incidentstore.RankingModelRecord{Status: incidentstore.ModelCandidate, FeatureSet: ranking.FeatureSet, Weights: weights, Metrics: json.RawMessage(`{}`), Labels: 30, Reason: "fixture", CreatedAt: fixed})
+	version, err := store.SaveRankingModel(ctx, incidentstore.RankingModelRecord{Status: incidentstore.ModelCandidate, FeatureSet: ranking.FeatureSet, Weights: weights, Metrics: json.RawMessage(`{}`), Labels: 30, Reason: "fixture", CreatedAt: fixed}, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.PromoteRankingModel(ctx, version, "fixture", fixed); err != nil {
+	if err := store.PromoteRankingModel(ctx, incidentstore.RankingChange{Version: version, Reason: "fixture", At: fixed}); err != nil {
 		t.Fatal(err)
 	}
 	service := ranking.NewService(store)

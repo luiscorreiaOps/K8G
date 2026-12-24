@@ -149,23 +149,23 @@ func TestRankingModelLifecycleAndPruning(t *testing.T) {
 	ctx := context.Background()
 	s := openRankingStore(t)
 	save := func(status string) int {
-		v, err := s.SaveRankingModel(ctx, RankingModelRecord{Status: status, FeatureSet: "fs", Weights: json.RawMessage(`{}`), Metrics: json.RawMessage(`{}`), Labels: 30, Reason: "r", CreatedAt: time.Now().UTC()})
+		v, err := s.SaveRankingModel(ctx, RankingModelRecord{Status: status, FeatureSet: "fs", Weights: json.RawMessage(`{}`), Metrics: json.RawMessage(`{}`), Labels: 30, Reason: "r", CreatedAt: time.Now().UTC()}, "test")
 		if err != nil {
 			t.Fatal(err)
 		}
 		return v
 	}
-	if _, err := s.SaveRankingModel(ctx, RankingModelRecord{Status: ModelActive}); err == nil {
+	if _, err := s.SaveRankingModel(ctx, RankingModelRecord{Status: ModelActive}, "test"); err == nil {
 		t.Fatal("a new model must not be stored as active directly")
 	}
 	v1 := save(ModelCandidate)
-	if err := s.PromoteRankingModel(ctx, v1, "gates", time.Now()); err != nil {
+	if err := s.PromoteRankingModel(ctx, RankingChange{Version: v1, Reason: "gates", At: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.PromoteRankingModel(ctx, v1, "again", time.Now()); err == nil {
+	if err := s.PromoteRankingModel(ctx, RankingChange{Version: v1, Reason: "again", At: time.Now()}); err == nil {
 		t.Fatal("promoting the active model must fail")
 	}
-	if err := s.PromoteRankingModel(ctx, 999, "x", time.Now()); err == nil {
+	if err := s.PromoteRankingModel(ctx, RankingChange{Version: 999, Reason: "x", At: time.Now()}); err == nil {
 		t.Fatal("promoting a missing model must fail")
 	}
 	for i := 0; i < maxRankingModels+5; i++ {
@@ -183,10 +183,10 @@ func TestRankingModelLifecycleAndPruning(t *testing.T) {
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM ranking_models`).Scan(&total); err != nil || total != maxRankingModels+1 {
 		t.Fatalf("stored models %d (%v)", total, err)
 	}
-	if _, _, err := s.RollbackRankingModel(ctx, "bad", time.Now()); err != nil {
+	if _, _, err := s.RollbackRankingModel(ctx, RankingChange{Reason: "bad", At: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.RollbackRankingModel(ctx, "bad", time.Now()); err == nil {
+	if _, _, err := s.RollbackRankingModel(ctx, RankingChange{Reason: "bad", At: time.Now()}); err == nil {
 		t.Fatal("rollback without an active model must fail")
 	}
 }
@@ -319,29 +319,29 @@ func TestRankingTimestampsAreFixedWidth(t *testing.T) {
 	}
 }
 
-// Two retired versions promoted within one second with variable-width
-// timestamps: rollback must reactivate the one promoted last, not the one
-// whose text sorts last.
-func TestRollbackOrdersPromotionsByTime(t *testing.T) {
+// Rollback reactivates the version promoted last according to the event
+// log. The promoted_at column is editable and not authoritative: rewriting
+// it to make an older version look more recent changes nothing.
+func TestRollbackFollowsTheEventLogNotPromotedAt(t *testing.T) {
 	ctx := context.Background()
 	s := openRankingStore(t)
 	var versions []int
 	for i := 0; i < 3; i++ {
-		v, err := s.SaveRankingModel(ctx, RankingModelRecord{Status: ModelCandidate, FeatureSet: "fs", Weights: json.RawMessage(`{}`), Metrics: json.RawMessage(`{}`), Labels: 30, Reason: "r", CreatedAt: time.Now().UTC()})
+		v, err := s.SaveRankingModel(ctx, RankingModelRecord{Status: ModelCandidate, FeatureSet: "fs", Weights: json.RawMessage(`{}`), Metrics: json.RawMessage(`{}`), Labels: 30, Reason: "r", CreatedAt: time.Now().UTC()}, "test")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := s.PromoteRankingModel(ctx, v, "gates", time.Now()); err != nil {
+		if err := s.PromoteRankingModel(ctx, RankingChange{Version: v, Reason: "gates", At: time.Now()}); err != nil {
 			t.Fatal(err)
 		}
 		versions = append(versions, v)
 	}
-	if _, err := s.db.Exec(`UPDATE ranking_models SET promoted_at = CASE version WHEN ? THEN '2026-03-01T00:00:00Z' WHEN ? THEN '2026-03-01T00:00:00.5Z' END WHERE version IN (?, ?)`, versions[1], versions[0], versions[0], versions[1]); err != nil {
+	if _, err := s.db.Exec(`UPDATE ranking_models SET promoted_at = CASE version WHEN ? THEN '2026-03-01T00:00:00Z' WHEN ? THEN '2027-03-01T00:00:00.5Z' END WHERE version IN (?, ?)`, versions[1], versions[0], versions[0], versions[1]); err != nil {
 		t.Fatal(err)
 	}
-	from, to, err := s.RollbackRankingModel(ctx, "bad", time.Now())
-	if err != nil || from != versions[2] || to != versions[0] {
-		t.Fatalf("rollback %d -> %d (%v), want %d -> %d", from, to, err, versions[2], versions[0])
+	from, to, err := s.RollbackRankingModel(ctx, RankingChange{Reason: "bad", At: time.Now()})
+	if err != nil || from != versions[2] || to != versions[1] {
+		t.Fatalf("rollback %d -> %d (%v), want %d -> %d", from, to, err, versions[2], versions[1])
 	}
 }
 
@@ -351,7 +351,7 @@ func TestPruningKeepsRollbackTargets(t *testing.T) {
 	ctx := context.Background()
 	s := openRankingStore(t)
 	save := func(status string) int {
-		v, err := s.SaveRankingModel(ctx, RankingModelRecord{Status: status, FeatureSet: "fs", Weights: json.RawMessage(`{}`), Metrics: json.RawMessage(`{}`), Labels: 30, Reason: "r", CreatedAt: time.Now().UTC()})
+		v, err := s.SaveRankingModel(ctx, RankingModelRecord{Status: status, FeatureSet: "fs", Weights: json.RawMessage(`{}`), Metrics: json.RawMessage(`{}`), Labels: 30, Reason: "r", CreatedAt: time.Now().UTC()}, "test")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -361,7 +361,7 @@ func TestPruningKeepsRollbackTargets(t *testing.T) {
 	t0 := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
 	for i := 0; i < maxRollbackTargets+3; i++ {
 		v := save(ModelCandidate)
-		if err := s.PromoteRankingModel(ctx, v, "gates", t0.Add(time.Duration(i)*time.Minute)); err != nil {
+		if err := s.PromoteRankingModel(ctx, RankingChange{Version: v, Reason: "gates", At: t0.Add(time.Duration(i) * time.Minute)}); err != nil {
 			t.Fatal(err)
 		}
 		promoted = append(promoted, v)
@@ -380,7 +380,7 @@ func TestPruningKeepsRollbackTargets(t *testing.T) {
 		}
 	}
 	for i := len(promoted) - 1; i > len(promoted)-1-maxRollbackTargets; i-- {
-		from, to, err := s.RollbackRankingModel(ctx, "bad", t0.Add(time.Hour))
+		from, to, err := s.RollbackRankingModel(ctx, RankingChange{Reason: "bad", At: t0.Add(time.Hour)})
 		if err != nil || from != promoted[i] || to != promoted[i-1] {
 			t.Fatalf("rollback %d -> %d (%v), want %d -> %d", from, to, err, promoted[i], promoted[i-1])
 		}

@@ -65,7 +65,7 @@ func TestActorWeightIsCapped(t *testing.T) {
 	for _, e := range ex {
 		perActor[e.Actor] += e.Weight
 	}
-	// Cap is max(0.5 * 310, 100) = 155.
+	// Cap is max(0.5 * 310, actorFloor) = 155.
 	if math.Abs(perActor["mallory"]-155) > 1e-9 || perActor["bob"] != 10 || report.ActorsCapped != 1 {
 		t.Fatalf("actor weights %v report %+v", perActor, report)
 	}

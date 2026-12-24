@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
@@ -32,6 +33,9 @@ type Config struct {
 	ExternalAnalyzers *ExternalAnalyzers `json:"externalAnalyzers,omitempty"`
 	// Remediation declares this machine's choices for 'lab-remediate'.
 	Remediation *Remediation `json:"remediation,omitempty"`
+	// Ranking declares how this machine guards the learned ranking state
+	// of --db files (docs/ai/ranking.md).
+	Ranking *Ranking `json:"ranking,omitempty"`
 	// Source is the file the configuration was loaded from, for messages.
 	Source string `json:"-"`
 }
@@ -88,6 +92,75 @@ func (r *Remediation) Validate() error {
 		return nil
 	}
 	return errors.New(`remediation.requireAuditSink must be "on" or "off"`)
+}
+
+// Ranking is the learned ranking declaration of a config file. An empty
+// field declares nothing; "off" is an explicit declaration to turn a
+// defense off. A flag that declares something else is an error, never a
+// silent override.
+type Ranking struct {
+	// EventKey is "off" or the absolute path of the HMAC key file (0600)
+	// that authenticates the ranking event log.
+	EventKey string `json:"eventKey,omitempty"`
+	// ActorShare is "off" or the per-actor and new-actor weight cap, a
+	// fraction (a JSON number).
+	ActorShare Share `json:"actorShare,omitempty"`
+	// BurstWindow is "off" or a duration such as "24h".
+	BurstWindow string `json:"burstWindow,omitempty"`
+	// MinActors and MinSources are the provenance gates; 0 declares
+	// nothing.
+	MinActors  int `json:"minActors,omitempty"`
+	MinSources int `json:"minSources,omitempty"`
+}
+
+// Share is a fraction written as a JSON number, or the string "off". It
+// holds the number's shortest decimal text, or "off".
+type Share string
+
+// UnmarshalJSON accepts a number or "off".
+func (s *Share) UnmarshalJSON(raw []byte) error {
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		if text != "off" {
+			return errors.New(`must be a number or "off"`)
+		}
+		*s = "off"
+		return nil
+	}
+	var f float64
+	if err := json.Unmarshal(raw, &f); err != nil {
+		return errors.New(`must be a number or "off"`)
+	}
+	*s = Share(strconv.FormatFloat(f, 'g', -1, 64))
+	return nil
+}
+
+// MarshalJSON writes a number, or "off".
+func (s Share) MarshalJSON() ([]byte, error) {
+	if s == "" || s == "off" {
+		return json.Marshal(string(s))
+	}
+	return []byte(s), nil
+}
+
+// Validate checks the form of each declaration; the ranking package
+// checks the ranges when they are used.
+func (r *Ranking) Validate() error {
+	if r == nil {
+		return nil
+	}
+	if r.EventKey != "" && r.EventKey != "off" && !filepath.IsAbs(r.EventKey) {
+		return errors.New(`ranking.eventKey must be "off" or an absolute path`)
+	}
+	if r.BurstWindow != "" && r.BurstWindow != "off" {
+		if _, err := time.ParseDuration(r.BurstWindow); err != nil {
+			return errors.New(`ranking.burstWindow must be "off" or a duration such as "24h"`)
+		}
+	}
+	if r.MinActors < 0 || r.MinSources < 0 {
+		return errors.New("ranking.minActors and ranking.minSources must be positive")
+	}
+	return nil
 }
 
 // MaxTrustedKeys bounds the trusted keys of one declaration.
@@ -158,6 +231,9 @@ func (c Config) Validate() error {
 		return err
 	}
 	if err := c.Remediation.Validate(); err != nil {
+		return err
+	}
+	if err := c.Ranking.Validate(); err != nil {
 		return err
 	}
 	if c.APIVersion != domain.Version || !validNamespaces || c.PageSize < 1 || c.PageSize > 1000 || c.MaxObjects < 1 || c.MaxObjects > 100000 || (c.LLM != "off" && c.LLM != "choice") {

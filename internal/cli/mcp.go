@@ -71,7 +71,7 @@ func (f *mcpOptionsFlags) register(cmd *cobra.Command) {
 
 // build resolves the flags into mcp.Options, mirroring the API "serve"
 // command's construction.
-func (f *mcpOptionsFlags) build(log *logx.Logger, base mcp.Options) (mcp.Options, func(), error) {
+func (f *mcpOptionsFlags) build(ctx context.Context, log *logx.Logger, base mcp.Options) (mcp.Options, func(), error) {
 	noop := func() {}
 	if err := f.validateAI(); err != nil {
 		return base, noop, err
@@ -141,6 +141,12 @@ func (f *mcpOptionsFlags) build(log *logx.Logger, base mcp.Options) (mcp.Options
 		}
 		base.IncidentStore = store
 		closeStore = func() { _ = store.Close() }
+		if f.rankingEnabled {
+			if err := applyRankingKey(ctx, store); err != nil {
+				closeStore()
+				return base, noop, err
+			}
+		}
 	}
 	base.Ranking, base.RankingScope = f.rankingEnabled, f.rankingScope
 	if f.runbooksPath != "" {
@@ -222,7 +228,7 @@ k8g mcp -A --incidents-db ~/k8g/incidents.db --runbooks-path ~/runbooks
 k8g mcp serve-http --token-file ~/.config/k8g-tokens/api.token -n shop`,
 		Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 			timeout, _ := time.ParseDuration(cfg.Timeout)
-			opts, closeStore, err := optFlags.build(logFor(cmd, "mcp"), mcp.Options{Version: Version, Timeout: timeout, Collect: collect})
+			opts, closeStore, err := optFlags.build(cmd.Context(), logFor(cmd, "mcp"), mcp.Options{Version: Version, Timeout: timeout, Collect: collect})
 			if err != nil {
 				return fail(2, err.Error())
 			}
@@ -267,7 +273,7 @@ k8g mcp serve-http --token-file ~/.config/k8g-tokens/mcp.token \
 				return fail(2, err.Error())
 			}
 			timeout, _ := time.ParseDuration(cfg.Timeout)
-			opts, closeStore, err := httpFlags.build(logFor(cmd, "mcp-http"), mcp.Options{Version: Version, Timeout: timeout, Collect: collect})
+			opts, closeStore, err := httpFlags.build(cmd.Context(), logFor(cmd, "mcp-http"), mcp.Options{Version: Version, Timeout: timeout, Collect: collect})
 			if err != nil {
 				return fail(2, err.Error())
 			}
