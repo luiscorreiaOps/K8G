@@ -1099,7 +1099,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 		}
 		root.AddCommand(cmd)
 	}
-	root.AddCommand(doctorCommand(out, &output, collect, connectForAuth))
+	root.AddCommand(doctorCommand(out, &output, collect, connectForAuth, learnedConf))
 	return root
 }
 

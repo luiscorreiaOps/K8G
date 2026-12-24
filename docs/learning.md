@@ -92,12 +92,25 @@ finding, lowers a severity, selects a runbook or reaches a model prompt.
 Every report that used a pack logs its generation and how many findings it
 marked, and the report's limitations say so.
 
+`k8g doctor --learned-pack D` reads each pack the way a scan does and reports
+its generation, age, signature and limits; it warns when a newer generation
+was skipped, the pack was not rebuilt for 30 days, a limit is near or its
+rules are pinned to another cluster.
+
 ## Generations, limits and who changed what
 
 Each build, pause, resume, delete, edit and rollback writes a new generation
 (`gen-000001`, `gen-000002`, ...). Nothing is edited in place. The newest
 generation that verifies is used; a damaged one is skipped with a warning.
 `--keep` (default 5, at least 2) bounds the generations on disk.
+
+Writers of one pack take turns: each holds a lock (`.lock` in the pack
+directory) from reading the generation it derives from until the new one is
+in place, so concurrent `build`, `pause`, `edit` or `rollback` commands never
+drop each other's change. A writer that finds the pack busy logs that it is
+waiting and waits up to 2 minutes (Ctrl-C stops it), then exits 1. Readers
+never wait, and a command that cannot start a pack does not create a missing
+directory.
 
 | Limit | Value | When reached |
 |---|---|---|

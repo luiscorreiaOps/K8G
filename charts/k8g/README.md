@@ -24,8 +24,8 @@ kubectl -n <namespace> logs job/k8g-k8g-1        # JSON report
 
 Add `--set schedule='*/5 * * * *'` for a CronJob instead of a one-shot Job.
 
-The Pod runs as UID/GID 65532 (sidecars as UIDs of their own in group 65532,
-see below) with a read-only root filesystem, seccomp
+The Pod runs as UID/GID 65532 (external analyzer sidecars as UIDs of their
+own in group 65532, see below) with a read-only root filesystem, seccomp
 `RuntimeDefault`, no capabilities, no privilege escalation and explicit
 resource limits. Reports go to container stdout and operational logs to
 stderr (silent at the default `log.level=info`); nothing is persisted or sent
@@ -100,8 +100,9 @@ externalAnalyzers:
 
 - Each sidecar runs as a UID of its own: `runAsUser`, or 65540 plus its
   index. UIDs must be unique and never 65532, the UID of K8G's own
-  containers (scanner and learned sidecar); the name `learned` is reserved. Sidecars run in
-  group 65532 with a read-only root filesystem and no capabilities.
+  containers (scanner and learned sidecar); the name `learned` is reserved.
+  Sidecars run in group 65532 with a read-only root filesystem and no
+  capabilities.
 - Each socket lives in an emptyDir mounted by that sidecar and the scanner
   only, so no sidecar can reach another's socket. The scanner passes
   `--external-analyzer-uid=<name>=<UID>` and refuses a socket not owned by
@@ -328,12 +329,13 @@ collected or drafted (status message prefixed `TargetNamespaceMismatch`), and
 the target is resolved by namespace, kind and name, never by kind and name
 across namespaces. An `Investigation` also analyzes only that namespace's
 evidence plus cluster-scoped objects such as Nodes (and their Events); to
-investigate a Node, leave `spec.target.namespace` empty. A `RemediationPlan` must be
-created in the namespace its cluster's remediation policy covers; in any other
-namespace it is `Rejected` with `PolicyNamespaceMismatch`. An `Incident` passes
-its target to its child `Investigation`, so the same rule applies to it. There
-is no cross-namespace mode: grant `create` on `remediationplans` only in the
-policy's namespace, to the people allowed to trigger its pre-approved actions.
+investigate a Node, leave `spec.target.namespace` empty. A `RemediationPlan`
+must be created in the namespace its cluster's remediation policy covers; in
+any other namespace it is `Rejected` with `PolicyNamespaceMismatch`. An
+`Incident` passes its target to its child `Investigation`, so the same rule
+applies to it. There is no cross-namespace mode: grant `create` on
+`remediationplans` only in the policy's namespace, to the people allowed to
+trigger its pre-approved actions.
 
 `operator.probes` (Loki, Prometheus or Mimir with its `/prometheus` prefix,
 Tempo) makes every `Investigation` also query the target's logs, metrics and
@@ -431,7 +433,8 @@ plane's (and nodes', for probes) CIDRs, and use `--client-ca` where the
 control plane allows it. `GET /status` reveals whether enforcement is on, so
 it answers `403` unless the webhook runs with `--status-token-file` (query it
 with `k8g guardian-webhook status --token-file`) or `--client-ca` (query it
-with `--cert`/`--key`); the chart sets neither.
+with `--cert`/`--key`); the chart sets neither. `k8g doctor` checks it with
+`--guardian-webhook-token-file` or `--guardian-webhook-cert`/`-key`.
 
 ## Logs
 

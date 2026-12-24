@@ -25,8 +25,9 @@ k8g scan -n payments --local-rules rules.json
 | expires at most 180 days after it was created | an expired rule is skipped and the report says so |
 
 The rules file is trusted configuration: it must be a regular file, not a
-symlink, not writable by group or others, at most 1 MiB, with at most 200
-rules. Text with control characters or secret shapes is refused.
+symlink, owned by you or root, not writable by group or others, at most
+1 MiB, with at most 200 rules. Text with control characters or secret shapes
+is refused.
 
 ## Format
 
@@ -94,6 +95,10 @@ rule never runs on another cluster's bundles, so "no false alarm" there would
 prove nothing. The command exits with 3 when any rule fails, like
 `k8g doctor`, and with 2 for an invalid rules file, bundle or flag.
 `-o json` and `-o yaml` print the same result as data.
+
+`k8g doctor --local-rules FILE` loads the file with the same checks and runs
+the rules on the cluster it collects, so expired rules and rules pinned to
+another cluster, which every scan skips, show up as a warning.
 
 ```
 RULE                           POSITIVE  HEALTHY  FINDINGS  STATUS  REASON

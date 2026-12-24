@@ -155,6 +155,21 @@ func (l *Logger) Named(component string) *Logger {
 	return &Logger{core: l.core, component: component}
 }
 
+// SetOutput sends the events of l, and of every logger sharing its
+// configuration, to w from now on and returns the previous writer, so a
+// caller can route them through a terminal progress line and restore them
+// afterwards. A nil logger returns nil.
+func (l *Logger) SetOutput(w io.Writer) io.Writer {
+	if l == nil {
+		return nil
+	}
+	l.core.mu.Lock()
+	defer l.core.mu.Unlock()
+	prev := l.core.out
+	l.core.out = w
+	return prev
+}
+
 // Enabled reports whether events at level are written.
 func (l *Logger) Enabled(level Level) bool {
 	return l != nil && level >= l.core.level

@@ -117,11 +117,13 @@ default 10s, 1s-60s), at most 16 analyzers, run at most
 ### gRPC
 
 ```bash
-k8g scan --external-analyzer owner-label=unix:///var/run/k8g-analyzers/owner-label.sock
+k8g scan --external-analyzer owner-label=unix:///var/run/k8g-analyzers/owner-label/owner-label.sock \
+  --external-analyzer-uid owner-label=65540
 ```
 
-- `unix:///absolute/path.sock` is the intended setup: a sidecar sharing an
-  emptyDir with K8G (see the chart's `externalAnalyzers` values).
+- `unix:///absolute/path.sock` is the intended setup: a sidecar running as
+  its own UID, with its socket in an emptyDir only it and K8G mount (see
+  the chart's `externalAnalyzers` values).
 - Before connecting, and on every reconnection, K8G checks the socket: it
   must be a socket, not a symlink, owned by the UID declared with
   `--external-analyzer-uid name=UID` or, without one, by you or root. Its
@@ -192,6 +194,11 @@ names in lowerCamelCase or as in the proto, enums as names such as
 | `--external-analyzer-ca`, `-cert`, `-key` | | TLS for non-loopback gRPC targets |
 
 Names are 1-32 lowercase letters, digits or `-`, unique per run.
+
+`k8g doctor` takes the same flags and asks each analyzer to describe itself
+through the same transport, socket owner and peer checks as a scan, without
+sending evidence. Each analyzer gets a row with its version and kinds, or
+the reason a scan would report it unavailable and what to change.
 
 ## Examples
 

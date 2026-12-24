@@ -25,7 +25,7 @@ func TestDoctorChecksNotConfiguredByDefault(t *testing.T) {
 		checkLoki(ctx, "", nil),
 		checkPrometheus(ctx, "", nil),
 		checkTempo(ctx, "", nil),
-		checkGuardianWebhook(ctx, "", "", false),
+		checkGuardianWebhook(ctx, "", "", false, guardianStatusAuth{}),
 		checkExecGateway(ctx, "", "", false),
 		checkIncidentsDB(""),
 		checkVault("", ""),
@@ -119,13 +119,13 @@ func TestDoctorGuardianWebhook(t *testing.T) {
 	defer srv.Close()
 	ctx := context.Background()
 
-	if got := checkGuardianWebhook(ctx, srv.URL, "", true); got.Status != doctorOK {
+	if got := checkGuardianWebhook(ctx, srv.URL, "", true, guardianStatusAuth{}); got.Status != doctorOK {
 		t.Fatalf("expected ok, got %s (%s)", got.Status, got.Detail)
 	}
-	if got := checkGuardianWebhook(ctx, srv.URL, "", false); got.Status != doctorFail {
+	if got := checkGuardianWebhook(ctx, srv.URL, "", false, guardianStatusAuth{}); got.Status != doctorFail {
 		t.Fatalf("without --ca or --insecure-skip-verify should fail, got %s", got.Status)
 	}
-	if !strings.Contains(checkGuardianWebhook(ctx, srv.URL, "", false).Detail, "insecure-skip-verify") {
+	if !strings.Contains(checkGuardianWebhook(ctx, srv.URL, "", false, guardianStatusAuth{}).Detail, "insecure-skip-verify") {
 		t.Fatal("expected detail to mention the required escape hatch")
 	}
 }
@@ -135,7 +135,7 @@ func TestDoctorGuardianWebhookPolicyLoadFailing(t *testing.T) {
 		fmt.Fprint(w, `{"mode":"enforce","policyVersion":"v1","ruleCount":0,"policyLoadFailing":true}`)
 	}))
 	defer srv.Close()
-	if got := checkGuardianWebhook(context.Background(), srv.URL, "", true); got.Status != doctorFail {
+	if got := checkGuardianWebhook(context.Background(), srv.URL, "", true, guardianStatusAuth{}); got.Status != doctorFail {
 		t.Fatalf("policyLoadFailing should fail, got %s", got.Status)
 	}
 }
@@ -158,8 +158,29 @@ func TestDoctorExecGateway(t *testing.T) {
 
 func TestDoctorIncidentsDB(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "incidents.db")
-	if got := checkIncidentsDB(path); got.Status != doctorOK {
+	// doctor reports; it never creates the store or changes its mode.
+	if got := checkIncidentsDB(path); got.Status != doctorWarn || !strings.Contains(got.Detail, "does not exist yet") {
+		t.Fatalf("missing store: %+v", got)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("doctor created the store: %v", err)
+	}
+	s, err := incidentstore.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if got := checkIncidentsDB(path); got.Status != doctorOK || !strings.Contains(got.Detail, "schema-checked") {
 		t.Fatalf("expected ok, got %s (%s)", got.Status, got.Detail)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := checkIncidentsDB(path); got.Status != doctorWarn || !strings.Contains(got.Fix, "chmod 600") {
+		t.Fatalf("open store: %+v", got)
+	}
+	if st, _ := os.Stat(path); st.Mode().Perm() != 0o644 {
+		t.Fatalf("doctor changed the mode to %04o", st.Mode().Perm())
 	}
 }
 
@@ -315,7 +336,7 @@ func TestDoctorReportsConnectionFailureInsteadOfAborting(t *testing.T) {
 	var out bytes.Buffer
 	cmd := doctorCommand(&out, &output, func(context.Context) (domain.Bundle, error) {
 		return domain.Bundle{}, errors.New("kubeconfig context not found")
-	}, nil)
+	}, nil, nil)
 	cmd.SilenceErrors, cmd.SilenceUsage = true, true
 	cmd.SetArgs(nil)
 	err := cmd.Execute()

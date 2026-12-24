@@ -57,7 +57,10 @@ contains.
   --note`) come back, marked unverified, on the prior and similar past
   incidents of later investigations and in the `search_runbooks` tool.
 - `k8g doctor`: installation, cluster access, coverage and integration checks,
-  each failing check with the fix to apply.
+  plus local rules, learned packs and external analyzers, each failing check
+  with the fix to apply. One version request tells an unreachable API server
+  apart before any list is tried, independent checks run at once, and a
+  terminal shows an animated progress line (`--no-progress` turns it off).
 - Helm chart with NetworkPolicy, PodDisruptionBudgets, per-component resources
   and render-time guards for unsafe combinations.
 - `k8g console` (`ui`): an interactive read-only view of one snapshot with
@@ -151,13 +154,16 @@ contains.
   context; exec analyzers run the very file that was checked and leave no
   child process behind. The Guardian webhook reads request bodies before
   taking a slot, can require client certificates (`--client-ca`), serves
-  `/status` only with `--status-token-file`, caps policy files at 1 MiB and
-  needs `allowEmpty: true` for a policy with no rules; watch checkpoints live
-  in a private state directory. `RemediationPlan` and `Investigation` act
-  only in their own namespace. Learned pack writers wait for each other.
-  Redaction covers more secret forms, logs escape control characters, JSON
-  nested deeper than 64 levels is refused and the incident database is
-  private (0600).
+  `/status` only with `--status-token-file` or a client certificate, caps
+  policy files at 1 MiB and needs `allowEmpty: true` for a policy with no
+  rules; watch checkpoints live in a private state directory.
+  `RemediationPlan` and `Investigation` act only in their own namespace.
+  Learned pack writers wait for each other, and local rules files must be
+  owned by you or root. Redaction covers more secret forms, logs and `query`
+  output escape control characters, JSON nested deeper than 64 levels is
+  refused and the incident database is private (0600).
+- Exit codes: a missing or invalid `--file` evidence bundle exits 2 and an
+  unreadable one 1; `watch` stopped by SIGINT or SIGTERM exits 0.
 
 ### AI
 
