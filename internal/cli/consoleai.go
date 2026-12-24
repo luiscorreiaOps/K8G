@@ -25,7 +25,7 @@ import (
 
 // connectionFields are the console settings that name the model; model
 // flags on the command line replace them all.
-var connectionFields = []string{"ai.provider", "ai.endpoint", "ai.model", "ai.key-env", "ai.key-file", "ai.allow-external"}
+var connectionFields = []string{"ai.provider", "ai.endpoint", "ai.model", "ai.key-env", "ai.key-file", "ai.allow-external", "ai.cli"}
 
 // consoleAI wraps the console's source with the AI questions and the
 // console settings: the model comes from the model flags or, without
@@ -79,6 +79,7 @@ func (c *consoleAI) flagValues(cmd *cobra.Command) map[string]string {
 	add("ai.key-env", "model-api-key-env", f.conn.apiKeyEnv)
 	add("ai.key-file", "model-api-key-file", f.conn.apiKeyFile)
 	add("ai.allow-external", "model-allow-external", map[bool]string{true: "on", false: "off"}[f.conn.allowExternal])
+	add("ai.cli", "model-cli", f.cliFlags.name)
 	add("display.color", "color", c.colorFlag)
 	return out
 }
@@ -188,7 +189,7 @@ func checkEgressFlags(mf *modelFlags) error {
 // non-loopback endpoint with ai.allow-external on is allowed exactly as
 // --model-allow-nonloopback with --model-allowed-host naming its host.
 func settingsModelFlags(a consolecfg.AI, base *modelFlags) (*modelFlags, error) {
-	if a.Model == "" {
+	if a.Model == "" && a.CLI == "" {
 		return nil, nil
 	}
 	timeout := local.DefaultRequestTimeout
@@ -198,6 +199,7 @@ func settingsModelFlags(a consolecfg.AI, base *modelFlags) (*modelFlags, error) 
 	mf := &modelFlags{setup: egressFrom(base), endpoint: a.Endpoint, model: a.Model,
 		circuitCooldown: 30 * time.Second, rateWindow: time.Minute, tokenWindow: time.Minute, timeWindow: time.Hour, timeout: timeout}
 	mf.conn = connFlags{prefix: "model", provider: a.Provider, apiKeyEnv: a.APIKeyEnv, apiKeyFile: a.APIKeyFile, allowExternal: a.AllowExternal == "on"}
+	mf.cliFlags.name = a.CLI
 	if a.Endpoint != "" && mf.conn.allowExternal && local.NeedsEgressGuard(a.Endpoint) {
 		u, err := url.Parse(a.Endpoint)
 		if err != nil || u.Host == "" {
@@ -498,7 +500,7 @@ func (c *consoleAI) PreviewAI(ctx context.Context) (string, error) {
 	c.mu.Unlock()
 	var mf *modelFlags
 	if c.fromFlags {
-		mf = &modelFlags{setup: egressFrom(c.flags), endpoint: c.flags.endpoint, model: c.flags.model, conn: c.flags.conn, allowNonLoopback: c.flags.allowNonLoopback, allowedHosts: c.flags.allowedHosts, timeout: c.flags.timeout, circuitCooldown: time.Second, rateWindow: time.Minute, tokenWindow: time.Minute, timeWindow: time.Hour}
+		mf = &modelFlags{setup: egressFrom(c.flags), endpoint: c.flags.endpoint, model: c.flags.model, conn: c.flags.conn, cliFlags: c.flags.cliFlags, allowNonLoopback: c.flags.allowNonLoopback, allowedHosts: c.flags.allowedHosts, timeout: c.flags.timeout, circuitCooldown: time.Second, rateWindow: time.Minute, tokenWindow: time.Minute, timeWindow: time.Hour}
 		if c.flags.setup.configFile != "" {
 			return "", errors.New("preview a profiles file with 'k8g models egress-preview --model-config FILE'")
 		}

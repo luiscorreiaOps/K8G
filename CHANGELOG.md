@@ -109,3 +109,7 @@ contains.
   one finding, incident, investigation, SRE case or the coverage, answers
   validated and marked unverified; console Settings (`,`, `k8g console
   settings`) and settings backups without keys (`k8g config export|import`).
+- Terminal AI CLIs as a provider (`--model-cli claude-code|codex`, `ai.cli`
+  in `--config`, `ai.cli` in console Settings): your own signed-in CLI
+  answers the fixed questions inside a bubblewrap or Landlock sandbox, data
+  on stdin, behind the same consent and egress guard as a hosted provider.

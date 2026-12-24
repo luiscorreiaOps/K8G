@@ -49,6 +49,9 @@ type AI struct {
 	APIKeyFile    string `json:"apiKeyFile,omitempty"`
 	AllowExternal string `json:"allowExternal,omitempty"`
 	Answers       string `json:"answers,omitempty"`
+	// CLI is a terminal AI CLI preset name (never a path or an argv):
+	// the person's own signed-in CLI, found by its fixed name on PATH.
+	CLI string `json:"cli,omitempty"`
 }
 
 // Display is how the console draws.
@@ -78,13 +81,18 @@ type Field struct {
 // model server on this machine.
 var Providers = []string{"openai", "anthropic", "azure-openai", "bedrock", "gemini", "openrouter", "groq", "mistral", "openai-compatible"}
 
+// CLIPresets are the terminal AI CLI presets the console offers (the
+// shipped presets of internal/llm/local; a test keeps them equal). The
+// Settings screen lists those whose program is on PATH.
+var CLIPresets = []string{"claude-code", "codex"}
+
 // Fields are every setting, in display order.
 var Fields = []Field{
 	{Name: "ai.provider", Label: "AI provider", Help: "a hosted provider preset, or unset for a model server on this machine", Options: Providers, Flag: "--model-provider", Default: "a model on this machine",
 		get: func(s *Settings) string { return s.AI.Provider }, set: func(s *Settings, v string) { s.AI.Provider = v }},
 	{Name: "ai.endpoint", Label: "AI endpoint", Help: "the model server URL; a loopback origin such as http://127.0.0.1:11434, or a provider base URL", Flag: "--model-endpoint", Default: "the provider's own",
 		get: func(s *Settings) string { return s.AI.Endpoint }, set: func(s *Settings, v string) { s.AI.Endpoint = v }},
-	{Name: "ai.model", Label: "AI model", Help: "the model name the endpoint or provider serves", Flag: "--model", Default: "none: AI answers off",
+	{Name: "ai.model", Label: "AI model", Help: "the model name the endpoint or provider serves; optional for a terminal AI CLI", Flag: "--model", Default: "none: AI answers off (a terminal AI CLI uses its own default)",
 		get: func(s *Settings) string { return s.AI.Model }, set: func(s *Settings, v string) { s.AI.Model = v }},
 	{Name: "ai.key-env", Label: "API key: environment variable", Help: "the NAME of the variable that holds the key, never the key", Flag: "--model-api-key-env", Default: "none",
 		get: func(s *Settings) string { return s.AI.APIKeyEnv }, set: func(s *Settings, v string) { s.AI.APIKeyEnv = v }},
@@ -107,6 +115,9 @@ var Fields = []Field{
 			}
 			return strconv.Itoa(s.Display.MessageSeconds)
 		}, set: func(s *Settings, v string) { s.Display.MessageSeconds, _ = strconv.Atoi(v) }},
+	// Last, so the positions of the settings before it do not move.
+	{Name: "ai.cli", Label: "Terminal AI CLI", Help: "answer through your own signed-in AI CLI (its subscription), run in a sandbox; needs ai.allow-external on", Options: CLIPresets, Flag: "--model-cli", Default: "none",
+		get: func(s *Settings) string { return s.AI.CLI }, set: func(s *Settings, v string) { s.AI.CLI = v }},
 }
 
 // Lookup returns the field named name, in any case.
@@ -290,6 +301,9 @@ func (s *Settings) Validate() error {
 	}
 	if s.AI.APIKeyEnv != "" && s.AI.APIKeyFile != "" {
 		return errors.New("ai.key-env and ai.key-file are two key sources: set only one")
+	}
+	if s.AI.CLI != "" && (s.AI.Provider != "" || s.AI.Endpoint != "" || s.AI.APIKeyEnv != "" || s.AI.APIKeyFile != "") {
+		return errors.New("ai.cli runs your terminal AI CLI, which uses its own sign-in: unset ai.provider, ai.endpoint, ai.key-env and ai.key-file, or unset ai.cli")
 	}
 	return nil
 }

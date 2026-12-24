@@ -176,6 +176,9 @@ k8g learn build --dry-run --until 2026-12-01T00:00:00Z \
 			for name := range explains {
 				return fail(2, "--explains names a series that is not in --series: "+name)
 			}
+			if mf.cliFlags.name != "" {
+				return fail(2, "learn names routines with a model server or hosted provider only, not --model-cli")
+			}
 			if mf.model != "" || mf.conn.provider != "" || mf.endpoint != "" {
 				if mf.model == "" {
 					return fail(2, "a model for notes requires --model")

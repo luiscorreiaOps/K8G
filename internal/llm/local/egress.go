@@ -534,10 +534,13 @@ func formatCounts(m map[string]int) string {
 }
 
 // egressRecord describes one hosted request for the preview and audit.
+// exec marks a terminal AI CLI run: req.url is then its argv and req.body
+// its system prompt and stdin.
 type egressRecord struct {
 	provider, host, model, task string
 	req                         wireRequest
 	out                         outbound
+	exec                        bool
 }
 
 // beforeSend enforces the byte limits and handles the preview. It runs
@@ -574,6 +577,10 @@ func (g *EgressGuard) beforeSend(r egressRecord) error {
 	}
 	headers = append(headers, "Content-Type: application/json")
 	sort.Strings(headers)
+	verb := "POST"
+	if r.exec {
+		verb, headers = "EXEC", []string{"(a terminal AI CLI on this machine, which sends to its own service; nothing in argv but K8G's fixed flags)"}
+	}
 	pseudo := "no (--model-send-identifiers)"
 	if g.Pseudonymize {
 		pseudo = fmt.Sprintf("yes (%d replacement(s))", r.out.pseudonymous)
@@ -582,8 +589,8 @@ func (g *EgressGuard) beforeSend(r egressRecord) error {
 	if c := countSum(r.out.dlp); c > 0 {
 		dlpText = fmt.Sprintf("%d redacted (%s)", c, formatCounts(r.out.dlp))
 	}
-	fmt.Fprintf(g.DryRun, "--- model egress preview: NOT SENT ---\nprovider: %s\nhost: %s\nmodel: %s\ntask: %s\nPOST %s\n%s\npseudonymized: %s\nDLP: %s\nbody: %d bytes, sha256 %s\n%s--- end of preview ---\n",
-		r.provider, r.host, r.model, r.task, r.req.url, strings.Join(headers, "\n"), pseudo, dlpText, n, hex.EncodeToString(sum[:]), pretty.String())
+	fmt.Fprintf(g.DryRun, "--- model egress preview: NOT SENT ---\nprovider: %s\nhost: %s\nmodel: %s\ntask: %s\n%s %s\n%s\npseudonymized: %s\nDLP: %s\nbody: %d bytes, sha256 %s\n%s--- end of preview ---\n",
+		r.provider, r.host, r.model, r.task, verb, r.req.url, strings.Join(headers, "\n"), pseudo, dlpText, n, hex.EncodeToString(sum[:]), pretty.String())
 	return ErrEgressDryRun
 }
 

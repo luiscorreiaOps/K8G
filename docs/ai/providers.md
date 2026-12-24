@@ -47,6 +47,237 @@ Wire details:
   `embedding` block of a profile, use an embedding-capable provider or a local
   server.
 
+## Terminal AI CLIs
+
+If you already pay for an AI subscription and have its command-line tool
+installed and signed in (Claude Code, the Codex CLI), K8G can answer its
+fixed questions through that tool instead of an API key. K8G runs the CLI
+as you, once per question, the way the CLI is meant to be scripted. It
+never reads the CLI's credential files or tokens and never calls an API
+with them.
+
+**The AI is limited to what K8G sends it and to its sandbox.** It gets the
+same pseudonymized, DLP-scanned data block an HTTP provider gets, on
+stdin. It runs inside an operating system sandbox that shows it nothing
+else of your machine: no kubeconfig, no SSH or cloud credentials, no
+other configuration, no projects, no K8G store and none of K8G's
+environment. Its answer goes through the same validation as every other
+model's answer, and nothing it says is ever run.
+
+Usage counts against your subscription's limits, like any other use of
+the CLI.
+
+### Setup
+
+```sh
+# Claude Code, signed in with `claude` once
+k8g ask finding/explain demo/pod/web --rule pod.crash-loop \
+  --model-cli claude-code --model-allow-external
+
+# Codex CLI, signed in with `codex login`
+k8g ask incident/summary shop/deployment/checkout \
+  --model-cli codex --model-allow-external
+
+# See exactly what would be run and sent, without running it
+k8g models egress-preview --model-cli claude-code --model-allow-external --task choose
+```
+
+| Flag | Meaning |
+|---|---|
+| `--model-cli NAME` | a preset (`claude-code`, `codex`) or a name from `ai.cli` of `--config` |
+| `--model-cli-path PATH` | the program's absolute path, instead of finding it on `PATH` |
+| `--model-cli-sandbox MODE` | `auto` (default: bubblewrap, else Landlock, else refuse), `bwrap`, `landlock`, or `off` |
+| `--model` | optional; the CLI's own default model without it |
+| `--model-allow-external` | required consent: the CLI sends the question to its own service |
+| `--model-timeout` | per question; 90s by default for a CLI (it starts a runtime first) |
+
+`--model-cli` works with `ask`, `investigate --llm choice`, `serve`, the
+console, `models test` and `models egress-preview`. It cannot be combined
+with `--model-endpoint`, `--model-provider` or `--model-config`. `ai eval`
+and `learn` refuse it, so they never spend your subscription.
+
+In `--config`, `ai.cli` declares several CLIs by name and a default:
+
+```json
+{
+  "ai": {
+    "cli": {
+      "default": "claude",
+      "sandbox": "auto",
+      "allowExternal": true,
+      "clis": [
+        {"name": "claude", "preset": "claude-code"},
+        {"name": "codex", "preset": "codex", "path": "/opt/codex/bin/codex"},
+        {"name": "my-cli", "argv": ["/opt/my-cli/bin/my-cli", "--print", "--model", "{model}"],
+         "host": "api.example.com", "configPaths": [".my-cli"], "readOnlyPaths": ["/opt/my-cli"]}
+      ]
+    }
+  }
+}
+```
+
+`"default": "off"` declares that no terminal AI CLI runs on this machine,
+and `"allowExternal": false` refuses consent. A flag and `--config` that
+both declare the same choice (the CLI, its model or path, the sandbox, the
+consent) must agree: a difference stops the command and names both. A
+`--config` that selects a CLI conflicts with model flags that name another
+model.
+
+In the console, Settings has **Terminal AI CLI** (`ai.cli`), listing the
+presets whose program is on `PATH`. It stores the preset name only, never
+a path or an argv, and needs `ai.allow-external` on. A custom argv can only
+be declared in `--config`.
+
+A terminal AI CLI runs only on a workstation. K8G refuses it inside a
+cluster (`KUBERNETES_SERVICE_HOST` or a service account token present), and
+the Helm chart has no setting for it.
+
+### Presets
+
+Each flag was checked with the CLI's own `--help` (and for codex, that
+`codex -a never exec --sandbox read-only ... --help` parses) on Claude Code
+2.1.358 and codex-cli 0.179.0. The data never goes in argv, which other
+local users can read with `ps`: it goes on stdin. Each run gets a fresh,
+empty working directory that K8G removes afterwards, so no project
+instructions or settings are found.
+
+| Preset | Program | argv K8G passes | Answer |
+|---|---|---|---|
+| `claude-code` | `claude` | `-p --output-format json --tools "" --strict-mcp-config --setting-sources "" --no-session-persistence --disable-slash-commands --system-prompt <K8G's fixed system prompt> [--model M]` | `result` of the JSON envelope, only when `subtype` is `success` |
+| `codex` | `codex` | `-a never exec --sandbox read-only --skip-git-repo-check --ephemeral --ignore-user-config --ignore-rules --color never -o <work dir>/answer.txt [-m M] -` | the last message file; system prompt and data on stdin |
+
+What each flag does:
+
+- `claude-code`: `-p` answers once and exits; `--tools ""` removes every
+  built-in tool, so it can read no file and run no command; `--strict-mcp-config`
+  with no `--mcp-config` loads no MCP server; `--setting-sources ""` loads
+  no user, project or local settings (and so no hooks); `--no-session-persistence`
+  saves nothing; `--disable-slash-commands` turns skills and commands off;
+  `--system-prompt` replaces the coding-agent prompt with K8G's.
+  `--bare` is not used: it ignores the subscription sign-in and reads only
+  an API key.
+- `codex`: `-a never` never waits for approval; `exec` runs once;
+  `--sandbox read-only` keeps its shell commands read-only;
+  `--ignore-user-config` skips `config.toml` (its MCP servers, profiles and
+  hooks; sign-in still works); `--ignore-rules` skips execpolicy rules;
+  `--ephemeral` saves no session; `-o` writes the answer to a file in the
+  work directory. Codex is an agent: its tools stay available, which is
+  why it runs only inside K8G's sandbox.
+
+| Preset | Tools | May run with the sandbox off | What it can reach |
+|---|---|---|---|
+| `claude-code` | none | yes, if you declare `off` | K8G's data block; its own service |
+| `codex` | shell, read-only | no | K8G's data block, the empty work directory, its install tree and `~/.codex`; its own service |
+
+Not shipped as presets, and why:
+
+- **Gemini CLI** (`gemini`): `--approval-mode plan` still lets it read
+  files, and denying every tool needs a policy file whose format its
+  `--help` does not document. Use the `gemini` HTTP preset with an API key,
+  or a custom argv in `--config` (it then runs only inside the sandbox).
+- **Antigravity CLI** (`agy`): `--mode plan` and `--sandbox` exist, but no
+  flag removes its tools, and its `--settings` keys, its JSON output and
+  whether print mode reads the prompt from stdin are not documented in
+  `--help`.
+- **opencode** (`opencode run`): no flag disables its tools; it needs an
+  agent configuration that `--help` does not describe.
+- **DeepSeek** has no CLI here. Use its API with the `openai-compatible`
+  provider (`--model-endpoint https://api.deepseek.com --model deepseek-chat
+  --model-api-key-env DEEPSEEK_API_KEY --model-allow-external
+  --model-allowed-host api.deepseek.com`), or a DeepSeek model in a local
+  Ollama (`--model-endpoint http://127.0.0.1:11434 --model deepseek-r1:8b`),
+  where nothing leaves the machine. A future DeepSeek CLI can use a custom
+  argv.
+
+### The sandbox
+
+`auto` uses [bubblewrap](https://github.com/containers/bubblewrap) when
+`/usr/bin/bwrap` or `/bin/bwrap` exists (never one found on `PATH`):
+
+- `--unshare-all --share-net`: new mount, PID, IPC, UTS, user and cgroup
+  namespaces; only the network is shared, to reach the CLI's service;
+- `--die-with-parent --new-session --cap-drop ALL --clearenv`;
+- a fresh root holding only: `/usr` and the `/bin`, `/lib*` links,
+  read-only; from `/etc` only `resolv.conf`, `hosts`, `nsswitch.conf`,
+  `host.conf`, `gai.conf`, `passwd`, `group`, `localtime`, `ssl`, `pki`,
+  `ca-certificates`, `crypto-policies`, `ld.so.*` and `alternatives`,
+  read-only; a new `/proc`, a minimal `/dev`, a tmpfs `/tmp`;
+- a tmpfs home with only the CLI's own sign-in paths mounted read-write
+  (`~/.claude` and `~/.claude.json`, or `~/.codex`), so a sign-in can
+  refresh;
+- the CLI's install tree read-only (for an npm CLI, the `node_modules` it
+  lives in, and node's own tree when node is outside `/usr`);
+- the fresh work directory, read-write.
+
+Never mounted: `~/.kube`, `~/.ssh`, `~/.aws`, `~/.config` (beyond a custom
+CLI's own directory), project directories, the K8G store,
+`/var/run/secrets`, `/run` (container runtime sockets, `/run/user`) and
+`/var`.
+
+Without bubblewrap, `auto` uses Landlock: K8G re-executes itself as a
+small helper that restricts itself and then runs the CLI. The same paths
+are allowed (reading and executing the system and install trees, writing
+only the work directory and the sign-in paths). The CLI's `HOME` is a
+private temporary directory holding only links to its sign-in paths, as
+under bubblewrap; the real home stays unreadable. TCP connections go only to
+port 443 and nothing may listen, named and abstract unix sockets and
+signals to anything outside the sandbox are refused, and the helper kills
+whatever the CLI leaves running. A kernel whose Landlock cannot restrict
+named unix sockets, ports and signals is not used.
+
+With neither, or on macOS and Windows, a CLI is refused unless you declare
+`--model-cli-sandbox off` (or `"sandbox": "off"`). Only a preset that
+removes every tool (`claude-code`) may then run; `codex` and every custom
+argv are refused.
+
+Every run has a minimal environment: `PATH`, `HOME`, `LANG`, `TERM=dumb`,
+`NO_COLOR`, `TMPDIR` (the work directory), `USER` and `LOGNAME`. KUBECONFIG,
+cloud and API keys, `K8G_*` and everything else of K8G's environment stay
+out.
+
+Limits of the sandbox: the network is open, so a CLI with tools could send
+what it was given (pseudonymized, DLP-scanned) or what it can see (its own
+sign-in) to any host. With Landlock, a process the CLI detaches survives
+only if K8G itself is killed first.
+
+### What leaves the machine
+
+The CLI is a hosted provider. It needs the same consent, and the egress
+guard applies exactly as for an HTTP provider: pseudonymized names, the DLP
+scan (`redact` or `block`), the egress policy (`allowExternal: false`
+blocks it; `allowedProviders` names it by its preset or custom name;
+`allowedHosts` checks its declared host: `api.anthropic.com` for
+`claude-code`, `chatgpt.com` for `codex`, `host` for a custom one), the
+byte limits, the dry run and the audit (one line per run, with the exit
+status as `status`). The CLI's own configuration decides where it really
+sends.
+
+### Robustness
+
+- At most two copies of one CLI run at once; more questions wait.
+- The timeout and a cancelled question kill the whole process group.
+- Output above 256 KiB, an answer above 32 KiB, garbage instead of the
+  expected envelope and a non-zero exit are errors.
+- stderr is never shown raw: escape sequences and control characters are
+  removed, secret-like values redacted, and at most 160 characters quoted.
+- A missing program or a CLI that is not signed in says how to fix it (run
+  `claude` once, or `codex login`).
+- The log records who asked, the CLI, the sandbox mode, the exit status and
+  the duration; never the prompt, the answer or stderr.
+
+### Adding a CLI
+
+A preset ships only when every flag that disables or limits its tools,
+MCP servers, settings and session can be checked against its own `--help`.
+Until then, declare it as a custom argv in `--config`: an argv array, never
+a shell string, `argv[0]` absolute, `{model}` only as a whole element; the
+prompt goes on stdin and its whole stdout is the answer. Name the service
+it sends to in `host`, its sign-in paths (relative to your home; `.kube`,
+`.ssh`, `.aws`, `.config` and other credential directories are refused) in
+`configPaths`, and any extra install path in `readOnlyPaths`. A custom CLI
+is always treated as able to use tools, so it runs only inside the
+sandbox.
+
 ## Credentials
 
 A key comes from one of two places:

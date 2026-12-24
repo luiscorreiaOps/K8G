@@ -158,6 +158,9 @@ k8g ai eval --dataset ./dataset/validation.jsonl \
 		Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 			defer mf.setup.close()
 			useConfig := mf.setup.configFile != ""
+			if mf.cliFlags.name != "" {
+				return fail(2, "ai eval measures a model server or hosted provider, not --model-cli: a terminal AI CLI's answers spend the person's subscription")
+			}
 			if dataset == "" || (!useConfig && (mf.model == "" || (mf.endpoint == "" && mf.conn.provider == ""))) {
 				return fail(2, "ai eval requires --dataset and --model-endpoint (or --model-provider) and --model, or --model-config")
 			}

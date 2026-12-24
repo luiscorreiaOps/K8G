@@ -18,6 +18,7 @@ import (
 // local.Router selects by case complexity, availability and latency.
 type modelFlags struct {
 	conn                                  connFlags
+	cliFlags                              cliFlags
 	setup                                 *modelSetup
 	cmd                                   *cobra.Command
 	resolvedModel                         string
@@ -70,6 +71,7 @@ func (m *modelFlags) registerConnection(cmd *cobra.Command, endpointHelp, modelH
 	}
 	m.setup.register(cmd)
 	m.conn.register(cmd, "model", true)
+	m.cliFlags.register(cmd)
 	cmd.Flags().StringVar(&m.endpoint, "model-endpoint", "", endpointHelp)
 	cmd.Flags().StringVar(&m.model, "model", "", modelHelp)
 	cmd.Flags().BoolVar(&m.allowNonLoopback, "model-allow-nonloopback", false, "Allow a model endpoint on your own network (HTTPS only); needs --model-allowed-host naming it")
@@ -80,6 +82,16 @@ func (m *modelFlags) registerConnection(cmd *cobra.Command, endpointHelp, modelH
 // testTargets returns one unguarded profile per configured connection for
 // 'models test', and whether it is the single-connection case.
 func (m *modelFlags) testTargets(timeout time.Duration, timeoutFlag string) ([]local.Profile, bool, error) {
+	if a, err := m.resolveCLI(); err != nil || a != nil {
+		if err != nil {
+			return nil, false, err
+		}
+		if !m.changed(strings.TrimPrefix(timeoutFlag, "--")) {
+			timeout, timeoutFlag = local.CLIDefaultTimeout, "the terminal AI CLI default"
+		}
+		a.Timeout, a.TimeoutSetting = timeout, timeoutFlag
+		return []local.Profile{{Name: a.Label(), Chooser: *a}}, true, nil
+	}
 	policy, err := m.setup.egressPolicy()
 	if err != nil {
 		return nil, false, err
@@ -156,7 +168,7 @@ func (m *modelFlags) Model() string {
 
 // configured reports whether any model source is set, before validation.
 func (m *modelFlags) configured() bool {
-	return m.endpoint != "" || m.model != "" || len(m.profiles) > 0 || m.conn.provider != "" || (m.setup != nil && m.setup.configFile != "")
+	return m.endpoint != "" || m.model != "" || len(m.profiles) > 0 || m.conn.provider != "" || (m.setup != nil && m.setup.configFile != "") || m.cliSelected() != ""
 }
 
 // parsedProfile holds one parsed --model-profile value. name defaults to
@@ -247,6 +259,12 @@ func (m *modelFlags) changed(name string) bool {
 func (m *modelFlags) build() (planner.Advisor, error) {
 	if err := checkRequestTimeout("--model-timeout", m.requestTimeout()); err != nil {
 		return nil, err
+	}
+	if p, err := m.buildCLI(); err != nil || p != nil {
+		if err != nil {
+			return nil, err
+		}
+		return m.route([]local.Profile{*p}), nil
 	}
 	if m.setup != nil && m.setup.configFile != "" {
 		if m.endpoint != "" || m.model != "" || len(m.profiles) > 0 || m.conn.set() {
@@ -427,6 +445,8 @@ func (m *modelFlags) describe() string {
 			return "profile file " + m.setup.configFile + " (default profile)"
 		}
 		return "profile file " + m.setup.configFile + " (" + strings.Join(names, ",") + ")"
+	case m.cliSelected() != "":
+		return "terminal AI CLI " + strings.TrimSpace(m.cliSelected()+" "+m.model)
 	case m.conn.provider != "":
 		return m.conn.provider + " " + m.model
 	case m.endpoint != "":
@@ -437,6 +457,9 @@ func (m *modelFlags) describe() string {
 
 // advisorFor builds one unguarded advisor for a connection spec.
 func (m *modelFlags) advisorFor(spec connectionSpec, model string, timeout time.Duration, timeoutSetting string) (local.Advisor, error) {
+	if m.cliFlags.name != "" {
+		return local.Advisor{}, errors.New("this command talks to a model server or hosted provider only; --model-cli works with ask, investigate, the console, serve and 'models test'")
+	}
 	policy, err := m.setup.egressPolicy()
 	if err != nil {
 		return local.Advisor{}, err

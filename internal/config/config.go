@@ -217,6 +217,87 @@ type AI struct {
 	// Language is the language 'k8g ask' asks answers in: "en" or
 	// "pt-BR". It only adds a fixed instruction; --language must agree.
 	Language string `json:"language,omitempty"`
+	// CLI declares the terminal AI CLIs this machine may answer through
+	// (docs/ai/providers.md).
+	CLI *AICLI `json:"cli,omitempty"`
+}
+
+// AICLI declares terminal AI CLIs: the person's own installed and
+// signed-in command-line tools, run in an operating system sandbox.
+type AICLI struct {
+	// Default names the entry used when no --model-cli flag is given, or
+	// is "off" (an explicit declaration that no terminal AI CLI runs).
+	Default string `json:"default,omitempty"`
+	// Sandbox is "auto" (bubblewrap, else Landlock, else refuse),
+	// "bwrap", "landlock" or "off" (an explicit declaration; only a CLI
+	// with no tools may then run).
+	Sandbox string `json:"sandbox,omitempty"`
+	// AllowExternal is the consent to send questions to the CLI's
+	// service; false is an explicit refusal.
+	AllowExternal *bool        `json:"allowExternal,omitempty"`
+	CLIs          []AICLIEntry `json:"clis,omitempty"`
+}
+
+// AICLIEntry is one named CLI: a shipped preset, or a custom argv array.
+type AICLIEntry struct {
+	Name   string `json:"name"`
+	Preset string `json:"preset,omitempty"`
+	// Path is the preset binary's absolute path; empty finds it on PATH.
+	Path  string `json:"path,omitempty"`
+	Model string `json:"model,omitempty"`
+	// Argv is a custom CLI's argv array (never a shell string), argv[0]
+	// absolute; "{model}" as a whole element is the model. Host,
+	// ConfigPaths and ReadOnlyPaths describe it (see local.CLICustom).
+	Argv          []string `json:"argv,omitempty"`
+	Host          string   `json:"host,omitempty"`
+	ConfigPaths   []string `json:"configPaths,omitempty"`
+	ReadOnlyPaths []string `json:"readOnlyPaths,omitempty"`
+}
+
+// MaxAICLIs bounds the declared CLIs.
+const MaxAICLIs = 16
+
+// Validate checks the declaration's shape; the CLI provider checks each
+// entry fully when it is used.
+func (c *AICLI) Validate() error {
+	if c == nil {
+		return nil
+	}
+	switch c.Sandbox {
+	case "", "auto", "bwrap", "landlock", "off":
+	default:
+		return errors.New(`ai.cli.sandbox must be "auto", "bwrap", "landlock" or "off"`)
+	}
+	if len(c.CLIs) > MaxAICLIs {
+		return fmt.Errorf("ai.cli.clis has more than %d entries", MaxAICLIs)
+	}
+	seen := map[string]bool{}
+	for _, e := range c.CLIs {
+		if e.Name == "" || e.Name == "off" || seen[e.Name] {
+			return fmt.Errorf("ai.cli.clis: name %q is empty, off or repeated", e.Name)
+		}
+		seen[e.Name] = true
+		switch {
+		case (e.Preset == "") == (len(e.Argv) == 0):
+			return fmt.Errorf("ai.cli.clis %s: set exactly one of preset or argv", e.Name)
+		case e.Preset != "" && (e.Host != "" || len(e.ConfigPaths) > 0 || len(e.ReadOnlyPaths) > 0):
+			return fmt.Errorf("ai.cli.clis %s: host, configPaths and readOnlyPaths are for an argv CLI; a preset declares its own", e.Name)
+		case len(e.Argv) > 0 && e.Path != "":
+			return fmt.Errorf("ai.cli.clis %s: path is for a preset; an argv CLI names its program in argv[0]", e.Name)
+		case e.Path != "" && !filepath.IsAbs(e.Path):
+			return fmt.Errorf("ai.cli.clis %s: path must be absolute", e.Name)
+		case len(e.Argv) > 0 && e.Host == "":
+			return fmt.Errorf("ai.cli.clis %s: an argv CLI needs host, the service it sends to", e.Name)
+		}
+	}
+	switch {
+	case c.Default == "off" && len(c.CLIs) > 0:
+		return errors.New(`ai.cli.default "off" declares no terminal AI CLI: remove ai.cli.clis`)
+	case c.Default == "off", c.Default == "":
+	case !seen[c.Default]:
+		return fmt.Errorf("ai.cli.default %q is not in ai.cli.clis", c.Default)
+	}
+	return nil
 }
 
 // Validate checks the declaration.
@@ -231,9 +312,10 @@ func (a *AI) Validate() error {
 	}
 	switch a.Answers {
 	case "", "on-demand", "auto", "off":
-		return nil
+	default:
+		return errors.New(`ai.answers must be "on-demand", "auto" or "off"`)
 	}
-	return errors.New(`ai.answers must be "on-demand", "auto" or "off"`)
+	return a.CLI.Validate()
 }
 
 // Query is the 'k8g query' declaration of a config file.

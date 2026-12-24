@@ -235,6 +235,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 		if err := cfg.Validate(); err != nil {
 			return fail(2, err.Error())
 		}
+		cmd.SetContext(withAICLIDecl(cmd.Context(), &cfg))
 		decl, err := resolveRankingDecl(rankingEventKey, f.Changed(rankingEventKeyFlag), &cfg)
 		if err != nil {
 			return err
@@ -255,8 +256,8 @@ func New(out, errOut io.Writer) *cobra.Command {
 		if refreshTarget && file != "" {
 			return fail(2, "refresh-target cannot be used with an offline bundle")
 		}
-		if cfg.LLM == "choice" && mf.model == "" && mf.setup.configFile == "" {
-			return fail(2, "choice requires explicit --model-endpoint and --model (or --model-provider and --model, or --model-config)")
+		if cfg.LLM == "choice" && mf.model == "" && mf.setup.configFile == "" && mf.cliSelected() == "" {
+			return fail(2, "choice requires explicit --model-endpoint and --model (or --model-provider and --model, --model-config or --model-cli)")
 		}
 		if anomalyAIExplain && cfg.LLM != "choice" {
 			return fail(2, "--anomaly-ai-explain requires --llm choice")

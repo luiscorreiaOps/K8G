@@ -175,6 +175,7 @@ your home; nothing else is expanded); `u` returns it to its default.
 | `ai.key-env` | the NAME of the environment variable holding the key | `--model-api-key-env` |
 | `ai.key-file` | a key file, mode 0600 and yours | `--model-api-key-file` |
 | `ai.allow-external` | `on`, `off` (default) | `--model-allow-external` |
+| `ai.cli` | a terminal AI CLI preset whose program is on `PATH` (`claude-code`, `codex`): your own signed-in CLI and its subscription, run in a sandbox ([details](ai/providers.md#terminal-ai-clis)); needs `ai.allow-external` on; the name only, never a path | `--model-cli` |
 | `ai.answers` | `on-demand`, `auto`, `off` | `--ai-answers` |
 | `display.color` | `auto`, `always`, `never` | `--color` |
 | `display.glyphs` | `unicode`, `ascii` | |
