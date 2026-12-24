@@ -102,6 +102,9 @@ func LoadToken(path string) (string, error) {
 	if err != nil || !opened.Mode().IsRegular() || opened.Mode().Perm()&0137 != 0 {
 		return "", errors.New("API token must be regular, owner-private or read-only to its trusted group")
 	}
+	if err := ownedByUserOrRoot(opened); err != nil {
+		return "", err
+	}
 	raw, err := io.ReadAll(io.LimitReader(f, 1025))
 	if err != nil || len(raw) > 1024 {
 		return "", errors.New("invalid token file")

@@ -112,13 +112,28 @@ func (c Config) Validate() error {
 	}
 	return nil
 }
+
+// Load reads a configuration file. The file declares security settings
+// (learned pack signing and verification, the cluster context), so it must
+// be a regular file, owned by the current user or root and not writable by
+// group or others; a link to such a file is followed.
 func Load(path string) (Config, error) {
 	c := Default()
+	st, err := os.Stat(path)
+	if err != nil {
+		return c, err
+	}
+	if err := trustedFile(st); err != nil {
+		return c, err
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return c, err
 	}
 	defer f.Close()
+	if opened, err := f.Stat(); err != nil || !os.SameFile(st, opened) {
+		return c, errors.New("config file changed while it was being opened")
+	}
 	raw, err := io.ReadAll(io.LimitReader(f, 65537))
 	if err != nil {
 		return c, err
@@ -137,6 +152,19 @@ func Load(path string) (Config, error) {
 	c.Source = path
 	return c, c.Validate()
 }
+
+// trustedFile refuses a configuration file that another account could
+// have written.
+func trustedFile(st os.FileInfo) error {
+	if !st.Mode().IsRegular() {
+		return errors.New("config file must be a regular file")
+	}
+	if st.Mode().Perm()&0o022 != 0 {
+		return errors.New("config file must not be writable by group or others (chmod go-w)")
+	}
+	return ownedByUserOrRoot(st)
+}
+
 func Save(path string) error {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {

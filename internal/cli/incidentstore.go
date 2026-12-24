@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -120,7 +119,8 @@ it to someone. A snapshot exists only when the scan ran with
 'k8g incidents --db --export' or 'k8g watch --db --store-dir'.
 
 Encrypted snapshots (*.json.enc) need the vault key in --vault-key-file.
-The bundle goes to standard output, or to the file named by --out.`,
+The bundle goes to standard output, or to the new private (0600) file
+named by --out; an existing file or link there is never replaced.`,
 		Example: `# Save an incident's snapshot and replay it offline
 k8g incidents export --db ~/k8g/incidents.db --id <id> --out incident.json
 k8g replay --file incident.json
@@ -159,22 +159,27 @@ k8g incidents export --db ~/k8g/incidents.db --id <id> \
 			if err != nil {
 				return fail(1, "cannot read evidence snapshot "+record.SnapshotPath+": "+err.Error())
 			}
+			if outFile != "" {
+				// A new private file only: never follow a planted link or
+				// truncate an existing file, which could keep a mode that
+				// lets other accounts read a decrypted snapshot.
+				if err := evidence.Save(outFile, b); err != nil {
+					return fail(1, "cannot write evidence bundle: "+err.Error())
+				}
+				return nil
+			}
 			raw, err := json.MarshalIndent(b, "", "  ")
 			if err != nil {
 				return fail(1, "cannot encode evidence bundle")
 			}
-			raw = append(raw, '\n')
-			if outFile == "" {
-				_, err = out.Write(raw)
-				return err
-			}
-			return os.WriteFile(outFile, raw, 0600)
+			_, err = out.Write(append(raw, '\n'))
+			return err
 		}}
 	cmd.Flags().StringVar(&dbPath, "db", "", "Incidents database written by --db (required)")
 	cmd.Flags().StringVar(&id, "id", "", usageIncidentID)
 	cmd.Flags().StringVar(&vaultKeyFile, "vault-key-file", "", "Evidence Vault key; required when the snapshot is encrypted (*.json.enc)")
 	cmd.Flags().StringVar(&expectCluster, "expect-cluster", "", "Refuse a decrypted snapshot from any other cluster; takes the cluster identity hash")
-	cmd.Flags().StringVar(&outFile, "out", "", "Write the bundle to this file instead of standard output")
+	cmd.Flags().StringVar(&outFile, "out", "", "Write the bundle to this new private (0600) file instead of standard output; never replaces an existing file")
 	return cmd
 }
 
