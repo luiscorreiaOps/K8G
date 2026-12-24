@@ -439,6 +439,18 @@
             "type": "string"
           }
         },
+        "configMapNames": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "secretNames": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "pdbDisruptionsAllowed": {
           "type": "integer"
         },

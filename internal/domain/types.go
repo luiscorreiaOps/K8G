@@ -216,6 +216,13 @@ type Observation struct {
 	// PVCNames (Pod-only) are the sorted, distinct claim names from
 	// spec.volumes[].persistentVolumeClaim, used for the Pod -> PVC graph edge.
 	PVCNames []string `json:"pvcNames,omitempty"`
+	// ConfigMapNames/SecretNames (Pod-only) are the sorted, distinct names
+	// of the ConfigMaps and Secrets the Pod reads: spec.volumes[] (configMap,
+	// secret, projected sources) and its containers' envFrom and
+	// env[].valueFrom. Names only: no key, value or data is collected. Used
+	// by internal/sre/correlate to relate Pods to a ConfigMap or Secret.
+	ConfigMapNames []string `json:"configMapNames,omitempty"`
+	SecretNames    []string `json:"secretNames,omitempty"`
 	// CreatedAt (RFC3339) is metadata.creationTimestamp, for every Kind.
 	CreatedAt string `json:"createdAt,omitempty"`
 	// Schedule/Suspend/LastScheduleTime/LastSuccessfulTime are CronJob-only

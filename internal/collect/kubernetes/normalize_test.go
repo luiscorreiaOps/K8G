@@ -1195,3 +1195,39 @@ func TestEventTimeUsesLatestSeriesObservation(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+// A Pod's ConfigMap and Secret sources are collected by name only, from
+// volumes, projected volumes, envFrom and env valueFrom; no key or value.
+func TestNormalizeCollectsPodConfigMapAndSecretNamesOnly(t *testing.T) {
+	o := Normalize(pod(map[string]any{
+		"volumes": []any{
+			map[string]any{"name": "cfg", "configMap": map[string]any{"name": "app-config", "items": []any{map[string]any{"key": "secret-key-name", "path": "p"}}}},
+			map[string]any{"name": "tls", "secret": map[string]any{"secretName": "app-tls"}},
+			map[string]any{"name": "proj", "projected": map[string]any{"sources": []any{
+				map[string]any{"configMap": map[string]any{"name": "shared-config"}},
+				map[string]any{"secret": map[string]any{"name": "db-creds"}},
+			}}},
+		},
+		"containers": []any{map[string]any{
+			"name":    "app",
+			"envFrom": []any{map[string]any{"configMapRef": map[string]any{"name": "app-config"}}, map[string]any{"secretRef": map[string]any{"name": "api-keys"}}},
+			"env": []any{
+				map[string]any{"name": "PASSWORD", "value": "hunter2"},
+				map[string]any{"name": "DB", "valueFrom": map[string]any{"secretKeyRef": map[string]any{"name": "db-creds", "key": "password"}}},
+			},
+		}},
+		"initContainers": []any{map[string]any{"name": "init", "env": []any{map[string]any{"name": "MODE", "valueFrom": map[string]any{"configMapKeyRef": map[string]any{"name": "init-config", "key": "mode"}}}}}},
+	}), "c1")
+	if strings.Join(o.ConfigMapNames, ",") != "app-config,init-config,shared-config" {
+		t.Fatalf("ConfigMapNames = %v", o.ConfigMapNames)
+	}
+	if strings.Join(o.SecretNames, ",") != "api-keys,app-tls,db-creds" {
+		t.Fatalf("SecretNames = %v", o.SecretNames)
+	}
+	raw, _ := json.Marshal(o)
+	for _, leaked := range []string{"hunter2", "password", "secret-key-name", "PASSWORD"} {
+		if strings.Contains(string(raw), leaked) {
+			t.Fatalf("observation carries %q: %s", leaked, raw)
+		}
+	}
+}

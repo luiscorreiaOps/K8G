@@ -321,3 +321,32 @@ func TestRecoveryMarksOnlyNodesGettingHealthy(t *testing.T) {
 		t.Error("a created workload is not a recovery")
 	}
 }
+
+// Timeline lists a resource's changes in a time range without a failure
+// signal of its own, oldest first; FirstFailure dates one resource alone.
+func TestTimelineAndFirstFailureOfOneResource(t *testing.T) {
+	b, g := bundle(rollout(at("11:50:00"), at("11:55:00"), "example.invalid/checkout:v1.5.0")...)
+	s := NewSet(b, g, []domain.Finding{failing("Pod", "checkout-7d9-a")})
+	dep := ref("Deployment", "checkout").Key()
+	from, _ := time.Parse(time.RFC3339, at("11:00:00"))
+	to, _ := time.Parse(time.RFC3339, at("12:00:00"))
+	tl := s.Timeline(dep, from, to)
+	if len(tl) != 1 || tl[0].Resource.Name != "checkout-7d9" || tl[0].Kind != KindRollout || tl[0].BeforeFailureSeconds != 0 {
+		t.Fatalf("timeline = %+v", tl)
+	}
+	if got := s.Timeline(dep, to, to.Add(time.Hour)); len(got) != 0 {
+		t.Fatalf("a range after the change lists it: %+v", got)
+	}
+	// The Node's own condition transition lies outside the range.
+	if got := s.Timeline(ref("Node", "node-a").Key(), from, to); len(got) != 0 {
+		t.Fatalf("node timeline = %+v", got)
+	}
+	when, ids, ok := s.FirstFailure(ref("Pod", "checkout-7d9-a").Key())
+	if !ok || when.Format(time.RFC3339) != at("11:55:00") || len(ids) != 1 {
+		t.Fatalf("first failure = %v %v %v", when, ids, ok)
+	}
+	// The Deployment has no warning finding of its own: no failure signal.
+	if _, _, ok := s.FirstFailure(dep); ok {
+		t.Fatal("a resource without a failing finding has a failure signal")
+	}
+}

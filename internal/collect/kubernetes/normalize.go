@@ -239,6 +239,7 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 			o.PVCNames = append(o.PVCNames, name)
 		}
 		sort.Strings(o.PVCNames)
+		o.ConfigMapNames, o.SecretNames = podConfigSources(m)
 		limits := map[string]string{}
 		cpuRequests := map[string]string{}
 		memRequests := map[string]string{}
@@ -851,4 +852,52 @@ func laterTime(a, b string) bool {
 	}
 	tb, err := time.Parse(time.RFC3339Nano, b)
 	return err != nil || ta.After(tb)
+}
+
+// podConfigSources returns the sorted, distinct names of the ConfigMaps
+// and Secrets a Pod spec reads, from volumes (configMap, secret, projected
+// sources) and from every container's envFrom and env[].valueFrom. Names
+// only; keys and data are never read.
+func podConfigSources(m map[string]any) (configMaps, secrets []string) {
+	cms, scs := map[string]bool{}, map[string]bool{}
+	add := func(set map[string]bool, name string) {
+		if name = evidence.Safe(name); name != "" {
+			set[name] = true
+		}
+	}
+	for _, v := range objects(m, "spec", "volumes") {
+		vol := asMap(v)
+		add(cms, str(vol, "configMap", "name"))
+		add(scs, str(vol, "secret", "secretName"))
+		for _, src := range objects(vol, "projected", "sources") {
+			s := asMap(src)
+			add(cms, str(s, "configMap", "name"))
+			add(scs, str(s, "secret", "name"))
+		}
+	}
+	for _, field := range []string{"containers", "initContainers", "ephemeralContainers"} {
+		for _, cv := range objects(m, "spec", field) {
+			c := asMap(cv)
+			for _, ef := range objects(c, "envFrom") {
+				e := asMap(ef)
+				add(cms, str(e, "configMapRef", "name"))
+				add(scs, str(e, "secretRef", "name"))
+			}
+			for _, ev := range objects(c, "env") {
+				e := asMap(ev)
+				add(cms, str(e, "valueFrom", "configMapKeyRef", "name"))
+				add(scs, str(e, "valueFrom", "secretKeyRef", "name"))
+			}
+		}
+	}
+	return sortedKeys(cms), sortedKeys(scs)
+}
+
+func sortedKeys(set map[string]bool) []string {
+	var out []string
+	for k := range set {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }

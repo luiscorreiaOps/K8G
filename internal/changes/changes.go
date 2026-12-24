@@ -395,7 +395,6 @@ func ForTarget(b domain.Bundle, g domain.Graph, findings []domain.Finding, targe
 
 // ForTarget is the package ForTarget over the indexed bundle.
 func (s *Set) ForTarget(target string, window time.Duration) *domain.RecentChanges {
-	b := s.b
 	root := s.Root(target)
 	members, deps := s.scope(root)
 	first, ok := s.firstFailure(members)
@@ -408,9 +407,84 @@ func (s *Set) ForTarget(target string, window time.Duration) *domain.RecentChang
 	}
 	windowStart := first.at.Add(-window)
 	view := &domain.RecentChanges{Basis: Basis, Root: rootRef, Window: window.String(), WindowStart: windowStart.Format(time.RFC3339), FirstFailureAt: first.at.Format(time.RFC3339), FirstFailureEvidenceRefs: first.ids, Changes: []domain.RecentChange{}}
+	for _, tc := range s.changesIn(members, deps, windowStart, first.at) {
+		tc.change.BeforeFailureSeconds = int64(first.at.Sub(tc.at) / time.Second)
+		view.Changes = append(view.Changes, tc.change)
+	}
+	sort.SliceStable(view.Changes, func(i, j int) bool {
+		a, c := view.Changes[i], view.Changes[j]
+		if a.BeforeFailureSeconds != c.BeforeFailureSeconds {
+			return a.BeforeFailureSeconds > c.BeforeFailureSeconds
+		}
+		if a.Resource.Kind != c.Resource.Kind {
+			return a.Resource.Kind < c.Resource.Kind
+		}
+		if a.Resource.Name != c.Resource.Name {
+			return a.Resource.Name < c.Resource.Name
+		}
+		return a.Summary < c.Summary
+	})
+	if len(view.Changes) > MaxChanges {
+		view.Changes = view.Changes[len(view.Changes)-MaxChanges:]
+		view.Truncated = true
+	}
+	view.Context = s.nodeContext(deps)
+	view.OldestEventAt, view.Limitations = s.limitations(deps, windowStart)
+	return view
+}
+
+// FirstFailure returns the earliest failure signal of target alone (not
+// its ownership scope): a failure condition transition or failure Event
+// of target when a warning or critical finding is about it, or the time of
+// a failing Event about it. ok is false when none has a usable timestamp.
+func (s *Set) FirstFailure(target string) (at time.Time, evidenceRefs []string, ok bool) {
+	first, ok := s.firstFailure(map[string]bool{target: true})
+	return first.at, first.ids, ok
+}
+
+// Timeline returns the timed changes of target and of every resource it
+// owns, selects or routes to (Related), from from to to inclusive, oldest
+// first. It needs no failure signal, so BeforeFailureSeconds is 0: callers
+// relate each change's time to their own failures. It reads the same
+// collected fields as ForTarget and states timing only.
+func (s *Set) Timeline(target string, from, to time.Time) []domain.RecentChange {
+	members := s.Related(target)
+	timed := s.changesIn(members, map[string]bool{}, from.UTC(), to.UTC())
+	sort.SliceStable(timed, func(i, j int) bool {
+		if !timed[i].at.Equal(timed[j].at) {
+			return timed[i].at.Before(timed[j].at)
+		}
+		a, c := timed[i].change, timed[j].change
+		if a.Resource.Kind != c.Resource.Kind {
+			return a.Resource.Kind < c.Resource.Kind
+		}
+		if a.Resource.Name != c.Resource.Name {
+			return a.Resource.Name < c.Resource.Name
+		}
+		return a.Summary < c.Summary
+	})
+	out := make([]domain.RecentChange, 0, len(timed))
+	for _, tc := range timed {
+		out = append(out, tc.change)
+	}
+	return out
+}
+
+// timedChange is a change with its exact time.
+type timedChange struct {
+	at     time.Time
+	change domain.RecentChange
+}
+
+// changesIn returns the changes of members and of the resources they
+// depend on (deps) dated from from to to inclusive, in collected order,
+// each once.
+func (s *Set) changesIn(members, deps map[string]bool, from, to time.Time) []timedChange {
+	b := s.b
+	var out []timedChange
 	seen := map[string]bool{}
 	add := func(at time.Time, ref domain.ResourceRef, kind, summary string, occurrences int64, containers []domain.ContainerRestarts, ids ...string) {
-		if at.After(first.at) || first.at.Sub(at) > window {
+		if at.After(to) || at.Before(from) {
 			return
 		}
 		key := at.Format(time.RFC3339Nano) + "\x00" + ref.Key() + "\x00" + summary
@@ -418,7 +492,7 @@ func (s *Set) ForTarget(target string, window time.Duration) *domain.RecentChang
 			return
 		}
 		seen[key] = true
-		view.Changes = append(view.Changes, domain.RecentChange{At: at.Format(time.RFC3339), Resource: ref, Kind: kind, Summary: summary, Containers: containers, EvidenceRefs: uniqueSorted(ids), BeforeFailureSeconds: int64(first.at.Sub(at) / time.Second), Occurrences: occurrences})
+		out = append(out, timedChange{at: at, change: domain.RecentChange{At: at.Format(time.RFC3339), Resource: ref, Kind: kind, Summary: summary, Containers: containers, EvidenceRefs: uniqueSorted(ids), Occurrences: occurrences}})
 	}
 	all := map[string]bool{}
 	for k := range members {
@@ -528,26 +602,7 @@ func (s *Set) ForTarget(target string, window time.Duration) *domain.RecentChang
 			}
 		}
 	}
-	sort.SliceStable(view.Changes, func(i, j int) bool {
-		a, c := view.Changes[i], view.Changes[j]
-		if a.BeforeFailureSeconds != c.BeforeFailureSeconds {
-			return a.BeforeFailureSeconds > c.BeforeFailureSeconds
-		}
-		if a.Resource.Kind != c.Resource.Kind {
-			return a.Resource.Kind < c.Resource.Kind
-		}
-		if a.Resource.Name != c.Resource.Name {
-			return a.Resource.Name < c.Resource.Name
-		}
-		return a.Summary < c.Summary
-	})
-	if len(view.Changes) > MaxChanges {
-		view.Changes = view.Changes[len(view.Changes)-MaxChanges:]
-		view.Truncated = true
-	}
-	view.Context = s.nodeContext(deps)
-	view.OldestEventAt, view.Limitations = s.limitations(deps, windowStart)
-	return view
+	return out
 }
 
 // nodeContext describes Nodes in deps that are cordoned or tainted at
