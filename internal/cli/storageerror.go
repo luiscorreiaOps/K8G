@@ -18,6 +18,9 @@ func storageError(err error) string {
 			return msg + " (the database file could not be written: check free disk space, quotas and file size limits for its directory)"
 		}
 	}
+	if strings.Contains(lower, "sqlite_busy") || strings.Contains(lower, "database is locked") {
+		return msg + " (another process held the database lock for longer than the 5s busy timeout, for example a running 'k8g watch --db' or a 'db' maintenance command on the same file: retry when it finishes)"
+	}
 	if errors.Is(err, fs.ErrNotExist) {
 		return msg + " (K8G creates the database file but not its directory: create the directory first)"
 	}

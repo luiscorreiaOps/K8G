@@ -2,8 +2,11 @@ package incidentstore
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -79,5 +82,45 @@ func TestOpenUsesWALAndABusyTimeoutAndRejectsQueryInPath(t *testing.T) {
 	}
 	if _, err := Open(filepath.Join(t.TempDir(), "x.db?_pragma=journal_mode(OFF)")); err == nil {
 		t.Fatal("expected a path containing '?' to be rejected")
+	}
+}
+
+// A "file:" path would reach SQLite as a URI naming another file than the
+// one Open checked and made private, so it is refused before any file is
+// created.
+func TestOpenRejectsAFileURIPath(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if _, err := Open("file:x.db"); err == nil {
+		t.Fatal("expected a path starting with 'file:' to be rejected")
+	}
+	for _, name := range []string{"x.db", "file:x.db"} {
+		if _, err := os.Lstat(filepath.Join(dir, name)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected no %s to be created, got %v", name, err)
+		}
+	}
+	s, err := Open("./file:x.db")
+	if err != nil {
+		t.Fatalf("expected ./file:x.db to open as a plain file name: %v", err)
+	}
+	_ = s.Close()
+}
+
+// A negative user_version (a damaged or hand-edited file) is refused with an
+// error instead of indexing the migrations with it.
+func TestOpenRefusesANegativeSchemaVersion(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "incidents.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`PRAGMA user_version = -5`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(path); err == nil || !strings.Contains(err.Error(), "schema version -5 is invalid") {
+		t.Fatalf("expected the negative schema version to be refused, got %v", err)
 	}
 }

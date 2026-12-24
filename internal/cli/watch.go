@@ -310,7 +310,7 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 			var err error
 			outbox, err = incidentstore.Open(outboxDB)
 			if err != nil {
-				return fail(1, "cannot open outbox database: "+storageError(err))
+				return fail(1, "cannot open --db database: "+storageError(err))
 			}
 			defer outbox.Close()
 			if dbMaxBytes > 0 {

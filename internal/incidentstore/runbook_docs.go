@@ -170,7 +170,9 @@ func (s *Store) FindRunbookDocumentsByEntity(ctx context.Context, collectionID, 
 	}
 	qualified := "\n" + kind + "/" + namespace + "/" + name + "\n"
 	bare := "\n" + kind + "//" + name + "\n"
-	rows, err := s.db.QueryContext(ctx, `SELECT document_id,relative_path,title,content,entity_links FROM runbook_documents WHERE collection_id=? AND (entity_links LIKE '%'||?||'%' OR entity_links LIKE '%'||?||'%') ORDER BY relative_path LIMIT 500`, collectionID, qualified, bare)
+	// The arguments are escaped so a '%' or '_' in them matches itself
+	// rather than any text: a name of "%" must not match every link.
+	rows, err := s.db.QueryContext(ctx, `SELECT document_id,relative_path,title,content,entity_links FROM runbook_documents WHERE collection_id=? AND (entity_links LIKE '%'||?||'%' ESCAPE '\' OR entity_links LIKE '%'||?||'%' ESCAPE '\') ORDER BY relative_path LIMIT 500`, collectionID, escapeLike(qualified), escapeLike(bare))
 	if err != nil {
 		return nil, err
 	}
@@ -204,6 +206,12 @@ func (s *Store) FindRunbookDocumentsByEntity(ctx context.Context, collectionID, 
 	}
 	return ranked, nil
 }
+
+// likeEscaper escapes LIKE's wildcards and its escape character for a
+// pattern declared with ESCAPE '\'.
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+func escapeLike(s string) string { return likeEscaper.Replace(s) }
 
 func runbookSnippet(content string, terms []string) string {
 	runes := []rune(content)

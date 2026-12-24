@@ -96,14 +96,27 @@ After sanitizing, an Explain note is checked against the system and user
 prompts it answers. The whole note is dropped, and the finding is reported
 without a note, when it:
 
-- cites a URL (any `scheme://…` or `www.…` token) that does not appear
-  verbatim in the prompts;
+- cites a URL (any `scheme://…` or `www.…` token, a `data:`,
+  `javascript:`, `vbscript:` or `file:` link, or a host name without a
+  scheme such as `a.example.com` or `example.com/path`) that does not
+  appear verbatim in the prompts;
 - suggests a mutating command: `kubectl` or `oc` followed, after any global
   flags, by `delete`, `apply`, `patch`, `edit`, `scale`, `replace`,
   `create`, `drain`, `cordon`, `uncordon`, `taint`, `label`, `annotate`,
   `set`, `exec`, `cp`, `run`, `expose`, `autoscale`, `rollout undo` or
   `rollout restart` (and `oc adm drain|cordon|uncordon|taint`), or `helm`
-  followed by `install`, `upgrade`, `uninstall`, `rollback` or `delete`.
+  followed by `install`, `upgrade`, `uninstall`, `rollback` or `delete`;
+- suggests a host command or shell syntax: a pipe, a backtick, `$(`, `&&`,
+  or a word naming `curl`, `wget`, `rm`, `sudo`, `su`, `chmod`, `chown`,
+  `dd`, `mkfs`, `sh`, `bash`, `zsh`, `pwsh`, `powershell`, `iex`,
+  `invoke-expression`, `invoke-webrequest`, `remove-item`, `base64`, `nc`,
+  `ncat`, `netcat`, `eval`, `crictl` or `terraform`;
+- carries HTML (`<` followed by a letter, `/`, `!` or `?`) or a markdown
+  link target (`](`).
+
+Before the check, sanitizing removes whole terminal escape sequences
+(including OSC 8 hyperlinks) and folds compatibility characters with NFKC,
+so full-width letters and invisible characters cannot disguise a command.
 
 Prose that describes an event ("the pod was deleted by the eviction") and
 read-only commands (`kubectl describe`, `kubectl get`, `kubectl rollout

@@ -1,6 +1,7 @@
 package local
 
 import (
+	"regexp"
 	"strings"
 )
 
@@ -8,14 +9,21 @@ import (
 const (
 	GroundingUngroundedURL    = "url-not-in-context"
 	GroundingMutatingCommand  = "mutating-command"
+	GroundingShellCommand     = "shell-command"
+	GroundingMarkup           = "markup"
 	maxGroundingCommandWindow = 4
 )
 
 // GroundExplanation checks a sanitized model note against the prompt
-// context it answers (the system and user prompts). A note that cites a URL absent from context, or
-// suggests a mutating kubectl, oc or helm command, is dropped whole: the
-// result is "" and reason names the first problem. A grounded note comes
-// back unchanged with an empty reason.
+// context it answers (the system and user prompts). A note is dropped
+// whole, the result "" and reason naming the first problem, when it cites
+// a URL or host absent from context (with or without a scheme, including
+// data: and javascript: links), suggests a mutating kubectl, oc or helm
+// command, suggests a shell or host command or shell syntax (pipes,
+// command substitution, chaining), or carries HTML or markdown link markup
+// a renderer could act on. A note is a few plain things to check; it never
+// needs any of these. A grounded note comes back unchanged with an empty
+// reason.
 //
 // Dropping is deliberately simpler and safer than cutting the offending
 // part out: a note built around an invented link or a write command is
@@ -30,10 +38,67 @@ func GroundExplanation(note, promptContext string) (string, string) {
 			return "", GroundingUngroundedURL
 		}
 	}
+	for _, h := range noteHosts(note) {
+		if !strings.Contains(strings.ToLower(promptContext), h) {
+			return "", GroundingUngroundedURL
+		}
+	}
 	if suggestsMutatingCommand(note) {
 		return "", GroundingMutatingCommand
 	}
+	if suggestsShellCommand(note) {
+		return "", GroundingShellCommand
+	}
+	if markup.MatchString(note) {
+		return "", GroundingMarkup
+	}
 	return note, ""
+}
+
+// inlineScheme matches URL schemes written without "//" that can carry
+// content or code by themselves.
+var inlineScheme = regexp.MustCompile(`(?i)\b(?:data|javascript|vbscript|file):\S+`)
+
+// bareHost matches a host name without a scheme: either one with at least
+// three labels (evil.example.com) or one followed by a path
+// (example.com/fix.sh). A two-label word alone ("config.yaml") does not
+// match, so file names in prose pass.
+var bareHost = regexp.MustCompile(`(?i)\b(?:[a-z0-9-]+\.){2,}[a-z]{2,24}\b|\b[a-z0-9-]+\.[a-z]{2,24}/[^\s]*`)
+
+// noteHosts returns inline-scheme links and scheme-less host names in s,
+// lower-cased, for the grounding check.
+func noteHosts(s string) []string {
+	var out []string
+	for _, m := range inlineScheme.FindAllString(s, -1) {
+		out = append(out, strings.ToLower(m))
+	}
+	for _, m := range bareHost.FindAllString(s, -1) {
+		out = append(out, strings.ToLower(strings.TrimRight(m, ".,;:!?)]}>")))
+	}
+	return out
+}
+
+// markup matches an HTML tag or comment opener and a markdown link or
+// image target.
+var markup = regexp.MustCompile(`<[a-zA-Z/!?]|\]\(`)
+
+// shellTools are host programs a note has no reason to tell an operator
+// to run; a note naming one as a word is dropped. Read-only diagnosis is
+// phrased as things to check, never as a host command.
+var shellTools = set("curl", "wget", "rm", "sudo", "su", "chmod", "chown", "dd", "mkfs", "sh", "bash", "zsh", "pwsh", "powershell", "iex", "invoke-expression", "invoke-webrequest", "remove-item", "base64", "nc", "ncat", "netcat", "eval", "crictl", "terraform")
+
+// suggestsShellCommand reports whether s names a host tool in shellTools
+// or uses shell syntax: a pipe, command substitution or command chaining.
+func suggestsShellCommand(s string) bool {
+	if strings.ContainsAny(s, "|`") || strings.Contains(s, "$(") || strings.Contains(s, "&&") {
+		return true
+	}
+	for _, w := range commandWords(s) {
+		if shellTools[toolName(w)] {
+			return true
+		}
+	}
+	return false
 }
 
 // noteURLs returns every URL-like token in s: scheme://... with any scheme,

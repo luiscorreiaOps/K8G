@@ -121,3 +121,34 @@ func TestReplaceRunbookDocumentsRejectsInvalidEntityLinks(t *testing.T) {
 		t.Fatal("expected an entity link token containing a newline to be rejected")
 	}
 }
+
+// LIKE wildcards in a resource name or namespace match only themselves.
+func TestFindRunbookDocumentsByEntityTreatsWildcardsLiterally(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "incidents.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	collectionID := strings.Repeat("a", 64)
+	doc := RunbookDocument{
+		ID: strings.Repeat("b", 64), Path: "a.md", Title: "Checkout runbook", ContentHash: strings.Repeat("c", 64),
+		Content: "Restart Deployment/payments/checkout if it OOMs.", EntityLinks: []string{"Deployment/payments/checkout"},
+	}
+	if err := s.ReplaceRunbookDocuments(ctx, collectionID, []RunbookDocument{doc}); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range [][2]string{{"payments", "%"}, {"payments", "check_ut"}, {"%", "checkout"}, {"pay%", "%"}, {"payments", `checkout\`}} {
+		got, err := s.FindRunbookDocumentsByEntity(ctx, collectionID, "Deployment", q[0], q[1], 20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 0 {
+			t.Fatalf("namespace %q name %q: expected no match, got %+v", q[0], q[1], got)
+		}
+	}
+	got, err := s.FindRunbookDocumentsByEntity(ctx, collectionID, "deployment", "payments", "checkout", 20)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("expected the exact link to match regardless of kind case, got %+v (%v)", got, err)
+	}
+}

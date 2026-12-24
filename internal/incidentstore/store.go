@@ -85,6 +85,11 @@ func Open(path string) (*Store, error) {
 		// parameters rather than as part of the file name.
 		return nil, errors.New("incidentstore: path must not contain '?'")
 	}
+	if strings.HasPrefix(path, "file:") {
+		// The driver would open it as a SQLite URI, naming another file
+		// than the one prepareFile checked and made private.
+		return nil, errors.New("incidentstore: path must not start with 'file:'; use ./file:... for a file of that name")
+	}
 	created, err := prepareFile(path)
 	if err != nil {
 		return nil, err
@@ -439,6 +444,9 @@ func (s *Store) migrate() (err error) {
 	var version int
 	if err = tx.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
 		return err
+	}
+	if version < 0 {
+		return fmt.Errorf("incidentstore: database schema version %d is invalid", version)
 	}
 	if version > schemaVersion {
 		return fmt.Errorf("incidentstore: database schema version %d is newer than this binary supports (%d)", version, schemaVersion)
