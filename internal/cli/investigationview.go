@@ -1,8 +1,10 @@
 package cli
 
 import (
+	"cmp"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
@@ -63,11 +65,12 @@ func renderInvestigation(w io.Writer, inv *domain.Investigation) {
 			}
 			shown = append(shown, h)
 		}
+		slices.Sort(open)
 		fmt.Fprintf(w, "Hypotheses (ranked by evidence, not proven causes%s):\n", more)
 		if len(shown) > 0 {
 			fmt.Fprintln(w, "HYPOTHESIS\tRESOURCE\tSTATE\tCONFIDENCE\tROLE")
 		}
-		for _, h := range shown {
+		for _, h := range hypothesisRows(shown) {
 			// Only adaptive runs rank hypotheses; unranked ones show "-".
 			confidence, role := "-", "-"
 			if h.Role != "" {
@@ -88,7 +91,11 @@ func renderInvestigation(w io.Writer, inv *domain.Investigation) {
 	}
 	if len(inv.ExternalProbes) > 0 {
 		var parts []string
-		for _, p := range inv.ExternalProbes {
+		// Failed probes first, then by name.
+		probes := sortedRows(inv.ExternalProbes, func(a, b domain.ExternalProbeResult) int {
+			return cmp.Or(cmp.Compare(probeRank(a), probeRank(b)), cmp.Compare(a.Probe, b.Probe))
+		})
+		for _, p := range probes {
 			if p.Err != "" {
 				parts = append(parts, fmt.Sprintf("%s failed (%s)", evidence.Safe(p.Probe), evidence.Safe(p.Err)))
 			} else {
@@ -110,4 +117,35 @@ func renderInvestigation(w io.Writer, inv *domain.Investigation) {
 		fmt.Fprintf(w, "Trace-correlated calls: %d\n", n)
 	}
 	fmt.Fprintln(w, "Every investigation field, with evidence references: -o json")
+}
+
+// hypothesisStateOrder ranks hypothesis states by the strength of the
+// evidence for them; a contradicted hypothesis is the least likely cause.
+var hypothesisStateOrder = []string{"independently-confirmed", "supporting-event-observed", "event-time-unusable", "insufficient-evidence", "contradicted"}
+
+// hypothesisRows orders hypotheses for the table: by confidence when an
+// adaptive run ranked them, then by state, category and resource.
+func hypothesisRows(hyps []domain.Hypothesis) []domain.Hypothesis {
+	confidence := func(h domain.Hypothesis) float64 {
+		if h.Role == "" {
+			return 0
+		}
+		return h.Confidence
+	}
+	return sortedRows(hyps, func(a, b domain.Hypothesis) int {
+		return cmp.Or(
+			cmp.Compare(confidence(b), confidence(a)),
+			cmp.Compare(rankOf(a.State, hypothesisStateOrder...), rankOf(b.State, hypothesisStateOrder...)),
+			cmp.Compare(a.Category, b.Category),
+			cmp.Compare(a.Resource.Key(), b.Resource.Key()),
+			cmp.Compare(a.ID, b.ID),
+		)
+	})
+}
+
+func probeRank(p domain.ExternalProbeResult) int {
+	if p.Err != "" {
+		return 0
+	}
+	return 1
 }

@@ -131,3 +131,19 @@ func TestIncidentsExportRejectsMissingSnapshot(t *testing.T) {
 		t.Fatal("expected export to fail when no snapshot was ever recorded for this incident")
 	}
 }
+
+// 'remediations list' prints the newest first; 'incidents list' the most
+// recently seen first, open and critical first among equal times.
+func TestIncidentAndRemediationRowsOrder(t *testing.T) {
+	now := time.Now()
+	rem := []incidentstore.RemediationRecord{{PlanID: "old", StartedAt: now.Add(-time.Hour)}, {PlanID: "b", StartedAt: now}, {PlanID: "a", StartedAt: now}}
+	wantOrder(t, "remediations", rowKeys(remediationRows(rem), func(r incidentstore.RemediationRecord) string { return r.PlanID }), []string{"a", "b", "old"})
+	inc := []incidentstore.Record{
+		{ID: "old", Lifecycle: incidentstore.StatusOpen, Severity: "critical", LastSeen: now.Add(-time.Hour)},
+		{ID: "resolved", Lifecycle: incidentstore.StatusResolved, Severity: "critical", LastSeen: now},
+		{ID: "warn", Lifecycle: incidentstore.StatusOpen, Severity: "warning", LastSeen: now},
+		{ID: "crit-b", Lifecycle: incidentstore.StatusOpen, Severity: "critical", LastSeen: now},
+		{ID: "crit-a", Lifecycle: incidentstore.StatusOpen, Severity: "critical", LastSeen: now},
+	}
+	wantOrder(t, "incidents", rowKeys(incidentRows(inc), func(r incidentstore.Record) string { return r.ID }), []string{"crit-a", "crit-b", "warn", "resolved", "old"})
+}

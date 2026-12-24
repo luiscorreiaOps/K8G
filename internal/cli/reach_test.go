@@ -3,11 +3,13 @@ package cli
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
 	collector "github.com/luiscorreiaOps/K8G/internal/collect/kubernetes"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/netreach"
 )
 
 func TestParseEndpoint(t *testing.T) {
@@ -83,4 +85,20 @@ func TestReachCommandReportsL7Restriction(t *testing.T) {
 	if !strings.HasPrefix(got, "L7-RESTRICTED: ") || !strings.Contains(got, "restricted by L7 rules") || !strings.Contains(got, "L7: HTTP method=GET path=/healthz") || !strings.Contains(got, "Policy semantics: cilium") {
 		t.Fatalf("output:\n%s", got)
 	}
+}
+
+// 'reach' lists denied Pod pairs first and allowed ones last; L7 notes
+// are listed by name.
+func TestReachPairRowsOrder(t *testing.T) {
+	pairs := []netreach.PairResult{
+		{FromPod: "a", ToPod: "x", Verdict: netreach.Allowed, Egress: netreach.Side{L7: []string{"path /b"}}},
+		{FromPod: "b", ToPod: "x", Verdict: netreach.Denied},
+		{FromPod: "a", ToPod: "y", Verdict: netreach.Indeterminate},
+		{FromPod: "a", ToPod: "x", Verdict: netreach.Denied, TargetPort: 90},
+		{FromPod: "a", ToPod: "x", Verdict: netreach.Denied, TargetPort: 80, Ingress: netreach.Side{L7: []string{"path /a"}}},
+		{FromPod: "c", ToPod: "z", Verdict: netreach.L7Restricted},
+	}
+	got := rowKeys(reachPairRows(pairs), func(p netreach.PairResult) string { return fmt.Sprintf("%s>%s:%d", p.FromPod, p.ToPod, p.TargetPort) })
+	wantOrder(t, "pairs", got, []string{"a>x:80", "a>x:90", "b>x:0", "a>y:0", "c>z:0", "a>x:0"})
+	wantOrder(t, "l7 notes", l7Notes(netreach.Result{Pairs: pairs}), []string{"path /a", "path /b"})
 }

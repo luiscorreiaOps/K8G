@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -198,7 +199,7 @@ func renderRemediationRecords(out io.Writer, records []incidentstore.Remediation
 	}
 	w := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
 	fmt.Fprintln(w, "PLAN ID\tOPERATION\tRESOURCE\tSTATUS\tSTAGE\tSTARTED\tINCIDENT ID")
-	for _, r := range records {
+	for _, r := range remediationRows(records) {
 		fmt.Fprintf(w, "%s\t%s\t%s/%s\t%s\t%s\t%s\t%s\n", r.PlanID, r.Operation, r.ResourceKind, r.ResourceName, r.Status, r.Stage, r.StartedAt.Format("2006-01-02T15:04:05Z"), r.IncidentID)
 	}
 	return w.Flush()
@@ -235,7 +236,7 @@ func renderIncidentRecords(out io.Writer, records []incidentstore.Record, format
 		header = "ID\tCLUSTER\tLIFECYCLE\tSEVERITY\tRESOURCE\tOCCURRENCES\tFIRST SEEN\tLAST SEEN\tSNAPSHOT"
 	}
 	fmt.Fprintln(w, header)
-	for _, r := range records {
+	for _, r := range incidentRows(records) {
 		snapshot := r.SnapshotPath
 		if snapshot == "" {
 			snapshot = "-"
@@ -255,4 +256,24 @@ func renderIncidentRecords(out io.Writer, records []incidentstore.Record, format
 		fmt.Fprintf(w, "%s\t%s%s\t%s\t%s\t%d\t%s\t%s\t%s\n", r.ID, cluster, r.Lifecycle, r.Severity, resource, r.Occurrences, r.FirstSeen.Format("2006-01-02T15:04:05Z"), r.LastSeen.Format("2006-01-02T15:04:05Z"), snapshot)
 	}
 	return w.Flush()
+}
+
+// remediationRows orders remediation history newest first, then by plan ID.
+func remediationRows(records []incidentstore.RemediationRecord) []incidentstore.RemediationRecord {
+	return sortedRows(records, func(a, b incidentstore.RemediationRecord) int {
+		return cmp.Or(b.StartedAt.Compare(a.StartedAt), cmp.Compare(a.PlanID, b.PlanID))
+	})
+}
+
+// incidentRows orders incidents most recently seen first; incidents seen at
+// the same time list open before resolved, critical first, then by ID.
+func incidentRows(records []incidentstore.Record) []incidentstore.Record {
+	return sortedRows(records, func(a, b incidentstore.Record) int {
+		return cmp.Or(
+			b.LastSeen.Compare(a.LastSeen),
+			cmp.Compare(rankOf(a.Lifecycle, incidentstore.StatusOpen, incidentstore.StatusResolved), rankOf(b.Lifecycle, incidentstore.StatusOpen, incidentstore.StatusResolved)),
+			cmp.Compare(domain.SeverityRank(a.Severity), domain.SeverityRank(b.Severity)),
+			cmp.Compare(a.ID, b.ID),
+		)
+	})
 }

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -30,14 +31,19 @@ func integrationsCommand(out, errOut io.Writer) *cobra.Command {
 		cmd.Flags().StringVar(&pagerDutyKeyFile, "notify-pagerduty-routing-key-file", "", "Private file holding a PagerDuty Events API v2 routing key (same flag as 'k8g watch')")
 	}
 	list := &cobra.Command{Use: "list", Short: "Show which destinations these flags configure, without contacting any of them", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		rows := integrationRows([]integrationRow{
+			{"webhook", webhookURL != "", webhookURL != "" && webhookSecretFile != ""},
+			{"slack", slackURL != "", false},
+			{"teams", teamsURL != "", false},
+			{"pagerduty", pagerDutyKeyFile != "", false},
+			{"jira", jiraURL != "", false},
+			{"servicenow", serviceNowOpts.url != "", false},
+		})
 		w := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
 		fmt.Fprintln(w, "DESTINATION\tCONFIGURED\tSIGNED")
-		fmt.Fprintf(w, "webhook\t%v\t%v\n", webhookURL != "", webhookURL != "" && webhookSecretFile != "")
-		fmt.Fprintf(w, "slack\t%v\t%v\n", slackURL != "", false)
-		fmt.Fprintf(w, "teams\t%v\t%v\n", teamsURL != "", false)
-		fmt.Fprintf(w, "pagerduty\t%v\t%v\n", pagerDutyKeyFile != "", false)
-		fmt.Fprintf(w, "jira\t%v\t%v\n", jiraURL != "", false)
-		fmt.Fprintf(w, "servicenow\t%v\t%v\n", serviceNowOpts.url != "", false)
+		for _, r := range rows {
+			fmt.Fprintf(w, "%s\t%v\t%v\n", r.name, r.configured, r.signed)
+		}
 		return w.Flush()
 	}}
 	addFlags(list)
@@ -121,4 +127,23 @@ func integrationsCommand(out, errOut io.Writer) *cobra.Command {
 	addFlags(test)
 	root.AddCommand(list, test)
 	return root
+}
+
+// integrationRow is one destination of 'integrations list'.
+type integrationRow struct {
+	name               string
+	configured, signed bool
+}
+
+// integrationRows lists configured destinations first, then by name.
+func integrationRows(rows []integrationRow) []integrationRow {
+	rank := func(r integrationRow) int {
+		if r.configured {
+			return 0
+		}
+		return 1
+	}
+	return sortedRows(rows, func(a, b integrationRow) int {
+		return cmp.Or(cmp.Compare(rank(a), rank(b)), cmp.Compare(a.name, b.name))
+	})
 }

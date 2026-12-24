@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"text/tabwriter"
@@ -28,7 +29,8 @@ func modelsCommand(out io.Writer) *cobra.Command {
 		w := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
 		fmt.Fprintln(w, "PROVIDER\tWIRE FORMAT\tDEFAULT ENDPOINT\tSCOPE\tEMBEDDINGS\tNOTES")
 		fmt.Fprintln(w, "(default)\tOpenAI-compatible /v1/chat/completions\t--model-endpoint origin\tloopback-only (127.0.0.1), or on-premises HTTPS with --model-allow-nonloopback\tyes (/v1/embeddings)\tOllama, llama.cpp server, LM Studio, vLLM; no key")
-		for _, p := range providerPresets {
+		// The local default first, then the presets by name.
+		for _, p := range sortedRows(providerPresets, func(a, b providerPreset) int { return cmp.Compare(a.name, b.name) }) {
 			endpoint := p.endpoint
 			switch {
 			case p.regionRequired:
@@ -86,7 +88,16 @@ func modelsCommand(out io.Writer) *cobra.Command {
 		w := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
 		fmt.Fprintln(w, "PROFILE\tSTATUS")
 		failed := false
-		for _, p := range targets {
+		// Failed profiles first, then by name.
+		rank := func(p local.Profile) int {
+			if results[p.Name] != nil {
+				return 0
+			}
+			return 1
+		}
+		for _, p := range sortedRows(targets, func(a, b local.Profile) int {
+			return cmp.Or(cmp.Compare(rank(a), rank(b)), cmp.Compare(a.Name, b.Name))
+		}) {
 			if err := results[p.Name]; err != nil {
 				fmt.Fprintf(w, "%s\tFAIL: %s\n", p.Name, err.Error())
 				failed = true
@@ -133,7 +144,7 @@ func listProfiles(out io.Writer, cfg *modelsConfig) error {
 		}
 		return provider, endpoint, key
 	}
-	for _, p := range cfg.Profiles {
+	for _, p := range profileRows(cfg) {
 		provider, endpoint, key := describe(p.connectionSpec)
 		emb := "-"
 		if e := p.Embedding; e != nil {
@@ -153,4 +164,17 @@ func listProfiles(out io.Writer, cfg *modelsConfig) error {
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%t\t%s\t%s\n", p.Name, provider, endpoint, model, p.AllowExternal, key, emb)
 	}
 	return w.Flush()
+}
+
+// profileRows lists the default profile first, then the others by name.
+func profileRows(cfg *modelsConfig) []modelProfile {
+	rank := func(p modelProfile) int {
+		if p.Name == cfg.DefaultProfile {
+			return 0
+		}
+		return 1
+	}
+	return sortedRows(cfg.Profiles, func(a, b modelProfile) int {
+		return cmp.Or(cmp.Compare(rank(a), rank(b)), cmp.Compare(a.Name, b.Name))
+	})
 }

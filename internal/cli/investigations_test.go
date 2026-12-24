@@ -7,8 +7,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 )
 
 // TestInvestigatePersistsHistoryAndInvestigationsCommandReadsItBack:
@@ -61,4 +63,11 @@ func TestInvestigationsHistoryRequiresDBAndIncidentID(t *testing.T) {
 	if code != 2 {
 		t.Fatalf("expected missing --db/--incident-id to fail with code 2, got %d (stderr=%s)", code, errOut.String())
 	}
+}
+
+// 'investigations history' prints the newest investigation first.
+func TestInvestigationRowsNewestFirst(t *testing.T) {
+	now := time.Now()
+	records := []incidentstore.InvestigationRecord{{ID: "old", StartedAt: now.Add(-time.Minute)}, {ID: "b", StartedAt: now}, {ID: "a", StartedAt: now}}
+	wantOrder(t, "investigations", rowKeys(investigationRows(records), func(r incidentstore.InvestigationRecord) string { return r.ID }), []string{"a", "b", "old"})
 }

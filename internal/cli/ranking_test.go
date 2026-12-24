@@ -35,9 +35,10 @@ func runCLI(t *testing.T, args ...string) (string, string, int) {
 	return out.String(), errOut.String(), code
 }
 
-// TestRankingOffOutputIsUnchanged compares outputs with goldens captured
-// before learned ranking existed: with the flag off (including --db without
-// --ranking) nothing may change, byte for byte.
+// TestRankingOffOutputIsUnchanged compares outputs with goldens of the
+// unranked output: with the flag off (including --db without --ranking)
+// nothing may change, byte for byte. The JSON goldens predate learned
+// ranking; the text goldens follow the table order (severity, then name).
 func TestRankingOffOutputIsUnchanged(t *testing.T) {
 	db := filepath.Join(t.TempDir(), "off.db")
 	for _, tc := range []struct {

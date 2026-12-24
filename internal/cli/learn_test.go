@@ -246,3 +246,24 @@ func TestLearnConcurrentWritersKeepEveryChange(t *testing.T) {
 		t.Fatalf("generation %d paused %v: a concurrent change was lost", p.Manifest.Generation, p.Manifest.Paused)
 	}
 }
+
+// 'learn build' lists kept series first; 'learn show' prints the newest
+// changes first and the fullest limits first.
+func TestLearnTablesOrder(t *testing.T) {
+	outcomes := []learn.Outcome{{Series: "b"}, {Series: "z", Kept: true}, {Series: "a"}, {Series: "c", Kept: true}}
+	wantOrder(t, "outcomes", rowKeys(outcomeRows(outcomes), func(o learn.Outcome) string { return o.Series }), []string{"c", "z", "a", "b"})
+
+	t0 := time.Unix(1000, 0)
+	var changes []learnedpack.Change
+	for i := range 25 {
+		changes = append(changes, learnedpack.Change{At: t0.Add(time.Duration(i) * time.Minute), Action: fmt.Sprint(i), Generation: i})
+	}
+	changes = append(changes, learnedpack.Change{At: changes[24].At, Action: "same-instant", Generation: 24})
+	got := rowKeys(changeRows(changes, 20), func(c learnedpack.Change) string { return c.Action })
+	if len(got) != 20 || got[0] != "same-instant" || got[1] != "24" || got[19] != "6" {
+		t.Fatalf("changes %v", got)
+	}
+
+	uses := []learn.Use{{Item: "series", Used: 1, Limit: 100}, {Item: "rules", Used: 100, Limit: 100}, {Item: "notes", Used: 95, Limit: 100}, {Item: "bytes", Used: 1, Limit: 100}}
+	wantOrder(t, "limits", rowKeys(limitRows(uses), func(u learn.Use) string { return u.Item }), []string{"rules", "notes", "bytes", "series"})
+}

@@ -16,25 +16,25 @@ STEP  QUERY                    STATUS                   OBSERVATIONS
 Hypotheses (ranked by evidence, not proven causes):
 HYPOTHESIS        RESOURCE                   STATE                    CONFIDENCE  ROLE
 application-exit  Pod/demo/checkout-7d9-new  independently-confirmed  -           -
-Candidates without evidence yet (not ruled out): probe-failure, oom-killed, recent-change
+Candidates without evidence yet (not ruled out): oom-killed, probe-failure, recent-change
 Every investigation field, with evidence references: -o json
 
-RESOURCE                                             OBJECTS  PAGES  COVERAGE  REASON
-/v1, Resource=pods                                   0        1      complete  
-apps/v1, Resource=deployments                        0        1      complete  
-apps/v1, Resource=replicasets                        0        1      complete  
-apps/v1, Resource=statefulsets                       0        1      complete  
-apps/v1, Resource=daemonsets                         0        1      complete  
-/v1, Resource=services                               0        1      complete  
-discovery.k8s.io/v1, Resource=endpointslices         0        1      complete  
-/v1, Resource=events                                 0        1      complete  
-/v1, Resource=persistentvolumeclaims                 0        1      complete  
-batch/v1, Resource=jobs                              0        1      complete  
-batch/v1, Resource=cronjobs                          0        1      complete  
-autoscaling/v2, Resource=horizontalpodautoscalers    0        1      complete  
-/v1, Resource=resourcequotas                         0        1      complete  
-policy/v1, Resource=poddisruptionbudgets             0        1      complete  
-networking.k8s.io/v1, Resource=ingresses             0        1      complete  
-networking.k8s.io/v1, Resource=networkpolicies       0        1      complete  
-rbac.authorization.k8s.io/v1, Resource=roles         0        1      complete  
-rbac.authorization.k8s.io/v1, Resource=rolebindings  0        1      complete  
+RESOURCE                                OBJECTS  PAGES  COVERAGE  REASON
+cronjobs.batch                          0        1      complete  
+daemonsets.apps                         0        1      complete  
+deployments.apps                        0        1      complete  
+endpointslices.discovery.k8s.io         0        1      complete  
+events                                  0        1      complete  
+horizontalpodautoscalers.autoscaling    0        1      complete  
+ingresses.networking.k8s.io             0        1      complete  
+jobs.batch                              0        1      complete  
+networkpolicies.networking.k8s.io       0        1      complete  
+persistentvolumeclaims                  0        1      complete  
+poddisruptionbudgets.policy             0        1      complete  
+pods                                    0        1      complete  
+replicasets.apps                        0        1      complete  
+resourcequotas                          0        1      complete  
+rolebindings.rbac.authorization.k8s.io  0        1      complete  
+roles.rbac.authorization.k8s.io         0        1      complete  
+services                                0        1      complete  
+statefulsets.apps                       0        1      complete  

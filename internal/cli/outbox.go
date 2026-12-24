@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -36,7 +37,7 @@ func outboxCommand(out io.Writer, output *string) *cobra.Command {
 	}}
 	list.Flags().StringVar(&listDB, "db", "", "SQLite file written by 'watch --db'")
 	list.Flags().StringVar(&listStatus, "status", "", "Filter by status: pending, sent or dead (empty matches all)")
-	list.Flags().IntVar(&listLimit, "limit", 100, "Maximum rows, most recently updated first (capped at 1000)")
+	list.Flags().IntVar(&listLimit, "limit", 100, "Maximum rows, the most recently updated (capped at 1000); the table lists dead rows first, then pending, then sent")
 	root.AddCommand(list)
 
 	var retryDB, retryID string
@@ -81,8 +82,22 @@ func renderOutboxRecords(out io.Writer, records []incidentstore.OutboxRecord, fo
 	}
 	w := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
 	fmt.Fprintln(w, "ID\tDESTINATION\tEVENT\tFINGERPRINT\tSTATUS\tATTEMPTS\tUPDATED\tLAST ERROR")
-	for _, r := range records {
+	for _, r := range outboxRows(records) {
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\n", r.ID, r.Destination, r.Event, r.Fingerprint, r.Status, r.Attempts, r.UpdatedAt.Format("2006-01-02T15:04:05Z"), r.LastError)
 	}
 	return w.Flush()
+}
+
+// outboxRows lists dead rows first, as they need an operator, then pending
+// and sent ones; within a status the most recently updated first, then by
+// ID.
+func outboxRows(records []incidentstore.OutboxRecord) []incidentstore.OutboxRecord {
+	order := []string{incidentstore.OutboxDead, incidentstore.OutboxPending, incidentstore.OutboxSent}
+	return sortedRows(records, func(a, b incidentstore.OutboxRecord) int {
+		return cmp.Or(
+			cmp.Compare(rankOf(a.Status, order...), rankOf(b.Status, order...)),
+			b.UpdatedAt.Compare(a.UpdatedAt),
+			cmp.Compare(a.ID, b.ID),
+		)
+	})
 }

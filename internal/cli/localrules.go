@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"text/tabwriter"
@@ -79,7 +80,7 @@ func renderGate(out io.Writer, g localrules.Gate, positives, healthy int, format
 	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(w, "RULE\tPOSITIVE\tHEALTHY\tFINDINGS\tSTATUS\tREASON")
 	passed := 0
-	for _, r := range g.Rules {
+	for _, r := range gateRows(g.Rules) {
 		status, reason := "ok", "-"
 		if r.Passed {
 			passed++
@@ -106,4 +107,17 @@ func loadGateBundles(paths []string) ([]domain.Bundle, error) {
 		out = append(out, b)
 	}
 	return out, nil
+}
+
+// gateRows lists the rules that failed the gate first, then by rule ID.
+func gateRows(rules []localrules.RuleGate) []localrules.RuleGate {
+	rank := func(r localrules.RuleGate) int {
+		if r.Passed {
+			return 1
+		}
+		return 0
+	}
+	return sortedRows(rules, func(a, b localrules.RuleGate) int {
+		return cmp.Or(cmp.Compare(rank(a), rank(b)), cmp.Compare(a.ID, b.ID))
+	})
 }

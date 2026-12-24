@@ -61,6 +61,8 @@ contains.
   with the fix to apply. One version request tells an unreachable API server
   apart before any list is tried, independent checks run at once, and a
   terminal shows an animated progress line (`--no-progress` turns it off).
+  The report groups checks by area, working ones first, then what needs
+  attention with its fix and what was not configured, and ends with a tally.
 - Helm chart with NetworkPolicy, PodDisruptionBudgets, per-component resources
   and render-time guards for unsafe combinations.
 - `k8g console` (`ui`): an interactive read-only view of one snapshot with
@@ -69,10 +71,16 @@ contains.
   arrow keys or a typed command (`:investigate`, `:map`, `:explain`, `:ns`,
   `:find`); `--plain` (automatic without a terminal or with `TERM=dumb`)
   prints numbered pages read line by line; `--file` opens an exported
-  bundle. It has no write path, sanitizes cluster text before drawing,
-  never queries the terminal, and restores it on exit, signal or crash.
+  bundle. On a cluster it opens on every namespace unless `-n` or
+  `--config` declares a scope. It has no write path, sanitizes cluster
+  text before drawing, never queries the terminal, and restores it on
+  exit, signal or crash.
   [docs/console-screens.md](docs/console-screens.md) maps every screen; a
   test walks the console and fails when the map is out of date.
+- Lists have a predictable order: findings by severity, then resource;
+  incidents by severity, then size; coverage by state, then resource,
+  written as kubectl does (`deployments.apps`). `--ranking` keeps its
+  learned order.
 - Table output and logs are colored on a terminal (severity, coverage and
   hypothesis states), after alignment and only for anchored tokens, with
   16-color ANSI and ASCII fallbacks; `--color auto|always|never`,

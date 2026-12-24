@@ -9,6 +9,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/guardian"
 )
 
 func writeAuditLog(t *testing.T, content string) string {
@@ -265,4 +269,23 @@ func TestGuardianWatchRuntimeMapsCheckpointConfigErrorsToExit2(t *testing.T) {
 	if code != 2 {
 		t.Fatalf("expected exit 2, got %d: %s", code, errOut.String())
 	}
+}
+
+// Guardian lists correlated signals first and denied attempts last; then
+// by category, newest first and resource.
+func TestGuardianRowsOrder(t *testing.T) {
+	early, late := time.Unix(100, 0), time.Unix(200, 0)
+	pod := func(name string) *domain.ResourceRef {
+		return &domain.ResourceRef{Kind: "Pod", Namespace: "ns", Name: name}
+	}
+	signals := []guardian.Signal{
+		{ID: "a", Category: "secret-read-denied", Resource: pod("x")},
+		{ID: "b", Category: "scale-to-zero", Resource: pod("z")},
+		{ID: "c", Category: "exec-attach-portforward", Resource: pod("old"), DetectedAt: &early},
+		{ID: "d", Category: "exec-attach-portforward", Resource: pod("new"), DetectedAt: &late},
+		{ID: "e", Category: "correlated-runtime-signal", Resource: pod("y")},
+		{ID: "f", Category: "scale-to-zero", Resource: pod("a")},
+	}
+	got := rowKeys(guardianRows(signals), func(s guardian.Signal) string { return s.ID })
+	wantOrder(t, "guardian", got, []string{"e", "d", "c", "f", "b", "a"})
 }

@@ -2,12 +2,14 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -582,7 +584,7 @@ func renderGuardian(out io.Writer, signals []guardian.Signal, format string) err
 	}
 	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(w, "CATEGORY\tSTATUS\tRESOURCE\tEXPLANATION")
-	for _, s := range signals {
+	for _, s := range guardianRows(signals) {
 		resource := "-/-/-"
 		if s.Resource != nil {
 			resource = fmt.Sprintf("%s/%s/%s", evidence.Safe(s.Resource.Kind), evidence.Safe(s.Resource.Namespace), evidence.Safe(s.Resource.Name))
@@ -591,4 +593,34 @@ func renderGuardian(out io.Writer, signals []guardian.Signal, format string) err
 	}
 	fmt.Fprintln(w, "Observation only: nothing here was blocked, denied or mutated.")
 	return w.Flush()
+}
+
+// guardianRows orders signals for the table: correlated groups first, as
+// they tie several signals to one object, denied attempts last; then by
+// category, newest first, resource and ID.
+func guardianRows(signals []guardian.Signal) []guardian.Signal {
+	weight := func(s guardian.Signal) int {
+		switch {
+		case s.Category == "correlated-runtime-signal":
+			return 0
+		case strings.HasSuffix(s.Category, "-denied"):
+			return 2
+		}
+		return 1
+	}
+	resource := func(s guardian.Signal) string {
+		if s.Resource == nil {
+			return ""
+		}
+		return s.Resource.Kind + "/" + s.Resource.Namespace + "/" + s.Resource.Name
+	}
+	return sortedRows(signals, func(a, b guardian.Signal) int {
+		return cmp.Or(
+			cmp.Compare(weight(a), weight(b)),
+			cmp.Compare(a.Category, b.Category),
+			newestFirst(a.DetectedAt, b.DetectedAt),
+			cmp.Compare(resource(a), resource(b)),
+			cmp.Compare(a.ID, b.ID),
+		)
+	})
 }

@@ -27,10 +27,10 @@ type logFlags struct {
 
 func (f *logFlags) register(cmd *cobra.Command) {
 	pf := cmd.PersistentFlags()
-	pf.StringVar(&f.level, "log-level", envOr("K8G_LOG_LEVEL", "info"), "Operational log level on stderr: debug, info, warn or error (env K8G_LOG_LEVEL)")
-	pf.StringVar(&f.format, "log-format", envOr("K8G_LOG_FORMAT", "pretty"), "Operational log format on stderr: pretty (for people) or json (one object per line, for log pipelines) (env K8G_LOG_FORMAT)")
-	pf.BoolVar(&f.debug, "debug", false, "Shorthand for --log-level debug: also log every HTTP request, collection step and outbound call")
-	pf.StringVar(&f.color, "color", "auto", "Colors in table output, logs and the console: auto (only on a terminal; NO_COLOR and TERM=dumb turn it off), always or never")
+	pf.StringVar(&f.level, "log-level", envOr("K8G_LOG_LEVEL", "info"), "Log detail on stderr: debug, info, warn or error (env K8G_LOG_LEVEL)")
+	pf.StringVar(&f.format, "log-format", envOr("K8G_LOG_FORMAT", "pretty"), "Log format on stderr: pretty or json (env K8G_LOG_FORMAT)")
+	pf.BoolVar(&f.debug, "debug", false, "Same as --log-level debug: log every request and step")
+	pf.StringVar(&f.color, "color", "auto", "Color: auto (terminals only; NO_COLOR turns it off), always or never")
 }
 
 // caps returns the terminal capabilities of file under --color.

@@ -112,3 +112,10 @@ func TestAICommandsRejectInvalidUse(t *testing.T) {
 		}
 	}
 }
+
+// The dataset summary lists the largest count first, then by name.
+func TestJoinCountsLargestFirst(t *testing.T) {
+	if got := joinCounts(map[string]int{"b": 1, "a": 1, "c": 5}); got != "c=5 a=1 b=1" {
+		t.Fatalf("joinCounts %q", got)
+	}
+}

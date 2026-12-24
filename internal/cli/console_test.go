@@ -12,6 +12,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/config"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/logx"
+	"github.com/spf13/pflag"
 )
 
 // within fails the test when f does not return in time: the console's
@@ -215,5 +216,29 @@ func TestConsoleNotesFromRealLogs(t *testing.T) {
 	}
 	if snap.Notes[3] != `structured  resource=pods  why="a b"` {
 		t.Errorf("note 3 = %q", snap.Notes[3])
+	}
+}
+
+func TestConsoleOpensOnEveryNamespaceUnlessAScopeIsDeclared(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		all  bool
+		want bool
+	}{
+		{nil, false, true},
+		{[]string{"-n", "demo"}, false, false},
+		{[]string{"--config", "k8g.json"}, false, false},
+		{[]string{"-A"}, true, true},
+	} {
+		f := pflag.NewFlagSet("t", pflag.ContinueOnError)
+		f.StringP("namespace", "n", "default", "")
+		f.String("config", "", "")
+		f.BoolP("all-namespaces", "A", false, "")
+		if err := f.Parse(tc.args); err != nil {
+			t.Fatal(err)
+		}
+		if got := consoleAllNamespaces(f, tc.all); got != tc.want {
+			t.Fatalf("%v: all namespaces %v, want %v", tc.args, got, tc.want)
+		}
 	}
 }

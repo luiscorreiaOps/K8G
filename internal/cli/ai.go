@@ -1,9 +1,11 @@
 package cli
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strings"
 	"text/tabwriter"
@@ -202,12 +204,15 @@ func renderAI(out io.Writer, format string, v any, table func(*tabwriter.Writer)
 	return w.Flush()
 }
 
+// joinCounts lists the largest count first, then by key.
 func joinCounts(m map[string]int) string {
 	keys := make([]string, 0, len(m))
 	for k := range m {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	slices.SortFunc(keys, func(a, b string) int {
+		return cmp.Or(cmp.Compare(m[b], m[a]), cmp.Compare(a, b))
+	})
 	parts := make([]string, len(keys))
 	for i, k := range keys {
 		parts[i] = fmt.Sprintf("%s=%d", k, m[k])
@@ -215,6 +220,8 @@ func joinCounts(m map[string]int) string {
 	return strings.Join(parts, " ")
 }
 
+// joinBuckets lists buckets by key, so the candidate and baseline rows
+// name them in the same order.
 func joinBuckets(m map[string]aieval.Bucket) string {
 	keys := make([]string, 0, len(m))
 	for k := range m {

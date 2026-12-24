@@ -5,11 +5,15 @@ snapshot. It uses the same collection and analysis as `scan` and the same
 deterministic investigation as `investigate` (no model, no external probe).
 
 ```bash
-k8g console -n shop                      # collect from the current context
+k8g console                              # every namespace of the current context
+k8g console -n shop                      # one namespace
 k8g console -n shop,payments --context prod --allow-exec-auth
 k8g console --file bundle.json           # an exported snapshot, offline
 k8g console --plain                      # numbered text pages
 ```
+
+On a cluster it opens on every namespace unless `-n` or `--config` declares
+a scope; `:ns` changes it while it runs.
 
 ## Screens
 

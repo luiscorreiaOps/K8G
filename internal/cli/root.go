@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -123,44 +125,44 @@ func New(out, errOut io.Writer) *cobra.Command {
 	modelSetupState := &modelSetup{}
 	mf := &modelFlags{setup: modelSetupState}
 	embeddingOpts := &embeddingFlags{setup: modelSetupState}
-	root := &cobra.Command{Use: "k8g", Short: "Evidence-driven Kubernetes diagnostics and explicit controlled lab remediation", SilenceUsage: true, SilenceErrors: true}
+	root := &cobra.Command{Use: "k8g", Short: rootSummary, SilenceUsage: true, SilenceErrors: true}
 	root.SetOut(out)
 	root.SetErr(errOut)
 	logs := &logFlags{}
 	logs.register(root)
 	f := root.PersistentFlags()
-	f.BoolVar(&inCluster, "in-cluster", false, "Use the mounted Kubernetes ServiceAccount explicitly")
-	f.StringVar(&path, "config", "", "Strict JSON configuration file")
-	f.StringVar(&kubeconfig, "kubeconfig", "", "Trusted kubeconfig path")
-	f.StringVar(&cfg.Context, "context", "", "Kubernetes context")
-	f.StringVarP(&cfg.Namespace, "namespace", "n", "default", "Namespace to collect, or a comma-separated list of up to 50 (a,b,c); each is listed separately and must be readable")
-	f.BoolVarP(&all, "all-namespaces", "A", false, "Explicitly collect all namespaces")
-	f.BoolVar(&certManager, "include-cert-manager", false, "Also collect cert-manager.io/v1 Certificates (expiry detection); left off by default since cert-manager may not be installed, which would otherwise make every scan report partial coverage")
-	f.BoolVar(&policyReports, "include-policy-reports", false, "Also collect wgpolicyk8s.io/v1alpha2 PolicyReports (Kyverno and other policy engines implementing the same spec) for policy.violation findings on their own target resources; left off by default since a policy engine may not be installed, which would otherwise make every scan report partial coverage")
-	f.BoolVar(&ciliumPolicies, "include-cilium-policies", false, "Also collect cilium.io/v2 CiliumNetworkPolicies (and, with cluster-scoped read access, CiliumClusterwideNetworkPolicies) so 'reach' and the network policy findings account for them")
-	f.BoolVar(&calicoPolicies, "include-calico-policies", false, "Also collect crd.projectcalico.org/v1 Calico NetworkPolicies (and, with cluster-scoped read access, GlobalNetworkPolicies and Tiers) so 'reach' and the network policy findings account for them")
-	f.BoolVar(&antreaPolicies, "include-antrea-policies", false, "Also collect crd.antrea.io/v1beta1 Antrea NetworkPolicies (and, with cluster-scoped read access, ClusterNetworkPolicies and Tiers) so 'reach' and the network policy findings account for them")
-	f.BoolVar(&clusterPolicyReports, "include-cluster-policy-reports", false, "Also collect cluster-scoped wgpolicyk8s.io/v1alpha2 ClusterPolicyReports for policy.violation findings on cluster-scoped resources such as Namespaces and ClusterRoles; needs cluster-scoped read access")
-	f.BoolVar(&trivyReports, "include-trivy-reports", false, "Also collect aquasecurity.github.io/v1alpha1 VulnerabilityReports (Trivy Operator) for image.vulnerable findings on their own target resources; left off by default since Trivy Operator may not be installed, which would otherwise make every scan report partial coverage")
-	f.BoolVar(&gatewayAPI, "include-gateway-api", false, "Also collect gateway.networking.k8s.io/v1 GatewayClasses/Gateways/HTTPRoutes/GRPCRoutes for gatewayclass.not-accepted/gateway.not-programmed/gateway.not-accepted/httproute.not-accepted/httproute.unresolved-refs/grpcroute.not-accepted/grpcroute.unresolved-refs findings; left off by default since the Gateway API CRDs may not be installed, which would otherwise make every scan report partial coverage")
-	f.BoolVar(&vpa, "include-vpa", false, "Also collect autoscaling.k8s.io/v1 VerticalPodAutoscalers for vpa.recommendation-unavailable/vpa.low-confidence/vpa.no-pods-matched/vpa.fetching-history/vpa.config-deprecated/vpa.config-unsupported findings; left off by default since the VPA component may not be installed, which would otherwise make every scan report partial coverage")
-	f.BoolVar(&fluxCD, "include-fluxcd", false, "Also collect kustomize.toolkit.fluxcd.io/v1 Kustomizations and helm.toolkit.fluxcd.io/v2 HelmReleases for gitops.kustomization-not-ready/gitops.helmrelease-not-ready findings, confirming GitOps reconciliation from the controller's own status rather than only a well-known ownership label's presence; left off by default since Flux CD may not be installed, which would otherwise make every scan report partial coverage")
-	f.BoolVar(&gatekeeperConstraints, "include-gatekeeper-constraints", false, "Also collect OPA Gatekeeper's own constraints.gatekeeper.sh/v1beta1 Constraint custom resources (dynamically discovering every Kind registered under that group-version, one per installed ConstraintTemplate) for gatekeeper.violation findings on their own target resources; left off by default since Gatekeeper may not be installed, which would otherwise make every scan report partial coverage")
-	f.BoolVar(&kumaMeshInsight, "include-kuma-mesh", false, "Also collect Kuma service mesh's own kuma.io/v1alpha1 DataplaneInsight custom resources for kuma.mtls-cert-expired/kuma.mtls-cert-expiring-soon/kuma.dataplane-disconnected findings; left off by default since Kuma may not be installed, which would otherwise make every scan report partial coverage")
-	f.BoolVar(&schedulingSimulation, "include-scheduling-simulation", false, "Also run a real, per-candidate-Node predicate simulation (node affinity/nodeSelector, taint/toleration, pod affinity/anti-affinity, topology spread -- using official upstream Kubernetes matching code throughout) for every currently-Pending, not-yet-placed Pod, recording only the Node name and failed predicate category onto that Pod's own schedulingCandidates; left off by default since it additionally lists every Pod/Node/Namespace in the entire cluster, a materially larger RBAC footprint than any other flag here")
-	f.StringVarP(&output, "output", "o", "table", "Output: table, json or yaml")
-	f.BoolVar(&explainFindings, "explain", false, "With table output, add a plain-language note per finding rule from the built-in knowledge pack: what it means, likely causes, how to tell them apart, checks and read-only kubectl commands; no model involved")
-	f.StringVar(&cfg.Timeout, "timeout", "30s", "Total collection deadline; for investigate, the deadline of the whole run including model calls")
-	f.Int64Var(&cfg.PageSize, "page-size", 100, "Objects per API page (1..1000)")
-	f.IntVar(&cfg.MaxObjects, "max-objects", 10000, "Total collection object budget")
-	f.StringVar(&cfg.LLM, "llm", "off", "Model mode: off, or choice for investigate")
-	f.BoolVar(&allowExec, "allow-exec-auth", false, "Run the kubeconfig's exec credential plugin (e.g. aws eks get-token) with your OS privileges; only for trusted kubeconfigs")
-	f.BoolVar(&requireComplete, "require-complete", false, "Exit 3 if collection is partial")
-	f.StringVar(&failOn, "fail-on", "", "Exit 6 for findings at threshold: warning or critical")
-	f.StringVar(&otelEndpoint, "otel-endpoint", "", "Optional OTLP/HTTP trace collector URL (e.g. http://127.0.0.1:4318); traces correlate this invocation's collect/analyze/investigate steps with only already-safe identifiers, never raw evidence or secrets")
-	f.StringVar(&prometheusEndpoint, "prometheus-endpoint", "", "Optional Prometheus base URL (e.g. http://prometheus.monitoring.svc:9090); adds Findings for live Pod CPU/memory and PVC capacity saturation past --prometheus-saturation-threshold, a different evidence class from the Kubernetes API collection this project otherwise relies on -- requires cAdvisor, kube-state-metrics and kubelet volume stats already scraped by that Prometheus, nothing configured by K8G itself")
+	f.BoolVar(&inCluster, "in-cluster", false, "Use the Pod's mounted ServiceAccount instead of a kubeconfig")
+	f.StringVar(&path, "config", "", "JSON configuration file with defaults for these flags")
+	f.StringVar(&kubeconfig, "kubeconfig", "", "Kubeconfig file to use (default: $KUBECONFIG or ~/.kube/config)")
+	f.StringVar(&cfg.Context, "context", "", "Kubeconfig context to use (default: the current context)")
+	f.StringVarP(&cfg.Namespace, "namespace", "n", "default", "Namespace to check, or a comma-separated list of up to 50")
+	f.BoolVarP(&all, "all-namespaces", "A", false, "Check every namespace")
+	f.BoolVar(&certManager, "include-cert-manager", false, "Also check cert-manager Certificates (expiry)")
+	f.BoolVar(&policyReports, "include-policy-reports", false, "Also read PolicyReports (Kyverno and others)")
+	f.BoolVar(&ciliumPolicies, "include-cilium-policies", false, "Also read Cilium network policies")
+	f.BoolVar(&calicoPolicies, "include-calico-policies", false, "Also read Calico network policies")
+	f.BoolVar(&antreaPolicies, "include-antrea-policies", false, "Also read Antrea network policies")
+	f.BoolVar(&clusterPolicyReports, "include-cluster-policy-reports", false, "Also read ClusterPolicyReports (needs cluster-wide read)")
+	f.BoolVar(&trivyReports, "include-trivy-reports", false, "Also read Trivy Operator vulnerability reports")
+	f.BoolVar(&gatewayAPI, "include-gateway-api", false, "Also check Gateway API gateways and routes")
+	f.BoolVar(&vpa, "include-vpa", false, "Also check VerticalPodAutoscalers")
+	f.BoolVar(&fluxCD, "include-fluxcd", false, "Also check Flux CD Kustomizations and HelmReleases")
+	f.BoolVar(&gatekeeperConstraints, "include-gatekeeper-constraints", false, "Also read OPA Gatekeeper constraint violations")
+	f.BoolVar(&kumaMeshInsight, "include-kuma-mesh", false, "Also check Kuma mesh dataplanes and mTLS certificates")
+	f.BoolVar(&schedulingSimulation, "include-scheduling-simulation", false, "Also simulate where Pending Pods could be scheduled (lists every Pod and Node)")
+	f.StringVarP(&output, "output", "o", "table", "Output format: table, json or yaml")
+	f.BoolVar(&explainFindings, "explain", false, "Add a plain-language note to each finding: meaning, causes, checks")
+	f.StringVar(&cfg.Timeout, "timeout", "30s", "Time limit for collecting (for investigate, the whole run)")
+	f.Int64Var(&cfg.PageSize, "page-size", 100, "Objects per API request (1-1000)")
+	f.IntVar(&cfg.MaxObjects, "max-objects", 10000, "Stop collecting after this many objects")
+	f.StringVar(&cfg.LLM, "llm", "off", "AI model mode: off, or choice (investigate only)")
+	f.BoolVar(&allowExec, "allow-exec-auth", false, "Allow the kubeconfig's credential plugin (e.g. aws eks get-token) to run; only for kubeconfigs you trust")
+	f.BoolVar(&requireComplete, "require-complete", false, "Exit with 3 if any list could not be collected completely")
+	f.StringVar(&failOn, "fail-on", "", "Exit with 6 when a finding reaches this severity: warning or critical")
+	f.StringVar(&otelEndpoint, "otel-endpoint", "", "Send traces of this run to an OTLP/HTTP collector (no evidence or secrets)")
+	f.StringVar(&prometheusEndpoint, "prometheus-endpoint", "", "Prometheus URL; adds CPU, memory and volume saturation findings")
 	headerFlags.register(f, "prometheus")
-	f.Float64Var(&prometheusThreshold, "prometheus-saturation-threshold", metricsprobe.DefaultThresholdPercent, "Saturation percentage past which --prometheus-endpoint's probe adds a Finding")
+	f.Float64Var(&prometheusThreshold, "prometheus-saturation-threshold", metricsprobe.DefaultThresholdPercent, "Saturation percentage that makes a finding")
 	var otelShutdown func(context.Context) error
 	root.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
 		if err := logs.install(cmd); err != nil {
@@ -1100,6 +1102,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 		root.AddCommand(cmd)
 	}
 	root.AddCommand(doctorCommand(out, &output, collect, connectForAuth, learnedConf))
+	applyHelp(root)
 	return root
 }
 
@@ -1158,7 +1161,12 @@ func render(out io.Writer, r domain.Report, format string, topology bool) error 
 		for _, n := range r.Topology.Nodes {
 			names[n.ID] = n.Resource.Kind + "/" + n.Resource.Namespace + "/" + n.Resource.Name
 		}
-		for _, e := range r.Topology.Edges {
+		// By source object, then relation and target.
+		edges := slices.Clone(r.Topology.Edges)
+		slices.SortStableFunc(edges, func(a, b domain.Edge) int {
+			return cmp.Or(strings.Compare(names[a.From], names[b.From]), strings.Compare(a.Relation, b.Relation), strings.Compare(names[a.To], names[b.To]))
+		})
+		for _, e := range edges {
 			fmt.Fprintf(w, "%s\t%s\t%s\n", evidence.Safe(names[e.From]), e.Relation, evidence.Safe(names[e.To]))
 		}
 	} else {
@@ -1170,7 +1178,7 @@ func render(out io.Writer, r domain.Report, format string, topology bool) error 
 		} else {
 			fmt.Fprintln(w, "SEVERITY\tRESOURCE\tANALYZER\tOBSERVATION")
 		}
-		for _, f := range r.Findings {
+		for _, f := range domain.SortedFindings(r.Findings) {
 			if ranked {
 				fmt.Fprintf(w, "%s\t%s\t%s/%s/%s\t%s\t%s\n", f.Severity, priorityText(f.Rank), evidence.Safe(f.Resource.Kind), evidence.Safe(f.Resource.Namespace), evidence.Safe(f.Resource.Name), f.Analyzer, evidence.Safe(f.Explanation))
 			} else {
@@ -1200,7 +1208,7 @@ func render(out io.Writer, r domain.Report, format string, topology bool) error 
 		} else {
 			fmt.Fprintln(w, "\nINCIDENT\tWORKLOAD\tSEVERITY\tFINDINGS")
 		}
-		for _, i := range r.Incidents {
+		for _, i := range domain.SortedIncidents(r.Incidents) {
 			if rankedIncidents {
 				fmt.Fprintf(w, "%s\t%s/%s/%s\t%s\t%s\t%d\n", i.ID, evidence.Safe(i.Resource.Kind), evidence.Safe(i.Resource.Namespace), evidence.Safe(i.Resource.Name), i.Severity, priorityText(i.Rank), len(i.FindingRefs))
 			} else {
@@ -1210,8 +1218,8 @@ func render(out io.Writer, r domain.Report, format string, topology bool) error 
 		fmt.Fprintln(w, "Ownership correlation is not causal proof.")
 	}
 	fmt.Fprintln(w, "\nRESOURCE\tOBJECTS\tPAGES\tCOVERAGE\tREASON")
-	for _, c := range r.Coverage {
-		fmt.Fprintf(w, "%s\t%d\t%d\t%s\t%s\n", evidence.Safe(c.Resource), c.Objects, c.Pages, c.Status, c.Reason)
+	for _, c := range domain.SortedCoverage(r.Coverage) {
+		fmt.Fprintf(w, "%s\t%d\t%d\t%s\t%s\n", evidence.Safe(domain.ResourceLabel(c.Resource)), c.Objects, c.Pages, c.Status, c.Reason)
 	}
 	return w.Flush()
 }

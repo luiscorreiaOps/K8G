@@ -74,3 +74,28 @@ func TestModelsTestWithProfilesReportsAPerProfileHealthTable(t *testing.T) {
 		t.Fatalf("expected the unreachable profile to report FAIL, got %q", out.String())
 	}
 }
+
+// 'models list' names the local default first, then the presets by name;
+// a profiles file lists its default profile first, then by name.
+func TestModelsListOrder(t *testing.T) {
+	out, stderr, code := runCLI(t, "models", "list")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	var got []string
+	for _, line := range strings.Split(out, "\n")[1:] {
+		if f := strings.Fields(line); len(f) > 0 && f[0] != "CAPABILITIES" {
+			got = append(got, f[0])
+			continue
+		}
+		break
+	}
+	want := []string{"(default)"}
+	for _, p := range sortedRows(providerPresets, func(a, b providerPreset) int { return strings.Compare(a.name, b.name) }) {
+		want = append(want, p.name)
+	}
+	wantOrder(t, "providers", got, want)
+
+	cfg := &modelsConfig{DefaultProfile: "main", Profiles: []modelProfile{{Name: "zeta"}, {Name: "main"}, {Name: "alpha"}}}
+	wantOrder(t, "profiles", rowKeys(profileRows(cfg), func(p modelProfile) string { return p.Name }), []string{"main", "alpha", "zeta"})
+}

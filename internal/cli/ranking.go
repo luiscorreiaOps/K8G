@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -182,7 +183,7 @@ func rankingCommand(out io.Writer, output *string) *cobra.Command {
 			fmt.Fprintf(w, "%d\t%s\t%d\t%.3f\t%.3f\t%.3f\t%s\t%s\n", m.Version, m.Status, m.Labels, c.AUC, c.NDCG10, c.Precision5, m.CreatedAt.Format(time.RFC3339), evidence.Safe(m.Reason))
 		}
 		fmt.Fprintln(w, "\nSOURCE\tLABEL\tCOUNT")
-		for _, c := range counts {
+		for _, c := range feedbackCountRows(counts) {
 			fmt.Fprintf(w, "%s\t%s\t%d\n", c.Source, c.Label, c.Count)
 		}
 		return w.Flush()
@@ -329,7 +330,7 @@ func rankingCommand(out io.Writer, output *string) *cobra.Command {
 		}
 		if len(labels) > 0 {
 			fmt.Fprintln(w, "\nLABEL\tSOURCE\tACTOR\tWEIGHT\tRECORDED")
-			for _, l := range labels {
+			for _, l := range labelRows(labels) {
 				fmt.Fprintf(w, "%s\t%s\t%s\t%.2f\t%s\n", l.Label, l.Source, evidence.Safe(l.Actor), l.Weight, l.CreatedAt.Format(time.RFC3339))
 			}
 		}
@@ -357,4 +358,19 @@ func renderStructured(out io.Writer, v any, format string) error {
 	enc := json.NewEncoder(out)
 	enc.SetIndent("", "  ")
 	return enc.Encode(v)
+}
+
+// labelRows lists an incident's labels newest first, then by ID.
+func labelRows(labels []incidentstore.FeedbackRecord) []incidentstore.FeedbackRecord {
+	return sortedRows(labels, func(a, b incidentstore.FeedbackRecord) int {
+		return cmp.Or(b.CreatedAt.Compare(a.CreatedAt), cmp.Compare(b.ID, a.ID))
+	})
+}
+
+// feedbackCountRows lists the most used label first, then by source and
+// label.
+func feedbackCountRows(counts []incidentstore.FeedbackCount) []incidentstore.FeedbackCount {
+	return sortedRows(counts, func(a, b incidentstore.FeedbackCount) int {
+		return cmp.Or(cmp.Compare(b.Count, a.Count), cmp.Compare(a.Source, b.Source), cmp.Compare(a.Label, b.Label))
+	})
 }

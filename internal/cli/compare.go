@@ -1,11 +1,13 @@
 package cli
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
 	"text/tabwriter"
 
+	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/history"
 	"github.com/spf13/cobra"
@@ -69,11 +71,8 @@ func renderComparison(out io.Writer, r history.Comparison, format string) error 
 	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	fmt.Fprintf(w, "K8G snapshot comparison | before=%s | after=%s\n", r.BeforeStatus, r.AfterStatus)
 	fmt.Fprintln(w, "RESOURCE\tSTATE\tRULES BEFORE\tRULES AFTER")
-	for _, c := range r.Changes {
-		i := c.After
-		if i == nil {
-			i = c.Before
-		}
+	for _, c := range comparisonRows(r.Changes) {
+		i := changeIncident(c)
 		var before, after []string
 		if c.Before != nil {
 			before = c.Before.Rules
@@ -85,4 +84,32 @@ func renderComparison(out io.Writer, r history.Comparison, format string) error 
 	}
 	fmt.Fprintln(w, "Not observed does not mean resolved; partial coverage leaves state unknown.")
 	return w.Flush()
+}
+
+// changeIncident is the latest observation of a change's incident.
+func changeIncident(c history.Change) *domain.Incident {
+	if c.After != nil {
+		return c.After
+	}
+	return c.Before
+}
+
+var changeStateOrder = []string{"newly-observed", "previous-state-unknown", "observed-in-both", "current-state-unknown", "not-observed-after"}
+
+// comparisonRows orders a comparison for the table: incidents present in
+// the later snapshot first (new, then of unknown history, then
+// persisting), then those whose current state is unknown, then those no
+// longer observed; within a state critical first, then by resource.
+func comparisonRows(changes []history.Change) []history.Change {
+	return sortedRows(changes, func(a, b history.Change) int {
+		ia, ib := changeIncident(a), changeIncident(b)
+		return cmp.Or(
+			cmp.Compare(rankOf(a.State, changeStateOrder...), rankOf(b.State, changeStateOrder...)),
+			cmp.Compare(domain.SeverityRank(ia.Severity), domain.SeverityRank(ib.Severity)),
+			cmp.Compare(ia.Resource.Kind, ib.Resource.Kind),
+			cmp.Compare(ia.Resource.Namespace, ib.Resource.Namespace),
+			cmp.Compare(ia.Resource.Name, ib.Resource.Name),
+			cmp.Compare(a.ID, b.ID),
+		)
+	})
 }

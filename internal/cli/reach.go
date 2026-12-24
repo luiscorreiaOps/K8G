@@ -1,9 +1,11 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"text/tabwriter"
 
@@ -100,7 +102,7 @@ restrict the requests) or indeterminate.`,
 			if len(r.Pairs) > 0 {
 				w := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
 				fmt.Fprintln(w, "FROM POD\tTO POD\tPORT\tEGRESS\tINGRESS\tDETAIL")
-				for _, p := range r.Pairs {
+				for _, p := range reachPairRows(r.Pairs) {
 					fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%s\t%s\n", p.FromPod, p.ToPod, p.TargetPort, p.Egress.Verdict, p.Ingress.Verdict, sideDetail(p))
 				}
 				if err := w.Flush(); err != nil {
@@ -147,7 +149,22 @@ func sideDetail(p netreach.PairResult) string {
 	return strings.Join(parts, "; ")
 }
 
-// l7Notes lists each distinct L7 constraint once.
+// reachPairRows lists denied pairs first, then indeterminate ones, then
+// those restricted by L7 rules, then allowed ones; within a verdict by
+// source Pod, destination Pod and port.
+func reachPairRows(pairs []netreach.PairResult) []netreach.PairResult {
+	order := []string{netreach.Denied, netreach.Indeterminate, netreach.L7Restricted, netreach.Allowed}
+	return sortedRows(pairs, func(a, b netreach.PairResult) int {
+		return cmp.Or(
+			cmp.Compare(rankOf(a.Verdict, order...), rankOf(b.Verdict, order...)),
+			cmp.Compare(a.FromPod, b.FromPod),
+			cmp.Compare(a.ToPod, b.ToPod),
+			cmp.Compare(a.TargetPort, b.TargetPort),
+		)
+	})
+}
+
+// l7Notes lists each distinct L7 constraint once, by name.
 func l7Notes(r netreach.Result) []string {
 	seen := map[string]bool{}
 	var out []string
@@ -161,5 +178,6 @@ func l7Notes(r netreach.Result) []string {
 			}
 		}
 	}
+	slices.Sort(out)
 	return out
 }

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/user"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -221,7 +223,8 @@ func printLearn(out io.Writer, output string, res learn.Result, loc *time.Locati
 	fmt.Fprintf(out, "Routines learned from %s to %s (%s); each held-out window of %d day(s) judged the routines learned before it\n", res.Routines.From.In(loc).Format("2006-01-02"), res.Routines.To.In(loc).Format("2006-01-02"), loc, holdoutDays)
 	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(w, "SERIES\tKEPT\tWINDOWS HELD\tEXPLAINED\tABOVE\tMISSED\tNO ROUTINE\tREASON")
-	for _, o := range res.Outcomes {
+	outcomes := outcomeRows(res.Outcomes)
+	for _, o := range outcomes {
 		kept := "no"
 		if o.Kept {
 			kept = "yes"
@@ -232,7 +235,7 @@ func printLearn(out io.Writer, output string, res learn.Result, loc *time.Locati
 	if err := w.Flush(); err != nil {
 		return err
 	}
-	for _, o := range res.Outcomes {
+	for _, o := range outcomes {
 		if !o.Kept {
 			continue
 		}
@@ -307,7 +310,7 @@ func learnShowCommand(out io.Writer, output *string, decl *learnedDecl) *cobra.C
 			fmt.Fprintf(out, "Signature: %s\n", sigState)
 		}
 		if ids := p.Rules.IDs(); len(ids) > 0 {
-			fmt.Fprintln(out, "Rules: "+strings.Join(ids, ", "))
+			fmt.Fprintln(out, "Rules: "+strings.Join(sortedRows(ids, strings.Compare), ", "))
 		}
 		if p.Routines != nil {
 			loc, _ := p.Routines.Location()
@@ -315,7 +318,7 @@ func learnShowCommand(out io.Writer, output *string, decl *learnedDecl) *cobra.C
 				return err
 			}
 		}
-		for _, n := range p.Provenance.Notes {
+		for _, n := range sortedRows(p.Provenance.Notes, func(a, b learnedpack.Note) int { return cmp.Compare(a.Entry, b.Entry) }) {
 			if n.Provider == learn.OperatorProvider {
 				fmt.Fprintf(out, "Note on %s (by a person): %s\n", n.Entry, n.Text)
 			} else {
@@ -323,17 +326,13 @@ func learnShowCommand(out io.Writer, output *string, decl *learnedDecl) *cobra.C
 			}
 		}
 		if len(p.Manifest.Paused) > 0 {
-			fmt.Fprintln(out, "Paused: "+strings.Join(p.Manifest.Paused, ", "))
+			fmt.Fprintln(out, "Paused: "+strings.Join(sortedRows(p.Manifest.Paused, strings.Compare), ", "))
 		}
 		if len(p.Provenance.Changes) > 0 {
 			fmt.Fprintln(out)
 			w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 			fmt.Fprintln(w, "CHANGED AT\tBY\tGENERATION\tCHANGE")
-			changes := p.Provenance.Changes
-			if len(changes) > 20 {
-				changes = changes[len(changes)-20:]
-			}
-			for _, c := range changes {
+			for _, c := range changeRows(p.Provenance.Changes, 20) {
 				fmt.Fprintf(w, "%s\t%s\t%d\t%s\n", c.At.UTC().Format(time.RFC3339), c.By, c.Generation, c.Action)
 			}
 			if err := w.Flush(); err != nil {
@@ -745,16 +744,58 @@ func learnServeCommand(decl *learnedDecl) *cobra.Command {
 func printLimits(out io.Writer, uses []learn.Use) error {
 	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(w, "LIMIT\tUSED\tMAX\tSTATE")
-	for _, u := range uses {
-		state := "ok"
-		if u.Used >= u.Limit {
-			state = "full"
-		} else if u.Near() {
-			state = "near"
-		}
-		fmt.Fprintf(w, "%s\t%d\t%d\t%s\n", u.Item, u.Used, u.Limit, state)
+	for _, u := range limitRows(uses) {
+		fmt.Fprintf(w, "%s\t%d\t%d\t%s\n", u.Item, u.Used, u.Limit, limitState(u))
 	}
 	return w.Flush()
+}
+
+// limitState is full at the limit, near from learn.NearShare of it and ok
+// below.
+func limitState(u learn.Use) string {
+	switch {
+	case u.Used >= u.Limit:
+		return "full"
+	case u.Near():
+		return "near"
+	}
+	return "ok"
+}
+
+// limitRows lists full limits first, then near ones, then by name.
+func limitRows(uses []learn.Use) []learn.Use {
+	return sortedRows(uses, func(a, b learn.Use) int {
+		return cmp.Or(cmp.Compare(rankOf(limitState(a), "full", "near", "ok"), rankOf(limitState(b), "full", "near", "ok")), cmp.Compare(a.Item, b.Item))
+	})
+}
+
+// outcomeRows lists the series whose routines were kept first, then by
+// series name.
+func outcomeRows(outcomes []learn.Outcome) []learn.Outcome {
+	rank := func(o learn.Outcome) int {
+		if o.Kept {
+			return 0
+		}
+		return 1
+	}
+	return sortedRows(outcomes, func(a, b learn.Outcome) int {
+		return cmp.Or(cmp.Compare(rank(a), rank(b)), cmp.Compare(a.Series, b.Series))
+	})
+}
+
+// changeRows is the newest n changes of a pack's history, newest first.
+func changeRows(changes []learnedpack.Change, n int) []learnedpack.Change {
+	if len(changes) > n {
+		changes = changes[len(changes)-n:]
+	}
+	rows := slices.Clone(changes)
+	// Reversed first so that changes recorded at the same instant list the
+	// last recorded first.
+	slices.Reverse(rows)
+	slices.SortStableFunc(rows, func(a, b learnedpack.Change) int {
+		return cmp.Or(b.At.Compare(a.At), cmp.Compare(b.Generation, a.Generation))
+	})
+	return rows
 }
 
 // warnLimits logs, for whoever runs K8G, the limits a pack just written

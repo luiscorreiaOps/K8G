@@ -107,11 +107,12 @@ func TestRulesCheckTableIsTintedAndFailsWithExit3(t *testing.T) {
 	if fields := strings.Fields(lines[0]); strings.Join(fields, " ") != "RULE POSITIVE HEALTHY FINDINGS STATUS REASON" {
 		t.Fatalf("header %q", lines[0])
 	}
-	if f := strings.Fields(lines[1]); len(f) != 6 || f[0] != "local.config-pending" || f[4] != "ok" || f[5] != "-" {
-		t.Fatalf("passing row %q", lines[1])
+	// Failing rules are listed first.
+	if f := strings.Fields(lines[1]); f[0] != "local.any-pending" || f[2] != "1/1" || f[4] != "fail" || !strings.Contains(lines[1], "fires in a healthy bundle (false alarm)") {
+		t.Fatalf("failing row %q", lines[1])
 	}
-	if f := strings.Fields(lines[2]); f[0] != "local.any-pending" || f[2] != "1/1" || f[4] != "fail" || !strings.Contains(lines[2], "fires in a healthy bundle (false alarm)") {
-		t.Fatalf("failing row %q", lines[2])
+	if f := strings.Fields(lines[2]); len(f) != 6 || f[0] != "local.config-pending" || f[4] != "ok" || f[5] != "-" {
+		t.Fatalf("passing row %q", lines[2])
 	}
 	if !strings.Contains(out, "\nRules ") || !strings.Contains(out, "1 of 2 rule(s) passed; each must fire in at least 2 of 2 positive bundle(s) and in none of 1 healthy bundle(s)") {
 		t.Fatalf("summary:\n%s", out)

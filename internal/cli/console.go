@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"golang.org/x/term"
 
 	"github.com/luiscorreiaOps/K8G/internal/config"
@@ -173,6 +174,14 @@ func (s *replaySource) Investigate(ctx context.Context, snap *console.Snapshot, 
 	return console.Investigate(ctx, snap, target)
 }
 
+// consoleAllNamespaces is the live console's starting scope. The console
+// explores, so with no -n and no --config it opens on every namespace and
+// :ns narrows it; a declared scope (-n, -A, or the namespace of --config)
+// is kept as given.
+func consoleAllNamespaces(flags *pflag.FlagSet, all bool) bool {
+	return all || (!flags.Changed("namespace") && !flags.Changed("config"))
+}
+
 func consoleCommand(out io.Writer, cfg *config.Config, all *bool, collect func(context.Context) (domain.Bundle, error), logs *logFlags) *cobra.Command {
 	var plain bool
 	var file string
@@ -184,6 +193,8 @@ func consoleCommand(out io.Writer, cfg *config.Config, all *bool, collect func(c
 
 Every action works by mouse click, typed number, arrow keys with Enter, or a
 typed command (:investigate ns/kind/name, :map, :explain, :ns, :find).
+On a cluster it opens on every namespace unless -n or --config names a
+scope; :ns changes it while it runs.
 Without a terminal, with TERM=dumb or with --plain it runs as numbered text
 pages read line by line. It never changes the cluster.`,
 		Args: cobra.NoArgs,
@@ -196,6 +207,7 @@ pages read line by line. It never changes the cluster.`,
 				}
 				src = &replaySource{path: file, b: b}
 			} else {
+				*all = consoleAllNamespaces(cmd.Flags(), *all)
 				src = newLiveSource(cfg, all, collect)
 			}
 			w := out

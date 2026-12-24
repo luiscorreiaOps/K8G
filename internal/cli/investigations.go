@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -61,8 +62,15 @@ func renderInvestigationRecords(out io.Writer, records []incidentstore.Investiga
 	}
 	w := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
 	fmt.Fprintln(w, "ID\tINCIDENT ID\tRESOURCE\tSTARTED\tHYPOTHESES\tSTOP REASON")
-	for _, r := range records {
+	for _, r := range investigationRows(records) {
 		fmt.Fprintf(w, "%s\t%s\t%s/%s\t%s\t%d\t%s\n", r.ID, r.IncidentID, r.ResourceKind, r.ResourceName, r.StartedAt.Format("2006-01-02T15:04:05Z"), len(r.Investigation.Hypotheses), r.Investigation.StopReason)
 	}
 	return w.Flush()
+}
+
+// investigationRows orders investigation history newest first, then by ID.
+func investigationRows(records []incidentstore.InvestigationRecord) []incidentstore.InvestigationRecord {
+	return sortedRows(records, func(a, b incidentstore.InvestigationRecord) int {
+		return cmp.Or(b.StartedAt.Compare(a.StartedAt), cmp.Compare(a.ID, b.ID))
+	})
 }
