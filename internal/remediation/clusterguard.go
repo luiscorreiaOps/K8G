@@ -282,6 +282,21 @@ func ClusterGuardRequired(declaration string, remote bool) (bool, error) {
 	return false, errors.New(`the cluster guard requirement must be "on" or "off"`)
 }
 
+// CheckClusterGuard runs VerifyClusterGuard through c.Verifier when
+// c.RequireClusterGuard is set, and does nothing otherwise. Execute calls it
+// before consuming the approval nonce; automatic paths call it before
+// AutoApprove, so a guard that is not applied yet costs neither a nonce nor
+// automatic-remediation budget.
+func CheckClusterGuard(ctx context.Context, c Clients, p Policy) error {
+	if !c.RequireClusterGuard {
+		return nil
+	}
+	if c.Verifier == nil {
+		return errors.New("the cluster guard check needs the verifier client")
+	}
+	return VerifyClusterGuard(ctx, c.Verifier, p)
+}
+
 // ErrClusterGuardMissing is wrapped by VerifyClusterGuard when the
 // admission policy or its binding is not in the cluster.
 var ErrClusterGuardMissing = errors.New("cluster guard is not applied")

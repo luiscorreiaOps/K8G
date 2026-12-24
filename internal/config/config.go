@@ -39,6 +39,9 @@ type Config struct {
 	// Serve declares how this machine's servers may listen; like Learned,
 	// it is this machine's own declaration.
 	Serve *Serve `json:"serve,omitempty"`
+	// Query declares what 'k8g query' may send over plain http; like
+	// Serve, it is this machine's own declaration.
+	Query *Query `json:"query,omitempty"`
 	// Source is the file the configuration was loaded from, for messages.
 	Source string `json:"-"`
 }
@@ -197,6 +200,27 @@ func (s *Serve) Validate() error {
 	return errors.New(`serve.plaintextListen must be "allowed" or "off"`)
 }
 
+// Query is the 'k8g query' declaration of a config file.
+type Query struct {
+	// PlaintextCredentials is "allowed" (a token or credential header may
+	// go over plain http to a host that is not loopback, for a mesh sidecar
+	// or a proxy that encrypts the traffic) or "off" (an explicit
+	// declaration that it may not: such a backend needs https).
+	PlaintextCredentials string `json:"plaintextCredentials,omitempty"`
+}
+
+// Validate checks the declaration.
+func (q *Query) Validate() error {
+	if q == nil {
+		return nil
+	}
+	switch q.PlaintextCredentials {
+	case "", "allowed", "off":
+		return nil
+	}
+	return errors.New(`query.plaintextCredentials must be "allowed" or "off"`)
+}
+
 // MaxTrustedKeys bounds the trusted keys of one declaration.
 const MaxTrustedKeys = 16
 
@@ -271,6 +295,9 @@ func (c Config) Validate() error {
 		return err
 	}
 	if err := c.Serve.Validate(); err != nil {
+		return err
+	}
+	if err := c.Query.Validate(); err != nil {
 		return err
 	}
 	if c.APIVersion != domain.Version || !validNamespaces || c.PageSize < 1 || c.PageSize > 1000 || c.MaxObjects < 1 || c.MaxObjects > 100000 || (c.LLM != "off" && c.LLM != "choice") {

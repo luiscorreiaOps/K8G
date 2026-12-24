@@ -336,7 +336,8 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 			}
 			defer outbox.Close()
 			// Registered after Close, so it runs first: the last delivery
-			// pass ends (within one interval) before the database closes.
+			// pass ends (within one interval, or outboxStopGrace once
+			// stopping) before the database closes.
 			drains = newWatchOutbox(outbox, interval, outboxSender(webhook, slack, teams, pagerDuty, jira, serviceNow), log, outboxDB)
 			defer drains.wait()
 			if dbMaxBytes > 0 {
@@ -704,9 +705,10 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 			return nil
 		})
 		// The last delivery pass ends within one interval; wait for it here
-		// so its log line comes before the closing one.
+		// so its log line comes before the closing one, and deliver what a
+		// skipped pass left unread.
 		if drains != nil {
-			drains.wait()
+			drains.finish(cmd.Context())
 		}
 		elapsed := time.Since(started).Round(time.Second)
 		// Stopped on request (SIGINT or SIGTERM): the samples taken stand,

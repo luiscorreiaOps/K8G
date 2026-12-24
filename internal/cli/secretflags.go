@@ -1,10 +1,12 @@
 package cli
 
 import (
+	"errors"
+	"io"
 	"net"
 	"net/netip"
-	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -15,7 +17,7 @@ import (
 
 // secretFlags are the three ways to pass a token: --token (inline, still
 // accepted but visible in the process list and the shell history),
-// --token-file (a private file, as for every other key file) and
+// --token-file (a private file; readTokenFile) and
 // --token-env (the name of an environment variable). At most one may be
 // set.
 type secretFlags struct {
@@ -24,7 +26,7 @@ type secretFlags struct {
 
 func (s *secretFlags) register(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&s.inline, "token", "", "Service account token; visible in the process list and shell history, so prefer --token-file or --token-env")
-	cmd.Flags().StringVar(&s.file, "token-file", "", "File holding the token; mode 0600, a regular file, never logged")
+	cmd.Flags().StringVar(&s.file, "token-file", "", "File holding the token: mode 0600, or 0440 as in a mounted Kubernetes Secret, owned by you or root; never logged")
 	cmd.Flags().StringVar(&s.env, "token-env", "", "Name of an environment variable holding the token, e.g. QUERY_TOKEN")
 }
 
@@ -44,7 +46,7 @@ func (s *secretFlags) resolve(log *logx.Logger) (string, error) {
 	}
 	switch {
 	case s.file != "":
-		token, err := readPrivateSecret(s.file)
+		token, err := readTokenFile(s.file)
 		if err != nil {
 			return "", fail(2, "cannot read --token-file: "+err.Error())
 		}
@@ -65,6 +67,51 @@ func (s *secretFlags) resolve(log *logx.Logger) (string, error) {
 	return "", nil
 }
 
+// readTokenFile reads --token-file under the rules of the header files
+// (httpheaders.ReadFile) and of the API token files (localapi.LoadToken):
+// the file is opened inside its own directory, so a symlink may resolve
+// within that directory, as in a mounted Kubernetes Secret (token ->
+// ..data/token), but never leave it; it must be a regular file,
+// owner-private or read-only to its group (0600, 0400 or 0440), and owned
+// by the current user or root. Errors never contain the content.
+func readTokenFile(path string) (string, error) {
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	f, err := root.Open(filepath.Base(path))
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	if !st.Mode().IsRegular() {
+		return "", errors.New("token file must be a regular file")
+	}
+	if st.Mode().Perm()&0o137 != 0 {
+		return "", errors.New("token file must be owner-private or read-only to its group, never writable by the group or open to others (chmod 600)")
+	}
+	if err := ownedByUserOrRoot(st); err != nil {
+		return "", errors.New("token file " + err.Error())
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, 4097))
+	if err != nil {
+		return "", err
+	}
+	if len(raw) > 4096 {
+		return "", errors.New("token file is larger than 4 KiB")
+	}
+	token := strings.TrimSpace(string(raw))
+	if token == "" {
+		return "", errors.New("token file is empty")
+	}
+	return token, nil
+}
+
 // hasCredentialHeader reports whether headers carry a credential.
 func hasCredentialHeader(headers map[string]string) bool {
 	for name := range headers {
@@ -73,20 +120,6 @@ func hasCredentialHeader(headers map[string]string) bool {
 		}
 	}
 	return false
-}
-
-// refusePlainHTTPCredential refuses a plain http URL whose host is not
-// loopback: anyone on the path, and any HTTP proxy from the environment,
-// would read what (a token, say) is sent to it.
-func refusePlainHTTPCredential(rawURL, what string) error {
-	u, err := url.Parse(rawURL)
-	if err != nil || u.Scheme != "http" {
-		return nil
-	}
-	if loopbackHost(u.Hostname()) {
-		return nil
-	}
-	return fail(2, "refusing to send "+what+" over plain http to "+u.Hostname()+": use an https:// URL (plain http is accepted only for a loopback host)")
 }
 
 // loopbackHost reports whether host is localhost or a loopback IP.

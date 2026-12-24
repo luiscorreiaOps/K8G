@@ -178,7 +178,15 @@ func TestExecutionStateMachine(t *testing.T) {
 			if liveExpected != (apply.Load() == 1) {
 				t.Fatal("unexpected live write", mode, apply.Load(), result)
 			}
-			if mode != "dry-run-only" && mode != "audit-unavailable" {
+			switch mode {
+			case "dry-run-only", "audit-unavailable":
+			case "wrong-identity":
+				// Identities are checked before the nonce is consumed, so
+				// the approval is still usable once the identity is fixed.
+				if err := state.Consume(approval); err != nil {
+					t.Fatal("an identity denial must not consume the nonce", err)
+				}
+			default:
 				if state.Consume(approval) == nil {
 					t.Fatal("failed/successful attempt did not consume nonce")
 				}

@@ -221,7 +221,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 			if !f.Changed("llm") {
 				cfg.LLM = loaded.LLM
 			}
-			cfg.Learned, cfg.ExternalAnalyzers, cfg.Remediation, cfg.Ranking, cfg.Serve, cfg.Source = loaded.Learned, loaded.ExternalAnalyzers, loaded.Remediation, loaded.Ranking, loaded.Serve, loaded.Source
+			cfg.Learned, cfg.ExternalAnalyzers, cfg.Remediation, cfg.Ranking, cfg.Serve, cfg.Query, cfg.Source = loaded.Learned, loaded.ExternalAnalyzers, loaded.Remediation, loaded.Ranking, loaded.Serve, loaded.Query, loaded.Source
 		}
 		if err := cfg.Validate(); err != nil {
 			return fail(2, err.Error())
@@ -418,7 +418,7 @@ k8g scan --config shop.json`,
 	root.AddCommand(consoleCommand(out, &cfg, &all, collect, cluster, logs))
 	root.AddCommand(investigationsCommand(out, &output))
 	root.AddCommand(runbookDocsCommand(out, errOut, &output, &cfg))
-	root.AddCommand(queryCommand(out, &output))
+	root.AddCommand(queryCommand(out, &output, &cfg))
 	root.AddCommand(rbacCommand(out, &output, &cfg.Namespace, collect))
 	root.AddCommand(reachCommand(out, &output, &cfg.Namespace, &all, collect))
 	root.AddCommand(probeTCPCommand(out))

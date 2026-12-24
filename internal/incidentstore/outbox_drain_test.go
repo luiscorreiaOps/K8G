@@ -187,3 +187,93 @@ func TestOutboxDrainerBoundsConcurrentDestinations(t *testing.T) {
 		t.Fatalf("at most 2 destinations may be drained at once, saw %d", peak)
 	}
 }
+
+// A destination that gets its slot late, when the budget is nearly spent,
+// is cut off by the clock: its row must not count an attempt, or a healthy
+// destination's rows would go dead behind a slow neighbour.
+func TestOutboxDrainerLateSlotCutOffIsNotAFailure(t *testing.T) {
+	s := openOutboxStore(t)
+	t0 := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+	enqueueN(t, s, "a", 1, t0)
+	enqueueN(t, s, "b", 1, t0)
+	// Whichever destination gets the one slot first takes 300ms of the
+	// 400ms budget; the other, which needs 200ms, starts with 100ms left.
+	var mu sync.Mutex
+	var order []string
+	d := &OutboxDrainer{Store: s, MaxAttempts: 1, Concurrency: 1, Budget: 400 * time.Millisecond}
+	res, err := d.Drain(context.Background(), t0.Add(time.Second), func(ctx context.Context, destination, _ string, _ []byte) error {
+		mu.Lock()
+		order = append(order, destination)
+		first := len(order) == 1
+		mu.Unlock()
+		need := 200 * time.Millisecond
+		if first {
+			need = 300 * time.Millisecond
+		}
+		select {
+		case <-time.After(need):
+			return nil
+		case <-ctx.Done():
+			return errors.New("timed out") // reduced, as the real sender does
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(order) != 2 {
+		t.Fatalf("both destinations must get the slot in turn, got %v", order)
+	}
+	byName := map[string]OutboxDestinationResult{}
+	for _, r := range res.Destinations {
+		byName[r.Destination] = r
+	}
+	early, late := byName[order[0]], byName[order[1]]
+	if early.Sent != 1 {
+		t.Fatalf("the destination served first must be delivered, got %+v", early)
+	}
+	if late.Err != nil || !late.OutOfTime || late.Pending != 1 || late.Dead != 0 {
+		t.Fatalf("the late destination was cut off by the budget, not by its own failure: %+v", late)
+	}
+	if got := outboxAttempts(t, s, order[1]); got[order[1]+"-0/pending"] != 0 || len(got) != 1 {
+		t.Fatalf("the late row must stay pending with no attempt, got %v", got)
+	}
+	rows, err := s.ListOutbox(context.Background(), OutboxFilter{Status: OutboxPending})
+	if err != nil || len(rows) != 1 || rows[0].LastError != "" {
+		t.Fatalf("no error may be recorded for an untried row: %+v %v", rows, err)
+	}
+	// No backoff either: the next drain tries it at once.
+	if res, _ := d.Drain(context.Background(), t0.Add(2*time.Second), func(context.Context, string, string, []byte) error { return nil }); res.Sent != 1 {
+		t.Fatalf("the late row must be tried by the next drain, got %+v", res)
+	}
+}
+
+// A caller that stops the drain (Ctrl-C) cuts its sends off; the rows in
+// flight stay pending without an attempt, and a send that succeeded is
+// still recorded.
+func TestOutboxDrainerStoppedByCallerKeepsRowsPending(t *testing.T) {
+	s := openOutboxStore(t)
+	t0 := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+	enqueueN(t, s, "webhook", 2, t0)
+	ctx, cancel := context.WithCancel(context.Background())
+	calls := 0
+	d := &OutboxDrainer{Store: s, MaxAttempts: 1, Budget: time.Minute}
+	res, err := d.Drain(ctx, t0.Add(time.Second), func(ctx context.Context, _, _ string, _ []byte) error {
+		calls++
+		if calls == 1 {
+			cancel() // the stop arrives once the first row is delivered
+			return nil
+		}
+		<-ctx.Done()
+		return errors.New("cancelled")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := res.Destinations[0]
+	if r.Sent != 1 || r.Err != nil || r.Dead != 0 || !r.OutOfTime || r.Pending != 1 {
+		t.Fatalf("expected one row sent and one left pending, got %+v", r)
+	}
+	if got := outboxAttempts(t, s, "webhook"); got["webhook-0/sent"] != 0 || got["webhook-1/pending"] != 0 || len(got) != 2 {
+		t.Fatalf("rows after a stop: %v", got)
+	}
+}

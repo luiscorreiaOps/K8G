@@ -226,6 +226,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(remediation.WithRequester(r.Context(), gatewayRequester(identity)), h.options.Timeout)
 	defer cancel()
 	if autoExecute {
+		// Checked before AutoApprove records the attempt, so a guard that
+		// is not applied yet does not spend cooldown or budget.
+		if err := remediation.CheckClusterGuard(ctx, clients, policy); err != nil {
+			writeError(w, 403, "automatic remediation denied at cluster-guard: "+err.Error())
+			return
+		}
 		signer, err := remediation.LoadSigner(h.options.AutoApproveKeyPath, h.options.AutoApproveSignerConfigPath, nil)
 		if err != nil {
 			writeError(w, 500, "cannot load auto-approve signer")

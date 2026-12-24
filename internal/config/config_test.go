@@ -65,3 +65,21 @@ func TestServePlaintextListenDeclaration(t *testing.T) {
 		t.Fatal("Config.Validate must check serve.plaintextListen")
 	}
 }
+
+func TestQueryPlaintextCredentialsDeclaration(t *testing.T) {
+	for _, v := range []string{"", "allowed", "off"} {
+		if err := (&Query{PlaintextCredentials: v}).Validate(); err != nil {
+			t.Fatalf("%q: %v", v, err)
+		}
+	}
+	for _, v := range []string{"on", "true", "yes"} {
+		if err := (&Query{PlaintextCredentials: v}).Validate(); err == nil {
+			t.Fatalf("%q accepted", v)
+		}
+	}
+	c := Default()
+	c.Query = &Query{PlaintextCredentials: "maybe"}
+	if c.Validate() == nil {
+		t.Fatal("Config.Validate must check query.plaintextCredentials")
+	}
+}

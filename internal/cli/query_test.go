@@ -23,7 +23,7 @@ func TestQueryGrafanaDatasourcesListsUIDNameAndType(t *testing.T) {
 	defer srv.Close()
 	out := &bytes.Buffer{}
 	output := "json"
-	cmd := queryCommand(out, &output)
+	cmd := queryCommand(out, &output, nil)
 	cmd.SetArgs([]string{"grafana", "datasources", "--url", srv.URL, "--token", "sa-token"})
 	if err := cmd.Execute(); err != nil {
 		t.Fatal(err)
@@ -56,7 +56,7 @@ func TestQueryGrafanaQueryDatasourceLokiProxiesThroughGrafana(t *testing.T) {
 	defer srv.Close()
 	out := &bytes.Buffer{}
 	output := "json"
-	cmd := queryCommand(out, &output)
+	cmd := queryCommand(out, &output, nil)
 	cmd.SetArgs([]string{"grafana", "query-datasource", "--url", srv.URL, "--token", "sa-token", "--uid", "loki-uid", "--type", "loki", "--query", `{app="checkout"}`})
 	if err := cmd.Execute(); err != nil {
 		t.Fatal(err)
@@ -77,7 +77,7 @@ func TestQueryGrafanaQueryDatasourceLokiProxiesThroughGrafana(t *testing.T) {
 func TestQueryGrafanaQueryDatasourceRejectsUnsupportedType(t *testing.T) {
 	out := &bytes.Buffer{}
 	output := "json"
-	cmd := queryCommand(out, &output)
+	cmd := queryCommand(out, &output, nil)
 	cmd.SilenceUsage, cmd.SilenceErrors = true, true
 	cmd.SetArgs([]string{"grafana", "query-datasource", "--url", "http://127.0.0.1:1", "--uid", "x", "--type", "elasticsearch", "--query", "x"})
 	if err := cmd.Execute(); err == nil {

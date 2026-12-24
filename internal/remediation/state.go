@@ -294,28 +294,31 @@ func (s *State) lockChainAppend() (func(), error) {
 	}
 }
 
-// chainTip returns the highest chain sequence number (-1 if none) and the
-// SHA-256 of that record's raw bytes, so verification does not depend on
-// JSON re-marshaling. Callers appending a record must hold lockChainAppend,
-// or concurrent callers could write two records with the same sequence.
+// auditFile is one audit record file and the chain sequence number in its
+// name.
+type auditFile struct {
+	seq  int
+	name string
+}
+
+// auditFiles lists the audit record files in the state directory, sorted
+// by chain sequence number.
 //
-// It lists the whole state directory on every append. Listing is cheap
-// next to the execution each record describes (tens of thousands of
-// entries list in tens of milliseconds), and the directory is the only
-// source of truth for the tip: a cached tip could disagree with it after a
-// crash or a restore.
-func (s *State) chainTip() (seq int, hash string, err error) {
+// It lists the whole state directory. Listing is cheap next to the
+// execution each record describes (tens of thousands of entries list in
+// tens of milliseconds), and the directory is the only source of truth for
+// the tip: a cached tip could disagree with it after a crash or a restore.
+func (s *State) auditFiles() ([]auditFile, error) {
 	dir, err := s.root.Open(".")
 	if err != nil {
-		return 0, "", err
+		return nil, err
 	}
 	defer dir.Close()
 	entries, err := dir.ReadDir(-1)
 	if err != nil {
-		return 0, "", err
+		return nil, err
 	}
-	latestSeq := -1
-	var latestName string
+	var files []auditFile
 	for _, e := range entries {
 		m := auditFilePattern.FindStringSubmatch(e.Name())
 		if m == nil {
@@ -325,20 +328,64 @@ func (s *State) chainTip() (seq int, hash string, err error) {
 		if convErr != nil {
 			continue
 		}
-		if n > latestSeq {
-			latestSeq = n
-			latestName = e.Name()
-		}
+		files = append(files, auditFile{n, e.Name()})
 	}
-	if latestName == "" {
-		return -1, "", nil
-	}
-	raw, err := s.readAuditRecord(latestName)
+	sort.SliceStable(files, func(i, j int) bool { return files[i].seq < files[j].seq })
+	return files, nil
+}
+
+// chainTip returns the highest chain sequence number (-1 if none) and the
+// SHA-256 of that record's raw bytes, so verification does not depend on
+// JSON re-marshaling. Callers appending a record must hold lockChainAppend,
+// or concurrent callers could write two records with the same sequence.
+func (s *State) chainTip() (seq int, hash string, err error) {
+	files, err := s.auditFiles()
 	if err != nil {
 		return 0, "", err
 	}
+	return s.tipOf(files)
+}
+
+// tipOf is chainTip over a listing from auditFiles.
+func (s *State) tipOf(files []auditFile) (seq int, hash string, err error) {
+	if len(files) == 0 {
+		return -1, "", nil
+	}
+	last := files[len(files)-1]
+	hash, err = s.auditRecordHash(last.name)
+	if err != nil {
+		return 0, "", err
+	}
+	return last.seq, hash, nil
+}
+
+// auditRecordHash returns the SHA-256 of one audit record's raw bytes.
+func (s *State) auditRecordHash(name string) (string, error) {
+	raw, err := s.readAuditRecord(name)
+	if err != nil {
+		return "", err
+	}
 	sum := sha256.Sum256(raw)
-	return latestSeq, hex.EncodeToString(sum[:]), nil
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// recordHashAt returns the SHA-256 of the record with chain sequence seq,
+// which must appear exactly once in files.
+func (s *State) recordHashAt(files []auditFile, seq int) (string, error) {
+	name := ""
+	for _, f := range files {
+		if f.seq != seq {
+			continue
+		}
+		if name != "" {
+			return "", fmt.Errorf("audit record %d, the one the head anchor points to, appears more than once (%q and %q)", seq, name, f.name)
+		}
+		name = f.name
+	}
+	if name == "" {
+		return "", fmt.Errorf("audit record %d, the one the head anchor points to, is missing", seq)
+	}
+	return s.auditRecordHash(name)
 }
 
 // maxAuditRecordBytes caps how much of one audit record is read. Audit
@@ -381,7 +428,8 @@ const auditHeadTempName = "audit-head.json.tmp"
 // 0600) after every append while the chain lock is held. Without it,
 // removing the last records leaves a shorter chain that still verifies;
 // with it, the removal is reported. It is written by 'lab-remediate init',
-// so a missing anchor always means tampering.
+// so a missing anchor means tampering, unless the state directory predates
+// the anchor; AdoptAuditHead covers that case, explicitly and audited.
 //
 // The anchor is a local check only: someone who can write every file in
 // the state directory can rewrite both the records and the anchor. Only an
@@ -394,7 +442,7 @@ type AuditHead struct {
 }
 
 // errAuditHeadMissing reports a state whose head anchor was deleted.
-var errAuditHeadMissing = errors.New("the audit head anchor (" + auditHeadName + ") is missing: it is written by 'lab-remediate init', so it was deleted, possibly together with records from the end of the log; restore the state directory from a backup or compare with the external audit sink, and do not execute plans until it verifies")
+var errAuditHeadMissing = errors.New(auditHeadName + " is missing: for a state directory older than the anchor, run 'lab-remediate adopt-audit-head'; otherwise it was deleted, possibly with the last records: restore from a backup or check the audit sink")
 
 // readAuditHead reads and validates the head anchor.
 func (s *State) readAuditHead() (AuditHead, error) {
@@ -473,66 +521,115 @@ func checkAuditHead(head AuditHead, count int, anchoredHash string) error {
 // It then checks the chain against the head anchor (AuditHead), so records
 // removed from the end are reported too. It returns the number of records
 // verified, or an error locating the break (deleted, reordered, edited or
-// corrupt record, or a missing or mismatched anchor). It only reads, so it
-// is safe on a live State.
+// corrupt record, or a missing or mismatched anchor).
+//
+// It is safe on a live State: it holds the chain lock (lockChainAppend)
+// while it lists the records and reads the anchor, so both describe the
+// same moment even while Audit appends. Records are never changed once
+// written, so they are read after the lock is released; records appended
+// meanwhile are not in the listing and are left for the next run. Apart
+// from that short-lived lock file it writes nothing.
 func (s *State) VerifyChain() (int, error) {
-	dir, err := s.root.Open(".")
+	release, err := s.lockChainAppend()
+	if err != nil {
+		return 0, fmt.Errorf("cannot read a consistent end of the audit log: %w", err)
+	}
+	files, err := s.auditFiles()
+	var head AuditHead
+	if err == nil {
+		head, err = s.readAuditHead()
+	}
+	release()
 	if err != nil {
 		return 0, err
 	}
-	defer dir.Close()
-	entries, err := dir.ReadDir(-1)
+	count, _, anchoredHash, err := s.walkChain(files, head.Records-1)
 	if err != nil {
-		return 0, err
+		return count, err
 	}
-	type file struct {
-		seq  int
-		name string
+	if err := checkAuditHead(head, count, anchoredHash); err != nil {
+		return count, err
 	}
-	var files []file
-	for _, e := range entries {
-		m := auditFilePattern.FindStringSubmatch(e.Name())
-		if m == nil {
-			continue
-		}
-		n, convErr := strconv.Atoi(m[1])
-		if convErr != nil {
-			continue
-		}
-		files = append(files, file{n, e.Name()})
-	}
-	sort.Slice(files, func(i, j int) bool { return files[i].seq < files[j].seq })
-	head, err := s.readAuditHead()
-	if err != nil {
-		return 0, err
-	}
-	expectedPrevHash := ""
-	anchoredHash := ""
+	return count, nil
+}
+
+// walkChain checks that files (from auditFiles) form one hash chain from
+// sequence 0. It returns how many records it verified, the hash of the
+// last one and the hash of the record at index anchor ("" when anchor is
+// out of range), or the first break found.
+func (s *State) walkChain(files []auditFile, anchor int) (count int, lastHash, anchoredHash string, err error) {
 	for i, fl := range files {
 		if fl.seq != i {
-			return i, fmt.Errorf("audit hash chain has a gap or duplicate sequence: expected seq %d, found %q with seq %d", i, fl.name, fl.seq)
+			return i, "", "", fmt.Errorf("audit hash chain has a gap or duplicate sequence: expected seq %d, found %q with seq %d", i, fl.name, fl.seq)
 		}
 		raw, err := s.readAuditRecord(fl.name)
 		if err != nil {
-			return i, err
+			return i, "", "", err
 		}
 		var record Result
 		if json.Unmarshal(raw, &record) != nil {
-			return i, fmt.Errorf("audit record %q is not valid JSON", fl.name)
+			return i, "", "", fmt.Errorf("audit record %q is not valid JSON", fl.name)
 		}
-		if record.PrevHash != expectedPrevHash {
-			return i, fmt.Errorf("audit hash chain broken at %q: recorded prevHash %q does not match the real hash of the prior record %q", fl.name, record.PrevHash, expectedPrevHash)
+		if record.PrevHash != lastHash {
+			return i, "", "", fmt.Errorf("audit hash chain broken at %q: recorded prevHash %q does not match the real hash of the prior record %q", fl.name, record.PrevHash, lastHash)
 		}
 		sum := sha256.Sum256(raw)
-		expectedPrevHash = hex.EncodeToString(sum[:])
-		if i == head.Records-1 {
-			anchoredHash = expectedPrevHash
+		lastHash = hex.EncodeToString(sum[:])
+		if i == anchor {
+			anchoredHash = lastHash
 		}
 	}
-	if err := checkAuditHead(head, len(files), anchoredHash); err != nil {
-		return len(files), err
+	return len(files), lastHash, anchoredHash, nil
+}
+
+// AdoptAuditHeadAction is the admin audit action AdoptAuditHead records.
+const AdoptAuditHeadAction = "adopt-audit-head"
+
+// AdoptAuditHead writes the head anchor for a state directory created
+// before the anchor existed, which every Audit otherwise refuses. Under the
+// chain lock it refuses when an anchor is already there, verifies the
+// whole chain as VerifyChain would, and writes an anchor naming its
+// current end. It then appends an admin record with the requester from ctx,
+// so adopting is itself on the record. It returns how many records the
+// anchor covers, before that admin record.
+//
+// It cannot tell an old state directory from one whose anchor was deleted
+// together with records from the end: whoever runs it vouches for that,
+// after comparing with a backup or the external audit sink.
+func (s *State) AdoptAuditHead(ctx context.Context, now time.Time) (int, error) {
+	count, err := s.adoptAuditHead()
+	if err != nil {
+		return 0, err
 	}
-	return len(files), nil
+	if err := s.AuditAdmin(ctx, AdoptAuditHeadAction, fmt.Sprintf("audit head anchor written over %d existing record(s)", count), "", now); err != nil {
+		return count, fmt.Errorf("the audit head anchor was written over %d record(s), but the adoption was not recorded: %w", count, err)
+	}
+	return count, nil
+}
+
+func (s *State) adoptAuditHead() (int, error) {
+	release, err := s.lockChainAppend()
+	if err != nil {
+		return 0, err
+	}
+	defer release()
+	if _, err := s.root.Lstat(auditHeadName); err == nil {
+		return 0, errors.New("the audit head anchor (" + auditHeadName + ") already exists; nothing to adopt. Run 'lab-remediate verify-audit' to check the log against it")
+	} else if !os.IsNotExist(err) {
+		return 0, err
+	}
+	files, err := s.auditFiles()
+	if err != nil {
+		return 0, err
+	}
+	count, lastHash, _, err := s.walkChain(files, -1)
+	if err != nil {
+		return count, fmt.Errorf("the audit log does not verify, so no anchor was written: %w", err)
+	}
+	if err := s.writeAuditHead(AuditHead{Records: count, LastHash: lastHash, UpdatedAt: time.Now().UTC()}); err != nil {
+		return count, err
+	}
+	return count, nil
 }
 
 // recordAutoAttempt writes an append-only marker that an automatic
@@ -699,28 +796,45 @@ func (s *State) IdentityAttemptsSince(identity string, since time.Time) (count i
 	return count, last, nil
 }
 
+// ErrAuditNotShipped is wrapped by Audit when the record was written to the
+// local hash chain and its anchor but the external audit sink did not
+// accept it. The local record exists either way; callers that undo or
+// refuse an action because of the error must say so, and may append a
+// record that the action did not take effect.
+var ErrAuditNotShipped = errors.New("not shipped to the external audit sink")
+
+// Audit appends result to the hash chain under the chain lock, updates the
+// head anchor and then ships the record to the audit sink, if one is set.
+// It refuses to append when the log no longer matches its anchor.
 func (s *State) Audit(result Result, stage string) error {
 	release, err := s.lockChainAppend()
 	if err != nil {
 		return err
 	}
 	defer release()
-	seq, prevHash, err := s.chainTip()
+	files, err := s.auditFiles()
+	if err != nil {
+		return errors.New("cannot compute audit hash chain: " + err.Error())
+	}
+	seq, prevHash, err := s.tipOf(files)
 	if err != nil {
 		return errors.New("cannot compute audit hash chain: " + err.Error())
 	}
 	// Refuse to extend a log whose end no longer matches its anchor: a
-	// record appended now would hide that records were removed.
+	// record appended now would hide that records were removed or
+	// replaced, and would move the anchor past them.
 	head, err := s.readAuditHead()
 	if err != nil {
 		return err
 	}
 	tipHash := prevHash
-	if seq+1 > head.Records {
+	if seq+1 == head.Records+1 && head.Records > 0 {
 		// One record past the anchor (crash window): the anchored record is
-		// not the tip, so only the count is checked here; verify-audit
-		// checks the anchored hash.
-		tipHash = head.LastHash
+		// the one before the tip, so its hash is read from disk and
+		// compared, or replacing it and adding one record would pass.
+		if tipHash, err = s.recordHashAt(files, head.Records-1); err != nil {
+			return errors.New("audit log does not match its head anchor; run 'lab-remediate verify-audit': " + err.Error())
+		}
 	}
 	if err := checkAuditHead(head, seq+1, tipHash); err != nil {
 		return errors.New("audit log does not match its head anchor; run 'lab-remediate verify-audit': " + err.Error())
@@ -745,7 +859,7 @@ func (s *State) Audit(result Result, stage string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), auditShipTimeout)
 	defer cancel()
 	if err := s.sink(ctx, AuditCopy{Cluster: s.cluster, StateID: s.id, Name: name, Sequence: seq + 1, SHA256: hex.EncodeToString(sum[:]), PrevHash: prevHash, Record: string(raw)}); err != nil {
-		return fmt.Errorf("audit record %s was written locally but not shipped to the external audit sink: %w", name, err)
+		return fmt.Errorf("audit record %s was written locally but %w: %w", name, ErrAuditNotShipped, err)
 	}
 	return nil
 }

@@ -587,8 +587,9 @@ type failFunc = func(stage, detail string) (Result, error)
 
 // Execute never retries a write. The only rollback is the recovery path
 // for a divergent, unconfirmed apply, and only with Approval.AllowRollback.
-// Failed or unknown attempts consume the approval; investigate, then
-// create a fresh plan and approval.
+// The approval is consumed after the identity and cluster-guard checks
+// and before the target lock; from then on, failed or unknown attempts
+// keep it consumed: investigate, then create a fresh plan and approval.
 func Execute(ctx context.Context, plan actionplan.Plan, policy Policy, approval Approval, c Clients, state *State, reload func() (Policy, error), dryRunOnly bool) (result Result, err error) {
 	id, idErr := randomID()
 	if idErr != nil {
@@ -655,6 +656,20 @@ func Execute(ctx context.Context, plan actionplan.Plan, policy Policy, approval 
 			return fail("authorization", err.Error())
 		}
 		result.ApprovalVerified = true
+	}
+	// Identities and the cluster guard are read-only checks through the
+	// verifier. They run before the nonce is consumed, so a denial here
+	// (for example a guard not applied yet) leaves the approval usable once
+	// it is fixed, and before the dry-run and the write.
+	if err = c.VerifyIdentities(ctx, policy.Namespace); err != nil {
+		return fail("identity", err.Error())
+	}
+	result.IdentitiesVerified = true
+	if err = CheckClusterGuard(ctx, c, policy); err != nil {
+		return fail("cluster-guard", err.Error())
+	}
+	result.ClusterGuardVerified = c.RequireClusterGuard
+	if !dryRunOnly {
 		if err = state.Consume(approval); err != nil {
 			return fail("nonce", err.Error())
 		}
@@ -664,16 +679,6 @@ func Execute(ctx context.Context, plan actionplan.Plan, policy Policy, approval 
 		return fail("lock", lockErr.Error())
 	}
 	defer unlock()
-	if err = c.VerifyIdentities(ctx, policy.Namespace); err != nil {
-		return fail("identity", err.Error())
-	}
-	result.IdentitiesVerified = true
-	if c.RequireClusterGuard {
-		if err = VerifyClusterGuard(ctx, c.Verifier, policy); err != nil {
-			return fail("cluster-guard", err.Error())
-		}
-		result.ClusterGuardVerified = true
-	}
 	envReplicas := plan.AfterReplicas
 	if plan.Operation == "restart" {
 		envReplicas = 0

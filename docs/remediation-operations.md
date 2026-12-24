@@ -157,7 +157,10 @@ operator also check, through the verifier, that the guard in the cluster
 is the one this policy needs: the policy and binding exist, carry the
 policy's digest (`k8g.io/cluster-guard-digest`) and enforce exactly the
 generated rules. Otherwise they stop at stage `cluster-guard` with exit 4
-and the fix in the message. This check is required when remediation
+and the fix in the message. The check runs before the approval's nonce is
+consumed and, in the automatic paths, before the attempt counts against
+the cooldown and budget, so once the guard is applied the same approval
+(or the next automatic run) works. This check is required when remediation
 reaches a non-loopback API server (`--allow-remote-endpoint`, the
 operator's `remoteEndpoint`) and can be declared: `--require-cluster-guard`
 `on` or `off`, `"remediation": {"requireClusterGuard": "off"}` in
@@ -171,7 +174,9 @@ controls the machine can turn it off. The enforcement is the admission
 policy and the Role in the cluster, which hold whatever runs on that
 machine. For a policy created before this, write its guard with
 `k8g lab-remediate cluster-guard --policy ./lab/policy.json --out
-cluster-guard.yaml`. A new `init` (for example to add a target) writes a
+cluster-guard.yaml`. If its state directory also predates the audit head
+anchor (no `audit-head.json`), adopt one too (see [Audit trail](#audit-trail)):
+without it every execution is refused. A new `init` (for example to add a target) writes a
 new guard, which the administrator applies again; until then, `execute`
 refuses (when the check is on) and the API server refuses what the old
 guard does not allow.
@@ -189,8 +194,8 @@ The admission policy needs Kubernetes 1.30 or later (`admissionregistration.k8s.
 
 ## Audit trail
 
-Every execution step and every `suspend`, `resume` and `revoke` is a
-record in the policy's state directory, chained by SHA-256 to the
+Every execution step and every `suspend`, `resume`, `revoke` and
+`adopt-audit-head` is a record in the policy's state directory, chained by SHA-256 to the
 previous one. Each record carries `requestedBy` (who asked: the local
 user and host from the CLI, the caller's identity from the gateway, the
 `RemediationPlan` from the operator) and the approver key IDs that
@@ -203,7 +208,26 @@ record edited, reordered or removed anywhere, including from the end, and
 a deleted anchor. Execution refuses to append to a log that no longer
 matches its anchor; restore the state directory or start a new one with
 `init`. A crash between a record and its anchor leaves the log one record
-ahead, which is accepted and repaired by the next append.
+ahead, which is accepted and repaired by the next append; the record the
+anchor names is still compared, so replacing it and adding one more is
+refused. `verify-audit` and the doctor's `audit-chain` check hold the
+chain lock while they list the records and read the anchor, so they can
+run while executions append.
+
+State directories created before the anchor existed have no
+`audit-head.json`, and every append and `verify-audit` refuse them as if
+it had been deleted. `k8g lab-remediate adopt-audit-head --policy
+./lab/policy.json` verifies the whole chain, writes the anchor over the
+current end and appends an `adopt-audit-head` record with who ran it; it
+refuses when the chain is broken or an anchor already exists. It cannot
+tell an old directory from one whose anchor was deleted with the last
+records, so compare with a backup or the external audit sink first.
+
+When the external audit sink refuses a record, the record is already in
+the local log. `resume` then keeps the identity suspended and writes a
+`resume-aborted` record after it, with the same `requestedBy`; restore
+the sink and run `resume` again. `suspend` and `revoke` take effect and
+report that their record was written locally but not shipped.
 
 What this does not prove: someone who can write every file in the state
 directory can rewrite the records and the anchor together. Only an

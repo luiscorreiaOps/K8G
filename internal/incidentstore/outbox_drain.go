@@ -35,8 +35,14 @@ const (
 //
 // A row that fails is retried by a later drain until MaxAttempts, then it
 // is Dead. Rows only skipped (backoff, budget, an earlier failure of the
-// same destination) keep their attempt count. Drain is safe for
-// concurrent use, but one drain at a time is the intended use.
+// same destination) keep their attempt count. A send the budget cuts off
+// counts as a failure only when it started with at least half the budget
+// left: the destination was slow. One that started late (it waited for a
+// slot, or for its earlier rows) was cut off by the clock, not by the
+// destination, so its row stays Pending as if untried. The same holds for
+// every send in flight when ctx ends: the caller stopped the drain.
+// Drain is safe for concurrent use, but one drain at a time is the
+// intended use.
 type OutboxDrainer struct {
 	Store       *Store
 	MaxAttempts int
@@ -68,7 +74,8 @@ type OutboxDestinationResult struct {
 	// Deferred means the destination was not tried: its backoff from an
 	// earlier failure runs until RetryAt.
 	Deferred bool
-	// OutOfTime means the drain's budget ended before every row was tried.
+	// OutOfTime means the drain's budget, or ctx, ended before every row
+	// was sent or failed; the rows left keep their attempt count.
 	OutOfTime bool
 	// RetryAt is when a failed or deferred destination is tried again.
 	RetryAt time.Time
@@ -216,30 +223,38 @@ func (d *OutboxDrainer) Drain(ctx context.Context, now time.Time, send OutboxSen
 }
 
 // drainDestination sends the rows of one destination in order until one
-// fails or sendCtx ends. Database writes use ctx, so they still land when
-// the budget has run out.
+// fails or sendCtx ends. Database writes ignore the end of ctx and of the
+// budget: a send that happened is always recorded.
 func (d *OutboxDrainer) drainDestination(ctx, sendCtx context.Context, now time.Time, pending []outboxRow, send OutboxSend, r *OutboxDestinationResult) error {
 	ts := now.UTC().Format(time.RFC3339Nano)
+	dbCtx := context.WithoutCancel(ctx)
 	for _, p := range pending {
 		if sendCtx.Err() != nil {
 			r.OutOfTime = true
 			return nil
 		}
+		started := time.Now()
 		sendErr := send(sendCtx, p.destination, p.event, []byte(p.payload))
 		if sendErr == nil {
-			if _, err := d.Store.db.ExecContext(ctx, `UPDATE outbox SET status = ?, updated_at = ? WHERE id = ?`, OutboxSent, ts, p.id); err != nil {
+			if _, err := d.Store.db.ExecContext(dbCtx, `UPDATE outbox SET status = ?, updated_at = ? WHERE id = ?`, OutboxSent, ts, p.id); err != nil {
 				return err
 			}
 			r.Sent++
 			r.Pending--
 			continue
 		}
+		// The sender reduces its error to a short reason, so whether the
+		// drain's own time ran out is read from sendCtx, not the error.
+		if sendCtx.Err() != nil && !d.slowDestination(ctx, sendCtx, started) {
+			r.OutOfTime = true
+			return nil
+		}
 		attempts := p.attempts + 1
 		status := OutboxPending
 		if attempts >= d.maxAttempts() {
 			status = OutboxDead
 		}
-		if _, err := d.Store.db.ExecContext(ctx, `UPDATE outbox SET status = ?, attempts = ?, last_error = ?, updated_at = ? WHERE id = ?`, status, attempts, sendErr.Error(), ts, p.id); err != nil {
+		if _, err := d.Store.db.ExecContext(dbCtx, `UPDATE outbox SET status = ?, attempts = ?, last_error = ?, updated_at = ? WHERE id = ?`, status, attempts, sendErr.Error(), ts, p.id); err != nil {
 			return err
 		}
 		if status == OutboxDead {
@@ -252,4 +267,15 @@ func (d *OutboxDrainer) drainDestination(ctx, sendCtx context.Context, now time.
 	}
 	d.record(r.Destination, false, now)
 	return nil
+}
+
+// slowDestination reports whether a send that sendCtx cut off is the
+// destination's failure: the budget, not the caller, ended it, and the
+// send started with at least half the budget left.
+func (d *OutboxDrainer) slowDestination(ctx, sendCtx context.Context, started time.Time) bool {
+	if ctx.Err() != nil || d.Budget <= 0 {
+		return false
+	}
+	deadline, ok := sendCtx.Deadline()
+	return ok && deadline.Sub(started) >= d.Budget/2
 }

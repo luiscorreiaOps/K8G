@@ -139,6 +139,16 @@ func auditSink(rawURL, secretFile string) (remediation.AuditSink, error) {
 	return remediation.NewAuditWebhook(rawURL, []byte(secret))
 }
 
+// adminAuditFailure describes an AuditAdmin error for an action that
+// already took effect: a record written locally but not shipped to the
+// audit sink is not the same as no record at all.
+func adminAuditFailure(action string, err error) string {
+	if errors.Is(err, remediation.ErrAuditNotShipped) {
+		return "the " + action + " was written to the local audit log, but the audit sink refused it: " + err.Error()
+	}
+	return "the " + action + " was not recorded in the audit log: " + err.Error()
+}
+
 const signerConfigUsage = "Private signer config file for a key held in a KMS, HSM or Vault; use instead of --key"
 
 // signerConfigHelp explains --signer-config in the Long of every command
@@ -881,6 +891,11 @@ k8g lab-remediate break-glass-approve --plan plan.json \
 		if execClients.RequireClusterGuard, err = guardRequired(); err != nil {
 			return err
 		}
+		// Checked before AutoApprove records the attempt, so a guard that
+		// is not applied yet does not spend cooldown or budget.
+		if err = remediation.CheckClusterGuard(ctx, execClients, policy); err != nil {
+			return fail(4, "lab action denied at cluster-guard: "+err.Error())
+		}
 		approval, err := remediation.AutoApproveWith(ctx, plan, policy, signer, state, execClients.Verifier, execClients.Metrics, now)
 		if err != nil {
 			return fail(4, "automatic remediation denied: "+err.Error())
@@ -1102,7 +1117,9 @@ to the hash-chained audit log.
 
 With --allow-remote-endpoint (or --require-cluster-guard=on), execute
 first checks that the policy's cluster-guard.yaml is applied and current,
-and exits 4 naming the fix otherwise.
+and exits 4 naming the fix otherwise. That check and the identity check
+run before the approval is consumed, so the same approval works once the
+fix is in place.
 
 See docs/remediation-operations.md.`
 			command.Example = `# Apply an approved plan and verify it
@@ -1186,7 +1203,7 @@ kubectl apply -f cluster-guard.yaml`
 				// The policy is already disabled; a record that cannot be
 				// written is reported, never a reason to undo the revoke.
 				if err := state.AuditAdmin(remediation.WithRequester(cmd.Context(), remediation.LocalRequester()), "revoke", "policy revision "+policy.Revision, "", time.Now()); err != nil {
-					return fail(3, "policy revoked, but the revoke was not recorded in the audit log: "+err.Error())
+					return fail(3, "policy revoked, but "+adminAuditFailure("revoke", err))
 				}
 			}
 			status, err := state.Status(policy)
@@ -1236,7 +1253,9 @@ k8g lab-remediate revoke --policy ./lab/policy.json`
 	}}
 	verifyAudit.Long = `Re-read a lab policy's whole audit log from disk, recompute its hash chain
 and compare its end with the head anchor that every append updates.
-Read-only. It prints {"ok": true, "verifiedRecords": N} when they agree;
+It changes nothing; it only holds the audit chain lock for a moment, so
+the list of records and the anchor are read at the same point even while
+an execution appends. It prints {"ok": true, "verifiedRecords": N} when they agree;
 otherwise it prints the first problem found and exits 5.
 
 What it catches: a record edited, reordered, duplicated or removed from
@@ -1249,6 +1268,47 @@ is a witness against that; compare the two when it matters.`
 k8g lab-remediate verify-audit --policy ./lab/policy.json`
 	verifyAudit.Flags().StringVar(&verifyAuditPolicyPath, "policy", "", "Private lab policy file created by 'init'")
 	root.AddCommand(verifyAudit)
+	var adoptPolicyPath string
+	adoptAuditHead := &cobra.Command{Use: remediation.AdoptAuditHeadAction, Short: "Anchor the audit log of a state directory created before the head anchor", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		if adoptPolicyPath == "" {
+			return fail(2, "explicit --policy required")
+		}
+		var policy remediation.Policy
+		if err := remediation.ReadPrivate(adoptPolicyPath, &policy); err != nil {
+			return fail(3, err.Error())
+		}
+		state, err := openState(policy)
+		if err != nil {
+			return fail(3, err.Error())
+		}
+		defer state.Close()
+		count, err := state.AdoptAuditHead(remediation.WithRequester(cmd.Context(), remediation.LocalRequester()), time.Now())
+		if err != nil {
+			return fail(3, err.Error())
+		}
+		return json.NewEncoder(evidence.JSONWriter(out)).Encode(map[string]any{"adopted": true, "anchoredRecords": count})
+	}}
+	adoptAuditHead.Long = `Write the audit head anchor (audit-head.json) for a state directory
+created by a K8G version without it. Until then every execution and
+every suspend, resume and revoke refuses to append to its log, and
+'verify-audit' reports the anchor as deleted.
+
+It first verifies the whole hash chain, and writes nothing if the chain
+is broken or an anchor already exists. Then it writes an anchor naming
+the current end of the log and appends an "adopt-audit-head" record with
+who ran it. It prints {"adopted": true, "anchoredRecords": N}.
+
+It cannot tell an old state directory from one whose anchor was deleted
+together with the last records. Run it only for a directory you know
+predates the anchor, after comparing its records with a backup or the
+external audit sink.`
+	adoptAuditHead.Example = `# Anchor the audit log of a policy created before the head anchor
+k8g lab-remediate adopt-audit-head --policy ./lab/policy.json
+
+# Then check it
+k8g lab-remediate verify-audit --policy ./lab/policy.json`
+	adoptAuditHead.Flags().StringVar(&adoptPolicyPath, "policy", "", "Private lab policy file created by 'init'")
+	root.AddCommand(adoptAuditHead)
 	var gwAutoSignerConfig string
 	var gwToken, gwPolicy, gwExecutor, gwVerifier, gwAutoKey, gwAddress, gwDB, gwMetricsEndpoint string
 	var gwTimeout, gwIdentityBudgetWindow, gwNoProgressWindow time.Duration
@@ -1421,7 +1481,7 @@ k8g lab-remediate serve-gateway --token-file ~/.k8g/gateway.token \
 		// The identity is already blocked; a record that cannot be written
 		// is reported, never a reason to lift the block.
 		if err := state.AuditAdmin(remediation.WithRequester(cmd.Context(), remediation.LocalRequester()), "suspend", fmt.Sprintf("identity %q", suspendIdentity), suspendReason, now); err != nil {
-			return fail(3, fmt.Sprintf("identity %q suspended, but the suspension was not recorded in the audit log: %s", suspendIdentity, err.Error()))
+			return fail(3, fmt.Sprintf("identity %q suspended, but %s", suspendIdentity, adminAuditFailure("suspension", err)))
 		}
 		_, err = fmt.Fprintf(out, "Suspended identity %q\n", suspendIdentity)
 		return err
@@ -1461,9 +1521,22 @@ k8g lab-remediate suspend --policy ./lab/policy.json --identity "" \
 		}
 		defer state.Close()
 		// Lifting a block is recorded first: if the record cannot be
-		// written, the identity stays suspended.
-		if err := state.AuditAdmin(remediation.WithRequester(cmd.Context(), remediation.LocalRequester()), "resume", fmt.Sprintf("identity %q", resumeIdentity), "", time.Now()); err != nil {
-			return fail(3, "identity not resumed: the resume cannot be recorded in the audit log: "+err.Error())
+		// written, or cannot be shipped to the audit sink, the identity
+		// stays suspended.
+		actor := remediation.WithRequester(cmd.Context(), remediation.LocalRequester())
+		subject := fmt.Sprintf("identity %q", resumeIdentity)
+		if err := state.AuditAdmin(actor, "resume", subject, "", time.Now()); err != nil {
+			if !errors.Is(err, remediation.ErrAuditNotShipped) {
+				return fail(3, fmt.Sprintf("identity %q stays suspended: the resume cannot be recorded in the audit log: %s", resumeIdentity, err.Error()))
+			}
+			// The local log now holds a resume that did not take effect;
+			// the next record says so, with the same actor. Errors are
+			// shown cut to 256 characters, so the cause comes last.
+			abortErr := state.AuditAdmin(actor, "resume-aborted", subject, "the resume record was not shipped to the external audit sink; the identity stays suspended", time.Now())
+			if abortErr != nil && !errors.Is(abortErr, remediation.ErrAuditNotShipped) {
+				return fail(3, fmt.Sprintf("identity %q stays suspended: the resume record was written to the local audit log, the audit sink refused it and the resume-aborted record failed. Restore the sink and run 'resume' again. Causes: %s; %s", resumeIdentity, abortErr.Error(), err.Error()))
+			}
+			return fail(3, fmt.Sprintf("identity %q stays suspended: the resume record was written to the local audit log, the audit sink refused it, and a resume-aborted record follows. Restore the sink and run 'resume' again. Cause: %s", resumeIdentity, err.Error()))
 		}
 		if err := state.Resume(resumeIdentity); err != nil {
 			return fail(3, err.Error())

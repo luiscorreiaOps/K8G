@@ -203,6 +203,11 @@ func (r *RemediationPlanReconciler) execute(ctx context.Context, namespace strin
 	}
 	execClients.Metrics = cluster.Metrics
 	execClients.RequireClusterGuard = cluster.RequireGuard
+	// Checked before AutoApprove records the attempt, so a guard that is
+	// not applied yet does not spend cooldown or budget.
+	if err := remediation.CheckClusterGuard(ctx, execClients, cluster.Policy); err != nil {
+		return engine.RemediationPhaseFailed, digest, "lab action denied at cluster-guard: " + err.Error(), false
+	}
 
 	var approval remediation.Approval
 	if cluster.Signer != nil {

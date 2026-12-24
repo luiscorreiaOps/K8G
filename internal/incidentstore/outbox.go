@@ -118,6 +118,13 @@ type OutboxFilter struct {
 	Limit  int
 }
 
+// CountOutbox returns how many rows have status.
+func (s *Store) CountOutbox(ctx context.Context, status string) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM outbox WHERE status = ?`, status).Scan(&n)
+	return n, err
+}
+
 // ListOutbox returns matching rows, most recently updated first.
 func (s *Store) ListOutbox(ctx context.Context, f OutboxFilter) ([]OutboxRecord, error) {
 	limit := f.Limit

@@ -20,6 +20,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/remediation"
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -515,5 +516,67 @@ func TestGatewayRejectsBothAutoApproveKeyAndSignerConfig(t *testing.T) {
 	_, policyPath, keyPath := testAuthority(t, d, time.Minute, time.Hour, 5, []string{"restart"})
 	if _, err := New(Options{Token: randomToken(t), PolicyPath: policyPath, Connect: fakeConnect(d, ""), Timeout: 10 * time.Second, AutoApproveKeyPath: keyPath, AutoApproveSignerConfigPath: keyPath}); err == nil {
 		t.Fatal("an auto-approve key and an auto-approve signer config together must be rejected")
+	}
+}
+
+func TestGatewayAutoExecuteWithoutTheClusterGuardSpendsNoBudget(t *testing.T) {
+	d := deploymentFixture(t)
+	// One attempt per hour, one minute apart: a recorded attempt would
+	// refuse the second request.
+	policy, policyPath, keyPath := testAuthority(t, d, time.Minute, time.Hour, 1, []string{"restart"})
+	token := randomToken(t)
+	plan := restartPlan(t, policy, time.Now().UTC())
+	connect := fakeConnect(d, plan.RestartedAt)
+	var verifier *fake.Clientset
+	guarded := func(scope remediation.TargetScope) (remediation.Clients, error) {
+		c, err := connect(scope)
+		c.RequireClusterGuard = true
+		verifier = c.Verifier.(*fake.Clientset)
+		return c, err
+	}
+	planJSON, _ := json.Marshal(plan)
+	body, _ := json.Marshal(map[string]any{"plan": json.RawMessage(planJSON)})
+	// Each request uses a new Handler (and so a fresh rate limiter) over
+	// the same policy and state, as after a gateway restart.
+	send := func() (int, string) {
+		h, err := New(Options{Token: token, PolicyPath: policyPath, Connect: guarded, Timeout: 10 * time.Second, AutoApproveKeyPath: keyPath})
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := httptest.NewServer(h)
+		defer srv.Close()
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/auto-execute", bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var raw bytes.Buffer
+		_, _ = raw.ReadFrom(resp.Body)
+		return resp.StatusCode, raw.String()
+	}
+	if code, text := send(); code != 403 || !strings.Contains(text, "cluster-guard") {
+		t.Fatalf("a missing guard must refuse with 403 at cluster-guard, got %d %s", code, text)
+	}
+	g, err := remediation.BuildClusterGuard(policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vap := g.Policy.DeepCopy()
+	vap.Spec.MatchConstraints.ResourceRules[0].Scope = nil
+	binding := g.Binding.DeepCopy()
+	equivalent := admissionregistrationv1.Equivalent
+	binding.Spec.MatchResources = &admissionregistrationv1.MatchResources{NamespaceSelector: &metav1.LabelSelector{}, ObjectSelector: &metav1.LabelSelector{}, MatchPolicy: &equivalent}
+	if err := verifier.Tracker().Add(vap); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifier.Tracker().Add(binding); err != nil {
+		t.Fatal(err)
+	}
+	code, text := send()
+	var result remediation.Result
+	if code != 200 || json.Unmarshal([]byte(text), &result) != nil || result.Status != "verified" {
+		t.Fatalf("the refused request must not have spent the cooldown or budget, got %d %s", code, text)
 	}
 }

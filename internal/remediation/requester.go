@@ -60,12 +60,14 @@ func LocalRequester() string {
 }
 
 // AdminAuditVersion marks audit records of policy and gateway
-// administration (suspend, resume, revoke), which share the hash chain
+// administration (suspend, resume, revoke, adopt-audit-head), which share
+// the hash chain
 // with execution records.
 const AdminAuditVersion = "k8g-lab-admin-v1"
 
 // AuditAdmin appends an administration record (action "suspend",
-// "resume" or "revoke") to the hash chain, with the requester from ctx.
+// "resume", "resume-aborted", "revoke" or "adopt-audit-head") to the hash
+// chain, with the requester from ctx.
 func (s *State) AuditAdmin(ctx context.Context, action, subject, reason string, now time.Time) error {
 	id, err := randomID()
 	if err != nil {

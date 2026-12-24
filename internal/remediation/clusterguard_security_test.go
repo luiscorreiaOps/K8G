@@ -470,3 +470,75 @@ func TestExecuteChecksTheClusterGuardBeforeAnyWrite(t *testing.T) {
 		})
 	}
 }
+
+func TestAMissingClusterGuardLeavesTheApprovalUsable(t *testing.T) {
+	p, key, state := authority(t)
+	d := deploymentFixture(t)
+	p.Targets[0].TemplateDigest = domain.Hash(d.Spec.Template)
+	plan := draftProbeFix(t, p)
+	approval, err := Sign(plan, p, key, plan.ID, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifier := fake.NewSimpleClientset(append([]runtime.Object{d}, labNamespaceAndNode()...)...)
+	executor := fake.NewSimpleClientset()
+	identity(executor, executorIdentity(testNamespace))
+	identity(verifier, verifierIdentity(testNamespace))
+	var writes atomic.Int32
+	executor.PrependReactor("patch", "deployments", func(action ktesting.Action) (bool, runtime.Object, error) {
+		writes.Add(1)
+		options := action.(interface{ GetPatchOptions() metav1.PatchOptions }).GetPatchOptions()
+		after := d.DeepCopy()
+		after.Spec.Template.Spec.Containers[0].LivenessProbe.FailureThreshold = 5
+		after.Generation, after.ResourceVersion = 2, "2"
+		if len(options.DryRun) == 0 {
+			after.Status = appsv1.DeploymentStatus{ObservedGeneration: 2, Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1}
+			if err := verifier.Tracker().Update(appsv1.SchemeGroupVersion.WithResource("deployments"), after.DeepCopy(), testNamespace); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return true, after, nil
+	})
+	clients := Clients{Executor: executor, Verifier: verifier, Cluster: p.Cluster, RequireClusterGuard: true}
+	reload := func() (Policy, error) { return p, nil }
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	result, err := Execute(ctx, plan, p, approval, clients, state, reload, false)
+	if err == nil || result.Status != "denied" || result.Stage != "cluster-guard" || writes.Load() != 0 {
+		t.Fatalf("missing guard: status %s stage %s writes %d err %v", result.Status, result.Stage, writes.Load(), err)
+	}
+	// The administrator applies the guard; the same approval now runs.
+	g, err := BuildClusterGuard(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, b := appliedGuard(t, g)
+	if err := verifier.Tracker().Add(v); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifier.Tracker().Add(b); err != nil {
+		t.Fatal(err)
+	}
+	result, err = Execute(ctx, plan, p, approval, clients, state, reload, false)
+	if err != nil || result.Status != "verified" || !result.ClusterGuardVerified {
+		t.Fatalf("the approval must still be usable after a cluster-guard denial: status %s stage %s err %v", result.Status, result.Stage, err)
+	}
+	// Once it ran, the nonce is spent.
+	if result, err = Execute(ctx, plan, p, approval, clients, state, reload, false); err == nil || result.Stage != "nonce" {
+		t.Fatalf("a used approval must not run twice: stage %s err %v", result.Stage, err)
+	}
+}
+
+func TestCheckClusterGuardIsOffUnlessRequired(t *testing.T) {
+	p, _, _ := authority(t)
+	if err := CheckClusterGuard(context.Background(), Clients{}, p); err != nil {
+		t.Fatalf("an unrequired guard must not be checked: %v", err)
+	}
+	if err := CheckClusterGuard(context.Background(), Clients{RequireClusterGuard: true}, p); err == nil {
+		t.Fatal("a required guard without a verifier must be refused")
+	}
+	err := CheckClusterGuard(context.Background(), Clients{RequireClusterGuard: true, Verifier: fake.NewSimpleClientset()}, p)
+	if !errors.Is(err, ErrClusterGuardMissing) {
+		t.Fatalf("a required guard that is not applied must be reported missing, got %v", err)
+	}
+}
