@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -467,6 +468,11 @@ func renderDoctor(out io.Writer, checks []doctorCheck, format string) error {
 		_, err = out.Write(raw)
 		return err
 	}
+	// People read the table by status: what works, then what fails or
+	// needs attention, then what was not checked. JSON and YAML keep the
+	// check order for scripts.
+	checks = slices.Clone(checks)
+	slices.SortStableFunc(checks, func(a, b doctorCheck) int { return doctorRank(a.Status) - doctorRank(b.Status) })
 	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(w, "CHECK\tSTATUS\tDETAIL")
 	var attention []doctorCheck
@@ -499,6 +505,23 @@ func renderDoctor(out io.Writer, checks []doctorCheck, format string) error {
 		fmt.Fprintf(out, "%d. %s %s %s: %s\n   %s %s\n", i+1, caps.Paint(role, mark), caps.Paint(tui.Strong, c.Name), caps.Paint(role, "["+c.Status+"]"), evidence.Safe(c.Detail), caps.Paint(tui.Keyword, "Fix:"), c.Fix)
 	}
 	return nil
+}
+
+// doctorRank orders table rows: ok, fail, warn, skipped, not_configured.
+func doctorRank(status string) int {
+	switch status {
+	case doctorOK:
+		return 0
+	case doctorFail:
+		return 1
+	case doctorWarn:
+		return 2
+	case doctorSkipped:
+		return 3
+	case doctorNotConfigured:
+		return 4
+	}
+	return 2
 }
 
 // doctorCommand checks the installation. Every dependency is optional and

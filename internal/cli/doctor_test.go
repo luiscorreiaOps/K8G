@@ -350,3 +350,38 @@ func TestDoctorReportsConnectionFailureInsteadOfAborting(t *testing.T) {
 		}
 	}
 }
+
+// The table lists working checks first, then failures and warnings, then
+// what was not checked; JSON keeps the check order.
+func TestDoctorTableOrdersByStatus(t *testing.T) {
+	checks := []doctorCheck{
+		{Name: "a", Status: doctorNotConfigured},
+		{Name: "b", Status: doctorFail, Fix: "x"},
+		{Name: "c", Status: doctorOK},
+		{Name: "d", Status: doctorSkipped},
+		{Name: "e", Status: doctorWarn, Fix: "y"},
+		{Name: "f", Status: doctorOK},
+		{Name: "g", Status: doctorFail, Fix: "z"},
+	}
+	var out bytes.Buffer
+	if err := renderDoctor(&out, checks, "table"); err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, line := range strings.Split(out.String(), "\n")[1:8] {
+		names = append(names, strings.Fields(line)[0])
+	}
+	if got := strings.Join(names, ""); got != "cfbgeda" {
+		t.Fatalf("table order %q, want cfbgeda:\n%s", got, out.String())
+	}
+	if !strings.Contains(out.String(), "1. x b [fail]") || !strings.Contains(out.String(), "2. x g [fail]") || !strings.Contains(out.String(), "3. ! e [warn]") {
+		t.Fatalf("attention list must list failures before warnings:\n%s", out.String())
+	}
+	out.Reset()
+	if err := renderDoctor(&out, checks, "json"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Index(out.String(), `"name": "a"`) > strings.Index(out.String(), `"name": "c"`) || checks[0].Name != "a" {
+		t.Fatal("JSON order or the caller's slice changed")
+	}
+}
