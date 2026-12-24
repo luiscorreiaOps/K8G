@@ -84,25 +84,30 @@ func TestConcurrentReplicasRaceForTheSameTargetLockExactlyOneWins(t *testing.T) 
 	p, _, _ := authority(t)
 	const replicas = 10
 	var successes atomic.Int32
-	var wg sync.WaitGroup
+	var wg, attempted sync.WaitGroup
+	attempted.Add(replicas)
 	for i := 0; i < replicas; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			replica, err := OpenState(p)
 			if err != nil {
+				attempted.Done()
 				t.Error(err)
 				return
 			}
 			defer replica.Close()
 			release, err := replica.Lock(p.Cluster, "Deployment", p.Namespace, p.Targets[0].Name)
+			attempted.Done()
 			if err != nil {
 				return
 			}
 			successes.Add(1)
-			// Hold the lock so the other attempts overlap it; an
-			// immediate release would let several win in sequence.
-			time.Sleep(20 * time.Millisecond)
+			// Hold the lock until every replica has tried, so all the
+			// attempts overlap it however slowly the others start; a
+			// fixed sleep let a late replica win after the release on a
+			// loaded machine.
+			attempted.Wait()
 			// Release while the State is still open, the same order
 			// Execute uses.
 			release()

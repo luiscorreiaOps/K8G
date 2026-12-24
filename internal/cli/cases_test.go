@@ -196,3 +196,25 @@ func TestCasesNeedNoCluster(t *testing.T) {
 		t.Fatalf("%+v %v", c, err)
 	}
 }
+
+// A list cut by --limit says how many cases match and how to see more,
+// in text and in JSON, instead of reading as the whole list.
+func TestCasesListSaysWhenLimitCutsIt(t *testing.T) {
+	db, _ := casesDB(t)
+	out, _, code := runCLI(t, "cases", "list", "--db", db, "--limit", "2")
+	if code != 0 || !strings.Contains(out, "2 of 5 cases") || !strings.Contains(out, "--limit shows up to") {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	out, _, _ = runCLI(t, "cases", "list", "--db", db, "--limit", "2", "-o", "json")
+	var list struct {
+		Cases    []sre.Case `json:"cases"`
+		Matching int        `json:"matching"`
+	}
+	if err := json.Unmarshal([]byte(out), &list); err != nil || len(list.Cases) != 2 || list.Matching != 5 {
+		t.Fatalf("%v %s", err, out)
+	}
+	out, _, _ = runCLI(t, "cases", "list", "--db", db)
+	if strings.Contains(out, "of 5 cases") || strings.Contains(out, "--limit shows") || !strings.Contains(out, "5 cases") {
+		t.Fatalf("an uncut list names no limit:\n%s", out)
+	}
+}

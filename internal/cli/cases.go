@@ -113,9 +113,13 @@ k8g cases list --db ~/k8g/incidents.db --owner alice -o json`,
 				return fail(1, "cannot list cases: "+err.Error())
 			}
 			cases := []sre.Case{}
+			matching := 0
 			for _, c := range all {
-				if c.Matches(status, owner) && len(cases) < limit {
-					cases = append(cases, c)
+				if c.Matches(status, owner) {
+					matching++
+					if len(cases) < limit {
+						cases = append(cases, c)
+					}
 				}
 			}
 			if *output == "json" || *output == "yaml" {
@@ -123,9 +127,12 @@ k8g cases list --db ~/k8g/incidents.db --owner alice -o json`,
 					SchemaVersion string     `json:"schemaVersion"`
 					Cases         []sre.Case `json:"cases"`
 					Truncated     bool       `json:"truncated,omitempty"`
-				}{"k8g.case-list/v1alpha1", cases, truncated}, *output)
+					// Matching counts the cases read that match the
+					// filters, when --limit showed fewer.
+					Matching int `json:"matching,omitempty"`
+				}{"k8g.case-list/v1alpha1", cases, truncated, limitedCount(matching, len(cases))}, *output)
 			}
-			return renderCaseList(out, cases, truncated)
+			return renderCaseList(out, cases, matching, truncated)
 		}}
 	cmd.Flags().StringVar(&status, "status", "", "Show only cases in this status: open, acknowledged, mitigated or resolved")
 	cmd.Flags().StringVar(&owner, "owner", "", "Show only cases assigned to this owner")
@@ -466,9 +473,27 @@ func observedText(c sre.Case) string {
 	return "K8G no longer observes it"
 }
 
-func renderCaseList(out io.Writer, cases []sre.Case, truncated bool) error {
+// limitedCount is matching when --limit showed fewer cases, else 0.
+func limitedCount(matching, shown int) int {
+	if matching > shown {
+		return matching
+	}
+	return 0
+}
+
+// renderCaseList prints the cases shown; matching is how many of the
+// cases read match the filters, more than shown when --limit cut them.
+func renderCaseList(out io.Writer, cases []sre.Case, matching int, truncated bool) error {
 	v := newReportView(out)
-	v.title("cases list", "", fmt.Sprintf("%d %s", len(cases), pluralWord(len(cases), "case", "cases")))
+	count := fmt.Sprintf("%d %s", len(cases), pluralWord(len(cases), "case", "cases"))
+	if matching > len(cases) {
+		more := ""
+		if truncated {
+			more = "at least "
+		}
+		count = fmt.Sprintf("%d of %s%d cases", len(cases), more, matching)
+	}
+	v.title("cases list", "", count)
 	if len(cases) == 0 {
 		v.line("\n   " + v.caps.Paint(tui.Meta, "No cases match. A case starts when 'k8g incidents --db' or 'k8g watch --db' records an incident."))
 		return v.flush(out)
@@ -487,6 +512,9 @@ func renderCaseList(out io.Writer, cases []sre.Case, truncated bool) error {
 			last := c.Timeline[len(c.Timeline)-1]
 			v.line("     " + v.caps.Paint(tui.Meta, "last "+evidence.Safe(last.Kind)+" by "+evidence.Safe(last.Actor)+" at "+last.At.Format(caseStamp)))
 		}
+	}
+	if matching > len(cases) {
+		v.line("\n   " + v.caps.Paint(tui.Meta, fmt.Sprintf("Showing the %d most recently active; --limit shows up to %d, and --status, --owner, --namespace and --cluster narrow the list.", len(cases), incidentstore.MaxCases)))
 	}
 	if truncated {
 		v.line("\n   " + v.caps.Paint(tui.Meta, fmt.Sprintf("Only the %d most recently active cases were read.", incidentstore.MaxCases)))
