@@ -25,11 +25,12 @@ func StateDir() string {
 func Message(component string) string {
 	lines := []string{
 		"",
-		"Welcome to K8G" + component,
-		"Read-only Kubernetes diagnostics backed by evidence.",
+		"Welcome to KubeGuardrail (K8G)" + component,
 		"",
-		"Check your setup:  k8g doctor",
-		"Docs and contact:  " + RepoURL,
+		"Kubernetes operational intelligence and evidence-based diagnostics.",
+		"",
+		"Check your setup: k8g doctor",
+		"Documentation:    " + RepoURL,
 		"",
 	}
 	width := 0

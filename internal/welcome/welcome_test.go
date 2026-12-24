@@ -16,7 +16,7 @@ func TestShowOnceOnlyOnFirstRun(t *testing.T) {
 		t.Fatal("first run did not show the message")
 	}
 	text := out.String()
-	for _, want := range []string{"Welcome to K8G", "k8g doctor", RepoURL} {
+	for _, want := range []string{"Welcome to KubeGuardrail (K8G)", "Kubernetes operational intelligence and evidence-based diagnostics.", "Check your setup: k8g doctor", "Documentation:    " + RepoURL} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("message lacks %q:\n%s", want, text)
 		}
