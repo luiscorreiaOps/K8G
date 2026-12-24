@@ -6,18 +6,16 @@ severity or a coverage state looks the same everywhere.
 
 ## Mark
 
-A fox head facing the viewer, sixteen columns by six lines of half blocks:
-red fur, light inner ears, cheeks and muzzle, a grey nose. It appears in the
-console overview only. Without color it is a solid silhouette; without
-Unicode it is an ASCII drawing of the same size.
+A fox head in one color, eleven columns by four lines of half blocks: two
+ears, a face that narrows to the snout, two eyes. It appears in the console
+overview only, beside the snapshot's source facts. Without Unicode it is an
+ASCII drawing of the same size.
 
 ```text
-██▄          ▄██        /\            /\
-████▄▄▄▄▄▄▄▄████        | \__________/ |
-███▀▀██████▀▀███         \   o    o   /
-▀██████████████▀          \          /
-   ▀▀██████▀▀              `-.    .-'
-      ▀▀▀▀                    `\/'
+█▄       ▄█        /\       /\
+██▀█████▀██        \ \_____/ /
+ ▀███████▀          \ o   o /
+    ▀█▀              `--v--'
 ```
 
 Elsewhere the brand is a badge, `k8g` in reverse video (`[k8g]` without

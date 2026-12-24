@@ -98,7 +98,7 @@ func TestDetect(t *testing.T) {
 func TestFoxIsSymmetricAndSmall(t *testing.T) {
 	for _, c := range []Caps{{Color: true, Unicode: true}, {Unicode: true}, {}} {
 		art := c.FoxArt()
-		if len(art) != 6 {
+		if len(art) != 4 {
 			t.Fatalf("%+v: fox has %d lines", c, len(art))
 		}
 		for _, runs := range art {
@@ -106,7 +106,7 @@ func TestFoxIsSymmetricAndSmall(t *testing.T) {
 			for _, r := range runs {
 				text += r.Text
 			}
-			if n := len([]rune(text)); n > 16 {
+			if n := len([]rune(text)); n > 11 {
 				t.Fatalf("%+v: fox line %q is %d columns", c, text, n)
 			}
 			if c.Unicode {

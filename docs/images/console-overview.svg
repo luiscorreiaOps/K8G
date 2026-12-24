@@ -19,89 +19,68 @@
 <text x="461.2" y="57.0" fill="#e5c07b" xml:space="preserve">H</text>
 <text x="469.6" y="57.0" fill="#d7dae0" xml:space="preserve">elp  </text>
 <text x="16.0" y="74.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">────────────────────────────────────────────────────────────────────────────────────────────────────</text>
-<rect x="24.4" y="78.0" width="16.8" height="17" fill="#e06c75" shape-rendering="crispEdges"/>
-<rect x="41.2" y="86.5" width="8.4" height="8.5" fill="#e06c75" shape-rendering="crispEdges"/>
-<rect x="133.6" y="86.5" width="8.4" height="8.5" fill="#e06c75" shape-rendering="crispEdges"/>
-<rect x="142.0" y="78.0" width="16.8" height="17" fill="#e06c75" shape-rendering="crispEdges"/>
-<rect x="24.4" y="95.0" width="8.4" height="17" fill="#e06c75" shape-rendering="crispEdges"/>
-<rect x="32.8" y="95.0" width="8.4" height="17" fill="#ffffff" shape-rendering="crispEdges"/>
-<rect x="41.2" y="95.0" width="8.4" height="17" fill="#ffffff"/>
+<rect x="24.4" y="78.0" width="8.4" height="17" fill="#e06c75" shape-rendering="crispEdges"/>
+<rect x="32.8" y="86.5" width="8.4" height="8.5" fill="#e06c75" shape-rendering="crispEdges"/>
+<rect x="100.0" y="86.5" width="8.4" height="8.5" fill="#e06c75" shape-rendering="crispEdges"/>
+<rect x="108.4" y="78.0" width="8.4" height="17" fill="#e06c75" shape-rendering="crispEdges"/>
+<text x="142.0" y="91.0" fill="#d7dae0" font-weight="bold" xml:space="preserve">K8G console</text>
+<text x="234.4" y="91.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  KubeGuardrail read-only evidence console</text>
+<rect x="24.4" y="95.0" width="16.8" height="17" fill="#e06c75" shape-rendering="crispEdges"/>
 <rect x="41.2" y="95.0" width="8.4" height="8.5" fill="#e06c75" shape-rendering="crispEdges"/>
-<rect x="49.6" y="95.0" width="8.4" height="17" fill="#e06c75" shape-rendering="crispEdges"/>
-<rect x="58.0" y="103.5" width="67.2" height="8.5" fill="#e06c75" shape-rendering="crispEdges"/>
-<rect x="125.2" y="95.0" width="8.4" height="17" fill="#e06c75" shape-rendering="crispEdges"/>
-<rect x="133.6" y="95.0" width="8.4" height="17" fill="#ffffff"/>
-<rect x="133.6" y="95.0" width="8.4" height="8.5" fill="#e06c75" shape-rendering="crispEdges"/>
-<rect x="142.0" y="95.0" width="8.4" height="17" fill="#ffffff" shape-rendering="crispEdges"/>
-<rect x="150.4" y="95.0" width="8.4" height="17" fill="#e06c75" shape-rendering="crispEdges"/>
-<text x="184.0" y="108.0" fill="#d7dae0" font-weight="bold" xml:space="preserve">K8G console</text>
-<text x="276.4" y="108.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  KubeGuardrail read-only evidence console</text>
-<rect x="24.4" y="112.0" width="25.2" height="17" fill="#e06c75" shape-rendering="crispEdges"/>
-<rect x="49.6" y="112.0" width="16.8" height="8.5" fill="#e06c75" shape-rendering="crispEdges"/>
-<rect x="66.4" y="112.0" width="50.4" height="17" fill="#e06c75" shape-rendering="crispEdges"/>
-<rect x="116.8" y="112.0" width="16.8" height="8.5" fill="#e06c75" shape-rendering="crispEdges"/>
-<rect x="133.6" y="112.0" width="25.2" height="17" fill="#e06c75" shape-rendering="crispEdges"/>
-<text x="184.0" y="125.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">source    </text>
-<text x="268.0" y="125.0" fill="#d7dae0" xml:space="preserve">replay testdata/replay.json</text>
-<text x="494.8" y="125.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  cluster id fixture-clus</text>
-<rect x="24.4" y="129.0" width="8.4" height="8.5" fill="#ffffff" shape-rendering="crispEdges"/>
-<rect x="32.8" y="129.0" width="25.2" height="17" fill="#ffffff"/>
-<rect x="32.8" y="129.0" width="25.2" height="8.5" fill="#e06c75" shape-rendering="crispEdges"/>
-<rect x="58.0" y="129.0" width="67.2" height="17" fill="#e06c75" shape-rendering="crispEdges"/>
-<rect x="125.2" y="129.0" width="25.2" height="17" fill="#ffffff"/>
-<rect x="125.2" y="129.0" width="25.2" height="8.5" fill="#e06c75" shape-rendering="crispEdges"/>
-<rect x="150.4" y="129.0" width="8.4" height="8.5" fill="#ffffff" shape-rendering="crispEdges"/>
-<text x="184.0" y="142.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">scope     </text>
-<text x="268.0" y="142.0" fill="#d7dae0" xml:space="preserve">demo</text>
-<text x="301.6" y="142.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  collected 12:00:00 UTC in 0s</text>
-<rect x="49.6" y="146.0" width="16.8" height="8.5" fill="#ffffff" shape-rendering="crispEdges"/>
-<rect x="66.4" y="146.0" width="16.8" height="17" fill="#ffffff" shape-rendering="crispEdges"/>
-<rect x="83.2" y="146.0" width="16.8" height="17" fill="#ffffff"/>
-<rect x="83.2" y="146.0" width="16.8" height="8.5" fill="#e06c75" shape-rendering="crispEdges"/>
-<rect x="100.0" y="146.0" width="16.8" height="17" fill="#ffffff" shape-rendering="crispEdges"/>
-<rect x="116.8" y="146.0" width="16.8" height="8.5" fill="#ffffff" shape-rendering="crispEdges"/>
-<text x="184.0" y="159.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">coverage  </text>
-<text x="268.0" y="159.0" fill="#98c379" xml:space="preserve">● complete</text>
-<text x="352.0" y="159.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  18/18 lists complete, 11 objects</text>
-<rect x="74.8" y="163.0" width="8.4" height="8.5" fill="#ffffff" shape-rendering="crispEdges"/>
-<rect x="83.2" y="163.0" width="16.8" height="8.5" fill="#7f848e" shape-rendering="crispEdges"/>
-<rect x="100.0" y="163.0" width="8.4" height="8.5" fill="#ffffff" shape-rendering="crispEdges"/>
-<text x="16.0" y="193.0" fill="#d7dae0" font-weight="bold" xml:space="preserve"> FINDINGS</text>
-<text x="91.6" y="193.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  11 total</text>
-<text x="24.4" y="210.0" fill="#e06c75" font-weight="bold" xml:space="preserve">critical </text>
-<text x="100.0" y="210.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">░░░░░░░░░░░░░░░░░░░░░░░░</text>
-<text x="301.6" y="210.0" fill="#d7dae0" xml:space="preserve"> 0</text>
-<text x="24.4" y="227.0" fill="#e5c07b" xml:space="preserve">warning  </text>
-<rect x="100.0" y="214.0" width="201.6" height="17" fill="#e5c07b" shape-rendering="crispEdges"/>
-<text x="301.6" y="227.0" fill="#d7dae0" xml:space="preserve"> 8</text>
-<text x="24.4" y="244.0" fill="#56b6c2" xml:space="preserve">info     </text>
-<rect x="100.0" y="231.0" width="75.6" height="17" fill="#56b6c2" shape-rendering="crispEdges"/>
-<text x="175.6" y="244.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">░░░░░░░░░░░░░░░</text>
-<text x="301.6" y="244.0" fill="#d7dae0" xml:space="preserve"> 3</text>
-<text x="16.0" y="278.0" fill="#d7dae0" font-weight="bold" xml:space="preserve"> INCIDENTS</text>
-<text x="100.0" y="278.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  grouped by owning workload; open one to investigate</text>
-<rect x="16.0" y="282.0" width="840.0" height="17" fill="#d7dae0"/>
-<text x="16.0" y="295.0" fill="#14161b" xml:space="preserve">›  1  ● warning  Deployment/demo/checkout                      5 findings  pod.crash-loop, pod.miss…</text>
-<text x="24.4" y="312.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  2 </text>
+<rect x="49.6" y="95.0" width="42.0" height="17" fill="#e06c75" shape-rendering="crispEdges"/>
+<rect x="91.6" y="95.0" width="8.4" height="8.5" fill="#e06c75" shape-rendering="crispEdges"/>
+<rect x="100.0" y="95.0" width="16.8" height="17" fill="#e06c75" shape-rendering="crispEdges"/>
+<text x="142.0" y="108.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">source    </text>
+<text x="226.0" y="108.0" fill="#d7dae0" xml:space="preserve">replay testdata/replay.json</text>
+<text x="452.8" y="108.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  cluster id fixture-clus</text>
+<rect x="32.8" y="112.0" width="8.4" height="8.5" fill="#e06c75" shape-rendering="crispEdges"/>
+<rect x="41.2" y="112.0" width="58.8" height="17" fill="#e06c75" shape-rendering="crispEdges"/>
+<rect x="100.0" y="112.0" width="8.4" height="8.5" fill="#e06c75" shape-rendering="crispEdges"/>
+<text x="142.0" y="125.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">scope     </text>
+<text x="226.0" y="125.0" fill="#d7dae0" xml:space="preserve">demo</text>
+<text x="259.6" y="125.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  collected 12:00:00 UTC in 0s</text>
+<rect x="58.0" y="129.0" width="8.4" height="8.5" fill="#e06c75" shape-rendering="crispEdges"/>
+<rect x="66.4" y="129.0" width="8.4" height="17" fill="#e06c75" shape-rendering="crispEdges"/>
+<rect x="74.8" y="129.0" width="8.4" height="8.5" fill="#e06c75" shape-rendering="crispEdges"/>
+<text x="142.0" y="142.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">coverage  </text>
+<text x="226.0" y="142.0" fill="#98c379" xml:space="preserve">● complete</text>
+<text x="310.0" y="142.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  18/18 lists complete, 11 objects</text>
+<text x="16.0" y="176.0" fill="#d7dae0" font-weight="bold" xml:space="preserve"> FINDINGS</text>
+<text x="91.6" y="176.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  11 total</text>
+<text x="24.4" y="193.0" fill="#e06c75" font-weight="bold" xml:space="preserve">critical </text>
+<text x="100.0" y="193.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">░░░░░░░░░░░░░░░░░░░░░░░░</text>
+<text x="301.6" y="193.0" fill="#d7dae0" xml:space="preserve"> 0</text>
+<text x="24.4" y="210.0" fill="#e5c07b" xml:space="preserve">warning  </text>
+<rect x="100.0" y="197.0" width="201.6" height="17" fill="#e5c07b" shape-rendering="crispEdges"/>
+<text x="301.6" y="210.0" fill="#d7dae0" xml:space="preserve"> 8</text>
+<text x="24.4" y="227.0" fill="#56b6c2" xml:space="preserve">info     </text>
+<rect x="100.0" y="214.0" width="75.6" height="17" fill="#56b6c2" shape-rendering="crispEdges"/>
+<text x="175.6" y="227.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">░░░░░░░░░░░░░░░</text>
+<text x="301.6" y="227.0" fill="#d7dae0" xml:space="preserve"> 3</text>
+<text x="16.0" y="261.0" fill="#d7dae0" font-weight="bold" xml:space="preserve"> INCIDENTS</text>
+<text x="100.0" y="261.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  grouped by owning workload; open one to investigate</text>
+<rect x="16.0" y="265.0" width="840.0" height="17" fill="#d7dae0"/>
+<text x="16.0" y="278.0" fill="#14161b" xml:space="preserve">›  1  ● warning  Deployment/demo/checkout                      5 findings  pod.crash-loop, pod.miss…</text>
+<text x="24.4" y="295.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  2 </text>
+<text x="66.4" y="295.0" fill="#e5c07b" xml:space="preserve">● warning </text>
+<text x="150.4" y="295.0" fill="#d7dae0" xml:space="preserve"> Pod/demo/pending                            </text>
+<text x="528.4" y="295.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  2 findings  </text>
+<text x="646.0" y="295.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">pod.missing-resource-req…</text>
+<text x="24.4" y="312.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  3 </text>
 <text x="66.4" y="312.0" fill="#e5c07b" xml:space="preserve">● warning </text>
-<text x="150.4" y="312.0" fill="#d7dae0" xml:space="preserve"> Pod/demo/pending                            </text>
+<text x="150.4" y="312.0" fill="#d7dae0" xml:space="preserve"> Pod/demo/pull                               </text>
 <text x="528.4" y="312.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  2 findings  </text>
-<text x="646.0" y="312.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">pod.missing-resource-req…</text>
-<text x="24.4" y="329.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  3 </text>
+<text x="646.0" y="312.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">pod.image-pull, pod.miss…</text>
+<text x="24.4" y="329.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  4 </text>
 <text x="66.4" y="329.0" fill="#e5c07b" xml:space="preserve">● warning </text>
-<text x="150.4" y="329.0" fill="#d7dae0" xml:space="preserve"> Pod/demo/pull                               </text>
-<text x="528.4" y="329.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  2 findings  </text>
-<text x="646.0" y="329.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">pod.image-pull, pod.miss…</text>
-<text x="24.4" y="346.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  4 </text>
+<text x="150.4" y="329.0" fill="#d7dae0" xml:space="preserve"> PersistentVolumeClaim/demo/data             </text>
+<text x="528.4" y="329.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  1 findings  </text>
+<text x="646.0" y="329.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">storage.pvc-pending</text>
+<text x="24.4" y="346.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  5 </text>
 <text x="66.4" y="346.0" fill="#e5c07b" xml:space="preserve">● warning </text>
-<text x="150.4" y="346.0" fill="#d7dae0" xml:space="preserve"> PersistentVolumeClaim/demo/data             </text>
+<text x="150.4" y="346.0" fill="#d7dae0" xml:space="preserve"> Service/demo/broken                         </text>
 <text x="528.4" y="346.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  1 findings  </text>
-<text x="646.0" y="346.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">storage.pvc-pending</text>
-<text x="24.4" y="363.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  5 </text>
-<text x="66.4" y="363.0" fill="#e5c07b" xml:space="preserve">● warning </text>
-<text x="150.4" y="363.0" fill="#d7dae0" xml:space="preserve"> Service/demo/broken                         </text>
-<text x="528.4" y="363.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  1 findings  </text>
-<text x="646.0" y="363.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">service.no-endpoints</text>
+<text x="646.0" y="346.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">service.no-endpoints</text>
 <text x="16.0" y="516.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">────────────────────────────────────────────────────────────────────────────────────────────────────</text>
 <text x="24.4" y="533.0" fill="#e5c07b" xml:space="preserve">click/num/arrows</text>
 <text x="167.2" y="533.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">select</text>

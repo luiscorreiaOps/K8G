@@ -51,18 +51,11 @@ const (
 	Meta
 	// Strong marks headings and the brand.
 	Strong
-	// Fox is the mark's fur color, and the brand badge's.
+	// Fox is the mark's color, and the brand badge's.
 	Fox
-	// FoxLight is the mark's light fur: inner ears, cheeks and muzzle.
-	FoxLight
-	// FoxNose is the mark's nose.
-	FoxNose
-	// FoxEdge is a mark cell with fur on top and light fur below.
-	FoxEdge
 )
 
-var sgr = map[Role]string{Critical: bold + red, Warning: yellow, Info: cyan, OK: green, Keyword: yellow, Meta: faint, Strong: bold,
-	Fox: red, FoxLight: "\x1b[97m", FoxNose: "\x1b[90m", FoxEdge: "\x1b[31;107m"}
+var sgr = map[Role]string{Critical: bold + red, Warning: yellow, Info: cyan, OK: green, Keyword: yellow, Meta: faint, Strong: bold, Fox: red}
 
 // Caps is what the output terminal can show.
 type Caps struct {
@@ -191,32 +184,26 @@ func (c Caps) Hypothesis(state string) (Role, string) {
 	return Meta, g.Empty
 }
 
-// foxPixels is the K8G mark, a fox head facing the viewer: R fur, W light
-// fur, N the nose, . empty. Two pixel rows make one text line of half
-// blocks, so the head is 16 columns by 6 lines.
+// foxPixels is the K8G mark, a fox head in one color: ears, a face that
+// narrows to the snout, and two eyes. Two pixel rows make one text line
+// of half blocks, so the head is 11 columns by 4 lines.
 var foxPixels = [...]string{
-	"RR............RR",
-	"RRR..........RRR",
-	"RWRR........RRWR",
-	"RWWRRRRRRRRRRWWR",
-	"RRRRRRRRRRRRRRRR",
-	"RRR..RRRRRR..RRR",
-	"WRRRRRRRRRRRRRRW",
-	".WWWRRRRRRRRWWW.",
-	"...WWWWRRWWWW...",
-	".....WWWWWW.....",
-	"......WNNW......",
-	"................",
+	"#.........#",
+	"##.......##",
+	"###########",
+	"##.#####.##",
+	".#########.",
+	"..#######..",
+	"....###....",
+	".....#.....",
 }
 
 // foxASCII is the mark's 7-bit twin, the same size.
 var foxASCII = [...]string{
-	"/\\            /\\",
-	"| \\__________/ |",
-	" \\   o    o   /",
-	"  \\          /",
-	"   `-.    .-'",
-	"      `\\/'",
+	"/\\       /\\",
+	"\\ \\_____/ /",
+	" \\ o   o /",
+	"  `--v--'",
 }
 
 // FoxRun is a run of the mark drawn in one role.
@@ -225,9 +212,8 @@ type FoxRun struct {
 	Text string
 }
 
-// FoxArt is the K8G mark as lines of runs: two-tone half blocks with
-// color, a solid silhouette with Unicode but no color, and an ASCII
-// drawing otherwise. Every line is 16 columns or less.
+// FoxArt is the K8G mark as lines of runs: half blocks with Unicode, an
+// ASCII drawing otherwise. Every line is 11 columns or less.
 func (c Caps) FoxArt() [][]FoxRun {
 	if !c.Unicode {
 		out := make([][]FoxRun, len(foxASCII))
@@ -238,46 +224,23 @@ func (c Caps) FoxArt() [][]FoxRun {
 	}
 	var out [][]FoxRun
 	for y := 0; y < len(foxPixels); y += 2 {
-		var runs []FoxRun
+		var b strings.Builder
 		top, bottom := foxPixels[y], foxPixels[y+1]
 		for x := range len(top) {
-			role, ch := foxCell(top[x], bottom[x], c.Color)
-			if n := len(runs); n > 0 && runs[n-1].Role == role {
-				runs[n-1].Text += ch
-				continue
+			switch {
+			case top[x] == '#' && bottom[x] == '#':
+				b.WriteString("█")
+			case top[x] == '#':
+				b.WriteString("▀")
+			case bottom[x] == '#':
+				b.WriteString("▄")
+			default:
+				b.WriteString(" ")
 			}
-			runs = append(runs, FoxRun{role, ch})
 		}
-		out = append(out, runs)
+		out = append(out, []FoxRun{{Fox, b.String()}})
 	}
 	return out
-}
-
-// foxCell draws one text cell from its two pixels. Without color every
-// part of the head is fur, so the silhouette stays whole.
-func foxCell(top, bottom byte, color bool) (Role, string) {
-	role := func(p byte) Role {
-		switch p {
-		case 'W':
-			return FoxLight
-		case 'N':
-			return FoxNose
-		}
-		return Fox
-	}
-	switch {
-	case top == '.' && bottom == '.':
-		return Plain, " "
-	case top == '.':
-		return role(bottom), "▄"
-	case bottom == '.':
-		return role(top), "▀"
-	case top == bottom || !color:
-		return role(top), "█"
-	case top == 'R' && bottom == 'W':
-		return FoxEdge, "▀"
-	}
-	return role(top), "▀"
 }
 
 // Fox is the mark as painted lines.

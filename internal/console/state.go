@@ -235,7 +235,6 @@ func (s *state) overview() page {
 		cluster = cluster[:12]
 	}
 	info := []line{
-		nil,
 		txt(tui.Strong, "K8G console", tui.Meta, "  KubeGuardrail read-only evidence console"),
 		txt(tui.Meta, "source    ", safe(s.src.Label()), tui.Meta, "  cluster id "+safe(cluster)),
 		txt(tui.Meta, "scope     ", safe(scope), tui.Meta, fmt.Sprintf("  collected %s in %s", s.snap.Bundle.CollectedAt.UTC().Format("15:04:05 UTC"), s.snap.Took.Round(100*time.Millisecond))),
@@ -251,12 +250,12 @@ func (s *state) overview() page {
 			width += len([]rune(r.Text))
 		}
 		if i < len(info) && len(info[i]) > 0 {
-			l = append(l, seg{tui.Plain, strings.Repeat(" ", 19-width)})
+			l = append(l, seg{tui.Plain, strings.Repeat(" ", 14-width)})
 			l = append(l, info[i]...)
 		}
 		head = append(head, l)
 	}
-	// The mark's last line, its chin, already leaves a gap above the bars.
+	head = append(head, nil)
 	c := counts(r.Findings)
 	max := 1
 	for _, v := range c {
