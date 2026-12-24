@@ -6,19 +6,40 @@ severity or a coverage state looks the same everywhere.
 
 ## Mark
 
-A small geometric fox head, eight columns by four lines, symmetric, with an
-ASCII twin of the same shape. It appears in the console overview only.
+A fox head facing the viewer, sixteen columns by six lines of half blocks:
+red fur, light inner ears, cheeks and muzzle, a grey nose. It appears in the
+console overview only. Without color it is a solid silhouette; without
+Unicode it is an ASCII drawing of the same size.
 
 ```text
-╱╲    ╱╲        /\    /\
-╲ ‿  ‿ ╱        \ ^  ^ /
- ╲ ◥◤ ╱          \ \/ /
-   ╲╱               \/
+██▄          ▄██        /\            /\
+████▄▄▄▄▄▄▄▄████        | \__________/ |
+███▀▀██████▀▀███         \   o    o   /
+▀██████████████▀          \          /
+   ▀▀██████▀▀              `-.    .-'
+      ▀▀▀▀                    `\/'
 ```
 
-In the console header the mark shrinks to `◤◥` (ASCII `\/`) and doubles as
-a status light: the color of the worst finding in the snapshot, green when
-there is none.
+Elsewhere the brand is a badge, `k8g` in reverse video (`[k8g]` without
+color). In the console header the badge doubles as a status light: the
+color of the worst finding in the snapshot, green when there is none.
+
+## Lists
+
+Every list has an order people can predict: the most urgent first, then the
+largest, then by name, with ties broken by name so a snapshot always prints
+the same way. Findings go by severity, then resource and analyzer; incidents
+by severity, then how many findings they group; coverage rows by state
+(failed, partial, unavailable, complete), then resource. Resources are
+written as kubectl does (`deployments.apps`, `pods`). A list that
+`--ranking` ordered keeps the learned order, and a sequence (investigation
+steps, a pack's history) keeps its own.
+
+`k8g doctor` groups checks by area (cluster, AI model, telemetry, analysis,
+guardrails, data, notifications), working checks first in each, then what
+needs attention with its fix, then what was not configured, and ends with a
+tally. On a terminal long details are cut to the window; the attention list
+keeps them whole.
 
 ## Color
 

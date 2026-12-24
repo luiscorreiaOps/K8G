@@ -96,16 +96,45 @@ func TestDetect(t *testing.T) {
 }
 
 func TestFoxIsSymmetricAndSmall(t *testing.T) {
-	for _, u := range []bool{true, false} {
-		lines := Caps{Unicode: u}.Fox()
-		if len(lines) != 4 {
-			t.Fatalf("fox has %d lines", len(lines))
+	for _, c := range []Caps{{Color: true, Unicode: true}, {Unicode: true}, {}} {
+		art := c.FoxArt()
+		if len(art) != 6 {
+			t.Fatalf("%+v: fox has %d lines", c, len(art))
 		}
-		for _, l := range lines {
-			if n := len([]rune(l)); n > 8 {
-				t.Fatalf("fox line %q is %d columns", l, n)
+		for _, runs := range art {
+			text := ""
+			for _, r := range runs {
+				text += r.Text
+			}
+			if n := len([]rune(text)); n > 16 {
+				t.Fatalf("%+v: fox line %q is %d columns", c, text, n)
+			}
+			if c.Unicode {
+				if r := []rune(text); string(r) != reverseRunes(r) {
+					t.Fatalf("fox line %q is not symmetric", text)
+				}
 			}
 		}
+	}
+	if lines := (Caps{}).Fox(); strings.Contains(strings.Join(lines, ""), "\x1b") {
+		t.Fatal("a fox without color must not carry escapes")
+	}
+}
+
+func reverseRunes(r []rune) string {
+	out := make([]rune, len(r))
+	for i, c := range r {
+		out[len(r)-1-i] = c
+	}
+	return string(out)
+}
+
+func TestBadge(t *testing.T) {
+	if got := (Caps{}).Badge(OK, "k8g"); got != "[k8g]" {
+		t.Fatalf("plain badge %q", got)
+	}
+	if got := (Caps{Color: true}).Badge(Warning, "k8g"); !strings.Contains(got, " k8g ") || !strings.Contains(got, reverse) {
+		t.Fatalf("color badge %q", got)
 	}
 }
 

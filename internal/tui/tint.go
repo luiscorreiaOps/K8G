@@ -79,7 +79,6 @@ var metaPrefixes = []string{
 	"Hypotheses (ranked by evidence",
 	"Candidates without evidence yet",
 	"Reorganized: ",
-	"Doctor ran ",
 }
 
 type column struct {

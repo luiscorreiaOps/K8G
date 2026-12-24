@@ -319,14 +319,14 @@ func TestDoctorFixesExplainEveryProblem(t *testing.T) {
 		t.Fatalf("coverage fix: %q", fix)
 	}
 	var out bytes.Buffer
-	if err := renderDoctor(&out, checks, "table"); err != nil {
+	if err := renderDoctor(&out, checks, "table", doctorView{}); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), "Needs attention (7):") || !strings.Contains(out.String(), "   Fix: ") {
+	if !strings.Contains(out.String(), "Needs attention (7)") || !strings.Contains(out.String(), "      Fix: ") {
 		t.Fatalf("summary missing:\n%s", out.String())
 	}
 	out.Reset()
-	if err := renderDoctor(&out, []doctorCheck{{Name: "loki", Status: doctorOK}}, "table"); err != nil || !strings.Contains(out.String(), "Everything configured is working.") {
+	if err := renderDoctor(&out, []doctorCheck{{Name: "loki", Status: doctorOK}}, "table", doctorView{}); err != nil || !strings.Contains(out.String(), "Everything configured is working.") {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
 }
@@ -344,44 +344,72 @@ func TestDoctorReportsConnectionFailureInsteadOfAborting(t *testing.T) {
 		t.Fatal("a failed connection must fail the command")
 	}
 	text := out.String()
-	for _, want := range []string{"cluster-connection", "fail", "kubectl config get-contexts", "Needs attention (1):", "api-discovery              skipped"} {
+	for _, want := range []string{"cluster-connection", "fail", "kubectl config get-contexts", "Needs attention (1)", "-  api-discovery"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("output lacks %q:\n%s", want, text)
 		}
 	}
 }
 
-// The table lists working checks first, then failures and warnings, then
-// what was not checked; JSON keeps the check order.
-func TestDoctorTableOrdersByStatus(t *testing.T) {
+// The report groups checks by section, working ones first, lists what
+// needs attention with failures before warnings, puts what was not
+// configured last, and ends with a tally; JSON keeps the check order.
+func TestDoctorReportLayout(t *testing.T) {
 	checks := []doctorCheck{
-		{Name: "a", Status: doctorNotConfigured},
-		{Name: "b", Status: doctorFail, Fix: "x"},
-		{Name: "c", Status: doctorOK},
-		{Name: "d", Status: doctorSkipped},
-		{Name: "e", Status: doctorWarn, Fix: "y"},
-		{Name: "f", Status: doctorOK},
-		{Name: "g", Status: doctorFail, Fix: "z"},
+		{Name: "loki", Status: doctorNotConfigured},
+		{Name: "api-discovery", Status: doctorFail, Detail: "forbidden", Fix: "x"},
+		{Name: "versions", Status: doctorOK},
+		{Name: "prometheus", Status: doctorSkipped},
+		{Name: "networkpolicy-enforcement", Status: doctorWarn, Fix: "y"},
+		{Name: "cluster-connection", Status: doctorOK},
+		{Name: "jira", Status: doctorFail, Fix: "z"},
+		{Name: "something-new", Status: doctorOK},
 	}
 	var out bytes.Buffer
-	if err := renderDoctor(&out, checks, "table"); err != nil {
+	if err := renderDoctor(&out, checks, "table", doctorView{Took: 1500 * time.Millisecond}); err != nil {
 		t.Fatal(err)
 	}
-	var names []string
-	for _, line := range strings.Split(out.String(), "\n")[1:8] {
-		names = append(names, strings.Fields(line)[0])
+	text := out.String()
+	order := []string{"[K8G] doctor", "-- Cluster", "+  versions", "+  cluster-connection", "x  api-discovery", "!  networkpolicy-enforcement",
+		"-- Telemetry", "-  prometheus", "-- Notifications", "x  jira", "-- Other", "+  something-new",
+		"-- Needs attention (3)", "1. x api-discovery  fail", "forbidden", "Fix: x", "2. x jira  fail", "3. ! networkpolicy-enforcement  warn",
+		"-- Not configured (1)", "loki", "+ 3 ok   ! 1 warn   x 2 fail   - 1 skipped   o 1 not configured   * 8 checks in 1.5s"}
+	at := 0
+	for _, want := range order {
+		i := strings.Index(text[at:], want)
+		if i < 0 {
+			t.Fatalf("%q missing or out of order:\n%s", want, text)
+		}
+		at += i + len(want)
 	}
-	if got := strings.Join(names, ""); got != "cfbgeda" {
-		t.Fatalf("table order %q, want cfbgeda:\n%s", got, out.String())
-	}
-	if !strings.Contains(out.String(), "1. x b [fail]") || !strings.Contains(out.String(), "2. x g [fail]") || !strings.Contains(out.String(), "3. ! e [warn]") {
-		t.Fatalf("attention list must list failures before warnings:\n%s", out.String())
+	if strings.Contains(text, "Everything configured is working.") {
+		t.Fatal("failures and the all-clear line together")
 	}
 	out.Reset()
-	if err := renderDoctor(&out, checks, "json"); err != nil {
+	if err := renderDoctor(&out, checks, "json", doctorView{}); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Index(out.String(), `"name": "a"`) > strings.Index(out.String(), `"name": "c"`) || checks[0].Name != "a" {
+	if strings.Index(out.String(), `"name": "loki"`) > strings.Index(out.String(), `"name": "versions"`) || checks[0].Name != "loki" {
 		t.Fatal("JSON order or the caller's slice changed")
+	}
+}
+
+// On a terminal long details are cut to the width in the list, and shown
+// whole, wrapped, under "Needs attention".
+func TestDoctorReportFitsTheTerminal(t *testing.T) {
+	long := strings.Repeat("word ", 40)
+	checks := []doctorCheck{{Name: "loki", Status: doctorWarn, Detail: long, Fix: long}, {Name: "versions", Status: doctorOK, Detail: long}}
+	var out bytes.Buffer
+	if err := renderDoctor(&out, checks, "table", doctorView{Width: 60}); err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range strings.Split(out.String(), "\n") {
+		if n := len([]rune(l)); n > 60 {
+			t.Fatalf("line of %d columns on a 60-column terminal: %q", n, l)
+		}
+	}
+	attention := strings.Split(out.String(), "Needs attention")[1]
+	if strings.Count(attention, "word") != 80 {
+		t.Fatalf("attention must keep the detail and fix whole:\n%s", attention)
 	}
 }

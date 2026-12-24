@@ -9,14 +9,11 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	collector "github.com/luiscorreiaOps/K8G/internal/collect/kubernetes"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
-	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/guardianwebhook"
 	"github.com/luiscorreiaOps/K8G/internal/llm/local"
 	"github.com/luiscorreiaOps/K8G/internal/localapi"
@@ -29,7 +26,6 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/remediation"
 	"github.com/luiscorreiaOps/K8G/internal/servetls"
 	"github.com/luiscorreiaOps/K8G/internal/store"
-	"github.com/luiscorreiaOps/K8G/internal/tui"
 	"github.com/spf13/cobra"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
@@ -450,7 +446,7 @@ func checkAuditChain(policyPath string) doctorCheck {
 	return doctorCheck{Name: "audit-chain", Status: doctorOK, Detail: fmt.Sprintf("%d record(s) verified", count)}
 }
 
-func renderDoctor(out io.Writer, checks []doctorCheck, format string) error {
+func renderDoctor(out io.Writer, checks []doctorCheck, format string, view doctorView) error {
 	if format == "json" {
 		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
@@ -468,46 +464,11 @@ func renderDoctor(out io.Writer, checks []doctorCheck, format string) error {
 		_, err = out.Write(raw)
 		return err
 	}
-	// People read the table by status: what works, then what fails or
-	// needs attention, then what was not checked. JSON and YAML keep the
-	// check order for scripts.
-	checks = slices.Clone(checks)
-	slices.SortStableFunc(checks, func(a, b doctorCheck) int { return doctorRank(a.Status) - doctorRank(b.Status) })
-	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "CHECK\tSTATUS\tDETAIL")
-	var attention []doctorCheck
-	for _, c := range checks {
-		fmt.Fprintf(w, "%s\t%s\t%s\n", c.Name, c.Status, evidence.Safe(c.Detail))
-		if c.Fix != "" {
-			attention = append(attention, c)
-		}
-	}
-	if err := w.Flush(); err != nil {
-		return err
-	}
-	// The table is tinted by the output writer; the summary below is
-	// painted here with the same capabilities.
-	var caps tui.Caps
-	if tw, ok := out.(*tui.Writer); ok {
-		caps = tw.Caps()
-	}
-	g := caps.G()
-	if len(attention) == 0 {
-		_, err := fmt.Fprintln(out, "\n"+caps.Paint(tui.OK, g.Check+" Everything configured is working."))
-		return err
-	}
-	fmt.Fprintf(out, "\n%s\n", caps.Paint(tui.Strong, fmt.Sprintf("Needs attention (%d):", len(attention))))
-	for i, c := range attention {
-		mark, role := g.Cross, tui.Critical
-		if c.Status != doctorFail {
-			mark, role = "!", tui.Warning
-		}
-		fmt.Fprintf(out, "%d. %s %s %s: %s\n   %s %s\n", i+1, caps.Paint(role, mark), caps.Paint(tui.Strong, c.Name), caps.Paint(role, "["+c.Status+"]"), evidence.Safe(c.Detail), caps.Paint(tui.Keyword, "Fix:"), c.Fix)
-	}
-	return nil
+	return renderDoctorText(out, checks, view)
 }
 
-// doctorRank orders table rows: ok, fail, warn, skipped, not_configured.
+// doctorRank orders checks inside a section: ok, fail, warn, skipped,
+// not_configured.
 func doctorRank(status string) int {
 	switch status {
 	case doctorOK:
@@ -634,7 +595,7 @@ func doctorCommand(out io.Writer, output *string, collect func(context.Context) 
 		}
 		checks = withFixes(checks, b.Coverage)
 		progress.Stop()
-		if err := renderDoctor(out, checks, *output); err != nil {
+		if err := renderDoctor(out, checks, *output, doctorView{Took: time.Since(started), Width: doctorWidth(out)}); err != nil {
 			return fail(1, "cannot write output")
 		}
 		failed := 0
@@ -642,9 +603,6 @@ func doctorCommand(out io.Writer, output *string, collect func(context.Context) 
 			if c.Status == doctorFail {
 				failed++
 			}
-		}
-		if *output != "json" && *output != "yaml" {
-			fmt.Fprintf(out, "Doctor ran %d checks in %s.\n", len(checks), time.Since(started).Round(10*time.Millisecond))
 		}
 		if failed > 0 {
 			return fail(3, fmt.Sprintf("doctor found %d failing check(s)", failed))

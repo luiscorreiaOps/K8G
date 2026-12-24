@@ -3,7 +3,6 @@ package console
 import (
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -159,14 +158,7 @@ func target(r domain.ResourceRef) string {
 var severityOrder = map[string]int{"critical": 0, "warning": 1, "info": 2}
 
 func (s *state) sortedFindings() []domain.Finding {
-	fs := append([]domain.Finding(nil), s.snap.Report.Findings...)
-	sort.SliceStable(fs, func(i, j int) bool {
-		a, b := severityOrder[fs[i].Severity], severityOrder[fs[j].Severity]
-		if a != b {
-			return a < b
-		}
-		return ref(fs[i].Resource) < ref(fs[j].Resource)
-	})
+	fs := domain.SortedFindings(s.snap.Report.Findings)
 	if s.filter == "" {
 		return fs
 	}
@@ -181,14 +173,7 @@ func (s *state) sortedFindings() []domain.Finding {
 }
 
 func (s *state) sortedIncidents() []domain.Incident {
-	is := append([]domain.Incident(nil), s.snap.Report.Incidents...)
-	sort.SliceStable(is, func(i, j int) bool {
-		a, b := severityOrder[is[i].Severity], severityOrder[is[j].Severity]
-		if a != b {
-			return a < b
-		}
-		return len(is[i].FindingRefs) > len(is[j].FindingRefs)
-	})
+	is := domain.SortedIncidents(s.snap.Report.Incidents)
 	if s.filter == "" {
 		return is
 	}
@@ -240,7 +225,6 @@ func (s *state) worst() string {
 func (s *state) overview() page {
 	r := s.snap.Report
 	g := s.caps.G()
-	fox := s.caps.Fox()
 	complete, total, status := s.coverageSummary()
 	scope := r.Namespace
 	if scope == "*" {
@@ -251,19 +235,28 @@ func (s *state) overview() page {
 		cluster = cluster[:12]
 	}
 	info := []line{
-		txt(tui.Strong, "K8G console", tui.Meta, "  read-only evidence console"),
+		nil,
+		txt(tui.Strong, "K8G console", tui.Meta, "  KubeGuardrail read-only evidence console"),
 		txt(tui.Meta, "source    ", safe(s.src.Label()), tui.Meta, "  cluster id "+safe(cluster)),
 		txt(tui.Meta, "scope     ", safe(scope), tui.Meta, fmt.Sprintf("  collected %s in %s", s.snap.Bundle.CollectedAt.UTC().Format("15:04:05 UTC"), s.snap.Took.Round(100*time.Millisecond))),
 		txt(tui.Meta, "coverage  ", tui.CoverageRole(status), g.Dot+" "+status, tui.Meta, fmt.Sprintf("  %d/%d lists complete, %d objects", complete, total, len(s.snap.Bundle.Evidence))),
 	}
+	// The mark on the left, the source facts beside it.
 	var head []line
-	for i := range 4 {
-		raw := stripStyle(fox[i])
-		l := line{{tui.Plain, " "}, {tui.Fox, raw}, {tui.Plain, strings.Repeat(" ", 10-len([]rune(raw)))}}
-		l = append(l, info[i]...)
+	for i, runs := range s.caps.FoxArt() {
+		l := line{{tui.Plain, " "}}
+		width := 0
+		for _, r := range runs {
+			l = append(l, seg{r.Role, r.Text})
+			width += len([]rune(r.Text))
+		}
+		if i < len(info) && len(info[i]) > 0 {
+			l = append(l, seg{tui.Plain, strings.Repeat(" ", 19-width)})
+			l = append(l, info[i]...)
+		}
 		head = append(head, l)
 	}
-	head = append(head, nil)
+	// The mark's last line, its chin, already leaves a gap above the bars.
 	c := counts(r.Findings)
 	max := 1
 	for _, v := range c {
@@ -353,7 +346,7 @@ func (s *state) coverage() page {
 		txt(tui.Strong, "      RESOURCE                       STATUS       OBJECTS  PAGES  REASON"),
 	}
 	p := page{title: tabs[tabCoverage], head: head}
-	for _, c := range s.snap.Report.Coverage {
+	for _, c := range domain.SortedCoverage(s.snap.Report.Coverage) {
 		reason := c.Reason
 		if len(c.IncompleteNamespaces) > 0 {
 			reason += " in " + strings.Join(c.IncompleteNamespaces, ",")
@@ -519,16 +512,5 @@ func (s *state) help() page {
 	return page{title: tabs[tabHelp], body: body}
 }
 
-// resourceName turns a coverage resource ("apps/v1, Resource=deployments")
-// into kubectl's short form ("deployments.apps").
-func resourceName(r string) string {
-	gv, res, ok := strings.Cut(r, ", Resource=")
-	if !ok {
-		return safe(r)
-	}
-	group, _, _ := strings.Cut(gv, "/")
-	if group == "" || !strings.Contains(gv, "/") {
-		return safe(res)
-	}
-	return safe(res + "." + group)
-}
+// resourceName is a coverage resource in kubectl's short form.
+func resourceName(r string) string { return safe(domain.ResourceLabel(r)) }

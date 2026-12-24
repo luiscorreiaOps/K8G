@@ -367,7 +367,8 @@ func (m *model) view() string {
 		return fmt.Sprintf("K8G console needs at least %dx%d; this terminal is %dx%d.\nEnlarge it, or press q to quit.", minWidth, minHeight, m.w, m.h)
 	}
 	var rows []string
-	// Header: mark (status light), source, scope, activity, read-only badge.
+	// Header: brand badge (colored as a status light), source, scope,
+	// activity, read-only badge.
 	worst := m.s.worst()
 	markRole := tui.OK
 	if worst != "" {
@@ -377,7 +378,7 @@ func (m *model) view() string {
 	if scope == "*" {
 		scope = "all namespaces"
 	}
-	left := " " + c.Paint(markRole, g.Mark) + " " + c.Paint(tui.Strong, "k8g") + c.Paint(tui.Meta, "  "+safe(m.s.src.Label())+"  scope ") + safe(scope)
+	left := " " + c.Badge(markRole, "k8g") + c.Paint(tui.Meta, "  "+safe(m.s.src.Label())+"  scope ") + safe(scope)
 	if m.s.busy != "" {
 		left += "  " + c.Paint(tui.Keyword, spinner(c, m.frame)) + " " + c.Paint(tui.Meta, m.s.busy)
 	}

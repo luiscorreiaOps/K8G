@@ -51,11 +51,18 @@ const (
 	Meta
 	// Strong marks headings and the brand.
 	Strong
-	// Fox is the mark's color.
+	// Fox is the mark's fur color, and the brand badge's.
 	Fox
+	// FoxLight is the mark's light fur: inner ears, cheeks and muzzle.
+	FoxLight
+	// FoxNose is the mark's nose.
+	FoxNose
+	// FoxEdge is a mark cell with fur on top and light fur below.
+	FoxEdge
 )
 
-var sgr = map[Role]string{Critical: bold + red, Warning: yellow, Info: cyan, OK: green, Keyword: yellow, Meta: faint, Strong: bold, Fox: red}
+var sgr = map[Role]string{Critical: bold + red, Warning: yellow, Info: cyan, OK: green, Keyword: yellow, Meta: faint, Strong: bold,
+	Fox: red, FoxLight: "\x1b[97m", FoxNose: "\x1b[90m", FoxEdge: "\x1b[31;107m"}
 
 // Caps is what the output terminal can show.
 type Caps struct {
@@ -71,6 +78,15 @@ func (c Caps) Paint(r Role, s string) string {
 	return sgr[r] + s + reset
 }
 
+// Badge renders s as a solid label in the role's color (reverse video,
+// padded by one space), or "[s]" when color is off.
+func (c Caps) Badge(r Role, s string) string {
+	if !c.Color {
+		return "[" + s + "]"
+	}
+	return sgr[r] + bold + reverse + " " + s + " " + reset
+}
+
 // Reverse renders s in reverse video (the selection bar) when color is on.
 func (c Caps) Reverse(s string) string {
 	if !c.Color {
@@ -81,12 +97,12 @@ func (c Caps) Reverse(s string) string {
 
 // Glyphs is the symbol set; ASCII has the same meaning in 7-bit text.
 type Glyphs struct {
-	Mark, Dot, Check, Cross, Half, Empty, Arrow, Pointer, Bar, BarEmpty string
-	Rule, Tee, Elbow, Pipe, Ellipsis                                    string
+	Dot, Check, Cross, Half, Empty, Arrow, Pointer, Bar, BarEmpty string
+	Rule, Tee, Elbow, Pipe, Ellipsis                              string
 }
 
-var unicodeGlyphs = Glyphs{Mark: "◤◥", Dot: "●", Check: "✓", Cross: "✗", Half: "◐", Empty: "○", Arrow: "→", Pointer: "›", Bar: "█", BarEmpty: "░", Rule: "─", Tee: "├─ ", Elbow: "└─ ", Pipe: "│  ", Ellipsis: "…"}
-var asciiGlyphs = Glyphs{Mark: "\\/", Dot: "*", Check: "+", Cross: "x", Half: "~", Empty: "o", Arrow: "->", Pointer: ">", Bar: "#", BarEmpty: ".", Rule: "-", Tee: "|- ", Elbow: "`- ", Pipe: "|  ", Ellipsis: "..."}
+var unicodeGlyphs = Glyphs{Dot: "●", Check: "✓", Cross: "✗", Half: "◐", Empty: "○", Arrow: "→", Pointer: "›", Bar: "█", BarEmpty: "░", Rule: "─", Tee: "├─ ", Elbow: "└─ ", Pipe: "│  ", Ellipsis: "…"}
+var asciiGlyphs = Glyphs{Dot: "*", Check: "+", Cross: "x", Half: "~", Empty: "o", Arrow: "->", Pointer: ">", Bar: "#", BarEmpty: ".", Rule: "-", Tee: "|- ", Elbow: "`- ", Pipe: "|  ", Ellipsis: "..."}
 
 // G returns the glyph set for these capabilities.
 func (c Caps) G() Glyphs {
@@ -175,17 +191,104 @@ func (c Caps) Hypothesis(state string) (Role, string) {
 	return Meta, g.Empty
 }
 
-// Fox is the K8G mark: a small geometric fox head, four lines, eight
-// columns, symmetric, with an ASCII twin of the same shape.
+// foxPixels is the K8G mark, a fox head facing the viewer: R fur, W light
+// fur, N the nose, . empty. Two pixel rows make one text line of half
+// blocks, so the head is 16 columns by 6 lines.
+var foxPixels = [...]string{
+	"RR............RR",
+	"RRR..........RRR",
+	"RWRR........RRWR",
+	"RWWRRRRRRRRRRWWR",
+	"RRRRRRRRRRRRRRRR",
+	"RRR..RRRRRR..RRR",
+	"WRRRRRRRRRRRRRRW",
+	".WWWRRRRRRRRWWW.",
+	"...WWWWRRWWWW...",
+	".....WWWWWW.....",
+	"......WNNW......",
+	"................",
+}
+
+// foxASCII is the mark's 7-bit twin, the same size.
+var foxASCII = [...]string{
+	"/\\            /\\",
+	"| \\__________/ |",
+	" \\   o    o   /",
+	"  \\          /",
+	"   `-.    .-'",
+	"      `\\/'",
+}
+
+// FoxRun is a run of the mark drawn in one role.
+type FoxRun struct {
+	Role Role
+	Text string
+}
+
+// FoxArt is the K8G mark as lines of runs: two-tone half blocks with
+// color, a solid silhouette with Unicode but no color, and an ASCII
+// drawing otherwise. Every line is 16 columns or less.
+func (c Caps) FoxArt() [][]FoxRun {
+	if !c.Unicode {
+		out := make([][]FoxRun, len(foxASCII))
+		for i, l := range foxASCII {
+			out[i] = []FoxRun{{Fox, l}}
+		}
+		return out
+	}
+	var out [][]FoxRun
+	for y := 0; y < len(foxPixels); y += 2 {
+		var runs []FoxRun
+		top, bottom := foxPixels[y], foxPixels[y+1]
+		for x := range len(top) {
+			role, ch := foxCell(top[x], bottom[x], c.Color)
+			if n := len(runs); n > 0 && runs[n-1].Role == role {
+				runs[n-1].Text += ch
+				continue
+			}
+			runs = append(runs, FoxRun{role, ch})
+		}
+		out = append(out, runs)
+	}
+	return out
+}
+
+// foxCell draws one text cell from its two pixels. Without color every
+// part of the head is fur, so the silhouette stays whole.
+func foxCell(top, bottom byte, color bool) (Role, string) {
+	role := func(p byte) Role {
+		switch p {
+		case 'W':
+			return FoxLight
+		case 'N':
+			return FoxNose
+		}
+		return Fox
+	}
+	switch {
+	case top == '.' && bottom == '.':
+		return Plain, " "
+	case top == '.':
+		return role(bottom), "▄"
+	case bottom == '.':
+		return role(top), "▀"
+	case top == bottom || !color:
+		return role(top), "█"
+	case top == 'R' && bottom == 'W':
+		return FoxEdge, "▀"
+	}
+	return role(top), "▀"
+}
+
+// Fox is the mark as painted lines.
 func (c Caps) Fox() []string {
 	var lines []string
-	if c.Unicode {
-		lines = []string{"╱╲    ╱╲", "╲ ‿  ‿ ╱", " ╲ ◥◤ ╱", "   ╲╱"}
-	} else {
-		lines = []string{"/\\    /\\", "\\ ^  ^ /", " \\ \\/ /", "   \\/"}
-	}
-	for i, l := range lines {
-		lines[i] = c.Paint(Fox, l)
+	for _, runs := range c.FoxArt() {
+		var b strings.Builder
+		for _, r := range runs {
+			b.WriteString(c.Paint(r.Role, r.Text))
+		}
+		lines = append(lines, b.String())
 	}
 	return lines
 }
