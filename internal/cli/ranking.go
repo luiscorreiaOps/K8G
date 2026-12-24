@@ -10,8 +10,10 @@ import (
 	"os"
 	"os/user"
 	"strconv"
+	"strings"
 	"text/tabwriter"
 	"time"
+	"unicode/utf8"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
@@ -83,6 +85,11 @@ func rankReport(ctx context.Context, store *incidentstore.Store, scope string, r
 // be ASCII letters, digits and . _ @ : + - / = (ranking.ValidateActor).
 func resolveActor(flag string) (string, error) {
 	for _, candidate := range []string{flag, os.Getenv("K8G_ACTOR")} {
+		// Refuse a long identity rather than cut it: two long names that
+		// share their first characters must not become the same actor.
+		if utf8.RuneCountInString(strings.TrimSpace(candidate)) > ranking.MaxActorRunes {
+			return "", fmt.Errorf("an actor identity is at most %d characters", ranking.MaxActorRunes)
+		}
 		if s := ranking.SanitizeActor(candidate); s != "" {
 			return s, ranking.ValidateActor(s)
 		}

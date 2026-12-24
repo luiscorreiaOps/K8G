@@ -1219,8 +1219,30 @@ k8g scan --config shop.json`,
 		root.AddCommand(cmd)
 	}
 	root.AddCommand(doctorCommand(out, &output, collect, connectForAuth, learnedConf))
+	refuseUnknownSubcommands(root)
 	applyHelp(root)
 	return root
+}
+
+// refuseUnknownSubcommands makes a command group that does nothing by
+// itself ("k8g cases", "k8g db") fail with exit code 2 on a word that is
+// not one of its commands, instead of printing its help and succeeding,
+// so a typo in a script is not taken for success. Alone it still prints
+// its help.
+func refuseUnknownSubcommands(c *cobra.Command) {
+	for _, sub := range c.Commands() {
+		refuseUnknownSubcommands(sub)
+	}
+	if c == c.Root() || !c.HasSubCommands() || c.Run != nil || c.RunE != nil {
+		return
+	}
+	c.Args = cobra.ArbitraryArgs
+	c.RunE = func(cmd *cobra.Command, args []string) error {
+		if len(args) == 0 {
+			return cmd.Help()
+		}
+		return fail(2, fmt.Sprintf("unknown command %q for %q; see '%s --help'", evidence.Safe(args[0]), cmd.CommandPath(), cmd.CommandPath()))
+	}
 }
 
 // priorityText formats a Rank for table output: score and model version.

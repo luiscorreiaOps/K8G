@@ -302,6 +302,9 @@ func (s *Store) RecordCaseAction(ctx context.Context, incidentID string, a sre.A
 	if obs == nil && len(events) == 0 {
 		return CaseChange{}, ErrNoCase
 	}
+	if err := checkCaseLog(ctx, tx, incidentID); err != nil {
+		return CaseChange{}, err
+	}
 	before := sre.Fold(incidentID, events)
 	e, err := sre.Decide(before, obs != nil && obs.Lifecycle == StatusOpen, a)
 	if err != nil {
@@ -520,3 +523,54 @@ func (s *Store) VerifyCaseChain(ctx context.Context) (CaseChainReport, error) {
 	}
 	return rep, nil
 }
+
+// ErrCaseLogTampered refuses a human action on a case log that no longer
+// verifies; 'k8g cases verify' says where.
+var ErrCaseLogTampered = errors.New("the case log does not verify")
+
+// checkCaseLog is the cheap check a human action makes before it appends:
+// the append-only triggers are in place, every row of this incident
+// matches its hash, and the last two rows of the whole log match their
+// hashes and link. A full check of every row is 'k8g cases verify'.
+// Detection (Upsert) does not make this check: it keeps recording what it
+// observes, and verify still reports the damage.
+func checkCaseLog(ctx context.Context, tx *sql.Tx, incidentID string) error {
+	var triggers int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'incident_case_events' AND name IN ('incident_case_events_no_update', 'incident_case_events_no_delete')`).Scan(&triggers); err != nil {
+		return err
+	}
+	if triggers != 2 {
+		return fmt.Errorf("%w: its append-only triggers are missing, so the file was changed outside k8g; run 'k8g cases verify'", ErrCaseLogTampered)
+	}
+	check := func(query string, args ...any) error {
+		rows, err := tx.QueryContext(ctx, query, args...)
+		if err != nil {
+			return err
+		}
+		var tail []caseRow
+		if err := eachRow(rows, func() error {
+			r, err := scanCaseRow(rows)
+			if err != nil {
+				return err
+			}
+			if !bytes.Equal(r.computeHash(), r.hash) {
+				return fmt.Errorf("%w: event %d does not match its hash; run 'k8g cases verify'", ErrCaseLogTampered, r.seq)
+			}
+			tail = append(tail, r)
+			return nil
+		}); err != nil {
+			return err
+		}
+		if len(tail) == 2 && tail[0].seq == tail[1].seq+1 && !bytes.Equal(tail[0].prevHash, tail[1].hash) {
+			return fmt.Errorf("%w: event %d does not link to the event before it; run 'k8g cases verify'", ErrCaseLogTampered, tail[0].seq)
+		}
+		return nil
+	}
+	if err := check(`SELECT `+caseColumns+` FROM incident_case_events WHERE incident_id = ? ORDER BY seq LIMIT ?`, incidentID, maxCaseCheckRows); err != nil {
+		return err
+	}
+	return check(`SELECT ` + caseColumns + ` FROM incident_case_events ORDER BY seq DESC LIMIT 2`)
+}
+
+// maxCaseCheckRows bounds the rows of one incident checkCaseLog reads.
+const maxCaseCheckRows = 10000

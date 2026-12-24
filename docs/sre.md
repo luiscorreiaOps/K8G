@@ -142,6 +142,11 @@ the case.
   and accidents, but someone who can rewrite the whole file can drop the
   triggers and recompute every hash, and a removed tail looks like a shorter
   log. Keep the file private (K8G creates it 0600).
+- Before a human action appends, K8G checks that the triggers are in place,
+  that every row of that case matches its hash and that the last two rows
+  of the log match and link; if not, the action is refused (exit code 1)
+  and says to run `k8g cases verify`. Detection keeps recording what it
+  observes on a damaged log, and `verify` keeps reporting the damage.
 - `k8g db import` refuses a database whose triggers differ from the ones K8G
   creates, not only by name.
 - Concurrent writers are safe: each change reads the case and appends in one

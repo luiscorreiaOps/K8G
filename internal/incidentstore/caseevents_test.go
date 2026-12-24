@@ -388,3 +388,47 @@ func TestProcessesAppendingCaseEventsKeepTheChain(t *testing.T) {
 		}
 	}
 }
+
+func TestHumanActionRefusesATamperedCaseLog(t *testing.T) {
+	ctx := context.Background()
+	note := sre.Action{Command: "note", Actor: "bob", Note: "after", At: caseT0.Add(time.Hour)}
+	t.Run("triggers dropped", func(t *testing.T) {
+		s, path := seedCaseLog(t)
+		tamperDB(t, path)
+		if _, err := s.RecordCaseAction(ctx, "inc-0", note); !errors.Is(err, ErrCaseLogTampered) {
+			t.Fatalf("an action over a log without its triggers: %v", err)
+		}
+	})
+	for name, tc := range map[string]struct {
+		tamper, on string
+	}{
+		"edited row of this case": {`UPDATE incident_case_events SET note = 'nothing to see' WHERE seq = 2`, "inc-0"},
+		"edited last row":         {`UPDATE incident_case_events SET actor = 'mallory' WHERE seq = 6`, "inc-0"},
+		"forged last link":        {`UPDATE incident_case_events SET prev_hash = zeroblob(32) WHERE seq = 6`, "inc-1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, path := seedCaseLog(t)
+			db := tamperDB(t, path)
+			if _, err := db.Exec(tc.tamper); err != nil {
+				t.Fatal(err)
+			}
+			// Put the triggers back, as a careful tamperer would.
+			if _, err := db.Exec(caseEventsTriggers); err != nil {
+				t.Fatal(err)
+			}
+			before, _, _ := s.CaseEvents(ctx, tc.on)
+			if _, err := s.RecordCaseAction(ctx, tc.on, note); !errors.Is(err, ErrCaseLogTampered) {
+				t.Fatalf("an action over a tampered log: %v", err)
+			}
+			if after, _, _ := s.CaseEvents(ctx, tc.on); len(after) != len(before) {
+				t.Fatal("a refused action must not append")
+			}
+		})
+	}
+	t.Run("untouched log", func(t *testing.T) {
+		s, _ := seedCaseLog(t)
+		if _, err := s.RecordCaseAction(ctx, "inc-2", note); err != nil {
+			t.Fatal(err)
+		}
+	})
+}

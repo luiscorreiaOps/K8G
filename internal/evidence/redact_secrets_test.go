@@ -199,3 +199,39 @@ func TestRedactLineKeepsJSONLogLinesValid(t *testing.T) {
 		}
 	}
 }
+
+func TestRedactLineCatchesGluedTokens(t *testing.T) {
+	gh := "ghp_" + strings.Repeat("A1b2C3d4E5", 4)[:36]
+	gh2 := "ghp_" + strings.Repeat("Z9y8X7w6V5", 4)[:36]
+	slack := "xoxb-" + strings.Repeat("1234567890", 3)
+	for name, in := range map[string]string{
+		"glued to a letter":       "x" + gh,
+		"after a color escape":    "\x1b[31m" + gh + "\x1b[0m",
+		"after a stripped escape": "[31m" + gh,
+		"two tokens back to back": gh + gh2,
+		"followed by a password":  gh + "password=hunter2secret",
+		"followed by a colon":     slack + ":hunter2secret",
+		"inside a word":           "prefix" + slack + "suffix",
+		"model key glued":         "x" + "sk-ant-" + strings.Repeat("A1b2C3d4E5", 4),
+		"model key after escape":  "\x1b[31msk-proj-" + strings.Repeat("A1b2C3d4E5", 4),
+	} {
+		t.Run(name, func(t *testing.T) {
+			out := RedactLine(in)
+			for _, secret := range []string{"A1b2C3d4", "Z9y8X7w6", "hunter2", "1234567890"} {
+				if strings.Contains(out, secret) {
+					t.Fatalf("%q leaked %q: %q", in, secret, out)
+				}
+			}
+		})
+	}
+	// Ordinary words and a URL's host stay readable.
+	for in, keep := range map[string]string{
+		"the task-reconciliation-controller-abc restarted": "task-reconciliation-controller-abc",
+		"disk-pressure-threshold-exceeded-on-node":         "disk-pressure-threshold-exceeded-on-node",
+		"dial postgres://app:pw@db.internal:5432/x":        "@db.internal:5432/x",
+	} {
+		if out := RedactLine(in); !strings.Contains(out, keep) {
+			t.Fatalf("%q lost %q: %q", in, keep, out)
+		}
+	}
+}

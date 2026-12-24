@@ -173,7 +173,11 @@ var secretPatterns = []secretPattern{
 	{name: "aws-access-key", re: regexp.MustCompile(`(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}`)},
 	{name: "grafana-service-account-token", re: regexp.MustCompile(`glsa_[A-Za-z0-9_]{20,}`)},
 	// Model provider, payment provider, source host, chat and CI keys.
-	{name: "provider-api-key", re: regexp.MustCompile(`\b(?:sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}|whsec_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{35}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}|xox[abposre]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{20,})`)},
+	// The distinctive prefixes match anywhere, even glued to a letter
+	// ("xghp_...", or "...[31mghp_..." once a color escape is stripped);
+	// only the generic "sk-" needs a word start, so words such as "task-"
+	// or "disk-" are left alone.
+	{name: "provider-api-key", re: regexp.MustCompile(`sk-(?:ant|proj)-[A-Za-z0-9_-]{20,}|\bsk-[A-Za-z0-9_-]{20,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}|whsec_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{35}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}|xox[abposre]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{20,}`)},
 	// URL userinfo with a password ("scheme://user:pw@" and "scheme://:pw@");
 	// the scheme and host stay. The password may hold '@', so the match
 	// runs to the last '@' before the path.
@@ -189,6 +193,11 @@ var secretPatterns = []secretPattern{
 	// "--password value", for the key names in hasSecretKeySuffix.
 	{name: "secret-assignment", find: findSecretKeys, value: secretValue},
 	{name: "secret-assignment", find: findSecretFlags, value: flagValue},
+	// Whatever is glued to the end of a redacted secret: the rest of a
+	// second token written right after it, or the value of a "=" or ":"
+	// that follows it ("ghp_...password=value" leaves "[redacted]=value"
+	// once the token took the key's letters).
+	{name: "secret-tail", find: findSecretTails},
 	{name: "email", re: regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)},
 }
 
@@ -466,4 +475,47 @@ func SafeText(s string, max int) string {
 		s = s[:cut] + "..."
 	}
 	return strings.TrimSpace(s)
+}
+
+func isTokenByte(c byte) bool {
+	return c == '_' || c == '-' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+}
+
+// findSecretTails returns, after each redaction marker, the text glued to
+// it: a run of token characters (letters, digits, "_" and "-"), or the value of an "=" or ":" written
+// right after it, up to a space, a quote or a separator.
+func findSecretTails(s string) [][]int {
+	var out [][]int
+	for i := 0; ; {
+		j := strings.Index(s[i:], redactPrefix)
+		if j < 0 {
+			return out
+		}
+		k := strings.IndexByte(s[i+j:], ']')
+		if k < 0 {
+			return out
+		}
+		end := i + j + k + 1
+		start := end
+		if end < len(s) && (s[end] == '=' || s[end] == ':') {
+			start = end + 1
+		}
+		stop := start
+		if start > end {
+			// The value of "=" or ":": up to a space, a quote or a separator.
+			for stop < len(s) && !strings.ContainsRune(" \t\r\n\"'`,;&|<>()[]{}", rune(s[stop])) {
+				stop++
+			}
+		} else {
+			// A token glued on: token characters only, so the "@host",
+			// ".domain" or "/path" after a redacted URL password stays.
+			for stop < len(s) && isTokenByte(s[stop]) {
+				stop++
+			}
+		}
+		if stop > start && (start > end || stop-start >= 4) {
+			out = append(out, []int{start, stop})
+		}
+		i = end
+	}
 }
