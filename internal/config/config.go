@@ -83,6 +83,11 @@ type Remediation struct {
 	// even for a non-loopback cluster). Unset requires a sink only when
 	// remediation reaches a non-loopback API server.
 	RequireAuditSink string `json:"requireAuditSink,omitempty"`
+	// RequireClusterGuard is "on" (always check that the policy's cluster
+	// guard is applied before acting) or "off" (an explicit declaration
+	// not to check, even for a non-loopback cluster). Unset checks only
+	// when remediation reaches a non-loopback API server.
+	RequireClusterGuard string `json:"requireClusterGuard,omitempty"`
 }
 
 // Validate checks the declaration.
@@ -92,9 +97,14 @@ func (r *Remediation) Validate() error {
 	}
 	switch r.RequireAuditSink {
 	case "", "on", "off":
+	default:
+		return errors.New(`remediation.requireAuditSink must be "on" or "off"`)
+	}
+	switch r.RequireClusterGuard {
+	case "", "on", "off":
 		return nil
 	}
-	return errors.New(`remediation.requireAuditSink must be "on" or "off"`)
+	return errors.New(`remediation.requireClusterGuard must be "on" or "off"`)
 }
 
 // Ranking is the learned ranking declaration of a config file. An empty

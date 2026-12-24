@@ -99,6 +99,10 @@ type Clients struct {
 	// Metrics is the optional SLO query backend. Nil is only valid for a
 	// target without SLOs; checkSLOs fails closed otherwise.
 	Metrics SLOQuerier
+	// RequireClusterGuard makes Execute refuse, before any change, unless
+	// the policy's cluster guard is applied and current (see
+	// VerifyClusterGuard and ClusterGuardRequired).
+	RequireClusterGuard bool
 }
 type guard struct {
 	next                    http.RoundTripper
@@ -167,7 +171,7 @@ func (g *guard) RoundTrip(r *http.Request) (*http.Response, error) {
 	if !g.executor && r.Method == http.MethodGet {
 		ns := g.scope.Namespace
 		switch r.URL.Path {
-		case resourcePath, g.scope.scaleTargetPath(), "/api/v1/namespaces/" + ns, "/api/v1/nodes/" + g.scope.Node:
+		case resourcePath, g.scope.scaleTargetPath(), "/api/v1/namespaces/" + ns, "/api/v1/nodes/" + g.scope.Node, vapPath + ClusterGuardName(ns), vapBindingPath + ClusterGuardName(ns):
 			// For a scope without Kind/Name or a scale target, the path is
 			// "" and matches no real request path.
 			allowed = len(q) == 0

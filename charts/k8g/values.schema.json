@@ -1054,6 +1054,7 @@
         "resources",
         "remediation",
         "auditSink",
+        "clusterGuard",
         "clusters"
       ],
       "properties": {
@@ -1307,6 +1308,20 @@
               "type": "string",
               "minLength": 1
             },
+            "required": {
+              "type": "string",
+              "enum": [
+                "",
+                "on",
+                "off"
+              ]
+            }
+          }
+        },
+        "clusterGuard": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
             "required": {
               "type": "string",
               "enum": [

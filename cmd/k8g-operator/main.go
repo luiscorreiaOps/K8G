@@ -55,12 +55,13 @@ func main() {
 	var maxConcurrentReconciles int
 	var clustersConfigPath string
 	var lokiEndpoint, prometheusEndpoint, tempoEndpoint string
-	var auditSinkURL, auditSinkSecretFile, requireAuditSink string
+	var auditSinkURL, auditSinkSecretFile, requireAuditSink, requireClusterGuard string
 	var logLevel, logFormat string
 	flag.StringVar(&logLevel, "log-level", envOr("K8G_LOG_LEVEL", "info"), "Log level: debug, info, warn or error (env K8G_LOG_LEVEL)")
 	flag.StringVar(&logFormat, "log-format", envOr("K8G_LOG_FORMAT", "pretty"), "Log format: pretty or json (env K8G_LOG_FORMAT)")
 	flag.StringVar(&auditSinkURL, "remediation-audit-sink-url", "", "Optional https URL that receives a signed copy (X-K8G-Signature) of every remediation audit record, for every cluster; a record that cannot be shipped stops that execution")
 	flag.StringVar(&auditSinkSecretFile, "remediation-audit-sink-secret-file", "", "File whose trimmed contents (at least 16 bytes) sign --remediation-audit-sink-url deliveries")
+	flag.StringVar(&requireClusterGuard, "remediation-require-cluster-guard", "", `Check before every execution that the policy's cluster guard (cluster-guard.yaml from 'lab-remediate init') is applied: "on" always, "off" never; unset checks for every cluster with a remoteEndpoint`)
 	flag.StringVar(&requireAuditSink, "remediation-require-audit-sink", "", `Require --remediation-audit-sink-url: "on" always, "off" never (the local audit log is declared enough); unset requires it for every cluster with a remoteEndpoint`)
 	var probeLogLimit, probeTraceLimit int
 	var lokiHeaders, prometheusHeaders, tempoHeaders headerList
@@ -221,6 +222,11 @@ func main() {
 			ctrl.Log.Error(nil, "cluster "+cc.Name+" needs an external audit sink: remediation reaches a non-loopback API server (or --remediation-require-audit-sink=on), and the local audit log can be rewritten by anyone who controls the state volume. Set --remediation-audit-sink-url and --remediation-audit-sink-secret-file, or declare --remediation-require-audit-sink=off")
 			os.Exit(1)
 		}
+		guardRequired, err := remediation.ClusterGuardRequired(requireClusterGuard, cc.Remediation.RemoteEndpoint != "")
+		if err != nil {
+			ctrl.Log.Error(err, "invalid --remediation-require-cluster-guard")
+			os.Exit(1)
+		}
 		var policy remediation.Policy
 		if err := remediation.ReadPrivate(cc.Remediation.PolicyPath, &policy); err != nil {
 			ctrl.Log.Error(err, "unable to read remediation policy for cluster "+cc.Name)
@@ -259,6 +265,7 @@ func main() {
 			KubeContext:    cc.Remediation.Context,
 			RemoteEndpoint: cc.Remediation.RemoteEndpoint,
 			Metrics:        metrics,
+			RequireGuard:   guardRequired,
 		}
 	}
 	defaultCluster := clusters.DefaultName()

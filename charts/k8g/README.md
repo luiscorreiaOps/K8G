@@ -369,6 +369,15 @@ fails without `operator.auditSink.url`, because whoever controls the PVC
 can rewrite the local log; declare `operator.auditSink.required: "off"` to
 accept that explicitly, or `"on"` to require a sink for every cluster.
 
+The executor's limits live in the target cluster: apply the
+`cluster-guard.yaml` that `k8g lab-remediate init` wrote (executor Role and
+a ValidatingAdmissionPolicy keyed on the executor's username) in each
+cluster the operator remediates. When a `remoteEndpoint` is set, the
+operator checks before every execution that this guard is applied and
+matches the policy, and refuses otherwise; `operator.clusterGuard.required`
+declares `"on"` (every cluster) or `"off"` (never check). See
+[cluster guard](../../docs/remediation-operations.md#cluster-guard).
+
 Reconciles run one at a time per controller by default
 (`operator.maxConcurrentReconciles`); Incidents and Investigations queue up
 behind a slow collection. Raising it lets several Investigations collect at

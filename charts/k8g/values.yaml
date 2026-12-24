@@ -587,6 +587,14 @@ operator:
     # it only when a remediation remoteEndpoint is set, and rendering fails
     # without it.
     required: ""
+  # Cluster guard: the cluster-guard.yaml 'k8g lab-remediate init' writes
+  # (executor Role plus a ValidatingAdmissionPolicy) must be applied in the
+  # target cluster; the API server enforces it whatever the operator does.
+  # required: "on" checks before every execution that it is applied and
+  # matches the policy, "off" never checks (an explicit declaration). Empty
+  # checks only for clusters with a remediation remoteEndpoint.
+  clusterGuard:
+    required: ""
   # Multi-cluster mode. When non-empty, the chart generates a
   # --clusters-config file with one independently credentialed entry per
   # item and stops passing the single-cluster settings above (inCluster,

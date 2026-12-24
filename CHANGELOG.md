@@ -61,6 +61,10 @@ contains.
 - Signed remediation with approval policies, multi-party approval, a
   tamper-evident audit chain that detects removed records, the requester of
   every execution, and an external audit sink required for remote clusters.
+- Remediation cluster guard: `lab-remediate init` writes the executor Role
+  and a ValidatingAdmissionPolicy, so the API server refuses any change by
+  the executor outside its declared targets and operations, even a direct
+  `PATCH` with its token.
 - Advisory findings (external analyzers and local rules) never raise an
   incident above warning unless declared trusted.
 - Security choices are declared as flags, in `--config` and in Helm, with an

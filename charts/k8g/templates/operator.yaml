@@ -296,6 +296,9 @@ spec:
             {{- with .Values.operator.auditSink.required }}
             - --remediation-require-audit-sink={{ . }}
             {{- end }}
+            {{- with .Values.operator.clusterGuard.required }}
+            - --remediation-require-cluster-guard={{ . }}
+            {{- end }}
             {{- if .Values.operator.auditSink.url }}
             - --remediation-audit-sink-url={{ .Values.operator.auditSink.url }}
             - --remediation-audit-sink-secret-file=/etc/k8g-audit-sink/secret

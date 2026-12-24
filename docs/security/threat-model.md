@@ -70,7 +70,7 @@ against explicitly configured targets (see
 | Unsafe workload mutated | Template allowlist; deny on GitOps/Helm/Argo/Flux ownership, PDB, HPA (other than the `raise-hpa-max` target itself), quota, LimitRange or owner references | Adding workloads requires code changes |
 | Tampered execution audit | Hash-chained records plus a head anchor (`audit-head.json`: record count and last hash, rewritten atomically, 0600, on every append); `lab-remediate verify-audit` detects records edited, reordered, duplicated or removed from the middle or the end, and a deleted anchor; `Audit` refuses to append to a log that no longer matches its anchor; an optional signed audit sink copies each record off the host before the step it records proceeds, and is required when remediation reaches a non-loopback API server unless declared off (`--require-audit-sink`, `remediation.requireAuditSink`, `operator.auditSink.required`) | Local records are tamper-evident only: whoever can write every file in the state directory can rewrite records and anchor consistently. Only the external sink is a witness; tamper-proof retention depends on the receiver (for example S3 Object Lock) |
 | Unattributed changes | Every execution and administration record (`suspend`, `resume`, `revoke`, the gateway's automatic suspension) is in the hash chain with `requestedBy`: `local:<user>@<host> uid=<uid>` from the CLI, `gateway:<identity>` from the execution gateway, `operator:RemediationPlan <ns>/<name> uid=<uid>` from the operator; approver key IDs identify who signed | `requestedBy` is attribution, not proof: the local user can claim another name. The creator of a `RemediationPlan` is in the API server's audit log, matched by the UID |
-| Lab policy widened by its own holder | The executor's Role names each target (`resourceNames`), so a target missing from it is refused by the API server even under a self-issued policy | `policy.json` is not a boundary against whoever holds the executor credential and the approver key: that user can run `init` again (or patch with the token directly) and apply any operation to a target the Role names. The boundary is in the cluster; see [cluster guard for the executor](#cluster-guard-for-the-executor) |
+| Lab policy widened by its own holder | `init` writes `cluster-guard.yaml`: an executor Role limited to `patch` on each target by `resourceNames`, and a ValidatingAdmissionPolicy matched on the executor's username that refuses every write except an update of a target confined to what that target's declared operations change, within their bounds. Applied once by a cluster administrator, it is enforced by the API server for every client, K8G or not. `execute`, `preflight`, `auto-run`, the gateway and the operator check before acting that the guard applied is the one the policy needs (required for non-loopback API servers unless declared off: `--require-cluster-guard`, `remediation.requireClusterGuard`, `operator.clusterGuard.required`) | `policy.json` is still not a boundary: its holder can widen it, but the API server refuses the widened changes until someone with RBAC and admission-policy write access applies the new guard. The pre-execution check is defense in depth and a clear error, not the boundary (whoever controls the host can declare it off). Without the guard applied, the executor Role is the only limit. See [cluster guard for the executor](#cluster-guard-for-the-executor) |
 | Local API used for mutation or from a browser | Only read and plan routes; constant-time bearer check; any `Origin` header rejected | A local user who can read the token file can read diagnostics |
 | Plan or investigation aimed at another namespace | A `RemediationPlan` or `Investigation` targets only its own namespace: another `spec.target.namespace`, a plan outside its policy's namespace or a snapshot of another namespace is refused before anything is collected or drafted (`TargetNamespaceMismatch`, `PolicyNamespaceMismatch`); targets resolve by namespace, kind and name; an `Investigation` sees only its namespace and cluster-scoped objects | Whoever can create a `RemediationPlan` in the policy's namespace can trigger its pre-approved actions |
 | Local API exhaustion | 2-slot concurrency, 2 req/s rate limit, 4 KiB request cap, timeouts, literal loopback bind; every refusal and timeout is logged as a rate-limited warning | Single-process limiter |
@@ -96,37 +96,61 @@ remote-endpoint opt-in, audit input exported from CloudWatch Logs).
 
 ## Cluster guard for the executor
 
-Validated against a disposable kind cluster: a user who holds the lab
-directory and the executor kubeconfig widened `restart` to
-`restart,scale:1:3` with a fresh `lab-remediate init`, signed with the
-new approver key and the scale was applied and verified. The same token
-also patched `spec.replicas` and the container image directly, with no
-K8G involved. A target outside the executor Role's `resourceNames` was
-refused by the API server. So a check of the local policy digest, even
-one anchored in the cluster, would not help: the attacker does not need
-K8G at all.
+Implemented. Validated against a disposable kind cluster first without it:
+a user who holds the lab directory and the executor kubeconfig widened
+`restart` to `restart,scale:1:3` with a fresh `lab-remediate init`, signed
+with the new approver key and the scale was applied and verified. The same
+token also patched `spec.replicas` and the container image directly, with
+no K8G involved. So a check of the local policy, even one anchored in the
+cluster, cannot be the fix: the attacker does not need K8G at all.
 
-The fix belongs in the API server, keyed on the executor's username:
+The boundary is in the API server, keyed on the executor's username.
+`lab-remediate init` writes `cluster-guard.yaml` (0600) next to
+`policy.json`; a cluster administrator applies it once, in place of the
+executor Role they wrote by hand:
 
 - **Role from the policy.** Only `patch` on each target's resource, with
-  `resourceNames` per target (as `examples/lab/remediation.yaml` does).
-  Adding a target then needs someone who can write RBAC.
-- **ValidatingAdmissionPolicy per target.** With `matchConditions` on
-  `request.userInfo.username == 'system:serviceaccount:<ns>:executor'`,
-  one CEL validation per target allows only the fields of its declared
-  operations to change, for example for `restart` only: replicas,
-  selector, `template.spec` and template labels unchanged, and template
-  annotations equal except `kubectl.kubernetes.io/restartedAt`. With this
-  in place, the widened `scale` was refused at the server-side dry-run and
-  a direct `PATCH` of replicas or image returned 422, while a normal
-  `restart` still verified.
+  `resourceNames` per target. Adding a target needs someone who can write
+  RBAC.
+- **ValidatingAdmissionPolicy and binding** (`failurePolicy: Fail`,
+  `validationActions: [Deny]`), with a `matchCondition` on
+  `request.userInfo.username == 'system:serviceaccount:<ns>:executor'` and
+  matching every resource and operation except the identity review APIs.
+  The first validation lets the executor only `UPDATE` (no subresource)
+  one of its targets in the lab namespace; then one validation per target
+  allows only the change of one of its declared operations, with
+  everything else on the object (metadata except the fields the API server
+  maintains, other spec fields, other containers, other container fields)
+  compared as whole maps, so it is equal. Each operation has its own CEL
+  rule, with the same bounds the policy and the planner use (replica
+  bounds, `failureThreshold` up to 10, memory up to 4Gi, CPU up to 8).
+- **Verifier read access** to that policy and binding by name, for the
+  pre-execution check.
 
-Proposed delivery: `lab-remediate init` writes `cluster-guard.yaml` (the
-Role, RoleBinding, policy and binding derived from the targets) next to
-`policy.json`, for the cluster administrator to apply instead of the Role
-they write by hand today, so there is no extra step. `init`, `execute`
-and the operator would then check, with the verifier, that the binding
-exists and its digest matches the policy, and refuse otherwise. Not
-implemented yet: each operation needs its own CEL expression and a test
-per operation against a real API server.
+Results on a real API server (`scripts/cluster-guard-e2e.py`, kind,
+Kubernetes 1.37): every operation's legitimate change passes as the
+executor; the same change past its bound, combined with another field, on a
+target that does not declare it, or any other field (image, command, env,
+ServiceAccount, labels, annotations, strategy, HPA minimum or scale
+target) is refused with `k8g cluster guard: <Kind>/<name> allows only ...`;
+with RBAC widened to delete, create and the `scale` subresource, every such
+request is still refused by the admission policy. Through K8G, the widened
+`scale` is refused at the server-side dry-run (exit 4, nothing changed); a
+target outside the Role is refused by RBAC; a normal `restart` still
+verifies.
+
+The pre-execution check compares the live policy and binding with the ones
+the policy generates: the digest annotation, and the enforcing fields
+(match conditions, rules, selectors, validations, failure policy, binding
+actions). A missing, unreadable, edited, audit-only or narrowed guard, or
+one generated for another policy, stops the run at stage `cluster-guard`
+before any write. That check is defense in depth and gives a clear error;
+it is not the boundary, since whoever controls the host can declare it
+off. The admission policy and the Role are the boundary.
+
+Remaining limits: a cluster administrator (or anyone who can edit
+admission policies, RBAC or the executor's ServiceAccount) can still
+weaken the guard; that is outside what K8G can defend. A rollback to a
+value outside the declared bounds is refused by the guard. The admission
+policy needs Kubernetes 1.30 or later.
 

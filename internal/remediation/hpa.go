@@ -243,7 +243,7 @@ func runHPA(ctx context.Context, plan actionplan.Plan, policy Policy, approval A
 	executor := c.Executor.AutoscalingV2().HorizontalPodAutoscalers(policy.Namespace)
 	simulated, patchErr := executor.Patch(ctx, plan.Target.Name, types.JSONPatchType, patch, dryRunOptions())
 	if patchErr != nil || !matches(simulated) {
-		return fail("dry-run", "server dry-run failed or returned an unexpected change")
+		return fail("dry-run", dryRunFailure(patchErr))
 	}
 	result.DryRunPassed = true
 	if err := checkPolicyStillValid(policy, reload); err != nil {

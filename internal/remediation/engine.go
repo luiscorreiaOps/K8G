@@ -23,19 +23,22 @@ import (
 )
 
 type Result struct {
-	ApprovalVerified    bool      `json:"approvalVerified"`
-	IdentitiesVerified  bool      `json:"identitiesVerified"`
-	ApproverKeyID       string    `json:"approverKeyID,omitempty"`
-	ApprovalNonce       string    `json:"approvalNonce,omitempty"`
-	VerificationSamples int       `json:"verificationSamples"`
-	Version             string    `json:"version"`
-	AttemptID           string    `json:"attemptID"`
-	PlanID              string    `json:"planID"`
-	PolicyDigest        string    `json:"policyDigest"`
-	Status              string    `json:"status"`
-	Stage               string    `json:"stage"`
-	StartedAt           time.Time `json:"startedAt"`
-	FinishedAt          time.Time `json:"finishedAt,omitempty"`
+	ApprovalVerified   bool `json:"approvalVerified"`
+	IdentitiesVerified bool `json:"identitiesVerified"`
+	// ClusterGuardVerified is true once the policy's cluster guard was
+	// found applied and current (only checked when required).
+	ClusterGuardVerified bool      `json:"clusterGuardVerified,omitempty"`
+	ApproverKeyID        string    `json:"approverKeyID,omitempty"`
+	ApprovalNonce        string    `json:"approvalNonce,omitempty"`
+	VerificationSamples  int       `json:"verificationSamples"`
+	Version              string    `json:"version"`
+	AttemptID            string    `json:"attemptID"`
+	PlanID               string    `json:"planID"`
+	PolicyDigest         string    `json:"policyDigest"`
+	Status               string    `json:"status"`
+	Stage                string    `json:"stage"`
+	StartedAt            time.Time `json:"startedAt"`
+	FinishedAt           time.Time `json:"finishedAt,omitempty"`
 	// RequestedBy is who asked for this attempt (see WithRequester).
 	RequestedBy       string `json:"requestedBy,omitempty"`
 	Executor          string `json:"executor"`
@@ -665,6 +668,12 @@ func Execute(ctx context.Context, plan actionplan.Plan, policy Policy, approval 
 		return fail("identity", err.Error())
 	}
 	result.IdentitiesVerified = true
+	if c.RequireClusterGuard {
+		if err = VerifyClusterGuard(ctx, c.Verifier, policy); err != nil {
+			return fail("cluster-guard", err.Error())
+		}
+		result.ClusterGuardVerified = true
+	}
 	envReplicas := plan.AfterReplicas
 	if plan.Operation == "restart" {
 		envReplicas = 0
@@ -854,7 +863,7 @@ func runDeployment(ctx context.Context, plan actionplan.Plan, policy Policy, app
 	}
 	simulated, patchErr := c.Executor.AppsV1().Deployments(policy.Namespace).Patch(ctx, plan.Target.Name, types.JSONPatchType, patch, dryRunOptions())
 	if patchErr != nil || !matches(simulated) {
-		return fail("dry-run", "server dry-run failed or returned an unexpected change")
+		return fail("dry-run", dryRunFailure(patchErr))
 	}
 	result.DryRunPassed = true
 	if err := revalidate(ctx, c, policy, reload, envReplicas, expected.Template.Labels, allContainers(expected.Template)); err != nil {
@@ -1074,7 +1083,7 @@ func runStatefulSet(ctx context.Context, plan actionplan.Plan, policy Policy, ap
 	}
 	simulated, patchErr := c.Executor.AppsV1().StatefulSets(policy.Namespace).Patch(ctx, plan.Target.Name, types.JSONPatchType, patch, dryRunOptions())
 	if patchErr != nil || !matches(simulated) {
-		return fail("dry-run", "server dry-run failed or returned an unexpected change")
+		return fail("dry-run", dryRunFailure(patchErr))
 	}
 	result.DryRunPassed = true
 	if err := revalidate(ctx, c, policy, reload, envReplicas, expected.Template.Labels, allContainers(expected.Template)); err != nil {
@@ -1291,7 +1300,7 @@ func runDaemonSet(ctx context.Context, plan actionplan.Plan, policy Policy, appr
 	}
 	simulated, patchErr := c.Executor.AppsV1().DaemonSets(policy.Namespace).Patch(ctx, plan.Target.Name, types.JSONPatchType, patch, dryRunOptions())
 	if patchErr != nil || !matches(simulated) {
-		return fail("dry-run", "server dry-run failed or returned an unexpected change")
+		return fail("dry-run", dryRunFailure(patchErr))
 	}
 	result.DryRunPassed = true
 	if err := revalidate(ctx, c, policy, reload, envReplicas, expected.Template.Labels, allContainers(expected.Template)); err != nil {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -188,6 +189,42 @@ func checkAuditSinkRequirement(flagValue string, cfg *config.Config, remoteEndpo
 	return fail(2, "an external audit sink is required when remediation reaches a non-loopback API server (--allow-remote-endpoint): the local audit log can be rewritten by anyone who controls this machine. Set --audit-sink-url and --audit-sink-secret-file, or declare --require-audit-sink=off (or remediation.requireAuditSink \"off\" in --config) to keep the log only here")
 }
 
+// clusterGuardRequirement resolves --require-cluster-guard with the config
+// file's remediation.requireClusterGuard into whether Execute must find the
+// policy's cluster guard applied. Both declaring different values is an
+// error: neither overrides the other. Unset requires the guard only when
+// remediation reaches a non-loopback API server.
+func clusterGuardRequirement(flagValue string, cfg *config.Config, remoteEndpoint string) (bool, error) {
+	if flagValue != "" && flagValue != "on" && flagValue != "off" {
+		return false, fail(2, `--require-cluster-guard must be "on" or "off"`)
+	}
+	fileValue := ""
+	if cfg != nil && cfg.Remediation != nil {
+		fileValue = cfg.Remediation.RequireClusterGuard
+	}
+	if flagValue != "" && fileValue != "" && flagValue != fileValue {
+		return false, fail(2, fmt.Sprintf("--require-cluster-guard %s conflicts with remediation.requireClusterGuard %q in %s: neither overrides the other, so change one of them", flagValue, fileValue, cfg.Source))
+	}
+	declaration := flagValue
+	if declaration == "" {
+		declaration = fileValue
+	}
+	required, err := remediation.ClusterGuardRequired(declaration, remoteEndpoint != "")
+	if err != nil {
+		return false, fail(2, err.Error())
+	}
+	return required, nil
+}
+
+// clusterGuardInstruction is what 'init' and 'cluster-guard' tell the
+// operator after writing the guard.
+func clusterGuardInstruction(path string) string {
+	return "Cluster guard written to " + path + ".\n" +
+		"A cluster administrator applies it once, in place of a hand-written executor Role:\n" +
+		"  kubectl apply -f " + path + "\n" +
+		"The API server then refuses any executor change this policy does not declare.\n"
+}
+
 func remediateCommand(out io.Writer, cfg *config.Config, output *string, connectForAuth func() (*rest.Config, string, error)) *cobra.Command {
 	root := &cobra.Command{Use: "lab-remediate", Short: "Explicit signed execution for an operator-allowlisted set of disposable lab targets only"}
 	root.Long = `Apply one reviewed remediation plan to a disposable lab cluster, under a
@@ -208,6 +245,10 @@ Safety facts:
     --lab-context and to a loopback API server; --allow-remote-endpoint
     names a disposable non-loopback cluster explicitly.
   - Every step goes to a hash-chained audit log in the policy's state.
+  - 'init' writes cluster-guard.yaml; once a cluster administrator applies
+    it, the API server refuses any executor change the policy does not
+    declare. With --allow-remote-endpoint, 'execute' refuses to act until
+    it is applied (--require-cluster-guard).
   - Approval without a human ('auto-approve', 'auto-run', the gateway's
     /auto-execute) covers only operations a target opted into at 'init',
     with a cooldown and an attempt budget.
@@ -235,6 +276,13 @@ k8g lab-remediate execute --plan plan.json --policy ./lab/policy.json \
 	root.PersistentFlags().StringVar(&requireAuditSink, "require-audit-sink", "", `Require --audit-sink-url: "on" always, "off" never (the local log is declared enough); unset requires it only with --allow-remote-endpoint`)
 	root.PersistentFlags().StringVar(&auditSinkURL, "audit-sink-url", "", "HTTPS URL that receives a signed copy of each audit record; a failed delivery stops the run")
 	root.PersistentFlags().StringVar(&auditSinkSecretFile, "audit-sink-secret-file", "", "Private file (at least 16 bytes) that signs --audit-sink-url deliveries; set both together")
+	var requireClusterGuard string
+	root.PersistentFlags().StringVar(&requireClusterGuard, "require-cluster-guard", "", `Check before acting that the policy's cluster-guard.yaml is applied: "on" always, "off" never; unset checks only with --allow-remote-endpoint`)
+	// guardRequired resolves the cluster guard requirement for commands
+	// that change the cluster.
+	guardRequired := func() (bool, error) {
+		return clusterGuardRequirement(requireClusterGuard, cfg, remoteEndpoint)
+	}
 	// openState opens the policy's state and attaches the external audit
 	// sink, when one is configured.
 	openState := func(policy remediation.Policy) (*remediation.State, error) {
@@ -268,12 +316,17 @@ k8g lab-remediate execute --plan plan.json --policy ./lab/policy.json \
 	var autoCooldown, autoBudgetWindow time.Duration
 	var autoBudgetMax int
 	var enableBreakGlass, breakGlassBypassesQuorum bool
-	var approverPublicKey, breakGlassPublicKey string
+	var approverPublicKey, breakGlassPublicKey, guardOut string
 	var coApproverPublicKeys []string
 	var requiredApprovals int
 	init := &cobra.Command{Use: "init", Short: "Create a new lab policy, approval keys and state", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if !enable || directory == "" || initExecutor == "" || initVerifier == "" || namespace == "" || len(targetFlags) == 0 {
 			return fail(2, "init requires --enable-lab, --directory, --namespace, separate executor/verifier kubeconfigs and at least one --target")
+		}
+		if guardOut != "" {
+			if _, err := os.Lstat(guardOut); err == nil {
+				return fail(2, "--cluster-guard-out "+guardOut+" already exists; init never overwrites a file")
+			}
 		}
 		autoRemediate := map[string][]string{}
 		for _, raw := range autoFlags {
@@ -322,11 +375,20 @@ k8g lab-remediate execute --plan plan.json --policy ./lab/policy.json \
 			targets = append(targets, t)
 		}
 		keys := remediation.AuthorityKeys{ApproverPublicKey: approverPublicKey, CoApproverPublicKeys: coApproverPublicKeys, RequiredApprovals: requiredApprovals, BreakGlassPublicKey: breakGlassPublicKey, BreakGlassBypassesQuorum: breakGlassBypassesQuorum}
-		_, err = remediation.InitializeWithKeys(directory, envClients.Cluster, namespace, labNode, targets, autoCooldown, autoBudgetWindow, autoBudgetMax, enableBreakGlass, keys)
+		policy, err := remediation.InitializeWithKeys(directory, envClients.Cluster, namespace, labNode, targets, autoCooldown, autoBudgetWindow, autoBudgetMax, enableBreakGlass, keys)
 		if err != nil {
 			return fail(1, "cannot initialize new lab authority: "+err.Error())
 		}
-		result := map[string]string{"policy": filepath.Join(directory, "policy.json"), "state": filepath.Join(directory, "state"), "scope": "disposable-lab-only"}
+		policyPath := filepath.Join(directory, "policy.json")
+		guardPath := guardOut
+		if guardPath == "" {
+			guardPath = filepath.Join(directory, remediation.ClusterGuardFile)
+		}
+		if _, err = remediation.WriteClusterGuard(guardPath, policy); err != nil {
+			return fail(1, "the policy was created but its cluster guard was not written ("+err.Error()+"); write it with 'k8g lab-remediate cluster-guard --policy "+policyPath+" --out <file>'")
+		}
+		fmt.Fprint(cmd.ErrOrStderr(), clusterGuardInstruction(guardPath))
+		result := map[string]string{"policy": policyPath, "state": filepath.Join(directory, "state"), "clusterGuard": guardPath, "scope": "disposable-lab-only"}
 		if approverPublicKey == "" {
 			result["signingKey"] = filepath.Join(directory, "approver-key.json")
 		}
@@ -360,6 +422,12 @@ Each --slo adds a PromQL check that must hold after a change, on top of
 rollout health, for example
 "Deployment/checkout:error-rate:lte:0.01:<promql-query>". The comparison
 is one of gte, gt, lte, lt or eq; 'execute' then needs --metrics-endpoint.
+
+init also writes cluster-guard.yaml (or --cluster-guard-out): the executor
+Role, and an admission policy that lets the executor change only these
+targets, only the way their operations do. A cluster administrator applies
+it once with 'kubectl apply -f'. The API server then enforces the policy
+even against someone who holds the lab directory and the executor token.
 
 The directory must not exist; init never reuses or overwrites one. Keep it
 private: approver-key.json signs approvals. To keep that key outside K8G,
@@ -409,6 +477,7 @@ k8g lab-remediate init --enable-lab --directory ./lab --namespace shop \
 	init.Flags().IntVar(&requiredApprovals, "required-approvals", 0, "Distinct approver signatures each approval needs (0 means 1); above 1 forbids --auto-remediate")
 	init.Flags().StringVar(&breakGlassPublicKey, "break-glass-public-key", "", "Base64 Ed25519 public key of a break-glass key held outside K8G; enables break-glass")
 	init.Flags().BoolVar(&breakGlassBypassesQuorum, "break-glass-bypasses-quorum", false, "Let one break-glass signature satisfy --required-approvals above 1")
+	init.Flags().StringVar(&guardOut, "cluster-guard-out", "", "New file for the cluster guard manifest; default cluster-guard.yaml in --directory")
 	init.Flags().StringArrayVar(&sloFlags, "slo", nil, `PromQL check that must hold after a change; repeatable. Format: "Kind/Name:name:op:value:query"`)
 	var planFile, policyFile, keyFile, signerConfigFile, confirm, approvalOut string
 	var allowRollback bool
@@ -809,6 +878,9 @@ k8g lab-remediate break-glass-approve --plan plan.json \
 		if execClients.Metrics, err = metricsBackend(autoRunMetricsEndpoint); err != nil {
 			return fail(2, err.Error())
 		}
+		if execClients.RequireClusterGuard, err = guardRequired(); err != nil {
+			return err
+		}
 		approval, err := remediation.AutoApproveWith(ctx, plan, policy, signer, state, execClients.Verifier, execClients.Metrics, now)
 		if err != nil {
 			return fail(4, "automatic remediation denied: "+err.Error())
@@ -949,6 +1021,9 @@ k8g lab-remediate auto-run --policy ./lab/policy.json \
 			if clients.Metrics, err = metricsBackend(metricsEndpoint); err != nil {
 				return fail(2, err.Error())
 			}
+			if clients.RequireClusterGuard, err = guardRequired(); err != nil {
+				return err
+			}
 			ctx, cancel := context.WithTimeout(remediation.WithRequester(cmd.Context(), remediation.LocalRequester()), timeout)
 			defer cancel()
 			result, runErr := remediation.Execute(ctx, plan, policy, approval, clients, state, reload, preflight)
@@ -1025,6 +1100,10 @@ the plan before any change, 5 when a change was attempted but did not
 verify (the change may be live; read the result). Every step is written
 to the hash-chained audit log.
 
+With --allow-remote-endpoint (or --require-cluster-guard=on), execute
+first checks that the policy's cluster-guard.yaml is applied and current,
+and exits 4 naming the fix otherwise.
+
 See docs/remediation-operations.md.`
 			command.Example = `# Apply an approved plan and verify it
 k8g lab-remediate execute --plan plan.json --policy ./lab/policy.json \
@@ -1052,7 +1131,36 @@ k8g lab-remediate execute --plan plan.json --policy ./lab/policy.json \
 		command.Flags().StringVar(&metricsEndpoint, "metrics-endpoint", "", "Prometheus-compatible base URL for the target's SLOs; required if it declares any")
 		root.AddCommand(command)
 	}
-	root.AddCommand(init, approve, cosign, keygen, autoApprove, breakGlassApprove, autoRun, remediationsListCommand(out, output), remediationsShowCommand(out, output))
+	var cgPolicy, cgOut string
+	clusterGuard := &cobra.Command{Use: "cluster-guard", Short: "Write the cluster guard manifest of an existing lab policy", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		if cgPolicy == "" || cgOut == "" {
+			return fail(2, "cluster-guard requires --policy and --out")
+		}
+		var policy remediation.Policy
+		if err := remediation.ReadPrivate(cgPolicy, &policy); err != nil {
+			return fail(3, err.Error())
+		}
+		g, err := remediation.WriteClusterGuard(cgOut, policy)
+		if err != nil {
+			return fail(1, err.Error())
+		}
+		fmt.Fprint(cmd.ErrOrStderr(), clusterGuardInstruction(cgOut))
+		return json.NewEncoder(out).Encode(map[string]string{"clusterGuard": cgOut, "digest": g.Digest, "admissionPolicy": g.Policy.Name})
+	}}
+	clusterGuard.Long = `Write the cluster guard of a lab policy that 'init' already created, for
+example one created before init wrote it. It is the same manifest init
+writes: the executor Role and an admission policy that lets the executor
+change only the policy's targets, only the way their operations do.
+
+A cluster administrator applies it once with 'kubectl apply -f'. 'execute'
+then checks that it is applied (always with --require-cluster-guard=on, and
+by default with --allow-remote-endpoint). See docs/remediation-operations.md.`
+	clusterGuard.Example = `# Write the guard of an existing policy and apply it
+k8g lab-remediate cluster-guard --policy ./lab/policy.json --out cluster-guard.yaml
+kubectl apply -f cluster-guard.yaml`
+	clusterGuard.Flags().StringVar(&cgPolicy, "policy", "", "Private lab policy file created by 'init'")
+	clusterGuard.Flags().StringVar(&cgOut, "out", "", "New file to write the manifest to (0600, never overwritten)")
+	root.AddCommand(init, clusterGuard, approve, cosign, keygen, autoApprove, breakGlassApprove, autoRun, remediationsListCommand(out, output), remediationsShowCommand(out, output))
 	for _, name := range []string{"status", "revoke"} {
 		var policyPath string
 		command := &cobra.Command{Use: name, Short: map[string]string{"status": "Show recent audit results and consumed approvals", "revoke": "Disable the policy and void outstanding approvals"}[name], Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
@@ -1156,11 +1264,16 @@ k8g lab-remediate verify-audit --policy ./lab/policy.json`
 		if err != nil {
 			return fail(2, err.Error())
 		}
+		gwGuard, err := guardRequired()
+		if err != nil {
+			return err
+		}
 		connect := func(scope remediation.TargetScope) (remediation.Clients, error) {
 			clients, err := remediation.ConnectRemote(gwExecutor, gwVerifier, labContext, remoteEndpoint, scope)
 			if err != nil {
 				return clients, err
 			}
+			clients.RequireClusterGuard = gwGuard
 			clients.Metrics, err = metricsBackend(gwMetricsEndpoint)
 			return clients, err
 		}

@@ -93,9 +93,90 @@ the raise still applied. The execution gateway uses its own
 
 RBAC on the lab cluster: the executor Role needs `patch` on
 `autoscaling/horizontalpodautoscalers` restricted to the HPA's
-`resourceNames`; the verifier already reads HPAs and the scale target. The
+`resourceNames` (the [cluster guard](#cluster-guard) that `init` writes
+grants exactly that); the verifier already reads HPAs and the scale target. The
 Helm chart grants the operator no write access to HPAs: all changes use the
 separate executor credentials.
+
+## Cluster guard
+
+The lab policy, the approver key and the executor credential usually sit
+on the same machine, so whoever controls that machine can run `init` again
+with wider operations, sign with the new key, or skip K8G and patch a
+target with the executor token. None of that is stopped by a local check.
+The boundary is in the API server: `lab-remediate init` writes
+`cluster-guard.yaml` (0600) next to `policy.json`, or to
+`--cluster-guard-out`, derived from the targets it was given:
+
+- a `Role` named `executor` that can only `patch` each target, by
+  `resourceNames`, and its `RoleBinding`;
+- a `ValidatingAdmissionPolicy` (`admissionregistration.k8s.io/v1`) and
+  binding, matched on the executor's username, that refuse every write by
+  the executor except an update of a target that changes only what one of
+  that target's operations changes;
+- a `ClusterRole` and binding that let the verifier read that policy and
+  binding (nothing else).
+
+A cluster administrator applies it once, instead of writing the executor
+Role by hand:
+
+```sh
+kubectl apply -f ./lab/cluster-guard.yaml
+```
+
+What each operation may change, everything else on the object (other spec
+fields, labels, annotations, other containers, other container fields)
+staying equal:
+
+| Operation | Allowed change |
+|---|---|
+| `scale` | `spec.replicas`, to a value within the target's `minReplicas`/`maxReplicas` |
+| `restart` | the pod template's `kubectl.kubernetes.io/restartedAt` annotation (added or changed, not removed) |
+| `fix-probe` | one or more containers' `livenessProbe.failureThreshold`, to 1..10 |
+| `bump-memory-limit` | containers' `resources.limits.memory`, to a positive value up to 4Gi |
+| `bump-cpu-request` | containers' `resources.requests.cpu`, to a positive value up to 8 |
+| `bump-memory-request` | containers' `resources.requests.memory`, to a positive value up to 4Gi |
+| `raise-hpa-max` | the HPA's `spec.maxReplicas`, to a value within the target's `minReplicas`/`maxReplicas` |
+
+A field cannot be added or removed by these operations, and container
+names and order cannot change. Deletes, creates, subresources (`scale`,
+`status`) and any object that is not a target are refused. Rollbacks
+(`--allow-rollback`) write the previous value and pass the same rule, so a
+rollback to a value outside the declared bounds is refused by the guard.
+Every rule is covered by `scripts/cluster-guard-e2e.py` against a real API
+server.
+
+With the guard applied, a widened policy fails at the server-side dry-run
+(`server dry-run refused by the cluster guard (...)`, exit 4, nothing
+changed), and a direct `PATCH` with the executor token is refused even if
+someone gave the executor wider RBAC. Changing what the cluster allows
+needs someone who can write admission policies and RBAC.
+
+Before acting, `execute`, `preflight`, `auto-run`, the gateway and the
+operator also check, through the verifier, that the guard in the cluster
+is the one this policy needs: the policy and binding exist, carry the
+policy's digest (`k8g.io/cluster-guard-digest`) and enforce exactly the
+generated rules. Otherwise they stop at stage `cluster-guard` with exit 4
+and the fix in the message. This check is required when remediation
+reaches a non-loopback API server (`--allow-remote-endpoint`, the
+operator's `remoteEndpoint`) and can be declared: `--require-cluster-guard`
+`on` or `off`, `"remediation": {"requireClusterGuard": "off"}` in
+`--config`, `--remediation-require-cluster-guard` or Helm
+`operator.clusterGuard.required`. A flag and the config file that declare
+different values are an error. The loopback kind lab keeps working
+without it, but `init` writes the guard there too.
+
+The check is defense in depth and a clear error message: someone who
+controls the machine can turn it off. The enforcement is the admission
+policy and the Role in the cluster, which hold whatever runs on that
+machine. For a policy created before this, write its guard with
+`k8g lab-remediate cluster-guard --policy ./lab/policy.json --out
+cluster-guard.yaml`. A new `init` (for example to add a target) writes a
+new guard, which the administrator applies again; until then, `execute`
+refuses (when the check is on) and the API server refuses what the old
+guard does not allow.
+
+The admission policy needs Kubernetes 1.30 or later (`admissionregistration.k8s.io/v1`).
 
 ## Not provided
 

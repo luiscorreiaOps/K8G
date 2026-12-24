@@ -134,6 +134,8 @@ jobs:
         run: python3 scripts/rbac-pagination-e2e.py
       - name: Test remediation lifecycle
         run: python3 scripts/remediation-e2e.py
+      - name: Test remediation cluster guard
+        run: python3 scripts/cluster-guard-e2e.py
       - name: Test API deployment
         run: python3 scripts/local-api-e2e.py
       - name: Test A2A deployment

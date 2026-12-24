@@ -133,9 +133,9 @@ func TestOwnedByUserOrRoot(t *testing.T) {
 
 func TestShellQuote(t *testing.T) {
 	for in, want := range map[string]string{
-		"/home/me/runbooks": "/home/me/runbooks",
-		"/tmp/my runbooks":  "'/tmp/my runbooks'",
-		"/tmp/a'b c":        `'/tmp/a'\''b c'`,
+		"/srv/runbooks":    "/srv/runbooks",
+		"/tmp/my runbooks": "'/tmp/my runbooks'",
+		"/tmp/a'b c":       `'/tmp/a'\''b c'`,
 	} {
 		if got := shellQuote(in); got != want {
 			t.Errorf("shellQuote(%q) = %q, want %q", in, got, want)

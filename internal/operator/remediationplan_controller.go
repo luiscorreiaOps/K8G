@@ -34,6 +34,9 @@ type ClusterRemediation struct {
 	// RemoteEndpoint: see ClusterRemediationConfig.RemoteEndpoint.
 	RemoteEndpoint string
 	Metrics        remediation.SLOQuerier
+	// RequireGuard makes every execution check the policy's cluster guard
+	// first (remediation.Clients.RequireClusterGuard).
+	RequireGuard bool
 }
 
 func (c *ClusterRemediation) reload() (remediation.Policy, error) {
@@ -199,6 +202,7 @@ func (r *RemediationPlanReconciler) execute(ctx context.Context, namespace strin
 		return engine.RemediationPhaseFailed, digest, "cannot connect: " + err.Error(), false
 	}
 	execClients.Metrics = cluster.Metrics
+	execClients.RequireClusterGuard = cluster.RequireGuard
 
 	var approval remediation.Approval
 	if cluster.Signer != nil {

@@ -185,9 +185,15 @@ func RunAdaptiveWithProbes(ctx context.Context, b domain.Bundle, r domain.Report
 				lines, err := p.Probe.Query(probeCtx, p.Query, p.Limit)
 				res := domain.ExternalProbeResult{Probe: p.Name, Query: p.Query, Start: started, End: time.Now()}
 				logProbe(ctx, probeCtx, p, len(lines), res.End.Sub(started), err)
-				if err != nil {
+				switch {
+				case err != nil && ctx.Err() != nil:
+					// Cut off by the investigation's own deadline: the
+					// same gap as a probe still running when the collect
+					// loop gives up, whichever of the two noticed first.
+					res.Err = ErrProbeUnfinished.Error()
+				case err != nil:
 					res.Err = err.Error()
-				} else {
+				default:
 					// Backend lines are untrusted free text that bypassed
 					// the collector allowlist, so redact secrets and PII.
 					res.Lines = evidence.RedactLines(lines)
