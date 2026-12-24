@@ -240,9 +240,10 @@ Every outbound text is scanned after pseudonymization. The scanner looks for:
 - whole private key blocks (PEM, through the END line)
 - credentials in URLs (`scheme://user:pw@host`, `scheme://:pw@host`); the
   scheme and host stay
-- provider API keys (`sk-…`, `sk_live_…`, `rk_live_…`, `AIza…`, `ghp_…`,
-  `gho_…`, `ghs_…`, `github_pat_…`, `xox…`, `glpat-…`, Grafana `glsa_…`)
-- AWS access key IDs (`AKIA…`, `ASIA…`)
+- provider API keys (`sk-…`, `sk_live_…`, `rk_live_…`, `whsec_…`, `AIza…`,
+  `ghp_…`, `gho_…`, `ghu_…`, `ghs_…`, `ghr_…`, `github_pat_…`, `xox…`,
+  `xapp-…`, `glpat-…`, Grafana `glsa_…`)
+- AWS access key IDs (`AKIA…`, `ASIA…`, `ABIA…`, `ACCA…`)
 - JWTs
 - `Authorization` header values: `Bearer`, `Basic` and other schemes; the
   scheme name stays

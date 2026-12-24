@@ -125,7 +125,8 @@ tasks live in process memory: a restart ends them and clients start again, so
 each runs as one instance or behind sticky sessions. The incidents database
 is SQLite in WAL mode with a 5-second busy timeout, so `watch` and CLI
 commands can share one file on a local filesystem; copy it together with its
-`-wal` and `-shm` files, or while no process has it open. `k8g db export`
+`-wal` and `-shm` files, or while no process has it open. It is created 0600,
+and an existing file open to group or others is made private. `k8g db export`
 writes a consistent copy even while `watch` runs, and `db import` restores it
 into a new file. `db size` shows its size and `db trim` deletes the oldest
 history; `watch --db-max-bytes` trims on its own when the file nears that size
@@ -144,8 +145,11 @@ with level and component, a `---` marker when shutdown starts and a closing
 line with the uptime. Whenever a limit refuses work, a timeout cuts it short or
 a request is rejected, a warning names the limit and how to raise it; repeated
 warnings collapse to one per minute with a count. Secrets, URLs with tokens and
-request bodies are never logged. `--log-format json` serves log pipelines, and
-the operator routes controller-runtime and client-go through the same logger.
+request bodies are never logged. Control and format characters (escape
+sequences, bidirectional overrides) appear as escapes in both formats, so text
+from a request cannot drive the terminal showing the log. `--log-format json`
+serves log pipelines, and the operator routes controller-runtime and client-go
+through the same logger.
 
 **Kubernetes-version tolerance.** Analyzers rely on stable fields and handle
 differences between versions and distributions, for example crash loops
@@ -216,12 +220,17 @@ the [remediation operations](remediation-operations.md).
 **Admission webhook.** The guardian webhook fails open by default
 (`failurePolicy: Ignore`), caches its policy for a few seconds and reports
 ready only once the policy has loaded. Its serving certificate comes from Helm
-or from cert-manager, and it reloads a renewed pair without a restart.
+or from cert-manager, and it reloads a renewed pair without a restart. It reads
+each request body under a deadline before taking an evaluation slot, verifies
+client certificates only with `--client-ca`, and answers `/status` only with
+`--status-token-file` or a client certificate.
 
 **Operator.** `k8g-operator` (controller-runtime) reconciles `Incident`,
 `Investigation`, `GuardianPolicy` and `RemediationPlan` resources with optional
 leader election. It reuses the same collector, planner and telemetry probes as
 the CLI, and summarizes each probe's outcome in the `Investigation` status.
+An `Investigation` or `RemediationPlan` reads about and acts on its own
+namespace only; another target namespace is refused before collection.
 
 Schemas embedded in comparison and watch outputs are kept in sync by
 `scripts/sync-derived-schemas.py`; `make check` fails on drift. `make check`

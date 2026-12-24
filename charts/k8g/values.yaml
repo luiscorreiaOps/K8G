@@ -442,7 +442,9 @@ guardianWebhook:
   # Declarative policy, picked up without a restart (re-read every 5s by
   # default). The default matches the built-in policy and only protects the
   # k8g-action-lab lab namespace; replace it with your own rules. Check a
-  # draft with `k8g guardian-webhook policy validate` and `policy test`.
+  # draft with `k8g guardian-webhook policy validate` and `policy test`. At
+  # most 1 MiB; a policy that is empty or has no rules is refused unless it
+  # sets allowEmpty: true, and a refused reload keeps the last good policy.
   policy: |
     version: "chart-default"
     rules:

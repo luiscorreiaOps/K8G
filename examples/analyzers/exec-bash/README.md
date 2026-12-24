@@ -10,8 +10,10 @@ k8g scan --external-analyzer-exec lb-ports=/opt/k8g/analyzers/lb-ports.sh
 ```
 
 Findings appear as `ext.lb-ports.loadbalancer-unexpected-port`. K8G refuses a
-program or directory that is group- or world-writable, or owned by someone
-other than you or root. See [docs/external-analyzers.md](../../../docs/external-analyzers.md).
+program, its directory or any directory above it that is owned by someone
+other than you or root, or group- or world-writable (a sticky directory such
+as `/tmp` excepted above the program's own), and runs the file it checked.
+See [docs/external-analyzers.md](../../../docs/external-analyzers.md).
 
 Try it offline: `./analyzer.sh analyze < request.json`, where `request.json` is
 an `AnalyzeRequest` in protobuf JSON.

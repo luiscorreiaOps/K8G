@@ -15,7 +15,7 @@ import grpc
 from k8g.analyzer.v1alpha1 import analyzer_pb2 as pb
 from k8g.analyzer.v1alpha1 import analyzer_pb2_grpc as pb_grpc
 
-SOCKET = os.environ.get("ANALYZER_SOCKET", "/var/run/k8g-analyzers/owner-label.sock")
+SOCKET = os.environ.get("ANALYZER_SOCKET", "/var/run/k8g-analyzers/owner-label/owner-label.sock")
 OWNER_LABEL = "owner"
 
 
