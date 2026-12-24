@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/runbook"
 )
 
 // Retrieval storage bounds. MaxRunbookChunks matches rag.MaxChunks.
@@ -281,13 +282,26 @@ func (s *Store) IncidentDigests(ctx context.Context, cluster, namespace string, 
 		}
 		if err := json.Unmarshal([]byte(data), &payload); err == nil {
 			d.Namespace = boundedIdentifier(payload.Resource.Namespace)
+			advisory := 0
 			for _, r := range payload.Rules {
+				// Rule IDs of external analyzers and local rules are
+				// written outside K8G: digests feed model prompts and
+				// embedding inputs, which advisory findings never reach.
+				if runbook.Advisory(r) {
+					advisory++
+					continue
+				}
 				if len(d.Rules) == maxDigestRules {
 					break
 				}
 				if r = boundedIdentifier(r); r != "" {
 					d.Rules = append(d.Rules, r)
 				}
+			}
+			if advisory > 0 && len(d.Rules) == 0 {
+				// Opened by advisory findings alone: its resource and
+				// severity come from them too.
+				return nil
 			}
 		}
 		d.Kind, d.Name = boundedIdentifier(d.Kind), boundedIdentifier(d.Name)

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/luiscorreiaOps/K8G/internal/rag"
 )
 
 // RunbookDocument is bounded local Markdown selected explicitly by the
@@ -134,8 +136,7 @@ func (s *Store) SearchRunbookDocuments(ctx context.Context, collectionID, query 
 		if score == 0 {
 			continue
 		}
-		snippet := runbookSnippet(content, terms)
-		ranked = append(ranked, RunbookSearchResult{ID: id, Path: path, Title: title, Snippet: snippet, Score: score})
+		ranked = append(ranked, safeRunbookResult(id, path, title, runbookSnippet(content, terms), score))
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -187,7 +188,7 @@ func (s *Store) FindRunbookDocumentsByEntity(ctx context.Context, collectionID, 
 		if strings.Contains(links, qualified) {
 			score = 2
 		}
-		ranked = append(ranked, RunbookSearchResult{ID: id, Path: path, Title: title, Snippet: runbookSnippet(content, []string{name}), Score: score})
+		ranked = append(ranked, safeRunbookResult(id, path, title, runbookSnippet(content, []string{name}), score))
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -212,6 +213,14 @@ func (s *Store) FindRunbookDocumentsByEntity(ctx context.Context, collectionID, 
 var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
 func escapeLike(s string) string { return likeEscaper.Replace(s) }
+
+// safeRunbookResult is a lexical search result as prompts, MCP clients and
+// terminals receive it, cleaned like a hybrid passage (rag.Snippet): runbook
+// text is untrusted, so control and format characters are removed and
+// secret shapes redacted before it leaves the store.
+func safeRunbookResult(id, path, title, snippet string, score int) RunbookSearchResult {
+	return RunbookSearchResult{ID: id, Path: rag.Snippet(path, 200), Title: rag.Snippet(title, 200), Snippet: rag.Snippet(snippet, rag.MaxSnippetRunes), Score: score}
+}
 
 func runbookSnippet(content string, terms []string) string {
 	runes := []rune(content)

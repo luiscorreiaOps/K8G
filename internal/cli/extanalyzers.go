@@ -8,6 +8,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/extanalyzer"
 	"github.com/luiscorreiaOps/K8G/internal/localrules"
+	"github.com/luiscorreiaOps/K8G/internal/runbook"
 	"github.com/spf13/cobra"
 )
 
@@ -145,13 +146,14 @@ func externalScope(cmd *cobra.Command, args []string) extanalyzer.Scope {
 	return extanalyzer.Scope{}
 }
 
-// withoutExternalFindings drops findings from external analyzers, whose
-// text and rule IDs come from programs outside K8G, before findings feed
-// model prompts or retrieval queries (the planner applies the same rule).
+// withoutExternalFindings drops advisory findings, from external analyzers
+// and local rules, whose text and rule IDs are written outside K8G, before
+// findings feed model prompts or retrieval queries (the planner applies
+// the same rule, runbook.Advisory).
 func withoutExternalFindings(findings []domain.Finding) []domain.Finding {
 	out := make([]domain.Finding, 0, len(findings))
 	for _, f := range findings {
-		if !strings.HasPrefix(f.Analyzer, extanalyzer.RulePrefix) {
+		if !runbook.Advisory(f.Analyzer) {
 			out = append(out, f)
 		}
 	}

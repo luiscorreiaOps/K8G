@@ -104,7 +104,9 @@ the run itself does not fail.
 
 External findings are excluded from the investigation planner (primary finding,
 runbook choice, advisor prompt and options), from retrieval queries for the
-advisor and from fine-tuning dataset export. Their analyzer IDs never match a
+advisor and from fine-tuning dataset export. Similar past incidents offered
+to a model or an MCP client list only built-in rule IDs, and an incident
+that external findings or local rules opened alone is not offered. Their analyzer IDs never match a
 typed runbook, even approximately, and never map to a remediation operation.
 
 ## Transports
@@ -177,7 +179,10 @@ names in lowerCamelCase or as in the proto, enums as names such as
   MCP stdio protocol).
 - The program runs in its own process group, which K8G kills when the call
   returns, at the deadline or not: a child left in the background does not
-  outlive the call.
+  outlive the call. This is cleanup, not a sandbox: a descendant that leaves
+  the group on purpose (`setsid`, a double fork into a new group) is not
+  killed, and the program can do anything your account can. Install only
+  analyzers you trust, or run them as gRPC sidecars under their own UID.
 - Exec analyzers are supported on Linux and macOS only.
 
 ## Flags

@@ -7,11 +7,16 @@ import (
 
 // Grounding reasons, fixed strings safe for logs and metrics.
 const (
-	GroundingUngroundedURL    = "url-not-in-context"
-	GroundingMutatingCommand  = "mutating-command"
-	GroundingShellCommand     = "shell-command"
-	GroundingMarkup           = "markup"
-	maxGroundingCommandWindow = 4
+	GroundingUngroundedURL   = "url-not-in-context"
+	GroundingMutatingCommand = "mutating-command"
+	GroundingShellCommand    = "shell-command"
+	GroundingMarkup          = "markup"
+	// maxGroundingCommandWindow bounds how many words after a tool name
+	// are read to find its subcommand. Global flags and their values
+	// ("--context prod -n kube-system --as admin") come before the
+	// subcommand and each pair uses two words, so the window must cover
+	// several pairs or a write command hides behind them.
+	maxGroundingCommandWindow = 16
 )
 
 // GroundExplanation checks a sanitized model note against the prompt
@@ -207,13 +212,15 @@ func commandWords(s string) []string {
 	})
 }
 
-// toolName is w's base name without a trailing colon or period, so
-// "/usr/local/bin/kubectl" and "kubectl:" both read as kubectl.
+// toolName is w's base name without a trailing colon or period or a
+// Windows ".exe" suffix, so "/usr/local/bin/kubectl", "kubectl:" and
+// "kubectl.exe" all read as kubectl.
 func toolName(w string) string {
-	if i := strings.LastIndexByte(w, '/'); i >= 0 {
+	if i := strings.LastIndexAny(w, `/\`); i >= 0 {
 		w = w[i+1:]
 	}
-	return strings.TrimRight(w, ".:")
+	w = strings.TrimRight(w, ".:")
+	return strings.TrimSuffix(w, ".exe")
 }
 
 // subcommand returns the first word of words that is not a flag, looking
