@@ -681,6 +681,15 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 			return nil
 		})
 		elapsed := time.Since(started).Round(time.Second)
+		// Stopped on request (SIGINT or SIGTERM): the samples taken stand,
+		// and no --timeout advice applies.
+		if errors.Is(err, context.Canceled) && cmd.Context().Err() != nil {
+			if persistFailures > 0 {
+				log.Warnf("%d write(s) to --db failed during this run; the samples above were analyzed but not all were saved", persistFailures)
+			}
+			log.Closing("watch stopped on request after %s", elapsed)
+			return nil
+		}
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 			log.Warnf("watch stopped by the %s deadline or a cancellation after %s; requested samples may be incomplete (raise --timeout)", cfg.Timeout, elapsed)
 			log.Closing("watch stopped early after %s", elapsed)

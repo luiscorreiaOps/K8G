@@ -163,7 +163,7 @@ type Contents struct {
 
 // ErrNoSpace means the file system had no room for a new pack. Nothing
 // was left behind: the previous generation, if any, is untouched.
-var ErrNoSpace = errors.New("not enough free space for a new learned pack")
+var ErrNoSpace = errors.New("no room for a new learned pack (disk full, over quota or over a file size limit)")
 
 // freeBytes reports the space available to this user in dir's file
 // system; tests replace it.

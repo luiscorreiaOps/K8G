@@ -145,6 +145,19 @@ contains.
   leaves out a new workload's own creation and a Node's recovery (Ready
   again, pressure gone), which no longer lowers confidence as a disruption.
   Routine autoscaler rescales are not suspects either.
+- Hardening: each external analyzer sidecar has its own socket volume and
+  UID, which `--external-analyzer-uid` checks against the socket's owner and,
+  on Linux, the serving process; only the `learned` analyzer adds routine
+  context; exec analyzers run the very file that was checked and leave no
+  child process behind. The Guardian webhook reads request bodies before
+  taking a slot, can require client certificates (`--client-ca`), serves
+  `/status` only with `--status-token-file`, caps policy files at 1 MiB and
+  needs `allowEmpty: true` for a policy with no rules; watch checkpoints live
+  in a private state directory. `RemediationPlan` and `Investigation` act
+  only in their own namespace. Learned pack writers wait for each other.
+  Redaction covers more secret forms, logs escape control characters, JSON
+  nested deeper than 64 levels is refused and the incident database is
+  private (0600).
 
 ### AI
 

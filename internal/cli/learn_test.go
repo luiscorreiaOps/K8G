@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -198,5 +199,50 @@ func TestLearnSigningDeclarations(t *testing.T) {
 		if code, _, errOut := run(t, args...); code != 2 || !strings.Contains(errOut, "neither overrides the other") {
 			t.Fatalf("%s: a flag contradicting the config file: %d %s", cmd[0], code, errOut)
 		}
+	}
+}
+
+// Concurrent writers of one pack keep every change: each derives from the
+// generation the previous one wrote.
+func TestLearnConcurrentWritersKeepEveryChange(t *testing.T) {
+	t.Setenv("K8G_NO_WELCOME", "1")
+	root := filepath.Join(t.TempDir(), "pack")
+	now := time.Now().UTC().Truncate(time.Hour)
+	var pts []routine.Point
+	for at := now.AddDate(0, 0, -28); at.Before(now); at = at.Add(time.Hour) {
+		v := 0.0
+		if at.Hour() == 8 {
+			v = 5
+		}
+		pts = append(pts, routine.Point{At: at, Value: v})
+	}
+	var series []routine.Series
+	for i := range 8 {
+		s, err := routine.Learn(fmt.Sprintf("s%d", i), pts, time.UTC)
+		if err != nil {
+			t.Fatal(err)
+		}
+		series = append(series, s)
+	}
+	dir, n, _ := learn.NextDir(root)
+	if err := learnedpack.Write(dir, learnedpack.Contents{Generation: n, CreatedAt: now, K8GVersion: "t",
+		Routines: &routine.File{SchemaVersion: routine.SchemaVersion, TimeZone: "UTC", LearnedAt: now, From: now.AddDate(0, 0, -28), To: now, Series: series}}); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Go(func() {
+			if code, _, errOut := run(t, "learn", "pause", "--dir", root, "--sign-key", "off", fmt.Sprintf("routine:s%d", i)); code != 0 {
+				t.Errorf("pause s%d: %d %s", i, code, errOut)
+			}
+		})
+	}
+	wg.Wait()
+	p, _, err := learn.Current(root, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Manifest.Paused) != 8 || p.Manifest.Generation != 9 {
+		t.Fatalf("generation %d paused %v: a concurrent change was lost", p.Manifest.Generation, p.Manifest.Paused)
 	}
 }

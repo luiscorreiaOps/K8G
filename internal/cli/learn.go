@@ -119,6 +119,11 @@ func learnBuildCommand(out io.Writer, output *string, decl *learnedDecl) *cobra.
 		written, gen := "", 0
 		var paused []string
 		if !dryRun && len(res.Routines.Series) > 0 {
+			release, err := lockPack(cmd.Context(), dir, true)
+			if err != nil {
+				return err
+			}
+			defer release()
 			next, n, err := learn.NextDir(dir)
 			if err != nil {
 				return fail(1, "--dir: "+storageError(err))
@@ -383,6 +388,11 @@ func deriveGeneration(ctx context.Context, out io.Writer, decl *learnedDecl, dir
 	if err != nil {
 		return err
 	}
+	release, err := lockPack(ctx, dir, false)
+	if err != nil {
+		return err
+	}
+	defer release()
 	now := time.Now()
 	p, skipped, err := learn.Source(dir, now, signer.Keys(trusted))
 	logSkipped(ctx, dir, skipped)
@@ -504,6 +514,11 @@ func learnRollbackCommand(out io.Writer, decl *learnedDecl) *cobra.Command {
 		if err != nil {
 			return err
 		}
+		release, err := lockPack(cmd.Context(), dir, false)
+		if err != nil {
+			return err
+		}
+		defer release()
 		by := actor()
 		// The generation in use now, which undoing restores.
 		var before int
@@ -789,4 +804,21 @@ func logSkipped(ctx context.Context, dir string, skipped []learn.Skipped) {
 	for _, s := range skipped {
 		logx.From(ctx).Named("learn").Warnf("learned pack generation %d in %s skipped: %v", s.Generation, dir, s.Err)
 	}
+}
+
+// lockPack takes the pack's writer lock, saying so when it has to wait for
+// another writer; create is for writers that may start a pack.
+func lockPack(ctx context.Context, dir string, create bool) (func(), error) {
+	release, err := learn.Lock(ctx, dir, 0, create)
+	if err == nil {
+		return release, nil
+	}
+	if !errors.Is(err, learn.ErrLocked) {
+		return nil, fail(1, err.Error())
+	}
+	logx.From(ctx).Named("learn").Infof("waiting up to %s for another k8g learn command writing %s", learn.LockWait, dir)
+	if release, err = learn.Lock(ctx, dir, learn.LockWait, create); err != nil {
+		return nil, fail(1, err.Error())
+	}
+	return release, nil
 }

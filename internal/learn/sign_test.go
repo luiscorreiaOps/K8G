@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/learnedpack"
 )
@@ -227,5 +228,60 @@ func TestSourceRefusesADamagedSignedPack(t *testing.T) {
 	}
 	if _, _, err := Source(root, now, Signer{Key: priv}.Keys(nil)); err == nil || !strings.Contains(err.Error(), "has a signature") {
 		t.Fatalf("a damaged signed pack was taken as never signed: %v", err)
+	}
+}
+
+// Writers of one pack are serialized: while one holds the lock another
+// waits, and a writer that gives up says so.
+func TestLockSerializesWriters(t *testing.T) {
+	root, _, _ := signedRoot(t)
+	release, err := Lock(t.Context(), root, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Lock(t.Context(), root, 200*time.Millisecond, false); !errors.Is(err, ErrLocked) {
+		t.Fatalf("a second writer got the lock: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		r, err := Lock(t.Context(), root, 5*time.Second, false)
+		if err == nil {
+			r()
+		}
+		done <- err
+	}()
+	time.Sleep(200 * time.Millisecond)
+	release()
+	if err := <-done; err != nil {
+		t.Fatalf("the waiting writer did not get the lock: %v", err)
+	}
+	if gens, _ := Generations(root); len(gens) != 1 {
+		t.Fatalf("the lock file is listed as a generation: %v", gens)
+	}
+}
+
+// A writer that cannot start a pack leaves a missing directory alone, and
+// waiting for the lock ends with the context.
+func TestLockMissingRootAndCancel(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "typo", "pack")
+	release, err := Lock(t.Context(), missing, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if _, err := os.Lstat(filepath.Dir(missing)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a missing pack directory was created: %v", err)
+	}
+	root, _, _ := signedRoot(t)
+	held, err := Lock(t.Context(), root, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held()
+	ctx, cancel := context.WithCancel(t.Context())
+	time.AfterFunc(100*time.Millisecond, cancel)
+	start := time.Now()
+	if _, err := Lock(ctx, root, time.Minute, false); !errors.Is(err, context.Canceled) || time.Since(start) > 5*time.Second {
+		t.Fatalf("waiting did not stop with the context: %v after %s", err, time.Since(start))
 	}
 }

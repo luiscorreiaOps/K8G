@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"strings"
 	"text/tabwriter"
@@ -392,7 +393,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 				b, err = evidence.Load(file)
 			}
 			if err != nil {
-				return fail(1, "cannot read evidence bundle: "+err.Error())
+				return fail(bundleExit(err), "cannot read evidence bundle: "+err.Error())
 			}
 		} else {
 			collectCtx, collectSpan := telemetry.Tracer().Start(cmd.Context(), "k8g.collect")
@@ -1229,4 +1230,14 @@ func renderOperatorNotes(w io.Writer, inv *domain.Investigation) {
 			line("similar incident "+s.Resource, s.OperatorNote)
 		}
 	}
+}
+
+// bundleExit is 2 for a missing or invalid bundle, which is bad input like a
+// bad --config, and 1 when reading an existing one failed (permissions, I/O).
+func bundleExit(err error) int {
+	var pe *fs.PathError
+	if errors.As(err, &pe) && !errors.Is(err, fs.ErrNotExist) {
+		return 1
+	}
+	return 2
 }
