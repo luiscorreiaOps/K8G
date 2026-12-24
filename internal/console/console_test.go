@@ -921,3 +921,47 @@ func TestIntroOnlyWhileTheFirstCollectionRuns(t *testing.T) {
 		t.Fatal("a rescan brought the intro back")
 	}
 }
+
+func TestHoldingEscOnOverviewAsksToQuit(t *testing.T) {
+	m := start(t, fixture(t), caps[0], 100, 30)
+	clock := time.Unix(1_700_000_000, 0)
+	m.now = func() time.Time { return clock }
+	// Single presses a second apart are not a hold.
+	for range 8 {
+		m.update(key("esc"))
+		clock = clock.Add(time.Second)
+	}
+	if m.confirmQuit {
+		t.Fatal("separate Esc presses opened the quit question")
+	}
+	// A held key: a first delay, then a repeat every 33ms.
+	m.update(key("esc"))
+	clock = clock.Add(600 * time.Millisecond)
+	for range 140 {
+		m.update(key("esc"))
+		clock = clock.Add(33 * time.Millisecond)
+	}
+	if !m.confirmQuit {
+		t.Fatal("holding Esc for 5s did not ask to quit")
+	}
+	v := stripStyle(m.view())
+	if !strings.Contains(v, "Leave the K8G console?") || !strings.Contains(v, "[y] Yes") || !strings.Contains(v, "[n] No") {
+		t.Fatalf("quit question missing:\n%s", v)
+	}
+	checkFrame(t, m, 100, 30)
+	// The hold goes on: still asking.
+	m.update(key("esc"))
+	if !m.confirmQuit || m.quit {
+		t.Fatal("the held Esc answered the question")
+	}
+	m.update(key("n"))
+	if m.confirmQuit || m.quit {
+		t.Fatal("n did not keep the console open")
+	}
+	// Ask again and say yes.
+	m.confirmQuit = true
+	m.update(key("y"))
+	if !m.quit {
+		t.Fatal("y did not quit")
+	}
+}

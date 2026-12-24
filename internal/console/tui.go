@@ -81,6 +81,10 @@ type model struct {
 	// intro is on during the first collection, from introFrom.
 	intro     bool
 	introFrom time.Time
+	// escFrom and escLast time a held Esc on Overview; confirmQuit is on
+	// while the quit question is open.
+	escFrom, escLast time.Time
+	confirmQuit      bool
 }
 
 func newModel(ctx context.Context, s *state) *model {
@@ -221,6 +225,9 @@ func (m *model) update(msg any) []cmd {
 		m.s.push(m.s.investigation(msg.report, msg.target))
 		m.s.announce(m.s.caps.G().Check+" investigated "+targetLabel(msg.target)+" in "+took, tui.OK, m.now())
 	case mouseMsg:
+		if m.confirmQuit {
+			return nil
+		}
 		return m.mouse(msg)
 	case keyMsg:
 		return m.key(msg)
@@ -232,6 +239,13 @@ func (m *model) key(k keyMsg) []cmd {
 	if k.key == "ctrl+c" {
 		m.quit = true
 		return nil
+	}
+	if m.confirmQuit {
+		m.confirmKey(k)
+		return nil
+	}
+	if k.key != "esc" {
+		m.escLast = time.Time{}
 	}
 	if m.mode != "" {
 		return m.typing(k)
@@ -285,6 +299,7 @@ func (m *model) key(k keyMsg) []cmd {
 		}
 		if m.s.tab == tabOverview {
 			m.escs = 0
+			m.holdEsc()
 			return nil
 		}
 		m.escs++
@@ -613,7 +628,11 @@ func (m *model) view() string {
 		bottom = c.Paint(tui.Meta, strings.Repeat(g.Rule, max(0, m.w-ansi.StringWidth(pos)-2))+pos+strings.Repeat(g.Rule, 2))
 	}
 	rows = append(rows, bottom, m.footer())
-	return strings.Join(rows[:min(len(rows), m.h)], "\n")
+	rows = rows[:min(len(rows), m.h)]
+	if m.confirmQuit {
+		rows = m.quitBox(rows)
+	}
+	return strings.Join(rows, "\n")
 }
 
 func (m *model) items(p page, space int) []string {
@@ -698,6 +717,8 @@ func (m *model) buttons(p page, y int) string {
 func (m *model) footer() string {
 	c := m.s.caps
 	switch {
+	case m.confirmQuit:
+		return ansi.Truncate(" "+c.Badge(tui.Warning, "QUIT?")+"  "+c.Paint(tui.Keyword, "y")+" or Enter leaves, "+c.Paint(tui.Keyword, "n")+" stays", m.w, "")
 	case m.mode == "command":
 		hint := ""
 		if s := suggest(string(m.input)); len(s) > 0 {

@@ -173,3 +173,34 @@ func TestSortingAHundredThousandRowsStaysResponsive(t *testing.T) {
 		t.Errorf("a frame takes %s with %d rows", avg, n)
 	}
 }
+
+func TestCoverageSortsByObjects(t *testing.T) {
+	src := fixture(t)
+	for i := range src.snap.Report.Coverage {
+		src.snap.Report.Coverage[i].Objects = (i * 37) % 11
+	}
+	m := start(t, src, caps[0], 160, 60)
+	m = drive(t, m, key("c"))
+	if v := stripStyle(m.view()); !strings.Contains(v, "default order: problems first, then resource") || !strings.Contains(v, "< > or Shift+arrows change it") {
+		t.Fatalf("coverage does not say how it is ordered:\n%s", v)
+	}
+	st(m).sortCommand("objects desc")
+	prev := -1
+	for _, it := range st(m).current().items {
+		f := strings.Fields(stripStyle(it.l.plain()))
+		if len(f) < 3 || f[0] == "note" {
+			continue
+		}
+		var n int
+		if _, err := fmt.Sscan(f[2], &n); err != nil {
+			t.Fatalf("row %q", f)
+		}
+		if prev >= 0 && n > prev {
+			t.Fatalf("objects not descending: %d after %d", n, prev)
+		}
+		prev = n
+	}
+	if v := stripStyle(m.view()); !strings.Contains(v, "OBJECTS ▼") || !strings.Contains(v, "sorted by objects, descending") {
+		t.Fatalf("no arrow on OBJECTS:\n%s", v)
+	}
+}

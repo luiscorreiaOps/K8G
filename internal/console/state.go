@@ -390,7 +390,7 @@ func (s *state) incidents() table {
 		tb.search[i] = incidentText(is[i])
 	}
 	tb.head = func(n int) []line {
-		return []line{txt(tui.Meta, fmt.Sprintf(" %d incident(s)", n), tui.Meta, filterNote(s.filter), tui.Meta, "  not causal proof; Enter investigates; Shift+arrows or < > sort")}
+		return []line{txt(tui.Meta, fmt.Sprintf(" %d incident(s)", n), tui.Meta, filterNote(s.filter), tui.Meta, "  ownership correlation is not causal proof; Enter investigates")}
 	}
 	return tb
 }
@@ -412,7 +412,7 @@ func (s *state) findings() table {
 		tb.search[i] = findingText(f)
 	}
 	tb.head = func(n int) []line {
-		return []line{txt(tui.Meta, fmt.Sprintf(" %d %s", n, plural(n, "finding", "findings")), tui.Meta, filterNote(s.filter), tui.Meta, "  Enter opens; / filters; Shift+arrows or < > sort")}
+		return []line{txt(tui.Meta, fmt.Sprintf(" %d %s", n, plural(n, "finding", "findings")), tui.Meta, filterNote(s.filter), tui.Meta, "  Enter opens; / filters")}
 	}
 	return tb
 }

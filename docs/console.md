@@ -55,14 +55,15 @@ Every action works four ways:
 - **Keyboard:** arrows or `j`/`k`, PgUp/PgDn, Home/End, Enter, Esc or
   Backspace to go back, Tab and Shift+Tab or left/right between screens.
   In a sub-page Esc goes back one step; on a top-level screen other than
-  Overview, three Esc in a row go to Overview.
+  Overview, three Esc in a row go to Overview. On Overview, holding Esc for five
+  seconds asks whether to leave the console: `y` or Enter leaves, `n` stays.
 - **Commands:** `:` opens a command line, Tab completes the command name.
 - **Sorting:** Findings, Incidents and Coverage sort by a column. `>` or
   Shift+right picks the next column, `<` or Shift+left the previous one
   (past the last comes K8G's default order: severity, then resource);
   Shift+up and Shift+down set ascending or descending; a click on a column
   heading sorts by it and a second click flips it. The sorted heading
-  carries ▲ or ▼. Each screen keeps its own order, and rows that compare
+  carries ▲ or ▼, and the line above the table says the current order. Each screen keeps its own order, and rows that compare
   equal keep the default order among themselves. A list is laid out once
   per collection: sorting and filtering only reorder or pick the finished
   rows, so a list of 100,000 findings re-sorts in about a tenth of a

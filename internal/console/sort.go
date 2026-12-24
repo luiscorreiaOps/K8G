@@ -60,7 +60,7 @@ func coverageKey(c domain.Coverage, col int) sortKey {
 	case 1:
 		return sortKey{s: resourceName(c.Resource)}
 	case 2:
-		return sortKey{s: c.Status}
+		return sortKey{n: domain.CoverageRank(c.Status), s: c.Status}
 	case 3:
 		return sortKey{n: c.Objects}
 	}
@@ -157,16 +157,22 @@ func (s *state) sortCommand(arg string) {
 }
 
 // sortLabel says how the current list is ordered.
-func (s *state) sortLabel() string {
-	spec := s.sort[s.tab]
+func (s *state) sortLabel() string { return s.sortLabelOf(s.tab) }
+
+// sortLabelOf says how list t is ordered.
+func (s *state) sortLabelOf(t int) string {
+	spec := s.sort[t]
 	if spec.col == 0 {
+		if t == tabCoverage {
+			return "default order: problems first, then resource"
+		}
 		return "default order: severity, then resource"
 	}
 	dir := "ascending"
 	if spec.desc {
 		dir = "descending"
 	}
-	return fmt.Sprintf("sorted by %s, %s", sortColumns[s.tab][spec.col-1], dir)
+	return fmt.Sprintf("sorted by %s, %s", sortColumns[t][spec.col-1], dir)
 }
 
 // arrows are the sort direction marks.
@@ -266,6 +272,8 @@ func (s *state) listPage(t int, build func() table) page {
 		if tb.head != nil {
 			p.head = tb.head(len(idx))
 		}
+		// Every sortable list says how it is ordered and how to change it.
+		p.head = append(slices.Clip(p.head), txt(tui.Meta, " "+s.sortLabelOf(t)+"; ", tui.Keyword, "< >", tui.Meta, " or Shift+arrows change it, or click a heading"))
 		if len(idx) > 0 {
 			// The heading lines up with the rows, which the list draws
 			// after a pointer and a number column.
