@@ -57,7 +57,7 @@ func (f *fakeModel) Answer(_ context.Context, task, system, prompt string, maxTo
 }
 
 func TestCatalogHasStableNamesAndDefaults(t *testing.T) {
-	want := []string{"finding/explain", "finding/next-check", "incident/summary", "incident/next-check", "investigation/hypotheses", "coverage/gaps", "case/handoff", "case/response", "slo/burn", "sla/risk", "selection/correlation", "workload/why-down"}
+	want := []string{"finding/explain", "finding/next-check", "incident/summary", "incident/next-check", "investigation/hypotheses", "coverage/gaps", "case/handoff", "case/response", "slo/burn", "sla/risk", "selection/correlation", "workload/why-down", "workload/rightsize"}
 	var got []string
 	for _, q := range Catalog() {
 		got = append(got, q.Name())

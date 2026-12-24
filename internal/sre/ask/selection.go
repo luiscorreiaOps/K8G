@@ -13,7 +13,8 @@ const (
 	// KindSelection is a set of resources picked with correlate.Select and
 	// related to one other resource (FromSelection).
 	KindSelection Kind = "selection"
-	// KindWorkload is one workload and its Pods (FromWhyDown).
+	// KindWorkload is one workload and its Pods (FromWhyDown), or its
+	// rightsizing report (internal/sre/rightsize, FromRightsize).
 	KindWorkload Kind = "workload"
 )
 
@@ -25,6 +26,8 @@ func init() {
 			Ask: "From the relations and timing in the data, say how the selected resources relate to the other resource: which relations hold for most of them (give the counts as written), what the timing shows (as 'N minutes before', as given) and what the data cannot show. Relations and timing are not proof of cause; say so where it matters. Cite evidence labels. End with one read-only check. Name a resource only as written in the data's resources list."},
 		Question{Kind: KindWorkload, ID: "why-down", Label: "Why is this app down or failing?", MaxLines: 10,
 			Ask: "Why is this app down or failing? Answer from the data only, in this order: (1) the most likely cause, citing evidence labels such as [E1]; (2) one line starting 'Points to:' with the one resource that cause points to, written exactly as in the data's resources list (Kind/namespace/name, or Kind/name for a Node); (3) up to two alternatives, each with its evidence; (4) one read-only check that would confirm or rule out the cause. Relations and timing are not proof of cause. When the data does not show a cause, say so and what is missing."},
+		Question{Kind: KindWorkload, ID: "rightsize", Label: "Why these resource settings?", MaxLines: 10,
+			Ask: "Explain this workload's recommended CPU and memory requests, limits and autoscaling from its computed facts only: what the usage shows, why each value, how far its confidence goes and what to watch after a person applies it. Say when the data does not support a value, and do not propose values that are not in the data."},
 	)
 }
 

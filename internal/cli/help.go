@@ -49,6 +49,7 @@ var helpIndex = []struct{ group, name, short string }{
 	{"diagnose", "correlate", "Relate a set of resources to one other resource"},
 	{"diagnose", "rbac", "Check who can do what, from collected RBAC"},
 	{"diagnose", "query", "Query Prometheus, Loki, Tempo and other backends"},
+	{"diagnose", "rightsize", "Recommend requests, limits and HPA settings from usage"},
 	{"diagnose", "cloud-context", "Guess the cloud provider from Node metadata"},
 	{"evidence", "watch", "Take snapshots over time and report what changes"},
 	{"evidence", "replay", "Analyze a saved snapshot offline"},

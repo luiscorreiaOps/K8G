@@ -50,6 +50,9 @@ type Config struct {
 	// SRE declares SLOs, SLAs and where Prometheus SLIs are read
 	// (docs/sre.md); a --sre-file may declare them instead, never both.
 	SRE *sre.Declarations `json:"sre,omitempty"`
+	// Rightsize declares the Prometheus names and the policy of 'k8g
+	// rightsize'.
+	Rightsize *Rightsize `json:"rightsize,omitempty"`
 	// Source is the file the configuration was loaded from, for messages.
 	Source string `json:"-"`
 }
@@ -422,6 +425,9 @@ func (c Config) Validate() error {
 		return err
 	}
 	if err := c.SRE.Check("sre section of the config"); err != nil {
+		return err
+	}
+	if err := c.Rightsize.Validate(); err != nil {
 		return err
 	}
 	if c.APIVersion != domain.Version || !validNamespaces || c.PageSize < 1 || c.PageSize > 1000 || c.MaxObjects < 1 || c.MaxObjects > 100000 || (c.LLM != "off" && c.LLM != "choice") {

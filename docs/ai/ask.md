@@ -38,12 +38,14 @@ row or the open page; see [Console](../console.md#ai-answers).
 | `sla/risk` | a declared SLA and a `--period` | why the SLA is at risk |
 | `selection/correlation` | a selection and one other resource (the flags of `k8g select`, `--with`) | how the selection relates to it, from relations and timing |
 | `workload/why-down` | a workload or one of its Pods | the most likely cause, the one resource it points to, alternatives and one read-only check |
+| `workload/rightsize` | a workload (`ns/kind/name`, `--prometheus-endpoint`) | why these requests, limits and autoscaling, from the computed facts |
 
 The first question of each kind is its default: the one `--ai-answers
 auto` asks. A finding is named by its resource, with `--rule` when the
 resource has several; an incident by its owning workload; an
 investigation by its target, which is investigated first; the coverage
-takes no target; a case question takes an incident ID and the `--db`
+takes no target; a workload question reads its rightsizing over 14d
+from `--prometheus-endpoint` and sends the computed report only; a case question takes an incident ID and the `--db`
 file `k8g cases` reads (CLI only for now). A case is sent with its status,
 response times and timeline; every person (actor, owner) is sent as
 `person-1`, `person-2`, ..., in order of first appearance in the whole

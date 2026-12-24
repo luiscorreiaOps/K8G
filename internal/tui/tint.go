@@ -8,12 +8,30 @@ import (
 
 // statusColumns are the table columns whose cells are colored by value.
 var statusColumns = map[string]func(string) Role{
-	"SEVERITY":  SeverityRole,
-	"COVERAGE":  CoverageRole,
-	"STATUS":    statusRole,
-	"STATE":     stateRole,
-	"KEPT":      keptRole,
-	"SIGNATURE": signatureRole,
+	"SEVERITY":   SeverityRole,
+	"COVERAGE":   CoverageRole,
+	"STATUS":     statusRole,
+	"STATE":      stateRole,
+	"KEPT":       keptRole,
+	"SIGNATURE":  signatureRole,
+	"RISK":       levelRole(Critical, Warning, OK),
+	"CONFIDENCE": levelRole(OK, Warning, Meta),
+}
+
+// levelRole colors a high/medium/low column: risk is red when high,
+// confidence green.
+func levelRole(high, medium, low Role) func(string) Role {
+	return func(v string) Role {
+		switch v {
+		case "high":
+			return high
+		case "medium":
+			return medium
+		case "low", "insufficient-data", "usage-missing":
+			return low
+		}
+		return Plain
+	}
 }
 
 // keptRole colors whether learning kept an entry.

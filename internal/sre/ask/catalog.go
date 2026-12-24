@@ -1,8 +1,8 @@
 // Package ask holds K8G's focused AI questions: a fixed catalog of
 // questions about one selected item (a finding, an incident, an
-// investigation, the coverage of a snapshot, an SRE case, an SLO or an
-// SLA period), the prompt each builds
-// from that item's data only, and the validation every answer passes
+// investigation, the coverage of a snapshot, an SRE case, an SLO, an
+// SLA period or a workload's rightsizing), the prompt each builds from
+// that item's data only, and the validation every answer passes
 // before anyone sees it.
 //
 // It is never an open chat. A caller picks a question from the catalog

@@ -1,0 +1,879 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://k8g.io/schemas/rightsize.v1alpha1.json",
+  "description": "Output of 'k8g rightsize -o json': recommended CPU and memory requests, limits and autoscaling per workload, with the facts, coverage and confidence behind each value (docs/sre.md). Nothing in it was applied (applied is always false). Amounts are cores and bytes.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "namespace",
+    "generatedAt",
+    "from",
+    "to",
+    "window",
+    "timeZone",
+    "usage",
+    "policy",
+    "workloads",
+    "byWaste",
+    "byRisk",
+    "limitations",
+    "applied"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "k8g.io/v1alpha1"
+    },
+    "cluster": {
+      "type": "string"
+    },
+    "namespace": {
+      "type": "string",
+      "minLength": 1
+    },
+    "generatedAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "from": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "to": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "window": {
+      "type": "string"
+    },
+    "timeZone": {
+      "type": "string"
+    },
+    "usage": {
+      "enum": [
+        "prometheus",
+        "none"
+      ]
+    },
+    "policy": {
+      "$ref": "#/$defs/Policy"
+    },
+    "workloads": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Workload"
+      }
+    },
+    "byWaste": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "byRisk": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "limitations": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "applied": {
+      "const": false
+    }
+  },
+  "$defs": {
+    "Amount": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "A CPU amount in cores or a memory amount in bytes, with its Kubernetes quantity text.",
+      "required": [
+        "value",
+        "text"
+      ],
+      "properties": {
+        "value": {
+          "type": "number",
+          "minimum": 0
+        },
+        "text": {
+          "type": "string"
+        }
+      }
+    },
+    "Policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Percentiles and margins the recommendations used (fractions: 0.15 is 15%).",
+      "required": [
+        "cpuPercentile",
+        "cpuHeadroom",
+        "memoryPercentile",
+        "memoryHeadroom",
+        "memoryLimitMargin",
+        "oomMargin",
+        "cpuLimitFactor",
+        "cpuLimitMargin",
+        "hpaPeakMargin"
+      ],
+      "properties": {
+        "cpuPercentile": {
+          "enum": [
+            90,
+            95,
+            99
+          ]
+        },
+        "cpuHeadroom": {
+          "type": "number"
+        },
+        "memoryPercentile": {
+          "enum": [
+            95,
+            99
+          ]
+        },
+        "memoryHeadroom": {
+          "type": "number"
+        },
+        "memoryLimitMargin": {
+          "type": "number"
+        },
+        "oomMargin": {
+          "type": "number"
+        },
+        "cpuLimitFactor": {
+          "type": "number"
+        },
+        "cpuLimitMargin": {
+          "type": "number"
+        },
+        "hpaPeakMargin": {
+          "type": "number"
+        }
+      }
+    },
+    "HPA": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "minReplicas",
+        "maxReplicas"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "minReplicas": {
+          "type": "integer"
+        },
+        "maxReplicas": {
+          "type": "integer"
+        },
+        "targetCpuUtilization": {
+          "type": "integer"
+        },
+        "targetMemoryUtilization": {
+          "type": "integer"
+        },
+        "currentReplicas": {
+          "type": "integer"
+        },
+        "otherMetrics": {
+          "type": "boolean"
+        }
+      }
+    },
+    "Ref": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "namespace",
+        "name"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "Deployment",
+            "StatefulSet",
+            "DaemonSet"
+          ]
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      }
+    },
+    "Replicas": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Desired replicas, and the pods reporting usage per step (observed).",
+      "required": [],
+      "properties": {
+        "desired": {
+          "type": "integer"
+        },
+        "observedMin": {
+          "type": "integer"
+        },
+        "observedMax": {
+          "type": "integer"
+        },
+        "observedMean": {
+          "type": "number"
+        }
+      }
+    },
+    "Current": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "cpuRequest": {
+          "$ref": "#/$defs/Amount"
+        },
+        "cpuLimit": {
+          "$ref": "#/$defs/Amount"
+        },
+        "memoryRequest": {
+          "$ref": "#/$defs/Amount"
+        },
+        "memoryLimit": {
+          "$ref": "#/$defs/Amount"
+        }
+      }
+    },
+    "Coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "points",
+        "steps",
+        "present",
+        "ratio",
+        "span",
+        "gaps",
+        "pods",
+        "dropped"
+      ],
+      "properties": {
+        "points": {
+          "type": "integer"
+        },
+        "steps": {
+          "type": "integer"
+        },
+        "present": {
+          "type": "integer"
+        },
+        "ratio": {
+          "type": "number"
+        },
+        "span": {
+          "type": "string"
+        },
+        "gaps": {
+          "type": "integer"
+        },
+        "longestGap": {
+          "type": "string"
+        },
+        "pods": {
+          "type": "integer"
+        },
+        "dropped": {
+          "type": "integer"
+        }
+      }
+    },
+    "Anomalies": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "count",
+        "share",
+        "excluded",
+        "p99WithAnomalies"
+      ],
+      "properties": {
+        "count": {
+          "type": "integer"
+        },
+        "share": {
+          "type": "number"
+        },
+        "excluded": {
+          "type": "boolean"
+        },
+        "p99WithAnomalies": {
+          "type": "number"
+        }
+      }
+    },
+    "CPU": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "CPU usage in cores per pod and step.",
+      "required": [
+        "p50",
+        "p90",
+        "p95",
+        "p99",
+        "max",
+        "anomalies",
+        "throttledPeriods",
+        "periods"
+      ],
+      "properties": {
+        "p50": {
+          "type": "number"
+        },
+        "p90": {
+          "type": "number"
+        },
+        "p95": {
+          "type": "number"
+        },
+        "p99": {
+          "type": "number"
+        },
+        "max": {
+          "type": "number"
+        },
+        "anomalies": {
+          "$ref": "#/$defs/Anomalies"
+        },
+        "throttledRatio": {
+          "type": "number"
+        },
+        "throttledPeriods": {
+          "type": "number"
+        },
+        "periods": {
+          "type": "number"
+        }
+      }
+    },
+    "Memory": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Memory working set in bytes.",
+      "required": [
+        "p50",
+        "p95",
+        "p99",
+        "max",
+        "anomalies"
+      ],
+      "properties": {
+        "p50": {
+          "type": "number"
+        },
+        "p95": {
+          "type": "number"
+        },
+        "p99": {
+          "type": "number"
+        },
+        "max": {
+          "type": "number"
+        },
+        "anomalies": {
+          "$ref": "#/$defs/Anomalies"
+        }
+      }
+    },
+    "Hour": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "class",
+        "hour",
+        "points",
+        "cpuP95",
+        "memoryP95"
+      ],
+      "properties": {
+        "class": {
+          "enum": [
+            "workday",
+            "weekend"
+          ]
+        },
+        "hour": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 23
+        },
+        "points": {
+          "type": "integer"
+        },
+        "cpuP95": {
+          "type": "number"
+        },
+        "memoryP95": {
+          "type": "number"
+        }
+      }
+    },
+    "Leak": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "suspected",
+        "growthPerDay",
+        "r2",
+        "pods",
+        "judged",
+        "baseline",
+        "baselineMax"
+      ],
+      "properties": {
+        "suspected": {
+          "type": "boolean"
+        },
+        "growthPerDay": {
+          "type": "number"
+        },
+        "r2": {
+          "type": "number"
+        },
+        "pods": {
+          "type": "integer"
+        },
+        "judged": {
+          "type": "integer"
+        },
+        "baseline": {
+          "type": "number"
+        },
+        "baselineMax": {
+          "type": "number"
+        }
+      }
+    },
+    "OOM": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kills",
+        "pods"
+      ],
+      "properties": {
+        "kills": {
+          "type": "integer"
+        },
+        "pods": {
+          "type": "integer"
+        },
+        "source": {
+          "enum": [
+            "usage",
+            "snapshot"
+          ]
+        },
+        "point": {
+          "$ref": "#/$defs/Amount"
+        }
+      }
+    },
+    "Recommendation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "resource",
+        "setting",
+        "action",
+        "formula",
+        "facts",
+        "confidence",
+        "reason"
+      ],
+      "properties": {
+        "resource": {
+          "enum": [
+            "cpu",
+            "memory"
+          ]
+        },
+        "setting": {
+          "enum": [
+            "request",
+            "limit"
+          ]
+        },
+        "action": {
+          "enum": [
+            "set",
+            "none",
+            "keep",
+            "insufficient-data"
+          ]
+        },
+        "current": {
+          "$ref": "#/$defs/Amount"
+        },
+        "recommended": {
+          "$ref": "#/$defs/Amount"
+        },
+        "alternative": {
+          "$ref": "#/$defs/Amount"
+        },
+        "formula": {
+          "type": "string"
+        },
+        "facts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "confidence": {
+          "enum": [
+            "high",
+            "medium",
+            "low"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "Risk": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Share of observed samples above the recommended values, and the OOM and throttling risk they leave (high, medium or low).",
+      "required": [
+        "cpuAboveRequest",
+        "cpuAboveLimit",
+        "memoryAboveRequest",
+        "memoryAboveLimit",
+        "oom",
+        "throttling"
+      ],
+      "properties": {
+        "cpuAboveRequest": {
+          "type": "number"
+        },
+        "cpuAboveLimit": {
+          "type": "number"
+        },
+        "memoryAboveRequest": {
+          "type": "number"
+        },
+        "memoryAboveLimit": {
+          "type": "number"
+        },
+        "oom": {
+          "enum": [
+            "high",
+            "medium",
+            "low"
+          ]
+        },
+        "throttling": {
+          "enum": [
+            "high",
+            "medium",
+            "low"
+          ]
+        }
+      }
+    },
+    "Savings": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Current minus recommended requests times the mean replica count: positive is released, negative is needed.",
+      "required": [
+        "cpuCores",
+        "memoryGiB"
+      ],
+      "properties": {
+        "cpuCores": {
+          "type": "number"
+        },
+        "memoryGiB": {
+          "type": "number"
+        }
+      }
+    },
+    "RiskSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "level",
+        "score"
+      ],
+      "properties": {
+        "level": {
+          "enum": [
+            "high",
+            "medium",
+            "low"
+          ]
+        },
+        "score": {
+          "type": "integer"
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "Container": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "status",
+        "current",
+        "coverage",
+        "oom",
+        "restarts",
+        "recommendations",
+        "savings"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "ok",
+            "insufficient-data",
+            "usage-missing"
+          ]
+        },
+        "missing": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "current": {
+          "$ref": "#/$defs/Current"
+        },
+        "coverage": {
+          "$ref": "#/$defs/Coverage"
+        },
+        "cpu": {
+          "$ref": "#/$defs/CPU"
+        },
+        "memory": {
+          "$ref": "#/$defs/Memory"
+        },
+        "profile": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Hour"
+          }
+        },
+        "leak": {
+          "$ref": "#/$defs/Leak"
+        },
+        "oom": {
+          "$ref": "#/$defs/OOM"
+        },
+        "restarts": {
+          "type": "integer"
+        },
+        "recommendations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Recommendation"
+          }
+        },
+        "risk": {
+          "$ref": "#/$defs/Risk"
+        },
+        "savings": {
+          "$ref": "#/$defs/Savings"
+        }
+      }
+    },
+    "Autoscaling": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "advice",
+        "peakToTrough",
+        "targetUtilization",
+        "minReplicas",
+        "maxReplicas",
+        "formula",
+        "facts",
+        "confidence",
+        "reason"
+      ],
+      "properties": {
+        "advice": {
+          "enum": [
+            "keep-fixed",
+            "add-hpa",
+            "tune-hpa",
+            "hpa-fits",
+            "not-applicable"
+          ]
+        },
+        "peakToTrough": {
+          "type": "number"
+        },
+        "tracksLoad": {
+          "type": "number"
+        },
+        "targetUtilization": {
+          "type": "integer"
+        },
+        "minReplicas": {
+          "type": "integer"
+        },
+        "maxReplicas": {
+          "type": "integer"
+        },
+        "atMaxShare": {
+          "type": "number"
+        },
+        "formula": {
+          "type": "string"
+        },
+        "facts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "confidence": {
+          "enum": [
+            "high",
+            "medium",
+            "low"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "Routine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "periodic",
+        "peakCores",
+        "offPeakCores",
+        "heldOut",
+        "advice",
+        "facts"
+      ],
+      "properties": {
+        "periodic": {
+          "type": "boolean"
+        },
+        "hours": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "peakCores": {
+          "type": "number"
+        },
+        "offPeakCores": {
+          "type": "number"
+        },
+        "heldOut": {
+          "type": "string"
+        },
+        "peakReplicas": {
+          "type": "integer"
+        },
+        "offPeakReplicas": {
+          "type": "integer"
+        },
+        "advice": {
+          "type": "string"
+        },
+        "facts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "Workload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "workload",
+        "status",
+        "replicas",
+        "containers",
+        "savings",
+        "risk",
+        "wasteScore"
+      ],
+      "properties": {
+        "workload": {
+          "$ref": "#/$defs/Ref"
+        },
+        "status": {
+          "enum": [
+            "ok",
+            "insufficient-data",
+            "usage-missing"
+          ]
+        },
+        "replicas": {
+          "$ref": "#/$defs/Replicas"
+        },
+        "hpa": {
+          "$ref": "#/$defs/HPA"
+        },
+        "containers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Container"
+          }
+        },
+        "autoscaling": {
+          "$ref": "#/$defs/Autoscaling"
+        },
+        "routine": {
+          "$ref": "#/$defs/Routine"
+        },
+        "savings": {
+          "$ref": "#/$defs/Savings"
+        },
+        "risk": {
+          "$ref": "#/$defs/RiskSummary"
+        },
+        "wasteScore": {
+          "type": "number"
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "patch": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

@@ -1,13 +1,14 @@
-# SRE: cases, response times, SLOs and SLAs (`k8g cases`, `k8g slo`, `k8g sla`)
+# SRE: cases, response times, SLOs, SLAs and right-sizing (`k8g cases`, `k8g slo`, `k8g sla`, `k8g rightsize`)
 
 K8G detects incidents; `k8g cases` tracks the response to them. Each
 incident saved with `--db` has a case: what K8G observed (detected,
 recovered, reopened) and what people recorded (acknowledged, mitigated,
 resolved, owner, notes), in one append-only, hash-chained log. From that log
 K8G computes response times: MTTD, MTTA, MTTM, MTTR, time to observed
-recovery and MTBF.
+recovery and MTBF. `k8g rightsize` recommends requests, limits and
+autoscaling from usage history (see [Right-sizing](#right-sizing-k8g-rightsize)).
 
-Everything here reads and writes the `--db` SQLite file only. No case
+Everything about cases here reads and writes the `--db` SQLite file only. No case
 command touches the cluster, and nothing in a case ever triggers a
 remediation or a notification.
 
@@ -530,6 +531,182 @@ rest of their workload and relates them to one other resource by
 structure and timing. The commands are `k8g select` and `k8g correlate`;
 see [Selecting and correlating resources](correlate.md).
 
+## Right-sizing (`k8g rightsize`)
+
+`k8g rightsize` recommends CPU and memory requests, limits and autoscaling
+for a workload's containers from what they used over a window, and ranks a
+namespace's workloads by what they could release and by their risk. Each
+value comes with the facts it rests on, the data coverage and a
+confidence. It is a preview: nothing is applied, and nothing writes to the
+cluster. `--patch` prints a strategic merge patch to review; K8G never
+sends it.
+
+```sh
+k8g rightsize deployment/checkout -n shop --prometheus-endpoint https://prometheus.example --since 14d
+k8g rightsize -n shop -l app=checkout --prometheus-endpoint https://prometheus.example --rank risk
+k8g rightsize deployment/checkout -n shop --prometheus-endpoint https://prometheus.example --patch -o json
+k8g rightsize -n shop          # snapshot only: current settings, OOM kills and restarts, no recommendation
+```
+
+A Deployment, StatefulSet or DaemonSet (`deploy`, `sts`, `ds`) is named
+`kind/name`; without one, every workload of the namespace (`-n`, one
+namespace) or those matching `-l` (`a=b`, `a!=b`, `a`, `!a`; no set-based
+selectors) are ranked, at most 200. The objects come from the cluster
+snapshot (or `--file`); usage comes from `--prometheus-endpoint` with
+`--prometheus-header`/`--prometheus-header-file`, refused over plain http
+for a non-loopback host unless `--allow-plaintext-credentials`. Every run
+logs who ran it, the scope and the window. Exit codes: 0 done (also when
+data is insufficient: the report says so), 1 Prometheus unreadable, 2 bad
+flags, window or selector, 3 workload not found.
+
+### Data
+
+From Prometheus (cAdvisor and kube-state-metrics names by default):
+
+| Key | Default | Use |
+|---|---|---|
+| `cpuUsage` | `container_cpu_usage_seconds_total` | `rate(...[5m])` per pod and container |
+| `memoryWorkingSet` | `container_memory_working_set_bytes` | `max_over_time(...[5m])` |
+| `cpuThrottledPeriods`, `cpuPeriods` | `container_cpu_cfs_throttled_periods_total`, `container_cpu_cfs_periods_total` | throttling ratio |
+| `restarts` | `kube_pod_container_status_restarts_total` | restarts, OOM kills |
+| `lastTerminatedReason` | `kube_pod_container_status_last_terminated_reason` | `reason="OOMKilled"` |
+| `requests`, `limits` | `kube_pod_container_resource_requests`, `..._limits` | current values when the snapshot lacks them (CPU limit) |
+| `hpaInfo`, `hpaMinReplicas`, `hpaMaxReplicas`, `hpaTargetMetric` | `kube_horizontalpodautoscaler_*` | the HPA when the snapshot lacks it |
+
+Pods are matched by the workload's pod-name pattern (`name-<hash>-<id>`,
+`name-<ordinal>`, `name-<id>`) in the namespace. Names and labels are
+declared in the config file and validated before any query; label values
+are escaped, and nothing from the command line reaches PromQL unvalidated:
+
+```yaml
+rightsize:
+  metrics: {memoryWorkingSet: container_memory_working_set_bytes}
+  labels: {pod: pod, container: container, namespace: namespace}
+  policy: {cpuPercentile: 95, memoryPercentile: 99, cpuHeadroom: 0.15}
+```
+
+Bounds: window 24h to 90d (`--since`, default 14d); step 5m, longer for
+windows over about 34 days so a series stays under 10000 points; range
+queries in 1-day chunks, 4 at a time; at most 500 series and 32 containers
+per workload; `--prometheus-timeout` (default 30s, at most 60s) per query
+and `--history-timeout` (default 5m) per run; responses over 16 MiB are
+refused. NaN, Inf, negative, implausible (over 4096 cores or 64 TiB) and
+out-of-window samples are dropped and counted; duplicates keep the
+highest value per step; counters that drop are treated as resets.
+
+Without Prometheus the report lists current settings, OOM kills and
+restarts from the snapshot and says the usage percentiles are missing; it
+recommends nothing.
+
+### Method
+
+Per container, over all its pods' samples in the window:
+
+- **Coverage**: points, distinct steps present over the steps between the
+  first and last sample, gaps (3 or more missing steps), longest gap, pods.
+  A resource with no data, under 24h of span or under 60% of steps present
+  is `insufficient-data` and names what is missing.
+- **Percentiles**: CPU p50, p90, p95, p99, max (cores); working set p50,
+  p95, p99, max (bytes). Linear interpolation between ranks.
+- **Spikes**: per hour of week (workday or weekend × hour, from at least 12
+  samples, else the whole window), a sample is a spike when it is above
+  median + 6 × max(1.4826 × MAD, 5% of the median, floor) with floors 5m
+  cores and 4Mi. Spikes are excluded from the percentiles only when they
+  are at most 2% of samples; otherwise they are kept and the confidence is
+  at most medium. The max always includes them.
+- **Throttling**: increase of throttled periods / increase of periods.
+- **OOM kills**: restarts while `last_terminated_reason{reason="OOMKilled"}`
+  is 1, at least one per pod where it is; the OOM point is the larger of
+  the memory limit and the highest working set in the 10 minutes before.
+- **Leak**: per pod, the working set split at drops of over 50%
+  (restarts); a segment of at least 24h and 24 points leaks when its least
+  squares slope is positive, R² ≥ 0.6, the growth is at least 25% of the
+  start value and the last quarter still grows at half the slope. A leak is
+  suspected when at least half the pods judged leak.
+
+Recommendations (defaults; `policy` keys in parentheses):
+
+| Setting | Formula |
+|---|---|
+| CPU request | p95 (`cpuPercentile`: 90, 95, 99) × 1.15 (`cpuHeadroom`) |
+| CPU limit | none; alternative max(2 × request (`cpuLimitFactor`), max × 1.20 (`cpuLimitMargin`)) |
+| Memory request | p99 (`memoryPercentile`: 95, 99) × 1.15 (`memoryHeadroom`) |
+| Memory limit | max(max × 1.20 (`memoryLimitMargin`), request, OOM point × 1.25 (`oomMargin`)) |
+
+CPU is rounded up to 5m below 100m, 10m below 1 core, 50m above (at least
+10m); memory to 4Mi below 256Mi, 16Mi below 2Gi, 64Mi above (at least
+16Mi). The CPU limit is "none" because a request already guarantees the
+share and a limit only adds throttling; when the container has a limit
+today, or a policy requires one, the generous value is given with the
+throttling it saw. With a suspected leak, the memory request is sized from
+the first 24h of each pod (p99 × headroom), never from the growth; the
+limit is kept, or raised to the early max × 1.20 or the OOM point, and the
+report says to fix the leak.
+
+**Autoscaling.** Total CPU per step is profiled per hour of week. The
+target utilization is 80%, 70% or 60% for per-pod p99/p50 under 1.5, under
+2.5 or above. Replicas: min = ceil(hourly low (median) / (pod request ×
+target)), at least 2 when the workload runs 2 or more today; max =
+ceil(hourly peak (p95) × 1.20 (`hpaPeakMargin`) / (pod request × target)).
+Without an HPA, a peak-to-trough ratio of 2 or more suggests one; with an
+HPA, K8G says whether it fits or what to tune (time at max over 5%, a max
+below the computed one, a different min or a target 10 points off), and how
+well total CPU tracks the replica count (correlation ≥ 0.6). DaemonSets
+are not autoscaled.
+
+**Routine.** With at least 8 days, the hour-of-week routine of total CPU is
+learned on the first three quarters and checked on the last quarter (the
+learning gate of `docs/learning.md`). When it holds and its peak is at
+least twice the other hours, K8G suggests scheduled scaling with the
+replicas for each.
+
+**Savings and risk.** Savings = (current − recommended request) × mean
+observed replicas, in cores and GiB; negative means more is needed. Under
+the recommendation the report gives the share of samples above each
+value and an OOM and throttling risk (high, medium, low). The current risk
+score adds OOM kills, throttling, requests below median CPU or p95 memory,
+memory near its limit, a leak and other restarts; namespaces are ranked by
+waste and by risk.
+
+### Confidence
+
+| Level | When |
+|---|---|
+| high | at least 7 days, 90% of steps |
+| medium | at least 3 days, 75% of steps |
+| low | less |
+
+and lowered to medium for frequent spikes, throttling over 25% or OOM
+kills, to low for a leak. Each value states its reason. Read a low value as
+a starting point to observe, not a setting to apply.
+
+### Limits
+
+- CPU is averaged over each step, so bursts shorter than a step are
+  smoothed; memory keeps each step's highest working set.
+- Pods are attributed by name pattern: a DaemonSet `api-v2` (pods
+  `api-v2-<id>`) also matches the pattern of a Deployment `api`, because
+  `v2` looks like a ReplicaSet hash. Check the pod count in the coverage.
+- The snapshot carries no CPU limit; it comes from kube-state-metrics.
+- `0` in a policy key means the default, so a headroom of exactly 0 cannot
+  be declared.
+- Usage does not show demand that was refused (throttled or queued), so a
+  throttled container's percentiles understate what it wants.
+
+### JSON
+
+`-o json` and `-o yaml` follow `schemas/rightsize.v1alpha1.json`
+(`schemaVersion: k8g.io/v1alpha1`): per workload its replicas, HPA,
+containers (current values, coverage, CPU and memory statistics, spikes,
+hour-of-week profile, leak, OOM, recommendations with action `set`, `none`,
+`keep` or `insufficient-data`, formula, facts, confidence and reason, risk
+and savings), autoscaling, routine, savings, risk and the patch preview.
+`applied` is always false. Lists are never null.
+
+The logic is `sre.Rightsize(ctx, source, scope)` (`internal/sre/rightsize`):
+a pure function of the workloads and their history, which a console or a
+tool broker can call with any `rightsize.Source`.
+
 ## AI
 
 AI questions about a case (for example a handoff summary for the next
@@ -545,6 +722,13 @@ sla/risk NAME --period P` why an SLA is at risk. Both evaluate the
 declaration first (same flags as `slo status` and `sla status`) and send
 only the figures: never the PromQL; an SLA's party is sent as `party-1`
 and its owner as `person-1`.
+
+`workload/rightsize` (`k8g ask workload/rightsize ns/deployment/name
+--prometheus-endpoint ...`) explains a workload's rightsizing from the
+computed report only: its recommendations, facts, coverage, confidence,
+risk and autoscaling, at most 3 containers, the workload and its HPA
+pseudonymized for a hosted model. It reads a 14d window. The model explains
+values; it never chooses them.
 
 ## In a cluster
 

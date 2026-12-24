@@ -231,6 +231,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 				cfg.LLM = loaded.LLM
 			}
 			cfg.Learned, cfg.ExternalAnalyzers, cfg.Remediation, cfg.Ranking, cfg.Serve, cfg.Query, cfg.AI, cfg.SRE, cfg.Source = loaded.Learned, loaded.ExternalAnalyzers, loaded.Remediation, loaded.Ranking, loaded.Serve, loaded.Query, loaded.AI, loaded.SRE, loaded.Source
+			cfg.Rightsize = loaded.Rightsize
 		}
 		if err := cfg.Validate(); err != nil {
 			return fail(2, err.Error())
@@ -437,7 +438,9 @@ k8g scan --config shop.json`,
 		},
 	}
 	root.AddCommand(consoleCommand(out, &cfg, &all, collect, cluster, logs))
-	root.AddCommand(askCommand(out, &output, &cfg, &all, collect))
+	rsEnv := &rightsizeEnv{cfg: &cfg, collect: collect, endpoint: &prometheusEndpoint, headers: &headerFlags, all: &all}
+	root.AddCommand(rightsizeCommand(out, &output, rsEnv))
+	root.AddCommand(askCommand(out, &output, &cfg, &all, collect, rsEnv))
 	root.AddCommand(investigationsCommand(out, &output))
 	root.AddCommand(casesCommand(out, &output))
 	root.AddCommand(sloCommand(out, &output, &cfg), slaCommand(out, &output, &cfg))

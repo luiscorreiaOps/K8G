@@ -122,7 +122,7 @@ func TestAskListsTheCatalog(t *testing.T) {
 	}
 	code, out, _ := runK8G(t, "ask", "list", "-o", "json")
 	var qs []map[string]any
-	if code != 0 || json.Unmarshal([]byte(out), &qs) != nil || len(qs) != 12 {
+	if code != 0 || json.Unmarshal([]byte(out), &qs) != nil || len(qs) != 13 || qs[12]["kind"] != "workload" {
 		t.Fatalf("json list: %d %s", code, out)
 	}
 }

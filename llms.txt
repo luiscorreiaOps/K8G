@@ -16,7 +16,7 @@ Pre-release: no published binaries or images, schemas are `v1alpha1`. Every link
 - [External analyzers](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/external-analyzers.md): custom checks in any language over gRPC or exec, protocol and security model
 - [Remediation operations](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/remediation-operations.md): the typed operations the guarded remediation engine can execute
 - [Selecting and correlating](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/correlate.md): `k8g select` and `k8g correlate`, picking the 50 failing Pods of a 500-Pod app, what they share, and how they relate to a Node, ConfigMap, Service or database, as relations and timing
-- [SRE](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/sre.md): `k8g cases`, incident cases, the append-only case log, and MTTD, MTTA, MTTM, MTTR and MTBF with exact definitions and limits; `k8g slo` and `k8g sla`: declared SLOs (error budget, burn rates, alerts, forecast) and SLAs per calendar period (maintenance, business hours, DST, credits), with every formula
+- [SRE](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/sre.md): `k8g cases`, incident cases, the append-only case log, and MTTD, MTTA, MTTM, MTTR and MTBF with exact definitions and limits; `k8g slo` and `k8g sla`: declared SLOs (error budget, burn rates, alerts, forecast) and SLAs per calendar period (maintenance, business hours, DST, credits), with every formula; `k8g rightsize` (requests, limits and HPA from usage: method, formulas, confidence)
 - [Helm chart](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/charts/k8g/README.md): in-cluster Job, CronJob, API, metrics, A2A and webhook modes
 
 ## AI layer
@@ -50,6 +50,7 @@ Pre-release: no published binaries or images, schemas are `v1alpha1`. Every link
 - [Local API](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/openapi.json): OpenAPI 3.1 description of the loopback API served by `k8g serve`
 - [Analyzer protocol](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/proto/k8g/analyzer/v1alpha1/analyzer.proto): protobuf contract for external analyzers
 - [Report schema](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/schemas/report.v1alpha1.json): JSON schema of scan, diagnose and investigate output
+- [Rightsize schema](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/schemas/rightsize.v1alpha1.json): JSON schema of `k8g rightsize` output
 
 ## Optional
 

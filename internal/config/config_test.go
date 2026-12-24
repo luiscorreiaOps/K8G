@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -81,5 +82,38 @@ func TestQueryPlaintextCredentialsDeclaration(t *testing.T) {
 	c.Query = &Query{PlaintextCredentials: "maybe"}
 	if c.Validate() == nil {
 		t.Fatal("Config.Validate must check query.plaintextCredentials")
+	}
+}
+
+func TestRightsizeDeclaration(t *testing.T) {
+	ok := []string{
+		`{"metrics":{"cpuUsage":"my_cpu_seconds_total"},"labels":{"pod":"pod_name"}}`,
+		`{"policy":{"cpuPercentile":90,"memoryHeadroom":0.3}}`,
+		`{}`,
+	}
+	for _, raw := range ok {
+		var r Rightsize
+		if err := json.Unmarshal([]byte(raw), &r); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Validate(); err != nil {
+			t.Errorf("%s: %v", raw, err)
+		}
+	}
+	bad := []string{
+		`{"metrics":{"cpuUsage":"rate(x[5m])"}}`,
+		`{"metrics":{"unknown":"x"}}`,
+		`{"labels":{"pod":"a-b"}}`,
+		`{"policy":{"cpuPercentile":50}}`,
+		`{"policy":{"memoryHeadroom":5}}`,
+	}
+	for _, raw := range bad {
+		var r Rightsize
+		if err := json.Unmarshal([]byte(raw), &r); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Validate(); err == nil {
+			t.Errorf("%s accepted", raw)
+		}
 	}
 }

@@ -196,8 +196,8 @@ func ruleText(rule string) string {
 	return " for rule " + evidence.Safe(rule)
 }
 
-func askCommand(out io.Writer, output *string, cfg *config.Config, all *bool, collect func(context.Context) (domain.Bundle, error)) *cobra.Command {
-	p := &askParams{mf: &modelFlags{}, sel: &selectionFlags{}, all: all, sf: &sreFlags{}}
+func askCommand(out io.Writer, output *string, cfg *config.Config, all *bool, collect func(context.Context) (domain.Bundle, error), rs *rightsizeEnv) *cobra.Command {
+	p := &askParams{mf: &modelFlags{}, sel: &selectionFlags{}, all: all, sf: &sreFlags{}, rs: rs}
 	var list bool
 	listCatalog := func() error {
 		qs := askq.Catalog()
@@ -221,7 +221,7 @@ func askCommand(out io.Writer, output *string, cfg *config.Config, all *bool, co
 			case askq.KindSelection:
 				t = "selection flags and --with"
 			case askq.KindWorkload:
-				t = "[namespace/]kind/name of a workload or Pod"
+				t = "[namespace/]kind/name of a workload or Pod (rightsize: with --prometheus-endpoint)"
 			}
 			fmt.Fprintf(w, "%s\t%s\t%s\n", q.Name(), q.Label, t)
 		}
@@ -251,7 +251,9 @@ from the --db file 'k8g cases' reads (actors and owners are sent as
 person-1, person-2, ..., never by name); an SLO or SLA question by its
 declared name, evaluated first like 'k8g slo status' or 'k8g sla
 status' (an SLA's party is sent as party-1, its owner as person-1, and
-an SLO's PromQL is never sent).
+an SLO's PromQL is never sent); a workload/rightsize question
+by its workload, whose 14-day rightsizing is computed first from
+--prometheus-endpoint (only the computed facts are sent).
 
 workload/why-down asks why an app is down or failing, about a workload
 or one of its Pods: K8G sends its Pods by state, the investigation's
@@ -297,7 +299,9 @@ k8g ask workload/why-down shop/deployment/web
 # In your words, answered in Portuguese
 k8g ask --text "meu app web caiu" -n shop --language pt-BR --model-config models.json
 # How do the failing checkout Pods relate to the db Deployment?
-k8g ask selection/correlation -n shop -l app=checkout --status failing --with deployment/db --model-config models.json`,
+k8g ask selection/correlation -n shop -l app=checkout --status failing --with deployment/db --model-config models.json
+# Why these resource settings? From 14 days of Prometheus usage
+k8g ask workload/rightsize shop/deployment/checkout --prometheus-endpoint http://127.0.0.1:9090 --model-config models.json`,
 		Args: cobra.MaximumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if list || (len(args) == 1 && strings.EqualFold(args[0], "list")) {
@@ -399,6 +403,28 @@ func yesNo(b bool) string {
 	return "no"
 }
 
+// askAnswer asks q about s, which holds no snapshot data, and prints the
+// answer.
+func askAnswer(cmd *cobra.Command, out io.Writer, output string, rt *askRuntime, q askq.Question, s askq.Subject) error {
+	a, err := rt.ask(cmd.Context(), q, s, domain.Bundle{}, domain.Report{})
+	if err != nil {
+		return fail(1, "the model did not answer: "+err.Error())
+	}
+	switch output {
+	case "json", "yaml":
+		err = writeStructured(out, output, a)
+	default:
+		err = renderAnswer(out, a)
+	}
+	if err != nil {
+		return err
+	}
+	if a.Status == askq.StatusRefused {
+		return fail(1, "the answer was refused: "+a.Reason)
+	}
+	return nil
+}
+
 // askCase asks a case question about the case of incident id in dbPath,
 // read with sre.LoadCase; no cluster is read.
 func askCase(cmd *cobra.Command, out io.Writer, output string, rt *askRuntime, q askq.Question, id, dbPath string) error {
@@ -422,23 +448,7 @@ func askCase(cmd *cobra.Command, out io.Writer, output string, rt *askRuntime, q
 	case err != nil:
 		return fail(1, "cannot read the case: "+err.Error())
 	}
-	a, err := rt.ask(cmd.Context(), q, askq.FromCase(c), domain.Bundle{}, domain.Report{})
-	if err != nil {
-		return fail(1, "the model did not answer: "+err.Error())
-	}
-	switch output {
-	case "json", "yaml":
-		err = writeStructured(out, output, a)
-	default:
-		err = renderAnswer(out, a)
-	}
-	if err != nil {
-		return err
-	}
-	if a.Status == askq.StatusRefused {
-		return fail(1, "the answer was refused: "+a.Reason)
-	}
-	return nil
+	return askAnswer(cmd, out, output, rt, q, askq.FromCase(c))
 }
 
 // askSRE asks an SLO or SLA question about the declaration named, after

@@ -40,6 +40,9 @@ contains.
   in a time zone with maintenance, response limits on a 24x7 or
   business-hours clock, credit tiers and Markdown reports; `check` exits 6
   by policy, and `k8g ask slo/burn` and `sla/risk` explain them.
+- `k8g rightsize`: requests, limits and HPA settings per workload from
+  Prometheus usage, with facts, coverage and confidence; a preview, never
+  applied.
 
 ### Interfaces
 

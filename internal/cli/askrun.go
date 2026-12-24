@@ -24,6 +24,7 @@ type askParams struct {
 	sel                                      *selectionFlags
 	all                                      *bool
 	sf                                       *sreFlags
+	rs                                       *rightsizeEnv
 	file, rule, dbPath, text, with, language string
 	period                                   string
 }
@@ -109,8 +110,8 @@ func runAsk(cmd *cobra.Command, out io.Writer, output string, cfg *config.Config
 	}
 	rt.opts = askq.Options{Language: lang}
 	needModel := func(q askq.Question) error {
-		if q.Kind == askq.KindWorkload {
-			return nil // K8G answers it itself without a model
+		if q.Kind == askq.KindWorkload && q.ID != "rightsize" {
+			return nil // K8G answers why-down itself without a model
 		}
 		if answersOff {
 			return fail(2, "ai.answers is off in "+cfg.Source+": nothing is sent to a model")
@@ -126,6 +127,16 @@ func runAsk(cmd *cobra.Command, out io.Writer, output string, cfg *config.Config
 		}
 		if q.Kind == askq.KindCase {
 			return askCase(cmd, out, output, rt, q, target, p.dbPath)
+		}
+		if q.Kind == askq.KindWorkload && q.ID == "rightsize" {
+			if p.dbPath != "" {
+				return fail(2, "--db is for case questions")
+			}
+			w, window, err := p.rs.rightsizeFor(cmd, target, p.file, &p.sf.plain)
+			if err != nil {
+				return err
+			}
+			return askAnswer(cmd, out, output, rt, q, askq.FromRightsize(w, window))
 		}
 		if q.Kind == askq.KindSLO || q.Kind == askq.KindSLA {
 			p.sf.db = p.dbPath
