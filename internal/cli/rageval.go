@@ -11,6 +11,7 @@ import (
 	"strings"
 	"text/tabwriter"
 
+	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/logx"
 	"github.com/luiscorreiaOps/K8G/internal/rag"
@@ -242,7 +243,7 @@ k8g docs eval --path ./runbooks --db incidents.db --queries queries.json \
 				return fail(1, "cannot evaluate retrieval: "+err.Error())
 			}
 			if *output == "json" {
-				return json.NewEncoder(out).Encode(report)
+				return json.NewEncoder(evidence.JSONWriter(out)).Encode(report)
 			}
 			w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 			fmt.Fprintf(w, "MODE\tQUERIES\tRECALL@%d\tMRR\tNDCG@%d\n", k, k)

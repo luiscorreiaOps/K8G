@@ -50,6 +50,11 @@ metrics:
   # 0.0.0.0 without a mesh exposes the endpoint to anything that can reach the
   # Pod IP, protected only by the bearer token.
   listenAddress: 127.0.0.1
+  # With a non-loopback listenAddress the endpoint needs TLS (tls.enabled)
+  # unless this declares that plain HTTP is fine because a mesh sidecar
+  # encrypts the traffic (--allow-plaintext-listen). false is the explicit
+  # "off"; with tls.enabled it must stay false.
+  allowPlaintextListen: false
   service:
     # A Service only helps when a mesh sidecar reaches the loopback listener
     # or listenAddress is routable.
@@ -100,6 +105,8 @@ a2a:
   pushAllowHosts: []
   # Loopback by default; same trade-off as metrics.listenAddress.
   listenAddress: 127.0.0.1
+  # Same as metrics.allowPlaintextListen.
+  allowPlaintextListen: false
   service:
     enabled: false
     port: 8097

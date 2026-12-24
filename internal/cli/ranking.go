@@ -19,7 +19,6 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/ranking"
 	"github.com/luiscorreiaOps/K8G/internal/remediation"
 	"github.com/spf13/cobra"
-	"sigs.k8s.io/yaml"
 )
 
 // rankingFlags are the opt-in learned-ranking flags shared by scan,
@@ -621,14 +620,14 @@ func renderStructured(out io.Writer, v any, format string) error {
 		if err != nil {
 			return err
 		}
-		raw, err = yaml.JSONToYAML(raw)
+		raw, err = safeYAML(raw)
 		if err != nil {
 			return err
 		}
 		_, err = out.Write(raw)
 		return err
 	}
-	enc := json.NewEncoder(out)
+	enc := json.NewEncoder(evidence.JSONWriter(out))
 	enc.SetIndent("", "  ")
 	return enc.Encode(v)
 }

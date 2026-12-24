@@ -7,9 +7,9 @@ import (
 	"io"
 	"text/tabwriter"
 
+	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/spf13/cobra"
-	"sigs.k8s.io/yaml"
 )
 
 // investigationsCommand shows the investigation history that 'investigate
@@ -62,7 +62,7 @@ k8g investigations history --db ~/k8g/incidents.db --incident-id <id> -o json`,
 
 func renderInvestigationRecords(out io.Writer, records []incidentstore.InvestigationRecord, format string) error {
 	if format == "json" {
-		enc := json.NewEncoder(out)
+		enc := json.NewEncoder(evidence.JSONWriter(out))
 		enc.SetIndent("", "  ")
 		return enc.Encode(records)
 	}
@@ -71,7 +71,7 @@ func renderInvestigationRecords(out io.Writer, records []incidentstore.Investiga
 		if err != nil {
 			return err
 		}
-		raw, err = yaml.JSONToYAML(raw)
+		raw, err = safeYAML(raw)
 		if err != nil {
 			return err
 		}

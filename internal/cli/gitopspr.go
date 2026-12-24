@@ -19,7 +19,6 @@ import (
 	gitlabprovider "github.com/luiscorreiaOps/K8G/internal/gitops/gitlab"
 	"github.com/luiscorreiaOps/K8G/internal/gitops/prprovider"
 	"github.com/spf13/cobra"
-	"sigs.k8s.io/yaml"
 )
 
 // gitopsPRResult is reported instead of actionplan.Plan, whose live UID
@@ -292,7 +291,7 @@ k8g plan gitops-pr deployment/checkout -n shop \
 
 func renderGitOpsPR(out io.Writer, r gitopsPRResult, format string) error {
 	if format == "json" {
-		enc := json.NewEncoder(out)
+		enc := json.NewEncoder(evidence.JSONWriter(out))
 		enc.SetIndent("", "  ")
 		return enc.Encode(r)
 	}
@@ -301,7 +300,7 @@ func renderGitOpsPR(out io.Writer, r gitopsPRResult, format string) error {
 		if err != nil {
 			return err
 		}
-		raw, err = yaml.JSONToYAML(raw)
+		raw, err = safeYAML(raw)
 		if err != nil {
 			return err
 		}

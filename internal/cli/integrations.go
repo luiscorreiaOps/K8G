@@ -9,6 +9,7 @@ import (
 	"os"
 	"text/tabwriter"
 
+	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/notify"
 	"github.com/spf13/cobra"
 )
@@ -163,7 +164,7 @@ k8g integrations test --notify-jira-url https://example.atlassian.net \
 			if serviceNow != nil {
 				run("servicenow", true, func() error { return serviceNow.SendTest(cmd.Context()) })
 			}
-			enc := json.NewEncoder(out)
+			enc := json.NewEncoder(evidence.JSONWriter(out))
 			enc.SetIndent("", "  ")
 			if err := enc.Encode(results); err != nil {
 				return fail(1, "cannot write results")

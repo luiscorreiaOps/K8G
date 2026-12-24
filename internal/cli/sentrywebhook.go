@@ -115,6 +115,7 @@ k8g sentry-webhook-import-secret --file ~/.config/k8g-tokens/sentry.secret \
 
 	var credential, address, incidentsDB string
 	var allowNonLoopback bool
+	var plain plaintextListen
 	serve := &cobra.Command{Use: "sentry-webhook-serve", Short: "Receive Sentry's Internal Integration issue webhook and persist an automatically re-collected Incident per created/unresolved/resolved issue",
 		Long: `Turn Sentry issues into K8G incidents. Point a Sentry Internal
 Integration's webhook at /sentry-webhook and subscribe it to issue events:
@@ -132,7 +133,9 @@ scan cut short by a restart resumes on the next start.
 
 The receiver listens on loopback unless --allow-nonloopback-bind is set,
 which it usually needs because Sentry runs elsewhere. Then only the
-signature protects it, so limit who can reach it.`,
+signature protects it, so limit who can reach it. Plain HTTP on such an
+address also needs --allow-plaintext-listen: declare it when a mesh or a
+TLS-terminating proxy encrypts the traffic.`,
 		Example: `# Import the client secret, then receive issues for one namespace
 k8g sentry-webhook-import-secret --file ~/.config/k8g-tokens/sentry.secret
 k8g sentry-webhook-serve -n shop \
@@ -142,7 +145,7 @@ k8g sentry-webhook-serve -n shop \
 # In a cluster: listen on all interfaces so Sentry can reach it
 k8g sentry-webhook-serve -n shop --secret-file /var/run/k8g/sentry.secret \
   --incidents-db /data/incidents.db \
-  --listen 0.0.0.0:8098 --allow-nonloopback-bind`,
+  --listen 0.0.0.0:8098 --allow-nonloopback-bind --allow-plaintext-listen`,
 		Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 			if credential == "" {
 				return fail(2, "sentry-webhook-serve requires explicit --secret-file")
@@ -161,6 +164,9 @@ k8g sentry-webhook-serve -n shop --secret-file /var/run/k8g/sentry.secret \
 			defer store.Close()
 			timeout, _ := time.ParseDuration(cfg.Timeout)
 			log := logFor(cmd, "sentry-webhook")
+			if err := plain.check(cmd, cfg, log, address, allowNonLoopback, false); err != nil {
+				return err
+			}
 			opts := sentrywebhook.Options{
 				Logger:    log,
 				Secret:    secret,
@@ -194,6 +200,7 @@ k8g sentry-webhook-serve -n shop --secret-file /var/run/k8g/sentry.secret \
 	serve.Flags().StringVar(&incidentsDB, "incidents-db", "", usageReceiverDB)
 	serve.Flags().StringVar(&address, "listen", "127.0.0.1:8098", usageListenOrNonLoop)
 	serve.Flags().BoolVar(&allowNonLoopback, "allow-nonloopback-bind", false, "Allow a non-loopback --listen, so Sentry can reach it; signatures are still checked")
+	plain.register(serve, false)
 	return []*cobra.Command{importSecret, serve}
 }
 

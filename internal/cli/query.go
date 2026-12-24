@@ -18,36 +18,32 @@ import (
 )
 
 // parseHeaders validates repeated "Key: Value" (or "Key=Value") --header
-// flags, for compatible backends that need a scoping or auth header, such
-// as the multi-tenant "X-Scope-OrgID" of Grafana Mimir and Loki. Errors
-// name the header, never its value.
-func parseHeaders(raw []string) (map[string]string, error) {
-	return httpheaders.Parse("--header", raw)
+// flags and the lines of --header-file, for compatible backends that need
+// a scoping or auth header, such as the multi-tenant "X-Scope-OrgID" of
+// Grafana Mimir and Loki. A credential header (Authorization, an API key or
+// token) is accepted only from the file. Errors name the header, never its
+// value.
+func parseHeaders(raw []string, file string) (map[string]string, error) {
+	return httpheaders.Load("--header", raw, file)
 }
+
+// usageQueryHeader and usageQueryHeaderFile describe the header flags of
+// every query subcommand.
+const (
+	usageQueryHeader     = "Extra \"Key: Value\" request header, such as X-Scope-OrgID; repeatable. Credential headers (Authorization, API keys, tokens) are refused here: use --header-file"
+	usageQueryHeaderFile = "File of \"Key: Value\" header lines, for credential headers; mode 0600 or 0440, never logged"
+)
 
 // renderQueryResult writes result as indented JSON or as YAML. The data
 // comes from an external backend (log lines, label values), so it must not
-// drive the terminal: JSON keeps every value but escapes C1 controls and
-// format characters such as U+202E as \uNNNN (encoding/json already
-// escapes C0), and YAML, read by people, shows every control or format
-// character as a visible escape (evidence.EscapeUnsafe).
+// drive the terminal: see safeYAML and evidence.EscapeJSON.
 func renderQueryResult(out io.Writer, output *string, result any) error {
 	raw, err := json.Marshal(result)
 	if err != nil {
 		return err
 	}
 	if *output == "yaml" {
-		d := json.NewDecoder(bytes.NewReader(raw))
-		d.UseNumber()
-		var v any
-		if err = d.Decode(&v); err != nil {
-			return err
-		}
-		if raw, err = json.Marshal(escapeStrings(v)); err != nil {
-			return err
-		}
-		raw, err = yaml.JSONToYAML(raw)
-		if err != nil {
+		if raw, err = safeYAML(raw); err != nil {
 			return err
 		}
 		_, err = out.Write(raw)
@@ -60,6 +56,25 @@ func renderQueryResult(out io.Writer, output *string, result any) error {
 	buf.WriteByte('\n')
 	_, err = out.Write(evidence.EscapeJSON(buf.Bytes()))
 	return err
+}
+
+// safeYAML converts a JSON document to YAML for people to read. Every
+// control or format character in a string (keys too), such as U+202E or a
+// C1 control, becomes a visible escape (evidence.EscapeUnsafe): the YAML
+// encoder would refuse some of them and pass others to the terminal.
+// Numbers keep their exact JSON text.
+func safeYAML(raw []byte) ([]byte, error) {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	var v any
+	if err := d.Decode(&v); err != nil {
+		return nil, err
+	}
+	raw, err := json.Marshal(escapeStrings(v))
+	if err != nil {
+		return nil, err
+	}
+	return yaml.JSONToYAML(raw)
 }
 
 // escapeStrings applies evidence.EscapeUnsafe to every string (keys too)
@@ -95,15 +110,18 @@ Grafana server that you name with --url, and prints the result as JSON
 to K8G's findings without leaving the terminal.
 
 Queries are sent as you write them and nothing is stored. Text from the
-backend is escaped so it cannot take over your terminal. For a server
-that needs a tenant or auth header, add --header "Key: Value"; header
-values are visible to other users of this machine.`,
+backend is escaped so it cannot take over your terminal, and an error
+from the backend is shown as its HTTP status and a short reason, never
+its whole body. For a server that needs a tenant header, add --header
+"Key: Value". Credential headers (Authorization, API keys, tokens) go in
+a file named by --header-file, since flag values are visible to other
+users of this machine.`,
 		Example: `# Which targets of namespace shop are up, right now
 k8g query prometheus --url http://prometheus:9090 --query 'up{namespace="shop"}'
 # Error lines of the checkout app
 k8g query loki --url http://loki:3100 --query '{app="checkout"} |= "error"'
 # Grafana alert rules and their state
-k8g query grafana alert-rules --url http://grafana:3000 --token "$GRAFANA_TOKEN"
+k8g query grafana alert-rules --url https://grafana.example.com --token-env GRAFANA_TOKEN
 # Recent traces of the checkout service
 k8g query tempo search --url http://tempo:3200 --query '{resource.service.name="checkout"}'`,
 	}
@@ -111,6 +129,7 @@ k8g query tempo search --url http://tempo:3200 --query '{resource.service.name="
 	var step time.Duration
 	var isRange bool
 	var headerFlags []string
+	var headerFile string
 	promCmd := &cobra.Command{Use: "prometheus", Short: "Run a PromQL query, at one moment or over a time range", Long: `Runs one PromQL query against a Prometheus-compatible server (Prometheus,
 Thanos, Mimir) and prints the result as JSON. Without --range you get
 the value at one moment: now, or --start. With --range you get a time
@@ -128,7 +147,7 @@ k8g query prometheus --url http://mimir:8080/prometheus --query up --header "X-S
 			if err != nil {
 				return fail(2, err.Error())
 			}
-			if client.Headers, err = parseHeaders(headerFlags); err != nil {
+			if client.Headers, err = parseHeaders(headerFlags, headerFile); err != nil {
 				return fail(2, err.Error())
 			}
 			var result prometheus.Result
@@ -172,12 +191,14 @@ k8g query prometheus --url http://mimir:8080/prometheus --query up --header "X-S
 	promCmd.Flags().StringVar(&startStr, "start", "", "Time of the query, or start of --range, as RFC3339 (2026-01-15T10:00:00Z)")
 	promCmd.Flags().StringVar(&endStr, "end", "", "End of --range, as RFC3339")
 	promCmd.Flags().DurationVar(&step, "step", time.Minute, "Time between points of --range")
-	promCmd.Flags().StringArrayVar(&headerFlags, "header", nil, "Extra \"Key: Value\" request header, such as X-Scope-OrgID; repeatable")
+	promCmd.Flags().StringArrayVar(&headerFlags, "header", nil, usageQueryHeader)
+	promCmd.Flags().StringVar(&headerFile, "header-file", "", usageQueryHeaderFile)
 	var lokiURL, lokiQuery, lokiStartStr, lokiEndStr string
 	var lokiStep time.Duration
 	var lokiRange bool
 	var lokiLimit int
 	var lokiHeaderFlags []string
+	var lokiHeaderFile string
 	lokiCmd := &cobra.Command{Use: "loki", Short: "Run a LogQL query, at one moment or over a time range", Long: `Runs one LogQL query against Loki and prints the log lines or series
 as JSON. With --range you get the entries from --start to --end;
 without it, the query is evaluated at one moment (now, or --start),
@@ -195,7 +216,7 @@ k8g query loki --url http://loki:3100 --query 'count_over_time({namespace="shop"
 			if err != nil {
 				return fail(2, err.Error())
 			}
-			if client.Headers, err = parseHeaders(lokiHeaderFlags); err != nil {
+			if client.Headers, err = parseHeaders(lokiHeaderFlags, lokiHeaderFile); err != nil {
 				return fail(2, err.Error())
 			}
 			var result loki.Result
@@ -241,10 +262,39 @@ k8g query loki --url http://loki:3100 --query 'count_over_time({namespace="shop"
 	lokiCmd.Flags().StringVar(&lokiEndStr, "end", "", "End of --range, as RFC3339")
 	lokiCmd.Flags().DurationVar(&lokiStep, "step", 0, "Time between points of a --range metric query")
 	lokiCmd.Flags().IntVar(&lokiLimit, "limit", 100, "Most log entries or series to return")
-	lokiCmd.Flags().StringArrayVar(&lokiHeaderFlags, "header", nil, "Extra \"Key: Value\" request header, such as X-Scope-OrgID; repeatable")
-	var grafanaURL, grafanaToken, dashboardQuery string
+	lokiCmd.Flags().StringArrayVar(&lokiHeaderFlags, "header", nil, usageQueryHeader)
+	lokiCmd.Flags().StringVar(&lokiHeaderFile, "header-file", "", usageQueryHeaderFile)
+	var grafanaURL, dashboardQuery string
 	var dashboardLimit int
 	var grafanaHeaderFlags []string
+	var grafanaHeaderFile string
+	var grafanaAuth secretFlags
+	// grafanaClient checks the URL, token and headers shared by the
+	// grafana subcommands and returns a client for them.
+	grafanaClient := func(cmd *cobra.Command) (*grafana.Client, error) {
+		if grafanaURL == "" {
+			return nil, fail(2, "query grafana requires --url")
+		}
+		token, err := grafanaAuth.resolve(logFor(cmd, "query"))
+		if err != nil {
+			return nil, err
+		}
+		headers, err := parseHeaders(grafanaHeaderFlags, grafanaHeaderFile)
+		if err != nil {
+			return nil, fail(2, err.Error())
+		}
+		if token != "" || hasCredentialHeader(headers) {
+			if err := refusePlainHTTPCredential(grafanaURL, "the token"); err != nil {
+				return nil, err
+			}
+		}
+		client, err := grafana.New(grafanaURL, token, 15*time.Second)
+		if err != nil {
+			return nil, fail(2, err.Error())
+		}
+		client.Headers = headers
+		return client, nil
+	}
 	grafanaCmd := &cobra.Command{
 		Use:   "grafana",
 		Short: "Read alert rules, dashboards and datasources from Grafana",
@@ -254,29 +304,26 @@ datasource that Grafana can reach but you cannot. Everything is
 read-only.
 
 Most Grafana servers need a token even for reading: create a service
-account with the Viewer role and pass its token with --token. The token
-is visible to other users of this machine while the command runs, so
-prefer a short-lived one.`,
+account with the Viewer role and pass its token with --token-env (the
+name of an environment variable holding it) or --token-file (a file only
+you can read, chmod 600). --token <value> still works, with a warning:
+the value is visible to other users of this machine and stays in your
+shell history. A token is never sent over plain http, except to a
+loopback address.`,
 		Example: `# Which alert rules are firing?
-k8g query grafana alert-rules --url http://grafana:3000 --token "$GRAFANA_TOKEN"
+k8g query grafana alert-rules --url https://grafana.example.com --token-env GRAFANA_TOKEN
 # Find dashboards about checkout
-k8g query grafana dashboards --url http://grafana:3000 --token "$GRAFANA_TOKEN" --query checkout`,
+k8g query grafana dashboards --url https://grafana.example.com --token-env GRAFANA_TOKEN --query checkout`,
 	}
 	alertRulesCmd := &cobra.Command{Use: "alert-rules", Short: "List Grafana alert rules and their current state", Long: `Lists every alert rule managed by Grafana with its current state,
 (firing, pending or inactive) and health (ok, error or nodata). Read-only.`,
 		Example: `# List alert rules and their state
-k8g query grafana alert-rules --url http://grafana:3000 --token "$GRAFANA_TOKEN"
+k8g query grafana alert-rules --url https://grafana.example.com --token-env GRAFANA_TOKEN
 # As YAML
-k8g query grafana alert-rules --url http://grafana:3000 --token "$GRAFANA_TOKEN" -o yaml`, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
-			if grafanaURL == "" {
-				return fail(2, "query grafana requires --url")
-			}
-			client, err := grafana.New(grafanaURL, grafanaToken, 15*time.Second)
+k8g query grafana alert-rules --url https://grafana.example.com --token-env GRAFANA_TOKEN -o yaml`, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+			client, err := grafanaClient(cmd)
 			if err != nil {
-				return fail(2, err.Error())
-			}
-			if client.Headers, err = parseHeaders(grafanaHeaderFlags); err != nil {
-				return fail(2, err.Error())
+				return err
 			}
 			rules, err := client.ListAlertRules(cmd.Context())
 			if err != nil {
@@ -285,23 +332,18 @@ k8g query grafana alert-rules --url http://grafana:3000 --token "$GRAFANA_TOKEN"
 			return renderQueryResult(out, output, rules)
 		}}
 	alertRulesCmd.Flags().StringVar(&grafanaURL, "url", "", "Grafana base URL, e.g. http://grafana.monitoring.svc:3000 (required)")
-	alertRulesCmd.Flags().StringVar(&grafanaToken, "token", "", "Grafana service account token; most servers need one even to read")
-	alertRulesCmd.Flags().StringArrayVar(&grafanaHeaderFlags, "header", nil, "Extra \"Key: Value\" request header; repeatable")
+	grafanaAuth.register(alertRulesCmd)
+	alertRulesCmd.Flags().StringArrayVar(&grafanaHeaderFlags, "header", nil, usageQueryHeader)
+	alertRulesCmd.Flags().StringVar(&grafanaHeaderFile, "header-file", "", usageQueryHeaderFile)
 	dashboardsCmd := &cobra.Command{Use: "dashboards", Short: "Search Grafana dashboards by title or tag", Long: `Searches Grafana dashboards the way Grafana's own search box does and
 prints each match with its title, folder, tags and link. Read-only.`,
 		Example: `# Find dashboards about checkout
-k8g query grafana dashboards --url http://grafana:3000 --token "$GRAFANA_TOKEN" --query checkout
+k8g query grafana dashboards --url https://grafana.example.com --token-env GRAFANA_TOKEN --query checkout
 # List the first 50 dashboards
-k8g query grafana dashboards --url http://grafana:3000 --token "$GRAFANA_TOKEN" --limit 50`, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
-			if grafanaURL == "" {
-				return fail(2, "query grafana requires --url")
-			}
-			client, err := grafana.New(grafanaURL, grafanaToken, 15*time.Second)
+k8g query grafana dashboards --url https://grafana.example.com --token-env GRAFANA_TOKEN --limit 50`, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+			client, err := grafanaClient(cmd)
 			if err != nil {
-				return fail(2, err.Error())
-			}
-			if client.Headers, err = parseHeaders(grafanaHeaderFlags); err != nil {
-				return fail(2, err.Error())
+				return err
 			}
 			hits, err := client.SearchDashboards(cmd.Context(), dashboardQuery, dashboardLimit)
 			if err != nil {
@@ -321,25 +363,20 @@ k8g query grafana dashboards --url http://grafana:3000 --token "$GRAFANA_TOKEN" 
 			return renderQueryResult(out, output, results)
 		}}
 	dashboardsCmd.Flags().StringVar(&grafanaURL, "url", "", "Grafana base URL, e.g. http://grafana.monitoring.svc:3000 (required)")
-	dashboardsCmd.Flags().StringVar(&grafanaToken, "token", "", "Grafana service account token; most servers need one even to read")
+	grafanaAuth.register(dashboardsCmd)
 	dashboardsCmd.Flags().StringVar(&dashboardQuery, "query", "", "Text to search for in titles and tags; empty lists all dashboards")
 	dashboardsCmd.Flags().IntVar(&dashboardLimit, "limit", 20, "Most dashboards to return (up to 100)")
-	dashboardsCmd.Flags().StringArrayVar(&grafanaHeaderFlags, "header", nil, "Extra \"Key: Value\" request header; repeatable")
+	dashboardsCmd.Flags().StringArrayVar(&grafanaHeaderFlags, "header", nil, usageQueryHeader)
+	dashboardsCmd.Flags().StringVar(&grafanaHeaderFile, "header-file", "", usageQueryHeaderFile)
 	datasourcesCmd := &cobra.Command{Use: "datasources", Short: "List Grafana datasources with their UID and type", Long: `Lists every datasource configured in Grafana with its UID, name and
 type. Use the UID and type with 'k8g query grafana query-datasource'.`,
 		Example: `# List datasources
-k8g query grafana datasources --url http://grafana:3000 --token "$GRAFANA_TOKEN"
+k8g query grafana datasources --url https://grafana.example.com --token-env GRAFANA_TOKEN
 # As YAML
-k8g query grafana datasources --url http://grafana:3000 --token "$GRAFANA_TOKEN" -o yaml`, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
-			if grafanaURL == "" {
-				return fail(2, "query grafana requires --url")
-			}
-			client, err := grafana.New(grafanaURL, grafanaToken, 15*time.Second)
+k8g query grafana datasources --url https://grafana.example.com --token-env GRAFANA_TOKEN -o yaml`, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+			client, err := grafanaClient(cmd)
 			if err != nil {
-				return fail(2, err.Error())
-			}
-			if client.Headers, err = parseHeaders(grafanaHeaderFlags); err != nil {
-				return fail(2, err.Error())
+				return err
 			}
 			datasources, err := client.ListDatasources(cmd.Context())
 			if err != nil {
@@ -348,8 +385,9 @@ k8g query grafana datasources --url http://grafana:3000 --token "$GRAFANA_TOKEN"
 			return renderQueryResult(out, output, datasources)
 		}}
 	datasourcesCmd.Flags().StringVar(&grafanaURL, "url", "", "Grafana base URL, e.g. http://grafana.monitoring.svc:3000 (required)")
-	datasourcesCmd.Flags().StringVar(&grafanaToken, "token", "", "Grafana service account token; most servers need one even to read")
-	datasourcesCmd.Flags().StringArrayVar(&grafanaHeaderFlags, "header", nil, "Extra \"Key: Value\" request header; repeatable")
+	grafanaAuth.register(datasourcesCmd)
+	datasourcesCmd.Flags().StringArrayVar(&grafanaHeaderFlags, "header", nil, usageQueryHeader)
+	datasourcesCmd.Flags().StringVar(&grafanaHeaderFile, "header-file", "", usageQueryHeaderFile)
 	var dsUID, dsType, dsQuery string
 	var dsLimit int
 	queryDatasourceCmd := &cobra.Command{Use: "query-datasource", Short: "Query a Loki or Prometheus datasource through Grafana", Long: `Runs one instant LogQL or PromQL query through Grafana, against a Loki
@@ -357,29 +395,25 @@ or Prometheus datasource that Grafana can reach but you cannot reach
 directly. Find the datasource UID and type with
 'k8g query grafana datasources'. Read-only.`,
 		Example: `# Find the UID of the Prometheus datasource
-k8g query grafana datasources --url http://grafana:3000 --token "$GRAFANA_TOKEN"
+k8g query grafana datasources --url https://grafana.example.com --token-env GRAFANA_TOKEN
 # Query it through Grafana
-k8g query grafana query-datasource --url http://grafana:3000 --token "$GRAFANA_TOKEN" --uid P1809F7CD0C75ACF3 --type prometheus --query 'up{namespace="shop"}'
+k8g query grafana query-datasource --url https://grafana.example.com --token-env GRAFANA_TOKEN --uid P1809F7CD0C75ACF3 --type prometheus --query 'up{namespace="shop"}'
 # Count error lines through a Loki datasource
-k8g query grafana query-datasource --url http://grafana:3000 --token "$GRAFANA_TOKEN" --uid loki-main --type loki --query 'count_over_time({namespace="shop"} |= "error" [5m])'`, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+k8g query grafana query-datasource --url https://grafana.example.com --token-env GRAFANA_TOKEN --uid loki-main --type loki --query 'count_over_time({namespace="shop"} |= "error" [5m])'`, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 			if grafanaURL == "" || dsUID == "" || dsQuery == "" {
 				return fail(2, "query grafana query-datasource requires --url, --uid and --query")
 			}
-			gClient, err := grafana.New(grafanaURL, grafanaToken, 15*time.Second)
+			gClient, err := grafanaClient(cmd)
 			if err != nil {
-				return fail(2, err.Error())
-			}
-			extraHeaders, err := parseHeaders(grafanaHeaderFlags)
-			if err != nil {
-				return fail(2, err.Error())
+				return err
 			}
 			proxyURL := gClient.ProxyURL(dsUID)
 			headers := map[string]string{}
-			for k, v := range extraHeaders {
+			for k, v := range gClient.Headers {
 				headers[k] = v
 			}
-			if grafanaToken != "" {
-				headers["Authorization"] = "Bearer " + grafanaToken
+			if gClient.Token != "" {
+				headers["Authorization"] = "Bearer " + gClient.Token
 			}
 			switch dsType {
 			case "loki":
@@ -409,16 +443,18 @@ k8g query grafana query-datasource --url http://grafana:3000 --token "$GRAFANA_T
 			}
 		}}
 	queryDatasourceCmd.Flags().StringVar(&grafanaURL, "url", "", "Grafana base URL, e.g. http://grafana.monitoring.svc:3000 (required)")
-	queryDatasourceCmd.Flags().StringVar(&grafanaToken, "token", "", "Grafana service account token; most servers need one even to read")
+	grafanaAuth.register(queryDatasourceCmd)
 	queryDatasourceCmd.Flags().StringVar(&dsUID, "uid", "", "Datasource UID, from 'query grafana datasources' (required)")
 	queryDatasourceCmd.Flags().StringVar(&dsType, "type", "", "Datasource type: loki or prometheus")
 	queryDatasourceCmd.Flags().StringVar(&dsQuery, "query", "", "LogQL or PromQL expression, matching --type (required)")
 	queryDatasourceCmd.Flags().IntVar(&dsLimit, "limit", 100, "Most log entries or series to return (loki only)")
-	queryDatasourceCmd.Flags().StringArrayVar(&grafanaHeaderFlags, "header", nil, "Extra \"Key: Value\" request header; repeatable")
+	queryDatasourceCmd.Flags().StringArrayVar(&grafanaHeaderFlags, "header", nil, usageQueryHeader)
+	queryDatasourceCmd.Flags().StringVar(&grafanaHeaderFile, "header-file", "", usageQueryHeaderFile)
 	grafanaCmd.AddCommand(alertRulesCmd, dashboardsCmd, datasourcesCmd, queryDatasourceCmd)
 	var tempoURL, traceQL, tempoStartStr, tempoEndStr, traceID string
 	var tempoLimit int
 	var tempoHeaderFlags []string
+	var tempoHeaderFile string
 	tempoCmd := &cobra.Command{
 		Use:   "tempo",
 		Short: "Search traces or fetch one trace from Tempo",
@@ -445,7 +481,7 @@ k8g query tempo search --url http://tempo:3200 --limit 50`, Args: cobra.NoArgs, 
 			if err != nil {
 				return fail(2, err.Error())
 			}
-			if client.Headers, err = parseHeaders(tempoHeaderFlags); err != nil {
+			if client.Headers, err = parseHeaders(tempoHeaderFlags, tempoHeaderFile); err != nil {
 				return fail(2, err.Error())
 			}
 			var start, end time.Time
@@ -470,7 +506,8 @@ k8g query tempo search --url http://tempo:3200 --limit 50`, Args: cobra.NoArgs, 
 	searchCmd.Flags().StringVar(&tempoStartStr, "start", "", "Start of the search window, as RFC3339 (default: Tempo's own window)")
 	searchCmd.Flags().StringVar(&tempoEndStr, "end", "", "End of the search window, as RFC3339")
 	searchCmd.Flags().IntVar(&tempoLimit, "limit", 20, "Most traces to return (up to 200)")
-	searchCmd.Flags().StringArrayVar(&tempoHeaderFlags, "header", nil, "Extra \"Key: Value\" request header; repeatable")
+	searchCmd.Flags().StringArrayVar(&tempoHeaderFlags, "header", nil, usageQueryHeader)
+	searchCmd.Flags().StringVar(&tempoHeaderFile, "header-file", "", usageQueryHeaderFile)
 	traceCmd := &cobra.Command{Use: "trace", Short: "Fetch one full trace by its ID", Long: `Fetches one full trace, with all its spans, by its ID. Find IDs with
 'k8g query tempo search'.`,
 		Example: `# Fetch one trace
@@ -484,7 +521,7 @@ k8g query tempo trace --url http://tempo:3200 --id 4bf92f3577b34da6a3ce929d0e0e4
 			if err != nil {
 				return fail(2, err.Error())
 			}
-			if client.Headers, err = parseHeaders(tempoHeaderFlags); err != nil {
+			if client.Headers, err = parseHeaders(tempoHeaderFlags, tempoHeaderFile); err != nil {
 				return fail(2, err.Error())
 			}
 			result, err := client.TraceByID(cmd.Context(), traceID)
@@ -495,7 +532,8 @@ k8g query tempo trace --url http://tempo:3200 --id 4bf92f3577b34da6a3ce929d0e0e4
 		}}
 	traceCmd.Flags().StringVar(&tempoURL, "url", "", "Tempo base URL, e.g. http://tempo.tracing.svc:3200 (required)")
 	traceCmd.Flags().StringVar(&traceID, "id", "", "Trace ID in hex, from 'query tempo search' (required)")
-	traceCmd.Flags().StringArrayVar(&tempoHeaderFlags, "header", nil, "Extra \"Key: Value\" request header; repeatable")
+	traceCmd.Flags().StringArrayVar(&tempoHeaderFlags, "header", nil, usageQueryHeader)
+	traceCmd.Flags().StringVar(&tempoHeaderFile, "header-file", "", usageQueryHeaderFile)
 	tempoCmd.AddCommand(searchCmd, traceCmd)
 	root.AddCommand(promCmd, lokiCmd, grafanaCmd, tempoCmd)
 	return root

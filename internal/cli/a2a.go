@@ -52,6 +52,7 @@ k8g a2a-token --file ~/.config/k8g-tokens/a2a-new.token`,
 	var credential, address, publicURL string
 	var pushAllowHosts []string
 	var allowNonLoopback, serviceAccountAuth bool
+	var plain plaintextListen
 	var tlsCertFile, tlsKeyFile, tlsClientCAFile string
 	var oidcOpts oidcFlags
 	optFlags := &mcpOptionsFlags{}
@@ -69,7 +70,9 @@ Agents discover the server through its public Agent Card at
 The server listens on loopback unless --allow-nonloopback-bind is set.
 Then only authentication protects it, so serve TLS (--tls-cert-file,
 optionally mutual TLS with --tls-client-ca-file) or put it behind a mesh
-and a NetworkPolicy. A push notification URL sent by an agent must be
+and a NetworkPolicy. Plain HTTP on such an address is refused unless you
+declare that the mesh or a proxy encrypts the traffic, with
+--allow-plaintext-listen (or serve.plaintextListen in --config). A push notification URL sent by an agent must be
 https to a public address unless its host is in --push-allow-host.
 
 As with 'k8g mcp', the endpoints, model, database and runbook folder are
@@ -141,6 +144,9 @@ k8g a2a-serve --token-file ~/.config/k8g-tokens/a2a.token -n shop \
 				opts.TokenReviewer = oidc.Chain(reviewers...)
 			}
 			log := logFor(cmd, "a2a")
+			if err := plain.check(cmd, cfg, log, address, allowNonLoopback, tlsCertFile != "" || tlsKeyFile != ""); err != nil {
+				return err
+			}
 			opts.Logger = log
 			handler, err := a2a.New(opts)
 			if err != nil {
@@ -159,6 +165,7 @@ k8g a2a-serve --token-file ~/.config/k8g-tokens/a2a.token -n shop \
 	serve.Flags().StringSliceVar(&pushAllowHosts, "push-allow-host", nil, "Host or IP that push URLs may reach over http or at a private address (repeatable)")
 	serve.Flags().StringVar(&publicURL, "public-url", "", "URL of /a2a that agents should call, shown in the Agent Card (required)")
 	serve.Flags().BoolVar(&allowNonLoopback, "allow-nonloopback-bind", false, "Allow a non-loopback --listen; then only authentication protects the server")
+	plain.register(serve, true)
 	serve.Flags().BoolVar(&serviceAccountAuth, "serviceaccount-auth", false, usageServiceAccountAuth)
 	serve.Flags().StringVar(&oidcOpts.issuerURL, "oidc-issuer-url", "", usageOIDCIssuer)
 	serve.Flags().StringVar(&oidcOpts.audience, "oidc-audience", "", usageOIDCAudience)

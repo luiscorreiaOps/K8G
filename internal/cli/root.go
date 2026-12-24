@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/analyzers"
@@ -43,7 +44,6 @@ import (
 	"golang.org/x/term"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
-	"sigs.k8s.io/yaml"
 )
 
 var Version = "0.1.0-dev"
@@ -218,7 +218,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 			if !f.Changed("llm") {
 				cfg.LLM = loaded.LLM
 			}
-			cfg.Learned, cfg.ExternalAnalyzers, cfg.Remediation, cfg.Ranking, cfg.Source = loaded.Learned, loaded.ExternalAnalyzers, loaded.Remediation, loaded.Ranking, loaded.Source
+			cfg.Learned, cfg.ExternalAnalyzers, cfg.Remediation, cfg.Ranking, cfg.Serve, cfg.Source = loaded.Learned, loaded.ExternalAnalyzers, loaded.Remediation, loaded.Ranking, loaded.Serve, loaded.Source
 		}
 		if err := cfg.Validate(); err != nil {
 			return fail(2, err.Error())
@@ -323,6 +323,9 @@ k8g scan --config shop.json`,
 	root.AddCommand(guardianCommand(out, &output))
 	root.AddCommand(cloudContextCommand(out, &cfg, &kubeconfig, &inCluster, &allowExec, &output))
 	root.AddCommand(logsCommand(out, &cfg, &kubeconfig, &inCluster, &allowExec))
+	// proxiesLogged names each kubeconfig proxy once per run, not once per
+	// sample or request.
+	var proxiesLogged sync.Map
 	collect := func(ctx context.Context) (domain.Bundle, error) {
 		timeout, _ := time.ParseDuration(cfg.Timeout)
 		ctx, cancel := context.WithTimeout(ctx, timeout)
@@ -334,6 +337,11 @@ k8g scan --config shop.json`,
 		if err != nil {
 			log.Debugf("cannot connect to the cluster: %s", err)
 			return domain.Bundle{}, fail(1, err.Error())
+		}
+		if proxy := collector.ProxyHost(restCfg); proxy != "" {
+			if _, seen := proxiesLogged.LoadOrStore(proxy, true); !seen {
+				log.Infof("Kubernetes API requests go through proxy %s (proxy-url of the kubeconfig cluster)", proxy)
+			}
 		}
 		b := collector.Collect(ctx, client, restCfg, id, opts)
 		logCollection(log, b, time.Since(started), timeout)
@@ -399,7 +407,7 @@ k8g scan --config shop.json`,
 	}
 	root.AddCommand(consoleCommand(out, &cfg, &all, collect, cluster, logs))
 	root.AddCommand(investigationsCommand(out, &output))
-	root.AddCommand(runbookDocsCommand(out, errOut, &output))
+	root.AddCommand(runbookDocsCommand(out, errOut, &output, &cfg))
 	root.AddCommand(queryCommand(out, &output))
 	root.AddCommand(rbacCommand(out, &output, &cfg.Namespace, collect))
 	root.AddCommand(reachCommand(out, &output, &cfg.Namespace, &all, collect))
@@ -1230,7 +1238,7 @@ func rankWithDB(ctx context.Context, dbPath, scope string, r *domain.Report, sig
 // renderReportText); explain adds the knowledge pack notes to the text.
 func render(out io.Writer, r domain.Report, format, command string, explain bool) error {
 	if format == "json" {
-		enc := json.NewEncoder(out)
+		enc := json.NewEncoder(evidence.JSONWriter(out))
 		enc.SetIndent("", "  ")
 		return enc.Encode(r)
 	}
@@ -1239,7 +1247,7 @@ func render(out io.Writer, r domain.Report, format, command string, explain bool
 		if err != nil {
 			return err
 		}
-		raw, err = yaml.JSONToYAML(raw)
+		raw, err = safeYAML(raw)
 		if err != nil {
 			return err
 		}

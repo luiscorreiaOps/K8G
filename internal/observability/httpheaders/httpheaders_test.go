@@ -139,7 +139,7 @@ func TestLoadMergesFlagAndFile(t *testing.T) {
 	if err != nil || len(h) != 2 || h["Authorization"] != secret {
 		t.Fatalf("%#v %v", h, err)
 	}
-	if _, err := Load("--tempo-header", []string{"authorization: other"}, file); err == nil || !strings.Contains(err.Error(), "both") || strings.Contains(err.Error(), "s3cr3t") {
+	if _, err := Load("--tempo-header", []string{"X-Scope-OrgID: other"}, writeFile(t, "X-Scope-OrgID: team-b\n", 0o600)); err == nil || !strings.Contains(err.Error(), "both") || strings.Contains(err.Error(), "team-b") {
 		t.Fatalf("conflict: %v", err)
 	}
 	bad := writeFile(t, "X-Ok: 1\nHost: "+secret+"\n", 0o600)

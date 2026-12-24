@@ -15,7 +15,6 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/store"
 	"github.com/luiscorreiaOps/K8G/internal/tui"
 	"github.com/spf13/cobra"
-	"sigs.k8s.io/yaml"
 )
 
 // incidentsListCommand and incidentsShowCommand read internal/incidentstore's
@@ -172,7 +171,7 @@ k8g incidents export --db ~/k8g/incidents.db --id <id> \
 			if err != nil {
 				return fail(1, "cannot encode evidence bundle")
 			}
-			_, err = out.Write(append(raw, '\n'))
+			_, err = out.Write(append(evidence.EscapeJSON(raw), '\n'))
 			return err
 		}}
 	cmd.Flags().StringVar(&dbPath, "db", "", "Incidents database written by --db (required)")
@@ -263,7 +262,7 @@ k8g lab-remediate show --db ~/k8g/incidents.db --plan-id <plan-id> -o json`,
 
 func renderRemediationRecords(out io.Writer, records []incidentstore.RemediationRecord, format string) error {
 	if format == "json" {
-		enc := json.NewEncoder(out)
+		enc := json.NewEncoder(evidence.JSONWriter(out))
 		enc.SetIndent("", "  ")
 		return enc.Encode(records)
 	}
@@ -272,7 +271,7 @@ func renderRemediationRecords(out io.Writer, records []incidentstore.Remediation
 		if err != nil {
 			return err
 		}
-		raw, err = yaml.JSONToYAML(raw)
+		raw, err = safeYAML(raw)
 		if err != nil {
 			return err
 		}
@@ -289,7 +288,7 @@ func renderRemediationRecords(out io.Writer, records []incidentstore.Remediation
 
 func renderIncidentRecords(out io.Writer, records []incidentstore.Record, format string) error {
 	if format == "json" {
-		enc := json.NewEncoder(out)
+		enc := json.NewEncoder(evidence.JSONWriter(out))
 		enc.SetIndent("", "  ")
 		return enc.Encode(records)
 	}
@@ -298,7 +297,7 @@ func renderIncidentRecords(out io.Writer, records []incidentstore.Record, format
 		if err != nil {
 			return err
 		}
-		raw, err = yaml.JSONToYAML(raw)
+		raw, err = safeYAML(raw)
 		if err != nil {
 			return err
 		}

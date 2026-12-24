@@ -36,6 +36,9 @@ type Config struct {
 	// Ranking declares how this machine guards the learned ranking state
 	// of --db files (docs/ai/ranking.md).
 	Ranking *Ranking `json:"ranking,omitempty"`
+	// Serve declares how this machine's servers may listen; like Learned,
+	// it is this machine's own declaration.
+	Serve *Serve `json:"serve,omitempty"`
 	// Source is the file the configuration was loaded from, for messages.
 	Source string `json:"-"`
 }
@@ -163,6 +166,27 @@ func (r *Ranking) Validate() error {
 	return nil
 }
 
+// Serve is the server declaration of a config file.
+type Serve struct {
+	// PlaintextListen is "allowed" (a server whose --listen is not
+	// loopback may serve plain HTTP, for a mesh sidecar or a proxy that
+	// terminates TLS in front of it) or "off" (an explicit declaration that
+	// it may not: such a server needs TLS).
+	PlaintextListen string `json:"plaintextListen,omitempty"`
+}
+
+// Validate checks the declaration.
+func (s *Serve) Validate() error {
+	if s == nil {
+		return nil
+	}
+	switch s.PlaintextListen {
+	case "", "allowed", "off":
+		return nil
+	}
+	return errors.New(`serve.plaintextListen must be "allowed" or "off"`)
+}
+
 // MaxTrustedKeys bounds the trusted keys of one declaration.
 const MaxTrustedKeys = 16
 
@@ -234,6 +258,9 @@ func (c Config) Validate() error {
 		return err
 	}
 	if err := c.Ranking.Validate(); err != nil {
+		return err
+	}
+	if err := c.Serve.Validate(); err != nil {
 		return err
 	}
 	if c.APIVersion != domain.Version || !validNamespaces || c.PageSize < 1 || c.PageSize > 1000 || c.MaxObjects < 1 || c.MaxObjects > 100000 || (c.LLM != "off" && c.LLM != "choice") {

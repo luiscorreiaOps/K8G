@@ -13,7 +13,6 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/history"
 	"github.com/luiscorreiaOps/K8G/internal/tui"
 	"github.com/spf13/cobra"
-	"sigs.k8s.io/yaml"
 )
 
 func compareCommand(out io.Writer, output *string, requireComplete *bool, failOn *string) *cobra.Command {
@@ -72,7 +71,7 @@ k8g compare --before before.json --after after.json -o json`, Args: cobra.NoArgs
 
 func renderComparison(out io.Writer, r history.Comparison, format string) error {
 	if format == "json" {
-		enc := json.NewEncoder(out)
+		enc := json.NewEncoder(evidence.JSONWriter(out))
 		enc.SetIndent("", "  ")
 		return enc.Encode(r)
 	}
@@ -81,7 +80,7 @@ func renderComparison(out io.Writer, r history.Comparison, format string) error 
 		if err != nil {
 			return err
 		}
-		raw, err = yaml.JSONToYAML(raw)
+		raw, err = safeYAML(raw)
 		if err != nil {
 			return err
 		}

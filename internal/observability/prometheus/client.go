@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/luiscorreiaOps/K8G/internal/observability/upstream"
 )
 
 // maxResponseBytes caps a response body regardless of what the server
@@ -188,7 +190,7 @@ func (c *Client) do(ctx context.Context, path string, query url.Values) (Result,
 		return Result{}, fmt.Errorf("invalid prometheus response: %w", err)
 	}
 	if parsed.Status != "success" {
-		return Result{}, fmt.Errorf("prometheus query failed: %s: %s", parsed.ErrorType, parsed.Error)
+		return Result{}, fmt.Errorf("prometheus query failed: %s: %s", upstream.Clean(parsed.ErrorType), upstream.Clean(parsed.Error, upstream.Secrets(c.Headers)...))
 	}
 	return decodeResult(parsed.Data.ResultType, parsed.Data.Result)
 }

@@ -13,7 +13,6 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/spf13/cobra"
-	"sigs.k8s.io/yaml"
 )
 
 // canonicalKind maps the lowercase kind/name argument style (e.g.
@@ -252,7 +251,7 @@ func planCommand(out io.Writer, output *string, collect func(context.Context) (d
 		}
 		suggestions := actionplan.Suggest(b, analyzers.Analyze(b).Findings)
 		if *output == "json" {
-			enc := json.NewEncoder(out)
+			enc := json.NewEncoder(evidence.JSONWriter(out))
 			enc.SetIndent("", "  ")
 			return enc.Encode(suggestions)
 		}
@@ -261,7 +260,7 @@ func planCommand(out io.Writer, output *string, collect func(context.Context) (d
 			if err != nil {
 				return err
 			}
-			if raw, err = yaml.JSONToYAML(raw); err != nil {
+			if raw, err = safeYAML(raw); err != nil {
 				return err
 			}
 			_, err = out.Write(raw)
@@ -447,7 +446,7 @@ func finishPlan(out io.Writer, p actionplan.Plan, incidentID, export, format str
 
 func renderPlan(out io.Writer, p actionplan.Plan, format string) error {
 	if format == "json" {
-		enc := json.NewEncoder(out)
+		enc := json.NewEncoder(evidence.JSONWriter(out))
 		enc.SetIndent("", "  ")
 		return enc.Encode(p)
 	}
@@ -456,7 +455,7 @@ func renderPlan(out io.Writer, p actionplan.Plan, format string) error {
 		if err != nil {
 			return err
 		}
-		raw, err = yaml.JSONToYAML(raw)
+		raw, err = safeYAML(raw)
 		if err != nil {
 			return err
 		}

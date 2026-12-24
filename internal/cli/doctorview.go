@@ -31,7 +31,7 @@ var doctorSections = []struct {
 	title string
 	names []string
 }{
-	{"Cluster", []string{"cluster-connection", "versions", "api-discovery", "networkpolicy-enforcement"}},
+	{"Cluster", []string{"cluster-connection", "versions", "cluster-proxy", "api-discovery", "networkpolicy-enforcement"}},
 	{"AI model", []string{"model-endpoint", "model-egress"}},
 	{"Telemetry", []string{"loki", "prometheus", "tempo", "elasticsearch", "jaeger"}},
 	{"Analysis", []string{"local-rules", "learned-pack", "external-analyzers"}},

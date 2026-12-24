@@ -14,6 +14,7 @@ import (
 
 	collector "github.com/luiscorreiaOps/K8G/internal/collect/kubernetes"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/guardianwebhook"
 	"github.com/luiscorreiaOps/K8G/internal/llm/local"
 	"github.com/luiscorreiaOps/K8G/internal/localapi"
@@ -30,7 +31,6 @@ import (
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
-	"sigs.k8s.io/yaml"
 )
 
 const (
@@ -448,7 +448,7 @@ func checkAuditChain(policyPath string) doctorCheck {
 
 func renderDoctor(out io.Writer, checks []doctorCheck, format string, view doctorView) error {
 	if format == "json" {
-		enc := json.NewEncoder(out)
+		enc := json.NewEncoder(evidence.JSONWriter(out))
 		enc.SetIndent("", "  ")
 		return enc.Encode(checks)
 	}
@@ -457,7 +457,7 @@ func renderDoctor(out io.Writer, checks []doctorCheck, format string, view docto
 		if err != nil {
 			return err
 		}
-		raw, err = yaml.JSONToYAML(raw)
+		raw, err = safeYAML(raw)
 		if err != nil {
 			return err
 		}

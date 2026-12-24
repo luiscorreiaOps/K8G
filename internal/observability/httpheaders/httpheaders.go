@@ -174,13 +174,38 @@ func ReadFile(path string) ([]string, error) {
 	return lines, nil
 }
 
+// credentialWords mark a header name that carries a credential:
+// Authorization, Cookie, X-API-Key, Api-Key, X-Auth-Token, PRIVATE-TOKEN,
+// X-Vault-Token, a session ID and the like.
+var credentialWords = []string{"auth", "token", "secret", "password", "passwd", "apikey", "api-key", "api_key", "cookie", "credential", "session", "signature"}
+
+// IsCredential reports whether a header name carries a credential. Such a
+// header belongs in a header file: a value on the command line is visible
+// to every user of the machine (the process list) and stays in the shell
+// history.
+func IsCredential(name string) bool {
+	lower := strings.ToLower(name)
+	for _, w := range credentialWords {
+		if strings.Contains(lower, w) {
+			return true
+		}
+	}
+	return false
+}
+
 // Load merges the inline entries of flag (for example "--loki-header") and
 // the optional header file named by flag+"-file". A header set in both is
-// refused.
+// refused, and so is a credential header (IsCredential) given inline: it
+// must come from the file.
 func Load(flag string, inline []string, file string) (map[string]string, error) {
 	headers, err := Parse(flag, inline)
 	if err != nil {
 		return nil, err
+	}
+	for _, name := range Names(headers) {
+		if IsCredential(name) {
+			return nil, fmt.Errorf("%s: header %s carries a credential and a flag value is visible in the process list and shell history; put it in a file (chmod 600) and pass %s-file", flag, name, flag)
+		}
 	}
 	if file == "" {
 		return headers, nil

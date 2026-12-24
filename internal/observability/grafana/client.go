@@ -14,6 +14,8 @@ import (
 	"net/http"
 	"net/url"
 	"time"
+
+	"github.com/luiscorreiaOps/K8G/internal/observability/upstream"
 )
 
 // maxResponseBytes caps a response body regardless of what the server
@@ -79,7 +81,7 @@ func (c *Client) get(ctx context.Context, path string, query url.Values) ([]byte
 		return nil, errors.New("grafana response exceeded size budget")
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("grafana request failed: %s: %s", resp.Status, string(body))
+		return nil, upstream.Error("grafana", resp.StatusCode, body, upstream.Secrets(c.Headers, c.Token)...)
 	}
 	return body, nil
 }

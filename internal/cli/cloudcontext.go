@@ -11,8 +11,8 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/cloudcontext"
 	collector "github.com/luiscorreiaOps/K8G/internal/collect/kubernetes"
 	"github.com/luiscorreiaOps/K8G/internal/config"
+	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/spf13/cobra"
-	"sigs.k8s.io/yaml"
 )
 
 func cloudContextCommand(out io.Writer, cfg *config.Config, kubeconfig *string, inCluster, allowExec *bool, output *string) *cobra.Command {
@@ -44,7 +44,7 @@ k8g cloud-context --context prod-eu -o json`, Args: cobra.NoArgs, RunE: func(cmd
 
 func renderCloudContext(out io.Writer, r cloudcontext.Report, format string) error {
 	if format == "json" {
-		enc := json.NewEncoder(out)
+		enc := json.NewEncoder(evidence.JSONWriter(out))
 		enc.SetIndent("", "  ")
 		return enc.Encode(r)
 	}
@@ -53,7 +53,7 @@ func renderCloudContext(out io.Writer, r cloudcontext.Report, format string) err
 		if err != nil {
 			return err
 		}
-		raw, err = yaml.JSONToYAML(raw)
+		raw, err = safeYAML(raw)
 		if err != nil {
 			return err
 		}

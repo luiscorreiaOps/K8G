@@ -13,10 +13,10 @@ import (
 
 	"github.com/luiscorreiaOps/K8G/internal/aidataset"
 	"github.com/luiscorreiaOps/K8G/internal/aieval"
+	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/knowledge"
 	"github.com/luiscorreiaOps/K8G/internal/llm/local"
 	"github.com/spf13/cobra"
-	"sigs.k8s.io/yaml"
 )
 
 // exitPromotionGateFailed is returned by 'ai eval' when a baseline was
@@ -271,7 +271,7 @@ k8g ai eval --dataset ./dataset/validation.jsonl \
 func renderAI(out io.Writer, format string, v any, table func(*tabwriter.Writer)) error {
 	switch format {
 	case "json":
-		enc := json.NewEncoder(out)
+		enc := json.NewEncoder(evidence.JSONWriter(out))
 		enc.SetIndent("", "  ")
 		return enc.Encode(v)
 	case "yaml":
@@ -279,7 +279,7 @@ func renderAI(out io.Writer, format string, v any, table func(*tabwriter.Writer)
 		if err != nil {
 			return err
 		}
-		if raw, err = yaml.JSONToYAML(raw); err != nil {
+		if raw, err = safeYAML(raw); err != nil {
 			return err
 		}
 		_, err = out.Write(raw)

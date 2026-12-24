@@ -21,7 +21,6 @@ import (
 	"github.com/spf13/cobra"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
-	"sigs.k8s.io/yaml"
 )
 
 // tickTraced wraps one continuous-ingestion tick with a span and a
@@ -269,7 +268,7 @@ func guardianWatchCommand(out io.Writer, use, short, logFlagName, logFlagDesc st
 		teamsDedup := notify.NewDedup(dedupWindow, 4096)
 		log := logFor(cmd, "guardian")
 		ctx := cmd.Context()
-		enc := json.NewEncoder(out)
+		enc := json.NewEncoder(evidence.JSONWriter(out))
 		for n := 0; samples == 0 || n < samples; n++ {
 			signals, next, err := tickTraced(ctx, logFlagName, tick, logPath, checkpoint)
 			if err != nil {
@@ -573,7 +572,7 @@ func guardianWatchRuntimeCommand(out io.Writer) *cobra.Command {
 		teamsDedup := notify.NewDedup(dedupWindow, 4096)
 		log := logFor(cmd, "guardian")
 		ctx := cmd.Context()
-		enc := json.NewEncoder(out)
+		enc := json.NewEncoder(evidence.JSONWriter(out))
 		for n := 0; samples == 0 || n < samples; n++ {
 			var all []guardian.Signal
 			for _, s := range sources {
@@ -661,7 +660,7 @@ k8g guardian watch-runtime --audit-log audit.log --falco-log falco.json \
 
 func renderGuardian(out io.Writer, signals []guardian.Signal, format string) error {
 	if format == "json" {
-		enc := json.NewEncoder(out)
+		enc := json.NewEncoder(evidence.JSONWriter(out))
 		enc.SetIndent("", "  ")
 		return enc.Encode(map[string]any{"signals": signals})
 	}
@@ -670,7 +669,7 @@ func renderGuardian(out io.Writer, signals []guardian.Signal, format string) err
 		if err != nil {
 			return err
 		}
-		raw, err = yaml.JSONToYAML(raw)
+		raw, err = safeYAML(raw)
 		if err != nil {
 			return err
 		}

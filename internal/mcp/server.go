@@ -420,7 +420,7 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, o Options) error {
 	}
 	scanner := bufio.NewScanner(in)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1<<20)
-	enc := json.NewEncoder(out)
+	enc := json.NewEncoder(evidence.JSONWriter(out))
 	write := func(id json.RawMessage, result any, rpcErr *rpcError) error {
 		return enc.Encode(rpcResponse{JSONRPC: "2.0", ID: id, Result: result, Error: rpcErr})
 	}

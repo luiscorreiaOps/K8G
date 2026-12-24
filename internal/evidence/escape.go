@@ -2,6 +2,7 @@ package evidence
 
 import (
 	"fmt"
+	"io"
 	"strings"
 	"unicode"
 	"unicode/utf16"
@@ -80,4 +81,20 @@ func EscapeJSON(raw []byte) []byte {
 // jsonUnsafe is unsafeRune without JSON's insignificant whitespace.
 func jsonUnsafe(r rune) bool {
 	return r != '\n' && r != '\r' && r != '\t' && unsafeRune(r)
+}
+
+// JSONWriter returns a writer that applies EscapeJSON to every Write, for
+// a json.Encoder writing to a terminal, a file or an HTTP response:
+// encoding/json escapes C0 controls but leaves DEL, C1 controls and
+// format characters such as U+202E as they are. An Encoder writes each
+// value in one call, so a rune is never split between two writes.
+func JSONWriter(w io.Writer) io.Writer { return jsonWriter{w} }
+
+type jsonWriter struct{ w io.Writer }
+
+func (j jsonWriter) Write(p []byte) (int, error) {
+	if _, err := j.w.Write(EscapeJSON(p)); err != nil {
+		return 0, err
+	}
+	return len(p), nil
 }

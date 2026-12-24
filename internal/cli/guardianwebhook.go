@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/guardianwebhook"
 	"github.com/luiscorreiaOps/K8G/internal/httpserve"
 	"github.com/luiscorreiaOps/K8G/internal/localapi"
@@ -272,7 +273,7 @@ func guardianWebhookCommand(out, errOut io.Writer) *cobra.Command {
 		if err := json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&s); err != nil {
 			return fail(1, "invalid status response: "+err.Error())
 		}
-		enc := json.NewEncoder(out)
+		enc := json.NewEncoder(evidence.JSONWriter(out))
 		enc.SetIndent("", "  ")
 		return enc.Encode(s)
 	}}

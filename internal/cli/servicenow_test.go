@@ -206,19 +206,19 @@ func TestOutboxSenderDeliversServiceNowIncident(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	send := outboxSender(context.Background(), nil, nil, nil, nil, nil, serviceNow)
+	send := outboxSender(nil, nil, nil, nil, nil, serviceNow)
 	payload, _ := json.Marshal(domain.Incident{ID: "abc123", Severity: "warning", Resource: domain.ResourceRef{Kind: "Pod", Namespace: "demo", Name: "web"}})
-	if err := send("servicenow", "incident", payload); err != nil {
+	if err := send(context.Background(), "servicenow", "incident", payload); err != nil {
 		t.Fatal(err)
 	}
-	if err := send("servicenow", "incident-resolved", payload); err != nil {
+	if err := send(context.Background(), "servicenow", "incident-resolved", payload); err != nil {
 		t.Fatal(err)
 	}
 	rec := table.records["k8g-incident-abc123"]
 	if rec == nil || rec["urgency"] != "2" || rec["state"] != "6" {
 		t.Fatalf("record %v", rec)
 	}
-	if err := outboxSender(context.Background(), nil, nil, nil, nil, nil, nil)("servicenow", "incident", payload); err == nil {
+	if err := outboxSender(nil, nil, nil, nil, nil, nil)(context.Background(), "servicenow", "incident", payload); err == nil {
 		t.Fatal("unconfigured destination must fail so the outbox retries or dead-letters it")
 	}
 }

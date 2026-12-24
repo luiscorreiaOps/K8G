@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/analyzers"
+	collector "github.com/luiscorreiaOps/K8G/internal/collect/kubernetes"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/logx"
 	"github.com/luiscorreiaOps/K8G/internal/tui"
@@ -87,6 +88,7 @@ func doctorCluster(ctx context.Context, collect func(context.Context) (domain.Bu
 	var restCfg *rest.Config
 	connectErr := errors.New("no connector")
 	versions := doctorCheck{}
+	var proxyCheck *doctorCheck
 	if connect != nil {
 		restCfg, _, connectErr = connect()
 		if connectErr != nil {
@@ -97,6 +99,9 @@ func doctorCluster(ctx context.Context, collect func(context.Context) (domain.Bu
 			return needs(doctorCheck{Name: "cluster-connection", Status: doctorFail, Detail: fmt.Sprintf("the API server did not answer a version request within %s: %s", doctorVersionTimeout, err)}, skippedVersions), domain.Bundle{}, false
 		}
 		versions = doctorCheck{Name: "versions", Status: doctorOK, Detail: k8g + "; Kubernetes " + v}
+		if proxy := collector.ProxyHost(restCfg); proxy != "" {
+			proxyCheck = &doctorCheck{Name: "cluster-proxy", Status: doctorOK, Detail: "Kubernetes API requests go through proxy " + proxy + " (proxy-url of the kubeconfig cluster); it sees which API server K8G reaches and when, TLS still protects the requests"}
+		}
 	}
 	b, err := collect(ctx)
 	if err != nil {
@@ -110,12 +115,14 @@ func doctorCluster(ctx context.Context, collect func(context.Context) (domain.Bu
 	if versions.Name == "" {
 		versions = checkVersions(restCfg, connectErr)
 	}
-	return []doctorCheck{
+	checks := []doctorCheck{
 		{Name: "cluster-connection", Status: doctorOK, Detail: "connected"},
 		versions,
-		coverage,
-		checkNetworkPolicyEnforcement(ctx, restCfg, connectErr),
-	}, b, true
+	}
+	if proxyCheck != nil {
+		checks = append(checks, *proxyCheck)
+	}
+	return append(checks, coverage, checkNetworkPolicyEnforcement(ctx, restCfg, connectErr)), b, true
 }
 
 // serverVersion asks the API server for its version within

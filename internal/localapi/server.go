@@ -482,7 +482,7 @@ func respond(w http.ResponseWriter, status int, value any) {
 		raw = []byte(`{"error":"response serialization budget exceeded"}`)
 	}
 	w.WriteHeader(status)
-	_, _ = w.Write(append(raw, '\n'))
+	_, _ = w.Write(append(evidence.EscapeJSON(raw), '\n'))
 }
 func scope(r domain.Report, target string) (domain.Report, domain.ResourceRef, error) {
 	namespace, kind, name, err := domain.ParseTarget(target)

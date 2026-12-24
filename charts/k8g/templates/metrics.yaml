@@ -74,6 +74,14 @@ spec:
             - --listen={{ .Values.metrics.listenAddress }}:{{ .Values.metrics.port }}
             {{- if ne .Values.metrics.listenAddress "127.0.0.1" }}
             - --allow-nonloopback-bind
+            {{- if and .Values.metrics.tls.enabled .Values.metrics.allowPlaintextListen }}
+            {{- fail "metrics.allowPlaintextListen and metrics.tls.enabled conflict: set one of them" }}
+            {{- else if not .Values.metrics.tls.enabled }}
+            {{- if not .Values.metrics.allowPlaintextListen }}
+            {{- fail "metrics.listenAddress is not loopback and metrics.tls.enabled is false: enable metrics.tls, or set metrics.allowPlaintextListen: true when a mesh sidecar encrypts the traffic" }}
+            {{- end }}
+            - --allow-plaintext-listen=true
+            {{- end }}
             {{- end }}
             - --token-file=/var/run/k8g-metrics/token.json
             - --timeout={{ .Values.timeout }}

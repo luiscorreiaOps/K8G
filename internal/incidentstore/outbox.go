@@ -101,57 +101,15 @@ func (s *Store) IncidentNotificationFingerprint(ctx context.Context, incidentID 
 	return incidentID + "#reopen-" + strconv.Itoa(reopens), nil
 }
 
-// DrainOutbox attempts delivery of every Pending row via send(destination,
-// event, payload). A successful call marks the row Sent; a failed one
-// increments its attempt count and records the error, moving it to Dead
-// once attempts reaches maxAttempts. Rows are processed oldest first, so
-// an incident's notifications are delivered in the order they occurred.
+// DrainOutbox drains every Pending row once, with no time budget and no
+// backoff carried between calls: see OutboxDrainer for how a long-running
+// caller drains. send gets the destination, event and payload of each row.
 func (s *Store) DrainOutbox(ctx context.Context, maxAttempts int, now time.Time, send func(destination, event string, payload []byte) error) (sent, dead int, err error) {
-	if maxAttempts < 1 {
-		maxAttempts = 5
-	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id, destination, event, payload, attempts FROM outbox WHERE status = ? ORDER BY created_at ASC`, OutboxPending)
-	if err != nil {
-		return 0, 0, err
-	}
-	type pending struct {
-		id, destination, event, payload string
-		attempts                        int
-	}
-	var batch []pending
-	if err := eachRow(rows, func() error {
-		var p pending
-		if err := rows.Scan(&p.id, &p.destination, &p.event, &p.payload, &p.attempts); err != nil {
-			return err
-		}
-		batch = append(batch, p)
-		return nil
-	}); err != nil {
-		return sent, dead, err
-	}
-	ts := now.UTC().Format(time.RFC3339Nano)
-	for _, p := range batch {
-		sendErr := send(p.destination, p.event, []byte(p.payload))
-		if sendErr == nil {
-			if _, err := s.db.ExecContext(ctx, `UPDATE outbox SET status = ?, updated_at = ? WHERE id = ?`, OutboxSent, ts, p.id); err != nil {
-				return sent, dead, err
-			}
-			sent++
-			continue
-		}
-		attempts := p.attempts + 1
-		status := OutboxPending
-		if attempts >= maxAttempts {
-			status = OutboxDead
-		}
-		if _, err := s.db.ExecContext(ctx, `UPDATE outbox SET status = ?, attempts = ?, last_error = ?, updated_at = ? WHERE id = ?`, status, attempts, sendErr.Error(), ts, p.id); err != nil {
-			return sent, dead, err
-		}
-		if status == OutboxDead {
-			dead++
-		}
-	}
-	return sent, dead, nil
+	d := &OutboxDrainer{Store: s, MaxAttempts: maxAttempts}
+	res, err := d.Drain(ctx, now, func(_ context.Context, destination, event string, payload []byte) error {
+		return send(destination, event, payload)
+	})
+	return res.Sent, res.Dead, err
 }
 
 // OutboxFilter narrows ListOutbox; zero-value fields mean "any."

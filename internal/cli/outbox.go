@@ -8,11 +8,11 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/logx"
 	"github.com/luiscorreiaOps/K8G/internal/remediation"
 	"github.com/spf13/cobra"
-	"sigs.k8s.io/yaml"
 )
 
 // outboxCommand inspects and recovers the durable notification outbox
@@ -21,8 +21,12 @@ func outboxCommand(out io.Writer, output *string) *cobra.Command {
 	root := &cobra.Command{Use: "outbox", Short: "Inspect and manually recover the durable notification outbox written by 'watch --db'",
 		Long: `Inspect the notification outbox that 'k8g watch --db' keeps in its
 database. Every notification is written there before it is sent, so none
-is lost when a destination is down or watch restarts. A delivery that
-keeps failing is marked dead and waits for you.
+is lost when a destination is down or watch restarts. watch delivers in
+the background, within one --interval, so a slow destination never
+delays a sample: destinations go at the same time, each in order, and
+one that fails or hangs waits for a later sample (longer after each
+failure, at most 5 minutes). A delivery that keeps failing is marked
+dead and waits for you.
 
 'outbox list' shows pending, sent and dead deliveries with their last
 error; 'outbox retry' puts one dead delivery back in the queue for the
@@ -102,7 +106,7 @@ k8g outbox retry --db ~/k8g/incidents.db --id <row-id>`,
 
 func renderOutboxRecords(out io.Writer, records []incidentstore.OutboxRecord, format string) error {
 	if format == "json" {
-		enc := json.NewEncoder(out)
+		enc := json.NewEncoder(evidence.JSONWriter(out))
 		enc.SetIndent("", "  ")
 		return enc.Encode(records)
 	}
@@ -111,7 +115,7 @@ func renderOutboxRecords(out io.Writer, records []incidentstore.OutboxRecord, fo
 		if err != nil {
 			return err
 		}
-		raw, err = yaml.JSONToYAML(raw)
+		raw, err = safeYAML(raw)
 		if err != nil {
 			return err
 		}

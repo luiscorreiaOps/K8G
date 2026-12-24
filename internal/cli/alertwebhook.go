@@ -55,6 +55,7 @@ k8g alertmanager-webhook-token --file ~/.config/k8g-tokens/alertmanager.token
 	token.Flags().StringVar(&tokenPath, "file", "", usageNewAccessFile)
 	var credential, address, incidentsDB string
 	var allowNonLoopback, serviceAccountAuth bool
+	var plain plaintextListen
 	serve := &cobra.Command{Use: "alertmanager-webhook-serve", Short: "Receive Alertmanager's webhook_config payload and persist an automatically re-collected Incident per firing alert",
 		Long: `Turn Alertmanager alerts into K8G incidents. Point an Alertmanager webhook
 receiver at /alertmanager-webhook: each firing or resolved alert for the
@@ -75,6 +76,8 @@ by a restart resumes on the next start.
 The receiver listens on loopback unless --allow-nonloopback-bind is set,
 which it usually needs because Alertmanager runs elsewhere. Then only the
 token protects it, so limit who can reach it with a NetworkPolicy or mesh.
+Plain HTTP on such an address also needs --allow-plaintext-listen: declare
+it when a mesh or a TLS-terminating proxy encrypts the traffic.
 
 Alertmanager configuration (the credentials file holds only the token):
 
@@ -94,7 +97,7 @@ k8g alertmanager-webhook-serve -n shop \
 # In a cluster: listen on all interfaces so Alertmanager can reach it
 k8g alertmanager-webhook-serve -n shop --token-file /var/run/k8g/token \
   --incidents-db /data/incidents.db \
-  --listen 0.0.0.0:8096 --allow-nonloopback-bind
+  --listen 0.0.0.0:8096 --allow-nonloopback-bind --allow-plaintext-listen
 
 # See what the alerts recorded
 k8g incidents list --db ~/k8g/incidents.db`,
@@ -116,6 +119,9 @@ k8g incidents list --db ~/k8g/incidents.db`,
 			defer store.Close()
 			timeout, _ := time.ParseDuration(cfg.Timeout)
 			log := logFor(cmd, "alertmanager-webhook")
+			if err := plain.check(cmd, cfg, log, address, allowNonLoopback, false); err != nil {
+				return err
+			}
 			opts := alertwebhook.Options{
 				Logger:    log,
 				Token:     tok,
@@ -164,6 +170,7 @@ k8g incidents list --db ~/k8g/incidents.db`,
 	serve.Flags().StringVar(&incidentsDB, "incidents-db", "", usageReceiverDB)
 	serve.Flags().StringVar(&address, "listen", "127.0.0.1:8096", usageListenOrNonLoop)
 	serve.Flags().BoolVar(&allowNonLoopback, "allow-nonloopback-bind", false, "Allow a non-loopback --listen, so Alertmanager can reach it; then only the token protects it")
+	plain.register(serve, false)
 	serve.Flags().BoolVar(&serviceAccountAuth, "serviceaccount-auth", false, usageServiceAccountAuth)
 	return []*cobra.Command{token, serve}
 }

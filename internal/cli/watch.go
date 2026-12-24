@@ -26,7 +26,6 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/store"
 	"github.com/spf13/cobra"
 	"k8s.io/client-go/dynamic"
-	"sigs.k8s.io/yaml"
 )
 
 // outboxMaxAttempts bounds DrainOutbox attempts per pending notification,
@@ -41,8 +40,10 @@ var pagerDutyEventsURL string
 
 // outboxSender delivers one outbox entry to its destination, decoding the
 // payload back into domain.Incident or guardian.Signal for the formatted
-// destinations; the webhook forwards the bytes as-is.
-func outboxSender(ctx context.Context, webhook *notify.Webhook, slack *notify.Slack, teams *notify.Teams, pagerDuty *notify.PagerDuty, jira *notify.Jira, serviceNow *notify.ServiceNow) func(destination, event string, payload []byte) error {
+// destinations; the webhook forwards the bytes as-is. Its errors are
+// deliveryReason's short text: they are stored in the outbox and logged,
+// and a destination URL can be a credential.
+func outboxSender(webhook *notify.Webhook, slack *notify.Slack, teams *notify.Teams, pagerDuty *notify.PagerDuty, jira *notify.Jira, serviceNow *notify.ServiceNow) incidentstore.OutboxSend {
 	// MaxAttempts is forced to 1: the outbox already retries with backoff
 	// across drains, so in-process retries would only compound and slow each
 	// drain.
@@ -66,7 +67,7 @@ func outboxSender(ctx context.Context, webhook *notify.Webhook, slack *notify.Sl
 		single.MaxAttempts = 1
 		pagerDuty = &single
 	}
-	return func(destination, event string, payload []byte) error {
+	deliver := func(ctx context.Context, destination, event string, payload []byte) error {
 		switch destination {
 		case "webhook":
 			if webhook == nil {
@@ -163,6 +164,12 @@ func outboxSender(ctx context.Context, webhook *notify.Webhook, slack *notify.Sl
 			}
 		}
 		return fmt.Errorf("unknown outbox destination/event %q/%q", destination, event)
+	}
+	return func(ctx context.Context, destination, event string, payload []byte) error {
+		if err := deliver(ctx, destination, event, payload); err != nil {
+			return errors.New(deliveryReason(err))
+		}
+		return nil
 	}
 }
 
@@ -320,6 +327,7 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 			return fail(2, "--db-max-bytes needs --db and at least 1048576 (1 MiB)")
 		}
 		var outbox *incidentstore.Store
+		var drains *watchOutbox
 		if outboxDB != "" {
 			var err error
 			outbox, err = incidentstore.Open(outboxDB)
@@ -327,6 +335,10 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 				return fail(1, "cannot open --db database: "+storageError(err))
 			}
 			defer outbox.Close()
+			// Registered after Close, so it runs first: the last delivery
+			// pass ends (within one interval) before the database closes.
+			drains = newWatchOutbox(outbox, interval, outboxSender(webhook, slack, teams, pagerDuty, jira, serviceNow), log, outboxDB)
+			defer drains.wait()
 			if dbMaxBytes > 0 {
 				if err := outbox.LimitWAL(cmd.Context(), dbMaxBytes); err != nil {
 					return fail(1, "cannot configure --db: "+storageError(err))
@@ -549,29 +561,9 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 					enqueue("teams", teams != nil, signal.ID, "guardian-signal", signal)
 					enqueue("pagerduty", pagerDuty != nil, signal.ID, "guardian-signal", signal)
 				}
-				send := outboxSender(cmd.Context(), webhook, slack, teams, pagerDuty, jira, serviceNow)
-				sent, dead, err := outbox.DrainOutbox(cmd.Context(), outboxMaxAttempts, now, func(destination, event string, payload []byte) error {
-					started := time.Now()
-					serr := send(destination, event, payload)
-					took := logx.Duration(time.Since(started))
-					if serr != nil {
-						// A failure the outbox keeps for the next drain is
-						// still a failure: say so now, once a minute per
-						// destination, not only when it is dead-lettered.
-						log.WarnEvery("outbox-send:"+destination, "%s notification delivery failed after %s: %s; kept in the outbox for the next sample (k8g outbox list --db %s)", destination, took, evidence.SafeText(serr.Error(), 300), outboxDB)
-					} else {
-						log.Debugf("%s %s notification delivered in %s", destination, event, took)
-					}
-					return serr
-				})
-				if sent > 0 {
-					log.Infof("delivered %d notification(s) from the outbox", sent)
-				}
-				if err != nil {
-					log.Warnf("outbox drain failed: %s", err)
-				} else if dead > 0 {
-					log.Warnf("%d notification(s) dead-lettered after %d attempts; see 'k8g outbox list --db %s --status dead'", dead, outboxMaxAttempts, outboxDB)
-				}
+				// Delivery runs in the background, bounded by one interval,
+				// so a slow destination never delays the next sample.
+				drains.start(cmd.Context(), now)
 			} else if webhook != nil || slack != nil || teams != nil || pagerDuty != nil || jira != nil || serviceNow != nil {
 				now := time.Now().UTC()
 				for _, incident := range s.Report.Incidents {
@@ -711,6 +703,11 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 			}
 			return nil
 		})
+		// The last delivery pass ends within one interval; wait for it here
+		// so its log line comes before the closing one.
+		if drains != nil {
+			drains.wait()
+		}
 		elapsed := time.Since(started).Round(time.Second)
 		// Stopped on request (SIGINT or SIGTERM): the samples taken stand,
 		// and no --timeout advice applies.
@@ -789,14 +786,14 @@ func reportDedupSuppressed(log *logx.Logger, sample int, dedups ...*notify.Dedup
 
 func renderSample(out io.Writer, s monitor.Sample, format string) error {
 	if format == "json" {
-		return json.NewEncoder(out).Encode(s)
+		return json.NewEncoder(evidence.JSONWriter(out)).Encode(s)
 	}
 	if format == "yaml" {
 		raw, err := json.Marshal(s)
 		if err != nil {
 			return err
 		}
-		raw, err = yaml.JSONToYAML(raw)
+		raw, err = safeYAML(raw)
 		if err != nil {
 			return err
 		}

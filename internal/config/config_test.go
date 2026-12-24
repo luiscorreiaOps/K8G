@@ -47,3 +47,21 @@ func TestValidateNamespaceList(t *testing.T) {
 		}
 	}
 }
+
+func TestServePlaintextListenDeclaration(t *testing.T) {
+	for _, v := range []string{"", "allowed", "off"} {
+		if err := (&Serve{PlaintextListen: v}).Validate(); err != nil {
+			t.Fatalf("%q: %v", v, err)
+		}
+	}
+	for _, v := range []string{"on", "true", "yes"} {
+		if err := (&Serve{PlaintextListen: v}).Validate(); err == nil {
+			t.Fatalf("%q accepted", v)
+		}
+	}
+	c := Default()
+	c.Serve = &Serve{PlaintextListen: "maybe"}
+	if c.Validate() == nil {
+		t.Fatal("Config.Validate must check serve.plaintextListen")
+	}
+}

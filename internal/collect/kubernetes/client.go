@@ -303,3 +303,21 @@ func (b *boundedBody) Read(p []byte) (int, error) {
 	b.remaining -= int64(n)
 	return n, err
 }
+
+// ProxyHost returns the host (and port) of the proxy that the kubeconfig's
+// proxy-url sends API requests through, or "" when there is none. The
+// proxy URL's user, password and path are never returned.
+func ProxyHost(cfg *rest.Config) string {
+	if cfg == nil || cfg.Proxy == nil {
+		return ""
+	}
+	req, err := http.NewRequest(http.MethodGet, cfg.Host, nil)
+	if err != nil {
+		return ""
+	}
+	u, err := cfg.Proxy(req)
+	if err != nil || u == nil {
+		return ""
+	}
+	return u.Host
+}

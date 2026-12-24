@@ -59,6 +59,7 @@ kubectl -n monitoring create secret generic k8g-metrics-token \
 	var allowNonLoopback, serviceAccountAuth bool
 	var tlsCertFile, tlsKeyFile, tlsClientCAFile string
 	var refreshInterval time.Duration
+	var plain plaintextListen
 	serve := &cobra.Command{Use: "metrics-serve", Short: "Serve authenticated Prometheus-format /metrics on loopback",
 		Long: `Expose K8G's scan results as Prometheus metrics at /metrics: findings by
 severity and rule, incidents, scan coverage and duration, and build info.
@@ -77,7 +78,9 @@ scope comes from the global -n/-A flags.
 The server listens on loopback unless --allow-nonloopback-bind is set.
 Then only authentication protects it, so serve TLS (--tls-cert-file,
 optionally mutual TLS with --tls-client-ca-file) or put it behind a mesh
-and a NetworkPolicy.
+and a NetworkPolicy. Plain HTTP on such an address is refused unless you
+declare that the mesh or a proxy encrypts the traffic, with
+--allow-plaintext-listen (or serve.plaintextListen in --config).
 
 See docs/grafana.md.`,
 		Example: `# Create a token and serve metrics for one namespace
@@ -117,6 +120,9 @@ k8g metrics-serve --token-file /var/run/k8g/token -A \
 				opts.TokenReviewer = verifier.Verify
 			}
 			log := logFor(cmd, "metrics")
+			if err := plain.check(cmd, cfg, log, address, allowNonLoopback, tlsCertFile != "" || tlsKeyFile != ""); err != nil {
+				return err
+			}
 			opts.Logger = log
 			handler, err := metrics.New(opts)
 			if err != nil {
@@ -133,6 +139,7 @@ k8g metrics-serve --token-file /var/run/k8g/token -A \
 	serve.Flags().StringVar(&credential, "token-file", "", "Token file from 'k8g metrics-token' (required)")
 	serve.Flags().StringVar(&address, "listen", "127.0.0.1:8098", usageListenOrNonLoop)
 	serve.Flags().BoolVar(&allowNonLoopback, "allow-nonloopback-bind", false, "Allow a non-loopback --listen; then only authentication protects the server")
+	plain.register(serve, true)
 	serve.Flags().BoolVar(&serviceAccountAuth, "serviceaccount-auth", false, usageServiceAccountAuth)
 	serve.Flags().StringVar(&tlsCertFile, "tls-cert-file", "", usageTLSCert)
 	serve.Flags().StringVar(&tlsKeyFile, "tls-key-file", "", usageTLSKey)

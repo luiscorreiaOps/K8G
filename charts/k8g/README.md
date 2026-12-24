@@ -229,6 +229,12 @@ the decision to the namespace).
   the API and metrics modes outside the mesh and reach them by port-forward.
   Without CNI mode (iptables), keep `meshInjection=disabled`.
 
+A non-loopback `metrics.listenAddress` or `a2a.listenAddress` needs TLS
+(`metrics.tls.enabled`, `a2a.tls.enabled`). When the mesh sidecar encrypts the
+traffic instead, declare it with `metrics.allowPlaintextListen: true` (or
+`a2a.allowPlaintextListen`); the chart refuses to render plain HTTP on a
+routable address without one of the two, and refuses both at once.
+
 The opt-out labels are validated against Kuma 3.0 in iptables mode; Kuma CNI
 mode follows the upstream behavior described above.
 
@@ -294,7 +300,9 @@ The Agent Card is unauthenticated discovery metadata; JSON-RPC calls require the
 token. Skills are `scan`, `incidents`, `investigate`, `plan`,
 `query_incident_graph`, `search_runbooks` and `describe_rule`; there is no
 execution, approval, feedback or training skill. The listener is
-loopback-only unless a listen address and Service are configured. TLS is opt-in.
+loopback-only unless a listen address and Service are configured; a routable
+listen address needs `a2a.tls.enabled` or, behind mesh mTLS,
+`a2a.allowPlaintextListen: true`.
 Push notification URLs must be https to a public address; list internal
 receivers in `a2a.pushAllowHosts`. Tasks are kept in memory, at most 256 per
 Pod (oldest evicted first), and are lost on restart; clients that need a
@@ -536,7 +544,7 @@ operator Pod when set.
   grant get/list only.
 - **Network.** Enable `networkPolicy` with explicit `networkPolicy.egress`
   rules. Keep metrics and a2a on loopback, or use `metrics.tls`/`a2a.tls` or
-  mesh mTLS when exposing them.
+  mesh mTLS (with `allowPlaintextListen: true`) when exposing them.
 - **Guardian webhook.** Follow the `Fail` prerequisites in
   [Guardian admission webhook](#guardian-admission-webhook).
 - **Remediation.** Provide `statePVC` and an `operator.auditSink` backed by

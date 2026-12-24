@@ -14,6 +14,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/actionplan"
 	"github.com/luiscorreiaOps/K8G/internal/config"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/execgateway"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/k8sauth"
@@ -332,7 +333,7 @@ k8g lab-remediate execute --plan plan.json --policy ./lab/policy.json \
 		if enableBreakGlass && breakGlassPublicKey == "" {
 			result["breakGlassKey"] = filepath.Join(directory, "breakglass-key.json")
 		}
-		return json.NewEncoder(out).Encode(result)
+		return json.NewEncoder(evidence.JSONWriter(out)).Encode(result)
 	}}
 	init.Long = `Create a new lab policy: the private file that lists which targets in one
 disposable namespace may be changed, and with which operations. It also
@@ -435,7 +436,7 @@ k8g lab-remediate init --enable-lab --directory ./lab --namespace shop \
 		if err = remediation.WritePrivate(approvalOut, approval); err != nil {
 			return fail(1, err.Error())
 		}
-		return json.NewEncoder(out).Encode(approval)
+		return json.NewEncoder(evidence.JSONWriter(out)).Encode(approval)
 	}}
 	approve.Long = `Sign one plan you have reviewed and write a single-use approval file that
 'execute' needs. The approval is bound to the exact plan, the policy and a
@@ -498,7 +499,7 @@ k8g lab-remediate approve --plan plan.json --policy ./lab/policy.json \
 		if err = remediation.WritePrivate(csOut, cosigned); err != nil {
 			return fail(1, err.Error())
 		}
-		return json.NewEncoder(out).Encode(cosigned)
+		return json.NewEncoder(evidence.JSONWriter(out)).Encode(cosigned)
 	}}
 	cosign.Long = `Add your signature to an approval another approver already signed, for a
 policy created with --required-approvals above 1. 'execute' accepts the
@@ -538,7 +539,7 @@ k8g lab-remediate cosign --plan plan.json --policy ./lab/policy.json \
 		if err = remediation.WritePrivate(keygenOut, key); err != nil {
 			return fail(1, err.Error())
 		}
-		return json.NewEncoder(out).Encode(map[string]string{"key": keygenOut, "publicKey": public, "keyID": remediation.ApproverKeyID(public)})
+		return json.NewEncoder(evidence.JSONWriter(out)).Encode(map[string]string{"key": keygenOut, "publicKey": public, "keyID": remediation.ApproverKeyID(public)})
 	}}
 	keygen.Long = `Generate a new Ed25519 approver key, typically for a second approver, and
 print its file path, public key and key ID as JSON. The private key is
@@ -594,7 +595,7 @@ k8g lab-remediate keygen --out ~/approver-2.json`
 		if err = remediation.WritePrivate(autoApprovalOut, approval); err != nil {
 			return fail(1, err.Error())
 		}
-		return json.NewEncoder(out).Encode(approval)
+		return json.NewEncoder(evidence.JSONWriter(out)).Encode(approval)
 	}}
 	autoApprove.Long = `Sign a plan with no human review, writing the same kind of approval file
 'approve' does. It signs only when all of these hold, and exits 4 with the
@@ -655,7 +656,7 @@ k8g lab-remediate auto-approve --plan plan.json --policy ./lab/policy.json \
 		if err = remediation.WritePrivate(bgApprovalOut, approval); err != nil {
 			return fail(1, err.Error())
 		}
-		return json.NewEncoder(out).Encode(approval)
+		return json.NewEncoder(evidence.JSONWriter(out)).Encode(approval)
 	}}
 	breakGlassApprove.Long = `Sign a plan with the separate break-glass key when the normal approvers
 are not available, and record a mandatory reason in the audit log. Use it
@@ -780,7 +781,7 @@ k8g lab-remediate break-glass-approve --plan plan.json \
 			return fail(3, "detection failed: "+err.Error())
 		}
 		if operation == "" {
-			return json.NewEncoder(out).Encode(map[string]any{"status": "no-action", "reason": "no actionable signal detected"})
+			return json.NewEncoder(evidence.JSONWriter(out)).Encode(map[string]any{"status": "no-action", "reason": "no actionable signal detected"})
 		}
 		var plan actionplan.Plan
 		switch operation {
@@ -850,7 +851,7 @@ k8g lab-remediate break-glass-approve --plan plan.json \
 				return fail(1, "cannot close remediation database: "+closeErr.Error())
 			}
 		}
-		if err = json.NewEncoder(out).Encode(result); err != nil {
+		if err = json.NewEncoder(evidence.JSONWriter(out)).Encode(result); err != nil {
 			return fail(1, "cannot write execution report")
 		}
 		if runErr != nil {
@@ -983,7 +984,7 @@ k8g lab-remediate auto-run --policy ./lab/policy.json \
 					return fail(1, "cannot close remediation database: "+closeErr.Error())
 				}
 			}
-			if err = json.NewEncoder(out).Encode(result); err != nil {
+			if err = json.NewEncoder(evidence.JSONWriter(out)).Encode(result); err != nil {
 				return fail(1, "cannot write execution report")
 			}
 			if runErr != nil {
@@ -1084,7 +1085,7 @@ k8g lab-remediate execute --plan plan.json --policy ./lab/policy.json \
 			if err != nil {
 				return fail(3, err.Error())
 			}
-			return json.NewEncoder(out).Encode(status)
+			return json.NewEncoder(evidence.JSONWriter(out)).Encode(status)
 		}}
 		if name == "status" {
 			command.Long = `Show what a lab policy has done: recent audit results and the approvals
@@ -1120,10 +1121,10 @@ k8g lab-remediate revoke --policy ./lab/policy.json`
 		defer state.Close()
 		count, verr := state.VerifyChain()
 		if verr != nil {
-			_ = json.NewEncoder(out).Encode(map[string]any{"ok": false, "verifiedRecords": count, "error": verr.Error()})
+			_ = json.NewEncoder(evidence.JSONWriter(out)).Encode(map[string]any{"ok": false, "verifiedRecords": count, "error": verr.Error()})
 			return fail(5, "audit hash chain verification failed: "+verr.Error())
 		}
-		return json.NewEncoder(out).Encode(map[string]any{"ok": true, "verifiedRecords": count})
+		return json.NewEncoder(evidence.JSONWriter(out)).Encode(map[string]any{"ok": true, "verifiedRecords": count})
 	}}
 	verifyAudit.Long = `Re-read a lab policy's whole audit log from disk, recompute its hash chain
 and compare its end with the head anchor that every append updates.
@@ -1144,6 +1145,7 @@ k8g lab-remediate verify-audit --policy ./lab/policy.json`
 	var gwToken, gwPolicy, gwExecutor, gwVerifier, gwAutoKey, gwAddress, gwDB, gwMetricsEndpoint string
 	var gwTimeout, gwIdentityBudgetWindow, gwNoProgressWindow time.Duration
 	var gwAllowNonLoopback, gwServiceAccountAuth bool
+	var plain plaintextListen
 	var gwIdentityBudgetMax, gwNoProgressMinAttempts int
 	var gwOIDC oidcFlags
 	gateway := &cobra.Command{Use: "serve-gateway", Short: "Serve an authenticated HTTP API that executes plans", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
@@ -1210,6 +1212,9 @@ k8g lab-remediate verify-audit --policy ./lab/policy.json`
 			opts.TokenReviewer = oidc.Chain(reviewers...)
 		}
 		log := logFor(cmd, "exec-gateway")
+		if err := plain.check(cmd, cfg, log, gwAddress, gwAllowNonLoopback, false); err != nil {
+			return err
+		}
 		opts.Logger = log
 		handler, err := execgateway.New(opts)
 		if err != nil {
@@ -1236,7 +1241,9 @@ and the policy file is re-read on every request.
 Access: callers must present the --token-file bearer token (create one
 with 'k8g api-token'). ServiceAccount and OIDC tokens can be accepted as
 well, each as its own identity for budgets and 'suspend'. The server
-listens on loopback only unless --allow-nonloopback-bind is set.
+listens on loopback only unless --allow-nonloopback-bind is set; plain
+HTTP on another address also needs --allow-plaintext-listen (a mesh or
+proxy encrypts the traffic).
 
 See docs/remediation-operations.md.`
 	gateway.Example = `# Serve /execute on loopback for a local agent
@@ -1266,6 +1273,7 @@ k8g lab-remediate serve-gateway --token-file ~/.k8g/gateway.token \
 	gateway.Flags().StringVar(&gwAddress, "listen", "127.0.0.1:8096", "IP and port to listen on; must be loopback unless --allow-nonloopback-bind")
 	gateway.Flags().DurationVar(&gwTimeout, "execution-timeout", 45*time.Second, "Deadline per request, including verification (1s to 2m)")
 	gateway.Flags().BoolVar(&gwAllowNonLoopback, "allow-nonloopback-bind", false, "Allow a non-loopback --listen address; then only authentication and limits protect it")
+	plain.register(gateway, false)
 	gateway.Flags().BoolVar(&gwServiceAccountAuth, "serviceaccount-auth", false, "Also accept Kubernetes ServiceAccount tokens (checked by TokenReview), one identity each")
 	gateway.Flags().StringVar(&gwOIDC.issuerURL, "oidc-issuer-url", "", "Also accept OIDC ID tokens from this issuer, one identity each")
 	gateway.Flags().StringVar(&gwOIDC.audience, "oidc-audience", "", "Audience OIDC tokens must carry; used with --oidc-issuer-url")
@@ -1376,7 +1384,7 @@ k8g lab-remediate resume --policy ./lab/policy.json \
 		if err != nil {
 			return fail(3, err.Error())
 		}
-		return json.NewEncoder(out).Encode(map[string]any{"suspended": isSuspended, "record": rec})
+		return json.NewEncoder(evidence.JSONWriter(out)).Encode(map[string]any{"suspended": isSuspended, "record": rec})
 	}}
 	suspended.Long = `Report whether one identity is blocked from the execution gateway, and if
 so when and why, as JSON. Read-only.`

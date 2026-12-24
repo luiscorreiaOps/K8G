@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/logx"
 	admissionv1 "k8s.io/api/admission/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -293,7 +294,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.mu.Lock()
 		failing := h.policyFailing
 		h.mu.Unlock()
-		_ = json.NewEncoder(w).Encode(Status{Mode: readMode(h.ModeFile), PolicyVersion: p.Version, RuleCount: len(p.Rules), PolicyLoadFailing: failing})
+		_ = json.NewEncoder(evidence.JSONWriter(w)).Encode(Status{Mode: readMode(h.ModeFile), PolicyVersion: p.Version, RuleCount: len(p.Rules), PolicyLoadFailing: failing})
 		return
 	}
 	if r.Method != http.MethodPost {
@@ -336,7 +337,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.logDecision(mode, review.Request, decision, r.RemoteAddr, authenticated)
 	response.UID = review.Request.UID
 	out := admissionv1.AdmissionReview{TypeMeta: review.TypeMeta, Response: response}
-	_ = json.NewEncoder(w).Encode(out)
+	_ = json.NewEncoder(evidence.JSONWriter(w)).Encode(out)
 }
 
 // clientCertVerified reports whether r arrived over TLS with a client

@@ -9,7 +9,6 @@ import (
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
-	"sigs.k8s.io/yaml"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
@@ -121,12 +120,12 @@ func writeStructured(out io.Writer, format string, v any) error {
 		return err
 	}
 	if format == "yaml" {
-		if raw, err = yaml.JSONToYAML(raw); err != nil {
+		if raw, err = safeYAML(raw); err != nil {
 			return err
 		}
 		_, err = out.Write(raw)
 		return err
 	}
-	_, err = fmt.Fprintf(out, "%s\n", raw)
+	_, err = fmt.Fprintf(out, "%s\n", evidence.EscapeJSON(raw))
 	return err
 }

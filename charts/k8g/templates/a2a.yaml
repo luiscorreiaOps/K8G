@@ -65,6 +65,14 @@ spec:
             - --listen={{ .Values.a2a.listenAddress }}:{{ .Values.a2a.port }}
             {{- if ne .Values.a2a.listenAddress "127.0.0.1" }}
             - --allow-nonloopback-bind
+            {{- if and .Values.a2a.tls.enabled .Values.a2a.allowPlaintextListen }}
+            {{- fail "a2a.allowPlaintextListen and a2a.tls.enabled conflict: set one of them" }}
+            {{- else if not .Values.a2a.tls.enabled }}
+            {{- if not .Values.a2a.allowPlaintextListen }}
+            {{- fail "a2a.listenAddress is not loopback and a2a.tls.enabled is false: enable a2a.tls, or set a2a.allowPlaintextListen: true when a mesh sidecar encrypts the traffic" }}
+            {{- end }}
+            - --allow-plaintext-listen=true
+            {{- end }}
             {{- end }}
             - --token-file=/var/run/k8g-a2a/token.json
             - --public-url={{ $publicURL }}

@@ -9,6 +9,8 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/luiscorreiaOps/K8G/internal/config"
+	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/genericwebhook"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/localapi"
@@ -18,7 +20,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func runbookDocsCommand(out, errOut io.Writer, output *string) *cobra.Command {
+func runbookDocsCommand(out, errOut io.Writer, output *string, cfg *config.Config) *cobra.Command {
 	cmd := &cobra.Command{Use: "docs", Short: "Index and search explicitly selected local Markdown runbooks",
 		Long: `Index a directory of your own Markdown runbooks into an incidents
 database and search it. Once indexed, 'k8g investigate', 'k8g mcp' and
@@ -49,7 +51,7 @@ k8g docs index --path ./runbooks --db incidents.db \
 k8g docs search --path ./runbooks --db incidents.db --mode hybrid \
   --query "container out of memory" -o table \
   --embedding-endpoint http://127.0.0.1:11434 --embedding-model bge-m3`}
-	cmd.AddCommand(runbookDocsIndexCommand(out), runbookDocsSearchCommand(out, output), runbookDocsEvalCommand(out, output), runbookDocsFindEntityCommand(out), runbookDocsReindexWebhookSecretCommand(out), runbookDocsReindexWebhookServeCommand(out, errOut))
+	cmd.AddCommand(runbookDocsIndexCommand(out), runbookDocsSearchCommand(out, output), runbookDocsEvalCommand(out, output), runbookDocsFindEntityCommand(out), runbookDocsReindexWebhookSecretCommand(out), runbookDocsReindexWebhookServeCommand(out, errOut, cfg))
 	return cmd
 }
 
@@ -112,7 +114,7 @@ k8g docs index --path ./runbooks --db incidents.db \
 			if err != nil {
 				return fail(1, "cannot index Markdown collection: "+err.Error())
 			}
-			return json.NewEncoder(out).Encode(summary)
+			return json.NewEncoder(evidence.JSONWriter(out)).Encode(summary)
 		},
 	}
 	cmd.Flags().StringVar(&root, "path", "", "Directory of Markdown runbooks to index; it and its files must be yours or root's and not writable by others")
@@ -159,7 +161,7 @@ k8g docs find-entity --path ./runbooks --db incidents.db \
 			if err != nil {
 				return fail(1, "cannot find indexed runbooks: "+err.Error())
 			}
-			return json.NewEncoder(out).Encode(results)
+			return json.NewEncoder(evidence.JSONWriter(out)).Encode(results)
 		},
 	}
 	cmd.Flags().StringVar(&root, "path", "", "Runbook directory, exactly as given to 'docs index'")
@@ -199,9 +201,10 @@ k8g docs reindex-webhook-secret --file ~/.config/k8g/docs-reindex.secret`,
 // signal, such as a GitOps post-sync hook or a CI job, can trigger a
 // reindex. --path and --db are fixed by the operator, never by the caller,
 // so a compromised sender can at most re-trigger this one collection.
-func runbookDocsReindexWebhookServeCommand(out, errOut io.Writer) *cobra.Command {
+func runbookDocsReindexWebhookServeCommand(out, errOut io.Writer, cfg *config.Config) *cobra.Command {
 	var credential, address, root, dbPath string
 	var allowNonLoopback bool
+	var plain plaintextListen
 	var rateLimit int
 	var rateLimitWindow, timeout time.Duration
 	serve := &cobra.Command{Use: "reindex-webhook-serve", Short: "Reindex runbooks when a signed webhook arrives",
@@ -220,7 +223,8 @@ each source address is rate limited.
 
 The directory and database are fixed when the server starts, so a caller
 can only re-trigger this one reindex. The server binds a loopback address
-unless you pass --allow-nonloopback-bind.
+unless you pass --allow-nonloopback-bind; plain HTTP on another address
+also needs --allow-plaintext-listen (a mesh or proxy encrypts the traffic).
 
 See docs/ai/rag.md.`,
 		Example: `# Serve on the default loopback address
@@ -247,6 +251,9 @@ k8g docs reindex-webhook-serve --path ./runbooks --db incidents.db \
 				return fail(2, "secret file does not contain a valid hex secret: "+err.Error())
 			}
 			log := logFor(cmd, "docs-reindex")
+			if err := plain.check(cmd, cfg, log, address, allowNonLoopback, false); err != nil {
+				return err
+			}
 			handle := func(ctx context.Context, event string, data json.RawMessage) error {
 				collectionID, documents, err := reindexRunbookDocs(ctx, root, dbPath)
 				if err != nil {
@@ -272,6 +279,7 @@ k8g docs reindex-webhook-serve --path ./runbooks --db incidents.db \
 	serve.Flags().StringVar(&dbPath, "db", "", "SQLite incidents database to reindex into")
 	serve.Flags().StringVar(&address, "listen", "127.0.0.1:8100", "IP and port to listen on; must be loopback unless --allow-nonloopback-bind is set")
 	serve.Flags().BoolVar(&allowNonLoopback, "allow-nonloopback-bind", false, "Allow a non-loopback --listen address; then only signatures and rate limits protect it")
+	plain.register(serve, false)
 	serve.Flags().IntVar(&rateLimit, "rate-limit", genericwebhook.DefaultRateLimit, "Most requests accepted per sender address in each --rate-limit-window")
 	serve.Flags().DurationVar(&rateLimitWindow, "rate-limit-window", genericwebhook.DefaultRateLimitWindow, "Time window --rate-limit counts over")
 	serve.Flags().DurationVar(&timeout, "reindex-timeout", 30*time.Second, "Longest time one reindex may take")
@@ -356,7 +364,7 @@ k8g docs search --path ./runbooks --db incidents.db --mode hybrid \
 				if table {
 					return writeLexicalTable(out, results)
 				}
-				return json.NewEncoder(out).Encode(results)
+				return json.NewEncoder(evidence.JSONWriter(out)).Encode(results)
 			}
 			var entity *entityRef
 			if kind != "" {
@@ -369,7 +377,7 @@ k8g docs search --path ./runbooks --db incidents.db --mode hybrid \
 			if table {
 				return writeHybridTable(out, outcome)
 			}
-			return json.NewEncoder(out).Encode(outcome)
+			return json.NewEncoder(evidence.JSONWriter(out)).Encode(outcome)
 		},
 	}
 	cmd.Flags().StringVar(&root, "path", "", "Runbook directory, exactly as given to 'docs index'")

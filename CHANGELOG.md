@@ -193,6 +193,20 @@ contains.
   owned by you or root. Redaction covers more secret forms, logs and `query`
   output escape control characters, JSON nested deeper than 64 levels is
   refused and the incident database is private (0600).
+- Hardening: `watch --db` delivers the outbox in the background within one
+  sampling interval, destinations at the same time and each in order, with
+  backoff for a failing one, so a hanging destination no longer delays
+  samples, and delivery errors no longer store or log the destination URL.
+  Credential headers are refused in `--header` flags (use the header file;
+  `query` gained `--header-file`); `query grafana` gained `--token-file` and
+  `--token-env`, warns on an inline `--token`, never sends a token over plain
+  http to a remote host and no longer echoes backend error bodies (the other
+  query backends' errors are shortened the same way). A routable
+  `--listen` needs TLS or an explicit `--allow-plaintext-listen` (also
+  `serve.plaintextListen` in `--config` and `allowPlaintextListen` in Helm).
+  JSON output escapes C1 and bidirectional characters, `-o yaml` no longer
+  fails on them, and a kubeconfig `proxy-url` is named in the log and in
+  `doctor`.
 - Exit codes: a missing or invalid `--file` evidence bundle exits 2 and an
   unreadable one 1; `watch` stopped by SIGINT or SIGTERM exits 0.
 

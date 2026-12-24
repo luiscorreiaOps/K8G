@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/incidentreport"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/spf13/cobra"
@@ -58,7 +59,7 @@ k8g incidents report --db k8g.db --id <incident-id> -o json`, Args: cobra.NoArgs
 			}
 			report := incidentreport.Build(in)
 			if format == "json" {
-				enc := json.NewEncoder(out)
+				enc := json.NewEncoder(evidence.JSONWriter(out))
 				enc.SetIndent("", "  ")
 				return enc.Encode(report)
 			}

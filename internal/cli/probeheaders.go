@@ -21,7 +21,7 @@ type probeHeaderFlags struct {
 
 func (p *probeHeaderFlags) register(fs *pflag.FlagSet, backend string) {
 	p.backend = backend
-	fs.StringArrayVar(&p.inline, backend+"-header", nil, fmt.Sprintf("Extra \"Key: Value\" header sent to the %s endpoint, repeatable; visible to other users, so put secrets in the header file", backend))
+	fs.StringArrayVar(&p.inline, backend+"-header", nil, fmt.Sprintf("Extra \"Key: Value\" header sent to the %s endpoint, repeatable; credential headers (Authorization, API keys, tokens) are refused here, use --%s-header-file", backend, backend))
 	fs.StringVar(&p.file, backend+"-header-file", "", fmt.Sprintf("File of \"Key: Value\" header lines sent to the %s endpoint, for secrets; mode 0600 or 0440, never logged", backend))
 }
 

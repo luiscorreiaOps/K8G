@@ -15,6 +15,7 @@ import (
 
 	"golang.org/x/time/rate"
 
+	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/logx"
 )
 
@@ -237,11 +238,11 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if rpcErr != nil {
 			h.sessions.terminate(sessionID)
 			w.WriteHeader(400)
-			_ = json.NewEncoder(w).Encode(rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: rpcErr})
+			_ = json.NewEncoder(evidence.JSONWriter(w)).Encode(rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: rpcErr})
 			return
 		}
 		w.Header().Set("Mcp-Session-Id", sessionID)
-		_ = json.NewEncoder(w).Encode(rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: result})
+		_ = json.NewEncoder(evidence.JSONWriter(w)).Encode(rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: result})
 		return
 	}
 	if sessionID := r.Header.Get("Mcp-Session-Id"); sessionID == "" {
@@ -259,7 +260,7 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if rpcErr != nil {
 		w.WriteHeader(400)
 	}
-	_ = json.NewEncoder(w).Encode(rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: result, Error: rpcErr})
+	_ = json.NewEncoder(evidence.JSONWriter(w)).Encode(rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: result, Error: rpcErr})
 }
 
 // writeRPCError writes status and, when rpcErr is non-nil, a JSON-RPC
@@ -267,7 +268,7 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func writeRPCError(w http.ResponseWriter, id json.RawMessage, status int, rpcErr *rpcError) {
 	w.WriteHeader(status)
 	if rpcErr != nil {
-		_ = json.NewEncoder(w).Encode(rpcResponse{JSONRPC: "2.0", ID: id, Error: rpcErr})
+		_ = json.NewEncoder(evidence.JSONWriter(w)).Encode(rpcResponse{JSONRPC: "2.0", ID: id, Error: rpcErr})
 	}
 }
 

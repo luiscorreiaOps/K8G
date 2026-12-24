@@ -53,6 +53,7 @@ k8g generic-webhook-secret --file ~/.config/k8g-tokens/generic-new.secret`,
 
 	var credential, address, incidentsDB string
 	var allowNonLoopback bool
+	var plain plaintextListen
 	var rateLimit int
 	var rateLimitWindow time.Duration
 	serve := &cobra.Command{Use: "generic-webhook-serve", Short: "Receive a signed, replay-protected, rate-limited external signal and persist an automatically re-collected Incident",
@@ -74,7 +75,9 @@ replayed are refused, and each source address is rate-limited before any
 other check.
 
 The receiver listens on loopback unless --allow-nonloopback-bind is set;
-signatures, replay protection and rate limits still apply then.`,
+signatures, replay protection and rate limits still apply then. Plain
+HTTP on such an address also needs --allow-plaintext-listen: declare it
+when a mesh or a TLS-terminating proxy encrypts the traffic.`,
 		Example: `# Create the secret, then receive events for one namespace
 k8g generic-webhook-secret --file ~/.config/k8g-tokens/generic-webhook.secret
 k8g generic-webhook-serve -n shop \
@@ -110,6 +113,9 @@ k8g incidents list --db ~/k8g/incidents.db`,
 			defer store.Close()
 			timeout, _ := time.ParseDuration(cfg.Timeout)
 			log := logFor(cmd, "generic-webhook")
+			if err := plain.check(cmd, cfg, log, address, allowNonLoopback, false); err != nil {
+				return err
+			}
 			handle := func(ctx context.Context, event string, data json.RawMessage) error {
 				b, err := collect(ctx)
 				if err != nil {
@@ -140,6 +146,7 @@ k8g incidents list --db ~/k8g/incidents.db`,
 	serve.Flags().StringVar(&incidentsDB, "incidents-db", "", usageReceiverDB)
 	serve.Flags().StringVar(&address, "listen", "127.0.0.1:8097", usageListenOrNonLoop)
 	serve.Flags().BoolVar(&allowNonLoopback, "allow-nonloopback-bind", false, "Allow a non-loopback --listen; signatures, replay protection and rate limits still apply")
+	plain.register(serve, false)
 	serve.Flags().IntVar(&rateLimit, "rate-limit", genericwebhook.DefaultRateLimit, "Requests accepted from one source address per --rate-limit-window")
 	serve.Flags().DurationVar(&rateLimitWindow, "rate-limit-window", genericwebhook.DefaultRateLimitWindow, "Rolling time window that --rate-limit counts over")
 	return []*cobra.Command{newSecret, serve}

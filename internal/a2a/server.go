@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/httpserve"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/logx"
@@ -581,7 +582,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(h.card)
+		_ = json.NewEncoder(evidence.JSONWriter(w)).Encode(h.card)
 		return
 	}
 	if r.URL.Path != "/a2a" {
@@ -612,7 +613,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	write := func(status int, resp rpcResponse) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
-		_ = json.NewEncoder(w).Encode(resp)
+		_ = json.NewEncoder(evidence.JSONWriter(w)).Encode(resp)
 	}
 	if err := json.Unmarshal(raw, &req); err != nil {
 		write(http.StatusOK, rpcResponse{JSONRPC: "2.0", Error: &rpcError{Code: errParse, Message: "parse error"}})

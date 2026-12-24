@@ -521,7 +521,7 @@ as --<backend>-header-file). Credentials never go into arguments.
 {{- fail (printf "probe headers for %s are set but its endpoint is empty" $b) }}
 {{- end }}
 {{- range $name, $value := $headers }}
-{{- if has (lower $name) (list "authorization" "proxy-authorization" "cookie") }}
+{{- if regexMatch "(?i)(auth|token|secret|password|passwd|api-?key|api_key|cookie|credential|session|signature)" $name }}
 {{- fail (printf "probe header %s for %s is a credential: put it in headersSecret, not in headers" $name $b) }}
 {{- end }}
 - {{ printf "--%s-header=%s: %s" $b $name (toString $value) | quote }}

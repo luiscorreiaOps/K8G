@@ -827,6 +827,7 @@
         "existingSecret",
         "port",
         "listenAddress",
+        "allowPlaintextListen",
         "service",
         "serviceMonitor",
         "tls",
@@ -845,6 +846,9 @@
         "listenAddress": {
           "type": "string",
           "minLength": 1
+        },
+        "allowPlaintextListen": {
+          "type": "boolean"
         },
         "service": {
           "type": "object",
@@ -964,6 +968,7 @@
         "publicURL",
         "pushAllowHosts",
         "listenAddress",
+        "allowPlaintextListen",
         "service",
         "tls"
       ],
@@ -995,6 +1000,9 @@
         "listenAddress": {
           "type": "string",
           "minLength": 1
+        },
+        "allowPlaintextListen": {
+          "type": "boolean"
         },
         "service": {
           "type": "object",

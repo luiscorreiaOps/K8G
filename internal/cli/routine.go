@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/observability/prometheus"
 	"github.com/luiscorreiaOps/K8G/internal/routine"
 	"github.com/spf13/cobra"
@@ -125,7 +126,7 @@ func fetchHourly(ctx context.Context, c *prometheus.Client, q namedQuery, start,
 // printRoutines lists every routine bucket of f.
 func printRoutines(out io.Writer, output string, f routine.File, loc *time.Location) error {
 	if output == "json" {
-		enc := json.NewEncoder(out)
+		enc := json.NewEncoder(evidence.JSONWriter(out))
 		enc.SetIndent("", "  ")
 		return enc.Encode(f)
 	}

@@ -6,6 +6,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/store"
 	"github.com/spf13/cobra"
 )
@@ -123,7 +124,7 @@ k8g store verify --dir ~/k8g/vault-1 --key ~/.config/k8g-keys/vault.key \
 			if err != nil {
 				return fail(1, "cannot verify vault: "+err.Error())
 			}
-			if err := json.NewEncoder(out).Encode(map[string]any{"healthy": healthy, "corrupt": corrupt}); err != nil {
+			if err := json.NewEncoder(evidence.JSONWriter(out)).Encode(map[string]any{"healthy": healthy, "corrupt": corrupt}); err != nil {
 				return err
 			}
 			if len(corrupt) > 0 {

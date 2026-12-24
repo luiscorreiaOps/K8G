@@ -15,6 +15,8 @@ import (
 	"net/url"
 	"strconv"
 	"time"
+
+	"github.com/luiscorreiaOps/K8G/internal/observability/upstream"
 )
 
 // maxResponseBytes caps a response body regardless of what the server
@@ -75,7 +77,7 @@ func (c *Client) get(ctx context.Context, path string, query url.Values) ([]byte
 		return nil, errors.New("tempo response exceeded size budget")
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("tempo request failed: %s: %s", resp.Status, string(body))
+		return nil, upstream.Error("tempo", resp.StatusCode, body, upstream.Secrets(c.Headers)...)
 	}
 	return body, nil
 }

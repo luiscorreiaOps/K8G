@@ -19,6 +19,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/logx"
 	"github.com/luiscorreiaOps/K8G/internal/observability/podnames"
+	"github.com/luiscorreiaOps/K8G/internal/observability/upstream"
 )
 
 // maxResponseBytes caps a response body regardless of what the server
@@ -197,7 +198,7 @@ func (c *Client) do(ctx context.Context, path string, query url.Values) (Result,
 		return Result{}, errors.New("loki response exceeded size budget")
 	}
 	if resp.StatusCode != http.StatusOK {
-		return Result{}, fmt.Errorf("loki query failed: HTTP %d: %s", resp.StatusCode, string(body))
+		return Result{}, fmt.Errorf("loki query failed: HTTP %d: %s", resp.StatusCode, upstream.Reason(body, upstream.Secrets(c.Headers)...))
 	}
 	var parsed apiResponse
 	if err := json.Unmarshal(body, &parsed); err != nil {
