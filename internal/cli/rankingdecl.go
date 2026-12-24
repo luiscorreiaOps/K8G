@@ -55,6 +55,9 @@ func resolveRankingDecl(flagValue string, flagSet bool, cfg *config.Config) (*ra
 	fromFile := ""
 	if cfg.Ranking != nil {
 		fromFile = cfg.Ranking.EventKey
+		if fromFile != "off" && fromFile != "" {
+			fromFile = filepath.Clean(fromFile)
+		}
 	}
 	decl, source := fromFlag, "--"+rankingEventKeyFlag
 	switch {
@@ -116,6 +119,37 @@ func applyRankingKey(ctx context.Context, store *incidentstore.Store) error {
 	}
 	log.Debugf("ranking event log authenticated with the key declared by %s", d.keySource)
 	return store.SetRankingEventKey([]byte(key))
+}
+
+// applyScoringRankingKey is applyRankingKey for the commands that score
+// with the active model (incidents, watch and mcp with --ranking, ranking
+// explain). When the log carries MACs and no key was declared, scoring
+// checks only the hash chain; that is said in a warning rather than done
+// silently. An explicit off declares it on purpose and is not warned about.
+func applyScoringRankingKey(ctx context.Context, store *incidentstore.Store) error {
+	if err := applyRankingKey(ctx, store); err != nil {
+		return err
+	}
+	warnUncheckedRankingMACs(ctx, store)
+	return nil
+}
+
+// warnUncheckedRankingMACs logs the warning of applyScoringRankingKey for
+// a store whose key was already applied.
+func warnUncheckedRankingMACs(ctx context.Context, store *incidentstore.Store) {
+	d := rankingDeclFrom(ctx)
+	if d.keyOff || d.keyPath != "" {
+		return
+	}
+	log := logx.From(ctx).Named("ranking")
+	unchecked, err := store.RankingMACsUnchecked(ctx)
+	if err != nil {
+		log.Debugf("cannot tell whether the ranking event log carries MACs: %v", err)
+		return
+	}
+	if unchecked {
+		log.WarnEvery("macs-unchecked", "the ranking event log is authenticated with a key, but no key was declared, so its MACs were not checked (only its hash chain). Declare the key with --%s <file> or ranking.eventKey in --config, or declare --%s off to accept that", rankingEventKeyFlag, rankingEventKeyFlag)
+	}
 }
 
 // rankingGuardFlags are the label-provenance defenses of training: they

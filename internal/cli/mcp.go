@@ -142,7 +142,7 @@ func (f *mcpOptionsFlags) build(ctx context.Context, log *logx.Logger, base mcp.
 		base.IncidentStore = store
 		closeStore = func() { _ = store.Close() }
 		if f.rankingEnabled {
-			if err := applyRankingKey(ctx, store); err != nil {
+			if err := applyScoringRankingKey(ctx, store); err != nil {
 				closeStore()
 				return base, noop, err
 			}

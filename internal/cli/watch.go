@@ -348,7 +348,7 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 		var learner *watchRanking
 		if rf.enabled {
 			var err error
-			if err := applyRankingKey(cmd.Context(), outbox); err != nil {
+			if err := applyScoringRankingKey(cmd.Context(), outbox); err != nil {
 				return err
 			}
 			learner, err = newWatchRanking(cmd.Context(), outbox, rf.scope, retrainEvery, guards, gates, log)

@@ -265,7 +265,9 @@ history of promotions. The ranking state is therefore tamper-evident:
   sequence numbers; that every stored model row matches the hash and the
   status the log gives it; and that exactly the version the log says is
   active is active. Labels with no event or a different content are left
-  out of training.
+  out of training. A removed event fails verification until a recovery;
+  events missing before the last `genesis` or `recover` event are listed
+  as history, since that event records the whole state.
 - **Failure.** When the state does not verify, commands that score output
   log a warning and score with the built-in prior (severity order):
   ranking never breaks a scan. `ranking train`, `promote` and `rollback`
@@ -274,7 +276,10 @@ history of promotions. The ranking state is therefore tamper-evident:
   `k8g ranking recover --yes` records a `recover` event as the new baseline:
   every stored version becomes `rejected` (the prior is in effect until a
   new version is trained and promoted) and labels that match no event are
-  deleted. The earlier log stays and is shown as history.
+  deleted. With an event key, only events the key authenticates count: an
+  event whose MAC verifies, or one linked by intact hashes to such an
+  event (the events before a seal), so a label inserted together with a
+  forged event is deleted. The earlier log stays and is shown as history.
 
 `k8g ranking status` shows whether the state verifies, the number of
 events, the head of the chain, whether an event key authenticated it, the
@@ -298,14 +303,20 @@ hash; `seal` adds the first one to an existing log, whose MAC covers every
 event before it (a database used with the key from the start needs no
 seal). From then on every event must carry a valid MAC, and a command run
 without the key cannot add one, so it cannot break the chain either. The
+only event a key accepts without a MAC is the empty `genesis` that starts
+a new log; an empty `recover` event without one does not verify. The
 key file must be a regular file of at least 32 characters, readable only
 by you (chmod 600), and not the database or one of its companion files;
 keep it where a process that can write the database cannot read it.
 
 The key is off unless declared. `--ranking-event-key off` declares it off
 explicitly; a flag and a config file that declare different keys stop the
-command. Without a key, MACs in a sealed log are not checked, and `status`
-says so.
+command (the same file under two spellings of its path is not a
+conflict). Without a key, MACs in a sealed log are not checked: commands
+that score output (`incidents`, `watch`, `mcp` with `--ranking`, and
+`ranking explain`) log a warning saying so, and `status` reports it.
+Declaring `--ranking-event-key off` (or `"eventKey": "off"`) accepts that
+explicitly and silences the warning.
 
 ## Continuous training in `watch`
 

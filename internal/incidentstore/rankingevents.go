@@ -453,7 +453,7 @@ func (s *Store) appendRankingEvent(ctx context.Context, tx *sql.Tx, e RankingEve
 		switch {
 		case s.rankingKey == nil && head.MAC != "":
 			return errors.New("incidentstore: this ranking event log is authenticated with a key; declare it with --ranking-event-key or the config's ranking.eventKey")
-		case s.rankingKey != nil && head.MAC == "" && e.Kind != EventSeal && e.Kind != EventRecover && !emptyBaseline(head):
+		case s.rankingKey != nil && head.MAC == "" && e.Kind != EventSeal && e.Kind != EventRecover && !emptyGenesis(head):
 			return errors.New("incidentstore: the ranking event log is not authenticated with the declared key yet; run 'k8g ranking seal' once")
 		}
 	}
@@ -469,8 +469,13 @@ func (s *Store) appendRankingEvent(ctx context.Context, tx *sql.Tx, e RankingEve
 	return insertRankingEvent(ctx, tx, e)
 }
 
-func emptyBaseline(e RankingEvent) bool {
-	if !e.baseline() {
+// emptyGenesis reports whether e is the empty genesis event that starts a
+// new log. It is the only event a key may find without a MAC and still
+// treat as authenticated: a database written without a key starts with it,
+// and it records no state. An empty recover event does not qualify, since
+// anyone who can write the database could append one.
+func emptyGenesis(e RankingEvent) bool {
+	if e.Seq != 1 || e.Kind != EventGenesis {
 		return false
 	}
 	b, err := parseBaseline(e.Detail)
@@ -516,30 +521,44 @@ func replayRankingEvents(events []RankingEvent, key []byte) *rankingLedger {
 		l.problems = append(l.problems, "the event log has no genesis event")
 		l.segment = 0
 	}
-	report := func(i int, format string, args ...any) {
+	// report files a problem of event i, history before the last baseline.
+	// gap files a break between event i and the one before it, history up
+	// to and including the last baseline: the baseline records the whole
+	// state, so events missing before it change nothing that is replayed.
+	file := func(history bool, i int, format string, args ...any) {
 		msg := fmt.Sprintf("event %d (%s): ", events[i].Seq, safeText(events[i].Kind)) + fmt.Sprintf(format, args...)
-		if i < l.segment {
+		if history {
 			l.historyProblems = append(l.historyProblems, msg)
 		} else {
 			l.problems = append(l.problems, msg)
 		}
 	}
+	report := func(i int, format string, args ...any) { file(i < l.segment, i, format, args...) }
+	gap := func(i int, format string, args ...any) { file(i <= l.segment, i, format, args...) }
 	for i, e := range events {
-		if e.Seq != int64(i+1) {
-			report(i, "sequence number %d where %d was expected (an event was removed or inserted)", e.Seq, i+1)
+		switch {
+		case e.Seq < 1:
+			report(i, "invalid sequence number %d", e.Seq)
+		case i == 0 && e.Seq == 1:
+		case i == 0 && e.Kind == EventGenesis:
+			report(i, "a genesis event with sequence number %d where 1 was expected", e.Seq)
+		case i == 0:
+			gap(i, "the %d event(s) before it are missing (an event was removed)", e.Seq-1)
+		case e.Seq != events[i-1].Seq+1:
+			gap(i, "sequence number %d where %d was expected (an event was removed or inserted)", e.Seq, events[i-1].Seq+1)
 		}
 		if e.computeHash() != e.Hash {
 			report(i, "its content does not match its hash (the event was edited)")
 		}
 		switch {
-		case i == 0 && e.PrevHash != "":
+		case i == 0 && e.PrevHash != "" && (e.Seq == 1 || e.Kind == EventGenesis):
 			report(i, "the first event must not link to a previous one")
-		case i > 0 && e.PrevHash != events[i-1].Hash:
-			if i == l.segment {
-				l.historyProblems = append(l.historyProblems, fmt.Sprintf("event %d (%s): does not link to the event before it", e.Seq, safeText(e.Kind)))
-			} else {
-				report(i, "does not link to the event before it (the chain is broken)")
-			}
+		case i == 0:
+			// A later first event links to a removed one: the gap above.
+		case e.PrevHash != events[i-1].Hash && i == l.segment:
+			gap(i, "does not link to the event before it")
+		case e.PrevHash != events[i-1].Hash:
+			report(i, "does not link to the event before it (the chain is broken)")
 		}
 	}
 	segment := events[l.segment:]
@@ -554,7 +573,7 @@ func replayRankingEvents(events []RankingEvent, key []byte) *rankingLedger {
 	case key == nil:
 		l.macsUnchecked = firstMAC >= 0
 	case firstMAC < 0:
-		if len(segment) != 1 || !emptyBaseline(segment[0]) {
+		if len(segment) != 1 || !emptyGenesis(segment[0]) {
 			l.problems = append(l.problems, "the event log is not authenticated with the declared key; run 'k8g ranking seal' once with the key")
 		} else {
 			l.authenticated = true
@@ -877,6 +896,51 @@ func (s *Store) SealRankingEvents(ctx context.Context, actor string, now time.Ti
 	return head, tx.Commit()
 }
 
+// recoverableEvents reports which events a recovery may take labels from.
+// An event's content must match its hash. With a key it must also be
+// authenticated: its MAC verifies, or it was written before the first
+// event with a MAC (the seal) and intact hashes link it to that event, so
+// the seal authenticates it. An event without a MAC after the seal was
+// written without the key, even when a later authenticated event links to
+// it, so the labels it names are deleted instead of being recorded in the
+// new baseline.
+func recoverableEvents(events []RankingEvent, key []byte) []bool {
+	ok := make([]bool, len(events))
+	firstMAC := len(events)
+	for i, e := range events {
+		if e.MAC != "" {
+			firstMAC = i
+			break
+		}
+	}
+	for i := len(events) - 1; i >= 0; i-- {
+		e := events[i]
+		if e.computeHash() != e.Hash {
+			continue
+		}
+		switch {
+		case key == nil:
+			ok[i] = true
+		case e.MAC != "":
+			ok[i] = hmac.Equal([]byte(e.MAC), []byte(eventMAC(key, e.Hash)))
+		case i < firstMAC && i+1 < len(events) && ok[i+1] && events[i+1].PrevHash == e.Hash:
+			ok[i] = true
+		}
+	}
+	return ok
+}
+
+// RankingMACsUnchecked reports whether the ranking event log carries MACs
+// that this store does not check because no event key was declared.
+func (s *Store) RankingMACsUnchecked(ctx context.Context) (bool, error) {
+	if s.rankingKey != nil {
+		return false, nil
+	}
+	var macs bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM ranking_events WHERE mac <> '')`).Scan(&macs)
+	return macs, err
+}
+
 func lastRankingEvent(ctx context.Context, q querier) (RankingEvent, error) {
 	var e RankingEvent
 	err := q.QueryRowContext(ctx, `SELECT `+rankingEventColumns+` FROM ranking_events ORDER BY seq DESC LIMIT 1`).
@@ -894,9 +958,12 @@ type RecoverResult struct {
 // RecoverRanking records a new baseline after a verification failure:
 // every stored model version becomes rejected, so the built-in prior is in
 // effect until a new version is trained and promoted; labels that match an
-// event anywhere in the log are kept and the others deleted. The earlier
-// log is kept as history. With a declared key the recovery is
-// authenticated; a log that carries MACs cannot be recovered without it.
+// event anywhere in the log are kept and the others deleted. With a
+// declared key only events the key authenticates count (see
+// recoverableEvents), so an event inserted without the key cannot keep a
+// label. The earlier log is kept as history. With a declared key the
+// recovery is authenticated; a log that carries MACs cannot be recovered
+// without it.
 func (s *Store) RecoverRanking(ctx context.Context, actor, reason string, now time.Time) (RecoverResult, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -915,11 +982,15 @@ func (s *Store) RecoverRanking(ctx context.Context, actor, reason string, now ti
 		}
 	}
 	recorded := map[string]bool{}
-	for _, e := range events {
+	trusted := recoverableEvents(events, s.rankingKey)
+	for i, e := range events {
+		if !trusted[i] {
+			continue
+		}
 		switch {
-		case e.Kind == EventLabel && e.computeHash() == e.Hash:
+		case e.Kind == EventLabel:
 			recorded[fmt.Sprintf("%d/%s", e.FeedbackID, e.LabelHash)] = true
-		case e.baseline() && e.computeHash() == e.Hash:
+		case e.baseline():
 			if b, err := parseBaseline(e.Detail); err == nil {
 				for _, lb := range b.Labels {
 					recorded[fmt.Sprintf("%d/%s", lb.ID, lb.Hash)] = true

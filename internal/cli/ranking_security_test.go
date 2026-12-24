@@ -12,6 +12,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/ranking"
+	"github.com/luiscorreiaOps/K8G/internal/remediation"
 )
 
 // trainedRankingDB returns a database with the replay fixture's incidents
@@ -211,5 +212,62 @@ func TestRankingEventKeyDeclarationsAreChecked(t *testing.T) {
 		if _, stderr, code := runCLI(t, args...); code != 0 {
 			t.Errorf("%v: exit %d %s", args, code, stderr)
 		}
+	}
+}
+
+// Scoring a sealed log without a declared key checks only the hash chain;
+// that is said on stderr, never done silently. An explicit off is a
+// declaration and is not warned about.
+func TestScoringWarnsWhenTheLogsMACsAreNotChecked(t *testing.T) {
+	dir := t.TempDir()
+	db := filepath.Join(dir, "rank.db")
+	key := writeRankingKey(t, dir, 0o600)
+	out, stderr, code := runCLI(t, "incidents", "--file", replayFixture, "--db", db, "--ranking", "--ranking-event-key", key, "-o", "json")
+	var r rankedReportJSON
+	if code != 0 || json.Unmarshal([]byte(out), &r) != nil || len(r.Incidents) == 0 {
+		t.Fatalf("exit %d %s", code, stderr)
+	}
+	if _, stderr, code = runCLI(t, "incidents", "feedback", "--db", db, "--id", r.Incidents[0].ID, "--label", "noise", "--actor", "alice", "--ranking-event-key", key); code != 0 {
+		t.Fatalf("feedback with the key: %s", stderr)
+	}
+	const warning = "its MACs were not checked"
+	for _, tc := range []struct {
+		name string
+		args []string
+		warn bool
+	}{
+		{"no key declared", nil, true},
+		{"explicit off", []string{"--ranking-event-key", "off"}, false},
+		{"off in the config", []string{"--config", writeRankingConfig(t, t.TempDir(), map[string]any{"eventKey": "off"})}, false},
+		{"key declared", []string{"--ranking-event-key", key}, false},
+	} {
+		args := append([]string{"incidents", "--file", replayFixture, "--db", db, "--ranking", "-o", "json"}, tc.args...)
+		_, stderr, code := runCLI(t, args...)
+		if code != 0 || strings.Contains(stderr, warning) != tc.warn {
+			t.Errorf("%s: exit %d, warned %v, want %v: %s", tc.name, code, strings.Contains(stderr, warning), tc.warn, stderr)
+		}
+		if tc.warn && !strings.Contains(stderr, "--ranking-event-key off") {
+			t.Errorf("%s: the warning must say how to declare off: %s", tc.name, stderr)
+		}
+	}
+}
+
+// A recovery without --reason records who ran it, as promote and rollback
+// do.
+func TestRankingRecoverDefaultReasonNamesTheRequester(t *testing.T) {
+	db := trainedRankingDB(t)
+	if _, stderr, code := runCLI(t, "ranking", "recover", "--db", db, "--yes"); code != 0 {
+		t.Fatalf("recover: %s", stderr)
+	}
+	out, _, code := runCLI(t, "ranking", "status", "--db", db, "-o", "json")
+	var status struct {
+		Integrity incidentstore.RankingLedgerReport `json:"integrity"`
+	}
+	if code != 0 || json.Unmarshal([]byte(out), &status) != nil || len(status.Integrity.History) == 0 {
+		t.Fatalf("status %d %s", code, out)
+	}
+	last := status.Integrity.History[len(status.Integrity.History)-1]
+	if want := "recovered by " + remediation.LocalRequester(); last.Kind != incidentstore.EventRecover || last.Reason != want {
+		t.Fatalf("last event %s %q, want recover %q", last.Kind, last.Reason, want)
 	}
 }

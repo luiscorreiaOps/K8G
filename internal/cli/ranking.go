@@ -57,7 +57,7 @@ func (f *rankingFlags) validate(cmd *cobra.Command, db string) error {
 // A ranking state that fails verification is logged and scored with the
 // built-in prior (severity order): ranking never breaks a scan.
 func rankReport(ctx context.Context, store *incidentstore.Store, scope string, report *domain.Report, signals map[string]domain.AnomalySignal, snapshots bool) (ranking.Model, error) {
-	if err := applyRankingKey(ctx, store); err != nil {
+	if err := applyScoringRankingKey(ctx, store); err != nil {
 		return ranking.Model{}, err
 	}
 	service := ranking.NewService(store)
@@ -505,8 +505,8 @@ k8g ranking seal --db k8g.db --ranking-event-key ~/.config/k8g/ranking.key`,
 verification, record a new baseline so ranking can learn again: every
 stored model version is marked rejected, so the built-in prior (severity
 order) is in effect until a new version is trained and promoted, and
-labels that match no event in the log are deleted. The earlier log stays
-as history. Nothing about incidents changes.
+labels that match no event in the log are deleted (with an event key,
+no event the key authenticates). The earlier log stays as history. Nothing about incidents changes.
 
 Find out first how the database was changed: a failed verification means
 something other than K8G wrote to it. With a sealed log, recover needs
@@ -529,7 +529,7 @@ k8g ranking recover --db k8g.db --yes --reason "restored from backup"`,
 				return err
 			}
 			defer store.Close()
-			reason := cmp.Or(ranking.SanitizeNote(recoverReason), "recovered by operator")
+			reason := cmp.Or(ranking.SanitizeNote(recoverReason), "recovered by "+remediation.LocalRequester())
 			res, err := store.RecoverRanking(cmd.Context(), actor, reason, time.Now().UTC())
 			if err != nil {
 				return fail(1, rankingError(err))
@@ -564,6 +564,7 @@ k8g ranking explain --db k8g.db --id <incident-id> -o json`,
 				return err
 			}
 			defer store.Close()
+			warnUncheckedRankingMACs(cmd.Context(), store)
 			service := ranking.NewService(store)
 			model, err := service.ScoringModel(cmd.Context())
 			if err != nil {
