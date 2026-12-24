@@ -181,7 +181,7 @@ func TestCoverageSortsByObjects(t *testing.T) {
 	}
 	m := start(t, src, caps[0], 160, 60)
 	m = drive(t, m, key("c"))
-	if v := stripStyle(m.view()); !strings.Contains(v, "default order: problems first, then resource") || !strings.Contains(v, "Shift+←/→ column   Shift+↑/↓ direction") {
+	if v := stripStyle(m.view()); !strings.Contains(v, "default order: problems first, then resource") || !strings.Contains(v, "Shift+←/→ column  ·  Shift+↑/↓ direction") {
 		t.Fatalf("coverage does not say how it is ordered:\n%s", v)
 	}
 	st(m).sortCommand("objects desc")

@@ -24,6 +24,8 @@ const (
 	leaveModes = "\x1b[?2004l\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[0m\x1b[?25h\x1b[?1049l"
 	mouseOff   = "\x1b[?1006l\x1b[?1002l\x1b[?1000l"
 	mouseOn    = "\x1b[?1000h\x1b[?1002h\x1b[?1006h"
+	// eraseScreen clears the screen; the next frame redraws all of it.
+	eraseScreen = "\x1b[2J"
 )
 
 // escWait is how long a lone ESC waits for the rest of a sequence before

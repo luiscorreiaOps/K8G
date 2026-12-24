@@ -24,6 +24,9 @@ func screenName(m *model) string {
 	if m.quit {
 		return "(quit)"
 	}
+	if m.confirmQuit {
+		return "(asks to quit)"
+	}
 	s := m.s
 	if n := len(s.stack); n > 0 {
 		switch t := s.stack[n-1].p.title; t {
@@ -135,8 +138,8 @@ var globalInputs = func() []globalInput {
 		globalInput{input{label: "`Esc` only", applies: always, do: pressKeys("esc")}, "on a screen other than Overview the third in a row goes to Overview; held 5s on Overview, asks whether to quit", func(b, a *model, prev string) string {
 			return toScreen(backTo(b, prev, screenName(b)))(b, a, "")
 		}},
-		globalInput{input{label: "`q`", applies: always, do: pressKeys("q")}, "back, like Esc; where there is nothing to go back from, quit", func(b, a *model, prev string) string {
-			return toScreen(backTo(b, prev, "(quit)"))(b, a, "")
+		globalInput{input{label: "`q`", applies: always, do: pressKeys("q")}, "asks whether to leave the console: y or Enter leaves, n stays", func(b, a *model, _ string) string {
+			return toScreen("(asks to quit)")(b, a, "")
 		}},
 		globalInput{input{label: "`r`, `:scan`", applies: always, do: pressKeys("r")}, "collect again; the screen stays and pages over the old snapshot close", func(b, a *model, _ string) string {
 			return toTab(b.s.tab)(b, a, "")
@@ -183,7 +186,7 @@ func crawl(t *testing.T) (screens map[string][]input, parent map[string]string, 
 	parent = map[string]string{}
 	var queue []string
 	add := func(name string, path []input, from string) {
-		if _, ok := screens[name]; ok || name == "(quit)" {
+		if _, ok := screens[name]; ok || name == "(quit)" || name == "(asks to quit)" {
 			return
 		}
 		screens[name] = path
@@ -215,7 +218,7 @@ func crawl(t *testing.T) (screens map[string][]input, parent map[string]string, 
 			}
 			in.do(t, m)
 			to := screenName(m)
-			if to == from || to == "(quit)" {
+			if to == from || to == "(quit)" || to == "(asks to quit)" {
 				continue
 			}
 			e := edge{from, label, to}

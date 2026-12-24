@@ -1,0 +1,105 @@
+package console
+
+import (
+	"strings"
+
+	"github.com/luiscorreiaOps/K8G/internal/tui"
+)
+
+// The console says things in the same few shapes on every screen, so a
+// reader learns them once:
+//
+//   - a page that answers an action starts with a badge naming what it is
+//     (FINDING, INVESTIGATION, MAP, EXPLAIN), then what it is about;
+//   - its parts open with a colored bar and a bold title;
+//   - a caveat to keep in mind is a NOTE, apart from the data;
+//   - what can be pressed is on its own "keys" line;
+//   - a list says how many rows it has first, in bold;
+//   - where the console is shows as a "path" line under the tabs.
+
+// badgeRole marks a segment drawn as a solid badge of role r-badgeRole.
+const badgeRole tui.Role = 64
+
+// badge is a solid label. Its text is padded so it is as wide with color
+// (reverse video) as without ("[text]").
+func badge(r tui.Role, text string) seg { return seg{badgeRole + r, " " + text + " "} }
+
+func (s seg) isBadge() bool { return s.r >= badgeRole }
+
+// section opens a part of a page.
+func (s *state) section(title, note string) line {
+	bar := "▌"
+	if !s.caps.Unicode {
+		bar = "|"
+	}
+	l := txt(" ", tui.Kind, bar, " ", tui.Strong, title)
+	if note != "" {
+		l = append(l, txt("  ", tui.Meta, note)...)
+	}
+	return l
+}
+
+// answer is the first line of a page that answers an action.
+func answer(kind string, about ...any) line {
+	return append(line{{tui.Plain, " "}, badge(tui.Kind, kind), {tui.Plain, "  "}}, txt(about...)...)
+}
+
+// note is a caveat, apart from the data it is about: muted, behind a
+// gray bar and a gray NOTE badge, so it reads as an aside. Every note in
+// the console has this shape; a longer one is a callout.
+func note(text string) line {
+	return line{{tui.Plain, " "}, {tui.Meta, noteBar}, {tui.Plain, " "}, badge(tui.Meta, "NOTE"), {tui.Meta, "  " + text}}
+}
+
+// noteBar opens every line of a note. A box-drawing bar has an ASCII
+// stand-in the page renderer swaps in (see asciiNoteBar).
+const (
+	noteBar      = "▏"
+	asciiNoteBar = "|"
+)
+
+// keys lists what can be pressed on this screen.
+func (s *state) keys(ks ...[2]string) line {
+	sep := "  ·  "
+	if !s.caps.Unicode {
+		sep = "  -  "
+	}
+	l := txt(" ", tui.Meta, "keys", "  ")
+	for i, k := range ks {
+		if i > 0 {
+			l = append(l, seg{tui.Meta, sep})
+		}
+		l = append(l, seg{tui.Keyword, k[0]}, seg{tui.Meta, " " + k[1]})
+	}
+	return l
+}
+
+// sortKeys are the keys every sortable list accepts.
+func (s *state) sortKeys() [][2]string {
+	col, dir := "Shift+←/→", "Shift+↑/↓"
+	if !s.caps.Unicode {
+		col, dir = "Shift+left/right", "Shift+up/down"
+	}
+	return [][2]string{{col, "column"}, {dir, "direction"}, {"click", "a heading sorts by it"}}
+}
+
+// summary is a list's count in bold, then what qualifies it.
+func summary(count string, more ...string) line {
+	l := txt(" ", tui.Strong, count)
+	for _, m := range more {
+		if m != "" {
+			l = append(l, seg{tui.Meta, "   " + m})
+		}
+	}
+	return l
+}
+
+// callout is a note with a title and lines, the same shape as note: the
+// bar runs down every line and the text lines up after the badge.
+func (s *state) callout(title string, lines ...string) []line {
+	out := []line{note(strings.TrimSpace(title))}
+	for _, t := range lines {
+		out = append(out, line{{tui.Plain, " "}, {tui.Meta, noteBar}, {tui.Plain, " "}, {tui.Meta, "        " + t}})
+	}
+	return out
+}

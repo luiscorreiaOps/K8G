@@ -126,7 +126,7 @@ func TestLoopEndToEnd(t *testing.T) {
 	resized <- struct{}{}
 	time.Sleep(60 * time.Millisecond)
 	send("q")
-	send("q")
+	send("y")
 	select {
 	case err := <-done:
 		if err != nil {

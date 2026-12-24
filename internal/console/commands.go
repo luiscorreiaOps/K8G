@@ -79,11 +79,12 @@ func (s *state) run(input string) *job {
 				return nil
 			}
 		}
-		if _, _, _, err := domain.ParseTarget(arg); err != nil {
+		ns, kind, name, err := domain.ParseTarget(arg)
+		if err != nil {
 			s.fail("invalid target: " + safe(err.Error()))
 			return nil
 		}
-		return &job{kind: "investigate", target: arg}
+		return &job{kind: "investigate", target: s.canonicalTarget(ns, kind, name)}
 	case "map": // without a target, the tab loop above handled it
 		key, err := s.resolve(arg)
 		if err != "" {
@@ -93,6 +94,8 @@ func (s *state) run(input string) *job {
 		s.openMap(key)
 		return nil
 	case "explain":
+		// Rule names are lower case.
+		arg = strings.ToLower(arg)
 		e, ok := knowledge.Lookup(arg)
 		if !ok {
 			s.fail("unknown rule " + safe(arg) + " (see the Findings screen for rule names)")
@@ -110,7 +113,8 @@ func (s *state) run(input string) *job {
 			s.warn(runningLabel(a, time.Now()) + " is still running; change the scope when it finishes (the header says when)")
 			return nil
 		}
-		if err := s.src.SetScope(arg); err != nil {
+		// Namespaces are DNS labels, lower case only; so is "all".
+		if err := s.src.SetScope(strings.ToLower(arg)); err != nil {
 			s.fail(safe(err.Error()))
 			return nil
 		}
@@ -342,7 +346,7 @@ func (s *state) resolve(t string) (string, string) {
 	}
 	found := ""
 	for _, n := range s.snap.Report.Topology.Nodes {
-		if strings.EqualFold(n.Resource.Kind, kind) && n.Resource.Name == name && (ns == "" || n.Resource.Namespace == ns) {
+		if sameResource(n.Resource, ns, kind, name) {
 			if found != "" {
 				return "", "ambiguous target; name it as namespace/kind/name"
 			}
@@ -357,13 +361,39 @@ func (s *state) resolve(t string) (string, string) {
 
 func (s *state) explain(e knowledge.Entry) page {
 	g := s.caps.G()
-	body := []line{txt(" ", tui.Keyword, e.Rule, tui.Meta, "  built-in knowledge pack, no model"), nil, txt(tui.Strong, " MEANING"), txt("   ", e.Meaning), nil, txt(tui.Strong, " LIKELY CAUSES")}
+	body := []line{answer("EXPLAIN", tui.Rule, safe(e.Rule), tui.Meta, "  built-in knowledge pack, no model"), nil, s.section("MEANING", ""), txt("   ", e.Meaning), nil, s.section("LIKELY CAUSES", "")}
 	for _, c := range e.Causes {
 		body = append(body, txt("   ", tui.Meta, g.Pointer+" ", c))
 	}
-	body = append(body, nil, txt(tui.Strong, " EVIDENCE"), txt("   ", e.Evidence), nil, txt(tui.Strong, " CHECKS"))
+	body = append(body, nil, s.section("EVIDENCE", "what tells the causes apart"), txt("   ", e.Evidence), nil, s.section("CHECKS", "read-only"))
 	for _, c := range e.Checks {
 		body = append(body, txt("   ", tui.Meta, g.Pointer+" ", c))
 	}
 	return page{title: "Explain", about: safe(e.Rule), body: body}
+}
+
+// sameResource reports whether r is the resource a typed target names,
+// whatever the case it was typed in: Kubernetes names and namespaces are
+// lower case, so "Demo/POD/Web" and "demo/pod/web" name the same thing.
+func sameResource(r domain.ResourceRef, ns, kind, name string) bool {
+	return strings.EqualFold(r.Kind, kind) && strings.EqualFold(r.Name, name) && (ns == "" || strings.EqualFold(r.Namespace, ns))
+}
+
+// canonicalTarget spells a typed target as the snapshot does when it holds
+// that resource, and otherwise with the namespace and name in lower case,
+// as Kubernetes requires them.
+func (s *state) canonicalTarget(ns, kind, name string) string {
+	if s.snap != nil {
+		for _, n := range s.snap.Report.Topology.Nodes {
+			if n.Observed && sameResource(n.Resource, ns, kind, name) {
+				ns, kind, name = n.Resource.Namespace, n.Resource.Kind, n.Resource.Name
+				break
+			}
+		}
+	}
+	t := kind + "/" + strings.ToLower(name)
+	if ns != "" {
+		t = strings.ToLower(ns) + "/" + t
+	}
+	return t
 }

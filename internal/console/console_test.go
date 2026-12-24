@@ -748,14 +748,14 @@ func TestTextModeHandsTheMouseToTheTerminal(t *testing.T) {
 		t.Fatalf("text mode must keep saying how to leave it: %q", f)
 	}
 	m.update(key("s"))
-	if m.textMode || m.termModes != mouseOn || strings.Contains(m.view(), "TEXT MODE") {
+	if m.textMode || m.termModes != mouseOn+eraseScreen || strings.Contains(m.view(), "TEXT MODE") {
 		t.Fatalf("s did not leave text mode: textMode=%v termModes=%q", m.textMode, m.termModes)
 	}
 	// Esc leaves it too, before it goes back or counts toward Overview.
 	m.update(key("s"))
 	m.termModes = ""
 	m.update(key("esc"))
-	if m.textMode || m.termModes != mouseOn || m.escs != 0 || m.s.tab != tabFindings {
+	if m.textMode || m.termModes != mouseOn+eraseScreen || m.escs != 0 || m.s.tab != tabFindings {
 		t.Fatalf("Esc in text mode: textMode=%v termModes=%q escs=%d tab=%d", m.textMode, m.termModes, m.escs, m.s.tab)
 	}
 }
@@ -840,8 +840,33 @@ func TestJobsRunInBackgroundAndAnnounceWhenDone(t *testing.T) {
 	}
 	clock = clock.Add(noticeFor + time.Second)
 	m.update(tickMsg{})
-	if len(st(m).notices) != 0 || m.ticking() {
-		t.Fatal("notices must disappear and the ticks stop")
+	if len(st(m).notices) != 0 || st(m).flash == "" {
+		t.Fatalf("notices must disappear; the footer message keeps its own time: %v %q", st(m).notices, st(m).flash)
+	}
+	// The footer message leaves on its own too, then the ticks stop.
+	clock = clock.Add(flashError + time.Second)
+	m.update(tickMsg{})
+	if st(m).flash != "" || m.ticking() {
+		t.Fatalf("the footer message must disappear and the ticks stop: %q", st(m).flash)
+	}
+}
+
+func TestQAsksBeforeLeaving(t *testing.T) {
+	m := start(t, fixture(t), caps[0], 120, 30)
+	m = drive(t, m, key("f"))
+	m = drive(t, m, key("enter"))
+	m = drive(t, m, key("q"))
+	if m.quit || !m.confirmQuit || !strings.Contains(stripStyle(m.view()), "Leave the K8G console?") {
+		t.Fatal("q must ask before leaving")
+	}
+	m = drive(t, m, key("n"))
+	if m.quit || m.confirmQuit || len(st(m).stack) != 1 {
+		t.Fatal("n must stay where the console was")
+	}
+	m = drive(t, m, key("q"))
+	m = drive(t, m, key("y"))
+	if !m.quit {
+		t.Fatal("y must leave")
 	}
 }
 
@@ -977,13 +1002,13 @@ func TestHoldingEscOnOverviewAsksToQuit(t *testing.T) {
 func TestTrailShowsWhereTheConsoleIs(t *testing.T) {
 	m := start(t, fixture(t), caps[0], 120, 30)
 	m = drive(t, m, key("i"))
-	if lines := strings.Split(stripStyle(m.view()), "\n"); strings.Contains(lines[2], "›") {
-		t.Fatalf("a screen without pages shows a trail: %q", lines[2])
+	if lines := strings.Split(stripStyle(m.view()), "\n"); strings.Contains(lines[3], "›") {
+		t.Fatalf("a screen without pages shows a trail: %q", lines[3])
 	}
 	m = drive(t, m, key("enter"))
 	lines := strings.Split(stripStyle(m.view()), "\n")
-	if !strings.Contains(lines[2], "Incidents › Investigation  ") {
-		t.Fatalf("trail under the tabs: %q", lines[2])
+	if !strings.Contains(lines[3], "path  Incidents › Investigation: ") {
+		t.Fatalf("trail under the tabs: %q", lines[3])
 	}
 	if !strings.Contains(m.view(), caps[0].Reverse(" Incidents ")) {
 		t.Fatal("the screen the page was opened from is not highlighted")
@@ -992,7 +1017,66 @@ func TestTrailShowsWhereTheConsoleIs(t *testing.T) {
 		t.Fatalf("the trail shows %d times, want once under the tabs", n)
 	}
 	m = drive(t, m, key("esc"))
-	if lines := strings.Split(stripStyle(m.view()), "\n"); strings.Contains(lines[2], "›") {
-		t.Fatalf("trail stayed after going back: %q", lines[2])
+	if lines := strings.Split(stripStyle(m.view()), "\n"); strings.Contains(lines[3], "›") {
+		t.Fatalf("trail stayed after going back: %q", lines[3])
+	}
+}
+
+func TestNotesShareOneShape(t *testing.T) {
+	for _, k := range []string{"c", "i", "h"} {
+		m := start(t, fixture(t), caps[1], 120, 60)
+		m = drive(t, m, key(k))
+		var got []string
+		for _, l := range strings.Split(stripStyle(m.view()), "\n") {
+			if strings.Contains(l, "[NOTE]") {
+				got = append(got, l)
+			}
+		}
+		if len(got) != 1 || !strings.HasPrefix(got[0], " | [NOTE]  ") {
+			t.Fatalf("screen %s: every note opens with the bar and the NOTE badge: %q", k, got)
+		}
+	}
+}
+
+func TestKeysAndCommandsIgnoreCase(t *testing.T) {
+	// A shortcut in upper case does what the lower-case one does.
+	for _, k := range []string{"F", "I", "C", "H", "M", "O"} {
+		lo := drive(t, start(t, fixture(t), caps[1], 120, 30), key(strings.ToLower(k)))
+		up := drive(t, start(t, fixture(t), caps[1], 120, 30), key(k))
+		if lo.s.tab != up.s.tab {
+			t.Fatalf("%s went to tab %d, %s to %d", k, up.s.tab, strings.ToLower(k), lo.s.tab)
+		}
+	}
+	m := drive(t, start(t, fixture(t), caps[1], 120, 30), key("Q"))
+	if !m.confirmQuit {
+		t.Fatal("Q must ask to quit like q")
+	}
+	m = drive(t, m, key("Y"))
+	if !m.quit {
+		t.Fatal("Y must answer the question like y")
+	}
+
+	// A command and its fixed words in any case.
+	m = start(t, fixture(t), caps[1], 120, 30)
+	m = drive(t, m, key("f"))
+	st(m).run(":SORT RULE DESC")
+	if lbl := st(m).sortLabel(); !strings.Contains(lbl, "rule") || !strings.Contains(lbl, "descending") {
+		t.Fatalf(":SORT RULE DESC must sort like :sort rule desc: %q", lbl)
+	}
+	st(m).run(":EXPLAIN POD.CRASH-LOOP")
+	if top := st(m).current(); top.title == "" || st(m).flashRole == tui.Critical {
+		t.Fatalf(":EXPLAIN must find the rule: %q", st(m).flash)
+	}
+
+	// A target typed in another case names the same resource.
+	for _, target := range []string{"demo/Deployment/checkout", "DEMO/DEPLOYMENT/CHECKOUT", "Demo/deployment/Checkout"} {
+		m = start(t, fixture(t), caps[1], 120, 30)
+		j := st(m).run(":investigate " + target)
+		if j == nil || j.target != "demo/Deployment/checkout" {
+			t.Fatalf("%s must investigate demo/Deployment/checkout, got %+v (%q)", target, j, st(m).flash)
+		}
+		if key, err := st(m).resolve(target); err != "" || key == "" {
+			t.Fatalf("%s must resolve for :map: %q", target, err)
+		}
 	}
 }

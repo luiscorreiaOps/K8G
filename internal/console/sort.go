@@ -217,6 +217,7 @@ type table struct {
 	// head is the screen's head for n rows shown; search is each row's
 	// lowercase filter text (nil: the list is never filtered).
 	head   func(n int) []line
+	keys   [][2]string // what the screen accepts besides sorting
 	search []string
 	titles []string
 	cols   []col
@@ -272,8 +273,13 @@ func (s *state) listPage(t int, build func() table) page {
 		if tb.head != nil {
 			p.head = tb.head(len(idx))
 		}
-		// Every sortable list says how it is ordered and how to change it.
-		p.head = append(slices.Clip(p.head), txt(tui.Meta, " "+s.sortLabelOf(t)+"   ", tui.Keyword, "Shift+←/→", tui.Meta, " column   ", tui.Keyword, "Shift+↑/↓", tui.Meta, " direction   or click a heading"))
+		// Every sortable list says how it is ordered, on its summary line,
+		// and what can be pressed, on its keys line, then leaves a gap.
+		if len(p.head) > 0 {
+			first := append(slices.Clip(p.head[0]), seg{tui.Meta, "   " + s.sortLabelOf(t)})
+			p.head = append([]line{first}, p.head[1:]...)
+		}
+		p.head = append(slices.Clip(p.head), s.keys(append(slices.Clip(tb.keys), s.sortKeys()...)...), nil)
 		if len(idx) > 0 {
 			// The heading lines up with the rows, which the list draws
 			// after a pointer and a number column.

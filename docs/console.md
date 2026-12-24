@@ -72,9 +72,18 @@ Every action works four ways:
   rows, so a list of 100,000 findings re-sorts in about a tenth of a
   second.
 - **Where you are:** the tab of the screen stays highlighted while pages
-  are open over it, and the line under the tabs names the path, for
-  example `Incidents › Investigation  Deployment shop/checkout`; Esc goes
-  back along it.
+  are open over it, and a `path` line under the tabs names the way there,
+  for example `path  Incidents › Investigation: Deployment shop/checkout`;
+  Esc goes back along it. A long path keeps its screen and its last step.
+- **Quitting:** `q` asks first (`y` or Enter leaves, `n` stays), as does
+  holding Esc on Overview; Ctrl+C and `:quit` leave at once.
+
+Every screen says things the same way: a list starts with its count in
+bold and how it is ordered, a caveat is a muted `NOTE` behind a gray bar, and the keys it takes
+are on their own `keys` line. A page that answers an action starts with a
+badge naming it (`FINDING`, `INVESTIGATION`, `MAP`, `EXPLAIN`); its parts
+open with a colored bar, and what K8G concluded (an observation, a
+hypothesis) is in plain text, not gray.
 
 Collections and investigations run in the background. The header names
 each running job with a spinner and how long it has run, and a finished
@@ -82,14 +91,18 @@ job leaves a short notice there (`✓ collected in 0.4s`) that disappears
 after a few seconds; every job shows as running for at least 0.7s, so a
 fast one is still seen to run. One collection runs at a time (a second one,
 or `:ns` during one, is refused by name); up to three investigations run
-beside it and open their result when they finish. Errors show in the
-footer in red with a cross; refusals in yellow; information in cyan. The
-command line (`:`) and the filter (`/`) show a blinking cursor.
+beside it and open their result when they finish; one that finishes after
+a new collection says so instead of opening over newer data. Messages in
+the footer start with a badge: `ERROR` in red, `WARNING` in yellow, `INFO`
+in cyan; they leave after a few seconds (an error after eight) or at the
+next key. The command line (`:`) and the filter (`/`) show a blinking
+cursor.
 
 To copy text, press `s` for text mode: the console hands the mouse to the
 terminal, so a drag selects text and the terminal's own copy works; the
 header and the footer show `TEXT MODE`, the footer says how to leave it, and every key still works. Press `s` again or Esc to give
-the mouse back to the console. Most terminals also select with Shift+drag
+the mouse back to the console; the screen is redrawn then, which clears a
+selection left on it. Most terminals also select with Shift+drag
 (Option+drag on macOS) without leaving mouse mode.
 
 | Command | Does |
@@ -103,7 +116,7 @@ the mouse back to the console. Most terminals also select with Shift+drag
 | `:open <n>` | open row n |
 | `:scan` (or `r`) | collect again |
 | `:overview` ... `:help` | go to a screen |
-| `:quit` (or `q`, Ctrl+C) | leave |
+| `:quit` (or Ctrl+C) | leave at once; `q` asks first |
 
 `--plain` mode prints each screen as numbered text and reads one line at a
 time: a number opens a row, `n`/`p` page, `b` goes back, and every command

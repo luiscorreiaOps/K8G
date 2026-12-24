@@ -21,6 +21,13 @@ type line []seg
 func (l line) render(c tui.Caps) string {
 	var b strings.Builder
 	for _, s := range l {
+		if s.isBadge() {
+			b.WriteString(c.Badge(s.r-badgeRole, strings.TrimSpace(s.s)))
+			continue
+		}
+		if s.s == noteBar && !c.Unicode {
+			s.s = asciiNoteBar
+		}
 		b.WriteString(c.Paint(s.r, s.s))
 	}
 	return b.String()
@@ -116,6 +123,11 @@ func wrap(l line, width, indent int) []line {
 	var words []word
 	lead := ""
 	for i, s := range l {
+		if s.isBadge() {
+			// A badge is one word: it never splits.
+			words = append(words, word(s))
+			continue
+		}
 		text := s.s
 		if i == 0 {
 			trimmed := strings.TrimLeft(text, " ")

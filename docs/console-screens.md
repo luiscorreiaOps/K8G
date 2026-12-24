@@ -92,7 +92,7 @@ screen, which `Esc` closes.
 | `Shift+Tab` | previous screen |
 | `Esc`, `Backspace`, `[esc]` | back: a page closes; Map: tree returns to Map: chooser |
 | `Esc` only | on a screen other than Overview the third in a row goes to Overview; held 5s on Overview, asks whether to quit |
-| `q` | back, like Esc; where there is nothing to go back from, quit |
+| `q` | asks whether to leave the console: y or Enter leaves, n stays |
 | `r`, `:scan` | collect again; the screen stays and pages over the old snapshot close |
 | `:map <target>` | Map: tree |
 | `:investigate <target>` | Investigation |

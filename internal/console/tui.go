@@ -73,8 +73,11 @@ type model struct {
 	// textMode hands the mouse to the terminal so text can be selected and
 	// copied with the terminal's own selection; termModes is an escape
 	// sequence the loop writes before the next frame.
-	textMode  bool
-	termModes string
+	textMode bool
+	// flashSeen and flashUntil time the footer message (expireFlash).
+	flashSeen  string
+	flashUntil time.Time
+	termModes  string
 	// escs counts Esc presses in a row on a top-level screen; the third
 	// goes to Overview. blinkFrom is the frame the input cursor was last
 	// reset at, so it shows solid right after a key.
@@ -97,7 +100,7 @@ func newModel(ctx context.Context, s *state) *model {
 // ticking reports whether the screen changes on its own: a spinner, a
 // notice to expire or a blinking input cursor.
 func (m *model) ticking() bool {
-	return m.intro || len(m.s.running) > 0 || len(m.s.notices) > 0 || m.mode != ""
+	return m.intro || len(m.s.running) > 0 || len(m.s.notices) > 0 || m.mode != "" || m.s.flash != ""
 }
 
 // held delays a job's result until it has shown as running for minBusy,
@@ -202,6 +205,7 @@ func (m *model) update(msg any) []cmd {
 	case tickMsg:
 		m.frame++
 		m.s.expire(m.now())
+		m.expireFlash()
 	case snapshotMsg:
 		// The first collection ends the intro, which already showed it
 		// running: no "collected" notice for it.
@@ -286,6 +290,11 @@ func (m *model) key(k keyMsg) []cmd {
 	}
 	m.s.flash = ""
 	key := k.key
+	// A letter means the same in either case: Q quits like q, F opens
+	// Findings like f. No key is bound to an upper-case letter.
+	if r := []rune(key); len(r) == 1 {
+		key = strings.ToLower(key)
+	}
 	if key != "esc" {
 		m.escs = 0
 	}
@@ -296,9 +305,15 @@ func (m *model) key(k keyMsg) []cmd {
 	m.numBuf = ""
 	switch key {
 	case "q":
-		if !m.s.back() {
+		// q asks first, like holding Esc; Esc is the key for back. On a
+		// terminal too small to show the question it quits, as the
+		// screen says.
+		if m.w < minWidth || m.h < minHeight {
 			m.quit = true
+			return nil
 		}
+		m.confirmQuit = true
+		m.s.flash = ""
 	case "esc":
 		// Esc first leaves text mode. In a sub-page it goes back one
 		// step; on a top-level screen other than Overview, the third Esc
@@ -387,7 +402,10 @@ func (m *model) toggleTextMode() {
 		m.s.flash, m.s.flashRole = "", tui.Plain
 		return
 	}
-	m.termModes = mouseOn
+	// Erasing the screen before the next frame makes the terminal drop a
+	// selection made in text mode: redrawing the same text over it does
+	// not, and once the console has the mouse again a click cannot.
+	m.termModes = mouseOn + eraseScreen
 	m.s.say("mouse back to the console: click and wheel work again")
 }
 
@@ -520,7 +538,7 @@ func (m *model) view() string {
 	if m.w < minWidth || m.h < minHeight {
 		return fmt.Sprintf("K8G console needs at least %dx%d; this terminal is %dx%d.\nEnlarge it, or press q to quit.", minWidth, minHeight, m.w, m.h)
 	}
-	if m.intro {
+	if m.intro && !m.confirmQuit {
 		return m.introView()
 	}
 	var rows []string
@@ -535,7 +553,7 @@ func (m *model) view() string {
 	if scope == "*" {
 		scope = "all namespaces"
 	}
-	left := " " + c.Badge(markRole, "K8G") + c.Paint(tui.Meta, "  "+safe(m.s.src.Label())+"  scope ") + safe(scope)
+	left := " " + c.Badge(markRole, "K8G") + "  " + capital(safe(m.s.src.Label())) + c.Paint(tui.Meta, " · ") + "Scope " + safe(scope)
 	now := m.now()
 	for _, a := range m.s.running {
 		left += "  " + c.Paint(tui.Keyword, spinner(c, m.frame)) + " " + c.Paint(tui.Info, a.label) + c.Paint(tui.Meta, " "+elapsed(now.Sub(a.started)))
@@ -591,7 +609,15 @@ func (m *model) view() string {
 	}
 	rows = append(rows, ansi.Truncate(tabLine, m.w, ""))
 	rule := c.Paint(tui.Meta, strings.Repeat(g.Rule, m.w))
-	rows = append(rows, m.trail())
+	rows = append(rows, rule)
+	// Inside a screen, the path to the page on top; then a gap, so the
+	// page does not start against the tabs.
+	if path := m.trail(); path != "" {
+		rows = append(rows, path)
+	}
+	if m.h >= 20 {
+		rows = append(rows, "")
+	}
 	p := m.s.current()
 	footer := 2
 	if len(p.buttons) > 0 || len(m.s.stack) > 0 {
@@ -599,14 +625,16 @@ func (m *model) view() string {
 	}
 	// On a short terminal the head gives way so a list keeps at least
 	// three visible rows.
-	head := p.head
+	// It keeps its last lines, the table headings among them.
+	head, dropped := p.head, 0
 	if len(p.items) > 0 {
-		if room := m.h - len(rows) - footer - min(3, len(p.items)); len(head) > room {
-			head = head[:max(0, room)]
+		if room := max(0, m.h-len(rows)-footer-min(3, len(p.items))); len(head) > room {
+			dropped = len(head) - room
+			head = head[dropped:]
 		}
 	}
 	for i, l := range head {
-		if p.headRow == i+1 && len(m.s.stack) == 0 {
+		if p.headRow == dropped+i+1 && len(m.s.stack) == 0 {
 			for _, sp := range p.sortSpans {
 				if sp.x0 < m.w {
 					lay.zones = append(lay.zones, zone{y: len(rows), x0: sp.x0, x1: min(sp.x1, m.w), tab: -1, item: -1, button: -1, sort: sp.col})
@@ -757,7 +785,10 @@ func (m *model) footer() string {
 		if role == tui.Plain {
 			role = tui.Warning
 		}
-		return ansi.Truncate(" "+c.Paint(role, flashText(c, role, m.s.flash)), m.w, c.G().Ellipsis)
+		// Every answer to an action has the same shape: what kind it is,
+		// in a badge, then the message.
+		label := map[tui.Role]string{tui.Critical: "ERROR", tui.Warning: "WARNING", tui.Info: "INFO", tui.OK: "DONE"}[role]
+		return ansi.Truncate(" "+c.Badge(role, label)+"  "+c.Paint(role, flashText(c, role, m.s.flash)), m.w, c.G().Ellipsis)
 	}
 	keys := [][2]string{{"click/num/arrows", "select"}, {"Enter", "open"}, {"Esc", "back"}, {"Tab", "screens"}, {"/", "filter"}, {":", "command"}, {"?", "help"}, {"q", "quit"}}
 	var b strings.Builder
@@ -807,13 +838,12 @@ func spinner(c tui.Caps, frame int) string {
 	return asciiSpinner[frame%len(asciiSpinner)]
 }
 
-// trail is the rule under the tabs. Inside a screen it carries the path
-// from the screen to the page on top ("Incidents › Investigation  Pod
-// demo/web › Map"), so it is always clear where the console is and what
-// Esc goes back to.
+// trail is the path from the screen to the page on top, on its own line
+// under the tabs ("path  Incidents › Investigation: Pod demo/web"), or ""
+// on a screen without pages. It reads as a path, not a title: gray steps,
+// the last one plain, and Esc goes back along it.
 func (m *model) trail() string {
 	c := m.s.caps
-	g := c.G()
 	var steps []string
 	switch {
 	case len(m.s.stack) > 0:
@@ -821,39 +851,83 @@ func (m *model) trail() string {
 		for _, d := range m.s.stack {
 			step := d.p.title
 			if d.p.about != "" {
-				step += "  " + d.p.about
+				step += ": " + d.p.about
 			}
 			steps = append(steps, step)
 		}
 	case m.s.tab == tabMap && m.s.mapRoot != "":
-		steps = append(steps, tabs[tabMap], "Tree  "+m.s.mapRootLabel())
+		steps = append(steps, tabs[tabMap], "Tree: "+m.s.mapRootLabel())
 	}
 	if len(steps) == 0 {
-		return c.Paint(tui.Meta, strings.Repeat(g.Rule, m.w))
+		return ""
 	}
 	sep := " › "
 	if !c.Unicode {
 		sep = " > "
 	}
-	var b strings.Builder
-	b.WriteString(c.Paint(tui.Meta, g.Rule+" "))
-	for i, st := range steps {
-		if i > 0 {
-			b.WriteString(c.Paint(tui.Keyword, sep))
+	render := func(steps []string) string {
+		var b strings.Builder
+		b.WriteString(" " + c.Paint(tui.Meta, "path") + "  ")
+		for i, st := range steps {
+			if i > 0 {
+				b.WriteString(c.Paint(tui.Keyword, sep))
+			}
+			role := tui.Meta
+			if i == len(steps)-1 {
+				role = tui.Plain
+			}
+			b.WriteString(c.Paint(role, st))
 		}
-		role := tui.Meta
-		if i == len(steps)-1 {
-			role = tui.Strong
-		}
-		b.WriteString(c.Paint(role, st))
+		return b.String()
 	}
-	b.WriteString(" ")
-	text := b.String()
-	fill := max(0, m.w-ansi.StringWidth(text))
-	return ansi.Truncate(text+c.Paint(tui.Meta, strings.Repeat(g.Rule, fill)), m.w, g.Ellipsis)
+	// A long path keeps its screen and its last step; the steps between
+	// give way first.
+	text := render(steps)
+	for ansi.StringWidth(text) > m.w {
+		switch {
+		case len(steps) > 3 && steps[1] == c.G().Ellipsis:
+			steps = append(steps[:2], steps[3:]...)
+		case len(steps) > 2 && steps[1] != c.G().Ellipsis:
+			steps[1] = c.G().Ellipsis
+		default:
+			return ansi.Truncate(text, m.w, c.G().Ellipsis)
+		}
+		text = render(steps)
+	}
+	return ansi.Truncate(text, m.w, c.G().Ellipsis)
 }
 
 // numberWidth is the width of the row number column for n rows: three
 // digits, more when the list is longer, so every row and the headings
 // above them line up.
 func numberWidth(n int) int { return max(3, len(strconv.Itoa(n))) }
+
+// How long a message in the footer stays: an error longest, so it can be
+// read; any key also clears it.
+const (
+	flashError = 8 * time.Second
+	flashOther = 5 * time.Second
+)
+
+// expireFlash clears the footer message once its time is up. A new
+// message starts its own time.
+func (m *model) expireFlash() {
+	if m.s.flash == "" {
+		m.flashSeen = ""
+		return
+	}
+	now := m.now()
+	if m.s.flash != m.flashSeen || m.flashUntil.IsZero() {
+		m.flashSeen = m.s.flash
+		d := flashOther
+		if m.s.flashRole == tui.Critical {
+			d = flashError
+		}
+		m.flashUntil = now.Add(d)
+		return
+	}
+	if now.After(m.flashUntil) {
+		m.s.flash, m.s.flashRole = "", tui.Plain
+		m.flashSeen, m.flashUntil = "", time.Time{}
+	}
+}

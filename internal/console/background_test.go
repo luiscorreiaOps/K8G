@@ -85,6 +85,8 @@ func TestLoopSurvivesPanickingWork(t *testing.T) {
 	go func() { done <- loop(context.Background(), m, input, nil, func() (int, int) { return 100, 30 }, &out) }()
 	time.Sleep(150 * time.Millisecond)
 	input <- []byte("q")
+	time.Sleep(50 * time.Millisecond)
+	input <- []byte("y")
 	select {
 	case err := <-done:
 		if err != nil {
@@ -115,7 +117,7 @@ func TestPerformRecoversAnyWork(t *testing.T) {
 // TestQuitWhileCollecting: q and Ctrl+C work during a collection, and Run's
 // context (the model's) ends the collection when the console quits.
 func TestQuitWhileCollecting(t *testing.T) {
-	for _, quit := range []string{"q", "\x03"} {
+	for _, quit := range []string{"q y", "\x03"} {
 		src := &blockingSource{fakeSource: fixture(t), started: make(chan struct{}), ended: make(chan error, 1)}
 		ctx, cancel := context.WithCancel(context.Background())
 		input := make(chan []byte, 4)
@@ -124,7 +126,10 @@ func TestQuitWhileCollecting(t *testing.T) {
 		done := make(chan error, 1)
 		go func() { done <- loop(ctx, m, input, nil, func() (int, int) { return 100, 30 }, &out) }()
 		<-src.started
-		input <- []byte(quit)
+		for _, k := range strings.Fields(quit) {
+			input <- []byte(k)
+			time.Sleep(30 * time.Millisecond)
+		}
 		select {
 		case err := <-done:
 			if err != nil {

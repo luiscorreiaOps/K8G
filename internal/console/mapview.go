@@ -46,8 +46,10 @@ func (s *state) mapPage() page {
 	gl := s.caps.G()
 	p := page{title: tabs[tabMap]}
 	p.head = []line{
-		txt(tui.Strong, " MAP ", refSegs(nodes[root].Resource, 0), tui.Meta, "   Enter focuses a resource; on the root it lists its findings"),
+		answer("MAP", refSegs(nodes[root].Resource, 0)),
+		s.keys([2]string{"Enter", "focus a resource"}, [2]string{"Enter on the root", "list its findings"}),
 		txt(tui.Meta, " legend  ", tui.Critical, gl.Dot, tui.Meta, " critical  ", tui.Warning, gl.Dot, tui.Meta, " warning  ", tui.Info, gl.Dot, tui.Meta, " info  ", tui.OK, gl.Empty, tui.Meta, " no finding  ", tui.Meta, "(unobserved) declared only"),
+		nil,
 	}
 	inTree := map[string]bool{}
 	var walk func(id, prefix, branch string, depth int)
@@ -215,7 +217,7 @@ func (s *state) mapItem(n domain.Node, fs []domain.Finding, prefix, _ string, is
 
 // findingList is a page of the given findings.
 func (s *state) findingList(title string, fs []domain.Finding) page {
-	p := page{title: "Findings", about: title, head: []line{txt(tui.Strong, " FINDINGS ", title)}}
+	p := page{title: "Findings", about: title, head: []line{answer("FINDINGS", title), nil}}
 	var rows [][]line
 	for _, f := range fs {
 		rows = append(rows, []line{txt(tui.SeverityRole(f.Severity), s.caps.G().Dot+" "+f.Severity), txt(tui.Rule, safe(f.Analyzer)), txt(tui.Meta, safe(f.Explanation))})
@@ -250,7 +252,7 @@ func (s *state) mapChooser(nodes map[string]domain.Node) page {
 		}
 		return ref(nodes[ids[i]].Resource) < ref(nodes[ids[j]].Resource)
 	})
-	p := page{title: tabs[tabMap], head: []line{txt(tui.Strong, " MAP", tui.Meta, "  choose a workload or Service to draw its topology (or :map <target>)")}, empty: "  No workloads or Services in this snapshot."}
+	p := page{title: tabs[tabMap], head: []line{answer("MAP", tui.Meta, "choose a workload or Service to draw its topology"), s.keys([2]string{"Enter", "draw its map"}, [2]string{":map <target>", "map any resource"}), nil}, empty: "  No workloads or Services in this snapshot."}
 	for _, id := range ids {
 		id := id
 		n := nodes[id]

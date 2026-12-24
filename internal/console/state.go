@@ -328,7 +328,7 @@ func (s *state) overview() page {
 	for _, v := range c {
 		most = max(most, v)
 	}
-	head = append(head, txt(tui.Strong, " FINDINGS", tui.Meta, fmt.Sprintf("  %d total", len(r.Findings))))
+	head = append(head, s.section("FINDINGS", fmt.Sprintf("%d total", len(r.Findings))))
 	for _, sev := range []string{"critical", "warning", "info"} {
 		n := c[sev]
 		width := 24
@@ -338,7 +338,7 @@ func (s *state) overview() page {
 		}
 		head = append(head, txt(" ", tui.SeverityRole(sev), fmt.Sprintf("%-9s", sev), tui.SeverityRole(sev), strings.Repeat(g.Bar, filled), tui.Meta, strings.Repeat(g.BarEmpty, width-filled), fmt.Sprintf(" %d", n)))
 	}
-	head = append(head, nil, txt(tui.Strong, " INCIDENTS", tui.Meta, "  grouped by owning workload; open one to investigate"))
+	head = append(head, nil, s.section("INCIDENTS", "grouped by owning workload; open one to investigate"))
 	p := page{title: tabs[tabOverview], head: head, empty: "  No incidents: no findings to group in this snapshot."}
 	top := s.sortedIncidents()
 	top = top[:min(len(top), 5)]
@@ -399,8 +399,9 @@ func (s *state) incidents() table {
 		tb.search[i] = incidentText(is[i])
 	}
 	tb.head = func(n int) []line {
-		return []line{txt(tui.Meta, fmt.Sprintf(" %d incident(s)", n), tui.Meta, filterNote(s.filter), tui.Meta, "  ownership correlation is not causal proof; Enter investigates")}
+		return []line{summary(fmt.Sprintf("%d %s", n, plural(n, "incident", "incidents")), filterNote(s.filter)), note("ownership correlation is not causal proof: an incident groups findings by owning workload")}
 	}
+	tb.keys = [][2]string{{"Enter", "investigate"}, {"/", "filter"}}
 	return tb
 }
 
@@ -421,8 +422,9 @@ func (s *state) findings() table {
 		tb.search[i] = findingText(f)
 	}
 	tb.head = func(n int) []line {
-		return []line{txt(tui.Meta, fmt.Sprintf(" %d %s", n, plural(n, "finding", "findings")), tui.Meta, filterNote(s.filter), tui.Meta, "  Enter opens; / filters")}
+		return []line{summary(fmt.Sprintf("%d %s", n, plural(n, "finding", "findings")), filterNote(s.filter))}
 	}
+	tb.keys = [][2]string{{"Enter", "open"}, {"/", "filter"}}
 	return tb
 }
 
@@ -430,13 +432,14 @@ func filterNote(f string) string {
 	if f == "" {
 		return ""
 	}
-	return "  filter: " + safe(f)
+	return "filter: " + safe(f)
 }
 
 func (s *state) coverage() table {
 	complete, total, _ := s.coverageSummary()
 	head := []line{
-		txt(tui.Meta, fmt.Sprintf(" %d of %d lists complete; a partial list means absence proves nothing", complete, total)),
+		summary(fmt.Sprintf("%d of %d lists complete", complete, total)),
+		note("a partial list means absence proves nothing: what it misses may exist"),
 	}
 	p := page{title: tabs[tabCoverage]}
 	cs := domain.SortedCoverage(s.snap.Report.Coverage)
@@ -459,29 +462,29 @@ func (s *state) coverage() table {
 func (s *state) findingDetail(f domain.Finding) page {
 	g := s.caps.G()
 	body := []line{
-		txt(" ", tui.SeverityRole(f.Severity), g.Dot+" "+f.Severity, "  ", tui.Rule, safe(f.Analyzer)),
-		txt(" ", refSegs(f.Resource, 0)),
+		answer("FINDING", tui.SeverityRole(f.Severity), g.Dot+" "+f.Severity, "  ", tui.Rule, safe(f.Analyzer)),
+		txt("            ", refSegs(f.Resource, 0)),
 		nil,
-		txt(tui.Strong, " OBSERVATION"),
+		s.section("OBSERVATION", "what K8G saw"),
 		txt("   ", safeLong(f.Explanation)),
 	}
 	if len(f.NextSteps) > 0 {
-		body = append(body, nil, txt(tui.Strong, " NEXT STEP"))
+		body = append(body, nil, s.section("NEXT STEP", "what to check first"))
 		for _, n := range f.NextSteps {
-			body = append(body, txt("   ", safeLong(n)))
+			body = append(body, txt("   ", tui.Keyword, g.Arrow+" ", safeLong(n)))
 		}
 	}
 	if e, ok := knowledge.Lookup(f.Analyzer); ok {
-		body = append(body, nil, txt(tui.Strong, " WHAT IT MEANS", tui.Meta, "  built-in knowledge pack, no model"), txt("   ", e.Meaning))
+		body = append(body, nil, s.section("WHAT IT MEANS", "built-in knowledge pack, no model"), txt("   ", e.Meaning), nil, txt("   ", tui.Strong, "Likely causes"))
 		for _, c := range e.Causes {
 			body = append(body, txt("   ", tui.Meta, g.Pointer+" ", c))
 		}
-		body = append(body, txt(tui.Meta, "   checks"))
+		body = append(body, nil, txt("   ", tui.Strong, "Checks"))
 		for _, c := range e.Checks {
 			body = append(body, txt("   ", tui.Meta, g.Pointer+" ", c))
 		}
 	}
-	body = append(body, nil, txt(tui.Strong, " EVIDENCE", tui.Meta, fmt.Sprintf("  %d reference(s), confidence %s", len(f.EvidenceRefs), safe(f.Confidence))))
+	body = append(body, nil, s.section("EVIDENCE", fmt.Sprintf("%d reference(s), confidence %s", len(f.EvidenceRefs), safe(f.Confidence))))
 	for _, id := range f.EvidenceRefs {
 		if len(id) > 12 {
 			id = id[:12]
@@ -506,7 +509,7 @@ func (s *state) investigation(r domain.Report, tgt string) page {
 	inv := r.Investigation
 	g := s.caps.G()
 	ell := g.Ellipsis
-	body := []line{txt(" ", tui.Strong, "INVESTIGATION", "  ", targetLabel(tgt))}
+	body := []line{answer("INVESTIGATION", targetLabel(tgt))}
 	if inv == nil {
 		return page{title: "Investigation", about: targetLabel(tgt), body: append(body, txt(tui.Meta, "   no investigation result"))}
 	}
@@ -514,16 +517,17 @@ func (s *state) investigation(r domain.Report, tgt string) page {
 	if inv.RunbookID != "" {
 		runbook = inv.RunbookID + " v" + inv.RunbookVersion
 	}
-	body = append(body, txt(tui.Meta, "   runbook ", safe(runbook), tui.Meta, fmt.Sprintf("   %d of %d step(s), stopped: %s", len(inv.Steps), inv.MaxSteps, safe(inv.StopReason))), nil, txt(tui.Strong, " STEPS"))
+	body = append(body, txt(tui.Meta, "                   runbook ", safe(runbook), tui.Meta, fmt.Sprintf("   %d of %d step(s), stopped: %s", len(inv.Steps), inv.MaxSteps, safe(inv.StopReason))), nil, s.section("STEPS", "what was looked at, in order"))
 	var steps [][]line
 	for i, st := range inv.Steps {
 		n := len(st.EvidenceRefs)
 		steps = append(steps, []line{txt(tui.Meta, fmt.Sprint(i+1)), txt(safe(st.ID)), txt(tuiStatus(st.Status), safe(st.Status)), txt(tui.Meta, fmt.Sprintf("%d %s", n, plural(n, "observation", "observations")))})
 	}
 	body = append(body, indent("   ", align(ell, "  ", []col{{right: true}, {}, {}, {}}, steps...))...)
-	body = append(body, nil, txt(tui.Strong, " HYPOTHESES", tui.Meta, "  ranked by evidence, not proven causes"))
+	body = append(body, nil, s.section("HYPOTHESES", "ranked by evidence, not proven causes"))
 	var waiting []string
 	var hyps [][]line
+	var why []line
 	shown := 0
 	for _, h := range inv.Hypotheses {
 		if h.State == "insufficient-evidence" && h.Role == "" {
@@ -533,10 +537,18 @@ func (s *state) investigation(r domain.Report, tgt string) page {
 			continue
 		}
 		role, glyph := s.caps.Hypothesis(h.State)
-		hyps = append(hyps, []line{txt(role, glyph+" "+h.State), txt(tui.Keyword, safe(h.Category)), txt(tui.Meta, safe(h.Explanation))})
+		hyps = append(hyps, []line{txt(role, glyph+" "+h.State), txt(tui.Keyword, safe(h.Category))})
+		// What the hypothesis says is the point of the screen: plain
+		// text on its own line, not a gray column cut at the edge.
+		why = append(why, txt("     ", safeLong(h.Explanation)))
 		shown++
 	}
-	body = append(body, indent("   ", align(ell, "  ", []col{{}, {max: 30}, {}}, hyps...))...)
+	for i, l := range indent("   ", align(ell, "  ", []col{{}, {max: 30}}, hyps...)) {
+		if i > 0 {
+			body = append(body, nil)
+		}
+		body = append(body, l, why[i])
+	}
 	if shown == 0 {
 		body = append(body, txt(tui.Meta, "   no hypothesis has evidence yet"))
 	}
@@ -544,7 +556,7 @@ func (s *state) investigation(r domain.Report, tgt string) page {
 		body = append(body, txt("   ", tui.Meta, g.Empty+" candidates without evidence yet (not ruled out): ", tui.Meta, strings.Join(waiting, ", ")))
 	}
 	if rc := inv.RecentChanges; rc != nil && len(rc.Changes) > 0 {
-		body = append(body, nil, txt(tui.Strong, " RECENT CHANGES", tui.Meta, "  before first failure "+safe(rc.FirstFailureAt)))
+		body = append(body, nil, s.section("RECENT CHANGES", "before the first failure, "+safe(rc.FirstFailureAt)))
 		var changes [][]line
 		for _, c := range rc.Changes {
 			changes = append(changes, []line{txt(tui.Meta, safe(c.At)), txt(safe(c.Kind)), txt(refSegs(c.Resource, 0)), txt(tui.Meta, safe(c.Summary))})
@@ -552,7 +564,7 @@ func (s *state) investigation(r domain.Report, tgt string) page {
 		body = append(body, indent("   ", align(ell, "  ", []col{{}, {}, {max: 48}, {}}, changes...))...)
 	}
 	if len(r.Findings) > 0 {
-		body = append(body, nil, txt(tui.Strong, " FINDINGS IN SCOPE"))
+		body = append(body, nil, s.section("FINDINGS IN SCOPE", ""))
 		var fs [][]line
 		for _, f := range r.Findings {
 			fs = append(fs, []line{txt(tui.SeverityRole(f.Severity), g.Dot+" "+f.Severity), txt(tui.Rule, safe(f.Analyzer)), txt(refSegs(f.Resource, 0))})
@@ -562,7 +574,7 @@ func (s *state) investigation(r domain.Report, tgt string) page {
 	key := ""
 	if ns, kind, name, err := domain.ParseTarget(tgt); err == nil {
 		for _, n := range s.snap.Report.Topology.Nodes {
-			if n.Observed && strings.EqualFold(n.Resource.Kind, kind) && n.Resource.Name == name && (ns == "" || n.Resource.Namespace == ns) {
+			if n.Observed && sameResource(n.Resource, ns, kind, name) {
 				key = n.ID
 			}
 		}
@@ -587,7 +599,7 @@ func tuiStatus(status string) tui.Role {
 func (s *state) help() page {
 	k := func(key, what string) line { return txt("   ", tui.Keyword, fmt.Sprintf("%-28s", key), what) }
 	body := []line{
-		txt(tui.Strong, " NAVIGATE", tui.Meta, "  every action works by mouse, number, arrows or command"),
+		s.section("NAVIGATE", "every action works by mouse, number, arrows or command"),
 		k("click", "select a row, click again to open; click a tab or a [n] button"),
 		k("1-9 (and 10+ Enter)", "open row or button by number"),
 		k("up/down  j/k", "move; PgUp/PgDn, Home/End; mouse wheel scrolls"),
@@ -601,9 +613,10 @@ func (s *state) help() page {
 		k("r", "collect a new snapshot"),
 		k("s", "text mode: the terminal takes the mouse, drag to select and copy; s again or Esc to return (Shift+drag also selects in most terminals)"),
 		k(":", "type a command"),
-		k("q  Ctrl+C", "quit"),
+		k("q", "asks whether to leave (y or Enter leaves, n stays)"),
+		k("Ctrl+C", "quit at once"),
 		nil,
-		txt(tui.Strong, " COMMANDS"),
+		s.section("COMMANDS", ""),
 		k(":investigate <target>", "investigate [namespace/]kind/name (alias :inv)"),
 		k(":map <target>", "topology map around a resource"),
 		k(":explain <rule>", "what a finding rule means (e.g. pod.crash-loop)"),
@@ -615,11 +628,11 @@ func (s *state) help() page {
 		k(":overview ... :help", "go to a screen"),
 		k(":quit", "leave"),
 		nil,
-		txt(tui.Strong, " SAFETY"),
-		txt("   Read-only: the console lists and analyzes; it never changes the cluster,"),
-		txt("   runs no shell and accepts only the commands above. Text from the cluster"),
-		txt("   is sanitized before display. Correlations are not causal proof."),
 	}
+	body = append(body, s.callout("read-only console",
+		"it lists and analyzes; it never changes the cluster, runs no shell",
+		"and accepts only the commands above. Text from the cluster is",
+		"sanitized before display. Correlations are not causal proof.")...)
 	return page{title: tabs[tabHelp], body: body}
 }
 
