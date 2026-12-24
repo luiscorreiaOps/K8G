@@ -1,8 +1,13 @@
 package guardian
 
 import (
+	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -213,9 +218,288 @@ func TestTickDetectsRotationByIdentityEvenWhenReplacementIsNotSmaller(t *testing
 	}
 }
 
-func TestCheckpointPathForIsDeterministicAndHidden(t *testing.T) {
-	got := CheckpointPathFor("/var/log/k8s/audit.log")
+func TestLegacyCheckpointPathForIsHiddenBesideTheLog(t *testing.T) {
+	got := LegacyCheckpointPathFor("/var/log/k8s/audit.log")
 	if filepath.Dir(got) != "/var/log/k8s" || filepath.Base(got)[0] != '.' {
-		t.Fatalf("expected a hidden checkpoint file alongside the log, got %q", got)
+		t.Fatalf("expected the legacy hidden checkpoint file alongside the log, got %q", got)
+	}
+}
+
+func TestDefaultCheckpointPathIsPrivateAndOutsideTheLogDirectory(t *testing.T) {
+	state := filepath.Join(t.TempDir(), "state")
+	t.Setenv("K8G_STATE_DIR", state)
+	logDir := t.TempDir()
+	a, err := DefaultCheckpointPath(filepath.Join(logDir, "falco.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := DefaultCheckpointPath(filepath.Join(logDir, "audit.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := DefaultCheckpointPath(filepath.Join(logDir, "falco.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a == b || a != again {
+		t.Fatalf("expected one deterministic checkpoint per log, got %q %q %q", a, b, again)
+	}
+	if filepath.Dir(a) != filepath.Join(state, "guardian-checkpoints") {
+		t.Fatalf("expected the checkpoint under K8G_STATE_DIR, got %q", a)
+	}
+	info, err := os.Stat(filepath.Dir(a))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o700 {
+		t.Fatalf("expected a 0700 checkpoint directory, got %v", info.Mode().Perm())
+	}
+}
+
+func TestDefaultCheckpointPathRefusesALooseExistingDirectory(t *testing.T) {
+	state := t.TempDir()
+	t.Setenv("K8G_STATE_DIR", state)
+	dir := filepath.Join(state, "guardian-checkpoints")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DefaultCheckpointPath(filepath.Join(t.TempDir(), "audit.log")); !errors.Is(err, ErrUnsafeCheckpointDir) {
+		t.Fatalf("expected ErrUnsafeCheckpointDir, got %v", err)
+	}
+}
+
+// TestSaveCheckpointDoesNotWriteThroughAPlantedSymlink reproduces the
+// attack where someone who can write to the checkpoint's directory plants
+// the predictable "<checkpoint>.tmp" (or the checkpoint itself) as a
+// symlink to a victim file: the old SaveCheckpoint truncated and
+// overwrote the victim.
+func TestSaveCheckpointDoesNotWriteThroughAPlantedSymlink(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(t.TempDir(), "victim.txt")
+	writeFile(t, victim, "precious\n")
+	path := filepath.Join(dir, ".falco.log.k8g-checkpoint")
+	if err := os.Symlink(victim, path+".tmp"); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveCheckpoint(path, Checkpoint{Offset: 42}); err != nil {
+		t.Fatal(err)
+	}
+	if raw, _ := os.ReadFile(victim); string(raw) != "precious\n" {
+		t.Fatalf("victim file was modified through the planted .tmp symlink: %q", raw)
+	}
+	// A symlink at the checkpoint path itself is replaced, not followed.
+	_ = os.Remove(path)
+	if err := os.Symlink(victim, path); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveCheckpoint(path, Checkpoint{Offset: 43}); err != nil {
+		t.Fatal(err)
+	}
+	if raw, _ := os.ReadFile(victim); string(raw) != "precious\n" {
+		t.Fatalf("victim file was modified through a symlinked checkpoint: %q", raw)
+	}
+	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("expected the symlink to be replaced by a regular checkpoint, got %v %v", info, err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".tmp") && e.Name() != ".falco.log.k8g-checkpoint.tmp" {
+			t.Fatalf("temp file left behind: %s", e.Name())
+		}
+	}
+}
+
+func TestLoadCheckpointRefusesASymlinkedCheckpoint(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "real")
+	writeFile(t, real, `{"offset":10}`)
+	path := filepath.Join(dir, "checkpoint")
+	if err := os.Symlink(real, path); err != nil {
+		t.Fatal(err)
+	}
+	c, err := LoadCheckpoint(path)
+	if !errors.Is(err, ErrUntrustedCheckpoint) || c != (Checkpoint{}) {
+		t.Fatalf("expected ErrUntrustedCheckpoint and a zero checkpoint, got %+v %v", c, err)
+	}
+}
+
+func TestLoadCheckpointRefusesAGroupWritableCheckpoint(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "checkpoint")
+	writeFile(t, path, `{"offset":10}`)
+	if err := os.Chmod(path, 0o664); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadCheckpoint(path); !errors.Is(err, ErrUntrustedCheckpoint) {
+		t.Fatalf("expected ErrUntrustedCheckpoint, got %v", err)
+	}
+}
+
+func TestLoadCheckpointRefusesAFIFOWithoutBlocking(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no FIFOs")
+	}
+	path := filepath.Join(t.TempDir(), "checkpoint")
+	if err := mkfifo(path); err != nil {
+		t.Skip("mkfifo unavailable:", err)
+	}
+	if _, err := LoadCheckpoint(path); !errors.Is(err, ErrUntrustedCheckpoint) {
+		t.Fatalf("expected ErrUntrustedCheckpoint, got %v", err)
+	}
+}
+
+func TestLoadCheckpointRefusesADirectoryOthersCanWrite(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "shared")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "checkpoint")
+	writeFile(t, path, `{"offset":10}`)
+	if _, err := LoadCheckpoint(path); !errors.Is(err, ErrUnsafeCheckpointDir) {
+		t.Fatalf("expected ErrUnsafeCheckpointDir for a group-writable directory, got %v", err)
+	}
+	// The sticky bit keeps others from renaming or removing this user's
+	// files, so a sticky shared directory is accepted.
+	if err := os.Chmod(dir, 0o775|os.ModeSticky); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := LoadCheckpoint(path); err != nil || c.Offset != 10 {
+		t.Fatalf("expected a sticky directory to be accepted, got %+v %v", c, err)
+	}
+}
+
+// TestPlantedCheckpointNoLongerHidesAnAlert reproduces the attack where a
+// checkpoint planted with offset = current size and the log's own
+// (device, inode) made the next tick skip a real alert. Such a file is
+// not owned by this user, or sits where others can write; here it is
+// group-writable, which LoadCheckpoint refuses, so the tick starts from
+// the beginning and still reports the alert.
+func TestPlantedCheckpointNoLongerHidesAnAlert(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "audit.log")
+	writeFile(t, logPath, rbacAuditLine("mallory", "create", "give-me-admin", "t1")+"\n")
+	info, err := os.Stat(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev, ino, _ := fileIdentity(info)
+	planted, err := json.Marshal(Checkpoint{Offset: info.Size(), Dev: dev, Ino: ino})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ckpt := filepath.Join(dir, "checkpoint")
+	writeFile(t, ckpt, string(planted))
+	if err := os.Chmod(ckpt, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	c, err := LoadCheckpoint(ckpt)
+	if !errors.Is(err, ErrUntrustedCheckpoint) {
+		t.Fatalf("expected the planted checkpoint to be refused, got %+v %v", c, err)
+	}
+	signals, _, err := Tick(logPath, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(signals) != 1 {
+		t.Fatalf("expected the real alert to be reported despite the planted checkpoint, got %d signals", len(signals))
+	}
+}
+
+func TestLoadCheckpointRefusesAFileOwnedByAnotherUser(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root to chown a file to another user")
+	}
+	path := filepath.Join(t.TempDir(), "checkpoint")
+	writeFile(t, path, `{"offset":10}`)
+	if err := os.Chown(path, 65534, 65534); err != nil {
+		t.Skip("chown unavailable:", err)
+	}
+	if _, err := LoadCheckpoint(path); !errors.Is(err, ErrUntrustedCheckpoint) {
+		t.Fatalf("expected ErrUntrustedCheckpoint, got %v", err)
+	}
+}
+
+// TestUnknownOwnerSkipsPermissionBitChecks covers non-unix platforms,
+// where fileOwner reports !ok and permission bits are meaningless
+// (Windows reports 0666 files and 0777 directories): a watch with an
+// explicit or default checkpoint must still start there.
+func TestUnknownOwnerSkipsPermissionBitChecks(t *testing.T) {
+	unknown := func(fs.FileInfo) (uint32, bool) { return 0, false }
+	dir := filepath.Join(t.TempDir(), "d")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "checkpoint")
+	writeFile(t, path, `{"offset":1}`)
+	if err := os.Chmod(path, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	dinfo, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	finfo, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkCheckpointDirWith(dir, dinfo, unknown); err != nil {
+		t.Fatalf("expected the directory to be accepted when the owner is unknown, got %v", err)
+	}
+	if err := checkTrustedCheckpointWith(finfo, unknown); err != nil {
+		t.Fatalf("expected the file to be accepted when the owner is unknown, got %v", err)
+	}
+	// The real helper still enforces the bits where ownership is known.
+	if _, ok := fileOwner(finfo); ok {
+		if err := checkTrustedCheckpointWith(finfo, fileOwner); !errors.Is(err, ErrUntrustedCheckpoint) {
+			t.Fatalf("expected the unix check to refuse a 0666 file, got %v", err)
+		}
+	}
+	// Symlinks are refused regardless of platform.
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(path, link); err == nil {
+		linfo, err := os.Lstat(link)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := checkTrustedCheckpointWith(linfo, unknown); !errors.Is(err, ErrUntrustedCheckpoint) {
+			t.Fatalf("expected a symlink to be refused even with unknown owner, got %v", err)
+		}
+	}
+}
+
+func TestFileOwnerIsKnownOnUnix(t *testing.T) {
+	info, err := os.Stat(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, ok := fileOwner(info)
+	if want := runtime.GOOS != "windows" && runtime.GOOS != "plan9"; ok != want {
+		t.Fatalf("fileOwner ok=%v on %s, want %v", ok, runtime.GOOS, want)
+	}
+}
+
+func TestDefaultCheckpointPathReportsAnUnusableStateDir(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can write into a read-only directory")
+	}
+	ro := filepath.Join(t.TempDir(), "ro")
+	if err := os.Mkdir(ro, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("K8G_STATE_DIR", filepath.Join(ro, "state"))
+	_, err := DefaultCheckpointPath(filepath.Join(t.TempDir(), "audit.log"))
+	if !errors.Is(err, ErrNoStateDir) || !strings.Contains(err.Error(), "K8G_STATE_DIR") {
+		t.Fatalf("expected ErrNoStateDir naming K8G_STATE_DIR, got %v", err)
 	}
 }

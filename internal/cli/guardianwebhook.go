@@ -15,6 +15,7 @@ import (
 
 	"github.com/luiscorreiaOps/K8G/internal/guardianwebhook"
 	"github.com/luiscorreiaOps/K8G/internal/httpserve"
+	"github.com/luiscorreiaOps/K8G/internal/localapi"
 	"github.com/luiscorreiaOps/K8G/internal/logx"
 	guardianv1alpha1 "github.com/luiscorreiaOps/K8G/internal/operator/v1alpha1"
 	"github.com/spf13/cobra"
@@ -42,7 +43,7 @@ func guardianWebhookCommand(out, errOut io.Writer) *cobra.Command {
 	genCert.Flags().StringVar(&certDir, "out-dir", "", "New directory for ca.crt/tls.crt/tls.key (0700), never reused")
 	genCert.Flags().StringVar(&service, "service", "", "Kubernetes Service name the webhook will be reached as")
 	genCert.Flags().StringVar(&namespace, "namespace", "", "Namespace the webhook Service runs in")
-	var certFile, keyFile, address, modeFile, policyFile, policyCRDNamespace, policyCRDName string
+	var certFile, keyFile, address, modeFile, policyFile, policyCRDNamespace, policyCRDName, clientCAFile, statusTokenFile string
 	var policyRefresh time.Duration
 	var maxInFlight int
 	serve := &cobra.Command{Use: "serve", Short: "Serve the HTTPS AdmissionReview endpoint", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
@@ -63,7 +64,15 @@ func guardianWebhookCommand(out, errOut io.Writer) *cobra.Command {
 		if crdConfigured && policyFile != "" {
 			return fail(2, "--policy-file and --policy-crd-namespace/--policy-crd-name are mutually exclusive policy sources")
 		}
-		handler := &guardianwebhook.Handler{ModeFile: modeFile, PolicyFile: policyFile, PolicyCRDNamespace: policyCRDNamespace, PolicyCRDName: policyCRDName, PolicyRefresh: policyRefresh, MaxInFlight: maxInFlight, Log: errOut, Logger: logFor(cmd, "guardian-webhook")}
+		var statusToken string
+		if statusTokenFile != "" {
+			tok, err := localapi.LoadToken(statusTokenFile)
+			if err != nil {
+				return fail(2, "cannot read --status-token-file: "+err.Error())
+			}
+			statusToken = tok
+		}
+		handler := &guardianwebhook.Handler{ModeFile: modeFile, PolicyFile: policyFile, PolicyCRDNamespace: policyCRDNamespace, PolicyCRDName: policyCRDName, PolicyRefresh: policyRefresh, MaxInFlight: maxInFlight, Log: errOut, Logger: logFor(cmd, "guardian-webhook"), RequireClientCert: clientCAFile != "", StatusToken: statusToken}
 		if crdConfigured {
 			scheme := runtime.NewScheme()
 			if err := guardianv1alpha1.AddToScheme(scheme); err != nil {
@@ -83,8 +92,28 @@ func guardianWebhookCommand(out, errOut io.Writer) *cobra.Command {
 		if _, err := reloader.GetCertificate(nil); err != nil {
 			return fail(1, "cannot load TLS certificate: "+err.Error())
 		}
+		tlsConfig, err := guardianwebhook.ServerTLSConfig(reloader, clientCAFile)
+		if err != nil {
+			return fail(2, "cannot load --client-ca: "+err.Error())
+		}
 		log := handler.Logger
-		server := &http.Server{Addr: address, Handler: logx.AccessLog(log, handler), ErrorLog: logx.ServerErrorLog(log), TLSConfig: &tls.Config{GetCertificate: reloader.GetCertificate}, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192}
+		// ReadHeaderTimeout bounds a client that trickles its headers; the
+		// handler bounds the body separately, before taking an in-flight
+		// slot. ReadTimeout stays a backstop above both.
+		server := &http.Server{Addr: address, Handler: logx.AccessLog(log, handler), ErrorLog: logx.ServerErrorLog(log), TLSConfig: tlsConfig, ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192}
+		clientAuth := "none: any client can submit AdmissionReviews (the decision log marks them clientAuthenticated=false)"
+		if clientCAFile != "" {
+			clientAuth = "client certificate verified against " + clientCAFile
+		}
+		statusAuth := "disabled (no --status-token-file or --client-ca)"
+		switch {
+		case statusTokenFile != "" && clientCAFile != "":
+			statusAuth = "token file or verified client certificate"
+		case statusTokenFile != "":
+			statusAuth = "token file"
+		case clientCAFile != "":
+			statusAuth = "verified client certificate"
+		}
 		policySource := "built-in default (k8g-action-lab only)"
 		switch {
 		case policyFile != "":
@@ -92,7 +121,7 @@ func guardianWebhookCommand(out, errOut io.Writer) *cobra.Command {
 		case crdConfigured:
 			policySource = "GuardianPolicy " + policyCRDNamespace + "/" + policyCRDName
 		}
-		return runLogged(cmd, log, "guardian-webhook serve", []logx.Field{logx.F("listen", address), logx.F("mode file", orOff(modeFile)), logx.F("policy", policySource), logx.F("policy refresh", policyRefresh), logx.F("max in flight", maxInFlight)}, func() error {
+		return runLogged(cmd, log, "guardian-webhook serve", []logx.Field{logx.F("listen", address), logx.F("mode file", orOff(modeFile)), logx.F("policy", policySource), logx.F("policy refresh", policyRefresh), logx.F("max in flight", maxInFlight), logx.F("client auth", clientAuth), logx.F("status", statusAuth)}, func() error {
 			if handler.PolicyFile != "" || handler.PolicyCRDClient != nil {
 				if !handler.Ready(cmd.Context()) {
 					log.Warnf("the configured policy did not load at startup; /readyz reports not ready until it does")
@@ -109,10 +138,12 @@ func guardianWebhookCommand(out, errOut io.Writer) *cobra.Command {
 	serve.Flags().StringVar(&keyFile, "key", "", "TLS private key file")
 	serve.Flags().StringVar(&address, "listen", "0.0.0.0:8443", "Literal IP and port (must be reachable from the Kubernetes API server)")
 	serve.Flags().StringVar(&modeFile, "mode-file", "", "Optional file re-read on every request: 'enforce' (default when empty/missing/unreadable), 'shadow' (log would-be-denials but always allow), or 'disabled' (kill switch, always allow)")
-	serve.Flags().StringVar(&policyFile, "policy-file", "", "Optional declarative policy YAML, re-read on every request; empty, missing or invalid falls back to the built-in default policy (protects only k8g-action-lab and its scale-demo Deployment). Mutually exclusive with --policy-crd-namespace/--policy-crd-name")
+	serve.Flags().StringVar(&policyFile, "policy-file", "", "Optional declarative policy YAML (at most 1 MiB), re-read every --policy-refresh-interval; a file that is missing, empty, has no rules (without allowEmpty: true) or is invalid keeps the last good policy, or the built-in default (protects only k8g-action-lab and its scale-demo Deployment) if none ever loaded. Mutually exclusive with --policy-crd-namespace/--policy-crd-name")
 	serve.Flags().StringVar(&policyCRDNamespace, "policy-crd-namespace", "", "Alternative to --policy-file: namespace of a GuardianPolicy object re-read on every request (requires --policy-crd-name, and in-cluster credentials with get/list/watch on that one object)")
 	serve.Flags().DurationVar(&policyRefresh, "policy-refresh-interval", 5*time.Second, "Reuse the last --policy-file/GuardianPolicy read for this long instead of reading it on every request (0 reads on every request)")
 	serve.Flags().IntVar(&maxInFlight, "max-in-flight", guardianwebhook.DefaultMaxInFlight, "AdmissionReviews read and evaluated at once; a review that finds every slot busy for 1s gets 429 and the API server applies the webhook's failurePolicy. Each one can buffer about 9 MiB in the worst case, so raise it together with the memory limit")
+	serve.Flags().StringVar(&clientCAFile, "client-ca", "", "Optional CA file: accept AdmissionReviews only from clients presenting a certificate it signed (configure the API server's WebhookAdmission kubeConfigFile to present one); such clients may also read /status. Without it any client that reaches the port can submit reviews, and the decision log marks them clientAuthenticated=false")
+	serve.Flags().StringVar(&statusTokenFile, "status-token-file", "", "Optional K8G token file (create one with 'k8g metrics-token --file'): GET /status then requires 'Authorization: Bearer <token>'. /status is disabled unless this or --client-ca is set")
 	serve.Flags().StringVar(&policyCRDName, "policy-crd-name", "", "Alternative to --policy-file: name of the GuardianPolicy object to enforce (requires --policy-crd-namespace)")
 	var policyValidateFile string
 	policy := &cobra.Command{Use: "policy", Short: "Inspect and validate declarative Guardian webhook policies"}
@@ -128,7 +159,7 @@ func guardianWebhookCommand(out, errOut io.Writer) *cobra.Command {
 		return err
 	}}
 	policyValidate.Flags().StringVar(&policyValidateFile, "file", "", "Policy YAML file")
-	policyShowDefault := &cobra.Command{Use: "show-default", Short: "Print the built-in default policy as YAML (used when --policy-file is empty, missing or invalid)", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+	policyShowDefault := &cobra.Command{Use: "show-default", Short: "Print the built-in default policy as YAML (enforced while a configured --policy-file has never loaded)", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		raw, err := yaml.Marshal(guardianwebhook.DefaultPolicy())
 		if err != nil {
 			return fail(1, err.Error())
@@ -173,7 +204,7 @@ func guardianWebhookCommand(out, errOut io.Writer) *cobra.Command {
 	policyTest.Flags().StringVar(&testNamespace, "namespace", "", "Request namespace (empty for a cluster-scoped resource)")
 	policyTest.Flags().StringVar(&testName, "name", "", "Request object name")
 	policy.AddCommand(policyValidate, policyShowDefault, policyTest)
-	var statusEndpoint, statusCAFile string
+	var statusEndpoint, statusCAFile, statusClientTokenFile, statusCertFile, statusKeyFile string
 	var statusInsecure bool
 	status := &cobra.Command{Use: "status", Short: "Query a LIVE deployed webhook's GET /status for its current mode and policy (requires 'serve' to be running)", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if statusEndpoint == "" {
@@ -199,16 +230,41 @@ func guardianWebhookCommand(out, errOut io.Writer) *cobra.Command {
 		} else {
 			return fail(2, "status requires --ca <file> (preferred) or the explicit --insecure-skip-verify escape hatch")
 		}
+		if (statusCertFile == "") != (statusKeyFile == "") {
+			return fail(2, "--cert and --key must be set together")
+		}
+		if statusClientTokenFile == "" && statusCertFile == "" {
+			return fail(2, "status requires --token-file (the webhook's --status-token-file) or --cert/--key (a client certificate signed by the webhook's --client-ca)")
+		}
+		var token string
+		if statusClientTokenFile != "" {
+			if token, err = localapi.LoadToken(statusClientTokenFile); err != nil {
+				return fail(2, "cannot read --token-file: "+err.Error())
+			}
+		}
+		if statusCertFile != "" {
+			cert, err := tls.LoadX509KeyPair(statusCertFile, statusKeyFile)
+			if err != nil {
+				return fail(2, "cannot load --cert/--key: "+err.Error())
+			}
+			tlsConfig.Certificates = []tls.Certificate{cert}
+		}
 		client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{TLSClientConfig: tlsConfig}}
 		req, err := http.NewRequestWithContext(cmd.Context(), http.MethodGet, strings.TrimRight(statusEndpoint, "/")+"/status", nil)
 		if err != nil {
 			return fail(2, "invalid --endpoint")
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
 		}
 		resp, err := client.Do(req)
 		if err != nil {
 			return fail(1, "cannot reach webhook: "+err.Error())
 		}
 		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusForbidden {
+			return fail(1, "webhook refused /status (403): pass the token file the webhook was started with (--status-token-file) as --token-file, or a client certificate signed by its --client-ca as --cert/--key")
+		}
 		if resp.StatusCode != http.StatusOK {
 			return fail(1, fmt.Sprintf("webhook returned status %d", resp.StatusCode))
 		}
@@ -222,6 +278,9 @@ func guardianWebhookCommand(out, errOut io.Writer) *cobra.Command {
 	}}
 	status.Flags().StringVar(&statusEndpoint, "endpoint", "", "Webhook's https:// origin, e.g. https://k8g-guardian-webhook.k8g-action-lab.svc:8443")
 	status.Flags().StringVar(&statusCAFile, "ca", "", "CA certificate file to verify the webhook's TLS cert (e.g. the ca.crt from 'generate-cert')")
+	status.Flags().StringVar(&statusClientTokenFile, "token-file", "", "K8G token file matching the webhook's --status-token-file; sent as a bearer token")
+	status.Flags().StringVar(&statusCertFile, "cert", "", "Client certificate signed by the webhook's --client-ca (with --key); may be combined with --token-file")
+	status.Flags().StringVar(&statusKeyFile, "key", "", "Private key for --cert")
 	status.Flags().BoolVar(&statusInsecure, "insecure-skip-verify", false, "Skip TLS verification instead of supplying --ca; only for ad hoc diagnostics")
 	root.AddCommand(genCert, serve, policy, status)
 	return root

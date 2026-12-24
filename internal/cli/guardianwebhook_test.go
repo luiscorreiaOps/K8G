@@ -3,10 +3,23 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/luiscorreiaOps/K8G/internal/guardianwebhook"
+	"github.com/luiscorreiaOps/K8G/internal/localapi"
 )
 
 func TestPolicyTestDeniesAgainstDefaultPolicy(t *testing.T) {
@@ -96,5 +109,143 @@ func TestPolicyTestRequiresResourceAndOperation(t *testing.T) {
 	code := Execute(context.Background(), []string{"guardian-webhook", "policy", "test"}, &out, &errOut)
 	if code != 2 {
 		t.Fatalf("expected exit 2 (missing required flags), got %d: %s", code, errOut.String())
+	}
+}
+
+func TestGuardianWebhookServeRejectsAnUnreadableClientCA(t *testing.T) {
+	t.Setenv("K8G_NO_WELCOME", "1")
+	certs := filepath.Join(t.TempDir(), "certs")
+	if err := guardianwebhook.GenerateCert(certs, "svc", "ns"); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	code := Execute(context.Background(), []string{"guardian-webhook", "serve", "--cert", filepath.Join(certs, "tls.crt"), "--key", filepath.Join(certs, "tls.key"), "--listen", "127.0.0.1:0", "--client-ca", filepath.Join(certs, "missing-ca.crt")}, &out, &errOut)
+	if code != 2 || !strings.Contains(errOut.String(), "--client-ca") {
+		t.Fatalf("expected exit 2 naming --client-ca, got %d: %s", code, errOut.String())
+	}
+}
+
+func TestGuardianWebhookStatusSendsTheToken(t *testing.T) {
+	t.Setenv("K8G_NO_WELCOME", "1")
+	tokenFile := filepath.Join(t.TempDir(), "status-token.json")
+	if err := localapi.GenerateToken(tokenFile); err != nil {
+		t.Fatal(err)
+	}
+	token, err := localapi.LoadToken(tokenFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewTLSServer(&guardianwebhook.Handler{StatusToken: token})
+	defer srv.Close()
+
+	var out, errOut bytes.Buffer
+	code := Execute(context.Background(), []string{"guardian-webhook", "status", "--endpoint", srv.URL, "--insecure-skip-verify"}, &out, &errOut)
+	if code != 2 || !strings.Contains(errOut.String(), "--token-file") {
+		t.Fatalf("expected exit 2 naming --token-file, got %d: %s", code, errOut.String())
+	}
+	out.Reset()
+	errOut.Reset()
+	code = Execute(context.Background(), []string{"guardian-webhook", "status", "--endpoint", srv.URL, "--insecure-skip-verify", "--token-file", tokenFile}, &out, &errOut)
+	if code != 0 || !strings.Contains(out.String(), `"mode": "enforce"`) {
+		t.Fatalf("expected the status with a valid token, got %d: %s %s", code, out.String(), errOut.String())
+	}
+}
+
+func TestGuardianWebhookStatusIsRefusedWithoutAuthentication(t *testing.T) {
+	srv := httptest.NewTLSServer(&guardianwebhook.Handler{})
+	defer srv.Close()
+	client := srv.Client()
+	resp, err := client.Get(srv.URL + "/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected /status to be refused when no status auth is configured, got %d", resp.StatusCode)
+	}
+}
+
+func TestPolicyValidateRejectsAnEmptyFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "policy.yaml")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	code := Execute(context.Background(), []string{"guardian-webhook", "policy", "validate", "--file", path}, &out, &errOut)
+	if code != 3 || !strings.Contains(errOut.String(), "empty") {
+		t.Fatalf("expected exit 3 for an empty policy file, got %d: %s %s", code, out.String(), errOut.String())
+	}
+}
+
+// writeWebhookClientPKI writes a client CA and a client certificate/key it
+// signed, as PEM files.
+func writeWebhookClientPKI(t *testing.T) (caFile, certFile, keyFile string) {
+	t.Helper()
+	dir := t.TempDir()
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	caTmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "test-client-ca"}, NotBefore: now.Add(-time.Minute), NotAfter: now.Add(time.Hour), KeyUsage: x509.KeyUsageCertSign, BasicConstraintsValid: true, IsCA: true}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafTmpl := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "operator"}, NotBefore: now.Add(-time.Minute), NotAfter: now.Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}
+	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, ca, &key.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, typ string, der []byte) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, pem.EncodeToMemory(&pem.Block{Type: typ, Bytes: der}), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	return write("ca.crt", "CERTIFICATE", caDER), write("client.crt", "CERTIFICATE", leafDER), write("client.key", "EC PRIVATE KEY", keyDER)
+}
+
+func TestGuardianWebhookStatusWithAClientCertificate(t *testing.T) {
+	t.Setenv("K8G_NO_WELCOME", "1")
+	caFile, certFile, keyFile := writeWebhookClientPKI(t)
+	certs := filepath.Join(t.TempDir(), "certs")
+	if err := guardianwebhook.GenerateCert(certs, "svc", "ns"); err != nil {
+		t.Fatal(err)
+	}
+	tlsConfig, err := guardianwebhook.ServerTLSConfig(&guardianwebhook.CertReloader{CertFile: filepath.Join(certs, "tls.crt"), KeyFile: filepath.Join(certs, "tls.key")}, caFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewUnstartedServer(&guardianwebhook.Handler{RequireClientCert: true})
+	srv.TLS = tlsConfig
+	srv.StartTLS()
+	defer srv.Close()
+
+	var out, errOut bytes.Buffer
+	code := Execute(context.Background(), []string{"guardian-webhook", "status", "--endpoint", srv.URL, "--ca", filepath.Join(certs, "ca.crt"), "--cert", certFile}, &out, &errOut)
+	if code != 2 || !strings.Contains(errOut.String(), "--key") {
+		t.Fatalf("expected exit 2 for --cert without --key, got %d: %s", code, errOut.String())
+	}
+	out.Reset()
+	errOut.Reset()
+	// The webhook's certificate is for svc.ns.svc, so verify against its CA
+	// with the insecure escape hatch only because the test reaches it by IP.
+	code = Execute(context.Background(), []string{"guardian-webhook", "status", "--endpoint", srv.URL, "--insecure-skip-verify", "--cert", certFile, "--key", keyFile}, &out, &errOut)
+	if code != 0 || !strings.Contains(out.String(), `"mode": "enforce"`) {
+		t.Fatalf("expected the status with a client certificate, got %d: %s %s", code, out.String(), errOut.String())
 	}
 }

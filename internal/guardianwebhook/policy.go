@@ -1,8 +1,10 @@
 package guardianwebhook
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"sort"
 
@@ -42,7 +44,17 @@ type Policy struct {
 	// /status and CLI output. It does not affect matching.
 	Version string `json:"version,omitempty"`
 	Rules   []Rule `json:"rules"`
+	// AllowEmpty must be true for a policy file with no rules to load.
+	// Without it, an empty or rule-less file (a truncated ConfigMap, a
+	// half-written mount) is rejected and the webhook keeps enforcing its
+	// last good policy instead of silently denying nothing.
+	AllowEmpty bool `json:"allowEmpty,omitempty"`
 }
+
+// maxPolicyBytes caps a policy file. Real policies are a few KiB; the file
+// is re-read on every refresh, so an unbounded read would let one huge
+// file pin memory and CPU on every request.
+const maxPolicyBytes = 1 << 20
 
 var validOperations = map[string]bool{"CREATE": true, "UPDATE": true, "DELETE": true, "CONNECT": true, "*": true}
 
@@ -86,7 +98,11 @@ func ValidatePolicy(p Policy) []string {
 	return problems
 }
 
-// LoadPolicy reads, strictly decodes and validates a YAML policy file.
+// LoadPolicy reads, strictly decodes and validates a YAML policy file of
+// at most maxPolicyBytes. A file that is empty (or only whitespace and
+// comments) is an error, and so is one with no rules unless it sets
+// allowEmpty: true, so a truncated file never replaces a working policy
+// with one that denies nothing.
 // Unlike evidence.Load, it follows symlinks and only requires the target
 // to be a regular file: kubelet mounts ConfigMap keys as a symlink chain
 // (key -> ..data/key -> timestamped dir) to make updates atomic, and that
@@ -100,12 +116,29 @@ func LoadPolicy(path string) (Policy, error) {
 	if !st.Mode().IsRegular() {
 		return p, errors.New("policy file must resolve to a regular file")
 	}
-	raw, err := os.ReadFile(path)
+	if st.Size() > maxPolicyBytes {
+		return p, fmt.Errorf("policy file is %d bytes, over the %d-byte limit", st.Size(), maxPolicyBytes)
+	}
+	f, err := os.Open(path)
 	if err != nil {
 		return p, err
 	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, maxPolicyBytes+1))
+	if err != nil {
+		return p, err
+	}
+	if len(raw) > maxPolicyBytes {
+		return p, fmt.Errorf("policy file is over the %d-byte limit", maxPolicyBytes)
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return p, errors.New("policy file is empty; write at least one rule, or rules: [] with allowEmpty: true to deny nothing on purpose")
+	}
 	if err := yaml.UnmarshalStrict(raw, &p); err != nil {
 		return p, fmt.Errorf("invalid policy YAML: %w", err)
+	}
+	if len(p.Rules) == 0 && !p.AllowEmpty {
+		return p, errors.New("policy has no rules; set allowEmpty: true to declare a policy that denies nothing on purpose")
 	}
 	if problems := ValidatePolicy(p); len(problems) > 0 {
 		sort.Strings(problems)

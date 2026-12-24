@@ -221,10 +221,27 @@ func TestStatusEndpointReportsModeAndPolicy(t *testing.T) {
 	if err := os.WriteFile(modeFile, []byte("shadow"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	h := &Handler{ModeFile: modeFile}
+	token := strings.Repeat("ab", 32)
+	h := &Handler{ModeFile: modeFile, StatusToken: token}
 	srv := httptest.NewServer(h)
 	defer srv.Close()
-	resp, err := http.Get(srv.URL + "/status")
+	for _, auth := range []string{"", "Bearer wrong"} {
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+"/status", nil)
+		if auth != "" {
+			req.Header.Set("Authorization", auth)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("expected 403 for /status with Authorization %q, got %d", auth, resp.StatusCode)
+		}
+	}
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/status", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +301,7 @@ rules:
 		t.Fatal("expected the broken read to be recorded as failing")
 	}
 
-	if err := os.WriteFile(path, []byte("version: \"custom-2\"\nrules: []\n"), 0600); err != nil {
+	if err := os.WriteFile(path, []byte("version: \"custom-2\"\nrules: []\nallowEmpty: true\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	recovered := h.readPolicy(context.Background())

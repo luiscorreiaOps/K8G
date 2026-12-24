@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -128,5 +129,140 @@ func TestLoadAuditLogReadsStandardInput(t *testing.T) {
 	events, err := loadAuditLog("-", strings.NewReader(export))
 	if err != nil || len(events) != 1 || events[0].ObjectRef.Subresource != "exec" {
 		t.Fatalf("events=%+v err=%v", events, err)
+	}
+}
+
+func runGuardianWatchOnce(t *testing.T, args ...string) (int, string, string) {
+	t.Helper()
+	t.Setenv("K8G_NO_WELCOME", "1")
+	var out, errOut bytes.Buffer
+	code := Execute(context.Background(), append([]string{"guardian", "watch-audit-log", "--samples", "1", "--interval", "1s"}, args...), &out, &errOut)
+	return code, out.String(), errOut.String()
+}
+
+func TestGuardianWatchDefaultCheckpointLivesInThePrivateStateDir(t *testing.T) {
+	state := filepath.Join(t.TempDir(), "state")
+	t.Setenv("K8G_STATE_DIR", state)
+	path := writeAuditLog(t, rbacAuditLineForCLITest("mallory", "create", "give-me-admin", "2026-01-01T00:00:00Z"))
+	code, out, errOut := runGuardianWatchOnce(t, "--audit-log", path)
+	if code != 0 || !strings.Contains(out, "rbac-rule-change") {
+		t.Fatalf("expected exit 0 and the signal, got %d: %s %s", code, out, errOut)
+	}
+	entries, err := os.ReadDir(filepath.Join(state, "guardian-checkpoints"))
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("expected exactly one checkpoint in the private state dir, got %v %v", entries, err)
+	}
+	if _, err := os.Lstat(filepath.Join(filepath.Dir(path), ".audit.log.k8g-checkpoint")); !os.IsNotExist(err) {
+		t.Fatalf("expected nothing written beside the log, got %v", err)
+	}
+	// A second run resumes and re-emits nothing.
+	code, out, errOut = runGuardianWatchOnce(t, "--audit-log", path)
+	if code != 0 || strings.Contains(out, "rbac-rule-change") {
+		t.Fatalf("expected a resumed run with no signal, got %d: %s %s", code, out, errOut)
+	}
+}
+
+func TestGuardianWatchResumesFromATrustedLegacyCheckpoint(t *testing.T) {
+	t.Setenv("K8G_STATE_DIR", filepath.Join(t.TempDir(), "state"))
+	path := writeAuditLog(t, rbacAuditLineForCLITest("mallory", "create", "give-me-admin", "2026-01-01T00:00:00Z"))
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := filepath.Join(filepath.Dir(path), ".audit.log.k8g-checkpoint")
+	if err := os.WriteFile(legacy, []byte(`{"offset":`+strconv.FormatInt(info.Size(), 10)+`}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := runGuardianWatchOnce(t, "--audit-log", path)
+	if code != 0 || strings.Contains(out, "rbac-rule-change") {
+		t.Fatalf("expected the upgrade to resume from the legacy checkpoint, got %d: %s %s", code, out, errOut)
+	}
+}
+
+func TestGuardianWatchIgnoresAnUntrustedCheckpointAndStillReports(t *testing.T) {
+	path := writeAuditLog(t, rbacAuditLineForCLITest("mallory", "create", "give-me-admin", "2026-01-01T00:00:00Z"))
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkpoint := filepath.Join(t.TempDir(), "checkpoint")
+	if err := os.WriteFile(checkpoint, []byte(`{"offset":`+strconv.FormatInt(info.Size(), 10)+`}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(checkpoint, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := runGuardianWatchOnce(t, "--audit-log", path, "--checkpoint-file", checkpoint)
+	if code != 0 || !strings.Contains(out, "rbac-rule-change") {
+		t.Fatalf("expected the planted checkpoint to be ignored and the signal reported, got %d: %s %s", code, out, errOut)
+	}
+	if !strings.Contains(errOut, "replaced untrusted checkpoint") {
+		t.Fatalf("expected a warning about the ignored checkpoint, got %s", errOut)
+	}
+	if st, err := os.Lstat(checkpoint); err != nil || st.Mode().Perm()&0o022 != 0 {
+		t.Fatalf("expected the untrusted checkpoint to be replaced by a private one, got %v %v", st, err)
+	}
+}
+
+func TestGuardianWatchRefusesACheckpointInADirectoryOthersCanWrite(t *testing.T) {
+	path := writeAuditLog(t, rbacAuditLineForCLITest("mallory", "create", "give-me-admin", "2026-01-01T00:00:00Z"))
+	shared := filepath.Join(t.TempDir(), "shared")
+	if err := os.Mkdir(shared, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(shared, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errOut := runGuardianWatchOnce(t, "--audit-log", path, "--checkpoint-file", filepath.Join(shared, "checkpoint"))
+	if code != 2 || !strings.Contains(errOut, "sticky") {
+		t.Fatalf("expected exit 2 for a checkpoint in a world-writable directory, got %d: %s", code, errOut)
+	}
+}
+
+func TestGuardianWatchRefusesAnUntrustedCheckpointItCannotReplace(t *testing.T) {
+	path := writeAuditLog(t, rbacAuditLineForCLITest("mallory", "create", "give-me-admin", "2026-01-01T00:00:00Z"))
+	// A non-empty directory where the checkpoint should be is untrusted
+	// (not a regular file) and rename cannot replace it, like another
+	// user's file in a sticky shared directory.
+	checkpoint := filepath.Join(t.TempDir(), "checkpoint")
+	if err := os.MkdirAll(filepath.Join(checkpoint, "occupied"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errOut := runGuardianWatchOnce(t, "--audit-log", path, "--checkpoint-file", checkpoint)
+	if code != 2 || !strings.Contains(errOut, "is untrusted") {
+		t.Fatalf("expected exit 2 naming the unreplaceable checkpoint, got %d: %s", code, errOut)
+	}
+}
+
+func TestGuardianWatchNamesK8GStateDirWhenTheDefaultIsUnusable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can write into a read-only directory")
+	}
+	ro := filepath.Join(t.TempDir(), "ro")
+	if err := os.Mkdir(ro, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("K8G_STATE_DIR", filepath.Join(ro, "state"))
+	path := writeAuditLog(t, rbacAuditLineForCLITest("mallory", "create", "give-me-admin", "2026-01-01T00:00:00Z"))
+	code, _, errOut := runGuardianWatchOnce(t, "--audit-log", path)
+	if code != 2 || !strings.Contains(errOut, "K8G_STATE_DIR") || !strings.Contains(errOut, "checkpoint file") {
+		t.Fatalf("expected exit 2 naming K8G_STATE_DIR and the explicit checkpoint option, got %d: %s", code, errOut)
+	}
+}
+
+func TestGuardianWatchRuntimeMapsCheckpointConfigErrorsToExit2(t *testing.T) {
+	t.Setenv("K8G_NO_WELCOME", "1")
+	path := writeAuditLog(t, rbacAuditLineForCLITest("mallory", "create", "give-me-admin", "2026-01-01T00:00:00Z"))
+	shared := filepath.Join(t.TempDir(), "shared")
+	if err := os.Mkdir(shared, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(shared, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	code := Execute(context.Background(), []string{"guardian", "watch-runtime", "--audit-log", path, "--audit-checkpoint-file", filepath.Join(shared, "c"), "--samples", "1", "--interval", "1s"}, &out, &errOut)
+	if code != 2 {
+		t.Fatalf("expected exit 2, got %d: %s", code, errOut.String())
 	}
 }

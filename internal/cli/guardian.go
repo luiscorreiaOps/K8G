@@ -13,6 +13,7 @@ import (
 
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/guardian"
+	"github.com/luiscorreiaOps/K8G/internal/logx"
 	"github.com/luiscorreiaOps/K8G/internal/notify"
 	"github.com/luiscorreiaOps/K8G/internal/telemetry"
 	"github.com/spf13/cobra"
@@ -195,9 +196,6 @@ func guardianWatchCommand(out io.Writer, use, short, logFlagName, logFlagDesc st
 		if samples < 0 {
 			return fail(2, "samples must be 0 (unbounded) or positive")
 		}
-		if checkpointPath == "" {
-			checkpointPath = guardian.CheckpointPathFor(logPath)
-		}
 		st, err := os.Lstat(logPath)
 		if err != nil {
 			return fail(1, "cannot read --"+logFlagName+": "+err.Error())
@@ -205,9 +203,9 @@ func guardianWatchCommand(out io.Writer, use, short, logFlagName, logFlagDesc st
 		if !st.Mode().IsRegular() {
 			return fail(2, "--"+logFlagName+" must be a regular file, not a symlink")
 		}
-		checkpoint, err := guardian.LoadCheckpoint(checkpointPath)
+		checkpointPath, checkpoint, err := loadGuardianCheckpoint(logFor(cmd, "guardian"), logPath, checkpointPath)
 		if err != nil {
-			return fail(1, "cannot read checkpoint: "+err.Error())
+			return checkpointFailure(err)
 		}
 		var webhook *notify.Webhook
 		if webhookURL != "" {
@@ -295,7 +293,7 @@ func guardianWatchCommand(out io.Writer, use, short, logFlagName, logFlagDesc st
 		return nil
 	}}
 	cmd.Flags().StringVar(&logPath, logFlagName, "", logFlagDesc)
-	cmd.Flags().StringVar(&checkpointPath, "checkpoint-file", "", "Durable read-position file (default: a hidden file alongside --"+logFlagName+") -- a restarted process resumes from here instead of re-reading the whole log")
+	cmd.Flags().StringVar(&checkpointPath, "checkpoint-file", "", "Durable read-position file (default: a private per-log file under $K8G_STATE_DIR, or the user cache directory, in guardian-checkpoints/); its directory must not be writable by other users -- a restarted process resumes from here instead of re-reading the whole log")
 	cmd.Flags().DurationVar(&interval, "interval", 10*time.Second, "Delay between ticks (1s..5m)")
 	cmd.Flags().IntVar(&samples, "samples", 0, "Stop after this many ticks; 0 runs until cancelled (Ctrl+C)")
 	cmd.Flags().StringVar(&webhookURL, "notify-webhook", "", "Optional HTTPS/HTTP URL to POST one signed JSON notification per new signal")
@@ -303,6 +301,63 @@ func guardianWatchCommand(out io.Writer, use, short, logFlagName, logFlagDesc st
 	cmd.Flags().StringVar(&slackWebhookURL, "notify-slack-webhook", "", "Optional Slack incoming webhook URL")
 	cmd.Flags().StringVar(&teamsWebhookURL, "notify-teams-webhook", "", "Optional Microsoft Teams incoming webhook URL")
 	return cmd
+}
+
+// loadGuardianCheckpoint resolves and loads the checkpoint for logPath.
+// An explicit path is used as given; otherwise the private
+// guardian.DefaultCheckpointPath is used, falling back once to a trusted
+// checkpoint at guardian.LegacyCheckpointPathFor so an upgrade resumes
+// instead of re-reading the whole log. A checkpoint that fails
+// LoadCheckpoint's trust checks is ignored with a warning and the log is
+// re-read from its start (bounded per tick): re-emitting old signals is
+// safe because their IDs are deterministic, while trusting a planted
+// offset could hide new ones. Other errors are returned.
+func loadGuardianCheckpoint(log *logx.Logger, logPath, explicit string) (string, guardian.Checkpoint, error) {
+	path := explicit
+	if path == "" {
+		var err error
+		if path, err = guardian.DefaultCheckpointPath(logPath); err != nil {
+			return "", guardian.Checkpoint{}, err
+		}
+	}
+	_, statErr := os.Lstat(path)
+	checkpoint, err := guardian.LoadCheckpoint(path)
+	if errors.Is(err, guardian.ErrUntrustedCheckpoint) {
+		// Replace it now rather than at the first save: in a shared sticky
+		// directory another user's planted file cannot be replaced, and
+		// failing here with a clear message beats failing every pass.
+		if serr := guardian.SaveCheckpoint(path, guardian.Checkpoint{}); serr != nil {
+			return "", guardian.Checkpoint{}, fmt.Errorf("%w: checkpoint %s is untrusted and cannot be replaced; keep it in a directory only this user can write (another user may have planted it): %v; %v", guardian.ErrUnsafeCheckpointDir, path, err, serr)
+		}
+		log.Warnf("replaced untrusted checkpoint %s and re-reading %s from its start: %s", path, logPath, err)
+		return path, guardian.Checkpoint{}, nil
+	}
+	if err != nil {
+		return "", guardian.Checkpoint{}, err
+	}
+	if explicit == "" && errors.Is(statErr, os.ErrNotExist) {
+		legacy := guardian.LegacyCheckpointPathFor(logPath)
+		if _, err := os.Lstat(legacy); err == nil {
+			old, err := guardian.LoadCheckpoint(legacy)
+			if err != nil {
+				log.Warnf("not resuming from the previous release's checkpoint %s, re-reading %s from its start: %s", legacy, logPath, err)
+				return path, guardian.Checkpoint{}, nil
+			}
+			log.Infof("resuming from the previous release's checkpoint %s; it is saved to %s from now on and the old file can be deleted", legacy, path)
+			return path, old, nil
+		}
+	}
+	return path, checkpoint, nil
+}
+
+// checkpointFailure maps a loadGuardianCheckpoint error to an exit: a
+// configuration problem (unsafe directory, unusable state directory) is
+// exit 2 with the actionable message, anything else exit 1.
+func checkpointFailure(err error) error {
+	if errors.Is(err, guardian.ErrUnsafeCheckpointDir) || errors.Is(err, guardian.ErrNoStateDir) {
+		return fail(2, "cannot use the guardian checkpoint: "+err.Error())
+	}
+	return fail(1, "cannot read the guardian checkpoint: "+err.Error())
 }
 
 // guardianWatchAuditLogCommand tails an audit log continuously, persisting
@@ -378,24 +433,32 @@ func guardianWatchRuntimeCommand(out io.Writer) *cobra.Command {
 			if !st.Mode().IsRegular() {
 				return fmt.Errorf("--%s-log must be a regular file, not a symlink", name)
 			}
-			ckptPath := ckptFlag
-			if ckptPath == "" {
-				ckptPath = guardian.CheckpointPathFor(path)
-			}
-			checkpoint, err := guardian.LoadCheckpoint(ckptPath)
+			ckptPath, checkpoint, err := loadGuardianCheckpoint(logFor(cmd, "guardian"), path, ckptFlag)
 			if err != nil {
-				return err
+				return checkpointFailure(err)
 			}
 			sources = append(sources, &source{name: name, path: path, checkpoint: checkpoint, ckptPath: ckptPath, tick: tick})
 			return nil
 		}
 		if err := addSource("audit", auditLog, auditCheckpointPath, guardian.Tick); err != nil {
+			var exit *ExitError
+			if errors.As(err, &exit) {
+				return err
+			}
 			return fail(1, "cannot read --audit-log: "+err.Error())
 		}
 		if err := addSource("falco", falcoLog, falcoCheckpointPath, guardian.TickFalco); err != nil {
+			var exit *ExitError
+			if errors.As(err, &exit) {
+				return err
+			}
 			return fail(1, "cannot read --falco-log: "+err.Error())
 		}
 		if err := addSource("tetragon", tetragonLog, tetragonCheckpointPath, guardian.TickTetragon); err != nil {
+			var exit *ExitError
+			if errors.As(err, &exit) {
+				return err
+			}
 			return fail(1, "cannot read --tetragon-log: "+err.Error())
 		}
 		var webhook *notify.Webhook
@@ -486,9 +549,9 @@ func guardianWatchRuntimeCommand(out io.Writer) *cobra.Command {
 	cmd.Flags().StringVar(&auditLog, "audit-log", "", "Local Kubernetes audit.k8s.io/v1 newline-delimited JSON log file (optional; combine with --falco-log/--tetragon-log)")
 	cmd.Flags().StringVar(&falcoLog, "falco-log", "", "Local Falco JSON alert log file (optional; combine with --audit-log/--tetragon-log)")
 	cmd.Flags().StringVar(&tetragonLog, "tetragon-log", "", "Local Tetragon JSON process-visibility export file (optional; combine with --audit-log/--falco-log)")
-	cmd.Flags().StringVar(&auditCheckpointPath, "audit-checkpoint-file", "", "Durable read-position file for --audit-log (default: a hidden file alongside it)")
-	cmd.Flags().StringVar(&falcoCheckpointPath, "falco-checkpoint-file", "", "Durable read-position file for --falco-log (default: a hidden file alongside it)")
-	cmd.Flags().StringVar(&tetragonCheckpointPath, "tetragon-checkpoint-file", "", "Durable read-position file for --tetragon-log (default: a hidden file alongside it)")
+	cmd.Flags().StringVar(&auditCheckpointPath, "audit-checkpoint-file", "", "Durable read-position file for --audit-log (default: a private per-log file under $K8G_STATE_DIR, or the user cache directory)")
+	cmd.Flags().StringVar(&falcoCheckpointPath, "falco-checkpoint-file", "", "Durable read-position file for --falco-log (default: a private per-log file under $K8G_STATE_DIR, or the user cache directory)")
+	cmd.Flags().StringVar(&tetragonCheckpointPath, "tetragon-checkpoint-file", "", "Durable read-position file for --tetragon-log (default: a private per-log file under $K8G_STATE_DIR, or the user cache directory)")
 	cmd.Flags().DurationVar(&correlationWindow, "correlation-window", 30*time.Second, "When > 0, additionally emit correlated-runtime-signal entries for signals sharing resource identity within this duration of each other in the same tick")
 	cmd.Flags().DurationVar(&interval, "interval", 10*time.Second, "Delay between ticks (1s..5m)")
 	cmd.Flags().IntVar(&samples, "samples", 0, "Stop after this many ticks; 0 runs until cancelled (Ctrl+C)")
