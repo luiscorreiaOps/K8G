@@ -300,7 +300,7 @@ k8g mcp serve-http --token-file ~/.config/k8g-tokens/mcp.token \
 			})
 		}}
 	serveHTTP.Flags().StringVar(&credential, "token-file", "", "Token file from 'k8g api-token' (required)")
-	serveHTTP.Flags().StringVar(&address, "listen", "127.0.0.1:8098", "Loopback IP and port to listen on; other addresses are refused")
+	serveHTTP.Flags().StringVar(&address, "listen", "127.0.0.1:8104", "Loopback IP and port to listen on; other addresses are refused")
 	serveHTTP.Flags().StringVar(&oidcOpts.issuerURL, "oidc-issuer-url", "", usageOIDCIssuer)
 	serveHTTP.Flags().StringVar(&oidcOpts.audience, "oidc-audience", "", usageOIDCAudience)
 	httpFlags.register(serveHTTP)

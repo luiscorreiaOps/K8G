@@ -6,9 +6,29 @@ package httpserve
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net"
 	"net/http"
+	"syscall"
 	"time"
 )
+
+// ErrAddressInUse is wrapped by Listen when another process already
+// listens on the address.
+var ErrAddressInUse = errors.New("address already in use")
+
+// Listen opens a TCP listener on address. Ports are never shared (no
+// SO_REUSEPORT), so a second server asking for an address another process
+// holds, for example a second 'k8g serve' started in another terminal,
+// fails at once with ErrAddressInUse and a message naming the flag to
+// change, rather than splitting the requests with the first.
+func Listen(address string) (net.Listener, error) {
+	ln, err := net.Listen("tcp", address)
+	if errors.Is(err, syscall.EADDRINUSE) {
+		return nil, fmt.Errorf("cannot listen on %s: %w by another process (another k8g server or another program); stop it or pass --listen with a free port", address, ErrAddressInUse)
+	}
+	return ln, err
+}
 
 // Run calls serve (for example server.Serve(listener)) and, when ctx ends,
 // shuts server down with the given grace period. http.Server.Serve returns

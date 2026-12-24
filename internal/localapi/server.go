@@ -521,7 +521,7 @@ func Serve(ctx context.Context, address string, h *Handler, ready func(string)) 
 	if ip == nil || !ip.IsLoopback() {
 		return errors.New("local API may bind only to a literal loopback IP")
 	}
-	listener, err := net.Listen("tcp", address)
+	listener, err := httpserve.Listen(address)
 	if err != nil {
 		return err
 	}

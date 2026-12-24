@@ -128,8 +128,12 @@ func guardianWebhookCommand(out, errOut io.Writer) *cobra.Command {
 					log.Warnf("the configured policy did not load at startup; /readyz reports not ready until it does")
 				}
 			}
+			listener, err := httpserve.Listen(address)
+			if err != nil {
+				return fail(1, err.Error())
+			}
 			log.Infof("Scoped Guardian enforcement webhook listening on %s", address)
-			if err := httpserve.Run(cmd.Context(), server, 5*time.Second, func() error { return server.ListenAndServeTLS("", "") }); err != nil {
+			if err := httpserve.Run(cmd.Context(), server, 5*time.Second, func() error { return server.ServeTLS(listener, "", "") }); err != nil {
 				return fail(1, err.Error())
 			}
 			return nil

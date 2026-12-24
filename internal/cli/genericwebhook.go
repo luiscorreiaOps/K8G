@@ -144,7 +144,7 @@ k8g incidents list --db ~/k8g/incidents.db`,
 		}}
 	serve.Flags().StringVar(&credential, "secret-file", "", "Secret file from 'k8g generic-webhook-secret' (required)")
 	serve.Flags().StringVar(&incidentsDB, "incidents-db", "", usageReceiverDB)
-	serve.Flags().StringVar(&address, "listen", "127.0.0.1:8097", usageListenOrNonLoop)
+	serve.Flags().StringVar(&address, "listen", "127.0.0.1:8102", usageListenOrNonLoop)
 	serve.Flags().BoolVar(&allowNonLoopback, "allow-nonloopback-bind", false, "Allow a non-loopback --listen; signatures, replay protection and rate limits still apply")
 	plain.register(serve, false)
 	serve.Flags().IntVar(&rateLimit, "rate-limit", genericwebhook.DefaultRateLimit, "Requests accepted from one source address per --rate-limit-window")

@@ -13,3 +13,5 @@ func listenRestricted(string) (net.Listener, error) {
 }
 
 func ownedBySelf(os.FileInfo) bool { return false }
+
+func lockSocketPath(string) (func(), error) { return func() {}, nil }

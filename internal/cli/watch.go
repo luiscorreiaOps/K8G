@@ -313,6 +313,9 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 			} else {
 				archive, err = store.New(storeDir, storeBytes)
 			}
+			if errors.Is(err, os.ErrExist) {
+				return fail(1, "--store-dir "+storeDir+" already exists: each watch run writes a new directory of its own, so two runs (two terminals) never write into one; name another")
+			}
 			if err != nil {
 				return fail(1, "cannot create private run directory: "+err.Error())
 			}

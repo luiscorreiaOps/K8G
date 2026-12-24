@@ -48,7 +48,10 @@ keeps serving the previous one when a new one fails to read. It listens only
 on a Unix socket (created 0660, in a directory group and others cannot
 write, created 0750 when missing) or a loopback address, reads packs and
 nothing else, and never calls a model or the cluster. `--learned off` and
-`K8G_LEARNED=off` skip it. K8G takes routine context only from the analyzer
+`K8G_LEARNED=off` skip it. A second `learn serve` on an address a running
+one holds fails instead of taking it over: a socket is locked through a
+`.lock` file next to it while it is served, and a socket left by a
+process that ended is replaced. K8G takes routine context only from the analyzer
 named `learned`; when the plugin runs as another user, declare its UID with
 `--external-analyzer-uid learned=UID` and K8G checks the socket and, on
 Linux, the serving process against it on every connection.

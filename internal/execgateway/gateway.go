@@ -20,6 +20,7 @@ import (
 
 	"github.com/luiscorreiaOps/K8G/internal/actionplan"
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
+	"github.com/luiscorreiaOps/K8G/internal/httpserve"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/logx"
 	"github.com/luiscorreiaOps/K8G/internal/remediation"
@@ -379,7 +380,7 @@ func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback boo
 	if !allowNonLoopback && !ip.IsLoopback() {
 		return errors.New("execution gateway may bind only to a literal loopback IP unless explicitly allowed")
 	}
-	listener, err := net.Listen("tcp", address)
+	listener, err := httpserve.Listen(address)
 	if err != nil {
 		return err
 	}

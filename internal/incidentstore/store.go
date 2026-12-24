@@ -448,6 +448,12 @@ CREATE TABLE IF NOT EXISTS ranking_events (
 	mac            TEXT NOT NULL
 );
 `,
+	// Outbox claims (outbox_drain.go): the drain that is sending a row and
+	// until when (Unix nanoseconds), so two processes draining one --db
+	// never send the same row. The columns are added by ensureColumn.
+	17: `
+CREATE INDEX IF NOT EXISTS idx_outbox_claim_owner ON outbox(claim_owner);
+`,
 }
 
 var schemaVersion = len(migrations) - 1
@@ -487,6 +493,14 @@ func (s *Store) migrate() (err error) {
 				return fmt.Errorf("incidentstore: migration to version %d failed: %w", v, err)
 			}
 		}
+		if v == 17 {
+			if err = ensureColumn(tx, "outbox", "claim_owner", `ALTER TABLE outbox ADD COLUMN claim_owner TEXT`); err != nil {
+				return fmt.Errorf("incidentstore: migration to version %d failed: %w", v, err)
+			}
+			if err = ensureColumn(tx, "outbox", "claim_until", `ALTER TABLE outbox ADD COLUMN claim_until INTEGER`); err != nil {
+				return fmt.Errorf("incidentstore: migration to version %d failed: %w", v, err)
+			}
+		}
 		if _, err = tx.Exec(migrations[v]); err != nil {
 			return fmt.Errorf("incidentstore: migration to version %d failed: %w", v, err)
 		}
@@ -502,7 +516,7 @@ func (s *Store) migrate() (err error) {
 	return tx.Commit()
 }
 
-// ensureColumn makes migrations 10 and 12 safe for databases whose schema
+// ensureColumn makes migrations 10, 12 and 17 safe for databases whose schema
 // already contains the column while user_version still reports an older
 // version (for example, after an interrupted or manual migration).
 func ensureColumn(tx *sql.Tx, table, column, alter string) error {

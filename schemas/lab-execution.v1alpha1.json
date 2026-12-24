@@ -124,6 +124,27 @@
         "type": "string",
         "pattern": "^[a-f0-9]{64}$"
       }
+    },
+    "requestedBy": {
+      "type": "string",
+      "maxLength": 256,
+      "description": "Who asked for this attempt: the local operating-system user, or the authenticated API or operator identity."
+    },
+    "clusterGuardVerified": {
+      "type": "boolean",
+      "description": "The cluster guard (admission policy and RBAC) was verified before the approval was consumed."
+    },
+    "recoveryStatus": {
+      "enum": [
+        "confirmed-applied",
+        "confirmed-not-applied",
+        "divergent"
+      ],
+      "description": "Set only when the apply response could not confirm the outcome and the target was re-observed."
+    },
+    "rolledBack": {
+      "type": "boolean",
+      "description": "A divergent target was rolled back (only when the approval allowed it)."
     }
   }
 }

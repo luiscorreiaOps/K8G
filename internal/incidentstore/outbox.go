@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -45,22 +46,11 @@ type OutboxRecord struct {
 // EnqueueNotification records a pending notification for (destination,
 // fingerprint) unless one is already Pending. A fingerprint whose earlier
 // row is Sent or Dead gets a new row, so a reopened incident notifies again.
+// The check and the insert are one write transaction, so two processes
+// sharing the --db file (two 'k8g watch --db' runs) enqueue a fingerprint
+// once between them.
 func (s *Store) EnqueueNotification(ctx context.Context, destination, fingerprint, event string, payload []byte, now time.Time) error {
-	var exists int
-	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM outbox WHERE destination = ? AND fingerprint = ? AND status = ?`, destination, fingerprint, OutboxPending).Scan(&exists)
-	if err == nil {
-		return nil // already pending for this destination; nothing new to enqueue
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	id, err := randomOutboxID()
-	if err != nil {
-		return err
-	}
-	ts := now.UTC().Format(time.RFC3339Nano)
-	_, err = s.db.ExecContext(ctx, `INSERT INTO outbox (id, destination, fingerprint, event, payload, status, attempts, last_error, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)`,
-		id, destination, fingerprint, event, string(payload), OutboxPending, ts, ts)
+	_, err := s.enqueue(ctx, destination, fingerprint, event, payload, now, OutboxPending)
 	return err
 }
 
@@ -70,15 +60,43 @@ func (s *Store) EnqueueNotification(ctx context.Context, destination, fingerprin
 // reports whether it enqueued. A Dead row does not count, so a delivery
 // that exhausted its attempts is tried again.
 func (s *Store) EnqueueNotificationOnce(ctx context.Context, destination, fingerprint, event string, payload []byte, now time.Time) (bool, error) {
+	return s.enqueue(ctx, destination, fingerprint, event, payload, now, OutboxPending, OutboxSent)
+}
+
+// enqueue inserts a Pending row unless the destination has a row for
+// fingerprint in one of the blocking statuses, and reports whether it
+// inserted. The transaction takes the write lock when it begins
+// (_txlock=immediate), so the check and the insert are atomic across
+// processes.
+func (s *Store) enqueue(ctx context.Context, destination, fingerprint, event string, payload []byte, now time.Time, blocking ...string) (bool, error) {
+	id, err := randomOutboxID()
+	if err != nil {
+		return false, err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	query := `SELECT 1 FROM outbox WHERE destination = ? AND fingerprint = ? AND status IN (?` + strings.Repeat(", ?", len(blocking)-1) + `) LIMIT 1`
+	args := []any{destination, fingerprint}
+	for _, b := range blocking {
+		args = append(args, b)
+	}
 	var exists int
-	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM outbox WHERE destination = ? AND fingerprint = ? AND status IN (?, ?) LIMIT 1`, destination, fingerprint, OutboxPending, OutboxSent).Scan(&exists)
+	err = tx.QueryRowContext(ctx, query, args...).Scan(&exists)
 	if err == nil {
-		return false, nil
+		return false, nil // already queued (or sent) for this destination
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return false, err
 	}
-	if err := s.EnqueueNotification(ctx, destination, fingerprint, event, payload, now); err != nil {
+	ts := now.UTC().Format(time.RFC3339Nano)
+	if _, err = tx.ExecContext(ctx, `INSERT INTO outbox (id, destination, fingerprint, event, payload, status, attempts, last_error, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)`,
+		id, destination, fingerprint, event, string(payload), OutboxPending, ts, ts); err != nil {
+		return false, err
+	}
+	if err = tx.Commit(); err != nil {
 		return false, err
 	}
 	return true, nil

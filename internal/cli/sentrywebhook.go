@@ -145,7 +145,7 @@ k8g sentry-webhook-serve -n shop \
 # In a cluster: listen on all interfaces so Sentry can reach it
 k8g sentry-webhook-serve -n shop --secret-file /var/run/k8g/sentry.secret \
   --incidents-db /data/incidents.db \
-  --listen 0.0.0.0:8098 --allow-nonloopback-bind --allow-plaintext-listen`,
+  --listen 0.0.0.0:8103 --allow-nonloopback-bind --allow-plaintext-listen`,
 		Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 			if credential == "" {
 				return fail(2, "sentry-webhook-serve requires explicit --secret-file")
@@ -198,7 +198,7 @@ k8g sentry-webhook-serve -n shop --secret-file /var/run/k8g/sentry.secret \
 		}}
 	serve.Flags().StringVar(&credential, "secret-file", "", "Secret file from 'k8g sentry-webhook-import-secret' (required)")
 	serve.Flags().StringVar(&incidentsDB, "incidents-db", "", usageReceiverDB)
-	serve.Flags().StringVar(&address, "listen", "127.0.0.1:8098", usageListenOrNonLoop)
+	serve.Flags().StringVar(&address, "listen", "127.0.0.1:8103", usageListenOrNonLoop)
 	serve.Flags().BoolVar(&allowNonLoopback, "allow-nonloopback-bind", false, "Allow a non-loopback --listen, so Sentry can reach it; signatures are still checked")
 	plain.register(serve, false)
 	return []*cobra.Command{importSecret, serve}

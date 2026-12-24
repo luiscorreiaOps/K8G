@@ -27,6 +27,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/luiscorreiaOps/K8G/internal/httpserve"
 	"github.com/luiscorreiaOps/K8G/internal/logx"
 )
 
@@ -266,7 +267,7 @@ func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback boo
 	if !allowNonLoopback && !ip.IsLoopback() {
 		return errors.New("generic-webhook server may bind only to a literal loopback IP unless --allow-nonloopback-bind is explicitly set")
 	}
-	listener, err := net.Listen("tcp", address)
+	listener, err := httpserve.Listen(address)
 	if err != nil {
 		return err
 	}

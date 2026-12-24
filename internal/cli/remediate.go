@@ -1443,7 +1443,7 @@ k8g lab-remediate serve-gateway --token-file ~/.k8g/gateway.token \
 	gateway.Flags().StringVar(&gwVerifier, "verifier-kubeconfig", "", "Kubeconfig of the separate, read-only ServiceAccount that verifies results")
 	gateway.Flags().StringVar(&gwAutoKey, "auto-approve-key", "", "Approver key that enables POST /auto-execute; it stays on the server")
 	gateway.Flags().StringVar(&gwAutoSignerConfig, "auto-approve-signer-config", "", "External signer config that enables POST /auto-execute; instead of --auto-approve-key")
-	gateway.Flags().StringVar(&gwAddress, "listen", "127.0.0.1:8096", "IP and port to listen on; must be loopback unless --allow-nonloopback-bind")
+	gateway.Flags().StringVar(&gwAddress, "listen", "127.0.0.1:8101", "IP and port to listen on; must be loopback unless --allow-nonloopback-bind")
 	gateway.Flags().DurationVar(&gwTimeout, "execution-timeout", 45*time.Second, "Deadline per request, including verification (1s to 2m)")
 	gateway.Flags().BoolVar(&gwAllowNonLoopback, "allow-nonloopback-bind", false, "Allow a non-loopback --listen address; then only authentication and limits protect it")
 	plain.register(gateway, false)

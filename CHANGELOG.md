@@ -38,10 +38,13 @@ contains.
 - Text reports laid out for people, colored on a terminal; `-o json` and
   `-o yaml` for machines.
 - Notifications to webhooks, Slack, Teams, PagerDuty, Jira and ServiceNow,
-  delivered from an outbox that never delays sampling.
+  delivered from an outbox that never delays sampling; several `watch`
+  processes on one `--db` queue and send each notification once.
 - REST API, MCP and A2A servers, Prometheus metrics, a Grafana dashboard,
   the Guardian admission webhook and an operator with `Incident` and
-  `Investigation` resources, all installable with the Helm chart.
+  `Investigation` resources, all installable with the Helm chart. Each
+  server command has its own default port, and one started on an address
+  another process holds fails at once naming `--listen`.
 - External analyzers (`ext.<name>.<rule>`) over a versioned gRPC contract,
   as a sidecar or a local program.
 

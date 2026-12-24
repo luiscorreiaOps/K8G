@@ -212,7 +212,11 @@ ahead, which is accepted and repaired by the next append; the record the
 anchor names is still compared, so replacing it and adding one more is
 refused. `verify-audit` and the doctor's `audit-chain` check hold the
 chain lock while they list the records and read the anchor, so they can
-run while executions append.
+run while executions append. The chain lock (`audit-chain.lock` in the
+state directory, never removed) is an operating-system file lock on
+Linux and macOS: a waiter gets it as soon as the holder is done, waits
+out a slow audit sink (up to 45s), and the lock of a process that died
+is released by the system, so it is never left behind.
 
 State directories created before the anchor existed have no
 `audit-head.json`, and every append and `verify-audit` refuse them as if

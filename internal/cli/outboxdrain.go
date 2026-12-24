@@ -164,6 +164,8 @@ func logOutboxDrain(log *logx.Logger, res incidentstore.OutboxDrainResult, err e
 			log.Debugf("outbox: %s: %d notification(s) queued; next try after %s (backoff after a failed delivery)", d.Destination, d.Pending, d.RetryAt.UTC().Format(time.RFC3339))
 		case d.Err != nil:
 			log.Warnf("outbox: %s: delivered %d, %d still queued: %s; next try after %s", d.Destination, d.Sent, d.Pending, d.Err, d.RetryAt.UTC().Format(time.RFC3339))
+		case d.Claimed:
+			log.Debugf("outbox: %s: delivered %d; the next notification is being sent by another delivery pass (another k8g process on this --db), left to it", d.Destination, d.Sent)
 		case d.OutOfTime && stopped:
 			log.Infof("outbox: %s: delivered %d, %d still queued (watch stopped during delivery)", d.Destination, d.Sent, d.Pending)
 		case d.OutOfTime:

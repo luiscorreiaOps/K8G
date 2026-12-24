@@ -3,10 +3,32 @@
 package learnedplugin
 
 import (
+	"errors"
+	"fmt"
 	"net"
 	"os"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
+
+// lockSocketPath takes an exclusive flock on path + ".lock" without
+// waiting. The kernel drops it when the holder exits, however it exits, so
+// a held lock always means a live server on path.
+func lockSocketPath(path string) (func(), error) {
+	f, err := os.OpenFile(path+".lock", os.O_RDWR|os.O_CREATE|unix.O_NOFOLLOW, 0o600) // #nosec G304 -- next to the socket, in a directory listenUnix checked
+	if err != nil {
+		return nil, fmt.Errorf("socket lock: %w", err)
+	}
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil { // #nosec G115 -- a file descriptor fits in int
+		_ = f.Close()
+		if errors.Is(err, unix.EWOULDBLOCK) {
+			return nil, fmt.Errorf("another process is serving on %s; stop it or pass another --listen", path)
+		}
+		return nil, fmt.Errorf("socket lock: %w", err)
+	}
+	return func() { _ = f.Close() }, nil
+}
 
 // listenRestricted creates the socket and sets its mode to 0660 before
 // returning, without touching the process-wide umask. Between bind and

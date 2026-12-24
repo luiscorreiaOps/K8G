@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/luiscorreiaOps/K8G/internal/learnedpack"
 )
@@ -17,7 +18,8 @@ import (
 // chart the scanner runs as another UID that shares the Pod's group), in a
 // directory group and others cannot write, which is created 0750 when
 // missing so that group can reach the socket; an existing path is replaced
-// only when it is a socket this user owns.
+// only when it is a socket this user owns that no running server holds
+// (see lockSocketPath).
 func Listen(address string) (net.Listener, error) {
 	if err := CheckAddress(address); err != nil {
 		return nil, err
@@ -57,13 +59,42 @@ func listenUnix(path string) (net.Listener, error) {
 	if err := learnedpack.CheckDir(filepath.Dir(path)); err != nil {
 		return nil, fmt.Errorf("socket directory: %w", err)
 	}
+	// The lock (path + ".lock", held while the listener is open) tells a
+	// socket left by a process that ended, which is replaced, from one a
+	// running 'k8g learn serve' listens on: replacing that would leave it
+	// running but unreachable, and its exit would unlink the new socket.
+	release, err := lockSocketPath(path)
+	if err != nil {
+		return nil, err
+	}
 	if st, err := os.Lstat(path); err == nil {
 		if st.Mode()&os.ModeSocket == 0 || !ownedBySelf(st) {
+			release()
 			return nil, fmt.Errorf("%s exists and is not a socket of this user; refusing to replace it", path)
 		}
 		if err := os.Remove(path); err != nil {
+			release()
 			return nil, err
 		}
 	}
-	return listenRestricted(path)
+	ln, err := listenRestricted(path)
+	if err != nil {
+		release()
+		return nil, err
+	}
+	return &lockedListener{Listener: ln, release: release}, nil
+}
+
+// lockedListener releases the socket path's lock after the listener (and
+// with it the socket file) is closed.
+type lockedListener struct {
+	net.Listener
+	once    sync.Once
+	release func()
+}
+
+func (l *lockedListener) Close() error {
+	err := l.Listener.Close()
+	l.once.Do(l.release)
+	return err
 }

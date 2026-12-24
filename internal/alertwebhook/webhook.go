@@ -21,6 +21,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/analyzers"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
+	"github.com/luiscorreiaOps/K8G/internal/httpserve"
 	"github.com/luiscorreiaOps/K8G/internal/incidents"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/logx"
@@ -257,7 +258,7 @@ func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback boo
 	if !allowNonLoopback && !ip.IsLoopback() {
 		return errors.New("alertmanager-webhook server may bind only to a literal loopback IP unless --allow-nonloopback-bind is explicitly set")
 	}
-	listener, err := net.Listen("tcp", address)
+	listener, err := httpserve.Listen(address)
 	if err != nil {
 		return err
 	}

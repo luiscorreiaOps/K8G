@@ -277,3 +277,64 @@ func TestOutboxDrainerStoppedByCallerKeepsRowsPending(t *testing.T) {
 		t.Fatalf("rows after a stop: %v", got)
 	}
 }
+
+// A row another drain is sending is left to it; once that drain's claim
+// has expired (it died mid-send), the row is claimed and sent again.
+func TestOutboxDrainerLeavesAClaimedRowAndTakesItOverWhenTheClaimExpires(t *testing.T) {
+	s := openOutboxStore(t)
+	t0 := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	enqueueN(t, s, "webhook", 2, t0)
+	future := time.Now().Add(time.Hour).UnixNano()
+	if _, err := s.db.Exec(`UPDATE outbox SET claim_owner = 'other', claim_until = ? WHERE fingerprint = 'webhook-0'`, future); err != nil {
+		t.Fatal(err)
+	}
+	var sent []string
+	send := func(_ context.Context, _, _ string, payload []byte) error {
+		sent = append(sent, string(payload))
+		return nil
+	}
+	d := &OutboxDrainer{Store: s}
+	res, err := d.Drain(context.Background(), t0, send)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sent) != 0 || !res.Destinations[0].Claimed {
+		t.Fatalf("a row claimed by another drain must hold back its destination, sent %v, result %+v", sent, res)
+	}
+	past := time.Now().Add(-time.Second).UnixNano()
+	if _, err := s.db.Exec(`UPDATE outbox SET claim_until = ? WHERE fingerprint = 'webhook-0'`, past); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Drain(context.Background(), t0, send); err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(sent) != `[{"n":0} {"n":1}]` {
+		t.Fatalf("an expired claim must be taken over, in order, sent %v", sent)
+	}
+}
+
+// A send the budget cuts off releases its claim, so the next drain of the
+// same process tries the row at once instead of after the claim expires.
+func TestOutboxDrainerReleasesTheClaimOfARowCutOffByTheBudget(t *testing.T) {
+	s := openOutboxStore(t)
+	t0 := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	enqueueN(t, s, "webhook", 1, t0)
+	d := &OutboxDrainer{Store: s, Budget: 50 * time.Millisecond}
+	ctx, cancel := context.WithCancel(context.Background())
+	res, err := d.Drain(ctx, t0, func(ctx context.Context, _, _ string, _ []byte) error {
+		cancel() // the caller stops the drain mid-send
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	if err != nil || !res.Destinations[0].OutOfTime {
+		t.Fatalf("expected the send cut off, got %+v (%v)", res, err)
+	}
+	var claimed int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM outbox WHERE claim_owner IS NOT NULL`).Scan(&claimed); err != nil || claimed != 0 {
+		t.Fatalf("expected the claim released, %d row(s) still claimed (%v)", claimed, err)
+	}
+	res, err = d.Drain(context.Background(), t0, func(context.Context, string, string, []byte) error { return nil })
+	if err != nil || res.Sent != 1 {
+		t.Fatalf("expected the next drain to send the row, got %+v (%v)", res, err)
+	}
+}

@@ -271,27 +271,22 @@ var auditFilePattern = regexp.MustCompile(`^audit-(\d{12})-.*\.json$`)
 
 const auditChainLockName = "audit-chain.lock"
 
+// chainLockWait is how long an append or a verification waits for the
+// chain lock: the longest a holder keeps it is one append plus one
+// shipment to the audit sink (auditShipTimeout), so a waiter outlasts
+// a slow sink instead of failing as if the lock were abandoned.
+const chainLockWait = auditShipTimeout + 15*time.Second
+
 // lockChainAppend serializes Audit's read-tip, next-sequence and write
 // steps across all users of this State directory, including other
-// processes, using an O_EXCL lock file. Contention between targets is
-// normal, so it retries for up to 2s; a lock still held after that is
-// reported for operator investigation rather than broken.
+// processes. On Unix it is a blocking flock on a lock file that is never
+// removed: the kernel wakes a waiter as soon as the holder releases it and
+// drops the lock of a process that exits however it exits, so no lock is
+// ever left behind. Elsewhere it falls back to an O_EXCL lock file that a
+// crash can leave behind, reported for operator investigation rather
+// than broken.
 func (s *State) lockChainAppend() (func(), error) {
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		f, err := s.root.OpenFile(auditChainLockName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		if err == nil {
-			_ = f.Close()
-			return func() { _ = s.root.Remove(auditChainLockName) }, nil
-		}
-		if !os.IsExist(err) {
-			return nil, err
-		}
-		if time.Now().After(deadline) {
-			return nil, errors.New("audit hash chain lock held; stale lock requires explicit operator investigation if no attempt is genuinely in flight")
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
+	return s.lockChain(chainLockWait)
 }
 
 // auditFile is one audit record file and the chain sequence number in its
