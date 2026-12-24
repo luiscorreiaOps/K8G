@@ -93,7 +93,7 @@ func main() {
 	flag.IntVar(&maxConcurrentReconciles, "max-concurrent-reconciles", 1, "Worker goroutines per controller (GuardianPolicy, Incident, Investigation, RemediationPlan each get their own pool of this size); controller-runtime's own workqueue already dedups and rate-limits regardless of this value -- see internal/operator/options.go")
 	flag.StringVar(&clustersConfigPath, "clusters-config", "", "Optional JSON file listing every cluster this operator manages, each with its own credentials and remediation authority (see internal/operator.ClustersConfig); empty preserves this process's original single-cluster behavior, built entirely from the flags above")
 	flag.Parse()
-	welcome.ShowOnce(os.Stderr, welcome.StateDir(), " operator")
+	welcome.Show(os.Stderr, " operator")
 
 	if otelEndpoint != "" {
 		shutdown, err := telemetry.Init(context.Background(), otelEndpoint, version)

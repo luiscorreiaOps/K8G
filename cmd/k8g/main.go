@@ -13,6 +13,8 @@ import (
 func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	welcome.ShowOnce(os.Stderr, welcome.StateDir(), "")
+	if len(os.Args) == 1 {
+		welcome.Show(os.Stderr, "")
+	}
 	os.Exit(cli.Execute(ctx, os.Args[1:], os.Stdout, os.Stderr))
 }
