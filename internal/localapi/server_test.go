@@ -554,8 +554,13 @@ func TestTokenFilePermissionsAndRoundTrip(t *testing.T) {
 	if err := os.Chmod(path, 0646); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadToken(path); err == nil {
+	_, err = LoadToken(path)
+	if err == nil {
 		t.Fatal("world-writable token file accepted")
+	}
+	// The error names the file the operator passed, and how to fix it.
+	if !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "chmod 600") {
+		t.Fatalf("error does not name the file and the fix: %v", err)
 	}
 }
 

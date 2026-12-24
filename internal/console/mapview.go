@@ -205,7 +205,7 @@ func (s *state) mapItem(n domain.Node, fs []domain.Finding, prefix, _ string, is
 			return nil
 		}
 		if len(fsCopy) == 0 {
-			st.flash = "no findings on " + ref(n.Resource)
+			st.say("no findings on " + ref(n.Resource))
 			return nil
 		}
 		st.push(st.findingList(ref(n.Resource), fsCopy))
@@ -216,10 +216,14 @@ func (s *state) mapItem(n domain.Node, fs []domain.Finding, prefix, _ string, is
 // findingList is a page of the given findings.
 func (s *state) findingList(title string, fs []domain.Finding) page {
 	p := page{title: "Findings", head: []line{txt(tui.Strong, " FINDINGS ", title)}}
+	var rows [][]line
 	for _, f := range fs {
-		f := f
+		rows = append(rows, []line{txt(tui.SeverityRole(f.Severity), s.caps.G().Dot+" "+f.Severity), txt(tui.Rule, safe(f.Analyzer)), txt(tui.Meta, safe(f.Explanation))})
+	}
+	for i, l := range align(s.caps.G().Ellipsis, "  ", []col{{}, {max: 34}, {}}, rows...) {
+		f := fs[i]
 		p.items = append(p.items, item{
-			l:   txt(" ", tui.SeverityRole(f.Severity), s.caps.G().Dot+" "+fmt.Sprintf("%-8s", f.Severity), " ", tui.Rule, fmt.Sprintf("%-30s", safe(f.Analyzer)), " ", tui.Meta, safe(f.Explanation)),
+			l:   append(txt(" "), l...),
 			act: func(st *state) *job { st.push(st.findingDetail(f)); return nil },
 		})
 	}

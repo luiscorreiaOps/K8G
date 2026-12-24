@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/guardian"
@@ -105,5 +106,26 @@ func TestSlackIncidentPriorityOnlyWhenRanked(t *testing.T) {
 	}
 	if len(texts) != 2 || strings.Contains(texts[0], "priority") || !strings.HasSuffix(texts[1], ", priority 0.73 (ranking model v3, advisory)") {
 		t.Fatalf("unexpected texts %q", texts)
+	}
+}
+
+// A Slack incoming webhook URL is the credential, so a failed request must
+// not carry it into the error that is logged and stored in the outbox; a
+// request that runs out of time names the limit it hit.
+func TestSlackTransportErrorOmitsTheWebhookURL(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-release }))
+	defer srv.Close()
+	defer close(release)
+	s := Slack{WebhookURL: srv.URL + "/services/T0/B0/webhook-secret-part", Client: &http.Client{Timeout: 50 * time.Millisecond}, MaxAttempts: 1}
+	err := s.SendIncident(context.Background(), domain.Incident{ID: "i"})
+	if err == nil {
+		t.Fatal("expected a timeout")
+	}
+	if strings.Contains(err.Error(), "webhook-secret-part") || strings.Contains(err.Error(), srv.URL) {
+		t.Fatalf("error leaks the webhook URL: %v", err)
+	}
+	if !strings.Contains(err.Error(), "no answer within the 50ms request limit") {
+		t.Fatalf("error does not name the limit: %v", err)
 	}
 }

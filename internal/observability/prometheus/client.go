@@ -179,6 +179,12 @@ func (c *Client) do(ctx context.Context, path string, query url.Values) (Result,
 	}
 	var parsed apiResponse
 	if err := json.Unmarshal(body, &parsed); err != nil {
+		// Prometheus answers errors with a JSON body; a proxy or a
+		// gateway in front of it may not, and its status is then the
+		// only cause there is.
+		if resp.StatusCode < 200 || resp.StatusCode > 299 {
+			return Result{}, fmt.Errorf("prometheus answered HTTP %d with a body that is not a Prometheus API response", resp.StatusCode)
+		}
 		return Result{}, fmt.Errorf("invalid prometheus response: %w", err)
 	}
 	if parsed.Status != "success" {

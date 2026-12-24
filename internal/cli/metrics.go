@@ -162,7 +162,7 @@ k8g metrics-health --token-file /var/run/k8g/token \
 				return fail(2, err.Error())
 			}
 			if err = metrics.Health(cmd.Context(), healthAddress, tok, healthTLSTrustFile, healthTLSServerName); err != nil {
-				return fail(3, "metrics health check failed")
+				return fail(3, "metrics health check failed: "+healthCause(err))
 			}
 			return nil
 		}}

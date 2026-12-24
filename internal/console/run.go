@@ -30,8 +30,10 @@ const (
 // it counts as the Esc key.
 const escWait = 40 * time.Millisecond
 
-// tickEvery paces the activity spinner; it only ticks while work runs.
-const tickEvery = 120 * time.Millisecond
+// tickEvery paces the activity spinner, the input cursor's blink and
+// notice expiry; it only ticks while one of them is on screen. Slow
+// enough that a spinner reads as "working", not as flicker.
+const tickEvery = 200 * time.Millisecond
 
 // Run starts the full-screen console on a terminal. It puts in into raw
 // mode, draws on the alternate screen of out and restores both on return,
@@ -131,7 +133,7 @@ func loop(ctx context.Context, m *model, input <-chan []byte, resized <-chan str
 			}
 			last = frame
 		}
-		if m.s.busy != "" && tick == nil {
+		if m.ticking() && tick == nil {
 			tick = time.After(tickEvery)
 		}
 		select {

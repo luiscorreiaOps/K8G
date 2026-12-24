@@ -3,14 +3,17 @@ package kubernetes
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
+	"github.com/luiscorreiaOps/K8G/internal/logx"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -160,6 +163,27 @@ func mergeNamespaceCoverage(parts []domain.Coverage, scope string) domain.Covera
 		merged.ContinuationRemaining = false
 	}
 	return merged
+}
+
+// logListFailure reports the cause of a failed list. The caller's summary
+// names every incomplete list by its reason code; this adds the underlying
+// error (connection refused, TLS, an API server 5xx), rate limited per
+// collection so a cluster that is down costs one line, not one per list.
+// Denials and deadlines are left to that summary, which already says what
+// to change.
+func logListFailure(ctx context.Context, gvr schema.GroupVersionResource, ns string, namespaced bool, reason string, err error) {
+	if reason != "request-failed-or-timeout" || ctx.Err() != nil {
+		return
+	}
+	where := gvr.Resource
+	if namespaced && ns != "" {
+		where += " in " + ns
+	}
+	var uerr *url.Error
+	if errors.As(err, &uerr) {
+		err = uerr.Err
+	}
+	logx.From(ctx).Named("collect").WarnEvery("list-failed", "listing %s failed: %s", where, evidence.SafeText(err.Error(), 300))
 }
 
 func ErrorReason(err error) string {
@@ -438,6 +462,7 @@ func collectSelected(ctx context.Context, client dynamic.Interface, discover *di
 		if err != nil {
 			c.Status = "partial"
 			c.Reason = ErrorReason(err)
+			logListFailure(ctx, gvr, ns, namespaced, c.Reason, err)
 			break
 		}
 		c.Pages++

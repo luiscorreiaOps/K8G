@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"sync"
@@ -57,7 +58,7 @@ func Health(ctx context.Context, address, token, tlsTrustFile, tlsServerName str
 	}
 	defer response.Body.Close()
 	if response.StatusCode != 200 {
-		return errors.New("authenticated metrics health check failed")
+		return fmt.Errorf("the server answered HTTP %d", response.StatusCode)
 	}
 	return nil
 }

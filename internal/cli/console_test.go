@@ -185,7 +185,7 @@ func TestConsoleNotesFromRealLogs(t *testing.T) {
 			{Resource: "events", Status: "partial", Reason: "collection-budget-exhausted"},
 			{Resource: "pods", Status: "partial", Reason: "access-denied", IncompleteNamespaces: []string{"team-a"}},
 		}}
-		logCollection(log, b, time.Second)
+		logCollection(log, b, time.Second, time.Minute)
 		log.Warnf("two\nlines \x1b[31mred")
 		log.Log(logx.Warn, "structured", logx.F("resource", "pods"), logx.F("why", "a b"))
 		log.Infof("info is not a note")

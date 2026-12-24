@@ -46,13 +46,13 @@ func RunPlain(ctx context.Context, src Source, caps tui.Caps, in io.Reader, out 
 			fmt.Fprintf(out, "%s\n", caps.Paint(tui.Meta, fmt.Sprintf("collected in %s", time.Since(started).Round(100*time.Millisecond))))
 		case "investigate":
 			if s.snap == nil {
-				s.flash = "no snapshot yet"
+				s.fail("no snapshot yet")
 				return true
 			}
 			fmt.Fprintf(out, "%s\n", caps.Paint(tui.Meta, "investigating "+safe(j.target)+" ..."))
 			rep, err := src.Investigate(ctx, s.snap, j.target)
 			if err != nil {
-				s.flash = "investigation failed: " + safe(err.Error())
+				s.fail("investigation failed: " + safe(err.Error()))
 				return true
 			}
 			s.push(s.investigation(rep, j.target))
@@ -77,7 +77,7 @@ func RunPlain(ctx context.Context, src Source, caps tui.Caps, in io.Reader, out 
 			continue
 		case "b", "back", "esc":
 			if !s.back() {
-				s.flash = "already at the top; q quits"
+				s.say("already at the top; q quits")
 			}
 			continue
 		case "n", "next":
@@ -158,7 +158,7 @@ func printPlain(out io.Writer, s *state, width int) {
 		fmt.Fprintln(out, strings.Join(opts, "   "))
 	}
 	if s.flash != "" {
-		fmt.Fprintln(out, c.Paint(tui.Warning, s.flash))
+		fmt.Fprintln(out, c.Paint(s.flashRole, flashText(c, s.flashRole, s.flash)))
 	}
 	fmt.Fprintln(out, c.Paint(tui.Meta, "commands: number, b back, :help, q quit"))
 }

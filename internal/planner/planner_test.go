@@ -1,11 +1,13 @@
 package planner
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"github.com/luiscorreiaOps/K8G/internal/connectivity"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/graph"
+	"github.com/luiscorreiaOps/K8G/internal/logx"
 	"github.com/luiscorreiaOps/K8G/internal/runbook"
 	"strings"
 	"testing"
@@ -863,5 +865,30 @@ func TestAdaptiveIgnoresEventsThatCannotSupportAHypothesis(t *testing.T) {
 		if err != nil || len(got.Steps) != 1 || got.Steps[0].ID != "inspect-workload-status" {
 			t.Fatalf("%s: the runbook's status step must run first, got %+v %v", name, got.Steps, err)
 		}
+	}
+}
+
+// A probe cut short by its own limit is a problem the operator must see on
+// stderr, not only in the report: one warning naming the probe, the limit
+// and the flag that sets it, with no backend text in it.
+func TestRunAdaptiveWithProbesLogsAProbeTimeout(t *testing.T) {
+	ref := domain.ResourceRef{Cluster: "c", Kind: "Pod", Name: "p", UID: "p"}
+	r := domain.Report{Findings: []domain.Finding{{Analyzer: "pod.crash-loop", Resource: ref}}}
+	b := domain.Bundle{Evidence: []domain.Evidence{{ID: "status", Observation: domain.Observation{Ref: ref}}}}
+	var buf bytes.Buffer
+	ctx := logx.WithLogger(context.Background(), logx.New(&buf, logx.Options{Level: logx.Debug}))
+	probes := []NamedProbe{
+		{Name: "logs", Probe: fakeLogProbe{delay: time.Minute}, Query: `{app="p"}`, Limit: 10, Timeout: 20 * time.Millisecond},
+		{Name: "traces", Probe: fakeLogProbe{lines: []string{"secret log text"}}, Query: "q", Limit: 10},
+	}
+	if _, err := RunAdaptiveWithProbes(ctx, b, r, nil, 2, probes, nil); err != nil {
+		t.Fatal(err)
+	}
+	got := buf.String()
+	if !strings.Contains(got, "logs probe failed after") || !strings.Contains(got, "20ms per-probe limit (--probe-timeout)") {
+		t.Fatalf("expected a warning naming the probe and its limit, got:\n%s", got)
+	}
+	if !strings.Contains(got, "traces probe answered 1 line(s)") || strings.Contains(got, "secret log text") {
+		t.Fatalf("expected a debug line with the count but not the text, got:\n%s", got)
 	}
 }

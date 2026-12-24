@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"sort"
 	"time"
 
@@ -183,6 +184,7 @@ func RunAdaptiveWithProbes(ctx context.Context, b domain.Bundle, r domain.Report
 				started := time.Now()
 				lines, err := p.Probe.Query(probeCtx, p.Query, p.Limit)
 				res := domain.ExternalProbeResult{Probe: p.Name, Query: p.Query, Start: started, End: time.Now()}
+				logProbe(ctx, probeCtx, p, len(lines), res.End.Sub(started), err)
 				if err != nil {
 					res.Err = err.Error()
 				} else {
@@ -223,6 +225,7 @@ func RunAdaptiveWithProbes(ctx context.Context, b domain.Bundle, r domain.Report
 				// no reader (or the connectivity-path diagnosis) mistakes
 				// its absence for a clean result.
 				result.ExternalProbes = append(result.ExternalProbes, domain.ExternalProbeResult{Probe: p.Name, Query: p.Query, Err: ErrProbeUnfinished.Error(), Start: launched, End: time.Now()})
+				logx.From(ctx).Named("probes").WarnEvery("probe-unfinished:"+p.Name, "%s probe still running when the investigation deadline passed after %s; its evidence is missing, not empty (raise --timeout, or set --probe-timeout below it)", p.Name, logx.Duration(time.Since(launched)))
 			}
 		}
 		if len(result.ExternalProbes) > 0 {
@@ -236,6 +239,36 @@ func RunAdaptiveWithProbes(ctx context.Context, b domain.Bundle, r domain.Report
 		}
 	}
 	return result, nil
+}
+
+// logProbe reports one finished probe: a failure as a rate-limited warning
+// naming the limit that cut it short, success at debug level with its
+// timing. Only the probe name, line count and the cause are logged, never
+// the lines themselves (backend log text) or request headers.
+func logProbe(ctx, probeCtx context.Context, p NamedProbe, lines int, took time.Duration, err error) {
+	log := logx.From(ctx).Named("probes")
+	if err == nil {
+		log.Debugf("%s probe answered %d line(s) in %s", p.Name, lines, logx.Duration(took))
+		return
+	}
+	why := ""
+	switch {
+	case ctx.Err() != nil:
+		why = "; the investigation deadline passed (raise --timeout)"
+	case probeCtx.Err() != nil && p.Timeout > 0:
+		why = fmt.Sprintf("; it hit the %s per-probe limit (--probe-timeout)", p.Timeout)
+	}
+	log.WarnEvery("probe-failed:"+p.Name, "%s probe failed after %s: %s%s; its evidence is missing, not empty", p.Name, logx.Duration(took), probeCause(err), why)
+}
+
+// probeCause is err's text without the request URL a transport error
+// carries, whose encoded query would crowd the cause out of a capped line.
+func probeCause(err error) string {
+	var uerr *url.Error
+	if errors.As(err, &uerr) {
+		err = uerr.Err
+	}
+	return evidence.SafeText(err.Error(), 300)
 }
 
 // prepared is everything run decides before any step executes: the

@@ -281,7 +281,9 @@ func packWriteFailed(ctx context.Context, dir string, err error) error {
 
 func promFetcher(c *prometheus.Client) learn.Fetcher {
 	return func(ctx context.Context, query string, start, end time.Time) ([]routine.Point, error) {
-		return fetchHourly(ctx, c, namedQuery{query: query, name: "series"}, start, end)
+		// learn.Run names the series in its errors; the query is all
+		// fetchHourly needs here.
+		return fetchHourly(ctx, c, namedQuery{query: query}, start, end)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/x/ansi"
 
@@ -19,11 +20,13 @@ const (
 )
 
 type snapshotMsg struct {
+	id   int
 	snap *Snapshot
 	err  error
 }
 
 type investigationMsg struct {
+	id     int
 	target string
 	report domain.Report
 	err    error
@@ -67,10 +70,36 @@ type model struct {
 	// sequence the loop writes before the next frame.
 	textMode  bool
 	termModes string
+	// escs counts Esc presses in a row on a top-level screen; the third
+	// goes to Overview. blinkFrom is the frame the input cursor was last
+	// reset at, so it shows solid right after a key.
+	escs      int
+	blinkFrom int
+	now       func() time.Time
 }
 
 func newModel(ctx context.Context, s *state) *model {
-	return &model{ctx: ctx, s: s, w: 80, h: 24, lay: &layout{}}
+	return &model{ctx: ctx, s: s, w: 80, h: 24, lay: &layout{}, now: time.Now}
+}
+
+// ticking reports whether the screen changes on its own: a spinner, a
+// notice to expire or a blinking input cursor.
+func (m *model) ticking() bool {
+	return len(m.s.running) > 0 || len(m.s.notices) > 0 || m.mode != ""
+}
+
+// held delays a job's result until it has shown as running for minBusy,
+// so even a fast job is seen to run. The context ends the wait.
+func held(ctx context.Context, started time.Time, msg any) any {
+	if d := minBusy - time.Since(started); d > 0 {
+		t := time.NewTimer(d)
+		defer t.Stop()
+		select {
+		case <-t.C:
+		case <-ctx.Done():
+		}
+	}
+	return msg
 }
 
 // start begins the first collection.
@@ -85,36 +114,50 @@ func (m *model) do(j *job) []cmd {
 		m.quit = true
 		return nil
 	}
-	if m.s.busy != "" {
-		m.s.flash = "busy " + m.s.busy + "; wait for it to finish"
-		return nil
-	}
+	now := m.now()
 	switch j.kind {
 	case "scan":
-		m.s.busy = "collecting"
+		if a, ok := m.s.scanning(); ok {
+			m.s.warn(runningLabel(a, now) + " is already running; the header says when it finishes")
+			return nil
+		}
+		scope := m.s.src.Scope()
+		if scope == "*" {
+			scope = "all namespaces"
+		}
+		id := m.s.begin("scan", "", "collecting "+safe(scope), now)
 		src, ctx := m.s.src, m.ctx
 		return []cmd{func() any {
+			started := time.Now()
 			var snap *Snapshot
 			err := guard(func() (err error) {
 				snap, err = src.Snapshot(ctx)
 				return err
 			})
-			return snapshotMsg{snap, err}
+			return held(ctx, started, snapshotMsg{id, snap, err})
 		}}
 	case "investigate":
 		if m.s.snap == nil {
-			m.s.flash = "no snapshot yet"
+			m.s.fail("no snapshot yet; wait for the collection to finish")
 			return nil
 		}
-		m.s.busy = "investigating " + safe(j.target)
+		if n, same := m.s.investigating(j.target); same {
+			m.s.warn("already investigating " + targetLabel(j.target) + "; it opens when it finishes")
+			return nil
+		} else if n >= maxInvestigations {
+			m.s.warn(fmt.Sprintf("%d investigations are running; start another when one finishes", n))
+			return nil
+		}
+		id := m.s.begin("investigate", j.target, "investigating "+targetLabel(j.target), now)
 		src, ctx, snap, target := m.s.src, m.ctx, m.s.snap, j.target
 		return []cmd{func() any {
+			started := time.Now()
 			var r domain.Report
 			err := guard(func() (err error) {
 				r, err = src.Investigate(ctx, snap, target)
 				return err
 			})
-			return investigationMsg{target, r, err}
+			return held(ctx, started, investigationMsg{id, target, r, err})
 		}}
 	}
 	return nil
@@ -138,26 +181,32 @@ func (m *model) update(msg any) []cmd {
 	case sizeMsg:
 		m.w, m.h = msg.w, msg.h
 	case tickMsg:
-		if m.s.busy != "" {
-			m.frame++
-		}
+		m.frame++
+		m.s.expire(m.now())
 	case snapshotMsg:
-		m.s.busy = ""
+		a, _ := m.s.finish(msg.id)
+		took := elapsed(m.now().Sub(a.started))
 		if msg.err != nil {
 			m.s.snap, m.s.err = nil, msg.err.Error()
+			m.s.fail("collection failed after " + took + "; r retries")
 			return nil
 		}
 		m.s.setSnapshot(msg.snap)
+		m.s.announce(m.s.caps.G().Check+" collected in "+took, tui.OK, m.now())
 	case crashMsg:
-		m.s.busy = ""
-		m.s.flash = "background work failed: " + safe(msg.err.Error())
+		// A crash cannot say which job it was: a panic in perform lost
+		// the job's id. Every running job is then ended.
+		m.s.running = nil
+		m.s.fail("background work failed: " + safe(msg.err.Error()))
 	case investigationMsg:
-		m.s.busy = ""
+		a, _ := m.s.finish(msg.id)
+		took := elapsed(m.now().Sub(a.started))
 		if msg.err != nil {
-			m.s.flash = "investigation failed: " + safe(msg.err.Error())
+			m.s.fail("investigation of " + targetLabel(msg.target) + " failed after " + took + ": " + safe(msg.err.Error()))
 			return nil
 		}
 		m.s.push(m.s.investigation(msg.report, msg.target))
+		m.s.announce(m.s.caps.G().Check+" investigated "+targetLabel(msg.target)+" in "+took, tui.OK, m.now())
 	case mouseMsg:
 		return m.mouse(msg)
 	case keyMsg:
@@ -195,6 +244,9 @@ func (m *model) key(k keyMsg) []cmd {
 	}
 	m.s.flash = ""
 	key := k.key
+	if key != "esc" {
+		m.escs = 0
+	}
 	if len(key) == 1 && key >= "0" && key <= "9" {
 		return m.digit(key)
 	}
@@ -205,7 +257,25 @@ func (m *model) key(k keyMsg) []cmd {
 		if !m.s.back() {
 			m.quit = true
 		}
-	case "esc", "backspace", "left":
+	case "esc":
+		// In a sub-page Esc goes back one step. On a top-level screen
+		// other than Overview, the third Esc in a row goes to Overview.
+		if m.s.back() {
+			m.escs = 0
+			return nil
+		}
+		if m.s.tab == tabOverview {
+			m.escs = 0
+			return nil
+		}
+		m.escs++
+		if m.escs >= 3 {
+			m.escs = 0
+			m.s.setTab(tabOverview)
+			return nil
+		}
+		m.s.say(fmt.Sprintf("Esc %d more time(s) goes to Overview", 3-m.escs))
+	case "backspace", "left":
 		if !m.s.back() && key == "left" {
 			m.s.setTab(m.s.tab - 1)
 		}
@@ -235,8 +305,10 @@ func (m *model) key(k keyMsg) []cmd {
 		return m.do(&job{kind: "scan"})
 	case ":":
 		m.mode, m.input = "command", nil
+		m.blinkFrom = m.frame
 	case "/":
 		m.mode, m.input = "filter", []rune(m.s.filter)
+		m.blinkFrom = m.frame
 	case "?":
 		m.s.setTab(tabHelp)
 	case "s":
@@ -254,11 +326,11 @@ func (m *model) toggleTextMode() {
 	m.textMode = !m.textMode
 	if m.textMode {
 		m.termModes = mouseOff
-		m.s.flash = "text mode: drag to select and copy with your terminal; press s to give the mouse back to the console"
+		m.s.say("text mode: drag to select and copy with your terminal; press s to give the mouse back to the console")
 		return
 	}
 	m.termModes = mouseOn
-	m.s.flash = "mouse back to the console: click and wheel work again"
+	m.s.say("mouse back to the console: click and wheel work again")
 }
 
 // digit selects by number: it opens at once when no longer number could
@@ -279,7 +351,7 @@ func (m *model) digit(d string) []cmd {
 	n, err := strconv.Atoi(buf)
 	if err != nil || n == 0 || n > count {
 		m.numBuf = ""
-		m.s.flash = fmt.Sprintf("no row %s here", buf)
+		m.s.fail(fmt.Sprintf("no row %s here", buf))
 		return nil
 	}
 	if idx := m.s.selectableIndex(p, n); idx >= 0 {
@@ -294,6 +366,7 @@ func (m *model) digit(d string) []cmd {
 }
 
 func (m *model) typing(k keyMsg) []cmd {
+	m.blinkFrom = m.frame
 	switch k.key {
 	case "esc":
 		if m.mode == "filter" {
@@ -400,8 +473,12 @@ func (m *model) view() string {
 		scope = "all namespaces"
 	}
 	left := " " + c.Badge(markRole, "K8G") + c.Paint(tui.Meta, "  "+safe(m.s.src.Label())+"  scope ") + safe(scope)
-	if m.s.busy != "" {
-		left += "  " + c.Paint(tui.Keyword, spinner(c, m.frame)) + " " + c.Paint(tui.Meta, m.s.busy)
+	now := m.now()
+	for _, a := range m.s.running {
+		left += "  " + c.Paint(tui.Keyword, spinner(c, m.frame)) + " " + c.Paint(tui.Info, a.label) + c.Paint(tui.Meta, " "+elapsed(now.Sub(a.started)))
+	}
+	for _, n := range m.s.notices {
+		left += "  " + c.Paint(n.role, n.text)
 	}
 	right := c.Paint(tui.OK, "READ-ONLY") + " "
 	if m.textMode {
@@ -586,13 +663,20 @@ func (m *model) footer() string {
 		if s := suggest(string(m.input)); len(s) > 0 {
 			hint = c.Paint(tui.Meta, "   tab: "+strings.Join(s, " "))
 		}
-		return ansi.Truncate(" "+c.Paint(tui.Keyword, ":")+string(m.input)+c.Reverse(" ")+hint, m.w, "")
+		if len(m.input) == 0 && hint == "" {
+			hint = c.Paint(tui.Meta, "   type a command (Tab completes, Enter runs, Esc cancels)")
+		}
+		return ansi.Truncate(" "+c.Paint(tui.Keyword, ":")+string(m.input)+m.cursor()+hint, m.w, "")
 	case m.mode == "filter":
-		return ansi.Truncate(" "+c.Paint(tui.Keyword, "/")+string(m.input)+c.Reverse(" ")+c.Paint(tui.Meta, "   Enter keeps the filter, Esc clears it"), m.w, "")
+		return ansi.Truncate(" "+c.Paint(tui.Keyword, "/")+string(m.input)+m.cursor()+c.Paint(tui.Meta, "   Enter keeps the filter, Esc clears it"), m.w, "")
 	case m.numBuf != "":
 		return " " + c.Paint(tui.Keyword, "row "+m.numBuf) + c.Paint(tui.Meta, "  type more digits or press Enter")
 	case m.s.flash != "":
-		return ansi.Truncate(" "+c.Paint(tui.Warning, m.s.flash), m.w, c.G().Ellipsis)
+		role := m.s.flashRole
+		if role == tui.Plain {
+			role = tui.Warning
+		}
+		return ansi.Truncate(" "+c.Paint(role, flashText(c, role, m.s.flash)), m.w, c.G().Ellipsis)
 	}
 	keys := [][2]string{{"click/num/arrows", "select"}, {"Enter", "open"}, {"Esc", "back"}, {"Tab", "screens"}, {"/", "filter"}, {":", "command"}, {"?", "help"}, {"q", "quit"}}
 	var b strings.Builder
@@ -600,6 +684,19 @@ func (m *model) footer() string {
 		b.WriteString(" " + c.Paint(tui.Keyword, k[0]) + " " + c.Paint(tui.Meta, k[1]) + " ")
 	}
 	return ansi.Truncate(b.String(), m.w, "")
+}
+
+// cursor is the input cursor: a block that blinks about twice a second,
+// solid right after a key, so an open command line catches the eye.
+func (m *model) cursor() string {
+	c := m.s.caps
+	if ((m.frame-m.blinkFrom)/3)%2 == 1 {
+		return " "
+	}
+	if !c.Color {
+		return "_"
+	}
+	return c.Reverse(" ")
 }
 
 // fit places right at the right edge of a width-wide line after left.

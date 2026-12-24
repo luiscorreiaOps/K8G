@@ -47,7 +47,14 @@ type state struct {
 	mapRoot string
 	stack   []detail
 	flash   string
-	busy    string
+	// flashRole colors flash: Critical for errors, Warning for refusals,
+	// Info for information.
+	flashRole tui.Role
+	// running lists jobs in the background; notices are short-lived
+	// header lines about finished ones.
+	running []activity
+	notices []notice
+	nextID  int
 }
 
 func newState(src Source, caps tui.Caps) *state {
@@ -158,19 +165,6 @@ func refSegs(r domain.ResourceRef, width int) []any {
 	}
 	pad := max(0, width-ansi.StringWidth(kind+" "+ns+name))
 	return []any{tui.Kind, kind + " ", tui.Meta, ns, name + strings.Repeat(" ", pad)}
-}
-
-// refWidth is the widest resource of rs in refSegs form, at most limit.
-func refWidth(limit int, rs ...domain.ResourceRef) int {
-	w := 0
-	for _, r := range rs {
-		s := safe(r.Kind) + " " + safe(r.Name)
-		if r.Namespace != "" {
-			s += " " + safe(r.Namespace)
-		}
-		w = max(w, ansi.StringWidth(s))
-	}
-	return min(w, limit)
 }
 
 // targetLabel shows an investigate target ("ns/Kind/name") the way
@@ -351,14 +345,25 @@ func stripStyle(s string) string {
 
 func (s *state) incidentItems(limit int) []item {
 	var items []item
+	var rows [][]line
+	var shown []domain.Incident
 	for i, inc := range s.sortedIncidents() {
 		if limit > 0 && i == limit {
 			break
 		}
-		inc := inc
-		rules := strings.Join(inc.Rules, ", ")
+		shown = append(shown, inc)
+		n := len(inc.FindingRefs)
+		rows = append(rows, []line{
+			txt(tui.SeverityRole(inc.Severity), s.caps.G().Dot+" "+inc.Severity),
+			txt(refSegs(inc.Resource, 0)),
+			txt(tui.Meta, fmt.Sprintf("%d %s", n, plural(n, "finding", "findings"))),
+			txt(tui.Rule, safe(strings.Join(inc.Rules, ", "))),
+		})
+	}
+	for i, l := range align(s.caps.G().Ellipsis, "  ", []col{{}, {max: 48}, {}, {}}, rows...) {
+		inc := shown[i]
 		items = append(items, item{
-			l:   txt(" ", tui.SeverityRole(inc.Severity), s.caps.G().Dot+" "+fmt.Sprintf("%-8s", inc.Severity), " ", refSegs(inc.Resource, 44), tui.Meta, fmt.Sprintf(" %2d %-8s  ", len(inc.FindingRefs), plural(len(inc.FindingRefs), "finding", "findings")), tui.Rule, safe(rules)),
+			l:   append(txt(" "), l...),
 			act: func(st *state) *job { return &job{kind: "investigate", target: target(inc.Resource)} },
 		})
 	}
@@ -371,17 +376,14 @@ func (s *state) findings() page {
 	p := page{title: tabs[tabFindings], head: head, empty: "  No findings from available evidence; this is not a cluster health guarantee."}
 	// Columns are as wide as their widest entry, so the observation keeps
 	// the rest of the row.
-	var refs []domain.ResourceRef
-	ruleW := 0
+	var rows [][]line
 	for _, f := range fs {
-		refs = append(refs, f.Resource)
-		ruleW = max(ruleW, len(safe(f.Analyzer)))
+		rows = append(rows, []line{txt(tui.SeverityRole(f.Severity), s.caps.G().Dot+" "+f.Severity), txt(refSegs(f.Resource, 0)), txt(tui.Rule, safe(f.Analyzer)), txt(tui.Meta, safe(f.Explanation))})
 	}
-	refW := refWidth(40, refs...)
-	for _, f := range fs {
-		f := f
+	for i, l := range align(s.caps.G().Ellipsis, "  ", []col{{}, {max: 48}, {max: 34}, {}}, rows...) {
+		f := fs[i]
 		p.items = append(p.items, item{
-			l:   txt(" ", tui.SeverityRole(f.Severity), s.caps.G().Dot+" "+fmt.Sprintf("%-8s", f.Severity), " ", refSegs(f.Resource, refW), "  ", tui.Rule, fmt.Sprintf("%-*s", min(ruleW, 30), safe(f.Analyzer)), "  ", tui.Meta, safe(f.Explanation)),
+			l:   append(txt(" "), l...),
 			act: func(st *state) *job { st.push(st.findingDetail(f)); return nil },
 		})
 	}
@@ -404,15 +406,23 @@ func (s *state) coverage() page {
 	complete, total, _ := s.coverageSummary()
 	head := []line{
 		txt(tui.Meta, fmt.Sprintf(" %d of %d lists complete; a partial list means absence proves nothing", complete, total)),
-		txt(tui.Strong, "      RESOURCE                       STATUS       OBJECTS  PAGES  REASON"),
 	}
-	p := page{title: tabs[tabCoverage], head: head}
+	p := page{title: tabs[tabCoverage]}
+	rows := [][]line{{txt(tui.Strong, "RESOURCE"), txt(tui.Strong, "STATUS"), txt(tui.Strong, "OBJECTS"), txt(tui.Strong, "PAGES"), txt(tui.Strong, "REASON")}}
 	for _, c := range domain.SortedCoverage(s.snap.Report.Coverage) {
 		reason := c.Reason
 		if len(c.IncompleteNamespaces) > 0 {
 			reason += " in " + strings.Join(c.IncompleteNamespaces, ",")
 		}
-		p.items = append(p.items, item{l: txt(" ", fmt.Sprintf("%-30s", resourceName(c.Resource)), " ", tui.CoverageRole(c.Status), fmt.Sprintf("%-12s", c.Status), fmt.Sprintf(" %7d  %5d  ", c.Objects, c.Pages), tui.Meta, safe(reason))})
+		rows = append(rows, []line{txt(resourceName(c.Resource)), txt(tui.CoverageRole(c.Status), c.Status), txt(fmt.Sprint(c.Objects)), txt(fmt.Sprint(c.Pages)), txt(tui.Meta, safe(reason))})
+	}
+	table := align(s.caps.G().Ellipsis, "  ", []col{{max: 48}, {}, {right: true}, {right: true}, {}}, rows...)
+	// The heading lines up with the rows, which the list draws after a
+	// pointer and a number column.
+	head = append(head, append(txt("      "), table[0]...))
+	p.head = head
+	for _, l := range table[1:] {
+		p.items = append(p.items, item{l: append(txt(" "), l...)})
 	}
 	for _, n := range s.snap.Notes {
 		p.items = append(p.items, item{l: txt(tui.Warning, " note ", safe(n))})
@@ -469,6 +479,7 @@ func (s *state) openMap(key string) {
 func (s *state) investigation(r domain.Report, tgt string) page {
 	inv := r.Investigation
 	g := s.caps.G()
+	ell := g.Ellipsis
 	body := []line{txt(" ", tui.Strong, "INVESTIGATION", "  ", targetLabel(tgt))}
 	if inv == nil {
 		return page{title: "Investigation", body: append(body, txt(tui.Meta, "   no investigation result"))}
@@ -478,11 +489,15 @@ func (s *state) investigation(r domain.Report, tgt string) page {
 		runbook = inv.RunbookID + " v" + inv.RunbookVersion
 	}
 	body = append(body, txt(tui.Meta, "   runbook ", safe(runbook), tui.Meta, fmt.Sprintf("   %d of %d step(s), stopped: %s", len(inv.Steps), inv.MaxSteps, safe(inv.StopReason))), nil, txt(tui.Strong, " STEPS"))
+	var steps [][]line
 	for i, st := range inv.Steps {
-		body = append(body, txt(tui.Meta, fmt.Sprintf("   %d  ", i+1), fmt.Sprintf("%-28s", safe(st.ID)), " ", tuiStatus(st.Status), fmt.Sprintf("%-26s", safe(st.Status)), tui.Meta, fmt.Sprintf(" %d observation(s)", len(st.EvidenceRefs))))
+		n := len(st.EvidenceRefs)
+		steps = append(steps, []line{txt(tui.Meta, fmt.Sprint(i+1)), txt(safe(st.ID)), txt(tuiStatus(st.Status), safe(st.Status)), txt(tui.Meta, fmt.Sprintf("%d %s", n, plural(n, "observation", "observations")))})
 	}
+	body = append(body, indent("   ", align(ell, "  ", []col{{right: true}, {}, {}, {}}, steps...))...)
 	body = append(body, nil, txt(tui.Strong, " HYPOTHESES", tui.Meta, "  ranked by evidence, not proven causes"))
 	var waiting []string
+	var hyps [][]line
 	shown := 0
 	for _, h := range inv.Hypotheses {
 		if h.State == "insufficient-evidence" && h.Role == "" {
@@ -492,9 +507,10 @@ func (s *state) investigation(r domain.Report, tgt string) page {
 			continue
 		}
 		role, glyph := s.caps.Hypothesis(h.State)
-		body = append(body, txt("   ", role, glyph+" "+fmt.Sprintf("%-26s", h.State), " ", tui.Keyword, fmt.Sprintf("%-20s", safe(h.Category)), " ", tui.Meta, safe(h.Explanation)))
+		hyps = append(hyps, []line{txt(role, glyph+" "+h.State), txt(tui.Keyword, safe(h.Category)), txt(tui.Meta, safe(h.Explanation))})
 		shown++
 	}
+	body = append(body, indent("   ", align(ell, "  ", []col{{}, {max: 30}, {}}, hyps...))...)
 	if shown == 0 {
 		body = append(body, txt(tui.Meta, "   no hypothesis has evidence yet"))
 	}
@@ -503,15 +519,19 @@ func (s *state) investigation(r domain.Report, tgt string) page {
 	}
 	if rc := inv.RecentChanges; rc != nil && len(rc.Changes) > 0 {
 		body = append(body, nil, txt(tui.Strong, " RECENT CHANGES", tui.Meta, "  before first failure "+safe(rc.FirstFailureAt)))
+		var changes [][]line
 		for _, c := range rc.Changes {
-			body = append(body, txt(tui.Meta, "   "+safe(c.At)+"  ", fmt.Sprintf("%-14s", safe(c.Kind)), " ", ref(c.Resource), tui.Meta, "  "+safe(c.Summary)))
+			changes = append(changes, []line{txt(tui.Meta, safe(c.At)), txt(safe(c.Kind)), txt(refSegs(c.Resource, 0)), txt(tui.Meta, safe(c.Summary))})
 		}
+		body = append(body, indent("   ", align(ell, "  ", []col{{}, {}, {max: 48}, {}}, changes...))...)
 	}
 	if len(r.Findings) > 0 {
 		body = append(body, nil, txt(tui.Strong, " FINDINGS IN SCOPE"))
+		var fs [][]line
 		for _, f := range r.Findings {
-			body = append(body, txt("   ", tui.SeverityRole(f.Severity), g.Dot+" "+fmt.Sprintf("%-8s", f.Severity), " ", tui.Rule, fmt.Sprintf("%-30s", safe(f.Analyzer)), " ", refSegs(f.Resource, 0)))
+			fs = append(fs, []line{txt(tui.SeverityRole(f.Severity), g.Dot+" "+f.Severity), txt(tui.Rule, safe(f.Analyzer)), txt(refSegs(f.Resource, 0))})
 		}
+		body = append(body, indent("   ", align(ell, "  ", []col{{}, {max: 34}, {}}, fs...))...)
 	}
 	key := ""
 	if ns, kind, name, err := domain.ParseTarget(tgt); err == nil {

@@ -329,7 +329,7 @@ k8g scan --config shop.json`,
 			return domain.Bundle{}, fail(1, err.Error())
 		}
 		b := collector.Collect(ctx, client, restCfg, id, opts)
-		logCollection(log, b, time.Since(started))
+		logCollection(log, b, time.Since(started), timeout)
 		return b, nil
 	}
 	// connectForWatch opens the long-lived connection used by watch
@@ -473,6 +473,7 @@ k8g scan --config shop.json`,
 			}
 		}
 		analyzeCtx, analyzeSpan := telemetry.Tracer().Start(cmd.Context(), "k8g.analyze")
+		analyzeStarted := time.Now()
 		r := analyzers.Analyze(b)
 		if cmd.Name() != "topology" {
 			extRunner.ApplyScoped(analyzeCtx, b, &r, externalScope(cmd, args))
@@ -483,6 +484,7 @@ k8g scan --config shop.json`,
 		}
 		analyzeSpan.SetAttributes(telemetry.Int("findingsCount", len(r.Findings)), telemetry.String("status", r.Status))
 		analyzeSpan.End()
+		logFor(cmd, "analyze").Debugf("analyzed %d evidence record(s) into %d finding(s), status %s, in %s", len(b.Evidence), len(r.Findings), r.Status, logx.Duration(time.Since(analyzeStarted)))
 		findingsHistogram, _ := telemetry.Meter().Int64Histogram("k8g.findings.count", metric.WithDescription("Findings produced by one analysis pass"))
 		findingsHistogram.Record(analyzeCtx, int64(len(r.Findings)), metric.WithAttributes(telemetry.String("status", r.Status)))
 		if prometheusEndpoint != "" && cmd.Name() != "topology" {
@@ -496,9 +498,15 @@ k8g scan --config shop.json`,
 				probeNamespace = ""
 			}
 			probeCtx, probeSpan := telemetry.Tracer().Start(cmd.Context(), "k8g.metrics-probe")
+			probeStarted := time.Now()
 			probeFindings, perr := metricsprobe.Probe(probeCtx, promClient, r.Cluster, probeNamespace, prometheusThreshold, r.Status, time.Now().UTC())
 			probeSpan.SetAttributes(telemetry.Int("findingsCount", len(probeFindings)), telemetry.Bool("failed", perr != nil))
 			probeSpan.End()
+			if perr != nil {
+				logFor(cmd, "probes").WarnEvery("saturation-probe", "prometheus saturation probe failed after %s (15s limit per request): %s; no CPU, memory or PVC saturation findings this run", logx.Duration(time.Since(probeStarted)), evidence.SafeText(perr.Error(), 300))
+			} else {
+				logFor(cmd, "probes").Debugf("prometheus saturation probe returned %d finding(s) in %s", len(probeFindings), logx.Duration(time.Since(probeStarted)))
+			}
 			// A failing metrics backend is a coverage gap for this optional
 			// evidence class, not a reason to discard the Kubernetes API
 			// analysis. It is recorded as a limitation, never reported as "no
@@ -785,6 +793,7 @@ k8g scan --config shop.json`,
 				}
 				advisor = graphContextAdvisor{inner: advisor, graph: history, runbooks: runbookResults, incidents: similarIncidents, activeGraph: active, activeMetrics: activeMetrics, guard: egressGuard}
 			}
+			investigateStarted := time.Now()
 			investigateCtx, investigateSpan := telemetry.Tracer().Start(cmd.Context(), "k8g.investigate", trace.WithAttributes(telemetry.Int("maxSteps", maxSteps), telemetry.Bool("advisor", advisor != nil), telemetry.Bool("adaptive", adaptive)))
 			var result planner.Result
 			var err error
@@ -804,7 +813,14 @@ k8g scan --config shop.json`,
 					// TargetQuery detects which namespace label this Loki
 					// indexes (Promtail, OTel/Alloy, Fluent Bit, ...) instead
 					// of assuming one label schema.
-					query := loki.TargetQuery(cmd.Context(), client, targetEvidence.Observation.Ref.Kind, targetEvidence.Observation.Ref.Namespace, targetEvidence.Observation.Ref.Name)
+					// Label detection is one more request to the same
+					// backend, so --probe-timeout bounds it too.
+					labelsCtx, cancelLabels := cmd.Context(), context.CancelFunc(func() {})
+					if probeTimeout > 0 {
+						labelsCtx, cancelLabels = context.WithTimeout(cmd.Context(), probeTimeout)
+					}
+					query := loki.TargetQuery(labelsCtx, client, targetEvidence.Observation.Ref.Kind, targetEvidence.Observation.Ref.Namespace, targetEvidence.Observation.Ref.Name)
+					cancelLabels()
 					probes = append(probes, planner.NamedProbe{Name: "logs", Probe: loki.Probe{Client: client, Lookback: logLookback}, Query: query, Limit: logLimit})
 				}
 				if prometheusEndpoint != "" {
@@ -980,6 +996,7 @@ k8g scan --config shop.json`,
 			}
 			investigateSpan.SetAttributes(telemetry.String("stopReason", result.StopReason))
 			investigateSpan.End()
+			logFor(cmd, "investigate").Debugf("investigation ran %d step(s), %d probe(s), %d model call(s) in %s; stop reason %s", len(result.Steps), len(result.ExternalProbes), result.Calls, logx.Duration(time.Since(investigateStarted)), orOff(result.StopReason))
 			investigateCounter, _ := telemetry.Meter().Int64Counter("k8g.investigate.runs", metric.WithDescription("Bounded investigation runs, by stop reason"))
 			investigateCounter.Add(investigateCtx, 1, metric.WithAttributes(telemetry.String("stopReason", result.StopReason)))
 			if err != nil {

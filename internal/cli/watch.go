@@ -14,6 +14,7 @@ import (
 	collector "github.com/luiscorreiaOps/K8G/internal/collect/kubernetes"
 	"github.com/luiscorreiaOps/K8G/internal/config"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/graph"
 	"github.com/luiscorreiaOps/K8G/internal/guardian"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
@@ -532,7 +533,21 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 					enqueue("teams", teams != nil, signal.ID, "guardian-signal", signal)
 					enqueue("pagerduty", pagerDuty != nil, signal.ID, "guardian-signal", signal)
 				}
-				sent, dead, err := outbox.DrainOutbox(cmd.Context(), outboxMaxAttempts, now, outboxSender(cmd.Context(), webhook, slack, teams, pagerDuty, jira, serviceNow))
+				send := outboxSender(cmd.Context(), webhook, slack, teams, pagerDuty, jira, serviceNow)
+				sent, dead, err := outbox.DrainOutbox(cmd.Context(), outboxMaxAttempts, now, func(destination, event string, payload []byte) error {
+					started := time.Now()
+					serr := send(destination, event, payload)
+					took := logx.Duration(time.Since(started))
+					if serr != nil {
+						// A failure the outbox keeps for the next drain is
+						// still a failure: say so now, once a minute per
+						// destination, not only when it is dead-lettered.
+						log.WarnEvery("outbox-send:"+destination, "%s notification delivery failed after %s: %s; kept in the outbox for the next sample (k8g outbox list --db %s)", destination, took, evidence.SafeText(serr.Error(), 300), outboxDB)
+					} else {
+						log.Debugf("%s %s notification delivered in %s", destination, event, took)
+					}
+					return serr
+				})
 				if sent > 0 {
 					log.Infof("delivered %d notification(s) from the outbox", sent)
 				}
@@ -546,37 +561,37 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 				for _, incident := range s.Report.Incidents {
 					if webhook != nil && webhookDedup.ShouldSend(incident.ID, now) {
 						if err := webhook.Send(cmd.Context(), "incident", incident); err != nil {
-							log.Warnf("incident notification delivery failed: %s", err)
+							log.WarnEvery("notify:webhook:incident", "incident notification delivery failed: %s", err)
 							webhookDedup.MarkFailed(incident.ID)
 						}
 					}
 					if slack != nil && slackDedup.ShouldSend(incident.ID, now) {
 						if err := slack.SendIncident(cmd.Context(), incident); err != nil {
-							log.Warnf("Slack incident notification delivery failed: %s", err)
+							log.WarnEvery("notify:slack:incident", "Slack incident notification delivery failed: %s", err)
 							slackDedup.MarkFailed(incident.ID)
 						}
 					}
 					if teams != nil && teamsDedup.ShouldSend(incident.ID, now) {
 						if err := teams.SendIncident(cmd.Context(), incident); err != nil {
-							log.Warnf("Teams incident notification delivery failed: %s", err)
+							log.WarnEvery("notify:teams:incident", "Teams incident notification delivery failed: %s", err)
 							teamsDedup.MarkFailed(incident.ID)
 						}
 					}
 					if pagerDuty != nil && pagerDutyDedup.ShouldSend(incident.ID, now) {
 						if err := pagerDuty.SendIncident(cmd.Context(), incident); err != nil {
-							log.Warnf("PagerDuty incident notification delivery failed: %s", err)
+							log.WarnEvery("notify:pagerduty:incident", "PagerDuty incident notification delivery failed: %s", err)
 							pagerDutyDedup.MarkFailed(incident.ID)
 						}
 					}
 					if jira != nil && jiraDedup.ShouldSend(incident.ID, now) {
 						if err := jira.SendIncident(cmd.Context(), incident); err != nil {
-							log.Warnf("Jira incident delivery failed: %s", err)
+							log.WarnEvery("notify:jira:incident", "Jira incident delivery failed: %s", err)
 							jiraDedup.MarkFailed(incident.ID)
 						}
 					}
 					if serviceNow != nil && serviceNowDedup.ShouldSend(incident.ID, now) {
 						if err := serviceNow.SendIncident(cmd.Context(), incident); err != nil {
-							log.Warnf("ServiceNow incident delivery failed: %s", err)
+							log.WarnEvery("notify:servicenow:incident", "ServiceNow incident delivery failed: %s", err)
 							serviceNowDedup.MarkFailed(incident.ID)
 						}
 					}
@@ -584,19 +599,19 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 				for _, incident := range clearedIncidents {
 					if pagerDuty != nil {
 						if err := pagerDuty.ResolveIncident(cmd.Context(), incident.ID); err != nil {
-							log.Warnf("PagerDuty resolve delivery failed: %s", err)
+							log.WarnEvery("notify:pagerduty:resolve", "PagerDuty resolve delivery failed: %s", err)
 							openIncidents[incident.ID] = incident
 						}
 					}
 					if jira != nil {
 						if err := jira.ResolveIncident(cmd.Context(), incident); err != nil {
-							log.Warnf("Jira resolve delivery failed: %s", err)
+							log.WarnEvery("notify:jira:resolve", "Jira resolve delivery failed: %s", err)
 							openIncidents[incident.ID] = incident
 						}
 					}
 					if serviceNow != nil {
 						if err := serviceNow.ResolveIncident(cmd.Context(), incident); err != nil {
-							log.Warnf("ServiceNow resolve delivery failed: %s", err)
+							log.WarnEvery("notify:servicenow:resolve", "ServiceNow resolve delivery failed: %s", err)
 							openIncidents[incident.ID] = incident
 						}
 					}
@@ -604,25 +619,25 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 				for _, signal := range s.Guardian {
 					if webhook != nil && webhookDedup.ShouldSend(signal.ID, now) {
 						if err := webhook.Send(cmd.Context(), "guardian-signal", signal); err != nil {
-							log.Warnf("guardian signal notification delivery failed: %s", err)
+							log.WarnEvery("notify:webhook:guardian", "guardian signal notification delivery failed: %s", err)
 							webhookDedup.MarkFailed(signal.ID)
 						}
 					}
 					if slack != nil && slackDedup.ShouldSend(signal.ID, now) {
 						if err := slack.SendGuardianSignal(cmd.Context(), signal); err != nil {
-							log.Warnf("Slack guardian signal notification delivery failed: %s", err)
+							log.WarnEvery("notify:slack:guardian", "Slack guardian signal notification delivery failed: %s", err)
 							slackDedup.MarkFailed(signal.ID)
 						}
 					}
 					if teams != nil && teamsDedup.ShouldSend(signal.ID, now) {
 						if err := teams.SendGuardianSignal(cmd.Context(), signal); err != nil {
-							log.Warnf("Teams guardian signal notification delivery failed: %s", err)
+							log.WarnEvery("notify:teams:guardian", "Teams guardian signal notification delivery failed: %s", err)
 							teamsDedup.MarkFailed(signal.ID)
 						}
 					}
 					if pagerDuty != nil && pagerDutyDedup.ShouldSend(signal.ID, now) {
 						if err := pagerDuty.SendGuardianSignal(cmd.Context(), signal); err != nil {
-							log.Warnf("PagerDuty guardian signal notification delivery failed: %s", err)
+							log.WarnEvery("notify:pagerduty:guardian", "PagerDuty guardian signal notification delivery failed: %s", err)
 							pagerDutyDedup.MarkFailed(signal.ID)
 						}
 					}

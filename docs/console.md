@@ -54,7 +54,19 @@ Every action works four ways:
   first digit waits for a second one or Enter.
 - **Keyboard:** arrows or `j`/`k`, PgUp/PgDn, Home/End, Enter, Esc or
   Backspace to go back, Tab and Shift+Tab or left/right between screens.
+  In a sub-page Esc goes back one step; on a top-level screen other than
+  Overview, three Esc in a row go to Overview.
 - **Commands:** `:` opens a command line, Tab completes the command name.
+
+Collections and investigations run in the background. The header names
+each running job with a spinner and how long it has run, and a finished
+job leaves a short notice there (`✓ collected in 0.4s`) that disappears
+after a few seconds; every job shows as running for at least 0.7s, so a
+fast one is still seen to run. One collection runs at a time (a second one,
+or `:ns` during one, is refused by name); up to three investigations run
+beside it and open their result when they finish. Errors show in the
+footer in red with a cross; refusals in yellow; information in cyan. The
+command line (`:`) and the filter (`/`) show a blinking cursor.
 
 To copy text, press `s` for text mode: the console hands the mouse to the
 terminal, so a drag selects text and the terminal's own copy works; the

@@ -137,7 +137,7 @@ func deliverOnce(ctx context.Context, targetURL string, client *http.Client, max
 		}
 		resp, doErr := client.Do(req)
 		if doErr != nil {
-			lastErr = doErr
+			lastErr = transportError(doErr, client.Timeout)
 			continue
 		}
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
@@ -164,6 +164,21 @@ func deliverOnce(ctx context.Context, targetURL string, client *http.Client, max
 		}
 	}
 	return lastErr
+}
+
+// transportError is a failed request's cause without its URL: a Slack or
+// Teams incoming webhook URL is itself the credential, and this error is
+// logged, stored in the outbox and printed by 'k8g outbox list'. A request
+// that ran out of time says which limit it hit.
+func transportError(err error, timeout time.Duration) error {
+	var uerr *url.Error
+	if errors.As(err, &uerr) {
+		if uerr.Timeout() && timeout > 0 {
+			return fmt.Errorf("no answer within the %s request limit: %w", timeout, uerr.Err)
+		}
+		return fmt.Errorf("request failed: %w", uerr.Err)
+	}
+	return err
 }
 
 // maxRetryAfter is the longest Retry-After deliverOnce waits in process.

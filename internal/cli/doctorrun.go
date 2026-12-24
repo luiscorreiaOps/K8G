@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/analyzers"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/logx"
 	"github.com/luiscorreiaOps/K8G/internal/tui"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -34,11 +36,33 @@ func runDoctorSteps(ctx context.Context, steps []doctorStep, progress *tui.Progr
 		wg.Go(func() {
 			progress.Begin(s.name)
 			defer progress.End(s.name)
+			started := time.Now()
 			results[i] = s.run(ctx)
+			logDoctorStep(ctx, s.name, results[i], time.Since(started))
 		})
 	}
 	wg.Wait()
 	return results
+}
+
+// logDoctorStep writes one debug line per doctor step that checked
+// something, with its outcome and timing; steps whose component is not
+// configured are left out so the debug log stays short.
+func logDoctorStep(ctx context.Context, name string, checks []doctorCheck, took time.Duration) {
+	log := logx.From(ctx).Named("doctor")
+	if !log.Enabled(logx.Debug) {
+		return
+	}
+	var outcome []string
+	for _, c := range checks {
+		if c.Status != doctorNotConfigured {
+			outcome = append(outcome, c.Name+" "+c.Status)
+		}
+	}
+	if len(outcome) == 0 {
+		return
+	}
+	log.Debugf("step %s: %s in %s", name, strings.Join(outcome, ", "), logx.Duration(took))
 }
 
 // doctorVersionTimeout bounds the first request to the API server, which
@@ -70,7 +94,7 @@ func doctorCluster(ctx context.Context, collect func(context.Context) (domain.Bu
 		}
 		v, err := serverVersion(restCfg)
 		if err != nil {
-			return needs(doctorCheck{Name: "cluster-connection", Status: doctorFail, Detail: "the API server did not answer a version request: " + err.Error()}, skippedVersions), domain.Bundle{}, false
+			return needs(doctorCheck{Name: "cluster-connection", Status: doctorFail, Detail: fmt.Sprintf("the API server did not answer a version request within %s: %s", doctorVersionTimeout, err)}, skippedVersions), domain.Bundle{}, false
 		}
 		versions = doctorCheck{Name: "versions", Status: doctorOK, Detail: k8g + "; Kubernetes " + v}
 	}

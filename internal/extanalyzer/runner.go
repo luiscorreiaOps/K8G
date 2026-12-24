@@ -156,7 +156,11 @@ func (r *Runner) ApplyScoped(ctx context.Context, b domain.Bundle, rep *domain.R
 		if o.err != nil {
 			failed = true
 			reason := reasonOf(o.err)
-			log.WarnEvery("failed:"+o.name, "external analyzer %s unavailable (%s): %s", o.name, reason, sanitize(o.err.Error(), 300))
+			limit := ""
+			if reason == reasonTimeout {
+				limit = fmt.Sprintf("; no answer within the %s per-call limit (--external-analyzer-timeout)", r.opts.Timeout)
+			}
+			log.WarnEvery("failed:"+o.name, "external analyzer %s unavailable (%s): %s%s", o.name, reason, sanitize(o.err.Error(), 300), limit)
 			coverage = append(coverage, domain.Coverage{Resource: "external-analyzer/" + o.name, Namespace: b.Namespace, Status: "unavailable", Reason: "external-analyzer-" + reason})
 			rep.Limitations = append(rep.Limitations, fmt.Sprintf("External analyzer %s was unavailable (%s: %s), so its checks were not evaluated this run.", o.name, reason, sanitize(o.err.Error(), 200)))
 			continue

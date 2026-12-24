@@ -50,8 +50,8 @@ func (b *blockingSource) Snapshot(ctx context.Context) (*Snapshot, error) {
 func TestBackgroundPanicBecomesAnError(t *testing.T) {
 	src := &panicSource{fakeSource: fixture(t), scanPanics: true}
 	m := start(t, src, caps[0], 100, 30)
-	if st(m).busy != "" {
-		t.Fatalf("a crashed collection must not leave the console busy: %q", st(m).busy)
+	if len(st(m).running) != 0 {
+		t.Fatalf("a crashed collection must not leave the console busy: %v", st(m).running)
 	}
 	if v := view(m); !strings.Contains(v, "Collection failed") || !strings.Contains(v, "internal error") {
 		t.Fatalf("a panic while collecting must be shown as a failed collection:\n%s", v)
@@ -64,10 +64,10 @@ func TestBackgroundPanicBecomesAnError(t *testing.T) {
 	src.invPanics = true
 	m = drive(t, m, key("i"))
 	m = drive(t, m, key("1"))
-	if st(m).busy != "" {
-		t.Fatalf("a crashed investigation must not leave the console busy: %q", st(m).busy)
+	if len(st(m).running) != 0 {
+		t.Fatalf("a crashed investigation must not leave the console busy: %v", st(m).running)
 	}
-	if v := view(m); !strings.Contains(v, "investigation failed: internal error") {
+	if v := view(m); !strings.Contains(v, "failed after") || !strings.Contains(v, "internal error") {
 		t.Fatalf("a panic while investigating must be shown:\n%s", v)
 	}
 	checkFrame(t, m, 100, 30)
@@ -102,10 +102,10 @@ func TestLoopSurvivesPanickingWork(t *testing.T) {
 func TestPerformRecoversAnyWork(t *testing.T) {
 	msg := perform(func() any { panic("boom \x1b]0;title\a") })
 	m := start(t, fixture(t), caps[0], 100, 30)
-	st(m).busy = "investigating x"
+	st(m).begin("investigate", "x", "investigating x", time.Now())
 	m.update(msg)
-	if st(m).busy != "" || !strings.Contains(st(m).flash, "internal error") || strings.ContainsRune(st(m).flash, 0x1b) {
-		t.Fatalf("busy %q flash %q", st(m).busy, st(m).flash)
+	if len(st(m).running) != 0 || !strings.Contains(st(m).flash, "internal error") || strings.ContainsRune(st(m).flash, 0x1b) {
+		t.Fatalf("running %v flash %q", st(m).running, st(m).flash)
 	}
 	if got := perform(func() any { return tickMsg{} }); got != (tickMsg{}) {
 		t.Fatalf("perform changed a normal result: %#v", got)
@@ -147,16 +147,16 @@ func TestQuitWhileCollecting(t *testing.T) {
 func TestScopeChangeWaitsForCollection(t *testing.T) {
 	src := fixture(t)
 	m := start(t, src, caps[0], 100, 30)
-	st(m).busy = "collecting"
+	st(m).begin("scan", "", "collecting", time.Now())
 	m = typeText(t, m, ":ns kube-system")
 	m = drive(t, m, key("enter"))
 	if len(src.scopeSeen) != 0 {
 		t.Fatalf("scope changed during a collection: %q", src.scopeSeen)
 	}
-	if !strings.Contains(st(m).flash, "busy collecting") {
+	if !strings.Contains(st(m).flash, "collecting") || !strings.Contains(st(m).flash, "still running") {
 		t.Fatalf("flash %q", st(m).flash)
 	}
-	st(m).busy = ""
+	st(m).running = nil
 	m = typeText(t, m, ":ns kube-system")
 	drive(t, m, key("enter"))
 	if len(src.scopeSeen) != 1 || src.scope != "kube-system" {

@@ -183,7 +183,7 @@ k8g a2a-health --address 127.0.0.1:9097 \
   --tls-trust-file ca.crt --tls-server-name k8g.example.com`,
 		Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 			if err := a2a.Health(cmd.Context(), healthAddress, healthTLSTrustFile, healthTLSServerName); err != nil {
-				return fail(3, "A2A health check failed")
+				return fail(3, "A2A health check failed: "+healthCause(err))
 			}
 			return nil
 		}}

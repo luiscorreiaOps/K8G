@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -87,7 +88,18 @@ func GenerateTokenRaw(path string) error {
 	}
 	return closed
 }
+
+// LoadToken reads a token file written by one of the k8g *-token commands.
+// Errors name the file, never its content.
 func LoadToken(path string) (string, error) {
+	token, err := loadToken(path)
+	if err != nil {
+		return "", fmt.Errorf("token file %s: %w", path, err)
+	}
+	return token, nil
+}
+
+func loadToken(path string) (string, error) {
 	root, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
 		return "", err
@@ -100,7 +112,7 @@ func LoadToken(path string) (string, error) {
 	defer f.Close()
 	opened, err := f.Stat()
 	if err != nil || !opened.Mode().IsRegular() || opened.Mode().Perm()&0137 != 0 {
-		return "", errors.New("API token must be regular, owner-private or read-only to its trusted group")
+		return "", errors.New("must be a regular file, owner-private (chmod 600) or read-only to its trusted group")
 	}
 	if err := ownedByUserOrRoot(opened); err != nil {
 		return "", err
@@ -112,11 +124,11 @@ func LoadToken(path string) (string, error) {
 	var token Token
 	if err := decode(raw, &token); err != nil {
 		// Never echo the content: it may be a token in the wrong format.
-		return "", errors.New("token file is not a K8G token file; create one with the matching k8g *-token command, for example `k8g metrics-token --file`")
+		return "", errors.New("not a K8G token file; create one with the matching k8g *-token command, for example `k8g metrics-token --file`")
 	}
 	decoded, err := hex.DecodeString(token.Token)
 	if err != nil || len(decoded) != 32 {
-		return "", errors.New("API token must contain 32 random bytes")
+		return "", errors.New("the token must contain 32 random bytes")
 	}
 	return token.Token, nil
 }
@@ -142,7 +154,7 @@ func Health(ctx context.Context, address, token string) error {
 	}
 	defer response.Body.Close()
 	if response.StatusCode != 200 {
-		return errors.New("authenticated API health check failed")
+		return fmt.Errorf("the server answered HTTP %d", response.StatusCode)
 	}
 	return nil
 }

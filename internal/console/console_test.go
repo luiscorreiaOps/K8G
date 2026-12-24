@@ -31,6 +31,10 @@ type fakeSource struct {
 	scopeSeen []string
 }
 
+// Jobs normally show as running for at least minBusy; tests drive them
+// synchronously and need no delay.
+func init() { minBusy = 0 }
+
 func (f *fakeSource) Label() string { return "replay fixture" }
 func (f *fakeSource) Scope() string { return f.scope }
 func (f *fakeSource) SetScope(s string) error {
@@ -302,7 +306,7 @@ func TestCommandsAndHostileInput(t *testing.T) {
 		{":map deployment/nao-existe", "not in this snapshot"},
 		{":explain nada.disso", "unknown rule"},
 		{":open 9999", "no row 9999"},
-		{":open x", "usage: open"},
+		{":open x", "usage: :open"},
 		{":ns a;rm -rf /", "invalid namespace"},
 	}
 	for _, c := range cases {
@@ -395,13 +399,13 @@ func TestFailuresAreShownAndRecoverable(t *testing.T) {
 	src.invErr = errors.New("planner rejected")
 	m = drive(t, m, key("i"))
 	m = drive(t, m, key("1"))
-	if !strings.Contains(view(m), "investigation failed: planner rejected") {
+	if !strings.Contains(view(m), "failed after") || !strings.Contains(view(m), "planner rejected") {
 		t.Fatalf("investigation error must be shown:\n%s", view(m))
 	}
 	// A second job while one runs is refused, not queued.
-	st(m).busy = "collecting"
+	st(m).begin("scan", "", "collecting", time.Now())
 	m = drive(t, m, key("r"))
-	if !strings.Contains(view(m), "busy collecting") {
+	if !strings.Contains(view(m), "already running") {
 		t.Fatal("a job while busy must be refused with a message")
 	}
 }
@@ -473,7 +477,7 @@ func TestRandomEventsNeverBreakTheScreen(t *testing.T) {
 				if rng.Intn(3) == 0 {
 					src.scanErr = errors.New("simulated API failure")
 				}
-				st(m).busy = ""
+				st(m).running = nil
 				m = drive(t, m, key("r"))
 			default:
 				m = drive(t, m, investigationMsg{target: "demo/pod/crash", err: errors.New("simulated")})
@@ -541,8 +545,11 @@ func TestResizeSweepKeepsEveryScreenValid(t *testing.T) {
 	for pi, open := range pages {
 		m = open(m)
 		m = drive(t, m, key("end"))
-		for _, busy := range []string{"", "collecting"} {
-			st(m).busy = busy
+		for _, busy := range []bool{false, true} {
+			st(m).running = nil
+			if busy {
+				st(m).begin("scan", "", "collecting all namespaces", time.Now())
+			}
 			for _, sz := range sizes {
 				m = drive(t, m, sizeMsg{sz[0], sz[1]})
 				v := view(m)
@@ -566,7 +573,7 @@ func TestResizeSweepKeepsEveryScreenValid(t *testing.T) {
 				}
 			}
 		}
-		st(m).busy = ""
+		st(m).running = nil
 		st(m).stack = nil
 	}
 }
@@ -637,8 +644,10 @@ func TestHostileContentEverywhere(t *testing.T) {
 		m = typeText(t, m, in)
 		m = drive(t, m, key("enter"))
 		checkFrame(t, m, 100, 30)
-		if j := st(m).busy; j != "" && strings.Contains(j, "..") {
-			t.Fatalf("%q started a job: %s", in, j)
+		for _, a := range st(m).running {
+			if strings.Contains(a.target, "..") || strings.Contains(a.label, "..") {
+				t.Fatalf("%q started a job: %v", in, a)
+			}
 		}
 	}
 	// A pasted newline must not submit (and run) a command.
@@ -738,5 +747,136 @@ func TestTextModeHandsTheMouseToTheTerminal(t *testing.T) {
 	m.update(key("s"))
 	if m.textMode || m.termModes != mouseOn || strings.Contains(m.view(), "TEXT MODE") {
 		t.Fatalf("text mode off: textMode=%v termModes=%q", m.textMode, m.termModes)
+	}
+}
+
+func TestEscThreeTimesGoesToOverviewFromAScreen(t *testing.T) {
+	m := start(t, fixture(t), caps[0], 100, 30)
+	m = drive(t, m, key("f"))
+	m = drive(t, m, key("esc"))
+	m = drive(t, m, key("esc"))
+	if st(m).tab != tabFindings || !strings.Contains(view(m), "1 more time") {
+		t.Fatalf("two Esc must stay on Findings and say how many remain:\n%s", stripStyle(view(m)))
+	}
+	m = drive(t, m, key("esc"))
+	if st(m).tab != tabOverview {
+		t.Fatalf("the third Esc must go to Overview, tab = %d", st(m).tab)
+	}
+	// Another key between presses starts the count again.
+	m = drive(t, m, key("c"))
+	m = drive(t, m, key("esc"))
+	m = drive(t, m, key("j"))
+	m = drive(t, m, key("esc"))
+	m = drive(t, m, key("esc"))
+	if st(m).tab != tabCoverage {
+		t.Fatal("Esc presses split by another key must not count together")
+	}
+	// In a sub-page Esc goes back one step and is not counted.
+	m = drive(t, m, key("f"))
+	m = drive(t, m, key("enter"))
+	if len(st(m).stack) != 1 {
+		t.Fatal("Enter must open the finding")
+	}
+	m = drive(t, m, key("esc"))
+	if len(st(m).stack) != 0 || st(m).tab != tabFindings || m.escs != 0 {
+		t.Fatalf("Esc in a sub-page must go back one step: stack %d tab %d escs %d", len(st(m).stack), st(m).tab, m.escs)
+	}
+}
+
+func TestErrorsShowAsErrors(t *testing.T) {
+	m := start(t, fixture(t), caps[0], 100, 30)
+	m = typeText(t, m, ":open x")
+	m = drive(t, m, key("enter"))
+	footer := m.footer()
+	if st(m).flashRole != tui.Critical || !strings.Contains(footer, caps[0].G().Cross) || !strings.Contains(footer, caps[0].Paint(tui.Critical, caps[0].G().Cross)[:4]) {
+		t.Fatalf("a refused command must show as an error: %q", footer)
+	}
+	m = drive(t, m, key("s"))
+	if st(m).flashRole == tui.Critical {
+		t.Fatal("information must not show as an error")
+	}
+}
+
+func TestJobsRunInBackgroundAndAnnounceWhenDone(t *testing.T) {
+	m := start(t, fixture(t), caps[0], 120, 30)
+	clock := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	m.now = func() time.Time { return clock }
+	st(m).notices = nil
+	// A collection runs; an investigation can start beside it.
+	scan := m.do(&job{kind: "scan"})
+	if len(scan) != 1 {
+		t.Fatal("the collection must start")
+	}
+	inv := m.do(&job{kind: "investigate", target: "demo/Deployment/checkout"})
+	if len(inv) != 1 || len(st(m).running) != 2 {
+		t.Fatalf("an investigation must run beside a collection: %v", st(m).running)
+	}
+	head := stripStyle(strings.SplitN(view(m), "\n", 2)[0])
+	if !strings.Contains(head, "collecting") || !strings.Contains(head, "investigating") {
+		t.Fatalf("the header must name every running job: %q", head)
+	}
+	// A second collection is refused and names the one running.
+	if again := m.do(&job{kind: "scan"}); len(again) != 0 || !strings.Contains(st(m).flash, "collecting") || !strings.Contains(st(m).flash, "already running") {
+		t.Fatalf("a second collection must be refused by name: %q", st(m).flash)
+	}
+	clock = clock.Add(1200 * time.Millisecond)
+	m.update(inv[0]())
+	m.update(scan[0]())
+	if len(st(m).running) != 0 || len(st(m).notices) != 2 {
+		t.Fatalf("finished jobs must leave notices: running %v notices %v", st(m).running, st(m).notices)
+	}
+	if head := stripStyle(strings.SplitN(view(m), "\n", 2)[0]); !strings.Contains(head, "collected in 1.2s") {
+		t.Fatalf("the header must say the job finished: %q", head)
+	}
+	clock = clock.Add(noticeFor + time.Second)
+	m.update(tickMsg{})
+	if len(st(m).notices) != 0 || m.ticking() {
+		t.Fatal("notices must disappear and the ticks stop")
+	}
+}
+
+func TestCommandCursorBlinks(t *testing.T) {
+	m := start(t, fixture(t), caps[0], 100, 30)
+	m = drive(t, m, key(":"))
+	if !m.ticking() {
+		t.Fatal("an open command line must tick so its cursor blinks")
+	}
+	shown := m.footer()
+	for range 3 {
+		m.update(tickMsg{})
+	}
+	if m.footer() == shown {
+		t.Fatal("the cursor must blink")
+	}
+	m = drive(t, m, key("x"))
+	if !strings.Contains(m.footer(), caps[0].Reverse(" ")) {
+		t.Fatal("the cursor must show right after a key")
+	}
+}
+
+func TestCoverageColumnsLineUp(t *testing.T) {
+	m := start(t, fixture(t), tui.Caps{Unicode: true}, 140, 60)
+	m = drive(t, m, key("c"))
+	lines := strings.Split(stripStyle(view(m)), "\n")
+	col := -1
+	for _, l := range lines {
+		if i := strings.Index(l, "STATUS"); i >= 0 && strings.Contains(l, "RESOURCE") {
+			col = i
+			continue
+		}
+		if col < 0 || !strings.HasPrefix(l, "      ") || strings.Contains(l, " note ") {
+			continue
+		}
+		for _, status := range []string{"complete", "partial", "failed", "forbidden"} {
+			if i := strings.Index(l, " "+status); i >= 0 {
+				if i+1 != col {
+					t.Fatalf("status column at %d, heading at %d: %q", i+1, col, l)
+				}
+				break
+			}
+		}
+	}
+	if col < 0 {
+		t.Fatal("no coverage heading")
 	}
 }

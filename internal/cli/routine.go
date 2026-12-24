@@ -87,6 +87,10 @@ const fetchChunk = 7 * 24 * time.Hour
 // fetchHourly reads one hourly series between start and end.
 func fetchHourly(ctx context.Context, c *prometheus.Client, q namedQuery, start, end time.Time) ([]routine.Point, error) {
 	var points []routine.Point
+	label := ""
+	if q.name != "" {
+		label = "series " + q.name + ": "
+	}
 	for from := start; from.Before(end); from = from.Add(fetchChunk) {
 		to := from.Add(fetchChunk - time.Hour)
 		if to.After(end) {
@@ -94,10 +98,10 @@ func fetchHourly(ctx context.Context, c *prometheus.Client, q namedQuery, start,
 		}
 		res, err := c.QueryRange(ctx, q.query, from, to, time.Hour)
 		if err != nil {
-			return nil, fmt.Errorf("series %s: %w", q.name, err)
+			return nil, fmt.Errorf("%s%w", label, err)
 		}
 		if res.ResultType != "matrix" || len(res.Series) > 1 {
-			return nil, fmt.Errorf("series %s: the query returned %d series; aggregate it to one, e.g. with sum(...)", q.name, len(res.Series))
+			return nil, fmt.Errorf("%sthe query returned %d series; aggregate it to one, e.g. with sum(...)", label, len(res.Series))
 		}
 		if len(res.Series) == 0 {
 			continue
@@ -109,11 +113,11 @@ func fetchHourly(ctx context.Context, c *prometheus.Client, q namedQuery, start,
 			points = append(points, routine.Point{At: s.Timestamp.Add(-time.Hour), Value: s.Float})
 		}
 		if len(points) > routine.MaxWindowDays*24+48 {
-			return nil, fmt.Errorf("series %s: more hourly points than the window holds", q.name)
+			return nil, fmt.Errorf("%smore hourly points than the window holds", label)
 		}
 	}
 	if len(points) == 0 {
-		return nil, fmt.Errorf("series %s: no data in the window", q.name)
+		return nil, fmt.Errorf("%sno data in the window", label)
 	}
 	return points, nil
 }

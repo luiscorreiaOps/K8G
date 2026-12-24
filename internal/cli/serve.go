@@ -302,7 +302,7 @@ k8g api-health --token-file ~/.config/k8g-tokens/api.token && echo "API is up"`,
 				return fail(2, err.Error())
 			}
 			if err = localapi.Health(cmd.Context(), healthAddress, token); err != nil {
-				return fail(3, "API health check failed")
+				return fail(3, "API health check failed: "+healthCause(err))
 			}
 			return nil
 		}}

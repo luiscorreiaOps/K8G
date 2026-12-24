@@ -777,7 +777,7 @@ func Health(ctx context.Context, address, tlsTrustFile, tlsServerName string) er
 	}
 	defer response.Body.Close()
 	if response.StatusCode != 200 {
-		return errors.New("A2A health check failed")
+		return fmt.Errorf("the server answered HTTP %d", response.StatusCode)
 	}
 	return nil
 }

@@ -17,6 +17,7 @@ import (
 
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/learnedpack"
+	"github.com/luiscorreiaOps/K8G/internal/logx"
 	"github.com/luiscorreiaOps/K8G/internal/routine"
 )
 
@@ -197,7 +198,7 @@ func Run(ctx context.Context, fetch Fetcher, p Plan) (Result, error) {
 		res.Outcomes = append(res.Outcomes, o)
 	}
 	if read == 0 {
-		return Result{}, errors.New("no series could be read: " + res.Outcomes[0].Reason)
+		return Result{}, fmt.Errorf("no series could be read (%s: %s)", res.Outcomes[0].Series, res.Outcomes[0].Reason)
 	}
 	// Fit the limit: the series whose routines explained the most held-out
 	// hours stay; a model may only order the near-ties at the cut.
@@ -365,7 +366,16 @@ func fetchAll(ctx context.Context, fetch Fetcher, queries []Query, start, end ti
 		sem <- struct{}{}
 		go func() {
 			defer func() { <-sem; wg.Done() }()
+			started := time.Now()
 			out[i].points, out[i].err = fetch(ctx, q.Query, start, end)
+			took := logx.Duration(time.Since(started))
+			if out[i].err != nil {
+				// One line per unreadable series: there are at most
+				// routine.MaxSeries of them, and each names its own cause.
+				logx.From(ctx).Named("learn").Warnf("series %s could not be read after %s: %s", q.Name, took, gateDetail(out[i].err.Error()))
+				return
+			}
+			logx.From(ctx).Named("learn").Debugf("series %s: %d hourly point(s) read in %s", q.Name, len(out[i].points), took)
 		}()
 	}
 	wg.Wait()

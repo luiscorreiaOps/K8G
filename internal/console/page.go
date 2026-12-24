@@ -149,3 +149,80 @@ func trimRight(l line) line {
 	}
 	return l
 }
+
+// col is one column of an aligned table: max caps its width (0: no cap)
+// and right aligns it (counts).
+type col struct {
+	max   int
+	right bool
+}
+
+// align lays rows of cells out as a table, the way K8G's text reports do:
+// every column but the last is as wide as its widest cell, at most its
+// max (a longer cell is cut with ell), and columns are joined by sep. The
+// last column is left as it is, so it takes the rest of the row. Every
+// row has one cell per column.
+func align(ell, sep string, cols []col, rows ...[]line) []line {
+	widths := make([]int, len(cols))
+	for _, r := range rows {
+		for i := 0; i < len(cols)-1 && i < len(r); i++ {
+			widths[i] = max(widths[i], ansi.StringWidth(r[i].plain()))
+		}
+	}
+	for i, c := range cols {
+		if c.max > 0 {
+			widths[i] = min(widths[i], c.max)
+		}
+	}
+	out := make([]line, 0, len(rows))
+	for _, r := range rows {
+		var l line
+		for i, cell := range r {
+			if i > 0 {
+				l = append(l, seg{tui.Plain, sep})
+			}
+			if i == len(cols)-1 {
+				l = append(l, cell...)
+				continue
+			}
+			cell = cell.cut(widths[i], ell)
+			pad := seg{tui.Plain, strings.Repeat(" ", max(0, widths[i]-ansi.StringWidth(cell.plain())))}
+			if cols[i].right {
+				l = append(append(l, pad), cell...)
+			} else {
+				l = append(append(l, cell...), pad)
+			}
+		}
+		out = append(out, l)
+	}
+	return out
+}
+
+// cut shortens l to at most width cells, ending in ell when it cut.
+func (l line) cut(width int, ell string) line {
+	if ansi.StringWidth(l.plain()) <= width {
+		return l
+	}
+	room := max(0, width-ansi.StringWidth(ell))
+	var out line
+	for _, s := range l {
+		w := ansi.StringWidth(s.s)
+		if w <= room {
+			out = append(out, s)
+			room -= w
+			continue
+		}
+		out = append(out, seg{s.r, ansi.Truncate(s.s, room, "") + ell})
+		return out
+	}
+	return out
+}
+
+// indent puts prefix before every line.
+func indent(prefix string, ls []line) []line {
+	out := make([]line, len(ls))
+	for i, l := range ls {
+		out[i] = append(txt(prefix), l...)
+	}
+	return out
+}

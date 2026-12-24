@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/luiscorreiaOps/K8G/internal/evidence"
+	"github.com/luiscorreiaOps/K8G/internal/logx"
 	"github.com/luiscorreiaOps/K8G/internal/observability/podnames"
 )
 
@@ -374,6 +376,7 @@ func TargetQuery(ctx context.Context, c *Client, kind, namespace, name string) s
 	names, err := c.Labels(ctx)
 	if err != nil {
 		names = nil
+		logx.From(ctx).Named("probes").WarnEvery("loki-labels", "loki label list failed: %s; the logs probe guesses the namespace label instead of detecting it", labelsCause(err))
 	}
 	nsLabel, podLabel := streamLabels(names)
 	if podLabel != "" {
@@ -390,6 +393,16 @@ func TargetQuery(ctx context.Context, c *Client, kind, namespace, name string) s
 		return fmt.Sprintf(`{service_name=%q}`, name)
 	}
 	return fmt.Sprintf(`{%s=%q} |= %q`, nsLabel, namespace, name)
+}
+
+// labelsCause is err's text without the request URL a transport error
+// carries.
+func labelsCause(err error) string {
+	var uerr *url.Error
+	if errors.As(err, &uerr) {
+		err = uerr.Err
+	}
+	return evidence.SafeText(err.Error(), 300)
 }
 
 func (p Probe) Query(ctx context.Context, query string, limit int) ([]string, error) {

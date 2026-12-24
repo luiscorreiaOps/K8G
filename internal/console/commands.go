@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
@@ -74,19 +75,19 @@ func (s *state) run(input string) *job {
 			if t := s.selectedTarget(); t != "" {
 				arg = t
 			} else {
-				s.flash = "usage: investigate [namespace/]kind/name"
+				s.fail("usage: :investigate [namespace/]kind/name, or select a row first")
 				return nil
 			}
 		}
 		if _, _, _, err := domain.ParseTarget(arg); err != nil {
-			s.flash = "invalid target: " + safe(err.Error())
+			s.fail("invalid target: " + safe(err.Error()))
 			return nil
 		}
 		return &job{kind: "investigate", target: arg}
 	case "map": // without a target, the tab loop above handled it
 		key, err := s.resolve(arg)
 		if err != "" {
-			s.flash = err
+			s.fail(err)
 			return nil
 		}
 		s.openMap(key)
@@ -94,23 +95,23 @@ func (s *state) run(input string) *job {
 	case "explain":
 		e, ok := knowledge.Lookup(arg)
 		if !ok {
-			s.flash = "unknown rule " + safe(arg) + " (see the Findings screen for rule names)"
+			s.fail("unknown rule " + safe(arg) + " (see the Findings screen for rule names)")
 			return nil
 		}
 		s.push(s.explain(e))
 		return nil
 	case "ns", "namespace":
 		if arg == "" {
-			s.flash = "scope: " + safe(s.src.Scope())
+			s.say("scope: " + safe(s.src.Scope()))
 			return nil
 		}
-		if s.busy != "" {
+		if a, ok := s.scanning(); ok {
 			// The new scope would show over data taken with the old one.
-			s.flash = "busy " + s.busy + "; change the scope when it finishes"
+			s.warn(runningLabel(a, time.Now()) + " is still running; change the scope when it finishes (the header says when)")
 			return nil
 		}
 		if err := s.src.SetScope(arg); err != nil {
-			s.flash = safe(err.Error())
+			s.fail(safe(err.Error()))
 			return nil
 		}
 		s.filter = ""
@@ -131,12 +132,12 @@ func (s *state) run(input string) *job {
 	case "open":
 		n, err := strconv.Atoi(arg)
 		if err != nil {
-			s.flash = "usage: open <number>"
+			s.fail("usage: :open <number>")
 			return nil
 		}
 		return s.openNumber(n)
 	}
-	s.flash = "unknown command " + safe(word) + "; type :help"
+	s.fail("unknown command " + safe(word) + "; type :help")
 	return nil
 }
 
@@ -150,12 +151,12 @@ func (s *state) openNumber(n int) *job {
 				return b.act(s)
 			}
 		}
-		s.flash = fmt.Sprintf("no option %d here", n)
+		s.fail(fmt.Sprintf("no option %d here", n))
 		return nil
 	}
 	idx := s.selectableIndex(p, n)
 	if idx < 0 {
-		s.flash = fmt.Sprintf("no row %d here", n)
+		s.fail(fmt.Sprintf("no row %d here", n))
 		return nil
 	}
 	s.setCursor(idx)

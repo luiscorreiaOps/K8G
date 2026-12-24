@@ -2,7 +2,9 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -15,6 +17,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/tui"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
+	"k8s.io/klog/v2"
 )
 
 // logFlags are the global --log-level, --log-format and --debug flags; their
@@ -62,7 +65,14 @@ func (f *logFlags) install(cmd *cobra.Command) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	cmd.SetContext(logx.WithLogger(ctx, logx.New(errOut, logx.Options{Level: lv, Format: format, Color: color})))
+	logger := logx.New(errOut, logx.Options{Level: lv, Format: format, Color: color})
+	// client-go reports through klog (a request it could not cancel, an API
+	// server deprecation warning, client-side throttling); route it through
+	// the same logger so those lines carry K8G's format and level instead
+	// of klog's own. logx.Logr drops the verbosities that print request
+	// URLs and bodies.
+	klog.SetLogger(logx.Logr(logger.Named("client-go")))
+	cmd.SetContext(logx.WithLogger(ctx, logger))
 	return nil
 }
 
@@ -167,8 +177,8 @@ func probeSummary(loki, prometheus, tempo, elasticsearch, jaeger string) string 
 // logCollection warns when a collection budget cut resource lists short,
 // and writes at debug level one line per collected resource list and a
 // summary, so a slow or partial collection can be traced to the exact list
-// that caused it.
-func logCollection(log *logx.Logger, b domain.Bundle, took time.Duration) {
+// that caused it. limit is the --timeout that bounded the collection.
+func logCollection(log *logx.Logger, b domain.Bundle, took, limit time.Duration) {
 	var cut, failed, denied, clusterDenied, rejected []string
 	objectLimit, deadline := false, false
 	for _, c := range b.Coverage {
@@ -204,11 +214,11 @@ func logCollection(log *logx.Logger, b domain.Bundle, took time.Duration) {
 			hint += " or raise --max-objects"
 		}
 		if deadline {
-			hint += " or raise --timeout"
+			hint += fmt.Sprintf(" or raise --timeout (now %s)", limit)
 		}
 		what := "collection budget reached"
 		if deadline && !objectLimit {
-			what = "collection deadline reached"
+			what = fmt.Sprintf("collection deadline reached after %s", logx.Duration(took))
 		}
 		log.WarnEvery("collection-budget", "%s, %d resource list(s) incomplete: %s; %s", what, len(cut), strings.Join(cut, ", "), hint)
 	}
@@ -231,7 +241,7 @@ func logCollection(log *logx.Logger, b domain.Bundle, took time.Duration) {
 	for _, c := range b.Coverage {
 		objects += c.Objects
 		where := c.Resource
-		if c.Namespace != "" {
+		if c.Namespace != "" && !clusterScopedResource[c.Resource] {
 			where += " in " + c.Namespace
 		}
 		line := fmt.Sprintf("%-8s %-44s %5d object(s), %d page(s)", c.Status, where, c.Objects, c.Pages)
@@ -263,4 +273,22 @@ func namespaceField(cmd *cobra.Command, namespace string) logx.Field {
 		return logx.F("namespace", "all")
 	}
 	return logx.F("namespace", namespace)
+}
+
+// healthCause is a failed health check's cause for its error line: the
+// request URL is left out (the address is the user's own flag), a timeout
+// says so plainly, and 401 says what it usually means.
+func healthCause(err error) string {
+	var uerr *url.Error
+	if errors.As(err, &uerr) {
+		if uerr.Timeout() {
+			return "no answer within 2s; check that the server is running at --address and is not overloaded"
+		}
+		err = uerr.Err
+	}
+	msg := err.Error()
+	if strings.HasSuffix(msg, "HTTP 401") {
+		msg += " (the token file does not match the server's)"
+	}
+	return msg
 }

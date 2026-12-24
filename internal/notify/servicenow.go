@@ -174,7 +174,7 @@ func (s *ServiceNow) do(ctx context.Context, method, target string, body any) (i
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, transportError(err, client.Timeout)
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
