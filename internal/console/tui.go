@@ -62,6 +62,11 @@ type model struct {
 	frame  int
 	lay    *layout
 	quit   bool
+	// textMode hands the mouse to the terminal so text can be selected and
+	// copied with the terminal's own selection; termModes is an escape
+	// sequence the loop writes before the next frame.
+	textMode  bool
+	termModes string
 }
 
 func newModel(ctx context.Context, s *state) *model {
@@ -234,10 +239,26 @@ func (m *model) key(k keyMsg) []cmd {
 		m.mode, m.input = "filter", []rune(m.s.filter)
 	case "?":
 		m.s.setTab(tabHelp)
+	case "s":
+		m.toggleTextMode()
 	case "o", "f", "i", "m", "c", "h":
 		return m.do(m.s.run(key))
 	}
 	return nil
+}
+
+// toggleTextMode switches between the console handling the mouse (click,
+// wheel) and the terminal handling it, so a drag selects text to copy.
+// Keys keep working in both.
+func (m *model) toggleTextMode() {
+	m.textMode = !m.textMode
+	if m.textMode {
+		m.termModes = mouseOff
+		m.s.flash = "text mode: drag to select and copy with your terminal; press s to give the mouse back to the console"
+		return
+	}
+	m.termModes = mouseOn
+	m.s.flash = "mouse back to the console: click and wheel work again"
 }
 
 // digit selects by number: it opens at once when no longer number could
@@ -383,6 +404,9 @@ func (m *model) view() string {
 		left += "  " + c.Paint(tui.Keyword, spinner(c, m.frame)) + " " + c.Paint(tui.Meta, m.s.busy)
 	}
 	right := c.Paint(tui.OK, "READ-ONLY") + " "
+	if m.textMode {
+		right = c.Paint(tui.Keyword, "TEXT MODE") + "  " + right
+	}
 	rows = append(rows, fit(left, right, m.w))
 	// Tabs: full names, or on a narrow terminal clickable letters plus the
 	// active screen's name.

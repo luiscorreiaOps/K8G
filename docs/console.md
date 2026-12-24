@@ -56,6 +56,12 @@ Every action works four ways:
   Backspace to go back, Tab and Shift+Tab or left/right between screens.
 - **Commands:** `:` opens a command line, Tab completes the command name.
 
+To copy text, press `s` for text mode: the console hands the mouse to the
+terminal, so a drag selects text and the terminal's own copy works; the
+header shows `TEXT MODE` and every key still works. Press `s` again to give
+the mouse back to the console. Most terminals also select with Shift+drag
+(Option+drag on macOS) without leaving mouse mode.
+
 | Command | Does |
 |---|---|
 | `:investigate <target>` (`:inv`) | investigate `[namespace/]kind/name`; alone, the selected row |

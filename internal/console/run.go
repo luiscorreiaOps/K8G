@@ -17,9 +17,13 @@ import (
 
 // Terminal modes the console turns on, and their reverse. Mouse: button
 // events (1000, 1002) in SGR encoding (1006); bracketed paste (2004).
+// mouseOff and mouseOn hand the mouse to the terminal and take it back, so
+// text mode ("s") can use the terminal's own selection and copy.
 const (
 	enterModes = "\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?2004h"
 	leaveModes = "\x1b[?2004l\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[0m\x1b[?25h\x1b[?1049l"
+	mouseOff   = "\x1b[?1006l\x1b[?1002l\x1b[?1000l"
+	mouseOn    = "\x1b[?1000h\x1b[?1002h\x1b[?1006h"
 )
 
 // escWait is how long a lone ESC waits for the rest of a sequence before
@@ -113,6 +117,12 @@ func loop(ctx context.Context, m *model, input <-chan []byte, resized <-chan str
 	for {
 		if m.quit {
 			return nil
+		}
+		if m.termModes != "" {
+			if _, err := io.WriteString(out, m.termModes); err != nil {
+				return err
+			}
+			m.termModes = ""
 		}
 		frame := m.view()
 		if frame != last {

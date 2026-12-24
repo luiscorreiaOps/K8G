@@ -719,3 +719,24 @@ func TestOverviewNamesTheCluster(t *testing.T) {
 		t.Fatalf("with names:\n%s", v)
 	}
 }
+
+func TestTextModeHandsTheMouseToTheTerminal(t *testing.T) {
+	m := start(t, fixture(t), caps[0], 100, 30)
+	m.update(key("s"))
+	if !m.textMode || m.termModes != mouseOff {
+		t.Fatalf("text mode on: textMode=%v termModes=%q", m.textMode, m.termModes)
+	}
+	if !strings.Contains(m.view(), "TEXT MODE") {
+		t.Fatal("the header does not show text mode")
+	}
+	// Keys keep working while the terminal has the mouse.
+	m.termModes = ""
+	m.update(key("f"))
+	if m.s.tab != tabFindings {
+		t.Fatalf("tab = %d, want Findings", m.s.tab)
+	}
+	m.update(key("s"))
+	if m.textMode || m.termModes != mouseOn || strings.Contains(m.view(), "TEXT MODE") {
+		t.Fatalf("text mode off: textMode=%v termModes=%q", m.textMode, m.termModes)
+	}
+}

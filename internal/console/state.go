@@ -551,6 +551,7 @@ func (s *state) help() page {
 		k("o f i m c h", "Overview, Findings, Incidents, Map, Coverage, Help"),
 		k("/", "filter findings and incidents"),
 		k("r", "collect a new snapshot"),
+		k("s", "text mode: the terminal takes the mouse, drag to select and copy; s again to return (Shift+drag also selects in most terminals)"),
 		k(":", "type a command"),
 		k("q  Ctrl+C", "quit"),
 		nil,
