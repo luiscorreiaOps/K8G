@@ -1,6 +1,4 @@
-<img src="docs/images/k8g-mark.svg" alt="" width="44" align="right">
-
-# K8G
+# K8G <img src="docs/images/k8g-mark.svg" alt="" width="44" align="right">
 
 [![CI](https://github.com/luiscorreiaOps/K8G/actions/workflows/ci.yaml/badge.svg)](https://github.com/luiscorreiaOps/K8G/actions/workflows/ci.yaml)
 [![Go](https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white)](go.mod)
@@ -104,7 +102,7 @@ Run `k8g --help` for every command and `k8g <command> --help` for its flags.
 - **Design:** [architecture](docs/architecture.md), [threat model](docs/security/threat-model.md), [decision records](docs/adr)
 - **Features:** [network reachability](docs/network-reachability.md), [external analyzers](docs/external-analyzers.md), [remediation operations](docs/remediation-operations.md), [approval keys](docs/security/approval-keys.md)
 - **AI layer:** [model foundation](docs/ai/model-foundation.md), [retrieval](docs/ai/rag.md), [ranking](docs/ai/ranking.md), [providers](docs/ai/providers.md)
-- **Interfaces:** [console](docs/console.md), [console screen map](docs/console-screens.md), [terminal design](docs/design.md), [Grafana dashboard](docs/grafana.md), [local rules](docs/local-rules.md), [learning](docs/learning.md), [local API](docs/openapi.json), [Helm chart](charts/k8g/README.md)
+- **Interfaces:** [console](docs/console.md), [Grafana dashboard](docs/grafana.md), [local rules](docs/local-rules.md), [learning](docs/learning.md), [local API](docs/openapi.json), [Helm chart](charts/k8g/README.md)
 - **Index:** [llms.txt](llms.txt)
 
 ## Data handling
