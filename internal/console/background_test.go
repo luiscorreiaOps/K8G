@@ -163,3 +163,20 @@ func TestScopeChangeWaitsForCollection(t *testing.T) {
 		t.Fatalf("scope not changed after the collection: %q", src.scopeSeen)
 	}
 }
+
+// TestInvestigationOverANewerSnapshotDoesNotOpen checks that an
+// investigation that finishes after the screen moved to a newer snapshot
+// says so instead of opening the old result as current.
+func TestInvestigationOverANewerSnapshotDoesNotOpen(t *testing.T) {
+	m := start(t, fixture(t), caps[0], 120, 30)
+	old := st(m).snap
+	next := *old
+	st(m).setSnapshot(&next)
+	m.update(investigationMsg{id: 1, target: "demo/Pod/x", snap: old})
+	if len(st(m).stack) != 0 {
+		t.Fatal("a stale investigation opened a page")
+	}
+	if v := stripStyle(m.view()); !strings.Contains(v, "older snapshot") {
+		t.Fatalf("no notice for the stale investigation:\n%s", v)
+	}
+}

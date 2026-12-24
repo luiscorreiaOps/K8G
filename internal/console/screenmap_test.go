@@ -129,7 +129,10 @@ var globalInputs = func() []globalInput {
 		globalInput{input{label: "`Shift+Tab`", applies: always, do: pressKeys("shift+tab")}, "previous screen", func(b, a *model, _ string) string {
 			return toTab((b.s.tab+tabCount-1)%tabCount)(b, a, "")
 		}},
-		globalInput{input{label: "`Esc`, `Backspace`, `[esc]`", applies: always, do: pressKeys("esc")}, "back: a page closes; Map: tree returns to Map: chooser; on another screen the third in a row goes to Overview; held 5s on Overview, asks whether to quit", func(b, a *model, prev string) string {
+		globalInput{input{label: "`Esc`, `Backspace`, `[esc]`", applies: always, do: pressKeys("esc")}, "back: a page closes; Map: tree returns to Map: chooser", func(b, a *model, prev string) string {
+			return toScreen(backTo(b, prev, screenName(b)))(b, a, "")
+		}},
+		globalInput{input{label: "`Esc` only", applies: always, do: pressKeys("esc")}, "on a screen other than Overview the third in a row goes to Overview; held 5s on Overview, asks whether to quit", func(b, a *model, prev string) string {
 			return toScreen(backTo(b, prev, screenName(b)))(b, a, "")
 		}},
 		globalInput{input{label: "`q`", applies: always, do: pressKeys("q")}, "back, like Esc; where there is nothing to go back from, quit", func(b, a *model, prev string) string {

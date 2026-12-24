@@ -101,6 +101,7 @@ func Analyze(b domain.Bundle) domain.Report {
 		findingIndex[id] = len(r.Findings)
 		r.Findings = append(r.Findings, f)
 	}
+	x := graph.NewIndex(b)
 	events := map[string][]domain.Evidence{}
 	for _, e := range b.Evidence {
 		if e.Observation.Regarding != nil {
@@ -369,8 +370,8 @@ func Analyze(b domain.Bundle) domain.Report {
 			// Absence is only meaningful when the StorageClass list is complete.
 			if o.StorageClassName != "" && collector.Complete(b, "storageclasses") {
 				exists := false
-				for _, sv := range b.Evidence {
-					if sv.Observation.Ref.Kind == "StorageClass" && sv.Observation.Ref.Name == o.StorageClassName {
+				for _, sv := range x.Of("StorageClass") {
+					if sv.Observation.Ref.Name == o.StorageClassName {
 						exists = true
 						break
 					}
@@ -661,8 +662,8 @@ func Analyze(b domain.Bundle) domain.Report {
 			if collector.Complete(b, "services") {
 				for _, name := range o.IngressBackendServices {
 					exists := false
-					for _, sv := range b.Evidence {
-						if sv.Observation.Ref.Kind == "Service" && sv.Observation.Ref.Namespace == o.Ref.Namespace && sv.Observation.Ref.Name == name {
+					for _, sv := range x.In("Service", o.Ref.Namespace) {
+						if sv.Observation.Ref.Name == name {
 							exists = true
 							break
 						}
@@ -678,9 +679,9 @@ func Analyze(b domain.Bundle) domain.Report {
 			}
 			count := 0
 			refs := []string{}
-			for _, ep := range b.Evidence {
+			for _, ep := range x.In("EndpointSlice", o.Ref.Namespace) {
 				p := ep.Observation
-				if p.Ref.Kind == "EndpointSlice" && p.Ref.Namespace == o.Ref.Namespace && p.ServiceName == o.Ref.Name {
+				if p.ServiceName == o.Ref.Name {
 					count += p.ReadyEndpoints
 					refs = append(refs, ep.ID)
 				}
@@ -689,8 +690,8 @@ func Analyze(b domain.Bundle) domain.Report {
 				msg := "Service has no ready endpoints in the collected EndpointSlices."
 				if collector.Complete(b, "pods") {
 					matches := 0
-					for _, p := range b.Evidence {
-						if p.Observation.Ref.Kind == "Pod" && p.Observation.Ref.Namespace == o.Ref.Namespace && graph.Matches(o.Selector, p.Observation.Labels) {
+					for _, p := range x.In("Pod", o.Ref.Namespace) {
+						if graph.Matches(o.Selector, p.Observation.Labels) {
 							matches++
 							refs = append(refs, p.ID)
 						}
@@ -719,11 +720,8 @@ func Analyze(b domain.Bundle) domain.Report {
 					reasons = append(reasons, fmt.Sprintf("forward target %q is a loopback address -- CoreDNS would be forwarding queries back to itself", target))
 					continue
 				}
-				for _, p := range b.Evidence {
+				for _, p := range x.In("Service", o.Ref.Namespace) {
 					svc := p.Observation
-					if svc.Ref.Kind != "Service" || svc.Ref.Namespace != o.Ref.Namespace {
-						continue
-					}
 					if svc.Ref.Name != "kube-dns" && svc.Ref.Name != "coredns" {
 						continue
 					}
@@ -747,8 +745,8 @@ func Analyze(b domain.Bundle) domain.Report {
 			if len(o.Selector) > 0 && collector.Complete(b, "pods") {
 				matches := 0
 				refs := []string{}
-				for _, p := range b.Evidence {
-					if p.Observation.Ref.Kind == "Pod" && p.Observation.Ref.Namespace == o.Ref.Namespace && graph.Matches(o.Selector, p.Observation.Labels) {
+				for _, p := range x.In("Pod", o.Ref.Namespace) {
+					if graph.Matches(o.Selector, p.Observation.Labels) {
 						matches++
 						refs = append(refs, p.ID)
 					}
@@ -772,8 +770,8 @@ func Analyze(b domain.Bundle) domain.Report {
 			// need rbacInsight.enabled).
 			if o.RoleRefKind == "Role" && collector.Complete(b, "roles") {
 				found := false
-				for _, p := range b.Evidence {
-					if p.Observation.Ref.Kind == "Role" && p.Observation.Ref.Namespace == o.Ref.Namespace && p.Observation.Ref.Name == o.RoleRefName {
+				for _, p := range x.In("Role", o.Ref.Namespace) {
+					if p.Observation.Ref.Name == o.RoleRefName {
 						found = true
 						break
 					}
@@ -783,8 +781,8 @@ func Analyze(b domain.Bundle) domain.Report {
 				}
 			} else if o.RoleRefKind == "ClusterRole" && collector.Complete(b, "clusterroles") {
 				found := false
-				for _, p := range b.Evidence {
-					if p.Observation.Ref.Kind == "ClusterRole" && p.Observation.Ref.Name == o.RoleRefName {
+				for _, p := range x.Of("ClusterRole") {
+					if p.Observation.Ref.Name == o.RoleRefName {
 						found = true
 						break
 					}
@@ -797,8 +795,8 @@ func Analyze(b domain.Bundle) domain.Report {
 			// A ClusterRoleBinding's roleRef.kind is always ClusterRole.
 			if collector.Complete(b, "clusterroles") {
 				found := false
-				for _, p := range b.Evidence {
-					if p.Observation.Ref.Kind == "ClusterRole" && p.Observation.Ref.Name == o.RoleRefName {
+				for _, p := range x.Of("ClusterRole") {
+					if p.Observation.Ref.Name == o.RoleRefName {
 						found = true
 						break
 					}
@@ -875,7 +873,7 @@ func Analyze(b domain.Bundle) domain.Report {
 	}
 	// Runs last: it reads every warning and critical finding above.
 	precededFailures := findPrecededFailures(b, r)
-	lowerAfterDisruption(r.Findings, r.Topology, precededFailures)
+	lowerAfterDisruption(r.Findings, precededFailures)
 	for _, pf := range precededFailures {
 		var extra []string
 		for _, id := range pf.refs {

@@ -52,22 +52,29 @@ Every action works four ways:
   click it again to open it; the wheel scrolls.
 - **Numbers:** type a row's number to open it. With ten or more rows, a
   first digit waits for a second one or Enter.
-- **Keyboard:** arrows or `j`/`k`, PgUp/PgDn, Home/End, Enter, Esc or
+- **Keyboard:** arrows or `j`/`k`, PgUp/PgDn (a whole page, the next one
+  starting right after the last row shown), Home/End, Enter, Esc or
   Backspace to go back, Tab and Shift+Tab or left/right between screens.
   In a sub-page Esc goes back one step; on a top-level screen other than
   Overview, three Esc in a row go to Overview. On Overview, holding Esc for five
   seconds asks whether to leave the console: `y` or Enter leaves, `n` stays.
 - **Commands:** `:` opens a command line, Tab completes the command name.
-- **Sorting:** Findings, Incidents and Coverage sort by a column. `>` or
-  Shift+right picks the next column, `<` or Shift+left the previous one
-  (past the last comes K8G's default order: severity, then resource);
+- **Sorting:** Findings, Incidents and Coverage sort by a column.
+  Shift+right picks the next column, Shift+left the previous one (`>` and
+  `<` do the same; past the last comes K8G's default order: severity, then
+  resource);
   Shift+up and Shift+down set ascending or descending; a click on a column
   heading sorts by it and a second click flips it. The sorted heading
-  carries ▲ or ▼, and the line above the table says the current order. Each screen keeps its own order, and rows that compare
+  carries ▲ or ▼, and the line above the table says the current order and
+  these keys. Each screen keeps its own order, and rows that compare
   equal keep the default order among themselves. A list is laid out once
   per collection: sorting and filtering only reorder or pick the finished
   rows, so a list of 100,000 findings re-sorts in about a tenth of a
   second.
+- **Where you are:** the tab of the screen stays highlighted while pages
+  are open over it, and the line under the tabs names the path, for
+  example `Incidents › Investigation  Deployment shop/checkout`; Esc goes
+  back along it.
 
 Collections and investigations run in the background. The header names
 each running job with a spinner and how long it has run, and a finished
@@ -90,7 +97,7 @@ the mouse back to the console. Most terminals also select with Shift+drag
 | `:investigate <target>` (`:inv`) | investigate `[namespace/]kind/name`; alone, the selected row |
 | `:map <target>` | map around a resource |
 | `:explain <rule>` | the knowledge pack entry of a rule |
-| `:ns <a,b>` / `:ns all` | change the namespace scope and collect again; refused while a collection or investigation runs |
+| `:ns <a,b>` / `:ns all` | change the namespace scope and collect again; refused while a collection runs |
 | `:find <text>` (or `/`) | filter findings and incidents; empty clears |
 | `:sort [column] [asc\|desc]` | sort the list; alone, back to the default order |
 | `:open <n>` | open row n |

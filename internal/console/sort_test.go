@@ -181,7 +181,7 @@ func TestCoverageSortsByObjects(t *testing.T) {
 	}
 	m := start(t, src, caps[0], 160, 60)
 	m = drive(t, m, key("c"))
-	if v := stripStyle(m.view()); !strings.Contains(v, "default order: problems first, then resource") || !strings.Contains(v, "< > or Shift+arrows change it") {
+	if v := stripStyle(m.view()); !strings.Contains(v, "default order: problems first, then resource") || !strings.Contains(v, "Shift+←/→ column   Shift+↑/↓ direction") {
 		t.Fatalf("coverage does not say how it is ordered:\n%s", v)
 	}
 	st(m).sortCommand("objects desc")
@@ -202,5 +202,44 @@ func TestCoverageSortsByObjects(t *testing.T) {
 	}
 	if v := stripStyle(m.view()); !strings.Contains(v, "OBJECTS ▼") || !strings.Contains(v, "sorted by objects, descending") {
 		t.Fatalf("no arrow on OBJECTS:\n%s", v)
+	}
+}
+
+// TestHeadingsLineUpPastAThousandRows checks that the row numbers widen
+// with the list and the headings, and their click zones, move with them.
+func TestHeadingsLineUpPastAThousandRows(t *testing.T) {
+	m := start(t, sortFixture(t, 1200), caps[0], 160, 40)
+	m = drive(t, m, key("f"))
+	m = drive(t, m, key("end"))
+	lines := strings.Split(stripStyle(m.view()), "\n")
+	heading, last := -1, ""
+	for i, l := range lines {
+		if strings.Contains(l, "SEVERITY") {
+			heading = i
+		}
+		if strings.Contains(l, "1200 ") {
+			last = l
+		}
+	}
+	if heading < 0 || last == "" {
+		t.Fatalf("no heading or row 1200:\n%s", strings.Join(lines, "\n"))
+	}
+	col := strings.Index(lines[heading], "SEVERITY")
+	// The severity cell starts where its heading does.
+	if got := strings.IndexFunc(last[col:], func(r rune) bool { return r != ' ' }); got != 0 {
+		t.Fatalf("row 1200 does not line up with its heading:\n%q\n%q", lines[heading], last)
+	}
+	// The click zone keeps the place it has in a short list relative to
+	// its heading.
+	short := drive(t, start(t, sortFixture(t, 30), caps[0], 160, 40), key("f"))
+	shortCol := -1
+	for _, l := range strings.Split(stripStyle(short.view()), "\n") {
+		if i := strings.Index(l, "SEVERITY"); i >= 0 {
+			shortCol = i
+		}
+	}
+	sp, ssp := st(m).current().sortSpans, st(short).current().sortSpans
+	if len(sp) == 0 || len(ssp) == 0 || col-sp[0].x0 != shortCol-ssp[0].x0 || col <= shortCol {
+		t.Fatalf("click zones %v under a heading at %d; a short list has %v at %d", sp, col, ssp, shortCol)
 	}
 }

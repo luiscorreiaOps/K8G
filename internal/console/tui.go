@@ -30,6 +30,9 @@ type investigationMsg struct {
 	target string
 	report domain.Report
 	err    error
+	// snap is the snapshot the investigation ran on; a newer one makes
+	// the result stale.
+	snap *Snapshot
 }
 
 type tickMsg struct{}
@@ -173,7 +176,7 @@ func (m *model) do(j *job) []cmd {
 				r, err = src.Investigate(ctx, snap, target)
 				return err
 			})
-			return held(ctx, started, minBusy, investigationMsg{id, target, r, err})
+			return held(ctx, started, minBusy, investigationMsg{id, target, r, err, snap})
 		}}
 	}
 	return nil
@@ -219,12 +222,19 @@ func (m *model) update(msg any) []cmd {
 		// A crash cannot say which job it was: a panic in perform lost
 		// the job's id. Every running job is then ended.
 		m.s.running = nil
+		m.intro = false
 		m.s.fail("background work failed: " + safe(msg.err.Error()))
 	case investigationMsg:
 		a, _ := m.s.finish(msg.id)
 		took := elapsed(m.now().Sub(a.started))
 		if msg.err != nil {
 			m.s.fail("investigation of " + targetLabel(msg.target) + " failed after " + took + ": " + safe(msg.err.Error()))
+			return nil
+		}
+		if msg.snap != m.s.snap {
+			// The screen moved to a newer snapshot while it ran; its
+			// page would show the old one as current.
+			m.s.warn("investigation of " + targetLabel(msg.target) + " finished on an older snapshot; run it again with :investigate")
 			return nil
 		}
 		m.s.push(m.s.investigation(msg.report, msg.target))
@@ -327,13 +337,13 @@ func (m *model) key(k keyMsg) []cmd {
 	case "down", "j":
 		m.s.move(1)
 	case "pgup":
-		m.s.move(-max(1, m.lay.visible-1))
+		m.s.page(-1, m.lay.visible)
 	case "pgdown", " ":
-		m.s.move(max(1, m.lay.visible-1))
+		m.s.page(1, m.lay.visible)
 	case "home", "g":
-		m.s.move(-1 << 20)
+		m.s.jump(false, m.lay.visible)
 	case "end", "G":
-		m.s.move(1 << 20)
+		m.s.jump(true, m.lay.visible)
 	case "enter":
 		if pendingNumber != "" {
 			n, _ := strconv.Atoi(pendingNumber)
@@ -550,7 +560,7 @@ func (m *model) view() string {
 		if full > m.w {
 			label := " " + strings.ToLower(name[:1]) + " "
 			styled := " " + c.Paint(tui.Keyword, strings.ToLower(name[:1])) + " "
-			if t == m.s.tab && len(m.s.stack) == 0 {
+			if t == m.s.tab {
 				styled = c.Reverse(" " + name + " ")
 				if !c.Color {
 					styled = "[" + name + "]"
@@ -566,7 +576,7 @@ func (m *model) view() string {
 		label := " " + name + " "
 		w := ansi.StringWidth(label)
 		styled := " " + c.Paint(tui.Keyword, name[:1]) + name[1:] + " "
-		if t == m.s.tab && len(m.s.stack) == 0 {
+		if t == m.s.tab {
 			styled = c.Reverse(label)
 			if !c.Color {
 				styled = "[" + name + "]"
@@ -581,7 +591,7 @@ func (m *model) view() string {
 	}
 	rows = append(rows, ansi.Truncate(tabLine, m.w, ""))
 	rule := c.Paint(tui.Meta, strings.Repeat(g.Rule, m.w))
-	rows = append(rows, rule)
+	rows = append(rows, m.trail())
 	p := m.s.current()
 	footer := 2
 	if len(p.buttons) > 0 || len(m.s.stack) > 0 {
@@ -653,12 +663,13 @@ func (m *model) items(p page, space int) []string {
 	}
 	off = max(0, min(off, max(0, len(p.items)-space)))
 	*m.s.offset() = off
+	numW := numberWidth(len(p.items))
 	var rows []string
 	for i := off; i < len(p.items) && len(rows) < space; i++ {
 		it := p.items[i]
-		num := "    "
+		num := strings.Repeat(" ", numW+1)
 		if n := number(p, i); n > 0 {
-			num = fmt.Sprintf("%3d ", n)
+			num = fmt.Sprintf("%*d ", numW, n)
 		}
 		pointer := " "
 		if i == cur && it.act != nil {
@@ -795,3 +806,54 @@ func spinner(c tui.Caps, frame int) string {
 	}
 	return asciiSpinner[frame%len(asciiSpinner)]
 }
+
+// trail is the rule under the tabs. Inside a screen it carries the path
+// from the screen to the page on top ("Incidents › Investigation  Pod
+// demo/web › Map"), so it is always clear where the console is and what
+// Esc goes back to.
+func (m *model) trail() string {
+	c := m.s.caps
+	g := c.G()
+	var steps []string
+	switch {
+	case len(m.s.stack) > 0:
+		steps = append(steps, tabs[m.s.tab])
+		for _, d := range m.s.stack {
+			step := d.p.title
+			if d.p.about != "" {
+				step += "  " + d.p.about
+			}
+			steps = append(steps, step)
+		}
+	case m.s.tab == tabMap && m.s.mapRoot != "":
+		steps = append(steps, tabs[tabMap], "Tree  "+m.s.mapRootLabel())
+	}
+	if len(steps) == 0 {
+		return c.Paint(tui.Meta, strings.Repeat(g.Rule, m.w))
+	}
+	sep := " › "
+	if !c.Unicode {
+		sep = " > "
+	}
+	var b strings.Builder
+	b.WriteString(c.Paint(tui.Meta, g.Rule+" "))
+	for i, st := range steps {
+		if i > 0 {
+			b.WriteString(c.Paint(tui.Keyword, sep))
+		}
+		role := tui.Meta
+		if i == len(steps)-1 {
+			role = tui.Strong
+		}
+		b.WriteString(c.Paint(role, st))
+	}
+	b.WriteString(" ")
+	text := b.String()
+	fill := max(0, m.w-ansi.StringWidth(text))
+	return ansi.Truncate(text+c.Paint(tui.Meta, strings.Repeat(g.Rule, fill)), m.w, g.Ellipsis)
+}
+
+// numberWidth is the width of the row number column for n rows: three
+// digits, more when the list is longer, so every row and the headings
+// above them line up.
+func numberWidth(n int) int { return max(3, len(strconv.Itoa(n))) }

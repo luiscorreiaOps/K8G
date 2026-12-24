@@ -31,6 +31,7 @@ var tabs = [tabCount]string{"Overview", "Findings", "Incidents", "Map", "Coverag
 type detail struct {
 	p   page
 	off int
+	cur int
 }
 
 // state is the console's model, shared by the terminal UI and the plain
@@ -157,6 +158,14 @@ func ref(r domain.ResourceRef) string {
 		return safe(r.Kind + "/" + r.Name)
 	}
 	return safe(r.Kind + "/" + r.Namespace + "/" + r.Name)
+}
+
+// refLabel is r as headings show it: "Pod demo/web".
+func refLabel(r domain.ResourceRef) string {
+	if r.Namespace == "" {
+		return safe(r.Kind + " " + r.Name)
+	}
+	return safe(r.Kind + " " + r.Namespace + "/" + r.Name)
 }
 
 // refSegs is r in three tones, as K8G's text reports show resources: the
@@ -454,12 +463,12 @@ func (s *state) findingDetail(f domain.Finding) page {
 		txt(" ", refSegs(f.Resource, 0)),
 		nil,
 		txt(tui.Strong, " OBSERVATION"),
-		txt("   ", safe(f.Explanation)),
+		txt("   ", safeLong(f.Explanation)),
 	}
 	if len(f.NextSteps) > 0 {
 		body = append(body, nil, txt(tui.Strong, " NEXT STEP"))
 		for _, n := range f.NextSteps {
-			body = append(body, txt("   ", safe(n)))
+			body = append(body, txt("   ", safeLong(n)))
 		}
 	}
 	if e, ok := knowledge.Lookup(f.Analyzer); ok {
@@ -480,7 +489,7 @@ func (s *state) findingDetail(f domain.Finding) page {
 		body = append(body, txt(tui.Meta, "   "+safe(id)))
 	}
 	t := target(f.Resource)
-	return page{title: "Finding", body: body, buttons: []button{
+	return page{title: "Finding", about: safe(f.Analyzer) + " on " + refLabel(f.Resource), body: body, buttons: []button{
 		{"1", "Investigate", func(st *state) *job { return &job{kind: "investigate", target: t} }},
 		{"2", "Map", func(st *state) *job { st.openMap(f.Resource.Key()); return nil }},
 	}}
@@ -499,7 +508,7 @@ func (s *state) investigation(r domain.Report, tgt string) page {
 	ell := g.Ellipsis
 	body := []line{txt(" ", tui.Strong, "INVESTIGATION", "  ", targetLabel(tgt))}
 	if inv == nil {
-		return page{title: "Investigation", body: append(body, txt(tui.Meta, "   no investigation result"))}
+		return page{title: "Investigation", about: targetLabel(tgt), body: append(body, txt(tui.Meta, "   no investigation result"))}
 	}
 	runbook := "none (generic events, status and topology steps)"
 	if inv.RunbookID != "" {
@@ -558,7 +567,7 @@ func (s *state) investigation(r domain.Report, tgt string) page {
 			}
 		}
 	}
-	p := page{title: "Investigation", body: body}
+	p := page{title: "Investigation", about: targetLabel(tgt), body: body}
 	if key != "" {
 		p.buttons = []button{{"1", "Map", func(st *state) *job { st.openMap(key); return nil }}}
 	}
@@ -583,7 +592,7 @@ func (s *state) help() page {
 		k("1-9 (and 10+ Enter)", "open row or button by number"),
 		k("up/down  j/k", "move; PgUp/PgDn, Home/End; mouse wheel scrolls"),
 		k("Enter", "open the selected row"),
-		k("Esc  Backspace", "back"),
+		k("Esc  Backspace", "back; on a screen, Esc three times goes to Overview; holding Esc 5s on Overview asks to quit"),
 		k("Tab  Shift+Tab  left/right", "next or previous screen"),
 		k("o f i m c h", "Overview, Findings, Incidents, Map, Coverage, Help"),
 		k("/", "filter findings and incidents"),

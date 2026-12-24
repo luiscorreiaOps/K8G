@@ -56,6 +56,11 @@ func txt(parts ...any) line {
 // format characters (escape sequences included) are removed.
 func safe(s string) string { return evidence.Safe(s) }
 
+// safeLong is safe for a detail page, where text is read in full: the
+// same cleaning, secrets redacted, and a cap of 8 KiB instead of 256
+// characters. Lists keep safe, so one long text never widens a table.
+func safeLong(s string) string { return evidence.SafeText(s, 8<<10) }
+
 // job is work an action asks the runner to do outside the state.
 type job struct {
 	kind   string // "investigate", "scan" or "quit"
@@ -85,6 +90,9 @@ type page struct {
 	body    []line
 	buttons []button
 	empty   string
+	// about names what a page opened over a screen shows ("Pod demo/web"),
+	// for the trail under the tabs.
+	about string
 	// headRow is 1 + the index in head of a sortable column heading, and
 	// sortSpans are its columns' x ranges from the line's start, for
 	// clicks; 0 means no heading.
@@ -141,12 +149,23 @@ func wrap(l line, width, indent int) []line {
 			cur = line{{tui.Plain, pad}}
 			curW = indent
 		}
-		if ww > width-curW {
-			w.s = ansi.Truncate(w.s, width-curW, "")
-			ww = ansi.StringWidth(w.s)
+		// A word longer than a whole line (a digest, a URL, text without
+		// spaces) is cut into line-sized pieces, never shortened.
+		for ww > width-curW {
+			head, rest := cutWidth(w.s, width-curW)
+			if head == "" {
+				break
+			}
+			cur = append(cur, seg{w.r, head})
+			out = append(out, trimRight(cur))
+			cur = line{{tui.Plain, pad}}
+			curW = indent
+			w.s, ww = rest, ansi.StringWidth(rest)
 		}
-		cur = append(cur, seg(w))
-		curW += ww
+		if w.s != "" {
+			cur = append(cur, seg(w))
+			curW += ww
+		}
 	}
 	return append(out, trimRight(cur))
 }
@@ -256,4 +275,18 @@ func indent(prefix string, ls []line) []line {
 		out[i] = append(txt(prefix), l...)
 	}
 	return out
+}
+
+// cutWidth splits s after at most width cells, keeping wide characters
+// whole.
+func cutWidth(s string, width int) (head, rest string) {
+	w := 0
+	for i, r := range s {
+		rw := ansi.StringWidth(string(r))
+		if w+rw > width {
+			return s[:i], s[i:]
+		}
+		w += rw
+	}
+	return s, ""
 }

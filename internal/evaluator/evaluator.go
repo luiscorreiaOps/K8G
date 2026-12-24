@@ -249,20 +249,24 @@ func Evaluate(b domain.Bundle, r domain.Report, steps []domain.InvestigationStep
 	// signal. Like Event categories, it counts only change evidence the
 	// planner visited, and its Confidence is capped (see confidence).
 	roots := map[string]bool{}
+	var set *changes.Set
 	for _, f := range findings {
 		if (f.Severity != "warning" && f.Severity != "critical") || f.Analyzer == changes.Rule {
 			continue
 		}
-		root := changes.Root(r.Topology, f.Resource.Key())
+		if set == nil {
+			set = changes.NewSet(b, r.Topology, r.Findings)
+		}
+		root := set.Root(f.Resource.Key())
 		if roots[root] {
 			continue
 		}
 		roots[root] = true
-		view := changes.ForTarget(b, r.Topology, r.Findings, root, changes.DefaultWindow)
+		view := set.ForTarget(root, changes.DefaultWindow)
 		if view == nil {
 			continue
 		}
-		relevant := changes.Suspects(b, view)
+		relevant := set.Suspects(view)
 		if len(relevant) == 0 {
 			continue
 		}

@@ -18,7 +18,11 @@
 <text x="377.2" y="57.0" fill="#d7dae0" xml:space="preserve">overage   </text>
 <text x="461.2" y="57.0" fill="#e5c07b" xml:space="preserve">H</text>
 <text x="469.6" y="57.0" fill="#d7dae0" xml:space="preserve">elp  </text>
-<text x="16.0" y="74.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">────────────────────────────────────────────────────────────────────────────────────────────────────</text>
+<text x="16.0" y="74.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">─ </text>
+<text x="32.8" y="74.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">Map</text>
+<text x="58.0" y="74.0" fill="#e5c07b" xml:space="preserve"> › </text>
+<text x="83.2" y="74.0" fill="#d7dae0" font-weight="bold" xml:space="preserve">Tree  Pod demo/oom-test</text>
+<text x="284.8" y="74.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">────────────────────────────────────────────────────────────────────</text>
 <text x="16.0" y="91.0" fill="#d7dae0" font-weight="bold" xml:space="preserve"> MAP </text>
 <text x="58.0" y="91.0" fill="#c678dd" xml:space="preserve">Pod </text>
 <text x="91.6" y="91.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">demo/</text>

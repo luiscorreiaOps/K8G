@@ -199,15 +199,81 @@ func number(p page, i int) int {
 // cursorPos is the selected item index of the current page.
 func (s *state) cursorPos() int {
 	if n := len(s.stack); n > 0 {
-		return 0
+		return s.stack[n-1].cur
 	}
 	return s.cursor[s.tab]
 }
 
 func (s *state) setCursor(i int) {
-	if len(s.stack) == 0 {
-		s.cursor[s.tab] = i
+	if n := len(s.stack); n > 0 {
+		s.stack[n-1].cur = i
+		return
 	}
+	s.cursor[s.tab] = i
+}
+
+// page scrolls by whole pages of space rows: the next page starts right
+// after the last row shown, and the cursor keeps its place on screen, on
+// the nearest row that can be opened. Lists with nothing to open, and
+// text, simply scroll.
+func (s *state) page(delta, space int) {
+	space = max(1, space)
+	p := s.current()
+	off := s.offset()
+	if len(p.items) == 0 {
+		*off = max(0, *off+delta*space)
+		return
+	}
+	last := max(0, len(p.items)-space)
+	rel := s.cursorPos() - *off
+	*off = max(0, min(*off+delta*space, last))
+	s.landCursor(*off+max(0, min(rel, space-1)), space)
+}
+
+// jump goes to the first (end false) or last page.
+func (s *state) jump(end bool, space int) {
+	p := s.current()
+	off := s.offset()
+	if !end {
+		*off = 0
+	} else if len(p.items) == 0 {
+		*off = 1 << 30
+	} else {
+		*off = max(0, len(p.items)-max(1, space))
+	}
+	if len(p.items) == 0 {
+		return
+	}
+	target := 0
+	if end {
+		target = len(p.items) - 1
+	}
+	s.landCursor(target, space)
+}
+
+// landCursor puts the cursor on row i, or the nearest row that can be
+// opened on the same page; on a page with none it stays on i, which the
+// list then shows without opening anything.
+func (s *state) landCursor(i, space int) {
+	p := s.current()
+	i = max(0, min(i, len(p.items)-1))
+	off := *s.offset()
+	if p.items[i].act == nil {
+		for d := 1; d < len(p.items); d++ {
+			if j := i + d; j < len(p.items) && j < off+space && p.items[j].act != nil {
+				i = j
+				break
+			}
+			if j := i - d; j >= 0 && j >= off && p.items[j].act != nil {
+				i = j
+				break
+			}
+			if i+d >= off+space && i-d < off {
+				break
+			}
+		}
+	}
+	s.setCursor(i)
 }
 
 // move moves the cursor by delta selectable items, clamped.
@@ -299,5 +365,5 @@ func (s *state) explain(e knowledge.Entry) page {
 	for _, c := range e.Checks {
 		body = append(body, txt("   ", tui.Meta, g.Pointer+" ", c))
 	}
-	return page{title: "Explain", body: body}
+	return page{title: "Explain", about: safe(e.Rule), body: body}
 }

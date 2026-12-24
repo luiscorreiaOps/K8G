@@ -273,13 +273,15 @@ func (s *state) listPage(t int, build func() table) page {
 			p.head = tb.head(len(idx))
 		}
 		// Every sortable list says how it is ordered and how to change it.
-		p.head = append(slices.Clip(p.head), txt(tui.Meta, " "+s.sortLabelOf(t)+"; ", tui.Keyword, "< >", tui.Meta, " or Shift+arrows change it, or click a heading"))
+		p.head = append(slices.Clip(p.head), txt(tui.Meta, " "+s.sortLabelOf(t)+"   ", tui.Keyword, "Shift+←/→", tui.Meta, " column   ", tui.Keyword, "Shift+↑/↓", tui.Meta, " direction   or click a heading"))
 		if len(idx) > 0 {
 			// The heading lines up with the rows, which the list draws
 			// after a pointer and a number column.
 			heading := padRow(s.caps.G().Ellipsis, "  ", tb.cols, tb.widths, s.headingCells(t, tb.titles, false))
-			p.head = append(slices.Clip(p.head), append(txt("      "), heading...))
-			p.headRow, p.sortSpans = len(p.head), spans(6, "  ", tb.widths, len(sortColumns[t]))
+			// pointer, space, number column, space
+			prefix := 2 + numberWidth(len(idx)+len(tb.extra)) + 1
+			p.head = append(slices.Clip(p.head), append(txt(strings.Repeat(" ", prefix)), heading...))
+			p.headRow, p.sortSpans = len(p.head), spans(prefix, "  ", tb.widths, len(sortColumns[t]))
 		}
 		idx = ordered(idx, s.sort[t], tb.key)
 		p.items = make([]item, 0, len(idx)+len(tb.extra))

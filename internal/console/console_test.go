@@ -973,3 +973,26 @@ func TestHoldingEscOnOverviewAsksToQuit(t *testing.T) {
 		t.Fatal("y did not quit")
 	}
 }
+
+func TestTrailShowsWhereTheConsoleIs(t *testing.T) {
+	m := start(t, fixture(t), caps[0], 120, 30)
+	m = drive(t, m, key("i"))
+	if lines := strings.Split(stripStyle(m.view()), "\n"); strings.Contains(lines[2], "›") {
+		t.Fatalf("a screen without pages shows a trail: %q", lines[2])
+	}
+	m = drive(t, m, key("enter"))
+	lines := strings.Split(stripStyle(m.view()), "\n")
+	if !strings.Contains(lines[2], "Incidents › Investigation  ") {
+		t.Fatalf("trail under the tabs: %q", lines[2])
+	}
+	if !strings.Contains(m.view(), caps[0].Reverse(" Incidents ")) {
+		t.Fatal("the screen the page was opened from is not highlighted")
+	}
+	if n := strings.Count(stripStyle(m.view()), "›"); n != 1 {
+		t.Fatalf("the trail shows %d times, want once under the tabs", n)
+	}
+	m = drive(t, m, key("esc"))
+	if lines := strings.Split(stripStyle(m.view()), "\n"); strings.Contains(lines[2], "›") {
+		t.Fatalf("trail stayed after going back: %q", lines[2])
+	}
+}

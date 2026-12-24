@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
-	"github.com/luiscorreiaOps/K8G/internal/graph"
 )
 
 // Rule is the finding rule internal/analyzers emits when a change preceded
@@ -150,6 +149,10 @@ func parseTime(s string) (time.Time, bool) {
 // followed upward while each step has exactly one observed owner. A missing,
 // ambiguous or cyclic owner chain stops at the last resource reached.
 func Root(g domain.Graph, target string) string {
+	return rootOf(ownerParents(g), target)
+}
+
+func ownerParents(g domain.Graph) map[string][]string {
 	observed := map[string]bool{}
 	for _, n := range g.Nodes {
 		observed[n.ID] = n.Observed
@@ -160,6 +163,10 @@ func Root(g domain.Graph, target string) string {
 			parents[e.To] = append(parents[e.To], e.From)
 		}
 	}
+	return parents
+}
+
+func rootOf(parents map[string][]string, target string) string {
 	cur := target
 	seen := map[string]bool{}
 	for !seen[cur] {
@@ -191,36 +198,137 @@ func newIndex(b domain.Bundle) index {
 	return ix
 }
 
+// Set is a bundle, its topology and its findings indexed once, so that
+// the recent changes of many targets (one per failing workload in a large
+// cluster) cost what each target touches, not a pass over the whole
+// bundle per target. Its answers are those of the package functions.
+type Set struct {
+	b        domain.Bundle
+	ix       index
+	parents  map[string][]string
+	children map[string][]string // owns, selects and routes_to edges
+	runsOn   map[string][]string // schedules_on edges
+	scaledBy map[string][]string // scales edges, by target
+	nodes    map[string]domain.Node
+	flux     []domain.Evidence
+	at       map[string][]int // evidence positions by resource key
+	eventsAt map[string][]int // Event positions by the resource they regard
+	siblings map[string][]domain.Evidence
+	owned    map[string]map[string]bool
+	// failure signals of the warning and critical findings
+	failEvents map[string][]signal
+	failing    map[string]bool
+	// what limitations reports for the whole bundle
+	limits []string
+	oldest time.Time
+}
+
+// NewSet indexes b, its topology g and the unscoped findings of the
+// report built from them.
+func NewSet(b domain.Bundle, g domain.Graph, findings []domain.Finding) *Set {
+	s := &Set{
+		b: b, ix: newIndex(b), parents: ownerParents(g),
+		children: map[string][]string{}, runsOn: map[string][]string{}, scaledBy: map[string][]string{},
+		nodes: map[string]domain.Node{}, at: map[string][]int{}, eventsAt: map[string][]int{},
+		siblings: map[string][]domain.Evidence{}, owned: owners(b),
+		failEvents: map[string][]signal{}, failing: map[string]bool{},
+	}
+	for _, n := range g.Nodes {
+		s.nodes[n.ID] = n
+	}
+	for _, e := range g.Edges {
+		switch e.Relation {
+		case "owns", "selects", "routes_to":
+			s.children[e.From] = append(s.children[e.From], e.To)
+		case "schedules_on":
+			s.runsOn[e.From] = append(s.runsOn[e.From], e.To)
+		case "scales":
+			s.scaledBy[e.To] = append(s.scaledBy[e.To], e.From)
+		}
+	}
+	for i, e := range b.Evidence {
+		o := e.Observation
+		key := o.Ref.Key()
+		s.at[key] = append(s.at[key], i)
+		switch o.Ref.Kind {
+		case "Event":
+			if o.Regarding != nil {
+				k := o.Regarding.Key()
+				s.eventsAt[k] = append(s.eventsAt[k], i)
+			}
+		case "Kustomization", "HelmRelease":
+			s.flux = append(s.flux, e)
+		case "ReplicaSet":
+			if len(o.Owners) == 1 {
+				k := o.Owners[0].Key()
+				s.siblings[k] = append(s.siblings[k], e)
+			}
+		}
+	}
+	for _, f := range findings {
+		if (f.Severity != "warning" && f.Severity != "critical") || f.Analyzer == Rule {
+			continue
+		}
+		key := f.Resource.Key()
+		if e, ok := s.ix.byKey[key]; ok && f.Resource.Kind == "Event" && e.Observation.Regarding != nil {
+			if at, ok := parseTime(e.Observation.EventTime); ok {
+				k := e.Observation.Regarding.Key()
+				s.failEvents[k] = append(s.failEvents[k], signal{at: at, ids: []string{e.ID}})
+			}
+			continue
+		}
+		s.failing[key] = true
+	}
+	s.limits, s.oldest = bundleLimitations(b)
+	return s
+}
+
+// Root is the package Root over the indexed topology.
+func (s *Set) Root(target string) string { return rootOf(s.parents, target) }
+
+// Related is graph.Related over the indexed topology: root and every
+// resource it owns, selects or routes to, directly or not.
+func (s *Set) Related(root string) map[string]bool {
+	found := map[string]bool{root: true}
+	queue := []string{root}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, to := range s.children[cur] {
+			if !found[to] {
+				found[to] = true
+				queue = append(queue, to)
+			}
+		}
+	}
+	return found
+}
+
 // scope returns root with its descendants (graph.Related) and the resources
 // they depend on: the Nodes their Pods run on, HorizontalPodAutoscalers
 // scaling them, and the Flux Kustomization or HelmRelease whose ownership
 // labels the root carries.
-func scope(b domain.Bundle, g domain.Graph, ix index, root string) (members, deps map[string]bool) {
-	members = graph.Related(g, root)
+func (s *Set) scope(root string) (members, deps map[string]bool) {
+	members = s.Related(root)
 	deps = map[string]bool{}
-	for _, e := range g.Edges {
-		switch {
-		case e.Relation == "schedules_on" && members[e.From]:
-			deps[e.To] = true
-		case e.Relation == "scales" && members[e.To]:
-			deps[e.From] = true
+	for m := range members {
+		for _, to := range s.runsOn[m] {
+			deps[to] = true
+		}
+		for _, from := range s.scaledBy[m] {
+			deps[from] = true
 		}
 	}
-	rootEvidence, ok := ix.byKey[root]
+	rootEvidence, ok := s.ix.byKey[root]
 	if !ok {
 		return members, deps
 	}
 	labels := rootEvidence.Observation.Labels
-	for _, e := range b.Evidence {
+	for _, e := range s.flux {
 		r := e.Observation.Ref
-		var name, namespace string
-		switch r.Kind {
-		case "Kustomization":
-			name, namespace = fluxKustomizationName, fluxKustomizationNamespace
-		case "HelmRelease":
+		name, namespace := fluxKustomizationName, fluxKustomizationNamespace
+		if r.Kind == "HelmRelease" {
 			name, namespace = fluxHelmReleaseName, fluxHelmReleaseNamespace
-		default:
-			continue
 		}
 		if labels[name] == domain.Hash(r.Name) && labels[namespace] == domain.Hash(r.Namespace) {
 			deps[r.Key()] = true
@@ -238,7 +346,7 @@ type signal struct {
 // firstFailure returns the earliest failure signal of the warning or critical
 // findings on members: a failure condition transition or failure Event time
 // of the failing resource, or the time of a failing Event itself.
-func firstFailure(ix index, members map[string]bool, findings []domain.Finding) (signal, bool) {
+func (s *Set) firstFailure(members map[string]bool) (signal, bool) {
 	var first signal
 	found := false
 	consider := func(at time.Time, id string) {
@@ -249,26 +357,14 @@ func firstFailure(ix index, members map[string]bool, findings []domain.Finding) 
 			first.ids = append(first.ids, id)
 		}
 	}
-	failing := map[string]bool{}
-	for _, f := range findings {
-		if (f.Severity != "warning" && f.Severity != "critical") || f.Analyzer == Rule {
+	for key := range members {
+		for _, sig := range s.failEvents[key] {
+			consider(sig.at, sig.ids[0])
+		}
+		if !s.failing[key] {
 			continue
 		}
-		key := f.Resource.Key()
-		if e, ok := ix.byKey[key]; ok && f.Resource.Kind == "Event" && e.Observation.Regarding != nil {
-			if members[e.Observation.Regarding.Key()] {
-				if at, ok := parseTime(e.Observation.EventTime); ok {
-					consider(at, e.ID)
-				}
-			}
-			continue
-		}
-		if members[key] {
-			failing[key] = true
-		}
-	}
-	for key := range failing {
-		if e, ok := ix.byKey[key]; ok {
+		if e, ok := s.ix.byKey[key]; ok {
 			for _, c := range e.Observation.Conditions {
 				if want, ok := failureConditions[c.Type]; ok && c.Status == want {
 					if at, ok := parseTime(c.LastTransitionTime); ok {
@@ -277,7 +373,7 @@ func firstFailure(ix index, members map[string]bool, findings []domain.Finding) 
 				}
 			}
 		}
-		for _, ev := range ix.events[key] {
+		for _, ev := range s.ix.events[key] {
 			if failureEventReasons[ev.Observation.EventReason] {
 				if at, ok := parseTime(ev.Observation.EventTime); ok {
 					consider(at, ev.ID)
@@ -294,18 +390,21 @@ func firstFailure(ix index, members map[string]bool, findings []domain.Finding) 
 // finding in that scope, or nil when no such signal has a usable timestamp.
 // findings should be the unscoped findings of the report built from b and g.
 func ForTarget(b domain.Bundle, g domain.Graph, findings []domain.Finding, target string, window time.Duration) *domain.RecentChanges {
-	ix := newIndex(b)
-	root := Root(g, target)
-	members, deps := scope(b, g, ix, root)
-	first, ok := firstFailure(ix, members, findings)
+	return NewSet(b, g, findings).ForTarget(target, window)
+}
+
+// ForTarget is the package ForTarget over the indexed bundle.
+func (s *Set) ForTarget(target string, window time.Duration) *domain.RecentChanges {
+	b := s.b
+	root := s.Root(target)
+	members, deps := s.scope(root)
+	first, ok := s.firstFailure(members)
 	if !ok {
 		return nil
 	}
 	rootRef := domain.ResourceRef{}
-	for _, n := range g.Nodes {
-		if n.ID == root {
-			rootRef = n.Resource
-		}
+	if n, ok := s.nodes[root]; ok {
+		rootRef = n.Resource
 	}
 	windowStart := first.at.Add(-window)
 	view := &domain.RecentChanges{Basis: Basis, Root: rootRef, Window: window.String(), WindowStart: windowStart.Format(time.RFC3339), FirstFailureAt: first.at.Format(time.RFC3339), FirstFailureEvidenceRefs: first.ids, Changes: []domain.RecentChange{}}
@@ -328,15 +427,41 @@ func ForTarget(b domain.Bundle, g domain.Graph, findings []domain.Finding, targe
 	for k := range deps {
 		all[k] = true
 	}
-	replicaSets := map[string][]domain.Evidence{}
-	for _, e := range b.Evidence {
-		o := e.Observation
-		if o.Ref.Kind == "ReplicaSet" && members[o.Ref.Key()] && len(o.Owners) == 1 {
-			owner := o.Owners[0].Key()
-			replicaSets[owner] = append(replicaSets[owner], e)
+	// The evidence about the scope, in collected order: the resources
+	// themselves and the Events about them.
+	var positions []int
+	picked := map[int]bool{}
+	for k := range all {
+		for _, list := range [][]int{s.at[k], s.eventsAt[k]} {
+			for _, i := range list {
+				if !picked[i] {
+					picked[i] = true
+					positions = append(positions, i)
+				}
+			}
 		}
 	}
-	for _, e := range b.Evidence {
+	sort.Ints(positions)
+	replicaSets := map[string][]domain.Evidence{}
+	for _, i := range positions {
+		o := b.Evidence[i].Observation
+		if o.Ref.Kind != "ReplicaSet" || !members[o.Ref.Key()] || len(o.Owners) != 1 {
+			continue
+		}
+		owner := o.Owners[0].Key()
+		if _, done := replicaSets[owner]; done {
+			continue
+		}
+		var list []domain.Evidence
+		for _, e := range s.siblings[owner] {
+			if members[e.Observation.Ref.Key()] {
+				list = append(list, e)
+			}
+		}
+		replicaSets[owner] = list
+	}
+	for _, i := range positions {
+		e := b.Evidence[i]
 		o := e.Observation
 		key := o.Ref.Key()
 		if o.Ref.Kind == "Event" {
@@ -349,7 +474,7 @@ func ForTarget(b domain.Bundle, g domain.Graph, findings []domain.Finding, targe
 			}
 			ref := *o.Regarding
 			var containers []domain.ContainerRestarts
-			if target, ok := ix.byKey[ref.Key()]; ok {
+			if target, ok := s.ix.byKey[ref.Key()]; ok {
 				ref = target.Observation.Ref
 				if ref.Kind == "Pod" {
 					containers = containerRestarts(target.Observation)
@@ -420,47 +545,38 @@ func ForTarget(b domain.Bundle, g domain.Graph, findings []domain.Finding, targe
 		view.Changes = view.Changes[len(view.Changes)-MaxChanges:]
 		view.Truncated = true
 	}
-	view.Context = nodeContext(b, deps)
-	view.OldestEventAt, view.Limitations = limitations(b, g, ix, deps, windowStart)
+	view.Context = s.nodeContext(deps)
+	view.OldestEventAt, view.Limitations = s.limitations(deps, windowStart)
 	return view
-}
-
-// containerRestarts names a Pod's containers with their restart counts, in
-// collected order.
-func containerRestarts(o domain.Observation) []domain.ContainerRestarts {
-	var out []domain.ContainerRestarts
-	for _, c := range o.Containers {
-		out = append(out, domain.ContainerRestarts{Name: c.Name, Restarts: c.Restarts})
-	}
-	return out
 }
 
 // nodeContext describes Nodes in deps that are cordoned or tainted at
 // collection time. When that happened is not recorded, so it is context,
 // not a timed change.
-func nodeContext(b domain.Bundle, deps map[string]bool) []string {
+func (s *Set) nodeContext(deps map[string]bool) []string {
 	var out []string
-	for _, e := range b.Evidence {
-		o := e.Observation
-		if o.Ref.Kind != "Node" || !deps[o.Ref.Key()] {
-			continue
-		}
-		if o.NodeUnschedulable {
-			out = append(out, "Node "+o.Ref.Name+" is cordoned (spec.unschedulable) in the collected snapshot; when it was cordoned is not recorded.")
-		}
-		if len(o.NodeTaints) > 0 {
-			out = append(out, "Node "+o.Ref.Name+" carries taint(s) "+strings.Join(o.NodeTaints, ", ")+" in the collected snapshot; when they were added is not recorded.")
+	for key := range deps {
+		for _, i := range s.at[key] {
+			o := s.b.Evidence[i].Observation
+			if o.Ref.Kind != "Node" {
+				continue
+			}
+			if o.NodeUnschedulable {
+				out = append(out, "Node "+o.Ref.Name+" is cordoned (spec.unschedulable) in the collected snapshot; when it was cordoned is not recorded.")
+			}
+			if len(o.NodeTaints) > 0 {
+				out = append(out, "Node "+o.Ref.Name+" carries taint(s) "+strings.Join(o.NodeTaints, ", ")+" in the collected snapshot; when they were added is not recorded.")
+			}
 		}
 	}
 	sort.Strings(out)
 	return out
 }
 
-// limitations lists what the collected evidence cannot show: partial,
-// denied or missing coverage of the resources changes are read from,
-// dependencies referenced but not collected, and Events that expired before
-// windowStart. It also returns the oldest collected Event time.
-func limitations(b domain.Bundle, g domain.Graph, ix index, deps map[string]bool, windowStart time.Time) (string, []string) {
+// bundleLimitations is the part of limitations that holds for every
+// target: partial, denied or missing coverage of the resources changes are
+// read from, and the oldest collected Event time.
+func bundleLimitations(b domain.Bundle) ([]string, time.Time) {
 	var out []string
 	covered := map[string]bool{}
 	for _, c := range b.Coverage {
@@ -493,25 +609,44 @@ func limitations(b domain.Bundle, g domain.Graph, ix index, deps map[string]bool
 			out = append(out, resource+" were not collected; changes recorded there cannot be shown.")
 		}
 	}
-	for _, n := range g.Nodes {
-		if deps[n.ID] {
-			if _, ok := ix.byKey[n.ID]; !ok {
+	return out, oldest
+}
+
+// limitations lists what the collected evidence cannot show: partial,
+// denied or missing coverage of the resources changes are read from,
+// dependencies referenced but not collected, and Events that expired before
+// windowStart. It also returns the oldest collected Event time.
+func (s *Set) limitations(deps map[string]bool, windowStart time.Time) (string, []string) {
+	out := append([]string(nil), s.limits...)
+	for key := range deps {
+		if n, ok := s.nodes[key]; ok {
+			if _, ok := s.ix.byKey[key]; !ok {
 				out = append(out, n.Resource.Kind+" "+n.Resource.Name+" is referenced but not in the collected evidence; its changes cannot be shown.")
 			}
 		}
 	}
 	oldestAt := ""
 	switch {
-	case oldest.IsZero():
+	case s.oldest.IsZero():
 		out = append(out, "No timestamped Events were collected, so scale, rescale, cordon and eviction events cannot be shown.")
 	default:
-		oldestAt = oldest.Format(time.RFC3339)
-		if windowStart.Before(oldest) {
+		oldestAt = s.oldest.Format(time.RFC3339)
+		if windowStart.Before(s.oldest) {
 			out = append(out, "Events older than "+oldestAt+" are not in the collected evidence (Events expire, by default after 1h); event-based changes before then cannot be shown.")
 		}
 	}
 	sort.Strings(out)
 	return oldestAt, out
+}
+
+// containerRestarts names a Pod's containers with their restart counts, in
+// collected order.
+func containerRestarts(o domain.Observation) []domain.ContainerRestarts {
+	var out []domain.ContainerRestarts
+	for _, c := range o.Containers {
+		out = append(out, domain.ContainerRestarts{Name: c.Name, Restarts: c.Restarts})
+	}
+	return out
 }
 
 // Recovery reports whether a Node change brings the Node back to health:
@@ -684,6 +819,30 @@ const routineRescaleOccurrences = 3
 // rescale that keeps repeating and a Node's recovery. The timeline
 // (investigation.recentChanges) still lists every change.
 func Suspects(b domain.Bundle, view *domain.RecentChanges) []domain.RecentChange {
+	return suspects(owners(b), view)
+}
+
+// Suspects is the package Suspects over the indexed bundle.
+func (s *Set) Suspects(view *domain.RecentChanges) []domain.RecentChange {
+	return suspects(s.owned, view)
+}
+
+// owners maps each owner key to the keys of the resources it owns.
+func owners(b domain.Bundle) map[string]map[string]bool {
+	owned := map[string]map[string]bool{}
+	for _, e := range b.Evidence {
+		for _, owner := range e.Observation.Owners {
+			k := owner.Key()
+			if owned[k] == nil {
+				owned[k] = map[string]bool{}
+			}
+			owned[k][e.Observation.Ref.Key()] = true
+		}
+	}
+	return owned
+}
+
+func suspects(ownedBy map[string]map[string]bool, view *domain.RecentChanges) []domain.RecentChange {
 	rootKey := view.Root.Key()
 	rootNew := false
 	for _, c := range view.Changes {
@@ -691,14 +850,7 @@ func Suspects(b domain.Bundle, view *domain.RecentChanges) []domain.RecentChange
 			rootNew = true
 		}
 	}
-	owned := map[string]bool{}
-	for _, e := range b.Evidence {
-		for _, owner := range e.Observation.Owners {
-			if owner.Key() == rootKey {
-				owned[e.Observation.Ref.Key()] = true
-			}
-		}
-	}
+	owned := ownedBy[rootKey]
 	var out []domain.RecentChange
 	for _, c := range view.Changes {
 		key := c.Resource.Key()

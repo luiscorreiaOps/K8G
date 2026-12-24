@@ -8,7 +8,6 @@ import (
 
 	"github.com/luiscorreiaOps/K8G/internal/changes"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
-	"github.com/luiscorreiaOps/K8G/internal/graph"
 )
 
 // precededFailure is one change.preceded-failure finding: the ownership root
@@ -23,6 +22,9 @@ type precededFailure struct {
 	// disrupted is true when a Node change or Pod disruption is among the
 	// changes (see lowerAfterDisruption).
 	disrupted bool
+	// scope is the root and what it owns, selects or routes to, kept
+	// when disrupted.
+	scope map[string]bool
 }
 
 // changeNextSteps are read-only next steps by the kind of the change closest
@@ -46,6 +48,7 @@ func findPrecededFailures(b domain.Bundle, r domain.Report) []precededFailure {
 	for _, e := range b.Evidence {
 		evidenceByKey[e.Observation.Ref.Key()] = e
 	}
+	set := changes.NewSet(b, r.Topology, r.Findings)
 	roots := map[string]bool{}
 	for _, f := range r.Findings {
 		if f.Severity != "warning" && f.Severity != "critical" {
@@ -55,7 +58,7 @@ func findPrecededFailures(b domain.Bundle, r domain.Report) []precededFailure {
 		if e, ok := evidenceByKey[key]; ok && f.Resource.Kind == "Event" && e.Observation.Regarding != nil {
 			key = e.Observation.Regarding.Key()
 		}
-		roots[changes.Root(r.Topology, key)] = true
+		roots[set.Root(key)] = true
 	}
 	keys := make([]string, 0, len(roots))
 	for k := range roots {
@@ -68,14 +71,14 @@ func findPrecededFailures(b domain.Bundle, r domain.Report) []precededFailure {
 		if !ok || root.Observation.Ref.Kind == "Event" {
 			continue
 		}
-		view := changes.ForTarget(b, r.Topology, r.Findings, key, changes.DefaultWindow)
+		view := set.ForTarget(key, changes.DefaultWindow)
 		if view == nil {
 			continue
 		}
 		// A workload created within the window failed from the start: its
 		// own creation and first ReplicaSet are not changes that preceded
 		// a failure (the same filter the evaluator's hypotheses use).
-		view.Changes = changes.Suspects(b, view)
+		view.Changes = set.Suspects(view)
 		if len(view.Changes) == 0 {
 			continue
 		}
@@ -96,8 +99,13 @@ func findPrecededFailures(b domain.Bundle, r domain.Report) []precededFailure {
 			refs = append(refs, c.EvidenceRefs...)
 			disrupted = disrupted || (c.Kind == changes.KindNode && !changes.Recovery(c)) || c.Kind == changes.KindDisruption
 		}
+		var scope map[string]bool
+		if disrupted {
+			scope = set.Related(key)
+		}
 		out = append(out, precededFailure{
-			root: root,
+			scope: scope,
+			root:  root,
 			explanation: fmt.Sprintf("Changes preceded the first failure signal at %s: %d within %s, the closest %s before (%s %s: %s). Timing only, not causal proof.",
 				view.FirstFailureAt, len(view.Changes), view.Window, before, closest.Resource.Kind, closest.Resource.Name, closest.Summary),
 			next:       next,
@@ -117,21 +125,26 @@ var disruptionSensitive = map[string]bool{"workload.unavailable": true, "pod.pen
 // findings in the scope of a root whose recent changes include a Node change
 // or Pod disruption from "high" to "medium" and says why. The disruption is
 // context for the finding, not its cause.
-func lowerAfterDisruption(findings []domain.Finding, g domain.Graph, pfs []precededFailure) {
+func lowerAfterDisruption(findings []domain.Finding, pfs []precededFailure) {
+	members := map[string]bool{}
 	for _, pf := range pfs {
-		if !pf.disrupted {
+		if pf.disrupted {
+			for k := range pf.scope {
+				members[k] = true
+			}
+		}
+	}
+	if len(members) == 0 {
+		return
+	}
+	for i, f := range findings {
+		if !disruptionSensitive[f.Analyzer] || !members[f.Resource.Key()] || f.Confidence != "high" {
 			continue
 		}
-		members := graph.Related(g, pf.root.Observation.Ref.Key())
-		for i, f := range findings {
-			if !disruptionSensitive[f.Analyzer] || !members[f.Resource.Key()] || f.Confidence != "high" {
-				continue
-			}
-			findings[i].Confidence = "medium"
-			findings[i].Explanation += " A Node change or Pod disruption preceded it (see change.preceded-failure), so it may be transient rescheduling."
-			// The ID hashes the explanation, so it must be recomputed.
-			findings[i].ID = domain.Hash([]string{f.Analyzer, f.Resource.Key(), findings[i].Explanation})
-		}
+		findings[i].Confidence = "medium"
+		findings[i].Explanation += " A Node change or Pod disruption preceded it (see change.preceded-failure), so it may be transient rescheduling."
+		// The ID hashes the explanation, so it must be recomputed.
+		findings[i].ID = domain.Hash([]string{f.Analyzer, f.Resource.Key(), findings[i].Explanation})
 	}
 }
 

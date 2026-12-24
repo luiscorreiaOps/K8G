@@ -215,7 +215,7 @@ func (s *state) mapItem(n domain.Node, fs []domain.Finding, prefix, _ string, is
 
 // findingList is a page of the given findings.
 func (s *state) findingList(title string, fs []domain.Finding) page {
-	p := page{title: "Findings", head: []line{txt(tui.Strong, " FINDINGS ", title)}}
+	p := page{title: "Findings", about: title, head: []line{txt(tui.Strong, " FINDINGS ", title)}}
 	var rows [][]line
 	for _, f := range fs {
 		rows = append(rows, []line{txt(tui.SeverityRole(f.Severity), s.caps.G().Dot+" "+f.Severity), txt(tui.Rule, safe(f.Analyzer)), txt(tui.Meta, safe(f.Explanation))})
@@ -261,4 +261,16 @@ func (s *state) mapChooser(nodes map[string]domain.Node) page {
 		})
 	}
 	return p
+}
+
+// mapRootLabel names the map's root resource ("Pod demo/web").
+func (s *state) mapRootLabel() string {
+	if s.snap != nil {
+		for _, n := range s.snap.Report.Topology.Nodes {
+			if n.ID == s.mapRoot {
+				return refLabel(n.Resource)
+			}
+		}
+	}
+	return safe(s.mapRoot)
 }
