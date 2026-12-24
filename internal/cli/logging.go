@@ -71,10 +71,16 @@ func (f *logFlags) install(cmd *cobra.Command) error {
 	// the same logger so those lines carry K8G's format and level instead
 	// of klog's own. logx.Logr drops the verbosities that print request
 	// URLs and bodies.
+	klogMu.Lock()
 	klog.SetLogger(logx.Logr(logger.Named("client-go")))
+	klogMu.Unlock()
 	cmd.SetContext(logx.WithLogger(ctx, logger))
 	return nil
 }
+
+// klogMu serializes installing klog's process-wide logger: a process runs
+// one command, but tests run several commands at once in one process.
+var klogMu sync.Mutex
 
 func envOr(name, fallback string) string {
 	if v := os.Getenv(name); v != "" {

@@ -278,11 +278,15 @@ both when you report a problem.`,
 k8g version`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			text := "K8G Version: " + Version + "\n"
+			// Labels in the brand red, values plain; no color for a pipe,
+			// NO_COLOR or --color never.
+			caps, _ := helpTerminal(cmd, out)
+			label := func(l string) string { return caps.Paint(tui.Fox, l) }
+			text := label("K8G Version:") + " " + Version + "\n"
 			if c := buildCommit(); c != "" {
-				text += "Commit:      " + c + "\n"
+				text += label("Commit:") + "      " + c + "\n"
 				if t := buildTime(); t != "" {
-					text += "Committed:   " + t + "\n"
+					text += label("Committed:") + "   " + t + "\n"
 				}
 			}
 			_, err := io.WriteString(out, text)
