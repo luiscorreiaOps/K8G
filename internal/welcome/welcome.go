@@ -31,8 +31,6 @@ func Message(component string) string {
 		"Check your setup:  k8g doctor",
 		"Docs and contact:  " + RepoURL,
 		"",
-		"This message is shown only on the first run.",
-		"",
 	}
 	width := 0
 	for _, l := range lines {

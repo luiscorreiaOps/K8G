@@ -16,10 +16,13 @@ func TestShowOnceOnlyOnFirstRun(t *testing.T) {
 		t.Fatal("first run did not show the message")
 	}
 	text := out.String()
-	for _, want := range []string{"Welcome to K8G", "k8g doctor", RepoURL, "only on the first run"} {
+	for _, want := range []string{"Welcome to K8G", "k8g doctor", RepoURL} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("message lacks %q:\n%s", want, text)
 		}
+	}
+	if strings.Contains(text, "first run") {
+		t.Fatalf("message still mentions the first run:\n%s", text)
 	}
 	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
 	for _, l := range lines {
