@@ -272,9 +272,15 @@ externalAnalyzers:
   # - name: owner-label          # 1-32 of [a-z0-9-]; findings are ext.<name>.*
   #   image: registry.example.com/owner-label-analyzer@sha256:<digest>
   #   imagePullPolicy: IfNotPresent
+  #   runAsUser: 65540           # default 65540 + index; unique, never 65532
   #   args: []
   #   env: []                    # the socket path is set as ANALYZER_SOCKET
   #   resources: {}
+  # Each sidecar runs as its own UID (group 65532, shared with the scanner)
+  # and serves on a socket in an emptyDir only it and the scanner mount;
+  # the scanner checks that the socket and the process serving it have
+  # that UID (--external-analyzer-uid). The analyzer must create its socket
+  # group-connectable (mode 0660, e.g. umask 0007 or chmod after bind).
   # Per-call deadline (1s..60s), findings accepted per analyzer, highest
   # severity an external finding may have, and analyzers run at once.
   timeout: 10s

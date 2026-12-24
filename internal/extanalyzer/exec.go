@@ -36,7 +36,7 @@ type execTransport struct {
 }
 
 func newExecTransport(s Spec) (*execTransport, error) {
-	if err := checkExecutable(s.Target); err != nil {
+	if _, err := checkExecutable(s.Target); err != nil {
 		return nil, fmt.Errorf("external analyzer %s: %w", s.Name, err)
 	}
 	return &execTransport{name: s.Name, path: s.Target}, nil
@@ -61,7 +61,10 @@ func (e *execTransport) Close() error { return nil }
 
 func (e *execTransport) run(ctx context.Context, verb string, req, resp proto.Message) error {
 	// Checked again on every call: the file may have changed since startup.
-	if err := checkExecutable(e.path); err != nil {
+	// The checked, resolved path is what runs, not e.path, which may be a
+	// symlink someone else can repoint (see checkExecutable).
+	resolved, err := checkExecutable(e.path)
+	if err != nil {
 		return fail(reasonError, err)
 	}
 	input, err := protojson.Marshal(req)
@@ -79,9 +82,9 @@ func (e *execTransport) run(ctx context.Context, verb string, req, resp proto.Me
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	// #nosec G204 -- the path is an explicit operator opt-in
-	// (--external-analyzer-exec), checked by checkExecutable; no shell is
-	// involved and the only argument is a fixed verb.
-	cmd := exec.CommandContext(ctx, e.path, verb)
+	// (--external-analyzer-exec), resolved and checked by checkExecutable;
+	// no shell is involved and the only argument is a fixed verb.
+	cmd := exec.CommandContext(ctx, resolved, verb)
 	cmd.Env = execEnv
 	cmd.Dir = dir
 	cmd.Stdin = bytes.NewReader(input)
@@ -91,6 +94,15 @@ func (e *execTransport) run(ctx context.Context, verb string, req, resp proto.Me
 	cmd.WaitDelay = execWaitDelay
 	isolateProcessGroup(cmd)
 	runErr := cmd.Run()
+	// Whatever happened, nothing the program started outlives the call:
+	// under watch a leftover child would leak once per pass.
+	killProcessGroup(cmd)
+	if errors.Is(runErr, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success() {
+		// The program exited 0 but a child it left behind held stdout
+		// open; its pipes were closed after execWaitDelay and the child
+		// killed above. What was written is judged like any output.
+		runErr = nil
+	}
 	if stderr.Len() > 0 {
 		logx.From(ctx).Named("extanalyzer").Debugf("external analyzer %s %s stderr: %s", e.name, verb, sanitize(stderr.String(), maxStderrLogRunes))
 	}

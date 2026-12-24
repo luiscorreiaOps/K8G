@@ -151,6 +151,7 @@ spec:
     seccompProfile:
       type: RuntimeDefault
   {{- if $side }}
+  {{- include "k8g.checkSidecarUIDs" . }}
   initContainers:
     {{- if $ext }}
     {{- include "k8g.externalAnalyzerSidecars" . | trim | nindent 4 }}
@@ -248,10 +249,12 @@ spec:
         {{- end }}
         {{- if $learned }}
         - --external-analyzer=learned=unix://{{ include "k8g.learnedSocket" . }}
+        - --external-analyzer-uid=learned=65532
         {{- end }}
         {{- if $side }}
-        {{- range $ext }}
-        - --external-analyzer={{ .name }}=unix://{{ include "k8g.externalAnalyzerSocketDir" $ }}/{{ .name }}.sock
+        {{- range $i, $a := $ext }}
+        - --external-analyzer={{ $a.name }}=unix://{{ include "k8g.analyzerSocket" (dict "root" $ "name" $a.name) }}
+        - --external-analyzer-uid={{ $a.name }}={{ include "k8g.analyzerUID" (dict "i" $i "a" $a) }}
         {{- end }}
         - --external-analyzer-timeout={{ $.Values.externalAnalyzers.timeout }}
         - --external-analyzer-max-findings={{ $.Values.externalAnalyzers.maxFindings }}
@@ -261,8 +264,16 @@ spec:
       {{- if or $side $headerVolume }}
       volumeMounts:
         {{- if $side }}
-        - name: external-analyzers
-          mountPath: {{ include "k8g.externalAnalyzerSocketDir" . }}
+        {{- /* One socket emptyDir per sidecar, each shared with that
+               sidecar only. */}}
+        {{- if $learned }}
+        - name: learned-socket
+          mountPath: {{ include "k8g.learnedSocketVolumeDir" . }}
+        {{- end }}
+        {{- range $ext }}
+        - name: analyzer-socket-{{ .name }}
+          mountPath: {{ include "k8g.externalAnalyzerSocketDir" $ }}/{{ .name }}
+        {{- end }}
         - name: kube-api-access
           mountPath: /var/run/secrets/kubernetes.io/serviceaccount
           readOnly: true
@@ -279,7 +290,41 @@ spec:
 {{- end -}}
 
 {{- define "k8g.externalAnalyzerSocketDir" -}}/var/run/k8g-analyzers{{- end -}}
-{{- define "k8g.learnedSocket" -}}{{ include "k8g.externalAnalyzerSocketDir" . }}/learned/learned.sock{{- end -}}
+{{/*
+The learned sidecar's socket emptyDir is mounted at learnedSocketVolumeDir;
+`k8g learn serve` creates the socket's own directory (0750) inside it,
+because the emptyDir root is world-writable.
+*/}}
+{{- define "k8g.learnedSocketVolumeDir" -}}{{ include "k8g.externalAnalyzerSocketDir" . }}/learned{{- end -}}
+{{- define "k8g.learnedSocket" -}}{{ include "k8g.learnedSocketVolumeDir" . }}/socket/learned.sock{{- end -}}
+{{/* Socket of external analyzer .name, in its own emptyDir. */}}
+{{- define "k8g.analyzerSocket" -}}{{ include "k8g.externalAnalyzerSocketDir" .root }}/{{ .name }}/{{ .name }}.sock{{- end -}}
+{{/* UID of external analyzer .a at index .i: runAsUser or 65540 + index. */}}
+{{- define "k8g.analyzerUID" -}}{{ int64 (.a.runAsUser | default (add 65540 .i)) }}{{- end -}}
+{{/*
+Every external analyzer sidecar runs as a UID of its own, never 65532
+(the UID of K8G's own containers: the scanner, the learned sidecar and the
+learn build CronJob, which writes the packs the learned sidecar must own),
+so no sidecar can replace another's socket or pass for another: the
+scanner declares each UID with --external-analyzer-uid and checks it on
+every connection.
+*/}}
+{{- define "k8g.checkSidecarUIDs" -}}
+{{- $seen := dict }}
+{{- range $i, $a := .Values.externalAnalyzers.analyzers }}
+{{- if eq $a.name "learned" }}
+{{- fail "externalAnalyzers.analyzers: the name learned is reserved for the learned sidecar (learned.enabled); K8G takes routine context only from it" }}
+{{- end }}
+{{- $uid := include "k8g.analyzerUID" (dict "i" $i "a" $a) }}
+{{- if eq $uid "65532" }}
+{{- fail (printf "externalAnalyzers.analyzers: %s must not run as the scanner's UID 65532" $a.name) }}
+{{- end }}
+{{- if hasKey $seen $uid }}
+{{- fail (printf "externalAnalyzers.analyzers: %s and %s both run as UID %s; each sidecar needs its own" (get $seen $uid) $a.name $uid) }}
+{{- end }}
+{{- $_ := set $seen $uid $a.name }}
+{{- end }}
+{{- end -}}
 {{- define "k8g.learnedDir" -}}/var/lib/k8g-learned{{- end -}}
 {{- define "k8g.learnedTrustDir" -}}/etc/k8g-learned-trust{{- end -}}
 {{- define "k8g.learnedKeyDir" -}}/etc/k8g-learned-key{{- end -}}
@@ -289,8 +334,10 @@ spec:
 
 {{/*
 `k8g learn serve` as a native sidecar of the scan Pod: it reads the packs
-read-only and serves them on a socket in a directory of its own (created
-0700) inside the analyzer socket emptyDir. No ServiceAccount token.
+read-only and serves them, as UID 65532 like the scanner and the build
+CronJob that writes the packs, on a 0660 socket in a directory of its own
+(created 0750) inside an emptyDir only it and the scanner mount. No
+ServiceAccount token.
 */}}
 {{- define "k8g.learnedSidecar" -}}
 {{- range .Values.externalAnalyzers.analyzers }}
@@ -323,8 +370,8 @@ read-only and serves them on a socket in a directory of its own (created
     - --trust=off
     {{- end }}
   volumeMounts:
-    - name: external-analyzers
-      mountPath: {{ include "k8g.externalAnalyzerSocketDir" . }}
+    - name: learned-socket
+      mountPath: {{ include "k8g.learnedSocketVolumeDir" . }}
     - name: learned-packs
       mountPath: {{ include "k8g.learnedDir" . }}
       readOnly: true
@@ -334,6 +381,9 @@ read-only and serves them on a socket in a directory of its own (created
       readOnly: true
     {{- end }}
   securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
     allowPrivilegeEscalation: false
     readOnlyRootFilesystem: true
     capabilities:
@@ -344,12 +394,14 @@ read-only and serves them on a socket in a directory of its own (created
 
 {{/*
 External analyzer sidecars of the scan Pod: native sidecars, so the Job
-completes when the scanner exits. They share only the socket directory and
-get no ServiceAccount token.
+completes when the scanner exits. Each runs as its own UID with the Pod's
+group 65532, shares only its own socket emptyDir with the scanner and gets
+no ServiceAccount token.
 */}}
 {{- define "k8g.externalAnalyzerSidecars" -}}
 {{- $seen := dict }}
-{{- range .Values.externalAnalyzers.analyzers }}
+{{- range $i, $a := .Values.externalAnalyzers.analyzers }}
+{{- with $a }}
 {{- if hasKey $seen .name }}
 {{- fail (printf "externalAnalyzers.analyzers: name %s is used twice" .name) }}
 {{- end }}
@@ -364,14 +416,17 @@ get no ServiceAccount token.
   {{- end }}
   env:
     - name: ANALYZER_SOCKET
-      value: {{ printf "%s/%s.sock" (include "k8g.externalAnalyzerSocketDir" $) .name | quote }}
+      value: {{ include "k8g.analyzerSocket" (dict "root" $ "name" .name) | quote }}
     {{- with .env }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
   volumeMounts:
-    - name: external-analyzers
-      mountPath: {{ include "k8g.externalAnalyzerSocketDir" $ }}
+    - name: analyzer-socket-{{ .name }}
+      mountPath: {{ include "k8g.externalAnalyzerSocketDir" $ }}/{{ .name }}
   securityContext:
+    runAsNonRoot: true
+    runAsUser: {{ include "k8g.analyzerUID" (dict "i" $i "a" $a) }}
+    runAsGroup: 65532
     allowPrivilegeEscalation: false
     readOnlyRootFilesystem: true
     capabilities:
@@ -379,17 +434,25 @@ get no ServiceAccount token.
   resources:
     {{- toYaml (.resources | default $.Values.externalAnalyzers.resources) | nindent 4 }}
 {{- end }}
+{{- end }}
 {{- end -}}
 
 {{/*
-The socket emptyDir and, because the Pod disables token automounting, the
-scanner's own projected ServiceAccount token (what automounting would
-provide).
+One socket emptyDir per sidecar (mounted by that sidecar and the scanner
+only) and, because the Pod disables token automounting, the scanner's own
+projected ServiceAccount token (what automounting would provide).
 */}}
 {{- define "k8g.externalAnalyzerVolumes" -}}
-- name: external-analyzers
+{{- if .Values.learned.enabled }}
+- name: learned-socket
   emptyDir:
     sizeLimit: 1Mi
+{{- end }}
+{{- range .Values.externalAnalyzers.analyzers }}
+- name: analyzer-socket-{{ .name }}
+  emptyDir:
+    sizeLimit: 1Mi
+{{- end }}
 - name: kube-api-access
   projected:
     defaultMode: 0444

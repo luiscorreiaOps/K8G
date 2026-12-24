@@ -24,7 +24,8 @@ kubectl -n <namespace> logs job/k8g-k8g-1        # JSON report
 
 Add `--set schedule='*/5 * * * *'` for a CronJob instead of a one-shot Job.
 
-The Pod runs as UID/GID 65532 with a read-only root filesystem, seccomp
+The Pod runs as UID/GID 65532 (sidecars as UIDs of their own in group 65532,
+see below) with a read-only root filesystem, seccomp
 `RuntimeDefault`, no capabilities, no privilege escalation and explicit
 resource limits. Reports go to container stdout and operational logs to
 stderr (silent at the default `log.level=info`); nothing is persisted or sent
@@ -88,7 +89,7 @@ helm upgrade --install k8g charts/k8g -n <namespace> \
 without rebuilding K8G ([protocol and security model](../../docs/external-analyzers.md)).
 Each entry becomes a native sidecar (an init container with
 `restartPolicy: Always`) that serves gRPC on
-`/var/run/k8g-analyzers/<name>.sock`, passed to it as `ANALYZER_SOCKET`:
+`/var/run/k8g-analyzers/<name>/<name>.sock`, passed to it as `ANALYZER_SOCKET`:
 
 ```yaml
 externalAnalyzers:
@@ -97,9 +98,19 @@ externalAnalyzers:
       image: registry.example.com/owner-label-analyzer@sha256:<digest>
 ```
 
-- The socket directory is an emptyDir shared only by the scanner and the
-  sidecars, which run as the same non-root UID with a read-only root
-  filesystem and no capabilities.
+- Each sidecar runs as a UID of its own: `runAsUser`, or 65540 plus its
+  index. UIDs must be unique and never 65532, the UID of K8G's own
+  containers (scanner and learned sidecar); the name `learned` is reserved. Sidecars run in
+  group 65532 with a read-only root filesystem and no capabilities.
+- Each socket lives in an emptyDir mounted by that sidecar and the scanner
+  only, so no sidecar can reach another's socket. The scanner passes
+  `--external-analyzer-uid=<name>=<UID>` and refuses a socket not owned by
+  that UID or, on Linux, served by a process of another UID (SO_PEERCRED);
+  the analyzer is reported unavailable with reason
+  `external-analyzer-untrusted-peer`.
+- The analyzer must create its socket connectable by group 65532 (mode 0660:
+  umask 0007, or chmod after bind). With the common umask 0022 the socket is
+  0755 and the scanner cannot connect.
 - With at least one analyzer, the Pod disables token automounting and mounts
   the ServiceAccount token into the scanner only. Sidecars get no Kubernetes
   credentials and see only the minimized evidence K8G sends them.
@@ -133,8 +144,13 @@ learned:
       - restarts=pod.crash
 ```
 
-- The sidecar gets no ServiceAccount token and listens in its own 0700
-  directory of the socket emptyDir. The scanner never mounts the claim.
+- The sidecar runs as UID 65532, like the scanner and the build CronJob
+  that writes the packs it must own. It gets no ServiceAccount token and
+  listens on a 0660 socket in a 0750 directory it creates in an emptyDir
+  only it and the scanner mount; the scanner checks the socket and its
+  server against UID 65532, which no external analyzer sidecar may use.
+  Only the analyzer named `learned` may attach routine context, so another
+  sidecar cannot pass for it. The scanner never mounts the claim.
 - Findings appear as `ext.learned.local.<name>`, and findings at a learned
   routine hour carry `learned` context. Nothing is hidden and no severity
   changes; `learned.enabled: false` is the same as `--learned off`.
@@ -305,6 +321,20 @@ derived image because k8g is built `FROM scratch`. See
 several approvers cannot be used for automatic remediation, so the operator
 refuses them.
 
+An `Investigation` or `RemediationPlan` only reads about or acts on objects in
+its own namespace. Leave `spec.target.namespace` empty or set it to the
+resource's own namespace: any other value is refused before anything is
+collected or drafted (status message prefixed `TargetNamespaceMismatch`), and
+the target is resolved by namespace, kind and name, never by kind and name
+across namespaces. An `Investigation` also analyzes only that namespace's
+evidence plus cluster-scoped objects such as Nodes (and their Events); to
+investigate a Node, leave `spec.target.namespace` empty. A `RemediationPlan` must be
+created in the namespace its cluster's remediation policy covers; in any other
+namespace it is `Rejected` with `PolicyNamespaceMismatch`. An `Incident` passes
+its target to its child `Investigation`, so the same rule applies to it. There
+is no cross-namespace mode: grant `create` on `remediationplans` only in the
+policy's namespace, to the people allowed to trigger its pre-approved actions.
+
 `operator.probes` (Loki, Prometheus or Mimir with its `/prometheus` prefix,
 Tempo) makes every `Investigation` also query the target's logs, metrics and
 traces; `status.summary.externalProbes` records how many results each returned
@@ -341,8 +371,11 @@ expiry and keeps the `caBundle` current through the cainjector; the webhook
 reloads the renewed pair without restarting. The webhook reports ready only
 after its policy has loaded. Set the rules with
 `--set-file guardianWebhook.policy=<file>` or a `GuardianPolicy` CRD
-(`guardianWebhook.policyCRD`). The webhook only sees requests that go through
-admission and cannot protect against a sufficiently privileged administrator.
+(`guardianWebhook.policyCRD`). A policy file is capped at 1 MiB, and one that
+is empty or has no rules is rejected unless it says `allowEmpty: true`; a
+rejected reload logs an error and keeps the last good policy. The webhook only
+sees requests that go through admission and cannot protect against a
+sufficiently privileged administrator.
 
 The webhook starts in `mode: shadow`: it logs the requests it would deny and
 allows them. Review those log lines, then set `guardianWebhook.mode=enforce`.
@@ -377,7 +410,28 @@ evaluates at most `guardianWebhook.maxInFlight` (default 4) AdmissionReviews at
 once; a review that finds every slot busy for one second gets `429`, so
 `failurePolicy` decides, and the webhook logs a warning. A worst-case review (a
 1 MiB UPDATE matched by `diffPredicates`) can buffer about 9 MiB: raise the
-memory limit with `maxInFlight`, or add replicas.
+memory limit with `maxInFlight`, or add replicas. A review body must arrive
+within 2 seconds and is read before a slot is taken, so slow clients cannot
+hold slots. Bodies being read are charged by bytes received to two budgets:
+bodies up to 64 KiB (every ordinary review) share 4 MiB (512 KiB per source
+IP), larger ones share 8 MiB (3 MiB per source IP); a request beyond its
+budget gets `429`. Clients stalling large bodies cannot crowd out ordinary
+reviews, but many sources stalling many small bodies still can.
+
+The webhook does not authenticate its callers unless it is started with
+`--client-ca` (the API server must then present a client certificate through
+its `WebhookAdmission` configuration, which managed control planes usually do
+not allow). Without it, anyone who can reach port 8443 can submit
+AdmissionReviews: they cannot change what the API server admits, but they
+appear in the decision log, whose lines carry `remoteAddr` and
+`clientAuthenticated: false`, and they can load the webhook until real reviews
+get `429`, which `failurePolicy: Ignore` admits. The chart does not restrict
+the port by default: set `networkPolicy.guardianWebhookFrom` to the control
+plane's (and nodes', for probes) CIDRs, and use `--client-ca` where the
+control plane allows it. `GET /status` reveals whether enforcement is on, so
+it answers `403` unless the webhook runs with `--status-token-file` (query it
+with `k8g guardian-webhook status --token-file`) or `--client-ca` (query it
+with `--cert`/`--key`); the chart sets neither.
 
 ## Logs
 

@@ -13,10 +13,11 @@ import (
 
 // Listen opens address, which must be unix:///absolute/path.sock or a
 // loopback host:port: the plugin serves only processes on the same host or
-// in the same Pod. A socket is created owner-only plus group (for a
-// sidecar sharing the directory), in a directory others cannot write,
-// which is created 0700 when missing; an existing path is replaced only
-// when it is a socket this user owns.
+// in the same Pod. A socket is created 0660 (owner and group: in the Helm
+// chart the scanner runs as another UID that shares the Pod's group), in a
+// directory group and others cannot write, which is created 0750 when
+// missing so that group can reach the socket; an existing path is replaced
+// only when it is a socket this user owns.
 func Listen(address string) (net.Listener, error) {
 	if err := CheckAddress(address); err != nil {
 		return nil, err
@@ -47,9 +48,10 @@ func CheckAddress(address string) error {
 }
 
 func listenUnix(path string) (net.Listener, error) {
-	// A missing socket directory is created owner-only: a Pod's shared
-	// emptyDir is world-writable, a directory of its own is not.
-	if err := os.Mkdir(filepath.Dir(path), 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+	// A missing socket directory is created writable by the owner only: a
+	// Pod's emptyDir is world-writable, a directory of its own is not. The
+	// group may traverse it to connect.
+	if err := os.Mkdir(filepath.Dir(path), 0o750); err != nil && !errors.Is(err, os.ErrExist) {
 		return nil, fmt.Errorf("socket directory: %w", err)
 	}
 	if err := learnedpack.CheckDir(filepath.Dir(path)); err != nil {

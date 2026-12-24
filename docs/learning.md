@@ -45,9 +45,13 @@ Rules come back as `ext.learned.local.<name>` findings and routines as the
 same `learned` context, both checked by K8G like any external analyzer's
 answer. The plugin looks for a new generation every `--reload` (30s) and
 keeps serving the previous one when a new one fails to read. It listens only
-on a Unix socket (created 0660, in a directory others cannot write) or a
-loopback address, reads packs and nothing else, and never calls a model or
-the cluster. `--learned off` and `K8G_LEARNED=off` skip it.
+on a Unix socket (created 0660, in a directory group and others cannot
+write, created 0750 when missing) or a loopback address, reads packs and
+nothing else, and never calls a model or the cluster. `--learned off` and
+`K8G_LEARNED=off` skip it. K8G takes routine context only from the analyzer
+named `learned`; when the plugin runs as another user, declare its UID with
+`--external-analyzer-uid learned=UID` and K8G checks the socket and, on
+Linux, the serving process against it on every connection.
 
 In a cluster, the Helm chart's `learned` values run the plugin as a
 sidecar of the scan Job and, optionally, a CronJob that rebuilds the pack

@@ -15,14 +15,47 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/config"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
+	"github.com/luiscorreiaOps/K8G/internal/extanalyzer"
 	"k8s.io/client-go/dynamic"
 )
+
+// execAnalyzerDir returns a fresh 0700 directory where exec analyzers may
+// live (it passes extanalyzer.CheckExecDir): t.TempDir when it does, else
+// one under the runtime, cache or home directory. It skips the test when
+// there is no such place.
+func execAnalyzerDir(t *testing.T) string {
+	t.Helper()
+	bases := []string{t.TempDir()}
+	if d := os.Getenv("XDG_RUNTIME_DIR"); d != "" {
+		bases = append(bases, d)
+	}
+	if d, err := os.UserCacheDir(); err == nil {
+		bases = append(bases, d)
+	}
+	if d, err := os.UserHomeDir(); err == nil {
+		bases = append(bases, d)
+	}
+	for _, base := range bases {
+		base, err := filepath.EvalSymlinks(base)
+		if err != nil || extanalyzer.CheckExecDir(base) != nil {
+			continue
+		}
+		dir, err := os.MkdirTemp(base, "k8g-cli-test-")
+		if err != nil {
+			continue
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(dir) })
+		return dir
+	}
+	t.Skip("no directory whose ancestors are all owned by this user or root and not group- or world-writable")
+	return ""
+}
 
 // ownerAnalyzer is an exec analyzer that flags the replay fixture's
 // Deployment "checkout".
 func ownerAnalyzer(t *testing.T) string {
 	t.Helper()
-	dir := filepath.Join(t.TempDir(), "bin")
+	dir := filepath.Join(execAnalyzerDir(t), "bin")
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -93,6 +126,12 @@ func TestExternalAnalyzerFlagErrors(t *testing.T) {
 		{"--external-analyzer-concurrency", "0"},
 		{"--external-analyzer", "a=unix:///a.sock", "--external-analyzer-timeout", "0s"},
 		{"--external-analyzer-ca", "ca.pem"},
+		{"--external-analyzer", "a=unix:///a.sock", "--external-analyzer-uid", "b=65540"},
+		{"--external-analyzer", "a=unix:///a.sock", "--external-analyzer-uid", "a=65540", "--external-analyzer-uid", "a=65541"},
+		{"--external-analyzer", "a=unix:///a.sock", "--external-analyzer-uid", "a=-1"},
+		{"--external-analyzer", "a=unix:///a.sock", "--external-analyzer-uid", "a"},
+		{"--external-analyzer", "a=127.0.0.1:9000", "--external-analyzer-uid", "a=65540"},
+		{"--external-analyzer-exec", "a=/bin/true", "--external-analyzer-uid", "a=0"},
 	} {
 		var out, errOut bytes.Buffer
 		code := Execute(context.Background(), append([]string{"replay", "--file", "../../testdata/replay.json"}, args...), &out, &errOut)

@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -23,11 +24,18 @@ import (
 // DescribeResponse.protocol_version.
 const ProtocolVersion = "v1alpha1"
 
-// Capabilities an analyzer may declare in Describe.
+// Capabilities an analyzer may declare in Describe. K8G honors both only
+// from the analyzer configured as LearnedAnalyzerName.
 const (
 	CapabilityRoutines    = "routines"
 	CapabilityLearnedPack = "learned-pack"
 )
+
+// LearnedAnalyzerName is the only configured analyzer name whose routines
+// and learned-pack capabilities K8G honors: 'k8g learn serve', which
+// verifies learned packs before serving them. Another analyzer declaring
+// them is treated as a plain analyzer, with a limitation.
+const LearnedAnalyzerName = "learned"
 
 // RulePrefix starts every external analyzer ID. It must stay equal to
 // runbook.ExternalRulePrefix.
@@ -75,6 +83,23 @@ type Spec struct {
 	Name      string
 	Transport string
 	Target    string
+	// PeerUID, for a unix:// gRPC target only, is the UID the socket and
+	// the process serving it must have (--external-analyzer-uid). Nil
+	// accepts a socket owned by the current user or root.
+	PeerUID *uint32
+}
+
+// ParsePeerUID parses a "name=UID" flag value (--external-analyzer-uid).
+func ParsePeerUID(value string) (string, uint32, error) {
+	name, text, ok := strings.Cut(value, "=")
+	if !ok || !nameRE.MatchString(name) {
+		return "", 0, fmt.Errorf("external analyzer UID %q must be name=UID", value)
+	}
+	uid, err := strconv.ParseUint(text, 10, 31)
+	if err != nil {
+		return "", 0, fmt.Errorf("external analyzer UID %q must be name=UID with a UID of 0-2147483647", value)
+	}
+	return name, uint32(uid), nil // #nosec G115 -- parsed with 31 bits
 }
 
 // ParseSpec parses a "name=target" flag value. For TransportGRPC the
@@ -95,6 +120,9 @@ func (s Spec) validate() error {
 	}
 	switch s.Transport {
 	case TransportGRPC:
+		if s.PeerUID != nil && !strings.HasPrefix(s.Target, "unix://") {
+			return fmt.Errorf("external analyzer %s: a UID can be declared only for a unix:// target", s.Name)
+		}
 		if strings.HasPrefix(s.Target, "unix:") {
 			path := strings.TrimPrefix(s.Target, "unix://")
 			if path == s.Target || !filepath.IsAbs(path) {
@@ -106,6 +134,9 @@ func (s Spec) validate() error {
 			return fmt.Errorf("external analyzer %s: %w", s.Name, err)
 		}
 	case TransportExec:
+		if s.PeerUID != nil {
+			return fmt.Errorf("external analyzer %s: a UID can be declared only for a unix:// gRPC target", s.Name)
+		}
 		if !filepath.IsAbs(s.Target) || filepath.Clean(s.Target) != s.Target {
 			return fmt.Errorf("external analyzer %s: exec path must be absolute and clean", s.Name)
 		}

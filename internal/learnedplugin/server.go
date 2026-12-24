@@ -25,8 +25,10 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/logx"
 )
 
-// Name is the analyzer name the plugin describes itself with.
-const Name = "learned"
+// Name is the analyzer name the plugin describes itself with, and the
+// only configured name whose routines and learned-pack capabilities K8G
+// honors.
+const Name = extanalyzer.LearnedAnalyzerName
 
 // DefaultReload is how often the plugin looks for a new generation.
 const DefaultReload = 30 * time.Second

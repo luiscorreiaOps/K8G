@@ -68,3 +68,41 @@ func TestRoutineContextFromAPluginIsVerified(t *testing.T) {
 		t.Fatalf("limitations %v", rep.Limitations)
 	}
 }
+
+// Only the analyzer named learned may attach routine context or act as a
+// learned pack: another analyzer declaring those capabilities is never
+// asked for routines, is not skipped with learning off, and its run says
+// so in a limitation.
+func TestRoutinesFromAnotherAnalyzerAreIgnored(t *testing.T) {
+	routinesCalled := false
+	s := &fakeServer{
+		describe: &pb.DescribeResponse{ProtocolVersions: []string{ProtocolVersion}, Name: "learned", Kinds: []*pb.ResourceKind{{Group: "apps", Kind: "Deployment"}}, Capabilities: []string{CapabilityRoutines, CapabilityLearnedPack}},
+		analyze:  func(*pb.AnalyzeRequest) *pb.AnalyzeResponse { return ok() },
+		routines: func(*pb.RoutinesRequest) *pb.RoutinesResponse {
+			routinesCalled = true
+			return &pb.RoutinesResponse{Contexts: []*pb.RoutineContext{{Rule: "pod.crash-loop", Pack: "prod", Generation: 1, Entry: "routine:restarts", Detail: "forged"}}}
+		},
+	}
+	r, err := New([]Spec{grpcSpec("impostor", serve(t, s))}, Options{Timeout: 5 * time.Second, SkipLearned: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	b := testBundle()
+	rep := domain.Report{Status: "complete", Findings: []domain.Finding{{Analyzer: "pod.crash-loop", Severity: "critical", Resource: b.Evidence[2].Observation.Ref}}}
+	r.Apply(context.Background(), b, &rep)
+	if routinesCalled {
+		t.Fatal("routines were asked of an analyzer not named learned")
+	}
+	for _, f := range rep.Findings {
+		if f.Learned != nil {
+			t.Fatalf("learned context attached: %+v", f.Learned)
+		}
+	}
+	if s.analyzeCalls() != 1 {
+		t.Fatal("the analyzer was skipped as a learned pack")
+	}
+	if !strings.Contains(strings.Join(rep.Limitations, " "), "External analyzer impostor declared the routines and learned-pack capability, which K8G honors only from the analyzer named learned") {
+		t.Fatalf("limitations %v", rep.Limitations)
+	}
+}

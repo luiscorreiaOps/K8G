@@ -27,7 +27,11 @@ It has three calls; the third is optional:
    at most 32), optional plaintext label keys whose presence it wants to test,
    an optional lower cap on findings and optional capabilities: `routines`
    (the analyzer answers Routines) and `learned-pack` (it serves what K8G
-   learned about the cluster, so `--learned off` skips it). K8G refuses an
+   learned about the cluster, so `--learned off` skips it). K8G honors both
+   only from the analyzer configured with the name `learned`
+   (`k8g learn serve`, which verifies packs before serving them); another
+   analyzer declaring them runs as a plain analyzer and the report says so
+   in a limitation. K8G refuses an
    analyzer whose versions do not include `v1alpha1` before it sends any
    evidence. K8G calls Describe once per process
    and again after a failed call.
@@ -118,6 +122,17 @@ k8g scan --external-analyzer owner-label=unix:///var/run/k8g-analyzers/owner-lab
 
 - `unix:///absolute/path.sock` is the intended setup: a sidecar sharing an
   emptyDir with K8G (see the chart's `externalAnalyzers` values).
+- Before connecting, and on every reconnection, K8G checks the socket: it
+  must be a socket, not a symlink, owned by the UID declared with
+  `--external-analyzer-uid name=UID` or, without one, by you or root. Its
+  directory must be owned by the socket's owner, you or root, and not be
+  writable by group or others unless it is sticky (like `/tmp`) or a UID is
+  declared on Linux. On Linux a declared UID is also checked against the
+  process serving the socket (SO_PEERCRED), so another account cannot pass
+  for the analyzer even from a directory it can write, such as a shared
+  emptyDir. On other systems only the socket file's owner is checked. A
+  refused socket makes the analyzer unavailable with reason
+  `external-analyzer-untrusted-peer`, before any evidence is sent.
 - `host:port` on a loopback address uses local credentials, which refuse a
   non-local peer. Any other address requires TLS:
   `--external-analyzer-ca` verifies the server, and `--external-analyzer-cert`
@@ -143,15 +158,24 @@ names in lowerCamelCase or as in the proto, enums as names such as
 
 - This runs a local program with your OS privileges, an explicit opt-in like
   `--allow-exec-auth`. The path must be absolute; the resolved file must be a
-  regular executable owned by you or root, and neither it nor its directory
-  may be group- or world-writable. The check repeats before every call.
+  regular executable owned by you or root and not group- or world-writable,
+  in a directory owned by you or root that is not group- or world-writable
+  either. Every directory above it, up to `/`, must be owned by you or root
+  and either not group- or world-writable or sticky (like `/tmp` or
+  `/nix/store`, where others cannot rename an entry they do not own). The
+  check repeats before every call, and K8G runs the resolved path it
+  checked, never the configured path again: a symlink repointed after the
+  check does not change what runs, and only you or root can replace the
+  resolved file. `$0` of a script is that resolved path.
 - The environment is empty except `PATH=/usr/local/bin:/usr/bin:/bin`,
   `LANG=C.UTF-8` and `K8G_ANALYZER_PROTOCOL=v1alpha1`. The working directory
   is a fresh temporary directory, removed afterwards.
 - stdout is capped at 1 MiB; stderr is capped at 64 KiB and logged at debug
   level, never written to K8G's own output (which may carry a report or the
   MCP stdio protocol).
-- At the deadline, K8G kills the program's whole process group.
+- The program runs in its own process group, which K8G kills when the call
+  returns, at the deadline or not: a child left in the background does not
+  outlive the call.
 - Exec analyzers are supported on Linux and macOS only.
 
 ## Flags
@@ -160,6 +184,7 @@ names in lowerCamelCase or as in the proto, enums as names such as
 |---|---|---|
 | `--external-analyzer name=target` | | gRPC analyzer; repeatable |
 | `--external-analyzer-exec name=/path` | | exec analyzer; repeatable |
+| `--external-analyzer-uid name=UID` | | UID that must own the unix socket of `name` and serve it; repeatable |
 | `--external-analyzer-timeout` | `10s` | deadline of each call, 1s-60s |
 | `--external-analyzer-max-findings` | `200` | findings accepted per analyzer per pass, 1-1000 |
 | `--external-analyzer-max-severity` | `critical` | highest severity of an external finding |

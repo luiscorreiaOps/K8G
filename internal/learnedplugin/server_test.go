@@ -219,9 +219,10 @@ func TestListenRefusesUnsafeAddresses(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = sl.Close()
-	if st, err := os.Stat(filepath.Dir(own)); err != nil || st.Mode().Perm() != 0o700 {
+	if st, err := os.Stat(filepath.Dir(own)); err != nil || st.Mode().Perm() != 0o750 {
 		t.Fatalf("socket directory %v %v", st.Mode(), err)
 	}
+
 	ln, err := Listen("127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

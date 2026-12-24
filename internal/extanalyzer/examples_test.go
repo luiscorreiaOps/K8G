@@ -42,15 +42,15 @@ func exampleBundle(t *testing.T) domain.Bundle {
 	return b
 }
 
-// installExample copies an example program into a fresh 0700 directory,
-// since a checkout may be group-writable.
+// installExample copies an example program into a fresh 0700 directory
+// with trusted ancestors, since a checkout may be group-writable.
 func installExample(t *testing.T, rel string) string {
 	t.Helper()
 	body, err := os.ReadFile(filepath.Join("..", "..", "examples", "analyzers", rel))
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := filepath.Join(t.TempDir(), "bin")
+	dir := filepath.Join(trustedDir(t), "bin")
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}

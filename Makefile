@@ -49,6 +49,11 @@ OP_REM_STATE = --set operator.remediation.statePVC.existingClaim=st --set operat
 # One external analyzer sidecar for the chart checks.
 EXT_ANALYZER = --set-json 'externalAnalyzers.analyzers=[{"name":"owner-label","image":"registry.example.com/owner-label@sha256:0000000000000000000000000000000000000000000000000000000000000000"}]'
 LEARNED := --set learned.enabled=true --set learned.existingClaim=packs
+# The learned sidecar and two external analyzer sidecars, for the socket
+# isolation checks. SIDECAR prints one container's block of the rendered
+# file, a mktemp file named by the recipe's shell variable f.
+SIDECARS := $(LEARNED) --set-json 'externalAnalyzers.analyzers=[{"name":"a","image":"x"},{"name":"b","image":"y"}]'
+SIDECAR = awk '/^ *- name: $(1)$$/{p=1} p{print} p&&/^ *resources:/{exit}' "$$f"
 LEARNED_BUILD := --set prometheusProbe.endpoint=http://prometheus:9090 --set learned.build.schedule='0 3 * * 0' --set learned.build.timezone=America/Sao_Paulo --set-json 'learned.build.series=["restarts=sum(increase(kube_pod_container_status_restarts_total[1h]))"]'
 helm-check:
 	$(HELM) lint --strict charts/k8g
@@ -156,7 +161,31 @@ helm-check:
 	$(HELM) template k8g-netpol-egress charts/k8g -n demo --set networkPolicy.enabled=true --set 'networkPolicy.egress[0].ports[0].port=443' | grep -A2 '^  egress:$$' | grep -q 'port: 443'
 	! $(HELM) template k8g-netpol-deny charts/k8g -n demo --set networkPolicy.enabled=true --set-json 'networkPolicy.egress=[]' >/dev/null 2>&1
 	$(HELM) template k8g-digest charts/k8g -n demo --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 | grep -q 'image: "k8g@sha256:0000000000000000000000000000000000000000000000000000000000000000"'
-	$(HELM) template k8g-ext charts/k8g -n demo $(EXT_ANALYZER) | grep -q -- '--external-analyzer=owner-label=unix:///var/run/k8g-analyzers/owner-label.sock'
+	$(HELM) template k8g-ext charts/k8g -n demo $(EXT_ANALYZER) | grep -q -- '--external-analyzer=owner-label=unix:///var/run/k8g-analyzers/owner-label/owner-label.sock'
+	$(HELM) template k8g-ext charts/k8g -n demo $(EXT_ANALYZER) | grep -q -- '--external-analyzer-uid=owner-label=65540'
+	f=$$(mktemp) && trap 'rm -f "$$f"' EXIT && \
+	$(HELM) template k8g-side charts/k8g -n demo $(SIDECARS) > "$$f" && \
+	! grep -q 'name: external-analyzers$$' "$$f" && \
+	for v in learned-socket analyzer-socket-a analyzer-socket-b; do test "$$(grep -c "name: $$v$$" "$$f")" = 3 && grep -A1 "^ *- name: $$v$$" "$$f" | grep -q 'emptyDir:' || exit 1; done && \
+	$(call SIDECAR,analyzer-a) | grep -q 'name: analyzer-socket-a$$' && \
+	$(call SIDECAR,analyzer-a) | grep -q 'runAsUser: 65540$$' && \
+	! $(call SIDECAR,analyzer-a) | grep -q 'analyzer-socket-b\|learned-socket' && \
+	$(call SIDECAR,analyzer-b) | grep -q 'name: analyzer-socket-b$$' && \
+	$(call SIDECAR,analyzer-b) | grep -q 'runAsUser: 65541$$' && \
+	! $(call SIDECAR,analyzer-b) | grep -q 'analyzer-socket-a\|learned-socket' && \
+	$(call SIDECAR,learned) | grep -q 'name: learned-socket$$' && \
+	$(call SIDECAR,learned) | grep -q 'runAsUser: 65532$$' && \
+	! $(call SIDECAR,learned) | grep -q 'analyzer-socket-' && \
+	$(call SIDECAR,scanner) | grep -q -- '--external-analyzer-uid=learned=65532$$' && \
+	$(call SIDECAR,scanner) | grep -q -- '--external-analyzer-uid=a=65540$$' && \
+	$(call SIDECAR,scanner) | grep -q -- '--external-analyzer-uid=b=65541$$' && \
+	$(call SIDECAR,scanner) | grep -q -- '--external-analyzer=learned=unix:///var/run/k8g-analyzers/learned/socket/learned.sock$$' && \
+	test "$$($(call SIDECAR,scanner) | grep -c 'name: learned-socket$$\|name: analyzer-socket-[ab]$$')" = 3
+	$(HELM) template k8g-side charts/k8g -n demo $(LEARNED) --set-json 'externalAnalyzers.analyzers=[{"name":"a","image":"x","runAsUser":70001}]' | grep -q -- '--external-analyzer-uid=a=70001$$'
+	! $(HELM) template k8g-side-dupuid charts/k8g -n demo --set-json 'externalAnalyzers.analyzers=[{"name":"a","image":"x"},{"name":"b","image":"y","runAsUser":65540}]' >/dev/null 2>&1
+	! $(HELM) template k8g-side-scanneruid charts/k8g -n demo --set-json 'externalAnalyzers.analyzers=[{"name":"a","image":"x","runAsUser":65532}]' >/dev/null 2>&1
+	! $(HELM) template k8g-side-learneduid charts/k8g -n demo $(LEARNED) --set learned.runAsUser=65533 >/dev/null 2>&1
+	! $(HELM) template k8g-side-learnedname charts/k8g -n demo --set-json 'externalAnalyzers.analyzers=[{"name":"learned","image":"x"}]' >/dev/null 2>&1
 	$(HELM) template k8g-ext charts/k8g -n demo $(EXT_ANALYZER) --set schedule='*/5 * * * *' | grep -A4 'name: analyzer-owner-label' | grep -q 'restartPolicy: Always'
 	test "$$($(HELM) template k8g-ext charts/k8g -n demo $(EXT_ANALYZER) | grep -c 'automountServiceAccountToken: false')" = 2
 	test "$$($(HELM) template k8g-ext charts/k8g -n demo $(EXT_ANALYZER) | grep -c 'name: kube-api-access')" = 2
@@ -165,7 +194,7 @@ helm-check:
 	! $(HELM) template k8g-ext-dup charts/k8g -n demo --set-json 'externalAnalyzers.analyzers=[{"name":"a","image":"x"},{"name":"a","image":"y"}]' >/dev/null 2>&1
 	! $(HELM) template k8g-ext-bad charts/k8g -n demo --set-json 'externalAnalyzers.analyzers=[{"name":"A_b","image":"x"}]' >/dev/null 2>&1
 	! $(HELM) template k8g-ext-timeout charts/k8g -n demo $(EXT_ANALYZER) --set externalAnalyzers.timeout=5m >/dev/null 2>&1
-	$(HELM) template k8g-learned charts/k8g -n demo $(LEARNED) | grep -q -- '--external-analyzer=learned=unix:///var/run/k8g-analyzers/learned/learned.sock'
+	$(HELM) template k8g-learned charts/k8g -n demo $(LEARNED) | grep -q -- '--external-analyzer=learned=unix:///var/run/k8g-analyzers/learned/socket/learned.sock'
 	$(HELM) template k8g-learned charts/k8g -n demo $(LEARNED) | grep -A3 'name: learned-packs' | grep -q 'readOnly: true'
 	test "$$($(HELM) template k8g-learned charts/k8g -n demo $(LEARNED) | grep -c 'mountPath: /var/lib/k8g-learned')" = 1
 	test "$$($(HELM) template k8g-learned charts/k8g -n demo $(LEARNED) | grep -c 'name: kube-api-access')" = 2

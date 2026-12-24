@@ -103,6 +103,9 @@ type outcome struct {
 	// skipped is a learned-pack analyzer left out by Options.SkipLearned;
 	// routines is whether it answers Routines.
 	skipped, routines bool
+	// ignored lists the capabilities K8G did not honor because the
+	// analyzer is not LearnedAnalyzerName.
+	ignored []string
 }
 
 // Apply is ApplyScoped with an empty Scope, for runs without a target.
@@ -142,6 +145,10 @@ func (r *Runner) ApplyScoped(ctx context.Context, b domain.Bundle, rep *domain.R
 	var accepted []string
 	failed := false
 	for _, o := range outcomes {
+		if len(o.ignored) > 0 {
+			log.WarnEvery("capabilities:"+o.name, "external analyzer %s declared %s; only the analyzer named %s may, so K8G ignored it", o.name, strings.Join(o.ignored, " and "), LearnedAnalyzerName)
+			rep.Limitations = append(rep.Limitations, fmt.Sprintf("External analyzer %s declared the %s capability, which K8G honors only from the analyzer named %s; it was treated as a plain analyzer.", o.name, strings.Join(o.ignored, " and "), LearnedAnalyzerName))
+		}
 		if o.skipped {
 			rep.Limitations = append(rep.Limitations, fmt.Sprintf("External analyzer %s serves learned knowledge and was skipped because learning is turned off.", o.name))
 			continue
@@ -236,6 +243,18 @@ func (a *analyzer) run(ctx context.Context, b domain.Bundle, o Options, scope Sc
 		return out
 	}
 	out.version = d.version
+	// Routine context and the learned-pack role are trusted only from the
+	// analyzer named learned: any other analyzer could otherwise attach
+	// unverified "learned" context to every core finding.
+	if a.spec.Name != LearnedAnalyzerName {
+		if d.routines {
+			out.ignored = append(out.ignored, CapabilityRoutines)
+		}
+		if d.learned {
+			out.ignored = append(out.ignored, CapabilityLearnedPack)
+		}
+		d.routines, d.learned = false, false
+	}
 	if o.SkipLearned && d.learned {
 		out.skipped = true
 		return out

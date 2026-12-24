@@ -15,7 +15,7 @@ import (
 // that analyze a snapshot (scan, diagnose, investigate, replay, incidents
 // and watch).
 type externalAnalyzerFlags struct {
-	grpc, exec                []string
+	grpc, exec, uids          []string
 	timeout                   time.Duration
 	maxFindings, concurrency  int
 	maxSeverity               string
@@ -27,7 +27,8 @@ type externalAnalyzerFlags struct {
 func (f *externalAnalyzerFlags) register(cmd *cobra.Command) {
 	fs := cmd.Flags()
 	fs.StringArrayVar(&f.grpc, "external-analyzer", nil, "Repeatable name=target: call an external gRPC analyzer (protocol k8g.analyzer.v1alpha1) with the collected, minimized evidence of the kinds it declares. target is unix:///path.sock (a sidecar sharing a socket directory) or host:port, which requires --external-analyzer-ca unless it is a loopback address. Findings are reported as ext.<name>.<rule> and never select runbooks or remediation; see docs/external-analyzers.md")
-	fs.StringArrayVar(&f.exec, "external-analyzer-exec", nil, "Repeatable name=/absolute/path: run a local program as an external analyzer (no shell, empty environment, fresh temporary working directory; request JSON on stdin, response JSON on stdout). This executes code with your OS privileges, like --allow-exec-auth: the file and its directory must be owned by you or root and not group- or world-writable")
+	fs.StringArrayVar(&f.uids, "external-analyzer-uid", nil, "Repeatable name=UID: the UID that must own the unix:// socket of --external-analyzer name and, on Linux, run the process serving it (checked on every connection with SO_PEERCRED). Without it the socket must be owned by you or root and sit in a directory group and others cannot write. Use it when the analyzer runs as another user, such as a sidecar with its own runAsUser")
+	fs.StringArrayVar(&f.exec, "external-analyzer-exec", nil, "Repeatable name=/absolute/path: run a local program as an external analyzer (no shell, empty environment, fresh temporary working directory; request JSON on stdin, response JSON on stdout). This executes code with your OS privileges, like --allow-exec-auth: the file and its directory must be owned by you or root and not group- or world-writable, and so must every directory above them unless it is sticky like /tmp; K8G runs the resolved path it checked, not whatever the configured path names later")
 	fs.DurationVar(&f.timeout, "external-analyzer-timeout", extanalyzer.DefaultTimeout, "Deadline of each external analyzer call (1s..60s); an analyzer that misses it is reported as unavailable coverage")
 	fs.IntVar(&f.maxFindings, "external-analyzer-max-findings", extanalyzer.DefaultMaxFindings, "Maximum findings accepted from each external analyzer per analysis (1..1000)")
 	fs.StringVar(&f.maxSeverity, "external-analyzer-max-severity", "critical", "Highest severity an external finding may have: info, warning or critical; higher severities are lowered to it")
@@ -76,6 +77,9 @@ func (f *externalAnalyzerFlags) build() (*extanalyzer.Runner, error) {
 			specs = append(specs, s)
 		}
 	}
+	if err := applyPeerUIDs(specs, f.uids); err != nil {
+		return nil, err
+	}
 	if f.concurrency < 1 || f.concurrency > extanalyzer.MaxAnalyzers {
 		return nil, fail(2, "--external-analyzer-concurrency must be between 1 and 16")
 	}
@@ -99,6 +103,38 @@ func (f *externalAnalyzerFlags) build() (*extanalyzer.Runner, error) {
 		return nil, fail(2, err.Error())
 	}
 	return r, nil
+}
+
+// applyPeerUIDs sets the --external-analyzer-uid of each named gRPC
+// analyzer. A UID for a name that is not configured, given twice or for a
+// target other than unix:// is an error, never ignored.
+func applyPeerUIDs(specs []extanalyzer.Spec, values []string) error {
+	seen := map[string]bool{}
+	for _, v := range values {
+		name, uid, err := extanalyzer.ParsePeerUID(v)
+		if err != nil {
+			return fail(2, "--external-analyzer-uid: "+err.Error())
+		}
+		if seen[name] {
+			return fail(2, "--external-analyzer-uid: "+name+" is given twice")
+		}
+		seen[name] = true
+		found := false
+		for i := range specs {
+			if specs[i].Name != name {
+				continue
+			}
+			found = true
+			if specs[i].Transport != extanalyzer.TransportGRPC || !strings.HasPrefix(specs[i].Target, "unix://") {
+				return fail(2, "--external-analyzer-uid: "+name+" is not a unix:// --external-analyzer")
+			}
+			specs[i].PeerUID = &uid
+		}
+		if !found {
+			return fail(2, "--external-analyzer-uid: "+name+" is not a configured --external-analyzer")
+		}
+	}
+	return nil
 }
 
 // externalScope tells analyzers the target of diagnose and investigate.

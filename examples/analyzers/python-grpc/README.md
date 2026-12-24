@@ -30,5 +30,7 @@ PYTHONPATH=gen ANALYZER_SOCKET=/tmp/owner.sock python3 examples/analyzers/python
 k8g replay --file testdata/replay.json --external-analyzer owner-label=unix:///tmp/owner.sock
 ```
 
-The image runs as UID 65532, like K8G, so both can use the socket in the
-shared emptyDir. See [docs/external-analyzers.md](../../../docs/external-analyzers.md).
+In the chart the analyzer runs as its own UID in K8G's group (65532), in an
+emptyDir only it and K8G mount; the server makes its socket 0660 so K8G can
+connect, and K8G checks that the socket's owner and the serving process are
+that UID. See [docs/external-analyzers.md](../../../docs/external-analyzers.md).

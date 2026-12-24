@@ -1,6 +1,6 @@
 """Example gRPC external analyzer: flags Deployments without an "owner"
-label. It listens on a Unix socket that K8G reaches through a shared
-emptyDir (see the chart's externalAnalyzers values).
+label. It listens on a Unix socket that K8G reaches through an emptyDir
+shared only with K8G (see the chart's externalAnalyzers values).
 
 The stubs (analyzer_pb2, analyzer_pb2_grpc) are generated from
 proto/k8g/analyzer/v1alpha1/analyzer.proto at image build time.
@@ -59,6 +59,9 @@ def main():
     pb_grpc.add_AnalyzerServicer_to_server(OwnerLabel(), server)
     server.add_insecure_port("unix://" + SOCKET)
     server.start()
+    # K8G runs as another UID in the same group: let the group connect, and
+    # nobody else.
+    os.chmod(SOCKET, 0o660)
     signal.signal(signal.SIGTERM, lambda *_: server.stop(5))
     print("listening on unix://" + SOCKET, file=sys.stderr, flush=True)
     server.wait_for_termination()

@@ -50,6 +50,7 @@ const (
 	reasonRequestTooLarge = "request-too-large"
 	reasonProtocol        = "protocol-mismatch"
 	reasonAnalyzerError   = "analyzer-error"
+	reasonUntrustedPeer   = "untrusted-peer"
 )
 
 func reasonOf(err error) string {
@@ -66,6 +67,8 @@ func reasonOf(err error) string {
 type grpcTransport struct {
 	conn   *grpc.ClientConn
 	client pb.AnalyzerClient
+	// peer is the Unix socket, checked before every call; nil for TCP.
+	peer *unixPeer
 }
 
 func splitHostPort(target string) (string, int, error) {
@@ -93,12 +96,23 @@ func isLoopback(host string) bool {
 
 // newGRPCTransport builds a client without connecting. Unix sockets and
 // loopback addresses without a CA use local credentials (which refuse a
-// non-local peer); any other address requires TLS with o.CAFile.
+// non-local peer); any other address requires TLS with o.CAFile. A Unix
+// socket is dialed through unixPeer, which checks the socket file and the
+// server's UID on every connection.
 func newGRPCTransport(s Spec, o Options) (*grpcTransport, error) {
 	target := s.Target
 	var creds credentials.TransportCredentials
-	if strings.HasPrefix(target, "unix:") {
+	var peer *unixPeer
+	var dialOpts []grpc.DialOption
+	if path, ok := strings.CutPrefix(target, "unix://"); ok {
 		creds = local.NewCredentials()
+		peer = &unixPeer{path: path, uid: s.PeerUID}
+		// The dialer ignores the address: the target only names the
+		// authority, as gRPC's own unix resolver does.
+		target = "passthrough:///localhost"
+		dialOpts = append(dialOpts, grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+			return peer.dial(ctx)
+		}))
 	} else {
 		host, _, err := splitHostPort(target)
 		if err != nil {
@@ -118,18 +132,18 @@ func newGRPCTransport(s Spec, o Options) (*grpcTransport, error) {
 			return nil, fmt.Errorf("external analyzer %s: a non-loopback gRPC target requires TLS (--external-analyzer-ca)", s.Name)
 		}
 	}
-	conn, err := grpc.NewClient(target,
+	conn, err := grpc.NewClient(target, append(dialOpts,
 		grpc.WithTransportCredentials(creds),
 		grpc.WithNoProxy(),
 		grpc.WithDisableRetry(),
 		grpc.WithDisableServiceConfig(),
 		grpc.WithUserAgent("k8g-extanalyzer/"+ProtocolVersion),
 		grpc.WithDefaultCallOptions(grpc.MaxCallSendMsgSize(MaxSendBytes), grpc.MaxCallRecvMsgSize(MaxRecvBytes)),
-	)
+	)...)
 	if err != nil {
 		return nil, fmt.Errorf("external analyzer %s: %w", s.Name, err)
 	}
-	return &grpcTransport{conn: conn, client: pb.NewAnalyzerClient(conn)}, nil
+	return &grpcTransport{conn: conn, client: pb.NewAnalyzerClient(conn), peer: peer}, nil
 }
 
 func clientTLS(host string, o Options) (*tls.Config, error) {
@@ -182,19 +196,37 @@ func grpcFailure(ctx context.Context, err error) error {
 	return fail(reasonError, err)
 }
 
+// verify refuses an untrusted Unix socket before a call; see
+// unixPeer.verify.
+func (g *grpcTransport) verify(ctx context.Context) error {
+	if g.peer == nil {
+		return nil
+	}
+	return g.peer.verify(ctx)
+}
+
 func (g *grpcTransport) Describe(ctx context.Context, req *pb.DescribeRequest) (*pb.DescribeResponse, error) {
+	if err := g.verify(ctx); err != nil {
+		return nil, err
+	}
 	return grpcCall(ctx, func(ctx context.Context, opts ...grpc.CallOption) (*pb.DescribeResponse, error) {
 		return g.client.Describe(ctx, req, opts...)
 	})
 }
 
 func (g *grpcTransport) Analyze(ctx context.Context, req *pb.AnalyzeRequest) (*pb.AnalyzeResponse, error) {
+	if err := g.verify(ctx); err != nil {
+		return nil, err
+	}
 	return grpcCall(ctx, func(ctx context.Context, opts ...grpc.CallOption) (*pb.AnalyzeResponse, error) {
 		return g.client.Analyze(ctx, req, opts...)
 	})
 }
 
 func (g *grpcTransport) Routines(ctx context.Context, req *pb.RoutinesRequest) (*pb.RoutinesResponse, error) {
+	if err := g.verify(ctx); err != nil {
+		return nil, err
+	}
 	return grpcCall(ctx, func(ctx context.Context, opts ...grpc.CallOption) (*pb.RoutinesResponse, error) {
 		return g.client.Routines(ctx, req, opts...)
 	})

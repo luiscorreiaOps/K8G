@@ -41,7 +41,12 @@ for name in ('bundle','report'):
         docs.append(noted)
         # External analyzers add ext.* findings and, when one fails, an
         # unavailable coverage entry; both must validate.
-        with tempfile.TemporaryDirectory() as tmp:
+        # Exec analyzers must live where every directory up to / belongs to
+        # this user or root and nobody else can write; /tmp does not qualify.
+        # XDG_RUNTIME_DIR is such a place when set; the checkout's .cache
+        # is when the checkout itself is not under /tmp.
+        cache=os.environ.get('XDG_RUNTIME_DIR') or str(root/'.cache');os.makedirs(cache,mode=0o700,exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=cache) as tmp:
             bindir=os.path.join(tmp,'bin');os.mkdir(bindir,0o700)
             def analyzer(name,body):
                 path=os.path.join(bindir,name)

@@ -10,7 +10,7 @@ RUN python -m grpc_tools.protoc -I /tmp/proto --python_out=. --grpc_python_out=.
  && touch k8g/__init__.py k8g/analyzer/__init__.py k8g/analyzer/v1alpha1/__init__.py \
  && rm -rf /tmp/proto
 COPY examples/analyzers/python-grpc/server.py .
-# Same UID as the K8G container, so both can use the socket in the shared
-# emptyDir.
-USER 65532:65532
+# Not root. The chart runs each analyzer as its own UID in group 65532,
+# K8G's group, and the server makes its socket 0660 so K8G can connect.
+USER 65540:65532
 ENTRYPOINT ["python", "-s", "/app/server.py"]

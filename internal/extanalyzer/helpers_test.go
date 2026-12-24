@@ -38,10 +38,43 @@ func testBundle() domain.Bundle {
 	return b
 }
 
-// writeScript writes an executable script into a fresh 0700 directory.
+// trustedDir returns a fresh 0700 directory where exec analyzers may live
+// (it passes CheckExecDir): t.TempDir when it does, else one under the
+// runtime, cache or home directory. It skips the test when the machine has
+// no such place.
+func trustedDir(t *testing.T) string {
+	t.Helper()
+	bases := []string{t.TempDir()}
+	if d := os.Getenv("XDG_RUNTIME_DIR"); d != "" {
+		bases = append(bases, d)
+	}
+	if d, err := os.UserCacheDir(); err == nil {
+		bases = append(bases, d)
+	}
+	if d, err := os.UserHomeDir(); err == nil {
+		bases = append(bases, d)
+	}
+	for _, base := range bases {
+		base, err := filepath.EvalSymlinks(base)
+		if err != nil || CheckExecDir(base) != nil {
+			continue
+		}
+		dir, err := os.MkdirTemp(base, "k8g-extanalyzer-test-")
+		if err != nil {
+			continue
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(dir) })
+		return dir
+	}
+	t.Skip("no directory whose ancestors are all owned by this user or root and not group- or world-writable")
+	return ""
+}
+
+// writeScript writes an executable script into a fresh 0700 directory
+// with trusted ancestors.
 func writeScript(t *testing.T, body string) string {
 	t.Helper()
-	dir := filepath.Join(t.TempDir(), "bin")
+	dir := filepath.Join(trustedDir(t), "bin")
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
