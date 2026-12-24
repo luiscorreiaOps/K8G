@@ -47,7 +47,10 @@ import (
 )
 
 var Version = "0.1.0-dev"
-var Commit = "unknown"
+
+// Commit is set by release builds; other builds read it from the Go
+// toolchain's build information (see buildCommit).
+var Commit = ""
 
 type ExitError struct {
 	Code    int
@@ -275,7 +278,14 @@ both when you report a problem.`,
 k8g version`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			_, err := fmt.Fprintf(out, "K8G Version: %s\nCommit: %s\n", Version, Commit)
+			text := "K8G Version: " + Version + "\n"
+			if c := buildCommit(); c != "" {
+				text += "Commit:      " + c + "\n"
+				if t := buildTime(); t != "" {
+					text += "Committed:   " + t + "\n"
+				}
+			}
+			_, err := io.WriteString(out, text)
 			return err
 		},
 	})

@@ -94,7 +94,7 @@ func logFor(cmd *cobra.Command, component string) *logx.Logger {
 // closing line with its uptime and outcome.
 func runLogged(cmd *cobra.Command, log *logx.Logger, name string, fields []logx.Field, run func() error) error {
 	start := time.Now()
-	log.Banner("K8G "+name, append([]logx.Field{logx.F("version", Version+" (commit "+Commit+")"), logx.F("pid", os.Getpid())}, fields...)...)
+	log.Banner("K8G "+name, append([]logx.Field{logx.F("version", versionLabel()), logx.F("pid", os.Getpid())}, fields...)...)
 	ctx := cmd.Context()
 	done := make(chan struct{})
 	var wg sync.WaitGroup

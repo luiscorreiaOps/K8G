@@ -915,6 +915,9 @@ func TestIntroOnlyWhileTheFirstCollectionRuns(t *testing.T) {
 	if m.intro || strings.Contains(stripStyle(m.view()), introText) {
 		t.Fatal("the intro stayed after the collection")
 	}
+	if strings.Contains(stripStyle(m.view()), "collected in") {
+		t.Fatal("the first collection left a notice; the intro already showed it")
+	}
 	// A later scan runs in the header, never on the intro.
 	runCmds(m, m.update(key("r")), 0)
 	if m.intro {
@@ -937,9 +940,14 @@ func TestHoldingEscOnOverviewAsksToQuit(t *testing.T) {
 	// A held key: a first delay, then a repeat every 33ms.
 	m.update(key("esc"))
 	clock = clock.Add(600 * time.Millisecond)
-	for range 140 {
+	for i := range 140 {
 		m.update(key("esc"))
 		clock = clock.Add(33 * time.Millisecond)
+		if hint := strings.Contains(st(m).flash, "keep holding Esc"); i < 60 && hint {
+			t.Fatalf("the hold hint showed after %s; it waits 3s", 600*time.Millisecond+time.Duration(i)*33*time.Millisecond)
+		} else if i == 130 && !hint {
+			t.Fatal("no hold hint after 3s")
+		}
 	}
 	if !m.confirmQuit {
 		t.Fatal("holding Esc for 5s did not ask to quit")

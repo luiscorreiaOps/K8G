@@ -4,8 +4,8 @@
 <rect x="24.4" y="27.0" width="42.0" height="17" fill="#e5c07b"/>
 <text x="24.4" y="40.0" fill="#14161b" font-weight="bold" xml:space="preserve"> K8G </text>
 <text x="66.4" y="40.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  replay snapshot.json  scope </text>
-<text x="318.4" y="40.0" fill="#d7dae0" xml:space="preserve">demo                                                  </text>
-<text x="772.0" y="40.0" fill="#98c379" xml:space="preserve">READ-ONLY</text>
+<text x="318.4" y="40.0" fill="#d7dae0" xml:space="preserve">demo                                                </text>
+<text x="755.2" y="40.0" fill="#98c379" xml:space="preserve">◈ READ-ONLY</text>
 <text x="32.8" y="57.0" fill="#e5c07b" xml:space="preserve">O</text>
 <text x="41.2" y="57.0" fill="#d7dae0" xml:space="preserve">verview   </text>
 <text x="125.2" y="57.0" fill="#e5c07b" xml:space="preserve">F</text>

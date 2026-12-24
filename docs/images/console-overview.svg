@@ -4,8 +4,8 @@
 <rect x="24.4" y="27.0" width="42.0" height="17" fill="#e5c07b"/>
 <text x="24.4" y="40.0" fill="#14161b" font-weight="bold" xml:space="preserve"> K8G </text>
 <text x="66.4" y="40.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  replay snapshot.json  scope </text>
-<text x="318.4" y="40.0" fill="#d7dae0" xml:space="preserve">demo                                                  </text>
-<text x="772.0" y="40.0" fill="#98c379" xml:space="preserve">READ-ONLY</text>
+<text x="318.4" y="40.0" fill="#d7dae0" xml:space="preserve">demo                                                </text>
+<text x="755.2" y="40.0" fill="#98c379" xml:space="preserve">◈ READ-ONLY</text>
 <rect x="24.4" y="44.0" width="84.0" height="17" fill="#d7dae0"/>
 <text x="24.4" y="57.0" fill="#14161b" xml:space="preserve"> Overview </text>
 <text x="125.2" y="57.0" fill="#e5c07b" xml:space="preserve">F</text>
@@ -23,72 +23,73 @@
 <rect x="32.8" y="86.5" width="8.4" height="8.5" fill="#d70000" shape-rendering="crispEdges"/>
 <rect x="100.0" y="86.5" width="8.4" height="8.5" fill="#d70000" shape-rendering="crispEdges"/>
 <rect x="108.4" y="78.0" width="8.4" height="17" fill="#d70000" shape-rendering="crispEdges"/>
-<text x="142.0" y="91.0" fill="#d7dae0" font-weight="bold" xml:space="preserve">K8G console</text>
-<text x="234.4" y="91.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  KubeGuardrail read-only evidence console</text>
+<text x="142.0" y="91.0" fill="#d7dae0" font-weight="bold" xml:space="preserve">KubeGuardrail</text>
 <rect x="24.4" y="95.0" width="16.8" height="17" fill="#d70000" shape-rendering="crispEdges"/>
 <rect x="41.2" y="95.0" width="8.4" height="8.5" fill="#d70000" shape-rendering="crispEdges"/>
 <rect x="49.6" y="95.0" width="42.0" height="17" fill="#d70000" shape-rendering="crispEdges"/>
 <rect x="91.6" y="95.0" width="8.4" height="8.5" fill="#d70000" shape-rendering="crispEdges"/>
 <rect x="100.0" y="95.0" width="16.8" height="17" fill="#d70000" shape-rendering="crispEdges"/>
-<text x="142.0" y="108.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">source    </text>
-<text x="226.0" y="108.0" fill="#d7dae0" xml:space="preserve">replay snapshot.json</text>
-<text x="394.0" y="108.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  id 76fbf3ef4601</text>
+<text x="142.0" y="108.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">Kubernetes operational intelligence</text>
 <rect x="32.8" y="112.0" width="8.4" height="8.5" fill="#d70000" shape-rendering="crispEdges"/>
 <rect x="41.2" y="112.0" width="58.8" height="17" fill="#d70000" shape-rendering="crispEdges"/>
 <rect x="100.0" y="112.0" width="8.4" height="8.5" fill="#d70000" shape-rendering="crispEdges"/>
-<text x="142.0" y="125.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">scope     </text>
-<text x="226.0" y="125.0" fill="#d7dae0" xml:space="preserve">demo</text>
-<text x="259.6" y="125.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  collected 13:04:18 UTC in 0s</text>
+<text x="142.0" y="125.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">Cluster  </text>
+<text x="217.6" y="125.0" fill="#d7dae0" xml:space="preserve">replay snapshot.json</text>
+<text x="385.6" y="125.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  id 76fbf3ef4601</text>
 <rect x="58.0" y="129.0" width="8.4" height="8.5" fill="#d70000" shape-rendering="crispEdges"/>
 <rect x="66.4" y="129.0" width="8.4" height="17" fill="#d70000" shape-rendering="crispEdges"/>
 <rect x="74.8" y="129.0" width="8.4" height="8.5" fill="#d70000" shape-rendering="crispEdges"/>
-<text x="142.0" y="142.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">coverage  </text>
-<text x="226.0" y="142.0" fill="#98c379" xml:space="preserve">● complete</text>
-<text x="310.0" y="142.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  23/23 lists complete, 172 objects</text>
-<text x="16.0" y="176.0" fill="#d7dae0" font-weight="bold" xml:space="preserve"> FINDINGS</text>
-<text x="91.6" y="176.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  9 total</text>
-<text x="24.4" y="193.0" fill="#e06c75" font-weight="bold" xml:space="preserve">critical </text>
-<text x="100.0" y="193.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">░░░░░░░░░░░░░░░░░░░░░░░░</text>
-<text x="301.6" y="193.0" fill="#d7dae0" xml:space="preserve"> 0</text>
-<text x="24.4" y="210.0" fill="#e5c07b" xml:space="preserve">warning  </text>
-<rect x="100.0" y="197.0" width="201.6" height="17" fill="#e5c07b" shape-rendering="crispEdges"/>
-<text x="301.6" y="210.0" fill="#d7dae0" xml:space="preserve"> 8</text>
-<text x="24.4" y="227.0" fill="#56b6c2" xml:space="preserve">info     </text>
-<rect x="100.0" y="214.0" width="25.2" height="17" fill="#56b6c2" shape-rendering="crispEdges"/>
-<text x="125.2" y="227.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">░░░░░░░░░░░░░░░░░░░░░</text>
-<text x="301.6" y="227.0" fill="#d7dae0" xml:space="preserve"> 1</text>
-<text x="16.0" y="261.0" fill="#d7dae0" font-weight="bold" xml:space="preserve"> INCIDENTS</text>
-<text x="100.0" y="261.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  grouped by owning workload; open one to investigate</text>
-<rect x="16.0" y="265.0" width="840.0" height="17" fill="#d7dae0"/>
-<text x="16.0" y="278.0" fill="#14161b" xml:space="preserve">›  1  ● warning  Pod demo/oom-test                             3 findings  pod.crash-loop, pod.miss…</text>
-<text x="24.4" y="295.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  2 </text>
-<text x="66.4" y="295.0" fill="#e5c07b" xml:space="preserve">● warning </text>
-<text x="158.8" y="295.0" fill="#c678dd" xml:space="preserve">Pod </text>
-<text x="192.4" y="295.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">demo/</text>
-<text x="234.4" y="295.0" fill="#d7dae0" xml:space="preserve">image-pull                         </text>
-<text x="528.4" y="295.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  2 findings  </text>
-<text x="646.0" y="295.0" fill="#56b6c2" xml:space="preserve">pod.image-pull, pod.pend…</text>
-<text x="24.4" y="312.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  3 </text>
-<text x="66.4" y="312.0" fill="#e5c07b" xml:space="preserve">● warning </text>
-<text x="158.8" y="312.0" fill="#c678dd" xml:space="preserve">Pod </text>
-<text x="192.4" y="312.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">demo/</text>
-<text x="234.4" y="312.0" fill="#d7dae0" xml:space="preserve">pending                            </text>
-<text x="528.4" y="312.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  2 findings  </text>
-<text x="646.0" y="312.0" fill="#56b6c2" xml:space="preserve">pod.pending, pod.unsched…</text>
-<text x="24.4" y="329.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  4 </text>
-<text x="66.4" y="329.0" fill="#e5c07b" xml:space="preserve">● warning </text>
-<text x="158.8" y="329.0" fill="#c678dd" xml:space="preserve">Service </text>
-<text x="226.0" y="329.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">demo/</text>
-<text x="268.0" y="329.0" fill="#d7dae0" xml:space="preserve">selector-mismatch              </text>
-<text x="528.4" y="329.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  1 finding   </text>
-<text x="646.0" y="329.0" fill="#56b6c2" xml:space="preserve">service.no-endpoints</text>
-<text x="24.4" y="346.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  5 </text>
-<text x="66.4" y="346.0" fill="#e5c07b" xml:space="preserve">● warning </text>
-<text x="158.8" y="346.0" fill="#c678dd" xml:space="preserve">Deployment </text>
-<text x="251.2" y="346.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">demo/</text>
-<text x="293.2" y="346.0" fill="#d7dae0" xml:space="preserve">web                         </text>
-<text x="528.4" y="346.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  1 finding   </text>
-<text x="646.0" y="346.0" fill="#56b6c2" xml:space="preserve">workload.unavailable</text>
+<text x="142.0" y="142.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">Scope    </text>
+<text x="217.6" y="142.0" fill="#d7dae0" xml:space="preserve">demo</text>
+<text x="142.0" y="159.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">Snapshot </text>
+<text x="217.6" y="159.0" fill="#d7dae0" xml:space="preserve">13:04:18 UTC · 400ms</text>
+<text x="142.0" y="176.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">Coverage </text>
+<text x="217.6" y="176.0" fill="#98c379" xml:space="preserve">● Complete</text>
+<text x="301.6" y="176.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  23/23 lists · 172 objects</text>
+<text x="16.0" y="210.0" fill="#d7dae0" font-weight="bold" xml:space="preserve"> FINDINGS</text>
+<text x="91.6" y="210.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  9 total</text>
+<text x="24.4" y="227.0" fill="#e06c75" font-weight="bold" xml:space="preserve">critical </text>
+<text x="100.0" y="227.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">░░░░░░░░░░░░░░░░░░░░░░░░</text>
+<text x="301.6" y="227.0" fill="#d7dae0" xml:space="preserve"> 0</text>
+<text x="24.4" y="244.0" fill="#e5c07b" xml:space="preserve">warning  </text>
+<rect x="100.0" y="231.0" width="201.6" height="17" fill="#e5c07b" shape-rendering="crispEdges"/>
+<text x="301.6" y="244.0" fill="#d7dae0" xml:space="preserve"> 8</text>
+<text x="24.4" y="261.0" fill="#56b6c2" xml:space="preserve">info     </text>
+<rect x="100.0" y="248.0" width="25.2" height="17" fill="#56b6c2" shape-rendering="crispEdges"/>
+<text x="125.2" y="261.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">░░░░░░░░░░░░░░░░░░░░░</text>
+<text x="301.6" y="261.0" fill="#d7dae0" xml:space="preserve"> 1</text>
+<text x="16.0" y="295.0" fill="#d7dae0" font-weight="bold" xml:space="preserve"> INCIDENTS</text>
+<text x="100.0" y="295.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  grouped by owning workload; open one to investigate</text>
+<rect x="16.0" y="299.0" width="840.0" height="17" fill="#d7dae0"/>
+<text x="16.0" y="312.0" fill="#14161b" xml:space="preserve">›  1  ● warning   Pod demo/oom-test               3 findings  pod.crash-loop, pod.missing-resource-…</text>
+<text x="24.4" y="329.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  2 </text>
+<text x="66.4" y="329.0" fill="#e5c07b" xml:space="preserve">● warning</text>
+<text x="167.2" y="329.0" fill="#c678dd" xml:space="preserve">Pod </text>
+<text x="200.8" y="329.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">demo/</text>
+<text x="242.8" y="329.0" fill="#d7dae0" xml:space="preserve">image-pull             </text>
+<text x="436.0" y="329.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">2 findings</text>
+<text x="536.8" y="329.0" fill="#56b6c2" xml:space="preserve">pod.image-pull, pod.pending</text>
+<text x="24.4" y="346.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  3 </text>
+<text x="66.4" y="346.0" fill="#e5c07b" xml:space="preserve">● warning</text>
+<text x="167.2" y="346.0" fill="#c678dd" xml:space="preserve">Pod </text>
+<text x="200.8" y="346.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">demo/</text>
+<text x="242.8" y="346.0" fill="#d7dae0" xml:space="preserve">pending                </text>
+<text x="436.0" y="346.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">2 findings</text>
+<text x="536.8" y="346.0" fill="#56b6c2" xml:space="preserve">pod.pending, pod.unschedulable</text>
+<text x="24.4" y="363.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  4 </text>
+<text x="66.4" y="363.0" fill="#e5c07b" xml:space="preserve">● warning</text>
+<text x="167.2" y="363.0" fill="#c678dd" xml:space="preserve">Service </text>
+<text x="234.4" y="363.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">demo/</text>
+<text x="276.4" y="363.0" fill="#d7dae0" xml:space="preserve">selector-mismatch  </text>
+<text x="436.0" y="363.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">1 finding</text>
+<text x="536.8" y="363.0" fill="#56b6c2" xml:space="preserve">service.no-endpoints</text>
+<text x="24.4" y="380.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  5 </text>
+<text x="66.4" y="380.0" fill="#e5c07b" xml:space="preserve">● warning</text>
+<text x="167.2" y="380.0" fill="#c678dd" xml:space="preserve">Deployment </text>
+<text x="259.6" y="380.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">demo/</text>
+<text x="301.6" y="380.0" fill="#d7dae0" xml:space="preserve">web             </text>
+<text x="436.0" y="380.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">1 finding</text>
+<text x="536.8" y="380.0" fill="#56b6c2" xml:space="preserve">workload.unavailable</text>
 <text x="16.0" y="516.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">────────────────────────────────────────────────────────────────────────────────────────────────────</text>
 <text x="24.4" y="533.0" fill="#e5c07b" xml:space="preserve">click/num/arrows</text>
 <text x="167.2" y="533.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">select</text>

@@ -412,7 +412,7 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 		if storeDir != "" && storeKeep > 0 {
 			storeSummary += fmt.Sprintf(" (keep newest %d)", storeKeep)
 		}
-		log.Banner("K8G watch", logx.F("version", Version+" (commit "+Commit+")"), logx.F("scope", scope), logx.F("samples", fmt.Sprintf("%d every %s (trigger on change: %t)", count, interval, triggerOnChange)),
+		log.Banner("K8G watch", logx.F("version", versionLabel()), logx.F("scope", scope), logx.F("samples", fmt.Sprintf("%d every %s (trigger on change: %t)", count, interval, triggerOnChange)),
 			logx.F("timeout", cfg.Timeout), logx.F("store", storeSummary), logx.F("db", orOff(outboxDB)), logx.F("notify", orOff(strings.Join(destinations, ", "))), logx.F("investigate", investigate), logx.F("ranking", rankingSummary(rf, retrainEvery)))
 		started := time.Now()
 		persistFailures := 0

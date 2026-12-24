@@ -75,7 +75,7 @@ const doctorVersionTimeout = 10 * time.Second
 // version), then collects a snapshot for the coverage and policy checks.
 // It returns the snapshot when the collection ran.
 func doctorCluster(ctx context.Context, collect func(context.Context) (domain.Bundle, error), connect func() (*rest.Config, string, error)) ([]doctorCheck, domain.Bundle, bool) {
-	k8g := fmt.Sprintf("k8g %s (commit %s)", Version, Commit)
+	k8g := "k8g " + versionLabel()
 	needs := func(connection doctorCheck, versions doctorCheck) []doctorCheck {
 		return []doctorCheck{
 			connection,

@@ -74,7 +74,11 @@ func TestUnreachablePrometheusDegradesToLimitation(t *testing.T) {
 // 'version' prints one labelled fact per line, like kubectl version.
 func TestVersionOutput(t *testing.T) {
 	out, stderr, code := runCLI(t, "version")
-	if code != 0 || out != "K8G Version: "+Version+"\nCommit: "+Commit+"\n" {
+	want := "K8G Version: " + Version + "\n"
+	if c := buildCommit(); c != "" {
+		want += "Commit:      " + c + "\n"
+	}
+	if code != 0 || !strings.HasPrefix(out, want) || strings.Contains(out, "unknown") {
 		t.Fatalf("exit %d %q %s", code, out, stderr)
 	}
 }

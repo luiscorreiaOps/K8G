@@ -200,6 +200,9 @@ func (m *model) update(msg any) []cmd {
 		m.frame++
 		m.s.expire(m.now())
 	case snapshotMsg:
+		// The first collection ends the intro, which already showed it
+		// running: no "collected" notice for it.
+		first := m.intro
 		m.intro = false
 		a, _ := m.s.finish(msg.id)
 		took := elapsed(m.now().Sub(a.started))
@@ -209,7 +212,9 @@ func (m *model) update(msg any) []cmd {
 			return nil
 		}
 		m.s.setSnapshot(msg.snap)
-		m.s.announce(m.s.caps.G().Check+" collected in "+took, tui.OK, m.now())
+		if !first {
+			m.s.announce(m.s.caps.G().Check+" collected in "+took, tui.OK, m.now())
+		}
 	case crashMsg:
 		// A crash cannot say which job it was: a panic in perform lost
 		// the job's id. Every running job is then ended.

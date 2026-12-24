@@ -16,6 +16,9 @@ import (
 const (
 	escHold = 5 * time.Second
 	escGap  = 800 * time.Millisecond
+	// escHint is when the hold starts saying how long is left, so a
+	// short press or a key forgotten down for a moment shows nothing.
+	escHint = 3 * time.Second
 )
 
 // holdEsc counts one Esc on Overview toward the hold and asks to quit
@@ -31,7 +34,7 @@ func (m *model) holdEsc() {
 	case held >= escHold:
 		m.confirmQuit = true
 		m.s.flash = ""
-	case held >= time.Second:
+	case held >= escHint:
 		left := int((escHold - held + time.Second - 1) / time.Second)
 		m.s.say(fmt.Sprintf("keep holding Esc %ds to leave the console", left))
 	}

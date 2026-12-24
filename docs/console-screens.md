@@ -90,7 +90,7 @@ screen, which `Esc` closes.
 | `h` or `?`, `:help`, click the tab | Help |
 | `Tab`, `right` | next screen |
 | `Shift+Tab` | previous screen |
-| `Esc`, `Backspace`, `[esc]` | back: a page closes; Map: tree returns to Map: chooser; nothing on other screens |
+| `Esc`, `Backspace`, `[esc]` | back: a page closes; Map: tree returns to Map: chooser; on another screen the third in a row goes to Overview; held 5s on Overview, asks whether to quit |
 | `q` | back, like Esc; where there is nothing to go back from, quit |
 | `r`, `:scan` | collect again; the screen stays and pages over the old snapshot close |
 | `:map <target>` | Map: tree |

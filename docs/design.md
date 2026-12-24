@@ -59,10 +59,10 @@ symbol with an ASCII fallback.
 |---|---|---|
 | Critical | bold red | critical severity, failed lists, contradicted hypotheses |
 | Warning | yellow | warning severity, partial coverage, supporting evidence |
-| Info | cyan | info severity |
-| OK | green | complete coverage, confirmed hypotheses, the read-only badge |
+| Info | cyan | info severity, information messages, the text mode badge |
+| OK | green | complete coverage, confirmed hypotheses, the read-only badge (`◈ READ-ONLY`) |
 | Keyword | yellow | what to type or press: keys, commands |
-| Kind | magenta | a resource kind (`Pod`, `Deployment`); the namespace is faint and the name plain or bold |
+| Kind | magenta | a resource kind (`Pod`, `Deployment`); the namespace is faint and the name plain or bold; also the console's opening bar and the quit question's frame |
 | Rule | cyan | a finding rule (`pod.crash-loop`) |
 | Meta | faint | secondary text: IDs, counts, hints, caveats |
 | Strong | bold | headings and column headers |
@@ -97,9 +97,14 @@ No emoji are used anywhere.
 
 ## Motion
 
-One animation, only while work runs: a spinner beside the activity in the
-console header (`⠋⠙⠹…`, ASCII `|/-\`), ticking every 120 ms and stopped when
-idle, so an idle console uses no CPU.
+Motion only while something is happening, so an idle console uses no CPU:
+
+- the first collection opens on the mark, a line typed in faint text and a
+  sweeping bar, for at least one second and as long as the collection
+  takes; later collections never show it;
+- a spinner beside each running job in the header (`⠋⠙⠹…`, ASCII `|/-\`),
+  every 200 ms, with how long the job has run;
+- a blinking cursor on the command line and the filter.
 
 ## Layout
 

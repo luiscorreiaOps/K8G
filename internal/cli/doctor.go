@@ -328,7 +328,7 @@ func coverageDetail(status string, coverage []domain.Coverage) string {
 
 // checkVersions reports the K8G build and the API server version.
 func checkVersions(restCfg *rest.Config, connectErr error) doctorCheck {
-	detail := fmt.Sprintf("k8g %s (commit %s)", Version, Commit)
+	detail := "k8g " + versionLabel()
 	if connectErr != nil || restCfg == nil {
 		return doctorCheck{Name: "versions", Status: doctorWarn, Detail: detail + "; Kubernetes version unavailable"}
 	}
