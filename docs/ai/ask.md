@@ -38,9 +38,13 @@ investigation by its target, which is investigated first; the coverage
 takes no target; a case question takes an incident ID and the `--db`
 file `k8g cases` reads (CLI only for now). A case is sent with its status,
 response times and timeline; every person (actor, owner) is sent as
-`person-1`, `person-2`, ..., never by name, also where a note names one
-of them. Notes are free text: a name of someone who never acted on the
-case is sent as written, so keep names out of notes. A model never
+`person-1`, `person-2`, ..., in order of first appearance in the whole
+timeline, never by name. Who recorded an event is never sent. Where a
+note names a person who acted on the case or recorded an event, in any
+case and script, by the full identity, the bare name without its `os:` or
+`k8s:pod/<namespace>/` prefix, or an e-mail's part before `@`, the note
+gets the label instead. Notes are free text: a name of someone who never
+acted on the case is sent as written, so keep names out of notes. A model never
 changes a case: only a `k8g cases` command does.
 
 A new
@@ -61,7 +65,11 @@ cluster text cannot close the data block because JSON escapes `<` and `>`.
 A model outside this machine gets the same egress guard as `investigate`:
 names are replaced by pseudonyms (restored in the answer), secrets are
 scanned out, the egress policy applies, and an item in a denied
-namespace is refused before anything is built.
+namespace is refused before anything is built. Every namespace counts:
+each one of a scope list (`demo,payments`), of the coverage lists and of
+the namespaces a list could not read, so a coverage question about a
+scope that includes a denied namespace is refused, and every namespace
+it names is sent as a pseudonym.
 
 ## What you see
 
@@ -76,10 +84,29 @@ and whether data left the machine. Before it is shown:
   counted;
 - only citations of evidence that was sent are listed under CITED
   EVIDENCE;
-- every command is shown as text only: a read-only `kubectl` command
-  (get, describe, logs, top, events, ...) is marked `read-only; not run by
-  K8G`, anything else (including `get secret`, shell syntax, `helm`) `not
-  run and not endorsed`. Nothing is ever run.
+- every command is shown as text only. A `kubectl` or `oc` command is
+  marked `read-only; not run by K8G` only when all of these hold, and
+  `not run and not endorsed` otherwise (any doubt means not endorsed):
+  - its verb is `get`, `describe`, `logs`, `top`, `events`, `explain`,
+    `api-resources`, `api-versions`, `version`, `cluster-info`,
+    `rollout history`, `rollout status` or `auth can-i`; plugins and
+    other subcommands are not endorsed;
+  - only known global flags come before the verb (`-n`, `--context`,
+    ...), read as kubectl reads them, so `kubectl --context get debug
+    node/x` is a `debug`; any other flag there leaves the verb in doubt;
+  - it has no `;`, `|`, `&`, `>`, `<`, backtick, `$(`, `${` or line
+    break, and nothing before it chains it (a pipe, `&&`, `;`, `$(`),
+    runs it (`sudo`, `env`, `xargs`, ...) or sets a variable for it
+    (`KUBECONFIG=...`);
+  - it names `kubectl` or `oc`, not a path to a program;
+  - it does not read Secrets or tokens with any verb (`describe secret`
+    included), call the API with `--raw`, or run `cluster-info dump`;
+  - it has no flag that changes the identity, server or files kubectl
+    trusts: `--kubeconfig`, `--server`, `--token`, `--as`, client
+    certificates and keys, `--insecure-skip-tls-verify`, `--cache-dir`,
+    `--log-file`.
+
+  `helm` commands are never endorsed. Nothing is ever run.
 
 A refused answer is shown as refused, with the reason; `k8g ask` then
 exits 1.

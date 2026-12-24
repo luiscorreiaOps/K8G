@@ -41,6 +41,10 @@ type FileRecord struct {
 	SHA256 string `json:"sha256"`
 }
 
+// testAfterCheck runs between Append's checks and its open, for the
+// test that swaps a link in there.
+var testAfterCheck func(path string)
+
 // Append adds e to the append-only audit log at path (mode 0600). A link
 // at path is refused, so the log cannot be redirected.
 func Append(path string, e Entry) error {
@@ -59,8 +63,25 @@ func Append(path string, e Entry) error {
 			return err
 		}
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	if testAfterCheck != nil {
+		testAfterCheck(path)
+	}
+	// O_NOFOLLOW: a link put in place between the check above and this
+	// open is refused, not followed.
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE|noFollow, 0o600)
 	if err != nil {
+		return err
+	}
+	// The file opened may not be the one checked: check it again.
+	st, err := f.Stat()
+	if err == nil && !st.Mode().IsRegular() {
+		err = errors.New("the console audit log must be a regular file, not a link")
+	}
+	if err == nil {
+		err = ownedByUser(st, "the console audit log")
+	}
+	if err != nil {
+		f.Close()
 		return err
 	}
 	raw, err := json.Marshal(e)

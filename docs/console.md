@@ -203,11 +203,18 @@ belongs to another account, is writable by others, or has an unknown field
 or invalid value. A flag that declares a setting locks it for that run
 (`set by --model (locked)`), and a flag whose value differs from the file
 stops the console, naming both; model flags lock every AI connection
-setting. Every change goes to `console-audit.log` next to the file, with
-the time, the account, the setting and its old and new values.
+setting. The egress flags (`--model-egress-policy`, `--model-egress-audit`,
+`--model-send-identifiers`) and `--model-timeout` have no setting: they
+apply to a model from the settings exactly as to one from flags, with the
+same checks (a policy file that does not load stops the console). Every
+change goes to `console-audit.log` next to the file, with the time, the
+account, the setting and its old and new values.
 
 From the shell, `k8g console settings show`, `set <setting> <value>` and
-`unset <setting>` do the same, with the same checks and audit.
+`unset <setting>` do the same, with the same checks and audit. A change
+on the Settings screen is applied on top of the file as it is then, so a
+change made from the shell while the console runs is kept; one that now
+contradicts a flag of the running console is refused.
 
 ## Backup
 
@@ -251,6 +258,13 @@ Each kind restores only to a fixed place, which the plan shows:
 | `cli`, `models`, `rules` | back where it was under your home directory, ending in `.json` (rules also `.yaml`, `.yml`); from elsewhere, `--dest DIR` |
 | `db` | the file named by `--incidents-db FILE`; without it, back where it was only inside K8G's config directory (`k8g/` in your user config directory, e.g. `~/.config/k8g`), ending in `.db` |
 | `learned` | the directories named by `--learned-pack DIR`, one per pack in the backup's order; without them, back where it was only inside K8G's config directory; only a generation's own files |
+
+An incidents database is never replaced while another process has it
+open (the import stops and says so). A `-wal` or `-shm` file beside the
+target belongs to the database there now: restoring then needs
+`--replace`, and both move aside with the old file as
+`<name>.bak-<time>-wal` and `-shm`, so the `.bak` copy still opens with
+its own unsaved writes and the restored file shows only the backup's.
 
 `--dest DIR` puts every entry but the console settings under `DIR` by its
 name in the backup. An import never writes under a hidden directory (other

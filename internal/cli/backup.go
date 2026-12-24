@@ -458,8 +458,35 @@ func checkRestorePath(base, target, k8gDir string, hidden bool) error {
 	return nil
 }
 
+// sqliteSidecars are the files SQLite keeps beside a database: a -wal
+// left there would be replayed over a restored database, showing the old
+// rows instead of the backup's.
+var sqliteSidecars = []string{"-wal", "-shm"}
+
+// staleSidecars lists the -wal and -shm files beside target.
+func staleSidecars(target string) []string {
+	var out []string
+	for _, side := range sqliteSidecars {
+		if _, err := os.Lstat(target + side); err == nil {
+			out = append(out, filepath.Base(target+side))
+		}
+	}
+	return out
+}
+
 func planItem(f backup.File, target string) restoreItem {
 	it := restoreItem{File: f, target: target, action: "create"}
+	if f.Kind == backup.KindDB {
+		// A -wal or -shm beside the target belongs to the database there
+		// now: restoring needs --replace, which moves them aside with it.
+		if sides := staleSidecars(target); len(sides) > 0 {
+			it.action, it.summary = "replace", "moves aside "+strings.Join(sides, " and ")
+			if old, err := os.ReadFile(target); err == nil {
+				it.summary = fmt.Sprintf("%d bytes now, %d from the backup; %s", len(old), len(f.Data), it.summary)
+			}
+			return it
+		}
+	}
 	old, err := os.ReadFile(target)
 	if err != nil {
 		return it
@@ -569,28 +596,54 @@ func applyPlan(items []restoreItem, now time.Time) error {
 				return fmt.Errorf("learned pack directory %s: %w", root, err)
 			}
 		}
+		bakPath := it.target + ".bak-" + stamp
+		if it.Kind == backup.KindDB {
+			used, err := sqliteInUse(it.target)
+			if err != nil {
+				return fmt.Errorf("cannot tell whether %s is in use: %w", it.target, err)
+			}
+			if used {
+				return fmt.Errorf("%s is open in another process: stop the k8g process using it, then import again", it.target)
+			}
+		}
 		if it.action == "replace" {
 			st, err := os.Lstat(it.target)
-			if err != nil {
+			switch {
+			case errors.Is(err, fs.ErrNotExist) && it.Kind == backup.KindDB:
+				// Only stale -wal or -shm files are there.
+			case err != nil:
 				return err
-			}
-			if !st.Mode().IsRegular() {
+			case !st.Mode().IsRegular():
 				return fmt.Errorf("%s is not a regular file; nothing was written to it", it.target)
+			default:
+				old, err := os.ReadFile(it.target)
+				if err != nil {
+					return err
+				}
+				bak, err := os.OpenFile(bakPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+				if err != nil {
+					return fmt.Errorf("cannot keep the old %s: %w", it.target, err)
+				}
+				_, err = bak.Write(old)
+				if cerr := bak.Close(); err == nil {
+					err = cerr
+				}
+				if err != nil {
+					return err
+				}
 			}
-			old, err := os.ReadFile(it.target)
-			if err != nil {
-				return err
-			}
-			bak, err := os.OpenFile(it.target+".bak-"+stamp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-			if err != nil {
-				return fmt.Errorf("cannot keep the old %s: %w", it.target, err)
-			}
-			_, err = bak.Write(old)
-			if cerr := bak.Close(); err == nil {
-				err = cerr
-			}
-			if err != nil {
-				return err
+		}
+		if it.Kind == backup.KindDB {
+			// The old database's -wal and -shm go with its .bak copy, named
+			// so SQLite pairs them with it; none is left for the restored
+			// file to replay.
+			for _, side := range sqliteSidecars {
+				if _, err := os.Lstat(it.target + side); err != nil {
+					continue
+				}
+				if err := os.Rename(it.target+side, bakPath+side); err != nil {
+					return fmt.Errorf("cannot move %s aside: %w", it.target+side, err)
+				}
 			}
 		}
 		if err := consolecfg.WriteAtomic(it.target, it.Data); err != nil {
@@ -761,6 +814,9 @@ Each kind restores only to a fixed place, shown in the plan:
   learned  the directories named by --learned-pack, one per pack in the
            backup's order; without them, back where it was only inside
            K8G's config directory; only a generation's own files
+A database another process has open is never replaced; a -wal or -shm
+beside the target needs --replace and moves aside with the old file as
+<name>.bak-<time>-wal and -shm.
 --dest DIR puts every entry but the console settings under DIR by its
 name in the backup. A file is never written under a hidden directory
 (other than the way to K8G's config directory), through a link, or over

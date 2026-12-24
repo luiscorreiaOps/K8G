@@ -2,6 +2,7 @@ package ask
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -259,6 +260,9 @@ func FromInvestigation(r domain.Report, target string, b domain.Bundle) Subject 
 		return *s
 	}
 	s.fact("target", target)
+	if ns, kind, name, err := domain.ParseTarget(target); err == nil {
+		s.Refs = append(s.Refs, domain.ResourceRef{Kind: kind, Namespace: ns, Name: name})
+	}
 	s.fact("stopped", inv.StopReason)
 	if inv.RunbookID != "" {
 		s.fact("runbook", inv.RunbookID+" v"+inv.RunbookVersion)
@@ -313,6 +317,13 @@ func FromInvestigation(r domain.Report, target string, b domain.Bundle) Subject 
 // that is not complete, with its reason, and the collection's notes.
 func FromCoverage(r domain.Report, notes []string) Subject {
 	s := newSubject(KindCoverage, "coverage of "+scope(r.Namespace), "coverage", domain.Bundle{})
+	// Every namespace the coverage names is a ref, so a denied one
+	// refuses the question and each is pseudonymized.
+	s.namespaceRefs(r.Namespace)
+	for _, c := range r.Coverage {
+		s.namespaceRefs(c.Namespace)
+		s.namespaceRefs(c.IncompleteNamespaces...)
+	}
 	complete, total := 0, 0
 	for _, c := range domain.SortedCoverage(r.Coverage) {
 		if c.Status == "unavailable" {
@@ -339,6 +350,18 @@ func FromCoverage(r domain.Report, notes []string) Subject {
 		s.Lists = appendBounded(s.Lists, maxLists, "note: "+n)
 	}
 	return *s
+}
+
+// namespaceRefs adds a namespace ref for each namespace of each scope
+// ("demo,payments"), without the all-namespaces scope "*".
+func (s *Subject) namespaceRefs(scopes ...string) {
+	for _, sc := range scopes {
+		for _, ns := range domain.SplitNamespaces(sc) {
+			if ns != "*" && !slices.ContainsFunc(s.Refs, func(r domain.ResourceRef) bool { return r.Kind == "Namespace" && r.Namespace == ns }) {
+				s.Refs = append(s.Refs, domain.ResourceRef{Kind: "Namespace", Namespace: ns})
+			}
+		}
+	}
 }
 
 func scope(ns string) string {

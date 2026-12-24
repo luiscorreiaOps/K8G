@@ -23,6 +23,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/luiscorreiaOps/K8G/internal/evidence"
 )
 
 // APIVersion is the settings file format.
@@ -157,7 +159,7 @@ func (f Field) Normalize(value string) (string, error) {
 		}
 		return value, nil
 	case "ai.key-env":
-		if !envName.MatchString(value) {
+		if !envName.MatchString(value) || looksLikeKey(value) {
 			return "", errors.New("ai.key-env must be the NAME of an environment variable (letters, digits and _), never the key itself")
 		}
 		return value, nil
@@ -178,6 +180,31 @@ func (f Field) Normalize(value string) (string, error) {
 		return strconv.Itoa(n), nil
 	}
 	return "", fmt.Errorf("%s cannot be set", f.Name)
+}
+
+// looksLikeKey reports whether a would-be variable name is a key
+// itself: text the secret scanner recognizes (ghp_..., AKIA..., AIza...),
+// or a long run that mixes lower case, upper case and digits the way
+// generated keys do and variable names (API_KEY, GEMINI_API_KEY) do not.
+func looksLikeKey(v string) bool {
+	if evidence.RedactLine(v) != v || evidence.RedactLine("key="+v) != "key="+v {
+		return true
+	}
+	if len(v) < 20 {
+		return false
+	}
+	var lower, upper, digit int
+	for _, r := range v {
+		switch {
+		case r >= 'a' && r <= 'z':
+			lower++
+		case r >= 'A' && r <= 'Z':
+			upper++
+		case r >= '0' && r <= '9':
+			digit++
+		}
+	}
+	return lower > 0 && upper > 0 && digit >= 4
 }
 
 // ExpandHome expands a leading ~ to the home directory and makes path
@@ -316,8 +343,11 @@ func Decode(raw []byte) (Settings, error) {
 	if err := d.Decode(&s); err != nil {
 		return Default(), fmt.Errorf("invalid console settings: %s", strings.TrimPrefix(err.Error(), "json: "))
 	}
-	if d.More() {
-		return Default(), errors.New("invalid console settings: more than one JSON value")
+	if _, err := d.Token(); !errors.Is(err, io.EOF) {
+		return Default(), errors.New("invalid console settings: more than one JSON value, or text after it")
+	}
+	if err := evidence.RejectDuplicates(raw); err != nil {
+		return Default(), fmt.Errorf("invalid console settings: %w", err)
 	}
 	if err := s.Validate(); err != nil {
 		return Default(), fmt.Errorf("invalid console settings: %w", err)

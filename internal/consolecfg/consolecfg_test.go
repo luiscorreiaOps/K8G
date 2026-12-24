@@ -168,3 +168,73 @@ func TestAuditIsAppendOnlyAndHoldsNoSecret(t *testing.T) {
 		t.Fatal("the audit log followed a link")
 	}
 }
+
+// TestAuditRefusesALinkSwappedInAfterTheCheck: a link put at the audit
+// path between Append's check and its open is not followed.
+func TestAuditRefusesALinkSwappedInAfterTheCheck(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "console-audit.log")
+	victim := filepath.Join(dir, "victim")
+	if err := os.WriteFile(victim, []byte("keep\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	testAfterCheck = func(p string) {
+		_ = os.Remove(p)
+		if err := os.Symlink(victim, p); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { testAfterCheck = nil })
+	if err := Append(path, Entry{Event: "set"}); err == nil {
+		t.Fatal("Append followed a link swapped in after its check")
+	}
+	if raw, _ := os.ReadFile(victim); string(raw) != "keep\n" {
+		t.Fatalf("the link target was written: %q", raw)
+	}
+}
+
+// A key pasted where the variable's name goes is refused, so it is never
+// written to the settings file; ordinary variable names pass.
+func TestKeyEnvRefusesAKeyValue(t *testing.T) {
+	for _, v := range []string{
+		"ghp_" + "Zx9Yw8Vu7Ts6Rq5Po4Nm3Lk2Ji1Hg0FeDcBa",
+		"AKIA" + "IOSFODNN7EXAMPLE",
+		"AIzaSy" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r",
+		"Ab12Cd34Ef56Gh78Ij90Kl",
+	} {
+		s := Default()
+		if _, err := s.Set("ai.key-env", v); err == nil || strings.Contains(err.Error(), v) {
+			t.Errorf("%s...: accepted or echoed (%v)", v[:6], err)
+		}
+		if s.AI.APIKeyEnv != "" {
+			t.Errorf("%s...: stored", v[:6])
+		}
+	}
+	for _, v := range []string{"GEMINI_API_KEY", "OPENAI_API_KEY", "AZURE_OPENAI_API_KEY_2024", "my_key"} {
+		s := Default()
+		if _, err := s.Set("ai.key-env", v); err != nil {
+			t.Errorf("%s: %v", v, err)
+		}
+	}
+}
+
+// A file with a repeated key or text after its JSON value is ambiguous
+// and refused, not read as its last value.
+func TestDecodeRefusesDuplicateKeysAndTrailingText(t *testing.T) {
+	good := `{"apiVersion":"k8g.console/v1","ai":{},"display":{}}`
+	if _, err := Decode([]byte(good + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []string{
+		`{"apiVersion":"k8g.console/v1","ai":{"model":"a","model":"b"},"display":{}}`,
+		`{"apiVersion":"k8g.console/v1","apiVersion":"k8g.console/v1","ai":{},"display":{}}`,
+		good + "}",
+		good + "]",
+		good + good,
+		good + " x",
+	} {
+		if _, err := Decode([]byte(raw)); err == nil {
+			t.Errorf("accepted %s", raw)
+		}
+	}
+}

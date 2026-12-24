@@ -2,6 +2,7 @@ package ask
 
 import (
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -80,11 +81,46 @@ var (
 )
 
 // readVerbs are kubectl and oc verbs that only read; groups maps a group
-// verb to its read-only subcommands.
+// verb to its read-only subcommands. Anything else, including plugins
+// and unknown subcommands, is not endorsed.
 var (
 	readVerbs  = map[string]bool{"get": true, "describe": true, "logs": true, "top": true, "events": true, "explain": true, "api-resources": true, "api-versions": true, "version": true, "cluster-info": true}
 	readGroups = map[string]map[string]bool{"rollout": {"history": true, "status": true}, "auth": {"can-i": true}}
 )
+
+// valueFlags are the global kubectl and oc flags that take the next word
+// as their value when written without "=", and boolFlags the global
+// flags that never do; kubectl reads its verb the same way. Any other
+// flag before the verb is a doubt (its value or the verb could come
+// next), and the command is not endorsed.
+var (
+	valueFlags = set("-n", "--namespace", "--context", "--cluster", "--user", "--kubeconfig", "-s", "--server", "--token", "--as", "--as-group", "--as-uid",
+		"--certificate-authority", "--client-certificate", "--client-key", "--tls-server-name", "--request-timeout", "--cache-dir", "-v", "--v",
+		"--username", "--password", "--profile", "--profile-output", "--log-file", "--log-dir", "--vmodule", "--log-backtrace-at", "--log-flush-frequency",
+		"--log-file-max-size", "--stderrthreshold", "--kuberc")
+	boolFlags = set("--insecure-skip-tls-verify", "--match-server-version", "--warnings-as-errors", "--disable-compression")
+	// trustFlags change who K8G's reader is or which server and files
+	// kubectl trusts: a kubeconfig can run a credential plugin, a server
+	// receives the reader's credentials, and the rest switch identity or
+	// write files. A command with one is not endorsed.
+	trustFlags = set("--kubeconfig", "-s", "--server", "--token", "--as", "--as-group", "--as-uid", "--username", "--password",
+		"--certificate-authority", "--client-certificate", "--client-key", "--insecure-skip-tls-verify", "--tls-server-name",
+		"--cache-dir", "--log-file", "--log-dir", "--profile-output")
+	// runners are words that run the next word as a program.
+	runners = set("sudo", "doas", "env", "exec", "nohup", "xargs", "watch", "timeout", "nice", "eval", "sh", "bash", "zsh", "su", "builtin", "stdbuf", "chroot", "nsenter")
+	// secretResources name resources that hold credentials.
+	secretResources = set("secret", "secrets", "oauthaccesstokens", "oauthaccesstoken", "oauthauthorizetokens", "oauthauthorizetoken", "useroauthaccesstokens", "useroauthaccesstoken", "tokenrequests")
+	// envAssign is a word that sets an environment variable.
+	envAssign = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
+)
+
+func set(words ...string) map[string]bool {
+	m := make(map[string]bool, len(words))
+	for _, w := range words {
+		m[w] = true
+	}
+	return m
+}
 
 // Validate turns a raw model answer to p into an Answer: sanitized line
 // by line (terminal escapes, control, bidirectional and other format
@@ -101,8 +137,11 @@ func Validate(raw string, p Prompt) Answer {
 	maxLines := p.Question.MaxLines + extraLines
 	runes := 0
 	for _, l := range strings.Split(raw, "\n") {
-		l = strings.TrimSpace(local.SanitizeExplanation(l))
-		l = strings.TrimSpace(strings.Trim(l, "`"))
+		l, cut := local.SanitizeLine(l)
+		l = strings.TrimSpace(strings.Trim(strings.TrimSpace(l), "`"))
+		if cut && l != "" {
+			a.Truncated = true
+		}
 		if l == "" || l == "```" {
 			continue
 		}
@@ -187,11 +226,25 @@ func commands(line string) []Command {
 			end = idx[i+1][2]
 		}
 		text := strings.TrimSpace(line[m[2]:end])
-		if j := strings.IndexAny(text, "`\""); j > 0 {
-			text = text[:j]
+		// A command opened by a backtick or quote ends at its closing
+		// one; any other quote or backtick belongs to the command and is
+		// judged with it.
+		if m[2] > 0 {
+			if open := line[m[2]-1]; open == '`' || open == '"' || open == '\'' {
+				if j := strings.IndexByte(text, open); j > 0 {
+					text = text[:j]
+				}
+			}
 		}
-		text = strings.TrimRight(strings.TrimSpace(text), ".,;:)")
-		out = append(out, classify(text))
+		text = strings.TrimRight(strings.TrimSpace(text), ".,:)")
+		text = strings.TrimSuffix(text, ";")
+		c := classify(text)
+		if c.ReadOnly {
+			if why, prefix := runBy(line, m[2]); why != "" {
+				c = Command{Text: strings.TrimSpace(prefix + " " + text), Note: NoteNotEndorsed + why}
+			}
+		}
+		out = append(out, c)
 	}
 	if len(out) == 0 && local.SuggestsShellCommand(line) {
 		out = append(out, Command{Text: line, Note: NoteNotEndorsed + "a host or shell command"})
@@ -199,25 +252,72 @@ func commands(line string) []Command {
 	return out
 }
 
-// classify marks one command read-only or not endorsed.
+// runBy says why what comes before a command at start decides what it
+// does: chained after another command (a pipe, ;, &&, $( ), run by
+// another program (sudo, xargs, env) or with an environment variable
+// set (KUBECONFIG=...), and returns that word. It is "" when only prose
+// comes before the command.
+func runBy(line string, start int) (string, string) {
+	before := line[:start]
+	if n := len(before); n > 0 && strings.IndexByte("`\"'(", before[n-1]) >= 0 {
+		if before[n-1] == '(' && strings.HasSuffix(before[:n-1], "$") {
+			return "it runs inside another command", "$("
+		}
+		before = before[:n-1]
+	}
+	fields := strings.Fields(before)
+	if len(fields) == 0 {
+		return "", ""
+	}
+	last := strings.TrimLeft(fields[len(fields)-1], "`\"'(")
+	switch {
+	case strings.HasSuffix(last, "|") || strings.HasSuffix(last, "&") || strings.HasSuffix(last, ";") || strings.HasSuffix(last, "$("):
+		return "it is chained to another command", last
+	case envAssign.MatchString(last):
+		return "an environment variable before it changes what it does", last
+	case runners[strings.ToLower(last)]:
+		return "another program runs it", last
+	}
+	return "", ""
+}
+
+// shellSyntax are characters and sequences that chain, redirect or
+// substitute commands; a command holding one is not endorsed.
+var shellSyntax = []string{";", "|", "&", ">", "<", "`", "$(", "${", "\n", "\r"}
+
+// classify marks one command read-only or not endorsed. Any doubt means
+// not endorsed: every word that could be the verb must be a read verb.
 func classify(text string) Command {
 	c := Command{Text: text}
 	words := strings.Fields(strings.ToLower(text))
+	if len(words) == 0 {
+		c.Note = NoteNotEndorsed + "not a read-only command"
+		return c
+	}
 	tool := words[0]
 	if k := strings.LastIndexAny(tool, `/\`); k >= 0 {
 		tool = tool[k+1:]
 	}
 	tool = strings.TrimSuffix(tool, ".exe")
-	verb, rest := verbOf(words[1:])
+	verb, rest, ok := verbOf(words[1:])
+	sub := ""
+	if ok && readGroups[verb] != nil {
+		sub, rest, ok = verbOf(rest)
+	}
 	switch {
-	case local.SuggestsShellCommand(text):
+	case hasShellSyntax(text) || local.SuggestsShellCommand(text):
 		c.Note = NoteNotEndorsed + "shell syntax or a host tool"
 	case local.SuggestsMutatingCommand(text):
 		c.Note = NoteNotEndorsed + "it changes the cluster"
 	case tool == "helm":
 		c.Note = NoteNotEndorsed + "only kubectl read commands are endorsed"
+	case tool != words[0] && tool+".exe" != words[0]:
+		c.Note = NoteNotEndorsed + "it names the program by a path"
+	case trusts(words[1:]):
+		c.Note = NoteNotEndorsed + "it changes the identity, server or files kubectl trusts"
+	case !ok:
+		c.Note = NoteNotEndorsed + "a flag before the verb leaves the verb in doubt, or there is none"
 	case readGroups[verb] != nil:
-		sub, _ := verbOf(rest)
 		if readGroups[verb][sub] {
 			c.ReadOnly = true
 		} else {
@@ -227,9 +327,9 @@ func classify(text string) Command {
 		c.Note = NoteNotEndorsed + "not a read-only command"
 	case rawAPI(rest):
 		c.Note = NoteNotEndorsed + "it calls the API directly (--raw)"
-	case verb != "describe" && readsSecrets(rest):
-		c.Note = NoteNotEndorsed + "it would print Secret data"
-	case verb == "cluster-info" && len(rest) > 0 && rest[0] == "dump":
+	case readsSecrets(rest):
+		c.Note = NoteNotEndorsed + "it would print Secret or token data"
+	case verb == "cluster-info" && slices.Contains(rest, "dump"):
 		c.Note = NoteNotEndorsed + "it writes files"
 	default:
 		c.ReadOnly = true
@@ -240,24 +340,55 @@ func classify(text string) Command {
 	return c
 }
 
-// verbOf is the first word that is not a flag or a flag's value.
-func verbOf(words []string) (string, []string) {
-	for i := 0; i < len(words); i++ {
-		w := words[i]
-		if strings.HasPrefix(w, "-") {
-			if !strings.Contains(w, "=") && i+1 < len(words) && !readVerbs[words[i+1]] && readGroups[words[i+1]] == nil {
-				i++
-			}
-			continue
+func hasShellSyntax(text string) bool {
+	for _, s := range shellSyntax {
+		if strings.Contains(text, s) {
+			return true
 		}
-		return w, words[i+1:]
 	}
-	return "", nil
+	return false
 }
 
-// readsSecrets reports whether a command names Secrets anywhere: a
-// resource list ("get all,secrets"), a type/name ("secret/db"), a full
-// resource name ("secrets.v1.") or a path segment ("/api/v1/.../secrets/x").
+// flagName is a flag word without its "=value".
+func flagName(w string) string {
+	name, _, _ := strings.Cut(w, "=")
+	return name
+}
+
+// trusts reports whether a command has a flag from trustFlags.
+func trusts(words []string) bool {
+	for _, w := range words {
+		if trustFlags[flagName(w)] {
+			return true
+		}
+	}
+	return false
+}
+
+// verbOf reads global flags up to the verb: a value flag takes the next
+// word, a boolean flag none. ok is false when there is no verb, or when
+// any other flag comes first, since its value or the verb could follow.
+func verbOf(words []string) (string, []string, bool) {
+	for i := 0; i < len(words); i++ {
+		w := words[i]
+		if !strings.HasPrefix(w, "-") {
+			return w, words[i+1:], true
+		}
+		name, _, hasValue := strings.Cut(w, "=")
+		switch {
+		case !valueFlags[name] && !boolFlags[name]:
+			return "", nil, false
+		case valueFlags[name] && !hasValue:
+			i++
+		}
+	}
+	return "", nil, false
+}
+
+// readsSecrets reports whether a command names Secrets or tokens
+// anywhere: a resource list ("get all,secrets"), a type/name
+// ("secret/db"), a full resource name ("secrets.v1.") or a path segment
+// ("/api/v1/.../secrets/x").
 func readsSecrets(words []string) bool {
 	for _, w := range words {
 		w = strings.TrimLeft(w, "-")
@@ -265,7 +396,8 @@ func readsSecrets(words []string) bool {
 			w = v
 		}
 		for _, part := range strings.FieldsFunc(w, func(r rune) bool { return r == ',' || r == '/' }) {
-			if part == "secret" || part == "secrets" || strings.HasPrefix(part, "secrets.") || strings.HasPrefix(part, "secret.") {
+			name, _, _ := strings.Cut(part, ".")
+			if secretResources[name] {
 				return true
 			}
 		}

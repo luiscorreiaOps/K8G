@@ -24,3 +24,7 @@ func ownedByUser(st os.FileInfo, what string) error {
 	}
 	return nil
 }
+
+// noFollow makes an open fail on a symbolic link at the last path
+// element, so a link swapped in after a check is never followed.
+const noFollow = syscall.O_NOFOLLOW

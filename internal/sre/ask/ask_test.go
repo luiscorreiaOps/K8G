@@ -237,7 +237,16 @@ func TestCommandsAreClassified(t *testing.T) {
 		"kubectl get all,secrets -n demo":                      false,
 		"kubectl get secrets.v1. -A":                           false,
 		"kubectl get -o yaml secret/db":                        false,
-		"kubectl describe secret db":                           true,
+		"kubectl describe secret db":                           false,
+		"kubectl describe secrets":                             false,
+		"kubectl get pods -o wide -A":                          true,
+		"kubectl -n=demo get pods":                             true,
+		"kubectl --namespace demo --context=dev logs x -c app": true,
+		"kubectl rollout -n demo status deploy/web":            true,
+		"kubectl cluster-info":                                 true,
+		"oc get pods -n demo":                                  true,
+		"oc logs deploy/web":                                   true,
+		"kubectl.exe get pods":                                 true,
 	}
 	for text, ro := range cases {
 		c := classify(text)

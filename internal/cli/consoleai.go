@@ -50,6 +50,8 @@ type consoleAI struct {
 	// cliConfig is the --config file, for the console's backup.
 	cliConfig string
 
+	// changeMu serializes changes from the Settings screen.
+	changeMu sync.Mutex
 	mu       sync.Mutex
 	settings consolecfg.Settings
 	rt       *askRuntime
@@ -144,20 +146,57 @@ func newConsoleAI(cmd *cobra.Command, src console.Source, path string, mf *model
 		}
 		c.rt = rt
 	} else {
-		c.rt, c.rtErr = settingsRuntime(settings.AI)
+		// The model comes from the settings, but the egress choices of
+		// the command line still hold, checked as for any command.
+		if err := checkEgressFlags(mf); err != nil {
+			return nil, fail(2, err.Error())
+		}
+		c.rt, c.rtErr = settingsRuntime(settings.AI, mf)
 	}
 	return c, nil
 }
 
-// settingsModelFlags turns the AI settings into model flags. A
+// egressFrom is a new model setup holding the egress choices of the
+// command line: --model-egress-policy, --model-egress-audit and
+// --model-send-identifiers. The console settings have no such fields, so
+// they only ever come from flags.
+func egressFrom(base *modelFlags) *modelSetup {
+	if base == nil || base.setup == nil {
+		return &modelSetup{}
+	}
+	b := base.setup
+	return &modelSetup{policyFile: b.policyFile, auditFile: b.auditFile, sendIdentifiers: b.sendIdentifiers}
+}
+
+// checkEgressFlags checks the egress flags and --model-timeout as a
+// command with model flags would: the policy loads, allows the
+// identifier choice, and the audit file opens.
+func checkEgressFlags(mf *modelFlags) error {
+	if mf.timeout != 0 {
+		if err := checkRequestTimeout("--model-timeout", mf.timeout); err != nil {
+			return err
+		}
+	}
+	s := egressFrom(mf)
+	defer s.close()
+	_, err := s.egressGuard()
+	return err
+}
+
+// settingsModelFlags turns the AI settings into model flags, with the
+// egress choices and --model-timeout of base, the command line. A
 // non-loopback endpoint with ai.allow-external on is allowed exactly as
 // --model-allow-nonloopback with --model-allowed-host naming its host.
-func settingsModelFlags(a consolecfg.AI) (*modelFlags, error) {
+func settingsModelFlags(a consolecfg.AI, base *modelFlags) (*modelFlags, error) {
 	if a.Model == "" {
 		return nil, nil
 	}
-	mf := &modelFlags{setup: &modelSetup{}, endpoint: a.Endpoint, model: a.Model,
-		circuitCooldown: 30 * time.Second, rateWindow: time.Minute, tokenWindow: time.Minute, timeWindow: time.Hour, timeout: local.DefaultRequestTimeout}
+	timeout := local.DefaultRequestTimeout
+	if base != nil && base.timeout != 0 {
+		timeout = base.timeout
+	}
+	mf := &modelFlags{setup: egressFrom(base), endpoint: a.Endpoint, model: a.Model,
+		circuitCooldown: 30 * time.Second, rateWindow: time.Minute, tokenWindow: time.Minute, timeWindow: time.Hour, timeout: timeout}
 	mf.conn = connFlags{prefix: "model", provider: a.Provider, apiKeyEnv: a.APIKeyEnv, apiKeyFile: a.APIKeyFile, allowExternal: a.AllowExternal == "on"}
 	if a.Endpoint != "" && mf.conn.allowExternal && local.NeedsEgressGuard(a.Endpoint) {
 		u, err := url.Parse(a.Endpoint)
@@ -169,10 +208,10 @@ func settingsModelFlags(a consolecfg.AI) (*modelFlags, error) {
 	return mf, nil
 }
 
-// settingsRuntime builds the runtime from the AI settings; without a
-// model it has none.
-func settingsRuntime(a consolecfg.AI) (*askRuntime, error) {
-	mf, err := settingsModelFlags(a)
+// settingsRuntime builds the runtime from the AI settings and the
+// command line's egress flags; without a model it has none.
+func settingsRuntime(a consolecfg.AI, base *modelFlags) (*askRuntime, error) {
+	mf, err := settingsModelFlags(a, base)
 	if err != nil || mf == nil {
 		return nil, err
 	}
@@ -307,8 +346,20 @@ func (c *consoleAI) change(name, value string, unset bool) (string, error) {
 	if by := c.locked[field.Name]; by != "" {
 		return "", fmt.Errorf("%s is set by %s for this run", field.Name, by)
 	}
+	// Apply the change on top of the file as it is now, not as it was
+	// when the console started: a 'k8g console settings set' made while
+	// the console runs is kept, not reverted.
+	c.changeMu.Lock()
+	defer c.changeMu.Unlock()
+	next, _, err := consolecfg.Load(c.path)
+	if err != nil {
+		return "", fmt.Errorf("console settings %s: %w", c.path, err)
+	}
+	if err := c.checkLocked(next); err != nil {
+		return "", err
+	}
 	c.mu.Lock()
-	next := c.settings
+	before := c.settings.AI
 	c.mu.Unlock()
 	msg, err := changeSetting(c.path, &next, field.Name, value, unset, "console")
 	if err != nil {
@@ -317,16 +368,34 @@ func (c *consoleAI) change(name, value string, unset bool) (string, error) {
 	c.mu.Lock()
 	c.settings = next
 	c.mu.Unlock()
-	if strings.HasPrefix(field.Name, "ai.") && field.Name != "ai.answers" {
+	after := next.AI
+	before.Answers, after.Answers = "", ""
+	if (strings.HasPrefix(field.Name, "ai.") && field.Name != "ai.answers") || (!c.fromFlags && before != after) {
 		msg += c.rebuild(next.AI)
 	}
 	return msg, nil
 }
 
+// checkLocked refuses settings read from the file that now contradict
+// what the command line set for this run: neither overrides the other.
+func (c *consoleAI) checkLocked(s consolecfg.Settings) error {
+	for name, by := range c.locked {
+		field, _ := consolecfg.Lookup(name)
+		v := field.Get(&s)
+		if v == "" {
+			continue
+		}
+		if want := c.lockedValue[name]; want == "" || v != want {
+			return fmt.Errorf("%s now sets %s = %s, but %s sets it for this run: neither overrides the other, so unset it (k8g console settings unset %s) or restart without the flag", c.path, name, v, by, name)
+		}
+	}
+	return nil
+}
+
 // rebuild replaces the runtime after an AI setting changed; questions
 // already running finish with the old one.
 func (c *consoleAI) rebuild(a consolecfg.AI) string {
-	rt, err := settingsRuntime(a)
+	rt, err := settingsRuntime(a, c.flags)
 	c.mu.Lock()
 	old := c.rt
 	c.rt, c.rtErr = rt, err
@@ -394,7 +463,7 @@ func (c *consoleAI) connectionFlags() (*modelFlags, error) {
 	c.mu.Lock()
 	a := c.settings.AI
 	c.mu.Unlock()
-	mf, err := settingsModelFlags(a)
+	mf, err := settingsModelFlags(a, c.flags)
 	if err == nil && mf == nil {
 		err = errors.New("no AI model is set")
 	}
@@ -429,14 +498,14 @@ func (c *consoleAI) PreviewAI(ctx context.Context) (string, error) {
 	c.mu.Unlock()
 	var mf *modelFlags
 	if c.fromFlags {
-		mf = &modelFlags{setup: &modelSetup{}, endpoint: c.flags.endpoint, model: c.flags.model, conn: c.flags.conn, allowNonLoopback: c.flags.allowNonLoopback, allowedHosts: c.flags.allowedHosts, timeout: c.flags.timeout, circuitCooldown: time.Second, rateWindow: time.Minute, tokenWindow: time.Minute, timeWindow: time.Hour}
+		mf = &modelFlags{setup: egressFrom(c.flags), endpoint: c.flags.endpoint, model: c.flags.model, conn: c.flags.conn, allowNonLoopback: c.flags.allowNonLoopback, allowedHosts: c.flags.allowedHosts, timeout: c.flags.timeout, circuitCooldown: time.Second, rateWindow: time.Minute, tokenWindow: time.Minute, timeWindow: time.Hour}
 		if c.flags.setup.configFile != "" {
 			return "", errors.New("preview a profiles file with 'k8g models egress-preview --model-config FILE'")
 		}
 	} else {
 		a.AllowExternal = "on"
 		var err error
-		if mf, err = settingsModelFlags(a); err != nil {
+		if mf, err = settingsModelFlags(a, c.flags); err != nil {
 			return "", err
 		}
 		if mf == nil {
@@ -445,6 +514,9 @@ func (c *consoleAI) PreviewAI(ctx context.Context) (string, error) {
 	}
 	mf.conn.allowExternal = true
 	var out strings.Builder
+	// A preview sends nothing, so it has nothing to audit; the policy and
+	// the identifier choice of the command line still shape it.
+	mf.setup.auditFile = ""
 	mf.setup.dryRun, mf.setup.dryRunOut = true, &out
 	rt, err := newAskRuntime(mf)
 	if err != nil {

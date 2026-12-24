@@ -739,8 +739,12 @@ k8g scan --config shop.json`,
 			egressGuard := modelSetupState.externalGuard()
 			if egressGuard != nil {
 				registerBundleIdentifiers(egressGuard, b, r)
-				if egressGuard.NamespaceDenied(b.Namespace) || deniedRef(egressGuard, targetEvidence.Observation.Ref) {
-					return fail(2, "the model egress policy denies sending data about namespace "+targetEvidence.Observation.Ref.Namespace+" to a model outside this machine: rerun with --llm off or a loopback model")
+				denied := deniedScope(egressGuard, b.Namespace)
+				if deniedRef(egressGuard, targetEvidence.Observation.Ref) {
+					denied = targetEvidence.Observation.Ref.Namespace
+				}
+				if denied != "" {
+					return fail(2, "the model egress policy denies sending data about namespace "+denied+" to a model outside this machine: rerun with --llm off or a loopback model")
 				}
 			}
 			if len(anomalyFindings) > 0 && anomalyAIExplain {

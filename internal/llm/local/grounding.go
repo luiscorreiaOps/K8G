@@ -101,6 +101,12 @@ var inlineScheme = regexp.MustCompile(`(?i)\b(?:data|javascript|vbscript|file):\
 // match, so file names in prose pass.
 var bareHost = regexp.MustCompile(`(?i)\b(?:[a-z0-9-]+\.){2,}[a-z]{2,24}\b|\b[a-z0-9-]+\.[a-z]{2,24}/[^\s]*`)
 
+// shortHost matches a two-label host name that bareHost leaves alone: one
+// with an internationalized (punycode) label, or one under a top-level
+// domain that is not also a common file extension (evil.com, x.ru). A
+// file name such as config.yaml, main.go or run.sh still passes.
+var shortHost = regexp.MustCompile(`(?i)\b(?:xn--[a-z0-9-]+\.[a-z0-9-]{2,24}|[a-z0-9-]+\.xn--[a-z0-9-]+|[a-z0-9-]+\.(?:com|net|org|info|biz|xyz|top|online|site|club|ru|cn|tk|ga|cf|gq|su|onion|io|dev|link|click|live|shop|store|cloud|tech|pw|ws))\b`)
+
 // noteHosts returns inline-scheme links and scheme-less host names in s,
 // lower-cased, for the grounding check.
 func noteHosts(s string) []string {
@@ -110,6 +116,9 @@ func noteHosts(s string) []string {
 	}
 	for _, m := range bareHost.FindAllString(s, -1) {
 		out = append(out, strings.ToLower(strings.TrimRight(m, ".,;:!?)]}>")))
+	}
+	for _, m := range shortHost.FindAllString(s, -1) {
+		out = append(out, strings.ToLower(m))
 	}
 	return out
 }

@@ -25,8 +25,13 @@ func registerBundleIdentifiers(g *local.EgressGuard, b domain.Bundle, r domain.R
 	if g == nil {
 		return
 	}
-	g.RegisterNamespaces(b.Namespace)
+	g.RegisterNamespaces(scopeNamespaces(b.Namespace)...)
+	g.RegisterNamespaces(scopeNamespaces(r.Namespace)...)
 	g.RegisterNames(b.Cluster)
+	for _, c := range append(append([]domain.Coverage(nil), b.Coverage...), r.Coverage...) {
+		g.RegisterNamespaces(scopeNamespaces(c.Namespace)...)
+		g.RegisterNamespaces(c.IncompleteNamespaces...)
+	}
 	for _, e := range b.Evidence {
 		o := e.Observation
 		registerRef(g, o.Ref)
@@ -44,6 +49,29 @@ func registerBundleIdentifiers(g *local.EgressGuard, b domain.Bundle, r domain.R
 	for _, n := range r.Topology.Nodes {
 		registerRef(g, n.Resource)
 	}
+}
+
+// scopeNamespaces is each namespace of a scope ("demo,payments"), without
+// the all-namespaces scope "*".
+func scopeNamespaces(scope string) []string {
+	var out []string
+	for _, ns := range domain.SplitNamespaces(scope) {
+		if ns != "*" {
+			out = append(out, ns)
+		}
+	}
+	return out
+}
+
+// deniedScope returns the first namespace of a scope that the egress
+// policy denies, or "".
+func deniedScope(g *local.EgressGuard, scope string) string {
+	for _, ns := range scopeNamespaces(scope) {
+		if g.NamespaceDenied(ns) {
+			return ns
+		}
+	}
+	return ""
 }
 
 // deniedRef reports whether r is in a namespace the egress policy denies.
