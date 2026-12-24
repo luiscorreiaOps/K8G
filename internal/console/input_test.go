@@ -13,24 +13,24 @@ import (
 
 func TestParserKeysOfCommonTerminals(t *testing.T) {
 	cases := map[string][]any{
-		"\x1b[A\x1b[B\x1b[C\x1b[D":        {keyMsg{key: "up"}, keyMsg{key: "down"}, keyMsg{key: "right"}, keyMsg{key: "left"}},
-		"\x1bOA\x1bOB":                    {keyMsg{key: "up"}, keyMsg{key: "down"}}, // application cursor mode
-		"\x1b[H\x1b[F\x1b[1~\x1b[4~":      {keyMsg{key: "home"}, keyMsg{key: "end"}, keyMsg{key: "home"}, keyMsg{key: "end"}},
-		"\x1b[7~\x1b[8~\x1bOH\x1bOF":      {keyMsg{key: "home"}, keyMsg{key: "end"}, keyMsg{key: "home"}, keyMsg{key: "end"}}, // rxvt, xterm SS3
-		"\x1b[5~\x1b[6~\x1b[Z":            {keyMsg{key: "pgup"}, keyMsg{key: "pgdown"}, keyMsg{key: "shift+tab"}},
-		"\x1b[1;5A":                       {keyMsg{key: "up"}}, // ctrl+up
+		"\x1b[A\x1b[B\x1b[C\x1b[D":             {keyMsg{key: "up"}, keyMsg{key: "down"}, keyMsg{key: "right"}, keyMsg{key: "left"}},
+		"\x1bOA\x1bOB":                         {keyMsg{key: "up"}, keyMsg{key: "down"}}, // application cursor mode
+		"\x1b[H\x1b[F\x1b[1~\x1b[4~":           {keyMsg{key: "home"}, keyMsg{key: "end"}, keyMsg{key: "home"}, keyMsg{key: "end"}},
+		"\x1b[7~\x1b[8~\x1bOH\x1bOF":           {keyMsg{key: "home"}, keyMsg{key: "end"}, keyMsg{key: "home"}, keyMsg{key: "end"}}, // rxvt, xterm SS3
+		"\x1b[5~\x1b[6~\x1b[Z":                 {keyMsg{key: "pgup"}, keyMsg{key: "pgdown"}, keyMsg{key: "shift+tab"}},
+		"\x1b[1;5A":                            {keyMsg{key: "up"}}, // ctrl+up
 		"\x1b[1;2A\x1b[1;2B\x1b[1;2C\x1b[1;2D": {keyMsg{key: "shift+up"}, keyMsg{key: "shift+down"}, keyMsg{key: "shift+right"}, keyMsg{key: "shift+left"}},
-		"\r\n\t\x7f\x08\x03":              {keyMsg{key: "enter"}, keyMsg{key: "enter"}, keyMsg{key: "tab"}, keyMsg{key: "backspace"}, keyMsg{key: "backspace"}, keyMsg{key: "ctrl+c"}},
-		"q":                               {keyMsg{key: "q", runes: []rune("q")}},
-		":map x":                          {keyMsg{runes: []rune(":map x")}},
-		"ação":                            {keyMsg{runes: []rune("ação")}},
-		"\x1b[<0;10;5M\x1b[<0;10;5m":      {mouseMsg{x: 9, y: 4, button: mouseLeft, press: true}, mouseMsg{x: 9, y: 4, button: mouseLeft}},
-		"\x1b[<64;1;1M\x1b[<65;1;1M":      {mouseMsg{button: mouseWheelUp, press: true}, mouseMsg{button: mouseWheelDown, press: true}},
-		"\x1b[<32;3;3M":                   nil,                                                    // motion
-		"\x1b[M #!":                       {mouseMsg{x: 2, y: 0, button: mouseLeft, press: true}}, // X10
-		"\x1b[200~:quit\r\x1b[201~":       {keyMsg{runes: []rune(":quit\r"), paste: true}},
-		"\x1b[?1;2c\x1b]11;rgb:0/0/0\x07": nil,                     // replies the console never asked for
-		"\x1b[15~\x1b[3~":                 {keyMsg{key: "delete"}}, // F5 dropped
+		"\r\n\t\x7f\x08\x03":                   {keyMsg{key: "enter"}, keyMsg{key: "enter"}, keyMsg{key: "tab"}, keyMsg{key: "backspace"}, keyMsg{key: "backspace"}, keyMsg{key: "ctrl+c"}},
+		"q":                                    {keyMsg{key: "q", runes: []rune("q")}},
+		":map x":                               {keyMsg{runes: []rune(":map x")}},
+		"ação":                                 {keyMsg{runes: []rune("ação")}},
+		"\x1b[<0;10;5M\x1b[<0;10;5m":           {mouseMsg{x: 9, y: 4, button: mouseLeft, press: true}, mouseMsg{x: 9, y: 4, button: mouseLeft}},
+		"\x1b[<64;1;1M\x1b[<65;1;1M":           {mouseMsg{button: mouseWheelUp, press: true}, mouseMsg{button: mouseWheelDown, press: true}},
+		"\x1b[<32;3;3M":                        nil,                                                    // motion
+		"\x1b[M #!":                            {mouseMsg{x: 2, y: 0, button: mouseLeft, press: true}}, // X10
+		"\x1b[200~:quit\r\x1b[201~":            {keyMsg{runes: []rune(":quit\r"), paste: true}},
+		"\x1b[?1;2c\x1b]11;rgb:0/0/0\x07":      nil,                     // replies the console never asked for
+		"\x1b[15~\x1b[3~":                      {keyMsg{key: "delete"}}, // F5 dropped
 	}
 	for in, want := range cases {
 		var p parser

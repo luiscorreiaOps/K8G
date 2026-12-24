@@ -80,7 +80,7 @@ command line (`:`) and the filter (`/`) show a blinking cursor.
 
 To copy text, press `s` for text mode: the console hands the mouse to the
 terminal, so a drag selects text and the terminal's own copy works; the
-header and the footer show `TEXT MODE`, the footer says how to leave it, and every key still works. Press `s` again to give
+header and the footer show `TEXT MODE`, the footer says how to leave it, and every key still works. Press `s` again or Esc to give
 the mouse back to the console. Most terminals also select with Shift+drag
 (Option+drag on macOS) without leaving mouse mode.
 

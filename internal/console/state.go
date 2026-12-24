@@ -271,22 +271,24 @@ func (s *state) overview() page {
 	if !s.caps.Unicode {
 		sep = ", "
 	}
-	cluster := s.snap.Cluster.Name
-	if cluster == "" {
-		cluster = s.src.Label()
-	}
+	// The context (the name the user picked, often an alias) leads; the
+	// kubeconfig cluster name follows when it differs, then the version,
+	// and the ID when nothing else names the cluster.
+	cluster := strings.TrimPrefix(s.src.Label(), "context ")
 	var about []string
+	if n := s.snap.Cluster.Name; n != "" && n != cluster {
+		about = append(about, "cluster "+safe(n))
+	}
 	if v := s.snap.Cluster.Version; v != "" {
 		about = append(about, "Kubernetes "+safe(v))
 	}
 	if id := r.Cluster; id != "" && s.snap.Cluster.Name == "" {
 		about = append(about, "id "+safe(id[:min(len(id), 12)]))
 	}
-	label := func(name string) seg { return seg{tui.Meta, fmt.Sprintf("%-10s", name)} }
+	label := func(name string) seg { return seg{tui.Meta, fmt.Sprintf("%-9s", name)} }
 	info := []line{
 		txt(tui.Strong, "KubeGuardrail"),
 		txt(tui.Meta, "Kubernetes operational intelligence"),
-		nil,
 		append(line{label("Cluster")}, txt(tui.Plain, safe(cluster), tui.Meta, "  "+strings.Join(about, sep))...),
 		append(line{label("Scope")}, txt(tui.Plain, safe(scope))...),
 		append(line{label("Snapshot")}, txt(tui.Plain, s.snap.Bundle.CollectedAt.UTC().Format("15:04:05 UTC")+sep+s.snap.Took.Round(100*time.Millisecond).String())...),
@@ -588,7 +590,7 @@ func (s *state) help() page {
 		k("Shift+left/right  < >", "sort Findings, Incidents or Coverage by the previous or next column"),
 		k("Shift+up/down", "sort ascending or descending; or click a column heading (again flips it)"),
 		k("r", "collect a new snapshot"),
-		k("s", "text mode: the terminal takes the mouse, drag to select and copy; s again to return (Shift+drag also selects in most terminals)"),
+		k("s", "text mode: the terminal takes the mouse, drag to select and copy; s again or Esc to return (Shift+drag also selects in most terminals)"),
 		k(":", "type a command"),
 		k("q  Ctrl+C", "quit"),
 		nil,

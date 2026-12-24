@@ -271,8 +271,14 @@ func (m *model) key(k keyMsg) []cmd {
 			m.quit = true
 		}
 	case "esc":
-		// In a sub-page Esc goes back one step. On a top-level screen
-		// other than Overview, the third Esc in a row goes to Overview.
+		// Esc first leaves text mode. In a sub-page it goes back one
+		// step; on a top-level screen other than Overview, the third Esc
+		// in a row goes to Overview.
+		if m.textMode {
+			m.escs = 0
+			m.toggleTextMode()
+			return nil
+		}
 		if m.s.back() {
 			m.escs = 0
 			return nil
@@ -325,6 +331,7 @@ func (m *model) key(k keyMsg) []cmd {
 	case "?":
 		m.s.setTab(tabHelp)
 	case "s":
+		// s enters and leaves text mode; Esc also leaves it.
 		m.toggleTextMode()
 	case "shift+left", "<":
 		m.s.sortStep(-1)
@@ -707,7 +714,7 @@ func (m *model) footer() string {
 	case m.textMode && m.s.flash == "":
 		// A standing message, not a one-off notice: it stays while text
 		// mode is on and says how to leave it.
-		return ansi.Truncate(" "+c.Badge(tui.Info, "TEXT MODE")+"  drag to select, then copy with your terminal   "+c.Paint(tui.Keyword, "[s]")+" back to the console", m.w, c.G().Ellipsis)
+		return ansi.Truncate(" "+c.Badge(tui.Info, "TEXT MODE")+"  drag to select, then copy with your terminal   "+c.Paint(tui.Keyword, "[s]")+" or "+c.Paint(tui.Keyword, "[Esc]")+" back to the console", m.w, c.G().Ellipsis)
 	case m.s.flash != "":
 		role := m.s.flashRole
 		if role == tui.Plain {

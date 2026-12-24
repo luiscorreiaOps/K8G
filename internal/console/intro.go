@@ -60,7 +60,7 @@ func (m *model) introView() string {
 		if c.Unicode {
 			cursor = "▏"
 		}
-		typed += c.Paint(tui.Keyword, cursor) + strings.Repeat(" ", len(runes)-n-1)
+		typed += c.Paint(tui.Info, cursor) + strings.Repeat(" ", len(runes)-n-1)
 	}
 	block = append(block, typed, "")
 
@@ -71,7 +71,7 @@ func (m *model) introView() string {
 		pos = 2*span - pos
 	}
 	fill, track := g.Bar, g.BarEmpty
-	bar := c.Paint(tui.Meta, strings.Repeat(track, pos)) + c.Paint(tui.Keyword, strings.Repeat(fill, introRun)) + c.Paint(tui.Meta, strings.Repeat(track, span-pos))
+	bar := c.Paint(tui.Meta, strings.Repeat(track, pos)) + c.Paint(tui.Info, strings.Repeat(fill, introRun)) + c.Paint(tui.Meta, strings.Repeat(track, span-pos))
 	if !c.Unicode {
 		bar = "[" + bar + "]"
 	}

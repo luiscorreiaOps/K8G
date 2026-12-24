@@ -724,7 +724,7 @@ func TestOverviewNamesTheCluster(t *testing.T) {
 	f = fixture(t)
 	f.snap.Cluster = ClusterInfo{Name: "lab", Version: "v1.37.0"}
 	m = start(t, f, plainCaps, 120, 30)
-	if v := m.view(); !strings.Contains(v, "Cluster   lab  Kubernetes v1.37.0") || !strings.Contains(v, "KubeGuardrail") || !strings.Contains(v, "Snapshot") {
+	if v := m.view(); !strings.Contains(v, "Cluster  replay fixture  cluster lab · Kubernetes v1.37.0") || !strings.Contains(v, "KubeGuardrail") || !strings.Contains(v, "Snapshot") {
 		t.Fatalf("with names:\n%s", v)
 	}
 }
@@ -744,12 +744,19 @@ func TestTextModeHandsTheMouseToTheTerminal(t *testing.T) {
 	if m.s.tab != tabFindings {
 		t.Fatalf("tab = %d, want Findings", m.s.tab)
 	}
-	if f := stripStyle(m.footer()); !strings.Contains(f, "TEXT MODE") || !strings.Contains(f, "[s] back to the console") {
+	if f := stripStyle(m.footer()); !strings.Contains(f, "TEXT MODE") || !strings.Contains(f, "[s] or [Esc] back to the console") {
 		t.Fatalf("text mode must keep saying how to leave it: %q", f)
 	}
 	m.update(key("s"))
 	if m.textMode || m.termModes != mouseOn || strings.Contains(m.view(), "TEXT MODE") {
-		t.Fatalf("text mode off: textMode=%v termModes=%q", m.textMode, m.termModes)
+		t.Fatalf("s did not leave text mode: textMode=%v termModes=%q", m.textMode, m.termModes)
+	}
+	// Esc leaves it too, before it goes back or counts toward Overview.
+	m.update(key("s"))
+	m.termModes = ""
+	m.update(key("esc"))
+	if m.textMode || m.termModes != mouseOn || m.escs != 0 || m.s.tab != tabFindings {
+		t.Fatalf("Esc in text mode: textMode=%v termModes=%q escs=%d tab=%d", m.textMode, m.termModes, m.escs, m.s.tab)
 	}
 }
 
