@@ -45,6 +45,8 @@ func txt(parts ...any) line {
 		case string:
 			l = append(l, seg{r, v})
 			r = tui.Plain
+		case []any:
+			l = append(l, txt(v...)...)
 		}
 	}
 	return l

@@ -37,7 +37,7 @@ func planCommand(out io.Writer, output *string, collect func(context.Context) (d
 	cmd := &cobra.Command{Use: "plan", Short: "Create and inspect typed review drafts; never applies changes"}
 	var file, export, incidentID string
 	var replicas int64
-	scale := &cobra.Command{Use: "scale kind/name", Short: "Draft a bounded +1 replica change for human review", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	scale := &cobra.Command{Use: "scale kind/name", Short: "Draft adding one replica to a Deployment or StatefulSet", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		kind, name, perr := parseKindName(args[0])
 		if perr != nil || !cmd.Flags().Changed("replicas") {
 			return fail(2, "use kind/name and explicit --replicas")
@@ -66,12 +66,12 @@ func planCommand(out io.Writer, output *string, collect func(context.Context) (d
 		}
 		return renderPlan(out, p, *output)
 	}}
-	scale.Flags().StringVar(&file, "file", "", "Fresh source evidence bundle; otherwise collect read-only")
-	scale.Flags().StringVar(&export, "export", "", "Write draft to a new private JSON file")
-	scale.Flags().Int64Var(&replicas, "replicas", 0, "Desired replicas; only current +1, up to 10")
-	scale.Flags().StringVar(&incidentID, "incident-id", "", "Optional incidentstore incident ID this plan is meant to help resolve (advisory bookkeeping only)")
+	scale.Flags().StringVar(&file, "file", "", "Draft from a saved bundle at most 5 minutes old instead of reading the cluster")
+	scale.Flags().StringVar(&export, "export", "", "Also save the plan to this new file (0600, never overwritten)")
+	scale.Flags().Int64Var(&replicas, "replicas", 0, "New replica count: exactly the current count plus one, at most 10; required")
+	scale.Flags().StringVar(&incidentID, "incident-id", "", "Link the plan to this incident ID from 'k8g incidents --db'; bookkeeping only")
 	var restartFile, restartExport, restartIncidentID string
-	restart := &cobra.Command{Use: "restart kind/name", Short: "Draft a rolling-restart annotation bump for human review", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	restart := &cobra.Command{Use: "restart kind/name", Short: "Draft a rolling restart of a workload", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		kind, name, perr := parseKindName(args[0])
 		if perr != nil {
 			return fail(2, perr.Error())
@@ -100,11 +100,11 @@ func planCommand(out io.Writer, output *string, collect func(context.Context) (d
 		}
 		return renderPlan(out, p, *output)
 	}}
-	restart.Flags().StringVar(&restartFile, "file", "", "Fresh source evidence bundle; otherwise collect read-only")
-	restart.Flags().StringVar(&restartExport, "export", "", "Write draft to a new private JSON file")
-	restart.Flags().StringVar(&restartIncidentID, "incident-id", "", "Optional incidentstore incident ID this plan is meant to help resolve (advisory bookkeeping only)")
+	restart.Flags().StringVar(&restartFile, "file", "", "Draft from a saved bundle at most 5 minutes old instead of reading the cluster")
+	restart.Flags().StringVar(&restartExport, "export", "", "Also save the plan to this new file (0600, never overwritten)")
+	restart.Flags().StringVar(&restartIncidentID, "incident-id", "", "Link the plan to this incident ID from 'k8g incidents --db'; bookkeeping only")
 	var probeFile, probeExport, probeContainer, probeIncidentID string
-	fixProbe := &cobra.Command{Use: "fix-probe kind/name", Short: "Draft a bounded +2 liveness probe failureThreshold increase for human review", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	fixProbe := &cobra.Command{Use: "fix-probe kind/name", Short: "Draft a +2 raise of a liveness probe failureThreshold", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		kind, name, perr := parseKindName(args[0])
 		if perr != nil || probeContainer == "" {
 			return fail(2, "use kind/name and explicit --container")
@@ -133,12 +133,12 @@ func planCommand(out io.Writer, output *string, collect func(context.Context) (d
 		}
 		return renderPlan(out, p, *output)
 	}}
-	fixProbe.Flags().StringVar(&probeFile, "file", "", "Fresh source evidence bundle; otherwise collect read-only")
-	fixProbe.Flags().StringVar(&probeExport, "export", "", "Write draft to a new private JSON file")
-	fixProbe.Flags().StringVar(&probeContainer, "container", "", "Container name whose liveness probe failureThreshold to bump by +2 (up to a ceiling of 10)")
-	fixProbe.Flags().StringVar(&probeIncidentID, "incident-id", "", "Optional incidentstore incident ID this plan is meant to help resolve (advisory bookkeeping only)")
+	fixProbe.Flags().StringVar(&probeFile, "file", "", "Draft from a saved bundle at most 5 minutes old instead of reading the cluster")
+	fixProbe.Flags().StringVar(&probeExport, "export", "", "Also save the plan to this new file (0600, never overwritten)")
+	fixProbe.Flags().StringVar(&probeContainer, "container", "", "Container whose liveness failureThreshold is raised by 2 (at most 10); required")
+	fixProbe.Flags().StringVar(&probeIncidentID, "incident-id", "", "Link the plan to this incident ID from 'k8g incidents --db'; bookkeeping only")
 	var memFile, memExport, memContainer, memIncidentID string
-	bumpMemory := &cobra.Command{Use: "bump-memory-limit kind/name", Short: "Draft a bounded 1.5x memory-limit increase for human review (addresses an OOMKilled container)", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	bumpMemory := &cobra.Command{Use: "bump-memory-limit kind/name", Short: "Draft a 1.5x memory limit raise for one container", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		kind, name, perr := parseKindName(args[0])
 		if perr != nil || memContainer == "" {
 			return fail(2, "use kind/name and explicit --container")
@@ -167,12 +167,12 @@ func planCommand(out io.Writer, output *string, collect func(context.Context) (d
 		}
 		return renderPlan(out, p, *output)
 	}}
-	bumpMemory.Flags().StringVar(&memFile, "file", "", "Fresh source evidence bundle; otherwise collect read-only")
-	bumpMemory.Flags().StringVar(&memExport, "export", "", "Write draft to a new private JSON file")
-	bumpMemory.Flags().StringVar(&memContainer, "container", "", "Container name whose memory limit to bump by 1.5x (up to a ceiling of 4Gi)")
-	bumpMemory.Flags().StringVar(&memIncidentID, "incident-id", "", "Optional incidentstore incident ID this plan is meant to help resolve (advisory bookkeeping only)")
+	bumpMemory.Flags().StringVar(&memFile, "file", "", "Draft from a saved bundle at most 5 minutes old instead of reading the cluster")
+	bumpMemory.Flags().StringVar(&memExport, "export", "", "Also save the plan to this new file (0600, never overwritten)")
+	bumpMemory.Flags().StringVar(&memContainer, "container", "", "Container whose memory limit is raised 1.5x (at most 4Gi); required")
+	bumpMemory.Flags().StringVar(&memIncidentID, "incident-id", "", "Link the plan to this incident ID from 'k8g incidents --db'; bookkeeping only")
 	var cpuFile, cpuExport, cpuContainer, cpuIncidentID string
-	bumpCPU := &cobra.Command{Use: "bump-cpu-request kind/name", Short: "Draft a bounded 1.5x CPU-request increase for human review (addresses CPU throttling/starvation)", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	bumpCPU := &cobra.Command{Use: "bump-cpu-request kind/name", Short: "Draft a 1.5x CPU request raise for one container", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		kind, name, perr := parseKindName(args[0])
 		if perr != nil || cpuContainer == "" {
 			return fail(2, "use kind/name and explicit --container")
@@ -201,12 +201,12 @@ func planCommand(out io.Writer, output *string, collect func(context.Context) (d
 		}
 		return renderPlan(out, p, *output)
 	}}
-	bumpCPU.Flags().StringVar(&cpuFile, "file", "", "Fresh source evidence bundle; otherwise collect read-only")
-	bumpCPU.Flags().StringVar(&cpuExport, "export", "", "Write draft to a new private JSON file")
-	bumpCPU.Flags().StringVar(&cpuContainer, "container", "", "Container name whose CPU request to bump by 1.5x (up to a ceiling of 8 cores)")
-	bumpCPU.Flags().StringVar(&cpuIncidentID, "incident-id", "", "Optional incidentstore incident ID this plan is meant to help resolve (advisory bookkeeping only)")
+	bumpCPU.Flags().StringVar(&cpuFile, "file", "", "Draft from a saved bundle at most 5 minutes old instead of reading the cluster")
+	bumpCPU.Flags().StringVar(&cpuExport, "export", "", "Also save the plan to this new file (0600, never overwritten)")
+	bumpCPU.Flags().StringVar(&cpuContainer, "container", "", "Container whose CPU request is raised 1.5x (at most 8 cores); required")
+	bumpCPU.Flags().StringVar(&cpuIncidentID, "incident-id", "", "Link the plan to this incident ID from 'k8g incidents --db'; bookkeeping only")
 	var memReqFile, memReqExport, memReqContainer, memReqIncidentID string
-	bumpMemoryRequest := &cobra.Command{Use: "bump-memory-request kind/name", Short: "Draft a bounded 1.5x memory-request increase, never above the container's memory limit, for human review (addresses an OOMKilled container without a memory limit)", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	bumpMemoryRequest := &cobra.Command{Use: "bump-memory-request kind/name", Short: "Draft a 1.5x memory request raise for one container", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		kind, name, perr := parseKindName(args[0])
 		if perr != nil || memReqContainer == "" {
 			return fail(2, "use kind/name and explicit --container")
@@ -221,12 +221,12 @@ func planCommand(out io.Writer, output *string, collect func(context.Context) (d
 		}
 		return finishPlan(out, p, memReqIncidentID, memReqExport, *output)
 	}}
-	bumpMemoryRequest.Flags().StringVar(&memReqFile, "file", "", "Fresh source evidence bundle; otherwise collect read-only")
-	bumpMemoryRequest.Flags().StringVar(&memReqExport, "export", "", "Write draft to a new private JSON file")
-	bumpMemoryRequest.Flags().StringVar(&memReqContainer, "container", "", "Container name whose memory request to bump by 1.5x (up to a ceiling of 4Gi and never above its memory limit)")
-	bumpMemoryRequest.Flags().StringVar(&memReqIncidentID, "incident-id", "", "Optional incidentstore incident ID this plan is meant to help resolve (advisory bookkeeping only)")
+	bumpMemoryRequest.Flags().StringVar(&memReqFile, "file", "", "Draft from a saved bundle at most 5 minutes old instead of reading the cluster")
+	bumpMemoryRequest.Flags().StringVar(&memReqExport, "export", "", "Also save the plan to this new file (0600, never overwritten)")
+	bumpMemoryRequest.Flags().StringVar(&memReqContainer, "container", "", "Container whose memory request is raised 1.5x (at most 4Gi, never above its limit); required")
+	bumpMemoryRequest.Flags().StringVar(&memReqIncidentID, "incident-id", "", "Link the plan to this incident ID from 'k8g incidents --db'; bookkeeping only")
 	var hpaFile, hpaExport, hpaIncidentID string
-	raiseHPAMax := &cobra.Command{Use: "raise-hpa-max hpa/name", Short: "Draft a bounded ceil(25%) maxReplicas raise for a HorizontalPodAutoscaler pinned at its ceiling, for human review", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	raiseHPAMax := &cobra.Command{Use: "raise-hpa-max hpa/name", Short: "Draft a 25% maxReplicas raise for an HPA at its ceiling", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		parts := strings.Split(args[0], "/")
 		if len(parts) != 2 || parts[1] == "" || (strings.ToLower(parts[0]) != "hpa" && strings.ToLower(parts[0]) != "horizontalpodautoscaler") {
 			return fail(2, "use hpa/name")
@@ -241,11 +241,11 @@ func planCommand(out io.Writer, output *string, collect func(context.Context) (d
 		}
 		return finishPlan(out, p, hpaIncidentID, hpaExport, *output)
 	}}
-	raiseHPAMax.Flags().StringVar(&hpaFile, "file", "", "Fresh source evidence bundle; otherwise collect read-only")
-	raiseHPAMax.Flags().StringVar(&hpaExport, "export", "", "Write draft to a new private JSON file")
-	raiseHPAMax.Flags().StringVar(&hpaIncidentID, "incident-id", "", "Optional incidentstore incident ID this plan is meant to help resolve (advisory bookkeeping only)")
+	raiseHPAMax.Flags().StringVar(&hpaFile, "file", "", "Draft from a saved bundle at most 5 minutes old instead of reading the cluster")
+	raiseHPAMax.Flags().StringVar(&hpaExport, "export", "", "Also save the plan to this new file (0600, never overwritten)")
+	raiseHPAMax.Flags().StringVar(&hpaIncidentID, "incident-id", "", "Link the plan to this incident ID from 'k8g incidents --db'; bookkeeping only")
 	var suggestFile string
-	suggest := &cobra.Command{Use: "suggest", Short: "List the typed operations that address current findings; drafts nothing", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+	suggest := &cobra.Command{Use: "suggest", Short: "List plan commands that address current findings", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		b, err := planSource(cmd.Context(), suggestFile, collect)
 		if err != nil {
 			return fail(1, "cannot obtain source evidence: "+err.Error())
@@ -286,9 +286,9 @@ func planCommand(out io.Writer, output *string, collect func(context.Context) (d
 		}
 		return nil
 	}}
-	suggest.Flags().StringVar(&suggestFile, "file", "", "Source evidence bundle; otherwise collect read-only")
+	suggest.Flags().StringVar(&suggestFile, "file", "", "Use a saved evidence bundle instead of reading the cluster")
 	var validateFile string
-	validate := &cobra.Command{Use: "validate", Short: "Validate draft integrity, constraints and expiry; does not approve", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+	validate := &cobra.Command{Use: "validate", Short: "Check a saved plan's integrity, limits and expiry", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if validateFile == "" {
 			return fail(2, "plan validate requires --file")
 		}
@@ -298,7 +298,130 @@ func planCommand(out io.Writer, output *string, collect func(context.Context) (d
 		}
 		return renderPlan(out, p, *output)
 	}}
-	validate.Flags().StringVar(&validateFile, "file", "", "Draft plan JSON file")
+	validate.Flags().StringVar(&validateFile, "file", "", "Plan file saved with --export; required")
+	cmd.Long = `Draft a small, bounded fix for a workload as a plan you can review:
+one more replica, a rolling restart, a larger memory limit or CPU
+request, a more tolerant liveness probe, or a higher HPA ceiling. A plan
+shows the exact JSON Patch, the live state it was drafted from and the
+checks it must pass before it may run.
+
+Start with 'k8g plan suggest', which lists the plan commands that address
+the current findings. Draft one, save it with --export, and check a saved
+plan with 'k8g plan validate'. For a Deployment managed by Argo CD or
+Flux, use 'k8g plan gitops-pr' to propose the change in Git instead.
+
+Plans are drafted for one namespace: pass -n, or --file with a bundle
+collected for one namespace with complete coverage.
+
+Plan commands only read the cluster; they never change it. A plan expires
+5 minutes after it is drafted and is executed only by 'k8g lab-remediate',
+after a signed approval, on targets an operator allowlisted.
+
+See docs/remediation-operations.md.`
+	cmd.Example = `# See which plans would address the current findings in shop
+k8g plan suggest -n shop
+
+# Draft one more replica for checkout (it runs 2 today) and save it
+k8g plan scale deployment/checkout --replicas 3 -n shop --export plan.json
+
+# Re-check the saved plan before approving it
+k8g plan validate --file plan.json`
+
+	planNote := `
+
+Nothing in the cluster changes. The plan expires 5 minutes after it is
+drafted; save it with --export and run it only through 'k8g lab-remediate'
+after a signed approval. See docs/remediation-operations.md.`
+	scale.Long = `Draft a plan that adds exactly one replica to a Deployment or
+StatefulSet. Give the new count with --replicas: it must be the current
+count plus one, and at most 10. A workload managed by Argo CD or Flux is
+refused; use 'k8g plan gitops-pr' for it.` + planNote
+	scale.Example = `# Draft one more replica for checkout (it runs 2 today)
+k8g plan scale deployment/checkout --replicas 3 -n shop
+
+# Draft it and save the plan for approval
+k8g plan scale deployment/checkout --replicas 3 -n shop --export plan.json
+
+# Draft from a bundle saved by 'k8g scan --export' in the last 5 minutes
+k8g plan scale statefulset/cart-db --replicas 2 --file shop-bundle.json`
+	restart.Long = `Draft a rolling restart of a Deployment, StatefulSet or DaemonSet, the
+same change 'kubectl rollout restart' makes: the pod template gets a new
+restartedAt annotation, so pods are replaced gradually. Use it for pods
+stuck in a bad state that a fresh start is known to clear.` + planNote
+	restart.Example = `# Draft a rolling restart of checkout
+k8g plan restart deployment/checkout -n shop
+
+# Draft it and link it to an incident recorded by 'k8g incidents --db'
+k8g plan restart deployment/checkout -n shop --incident-id inc-42`
+	fixProbe.Long = `Draft a plan that raises one container's liveness probe
+failureThreshold by 2 (to at most 10), so a slow but healthy container is
+no longer killed by its own probe. Use it when 'k8g scan' reports
+liveness probe failures and restarts for that container.` + planNote
+	fixProbe.Example = `# Make the api container's liveness probe tolerate 2 more failures
+k8g plan fix-probe deployment/checkout --container api -n shop
+
+# Draft it and save the plan for approval
+k8g plan fix-probe deployment/checkout --container api -n shop \
+  --export plan.json`
+	bumpMemory.Long = `Draft a plan that raises one container's memory limit by 1.5x (to at
+most 4Gi). Use it for a container that was OOMKilled because it reached
+its own memory limit. For a container without a memory limit, use
+'k8g plan bump-memory-request' instead.` + planNote
+	bumpMemory.Example = `# Give the api container 1.5x more memory limit after an OOMKill
+k8g plan bump-memory-limit deployment/checkout --container api -n shop
+
+# Draft it and save the plan for approval
+k8g plan bump-memory-limit deployment/checkout --container api -n shop \
+  --export plan.json`
+	bumpCPU.Long = `Draft a plan that raises one container's CPU request by 1.5x (to at
+most 8 cores). Use it for a container that is CPU-starved or throttled
+because the scheduler reserves too little CPU for it.` + planNote
+	bumpCPU.Example = `# Reserve 1.5x more CPU for the api container
+k8g plan bump-cpu-request deployment/checkout --container api -n shop
+
+# Draft it and save the plan for approval
+k8g plan bump-cpu-request deployment/checkout --container api -n shop \
+  --export plan.json`
+	bumpMemoryRequest.Long = `Draft a plan that raises one container's memory request by 1.5x (to at
+most 4Gi, and never above the container's memory limit). Use it for a
+container that was OOMKilled without a memory limit: node memory pressure
+killed it, and a larger request reserves memory for it on the node and
+lowers its kill priority.` + planNote
+	bumpMemoryRequest.Example = `# Reserve 1.5x more memory for the api container
+k8g plan bump-memory-request deployment/checkout --container api -n shop
+
+# Draft it and save the plan for approval
+k8g plan bump-memory-request deployment/checkout --container api -n shop \
+  --export plan.json`
+	raiseHPAMax.Long = `Draft a plan that raises a HorizontalPodAutoscaler's maxReplicas by 25%
+(rounded up, at least 1, to at most 50). Use it when the HPA is pinned at
+its ceiling while load is still above target, so it cannot add the pods
+it wants. Give the target as hpa/<name>.` + planNote
+	raiseHPAMax.Example = `# Let the checkout HPA scale further
+k8g plan raise-hpa-max hpa/checkout -n shop
+
+# Draft it and save the plan for approval
+k8g plan raise-hpa-max hpa/checkout -n shop --export plan.json`
+	suggest.Long = `Run the analyzers and print, for each finding that a plan can address,
+the ready-to-run 'k8g plan ...' command and the findings it addresses.
+It drafts nothing and changes nothing: copy a command, review it and run
+it to draft the plan.
+
+See docs/remediation-operations.md.`
+	suggest.Example = `# Suggest plans for the findings in shop
+k8g plan suggest -n shop
+
+# Suggest plans from a saved bundle, as JSON
+k8g plan suggest --file shop-bundle.json -o json`
+	validate.Long = `Load a plan saved with --export and check that it is intact, within its
+operation's limits and not expired (plans live 5 minutes), then print it.
+It does not approve the plan and does not contact the cluster; the live
+state is re-checked when the plan is executed.`
+	validate.Example = `# Check a saved plan and print it
+k8g plan validate --file plan.json
+
+# Print the checked plan as JSON
+k8g plan validate --file plan.json -o json`
 	cmd.AddCommand(scale, restart, fixProbe, bumpMemory, bumpCPU, bumpMemoryRequest, raiseHPAMax, suggest, validate, gitopsPRCommand(out, output, collect))
 	return cmd
 }

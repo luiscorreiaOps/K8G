@@ -83,3 +83,18 @@ func TestSubcommandHelp(t *testing.T) {
 		t.Fatal("a subcommand's help repeats the global flags")
 	}
 }
+
+// Flags a parent shares with its subcommands appear on the subcommand's
+// help and on the parent's own.
+func TestHelpShowsFlagsSharedByAParent(t *testing.T) {
+	root := New(io.Discard, io.Discard)
+	for _, path := range [][]string{{"ranking", "status"}, {"ranking"}} {
+		c, _, err := root.Find(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if text := renderHelp(c, tui.Caps{}, 100); !strings.Contains(text, "--db") {
+			t.Fatalf("%v help lacks the shared --db flag:\n%s", path, text)
+		}
+	}
+}

@@ -15,6 +15,11 @@ k8g console --plain                      # numbered text pages
 On a cluster it opens on every namespace unless `-n` or `--config` declares
 a scope; `:ns` changes it while it runs.
 
+The overview names the cluster as your kubeconfig does (the context, and
+the cluster entry when it differs; an EKS ARN is cut to the cluster name)
+and its Kubernetes version, then the cluster ID. The ID is what K8G goes
+by; the names are display only, and a saved snapshot shows the ID alone.
+
 ## Screens
 
 | Key | Screen | Shows | Enter / click |

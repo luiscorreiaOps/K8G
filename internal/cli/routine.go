@@ -26,11 +26,11 @@ type routineSource struct {
 
 func (r *routineSource) register(cmd *cobra.Command) {
 	fs := cmd.Flags()
-	fs.StringVar(&r.endpoint, "prometheus-endpoint", "", "Prometheus-compatible endpoint holding the history (Prometheus, Mimir, Thanos); only read")
+	fs.StringVar(&r.endpoint, "prometheus-endpoint", "", "Prometheus, Mimir or Thanos URL that holds the history; it is only read")
 	r.headers.register(fs, "prometheus")
-	fs.StringArrayVar(&r.series, "series", nil, "Repeatable name=PromQL: one series to learn, aggregated to a single series whose value covers the past hour, e.g. restarts=sum(increase(kube_pod_container_status_restarts_total[1h])) or pods=max_over_time(sum(kube_pod_status_phase{phase=\"Running\"})[1h:5m])")
+	fs.StringArrayVar(&r.series, "series", nil, "Repeatable name=PromQL: a query returning one series whose value covers the past hour")
 	fs.IntVar(&r.days, "days", 28, "Days of history to read (7..90)")
-	fs.StringVar(&r.timeZone, "timezone", "", "IANA time zone of the company's working hours, e.g. America/Sao_Paulo (default: the TZ environment variable)")
+	fs.StringVar(&r.timeZone, "timezone", "", "IANA time zone of the working hours, e.g. America/Sao_Paulo; defaults to the TZ variable")
 }
 
 type namedQuery struct{ name, query string }

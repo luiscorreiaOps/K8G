@@ -39,8 +39,10 @@ func CoverageRank(status string) int {
 	return 2
 }
 
+// sortKey orders resources by namespace and name before kind, so a
+// workload sits next to its Pods (demo/checkout, demo/checkout-7d9-x).
 func (r ResourceRef) sortKey() string {
-	return r.Kind + "/" + r.Namespace + "/" + r.Name
+	return r.Namespace + "\x00" + r.Name + "\x00" + r.Kind
 }
 
 // ranked reports whether a learned priority already ordered the list
@@ -49,7 +51,8 @@ func ranked[T any](xs []T, rank func(T) *Rank) bool {
 	return slices.ContainsFunc(xs, func(x T) bool { return rank(x) != nil })
 }
 
-// SortedFindings orders findings by severity, then resource and analyzer.
+// SortedFindings orders findings by severity, then resource (namespace,
+// name, kind) and analyzer.
 // A list ordered by a learned priority keeps its order.
 func SortedFindings(fs []Finding) []Finding {
 	out := slices.Clone(fs)
@@ -110,4 +113,42 @@ func ResourceLabel(r string) string {
 		return res
 	}
 	return res + "." + group
+}
+
+// FindingGroup is one resource and its findings.
+type FindingGroup struct {
+	Resource ResourceRef
+	Findings []Finding
+}
+
+// GroupedFindings lists each resource once with its findings: resources by
+// their worst severity, then namespace, name and kind; a resource's
+// findings by severity, then analyzer. A list ordered by a learned
+// priority keeps that order: resources by their highest-ranked finding,
+// findings as ranked.
+func GroupedFindings(fs []Finding) []FindingGroup {
+	isRanked := ranked(fs, func(f Finding) *Rank { return f.Rank })
+	if !isRanked {
+		fs = SortedFindings(fs)
+	}
+	var groups []FindingGroup
+	at := map[string]int{}
+	for _, f := range fs {
+		i, ok := at[f.Resource.sortKey()]
+		if !ok {
+			i = len(groups)
+			at[f.Resource.sortKey()] = i
+			groups = append(groups, FindingGroup{Resource: f.Resource})
+		}
+		groups[i].Findings = append(groups[i].Findings, f)
+	}
+	if !isRanked {
+		slices.SortStableFunc(groups, func(a, b FindingGroup) int {
+			return cmp.Or(
+				cmp.Compare(SeverityRank(a.Findings[0].Severity), SeverityRank(b.Findings[0].Severity)),
+				strings.Compare(a.Resource.sortKey(), b.Resource.sortKey()),
+			)
+		})
+	}
+	return groups
 }

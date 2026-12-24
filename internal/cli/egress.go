@@ -111,70 +111,85 @@ func egressPreviewCommand(out io.Writer) *cobra.Command {
 	mf := &modelFlags{}
 	ef := &embeddingFlags{}
 	var task string
-	cmd := &cobra.Command{Use: "egress-preview", Short: "Print, without sending, the exact requests a hosted provider or other non-loopback model would receive (after pseudonymization and DLP) for synthetic Choose, Explain and embedding inputs", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
-		ef.setup = mf.setup
-		mf.setup.dryRun = true
-		mf.setup.dryRunOut = out
-		defer mf.setup.close()
-		ctx := cmd.Context()
-		printed := false
-		if task == "all" || task == "choose" || task == "explain" {
-			advisor, err := mf.build()
-			if err != nil {
-				return fail(2, err.Error())
-			}
-			if advisor != nil {
-				if mf.setup.externalGuard() == nil {
-					fmt.Fprintln(out, "chat model is on loopback: nothing leaves this machine, nothing to preview")
-				} else {
-					g := mf.setup.externalGuard()
-					g.RegisterNamespaces("payments")
-					g.RegisterNames("checkout-api", "checkout-api-7d9f8b6c5-x2x4q", "ip-10-0-12-34.ec2.internal")
-					if task != "explain" {
-						c := knowledge.ChooseCase{Rule: "pod.crash-loop", Options: []knowledge.Option{
-							{Label: "A", Query: knowledge.QueryEvents, Question: "Inspect observed events related to affected resource UIDs.", Observations: 3},
-							{Label: "B", Query: knowledge.QueryStatus, Question: "Inspect current status of the affected resources.", Observations: 1},
-						}}
-						prompt := knowledge.ChoosePrompt(c) + knowledge.ActiveContextHeader +
-							`{"topology":{"nodes":[{"id":"6f1c","kind":"Pod","namespace":"payments","name":"checkout-api-7d9f8b6c5-x2x4q"}]},"metrics":{"phase":"Running","node":"ip-10-0-12-34.ec2.internal"}}`
-						_, _ = advisor.Choose(ctx, prompt, c.Labels())
-						printed = true
-					}
-					if task != "choose" {
-						if explainer, ok := advisor.(local.Explainer); ok {
-							f := domain.Finding{Analyzer: "behavior.ml-anomaly", Resource: domain.ResourceRef{Kind: "Pod", Namespace: "payments", Name: "checkout-api-7d9f8b6c5-x2x4q"},
-								Explanation: "CPU usage of container app is 4.1 standard deviations above its 1h baseline; contact oncall@example.com, token=abcdef123456"}
-							_, _ = explainer.Explain(ctx, knowledge.ExplainPrompt(f))
+	cmd := &cobra.Command{Use: "egress-preview", Short: "Show what a hosted model would receive, without sending it", Long: `Prints the exact requests a hosted or other non-loopback model would
+receive from K8G, built from made-up sample data, and sends nothing.
+Use it before you allow a hosted provider, to see what leaves your
+network.
+
+Each request is shown after K8G replaces namespace and resource names
+with pseudonyms and removes anything that looks like a secret, with its
+size and hash; the API key is never printed and none is needed. A model
+on this machine (loopback) has nothing to preview. See
+docs/ai/providers.md.`,
+		Example: `# Preview what OpenAI would receive
+k8g models egress-preview --model-provider openai --model gpt-4o-mini --model-allow-external
+# Preview only embedding requests to Mistral
+k8g models egress-preview --embedding-provider mistral --embedding-model mistral-embed --embedding-allow-external
+# Preview the profiles of a model configuration file
+k8g models egress-preview --model-config models.json`, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+			ef.setup = mf.setup
+			mf.setup.dryRun = true
+			mf.setup.dryRunOut = out
+			defer mf.setup.close()
+			ctx := cmd.Context()
+			printed := false
+			if task == "all" || task == "choose" || task == "explain" {
+				advisor, err := mf.build()
+				if err != nil {
+					return fail(2, err.Error())
+				}
+				if advisor != nil {
+					if mf.setup.externalGuard() == nil {
+						fmt.Fprintln(out, "chat model is on loopback: nothing leaves this machine, nothing to preview")
+					} else {
+						g := mf.setup.externalGuard()
+						g.RegisterNamespaces("payments")
+						g.RegisterNames("checkout-api", "checkout-api-7d9f8b6c5-x2x4q", "ip-10-0-12-34.ec2.internal")
+						if task != "explain" {
+							c := knowledge.ChooseCase{Rule: "pod.crash-loop", Options: []knowledge.Option{
+								{Label: "A", Query: knowledge.QueryEvents, Question: "Inspect observed events related to affected resource UIDs.", Observations: 3},
+								{Label: "B", Query: knowledge.QueryStatus, Question: "Inspect current status of the affected resources.", Observations: 1},
+							}}
+							prompt := knowledge.ChoosePrompt(c) + knowledge.ActiveContextHeader +
+								`{"topology":{"nodes":[{"id":"6f1c","kind":"Pod","namespace":"payments","name":"checkout-api-7d9f8b6c5-x2x4q"}]},"metrics":{"phase":"Running","node":"ip-10-0-12-34.ec2.internal"}}`
+							_, _ = advisor.Choose(ctx, prompt, c.Labels())
 							printed = true
+						}
+						if task != "choose" {
+							if explainer, ok := advisor.(local.Explainer); ok {
+								f := domain.Finding{Analyzer: "behavior.ml-anomaly", Resource: domain.ResourceRef{Kind: "Pod", Namespace: "payments", Name: "checkout-api-7d9f8b6c5-x2x4q"},
+									Explanation: "CPU usage of container app is 4.1 standard deviations above its 1h baseline; contact oncall@example.com, token=abcdef123456"}
+								_, _ = explainer.Explain(ctx, knowledge.ExplainPrompt(f))
+								printed = true
+							}
 						}
 					}
 				}
 			}
-		}
-		if task == "all" || task == "embed" {
-			embedder, err := ef.build(queryEmbeddingTimeout)
-			if err != nil {
-				return fail(2, err.Error())
-			}
-			if embedder != nil {
-				if embedder.Guard == nil {
-					fmt.Fprintln(out, "embedding endpoint is on loopback: nothing leaves this machine, nothing to preview")
-				} else {
-					embedder.Guard.RegisterNamespaces("payments")
-					embedder.Guard.RegisterNames("checkout-api")
-					_, _ = embedder.Embed(ctx, []string{"Pod pod.crash-loop critical", "Deployment payments/checkout-api severity critical lifecycle resolved rules workload.unavailable remediation restart:succeeded"})
-					printed = true
+			if task == "all" || task == "embed" {
+				embedder, err := ef.build(queryEmbeddingTimeout)
+				if err != nil {
+					return fail(2, err.Error())
+				}
+				if embedder != nil {
+					if embedder.Guard == nil {
+						fmt.Fprintln(out, "embedding endpoint is on loopback: nothing leaves this machine, nothing to preview")
+					} else {
+						embedder.Guard.RegisterNamespaces("payments")
+						embedder.Guard.RegisterNames("checkout-api")
+						_, _ = embedder.Embed(ctx, []string{"Pod pod.crash-loop critical", "Deployment payments/checkout-api severity critical lifecycle resolved rules workload.unavailable remediation restart:succeeded"})
+						printed = true
+					}
 				}
 			}
-		}
-		if !printed && !mf.configured() && !ef.configured() && mf.setup.configFile == "" {
-			return fail(2, "egress-preview needs a non-loopback model: --model-provider/--model, --model-endpoint/--model, --embedding-provider/--embedding-model or --model-config")
-		}
-		return nil
-	}}
-	mf.register(cmd, "Model origin or base URL (see 'k8g investigate --model-endpoint')", "Model to preview requests for")
+			if !printed && !mf.configured() && !ef.configured() && mf.setup.configFile == "" {
+				return fail(2, "egress-preview needs a non-loopback model: --model-provider/--model, --model-endpoint/--model, --embedding-provider/--embedding-model or --model-config")
+			}
+			return nil
+		}}
+	mf.register(cmd, "Model URL to preview, as in 'k8g investigate --model-endpoint'", "Model name to preview requests for")
 	ef.setup = mf.setup
-	ef.register(cmd, "embedding requests to preview")
+	ef.register(cmd, "previews its requests")
 	cmd.Flags().StringVar(&task, "task", "all", "Which requests to preview: all, choose, explain or embed")
 	return cmd
 }

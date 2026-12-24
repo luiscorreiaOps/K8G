@@ -46,7 +46,7 @@ func (s *state) mapPage() page {
 	gl := s.caps.G()
 	p := page{title: tabs[tabMap]}
 	p.head = []line{
-		txt(tui.Strong, " MAP ", ref(nodes[root].Resource), tui.Meta, "   Enter focuses a resource; on the root it lists its findings"),
+		txt(tui.Strong, " MAP ", refSegs(nodes[root].Resource, 0), tui.Meta, "   Enter focuses a resource; on the root it lists its findings"),
 		txt(tui.Meta, " legend  ", tui.Critical, gl.Dot, tui.Meta, " critical  ", tui.Warning, gl.Dot, tui.Meta, " warning  ", tui.Info, gl.Dot, tui.Meta, " info  ", tui.OK, gl.Empty, tui.Meta, " no finding  ", tui.Meta, "(unobserved) declared only"),
 	}
 	inTree := map[string]bool{}
@@ -118,13 +118,14 @@ func (s *state) mapPage() page {
 		for _, l := range links {
 			l := l
 			n := nodes[l.from]
-			what := fmt.Sprintf("%d resource(s)", len(targets[l]))
+			what := fmt.Sprintf("%d resources", len(targets[l]))
 			if len(targets[l]) == 1 {
-				what = ref(nodes[targets[l][0]].Resource)
+				r := nodes[targets[l][0]].Resource
+				what = safe(r.Kind + " " + strings.TrimPrefix(r.Namespace+"/", "/") + r.Name)
 			}
 			mark, role := s.mark(byRes[l.from], n.Observed)
 			p.items = append(p.items, item{
-				l:   txt(" ", role, mark, " ", ref(n.Resource), tui.Meta, " "+strings.ReplaceAll(l.relation, "_", " ")+" "+gl.Arrow+" ", what),
+				l:   txt(" ", role, mark, " ", refSegs(n.Resource, 0), tui.Meta, " "+strings.ReplaceAll(l.relation, "_", " ")+" "+gl.Arrow+" ", what),
 				act: func(st *state) *job { st.mapRoot = l.from; st.cursor[tabMap] = 0; return nil },
 			})
 		}
@@ -174,9 +175,9 @@ func (s *state) mark(fs []domain.Finding, observed bool) (string, tui.Role) {
 
 func (s *state) mapItem(n domain.Node, fs []domain.Finding, prefix, _ string, isRoot bool) item {
 	mark, role := s.mark(fs, n.Observed)
-	l := txt(" ", tui.Meta, prefix, role, mark, " ", tui.Meta, n.Resource.Kind+" ", safe(n.Resource.Name))
+	l := txt(" ", tui.Meta, prefix, role, mark, " ", tui.Kind, safe(n.Resource.Kind)+" ", safe(n.Resource.Name))
 	if isRoot {
-		l = txt(" ", tui.Meta, prefix, role, mark, " ", tui.Meta, n.Resource.Kind+" ", tui.Strong, safe(n.Resource.Name))
+		l = txt(" ", tui.Meta, prefix, role, mark, " ", tui.Kind, safe(n.Resource.Kind)+" ", tui.Strong, safe(n.Resource.Name))
 	}
 	if n.Resource.Kind == "Node" {
 		l = append(l, seg{tui.Meta, "  node"})
@@ -193,7 +194,7 @@ func (s *state) mapItem(n domain.Node, fs []domain.Finding, prefix, _ string, is
 		}
 	}
 	if len(rules) > 0 {
-		l = append(l, seg{tui.Plain, "  "}, seg{tui.Keyword, strings.Join(rules, ", ")})
+		l = append(l, seg{tui.Plain, "  "}, seg{tui.Rule, safe(strings.Join(rules, ", "))})
 	}
 	id := n.ID
 	fsCopy := fs
@@ -218,7 +219,7 @@ func (s *state) findingList(title string, fs []domain.Finding) page {
 	for _, f := range fs {
 		f := f
 		p.items = append(p.items, item{
-			l:   txt(" ", tui.SeverityRole(f.Severity), s.caps.G().Dot+" "+fmt.Sprintf("%-8s", f.Severity), " ", tui.Keyword, fmt.Sprintf("%-30s", f.Analyzer), " ", tui.Meta, safe(f.Explanation)),
+			l:   txt(" ", tui.SeverityRole(f.Severity), s.caps.G().Dot+" "+fmt.Sprintf("%-8s", f.Severity), " ", tui.Rule, fmt.Sprintf("%-30s", safe(f.Analyzer)), " ", tui.Meta, safe(f.Explanation)),
 			act: func(st *state) *job { st.push(st.findingDetail(f)); return nil },
 		})
 	}
@@ -251,7 +252,7 @@ func (s *state) mapChooser(nodes map[string]domain.Node) page {
 		n := nodes[id]
 		mark, role := s.mark(byRes[id], true)
 		p.items = append(p.items, item{
-			l:   txt(" ", role, mark, " ", ref(n.Resource), tui.Meta, fmt.Sprintf("  %d finding(s)", len(byRes[id]))),
+			l:   txt(" ", role, mark, " ", refSegs(n.Resource, 0), tui.Meta, fmt.Sprintf("  %d %s", len(byRes[id]), plural(len(byRes[id]), "finding", "findings"))),
 			act: func(st *state) *job { st.mapRoot = id; st.cursor[tabMap] = 0; return nil },
 		})
 	}

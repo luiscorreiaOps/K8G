@@ -1,3 +1,5 @@
+<img src="docs/images/k8g-mark.svg" alt="" width="44" align="right">
+
 # K8G
 
 [![CI](https://github.com/luiscorreiaOps/K8G/actions/workflows/ci.yaml/badge.svg)](https://github.com/luiscorreiaOps/K8G/actions/workflows/ci.yaml)

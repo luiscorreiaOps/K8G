@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,9 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"slices"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/analyzers"
@@ -255,20 +252,55 @@ func New(out, errOut io.Writer) *cobra.Command {
 		}
 		return nil
 	}
-	root.AddCommand(&cobra.Command{Use: "version", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
-		_, err := fmt.Fprintf(out, "k8g %s commit=%s\n", Version, Commit)
-		return err
-	}})
-	conf := &cobra.Command{Use: "config", Short: "Manage local configuration"}
+	root.AddCommand(&cobra.Command{
+		Use: "version",
+		Long: `Prints the K8G version and the commit it was built from. Include
+both when you report a problem.`,
+		Example: `# Print the version
+k8g version`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			_, err := fmt.Fprintf(out, "K8G Version: %s\nCommit: %s\n", Version, Commit)
+			return err
+		},
+	})
+	conf := &cobra.Command{
+		Use:   "config",
+		Short: "Manage local configuration",
+		Long: `A configuration file holds your usual values for the global flags:
+kubeconfig context, namespace, timeout, page size, object limit, AI model
+mode and learning settings. Pass it to any command with --config so you
+do not have to repeat them. A flag given on the command line always wins
+over the file.
+
+Use 'k8g config init' to create a file with the defaults, then edit it.`,
+		Example: `# Create k8g-config.json with the defaults
+k8g config init
+# Use it for a scan
+k8g scan --config k8g-config.json`,
+	}
 	var configFile string
-	initCmd := &cobra.Command{Use: "init", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+	initCmd := &cobra.Command{
+		Use:   "init",
+		Short: "Create a configuration file with the default values",
+		Long: `Writes a new JSON configuration file with K8G's default values. The
+file is private to you (mode 0600), and an existing file is never
+overwritten. Edit it, then pass it to any command with --config.`,
+		Example: `# Create k8g-config.json in the current directory
+k8g config init
+# Create a file for one team's namespace, then use it
+k8g config init --file shop.json
+k8g scan --config shop.json`,
+		Args: cobra.NoArgs,
+	}
+	initCmd.RunE = func(cmd *cobra.Command, args []string) error {
 		if err := config.Save(configFile); err != nil {
 			return fail(1, "cannot create configuration: "+err.Error())
 		}
 		fmt.Fprintln(out, "Created", configFile)
 		return nil
-	}}
-	initCmd.Flags().StringVar(&configFile, "file", "k8g-config.json", "New config path (never overwritten)")
+	}
+	initCmd.Flags().StringVar(&configFile, "file", "k8g-config.json", "Path of the new file; an existing file is never overwritten")
 	conf.AddCommand(initCmd)
 	root.AddCommand(conf)
 	root.AddCommand(compareCommand(out, &output, &requireComplete, &failOn))
@@ -331,7 +363,26 @@ func New(out, errOut io.Writer) *cobra.Command {
 	root.AddCommand(dbCommand(out))
 	root.AddCommand(rulesCommand(out, &output))
 	root.AddCommand(learnCommand(out, &output, learnedConf))
-	root.AddCommand(consoleCommand(out, &cfg, &all, collect, logs))
+	// The console shows the cluster's kubeconfig name and version beside
+	// its ID; both are display only and read nothing secret.
+	cluster := consoleCluster{
+		names: func() (string, string) {
+			return collector.TargetNames(collector.Options{InCluster: inCluster, Kubeconfig: kubeconfig, Context: cfg.Context})
+		},
+		version: func(context.Context) string {
+			timeout, _ := time.ParseDuration(cfg.Timeout)
+			_, restCfg, _, err := collector.Connect(collector.Options{InCluster: inCluster, Kubeconfig: kubeconfig, Context: cfg.Context, AllowExecAuth: allowExec, Timeout: timeout})
+			if err != nil {
+				return ""
+			}
+			v, err := serverVersion(restCfg)
+			if err != nil {
+				return ""
+			}
+			return v
+		},
+	}
+	root.AddCommand(consoleCommand(out, &cfg, &all, collect, cluster, logs))
 	root.AddCommand(investigationsCommand(out, &output))
 	root.AddCommand(runbookDocsCommand(out, errOut, &output))
 	root.AddCommand(queryCommand(out, &output))
@@ -996,11 +1047,8 @@ func New(out, errOut io.Writer) *cobra.Command {
 				r.Findings = ranking.ReorderFindings(r.Findings, ranking.ScopeGlobal)
 			}
 		}
-		if err := render(out, r, output, cmd.Name() == "topology"); err != nil {
+		if err := render(out, r, output, cmd.Name(), explainFindings && cmd.Name() != "topology"); err != nil {
 			return fail(1, "cannot write output")
-		}
-		if explainFindings && output == "table" && cmd.Name() != "topology" {
-			writeExplanations(out, r.Findings)
 		}
 		if requireComplete && r.Status == "partial" {
 			return fail(3, "collection is partial")
@@ -1024,75 +1072,79 @@ func New(out, errOut io.Writer) *cobra.Command {
 		return nil
 	}
 	for _, name := range []string{"scan", "diagnose", "investigate", "topology", "replay", "incidents"} {
-		cmd := &cobra.Command{Use: name, Short: map[string]string{"scan": "Collect and analyze a read-only snapshot", "diagnose": "Analyze a target and its observed descendants", "topology": "Show declared resource relationships", "replay": "Analyze a local evidence bundle without network access"}[name], Args: cobra.NoArgs, RunE: run}
+		cmd := &cobra.Command{Use: name, Short: map[string]string{"scan": "Collect and analyze a read-only snapshot", "diagnose": "Analyze a target and its observed descendants", "topology": "Show declared resource relationships", "replay": "Analyze a local evidence bundle without network access"}[name], Long: snapshotHelp[name].long, Example: snapshotHelp[name].example, Args: cobra.NoArgs, RunE: run}
 		if name == "diagnose" || name == "investigate" {
 			cmd.Use = name + " [namespace/]kind/name"
 			cmd.Args = cobra.ExactArgs(1)
 		}
 		if name == "investigate" {
 			cmd.Short = "Run typed snapshot queries within a step budget; optional local A/B advisor"
-			cmd.Flags().IntVar(&maxSteps, "max-steps", 1, "Snapshot query budget: 1-2, or 1-3 with --adaptive (its extra Topology probe); at most one model call")
-			cmd.Flags().BoolVar(&refreshTarget, "refresh-target", false, "Perform one additional named GET; preserve baseline and verify resource UID")
-			cmd.Flags().StringVar(&file, "file", "", "Offline evidence bundle instead of API collection")
-			cmd.Flags().StringVar(&decryptKeyFile, "decrypt-key-file", "", "Evidence Vault AES-256 key file -- required when --file is an encrypted *.json.enc bundle")
-			cmd.Flags().StringVar(&decryptExpectCluster, "expect-cluster", "", "Reject a decrypted --file bundle whose own Cluster does not match this -- catches a key or file pointed at the wrong cluster's evidence; empty replays without this extra scope check")
-			mf.register(cmd, "Explicit loopback model origin, e.g. http://127.0.0.1:8088, or a provider base URL (see --model-provider)", "Model identifier served by the endpoint or provider")
-			cmd.Flags().BoolVar(&adaptive, "adaptive", false, "Re-rank hypotheses by confidence after each step and stop before spending the full --max-steps budget once the leading one is confident enough")
-			cmd.Flags().StringVar(&incidentsDB, "db", "", "Optional SQLite file: look up prior knowledge of a past Incident with this exact same fingerprint (same root resource UID); see 'incidents list'/'incidents show'")
-			cmd.Flags().StringVar(&runbooksPath, "runbooks-path", "", "Optional local Markdown collection indexed by 'docs index'; requires --db and --llm choice")
-			embeddingOpts.register(cmd, "optional: hybrid retrieval of --runbooks-path passages and similar past incidents for the advisor prompt; needs a collection indexed with the same --embedding-model")
-			cmd.Flags().BoolVar(&activeContext, "active-context", false, "With --llm choice, add this investigation's own topology neighborhood and a bounded status/metrics snapshot of the target to the advisor prompt as explicitly labeled, untrusted JSON reference data; independent of --db/--runbooks-path")
-			cmd.Flags().DurationVar(&priorIncidentMaxAge, "max-prior-incident-age", 24*time.Hour, "A looked-up prior Incident older than this is still reported but marked stale")
-			cmd.Flags().DurationVar(&changesWindow, "changes-window", changes.DefaultWindow, "Look back this far (1m-24h) before the first failure signal of the target's workload for changes that preceded it (new ReplicaSet revisions, rescales, Node cordons and condition changes, GitOps applies); listed under investigation.recentChanges -- timing, never a causal claim")
-			cmd.Flags().DurationVar(&concurrentIncidentWindow, "concurrent-incident-window", time.Hour, "Look back this far (or further, to cover the target's own prior Incident window if longer) for OTHER incidents in the same cluster/namespace with no ownership relation to this one -- correlation, never a causal claim")
-			cmd.Flags().StringVar(&lokiEndpoint, "loki-endpoint", "", "Loki base URL (--adaptive only): run one real, concurrent recent-log query for the target alongside the existing snapshot-probe investigation, sharing the same deadline")
-			cmd.Flags().IntVar(&logLimit, "log-limit", 50, "Maximum log lines to request from --loki-endpoint")
-			cmd.Flags().DurationVar(&logLookback, "log-lookback", loki.DefaultProbeLookback, "How far back (1m-24h) the --loki-endpoint and --elasticsearch-endpoint log searches reach; widen it for a service that logs rarely")
-			cmd.Flags().StringVar(&tempoEndpoint, "tempo-endpoint", "", "Tempo base URL (--adaptive only): run one real, concurrent recent-trace search for the target alongside the existing snapshot-probe investigation, sharing the same deadline")
-			cmd.Flags().IntVar(&traceLimit, "trace-limit", 20, "Maximum traces to request from --tempo-endpoint")
-			cmd.Flags().StringVar(&elasticsearchEndpoint, "elasticsearch-endpoint", "", "Elasticsearch base URL (--adaptive only): run one real, concurrent recent-log search for the target alongside the existing snapshot-probe investigation, sharing the same deadline")
-			cmd.Flags().StringVar(&elasticsearchIndex, "elasticsearch-index", "", "Elasticsearch index (or pattern/alias) to search; required with --elasticsearch-endpoint")
-			cmd.Flags().IntVar(&elasticsearchLimit, "elasticsearch-limit", 50, "Maximum hits to request from --elasticsearch-endpoint")
-			cmd.Flags().StringVar(&jaegerEndpoint, "jaeger-endpoint", "", "Jaeger query service base URL (--adaptive only): run one real, concurrent recent-traces search for the target alongside the existing snapshot-probe investigation, sharing the same deadline")
-			cmd.Flags().IntVar(&jaegerLimit, "jaeger-limit", 20, "Maximum traces to request from --jaeger-endpoint")
+			cmd.Flags().IntVar(&maxSteps, "max-steps", 1, "How many checks to run against the snapshot: 1-2, or 1-3 with --adaptive")
+			cmd.Flags().BoolVar(&refreshTarget, "refresh-target", false, "Re-read the target once at the end and report whether it changed (one extra GET)")
+			cmd.Flags().StringVar(&file, "file", "", "Investigate a saved evidence file instead of collecting from the cluster")
+			cmd.Flags().StringVar(&decryptKeyFile, "decrypt-key-file", "", "Key file that opens an encrypted --file (*.json.enc); see 'k8g store new-key'")
+			cmd.Flags().StringVar(&decryptExpectCluster, "expect-cluster", "", "Refuse a decrypted --file whose cluster identity differs from this value")
+			mf.register(cmd, "Model URL: a loopback origin such as http://127.0.0.1:8088, or a provider base URL", "Model name served by --model-endpoint or the provider")
+			cmd.Flags().BoolVar(&adaptive, "adaptive", false, "Re-rank after each check and stop early when one hypothesis is clear; needed for live probes")
+			cmd.Flags().StringVar(&incidentsDB, "db", "", "SQLite file of incident history: adds past and concurrent incidents and records this run")
+			cmd.Flags().StringVar(&runbooksPath, "runbooks-path", "", "Runbooks indexed by 'k8g docs index' to show the model; needs --db and --llm choice")
+			embeddingOpts.register(cmd, "finds runbook passages and similar incidents for the model; needs --runbooks-path")
+			cmd.Flags().BoolVar(&activeContext, "active-context", false, "With --llm choice, also show the model the target's neighbours and current status")
+			cmd.Flags().DurationVar(&priorIncidentMaxAge, "max-prior-incident-age", 24*time.Hour, "Mark a past incident older than this as stale (it is still reported)")
+			cmd.Flags().DurationVar(&changesWindow, "changes-window", changes.DefaultWindow, "How far back (1m-24h) to list changes before the failure, such as rollouts and rescales")
+			cmd.Flags().DurationVar(&concurrentIncidentWindow, "concurrent-incident-window", time.Hour, "How far back to list unrelated incidents in the same namespace (correlation only)")
+			cmd.Flags().StringVar(&lokiEndpoint, "loki-endpoint", "", "Loki URL; with --adaptive, also read the target's recent logs")
+			cmd.Flags().IntVar(&logLimit, "log-limit", 50, "Most log lines to read from Loki")
+			cmd.Flags().DurationVar(&logLookback, "log-lookback", loki.DefaultProbeLookback, "How far back (1m-24h) the Loki and Elasticsearch log searches reach")
+			cmd.Flags().StringVar(&tempoEndpoint, "tempo-endpoint", "", "Tempo URL; with --adaptive, also search the target's recent traces")
+			cmd.Flags().IntVar(&traceLimit, "trace-limit", 20, "Most traces to read from Tempo")
+			cmd.Flags().StringVar(&elasticsearchEndpoint, "elasticsearch-endpoint", "", "Elasticsearch URL; with --adaptive, also search the target's recent logs")
+			cmd.Flags().StringVar(&elasticsearchIndex, "elasticsearch-index", "", "Index, pattern or alias to search; required with --elasticsearch-endpoint")
+			cmd.Flags().IntVar(&elasticsearchLimit, "elasticsearch-limit", 50, "Most hits to read from Elasticsearch")
+			cmd.Flags().StringVar(&jaegerEndpoint, "jaeger-endpoint", "", "Jaeger query URL; with --adaptive, also search the target's recent traces")
+			cmd.Flags().IntVar(&jaegerLimit, "jaeger-limit", 20, "Most traces to read from Jaeger")
 			headerFlags.register(cmd.Flags(), "loki", "tempo", "elasticsearch", "jaeger")
-			cmd.Flags().IntVar(&traceGraphLimit, "trace-graph-limit", tracegraph.DefaultMaxTracesPerInvestigation, "(--tempo-endpoint/--jaeger-endpoint only) Maximum full traces to fetch by ID, AFTER the investigation itself already returned, to derive caller->callee edges from their own parent/child span structure (C5, see TraceCorrelatedEdges) -- each is one extra sequential call outside the probes' own shared deadline, so this is deliberately bounded separately from --trace-limit/--jaeger-limit")
-			cmd.Flags().DurationVar(&probeTimeout, "probe-timeout", 0, "Bound each --*-endpoint probe's own call to this budget, on top of (never longer than) the shared investigation deadline; 0 leaves every probe bounded only by that shared deadline, as before this flag existed")
-			cmd.Flags().BoolVar(&probeProgress, "probe-progress", false, "Print one line to stderr as soon as each --*-endpoint probe finishes, instead of only learning its outcome once the whole investigation returns")
-			cmd.Flags().StringVar(&connectivityProbeTo, "probe-connectivity-to", "", "host:port (--adaptive only): exec into the target Pod and attempt a real TCP connection to this destination, reporting reachable/refused/timeout/inconclusive -- requires RBAC create on pods/exec (connectivityProbe.exec.enabled in the Helm chart), opt-in and off by default")
-			cmd.Flags().StringVar(&connectivityProbeContainer, "probe-connectivity-container", "", "Container to exec into for --probe-connectivity-to; defaults to the target Pod's first container")
-			cmd.Flags().StringVar(&connectivityProbePodTo, "probe-connectivity-pod-to", "", "host:port (--adaptive only): schedule a short-lived, dedicated probe Pod onto the target Pod's own node and attempt a real TCP connection to this destination, reporting reachable/refused/timeout/inconclusive -- tests reachability from the target's NODE, not literally from the target Pod itself; requires RBAC create/get/delete on pods and get on pods/log (connectivityProbe.dedicatedPod.enabled in the Helm chart) and --probe-connectivity-image, opt-in and off by default")
-			cmd.Flags().StringVar(&connectivityProbeImage, "probe-connectivity-image", "", "This exact k8g build's own pinned image reference, used as the container image for --probe-connectivity-pod-to and --probe-connectivity-ephemeral-to; required, never defaulted or guessed")
-			cmd.Flags().StringVar(&connectivityProbeEphemeralTo, "probe-connectivity-ephemeral-to", "", "host:port (--adaptive only): patch an ephemeral debug container directly onto the target Pod and attempt a real TCP connection to this destination, reporting reachable/refused/timeout/inconclusive -- tests reachability from literally inside the target Pod's own network namespace, the most accurate of the three connectivity mechanisms, but an ephemeral container can NEVER be removed via the API once added (it persists in the target Pod's own spec/status until that Pod itself restarts or is deleted); requires RBAC update on pods/ephemeralcontainers and get on pods/log (connectivityProbe.ephemeral.enabled in the Helm chart) and --probe-connectivity-image, opt-in and off by default")
-			cmd.Flags().StringArrayVar(&connectivityProbePath, "probe-connectivity-path", nil, "(--adaptive only) One ordered hop of a multi-hop connectivity path, repeatable -- each occurrence is a complete query string in --probe-connectivity-path-mechanism's own syntax (exec: namespace/pod/container->host:port; pod/ephemeral: namespace/pod->host:port), NOT bound to the investigate target, so a path can span arbitrarily many different Pods; results are correlated end-to-end (healthy, or the first hop that was not reachable) instead of reported as isolated point probes")
-			cmd.Flags().StringVar(&connectivityProbePathMechanism, "probe-connectivity-path-mechanism", "exec", "Mechanism used uniformly for every --probe-connectivity-path hop: exec, pod, or ephemeral (see --probe-connectivity-to/--probe-connectivity-pod-to/--probe-connectivity-ephemeral-to for what each implies); pod/ephemeral also require --probe-connectivity-image")
-			cmd.Flags().StringVar(&baselineFile, "baseline-file", "", "Optional path to load/persist per-Pod restart-count anomaly baselines across invocations (see 'watch --baseline-file'): this one investigate run contributes/consumes exactly one Observe() per tracked series, so a real anomaly Finding only ever appears once enough prior samples (from this or 'watch') already built up a baseline; empty runs no anomaly classification at all")
-			cmd.Flags().StringArrayVar(&anomalyExcludeFlags, "anomaly-exclude", nil, `Repeatable "Kind/namespace/name=reason": skip this Pod's restart-count anomaly tracking entirely, recording the reason in the persisted baseline; requires --baseline-file`)
-			cmd.Flags().BoolVar(&anomalyAIExplain, "anomaly-ai-explain", false, "With --llm choice and --baseline-file, ask the configured local model for a short, sanitized free-text note on up to --anomaly-ai-max-findings statistical anomaly Findings -- always advisory, never changing severity/explanation/next steps, which are already fully decided by deterministic code")
-			cmd.Flags().IntVar(&anomalyAIMaxFindings, "anomaly-ai-max-findings", 5, "Maximum number of anomaly Findings --anomaly-ai-explain will ever request a model explanation for in one run, regardless of how many were detected")
+			cmd.Flags().IntVar(&traceGraphLimit, "trace-graph-limit", tracegraph.DefaultMaxTracesPerInvestigation, "Most full traces fetched afterwards to map which service calls which (one call each)")
+			cmd.Flags().DurationVar(&probeTimeout, "probe-timeout", 0, "Time limit for each backend or connectivity probe; 0 uses only the overall --timeout")
+			cmd.Flags().BoolVar(&probeProgress, "probe-progress", false, "Print a line to stderr as each backend or connectivity probe finishes")
+			cmd.Flags().StringVar(&connectivityProbeTo, "probe-connectivity-to", "", "host:port to connect to from inside the target Pod with exec; needs --adaptive and pods/exec RBAC")
+			cmd.Flags().StringVar(&connectivityProbeContainer, "probe-connectivity-container", "", "Container to exec into for --probe-connectivity-to (default: the Pod's first)")
+			cmd.Flags().StringVar(&connectivityProbePodTo, "probe-connectivity-pod-to", "", "host:port to connect to from a temporary probe Pod on the target's node; needs --adaptive, RBAC to create Pods and --probe-connectivity-image")
+			cmd.Flags().StringVar(&connectivityProbeImage, "probe-connectivity-image", "", "Pinned image of this exact k8g build, run by the pod and ephemeral probes; never guessed")
+			cmd.Flags().StringVar(&connectivityProbeEphemeralTo, "probe-connectivity-ephemeral-to", "", "host:port to connect to from an ephemeral container added to the target Pod, where it stays until the Pod is replaced; needs --adaptive, RBAC and --probe-connectivity-image")
+			cmd.Flags().StringArrayVar(&connectivityProbePath, "probe-connectivity-path", nil, "One hop of a multi-hop path, in order, repeatable: ns/pod->host:port, with /container after pod for exec; needs --adaptive")
+			cmd.Flags().StringVar(&connectivityProbePathMechanism, "probe-connectivity-path-mechanism", "exec", "How each path hop connects: exec, pod or ephemeral, as the single-hop flags above")
+			cmd.Flags().StringVar(&baselineFile, "baseline-file", "", "Restart-count baseline file shared with 'watch --baseline-file'; reports unusual restarts")
+			cmd.Flags().StringArrayVar(&anomalyExcludeFlags, "anomaly-exclude", nil, "Skip restart tracking for one Pod, as Pod/NS/NAME=REASON; repeatable, needs --baseline-file")
+			cmd.Flags().BoolVar(&anomalyAIExplain, "anomaly-ai-explain", false, "Ask the model for a short advisory note on each unusual restart; needs --llm choice and --baseline-file")
+			cmd.Flags().IntVar(&anomalyAIMaxFindings, "anomaly-ai-max-findings", 5, "Most unusual-restart findings sent to the model by --anomaly-ai-explain per run")
 			rf.register(cmd)
 		}
 		if name == "scan" {
-			cmd.Flags().StringVar(&incidentsDB, "db", "", "Optional SQLite file written by 'incidents --db'/'watch --db', read for --ranking (active model and incident history); scan itself persists nothing")
+			cmd.Flags().StringVar(&incidentsDB, "db", "", "SQLite file from 'incidents --db' or 'watch --db', read by --ranking; scan writes nothing")
 			rf.register(cmd)
 		}
 		if name == "incidents" {
 			cmd.Short = "Group snapshot findings by workload ownership; optional offline bundle and persistent history"
-			cmd.Flags().StringVar(&incidentsDB, "db", "", "Optional SQLite file: persist this run's incidents (lifecycle, occurrences, fingerprint dedup); see 'incidents list'/'incidents show'")
+			cmd.Flags().StringVar(&incidentsDB, "db", "", "SQLite file that records this run's incidents; read it with 'incidents list'")
 			rf.register(cmd)
 		}
 		if name != "topology" {
 			extFlags.register(cmd)
 		}
 		if name == "replay" || name == "incidents" {
-			cmd.Flags().StringVar(&file, "file", "", "Evidence bundle to replay")
-			cmd.Flags().StringVar(&decryptKeyFile, "decrypt-key-file", "", "Evidence Vault AES-256 key file (see 'k8g store new-key'/'k8g watch --store-key-file') -- required when --file is an encrypted *.json.enc bundle")
-			cmd.Flags().StringVar(&decryptExpectCluster, "expect-cluster", "", "Reject a decrypted --file bundle whose own Cluster does not match this -- catches a key or file pointed at the wrong cluster's evidence; empty replays without this extra scope check")
+			fileHelp := "Saved evidence file to analyze (from scan --export or watch --store-dir)"
+			if name == "incidents" {
+				fileHelp = "Group a saved evidence file instead of collecting from the cluster"
+			}
+			cmd.Flags().StringVar(&file, "file", "", fileHelp)
+			cmd.Flags().StringVar(&decryptKeyFile, "decrypt-key-file", "", "Key file that opens an encrypted --file (*.json.enc); see 'k8g store new-key'")
+			cmd.Flags().StringVar(&decryptExpectCluster, "expect-cluster", "", "Refuse a decrypted --file whose cluster identity differs from this value")
 		}
 		if name != "replay" {
-			exportHelp := "Export minimized evidence to a new 0600 file"
+			exportHelp := "Also save the collected evidence, minimized, to this new private (0600) file"
 			if name == "incidents" {
-				exportHelp += "; with --db, this path is also recorded against every incident observed this run, retrievable later via 'incidents export --id'"
+				exportHelp += "; with --db, 'incidents export' finds it again"
 			}
 			cmd.Flags().StringVar(&export, "export", "", exportHelp)
 		}
@@ -1132,7 +1184,9 @@ func rankWithDB(ctx context.Context, dbPath, scope string, r *domain.Report, sig
 	return nil
 }
 
-func render(out io.Writer, r domain.Report, format string, topology bool) error {
+// render writes a report as JSON, YAML or the text layout of command (see
+// renderReportText); explain adds the knowledge pack notes to the text.
+func render(out io.Writer, r domain.Report, format, command string, explain bool) error {
 	if format == "json" {
 		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
@@ -1150,78 +1204,7 @@ func render(out io.Writer, r domain.Report, format string, topology bool) error 
 		_, err = out.Write(raw)
 		return err
 	}
-	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	fmt.Fprintf(w, "K8G | scope=%s | coverage=%s | model=%s | remediation=not_executed\n", evidence.Safe(r.Namespace), r.Status, r.Model.Mode)
-	if r.Investigation != nil && r.Investigation.RecentChanges != nil {
-		renderRecentChanges(w, *r.Investigation.RecentChanges)
-	}
-	if topology {
-		fmt.Fprintln(w, "FROM\tRELATION\tTO")
-		names := map[string]string{}
-		for _, n := range r.Topology.Nodes {
-			names[n.ID] = n.Resource.Kind + "/" + n.Resource.Namespace + "/" + n.Resource.Name
-		}
-		// By source object, then relation and target.
-		edges := slices.Clone(r.Topology.Edges)
-		slices.SortStableFunc(edges, func(a, b domain.Edge) int {
-			return cmp.Or(strings.Compare(names[a.From], names[b.From]), strings.Compare(a.Relation, b.Relation), strings.Compare(names[a.To], names[b.To]))
-		})
-		for _, e := range edges {
-			fmt.Fprintf(w, "%s\t%s\t%s\n", evidence.Safe(names[e.From]), e.Relation, evidence.Safe(names[e.To]))
-		}
-	} else {
-		// The PRIORITY column appears only when --ranking attached scores,
-		// so the default table layout is unchanged.
-		ranked := len(r.Findings) > 0 && r.Findings[0].Rank != nil
-		if ranked {
-			fmt.Fprintln(w, "SEVERITY\tPRIORITY\tRESOURCE\tANALYZER\tOBSERVATION")
-		} else {
-			fmt.Fprintln(w, "SEVERITY\tRESOURCE\tANALYZER\tOBSERVATION")
-		}
-		for _, f := range domain.SortedFindings(r.Findings) {
-			if ranked {
-				fmt.Fprintf(w, "%s\t%s\t%s/%s/%s\t%s\t%s\n", f.Severity, priorityText(f.Rank), evidence.Safe(f.Resource.Kind), evidence.Safe(f.Resource.Namespace), evidence.Safe(f.Resource.Name), f.Analyzer, evidence.Safe(f.Explanation))
-			} else {
-				fmt.Fprintf(w, "%s\t%s/%s/%s\t%s\t%s\n", f.Severity, evidence.Safe(f.Resource.Kind), evidence.Safe(f.Resource.Namespace), evidence.Safe(f.Resource.Name), f.Analyzer, evidence.Safe(f.Explanation))
-			}
-			if f.AIExplanation != nil {
-				// Already sanitized by local.SanitizeExplanation; Safe is
-				// applied again as defense in depth.
-				fmt.Fprintf(w, "\tAI note (unverified): %s\n", evidence.Safe(f.AIExplanation.Text))
-			}
-			if f.Learned != nil {
-				fmt.Fprintf(w, "\t\t\tLearned (%s, generation %d): routine hour, %s\n", evidence.Safe(f.Learned.Pack), f.Learned.Generation, evidence.Safe(f.Learned.Detail))
-			}
-		}
-		if len(r.Findings) == 0 {
-			fmt.Fprintln(w, "No findings from available evidence; this is not a cluster health guarantee.")
-		}
-	}
-	if r.Investigation != nil {
-		renderInvestigation(w, r.Investigation)
-		renderOperatorNotes(w, r.Investigation)
-	}
-	if len(r.Incidents) > 0 {
-		rankedIncidents := r.Incidents[0].Rank != nil
-		if rankedIncidents {
-			fmt.Fprintln(w, "\nINCIDENT\tWORKLOAD\tSEVERITY\tPRIORITY\tFINDINGS")
-		} else {
-			fmt.Fprintln(w, "\nINCIDENT\tWORKLOAD\tSEVERITY\tFINDINGS")
-		}
-		for _, i := range domain.SortedIncidents(r.Incidents) {
-			if rankedIncidents {
-				fmt.Fprintf(w, "%s\t%s/%s/%s\t%s\t%s\t%d\n", i.ID, evidence.Safe(i.Resource.Kind), evidence.Safe(i.Resource.Namespace), evidence.Safe(i.Resource.Name), i.Severity, priorityText(i.Rank), len(i.FindingRefs))
-			} else {
-				fmt.Fprintf(w, "%s\t%s/%s/%s\t%s\t%d\n", i.ID, evidence.Safe(i.Resource.Kind), evidence.Safe(i.Resource.Namespace), evidence.Safe(i.Resource.Name), i.Severity, len(i.FindingRefs))
-			}
-		}
-		fmt.Fprintln(w, "Ownership correlation is not causal proof.")
-	}
-	fmt.Fprintln(w, "\nRESOURCE\tOBJECTS\tPAGES\tCOVERAGE\tREASON")
-	for _, c := range domain.SortedCoverage(r.Coverage) {
-		fmt.Fprintf(w, "%s\t%d\t%d\t%s\t%s\n", evidence.Safe(domain.ResourceLabel(c.Resource)), c.Objects, c.Pages, c.Status, c.Reason)
-	}
-	return w.Flush()
+	return renderReportText(out, r, command, explain)
 }
 
 // renderOperatorNotes prints the operator notes of the prior incident and
@@ -1248,4 +1231,151 @@ func bundleExit(err error) int {
 		return 1
 	}
 	return 2
+}
+
+// snapshotHelp is the help of the commands that analyze one snapshot:
+// what each does, when to use it and its limits, with examples.
+var snapshotHelp = map[string]struct{ long, example string }{
+	"scan": {
+		long: `Reads one namespace (-n, "default" unless you name one), a
+comma-separated list of namespaces, or the whole cluster (-A) and checks
+it for problems. You get a table of findings (severity, resource, the
+rule that fired and what was observed) and a coverage table that says
+what K8G could and could not read.
+
+Start here when you do not know yet what is wrong. Then use investigate
+to dig into one workload, incidents to see the findings grouped by
+workload, or console to browse them interactively.
+
+scan only reads (get and list); it never changes the cluster and stores
+nothing unless you pass --export. A list it could not read shows up as
+partial coverage, never as healthy. Exit codes: 3 with --require-complete
+when coverage is partial, 6 with --fail-on when a finding reaches that
+severity.
+
+To add your own checks, see docs/local-rules.md and
+docs/external-analyzers.md.`,
+		example: `# Check one namespace
+k8g scan -n shop
+# Check every namespace and print JSON for a script
+k8g scan -A -o json
+# Fail a CI job (exit 6) when any critical finding appears
+k8g scan -n shop --fail-on critical
+# Add a plain-language note under each finding
+k8g scan -n shop --explain
+# Save the evidence to analyze later with replay, console or compare
+k8g scan -n shop --export shop-snapshot.json`,
+	},
+	"diagnose": {
+		long: `Checks one resource and everything it owns or selects: a
+Deployment with its ReplicaSets and Pods, or a Service with the Pods it
+selects. You get the same findings table as scan, limited to that
+resource tree.
+
+Name the target as kind/name, in the namespace given with -n, or as
+namespace/kind/name when -n lists several namespaces. Use diagnose for a
+quick filtered view; use investigate when you also want ranked causes
+and the checks behind them.
+
+diagnose reads a snapshot of the namespace and never changes the
+cluster. Exit code 3 means the target was not found in the snapshot.`,
+		example: `# Check a Deployment with its ReplicaSets and Pods
+k8g diagnose deployment/checkout -n shop
+# Check a Service and the Pods it selects, as JSON
+k8g diagnose service/checkout -n shop -o json
+# Name the namespace in the target when -n lists several
+k8g diagnose shop/statefulset/db -n shop,payments`,
+	},
+	"investigate": {
+		long: `Investigates one workload step by step and tells you its most
+likely causes, each backed by evidence. K8G takes the most important
+finding on the target, follows the matching runbook, runs a small number
+of checks against the snapshot (--max-steps) and ranks the possible
+causes by what those checks found. The ranking is a lead, not proof;
+add -o json to see every piece of evidence behind it.
+
+Use scan first to find what is broken, then investigate the workload it
+points to. Name the target as kind/name, in the namespace given with -n,
+or as namespace/kind/name.
+
+By default everything runs on one read-only snapshot, nothing is stored
+and no model is called. Each of these is optional and off by default:
+- --llm choice lets a model pick which check runs first (at most one
+  call). It never decides the outcome; if it fails or abstains, the
+  runbook order is used.
+- --adaptive with --loki-endpoint, --prometheus-endpoint,
+  --tempo-endpoint, --elasticsearch-endpoint or --jaeger-endpoint also
+  reads the target's recent logs, metrics or traces.
+- --probe-connectivity-to, -pod-to and -ephemeral-to make a real TCP
+  connection from the target Pod. They need extra RBAC; the pod variant
+  creates a temporary Pod and the ephemeral variant adds a container
+  that stays in the target Pod until it is replaced.
+- --db adds past and concurrent incidents and records this run.
+
+The --timeout flag limits the whole run, including model and backend
+calls. See docs/ai/providers.md to set up a model.`,
+		example: `# Investigate a Deployment
+k8g investigate deployment/checkout -n shop
+# Run two checks instead of one and print every field as JSON
+k8g investigate deployment/checkout -n shop --max-steps 2 -o json
+# Investigate a Pod from a saved snapshot, offline
+k8g investigate pod/checkout-7d9f -n shop --file shop-snapshot.json
+# Also read the target's recent logs from Loki
+k8g investigate deployment/checkout -n shop --adaptive --loki-endpoint http://loki:3100
+# Let a model on this machine choose the next check
+k8g investigate deployment/checkout -n shop --llm choice --model-endpoint http://127.0.0.1:8088 --model qwen2.5-7b`,
+	},
+	"topology": {
+		long: `Shows how the resources in a namespace relate, one line per
+relation: which object owns which (Deployment, ReplicaSet, Pod), which
+Service selects which Pods, which Pod mounts which claim and which claim
+is bound to which volume.
+
+Use it to see what a broken object affects, or why a Service has no
+endpoints. It runs no checks; console shows the same relations as an
+interactive map. topology only reads and never changes the cluster.`,
+		example: `# Show the relations in one namespace
+k8g topology -n shop
+# As JSON, for a graph tool
+k8g topology -n shop -o json`,
+	},
+	"replay": {
+		long: `Analyzes an evidence file saved earlier, exactly as scan would,
+without contacting the cluster or the network. Evidence files come from
+scan --export, incidents --export or watch --store-dir.
+
+Use it to review an incident after the fact, to share what you saw with
+a colleague, or to test your own rules against known data. The file is
+only read. A file encrypted by watch --store-key-file (*.json.enc) needs
+--decrypt-key-file.`,
+		example: `# Analyze a saved snapshot
+k8g replay --file shop-snapshot.json
+# Exit 6 if the snapshot has a warning or worse
+k8g replay --file shop-snapshot.json --fail-on warning
+# Analyze an encrypted snapshot saved by watch
+k8g replay --file runs/snapshot-1a2b.json.enc --decrypt-key-file vault.key`,
+	},
+	"incidents": {
+		long: `Groups findings into incidents by the workload that owns them,
+so a Deployment with three crashing Pods is one incident, not three. You
+get the findings table and an incident table: ID, workload, severity and
+number of findings. Grouping by owner is a strong hint, not proof of a
+shared cause.
+
+Without --db nothing is stored. With --db, each run records its
+incidents in a local SQLite file: when they were first and last seen,
+how often they came back and when they resolved. The subcommands read
+that file: list, show, export, feedback and report.
+
+incidents only reads the cluster. Use --file to group a saved snapshot
+instead of collecting.`,
+		example: `# Group the findings of one namespace into incidents
+k8g incidents -n shop
+# Record the incidents in a local database to follow them over time
+k8g incidents -n shop --db k8g.db
+# List what the database holds
+k8g incidents list --db k8g.db
+# Group a saved snapshot, offline
+k8g incidents --file shop-snapshot.json`,
+	},
 }

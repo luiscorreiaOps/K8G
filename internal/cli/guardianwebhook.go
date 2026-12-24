@@ -30,7 +30,7 @@ import (
 func guardianWebhookCommand(out, errOut io.Writer) *cobra.Command {
 	root := &cobra.Command{Use: "guardian-webhook", Short: "ENFORCEMENT-layer admission webhook: denies requests matching a declarative --policy-file (defaults to protecting only k8g-action-lab and its scale-demo Deployment)"}
 	var certDir, service, namespace string
-	genCert := &cobra.Command{Use: "generate-cert", Short: "Create a NEW private self-signed CA/leaf cert for the webhook Service, never overwritten", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+	genCert := &cobra.Command{Use: "generate-cert", Short: "Create a new private CA and TLS certificate for the webhook", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if certDir == "" || service == "" || namespace == "" {
 			return fail(2, "generate-cert requires --out-dir, --service and --namespace")
 		}
@@ -40,13 +40,13 @@ func guardianWebhookCommand(out, errOut io.Writer) *cobra.Command {
 		_, err := fmt.Fprintf(out, "Created %s/{ca.crt,tls.crt,tls.key} for %s.%s.svc\n", certDir, service, namespace)
 		return err
 	}}
-	genCert.Flags().StringVar(&certDir, "out-dir", "", "New directory for ca.crt/tls.crt/tls.key (0700), never reused")
-	genCert.Flags().StringVar(&service, "service", "", "Kubernetes Service name the webhook will be reached as")
-	genCert.Flags().StringVar(&namespace, "namespace", "", "Namespace the webhook Service runs in")
+	genCert.Flags().StringVar(&certDir, "out-dir", "", "New folder (0700) for ca.crt, tls.crt and tls.key; must not exist yet; required")
+	genCert.Flags().StringVar(&service, "service", "", "Name of the Service the API server reaches the webhook through; required")
+	genCert.Flags().StringVar(&namespace, "namespace", "", "Namespace of that Service; required")
 	var certFile, keyFile, address, modeFile, policyFile, policyCRDNamespace, policyCRDName, clientCAFile, statusTokenFile string
 	var policyRefresh time.Duration
 	var maxInFlight int
-	serve := &cobra.Command{Use: "serve", Short: "Serve the HTTPS AdmissionReview endpoint", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+	serve := &cobra.Command{Use: "serve", Short: "Run the HTTPS admission webhook", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if certFile == "" || keyFile == "" {
 			return fail(2, "serve requires --cert and --key")
 		}
@@ -134,20 +134,20 @@ func guardianWebhookCommand(out, errOut io.Writer) *cobra.Command {
 			return nil
 		})
 	}}
-	serve.Flags().StringVar(&certFile, "cert", "", "TLS certificate file")
-	serve.Flags().StringVar(&keyFile, "key", "", "TLS private key file")
-	serve.Flags().StringVar(&address, "listen", "0.0.0.0:8443", "Literal IP and port (must be reachable from the Kubernetes API server)")
-	serve.Flags().StringVar(&modeFile, "mode-file", "", "Optional file re-read on every request: 'enforce' (default when empty/missing/unreadable), 'shadow' (log would-be-denials but always allow), or 'disabled' (kill switch, always allow)")
-	serve.Flags().StringVar(&policyFile, "policy-file", "", "Optional declarative policy YAML (at most 1 MiB), re-read every --policy-refresh-interval; a file that is missing, empty, has no rules (without allowEmpty: true) or is invalid keeps the last good policy, or the built-in default (protects only k8g-action-lab and its scale-demo Deployment) if none ever loaded. Mutually exclusive with --policy-crd-namespace/--policy-crd-name")
-	serve.Flags().StringVar(&policyCRDNamespace, "policy-crd-namespace", "", "Alternative to --policy-file: namespace of a GuardianPolicy object re-read on every request (requires --policy-crd-name, and in-cluster credentials with get/list/watch on that one object)")
-	serve.Flags().DurationVar(&policyRefresh, "policy-refresh-interval", 5*time.Second, "Reuse the last --policy-file/GuardianPolicy read for this long instead of reading it on every request (0 reads on every request)")
-	serve.Flags().IntVar(&maxInFlight, "max-in-flight", guardianwebhook.DefaultMaxInFlight, "AdmissionReviews read and evaluated at once; a review that finds every slot busy for 1s gets 429 and the API server applies the webhook's failurePolicy. Each one can buffer about 9 MiB in the worst case, so raise it together with the memory limit")
-	serve.Flags().StringVar(&clientCAFile, "client-ca", "", "Optional CA file: accept AdmissionReviews only from clients presenting a certificate it signed (configure the API server's WebhookAdmission kubeConfigFile to present one); such clients may also read /status. Without it any client that reaches the port can submit reviews, and the decision log marks them clientAuthenticated=false")
-	serve.Flags().StringVar(&statusTokenFile, "status-token-file", "", "Optional K8G token file (create one with 'k8g metrics-token --file'): GET /status then requires 'Authorization: Bearer <token>'. /status is disabled unless this or --client-ca is set")
-	serve.Flags().StringVar(&policyCRDName, "policy-crd-name", "", "Alternative to --policy-file: name of the GuardianPolicy object to enforce (requires --policy-crd-namespace)")
+	serve.Flags().StringVar(&certFile, "cert", "", "TLS certificate file (tls.crt from generate-cert), reloaded when it changes; required")
+	serve.Flags().StringVar(&keyFile, "key", "", "TLS private key file (tls.key from generate-cert); required")
+	serve.Flags().StringVar(&address, "listen", "0.0.0.0:8443", "Literal IP and port to listen on; must be reachable from the Kubernetes API server")
+	serve.Flags().StringVar(&modeFile, "mode-file", "", "File holding enforce, shadow (log only) or disabled, read per request; else enforce")
+	serve.Flags().StringVar(&policyFile, "policy-file", "", "Policy YAML file (at most 1 MiB); a bad or empty update keeps the last good policy")
+	serve.Flags().StringVar(&policyCRDNamespace, "policy-crd-namespace", "", "Namespace of a GuardianPolicy object to use instead of --policy-file")
+	serve.Flags().DurationVar(&policyRefresh, "policy-refresh-interval", 5*time.Second, "How long a loaded policy is reused before it is read again; 0 reads it per request")
+	serve.Flags().IntVar(&maxInFlight, "max-in-flight", guardianwebhook.DefaultMaxInFlight, "Reviews evaluated at once; others wait 1s, then get 429 (each can use about 9 MiB)")
+	serve.Flags().StringVar(&clientCAFile, "client-ca", "", "Accept reviews and /status only from clients with a certificate signed by this CA")
+	serve.Flags().StringVar(&statusTokenFile, "status-token-file", "", "Token file (from 'k8g metrics-token') that GET /status requires as a bearer token")
+	serve.Flags().StringVar(&policyCRDName, "policy-crd-name", "", "Name of that GuardianPolicy object; set together with --policy-crd-namespace")
 	var policyValidateFile string
-	policy := &cobra.Command{Use: "policy", Short: "Inspect and validate declarative Guardian webhook policies"}
-	policyValidate := &cobra.Command{Use: "validate", Short: "Statically validate a policy file's schema; does not enforce anything", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+	policy := &cobra.Command{Use: "policy", Short: "Validate, test and show webhook policies"}
+	policyValidate := &cobra.Command{Use: "validate", Short: "Check that a policy file is valid", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if policyValidateFile == "" {
 			return fail(2, "policy validate requires --file")
 		}
@@ -158,8 +158,8 @@ func guardianWebhookCommand(out, errOut io.Writer) *cobra.Command {
 		_, err = fmt.Fprintf(out, "OK: policy %q is valid (%d rule(s))\n", p.Version, len(p.Rules))
 		return err
 	}}
-	policyValidate.Flags().StringVar(&policyValidateFile, "file", "", "Policy YAML file")
-	policyShowDefault := &cobra.Command{Use: "show-default", Short: "Print the built-in default policy as YAML (enforced while a configured --policy-file has never loaded)", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+	policyValidate.Flags().StringVar(&policyValidateFile, "file", "", "Policy YAML file to check; required")
+	policyShowDefault := &cobra.Command{Use: "show-default", Short: "Print the built-in default policy as YAML", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		raw, err := yaml.Marshal(guardianwebhook.DefaultPolicy())
 		if err != nil {
 			return fail(1, err.Error())
@@ -168,7 +168,7 @@ func guardianWebhookCommand(out, errOut io.Writer) *cobra.Command {
 		return err
 	}}
 	var policyTestFile, testGroup, testResource, testOperation, testNamespace, testName string
-	policyTest := &cobra.Command{Use: "test", Short: "Evaluate one synthetic AdmissionRequest against a policy file (or the built-in default) and print the resulting decision", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+	policyTest := &cobra.Command{Use: "test", Short: "Show whether a policy allows one example request", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		p := guardianwebhook.DefaultPolicy()
 		if policyTestFile != "" {
 			loaded, err := guardianwebhook.LoadPolicy(policyTestFile)
@@ -197,16 +197,16 @@ func guardianWebhookCommand(out, errOut io.Writer) *cobra.Command {
 		}
 		return fail(4, "policy denies this synthetic request")
 	}}
-	policyTest.Flags().StringVar(&policyTestFile, "file", "", "Policy YAML file; omit to test against the built-in default policy")
-	policyTest.Flags().StringVar(&testGroup, "group", "", `API group, e.g. "" (core) or "apps"`)
-	policyTest.Flags().StringVar(&testResource, "resource", "", `Plural resource, e.g. "namespaces" or "deployments"`)
-	policyTest.Flags().StringVar(&testOperation, "operation", "", "CREATE, UPDATE, DELETE or CONNECT")
-	policyTest.Flags().StringVar(&testNamespace, "namespace", "", "Request namespace (empty for a cluster-scoped resource)")
-	policyTest.Flags().StringVar(&testName, "name", "", "Request object name")
+	policyTest.Flags().StringVar(&policyTestFile, "file", "", "Policy YAML file to test; without it the built-in default policy is used")
+	policyTest.Flags().StringVar(&testGroup, "group", "", `API group of the request: "" for the core group, or e.g. "apps"`)
+	policyTest.Flags().StringVar(&testResource, "resource", "", `Plural resource, e.g. "namespaces" or "deployments"; required`)
+	policyTest.Flags().StringVar(&testOperation, "operation", "", "Operation: CREATE, UPDATE, DELETE or CONNECT; required")
+	policyTest.Flags().StringVar(&testNamespace, "namespace", "", "Namespace of the request; leave empty for cluster-scoped resources")
+	policyTest.Flags().StringVar(&testName, "name", "", "Name of the object in the request")
 	policy.AddCommand(policyValidate, policyShowDefault, policyTest)
 	var statusEndpoint, statusCAFile, statusClientTokenFile, statusCertFile, statusKeyFile string
 	var statusInsecure bool
-	status := &cobra.Command{Use: "status", Short: "Query a LIVE deployed webhook's GET /status for its current mode and policy (requires 'serve' to be running)", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+	status := &cobra.Command{Use: "status", Short: "Ask a running webhook for its mode and policy", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if statusEndpoint == "" {
 			return fail(2, "status requires --endpoint, e.g. https://k8g-guardian-webhook.k8g-action-lab.svc:8443")
 		}
@@ -276,12 +276,121 @@ func guardianWebhookCommand(out, errOut io.Writer) *cobra.Command {
 		enc.SetIndent("", "  ")
 		return enc.Encode(s)
 	}}
-	status.Flags().StringVar(&statusEndpoint, "endpoint", "", "Webhook's https:// origin, e.g. https://k8g-guardian-webhook.k8g-action-lab.svc:8443")
-	status.Flags().StringVar(&statusCAFile, "ca", "", "CA certificate file to verify the webhook's TLS cert (e.g. the ca.crt from 'generate-cert')")
-	status.Flags().StringVar(&statusClientTokenFile, "token-file", "", "K8G token file matching the webhook's --status-token-file; sent as a bearer token")
-	status.Flags().StringVar(&statusCertFile, "cert", "", "Client certificate signed by the webhook's --client-ca (with --key); may be combined with --token-file")
+	status.Flags().StringVar(&statusEndpoint, "endpoint", "", "Webhook https:// address, e.g. https://k8g-guardian-webhook.k8g-system.svc:8443")
+	status.Flags().StringVar(&statusCAFile, "ca", "", "CA that signed the webhook's TLS certificate, e.g. ca.crt from generate-cert")
+	status.Flags().StringVar(&statusClientTokenFile, "token-file", "", "Token file matching the webhook's --status-token-file, sent as a bearer token")
+	status.Flags().StringVar(&statusCertFile, "cert", "", "Client certificate signed by the webhook's --client-ca; use with --key")
 	status.Flags().StringVar(&statusKeyFile, "key", "", "Private key for --cert")
-	status.Flags().BoolVar(&statusInsecure, "insecure-skip-verify", false, "Skip TLS verification instead of supplying --ca; only for ad hoc diagnostics")
+	status.Flags().BoolVar(&statusInsecure, "insecure-skip-verify", false, "Skip TLS verification instead of using --ca; for one-off debugging only")
+	root.Long = `Run a Kubernetes validating admission webhook that denies API requests
+matching the rules of a policy you write, such as deleting a protected
+namespace or Deployment. Unlike 'k8g guardian', which only reports risky
+changes, this webhook blocks them.
+
+A typical setup: create the TLS files with generate-cert, check the policy
+with 'policy validate' and 'policy test', run serve in the cluster behind
+a Service (the Helm chart can deploy it), then confirm it with status.
+
+Rules come from a policy file or a GuardianPolicy object. Until one has
+loaded, a built-in default protects only the k8g-action-lab namespace and
+its scale-demo Deployment; 'policy show-default' prints it. A mode file
+switches the webhook between enforce, shadow (log only) and disabled
+without a restart.`
+	root.Example = `# Check a policy file, then try one request against it
+k8g guardian-webhook policy validate --file policy.yaml
+k8g guardian-webhook policy test --file policy.yaml \
+  --resource namespaces --operation DELETE --name shop
+
+# Create TLS files for the webhook Service
+k8g guardian-webhook generate-cert --out-dir ./webhook-tls \
+  --service k8g-guardian-webhook --namespace k8g-system
+
+# Ask the running webhook for its mode and policy
+k8g guardian-webhook status --ca ./webhook-tls/ca.crt \
+  --endpoint https://k8g-guardian-webhook.k8g-system.svc:8443 \
+  --token-file ~/.k8g/status-token`
+	genCert.Long = `Create a self-signed CA and a TLS certificate and key for the webhook
+Service <service>.<namespace>.svc, in a new private folder: ca.crt,
+tls.crt and tls.key. Use ca.crt as the caBundle of the
+ValidatingWebhookConfiguration and give tls.crt and tls.key to serve.
+
+The folder must not exist yet; existing files are never overwritten.`
+	genCert.Example = `# Create TLS files for the k8g-guardian-webhook Service in k8g-system
+k8g guardian-webhook generate-cert --out-dir ./webhook-tls \
+  --service k8g-guardian-webhook --namespace k8g-system`
+	serve.Long = `Serve the HTTPS endpoint the Kubernetes API server calls to admit or
+deny requests. Each request is checked against the policy and denied when
+a rule matches; every decision is logged.
+
+Policy: give --policy-file, or name a GuardianPolicy object with
+both --policy-crd-namespace and --policy-crd-name (not both sources; the
+object needs in-cluster credentials allowed to get, list and watch it).
+A policy that fails to load keeps the last good one; until one has
+loaded, the built-in default applies.
+
+Mode: the --mode-file, read on every request, holds enforce, shadow (log
+would-be denials but allow) or disabled; a missing, empty or unreadable
+file means enforce.
+
+Security: without --client-ca any client that reaches the port can submit
+reviews, and the log marks them as unauthenticated. The GET /status
+endpoint is off unless --status-token-file or --client-ca is set. Raise
+the --max-in-flight value only together with the memory limit.`
+	serve.Example = `# Serve with TLS files from generate-cert and a policy file
+k8g guardian-webhook serve --cert /tls/tls.crt --key /tls/tls.key \
+  --policy-file /etc/k8g/policy.yaml
+
+# Accept only the API server's client certificate; let ops read /status
+k8g guardian-webhook serve --cert /tls/tls.crt --key /tls/tls.key \
+  --client-ca /tls/apiserver-ca.crt --status-token-file /secrets/status-token
+
+# Take rules from a GuardianPolicy object; switch modes with a mode file
+k8g guardian-webhook serve --cert /tls/tls.crt --key /tls/tls.key \
+  --policy-crd-namespace k8g-system --policy-crd-name default \
+  --mode-file /etc/k8g/mode`
+	policy.Long = `Work with guardian-webhook policies offline, before deploying them:
+check a file is valid, see how it decides one request, or print the
+built-in default policy. Nothing here talks to the cluster.`
+	policy.Example = `# Check a policy file
+k8g guardian-webhook policy validate --file policy.yaml
+
+# Print the built-in default policy
+k8g guardian-webhook policy show-default`
+	policyValidate.Long = `Check that a policy file parses and that its rules are well formed. It
+does not evaluate any request; use 'policy test' for that.`
+	policyValidate.Example = `# Check a policy file
+k8g guardian-webhook policy validate --file policy.yaml`
+	policyShowDefault.Long = `Print the built-in default policy as YAML. serve enforces it while no
+configured policy has loaded yet; it protects only the k8g-action-lab
+namespace and its scale-demo Deployment from deletion. It is also a
+starting point for your own policy file.`
+	policyShowDefault.Example = `# Start a policy file from the built-in default
+k8g guardian-webhook policy show-default > policy.yaml`
+	policyTest.Long = `Build one example admission request from the flags, evaluate it against
+a policy file (or the built-in default) and print ALLOWED, or DENIED with
+the reason. It exits with code 4 when the request is denied, so it can be
+used in CI to prove a policy blocks what it should.`
+	policyTest.Example = `# Would deleting the shop namespace be denied?
+k8g guardian-webhook policy test --file policy.yaml \
+  --resource namespaces --operation DELETE --name shop
+
+# Would deleting the checkout Deployment in shop be denied?
+k8g guardian-webhook policy test --file policy.yaml --group apps \
+  --resource deployments --operation DELETE --namespace shop --name checkout`
+	status.Long = `Call GET /status on a running webhook and print its current mode and
+policy as JSON. The webhook's serve must have a status token file or a
+client CA set. Authenticate with the matching token file (--token-file)
+or a client certificate (--cert and --key), and verify the webhook's TLS
+certificate with --ca.`
+	status.Example = `# Ask the webhook for its status using a token file
+k8g guardian-webhook status --ca ./webhook-tls/ca.crt \
+  --endpoint https://k8g-guardian-webhook.k8g-system.svc:8443 \
+  --token-file ~/.k8g/status-token
+
+# Same, with a client certificate signed by the webhook's --client-ca
+k8g guardian-webhook status --ca ./webhook-tls/ca.crt \
+  --endpoint https://k8g-guardian-webhook.k8g-system.svc:8443 \
+  --cert ops.crt --key ops.key`
 	root.AddCommand(genCert, serve, policy, status)
 	return root
 }

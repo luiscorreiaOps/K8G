@@ -45,19 +45,19 @@ type modelFlags struct {
 // the two primary flags per command; the other descriptions are shared.
 func (m *modelFlags) register(cmd *cobra.Command, endpointHelp, modelHelp string) {
 	m.registerConnection(cmd, endpointHelp, modelHelp)
-	cmd.Flags().StringArrayVar(&m.profiles, "model-profile", nil, `Repeatable: an additional local model Router.Choose can pick instead of --model-endpoint/--model, as "name=...,endpoint=...,model=...,tier=N,rate=N,ratewindow=1m,tokenlimit=N,tokenwindow=1m,timelimit=5m,timewindow=1h" (name, rate/ratewindow, tokenlimit/tokenwindow and timelimit/timewindow all optional; they are this profile's own call-rate, estimated-token and cumulative-call-duration caps, independent of --model-rate-limit/--model-rate-window/--model-token-limit/--model-token-window/--model-time-limit/--model-time-window which apply only to the primary profile). Configuring at least one turns on the Router: it picks the smallest-tier available profile that can handle the case (plain A/B needs tier 0; a 3-way or 4-way choice needs tier 1 or 2), breaking ties by lowest observed latency -- see --model-escalate for optionally retrying a bigger profile on ABSTAIN`)
-	cmd.Flags().BoolVar(&m.escalate, "model-escalate", false, "With --model-profile configured, retry a genuine ABSTAIN from the chosen profile against one strictly more capable available profile before giving up -- optional, and never fabricates a decision: a second ABSTAIN or failure still reports the original ABSTAIN")
-	cmd.Flags().DurationVar(&m.cacheTTL, "model-cache-ttl", 0, "Cache each configured profile's own A/B/ABSTAIN answer for this long per (model, exact prompt text, label set); 0 disables caching")
-	cmd.Flags().IntVar(&m.maxConsecutiveFailures, "model-max-consecutive-failures", 0, "Open a circuit breaker for a profile (stop calling it, and let the Router skip it as unavailable) after this many consecutive failures; 0 disables the breaker")
-	cmd.Flags().DurationVar(&m.circuitCooldown, "model-circuit-cooldown", 30*time.Second, "How long a profile's circuit breaker stays open before allowing another real call through")
-	cmd.Flags().IntVar(&m.maxConcurrent, "model-max-concurrent", 0, "Reject (not queue) a call to any one profile past this many concurrent in-flight calls to it; 0 leaves concurrency unbounded")
-	cmd.Flags().IntVar(&m.rateLimit, "model-rate-limit", 0, "Cap --model-endpoint/--model (the primary profile) to this many calls per --model-rate-window; 0 disables rate limiting. A --model-profile entry sets its own independently via its own \"rate=N,ratewindow=1m\" keys. Exceeding it makes the Router skip that profile for the rest of the window, exactly like an open circuit breaker, rather than blocking or queuing the caller")
-	cmd.Flags().DurationVar(&m.rateWindow, "model-rate-window", time.Minute, "Window --model-rate-limit counts calls over")
-	cmd.Flags().IntVar(&m.tokenLimit, "model-token-limit", 0, "Cap --model-endpoint/--model (the primary profile) to this many estimated prompt tokens (len(prompt)/4 -- no local tokenizer is loaded) per --model-token-window; 0 disables the token budget. A --model-profile entry sets its own independently via its own \"tokenlimit=N,tokenwindow=1m\" keys. Exceeding it makes the Router skip that profile for the rest of the window, exactly like --model-rate-limit")
-	cmd.Flags().DurationVar(&m.tokenWindow, "model-token-window", time.Minute, "Window --model-token-limit counts estimated tokens over")
-	cmd.Flags().DurationVar(&m.timeLimit, "model-time-limit", 0, "Cap --model-endpoint/--model (the primary profile) to this much cumulative wall-clock time spent inside real calls per --model-time-window; 0 disables the time budget. This is a shared budget across however many calls land on the profile, independent of any single call's own fixed timeout. A --model-profile entry sets its own independently via its own \"timelimit=5m,timewindow=1h\" keys. Exceeding it makes the Router skip that profile for the rest of the window, exactly like --model-rate-limit/--model-token-limit")
-	cmd.Flags().DurationVar(&m.timeWindow, "model-time-window", time.Hour, "Window --model-time-limit counts cumulative call duration over")
-	cmd.Flags().DurationVar(&m.timeout, "model-timeout", local.DefaultRequestTimeout, "Timeout of one model request (1s to 2m). A local server loads a model on its first request, which can take longer than the default for 7B+ models; a timed-out call falls back to the runbook order. With --model-config, a profile's own timeout applies unless this flag is set")
+	cmd.Flags().StringArrayVar(&m.profiles, "model-profile", nil, "Extra local model the router may pick, repeatable, as comma-separated key=value: name, endpoint, model, tier and optional limits")
+	cmd.Flags().BoolVar(&m.escalate, "model-escalate", false, "With --model-profile, retry an ABSTAIN answer once on a more capable profile")
+	cmd.Flags().DurationVar(&m.cacheTTL, "model-cache-ttl", 0, "Reuse a model's answer to the same prompt for this long; 0 turns caching off")
+	cmd.Flags().IntVar(&m.maxConsecutiveFailures, "model-max-consecutive-failures", 0, "Skip a model for a while after this many failures in a row; 0 never skips")
+	cmd.Flags().DurationVar(&m.circuitCooldown, "model-circuit-cooldown", 30*time.Second, "How long a model stays skipped after too many failures in a row")
+	cmd.Flags().IntVar(&m.maxConcurrent, "model-max-concurrent", 0, "Refuse calls to one model beyond this many at once; 0: no limit")
+	cmd.Flags().IntVar(&m.rateLimit, "model-rate-limit", 0, "Most calls to the main model per --model-rate-window, then it is skipped; 0: no limit")
+	cmd.Flags().DurationVar(&m.rateWindow, "model-rate-window", time.Minute, "Time window of --model-rate-limit")
+	cmd.Flags().IntVar(&m.tokenLimit, "model-token-limit", 0, "Most estimated prompt tokens to the main model per --model-token-window; 0: no limit")
+	cmd.Flags().DurationVar(&m.tokenWindow, "model-token-window", time.Minute, "Time window of --model-token-limit")
+	cmd.Flags().DurationVar(&m.timeLimit, "model-time-limit", 0, "Most total time spent in calls to the main model per --model-time-window; 0: no limit")
+	cmd.Flags().DurationVar(&m.timeWindow, "model-time-window", time.Hour, "Time window of --model-time-limit")
+	cmd.Flags().DurationVar(&m.timeout, "model-timeout", local.DefaultRequestTimeout, "Time limit for one model request (1s-2m); raise it if a local model loads slowly on first use")
 }
 
 // registerConnection adds the flags that name one model connection: the
@@ -72,9 +72,9 @@ func (m *modelFlags) registerConnection(cmd *cobra.Command, endpointHelp, modelH
 	m.conn.register(cmd, "model", true)
 	cmd.Flags().StringVar(&m.endpoint, "model-endpoint", "", endpointHelp)
 	cmd.Flags().StringVar(&m.model, "model", "", modelHelp)
-	cmd.Flags().BoolVar(&m.allowNonLoopback, "model-allow-nonloopback", false, "Allow any configured model endpoint to be an on-premises HTTPS origin instead of a literal loopback one -- requires --model-allowed-host naming it explicitly; an operator-time choice, never satisfied by any endpoint a caller supplies. Its requests still pass the egress guard (pseudonymization, DLP, egress policy, dry run, audit). Hosted providers need --model-allow-external instead")
-	cmd.Flags().StringArrayVar(&m.allowedHosts, "model-allowed-host", nil, "Repeatable: an exact host:port a configured model endpoint is permitted to be when --model-allow-nonloopback or --model-allow-external is set; no wildcards (provider presets add their own host)")
-	cmd.Flags().StringVar(&m.tlsTrustFile, "model-tls-trust-file", "", "Optional CA/certificate (PEM) to trust for a non-loopback model endpoint instead of the OS trust store")
+	cmd.Flags().BoolVar(&m.allowNonLoopback, "model-allow-nonloopback", false, "Allow a model endpoint on your own network (HTTPS only); needs --model-allowed-host naming it")
+	cmd.Flags().StringArrayVar(&m.allowedHosts, "model-allowed-host", nil, "Exact host:port a non-loopback or hosted model endpoint may use, repeatable; no wildcards")
+	cmd.Flags().StringVar(&m.tlsTrustFile, "model-tls-trust-file", "", "PEM CA or certificate to trust for a non-loopback model endpoint, instead of the system's")
 }
 
 // testTargets returns one unguarded profile per configured connection for

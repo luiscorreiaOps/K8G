@@ -265,5 +265,5 @@ func TestLearnTablesOrder(t *testing.T) {
 	}
 
 	uses := []learn.Use{{Item: "series", Used: 1, Limit: 100}, {Item: "rules", Used: 100, Limit: 100}, {Item: "notes", Used: 95, Limit: 100}, {Item: "bytes", Used: 1, Limit: 100}}
-	wantOrder(t, "limits", rowKeys(limitRows(uses), func(u learn.Use) string { return u.Item }), []string{"rules", "notes", "bytes", "series"})
+	wantOrder(t, "limits", rowKeys(limitRows(uses), func(u learn.Use) string { return u.Item }), []string{"bytes", "series", "rules", "notes"})
 }

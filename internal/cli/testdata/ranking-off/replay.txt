@@ -1,33 +1,44 @@
-K8G | scope=demo | coverage=complete | model=off | remediation=not_executed
-SEVERITY  RESOURCE                         ANALYZER                       OBSERVATION
-warning   Deployment/demo/checkout         workload.replicas-not-created  Deployment requests 2 replicas but only 0 were created. A common cause is the namespace's ResourceQuota denying Pod creation; cause is otherwise unresolved.
-warning   Deployment/demo/checkout         workload.unavailable           Deployment has 0/2 available replicas; this may be a rollout in progress.
-warning   PersistentVolumeClaim/demo/data  storage.pvc-pending            PVC is Pending; binding/provisioning cause is unresolved.
-warning   Pod/demo/crash                   pod.crash-loop                 Container app is in CrashLoopBackOff (3 restarts). Cause is unresolved.
-warning   Pod/demo/crash                   pod.oom-killed                 Container app has an OOMKilled termination; memory limit: 64Mi. This does not establish a memory leak.
-warning   Pod/demo/pending                 pod.pending                    Pod scheduling failed (Unschedulable); inspect scheduler and volume evidence.
-warning   Pod/demo/pull                    pod.image-pull                 Container app cannot pull its image; registry cause is unresolved. Related event category: registry-auth (not causal proof).
-warning   Service/demo/broken              service.no-endpoints           Service has no ready endpoints in the collected EndpointSlices. No observed Pod matches its selector.
-info      Pod/demo/crash                   pod.missing-resource-requests  Container app has no CPU/memory request(s) configured.
-info      Pod/demo/pending                 pod.missing-resource-requests  Container app has no CPU/memory request(s) configured.
-info      Pod/demo/pull                    pod.missing-resource-requests  Container app has no CPU/memory request(s) configured.
 
-RESOURCE                                OBJECTS  PAGES  COVERAGE  REASON
-cronjobs.batch                          0        1      complete  
-daemonsets.apps                         0        1      complete  
-deployments.apps                        0        1      complete  
-endpointslices.discovery.k8s.io         0        1      complete  
-events                                  0        1      complete  
-horizontalpodautoscalers.autoscaling    0        1      complete  
-ingresses.networking.k8s.io             0        1      complete  
-jobs.batch                              0        1      complete  
-networkpolicies.networking.k8s.io       0        1      complete  
-persistentvolumeclaims                  0        1      complete  
-poddisruptionbudgets.policy             0        1      complete  
-pods                                    0        1      complete  
-replicasets.apps                        0        1      complete  
-resourcequotas                          0        1      complete  
-rolebindings.rbac.authorization.k8s.io  0        1      complete  
-roles.rbac.authorization.k8s.io         0        1      complete  
-services                                0        1      complete  
-statefulsets.apps                       0        1      complete  
+ [K8G] replay  demo  model off · no remediation executed
+
+ ── Findings (11 on 6 resources) ────────────────────────────────
+
+   ● Service demo/broken
+   └─ ! warning   service.no-endpoints
+        Service has no ready endpoints in the collected EndpointSlices. No observed Pod matches its selector.
+
+   ● Deployment demo/checkout  2 findings
+   ├─ ! warning   workload.replicas-not-created
+   │    Deployment requests 2 replicas but only 0 were created. A common cause is the namespace's ResourceQuota denying Pod creation; cause is otherwise unresolved.
+   └─ ! warning   workload.unavailable
+        Deployment has 0/2 available replicas; this may be a rollout in progress.
+
+   ● Pod demo/crash  3 findings
+   ├─ ! warning   pod.crash-loop
+   │    Container app is in CrashLoopBackOff (3 restarts). Cause is unresolved.
+   ├─ ! warning   pod.oom-killed
+   │    Container app has an OOMKilled termination; memory limit: 64Mi. This does not establish a memory leak.
+   └─ i info      pod.missing-resource-requests
+        Container app has no CPU/memory request(s) configured.
+
+   ● PersistentVolumeClaim demo/data
+   └─ ! warning   storage.pvc-pending
+        PVC is Pending; binding/provisioning cause is unresolved.
+
+   ● Pod demo/pending  2 findings
+   ├─ ! warning   pod.pending
+   │    Pod scheduling failed (Unschedulable); inspect scheduler and volume evidence.
+   └─ i info      pod.missing-resource-requests
+        Container app has no CPU/memory request(s) configured.
+
+   ● Pod demo/pull  2 findings
+   ├─ ! warning   pod.image-pull
+   │    Container app cannot pull its image; registry cause is unresolved. Related event category: registry-auth (not causal proof).
+   └─ i info      pod.missing-resource-requests
+        Container app has no CPU/memory request(s) configured.
+
+ ── Coverage (18 of 18 lists complete) ──────────────────────────
+   ✓ 18 lists read in full, 0 objects  (each list: -o json)
+
+ ────────────────────────────────────────────────────────────────
+ ! 8 warning   i 3 info   ✓ coverage complete

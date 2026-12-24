@@ -184,7 +184,7 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 	extFlags := &externalAnalyzerFlags{}
 	extFlags.learned.decl = &learnedDecl{cfg: cfg}
 	var retrainEvery int
-	cmd := &cobra.Command{Use: "watch", Short: "Sample read-only snapshots within count and total time limits", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+	cmd := &cobra.Command{Use: "watch", Short: "Sample read-only snapshots within count and total time limits", Long: watchLong, Example: watchExample, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if count < 1 || count > 60 || interval < time.Second || interval > 5*time.Minute {
 			return fail(2, "samples must be 1..60 and interval must be 1s..5m")
 		}
@@ -705,31 +705,31 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 		log.Closing("watch finished after %s", elapsed)
 		return nil
 	}}
-	cmd.Flags().IntVar(&count, "samples", 2, "Maximum snapshots (1..60)")
-	cmd.Flags().DurationVar(&interval, "interval", 5*time.Second, "Delay between snapshots (1s..5m); timeout bounds the entire run")
-	cmd.Flags().StringVar(&storeDir, "store-dir", "", "Create a NEW private directory for replay bundles (optional)")
-	cmd.Flags().Int64Var(&storeBytes, "store-max-bytes", 64<<20, "Run storage byte budget (1 MiB..1 GiB); without --store-keep the run stops when it is spent")
-	cmd.Flags().IntVar(&storeKeep, "store-keep", 0, "Keep only the newest N bundles of this run, deleting older ones and making room within --store-max-bytes (0 keeps everything)")
-	cmd.Flags().StringVar(&storeKeyFile, "store-key-file", "", "Evidence Vault: an existing AES-256 key file (see 'k8g store new-key') -- every saved bundle is AES-GCM-sealed and requires this same key to read back ('k8g replay --decrypt-key-file')")
-	cmd.Flags().StringVar(&webhookURL, "notify-webhook", "", "Optional HTTPS/HTTP URL to POST one signed JSON notification per new incident")
-	cmd.Flags().StringVar(&webhookSecretFile, "notify-webhook-secret-file", "", "Optional file whose trimmed contents HMAC-sign notification bodies (X-K8G-Signature)")
-	cmd.Flags().StringVar(&slackWebhookURL, "notify-slack-webhook", "", "Optional Slack incoming webhook URL; delivers one formatted message per new incident/guardian signal (no X-K8G-Signature -- Slack's webhook URL carries its own secret)")
-	cmd.Flags().StringVar(&teamsWebhookURL, "notify-teams-webhook", "", "Optional Microsoft Teams incoming webhook URL (classic Connector/MessageCard format); delivers one formatted message per new incident/guardian signal (no X-K8G-Signature -- the webhook URL carries its own secret)")
-	cmd.Flags().StringVar(&pagerDutyKeyFile, "notify-pagerduty-routing-key-file", "", "Optional private file (0600) holding a PagerDuty Events API v2 routing key; triggers one alert per new incident/guardian signal, deduplicated by its ID, and resolves an incident's alert once a complete sample no longer contains it")
-	cmd.Flags().StringVar(&jiraResolveTransition, "notify-jira-resolve-transition", "", "Jira workflow transition (for example Done) applied when a complete sample no longer contains the incident; without it the issue only gets a cleared comment")
+	cmd.Flags().IntVar(&count, "samples", 2, "How many snapshots to take (1-60)")
+	cmd.Flags().DurationVar(&interval, "interval", 5*time.Second, "Time between snapshots (1s-5m); --timeout limits the whole run")
+	cmd.Flags().StringVar(&storeDir, "store-dir", "", "Save every snapshot in this new private directory, for replay, console or compare")
+	cmd.Flags().Int64Var(&storeBytes, "store-max-bytes", 64<<20, "Disk budget of --store-dir (1 MiB-1 GiB); when spent the run stops, unless --store-keep is set")
+	cmd.Flags().IntVar(&storeKeep, "store-keep", 0, "Keep only the newest N snapshots in --store-dir, deleting older ones; 0 keeps all")
+	cmd.Flags().StringVar(&storeKeyFile, "store-key-file", "", "Encrypt saved snapshots with this key file ('k8g store new-key'); replay needs the same key")
+	cmd.Flags().StringVar(&webhookURL, "notify-webhook", "", "URL that receives one JSON POST per new incident")
+	cmd.Flags().StringVar(&webhookSecretFile, "notify-webhook-secret-file", "", "File with a secret that signs --notify-webhook messages (X-K8G-Signature header)")
+	cmd.Flags().StringVar(&slackWebhookURL, "notify-slack-webhook", "", "Slack incoming webhook URL; one message per new incident or risky change")
+	cmd.Flags().StringVar(&teamsWebhookURL, "notify-teams-webhook", "", "Microsoft Teams incoming webhook URL; one message per new incident or risky change")
+	cmd.Flags().StringVar(&pagerDutyKeyFile, "notify-pagerduty-routing-key-file", "", "Private (0600) file with a PagerDuty routing key; opens an alert per new incident and resolves it")
+	cmd.Flags().StringVar(&jiraResolveTransition, "notify-jira-resolve-transition", "", "Jira transition, such as Done, applied when the incident clears; without it only a comment is added")
 	addJiraFlags(cmd, &jiraURL, &jiraProject, &jiraIssueType, &jiraCredentialsFile)
 	addServiceNowFlags(cmd, &serviceNowOpts)
-	cmd.Flags().StringVar(&serviceNowOpts.closeCode, "notify-servicenow-close-code", "Resolved by caller", "Resolution code (close_code choice value) used to resolve the ServiceNow incident when a complete sample no longer contains it; empty only adds a work note")
-	cmd.Flags().StringVar(&serviceNowOpts.closeNotes, "notify-servicenow-close-notes", "", "Resolution notes (close_notes) for --notify-servicenow-close-code; empty uses a K8G-generated note naming the incident")
-	cmd.Flags().StringArrayVar(&anomalyExcludeFlags, "anomaly-exclude", nil, `Repeatable "Kind/namespace/name=reason": skip this Pod's restart-count anomaly tracking entirely, recording the reason in each sample`)
-	cmd.Flags().BoolVar(&triggerOnChange, "trigger-on-change", false, "Open a Kubernetes Watch per collected resource type (one cluster-wide Watch per type for a list of more than 8 namespaces, falling back to one per namespace when that is forbidden) and sample sooner than --interval when real cluster activity is observed (never sooner than --interval since the last sample); requires the watch RBAC verb in addition to get/list -- best-effort: a refused Watch is logged once and not retried, and sampling falls back to --interval")
-	cmd.Flags().StringVar(&baselineFile, "baseline-file", "", "Optional path to load/persist anomaly baselines across process restarts (loaded before sample 1, rewritten after every sample); empty always starts cold, same as before this flag existed")
-	cmd.Flags().Int64Var(&dbMaxBytes, "db-max-bytes", 0, "With --db: keep the database near this size (at least 1 MiB) by deleting its oldest history (resolved incidents, investigations, sent notifications, graph and ranking history) when it grows past 90%, and when a write finds no room on disk; open incidents, pending notifications and remediation records are kept. 0 keeps everything")
-	cmd.Flags().StringVar(&outboxDB, "db", "", "Optional SQLite file: route notifications through a durable outbox (persists pending/dead-lettered deliveries across restarts, notifies each destination once per incident open period, again only after the incident resolved and came back) instead of the in-memory, per-run dedup; see 'k8g outbox list/retry'")
+	cmd.Flags().StringVar(&serviceNowOpts.closeCode, "notify-servicenow-close-code", "Resolved by caller", "ServiceNow close_code set when the incident clears; empty only adds a work note")
+	cmd.Flags().StringVar(&serviceNowOpts.closeNotes, "notify-servicenow-close-notes", "", "ServiceNow close_notes set when the incident clears (default: a note naming the incident)")
+	cmd.Flags().StringArrayVar(&anomalyExcludeFlags, "anomaly-exclude", nil, "Skip restart tracking for one Pod, as Pod/NS/NAME=REASON; repeatable")
+	cmd.Flags().BoolVar(&triggerOnChange, "trigger-on-change", false, "Take the next snapshot early when the cluster changes, never sooner than --interval; needs the watch RBAC verb")
+	cmd.Flags().StringVar(&baselineFile, "baseline-file", "", "File that keeps restart-count baselines across runs, so unusual restarts are found sooner")
+	cmd.Flags().Int64Var(&dbMaxBytes, "db-max-bytes", 0, "Keep --db near this size (at least 1 MiB) by deleting its oldest resolved history; 0 keeps everything")
+	cmd.Flags().StringVar(&outboxDB, "db", "", "SQLite file for incident history and a durable notification queue ('k8g outbox'); survives restarts")
 	rf.register(cmd)
 	extFlags.register(cmd)
-	cmd.Flags().IntVar(&retrainEvery, "ranking-retrain-every", 20, "With --ranking, train a candidate from all labels and run the promotion gates after this many new labels (1..1000)")
-	cmd.Flags().BoolVar(&investigate, "investigate", false, "Automatically run one bounded, deterministic investigation (max-steps=1, no model call) per newly observed incident ID and persist its hypotheses to --db, preserving every past run's history; requires --db")
+	cmd.Flags().IntVar(&retrainEvery, "ranking-retrain-every", 20, "With --ranking, retrain and re-check the ranking model after this many new labels (1-1000)")
+	cmd.Flags().BoolVar(&investigate, "investigate", false, "Run one quick investigation (one check, no model) for each new incident and save it; needs --db")
 	return cmd
 }
 
@@ -782,7 +782,7 @@ func renderSample(out io.Writer, s monitor.Sample, format string) error {
 			return err
 		}
 	}
-	if err := render(out, s.Report, format, false); err != nil {
+	if err := render(out, s.Report, format, "watch", false); err != nil {
 		return err
 	}
 	if s.Comparison != nil {
@@ -795,3 +795,35 @@ func renderSample(out io.Writer, s monitor.Sample, format string) error {
 	}
 	return nil
 }
+
+const watchLong = `Takes several read-only snapshots in a row (--samples, one every
+--interval) and prints a report for each: findings, incidents, what
+appeared or cleared since the previous snapshot, unusual restarts and
+risky changes. Use it to follow an incident as it develops, to confirm
+that a fix holds, or as a small monitor that notifies your team.
+
+The --timeout flag limits the whole run, not each snapshot: for 10
+snapshots one minute apart, set --timeout to 11m or more.
+
+Each of these is optional and off by default:
+- --store-dir saves every snapshot for replay, console or compare,
+  encrypted when you add --store-key-file.
+- --notify-* flags send one message per new incident to a webhook,
+  Slack, Teams, PagerDuty, Jira or ServiceNow, and resolve the alert or
+  ticket when the incident clears.
+- --db keeps incident history and a notification queue that survives
+  restarts; --investigate and --ranking build on it.
+- --trigger-on-change takes the next snapshot early when the cluster
+  changes.
+
+watch only reads the cluster; messages go only to the destinations you
+configure.`
+
+const watchExample = `# Take 2 snapshots 5 seconds apart and show what changed
+k8g watch -n shop
+# 10 snapshots one minute apart; the timeout covers the whole run
+k8g watch -n shop --samples 10 --interval 1m --timeout 11m
+# Also save each snapshot for replay or compare
+k8g watch -n shop --samples 10 --interval 1m --timeout 11m --store-dir runs
+# Post new incidents to Slack for an hour, keeping history in k8g.db
+k8g watch -A --samples 60 --interval 1m --timeout 1h --db k8g.db --notify-slack-webhook "$SLACK_URL"`

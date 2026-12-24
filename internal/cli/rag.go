@@ -59,13 +59,13 @@ func (f *embeddingFlags) register(cmd *cobra.Command, purpose string) {
 	}
 	f.setup.register(cmd)
 	f.conn.register(cmd, "embedding", false)
-	cmd.Flags().StringVar(&f.endpoint, "embedding-endpoint", "", "OpenAI-compatible embedding server origin ("+purpose+"), e.g. http://127.0.0.1:11434 for Ollama; same endpoint rules as --model-endpoint")
-	cmd.Flags().StringVar(&f.model, "embedding-model", "", "Embedding model served by --embedding-endpoint, e.g. nomic-embed-text or bge-m3")
-	cmd.Flags().BoolVar(&f.allowNonLoopback, "embedding-allow-nonloopback", false, "Allow --embedding-endpoint to be an on-premises HTTPS origin instead of a literal loopback one; requires --embedding-allowed-host naming it. Its requests still pass the egress guard like a hosted provider's")
-	cmd.Flags().StringArrayVar(&f.allowedHosts, "embedding-allowed-host", nil, "Repeatable: an exact host:port --embedding-endpoint may be with --embedding-allow-nonloopback; no wildcards")
-	cmd.Flags().StringVar(&f.tlsTrustFile, "embedding-tls-trust-file", "", "Optional CA/certificate (PEM) to trust for a non-loopback --embedding-endpoint; requires --embedding-allow-nonloopback")
-	cmd.Flags().IntVar(&f.batchSize, "embedding-batch-size", local.DefaultEmbeddingBatch, fmt.Sprintf("Inputs per embedding request (1-%d)", local.MaxEmbeddingBatch))
-	cmd.Flags().DurationVar(&f.timeout, "embedding-timeout", 0, "Timeout of one embedding request (1s to 2m); 0 uses 10s for query embeddings and 30s per indexing batch. Raise it when a local server loads the embedding model on first use")
+	cmd.Flags().StringVar(&f.endpoint, "embedding-endpoint", "", "Embedding server URL (OpenAI-compatible), e.g. http://127.0.0.1:11434; "+purpose)
+	cmd.Flags().StringVar(&f.model, "embedding-model", "", "Embedding model name, e.g. nomic-embed-text or bge-m3")
+	cmd.Flags().BoolVar(&f.allowNonLoopback, "embedding-allow-nonloopback", false, "Allow an embedding endpoint on your own network (HTTPS only); needs --embedding-allowed-host")
+	cmd.Flags().StringArrayVar(&f.allowedHosts, "embedding-allowed-host", nil, "Exact host:port --embedding-endpoint may use, repeatable; no wildcards")
+	cmd.Flags().StringVar(&f.tlsTrustFile, "embedding-tls-trust-file", "", "PEM CA or certificate to trust for a non-loopback --embedding-endpoint; needs --embedding-allow-nonloopback")
+	cmd.Flags().IntVar(&f.batchSize, "embedding-batch-size", local.DefaultEmbeddingBatch, fmt.Sprintf("Texts per embedding request (1-%d)", local.MaxEmbeddingBatch))
+	cmd.Flags().DurationVar(&f.timeout, "embedding-timeout", 0, "Time limit per embedding request (1s-2m); 0: 10s for a search, 30s per indexing batch")
 }
 
 func (f *embeddingFlags) configured() bool {

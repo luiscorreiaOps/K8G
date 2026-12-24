@@ -48,10 +48,10 @@ func readPrivateSecret(path string) (string, error) {
 }
 
 func addJiraFlags(cmd *cobra.Command, url, project, issueType, credentialsFile *string) {
-	cmd.Flags().StringVar(url, "notify-jira-url", "", "Optional Jira site URL (Cloud or Server/Data Center); opens one issue per new incident, deduplicated by a k8g-<id> label")
-	cmd.Flags().StringVar(project, "notify-jira-project", "", "Jira project key for --notify-jira-url, for example OPS")
-	cmd.Flags().StringVar(issueType, "notify-jira-issue-type", "Task", "Jira issue type for --notify-jira-url")
-	cmd.Flags().StringVar(credentialsFile, "notify-jira-credentials-file", "", "Private file (0600) holding email:api-token (Jira Cloud) or a personal access token (Server/Data Center)")
+	cmd.Flags().StringVar(url, "notify-jira-url", "", "Jira site URL, Cloud or Data Center; watch opens one issue per new incident")
+	cmd.Flags().StringVar(project, "notify-jira-project", "", "Jira project key, e.g. OPS; required with --notify-jira-url")
+	cmd.Flags().StringVar(issueType, "notify-jira-issue-type", "Task", "Jira issue type of the issues K8G opens")
+	cmd.Flags().StringVar(credentialsFile, "notify-jira-credentials-file", "", "Private file (0600) with email:api-token (Cloud) or a personal access token (Data Center)")
 }
 
 // jiraFromFlags returns nil when Jira is not configured.
@@ -74,11 +74,11 @@ type serviceNowOptions struct {
 }
 
 func addServiceNowFlags(cmd *cobra.Command, o *serviceNowOptions) {
-	cmd.Flags().StringVar(&o.url, "notify-servicenow-url", "", "Optional ServiceNow instance URL (https://<instance>.service-now.com); opens one incident per new incident through the Table API, deduplicated by correlation_id k8g-incident-<id>")
-	cmd.Flags().StringVar(&o.credentialsFile, "notify-servicenow-credentials-file", "", "Private file (0600) holding user:password (basic auth) or an OAuth access token (bearer auth) for --notify-servicenow-url")
-	cmd.Flags().StringVar(&o.assignmentGroup, "notify-servicenow-assignment-group", "", "Optional assignment_group (sys_id) for incidents opened in ServiceNow")
-	cmd.Flags().StringVar(&o.caller, "notify-servicenow-caller", "", "Optional caller_id (sys_id of the integration user) for incidents opened in ServiceNow")
-	cmd.Flags().StringVar(&o.category, "notify-servicenow-category", "", "Optional category choice value for incidents opened in ServiceNow")
+	cmd.Flags().StringVar(&o.url, "notify-servicenow-url", "", "ServiceNow instance URL (https); watch opens one incident per new incident")
+	cmd.Flags().StringVar(&o.credentialsFile, "notify-servicenow-credentials-file", "", "Private file (0600) with user:password or an OAuth token; required with the ServiceNow URL")
+	cmd.Flags().StringVar(&o.assignmentGroup, "notify-servicenow-assignment-group", "", "assignment_group sys_id for incidents opened in ServiceNow")
+	cmd.Flags().StringVar(&o.caller, "notify-servicenow-caller", "", "caller_id sys_id (the integration user) for incidents opened in ServiceNow")
+	cmd.Flags().StringVar(&o.category, "notify-servicenow-category", "", "category value for incidents opened in ServiceNow")
 }
 
 // serviceNowFromFlags returns nil when ServiceNow is not configured.

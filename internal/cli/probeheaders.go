@@ -21,8 +21,8 @@ type probeHeaderFlags struct {
 
 func (p *probeHeaderFlags) register(fs *pflag.FlagSet, backend string) {
 	p.backend = backend
-	fs.StringArrayVar(&p.inline, backend+"-header", nil, fmt.Sprintf("Extra request header \"Key: Value\" sent only to --%s-endpoint (repeatable), e.g. a multi-tenant X-Scope-OrgID; put credentials in --%s-header-file instead, since arguments are visible to other local users", backend, backend))
-	fs.StringVar(&p.file, backend+"-header-file", "", fmt.Sprintf("File of \"Key: Value\" lines sent only to --%s-endpoint, for credentials such as Authorization; owner-private (0600) or read-only to its group (a mounted Secret, 0440). Values are never logged or reported", backend))
+	fs.StringArrayVar(&p.inline, backend+"-header", nil, fmt.Sprintf("Extra \"Key: Value\" header sent to the %s endpoint, repeatable; visible to other users, so put secrets in the header file", backend))
+	fs.StringVar(&p.file, backend+"-header-file", "", fmt.Sprintf("File of \"Key: Value\" header lines sent to the %s endpoint, for secrets; mode 0600 or 0440, never logged", backend))
 }
 
 // resolve validates the headers for endpoint. Headers without an endpoint

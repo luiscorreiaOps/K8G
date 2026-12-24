@@ -44,29 +44,29 @@ type mcpOptionsFlags struct {
 }
 
 func (f *mcpOptionsFlags) register(cmd *cobra.Command) {
-	f.mf.register(cmd, "Explicit loopback model origin, e.g. http://127.0.0.1:8088 -- an operator-time setting (never caller-supplied per call); enables the local advisor for the investigate tool, same fallback behavior as 'k8g investigate --llm choice'", "Model identifier served by --model-endpoint")
-	cmd.Flags().StringVar(&f.lokiEndpoint, "loki-endpoint", "", "Loki base URL -- an operator-time setting (never caller-supplied per call); enables the real concurrent logs probe for the investigate tool's adaptive mode")
-	cmd.Flags().IntVar(&f.logLimit, "log-limit", 50, "Maximum log lines to request from --loki-endpoint")
-	cmd.Flags().StringVar(&f.prometheusEndpoint, "prometheus-endpoint", "", "Prometheus base URL -- an operator-time setting (never caller-supplied per call); enables the real concurrent metrics probe for the investigate tool's adaptive mode")
-	cmd.Flags().StringVar(&f.tempoEndpoint, "tempo-endpoint", "", "Tempo base URL -- an operator-time setting (never caller-supplied per call); enables the real concurrent traces probe for the investigate tool's adaptive mode")
-	cmd.Flags().IntVar(&f.traceLimit, "trace-limit", 20, "Maximum traces to request from --tempo-endpoint")
-	cmd.Flags().StringVar(&f.elasticsearchEndpoint, "elasticsearch-endpoint", "", "Elasticsearch base URL -- an operator-time setting (never caller-supplied per call); enables a second, independent real concurrent logs probe for the investigate tool's adaptive mode")
-	cmd.Flags().StringVar(&f.elasticsearchIndex, "elasticsearch-index", "", "Elasticsearch index (or pattern/alias) to search; required with --elasticsearch-endpoint")
-	cmd.Flags().IntVar(&f.elasticsearchLimit, "elasticsearch-limit", 50, "Maximum hits to request from --elasticsearch-endpoint")
-	cmd.Flags().StringVar(&f.jaegerEndpoint, "jaeger-endpoint", "", "Jaeger query service base URL -- an operator-time setting (never caller-supplied per call); enables a second, independent real concurrent traces probe for the investigate tool's adaptive mode")
-	cmd.Flags().IntVar(&f.jaegerLimit, "jaeger-limit", 20, "Maximum traces to request from --jaeger-endpoint")
+	f.mf.register(cmd, usageAdvisorEndpoint, usageAdvisorModel)
+	cmd.Flags().StringVar(&f.lokiEndpoint, "loki-endpoint", "", usageLokiEndpoint)
+	cmd.Flags().IntVar(&f.logLimit, "log-limit", 50, usageLogLimit)
+	cmd.Flags().StringVar(&f.prometheusEndpoint, "prometheus-endpoint", "", usagePrometheusEndpoint)
+	cmd.Flags().StringVar(&f.tempoEndpoint, "tempo-endpoint", "", usageTempoEndpoint)
+	cmd.Flags().IntVar(&f.traceLimit, "trace-limit", 20, usageTraceLimit)
+	cmd.Flags().StringVar(&f.elasticsearchEndpoint, "elasticsearch-endpoint", "", usageElasticsearchEndpoint)
+	cmd.Flags().StringVar(&f.elasticsearchIndex, "elasticsearch-index", "", usageElasticsearchIndex)
+	cmd.Flags().IntVar(&f.elasticsearchLimit, "elasticsearch-limit", 50, usageElasticsearchLimit)
+	cmd.Flags().StringVar(&f.jaegerEndpoint, "jaeger-endpoint", "", usageJaegerEndpoint)
+	cmd.Flags().IntVar(&f.jaegerLimit, "jaeger-limit", 20, usageJaegerLimit)
 	f.headers.register(cmd.Flags(), "loki", "prometheus", "tempo", "elasticsearch", "jaeger")
-	cmd.Flags().IntVar(&f.traceGraphLimit, "trace-graph-limit", tracegraph.DefaultMaxTracesPerInvestigation, "(--tempo-endpoint/--jaeger-endpoint only) Maximum full traces to fetch by ID, AFTER the investigation itself already returned, to derive caller->callee edges from their own parent/child span structure (C5) -- bounded separately from --trace-limit/--jaeger-limit since each is one extra sequential call")
-	cmd.Flags().StringVar(&f.incidentsDB, "incidents-db", "", "Optional SQLite file: look up prior knowledge of a past Incident with this exact same fingerprint and OTHER concurrent incidents for the investigate tool's adaptive mode; held open for this process's entire lifetime, read-only, never written to")
-	cmd.Flags().DurationVar(&f.maxPriorIncidentAge, "max-prior-incident-age", 24*time.Hour, "A looked-up prior Incident older than this is still reported but marked stale")
-	cmd.Flags().DurationVar(&f.concurrentIncidentWindow, "concurrent-incident-window", time.Hour, "Look back this far (or further, to cover the target's own prior Incident window if longer) for OTHER incidents in the same cluster/namespace with no ownership relation to this one")
-	cmd.Flags().StringVar(&f.runbooksPath, "runbooks-path", "", "Local Markdown collection indexed into --incidents-db by 'k8g docs index' -- an operator-time setting (never caller-supplied per call); enables the search_runbooks tool; requires --incidents-db")
+	cmd.Flags().IntVar(&f.traceGraphLimit, "trace-graph-limit", tracegraph.DefaultMaxTracesPerInvestigation, usageTraceGraphLimit)
+	cmd.Flags().StringVar(&f.incidentsDB, "incidents-db", "", "Incidents database for history, the incident graph, runbooks and ranking; only read")
+	cmd.Flags().DurationVar(&f.maxPriorIncidentAge, "max-prior-incident-age", 24*time.Hour, usageMaxPriorIncidentAge)
+	cmd.Flags().DurationVar(&f.concurrentIncidentWindow, "concurrent-incident-window", time.Hour, usageConcurrentIncidentWindow)
+	cmd.Flags().StringVar(&f.runbooksPath, "runbooks-path", "", "Runbook folder indexed by 'k8g docs index'; enables search_runbooks (requires --incidents-db)")
 	// The embedding flags share the model flags' profiles file and egress
 	// guard, exactly as in 'investigate'.
 	f.ef.setup = f.mf.setup
-	f.ef.register(cmd, "optional: hybrid retrieval for the search_runbooks tool; needs a collection indexed with the same --embedding-model; requires --runbooks-path")
-	cmd.Flags().BoolVar(&f.rankingEnabled, "ranking", false, "Attach a learned priority (score, model version, top feature contributions) to the incidents tool's findings and incidents and order by it within --ranking-scope, using the active model in --incidents-db; read-only (no snapshot, label or model is written), never changes severity or hides an item (see docs/ai/ranking.md)")
-	cmd.Flags().StringVar(&f.rankingScope, "ranking-scope", ranking.ScopeWithinSeverity, "With --ranking: within-severity reorders only among equal severities; global orders by score alone")
+	f.ef.register(cmd, "hybrid search for search_runbooks; requires --runbooks-path")
+	cmd.Flags().BoolVar(&f.rankingEnabled, "ranking", false, "Score and order incidents with the learned ranking model in --incidents-db; never hides items")
+	cmd.Flags().StringVar(&f.rankingScope, "ranking-scope", ranking.ScopeWithinSeverity, "With --ranking: within-severity (reorder inside each severity) or global")
 }
 
 // build resolves the flags into mcp.Options, mirroring the API "serve"
@@ -183,64 +183,120 @@ func (f *mcpOptionsFlags) validateAI() error {
 
 func mcpCommand(cfg *config.Config, collect func(context.Context) (domain.Bundle, error)) *cobra.Command {
 	optFlags := &mcpOptionsFlags{}
-	root := &cobra.Command{Use: "mcp", Short: "Serve read-only MCP tools (scan, incidents, investigate, plan, query_incident_graph, search_runbooks, describe_rule) over stdio; no execution/approval tool exists", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
-		timeout, _ := time.ParseDuration(cfg.Timeout)
-		opts, closeStore, err := optFlags.build(logFor(cmd, "mcp"), mcp.Options{Version: Version, Timeout: timeout, Collect: collect})
-		if err != nil {
-			return fail(2, err.Error())
-		}
-		defer closeStore()
-		var in io.Reader = cmd.InOrStdin()
-		if err := mcp.Serve(cmd.Context(), in, cmd.OutOrStdout(), opts); err != nil {
-			return fail(1, err.Error())
-		}
-		return nil
-	}}
+	root := &cobra.Command{Use: "mcp", Short: "Serve read-only MCP tools (scan, incidents, investigate, plan, query_incident_graph, search_runbooks, describe_rule) over stdio; no execution/approval tool exists",
+		Long: `Let an AI assistant use K8G as a set of read-only tools through the Model
+Context Protocol (MCP). 'k8g mcp' talks MCP over standard input and output,
+so the assistant (Claude Desktop, an IDE agent or any MCP client) starts it
+as a local process. To serve the same tools over HTTP instead, use
+'k8g mcp serve-http'.
+
+Tools: scan, incidents, investigate, plan, query_incident_graph,
+search_runbooks and describe_rule. None of them changes the cluster: no
+tool applies, approves or executes anything, and plan only drafts.
+The query_incident_graph tool needs --incidents-db, search_runbooks needs
+both --runbooks-path and --incidents-db, and the flag --ranking orders the
+incidents tool's output with the learned model stored in --incidents-db.
+
+Everything a tool may reach is fixed by these flags at startup: the
+observability endpoints, the model, the database and the runbook folder. A
+tool call can never pick its own endpoint, path or database. The cluster
+scope comes from the global -n/-A flags. For hybrid runbook search, pass
+the same --embedding-model the runbooks were indexed with.
+
+A typical client entry:
+
+  {"mcpServers": {"k8g": {"command": "k8g", "args": ["mcp", "-n", "shop"]}}}
+
+See docs/ai/rag.md and docs/ai/ranking.md.`,
+		Example: `# Start the MCP server for one namespace (MCP clients run this for you)
+k8g mcp -n shop
+
+# Give the investigate tool metrics and logs
+k8g mcp -n shop --prometheus-endpoint http://127.0.0.1:9090 \
+  --loki-endpoint http://127.0.0.1:3100
+
+# Enable incident history and runbook search
+k8g mcp -A --incidents-db ~/k8g/incidents.db --runbooks-path ~/runbooks
+
+# Serve the same tools over HTTP instead of stdio
+k8g mcp serve-http --token-file ~/.config/k8g-tokens/api.token -n shop`,
+		Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+			timeout, _ := time.ParseDuration(cfg.Timeout)
+			opts, closeStore, err := optFlags.build(logFor(cmd, "mcp"), mcp.Options{Version: Version, Timeout: timeout, Collect: collect})
+			if err != nil {
+				return fail(2, err.Error())
+			}
+			defer closeStore()
+			var in io.Reader = cmd.InOrStdin()
+			if err := mcp.Serve(cmd.Context(), in, cmd.OutOrStdout(), opts); err != nil {
+				return fail(1, err.Error())
+			}
+			return nil
+		}}
 	optFlags.register(root)
 	var credential, address string
 	var oidcOpts oidcFlags
 	// serve-http has its own flag set: the model setup registers its
 	// shared flags (--model-config, egress) on one command only.
 	httpFlags := &mcpOptionsFlags{}
-	serveHTTP := &cobra.Command{Use: "serve-http", Short: "Serve the same read-only MCP tools as an authenticated HTTP JSON-RPC endpoint on loopback instead of stdio", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
-		if credential == "" {
-			return fail(2, "serve-http requires explicit --token-file")
-		}
-		token, err := localapi.LoadToken(credential)
-		if err != nil {
-			return fail(2, err.Error())
-		}
-		timeout, _ := time.ParseDuration(cfg.Timeout)
-		opts, closeStore, err := httpFlags.build(logFor(cmd, "mcp-http"), mcp.Options{Version: Version, Timeout: timeout, Collect: collect})
-		if err != nil {
-			return fail(2, err.Error())
-		}
-		defer closeStore()
-		httpOpts := mcp.HTTPOptions{Options: opts, Token: token}
-		oidcReviewer, err := oidcOpts.reviewer(logFor(cmd, "oidc"))
-		if err != nil {
-			return fail(2, err.Error())
-		}
-		if oidcReviewer != nil {
-			httpOpts.TokenReviewer = oidcReviewer
-		}
-		log := logFor(cmd, "mcp-http")
-		httpOpts.Logger = log
-		handler, err := mcp.NewHTTP(httpOpts)
-		if err != nil {
-			return fail(2, err.Error())
-		}
-		return runLogged(cmd, log, "mcp serve-http", []logx.Field{logx.F("listen", address), namespaceField(cmd, cfg.Namespace), logx.F("timeout", cfg.Timeout), logx.F("auth", authSummary("token-file", false, oidcOpts.issuerURL))}, func() error {
-			if err := mcp.ServeHTTPTransport(cmd.Context(), address, handler, false, func(a string) { log.Infof("Authenticated MCP HTTP endpoint listening on %s", a) }); err != nil {
-				return fail(1, err.Error())
+	serveHTTP := &cobra.Command{Use: "serve-http", Short: "Serve the MCP tools over authenticated HTTP on loopback",
+		Long: `Offer the same read-only tools as 'k8g mcp' over HTTP (MCP Streamable
+HTTP, JSON-RPC at /mcp), for clients that cannot start a local process.
+
+Every request must send "Authorization: Bearer <token>", using the token
+file made by 'k8g api-token'; with --oidc-issuer-url it also accepts OIDC
+identities. The endpoint listens on loopback only.
+
+Sessions live in memory (at most 1024, closed after 30 idle minutes), so a
+restart ends them and clients connect again. All other flags work as in
+'k8g mcp'.`,
+		Example: `# Create a token and serve the tools over HTTP for one namespace
+k8g api-token --file ~/.config/k8g-tokens/mcp.token
+k8g mcp serve-http --token-file ~/.config/k8g-tokens/mcp.token -n shop
+
+# Listen on another loopback port and accept OIDC identities too
+k8g mcp serve-http --token-file ~/.config/k8g-tokens/mcp.token \
+  --listen 127.0.0.1:9098 \
+  --oidc-issuer-url https://sso.example.com --oidc-audience k8g`,
+		Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+			if credential == "" {
+				return fail(2, "serve-http requires explicit --token-file")
 			}
-			return nil
-		})
-	}}
-	serveHTTP.Flags().StringVar(&credential, "token-file", "", "Private API token file (same format as 'k8g api-token')")
-	serveHTTP.Flags().StringVar(&address, "listen", "127.0.0.1:8098", "Literal loopback IP and port")
-	serveHTTP.Flags().StringVar(&oidcOpts.issuerURL, "oidc-issuer-url", "", "Also accept any bearer token that is a valid OIDC identity token from this issuer (enables real OIDC verification alongside --token-file)")
-	serveHTTP.Flags().StringVar(&oidcOpts.audience, "oidc-audience", "", "Required token audience when --oidc-issuer-url is set")
+			token, err := localapi.LoadToken(credential)
+			if err != nil {
+				return fail(2, err.Error())
+			}
+			timeout, _ := time.ParseDuration(cfg.Timeout)
+			opts, closeStore, err := httpFlags.build(logFor(cmd, "mcp-http"), mcp.Options{Version: Version, Timeout: timeout, Collect: collect})
+			if err != nil {
+				return fail(2, err.Error())
+			}
+			defer closeStore()
+			httpOpts := mcp.HTTPOptions{Options: opts, Token: token}
+			oidcReviewer, err := oidcOpts.reviewer(logFor(cmd, "oidc"))
+			if err != nil {
+				return fail(2, err.Error())
+			}
+			if oidcReviewer != nil {
+				httpOpts.TokenReviewer = oidcReviewer
+			}
+			log := logFor(cmd, "mcp-http")
+			httpOpts.Logger = log
+			handler, err := mcp.NewHTTP(httpOpts)
+			if err != nil {
+				return fail(2, err.Error())
+			}
+			return runLogged(cmd, log, "mcp serve-http", []logx.Field{logx.F("listen", address), namespaceField(cmd, cfg.Namespace), logx.F("timeout", cfg.Timeout), logx.F("auth", authSummary("token-file", false, oidcOpts.issuerURL))}, func() error {
+				if err := mcp.ServeHTTPTransport(cmd.Context(), address, handler, false, func(a string) { log.Infof("Authenticated MCP HTTP endpoint listening on %s", a) }); err != nil {
+					return fail(1, err.Error())
+				}
+				return nil
+			})
+		}}
+	serveHTTP.Flags().StringVar(&credential, "token-file", "", "Token file from 'k8g api-token' (required)")
+	serveHTTP.Flags().StringVar(&address, "listen", "127.0.0.1:8098", "Loopback IP and port to listen on; other addresses are refused")
+	serveHTTP.Flags().StringVar(&oidcOpts.issuerURL, "oidc-issuer-url", "", usageOIDCIssuer)
+	serveHTTP.Flags().StringVar(&oidcOpts.audience, "oidc-audience", "", usageOIDCAudience)
 	httpFlags.register(serveHTTP)
 	root.AddCommand(serveHTTP)
 	return root

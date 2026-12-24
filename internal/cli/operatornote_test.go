@@ -89,7 +89,7 @@ func TestInvestigateTextOutputLabelsOperatorNotesUnverified(t *testing.T) {
 		SimilarIncidents: []similarIncident{notedIncident(), {Resource: "Pod/shop/x"}},
 	}
 	var out bytes.Buffer
-	if err := render(&out, domain.Report{Investigation: inv}, "table", false); err != nil {
+	if err := render(&out, domain.Report{Investigation: inv}, "table", "investigate", false); err != nil {
 		t.Fatal(err)
 	}
 	text := out.String()

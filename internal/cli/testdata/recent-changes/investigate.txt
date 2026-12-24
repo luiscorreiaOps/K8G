@@ -1,40 +1,35 @@
-K8G | scope=demo | coverage=complete | model=off | remediation=not_executed
-Recent changes, reconstructed from collected evidence, from 2026-12-07T11:12:20Z to the first failure signal of Deployment/demo/checkout at 2026-12-07T11:42:20Z (window 30m0s; timing only, not causal proof):
-  2026-12-07T11:30:00Z  12m20s before  HorizontalPodAutoscaler checkout: changed the target's replica count (event SuccessfulRescale)
-  2026-12-07T11:42:00Z  20s before  Deployment checkout: scaled a ReplicaSet (event ScalingReplicaSet)
-  2026-12-07T11:42:00Z  20s before  ReplicaSet checkout-7d9: new ReplicaSet (revision 7); image changed for container app
-  limitation: Node node-a is referenced but not in the collected evidence; its changes cannot be shown.
 
-SEVERITY  RESOURCE                   ANALYZER        OBSERVATION
-warning   Pod/demo/checkout-7d9-new  pod.crash-loop  Container app is in CrashLoopBackOff (6 restarts). Cause is unresolved.
+ [K8G] investigate  demo  model off · no remediation executed
 
-=== Investigation ===
-Runbook: pod-lifecycle v1
-Decision: deterministic, selection B, 1 of 1 step(s), stopped: snapshot-query-budget-exhausted
-STEP  QUERY                    STATUS                   OBSERVATIONS
-1     inspect-workload-status  snapshot-evidence-found  1
-Hypotheses (ranked by evidence, not proven causes):
-HYPOTHESIS        RESOURCE                   STATE                    CONFIDENCE  ROLE
-application-exit  Pod/demo/checkout-7d9-new  independently-confirmed  -           -
-Candidates without evidence yet (not ruled out): oom-killed, probe-failure, recent-change
-Every investigation field, with evidence references: -o json
+ ── Recent changes ──────────────────────────────────────────────
+   Reconstructed from collected evidence, from 2026-12-07T11:12:20Z to the first failure signal of Deployment/demo/checkout at 2026-12-07T11:42:20Z (window 30m0s; timing only, not causal proof).
+   2026-12-07T11:30:00Z  12m20s before
+     HorizontalPodAutoscaler checkout: changed the target's replica count (event SuccessfulRescale)
+   2026-12-07T11:42:00Z  20s before
+     Deployment checkout: scaled a ReplicaSet (event ScalingReplicaSet)
+   2026-12-07T11:42:00Z  20s before
+     ReplicaSet checkout-7d9: new ReplicaSet (revision 7); image changed for container app
+   limitation: Node node-a is referenced but not in the collected evidence; its changes cannot be shown.
 
-RESOURCE                                OBJECTS  PAGES  COVERAGE  REASON
-cronjobs.batch                          0        1      complete  
-daemonsets.apps                         0        1      complete  
-deployments.apps                        0        1      complete  
-endpointslices.discovery.k8s.io         0        1      complete  
-events                                  0        1      complete  
-horizontalpodautoscalers.autoscaling    0        1      complete  
-ingresses.networking.k8s.io             0        1      complete  
-jobs.batch                              0        1      complete  
-networkpolicies.networking.k8s.io       0        1      complete  
-persistentvolumeclaims                  0        1      complete  
-poddisruptionbudgets.policy             0        1      complete  
-pods                                    0        1      complete  
-replicasets.apps                        0        1      complete  
-resourcequotas                          0        1      complete  
-rolebindings.rbac.authorization.k8s.io  0        1      complete  
-roles.rbac.authorization.k8s.io         0        1      complete  
-services                                0        1      complete  
-statefulsets.apps                       0        1      complete  
+ ── Findings (1 on 1 resource) ──────────────────────────────────
+
+   ● Pod demo/checkout-7d9-new
+   └─ ! warning   pod.crash-loop
+        Container app is in CrashLoopBackOff (6 restarts). Cause is unresolved.
+
+ ── Investigation ───────────────────────────────────────────────
+   Runbook: pod-lifecycle v1
+   Decision: deterministic, selection B, 1 of 1 step(s), stopped: snapshot-query-budget-exhausted
+   STEP  QUERY                    STATUS                   OBSERVATIONS
+   1     inspect-workload-status  snapshot-evidence-found  1
+   Hypotheses (ranked by evidence, not proven causes):
+   HYPOTHESIS        RESOURCE                   STATE                    CONFIDENCE  ROLE
+   application-exit  Pod/demo/checkout-7d9-new  independently-confirmed  -           -
+   Candidates without evidence yet (not ruled out): oom-killed, probe-failure, recent-change
+   Every investigation field, with evidence references: -o json
+
+ ── Coverage (18 of 18 lists complete) ──────────────────────────
+   ✓ 18 lists read in full, 0 objects  (each list: -o json)
+
+ ────────────────────────────────────────────────────────────────
+ ! 1 warning   ✓ coverage complete

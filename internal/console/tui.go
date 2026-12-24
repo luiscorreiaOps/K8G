@@ -378,7 +378,7 @@ func (m *model) view() string {
 	if scope == "*" {
 		scope = "all namespaces"
 	}
-	left := " " + c.Badge(markRole, "k8g") + c.Paint(tui.Meta, "  "+safe(m.s.src.Label())+"  scope ") + safe(scope)
+	left := " " + c.Badge(markRole, "K8G") + c.Paint(tui.Meta, "  "+safe(m.s.src.Label())+"  scope ") + safe(scope)
 	if m.s.busy != "" {
 		left += "  " + c.Paint(tui.Keyword, spinner(c, m.frame)) + " " + c.Paint(tui.Meta, m.s.busy)
 	}

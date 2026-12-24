@@ -32,7 +32,7 @@ func within(t *testing.T, what string, f func()) {
 }
 
 func testLiveSource(cfg *config.Config, all *bool, collect func(context.Context) (domain.Bundle, error)) *liveSource {
-	return newLiveSource(cfg, all, collect)
+	return newLiveSource(cfg, all, collect, consoleCluster{})
 }
 
 func TestConsoleScopeDoesNotWaitForCollection(t *testing.T) {

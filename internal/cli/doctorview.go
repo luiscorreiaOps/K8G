@@ -270,9 +270,10 @@ func doctorRuleWidth(width int) int {
 	return max(20, min(width-2, 88))
 }
 
-// doctorHeading is a section title followed by a faint rule.
+// doctorHeading is a section title between a short rule in the brand
+// color and a faint one.
 func doctorHeading(caps tui.Caps, title string, width int) string {
 	g := caps.G()
 	rest := doctorRuleWidth(width) - ansi.StringWidth(title) - 4
-	return " " + caps.Paint(tui.Meta, g.Rule+g.Rule) + " " + caps.Paint(tui.Strong, title) + " " + caps.Paint(tui.Meta, strings.Repeat(g.Rule, max(2, rest)))
+	return " " + caps.Paint(tui.Fox, g.Rule+g.Rule) + " " + caps.Paint(tui.Strong, title) + " " + caps.Paint(tui.Meta, strings.Repeat(g.Rule, max(2, rest)))
 }

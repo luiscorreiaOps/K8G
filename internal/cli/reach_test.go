@@ -87,8 +87,8 @@ func TestReachCommandReportsL7Restriction(t *testing.T) {
 	}
 }
 
-// 'reach' lists denied Pod pairs first and allowed ones last; L7 notes
-// are listed by name.
+// 'reach' lists allowed Pod pairs first, then denied, L7-restricted and
+// indeterminate ones; L7 notes are listed by name.
 func TestReachPairRowsOrder(t *testing.T) {
 	pairs := []netreach.PairResult{
 		{FromPod: "a", ToPod: "x", Verdict: netreach.Allowed, Egress: netreach.Side{L7: []string{"path /b"}}},
@@ -99,6 +99,6 @@ func TestReachPairRowsOrder(t *testing.T) {
 		{FromPod: "c", ToPod: "z", Verdict: netreach.L7Restricted},
 	}
 	got := rowKeys(reachPairRows(pairs), func(p netreach.PairResult) string { return fmt.Sprintf("%s>%s:%d", p.FromPod, p.ToPod, p.TargetPort) })
-	wantOrder(t, "pairs", got, []string{"a>x:80", "a>x:90", "b>x:0", "a>y:0", "c>z:0", "a>x:0"})
+	wantOrder(t, "pairs", got, []string{"a>x:0", "a>x:80", "a>x:90", "b>x:0", "c>z:0", "a>y:0"})
 	wantOrder(t, "l7 notes", l7Notes(netreach.Result{Pairs: pairs}), []string{"path /a", "path /b"})
 }

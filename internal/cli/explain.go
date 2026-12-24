@@ -16,48 +16,6 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/knowledge"
 )
 
-// writeExplanations prints, once per finding rule, the knowledge pack's
-// plain-language note: what the rule means, its likely causes, how the
-// evidence tells them apart and read-only checks, followed by commands that
-// only read the first affected resource. Nothing here comes from a model.
-func writeExplanations(out io.Writer, findings []domain.Finding) {
-	type group struct {
-		rule  string
-		first domain.ResourceRef
-		count int
-	}
-	var groups []*group
-	byRule := map[string]*group{}
-	for _, f := range findings {
-		g, ok := byRule[f.Analyzer]
-		if !ok {
-			g = &group{rule: f.Analyzer, first: f.Resource}
-			byRule[f.Analyzer] = g
-			groups = append(groups, g)
-		}
-		g.count++
-	}
-	if len(groups) == 0 {
-		return
-	}
-	fmt.Fprintln(out, "\n=== What these findings mean ===")
-	for _, g := range groups {
-		fmt.Fprintf(out, "\n--- %s (%d finding%s) ---\n", evidence.Safe(g.rule), g.count, plural(g.count))
-		entry, ok := knowledge.Lookup(g.rule)
-		if !ok {
-			fmt.Fprintln(out, "No built-in note for this rule (for example a rule from an external analyzer); see the finding's own explanation and next steps.")
-			continue
-		}
-		writeEntry(out, entry)
-		if cmds := readOnlyCommands(g.rule, g.first); len(cmds) > 0 {
-			fmt.Fprintf(out, "Commands to start with (read-only, %s):\n", resourceLabel(g.first))
-			for _, c := range cmds {
-				fmt.Fprintf(out, "  $ %s\n", c)
-			}
-		}
-	}
-}
-
 func writeEntry(out io.Writer, e knowledge.Entry) {
 	fmt.Fprintln(out, e.Meaning)
 	if len(e.Causes) > 0 {
@@ -119,20 +77,26 @@ func resourceLabel(r domain.ResourceRef) string {
 	return evidence.Safe(r.Kind + "/" + r.Namespace + "/" + r.Name)
 }
 
-func plural(n int) string {
-	if n == 1 {
-		return ""
-	}
-	return "s"
-}
-
 // explainCommand prints the knowledge pack note for one rule, or lists every
 // rule with its one-line meaning.
 func explainCommand(out io.Writer, output *string) *cobra.Command {
 	return &cobra.Command{
 		Use:   "explain [RULE]",
 		Short: "Explain a finding rule in plain language: what it means, likely causes and read-only checks (knowledge pack " + knowledge.Ref() + ")",
-		Args:  cobra.MaximumNArgs(1),
+		Long: `Explains a finding rule in plain language: what it means, its
+likely causes and read-only checks you can run to confirm it. Without a
+rule, lists every rule with a one-line meaning. The rule is the name
+beside each finding in scan output, such as pod.crash-loop.
+
+The notes come from K8G's built-in knowledge pack (` + knowledge.Ref() + `) and
+work offline. scan --explain prints the same notes under each finding.`,
+		Example: `# List every rule with its meaning
+k8g explain
+# Explain one rule
+k8g explain pod.crash-loop
+# Print a note as JSON
+k8g explain pod.oom-killed -o json`,
+		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 0 {
 				pack, err := knowledge.Default()

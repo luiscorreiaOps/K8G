@@ -702,3 +702,20 @@ func TestTypedBurstRunsCommandButPasteDoesNot(t *testing.T) {
 		t.Fatal("a paste must not submit the command")
 	}
 }
+
+// The overview names the cluster and its version before the ID when the
+// source knows them, and shows the ID alone when it does not.
+func TestOverviewNamesTheCluster(t *testing.T) {
+	plainCaps := tui.Caps{Unicode: true}
+	f := fixture(t)
+	m := start(t, f, plainCaps, 120, 30)
+	if v := m.view(); !strings.Contains(v, "id fixture") || strings.Contains(v, "Kubernetes v") {
+		t.Fatalf("without names:\n%s", v)
+	}
+	f = fixture(t)
+	f.snap.Cluster = ClusterInfo{Name: "lab", Version: "v1.37.0"}
+	m = start(t, f, plainCaps, 120, 30)
+	if v := m.view(); !strings.Contains(v, "cluster lab · Kubernetes v1.37.0 · id ") {
+		t.Fatalf("with names:\n%s", v)
+	}
+}

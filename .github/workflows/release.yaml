@@ -123,7 +123,7 @@ jobs:
         run: |
           out=$(.cache/dist/build/k8g_linux_amd64/k8g version)
           echo "$out"
-          case "$out" in "k8g $VERSION commit="*) ;; *) echo "::error::unexpected version output" >&2; exit 1;; esac
+          case "$out" in "K8G Version: $VERSION"*) ;; *) echo "::error::unexpected version output" >&2; exit 1;; esac
       - name: Install Helm
         run: |
           curl -fsSLO --retry 3 --retry-all-errors "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz"

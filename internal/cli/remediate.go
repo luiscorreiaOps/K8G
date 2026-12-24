@@ -136,16 +136,61 @@ func auditSink(rawURL, secretFile string) (remediation.AuditSink, error) {
 	return remediation.NewAuditWebhook(rawURL, []byte(secret))
 }
 
-const signerConfigUsage = `Private JSON file ({"version":"k8g-signer-v1","command":["/abs/path",...],"publicKey":"<base64>","timeoutSeconds":30}) for a key held outside K8G (KMS, HSM, Vault): the command gets the exact bytes to sign on stdin and prints the base64 Ed25519 signature, which is verified against publicKey; alternative to --key`
+const signerConfigUsage = "Private signer config file for a key held in a KMS, HSM or Vault; use instead of --key"
+
+// signerConfigHelp explains --signer-config in the Long of every command
+// that signs.
+const signerConfigHelp = `To keep the signing key outside K8G (KMS, HSM, Vault), pass --signer-config
+instead of --key: a private JSON file naming a command that receives the
+bytes to sign on stdin and prints a base64 Ed25519 signature, which K8G
+verifies before writing anything. See docs/security/approval-keys.md.`
 
 func remediateCommand(out io.Writer, output *string, connectForAuth func() (*rest.Config, string, error)) *cobra.Command {
 	root := &cobra.Command{Use: "lab-remediate", Short: "Explicit signed execution for an operator-allowlisted set of disposable lab targets only"}
+	root.Long = `Apply one reviewed remediation plan to a disposable lab cluster, under a
+signed, single-use approval, and verify the result. This is the only part
+of K8G that changes a cluster, and only for the targets and operations an
+operator listed in a private lab policy.
+
+The usual flow: create the policy and keys once with 'init'; draft a plan
+with 'k8g plan <operation> ... --export plan.json' and review it; sign it
+with 'approve'; check it with 'preflight'; apply it with 'execute'. Plans
+expire 5 minutes after they are drafted. 'status', 'verify-audit' and
+'revoke' inspect or shut down a policy.
+
+Safety facts:
+  - Every run re-checks the live target, does a server-side dry-run,
+    applies once and verifies through a separate read-only credential.
+  - Executor and verifier use their own kubeconfigs, pinned to
+    --lab-context and to a loopback API server; --allow-remote-endpoint
+    names a disposable non-loopback cluster explicitly.
+  - Every step goes to a hash-chained audit log in the policy's state.
+  - Approval without a human ('auto-approve', 'auto-run', the gateway's
+    /auto-execute) covers only operations a target opted into at 'init',
+    with a cooldown and an attempt budget.
+
+See docs/remediation-operations.md.`
+	root.Example = `# Create a lab policy for one Deployment in the shop namespace
+k8g lab-remediate init --enable-lab --directory ./lab --namespace shop \
+  --executor-kubeconfig executor.kubeconfig \
+  --verifier-kubeconfig verifier.kubeconfig \
+  --target Deployment/checkout:restart
+
+# Draft a plan, review it, then sign it with the approver key
+k8g plan restart deployment/checkout -n shop --export plan.json
+k8g lab-remediate approve --plan plan.json --policy ./lab/policy.json \
+  --key ./lab/approver-key.json --confirm-plan <plan-id> --out approval.json
+
+# Apply the approved plan once and verify it
+k8g lab-remediate execute --plan plan.json --policy ./lab/policy.json \
+  --approval approval.json --executor-kubeconfig executor.kubeconfig \
+  --verifier-kubeconfig verifier.kubeconfig`
 	var labContext, labNode, remoteEndpoint string
-	root.PersistentFlags().StringVar(&labContext, "lab-context", "kind-k8g-lab", "Kubeconfig context the executor/verifier credential files must use -- an explicit, operator-set scope authorization (never a hardcoded literal), so a differently-named disposable cluster works identically")
-	root.PersistentFlags().StringVar(&remoteEndpoint, "allow-remote-endpoint", "", "Exact API server host (optionally host:port) of a non-loopback disposable cluster, such as a dev EKS/GKE/AKS endpoint, that the executor/verifier credentials may target; empty keeps execution restricted to a loopback lab API")
+	root.PersistentFlags().StringVar(&labContext, "lab-context", "kind-k8g-lab", "Kubeconfig context the executor and verifier credentials must use")
+	root.PersistentFlags().StringVar(&remoteEndpoint, "allow-remote-endpoint", "", "API server host[:port] of a disposable non-loopback cluster to allow; empty allows only loopback")
 	var auditSinkURL, auditSinkSecretFile string
-	root.PersistentFlags().StringVar(&auditSinkURL, "audit-sink-url", "", "Optional https URL that receives a signed copy (X-K8G-Signature) of every audit record as it is written; when set, a record that cannot be shipped stops the execution, as a local write failure does")
-	root.PersistentFlags().StringVar(&auditSinkSecretFile, "audit-sink-secret-file", "", "File whose trimmed contents (at least 16 bytes) sign --audit-sink-url deliveries")
+	root.PersistentFlags().StringVar(&auditSinkURL, "audit-sink-url", "", "HTTPS URL that receives a signed copy of each audit record; a failed delivery stops the run")
+	root.PersistentFlags().StringVar(&auditSinkSecretFile, "audit-sink-secret-file", "", "Private file (at least 16 bytes) that signs --audit-sink-url deliveries; set both together")
 	// openState opens the policy's state and attaches the external audit
 	// sink, when one is configured.
 	openState := func(policy remediation.Policy) (*remediation.State, error) {
@@ -160,7 +205,7 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 		state.SetAuditSink(sink)
 		return state, nil
 	}
-	root.PersistentFlags().StringVar(&labNode, "lab-node", "k8g-lab-control-plane", "Node name 'init' verifies as live-cluster identity confirmation and persists into the resulting policy for every later execute/preflight -- an explicit, operator-set scope authorization (never a hardcoded literal), so a differently-named disposable cluster works identically")
+	root.PersistentFlags().StringVar(&labNode, "lab-node", "k8g-lab-control-plane", "Node name 'init' checks to confirm it reached the lab cluster; stored in the policy")
 	var directory, initExecutor, initVerifier, namespace string
 	var enable bool
 	var targetFlags, autoFlags, sloFlags []string
@@ -170,7 +215,7 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 	var approverPublicKey, breakGlassPublicKey string
 	var coApproverPublicKeys []string
 	var requiredApprovals int
-	init := &cobra.Command{Use: "init", Short: "Create NEW private lab approval authority and persistent state", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+	init := &cobra.Command{Use: "init", Short: "Create a new lab policy, approval keys and state", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if !enable || directory == "" || initExecutor == "" || initVerifier == "" || namespace == "" || len(targetFlags) == 0 {
 			return fail(2, "init requires --enable-lab, --directory, --namespace, separate executor/verifier kubeconfigs and at least one --target")
 		}
@@ -234,26 +279,84 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 		}
 		return json.NewEncoder(out).Encode(result)
 	}}
-	init.Flags().StringVar(&directory, "directory", "", "New authority directory (0700), never reused or overwritten")
-	init.Flags().StringVar(&initExecutor, "executor-kubeconfig", "", "Explicit isolated executor ServiceAccount kubeconfig")
-	init.Flags().StringVar(&initVerifier, "verifier-kubeconfig", "", "Explicit read-only verifier ServiceAccount kubeconfig")
-	init.Flags().StringVar(&namespace, "namespace", "", "The single disposable lab namespace every target lives in")
-	init.Flags().StringArrayVar(&targetFlags, "target", nil, `Repeatable: "Kind/Name:op1,op2" or, when "scale" or "raise-hpa-max" is allowed, "Kind/Name:op1,op2:min:max" (for raise-hpa-max, min/max bound the HPA's new maxReplicas)`)
-	init.Flags().BoolVar(&enable, "enable-lab", false, "Explicitly enable only the dedicated disposable-lab policy")
-	init.Flags().StringArrayVar(&autoFlags, "auto-remediate", nil, `Repeatable: "Kind/Name:op1,op2" -- opts a subset of that target's own already-allowed operations into automatic (no-human-approval) sign-and-execute via 'lab-remediate auto-execute', bounded by --auto-cooldown/--auto-budget-window/--auto-budget-max`)
-	init.Flags().DurationVar(&autoCooldown, "auto-cooldown", 0, "Minimum time between two automatic remediation attempts for the same target; required if any --auto-remediate is set (minimum 1m)")
-	init.Flags().DurationVar(&autoBudgetWindow, "auto-budget-window", 0, "Trailing window --auto-budget-max is counted over; required if any --auto-remediate is set (maximum 168h)")
-	init.Flags().IntVar(&autoBudgetMax, "auto-budget-max", 0, "Maximum automatic attempts per target within --auto-budget-window; required if any --auto-remediate is set (maximum 20)")
-	init.Flags().BoolVar(&enableBreakGlass, "enable-break-glass", false, "Generate a SEPARATE break-glass signing key for this authority (see 'lab-remediate break-glass-approve') -- disabled by default")
-	init.Flags().StringVar(&approverPublicKey, "approver-public-key", "", "Base64 Ed25519 public key of an externally held approver key (KMS, HSM, Vault; see --signer-config); no local approver-key.json is generated")
-	init.Flags().StringArrayVar(&coApproverPublicKeys, "co-approver-public-key", nil, "Repeatable: base64 Ed25519 public key of a further trusted approver (see 'lab-remediate keygen' and 'cosign')")
-	init.Flags().IntVar(&requiredApprovals, "required-approvals", 0, "Distinct trusted approver keys that must sign each approval (default 1); more than 1 rules out --auto-remediate")
-	init.Flags().StringVar(&breakGlassPublicKey, "break-glass-public-key", "", "Base64 Ed25519 public key of an externally held break-glass key; enables break-glass without generating breakglass-key.json")
-	init.Flags().BoolVar(&breakGlassBypassesQuorum, "break-glass-bypasses-quorum", false, "Let a break-glass signature alone authorize an execution when --required-approvals is above 1; by default it counts as one signature and still needs approver co-signatures")
-	init.Flags().StringArrayVar(&sloFlags, "slo", nil, `Repeatable: "Kind/Name:slo-name:compare:threshold:promql-query" (compare one of gte/gt/lte/lt/eq) -- gates that target's post-execution verification on this real service-level objective holding (queried against --metrics-endpoint at execute time) in addition to rollout health, since rollout health alone never proves the service itself recovered`)
+	init.Long = `Create a new lab policy: the private file that lists which targets in one
+disposable namespace may be changed, and with which operations. It also
+creates the approver signing key and the audit state, and prints their
+paths as JSON. Run it once per lab, before any other lab-remediate command.
+
+Before writing anything, init connects with the executor and verifier
+kubeconfigs, checks that they are separate identities, that they use the
+--lab-context context and that the --lab-node node exists, and reads
+every target.
+
+Each --target is "Kind/Name:operations", for example
+"Deployment/checkout:restart,fix-probe". When the operations include scale
+or raise-hpa-max, add ":min:max" to bound the replica count (for
+raise-hpa-max, the HPA's new maxReplicas). Operation names: scale, restart,
+fix-probe, bump-memory-limit, bump-cpu-request, bump-memory-request,
+raise-hpa-max.
+
+Approval without a human is off by default. To allow it, list operations
+in --auto-remediate and also set --auto-cooldown, --auto-budget-window
+and --auto-budget-max.
+
+Each --slo adds a PromQL check that must hold after a change, on top of
+rollout health, for example
+"Deployment/checkout:error-rate:lte:0.01:<promql-query>". The comparison
+is one of gte, gt, lte, lt or eq; 'execute' then needs --metrics-endpoint.
+
+The directory must not exist; init never reuses or overwrites one. Keep it
+private: approver-key.json signs approvals. To keep that key outside K8G,
+pass --approver-public-key instead. For multi-person approval, add each
+other approver with --co-approver-public-key and set --required-approvals.
+
+See docs/remediation-operations.md and docs/security/approval-keys.md.`
+	init.Example = `# Allow restart and fix-probe on one Deployment of a kind lab
+k8g lab-remediate init --enable-lab --directory ./lab --namespace shop \
+  --executor-kubeconfig executor.kubeconfig \
+  --verifier-kubeconfig verifier.kubeconfig \
+  --target Deployment/checkout:restart,fix-probe
+
+# Allow scaling between 1 and 5 replicas
+k8g lab-remediate init --enable-lab --directory ./lab --namespace shop \
+  --executor-kubeconfig executor.kubeconfig \
+  --verifier-kubeconfig verifier.kubeconfig \
+  --target Deployment/checkout:scale:1:5
+
+# Let bump-memory-limit run without a human, at most 3 times a day
+k8g lab-remediate init --enable-lab --directory ./lab --namespace shop \
+  --executor-kubeconfig executor.kubeconfig \
+  --verifier-kubeconfig verifier.kubeconfig \
+  --target Deployment/checkout:bump-memory-limit \
+  --auto-remediate Deployment/checkout:bump-memory-limit \
+  --auto-cooldown 30m --auto-budget-window 24h --auto-budget-max 3
+
+# Require two distinct approvers for every approval
+k8g lab-remediate init --enable-lab --directory ./lab --namespace shop \
+  --executor-kubeconfig executor.kubeconfig \
+  --verifier-kubeconfig verifier.kubeconfig \
+  --target Deployment/checkout:restart \
+  --co-approver-public-key <base64-public-key> --required-approvals 2`
+	init.Flags().StringVar(&directory, "directory", "", "New directory (created 0700) for the policy, keys and state; never reused")
+	init.Flags().StringVar(&initExecutor, "executor-kubeconfig", "", "Kubeconfig of the isolated executor ServiceAccount that applies changes")
+	init.Flags().StringVar(&initVerifier, "verifier-kubeconfig", "", "Kubeconfig of a separate, read-only ServiceAccount that verifies results")
+	init.Flags().StringVar(&namespace, "namespace", "", "The one disposable lab namespace that every target lives in")
+	init.Flags().StringArrayVar(&targetFlags, "target", nil, `Target and its allowed operations; repeatable. Format: "Kind/Name:op1,op2[:min:max]"`)
+	init.Flags().BoolVar(&enable, "enable-lab", false, "Required: confirm this policy is for a disposable lab")
+	init.Flags().StringArrayVar(&autoFlags, "auto-remediate", nil, `Operations from a --target that may run without a human; repeatable. Format: "Kind/Name:op1,op2"`)
+	init.Flags().DurationVar(&autoCooldown, "auto-cooldown", 0, "Minimum time between automatic attempts on one target, at least 1m; needed with --auto-remediate")
+	init.Flags().DurationVar(&autoBudgetWindow, "auto-budget-window", 0, "Window --auto-budget-max counts over, at most 168h; needed with --auto-remediate")
+	init.Flags().IntVar(&autoBudgetMax, "auto-budget-max", 0, "Most automatic attempts per target in the window, at most 20; needed with --auto-remediate")
+	init.Flags().BoolVar(&enableBreakGlass, "enable-break-glass", false, "Also generate a separate break-glass key for emergency approvals")
+	init.Flags().StringVar(&approverPublicKey, "approver-public-key", "", "Base64 Ed25519 public key of an approver key held outside K8G; no local key is created")
+	init.Flags().StringArrayVar(&coApproverPublicKeys, "co-approver-public-key", nil, "Base64 Ed25519 public key of another trusted approver (see 'keygen'); repeatable")
+	init.Flags().IntVar(&requiredApprovals, "required-approvals", 0, "Distinct approver signatures each approval needs (0 means 1); above 1 forbids --auto-remediate")
+	init.Flags().StringVar(&breakGlassPublicKey, "break-glass-public-key", "", "Base64 Ed25519 public key of a break-glass key held outside K8G; enables break-glass")
+	init.Flags().BoolVar(&breakGlassBypassesQuorum, "break-glass-bypasses-quorum", false, "Let one break-glass signature satisfy --required-approvals above 1")
+	init.Flags().StringArrayVar(&sloFlags, "slo", nil, `PromQL check that must hold after a change; repeatable. Format: "Kind/Name:name:op:value:query"`)
 	var planFile, policyFile, keyFile, signerConfigFile, confirm, approvalOut string
 	var allowRollback bool
-	approve := &cobra.Command{Use: "approve", Short: "Sign exact plan and policy with the trusted local approval key", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+	approve := &cobra.Command{Use: "approve", Short: "Sign a reviewed plan with the approver key", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if planFile == "" || policyFile == "" || (keyFile == "") == (signerConfigFile == "") || confirm == "" || approvalOut == "" {
 			return fail(2, "approve requires --plan, --policy, exactly one of --key or --signer-config, --confirm-plan and --out")
 		}
@@ -279,14 +382,40 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 		}
 		return json.NewEncoder(out).Encode(approval)
 	}}
-	approve.Flags().StringVar(&planFile, "plan", "", "Fresh draft plan")
-	approve.Flags().StringVar(&policyFile, "policy", "", "Trusted private laboratory policy")
-	approve.Flags().StringVar(&keyFile, "key", "", "Trusted private signing key; never needed by execute")
+	approve.Long = `Sign one plan you have reviewed and write a single-use approval file that
+'execute' needs. The approval is bound to the exact plan, the policy and a
+short validity window; it cannot be reused or applied to anything else.
+
+Read the plan file first. Pass its "id" to --confirm-plan: approve refuses
+if it does not match, so you cannot sign a plan you did not look at. The
+plan must still be fresh (plans expire 5 minutes after they are drafted).
+
+If the policy requires several approvers, hand the approval to the next
+approver for 'cosign'. --allow-rollback lets 'execute' undo the change if
+the apply outcome is unknown and later found to differ from both the
+expected and the previous state.
+
+` + signerConfigHelp
+	approve.Example = `# Sign a reviewed plan with the local approver key
+k8g lab-remediate approve --plan plan.json --policy ./lab/policy.json \
+  --key ./lab/approver-key.json --confirm-plan <plan-id> --out approval.json
+
+# Sign through a key held in a KMS or Vault
+k8g lab-remediate approve --plan plan.json --policy ./lab/policy.json \
+  --signer-config signer.json --confirm-plan <plan-id> --out approval.json
+
+# Also allow execute to roll the change back if it diverges
+k8g lab-remediate approve --plan plan.json --policy ./lab/policy.json \
+  --key ./lab/approver-key.json --confirm-plan <plan-id> \
+  --allow-rollback --out approval.json`
+	approve.Flags().StringVar(&planFile, "plan", "", "Plan file to sign, from 'k8g plan ... --export'; must not be expired")
+	approve.Flags().StringVar(&policyFile, "policy", "", "Private lab policy file created by 'init'")
+	approve.Flags().StringVar(&keyFile, "key", "", "Private approver key file; execute never needs it")
 	approve.Flags().StringVar(&signerConfigFile, "signer-config", "", signerConfigUsage)
-	approve.Flags().StringVar(&confirm, "confirm-plan", "", "Exact reviewed plan ID")
-	approve.Flags().StringVar(&approvalOut, "out", "", "New private approval file")
+	approve.Flags().StringVar(&confirm, "confirm-plan", "", "ID of the plan you reviewed; must match the plan's id exactly")
+	approve.Flags().StringVar(&approvalOut, "out", "", "New private file to write the approval to")
 	var csPlanFile, csPolicyFile, csApprovalFile, csKeyFile, csSignerConfigFile, csConfirm, csOut string
-	cosign := &cobra.Command{Use: "cosign", Short: "Add this approver's signature to an existing approval of the same plan, for a policy that requires several distinct approvers (--required-approvals)", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+	cosign := &cobra.Command{Use: "cosign", Short: "Add another approver's signature to an approval", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if csPlanFile == "" || csPolicyFile == "" || csApprovalFile == "" || (csKeyFile == "") == (csSignerConfigFile == "") || csConfirm == "" || csOut == "" {
 			return fail(2, "cosign requires --plan, --policy, --approval, exactly one of --key or --signer-config, --confirm-plan and --out")
 		}
@@ -316,15 +445,34 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 		}
 		return json.NewEncoder(out).Encode(cosigned)
 	}}
-	cosign.Flags().StringVar(&csPlanFile, "plan", "", "The plan the approval was issued for; review it before co-signing")
-	cosign.Flags().StringVar(&csPolicyFile, "policy", "", "Trusted private laboratory policy")
-	cosign.Flags().StringVar(&csApprovalFile, "approval", "", "Approval from 'approve' or an earlier 'cosign'")
-	cosign.Flags().StringVar(&csKeyFile, "key", "", "This approver's private signing key")
+	cosign.Long = `Add your signature to an approval another approver already signed, for a
+policy created with --required-approvals above 1. 'execute' accepts the
+approval only once it carries that many signatures from distinct trusted
+keys.
+
+Review the plan yourself and pass its "id" to --confirm-plan; cosign
+refuses if the plan, policy or approval do not match. It writes a new
+approval file and leaves the input unchanged.
+
+` + signerConfigHelp
+	cosign.Example = `# Second approver adds a signature with their own key
+k8g lab-remediate cosign --plan plan.json --policy ./lab/policy.json \
+  --approval approval.json --key ~/approver-2.json \
+  --confirm-plan <plan-id> --out approval-2.json
+
+# Co-sign through a key held in a KMS or Vault
+k8g lab-remediate cosign --plan plan.json --policy ./lab/policy.json \
+  --approval approval.json --signer-config signer.json \
+  --confirm-plan <plan-id> --out approval-2.json`
+	cosign.Flags().StringVar(&csPlanFile, "plan", "", "Plan the approval was issued for; review it before co-signing")
+	cosign.Flags().StringVar(&csPolicyFile, "policy", "", "Private lab policy file created by 'init'")
+	cosign.Flags().StringVar(&csApprovalFile, "approval", "", "Approval file from 'approve' or an earlier 'cosign'")
+	cosign.Flags().StringVar(&csKeyFile, "key", "", "Your private approver key file")
 	cosign.Flags().StringVar(&csSignerConfigFile, "signer-config", "", signerConfigUsage)
-	cosign.Flags().StringVar(&csConfirm, "confirm-plan", "", "Exact reviewed plan ID")
-	cosign.Flags().StringVar(&csOut, "out", "", "New private approval file carrying the added co-signature")
+	cosign.Flags().StringVar(&csConfirm, "confirm-plan", "", "ID of the plan you reviewed; must match the plan's id exactly")
+	cosign.Flags().StringVar(&csOut, "out", "", "New private file to write the co-signed approval to")
 	var keygenOut string
-	keygen := &cobra.Command{Use: "keygen", Short: "Generate a new local Ed25519 approval key (for example a co-approver's) and print its public key for 'init --co-approver-public-key'", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+	keygen := &cobra.Command{Use: "keygen", Short: "Generate an approver key and print its public key", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if keygenOut == "" {
 			return fail(2, "keygen requires --out")
 		}
@@ -337,11 +485,20 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 		}
 		return json.NewEncoder(out).Encode(map[string]string{"key": keygenOut, "publicKey": public, "keyID": remediation.ApproverKeyID(public)})
 	}}
-	keygen.Flags().StringVar(&keygenOut, "out", "", "New private key file (0600), never overwritten")
-	approve.Flags().BoolVar(&allowRollback, "allow-rollback", false, "Pre-authorize execute's own recovery path to roll this plan back if its apply outcome is unknown and, once independently re-observed, turns out to have diverged from both the expected and the prior state; has no effect on any other outcome")
+	keygen.Long = `Generate a new Ed25519 approver key, typically for a second approver, and
+print its file path, public key and key ID as JSON. The private key is
+written with mode 0600 and never overwrites an existing file.
+
+Pass the printed public key to 'init --co-approver-public-key'; the new
+approver then signs with 'cosign --key'. See
+docs/security/approval-keys.md.`
+	keygen.Example = `# Create a key for a second approver
+k8g lab-remediate keygen --out ~/approver-2.json`
+	keygen.Flags().StringVar(&keygenOut, "out", "", "New private key file (written 0600, never overwritten)")
+	approve.Flags().BoolVar(&allowRollback, "allow-rollback", false, "Let execute roll the change back if its outcome is unknown and later found to diverge")
 	var autoSignerConfigFile string
 	var autoPlanFile, autoPolicyFile, autoKeyFile, autoApprovalOut, autoExecutorPath, autoVerifierPath, autoMetricsEndpoint string
-	autoApprove := &cobra.Command{Use: "auto-approve", Short: "Sign a plan automatically (no human review step) if and only if its target's own policy explicitly opted that operation into AutoRemediate, within its own cooldown/budget, and the target's current health (dependent Services, declared SLOs) does not already look like an active incident", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+	autoApprove := &cobra.Command{Use: "auto-approve", Short: "Sign a plan without review if the policy allows it", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if autoPlanFile == "" || autoPolicyFile == "" || (autoKeyFile == "") == (autoSignerConfigFile == "") || autoApprovalOut == "" || autoExecutorPath == "" || autoVerifierPath == "" {
 			return fail(2, "auto-approve requires --plan, --policy, exactly one of --key or --signer-config, --out, --executor-kubeconfig and --verifier-kubeconfig")
 		}
@@ -384,16 +541,42 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 		}
 		return json.NewEncoder(out).Encode(approval)
 	}}
-	autoApprove.Flags().StringVar(&autoPlanFile, "plan", "", "Fresh draft plan")
-	autoApprove.Flags().StringVar(&autoPolicyFile, "policy", "", "Trusted private laboratory policy")
-	autoApprove.Flags().StringVar(&autoKeyFile, "key", "", "Trusted private signing key")
+	autoApprove.Long = `Sign a plan with no human review, writing the same kind of approval file
+'approve' does. It signs only when all of these hold, and exits 4 with the
+reason otherwise:
+  - the policy lists the plan's operation for that target in
+    --auto-remediate (set at 'init');
+  - the target is outside its cooldown and within its attempt budget;
+  - the target does not already look like an active incident: its
+    dependent Services have ready endpoints and its declared SLOs hold.
+
+The kubeconfigs are used only to read the target's current health. Apply
+the result with 'execute'. To detect, draft, approve and apply in one step,
+use 'auto-run'.
+
+` + signerConfigHelp
+	autoApprove.Example = `# Sign a pre-authorized plan if the policy and live health allow it
+k8g lab-remediate auto-approve --plan plan.json --policy ./lab/policy.json \
+  --key ./lab/approver-key.json --out approval.json \
+  --executor-kubeconfig executor.kubeconfig \
+  --verifier-kubeconfig verifier.kubeconfig
+
+# Same, for a target that declares SLOs
+k8g lab-remediate auto-approve --plan plan.json --policy ./lab/policy.json \
+  --key ./lab/approver-key.json --out approval.json \
+  --executor-kubeconfig executor.kubeconfig \
+  --verifier-kubeconfig verifier.kubeconfig \
+  --metrics-endpoint http://prometheus.monitoring:9090`
+	autoApprove.Flags().StringVar(&autoPlanFile, "plan", "", "Plan file to sign, from 'k8g plan ... --export'; must not be expired")
+	autoApprove.Flags().StringVar(&autoPolicyFile, "policy", "", "Private lab policy file created by 'init'")
+	autoApprove.Flags().StringVar(&autoKeyFile, "key", "", "Private approver key file")
 	autoApprove.Flags().StringVar(&autoSignerConfigFile, "signer-config", "", signerConfigUsage)
-	autoApprove.Flags().StringVar(&autoApprovalOut, "out", "", "New private approval file")
-	autoApprove.Flags().StringVar(&autoExecutorPath, "executor-kubeconfig", "", "Trusted private executor credentials, used only to check the target's current health before authorizing")
-	autoApprove.Flags().StringVar(&autoVerifierPath, "verifier-kubeconfig", "", "Trusted private verifier credentials, used to check the target's current health before authorizing")
-	autoApprove.Flags().StringVar(&autoMetricsEndpoint, "metrics-endpoint", "", "Prometheus-compatible base URL queried for any SLOs this target declares; required if any are declared")
+	autoApprove.Flags().StringVar(&autoApprovalOut, "out", "", "New private file to write the approval to")
+	autoApprove.Flags().StringVar(&autoExecutorPath, "executor-kubeconfig", "", "Executor kubeconfig; used here only to check the target's current health")
+	autoApprove.Flags().StringVar(&autoVerifierPath, "verifier-kubeconfig", "", "Read-only verifier kubeconfig used to check the target's current health")
+	autoApprove.Flags().StringVar(&autoMetricsEndpoint, "metrics-endpoint", "", "Prometheus-compatible base URL for the target's SLOs; required if it declares any")
 	var bgPlanFile, bgPolicyFile, bgKeyFile, bgSignerConfigFile, bgConfirm, bgReason, bgApprovalOut string
-	breakGlassApprove := &cobra.Command{Use: "break-glass-approve", Short: "Sign a plan with the SEPARATE break-glass key and a mandatory, audited reason -- an authenticated, scope-limited emergency path, never a policy bypass", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+	breakGlassApprove := &cobra.Command{Use: "break-glass-approve", Short: "Sign a plan in an emergency with the break-glass key", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if bgPlanFile == "" || bgPolicyFile == "" || (bgKeyFile == "") == (bgSignerConfigFile == "") || bgConfirm == "" || bgReason == "" || bgApprovalOut == "" {
 			return fail(2, "break-glass-approve requires --plan, --policy, exactly one of --key or --signer-config, --confirm-plan, --reason and --out")
 		}
@@ -419,17 +602,34 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 		}
 		return json.NewEncoder(out).Encode(approval)
 	}}
-	breakGlassApprove.Flags().StringVar(&bgPlanFile, "plan", "", "Fresh draft plan")
-	breakGlassApprove.Flags().StringVar(&bgPolicyFile, "policy", "", "Trusted private laboratory policy")
-	breakGlassApprove.Flags().StringVar(&bgKeyFile, "key", "", "Trusted private break-glass signing key (never the normal approver key)")
+	breakGlassApprove.Long = `Sign a plan with the separate break-glass key when the normal approvers
+are not available, and record a mandatory reason in the audit log. Use it
+only for emergencies; every use is attributable and reviewable later.
+
+Break-glass is not a policy bypass: the plan must still target an
+operation the policy allows, and 'execute' runs every usual check. It
+works only if 'init' was given --enable-break-glass or a break-glass key
+with --break-glass-public-key. When the policy needs several approvers,
+a break-glass signature counts as one of them unless 'init' was given
+the --break-glass-bypasses-quorum flag.
+
+` + signerConfigHelp
+	breakGlassApprove.Example = `# Approve an emergency restart with the break-glass key
+k8g lab-remediate break-glass-approve --plan plan.json \
+  --policy ./lab/policy.json --key ./lab/breakglass-key.json \
+  --confirm-plan <plan-id> --reason "checkout down, approvers offline" \
+  --out approval.json`
+	breakGlassApprove.Flags().StringVar(&bgPlanFile, "plan", "", "Plan file to sign, from 'k8g plan ... --export'; must not be expired")
+	breakGlassApprove.Flags().StringVar(&bgPolicyFile, "policy", "", "Private lab policy file created by 'init'")
+	breakGlassApprove.Flags().StringVar(&bgKeyFile, "key", "", "Private break-glass key file (never the normal approver key)")
 	breakGlassApprove.Flags().StringVar(&bgSignerConfigFile, "signer-config", "", signerConfigUsage)
-	breakGlassApprove.Flags().StringVar(&bgConfirm, "confirm-plan", "", "Exact reviewed plan ID")
-	breakGlassApprove.Flags().StringVar(&bgReason, "reason", "", "Mandatory, audited justification for bypassing the normal human-review channel")
-	breakGlassApprove.Flags().StringVar(&bgApprovalOut, "out", "", "New private approval file")
+	breakGlassApprove.Flags().StringVar(&bgConfirm, "confirm-plan", "", "ID of the plan you reviewed; must match the plan's id exactly")
+	breakGlassApprove.Flags().StringVar(&bgReason, "reason", "", "Required justification, at least 10 characters; recorded in the audit log")
+	breakGlassApprove.Flags().StringVar(&bgApprovalOut, "out", "", "New private file to write the approval to")
 	var autoRunSignerConfig string
 	var autoRunPolicyPath, autoRunKeyPath, autoRunExecutor, autoRunVerifier, autoRunKind, autoRunName, autoRunDB, autoRunMetricsEndpoint string
 	var autoRunTimeout time.Duration
-	autoRun := &cobra.Command{Use: "auto-run", Short: "Detect, draft, automatically approve and execute one pre-authorized low-risk remediation for a single target, end to end -- today, exactly an OOMKilled container's own bump-memory-limit; never applies anything when the signal is ambiguous or absent", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+	autoRun := &cobra.Command{Use: "auto-run", Short: "Detect and fix an OOMKilled target end to end", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if autoRunPolicyPath == "" || (autoRunKeyPath == "") == (autoRunSignerConfig == "") || autoRunExecutor == "" || autoRunVerifier == "" || autoRunKind == "" || autoRunName == "" || autoRunTimeout < time.Second || autoRunTimeout > 2*time.Minute {
 			return fail(2, "auto-run requires --policy, exactly one of --key or --signer-config, --executor-kubeconfig, --verifier-kubeconfig, --kind and --name; --execution-timeout must be 1s..2m")
 		}
@@ -606,21 +806,50 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 		}
 		return nil
 	}}
-	autoRun.Flags().StringVar(&autoRunPolicyPath, "policy", "", "Trusted private lab policy")
-	autoRun.Flags().StringVar(&autoRunKeyPath, "key", "", "Trusted private signing key")
+	autoRun.Long = `Run the whole remediation loop for one target with no human step: look
+for a problem, draft a plan, approve it automatically and execute it, then
+print the execution result as JSON. Today it handles one case: a
+container killed for exceeding its memory limit (OOMKilled), fixed with
+bump-memory-limit.
+
+It does nothing unless the target is in the policy with bump-memory-limit
+listed in its --auto-remediate at 'init'. If no clear OOMKilled signal is
+found it prints status "no-action" and changes nothing. Every check of
+'auto-approve' and 'execute' still applies: cooldown, attempt budget,
+live health, dry-run, one apply and independent verification.
+
+Exit codes: 4 when a check denied the run before any change, 5 when a
+change was attempted and did not verify.
+
+` + signerConfigHelp
+	autoRun.Example = `# Fix an OOMKilled Deployment if the policy pre-authorized it
+k8g lab-remediate auto-run --policy ./lab/policy.json \
+  --key ./lab/approver-key.json \
+  --executor-kubeconfig executor.kubeconfig \
+  --verifier-kubeconfig verifier.kubeconfig \
+  --kind Deployment --name checkout
+
+# Same, and record the plan and result in a database
+k8g lab-remediate auto-run --policy ./lab/policy.json \
+  --key ./lab/approver-key.json \
+  --executor-kubeconfig executor.kubeconfig \
+  --verifier-kubeconfig verifier.kubeconfig \
+  --kind Deployment --name checkout --db k8g.db`
+	autoRun.Flags().StringVar(&autoRunPolicyPath, "policy", "", "Private lab policy file created by 'init'")
+	autoRun.Flags().StringVar(&autoRunKeyPath, "key", "", "Private approver key file")
 	autoRun.Flags().StringVar(&autoRunSignerConfig, "signer-config", "", signerConfigUsage)
-	autoRun.Flags().StringVar(&autoRunExecutor, "executor-kubeconfig", "", "Isolated executor credential file")
-	autoRun.Flags().StringVar(&autoRunVerifier, "verifier-kubeconfig", "", "Independent read-only verifier credential file")
-	autoRun.Flags().StringVar(&autoRunKind, "kind", "", "Target Kind (Deployment, StatefulSet or DaemonSet); must already be in --policy with bump-memory-limit in its own --auto-remediate")
-	autoRun.Flags().StringVar(&autoRunName, "name", "", "Target Name")
-	autoRun.Flags().DurationVar(&autoRunTimeout, "execution-timeout", 90*time.Second, "Total detect/draft/approve/execute/verify deadline (1s..2m)")
-	autoRun.Flags().StringVar(&autoRunDB, "db", "", "Optional SQLite file: persist this plan and its result")
-	autoRun.Flags().StringVar(&autoRunMetricsEndpoint, "metrics-endpoint", "", "Optional Prometheus-compatible base URL this target's own declared --slo entries (see 'init') are queried against at verification time; required only if the policy's target actually declares any")
+	autoRun.Flags().StringVar(&autoRunExecutor, "executor-kubeconfig", "", "Kubeconfig of the isolated executor ServiceAccount that applies changes")
+	autoRun.Flags().StringVar(&autoRunVerifier, "verifier-kubeconfig", "", "Kubeconfig of the separate, read-only ServiceAccount that verifies results")
+	autoRun.Flags().StringVar(&autoRunKind, "kind", "", "Target kind: Deployment, StatefulSet or DaemonSet")
+	autoRun.Flags().StringVar(&autoRunName, "name", "", "Target name; must be a policy target with bump-memory-limit in --auto-remediate")
+	autoRun.Flags().DurationVar(&autoRunTimeout, "execution-timeout", 90*time.Second, "Deadline for the whole detect, approve, apply and verify run (1s to 2m)")
+	autoRun.Flags().StringVar(&autoRunDB, "db", "", "SQLite file to record the plan and its result in (see 'lab-remediate list')")
+	autoRun.Flags().StringVar(&autoRunMetricsEndpoint, "metrics-endpoint", "", "Prometheus-compatible base URL for the target's SLOs; required if it declares any")
 	for _, name := range []string{"preflight", "execute"} {
 		var planPath, policyPath, approvalPath, executorPath, verifierPath, dbPath, metricsEndpoint string
 		var timeout time.Duration
 		preflight := name == "preflight"
-		command := &cobra.Command{Use: name, Short: map[bool]string{true: "Run live prechecks and server dry-run without applying", false: "Consume signed approval, apply once and verify independently"}[preflight], Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		command := &cobra.Command{Use: name, Short: map[bool]string{true: "Check a plan live and dry-run it without applying", false: "Apply an approved plan once and verify the result"}[preflight], Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 			if planPath == "" || policyPath == "" || executorPath == "" || verifierPath == "" || (!preflight && approvalPath == "") || timeout < time.Second || timeout > 2*time.Minute {
 				return fail(2, "explicit plan/policy/isolated kubeconfigs required; execute also requires approval; execution-timeout must be 1s..2m")
 			}
@@ -714,20 +943,63 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 			}
 			return nil
 		}}
-		command.Flags().StringVar(&planPath, "plan", "", "Fresh typed plan")
-		command.Flags().StringVar(&policyPath, "policy", "", "Trusted private lab policy")
-		command.Flags().StringVar(&approvalPath, "approval", "", "Signed single-use approval (execute only)")
-		command.Flags().StringVar(&executorPath, "executor-kubeconfig", "", "Isolated executor credential file")
-		command.Flags().StringVar(&verifierPath, "verifier-kubeconfig", "", "Independent read-only verifier credential file")
-		command.Flags().DurationVar(&timeout, "execution-timeout", 45*time.Second, "Total execution/verification deadline (1s..2m); raise-hpa-max plans default to 2m")
-		command.Flags().StringVar(&dbPath, "db", "", "Optional SQLite file: persist this plan and its result")
-		command.Flags().StringVar(&metricsEndpoint, "metrics-endpoint", "", "Optional Prometheus-compatible base URL this target's own declared --slo entries (see 'init') are queried against at verification time; required only if the target actually declares any")
+		if preflight {
+			command.Long = `Check that a plan could be applied right now, without changing anything:
+the live target is re-read and compared with the plan's baseline, the
+policy and environment are re-validated, and the patch is sent as a
+server-side dry-run. No approval is needed.
+
+Run it before 'execute' to catch a stale plan or a policy mismatch early.
+It prints the result as JSON and exits 4 when a check denies the plan.
+
+See docs/remediation-operations.md.`
+			command.Example = `# Dry-run a plan against the live lab before approving it
+k8g lab-remediate preflight --plan plan.json --policy ./lab/policy.json \
+  --executor-kubeconfig executor.kubeconfig \
+  --verifier-kubeconfig verifier.kubeconfig`
+		} else {
+			command.Long = `Apply an approved plan exactly once and verify the result. It consumes
+the signed approval (an approval works once), re-checks the live target
+and the policy, does a server-side dry-run, applies the patch, then
+verifies through the separate read-only credential that the rollout is
+healthy, dependent Services have ready endpoints and declared SLOs hold.
+
+It prints the execution result as JSON. Exit codes: 4 when a check denied
+the plan before any change, 5 when a change was attempted but did not
+verify (the change may be live; read the result). Every step is written
+to the hash-chained audit log.
+
+See docs/remediation-operations.md.`
+			command.Example = `# Apply an approved plan and verify it
+k8g lab-remediate execute --plan plan.json --policy ./lab/policy.json \
+  --approval approval.json --executor-kubeconfig executor.kubeconfig \
+  --verifier-kubeconfig verifier.kubeconfig
+
+# Same, and record the plan and result in a database
+k8g lab-remediate execute --plan plan.json --policy ./lab/policy.json \
+  --approval approval.json --executor-kubeconfig executor.kubeconfig \
+  --verifier-kubeconfig verifier.kubeconfig --db k8g.db
+
+# Also check the target's declared SLOs in Prometheus
+k8g lab-remediate execute --plan plan.json --policy ./lab/policy.json \
+  --approval approval.json --executor-kubeconfig executor.kubeconfig \
+  --verifier-kubeconfig verifier.kubeconfig \
+  --metrics-endpoint http://prometheus.monitoring:9090`
+		}
+		command.Flags().StringVar(&planPath, "plan", "", "Plan file from 'k8g plan ... --export'; must not be expired")
+		command.Flags().StringVar(&policyPath, "policy", "", "Private lab policy file created by 'init'")
+		command.Flags().StringVar(&approvalPath, "approval", "", "Signed single-use approval file (execute only)")
+		command.Flags().StringVar(&executorPath, "executor-kubeconfig", "", "Kubeconfig of the isolated executor ServiceAccount that applies changes")
+		command.Flags().StringVar(&verifierPath, "verifier-kubeconfig", "", "Kubeconfig of the separate, read-only ServiceAccount that verifies results")
+		command.Flags().DurationVar(&timeout, "execution-timeout", 45*time.Second, "Deadline for the run, including verification (1s to 2m); raise-hpa-max uses 2m")
+		command.Flags().StringVar(&dbPath, "db", "", "SQLite file to record the plan and its result in (see 'lab-remediate list')")
+		command.Flags().StringVar(&metricsEndpoint, "metrics-endpoint", "", "Prometheus-compatible base URL for the target's SLOs; required if it declares any")
 		root.AddCommand(command)
 	}
 	root.AddCommand(init, approve, cosign, keygen, autoApprove, breakGlassApprove, autoRun, remediationsListCommand(out, output), remediationsShowCommand(out, output))
 	for _, name := range []string{"status", "revoke"} {
 		var policyPath string
-		command := &cobra.Command{Use: name, Short: map[string]string{"status": "Inspect bounded local audit results and consumed approvals", "revoke": "Disable the policy and invalidate outstanding approvals"}[name], Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		command := &cobra.Command{Use: name, Short: map[string]string{"status": "Show recent audit results and consumed approvals", "revoke": "Disable the policy and void outstanding approvals"}[name], Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 			if policyPath == "" {
 				return fail(2, "explicit --policy required")
 			}
@@ -752,11 +1024,26 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 			}
 			return json.NewEncoder(out).Encode(status)
 		}}
-		command.Flags().StringVar(&policyPath, "policy", "", "Private lab policy file")
+		if name == "status" {
+			command.Long = `Show what a lab policy has done: recent audit results and the approvals
+already consumed, as JSON. Read-only: it changes nothing. Use
+'verify-audit' to check that the audit log was not tampered with, and
+'list' to browse executions recorded with --db.`
+			command.Example = `# Show recent results for a lab policy
+k8g lab-remediate status --policy ./lab/policy.json`
+		} else {
+			command.Long = `Turn a lab policy off: it is marked disabled, so every later approve and
+execute with it is refused, and approvals already issued stop working.
+It then prints the policy's status as JSON. There is no command to
+re-enable a policy; run 'init' with a new directory to start again.`
+			command.Example = `# Stop all remediation under a lab policy
+k8g lab-remediate revoke --policy ./lab/policy.json`
+		}
+		command.Flags().StringVar(&policyPath, "policy", "", "Private lab policy file created by 'init'")
 		root.AddCommand(command)
 	}
 	var verifyAuditPolicyPath string
-	verifyAudit := &cobra.Command{Use: "verify-audit", Short: "Re-derive the entire audit hash chain from disk and confirm it is unbroken: no gap, no duplicate sequence, no tampered historical record", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+	verifyAudit := &cobra.Command{Use: "verify-audit", Short: "Check that the audit log's hash chain is intact", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if verifyAuditPolicyPath == "" {
 			return fail(2, "explicit --policy required")
 		}
@@ -776,7 +1063,13 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 		}
 		return json.NewEncoder(out).Encode(map[string]any{"ok": true, "verifiedRecords": count})
 	}}
-	verifyAudit.Flags().StringVar(&verifyAuditPolicyPath, "policy", "", "Private lab policy file")
+	verifyAudit.Long = `Re-read a lab policy's whole audit log from disk and recompute its hash
+chain, to prove no record was removed, duplicated or edited afterwards.
+Read-only. It prints {"ok": true, "verifiedRecords": N} when the chain is
+intact; otherwise it prints the first problem found and exits 5.`
+	verifyAudit.Example = `# Check the audit log of a lab policy
+k8g lab-remediate verify-audit --policy ./lab/policy.json`
+	verifyAudit.Flags().StringVar(&verifyAuditPolicyPath, "policy", "", "Private lab policy file created by 'init'")
 	root.AddCommand(verifyAudit)
 	var gwAutoSignerConfig string
 	var gwToken, gwPolicy, gwExecutor, gwVerifier, gwAutoKey, gwAddress, gwDB, gwMetricsEndpoint string
@@ -784,7 +1077,7 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 	var gwAllowNonLoopback, gwServiceAccountAuth bool
 	var gwIdentityBudgetMax, gwNoProgressMinAttempts int
 	var gwOIDC oidcFlags
-	gateway := &cobra.Command{Use: "serve-gateway", Short: "Serve POST /execute (and, with --auto-approve-key, POST /auto-execute) as an authenticated HTTP execution gateway for external agents -- a transport only, in front of the exact same Execute/AutoApprove this package's CLI commands already use", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+	gateway := &cobra.Command{Use: "serve-gateway", Short: "Serve an authenticated HTTP API that executes plans", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if gwToken == "" || gwPolicy == "" || gwExecutor == "" || gwVerifier == "" {
 			return fail(2, "serve-gateway requires --token-file, --policy, --executor-kubeconfig and --verifier-kubeconfig")
 		}
@@ -857,27 +1150,62 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 			return nil
 		})
 	}}
-	gateway.Flags().StringVar(&gwToken, "token-file", "", "Private gateway token file (same format as 'k8g api-token')")
-	gateway.Flags().StringVar(&gwPolicy, "policy", "", "Trusted private lab policy (re-read fresh on every request)")
-	gateway.Flags().StringVar(&gwExecutor, "executor-kubeconfig", "", "Isolated executor credential file")
-	gateway.Flags().StringVar(&gwVerifier, "verifier-kubeconfig", "", "Independent read-only verifier credential file")
-	gateway.Flags().StringVar(&gwAutoKey, "auto-approve-key", "", "Enable POST /auto-execute, signing with this auto-approve key (held server-side only, never returned to a caller) -- omit to serve /execute only")
-	gateway.Flags().StringVar(&gwAutoSignerConfig, "auto-approve-signer-config", "", "Like --auto-approve-key, but signs through the external signer this private config describes (see 'lab-remediate approve --signer-config')")
-	gateway.Flags().StringVar(&gwAddress, "listen", "127.0.0.1:8096", "Literal loopback IP and port")
-	gateway.Flags().DurationVar(&gwTimeout, "execution-timeout", 45*time.Second, "Total execution/verification deadline per request (1s..2m)")
-	gateway.Flags().BoolVar(&gwAllowNonLoopback, "allow-nonloopback-bind", false, "Allow binding a non-loopback address; only the auth/rate-limit checks protect it then, not unreachability")
-	gateway.Flags().BoolVar(&gwServiceAccountAuth, "serviceaccount-auth", false, "Additionally accept Kubernetes ServiceAccount tokens (TokenReview-verified), each mapped to its own distinct identity for the kill-switch/budget checks below -- alongside, never instead of, --token-file")
-	gateway.Flags().StringVar(&gwOIDC.issuerURL, "oidc-issuer-url", "", "Additionally accept OIDC ID tokens from this issuer, each mapped to its own distinct identity -- alongside, never instead of, --token-file")
-	gateway.Flags().StringVar(&gwOIDC.audience, "oidc-audience", "", "Required OIDC audience claim (with --oidc-issuer-url)")
-	gateway.Flags().StringVar(&gwDB, "db", "", "Optional SQLite file: persist every execution attempt (plan, result, identity) and enable --no-progress-* automatic suspension")
-	gateway.Flags().StringVar(&gwMetricsEndpoint, "metrics-endpoint", "", "Prometheus-compatible base URL queried for any SLOs a target declares; required if any are declared")
-	gateway.Flags().IntVar(&gwIdentityBudgetMax, "identity-budget-max", 0, "Maximum /execute or /auto-execute requests one identity may make across ALL targets within --identity-budget-window; 0 disables this check")
-	gateway.Flags().DurationVar(&gwIdentityBudgetWindow, "identity-budget-window", 0, "Trailing window --identity-budget-max is measured over; 0 disables this check")
-	gateway.Flags().IntVar(&gwNoProgressMinAttempts, "no-progress-min-attempts", 0, "Automatically suspend (kill-switch) an identity once it has made this many remediation attempts against the same still-unresolved incident within --no-progress-window; requires --db; 0 disables this check")
-	gateway.Flags().DurationVar(&gwNoProgressWindow, "no-progress-window", 0, "Trailing window --no-progress-min-attempts is measured over; requires --db; 0 disables this check")
+	gateway.Long = `Serve an HTTP API that lets other tools and agents request a remediation
+without holding cluster credentials. POST /execute takes a plan with its
+signed approval (or "dryRun": true for a preflight); POST /auto-execute,
+enabled only by --auto-approve-key or --auto-approve-signer-config, takes
+a plan and approves it on the server under the same rules as
+'auto-approve'. The signing key never leaves the server.
+
+The gateway is only a transport: every request goes through the same
+policy, approval, dry-run, verification and audit checks as 'execute',
+and the policy file is re-read on every request.
+
+Access: callers must present the --token-file bearer token (create one
+with 'k8g api-token'). ServiceAccount and OIDC tokens can be accepted as
+well, each as its own identity for budgets and 'suspend'. The server
+listens on loopback only unless --allow-nonloopback-bind is set.
+
+See docs/remediation-operations.md.`
+	gateway.Example = `# Serve /execute on loopback for a local agent
+k8g api-token --file ~/.k8g/gateway.token
+k8g lab-remediate serve-gateway --token-file ~/.k8g/gateway.token \
+  --policy ./lab/policy.json --executor-kubeconfig executor.kubeconfig \
+  --verifier-kubeconfig verifier.kubeconfig
+
+# Also serve /auto-execute, limit each identity to 10 requests an hour
+k8g lab-remediate serve-gateway --token-file ~/.k8g/gateway.token \
+  --policy ./lab/policy.json --executor-kubeconfig executor.kubeconfig \
+  --verifier-kubeconfig verifier.kubeconfig \
+  --auto-approve-key ./lab/approver-key.json \
+  --identity-budget-max 10 --identity-budget-window 1h
+
+# Suspend an identity that keeps retrying the same incident
+k8g lab-remediate serve-gateway --token-file ~/.k8g/gateway.token \
+  --policy ./lab/policy.json --executor-kubeconfig executor.kubeconfig \
+  --verifier-kubeconfig verifier.kubeconfig --db k8g.db \
+  --no-progress-min-attempts 3 --no-progress-window 30m`
+	gateway.Flags().StringVar(&gwToken, "token-file", "", "Private bearer token file callers must present (create it with 'k8g api-token')")
+	gateway.Flags().StringVar(&gwPolicy, "policy", "", "Private lab policy file created by 'init'; re-read on every request")
+	gateway.Flags().StringVar(&gwExecutor, "executor-kubeconfig", "", "Kubeconfig of the isolated executor ServiceAccount that applies changes")
+	gateway.Flags().StringVar(&gwVerifier, "verifier-kubeconfig", "", "Kubeconfig of the separate, read-only ServiceAccount that verifies results")
+	gateway.Flags().StringVar(&gwAutoKey, "auto-approve-key", "", "Approver key that enables POST /auto-execute; it stays on the server")
+	gateway.Flags().StringVar(&gwAutoSignerConfig, "auto-approve-signer-config", "", "External signer config that enables POST /auto-execute; instead of --auto-approve-key")
+	gateway.Flags().StringVar(&gwAddress, "listen", "127.0.0.1:8096", "IP and port to listen on; must be loopback unless --allow-nonloopback-bind")
+	gateway.Flags().DurationVar(&gwTimeout, "execution-timeout", 45*time.Second, "Deadline per request, including verification (1s to 2m)")
+	gateway.Flags().BoolVar(&gwAllowNonLoopback, "allow-nonloopback-bind", false, "Allow a non-loopback --listen address; then only authentication and limits protect it")
+	gateway.Flags().BoolVar(&gwServiceAccountAuth, "serviceaccount-auth", false, "Also accept Kubernetes ServiceAccount tokens (checked by TokenReview), one identity each")
+	gateway.Flags().StringVar(&gwOIDC.issuerURL, "oidc-issuer-url", "", "Also accept OIDC ID tokens from this issuer, one identity each")
+	gateway.Flags().StringVar(&gwOIDC.audience, "oidc-audience", "", "Audience OIDC tokens must carry; used with --oidc-issuer-url")
+	gateway.Flags().StringVar(&gwDB, "db", "", "SQLite file to record every attempt in; required by the --no-progress-* flags")
+	gateway.Flags().StringVar(&gwMetricsEndpoint, "metrics-endpoint", "", "Prometheus-compatible base URL for targets' SLOs; required if any target declares them")
+	gateway.Flags().IntVar(&gwIdentityBudgetMax, "identity-budget-max", 0, "Most requests one identity may make, across all targets, per window; 0 is off")
+	gateway.Flags().DurationVar(&gwIdentityBudgetWindow, "identity-budget-window", 0, "Window --identity-budget-max counts over; 0 is off")
+	gateway.Flags().IntVar(&gwNoProgressMinAttempts, "no-progress-min-attempts", 0, "Suspend an identity after this many attempts on one unresolved incident; needs --db; 0 is off")
+	gateway.Flags().DurationVar(&gwNoProgressWindow, "no-progress-window", 0, "Window --no-progress-min-attempts counts over; needs --db; 0 is off")
 	root.AddCommand(gateway)
 	var suspendPolicy, suspendIdentity, suspendReason string
-	suspend := &cobra.Command{Use: "suspend", Short: "Kill-switch: durably suspend an identity so every subsequent execgateway /execute and /auto-execute request from it is refused until 'resume'", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+	suspend := &cobra.Command{Use: "suspend", Short: "Block an identity from the execution gateway", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if suspendPolicy == "" {
 			return fail(2, "explicit --policy required")
 		}
@@ -899,12 +1227,28 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 		_, err = fmt.Fprintf(out, "Suspended identity %q\n", suspendIdentity)
 		return err
 	}}
-	suspend.Flags().StringVar(&suspendPolicy, "policy", "", "Private lab policy file")
-	suspend.Flags().StringVar(&suspendIdentity, "identity", "", "Identity to suspend (\"\" is the shared static-token sentinel used when no TokenReviewer is configured)")
-	suspend.Flags().StringVar(&suspendReason, "reason", "", "Mandatory, audited reason this identity is being suspended")
+	suspend.Long = `Kill switch for the execution gateway: block one caller identity so
+'serve-gateway' refuses all its /execute and /auto-execute requests until
+'resume'. The block and its reason are stored in the policy's state, so
+they survive gateway restarts.
+
+Identities are ServiceAccount or OIDC subjects when the gateway accepts
+those; callers using only the shared --token-file token are the empty
+identity "". Check one with 'suspended'.`
+	suspend.Example = `# Block an agent's ServiceAccount from executing remediations
+k8g lab-remediate suspend --policy ./lab/policy.json \
+  --identity system:serviceaccount:ops:remediation-agent \
+  --reason "repeated restarts of checkout without effect"
+
+# Block every caller that uses the shared token file
+k8g lab-remediate suspend --policy ./lab/policy.json --identity "" \
+  --reason "token may have leaked"`
+	suspend.Flags().StringVar(&suspendPolicy, "policy", "", "Private lab policy file created by 'init'")
+	suspend.Flags().StringVar(&suspendIdentity, "identity", "", `Identity to suspend; "" is everyone using the shared --token-file token`)
+	suspend.Flags().StringVar(&suspendReason, "reason", "", "Required reason for the suspension, stored with it and shown by 'suspended'")
 	root.AddCommand(suspend)
 	var resumePolicy, resumeIdentity string
-	resume := &cobra.Command{Use: "resume", Short: "Reverse 'suspend': let a previously kill-switched identity execute again", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+	resume := &cobra.Command{Use: "resume", Short: "Let a suspended identity use the gateway again", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if resumePolicy == "" {
 			return fail(2, "explicit --policy required")
 		}
@@ -923,11 +1267,16 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 		_, err = fmt.Fprintf(out, "Resumed identity %q\n", resumeIdentity)
 		return err
 	}}
-	resume.Flags().StringVar(&resumePolicy, "policy", "", "Private lab policy file")
-	resume.Flags().StringVar(&resumeIdentity, "identity", "", "Identity to resume")
+	resume.Long = `Undo 'suspend': let one identity send /execute and /auto-execute requests
+to the execution gateway again. Budgets and every other check still apply.`
+	resume.Example = `# Unblock an agent's ServiceAccount
+k8g lab-remediate resume --policy ./lab/policy.json \
+  --identity system:serviceaccount:ops:remediation-agent`
+	resume.Flags().StringVar(&resumePolicy, "policy", "", "Private lab policy file created by 'init'")
+	resume.Flags().StringVar(&resumeIdentity, "identity", "", "Identity to resume, as given to 'suspend'")
 	root.AddCommand(resume)
 	var suspendedPolicy, suspendedIdentity string
-	suspended := &cobra.Command{Use: "suspended", Short: "Report whether one identity is currently kill-switched", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+	suspended := &cobra.Command{Use: "suspended", Short: "Check whether an identity is suspended", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if suspendedPolicy == "" {
 			return fail(2, "explicit --policy required")
 		}
@@ -946,8 +1295,13 @@ func remediateCommand(out io.Writer, output *string, connectForAuth func() (*res
 		}
 		return json.NewEncoder(out).Encode(map[string]any{"suspended": isSuspended, "record": rec})
 	}}
-	suspended.Flags().StringVar(&suspendedPolicy, "policy", "", "Private lab policy file")
-	suspended.Flags().StringVar(&suspendedIdentity, "identity", "", "Identity to check")
+	suspended.Long = `Report whether one identity is blocked from the execution gateway, and if
+so when and why, as JSON. Read-only.`
+	suspended.Example = `# Check an agent's ServiceAccount
+k8g lab-remediate suspended --policy ./lab/policy.json \
+  --identity system:serviceaccount:ops:remediation-agent`
+	suspended.Flags().StringVar(&suspendedPolicy, "policy", "", "Private lab policy file created by 'init'")
+	suspended.Flags().StringVar(&suspendedIdentity, "identity", "", "Identity to check, as given to 'suspend'")
 	root.AddCommand(suspended)
 	return root
 }

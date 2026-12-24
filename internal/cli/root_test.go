@@ -13,7 +13,7 @@ func TestCLI(t *testing.T) {
 		args []string
 		code int
 		want string
-	}{{[]string{"incidents", "--file", "../../testdata/replay.json", "-o", "json"}, 0, `"incidents":`}, {[]string{"version"}, 0, "k8g"}, {[]string{"--help"}, 0, "scan"}, {[]string{"completion", "zsh"}, 0, "compdef"}, {[]string{"replay", "--file", "../../testdata/replay.json", "-o", "json"}, 0, `"calls": 0`}, {[]string{"replay", "--file", "../../testdata/replay.json", "--fail-on", "warning"}, 6, "pod.crash-loop"}, {[]string{"scan", "--llm", "choice"}, 2, ""}, {[]string{"scan", "--timeout", "0s"}, 2, ""}, {[]string{"scan", "-A", "-n", "demo"}, 2, ""}, {[]string{"replay"}, 2, ""}, {[]string{"apply"}, 2, ""}} {
+	}{{[]string{"incidents", "--file", "../../testdata/replay.json", "-o", "json"}, 0, `"incidents":`}, {[]string{"version"}, 0, "K8G Version:"}, {[]string{"--help"}, 0, "scan"}, {[]string{"completion", "zsh"}, 0, "compdef"}, {[]string{"replay", "--file", "../../testdata/replay.json", "-o", "json"}, 0, `"calls": 0`}, {[]string{"replay", "--file", "../../testdata/replay.json", "--fail-on", "warning"}, 6, "pod.crash-loop"}, {[]string{"scan", "--llm", "choice"}, 2, ""}, {[]string{"scan", "--timeout", "0s"}, 2, ""}, {[]string{"scan", "-A", "-n", "demo"}, 2, ""}, {[]string{"replay"}, 2, ""}, {[]string{"apply"}, 2, ""}} {
 		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
 			var out, err bytes.Buffer
 			code := Execute(context.Background(), tt.args, &out, &err)
@@ -68,5 +68,13 @@ func TestUnreachablePrometheusDegradesToLimitation(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("missing metrics-probe limitation in %v", report.Limitations)
+	}
+}
+
+// 'version' prints one labelled fact per line, like kubectl version.
+func TestVersionOutput(t *testing.T) {
+	out, stderr, code := runCLI(t, "version")
+	if code != 0 || out != "K8G Version: "+Version+"\nCommit: "+Commit+"\n" {
+		t.Fatalf("exit %d %q %s", code, out, stderr)
 	}
 }

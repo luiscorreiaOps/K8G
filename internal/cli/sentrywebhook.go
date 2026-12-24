@@ -81,76 +81,119 @@ func loadSentrySecret(path string) ([]byte, error) {
 // LLM investigation. See internal/sentrywebhook for the signing scheme.
 func sentryWebhookCommands(out, errOut io.Writer, cfg *config.Config, collect func(context.Context) (domain.Bundle, error)) []*cobra.Command {
 	var secretPath string
-	importSecret := &cobra.Command{Use: "sentry-webhook-import-secret", Short: "Import this Sentry Internal Integration's own client secret into a new private credential file, read from stdin", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
-		if secretPath == "" {
-			return fail(2, "sentry-webhook-import-secret requires --file")
-		}
-		raw, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), 4097))
-		if err != nil || len(raw) > 4096 {
-			return fail(2, "cannot read the client secret from stdin")
-		}
-		secret := bytesTrimNewline(raw)
-		if err := importSentrySecret(secretPath, secret); err != nil {
-			return fail(1, "cannot create secret file: "+err.Error())
-		}
-		_, err = fmt.Fprintf(out, "Imported private sentry-webhook client secret file %q\n", secretPath)
-		return err
-	}}
-	importSecret.Flags().StringVar(&secretPath, "file", "", "New secret JSON file (0600), never overwritten")
+	importSecret := &cobra.Command{Use: "sentry-webhook-import-secret", Short: "Import this Sentry Internal Integration's own client secret into a new private credential file, read from stdin",
+		Long: `Save the client secret of your Sentry Internal Integration in a new file
+only you can read (mode 0600), for 'k8g sentry-webhook-serve'. Sentry
+creates this secret, so K8G imports it instead of generating one.
+
+The secret is read from standard input, so it never lands in your shell
+history or the process list, and it is never printed. It must be at least
+32 bytes; a trailing newline is dropped. An existing file is never
+overwritten.`,
+		Example: `# Paste the secret, press Enter, then Ctrl-D
+k8g sentry-webhook-import-secret --file ~/.config/k8g-tokens/sentry.secret
+
+# Import it from a file your secret manager wrote
+k8g sentry-webhook-import-secret --file ~/.config/k8g-tokens/sentry.secret \
+  < /run/secrets/sentry-client-secret`,
+		Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+			if secretPath == "" {
+				return fail(2, "sentry-webhook-import-secret requires --file")
+			}
+			raw, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), 4097))
+			if err != nil || len(raw) > 4096 {
+				return fail(2, "cannot read the client secret from stdin")
+			}
+			secret := bytesTrimNewline(raw)
+			if err := importSentrySecret(secretPath, secret); err != nil {
+				return fail(1, "cannot create secret file: "+err.Error())
+			}
+			_, err = fmt.Fprintf(out, "Imported private sentry-webhook client secret file %q\n", secretPath)
+			return err
+		}}
+	importSecret.Flags().StringVar(&secretPath, "file", "", "Path of the new secret file (required); must not exist, created 0600")
 
 	var credential, address, incidentsDB string
 	var allowNonLoopback bool
-	serve := &cobra.Command{Use: "sentry-webhook-serve", Short: "Receive Sentry's Internal Integration issue webhook and persist an automatically re-collected Incident per created/unresolved/resolved issue", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
-		if credential == "" {
-			return fail(2, "sentry-webhook-serve requires explicit --secret-file")
-		}
-		if incidentsDB == "" {
-			return fail(2, "sentry-webhook-serve requires --incidents-db: a background receiver with nothing synchronously watching it must persist what it finds")
-		}
-		secret, err := loadSentrySecret(credential)
-		if err != nil {
-			return fail(2, err.Error())
-		}
-		store, err := incidentstore.Open(incidentsDB)
-		if err != nil {
-			return fail(1, "cannot open incidents database: "+storageError(err))
-		}
-		defer store.Close()
-		timeout, _ := time.ParseDuration(cfg.Timeout)
-		log := logFor(cmd, "sentry-webhook")
-		opts := sentrywebhook.Options{
-			Logger:    log,
-			Secret:    secret,
-			Namespace: cfg.Namespace,
-			Timeout:   timeout,
-			Collect:   collect,
-			Store:     store,
-			Notify: func(accepted int, err error) {
-				if err != nil {
-					log.Errorf("%d issue(s) accepted, investigation failed: %s", accepted, err)
-					return
-				}
-				log.Infof("%d issue(s) accepted and persisted", accepted)
-			},
-		}
-		handler, err := sentrywebhook.New(opts)
-		if err != nil {
-			return fail(2, err.Error())
-		}
-		if err := handler.Resume(cmd.Context()); err != nil {
-			return fail(1, "cannot resume a pending investigation left by a prior run: "+err.Error())
-		}
-		return runLogged(cmd, log, "sentry-webhook-serve", []logx.Field{logx.F("listen", address), namespaceField(cmd, cfg.Namespace), logx.F("timeout", cfg.Timeout), logx.F("incidents db", incidentsDB)}, func() error {
-			if err := sentrywebhook.Serve(cmd.Context(), address, handler, allowNonLoopback, func(a string) { log.Infof("Authenticated Sentry webhook receiver listening on %s", a) }); err != nil {
-				return fail(1, err.Error())
+	serve := &cobra.Command{Use: "sentry-webhook-serve", Short: "Receive Sentry's Internal Integration issue webhook and persist an automatically re-collected Incident per created/unresolved/resolved issue",
+		Long: `Turn Sentry issues into K8G incidents. Point a Sentry Internal
+Integration's webhook at /sentry-webhook and subscribe it to issue events:
+each created, unresolved (reopened) or resolved issue triggers a fresh
+read-only scan of the served namespace, and the incidents it finds are
+saved to --incidents-db. No AI investigation is started. Issues tagged
+with another namespace and triage actions such as assigned are ignored.
+
+Every request is checked against its Sentry-Hook-Signature header, an
+HMAC-SHA256 of the body keyed with the integration's client secret (save
+it first with 'k8g sentry-webhook-import-secret'). Sentry signs no
+timestamp, so a captured request would verify again: keep the endpoint
+private. Repeated deliveries of the same issue action are merged, and a
+scan cut short by a restart resumes on the next start.
+
+The receiver listens on loopback unless --allow-nonloopback-bind is set,
+which it usually needs because Sentry runs elsewhere. Then only the
+signature protects it, so limit who can reach it.`,
+		Example: `# Import the client secret, then receive issues for one namespace
+k8g sentry-webhook-import-secret --file ~/.config/k8g-tokens/sentry.secret
+k8g sentry-webhook-serve -n shop \
+  --secret-file ~/.config/k8g-tokens/sentry.secret \
+  --incidents-db ~/k8g/incidents.db
+
+# In a cluster: listen on all interfaces so Sentry can reach it
+k8g sentry-webhook-serve -n shop --secret-file /var/run/k8g/sentry.secret \
+  --incidents-db /data/incidents.db \
+  --listen 0.0.0.0:8098 --allow-nonloopback-bind`,
+		Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+			if credential == "" {
+				return fail(2, "sentry-webhook-serve requires explicit --secret-file")
 			}
-			return nil
-		})
-	}}
-	serve.Flags().StringVar(&credential, "secret-file", "", "Private sentry-webhook client secret file (see 'k8g sentry-webhook-import-secret')")
-	serve.Flags().StringVar(&incidentsDB, "incidents-db", "", "SQLite incidents database to persist automatically re-collected Incidents into")
-	serve.Flags().StringVar(&address, "listen", "127.0.0.1:8098", "Literal IP and port (loopback unless --allow-nonloopback-bind)")
-	serve.Flags().BoolVar(&allowNonLoopback, "allow-nonloopback-bind", false, "Allow binding a non-loopback address; signature verification still applies, but reachability itself is no longer restricted to loopback -- use with a service mesh sidecar, your own NetworkPolicy, or an explicitly routable listenAddress so Sentry (virtually never in the same Pod) can actually reach it")
+			if incidentsDB == "" {
+				return fail(2, "sentry-webhook-serve requires --incidents-db: a background receiver with nothing synchronously watching it must persist what it finds")
+			}
+			secret, err := loadSentrySecret(credential)
+			if err != nil {
+				return fail(2, err.Error())
+			}
+			store, err := incidentstore.Open(incidentsDB)
+			if err != nil {
+				return fail(1, "cannot open incidents database: "+storageError(err))
+			}
+			defer store.Close()
+			timeout, _ := time.ParseDuration(cfg.Timeout)
+			log := logFor(cmd, "sentry-webhook")
+			opts := sentrywebhook.Options{
+				Logger:    log,
+				Secret:    secret,
+				Namespace: cfg.Namespace,
+				Timeout:   timeout,
+				Collect:   collect,
+				Store:     store,
+				Notify: func(accepted int, err error) {
+					if err != nil {
+						log.Errorf("%d issue(s) accepted, investigation failed: %s", accepted, err)
+						return
+					}
+					log.Infof("%d issue(s) accepted and persisted", accepted)
+				},
+			}
+			handler, err := sentrywebhook.New(opts)
+			if err != nil {
+				return fail(2, err.Error())
+			}
+			if err := handler.Resume(cmd.Context()); err != nil {
+				return fail(1, "cannot resume a pending investigation left by a prior run: "+err.Error())
+			}
+			return runLogged(cmd, log, "sentry-webhook-serve", []logx.Field{logx.F("listen", address), namespaceField(cmd, cfg.Namespace), logx.F("timeout", cfg.Timeout), logx.F("incidents db", incidentsDB)}, func() error {
+				if err := sentrywebhook.Serve(cmd.Context(), address, handler, allowNonLoopback, func(a string) { log.Infof("Authenticated Sentry webhook receiver listening on %s", a) }); err != nil {
+					return fail(1, err.Error())
+				}
+				return nil
+			})
+		}}
+	serve.Flags().StringVar(&credential, "secret-file", "", "Secret file from 'k8g sentry-webhook-import-secret' (required)")
+	serve.Flags().StringVar(&incidentsDB, "incidents-db", "", usageReceiverDB)
+	serve.Flags().StringVar(&address, "listen", "127.0.0.1:8098", usageListenOrNonLoop)
+	serve.Flags().BoolVar(&allowNonLoopback, "allow-nonloopback-bind", false, "Allow a non-loopback --listen, so Sentry can reach it; signatures are still checked")
 	return []*cobra.Command{importSecret, serve}
 }
 

@@ -510,135 +510,164 @@ func doctorCommand(out io.Writer, output *string, collect func(context.Context) 
 	var noProgress bool
 	ext := &externalAnalyzerFlags{}
 	ext.learned.decl = learnedConf
-	cmd := &cobra.Command{Use: "doctor", Short: "Health-check this installation: API discovery/collection coverage plus every configured optional dependency", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
-		ctx := cmd.Context()
-		defer egressSetup.close()
-		started := time.Now()
-		// Every independent check runs at once; the cluster checks run in
-		// order inside one step, and the checks that evaluate rules on the
-		// collected snapshot run after it.
-		steps := []doctorStep{
-			{"cluster", nil},
-			// Both model checks share the egress setup, so they run in turn.
-			{"model", func(ctx context.Context) []doctorCheck {
-				return []doctorCheck{checkModelEndpoint(ctx, egressSetup, modelEndpoint, modelName, modelAllowNonLoopback, modelAllowedHosts, modelTLSTrustFile), checkModelEgress(egressSetup)}
-			}},
-			{"loki", func(ctx context.Context) []doctorCheck {
-				return []doctorCheck{checkLoki(ctx, lokiEndpoint, &headerFlags.loki)}
-			}},
-			{"prometheus", func(ctx context.Context) []doctorCheck {
-				return []doctorCheck{checkPrometheus(ctx, prometheusEndpoint, &headerFlags.prometheus)}
-			}},
-			{"tempo", func(ctx context.Context) []doctorCheck {
-				return []doctorCheck{checkTempo(ctx, tempoEndpoint, &headerFlags.tempo)}
-			}},
-			{"elasticsearch", func(ctx context.Context) []doctorCheck {
-				return []doctorCheck{checkElasticsearch(ctx, elasticsearchEndpoint, elasticsearchIndex, &headerFlags.elasticsearch)}
-			}},
-			{"jaeger", func(ctx context.Context) []doctorCheck {
-				return []doctorCheck{checkJaeger(ctx, jaegerEndpoint, &headerFlags.jaeger)}
-			}},
-			{"external-analyzers", func(ctx context.Context) []doctorCheck { return checkExternalAnalyzers(ctx, ext) }},
-			{"guardian-webhook", func(ctx context.Context) []doctorCheck {
-				return []doctorCheck{checkGuardianWebhook(ctx, guardianEndpoint, guardianCA, guardianInsecure, guardianAuth)}
-			}},
-			{"exec-gateway", func(ctx context.Context) []doctorCheck {
-				return []doctorCheck{checkExecGateway(ctx, gatewayEndpoint, gatewayCA, gatewayInsecure)}
-			}},
-			{"incidents-db", func(context.Context) []doctorCheck { return []doctorCheck{checkIncidentsDB(incidentsDB)} }},
-			{"evidence-vault", func(context.Context) []doctorCheck { return []doctorCheck{checkVault(vaultKeyFile, vaultDir)} }},
-			{"audit-chain", func(context.Context) []doctorCheck { return []doctorCheck{checkAuditChain(remediationPolicy)} }},
-			{"jira", func(ctx context.Context) []doctorCheck {
-				return []doctorCheck{checkJira(ctx, jiraURL, jiraProject, jiraIssueType, jiraCredentialsFile)}
-			}},
-			{"servicenow", func(ctx context.Context) []doctorCheck { return []doctorCheck{checkServiceNow(ctx, serviceNowOpts)} }},
-			{"pagerduty", func(context.Context) []doctorCheck { return []doctorCheck{checkPagerDuty(pagerDutyKeyFile)} }},
-		}
-		progress := doctorProgress(cmd, len(steps)+2, noProgress)
-		defer progress.Stop()
-		if progress != nil {
-			// Log lines go above the animated line instead of through it.
-			if prev := logx.From(ctx).SetOutput(progress); prev != nil {
-				defer logx.From(ctx).SetOutput(prev)
+	cmd := &cobra.Command{Use: "doctor", Short: "Health-check this installation: API discovery/collection coverage plus every configured optional dependency",
+		Long: `Check that K8G can do its job here: that it reaches the cluster, which
+resources it can list and what it cannot see, and that every optional
+dependency you name answers. Run it first after installing, and again
+whenever a scan looks incomplete.
+
+The cluster check always runs. Every other check runs only when you pass
+its flag (for example --prometheus-endpoint or --incidents-db); without
+it the check is reported as not configured, so a minimal install passes.
+Failing checks come with a suggested fix. The command exits 3 when any
+check fails.
+
+Doctor only reads. It sends one minimal query to each backend you name,
+one trivial request to a model endpoint, and a read-only request to Jira
+or ServiceNow; it never creates tickets or alerts (a PagerDuty key is
+only validated). Credentials are never printed. To send a real test
+notification, use 'k8g integrations test'.`,
+		Example: `# Check cluster access and what K8G can collect
+k8g doctor
+
+# Also check Prometheus, Loki and an incidents database
+k8g doctor --prometheus-endpoint http://127.0.0.1:9090 \
+  --loki-endpoint http://127.0.0.1:3100 --incidents-db incidents.db
+
+# Check a local model endpoint
+k8g doctor --model-endpoint http://127.0.0.1:11434 --model qwen2.5:1.5b
+
+# Machine-readable report for CI
+k8g doctor -o json`,
+		Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := cmd.Context()
+			defer egressSetup.close()
+			started := time.Now()
+			// Every independent check runs at once; the cluster checks run in
+			// order inside one step, and the checks that evaluate rules on the
+			// collected snapshot run after it.
+			steps := []doctorStep{
+				{"cluster", nil},
+				// Both model checks share the egress setup, so they run in turn.
+				{"model", func(ctx context.Context) []doctorCheck {
+					return []doctorCheck{checkModelEndpoint(ctx, egressSetup, modelEndpoint, modelName, modelAllowNonLoopback, modelAllowedHosts, modelTLSTrustFile), checkModelEgress(egressSetup)}
+				}},
+				{"loki", func(ctx context.Context) []doctorCheck {
+					return []doctorCheck{checkLoki(ctx, lokiEndpoint, &headerFlags.loki)}
+				}},
+				{"prometheus", func(ctx context.Context) []doctorCheck {
+					return []doctorCheck{checkPrometheus(ctx, prometheusEndpoint, &headerFlags.prometheus)}
+				}},
+				{"tempo", func(ctx context.Context) []doctorCheck {
+					return []doctorCheck{checkTempo(ctx, tempoEndpoint, &headerFlags.tempo)}
+				}},
+				{"elasticsearch", func(ctx context.Context) []doctorCheck {
+					return []doctorCheck{checkElasticsearch(ctx, elasticsearchEndpoint, elasticsearchIndex, &headerFlags.elasticsearch)}
+				}},
+				{"jaeger", func(ctx context.Context) []doctorCheck {
+					return []doctorCheck{checkJaeger(ctx, jaegerEndpoint, &headerFlags.jaeger)}
+				}},
+				{"external-analyzers", func(ctx context.Context) []doctorCheck { return checkExternalAnalyzers(ctx, ext) }},
+				{"guardian-webhook", func(ctx context.Context) []doctorCheck {
+					return []doctorCheck{checkGuardianWebhook(ctx, guardianEndpoint, guardianCA, guardianInsecure, guardianAuth)}
+				}},
+				{"exec-gateway", func(ctx context.Context) []doctorCheck {
+					return []doctorCheck{checkExecGateway(ctx, gatewayEndpoint, gatewayCA, gatewayInsecure)}
+				}},
+				{"incidents-db", func(context.Context) []doctorCheck { return []doctorCheck{checkIncidentsDB(incidentsDB)} }},
+				{"evidence-vault", func(context.Context) []doctorCheck { return []doctorCheck{checkVault(vaultKeyFile, vaultDir)} }},
+				{"audit-chain", func(context.Context) []doctorCheck { return []doctorCheck{checkAuditChain(remediationPolicy)} }},
+				{"jira", func(ctx context.Context) []doctorCheck {
+					return []doctorCheck{checkJira(ctx, jiraURL, jiraProject, jiraIssueType, jiraCredentialsFile)}
+				}},
+				{"servicenow", func(ctx context.Context) []doctorCheck { return []doctorCheck{checkServiceNow(ctx, serviceNowOpts)} }},
+				{"pagerduty", func(context.Context) []doctorCheck { return []doctorCheck{checkPagerDuty(pagerDutyKeyFile)} }},
 			}
-		}
-		var b domain.Bundle
-		var bundleOK bool
-		steps[0].run = func(ctx context.Context) []doctorCheck {
+			progress := doctorProgress(cmd, len(steps)+2, noProgress)
+			defer progress.Stop()
+			if progress != nil {
+				// Log lines go above the animated line instead of through it.
+				if prev := logx.From(ctx).SetOutput(progress); prev != nil {
+					defer logx.From(ctx).SetOutput(prev)
+				}
+			}
+			var b domain.Bundle
+			var bundleOK bool
+			steps[0].run = func(ctx context.Context) []doctorCheck {
+				var checks []doctorCheck
+				checks, b, bundleOK = doctorCluster(ctx, collect, connect)
+				return checks
+			}
+			results := runDoctorSteps(ctx, steps, progress)
+			// Rules from --local-rules and the learned packs are evaluated on
+			// the collected snapshot, so they wait for it.
+			var snapshot *domain.Bundle
+			if bundleOK {
+				snapshot = &b
+			}
+			now := time.Now()
+			progress.Begin("local-rules")
+			rules := checkLocalRules(ext.localRules, snapshot, now)
+			progress.End("local-rules")
+			progress.Begin("learned-pack")
+			learned := checkLearnedPacks(ctx, &ext.learned, snapshot, now)
+			progress.End("learned-pack")
 			var checks []doctorCheck
-			checks, b, bundleOK = doctorCluster(ctx, collect, connect)
-			return checks
-		}
-		results := runDoctorSteps(ctx, steps, progress)
-		// Rules from --local-rules and the learned packs are evaluated on
-		// the collected snapshot, so they wait for it.
-		var snapshot *domain.Bundle
-		if bundleOK {
-			snapshot = &b
-		}
-		now := time.Now()
-		progress.Begin("local-rules")
-		rules := checkLocalRules(ext.localRules, snapshot, now)
-		progress.End("local-rules")
-		progress.Begin("learned-pack")
-		learned := checkLearnedPacks(ctx, &ext.learned, snapshot, now)
-		progress.End("learned-pack")
-		var checks []doctorCheck
-		for i, r := range results {
-			checks = append(checks, r...)
-			if steps[i].name == "jaeger" {
-				// Learning and local rules sit with the telemetry they
-				// build on, before the integrations.
-				checks = append(checks, rules)
-				checks = append(checks, learned...)
+			for i, r := range results {
+				checks = append(checks, r...)
+				if steps[i].name == "jaeger" {
+					// Learning and local rules sit with the telemetry they
+					// build on, before the integrations.
+					checks = append(checks, rules)
+					checks = append(checks, learned...)
+				}
 			}
-		}
-		checks = withFixes(checks, b.Coverage)
-		progress.Stop()
-		if err := renderDoctor(out, checks, *output, doctorView{Took: time.Since(started), Width: doctorWidth(out)}); err != nil {
-			return fail(1, "cannot write output")
-		}
-		failed := 0
-		for _, c := range checks {
-			if c.Status == doctorFail {
-				failed++
+			checks = withFixes(checks, b.Coverage)
+			progress.Stop()
+			if err := renderDoctor(out, checks, *output, doctorView{Took: time.Since(started), Width: doctorWidth(out)}); err != nil {
+				return fail(1, "cannot write output")
 			}
-		}
-		if failed > 0 {
-			return fail(3, fmt.Sprintf("doctor found %d failing check(s)", failed))
-		}
-		return nil
-	}}
-	cmd.Flags().StringVar(&guardianAuth.tokenFile, "guardian-webhook-token-file", "", "Token file matching the webhook's --status-token-file, sent as a bearer token to GET /status")
-	cmd.Flags().StringVar(&guardianAuth.certFile, "guardian-webhook-cert", "", "Client certificate signed by the webhook's --client-ca, for GET /status (with --guardian-webhook-key)")
-	cmd.Flags().StringVar(&guardianAuth.keyFile, "guardian-webhook-key", "", "Private key of --guardian-webhook-cert")
-	cmd.Flags().BoolVar(&noProgress, "no-progress", false, "Do not animate the progress line on a terminal's stderr (it is never shown when stderr is not a terminal)")
+			failed := 0
+			for _, c := range checks {
+				if c.Status == doctorFail {
+					failed++
+				}
+			}
+			if failed > 0 {
+				return fail(3, fmt.Sprintf("doctor found %d failing check(s)", failed))
+			}
+			return nil
+		}}
+	cmd.Flags().StringVar(&guardianAuth.tokenFile, "guardian-webhook-token-file", "", "Token file matching the webhook's --status-token-file, sent to its /status endpoint")
+	cmd.Flags().StringVar(&guardianAuth.certFile, "guardian-webhook-cert", "", "Client certificate signed by the webhook's --client-ca; needs --guardian-webhook-key")
+	cmd.Flags().StringVar(&guardianAuth.keyFile, "guardian-webhook-key", "", "Private key file for --guardian-webhook-cert")
+	cmd.Flags().BoolVar(&noProgress, "no-progress", false, "Do not show the animated progress line (it only appears on a terminal)")
 	ext.register(cmd)
-	cmd.Flags().StringVar(&modelEndpoint, "model-endpoint", "", "Local model endpoint to probe with a trivial real A/B call (same shape as 'investigate'/'serve' --model-endpoint); omit to skip this check")
-	cmd.Flags().StringVar(&modelName, "model", "", "Model name to probe at --model-endpoint")
-	cmd.Flags().BoolVar(&modelAllowNonLoopback, "model-allow-nonloopback", false, "Allow --model-endpoint to be an on-premises HTTPS origin instead of literal loopback (requires --model-allowed-host)")
-	cmd.Flags().StringArrayVar(&modelAllowedHosts, "model-allowed-host", nil, "Repeatable: an exact host:port --model-endpoint is permitted to be when --model-allow-nonloopback is set")
-	cmd.Flags().StringVar(&modelTLSTrustFile, "model-tls-trust-file", "", "Optional CA/certificate (PEM) to trust for a non-loopback --model-endpoint")
-	cmd.Flags().StringVar(&lokiEndpoint, "loki-endpoint", "", "Loki base URL to probe with a minimal query; omit to skip this check")
-	cmd.Flags().StringVar(&prometheusEndpoint, "prometheus-endpoint", "", "Prometheus-compatible base URL to probe with a minimal query; omit to skip this check")
-	cmd.Flags().StringVar(&tempoEndpoint, "tempo-endpoint", "", "Tempo base URL to probe with a minimal search; omit to skip this check")
-	cmd.Flags().StringVar(&elasticsearchEndpoint, "elasticsearch-endpoint", "", "Elasticsearch base URL to probe with a minimal search; omit to skip this check")
-	cmd.Flags().StringVar(&elasticsearchIndex, "elasticsearch-index", "", "Elasticsearch index (or pattern/alias) to search; required with --elasticsearch-endpoint")
-	cmd.Flags().StringVar(&jaegerEndpoint, "jaeger-endpoint", "", "Jaeger query service base URL to probe with GET /api/services; omit to skip this check")
+	cmd.Flags().StringVar(&modelEndpoint, "model-endpoint", "", "Model endpoint to test with one trivial request, as in 'k8g investigate'; skipped if empty")
+	cmd.Flags().StringVar(&modelName, "model", "", "Model name to test at --model-endpoint")
+	cmd.Flags().BoolVar(&modelAllowNonLoopback, "model-allow-nonloopback", false, "Allow an on-premises HTTPS --model-endpoint, not only loopback; needs --model-allowed-host")
+	cmd.Flags().StringArrayVar(&modelAllowedHosts, "model-allowed-host", nil, "Exact host:port --model-endpoint may use with --model-allow-nonloopback; repeatable")
+	cmd.Flags().StringVar(&modelTLSTrustFile, "model-tls-trust-file", "", "CA certificate (PEM) to trust for a non-loopback --model-endpoint")
+	cmd.Flags().StringVar(&lokiEndpoint, "loki-endpoint", "", "Loki base URL to test with a minimal query; skipped if empty")
+	cmd.Flags().StringVar(&prometheusEndpoint, "prometheus-endpoint", "", "Prometheus-compatible base URL to test with a minimal query; skipped if empty")
+	cmd.Flags().StringVar(&tempoEndpoint, "tempo-endpoint", "", "Tempo base URL to test with a minimal search; skipped if empty")
+	cmd.Flags().StringVar(&elasticsearchEndpoint, "elasticsearch-endpoint", "", "Elasticsearch base URL to test with a minimal search; needs --elasticsearch-index")
+	cmd.Flags().StringVar(&elasticsearchIndex, "elasticsearch-index", "", "Elasticsearch index, pattern or alias to search")
+	cmd.Flags().StringVar(&jaegerEndpoint, "jaeger-endpoint", "", "Jaeger query service base URL to test by listing services; skipped if empty")
 	headerFlags.register(cmd.Flags(), "loki", "prometheus", "tempo", "elasticsearch", "jaeger")
-	cmd.Flags().StringVar(&guardianEndpoint, "guardian-webhook-endpoint", "", "Guardian webhook's https:// origin to query GET /status on; omit to skip this check")
-	cmd.Flags().StringVar(&guardianCA, "guardian-webhook-ca", "", "CA certificate file to verify the Guardian webhook's TLS cert")
-	cmd.Flags().BoolVar(&guardianInsecure, "guardian-webhook-insecure-skip-verify", false, "Skip TLS verification for --guardian-webhook-endpoint instead of supplying --guardian-webhook-ca")
-	cmd.Flags().StringVar(&gatewayEndpoint, "exec-gateway-endpoint", "", "Execution gateway's https:// origin to check reachability of (no credentials sent); omit to skip this check")
-	cmd.Flags().StringVar(&gatewayCA, "exec-gateway-ca", "", "CA certificate file to verify the execution gateway's TLS cert")
-	cmd.Flags().BoolVar(&gatewayInsecure, "exec-gateway-insecure-skip-verify", false, "Skip TLS verification for --exec-gateway-endpoint instead of supplying --exec-gateway-ca")
-	cmd.Flags().StringVar(&incidentsDB, "incidents-db", "", "Incident store SQLite file to open and schema-check; omit to skip this check")
-	cmd.Flags().StringVar(&vaultKeyFile, "vault-key-file", "", "Evidence Vault AES-256 key file to validate; omit to skip this check")
-	cmd.Flags().StringVar(&vaultDir, "vault-dir", "", "Evidence Vault directory to verify against --vault-key-file (optional; requires --vault-key-file)")
-	cmd.Flags().StringVar(&remediationPolicy, "remediation-policy", "", "Private lab remediation policy file to verify the audit hash chain of its state directory; omit to skip this check")
+	cmd.Flags().StringVar(&guardianEndpoint, "guardian-webhook-endpoint", "", "Guardian webhook https:// URL whose /status to check; skipped if empty")
+	cmd.Flags().StringVar(&guardianCA, "guardian-webhook-ca", "", "CA certificate file that verifies the Guardian webhook's TLS certificate")
+	cmd.Flags().BoolVar(&guardianInsecure, "guardian-webhook-insecure-skip-verify", false, "Do not verify the Guardian webhook's TLS certificate (prefer --guardian-webhook-ca)")
+	cmd.Flags().StringVar(&gatewayEndpoint, "exec-gateway-endpoint", "", "Execution gateway https:// URL to check is reachable (no credentials sent); skipped if empty")
+	cmd.Flags().StringVar(&gatewayCA, "exec-gateway-ca", "", "CA certificate file that verifies the execution gateway's TLS certificate")
+	cmd.Flags().BoolVar(&gatewayInsecure, "exec-gateway-insecure-skip-verify", false, "Do not verify the execution gateway's TLS certificate (prefer --exec-gateway-ca)")
+	cmd.Flags().StringVar(&incidentsDB, "incidents-db", "", "Incidents SQLite database to open and check; skipped if empty")
+	cmd.Flags().StringVar(&vaultKeyFile, "vault-key-file", "", "Evidence Vault key file to validate; skipped if empty")
+	cmd.Flags().StringVar(&vaultDir, "vault-dir", "", "Evidence Vault directory to verify with --vault-key-file")
+	cmd.Flags().StringVar(&remediationPolicy, "remediation-policy", "", "Lab remediation policy file whose audit chain to verify; skipped if empty")
 	egressSetup.register(cmd)
 	addJiraFlags(cmd, &jiraURL, &jiraProject, &jiraIssueType, &jiraCredentialsFile)
 	addServiceNowFlags(cmd, &serviceNowOpts)
-	cmd.Flags().StringVar(&pagerDutyKeyFile, "notify-pagerduty-routing-key-file", "", "PagerDuty routing key file to validate (nothing is sent); omit to skip this check")
+	cmd.Flags().StringVar(&pagerDutyKeyFile, "notify-pagerduty-routing-key-file", "", "PagerDuty routing key file to validate (nothing is sent); skipped if empty")
 	return cmd
 }

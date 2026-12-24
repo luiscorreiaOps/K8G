@@ -184,8 +184,31 @@ func runbookDocsEvalCommand(out io.Writer, output *string) *cobra.Command {
 	ef := &embeddingFlags{}
 	cmd := &cobra.Command{
 		Use:   "eval",
-		Short: "Score lexical, BM25 and hybrid retrieval on a labeled query file (recall@k, MRR, nDCG@k)",
-		Args:  cobra.NoArgs,
+		Short: "Measure how well search finds the right runbooks",
+		Long: `Run every query of a labeled query file against an indexed runbook
+directory and report, for each search mode, how often the runbooks you
+marked as relevant come back near the top: recall@k, MRR and nDCG@k.
+
+Use it to check a new runbook layout, an embedding model or a change to
+your runbooks before relying on them during incidents. Three rankings are
+compared: lexical (whole documents by keyword), bm25 (hybrid search
+without embeddings) and hybrid (with embeddings, when an embedding model
+is given and the directory was indexed with it).
+
+The query file looks like:
+  {"queries":[{"query":"pod keeps restarting","relevant":["crash-loop.md"]}]}
+
+Output is a table, or JSON with -o json.
+
+See docs/ai/rag.md.`,
+		Example: `# Compare lexical and BM25 ranking
+k8g docs eval --path ./runbooks --db incidents.db --queries queries.json
+
+# Include hybrid ranking with a local embedding model, top 3
+k8g docs eval --path ./runbooks --db incidents.db --queries queries.json \
+  --k 3 --embedding-endpoint http://127.0.0.1:11434 \
+  --embedding-model bge-m3`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if root == "" || dbPath == "" || queriesPath == "" {
 				return fail(2, "docs eval requires --path, --db and --queries")
@@ -232,10 +255,10 @@ func runbookDocsEvalCommand(out io.Writer, output *string) *cobra.Command {
 			return w.Flush()
 		},
 	}
-	cmd.Flags().StringVar(&root, "path", "", "Same local collection directory passed to 'docs index'")
-	cmd.Flags().StringVar(&dbPath, "db", "", "Explicit local SQLite incidents database")
-	cmd.Flags().StringVar(&queriesPath, "queries", "", `Labeled query file: {"queries":[{"query":"...","relevant":["relative/path.md"]}]}`)
-	cmd.Flags().IntVar(&k, "k", 5, "Cutoff for recall@k and nDCG@k")
-	ef.register(cmd, "optional: adds the hybrid column")
+	cmd.Flags().StringVar(&root, "path", "", "Runbook directory, exactly as given to 'docs index'")
+	cmd.Flags().StringVar(&dbPath, "db", "", "SQLite incidents database the runbooks were indexed into")
+	cmd.Flags().StringVar(&queriesPath, "queries", "", "JSON file of queries, each with the runbook paths that should match (see above)")
+	cmd.Flags().IntVar(&k, "k", 5, "How many top results recall@k and nDCG@k look at")
+	ef.register(cmd, "optional: adds the hybrid ranking")
 	return cmd
 }

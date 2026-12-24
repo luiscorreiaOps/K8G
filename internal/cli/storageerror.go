@@ -1,6 +1,10 @@
 package cli
 
-import "strings"
+import (
+	"errors"
+	"io/fs"
+	"strings"
+)
 
 // storageError renders an error from a local SQLite file (--db and the
 // other local databases) and, when SQLite reports that the file could not
@@ -13,6 +17,9 @@ func storageError(err error) string {
 		if strings.Contains(lower, needle) {
 			return msg + " (the database file could not be written: check free disk space, quotas and file size limits for its directory)"
 		}
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		return msg + " (K8G creates the database file but not its directory: create the directory first)"
 	}
 	return msg
 }

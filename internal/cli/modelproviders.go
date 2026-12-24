@@ -284,14 +284,14 @@ type connFlags struct {
 
 func (f *connFlags) register(cmd *cobra.Command, prefix string, chat bool) {
 	f.prefix = prefix
-	cmd.Flags().StringVar(&f.provider, prefix+"-provider", "", "Model provider preset: "+presetNames()+"; fills the endpoint and host allowlist entry for hosted providers (see 'k8g models list'). Empty keeps the plain local OpenAI-compatible client")
+	cmd.Flags().StringVar(&f.provider, prefix+"-provider", "", "Provider preset: "+strings.ReplaceAll(presetNames(), "|", ", ")+" (see 'k8g models list'); empty: a local OpenAI-compatible server")
 	cmd.Flags().StringVar(&f.region, prefix+"-region", "", "AWS region for --"+prefix+"-provider bedrock, e.g. us-east-1")
-	cmd.Flags().StringVar(&f.apiKeyFile, prefix+"-api-key-file", "", "Private file (0600) holding the provider API key")
-	cmd.Flags().StringVar(&f.apiKeyEnv, prefix+"-api-key-env", "", "NAME of an environment variable holding the provider API key (the key itself is never accepted as a flag value)")
-	cmd.Flags().BoolVar(&f.allowExternal, prefix+"-allow-external", false, "Consent to send "+prefix+" requests to a hosted provider outside this machine and cluster; prompts are pseudonymized and scanned for secrets first (see docs/ai/providers.md)")
-	cmd.Flags().StringVar(&f.apiVersion, prefix+"-api-version", "", "Azure OpenAI api-version for deployment-style URLs (e.g. 2024-10-21); empty uses the v1 API")
+	cmd.Flags().StringVar(&f.apiKeyFile, prefix+"-api-key-file", "", "File holding the provider API key; must be private (0600)")
+	cmd.Flags().StringVar(&f.apiKeyEnv, prefix+"-api-key-env", "", "Name of the environment variable holding the provider API key (never the key itself)")
+	cmd.Flags().BoolVar(&f.allowExternal, prefix+"-allow-external", false, "Allow sending "+prefix+" requests to a hosted provider; names are pseudonymized and secrets checked for first")
+	cmd.Flags().StringVar(&f.apiVersion, prefix+"-api-version", "", "Azure OpenAI api-version for deployment URLs, e.g. 2024-10-21; empty uses the v1 API")
 	if chat {
-		cmd.Flags().StringVar(&f.reasoningEffort, prefix+"-reasoning-effort", "", "Optional reasoning_effort for openai-compatible/azure-openai reasoning models ("+strings.Join(local.ReasoningEfforts, ", ")+"); sets no temperature")
+		cmd.Flags().StringVar(&f.reasoningEffort, prefix+"-reasoning-effort", "", "Reasoning effort for OpenAI-compatible or Azure reasoning models: "+strings.Join(local.ReasoningEfforts, ", "))
 	}
 }
 

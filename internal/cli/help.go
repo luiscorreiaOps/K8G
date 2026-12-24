@@ -1,9 +1,9 @@
 package cli
 
 import (
+	"fmt"
 	"io"
 	"os"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -89,10 +89,10 @@ var helpIndex = []struct{ group, name, short string }{
 
 // rootStart is what a new user runs first.
 var rootStart = [][2]string{
-	{"k8g doctor", "check the installation and cluster access"},
-	{"k8g scan -n <namespace>", "find problems in one namespace (-A for all)"},
-	{"k8g console", "explore every namespace interactively"},
-	{"k8g investigate deployment/<name> -n <namespace>", "dig into one workload"},
+	{"k8g doctor", "check setup and cluster access"},
+	{"k8g scan -n <namespace>", "find problems (-A for all)"},
+	{"k8g console", "explore interactively"},
+	{"k8g investigate deployment/<name> -n <ns>", "dig into one workload"},
 }
 
 // rootFlagSections groups the root's flags; a flag not listed goes to
@@ -170,10 +170,20 @@ func renderHelp(c *cobra.Command, caps tui.Caps, width int) string {
 	if !c.HasParent() {
 		b.WriteString(badge + caps.Paint(tui.Strong, rootSummary) + "\n")
 	} else {
-		b.WriteString(badge + caps.Paint(tui.Strong, c.CommandPath()) + caps.Paint(tui.Meta, "  "+c.Short) + "\n")
+		// The summary sits beside the command path when both fit.
+		title := badge + caps.Paint(tui.Strong, c.CommandPath())
+		if 6+len(c.CommandPath())+2+ansi.StringWidth(c.Short) <= width {
+			b.WriteString(title + caps.Paint(tui.Meta, "  "+c.Short) + "\n")
+		} else {
+			b.WriteString(title + "\n  " + caps.Paint(tui.Meta, c.Short) + "\n")
+		}
 		if long := strings.TrimSpace(c.Long); long != "" {
 			b.WriteString("\n")
 			for _, l := range wrapParagraphs(long, width-2) {
+				if l == "" {
+					b.WriteString("\n")
+					continue
+				}
 				b.WriteString("  " + l + "\n")
 			}
 		}
@@ -203,35 +213,58 @@ func renderHelp(c *cobra.Command, caps tui.Caps, width int) string {
 
 	if ex := strings.TrimSpace(c.Example); ex != "" {
 		heading("Examples")
+		// Each example starts with a # comment and gets a blank line
+		// before it; continuation lines keep their indent.
+		prevBlank := true
 		for _, l := range strings.Split(ex, "\n") {
-			l = strings.TrimSpace(l)
+			l = strings.TrimRight(l, " \t")
+			trimmed := strings.TrimSpace(l)
 			switch {
-			case l == "":
-				b.WriteString("\n")
-			case strings.HasPrefix(l, "#"):
-				b.WriteString("  " + caps.Paint(tui.Meta, l) + "\n")
+			case trimmed == "":
+				if !prevBlank {
+					b.WriteString("\n")
+				}
+				prevBlank = true
+				continue
+			case strings.HasPrefix(trimmed, "#"):
+				if !prevBlank {
+					b.WriteString("\n")
+				}
+				b.WriteString("  " + caps.Paint(tui.Meta, trimmed) + "\n")
+			case l != trimmed:
+				b.WriteString("    " + caps.Paint(tui.Keyword, trimmed) + "\n")
 			default:
-				b.WriteString("  " + caps.Paint(tui.Keyword, l) + "\n")
+				b.WriteString("  " + caps.Paint(tui.Keyword, trimmed) + "\n")
 			}
+			prevBlank = false
 		}
 	}
 
 	if c.HasAvailableSubCommands() {
 		subs := slices.DeleteFunc(slices.Clone(c.Commands()), func(s *cobra.Command) bool { return !s.IsAvailableCommand() && s.Name() != "help" })
+		// Names are aligned within each list, so one long name does not
+		// push every other group's summaries to the right.
 		nameW := 0
-		for _, s := range subs {
-			nameW = max(nameW, len(s.Name()))
-		}
-		line := func(s *cobra.Command) {
-			short := s.Short
-			if room := width - nameW - 5; ansi.StringWidth(short) > room {
-				short = ansi.Truncate(short, room, caps.G().Ellipsis)
+		widest := func(cs []*cobra.Command) {
+			nameW = 0
+			for _, s := range cs {
+				nameW = max(nameW, len(s.Name()))
 			}
-			b.WriteString("  " + caps.Paint(tui.Keyword, s.Name()) + strings.Repeat(" ", nameW-len(s.Name())+3) + short + "\n")
+		}
+		// A summary that does not fit beside the names wraps under its
+		// own column.
+		line := func(s *cobra.Command) {
+			col := 2 + nameW + 3
+			lines := wrapWords(s.Short, width-col)
+			b.WriteString("  " + caps.Paint(tui.Keyword, s.Name()) + strings.Repeat(" ", nameW-len(s.Name())+3) + lines[0] + "\n")
+			for _, l := range lines[1:] {
+				b.WriteString(strings.Repeat(" ", col) + l + "\n")
+			}
 		}
 		groups := c.Groups()
 		if len(groups) == 0 {
 			heading("Commands")
+			widest(subs)
 			for _, s := range subs {
 				line(s)
 			}
@@ -250,6 +283,7 @@ func renderHelp(c *cobra.Command, caps tui.Caps, width int) string {
 			// cobra's alphabetical order.
 			slices.SortStableFunc(in, func(a, b *cobra.Command) int { return helpPosition(a.Name()) - helpPosition(b.Name()) })
 			heading(g.Title)
+			widest(in)
 			for _, s := range in {
 				line(s)
 			}
@@ -263,6 +297,7 @@ func renderHelp(c *cobra.Command, caps tui.Caps, width int) string {
 			}
 			if len(other) > 0 {
 				heading("Other commands")
+				widest(other)
 				for _, s := range other {
 					line(s)
 				}
@@ -270,10 +305,9 @@ func renderHelp(c *cobra.Command, caps tui.Caps, width int) string {
 		}
 	}
 
-	local := c.LocalNonPersistentFlags()
-	if !c.HasParent() {
-		local = c.LocalFlags()
-	}
+	// A command's own flags, including those it shares with its
+	// subcommands.
+	local := c.LocalFlags()
 	if local.HasAvailableFlags() {
 		if !c.HasParent() {
 			for _, sec := range rootFlagSections {
@@ -286,7 +320,7 @@ func renderHelp(c *cobra.Command, caps tui.Caps, width int) string {
 				}
 				if fs.HasAvailableFlags() {
 					heading("Flags: " + sec.title)
-					b.WriteString(paintFlags(caps, fs.FlagUsagesWrapped(width)))
+					b.WriteString(renderFlags(caps, fs, width))
 				}
 			}
 			rest := pflag.NewFlagSet("other", pflag.ContinueOnError)
@@ -302,14 +336,28 @@ func renderHelp(c *cobra.Command, caps tui.Caps, width int) string {
 			})
 			if rest.HasAvailableFlags() {
 				heading("Flags: Other")
-				b.WriteString(paintFlags(caps, rest.FlagUsagesWrapped(width)))
+				b.WriteString(renderFlags(caps, rest, width))
 			}
 		} else {
 			heading("Flags")
-			b.WriteString(paintFlags(caps, local.FlagUsagesWrapped(width)))
+			b.WriteString(renderFlags(caps, local, width))
 		}
 	}
 	if c.HasParent() {
+		// Flags a parent command shares with its subcommands (for example
+		// lab-remediate's --lab-context) are listed in full; the root's
+		// global flags are named in one line.
+		rootFlags := c.Root().PersistentFlags()
+		shared := pflag.NewFlagSet("shared", pflag.ContinueOnError)
+		c.InheritedFlags().VisitAll(func(f *pflag.Flag) {
+			if rootFlags.Lookup(f.Name) == nil && !f.Hidden {
+				shared.AddFlag(f)
+			}
+		})
+		if shared.HasAvailableFlags() {
+			heading("Flags shared with " + c.Parent().CommandPath() + " commands")
+			b.WriteString(renderFlags(caps, shared, width))
+		}
 		var names []string
 		inherited := c.InheritedFlags()
 		for _, n := range globalHints {
@@ -323,7 +371,9 @@ func renderHelp(c *cobra.Command, caps tui.Caps, width int) string {
 		}
 		if len(names) > 0 {
 			heading("Global flags")
-			b.WriteString("  " + caps.Paint(tui.Keyword, strings.Join(names, "  ")) + "\n")
+			for _, l := range wrapList(names, "  ", width-2) {
+				b.WriteString("  " + caps.Paint(tui.Keyword, l) + "\n")
+			}
 			b.WriteString("  " + caps.Paint(tui.Meta, "and more; 'k8g --help' explains them all.") + "\n")
 		}
 	}
@@ -332,7 +382,12 @@ func renderHelp(c *cobra.Command, caps tui.Caps, width int) string {
 	case !c.HasParent():
 		b.WriteString(caps.Paint(tui.Meta, "Run ") + caps.Paint(tui.Keyword, "k8g <command> --help") + caps.Paint(tui.Meta, " for a command's flags and examples.") + "\n" + caps.Paint(tui.Meta, "Docs: "+repoURL) + "\n")
 	case c.HasAvailableSubCommands():
-		b.WriteString(caps.Paint(tui.Meta, "Run ") + caps.Paint(tui.Keyword, c.CommandPath()+" <command> --help") + caps.Paint(tui.Meta, " for a subcommand's flags and examples.") + "\n")
+		hint := c.CommandPath() + " <command> --help"
+		if len("Run "+hint+" for a subcommand's flags and examples.") <= width {
+			b.WriteString(caps.Paint(tui.Meta, "Run ") + caps.Paint(tui.Keyword, hint) + caps.Paint(tui.Meta, " for a subcommand's flags and examples.") + "\n")
+		} else {
+			b.WriteString(caps.Paint(tui.Meta, "Run ") + caps.Paint(tui.Keyword, hint) + "\n" + caps.Paint(tui.Meta, "for a subcommand's flags and examples.") + "\n")
+		}
 	}
 	return b.String()
 }
@@ -347,28 +402,75 @@ func helpPosition(name string) int {
 	return i
 }
 
-// flagName matches the start of a pflag usage line: "  -n, --name type".
-var flagName = regexp.MustCompile(`^(\s+)((?:-\w, )?--[\w-]+)( [\w.]+)?(\s{2,}|$)`)
+// flagColumn is the widest flag name kept beside its description; a
+// longer one puts the description on the next line.
+const flagColumn = 30
 
-// paintFlags colors flag names and types in pflag's usage text, and
-// dims the defaults.
-func paintFlags(caps tui.Caps, s string) string {
-	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
-	for i, l := range lines {
-		if m := flagName.FindStringSubmatchIndex(l); m != nil {
-			rest := l[m[1]:]
-			typ := ""
-			if m[6] >= 0 {
-				typ = caps.Paint(tui.Meta, l[m[6]:m[7]])
-			}
-			l = l[m[2]:m[3]] + caps.Paint(tui.Keyword, l[m[4]:m[5]]) + typ + l[m[8]:m[9]] + rest
+// renderFlags lists flags as "  -n, --name type   description (default x)",
+// wrapping descriptions to width under their own column.
+func renderFlags(caps tui.Caps, fs *pflag.FlagSet, width int) string {
+	type row struct{ name, typ, usage string }
+	var rows []row
+	nameW := 0
+	fs.VisitAll(func(f *pflag.Flag) {
+		if f.Hidden {
+			return
 		}
-		if j := strings.LastIndex(l, " (default "); j >= 0 && strings.HasSuffix(l, ")") {
-			l = l[:j] + " " + caps.Paint(tui.Meta, l[j+1:])
+		typ, usage := pflag.UnquoteUsage(f)
+		name := "    --" + f.Name
+		if f.Shorthand != "" {
+			name = "-" + f.Shorthand + ", --" + f.Name
 		}
-		lines[i] = l
+		if def := flagDefault(f); def != "" {
+			usage += " (default " + def + ")"
+		}
+		rows = append(rows, row{name, typ, usage})
+		if w := len(name) + len(typ) + 1; w <= flagColumn {
+			nameW = max(nameW, w)
+		}
+	})
+	var b strings.Builder
+	col := 2 + nameW + 3
+	for _, r := range rows {
+		label := caps.Paint(tui.Keyword, r.name)
+		w := len(r.name)
+		if r.typ != "" {
+			label += " " + caps.Paint(tui.Meta, r.typ)
+			w += 1 + len(r.typ)
+		}
+		lines := wrapWords(r.usage, width-col)
+		if w > nameW {
+			b.WriteString("  " + label + "\n")
+		} else {
+			b.WriteString("  " + label + strings.Repeat(" ", nameW-w+3) + paintDefault(caps, lines[0]) + "\n")
+			lines = lines[1:]
+		}
+		for _, l := range lines {
+			b.WriteString(strings.Repeat(" ", col) + paintDefault(caps, l) + "\n")
+		}
 	}
-	return strings.Join(lines, "\n") + "\n"
+	return b.String()
+}
+
+// flagDefault is a flag's default as help shows it, or "" for a zero
+// value.
+func flagDefault(f *pflag.Flag) string {
+	switch f.DefValue {
+	case "", "false", "0", "0s", "[]", "0.0", "<nil>":
+		return ""
+	}
+	if f.Value.Type() == "string" {
+		return fmt.Sprintf("%q", f.DefValue)
+	}
+	return f.DefValue
+}
+
+// paintDefault dims a trailing "(default ...)".
+func paintDefault(caps tui.Caps, l string) string {
+	if j := strings.LastIndex(l, "(default "); j >= 0 && strings.HasSuffix(l, ")") {
+		return l[:j] + caps.Paint(tui.Meta, l[j:])
+	}
+	return l
 }
 
 // wrapParagraphs wraps prose to width, keeping blank lines between
@@ -389,7 +491,7 @@ func wrapParagraphs(s string, width int) []string {
 		case t == "":
 			flush()
 			out = append(out, "")
-		case l != t || strings.HasPrefix(t, "-") || strings.HasPrefix(t, "*") || strings.HasPrefix(t, "k8g ") || strings.HasPrefix(t, "#"):
+		case l != t || strings.HasPrefix(t, "- ") || strings.HasPrefix(t, "* ") || strings.HasPrefix(t, "k8g ") || strings.HasPrefix(t, "# "):
 			flush()
 			out = append(out, l)
 		default:

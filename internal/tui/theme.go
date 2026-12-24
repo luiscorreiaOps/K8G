@@ -7,7 +7,9 @@
 //   - Color is never the only signal: every colored token is also a word
 //     (critical, partial, confirmed) or a glyph with an ASCII fallback.
 //   - Only the 16 standard ANSI colors plus bold, faint and reverse are
-//     used, so old terminals, light and dark themes all render it.
+//     used, so old terminals, light and dark themes all render it. The one
+//     exception is the brand red, a fixed 256-color red where the terminal
+//     has 256 colors, since many themes render the standard red as orange.
 //   - Color is off unless the output is a terminal, and NO_COLOR,
 //     TERM=dumb or --color=never turn it off.
 //   - Text from the cluster is sanitized (evidence.Safe) before it is
@@ -29,6 +31,7 @@ const (
 	green   = "\x1b[32m"
 	yellow  = "\x1b[33m"
 	cyan    = "\x1b[36m"
+	magenta = "\x1b[35m"
 )
 
 // Role is a semantic color role of the palette.
@@ -53,14 +56,34 @@ const (
 	Strong
 	// Fox is the mark's color, and the brand badge's.
 	Fox
+	// Kind marks a Kubernetes resource kind (Pod, Deployment) in a
+	// resource name, apart from the severity colors.
+	Kind
+	// Rule marks a finding rule's name (pod.crash-loop).
+	Rule
 )
 
-var sgr = map[Role]string{Critical: bold + red, Warning: yellow, Info: cyan, OK: green, Keyword: yellow, Meta: faint, Strong: bold, Fox: red}
+var sgr = map[Role]string{Critical: bold + red, Warning: yellow, Info: cyan, OK: green, Keyword: yellow, Meta: faint, Strong: bold, Fox: red, Kind: magenta, Rule: cyan}
 
 // Caps is what the output terminal can show.
 type Caps struct {
 	Color   bool
 	Unicode bool
+	// Rich is a terminal with 256 colors or more: the brand red is then a
+	// fixed strong red instead of the theme's red, which many themes
+	// render as orange.
+	Rich bool
+}
+
+// brandRed is the fixed strong red of the brand (256-color index 160).
+const brandRed = "\x1b[38;5;160m"
+
+// style is the escape sequence of a role on these capabilities.
+func (c Caps) style(r Role) string {
+	if r == Fox && c.Rich {
+		return brandRed
+	}
+	return sgr[r]
 }
 
 // Paint wraps s in the role's style when color is on.
@@ -68,7 +91,7 @@ func (c Caps) Paint(r Role, s string) string {
 	if !c.Color || r == Plain || s == "" {
 		return s
 	}
-	return sgr[r] + s + reset
+	return c.style(r) + s + reset
 }
 
 // Badge renders s as a solid label in the role's color (reverse video,
@@ -77,7 +100,7 @@ func (c Caps) Badge(r Role, s string) string {
 	if !c.Color {
 		return "[" + s + "]"
 	}
-	return sgr[r] + bold + reverse + " " + s + " " + reset
+	return c.style(r) + bold + reverse + " " + s + " " + reset
 }
 
 // Reverse renders s in reverse video (the selection bar) when color is on.
@@ -128,6 +151,8 @@ func Detect(f *os.File, mode Mode, isTerminal func(*os.File) bool) Caps {
 	default:
 		c.Color = f != nil && isTerminal(f) && os.Getenv("NO_COLOR") == "" && term != "dumb"
 	}
+	ct := strings.ToLower(os.Getenv("COLORTERM"))
+	c.Rich = c.Color && (strings.Contains(term, "256color") || ct == "truecolor" || ct == "24bit")
 	return c
 }
 

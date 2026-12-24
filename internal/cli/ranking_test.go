@@ -38,7 +38,7 @@ func runCLI(t *testing.T, args ...string) (string, string, int) {
 // TestRankingOffOutputIsUnchanged compares outputs with goldens of the
 // unranked output: with the flag off (including --db without --ranking)
 // nothing may change, byte for byte. The JSON goldens predate learned
-// ranking; the text goldens follow the table order (severity, then name).
+// ranking; the text goldens follow the text layout (resources by severity, then name).
 func TestRankingOffOutputIsUnchanged(t *testing.T) {
 	db := filepath.Join(t.TempDir(), "off.db")
 	for _, tc := range []struct {
@@ -164,8 +164,8 @@ func TestIncidentsRankingAttachesRanksAndSnapshots(t *testing.T) {
 		}
 	}
 	table, _, code := runCLI(t, "incidents", "--file", replayFixture, "--db", db, "--ranking")
-	if code != 0 || !strings.Contains(table, "SEVERITY  PRIORITY") || !strings.Contains(table, "0.50 (v0)") {
-		t.Fatalf("table output must show the priority column:\n%s", table)
+	if code != 0 || !strings.Contains(table, "priority 0.50 (v0)") {
+		t.Fatalf("text output must show each priority:\n%s", table)
 	}
 }
 

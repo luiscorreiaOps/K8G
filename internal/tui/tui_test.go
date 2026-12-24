@@ -214,3 +214,30 @@ func TestTintNotesUnderFindings(t *testing.T) {
 		t.Fatal("an unindented line is not a note")
 	}
 }
+
+// On a 256-color terminal the brand is a fixed strong red; otherwise the
+// theme's red. Other roles never change.
+func TestBrandRed(t *testing.T) {
+	if got := (Caps{Color: true, Rich: true}).Paint(Fox, "x"); got != brandRed+"x"+reset {
+		t.Fatalf("rich brand %q", got)
+	}
+	if got := (Caps{Color: true}).Paint(Fox, "x"); got != red+"x"+reset {
+		t.Fatalf("basic brand %q", got)
+	}
+	if got := (Caps{Color: true, Rich: true}).Paint(Critical, "x"); got != bold+red+"x"+reset {
+		t.Fatalf("critical changed %q", got)
+	}
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("COLORTERM", "")
+	t.Setenv("NO_COLOR", "")
+	if c := Detect(nil, Always, func(*os.File) bool { return true }); !c.Rich {
+		t.Fatal("xterm-256color must be rich")
+	}
+	t.Setenv("TERM", "xterm")
+	if c := Detect(nil, Always, func(*os.File) bool { return true }); c.Rich {
+		t.Fatal("plain xterm must not be rich")
+	}
+	if c := Detect(nil, Never, func(*os.File) bool { return true }); c.Rich {
+		t.Fatal("no color means no rich color")
+	}
+}

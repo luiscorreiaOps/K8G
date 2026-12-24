@@ -40,19 +40,46 @@ type liveSource struct {
 	// without reading cfg while a collection uses it.
 	base config.Config
 	run  chan struct{}
+	// contextName is the kubeconfig context in use, read once at start.
+	contextName, clusterName string
+	// cluster names the cluster for the overview; see consoleCluster.
+	cluster consoleCluster
+	// version is the server version, asked once and kept.
+	version string
 
 	mu        sync.Mutex
 	namespace string
 	allNS     bool
 }
 
-func newLiveSource(cfg *config.Config, all *bool, collect func(context.Context) (domain.Bundle, error)) *liveSource {
-	return &liveSource{cfg: cfg, all: all, collect: collect, base: *cfg, run: make(chan struct{}, 1), namespace: cfg.Namespace, allNS: *all}
+// consoleCluster tells the live console what people call the cluster. Both
+// are optional: without them the console shows the cluster ID alone.
+type consoleCluster struct {
+	// names returns the kubeconfig context and cluster names.
+	names func() (contextName, clusterName string)
+	// version returns the Kubernetes version, or "" when it cannot be read.
+	version func(context.Context) string
+}
+
+func newLiveSource(cfg *config.Config, all *bool, collect func(context.Context) (domain.Bundle, error), cluster consoleCluster) *liveSource {
+	s := &liveSource{cfg: cfg, all: all, collect: collect, base: *cfg, run: make(chan struct{}, 1), namespace: cfg.Namespace, allNS: *all, cluster: cluster}
+	if cluster.names != nil {
+		s.contextName, s.clusterName = cluster.names()
+		// The label already shows the context; a cluster of the same
+		// name is not repeated.
+		if s.clusterName == s.contextName {
+			s.clusterName = ""
+		}
+	}
+	return s
 }
 
 func (s *liveSource) Label() string {
-	if s.base.Context != "" {
-		return "context " + s.base.Context
+	switch {
+	case s.base.Context != "":
+		return "context " + evidence.Safe(s.base.Context)
+	case s.contextName != "":
+		return "context " + evidence.Safe(s.contextName)
 	}
 	return "current kubeconfig context"
 }
@@ -109,7 +136,13 @@ func (s *liveSource) Snapshot(ctx context.Context) (*console.Snapshot, error) {
 	if err != nil {
 		return nil, err
 	}
-	return console.Analyze(b, time.Since(started), notes(buf.String())), nil
+	snap := console.Analyze(b, time.Since(started), notes(buf.String()))
+	// The version is asked once; only the holder of run writes it.
+	if s.version == "" && s.cluster.version != nil {
+		s.version = s.cluster.version(ctx)
+	}
+	snap.Cluster = console.ClusterInfo{Name: evidence.Safe(s.clusterName), Version: evidence.Safe(s.version)}
+	return snap, nil
 }
 
 func (s *liveSource) Investigate(ctx context.Context, snap *console.Snapshot, target string) (domain.Report, error) {
@@ -182,21 +215,37 @@ func consoleAllNamespaces(flags *pflag.FlagSet, all bool) bool {
 	return all || (!flags.Changed("namespace") && !flags.Changed("config"))
 }
 
-func consoleCommand(out io.Writer, cfg *config.Config, all *bool, collect func(context.Context) (domain.Bundle, error), logs *logFlags) *cobra.Command {
+func consoleCommand(out io.Writer, cfg *config.Config, all *bool, collect func(context.Context) (domain.Bundle, error), cluster consoleCluster, logs *logFlags) *cobra.Command {
 	var plain bool
 	var file string
 	cmd := &cobra.Command{
 		Use:     "console",
 		Aliases: []string{"ui"},
 		Short:   "Interactive read-only console: overview, findings, incidents, topology map and coverage; mouse, numbers, arrows or typed commands",
-		Long: `Interactive read-only console over one snapshot.
+		Long: `Opens a full-screen view of one snapshot: an overview, the
+findings, the incidents, a map of how resources relate and what K8G
+could read. From there you can open any finding, explain its rule or
+investigate a workload without retyping commands.
 
-Every action works by mouse click, typed number, arrow keys with Enter, or a
-typed command (:investigate ns/kind/name, :map, :explain, :ns, :find).
-On a cluster it opens on every namespace unless -n or --config names a
-scope; :ns changes it while it runs.
-Without a terminal, with TERM=dumb or with --plain it runs as numbered text
-pages read line by line. It never changes the cluster.`,
+It opens on every namespace unless you pass -n or --config, and :ns
+changes the scope while it runs. Use --file to explore a saved snapshot
+offline.
+
+Everything works by mouse, by typed number, by arrow keys with Enter,
+or by typed commands such as :investigate shop/deployment/checkout,
+:map, :explain, :ns and :find. Without a terminal, with TERM=dumb or
+with --plain it shows numbered text pages instead.
+
+The console only reads; it never changes the cluster. See
+docs/console.md.`,
+		Example: `# Explore every namespace
+k8g console
+# Explore one namespace
+k8g console -n shop
+# Explore a saved snapshot, offline
+k8g console --file shop-snapshot.json
+# Numbered text pages instead of the full-screen view
+k8g console -n shop --plain`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var src console.Source
@@ -208,7 +257,7 @@ pages read line by line. It never changes the cluster.`,
 				src = &replaySource{path: file, b: b}
 			} else {
 				*all = consoleAllNamespaces(cmd.Flags(), *all)
-				src = newLiveSource(cfg, all, collect)
+				src = newLiveSource(cfg, all, collect, cluster)
 			}
 			w := out
 			if tw, ok := out.(interface{ Underlying() io.Writer }); ok {
@@ -235,7 +284,7 @@ pages read line by line. It never changes the cluster.`,
 			return console.Run(cmd.Context(), src, caps, stdin, stdout)
 		},
 	}
-	cmd.Flags().BoolVar(&plain, "plain", false, "Numbered text pages read line by line instead of the full-screen view (also used without a terminal or with TERM=dumb)")
-	cmd.Flags().StringVar(&file, "file", "", "Open an exported evidence bundle (scan --export) instead of collecting from the cluster")
+	cmd.Flags().BoolVar(&plain, "plain", false, "Show numbered text pages instead of the full-screen view")
+	cmd.Flags().StringVar(&file, "file", "", "Open a saved evidence file (from scan --export) instead of collecting")
 	return cmd
 }

@@ -26,18 +26,18 @@ type externalAnalyzerFlags struct {
 
 func (f *externalAnalyzerFlags) register(cmd *cobra.Command) {
 	fs := cmd.Flags()
-	fs.StringArrayVar(&f.grpc, "external-analyzer", nil, "Repeatable name=target: call an external gRPC analyzer (protocol k8g.analyzer.v1alpha1) with the collected, minimized evidence of the kinds it declares. target is unix:///path.sock (a sidecar sharing a socket directory) or host:port, which requires --external-analyzer-ca unless it is a loopback address. Findings are reported as ext.<name>.<rule> and never select runbooks or remediation; see docs/external-analyzers.md")
-	fs.StringArrayVar(&f.uids, "external-analyzer-uid", nil, "Repeatable name=UID: the UID that must own the unix:// socket of --external-analyzer name and, on Linux, run the process serving it (checked on every connection with SO_PEERCRED). Without it the socket must be owned by you or root and sit in a directory group and others cannot write. Use it when the analyzer runs as another user, such as a sidecar with its own runAsUser")
-	fs.StringArrayVar(&f.exec, "external-analyzer-exec", nil, "Repeatable name=/absolute/path: run a local program as an external analyzer (no shell, empty environment, fresh temporary working directory; request JSON on stdin, response JSON on stdout). This executes code with your OS privileges, like --allow-exec-auth: the file and its directory must be owned by you or root and not group- or world-writable, and so must every directory above them unless it is sticky like /tmp; K8G runs the resolved path it checked, not whatever the configured path names later")
-	fs.DurationVar(&f.timeout, "external-analyzer-timeout", extanalyzer.DefaultTimeout, "Deadline of each external analyzer call (1s..60s); an analyzer that misses it is reported as unavailable coverage")
-	fs.IntVar(&f.maxFindings, "external-analyzer-max-findings", extanalyzer.DefaultMaxFindings, "Maximum findings accepted from each external analyzer per analysis (1..1000)")
-	fs.StringVar(&f.maxSeverity, "external-analyzer-max-severity", "critical", "Highest severity an external finding may have: info, warning or critical; higher severities are lowered to it")
-	fs.IntVar(&f.concurrency, "external-analyzer-concurrency", extanalyzer.DefaultConcurrency, "How many external analyzers run at once (1..16)")
-	fs.StringVar(&f.caFile, "external-analyzer-ca", "", "PEM CA bundle that verifies non-loopback --external-analyzer host:port targets (TLS is required for them)")
-	fs.StringVar(&f.certFile, "external-analyzer-cert", "", "Optional PEM client certificate for TLS external analyzers; requires --external-analyzer-key")
-	fs.StringVar(&f.keyFile, "external-analyzer-key", "", "PEM private key of --external-analyzer-cert")
+	fs.StringArrayVar(&f.grpc, "external-analyzer", nil, "External analyzer to call, repeatable: name=unix:///a.sock or name=host:port; non-loopback needs --external-analyzer-ca")
+	fs.StringArrayVar(&f.uids, "external-analyzer-uid", nil, "UID that must own and serve an analyzer's unix socket, repeatable: name=UID (for a sidecar running as another user)")
+	fs.StringArrayVar(&f.exec, "external-analyzer-exec", nil, "Local program to run as an analyzer, repeatable: name=/absolute/path; runs with your privileges, so it must be owned by you or root and writable by no one else")
+	fs.DurationVar(&f.timeout, "external-analyzer-timeout", extanalyzer.DefaultTimeout, "Time limit for each external analyzer call (1s-60s); a miss shows as missing coverage")
+	fs.IntVar(&f.maxFindings, "external-analyzer-max-findings", extanalyzer.DefaultMaxFindings, "Most findings accepted from each external analyzer (1-1000)")
+	fs.StringVar(&f.maxSeverity, "external-analyzer-max-severity", "critical", "Highest severity an external finding may have (info, warning or critical); higher is lowered to it")
+	fs.IntVar(&f.concurrency, "external-analyzer-concurrency", extanalyzer.DefaultConcurrency, "How many external analyzers run at once (1-16)")
+	fs.StringVar(&f.caFile, "external-analyzer-ca", "", "PEM CA bundle that verifies non-loopback --external-analyzer targets, which always use TLS")
+	fs.StringVar(&f.certFile, "external-analyzer-cert", "", "PEM client certificate for TLS external analyzers; needs --external-analyzer-key")
+	fs.StringVar(&f.keyFile, "external-analyzer-key", "", "PEM private key for --external-analyzer-cert")
 	f.learned.register(fs)
-	fs.StringVar(&f.localRules, "local-rules", "", "Local declarative rules file ("+localrules.SchemaVersion+"): checks for this cluster that add advisory local.<name> findings, at most warning, never sent to models or used for runbooks or remediation; see docs/local-rules.md. Must not be writable by group or others")
+	fs.StringVar(&f.localRules, "local-rules", "", "Rules file with your own checks; adds advisory findings (at most warning); must not be writable by others")
 }
 
 // rules loads --local-rules and the rules of the learned pack; nil with

@@ -45,20 +45,30 @@ func reachCommand(out io.Writer, output *string, collectNamespace *string, allNa
 	cmd := &cobra.Command{
 		Use:   "reach FROM TO",
 		Short: "Check whether NetworkPolicies allow traffic between two workloads, from collected evidence",
-		Long: `Evaluates Kubernetes NetworkPolicies for traffic from FROM to TO on a
-destination port. FROM and TO are kind/name (in -n) or namespace/kind/name.
-Workloads resolve to their running Pods. When TO is a Service, --port is the
-Service port and is translated to each Pod's target port. Cilium, Calico and
-Antrea policies are evaluated when collected with --include-cilium-policies,
---include-calico-policies or --include-antrea-policies, combined the way the
-enforcing network plugin combines them. Endpoints in different namespaces
-need --all-namespaces or a --file bundle that holds both. No traffic is sent.
-The verdict is allowed, denied, l7-restricted (L3/L4 allows it but L7 rules
-restrict the requests) or indeterminate.`,
-		Example: `  k8g reach deployment/web deployment/api --port 8080 -n shop
-  k8g reach -A ops/pod/probe-0 shop/service/api --port 80
-  k8g reach --include-cilium-policies deployment/web deployment/api --port 8080
-  k8g reach -A --include-calico-policies deployment/web deployment/api --port 8080`,
+		Long: `Tells you whether NetworkPolicies allow traffic from FROM to TO
+on a port, and which policy decides it, without sending any traffic.
+Use it when a connection times out and you suspect a policy.
+
+FROM and TO are kind/name, in the namespace given with -n, or
+namespace/kind/name. Workloads (Deployment, StatefulSet and so on) are
+checked through their running Pods. When TO is a Service, --port is the
+Service port, translated to each Pod's target port. When FROM and TO
+are in different namespaces, list both with -n, use -A, or use a --file
+that holds both.
+
+The verdict is ALLOWED, DENIED, L7-RESTRICTED (allowed, but L7 rules
+limit which requests pass) or INDETERMINATE, with one row per Pod pair.
+Cilium, Calico and Antrea policies count when you add
+--include-cilium-policies, --include-calico-policies or
+--include-antrea-policies. See docs/network-reachability.md.`,
+		Example: `# May web reach api on port 8080 in namespace shop?
+k8g reach deployment/web deployment/api --port 8080 -n shop
+# From a Pod in ops to a Service in shop, across namespaces
+k8g reach ops/pod/probe-0 shop/service/api --port 80 -n ops,shop
+# Also apply Cilium network policies
+k8g reach deployment/web deployment/api --port 8080 -n shop --include-cilium-policies
+# Check a UDP port
+k8g reach deployment/web deployment/dns --port 53 --protocol UDP -n shop`,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if port < 1 || port > 65535 {
@@ -118,9 +128,9 @@ restrict the requests) or indeterminate.`,
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&file, "file", "", "Fresh source evidence bundle; otherwise collect read-only")
-	cmd.Flags().Int64Var(&port, "port", 0, "Destination port: the container port, or the Service port when TO is a Service")
-	cmd.Flags().StringVar(&protocol, "protocol", "TCP", "TCP, UDP or SCTP")
+	cmd.Flags().StringVar(&file, "file", "", "Use a saved evidence file instead of reading the cluster")
+	cmd.Flags().Int64Var(&port, "port", 0, "Destination port: the container port, or the Service port when TO is a Service (required)")
+	cmd.Flags().StringVar(&protocol, "protocol", "TCP", "Protocol of the connection: TCP, UDP or SCTP")
 	return cmd
 }
 
@@ -149,11 +159,11 @@ func sideDetail(p netreach.PairResult) string {
 	return strings.Join(parts, "; ")
 }
 
-// reachPairRows lists denied pairs first, then indeterminate ones, then
-// those restricted by L7 rules, then allowed ones; within a verdict by
+// reachPairRows lists allowed pairs first, as doctor lists working checks,
+// then denied, L7-restricted and indeterminate ones; within a verdict by
 // source Pod, destination Pod and port.
 func reachPairRows(pairs []netreach.PairResult) []netreach.PairResult {
-	order := []string{netreach.Denied, netreach.Indeterminate, netreach.L7Restricted, netreach.Allowed}
+	order := []string{netreach.Allowed, netreach.Denied, netreach.L7Restricted, netreach.Indeterminate}
 	return sortedRows(pairs, func(a, b netreach.PairResult) int {
 		return cmp.Or(
 			cmp.Compare(rankOf(a.Verdict, order...), rankOf(b.Verdict, order...)),

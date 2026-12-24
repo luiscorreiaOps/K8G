@@ -86,316 +86,416 @@ func escapeStrings(v any) any {
 // Prometheus/Loki server (metrics-serve is the opposite direction). Results
 // are decoded into typed values and rendered, never executed.
 func queryCommand(out io.Writer, output *string) *cobra.Command {
-	root := &cobra.Command{Use: "query", Short: "Read-only queries against external observability backends"}
+	root := &cobra.Command{
+		Use:   "query",
+		Short: "Read-only queries against external observability backends",
+		Long: `Runs one read-only query against a Prometheus, Loki, Tempo or
+Grafana server that you name with --url, and prints the result as JSON
+(or YAML with -o yaml). Use it to look at metrics, logs or traces next
+to K8G's findings without leaving the terminal.
+
+Queries are sent as you write them and nothing is stored. Text from the
+backend is escaped so it cannot take over your terminal. For a server
+that needs a tenant or auth header, add --header "Key: Value"; header
+values are visible to other users of this machine.`,
+		Example: `# Which targets of namespace shop are up, right now
+k8g query prometheus --url http://prometheus:9090 --query 'up{namespace="shop"}'
+# Error lines of the checkout app
+k8g query loki --url http://loki:3100 --query '{app="checkout"} |= "error"'
+# Grafana alert rules and their state
+k8g query grafana alert-rules --url http://grafana:3000 --token "$GRAFANA_TOKEN"
+# Recent traces of the checkout service
+k8g query tempo search --url http://tempo:3200 --query '{resource.service.name="checkout"}'`,
+	}
 	var url, query, startStr, endStr string
 	var step time.Duration
 	var isRange bool
 	var headerFlags []string
-	promCmd := &cobra.Command{Use: "prometheus", Short: "Run a PromQL instant or range query", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
-		if url == "" || query == "" {
-			return fail(2, "query prometheus requires --url and --query")
-		}
-		client, err := prometheus.New(url, 15*time.Second)
-		if err != nil {
-			return fail(2, err.Error())
-		}
-		if client.Headers, err = parseHeaders(headerFlags); err != nil {
-			return fail(2, err.Error())
-		}
-		var result prometheus.Result
-		if isRange {
-			if startStr == "" || endStr == "" {
-				return fail(2, "--range requires --start and --end (RFC3339)")
+	promCmd := &cobra.Command{Use: "prometheus", Short: "Run a PromQL query, at one moment or over a time range", Long: `Runs one PromQL query against a Prometheus-compatible server (Prometheus,
+Thanos, Mimir) and prints the result as JSON. Without --range you get
+the value at one moment: now, or --start. With --range you get a time
+series from --start to --end, one point per --step.`,
+		Example: `# Memory use of each Pod in namespace shop, right now
+k8g query prometheus --url http://prometheus:9090 --query 'sum by (pod) (container_memory_working_set_bytes{namespace="shop"})'
+# Targets up between 10:00 and 11:00 UTC, one point every 5 minutes
+k8g query prometheus --url http://prometheus:9090 --query up --range --step 5m --start 2026-01-15T10:00:00Z --end 2026-01-15T11:00:00Z
+# Send a tenant header to Mimir
+k8g query prometheus --url http://mimir:8080/prometheus --query up --header "X-Scope-OrgID: team-shop"`, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+			if url == "" || query == "" {
+				return fail(2, "query prometheus requires --url and --query")
 			}
-			start, err := time.Parse(time.RFC3339, startStr)
+			client, err := prometheus.New(url, 15*time.Second)
 			if err != nil {
-				return fail(2, "invalid --start: "+err.Error())
+				return fail(2, err.Error())
 			}
-			end, err := time.Parse(time.RFC3339, endStr)
-			if err != nil {
-				return fail(2, "invalid --end: "+err.Error())
+			if client.Headers, err = parseHeaders(headerFlags); err != nil {
+				return fail(2, err.Error())
 			}
-			if step <= 0 {
-				step = time.Minute
-			}
-			result, err = client.QueryRange(cmd.Context(), query, start, end, step)
-			if err != nil {
-				return fail(1, "query failed: "+err.Error())
-			}
-		} else {
-			var at time.Time
-			if startStr != "" {
-				at, err = time.Parse(time.RFC3339, startStr)
+			var result prometheus.Result
+			if isRange {
+				if startStr == "" || endStr == "" {
+					return fail(2, "--range requires --start and --end (RFC3339)")
+				}
+				start, err := time.Parse(time.RFC3339, startStr)
 				if err != nil {
 					return fail(2, "invalid --start: "+err.Error())
 				}
+				end, err := time.Parse(time.RFC3339, endStr)
+				if err != nil {
+					return fail(2, "invalid --end: "+err.Error())
+				}
+				if step <= 0 {
+					step = time.Minute
+				}
+				result, err = client.QueryRange(cmd.Context(), query, start, end, step)
+				if err != nil {
+					return fail(1, "query failed: "+err.Error())
+				}
+			} else {
+				var at time.Time
+				if startStr != "" {
+					at, err = time.Parse(time.RFC3339, startStr)
+					if err != nil {
+						return fail(2, "invalid --start: "+err.Error())
+					}
+				}
+				result, err = client.Query(cmd.Context(), query, at)
+				if err != nil {
+					return fail(1, "query failed: "+err.Error())
+				}
 			}
-			result, err = client.Query(cmd.Context(), query, at)
-			if err != nil {
-				return fail(1, "query failed: "+err.Error())
-			}
-		}
-		return renderQueryResult(out, output, result)
-	}}
-	promCmd.Flags().StringVar(&url, "url", "", "Prometheus base URL, e.g. http://prometheus.monitoring.svc:9090")
-	promCmd.Flags().StringVar(&query, "query", "", "PromQL expression")
-	promCmd.Flags().BoolVar(&isRange, "range", false, "Run a range query (real time series) instead of an instant query")
-	promCmd.Flags().StringVar(&startStr, "start", "", "RFC3339 timestamp: query time for an instant query, or range start for --range")
-	promCmd.Flags().StringVar(&endStr, "end", "", "RFC3339 timestamp: range end (--range only)")
-	promCmd.Flags().DurationVar(&step, "step", time.Minute, "Range query step (--range only)")
-	promCmd.Flags().StringArrayVar(&headerFlags, "header", nil, "Extra request header \"Key: Value\" (repeatable) -- e.g. a multi-tenant backend's X-Scope-OrgID")
+			return renderQueryResult(out, output, result)
+		}}
+	promCmd.Flags().StringVar(&url, "url", "", "Prometheus base URL, e.g. http://prometheus.monitoring.svc:9090 (required)")
+	promCmd.Flags().StringVar(&query, "query", "", "PromQL expression to run (required)")
+	promCmd.Flags().BoolVar(&isRange, "range", false, "Return a time series from --start to --end instead of one value")
+	promCmd.Flags().StringVar(&startStr, "start", "", "Time of the query, or start of --range, as RFC3339 (2026-01-15T10:00:00Z)")
+	promCmd.Flags().StringVar(&endStr, "end", "", "End of --range, as RFC3339")
+	promCmd.Flags().DurationVar(&step, "step", time.Minute, "Time between points of --range")
+	promCmd.Flags().StringArrayVar(&headerFlags, "header", nil, "Extra \"Key: Value\" request header, such as X-Scope-OrgID; repeatable")
 	var lokiURL, lokiQuery, lokiStartStr, lokiEndStr string
 	var lokiStep time.Duration
 	var lokiRange bool
 	var lokiLimit int
 	var lokiHeaderFlags []string
-	lokiCmd := &cobra.Command{Use: "loki", Short: "Run a LogQL instant or range query", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
-		if lokiURL == "" || lokiQuery == "" {
-			return fail(2, "query loki requires --url and --query")
-		}
-		client, err := loki.New(lokiURL, 15*time.Second)
-		if err != nil {
-			return fail(2, err.Error())
-		}
-		if client.Headers, err = parseHeaders(lokiHeaderFlags); err != nil {
-			return fail(2, err.Error())
-		}
-		var result loki.Result
-		if lokiRange {
-			if lokiStartStr == "" || lokiEndStr == "" {
-				return fail(2, "--range requires --start and --end (RFC3339)")
+	lokiCmd := &cobra.Command{Use: "loki", Short: "Run a LogQL query, at one moment or over a time range", Long: `Runs one LogQL query against Loki and prints the log lines or series
+as JSON. With --range you get the entries from --start to --end;
+without it, the query is evaluated at one moment (now, or --start),
+which Loki supports for metric queries such as count_over_time.`,
+		Example: `# Error lines of the checkout app between 10:00 and 11:00 UTC
+k8g query loki --url http://loki:3100 --query '{app="checkout"} |= "error"' --range --start 2026-01-15T10:00:00Z --end 2026-01-15T11:00:00Z
+# Count error lines per Pod over the last 5 minutes
+k8g query loki --url http://loki:3100 --query 'sum by (pod) (count_over_time({namespace="shop"} |= "error" [5m]))'
+# Send a tenant header
+k8g query loki --url http://loki:3100 --query 'count_over_time({namespace="shop"}[5m])' --header "X-Scope-OrgID: team-shop"`, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+			if lokiURL == "" || lokiQuery == "" {
+				return fail(2, "query loki requires --url and --query")
 			}
-			start, err := time.Parse(time.RFC3339, lokiStartStr)
+			client, err := loki.New(lokiURL, 15*time.Second)
 			if err != nil {
-				return fail(2, "invalid --start: "+err.Error())
+				return fail(2, err.Error())
 			}
-			end, err := time.Parse(time.RFC3339, lokiEndStr)
-			if err != nil {
-				return fail(2, "invalid --end: "+err.Error())
+			if client.Headers, err = parseHeaders(lokiHeaderFlags); err != nil {
+				return fail(2, err.Error())
 			}
-			result, err = client.QueryRange(cmd.Context(), lokiQuery, start, end, lokiLimit, lokiStep)
-			if err != nil {
-				return fail(1, "query failed: "+err.Error())
-			}
-		} else {
-			var at time.Time
-			if lokiStartStr != "" {
-				at, err = time.Parse(time.RFC3339, lokiStartStr)
+			var result loki.Result
+			if lokiRange {
+				if lokiStartStr == "" || lokiEndStr == "" {
+					return fail(2, "--range requires --start and --end (RFC3339)")
+				}
+				start, err := time.Parse(time.RFC3339, lokiStartStr)
 				if err != nil {
 					return fail(2, "invalid --start: "+err.Error())
 				}
-			}
-			result, err = client.Query(cmd.Context(), lokiQuery, lokiLimit, at)
-			if err != nil {
-				msg := "query failed: " + err.Error()
-				if strings.Contains(err.Error(), "not supported as an instant query") {
-					msg += " (log selectors need a time range: add --range --start <RFC3339> --end <RFC3339>)"
+				end, err := time.Parse(time.RFC3339, lokiEndStr)
+				if err != nil {
+					return fail(2, "invalid --end: "+err.Error())
 				}
-				return fail(1, msg)
+				result, err = client.QueryRange(cmd.Context(), lokiQuery, start, end, lokiLimit, lokiStep)
+				if err != nil {
+					return fail(1, "query failed: "+err.Error())
+				}
+			} else {
+				var at time.Time
+				if lokiStartStr != "" {
+					at, err = time.Parse(time.RFC3339, lokiStartStr)
+					if err != nil {
+						return fail(2, "invalid --start: "+err.Error())
+					}
+				}
+				result, err = client.Query(cmd.Context(), lokiQuery, lokiLimit, at)
+				if err != nil {
+					msg := "query failed: " + err.Error()
+					if strings.Contains(err.Error(), "not supported as an instant query") {
+						msg += " (log selectors need a time range: add --range --start <RFC3339> --end <RFC3339>)"
+					}
+					return fail(1, msg)
+				}
 			}
-		}
-		return renderQueryResult(out, output, result)
-	}}
-	lokiCmd.Flags().StringVar(&lokiURL, "url", "", "Loki base URL, e.g. http://loki.logging.svc:3100")
-	lokiCmd.Flags().StringVar(&lokiQuery, "query", "", "LogQL expression")
-	lokiCmd.Flags().BoolVar(&lokiRange, "range", false, "Run a range query instead of an instant query")
-	lokiCmd.Flags().StringVar(&lokiStartStr, "start", "", "RFC3339 timestamp: query time for an instant query, or range start for --range")
-	lokiCmd.Flags().StringVar(&lokiEndStr, "end", "", "RFC3339 timestamp: range end (--range only)")
-	lokiCmd.Flags().DurationVar(&lokiStep, "step", 0, "Range step, for LogQL metric queries only (--range only)")
-	lokiCmd.Flags().IntVar(&lokiLimit, "limit", 100, "Maximum log entries/series to return")
-	lokiCmd.Flags().StringArrayVar(&lokiHeaderFlags, "header", nil, "Extra request header \"Key: Value\" (repeatable) -- e.g. a multi-tenant backend's X-Scope-OrgID")
+			return renderQueryResult(out, output, result)
+		}}
+	lokiCmd.Flags().StringVar(&lokiURL, "url", "", "Loki base URL, e.g. http://loki.logging.svc:3100 (required)")
+	lokiCmd.Flags().StringVar(&lokiQuery, "query", "", "LogQL expression to run (required)")
+	lokiCmd.Flags().BoolVar(&lokiRange, "range", false, "Return entries from --start to --end instead of one moment")
+	lokiCmd.Flags().StringVar(&lokiStartStr, "start", "", "Time of the query, or start of --range, as RFC3339 (2026-01-15T10:00:00Z)")
+	lokiCmd.Flags().StringVar(&lokiEndStr, "end", "", "End of --range, as RFC3339")
+	lokiCmd.Flags().DurationVar(&lokiStep, "step", 0, "Time between points of a --range metric query")
+	lokiCmd.Flags().IntVar(&lokiLimit, "limit", 100, "Most log entries or series to return")
+	lokiCmd.Flags().StringArrayVar(&lokiHeaderFlags, "header", nil, "Extra \"Key: Value\" request header, such as X-Scope-OrgID; repeatable")
 	var grafanaURL, grafanaToken, dashboardQuery string
 	var dashboardLimit int
 	var grafanaHeaderFlags []string
-	grafanaCmd := &cobra.Command{Use: "grafana", Short: "Read-only queries against an existing Grafana server (alert rule state, dashboard search)"}
-	alertRulesCmd := &cobra.Command{Use: "alert-rules", Short: "List every Grafana-managed alert rule's current evaluation state", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
-		if grafanaURL == "" {
-			return fail(2, "query grafana requires --url")
-		}
-		client, err := grafana.New(grafanaURL, grafanaToken, 15*time.Second)
-		if err != nil {
-			return fail(2, err.Error())
-		}
-		if client.Headers, err = parseHeaders(grafanaHeaderFlags); err != nil {
-			return fail(2, err.Error())
-		}
-		rules, err := client.ListAlertRules(cmd.Context())
-		if err != nil {
-			return fail(1, "query failed: "+err.Error())
-		}
-		return renderQueryResult(out, output, rules)
-	}}
-	alertRulesCmd.Flags().StringVar(&grafanaURL, "url", "", "Grafana base URL, e.g. http://grafana.monitoring.svc:3000")
-	alertRulesCmd.Flags().StringVar(&grafanaToken, "token", "", "Grafana service account token or API key (most deployments require one even for read-only access)")
-	alertRulesCmd.Flags().StringArrayVar(&grafanaHeaderFlags, "header", nil, "Extra request header \"Key: Value\" (repeatable)")
-	dashboardsCmd := &cobra.Command{Use: "dashboards", Short: "Search Grafana dashboards (same search Grafana's own UI uses)", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
-		if grafanaURL == "" {
-			return fail(2, "query grafana requires --url")
-		}
-		client, err := grafana.New(grafanaURL, grafanaToken, 15*time.Second)
-		if err != nil {
-			return fail(2, err.Error())
-		}
-		if client.Headers, err = parseHeaders(grafanaHeaderFlags); err != nil {
-			return fail(2, err.Error())
-		}
-		hits, err := client.SearchDashboards(cmd.Context(), dashboardQuery, dashboardLimit)
-		if err != nil {
-			return fail(1, "query failed: "+err.Error())
-		}
-		type dashboardResult struct {
-			UID         string   `json:"uid"`
-			Title       string   `json:"title"`
-			Link        string   `json:"link"`
-			FolderTitle string   `json:"folderTitle,omitempty"`
-			Tags        []string `json:"tags,omitempty"`
-		}
-		results := make([]dashboardResult, 0, len(hits))
-		for _, h := range hits {
-			results = append(results, dashboardResult{UID: h.UID, Title: h.Title, Link: grafana.DashboardLink(grafanaURL, h), FolderTitle: h.FolderTitle, Tags: h.Tags})
-		}
-		return renderQueryResult(out, output, results)
-	}}
-	dashboardsCmd.Flags().StringVar(&grafanaURL, "url", "", "Grafana base URL, e.g. http://grafana.monitoring.svc:3000")
-	dashboardsCmd.Flags().StringVar(&grafanaToken, "token", "", "Grafana service account token or API key")
-	dashboardsCmd.Flags().StringVar(&dashboardQuery, "query", "", "Dashboard title/tag search text; empty lists Grafana's own default ordering")
-	dashboardsCmd.Flags().IntVar(&dashboardLimit, "limit", 20, "Maximum dashboards to return (capped at 100)")
-	dashboardsCmd.Flags().StringArrayVar(&grafanaHeaderFlags, "header", nil, "Extra request header \"Key: Value\" (repeatable)")
-	datasourcesCmd := &cobra.Command{Use: "datasources", Short: "List every datasource Grafana itself knows about (UID, name, type)", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
-		if grafanaURL == "" {
-			return fail(2, "query grafana requires --url")
-		}
-		client, err := grafana.New(grafanaURL, grafanaToken, 15*time.Second)
-		if err != nil {
-			return fail(2, err.Error())
-		}
-		if client.Headers, err = parseHeaders(grafanaHeaderFlags); err != nil {
-			return fail(2, err.Error())
-		}
-		datasources, err := client.ListDatasources(cmd.Context())
-		if err != nil {
-			return fail(1, "query failed: "+err.Error())
-		}
-		return renderQueryResult(out, output, datasources)
-	}}
-	datasourcesCmd.Flags().StringVar(&grafanaURL, "url", "", "Grafana base URL, e.g. http://grafana.monitoring.svc:3000")
-	datasourcesCmd.Flags().StringVar(&grafanaToken, "token", "", "Grafana service account token or API key")
-	datasourcesCmd.Flags().StringArrayVar(&grafanaHeaderFlags, "header", nil, "Extra request header \"Key: Value\" (repeatable)")
+	grafanaCmd := &cobra.Command{
+		Use:   "grafana",
+		Short: "Read alert rules, dashboards and datasources from Grafana",
+		Long: `Reads from an existing Grafana server: the state of its alert rules,
+its dashboards and its datasources, and runs queries through a
+datasource that Grafana can reach but you cannot. Everything is
+read-only.
+
+Most Grafana servers need a token even for reading: create a service
+account with the Viewer role and pass its token with --token. The token
+is visible to other users of this machine while the command runs, so
+prefer a short-lived one.`,
+		Example: `# Which alert rules are firing?
+k8g query grafana alert-rules --url http://grafana:3000 --token "$GRAFANA_TOKEN"
+# Find dashboards about checkout
+k8g query grafana dashboards --url http://grafana:3000 --token "$GRAFANA_TOKEN" --query checkout`,
+	}
+	alertRulesCmd := &cobra.Command{Use: "alert-rules", Short: "List Grafana alert rules and their current state", Long: `Lists every alert rule managed by Grafana with its current state,
+(firing, pending or inactive) and health (ok, error or nodata). Read-only.`,
+		Example: `# List alert rules and their state
+k8g query grafana alert-rules --url http://grafana:3000 --token "$GRAFANA_TOKEN"
+# As YAML
+k8g query grafana alert-rules --url http://grafana:3000 --token "$GRAFANA_TOKEN" -o yaml`, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+			if grafanaURL == "" {
+				return fail(2, "query grafana requires --url")
+			}
+			client, err := grafana.New(grafanaURL, grafanaToken, 15*time.Second)
+			if err != nil {
+				return fail(2, err.Error())
+			}
+			if client.Headers, err = parseHeaders(grafanaHeaderFlags); err != nil {
+				return fail(2, err.Error())
+			}
+			rules, err := client.ListAlertRules(cmd.Context())
+			if err != nil {
+				return fail(1, "query failed: "+err.Error())
+			}
+			return renderQueryResult(out, output, rules)
+		}}
+	alertRulesCmd.Flags().StringVar(&grafanaURL, "url", "", "Grafana base URL, e.g. http://grafana.monitoring.svc:3000 (required)")
+	alertRulesCmd.Flags().StringVar(&grafanaToken, "token", "", "Grafana service account token; most servers need one even to read")
+	alertRulesCmd.Flags().StringArrayVar(&grafanaHeaderFlags, "header", nil, "Extra \"Key: Value\" request header; repeatable")
+	dashboardsCmd := &cobra.Command{Use: "dashboards", Short: "Search Grafana dashboards by title or tag", Long: `Searches Grafana dashboards the way Grafana's own search box does and
+prints each match with its title, folder, tags and link. Read-only.`,
+		Example: `# Find dashboards about checkout
+k8g query grafana dashboards --url http://grafana:3000 --token "$GRAFANA_TOKEN" --query checkout
+# List the first 50 dashboards
+k8g query grafana dashboards --url http://grafana:3000 --token "$GRAFANA_TOKEN" --limit 50`, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+			if grafanaURL == "" {
+				return fail(2, "query grafana requires --url")
+			}
+			client, err := grafana.New(grafanaURL, grafanaToken, 15*time.Second)
+			if err != nil {
+				return fail(2, err.Error())
+			}
+			if client.Headers, err = parseHeaders(grafanaHeaderFlags); err != nil {
+				return fail(2, err.Error())
+			}
+			hits, err := client.SearchDashboards(cmd.Context(), dashboardQuery, dashboardLimit)
+			if err != nil {
+				return fail(1, "query failed: "+err.Error())
+			}
+			type dashboardResult struct {
+				UID         string   `json:"uid"`
+				Title       string   `json:"title"`
+				Link        string   `json:"link"`
+				FolderTitle string   `json:"folderTitle,omitempty"`
+				Tags        []string `json:"tags,omitempty"`
+			}
+			results := make([]dashboardResult, 0, len(hits))
+			for _, h := range hits {
+				results = append(results, dashboardResult{UID: h.UID, Title: h.Title, Link: grafana.DashboardLink(grafanaURL, h), FolderTitle: h.FolderTitle, Tags: h.Tags})
+			}
+			return renderQueryResult(out, output, results)
+		}}
+	dashboardsCmd.Flags().StringVar(&grafanaURL, "url", "", "Grafana base URL, e.g. http://grafana.monitoring.svc:3000 (required)")
+	dashboardsCmd.Flags().StringVar(&grafanaToken, "token", "", "Grafana service account token; most servers need one even to read")
+	dashboardsCmd.Flags().StringVar(&dashboardQuery, "query", "", "Text to search for in titles and tags; empty lists all dashboards")
+	dashboardsCmd.Flags().IntVar(&dashboardLimit, "limit", 20, "Most dashboards to return (up to 100)")
+	dashboardsCmd.Flags().StringArrayVar(&grafanaHeaderFlags, "header", nil, "Extra \"Key: Value\" request header; repeatable")
+	datasourcesCmd := &cobra.Command{Use: "datasources", Short: "List Grafana datasources with their UID and type", Long: `Lists every datasource configured in Grafana with its UID, name and
+type. Use the UID and type with 'k8g query grafana query-datasource'.`,
+		Example: `# List datasources
+k8g query grafana datasources --url http://grafana:3000 --token "$GRAFANA_TOKEN"
+# As YAML
+k8g query grafana datasources --url http://grafana:3000 --token "$GRAFANA_TOKEN" -o yaml`, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+			if grafanaURL == "" {
+				return fail(2, "query grafana requires --url")
+			}
+			client, err := grafana.New(grafanaURL, grafanaToken, 15*time.Second)
+			if err != nil {
+				return fail(2, err.Error())
+			}
+			if client.Headers, err = parseHeaders(grafanaHeaderFlags); err != nil {
+				return fail(2, err.Error())
+			}
+			datasources, err := client.ListDatasources(cmd.Context())
+			if err != nil {
+				return fail(1, "query failed: "+err.Error())
+			}
+			return renderQueryResult(out, output, datasources)
+		}}
+	datasourcesCmd.Flags().StringVar(&grafanaURL, "url", "", "Grafana base URL, e.g. http://grafana.monitoring.svc:3000 (required)")
+	datasourcesCmd.Flags().StringVar(&grafanaToken, "token", "", "Grafana service account token; most servers need one even to read")
+	datasourcesCmd.Flags().StringArrayVar(&grafanaHeaderFlags, "header", nil, "Extra \"Key: Value\" request header; repeatable")
 	var dsUID, dsType, dsQuery string
 	var dsLimit int
-	queryDatasourceCmd := &cobra.Command{Use: "query-datasource", Short: "Run a query against one Grafana-managed datasource through Grafana's own datasource-proxy API, when the datasource is not otherwise directly reachable", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
-		if grafanaURL == "" || dsUID == "" || dsQuery == "" {
-			return fail(2, "query grafana query-datasource requires --url, --uid and --query")
-		}
-		gClient, err := grafana.New(grafanaURL, grafanaToken, 15*time.Second)
-		if err != nil {
-			return fail(2, err.Error())
-		}
-		extraHeaders, err := parseHeaders(grafanaHeaderFlags)
-		if err != nil {
-			return fail(2, err.Error())
-		}
-		proxyURL := gClient.ProxyURL(dsUID)
-		headers := map[string]string{}
-		for k, v := range extraHeaders {
-			headers[k] = v
-		}
-		if grafanaToken != "" {
-			headers["Authorization"] = "Bearer " + grafanaToken
-		}
-		switch dsType {
-		case "loki":
-			client, err := loki.New(proxyURL, 15*time.Second)
+	queryDatasourceCmd := &cobra.Command{Use: "query-datasource", Short: "Query a Loki or Prometheus datasource through Grafana", Long: `Runs one instant LogQL or PromQL query through Grafana, against a Loki
+or Prometheus datasource that Grafana can reach but you cannot reach
+directly. Find the datasource UID and type with
+'k8g query grafana datasources'. Read-only.`,
+		Example: `# Find the UID of the Prometheus datasource
+k8g query grafana datasources --url http://grafana:3000 --token "$GRAFANA_TOKEN"
+# Query it through Grafana
+k8g query grafana query-datasource --url http://grafana:3000 --token "$GRAFANA_TOKEN" --uid P1809F7CD0C75ACF3 --type prometheus --query 'up{namespace="shop"}'
+# Count error lines through a Loki datasource
+k8g query grafana query-datasource --url http://grafana:3000 --token "$GRAFANA_TOKEN" --uid loki-main --type loki --query 'count_over_time({namespace="shop"} |= "error" [5m])'`, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+			if grafanaURL == "" || dsUID == "" || dsQuery == "" {
+				return fail(2, "query grafana query-datasource requires --url, --uid and --query")
+			}
+			gClient, err := grafana.New(grafanaURL, grafanaToken, 15*time.Second)
 			if err != nil {
 				return fail(2, err.Error())
 			}
-			client.Headers = headers
-			result, err := client.Query(cmd.Context(), dsQuery, dsLimit, time.Time{})
-			if err != nil {
-				return fail(1, "query failed: "+err.Error())
-			}
-			return renderQueryResult(out, output, result)
-		case "prometheus":
-			client, err := prometheus.New(proxyURL, 15*time.Second)
+			extraHeaders, err := parseHeaders(grafanaHeaderFlags)
 			if err != nil {
 				return fail(2, err.Error())
 			}
-			client.Headers = headers
-			result, err := client.Query(cmd.Context(), dsQuery, time.Time{})
-			if err != nil {
-				return fail(1, "query failed: "+err.Error())
+			proxyURL := gClient.ProxyURL(dsUID)
+			headers := map[string]string{}
+			for k, v := range extraHeaders {
+				headers[k] = v
 			}
-			return renderQueryResult(out, output, result)
-		default:
-			return fail(2, "query grafana query-datasource requires --type loki or --type prometheus (see 'query grafana datasources' for each configured datasource's own type; no other type has a decoder in this project)")
-		}
-	}}
-	queryDatasourceCmd.Flags().StringVar(&grafanaURL, "url", "", "Grafana base URL, e.g. http://grafana.monitoring.svc:3000")
-	queryDatasourceCmd.Flags().StringVar(&grafanaToken, "token", "", "Grafana service account token or API key")
-	queryDatasourceCmd.Flags().StringVar(&dsUID, "uid", "", "Target datasource UID, from 'query grafana datasources'")
-	queryDatasourceCmd.Flags().StringVar(&dsType, "type", "", "Target datasource's own Grafana type: \"loki\" or \"prometheus\" (only these two have a decoder in this project)")
-	queryDatasourceCmd.Flags().StringVar(&dsQuery, "query", "", "LogQL or PromQL expression, matching --type")
-	queryDatasourceCmd.Flags().IntVar(&dsLimit, "limit", 100, "Maximum log entries/series to return (--type loki only)")
-	queryDatasourceCmd.Flags().StringArrayVar(&grafanaHeaderFlags, "header", nil, "Extra request header \"Key: Value\" (repeatable)")
+			if grafanaToken != "" {
+				headers["Authorization"] = "Bearer " + grafanaToken
+			}
+			switch dsType {
+			case "loki":
+				client, err := loki.New(proxyURL, 15*time.Second)
+				if err != nil {
+					return fail(2, err.Error())
+				}
+				client.Headers = headers
+				result, err := client.Query(cmd.Context(), dsQuery, dsLimit, time.Time{})
+				if err != nil {
+					return fail(1, "query failed: "+err.Error())
+				}
+				return renderQueryResult(out, output, result)
+			case "prometheus":
+				client, err := prometheus.New(proxyURL, 15*time.Second)
+				if err != nil {
+					return fail(2, err.Error())
+				}
+				client.Headers = headers
+				result, err := client.Query(cmd.Context(), dsQuery, time.Time{})
+				if err != nil {
+					return fail(1, "query failed: "+err.Error())
+				}
+				return renderQueryResult(out, output, result)
+			default:
+				return fail(2, "query grafana query-datasource requires --type loki or --type prometheus (see 'query grafana datasources' for each configured datasource's own type; no other type has a decoder in this project)")
+			}
+		}}
+	queryDatasourceCmd.Flags().StringVar(&grafanaURL, "url", "", "Grafana base URL, e.g. http://grafana.monitoring.svc:3000 (required)")
+	queryDatasourceCmd.Flags().StringVar(&grafanaToken, "token", "", "Grafana service account token; most servers need one even to read")
+	queryDatasourceCmd.Flags().StringVar(&dsUID, "uid", "", "Datasource UID, from 'query grafana datasources' (required)")
+	queryDatasourceCmd.Flags().StringVar(&dsType, "type", "", "Datasource type: loki or prometheus")
+	queryDatasourceCmd.Flags().StringVar(&dsQuery, "query", "", "LogQL or PromQL expression, matching --type (required)")
+	queryDatasourceCmd.Flags().IntVar(&dsLimit, "limit", 100, "Most log entries or series to return (loki only)")
+	queryDatasourceCmd.Flags().StringArrayVar(&grafanaHeaderFlags, "header", nil, "Extra \"Key: Value\" request header; repeatable")
 	grafanaCmd.AddCommand(alertRulesCmd, dashboardsCmd, datasourcesCmd, queryDatasourceCmd)
 	var tempoURL, traceQL, tempoStartStr, tempoEndStr, traceID string
 	var tempoLimit int
 	var tempoHeaderFlags []string
-	tempoCmd := &cobra.Command{Use: "tempo", Short: "Read-only queries against an existing Grafana Tempo server (trace search, trace by ID)"}
-	searchCmd := &cobra.Command{Use: "search", Short: "Run a TraceQL search (e.g. '{}' for everything, '{resource.service.name=\"x\"}' scoped)", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
-		if tempoURL == "" {
-			return fail(2, "query tempo requires --url")
-		}
-		client, err := tempo.New(tempoURL, 15*time.Second)
-		if err != nil {
-			return fail(2, err.Error())
-		}
-		if client.Headers, err = parseHeaders(tempoHeaderFlags); err != nil {
-			return fail(2, err.Error())
-		}
-		var start, end time.Time
-		if tempoStartStr != "" {
-			if start, err = time.Parse(time.RFC3339, tempoStartStr); err != nil {
-				return fail(2, "invalid --start: "+err.Error())
+	tempoCmd := &cobra.Command{
+		Use:   "tempo",
+		Short: "Search traces or fetch one trace from Tempo",
+		Long: `Reads traces from an existing Grafana Tempo server: search with
+TraceQL, then fetch one full trace by its ID. Read-only.`,
+		Example: `# Recent traces of the checkout service
+k8g query tempo search --url http://tempo:3200 --query '{resource.service.name="checkout"}'
+# One full trace
+k8g query tempo trace --url http://tempo:3200 --id 4bf92f3577b34da6a3ce929d0e0e4736`,
+	}
+	searchCmd := &cobra.Command{Use: "search", Short: "Search traces with a TraceQL query", Long: `Searches Tempo with a TraceQL query and lists the matching traces with
+their IDs. The default query {} matches every trace. Without --start
+and --end, Tempo's own default time window is used.`,
+		Example: `# Recent traces of the checkout service
+k8g query tempo search --url http://tempo:3200 --query '{resource.service.name="checkout"}'
+# Slow requests between 10:00 and 11:00 UTC
+k8g query tempo search --url http://tempo:3200 --query '{duration > 2s}' --start 2026-01-15T10:00:00Z --end 2026-01-15T11:00:00Z
+# Any 50 recent traces
+k8g query tempo search --url http://tempo:3200 --limit 50`, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+			if tempoURL == "" {
+				return fail(2, "query tempo requires --url")
 			}
-		}
-		if tempoEndStr != "" {
-			if end, err = time.Parse(time.RFC3339, tempoEndStr); err != nil {
-				return fail(2, "invalid --end: "+err.Error())
+			client, err := tempo.New(tempoURL, 15*time.Second)
+			if err != nil {
+				return fail(2, err.Error())
 			}
-		}
-		traces, err := client.Search(cmd.Context(), traceQL, start, end, tempoLimit)
-		if err != nil {
-			return fail(1, "query failed: "+err.Error())
-		}
-		return renderQueryResult(out, output, traces)
-	}}
-	searchCmd.Flags().StringVar(&tempoURL, "url", "", "Tempo base URL, e.g. http://tempo.tracing.svc:3200")
-	searchCmd.Flags().StringVar(&traceQL, "query", "{}", "TraceQL expression")
-	searchCmd.Flags().StringVar(&tempoStartStr, "start", "", "RFC3339 timestamp: search window start (omit for Tempo's own default lookback)")
-	searchCmd.Flags().StringVar(&tempoEndStr, "end", "", "RFC3339 timestamp: search window end")
-	searchCmd.Flags().IntVar(&tempoLimit, "limit", 20, "Maximum traces to return (capped at 200)")
-	searchCmd.Flags().StringArrayVar(&tempoHeaderFlags, "header", nil, "Extra request header \"Key: Value\" (repeatable)")
-	traceCmd := &cobra.Command{Use: "trace", Short: "Fetch one full trace by ID", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
-		if tempoURL == "" || traceID == "" {
-			return fail(2, "query tempo trace requires --url and --id")
-		}
-		client, err := tempo.New(tempoURL, 15*time.Second)
-		if err != nil {
-			return fail(2, err.Error())
-		}
-		if client.Headers, err = parseHeaders(tempoHeaderFlags); err != nil {
-			return fail(2, err.Error())
-		}
-		result, err := client.TraceByID(cmd.Context(), traceID)
-		if err != nil {
-			return fail(1, "query failed: "+err.Error())
-		}
-		return renderQueryResult(out, output, result)
-	}}
-	traceCmd.Flags().StringVar(&tempoURL, "url", "", "Tempo base URL, e.g. http://tempo.tracing.svc:3200")
-	traceCmd.Flags().StringVar(&traceID, "id", "", "Trace ID (hex, as returned by 'search')")
-	traceCmd.Flags().StringArrayVar(&tempoHeaderFlags, "header", nil, "Extra request header \"Key: Value\" (repeatable)")
+			if client.Headers, err = parseHeaders(tempoHeaderFlags); err != nil {
+				return fail(2, err.Error())
+			}
+			var start, end time.Time
+			if tempoStartStr != "" {
+				if start, err = time.Parse(time.RFC3339, tempoStartStr); err != nil {
+					return fail(2, "invalid --start: "+err.Error())
+				}
+			}
+			if tempoEndStr != "" {
+				if end, err = time.Parse(time.RFC3339, tempoEndStr); err != nil {
+					return fail(2, "invalid --end: "+err.Error())
+				}
+			}
+			traces, err := client.Search(cmd.Context(), traceQL, start, end, tempoLimit)
+			if err != nil {
+				return fail(1, "query failed: "+err.Error())
+			}
+			return renderQueryResult(out, output, traces)
+		}}
+	searchCmd.Flags().StringVar(&tempoURL, "url", "", "Tempo base URL, e.g. http://tempo.tracing.svc:3200 (required)")
+	searchCmd.Flags().StringVar(&traceQL, "query", "{}", "TraceQL expression; {} matches every trace")
+	searchCmd.Flags().StringVar(&tempoStartStr, "start", "", "Start of the search window, as RFC3339 (default: Tempo's own window)")
+	searchCmd.Flags().StringVar(&tempoEndStr, "end", "", "End of the search window, as RFC3339")
+	searchCmd.Flags().IntVar(&tempoLimit, "limit", 20, "Most traces to return (up to 200)")
+	searchCmd.Flags().StringArrayVar(&tempoHeaderFlags, "header", nil, "Extra \"Key: Value\" request header; repeatable")
+	traceCmd := &cobra.Command{Use: "trace", Short: "Fetch one full trace by its ID", Long: `Fetches one full trace, with all its spans, by its ID. Find IDs with
+'k8g query tempo search'.`,
+		Example: `# Fetch one trace
+k8g query tempo trace --url http://tempo:3200 --id 4bf92f3577b34da6a3ce929d0e0e4736
+# As YAML
+k8g query tempo trace --url http://tempo:3200 --id 4bf92f3577b34da6a3ce929d0e0e4736 -o yaml`, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+			if tempoURL == "" || traceID == "" {
+				return fail(2, "query tempo trace requires --url and --id")
+			}
+			client, err := tempo.New(tempoURL, 15*time.Second)
+			if err != nil {
+				return fail(2, err.Error())
+			}
+			if client.Headers, err = parseHeaders(tempoHeaderFlags); err != nil {
+				return fail(2, err.Error())
+			}
+			result, err := client.TraceByID(cmd.Context(), traceID)
+			if err != nil {
+				return fail(1, "query failed: "+err.Error())
+			}
+			return renderQueryResult(out, output, result)
+		}}
+	traceCmd.Flags().StringVar(&tempoURL, "url", "", "Tempo base URL, e.g. http://tempo.tracing.svc:3200 (required)")
+	traceCmd.Flags().StringVar(&traceID, "id", "", "Trace ID in hex, from 'query tempo search' (required)")
+	traceCmd.Flags().StringArrayVar(&tempoHeaderFlags, "header", nil, "Extra \"Key: Value\" request header; repeatable")
 	tempoCmd.AddCommand(searchCmd, traceCmd)
 	root.AddCommand(promCmd, lokiCmd, grafanaCmd, tempoCmd)
 	return root

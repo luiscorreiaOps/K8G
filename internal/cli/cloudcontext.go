@@ -16,20 +16,30 @@ import (
 )
 
 func cloudContextCommand(out io.Writer, cfg *config.Config, kubeconfig *string, inCluster, allowExec *bool, output *string) *cobra.Command {
-	return &cobra.Command{Use: "cloud-context", Short: "Best-effort cloud provider guess from Node providerID/labels only; not a validated native integration", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
-		timeout, _ := time.ParseDuration(cfg.Timeout)
-		ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
-		defer cancel()
-		client, _, _, err := collector.Connect(collector.Options{InCluster: *inCluster, Kubeconfig: *kubeconfig, Context: cfg.Context, AllowExecAuth: *allowExec, Timeout: timeout})
-		if err != nil {
-			return fail(1, err.Error())
-		}
-		report, err := cloudcontext.Detect(ctx, client)
-		if err != nil {
-			return fail(3, err.Error())
-		}
-		return renderCloudContext(out, report, *output)
-	}}
+	return &cobra.Command{Use: "cloud-context", Short: "Best-effort cloud provider guess from Node providerID/labels only; not a validated native integration", Long: `Guesses which cloud provider the cluster runs on, with each Node's
+region, instance type and architecture, from the Node's providerID and
+well-known labels. Use it for quick context about an unfamiliar cluster.
+
+It never calls a cloud API and is not a cloud integration, so treat the
+answer as a hint. It needs permission to list Nodes, which are
+cluster-wide, and never changes the cluster.`,
+		Example: `# Guess the provider of the current cluster
+k8g cloud-context
+# For another kubeconfig context, as JSON
+k8g cloud-context --context prod-eu -o json`, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+			timeout, _ := time.ParseDuration(cfg.Timeout)
+			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
+			defer cancel()
+			client, _, _, err := collector.Connect(collector.Options{InCluster: *inCluster, Kubeconfig: *kubeconfig, Context: cfg.Context, AllowExecAuth: *allowExec, Timeout: timeout})
+			if err != nil {
+				return fail(1, err.Error())
+			}
+			report, err := cloudcontext.Detect(ctx, client)
+			if err != nil {
+				return fail(3, err.Error())
+			}
+			return renderCloudContext(out, report, *output)
+		}}
 }
 
 func renderCloudContext(out io.Writer, r cloudcontext.Report, format string) error {

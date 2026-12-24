@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/knowledge"
 	"github.com/luiscorreiaOps/K8G/internal/tui"
@@ -147,6 +148,44 @@ func ref(r domain.ResourceRef) string {
 	return safe(r.Kind + "/" + r.Namespace + "/" + r.Name)
 }
 
+// refSegs is r in three tones, as K8G's text reports show resources: the
+// kind in its own color, the namespace dim and the name plain, padded to
+// width cells.
+func refSegs(r domain.ResourceRef, width int) []any {
+	kind, ns, name := safe(r.Kind), "", safe(r.Name)
+	if r.Namespace != "" {
+		ns = safe(r.Namespace) + "/"
+	}
+	pad := max(0, width-ansi.StringWidth(kind+" "+ns+name))
+	return []any{tui.Kind, kind + " ", tui.Meta, ns, name + strings.Repeat(" ", pad)}
+}
+
+// refWidth is the widest resource of rs in refSegs form, at most limit.
+func refWidth(limit int, rs ...domain.ResourceRef) int {
+	w := 0
+	for _, r := range rs {
+		s := safe(r.Kind) + " " + safe(r.Name)
+		if r.Namespace != "" {
+			s += " " + safe(r.Namespace)
+		}
+		w = max(w, ansi.StringWidth(s))
+	}
+	return min(w, limit)
+}
+
+// targetLabel shows an investigate target ("ns/Kind/name") the way
+// refSegs shows a resource ("Kind ns/name").
+func targetLabel(tgt string) string {
+	parts := strings.Split(tgt, "/")
+	switch len(parts) {
+	case 3:
+		return safe(parts[1] + " " + parts[0] + "/" + parts[2])
+	case 2:
+		return safe(parts[0] + " " + parts[1])
+	}
+	return safe(tgt)
+}
+
 // target is the investigate/map argument for r.
 func target(r domain.ResourceRef) string {
 	if r.Namespace == "" {
@@ -230,13 +269,27 @@ func (s *state) overview() page {
 	if scope == "*" {
 		scope = "all namespaces"
 	}
-	cluster := r.Cluster
-	if len(cluster) > 12 {
-		cluster = cluster[:12]
+	id := r.Cluster
+	if len(id) > 12 {
+		id = id[:12]
+	}
+	// A name and version, when known, come before the ID, which is what
+	// K8G itself goes by.
+	var about []string
+	if n := s.snap.Cluster.Name; n != "" {
+		about = append(about, "cluster "+safe(n))
+	}
+	if v := s.snap.Cluster.Version; v != "" {
+		about = append(about, "Kubernetes "+safe(v))
+	}
+	about = append(about, "id "+safe(id))
+	sep := " · "
+	if !s.caps.Unicode {
+		sep = ", "
 	}
 	info := []line{
 		txt(tui.Strong, "K8G console", tui.Meta, "  KubeGuardrail read-only evidence console"),
-		txt(tui.Meta, "source    ", safe(s.src.Label()), tui.Meta, "  cluster id "+safe(cluster)),
+		txt(tui.Meta, "source    ", safe(s.src.Label()), tui.Meta, "  "+strings.Join(about, sep)),
 		txt(tui.Meta, "scope     ", safe(scope), tui.Meta, fmt.Sprintf("  collected %s in %s", s.snap.Bundle.CollectedAt.UTC().Format("15:04:05 UTC"), s.snap.Took.Round(100*time.Millisecond))),
 		txt(tui.Meta, "coverage  ", tui.CoverageRole(status), g.Dot+" "+status, tui.Meta, fmt.Sprintf("  %d/%d lists complete, %d objects", complete, total, len(s.snap.Bundle.Evidence))),
 	}
@@ -305,7 +358,7 @@ func (s *state) incidentItems(limit int) []item {
 		inc := inc
 		rules := strings.Join(inc.Rules, ", ")
 		items = append(items, item{
-			l:   txt(" ", tui.SeverityRole(inc.Severity), s.caps.G().Dot+" "+fmt.Sprintf("%-8s", inc.Severity), " ", fmt.Sprintf("%-44s", ref(inc.Resource)), tui.Meta, fmt.Sprintf(" %2d findings  ", len(inc.FindingRefs)), tui.Meta, safe(rules)),
+			l:   txt(" ", tui.SeverityRole(inc.Severity), s.caps.G().Dot+" "+fmt.Sprintf("%-8s", inc.Severity), " ", refSegs(inc.Resource, 44), tui.Meta, fmt.Sprintf(" %2d %-8s  ", len(inc.FindingRefs), plural(len(inc.FindingRefs), "finding", "findings")), tui.Rule, safe(rules)),
 			act: func(st *state) *job { return &job{kind: "investigate", target: target(inc.Resource)} },
 		})
 	}
@@ -314,12 +367,21 @@ func (s *state) incidentItems(limit int) []item {
 
 func (s *state) findings() page {
 	fs := s.sortedFindings()
-	head := []line{txt(tui.Meta, fmt.Sprintf(" %d finding(s)", len(fs)), tui.Meta, filterNote(s.filter), tui.Meta, "  Enter or click opens one; / filters")}
+	head := []line{txt(tui.Meta, fmt.Sprintf(" %d %s", len(fs), plural(len(fs), "finding", "findings")), tui.Meta, filterNote(s.filter), tui.Meta, "  Enter or click opens one; / filters")}
 	p := page{title: tabs[tabFindings], head: head, empty: "  No findings from available evidence; this is not a cluster health guarantee."}
+	// Columns are as wide as their widest entry, so the observation keeps
+	// the rest of the row.
+	var refs []domain.ResourceRef
+	ruleW := 0
+	for _, f := range fs {
+		refs = append(refs, f.Resource)
+		ruleW = max(ruleW, len(safe(f.Analyzer)))
+	}
+	refW := refWidth(40, refs...)
 	for _, f := range fs {
 		f := f
 		p.items = append(p.items, item{
-			l:   txt(" ", tui.SeverityRole(f.Severity), s.caps.G().Dot+" "+fmt.Sprintf("%-8s", f.Severity), " ", fmt.Sprintf("%-40s", ref(f.Resource)), " ", tui.Keyword, fmt.Sprintf("%-30s", f.Analyzer), " ", tui.Meta, safe(f.Explanation)),
+			l:   txt(" ", tui.SeverityRole(f.Severity), s.caps.G().Dot+" "+fmt.Sprintf("%-8s", f.Severity), " ", refSegs(f.Resource, refW), "  ", tui.Rule, fmt.Sprintf("%-*s", min(ruleW, 30), safe(f.Analyzer)), "  ", tui.Meta, safe(f.Explanation)),
 			act: func(st *state) *job { st.push(st.findingDetail(f)); return nil },
 		})
 	}
@@ -361,8 +423,8 @@ func (s *state) coverage() page {
 func (s *state) findingDetail(f domain.Finding) page {
 	g := s.caps.G()
 	body := []line{
-		txt(" ", tui.SeverityRole(f.Severity), g.Dot+" "+f.Severity, "  ", tui.Keyword, safe(f.Analyzer)),
-		txt(" ", tui.Strong, ref(f.Resource)),
+		txt(" ", tui.SeverityRole(f.Severity), g.Dot+" "+f.Severity, "  ", tui.Rule, safe(f.Analyzer)),
+		txt(" ", refSegs(f.Resource, 0)),
 		nil,
 		txt(tui.Strong, " OBSERVATION"),
 		txt("   ", safe(f.Explanation)),
@@ -407,7 +469,7 @@ func (s *state) openMap(key string) {
 func (s *state) investigation(r domain.Report, tgt string) page {
 	inv := r.Investigation
 	g := s.caps.G()
-	body := []line{txt(" ", tui.Strong, "INVESTIGATION", "  ", safe(tgt))}
+	body := []line{txt(" ", tui.Strong, "INVESTIGATION", "  ", targetLabel(tgt))}
 	if inv == nil {
 		return page{title: "Investigation", body: append(body, txt(tui.Meta, "   no investigation result"))}
 	}
@@ -448,7 +510,7 @@ func (s *state) investigation(r domain.Report, tgt string) page {
 	if len(r.Findings) > 0 {
 		body = append(body, nil, txt(tui.Strong, " FINDINGS IN SCOPE"))
 		for _, f := range r.Findings {
-			body = append(body, txt("   ", tui.SeverityRole(f.Severity), g.Dot+" "+fmt.Sprintf("%-8s", f.Severity), " ", tui.Keyword, fmt.Sprintf("%-30s", f.Analyzer), " ", ref(f.Resource)))
+			body = append(body, txt("   ", tui.SeverityRole(f.Severity), g.Dot+" "+fmt.Sprintf("%-8s", f.Severity), " ", tui.Rule, fmt.Sprintf("%-30s", safe(f.Analyzer)), " ", refSegs(f.Resource, 0)))
 		}
 	}
 	key := ""
@@ -513,3 +575,10 @@ func (s *state) help() page {
 
 // resourceName is a coverage resource in kubectl's short form.
 func resourceName(r string) string { return safe(domain.ResourceLabel(r)) }
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
+}

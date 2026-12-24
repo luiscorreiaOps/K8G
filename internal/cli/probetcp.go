@@ -20,6 +20,7 @@ func probeTCPCommand(out io.Writer) *cobra.Command {
 	var timeout time.Duration
 	cmd := &cobra.Command{
 		Use:    "probe-tcp host:port",
+		Short:  "Test one TCP connection (run by the connectivity probes)",
 		Hidden: true,
 		Args:   cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -41,7 +42,7 @@ func probeTCPCommand(out io.Writer) *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().DurationVar(&timeout, "timeout", 3*time.Second, "Bound the TCP dial attempt")
+	cmd.Flags().DurationVar(&timeout, "timeout", 3*time.Second, "Time limit for the connection attempt")
 	return cmd
 }
 

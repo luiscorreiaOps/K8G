@@ -6,7 +6,7 @@ severity or a coverage state looks the same everywhere.
 
 ## Mark
 
-A fox head in one color, eleven columns by four lines of half blocks: two
+A fox head in the brand red, eleven columns by four lines of half blocks: two
 ears, a face that narrows to the snout, two eyes. It appears in the console
 overview only, beside the snapshot's source facts. Without Unicode it is an
 ASCII drawing of the same size.
@@ -18,7 +18,7 @@ ASCII drawing of the same size.
     ▀█▀              `--v--'
 ```
 
-Elsewhere the brand is a badge, `k8g` in reverse video (`[k8g]` without
+Elsewhere the brand is a badge, `K8G` in reverse video (`[K8G]` without
 color). In the console header the badge doubles as a status light: the
 color of the worst finding in the snapshot, green when there is none.
 
@@ -26,9 +26,13 @@ color of the worst finding in the snapshot, green when there is none.
 
 Every list has an order people can predict: the most urgent first, then the
 largest, then by name, with ties broken by name so a snapshot always prints
-the same way. Findings go by severity, then resource and analyzer; incidents
-by severity, then how many findings they group; coverage rows by state
-(failed, partial, unavailable, complete), then resource. Resources are
+the same way. Resources sort by namespace and name before kind, so a
+workload sits next to its Pods. The text report of scan and its siblings
+lists each resource once with its findings under it as a tree, resources by
+their worst finding, then name; incidents go by severity, then how many
+findings they group; coverage rows by state (failed, partial, unavailable,
+complete), then resource. Status tables list working rows first, as doctor
+does. Resources are
 written as kubectl does (`deployments.apps`, `pods`). A list that
 `--ranking` ordered keeps the learned order, and a sequence (investigation
 steps, a pack's history) keeps its own.
@@ -37,7 +41,11 @@ steps, a pack's history) keeps its own.
 guardrails, data, notifications), working checks first in each, then what
 needs attention with its fix, then what was not configured, and ends with a
 tally. On a terminal long details are cut to the window; the attention list
-keeps them whole.
+keeps them whole. The report of scan, investigate, diagnose, replay,
+incidents, topology and watch follows the same frame: a header, sections
+under a titled rule, text wrapped to the window (at most 100 columns) and a
+closing tally; complete coverage is one line, and only lists that were not
+read in full are named.
 
 ## Color
 
@@ -51,13 +59,17 @@ symbol with an ASCII fallback.
 | Warning | yellow | warning severity, partial coverage, supporting evidence |
 | Info | cyan | info severity |
 | OK | green | complete coverage, confirmed hypotheses, the read-only badge |
-| Keyword | yellow | what to type or press: keys, commands, rule IDs |
+| Keyword | yellow | what to type or press: keys, commands |
+| Kind | magenta | a resource kind (`Pod`, `Deployment`); the namespace is faint and the name plain or bold |
+| Rule | cyan | a finding rule (`pod.crash-loop`) |
 | Meta | faint | secondary text: IDs, counts, hints, caveats |
 | Strong | bold | headings and column headers |
 | Selection | reverse video | the selected row |
+| Brand | strong red (256-color 160; the theme's red on 16-color terminals) | the mark, the `K8G` badge and the short rule before a section title |
 
 Only the 16 standard ANSI colors plus bold, faint and reverse, so light and
-dark themes, old terminals and multiplexers render it. Color is on for a
+dark themes, old terminals and multiplexers render it. The brand red is the
+one exception: a fixed 256-color red on terminals that have 256 colors. Color is on for a
 terminal only, and `NO_COLOR`, `TERM=dumb` or `--color=never` turn it off.
 JSON, YAML, MCP over stdio and completion scripts are never colored.
 

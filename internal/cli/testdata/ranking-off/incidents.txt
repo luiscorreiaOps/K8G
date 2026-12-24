@@ -1,41 +1,57 @@
-K8G | scope=demo | coverage=complete | model=off | remediation=not_executed
-SEVERITY  RESOURCE                         ANALYZER                       OBSERVATION
-warning   Deployment/demo/checkout         workload.replicas-not-created  Deployment requests 2 replicas but only 0 were created. A common cause is the namespace's ResourceQuota denying Pod creation; cause is otherwise unresolved.
-warning   Deployment/demo/checkout         workload.unavailable           Deployment has 0/2 available replicas; this may be a rollout in progress.
-warning   PersistentVolumeClaim/demo/data  storage.pvc-pending            PVC is Pending; binding/provisioning cause is unresolved.
-warning   Pod/demo/crash                   pod.crash-loop                 Container app is in CrashLoopBackOff (3 restarts). Cause is unresolved.
-warning   Pod/demo/crash                   pod.oom-killed                 Container app has an OOMKilled termination; memory limit: 64Mi. This does not establish a memory leak.
-warning   Pod/demo/pending                 pod.pending                    Pod scheduling failed (Unschedulable); inspect scheduler and volume evidence.
-warning   Pod/demo/pull                    pod.image-pull                 Container app cannot pull its image; registry cause is unresolved. Related event category: registry-auth (not causal proof).
-warning   Service/demo/broken              service.no-endpoints           Service has no ready endpoints in the collected EndpointSlices. No observed Pod matches its selector.
-info      Pod/demo/crash                   pod.missing-resource-requests  Container app has no CPU/memory request(s) configured.
-info      Pod/demo/pending                 pod.missing-resource-requests  Container app has no CPU/memory request(s) configured.
-info      Pod/demo/pull                    pod.missing-resource-requests  Container app has no CPU/memory request(s) configured.
 
-INCIDENT                                                          WORKLOAD                         SEVERITY  FINDINGS
-d926d1b5cc34f456f999de7ef1e180fe9cdc8066aeeb045a4d68b268841cb805  Deployment/demo/checkout         warning   5
-1b5ffd8381455efe6fab9603c29a83c342f4444be54b75d5fd5fa262dbd355c9  Pod/demo/pending                 warning   2
-a1d265465f326055708641e77e4cede408afd103b7dd39eb0b295b61b66a59bd  Pod/demo/pull                    warning   2
-351683735c8426b0465b82c734d0e24f6c8ba6965e901f13a5ea4f8eeacfb93a  PersistentVolumeClaim/demo/data  warning   1
-64dd93c3d2ab33371c4573def8917e075ef0abf3667279c8bbda6e6a374c9160  Service/demo/broken              warning   1
-Ownership correlation is not causal proof.
+ [K8G] incidents  demo  model off · no remediation executed
 
-RESOURCE                                OBJECTS  PAGES  COVERAGE  REASON
-cronjobs.batch                          0        1      complete  
-daemonsets.apps                         0        1      complete  
-deployments.apps                        0        1      complete  
-endpointslices.discovery.k8s.io         0        1      complete  
-events                                  0        1      complete  
-horizontalpodautoscalers.autoscaling    0        1      complete  
-ingresses.networking.k8s.io             0        1      complete  
-jobs.batch                              0        1      complete  
-networkpolicies.networking.k8s.io       0        1      complete  
-persistentvolumeclaims                  0        1      complete  
-poddisruptionbudgets.policy             0        1      complete  
-pods                                    0        1      complete  
-replicasets.apps                        0        1      complete  
-resourcequotas                          0        1      complete  
-rolebindings.rbac.authorization.k8s.io  0        1      complete  
-roles.rbac.authorization.k8s.io         0        1      complete  
-services                                0        1      complete  
-statefulsets.apps                       0        1      complete  
+ ── Findings (11 on 6 resources) ────────────────────────────────
+
+   ● Service demo/broken
+   └─ ! warning   service.no-endpoints
+        Service has no ready endpoints in the collected EndpointSlices. No observed Pod matches its selector.
+
+   ● Deployment demo/checkout  2 findings
+   ├─ ! warning   workload.replicas-not-created
+   │    Deployment requests 2 replicas but only 0 were created. A common cause is the namespace's ResourceQuota denying Pod creation; cause is otherwise unresolved.
+   └─ ! warning   workload.unavailable
+        Deployment has 0/2 available replicas; this may be a rollout in progress.
+
+   ● Pod demo/crash  3 findings
+   ├─ ! warning   pod.crash-loop
+   │    Container app is in CrashLoopBackOff (3 restarts). Cause is unresolved.
+   ├─ ! warning   pod.oom-killed
+   │    Container app has an OOMKilled termination; memory limit: 64Mi. This does not establish a memory leak.
+   └─ i info      pod.missing-resource-requests
+        Container app has no CPU/memory request(s) configured.
+
+   ● PersistentVolumeClaim demo/data
+   └─ ! warning   storage.pvc-pending
+        PVC is Pending; binding/provisioning cause is unresolved.
+
+   ● Pod demo/pending  2 findings
+   ├─ ! warning   pod.pending
+   │    Pod scheduling failed (Unschedulable); inspect scheduler and volume evidence.
+   └─ i info      pod.missing-resource-requests
+        Container app has no CPU/memory request(s) configured.
+
+   ● Pod demo/pull  2 findings
+   ├─ ! warning   pod.image-pull
+   │    Container app cannot pull its image; registry cause is unresolved. Related event category: registry-auth (not causal proof).
+   └─ i info      pod.missing-resource-requests
+        Container app has no CPU/memory request(s) configured.
+
+ ── Incidents (5) ───────────────────────────────────────────────
+   ● Deployment demo/checkout  warning · 5 findings
+     d926d1b5cc34f456f999de7ef1e180fe9cdc8066aeeb045a4d68b268841cb805
+   ● Pod demo/pending  warning · 2 findings
+     1b5ffd8381455efe6fab9603c29a83c342f4444be54b75d5fd5fa262dbd355c9
+   ● Pod demo/pull  warning · 2 findings
+     a1d265465f326055708641e77e4cede408afd103b7dd39eb0b295b61b66a59bd
+   ● Service demo/broken  warning · 1 finding
+     64dd93c3d2ab33371c4573def8917e075ef0abf3667279c8bbda6e6a374c9160
+   ● PersistentVolumeClaim demo/data  warning · 1 finding
+     351683735c8426b0465b82c734d0e24f6c8ba6965e901f13a5ea4f8eeacfb93a
+   Grouped by owning workload; ownership correlation is not causal proof.
+
+ ── Coverage (18 of 18 lists complete) ──────────────────────────
+   ✓ 18 lists read in full, 0 objects  (each list: -o json)
+
+ ────────────────────────────────────────────────────────────────
+ ! 8 warning   i 3 info   ✓ coverage complete   5 incidents

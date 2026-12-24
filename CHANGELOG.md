@@ -77,10 +77,26 @@ contains.
   exit, signal or crash.
   [docs/console-screens.md](docs/console-screens.md) maps every screen; a
   test walks the console and fails when the map is out of date.
-- Lists have a predictable order: findings by severity, then resource;
-  incidents by severity, then size; coverage by state, then resource,
-  written as kubectl does (`deployments.apps`). `--ranking` keeps its
+- Lists have a predictable order: incidents by severity, then size;
+  coverage by state, then resource, written as kubectl does
+  (`deployments.apps`); status tables (rules check, models test, outbox,
+  reach, learn limits) list working rows first. `--ranking` keeps its
   learned order.
+- The text report of scan, investigate, diagnose, replay, incidents,
+  topology and watch has doctor's layout: a header, titled sections, each
+  resource once with its findings as a tree (worst first, a workload next
+  to its Pods), text wrapped to the terminal, complete coverage in one line
+  and a closing tally; `--explain` notes come before the tally. Resource
+  kinds and rule names have their own colors, also in the console. Use
+  `-o json` or `-o yaml` for a stable machine-readable format.
+- Help for every command is rewritten for people, with examples, flags
+  laid out in columns and flags shared by a parent named once.
+- `db` errors say how a database is created, and a missing directory is
+  named.
+- The console overview shows the kubeconfig context, the cluster name when
+  it differs and the Kubernetes version beside the cluster ID.
+- `k8g version` prints one labelled line per fact (`K8G Version:`,
+  `Commit:`).
 - Table output and logs are colored on a terminal (severity, coverage and
   hypothesis states), after alignment and only for anchored tokens, with
   16-color ANSI and ASCII fallbacks; `--color auto|always|never`,

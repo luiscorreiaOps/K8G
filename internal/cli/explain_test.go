@@ -14,12 +14,12 @@ func TestReplayExplainAddsKnowledgePackNotes(t *testing.T) {
 		t.Fatalf("replay --explain: %d %s", code, stderr)
 	}
 	for _, want := range []string{
-		"=== What these findings mean ===",
-		"--- pod.crash-loop (1 finding) ---",
-		"Likely causes:",
+		"── What these findings mean ──",
+		"pod.crash-loop  1 finding",
+		"Likely causes",
 		"$ kubectl -n demo logs crash --previous --all-containers --tail=50",
 		"$ kubectl -n demo rollout history deployment/checkout",
-		"--- pod.missing-resource-requests (3 findings) ---",
+		"pod.missing-resource-requests  3 findings",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in:\n%s", want, out)

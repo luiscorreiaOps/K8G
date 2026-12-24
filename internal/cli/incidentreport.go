@@ -19,39 +19,53 @@ import (
 // from stored records only (internal/incidentreport); no model is used.
 func incidentsReportCommand(out io.Writer, output *string) *cobra.Command {
 	var dbPath, id string
-	cmd := &cobra.Command{Use: "report", Short: "Draft a postmortem for one persisted incident from stored records only (no model)", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
-		format := *output
-		if format == "table" {
-			format = "markdown"
-		}
-		if format != "markdown" && format != "json" {
-			return fail(2, "incidents report output must be markdown or json")
-		}
-		if dbPath == "" || id == "" {
-			return fail(2, "incidents report requires --db and --id")
-		}
-		store, err := incidentstore.Open(dbPath)
-		if err != nil {
-			return fail(1, "cannot open incidents database: "+storageError(err))
-		}
-		defer store.Close()
-		in, err := incidentreport.Load(cmd.Context(), store, id)
-		if errors.Is(err, sql.ErrNoRows) {
-			return fail(3, "incident not found")
-		}
-		if err != nil {
-			return fail(1, err.Error())
-		}
-		report := incidentreport.Build(in)
-		if format == "json" {
-			enc := json.NewEncoder(out)
-			enc.SetIndent("", "  ")
-			return enc.Encode(report)
-		}
-		return incidentreport.WriteMarkdown(out, report)
-	}}
-	cmd.Flags().StringVar(&dbPath, "db", "", "SQLite file written by 'incidents --db'/'watch --db'")
-	cmd.Flags().StringVar(&id, "id", "", "Incident ID (from 'incidents list')")
+	cmd := &cobra.Command{Use: "report", Short: "Draft a postmortem for one recorded incident", Long: `Drafts a postmortem for one incident recorded with --db, as Markdown
+(or JSON with -o json): summary, timeline, impact, likely cause,
+detection, resolution, action items and evidence gaps. Each statement
+restates a stored record: the incident, its investigations, operator
+labels and remediation records.
+
+It uses only the stored records: no model and no cluster access. Review
+and complete the draft before you share it. Find the incident ID with
+'k8g incidents list'.`,
+		Example: `# Draft a Markdown postmortem
+k8g incidents report --db k8g.db --id <incident-id>
+# Save it to a file
+k8g incidents report --db k8g.db --id <incident-id> > postmortem.md
+# As JSON, for another tool
+k8g incidents report --db k8g.db --id <incident-id> -o json`, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+			format := *output
+			if format == "table" {
+				format = "markdown"
+			}
+			if format != "markdown" && format != "json" {
+				return fail(2, "incidents report output must be markdown or json")
+			}
+			if dbPath == "" || id == "" {
+				return fail(2, "incidents report requires --db and --id")
+			}
+			store, err := incidentstore.Open(dbPath)
+			if err != nil {
+				return fail(1, "cannot open incidents database: "+storageError(err))
+			}
+			defer store.Close()
+			in, err := incidentreport.Load(cmd.Context(), store, id)
+			if errors.Is(err, sql.ErrNoRows) {
+				return fail(3, "incident not found")
+			}
+			if err != nil {
+				return fail(1, err.Error())
+			}
+			report := incidentreport.Build(in)
+			if format == "json" {
+				enc := json.NewEncoder(out)
+				enc.SetIndent("", "  ")
+				return enc.Encode(report)
+			}
+			return incidentreport.WriteMarkdown(out, report)
+		}}
+	cmd.Flags().StringVar(&dbPath, "db", "", "SQLite file written by 'incidents --db' or 'watch --db' (required)")
+	cmd.Flags().StringVar(&id, "id", "", "Incident ID, from 'incidents list' (required)")
 	return cmd
 }
 

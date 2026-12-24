@@ -142,6 +142,44 @@ func ConnectForConnectivityProbe(o Options) (*rest.Config, *kubernetes.Clientset
 	}
 	return cfg, client, identity, nil
 }
+
+// TargetNames returns the kubeconfig context and cluster names that o
+// selects, for people to read: K8G identifies a cluster by its own ID, and
+// a name is only shown beside it. It reads no credentials, and returns
+// empty names it cannot find; in-cluster the context is "in-cluster".
+func TargetNames(o Options) (contextName, clusterName string) {
+	if o.InCluster {
+		return "in-cluster", ""
+	}
+	rules := clientcmd.NewDefaultClientConfigLoadingRules()
+	rules.ExplicitPath = o.Kubeconfig
+	raw, err := rules.Load()
+	if err != nil {
+		return "", ""
+	}
+	name := o.Context
+	if name == "" {
+		name = raw.CurrentContext
+	}
+	c := raw.Contexts[name]
+	if c == nil {
+		return name, ""
+	}
+	return name, ShortClusterName(c.Cluster)
+}
+
+// ShortClusterName drops the ARN prefix of an EKS cluster entry
+// ("arn:aws:eks:us-east-1:123456789012:cluster/shop" is "shop"), so the
+// account number is not shown; other names are kept.
+func ShortClusterName(s string) string {
+	if strings.HasPrefix(s, "arn:") {
+		if i := strings.LastIndex(s, "/"); i >= 0 {
+			return s[i+1:]
+		}
+	}
+	return s
+}
+
 func buildRESTConfig(o Options) (*rest.Config, string, error) {
 	var cfg *rest.Config
 	if o.InCluster {

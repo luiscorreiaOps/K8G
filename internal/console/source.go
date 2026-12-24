@@ -30,6 +30,16 @@ type Snapshot struct {
 	Took   time.Duration
 	// Notes are the collection's warnings (partial coverage, denied lists).
 	Notes []string
+	// Cluster names the cluster for people; empty fields are not shown.
+	Cluster ClusterInfo
+}
+
+// ClusterInfo is what people call a cluster, shown beside its ID: the
+// kubeconfig cluster name and the Kubernetes version. The ID stays the
+// identity K8G uses; these are display only.
+type ClusterInfo struct {
+	Name    string
+	Version string
 }
 
 // Source supplies snapshots and investigations.

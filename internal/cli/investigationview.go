@@ -15,7 +15,6 @@ import (
 // how it was chosen, the steps that ran, the ranked hypotheses and short
 // summaries of the optional parts. Every field stays in -o json and -o yaml.
 func renderInvestigation(w io.Writer, inv *domain.Investigation) {
-	fmt.Fprintln(w, "\n=== Investigation ===")
 	switch {
 	case inv.RunbookID != "" && inv.RunbookMatchTrigger != "":
 		fmt.Fprintf(w, "Runbook: %s v%s, approximate match via trigger %s (score %.2f)\n", inv.RunbookID, inv.RunbookVersion, inv.RunbookMatchTrigger, inv.RunbookMatchScore)

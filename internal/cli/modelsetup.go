@@ -258,12 +258,12 @@ func (s *modelSetup) register(cmd *cobra.Command) {
 		return
 	}
 	s.registered, s.cmd = true, cmd
-	cmd.Flags().StringVar(&s.configFile, "model-config", "", "Private (0600) JSON file of named model profiles (apiVersion "+modelsConfigVersion+", kind ModelProfiles; schemas/models-config.v1alpha1.json); select with --model-profile-name")
-	cmd.Flags().StringArrayVar(&s.profileNames, "model-profile-name", nil, "Repeatable: a profile of --model-config to use (its defaultProfile when omitted); two or more are routed by tier like --model-profile")
-	cmd.Flags().BoolVar(&s.sendIdentifiers, "model-send-identifiers", false, "Send namespace and resource names to a hosted provider in clear instead of pseudonyms (logged as a warning; refused when the egress policy requires pseudonymization)")
-	cmd.Flags().StringVar(&s.policyFile, "model-egress-policy", "", "Model egress policy file (kind ModelEgressPolicy); merged with "+systemEgressPolicyPath+" when that exists, the most restrictive value winning")
-	cmd.Flags().StringVar(&s.auditFile, "model-egress-audit", "", "Append one JSON line per hosted model request (provider, host, model, task, bytes, sha256, DLP counts; never the payload or key) to this private file, created 0600")
-	cmd.Flags().BoolVar(&s.dryRun, "model-egress-dry-run", false, "Print each hosted model request exactly as it would be sent (after pseudonymization and DLP, key redacted) to stderr instead of sending it")
+	cmd.Flags().StringVar(&s.configFile, "model-config", "", "Private (0600) JSON file of named model profiles; choose them with --model-profile-name")
+	cmd.Flags().StringArrayVar(&s.profileNames, "model-profile-name", nil, "Profile of --model-config to use, repeatable (default: the file's defaultProfile)")
+	cmd.Flags().BoolVar(&s.sendIdentifiers, "model-send-identifiers", false, "Send real namespace and resource names to a hosted provider instead of pseudonyms; refused if the egress policy forbids it")
+	cmd.Flags().StringVar(&s.policyFile, "model-egress-policy", "", "Policy file limiting what may reach a hosted model; combined with the system-wide policy, strictest wins")
+	cmd.Flags().StringVar(&s.auditFile, "model-egress-audit", "", "Private (0600) file that gets one JSON line per hosted model request, never its content or key")
+	cmd.Flags().BoolVar(&s.dryRun, "model-egress-dry-run", false, "Print each hosted model request to stderr, key redacted, instead of sending it")
 }
 
 // config returns the loaded profiles file, or nil without --model-config.

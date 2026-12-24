@@ -36,10 +36,10 @@ type learnedFlags struct {
 }
 
 func (l *learnedFlags) register(fs *pflag.FlagSet) {
-	fs.StringArrayVar(&l.dirs, "learned-pack", nil, "Repeatable: a directory written by 'k8g learn build' (one per team, cluster or subject); the newest generation of each that verifies adds what K8G learned (advisory local rules, hourly routines). An entry may appear in only one pack. Turn them all off with --learned off or "+learnedOffEnv+"=off to compare with plain K8G")
-	fs.StringVar(&l.mode, "learned", "on", "on or off: off ignores every --learned-pack and skips external analyzers that serve a learned pack ('k8g learn serve'), exactly as if none were given (also "+learnedOffEnv+"=off)")
-	fs.StringArrayVar(&l.trust, "learned-trust", nil, "Repeatable: a public key file ('k8g learn keygen'); only pack generations signed by one of them are used, an unsigned or foreign newer one is skipped with a warning. off declares no check. Must agree with learned.verify in --config when both are set")
-	fs.StringArrayVar(&l.disable, "learned-disable", nil, "Repeatable: one learned entry to leave out for this run, a rule ID (local.<name>) or routine:<series>; to pause it for everyone use 'k8g learn pause'")
+	fs.StringArrayVar(&l.dirs, "learned-pack", nil, "Directory written by 'k8g learn build', repeatable; adds its advisory rules and routine hours")
+	fs.StringVar(&l.mode, "learned", "on", "on or off; off ignores every learned pack, as if none were given (also "+learnedOffEnv+"=off)")
+	fs.StringArrayVar(&l.trust, "learned-trust", nil, "Public key from 'k8g learn keygen', repeatable: use only packs it signed (off: no check); must agree with --config")
+	fs.StringArrayVar(&l.disable, "learned-disable", nil, "Leave one learned entry out of this run, repeatable: local.<name> or routine:<series>")
 }
 
 // off reports whether learning is turned off, and why.

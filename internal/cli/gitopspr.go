@@ -68,7 +68,7 @@ func gitopsPRCommand(out io.Writer, output *string, collect func(context.Context
 	var file, repoURL, repoPath, baseBranch, branch, credentialsFile, authorName, authorEmail, prOwner, prRepo, prHostURL, prProviderName, operation, container string
 	var replicas int64
 	var dryRun bool
-	cmd := &cobra.Command{Use: "gitops-pr deployment/name", Short: "Draft a Git branch/commit, and optionally a pull request, for a GitOps-managed Deployment instead of a direct cluster patch", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	cmd := &cobra.Command{Use: "gitops-pr deployment/name", Short: "Propose a GitOps Deployment fix as a commit or PR", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		parts := strings.Split(args[0], "/")
 		if len(parts) != 2 || parts[0] != "deployment" || parts[1] == "" {
 			return fail(2, "use deployment/name")
@@ -239,22 +239,54 @@ func gitopsPRCommand(out io.Writer, output *string, collect func(context.Context
 		}
 		return renderGitOpsPR(out, result, *output)
 	}}
-	cmd.Flags().StringVar(&file, "file", "", "Fresh source evidence bundle; otherwise collect read-only")
-	cmd.Flags().StringVar(&operation, "operation", "scale", "Operation to draft: scale, restart, fix-probe, bump-memory-limit or bump-cpu-request")
-	cmd.Flags().StringVar(&container, "container", "", "Target container name (required for fix-probe, bump-memory-limit and bump-cpu-request)")
-	cmd.Flags().Int64Var(&replicas, "replicas", 0, "Desired replicas (operation scale only)")
-	cmd.Flags().StringVar(&repoURL, "repo-url", "", "Git repository URL (https://... ), the same one your GitOps controller's Application/Kustomization already points at")
-	cmd.Flags().StringVar(&repoPath, "repo-path", ".", "Subdirectory within the repo to search for the target manifest (e.g. your Argo CD Application's own spec.source.path)")
-	cmd.Flags().StringVar(&baseBranch, "base-branch", "", "Branch to base the new commit on (your GitOps controller's own targetRevision)")
-	cmd.Flags().StringVar(&branch, "branch", "", "New branch name; default k8g/<operation>-<name>-<unix-time>")
-	cmd.Flags().StringVar(&credentialsFile, "credentials-file", "", "Private JSON file {\"username\":...,\"token\":...}: a Git host Personal Access Token with write access to exactly this one repository -- minted by you on your Git host, never by k8g")
-	cmd.Flags().StringVar(&authorName, "author-name", "", "Real commit author name -- always you, the operator; k8g never attributes commits to itself")
-	cmd.Flags().StringVar(&authorEmail, "author-email", "", "Real commit author email")
-	cmd.Flags().StringVar(&prOwner, "pr-owner", "", "Git host repository owner; set with --pr-repo and --pr-host-url to also open a pull request")
-	cmd.Flags().StringVar(&prRepo, "pr-repo", "", "Git host repository name")
-	cmd.Flags().StringVar(&prProviderName, "pr-provider", "gitea", "Pull request API provider: gitea, github or gitlab")
-	cmd.Flags().StringVar(&prHostURL, "pr-host-url", "", "Git host API base URL (GitHub: https://api.github.com; GitLab: https://gitlab.com/api/v4)")
-	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Patch and commit locally only; never push or open a pull request")
+	cmd.Long = `Propose a fix for a Deployment managed by Argo CD or Flux as a change
+in Git, where a direct cluster patch would be reverted by the controller.
+K8G clones --repo-url at --base-branch, finds the Deployment's manifest
+under --repo-path, makes the change, commits it on a new branch under your
+name and pushes the branch. With --pr-owner, --pr-repo and --pr-host-url
+it also opens a pull request.
+
+The change is one of scale, restart, fix-probe, bump-memory-limit or
+bump-cpu-request, bounded like the matching 'k8g plan' command, except
+that scale accepts any count from 0 to 1000. The Deployment must carry a
+GitOps or Helm ownership label; for other workloads use the direct plan
+commands.
+
+Nothing changes in the cluster until someone merges the change and the
+controller syncs it. The Git token is read only from --credentials-file,
+a private (0600) file holding a token you created for this one
+repository; credentials in a URL are refused, and plain http is accepted
+only for loopback hosts. Use --dry-run to see the commit without pushing.`
+	cmd.Example = `# Commit a scale to 3 replicas without pushing anything
+k8g plan gitops-pr deployment/checkout -n shop --replicas 3 \
+  --repo-url https://github.com/acme/shop-deploy --base-branch main \
+  --credentials-file ~/.k8g/git-token.json \
+  --author-name "Ana Silva" --author-email ana@example.com --dry-run
+
+# Push a memory limit raise and open a GitHub pull request
+k8g plan gitops-pr deployment/checkout -n shop \
+  --operation bump-memory-limit --container api \
+  --repo-url https://github.com/acme/shop-deploy --base-branch main \
+  --repo-path apps/shop --credentials-file ~/.k8g/git-token.json \
+  --author-name "Ana Silva" --author-email ana@example.com \
+  --pr-provider github --pr-host-url https://api.github.com \
+  --pr-owner acme --pr-repo shop-deploy`
+	cmd.Flags().StringVar(&file, "file", "", "Read the Deployment from a saved evidence bundle instead of the cluster")
+	cmd.Flags().StringVar(&operation, "operation", "scale", "Change to make: scale, restart, fix-probe, bump-memory-limit or bump-cpu-request")
+	cmd.Flags().StringVar(&container, "container", "", "Container to change; required for fix-probe, bump-memory-limit and bump-cpu-request")
+	cmd.Flags().Int64Var(&replicas, "replicas", 0, "New replica count (0 to 1000); required for --operation scale")
+	cmd.Flags().StringVar(&repoURL, "repo-url", "", "Git repository the GitOps controller syncs from; https (http only on loopback); required")
+	cmd.Flags().StringVar(&repoPath, "repo-path", ".", "Repository folder to search for the Deployment manifest, e.g. the Argo CD source path")
+	cmd.Flags().StringVar(&baseBranch, "base-branch", "", "Branch the GitOps controller syncs from; the new branch starts here (required)")
+	cmd.Flags().StringVar(&branch, "branch", "", "Name of the new branch (default k8g/<operation>-<name>-<unix-time>)")
+	cmd.Flags().StringVar(&credentialsFile, "credentials-file", "", "Private (0600) JSON file {\"username\",\"token\"}; scope the token to this repo; required")
+	cmd.Flags().StringVar(&authorName, "author-name", "", "Your name as the commit author; K8G never commits under its own name (required)")
+	cmd.Flags().StringVar(&authorEmail, "author-email", "", "Your email as the commit author (required)")
+	cmd.Flags().StringVar(&prOwner, "pr-owner", "", "Repository owner or group; with --pr-repo and --pr-host-url also opens a pull request")
+	cmd.Flags().StringVar(&prRepo, "pr-repo", "", "Repository name on the Git host; requires --pr-owner and --pr-host-url")
+	cmd.Flags().StringVar(&prProviderName, "pr-provider", "gitea", "Git host type for the pull request: gitea, github or gitlab")
+	cmd.Flags().StringVar(&prHostURL, "pr-host-url", "", "Git host API URL, e.g. https://api.github.com or https://gitlab.com/api/v4")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Commit in a temporary clone only; push nothing and open no pull request")
 	return cmd
 }
 
