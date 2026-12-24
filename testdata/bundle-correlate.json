@@ -1,0 +1,2735 @@
+{
+  "schemaVersion": "k8g.io/v1alpha1",
+  "cluster": "fixture",
+  "clusterIdentity": "fixture-identity",
+  "namespace": "shop",
+  "collectedAt": "2026-12-07T12:30:00Z",
+  "evidence": [
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "daaa1d7866ad0ab842bc59c0e3cfbc577119efb3196daa3040ab447b9598968c",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Node",
+          "name": "node-1",
+          "uid": "uid-Node--node-1"
+        },
+        "labels": {
+          "7ef944dd7ccdcc19708997e8a0a8536ecec1859fa11169c40580ca3f554011d5": "be1563a35dd56241acf8f7b58a3254d3638ece7e23db73a8703f59895e2197c6"
+        },
+        "conditions": [
+          {
+            "type": "Ready",
+            "status": "True",
+            "lastTransitionTime": "2026-11-01T00:01:00Z"
+          },
+          {
+            "type": "MemoryPressure",
+            "status": "False",
+            "lastTransitionTime": "2026-11-01T00:01:00Z"
+          }
+        ],
+        "createdAt": "2026-11-01T00:00:00Z"
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "1f797eea0de9779729c6622ed91f2a37630316b8b858c493811f9c3b9f54f581",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Node",
+          "name": "node-2",
+          "uid": "uid-Node--node-2"
+        },
+        "labels": {
+          "7ef944dd7ccdcc19708997e8a0a8536ecec1859fa11169c40580ca3f554011d5": "61ad32600d95d797199a3cd1e6b68b7a1f183b76ae693218c6642a6786cf2ea8"
+        },
+        "conditions": [
+          {
+            "type": "Ready",
+            "status": "True",
+            "lastTransitionTime": "2026-11-01T00:01:00Z"
+          },
+          {
+            "type": "MemoryPressure",
+            "status": "False",
+            "lastTransitionTime": "2026-11-01T00:01:00Z"
+          }
+        ],
+        "createdAt": "2026-11-01T00:00:00Z"
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "16dba19f7764731957c93fb0273def5ec4e26bb4b3a3df59c64c42787819432f",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Node",
+          "name": "node-3",
+          "uid": "uid-Node--node-3"
+        },
+        "labels": {
+          "7ef944dd7ccdcc19708997e8a0a8536ecec1859fa11169c40580ca3f554011d5": "415038059424b3c93d901efbade62f61cd4bb9dc354a63ef47e71ff16bdad97c"
+        },
+        "conditions": [
+          {
+            "type": "Ready",
+            "status": "True",
+            "lastTransitionTime": "2026-11-01T00:01:00Z"
+          },
+          {
+            "type": "MemoryPressure",
+            "status": "True",
+            "reason": "KubeletHasInsufficientMemory",
+            "lastTransitionTime": "2026-12-07T12:08:00Z"
+          }
+        ],
+        "createdAt": "2026-11-01T00:00:00Z"
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "15a32876cd1e7a185edae92011d97998cf459913019959fb247287c05832af26",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Node",
+          "name": "node-4",
+          "uid": "uid-Node--node-4"
+        },
+        "labels": {
+          "7ef944dd7ccdcc19708997e8a0a8536ecec1859fa11169c40580ca3f554011d5": "be1563a35dd56241acf8f7b58a3254d3638ece7e23db73a8703f59895e2197c6"
+        },
+        "conditions": [
+          {
+            "type": "Ready",
+            "status": "True",
+            "lastTransitionTime": "2026-11-01T00:01:00Z"
+          },
+          {
+            "type": "MemoryPressure",
+            "status": "False",
+            "lastTransitionTime": "2026-11-01T00:01:00Z"
+          }
+        ],
+        "createdAt": "2026-11-01T00:00:00Z"
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "33aa64b9065cbfccbf180b31b08754618aef3e64e3a53da663731cfbac6d48dc",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Node",
+          "name": "node-5",
+          "uid": "uid-Node--node-5"
+        },
+        "labels": {
+          "7ef944dd7ccdcc19708997e8a0a8536ecec1859fa11169c40580ca3f554011d5": "61ad32600d95d797199a3cd1e6b68b7a1f183b76ae693218c6642a6786cf2ea8"
+        },
+        "conditions": [
+          {
+            "type": "Ready",
+            "status": "True",
+            "lastTransitionTime": "2026-11-01T00:01:00Z"
+          },
+          {
+            "type": "MemoryPressure",
+            "status": "False",
+            "lastTransitionTime": "2026-11-01T00:01:00Z"
+          }
+        ],
+        "createdAt": "2026-11-01T00:00:00Z"
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "9c5d9d15d3ac93dba2f0e1c00b7f42a027929076d14d99c31e0fd6b2d0b272d0",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Node",
+          "name": "node-6",
+          "uid": "uid-Node--node-6"
+        },
+        "labels": {
+          "7ef944dd7ccdcc19708997e8a0a8536ecec1859fa11169c40580ca3f554011d5": "415038059424b3c93d901efbade62f61cd4bb9dc354a63ef47e71ff16bdad97c"
+        },
+        "conditions": [
+          {
+            "type": "Ready",
+            "status": "True",
+            "lastTransitionTime": "2026-11-01T00:01:00Z"
+          },
+          {
+            "type": "MemoryPressure",
+            "status": "False",
+            "lastTransitionTime": "2026-11-01T00:01:00Z"
+          }
+        ],
+        "createdAt": "2026-11-01T00:00:00Z"
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "0ede1bee937c6b24990591e1caa29eaf03a8614b23ce27f478c46a3bf99aff7e",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "namespace": "shop",
+          "name": "checkout",
+          "uid": "uid-Deployment-shop-checkout"
+        },
+        "labels": {
+          "4e5ef144c51cd25230c144c3e1d8e842b9860b7a3cec2699d4e24e6517fc4b20": "6b259833abafc69bdfec47b8cc4639cfdb71a421e4cc8ade2d1788dcc2e3628c"
+        },
+        "selector": {
+          "4e5ef144c51cd25230c144c3e1d8e842b9860b7a3cec2699d4e24e6517fc4b20": "6b259833abafc69bdfec47b8cc4639cfdb71a421e4cc8ade2d1788dcc2e3628c"
+        },
+        "containers": [
+          {
+            "name": "app",
+            "restarts": 0,
+            "imageHash": "ffe16824b9d20d3d83bb614c702f7140abd7367b5778e47ac53d0c92ff70b913"
+          }
+        ],
+        "conditions": [
+          {
+            "type": "Available",
+            "status": "True",
+            "lastTransitionTime": "2026-11-10T10:05:00Z"
+          }
+        ],
+        "desired": 24,
+        "available": 18,
+        "createdReplicas": 24,
+        "createdAt": "2026-11-10T10:00:00Z",
+        "revision": "7",
+        "updatedReplicas": 24
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "9f495463dc4f7a8163a8862c7dde5a9b0a4f9c23bb08f3c01ce6c2d17c88bda4",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "apps/v1",
+          "kind": "ReplicaSet",
+          "namespace": "shop",
+          "name": "checkout-7d9",
+          "uid": "uid-ReplicaSet-shop-checkout-7d9"
+        },
+        "owners": [
+          {
+            "cluster": "fixture",
+            "apiVersion": "apps/v1",
+            "kind": "Deployment",
+            "namespace": "shop",
+            "name": "checkout",
+            "uid": "uid-Deployment-shop-checkout"
+          }
+        ],
+        "labels": {
+          "4bd80129dd621d30d60d5f9987b597e694c55427893c45b166bb8da8567b68b2": "5ef750123b8467be67eb89e297098e9447cc66374a23739fe2982fcf81b13194",
+          "4e5ef144c51cd25230c144c3e1d8e842b9860b7a3cec2699d4e24e6517fc4b20": "6b259833abafc69bdfec47b8cc4639cfdb71a421e4cc8ade2d1788dcc2e3628c"
+        },
+        "containers": [
+          {
+            "name": "app",
+            "restarts": 0,
+            "imageHash": "ffe16824b9d20d3d83bb614c702f7140abd7367b5778e47ac53d0c92ff70b913"
+          }
+        ],
+        "desired": 24,
+        "available": 18,
+        "createdAt": "2026-12-01T09:00:00Z",
+        "revision": "7"
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "fab1e2c64543e0fac0d31f2e5bb338e02f7a6834024b1bbbd69b7e4434a3b4c8",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Service",
+          "namespace": "shop",
+          "name": "checkout",
+          "uid": "uid-Service-shop-checkout"
+        },
+        "selector": {
+          "4e5ef144c51cd25230c144c3e1d8e842b9860b7a3cec2699d4e24e6517fc4b20": "6b259833abafc69bdfec47b8cc4639cfdb71a421e4cc8ade2d1788dcc2e3628c"
+        },
+        "serviceType": "ClusterIP",
+        "createdAt": "2026-11-10T10:00:00Z",
+        "servicePorts": [
+          {
+            "name": "http",
+            "port": 80,
+            "targetPort": "8080",
+            "protocol": "TCP"
+          }
+        ]
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "e517cf1e852d15ffe916aabce9a627e7508c2deba7cc2b388cdce4f620171376",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "discovery.k8s.io/v1",
+          "kind": "EndpointSlice",
+          "namespace": "shop",
+          "name": "checkout-abc12",
+          "uid": "uid-EndpointSlice-shop-checkout-abc12"
+        },
+        "serviceName": "checkout",
+        "readyEndpoints": 18
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "061120f238353ca95131dcbde4da959367f330a98d3fb56f8096f177266916fb",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "PersistentVolumeClaim",
+          "namespace": "shop",
+          "name": "checkout-cache",
+          "uid": "uid-PersistentVolumeClaim-shop-checkout-cache"
+        },
+        "phase": "Bound",
+        "storageClassName": "gp3",
+        "createdAt": "2026-11-10T10:00:00Z"
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "e5043e473e3339088e81f503c727397f692bea47ee371daa7990717848bf99e4",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "ConfigMap",
+          "namespace": "shop",
+          "name": "checkout-config-h4k2",
+          "uid": "uid-ConfigMap-shop-checkout-config-h4k2"
+        },
+        "createdAt": "2026-12-07T12:06:00Z"
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "ba80d1556d039eb667a923aae8913e06f2841ba60d5fb99179b432b0906cc722",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Pod",
+          "namespace": "shop",
+          "name": "checkout-7d9-00000",
+          "uid": "uid-Pod-shop-checkout-7d9-00000"
+        },
+        "owners": [
+          {
+            "cluster": "fixture",
+            "apiVersion": "apps/v1",
+            "kind": "ReplicaSet",
+            "namespace": "shop",
+            "name": "checkout-7d9",
+            "uid": "uid-ReplicaSet-shop-checkout-7d9"
+          }
+        ],
+        "labels": {
+          "4bd80129dd621d30d60d5f9987b597e694c55427893c45b166bb8da8567b68b2": "5ef750123b8467be67eb89e297098e9447cc66374a23739fe2982fcf81b13194",
+          "4e5ef144c51cd25230c144c3e1d8e842b9860b7a3cec2699d4e24e6517fc4b20": "6b259833abafc69bdfec47b8cc4639cfdb71a421e4cc8ade2d1788dcc2e3628c"
+        },
+        "node": "node-3",
+        "phase": "Running",
+        "containers": [
+          {
+            "name": "app",
+            "waiting": "CrashLoopBackOff",
+            "previousTermination": "OOMKilled",
+            "restarts": 3,
+            "ready": "False",
+            "probed": true
+          }
+        ],
+        "conditions": [
+          {
+            "type": "Ready",
+            "status": "False",
+            "reason": "ContainersNotReady",
+            "lastTransitionTime": "2026-12-07T12:10:00Z"
+          }
+        ],
+        "pvcNames": [
+          "checkout-cache"
+        ],
+        "configMapNames": [
+          "checkout-config-h4k2"
+        ],
+        "secretNames": [
+          "checkout-db-creds"
+        ],
+        "createdAt": "2026-12-01T09:00:00Z",
+        "podPorts": [
+          {
+            "name": "http",
+            "port": 8080,
+            "protocol": "TCP"
+          }
+        ],
+        "serviceAccountName": "checkout"
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "f65364d359e972c7e08eea1b361815ef6428fb3f7f6bbce010073cce3073ea41",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Event",
+          "namespace": "shop",
+          "name": "checkout-7d9-00000.backoff",
+          "uid": "uid-Event-shop-checkout-7d9-00000.backoff"
+        },
+        "eventReason": "BackOff",
+        "eventCategory": "crash",
+        "eventCount": 4,
+        "eventTime": "2026-12-07T12:10:30Z",
+        "regarding": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Pod",
+          "namespace": "shop",
+          "name": "checkout-7d9-00000",
+          "uid": "uid-Pod-shop-checkout-7d9-00000"
+        }
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "70b5dea24d5aab8c59a213d8380d805a51edd0c83155bada3f69bdc413531123",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Pod",
+          "namespace": "shop",
+          "name": "checkout-7d9-00001",
+          "uid": "uid-Pod-shop-checkout-7d9-00001"
+        },
+        "owners": [
+          {
+            "cluster": "fixture",
+            "apiVersion": "apps/v1",
+            "kind": "ReplicaSet",
+            "namespace": "shop",
+            "name": "checkout-7d9",
+            "uid": "uid-ReplicaSet-shop-checkout-7d9"
+          }
+        ],
+        "labels": {
+          "4bd80129dd621d30d60d5f9987b597e694c55427893c45b166bb8da8567b68b2": "5ef750123b8467be67eb89e297098e9447cc66374a23739fe2982fcf81b13194",
+          "4e5ef144c51cd25230c144c3e1d8e842b9860b7a3cec2699d4e24e6517fc4b20": "6b259833abafc69bdfec47b8cc4639cfdb71a421e4cc8ade2d1788dcc2e3628c"
+        },
+        "node": "node-3",
+        "phase": "Running",
+        "containers": [
+          {
+            "name": "app",
+            "waiting": "CrashLoopBackOff",
+            "previousTermination": "OOMKilled",
+            "restarts": 4,
+            "ready": "False",
+            "probed": true
+          }
+        ],
+        "conditions": [
+          {
+            "type": "Ready",
+            "status": "False",
+            "reason": "ContainersNotReady",
+            "lastTransitionTime": "2026-12-07T12:10:05Z"
+          }
+        ],
+        "pvcNames": [
+          "checkout-cache"
+        ],
+        "configMapNames": [
+          "checkout-config-h4k2"
+        ],
+        "secretNames": [
+          "checkout-db-creds"
+        ],
+        "createdAt": "2026-12-01T09:00:01Z",
+        "podPorts": [
+          {
+            "name": "http",
+            "port": 8080,
+            "protocol": "TCP"
+          }
+        ],
+        "serviceAccountName": "checkout"
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "6f75e21417b860658dafa3d94a899825a6a958fc7b9e48f63acdaf0bf3667dc3",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Event",
+          "namespace": "shop",
+          "name": "checkout-7d9-00001.backoff",
+          "uid": "uid-Event-shop-checkout-7d9-00001.backoff"
+        },
+        "eventReason": "BackOff",
+        "eventCategory": "crash",
+        "eventCount": 4,
+        "eventTime": "2026-12-07T12:10:35Z",
+        "regarding": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Pod",
+          "namespace": "shop",
+          "name": "checkout-7d9-00001",
+          "uid": "uid-Pod-shop-checkout-7d9-00001"
+        }
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "76d0dabb2430b867a1a37f845ee15952c7aa1b0f7c4f5d300b87012da58fecbf",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Pod",
+          "namespace": "shop",
+          "name": "checkout-7d9-00002",
+          "uid": "uid-Pod-shop-checkout-7d9-00002"
+        },
+        "owners": [
+          {
+            "cluster": "fixture",
+            "apiVersion": "apps/v1",
+            "kind": "ReplicaSet",
+            "namespace": "shop",
+            "name": "checkout-7d9",
+            "uid": "uid-ReplicaSet-shop-checkout-7d9"
+          }
+        ],
+        "labels": {
+          "4bd80129dd621d30d60d5f9987b597e694c55427893c45b166bb8da8567b68b2": "5ef750123b8467be67eb89e297098e9447cc66374a23739fe2982fcf81b13194",
+          "4e5ef144c51cd25230c144c3e1d8e842b9860b7a3cec2699d4e24e6517fc4b20": "6b259833abafc69bdfec47b8cc4639cfdb71a421e4cc8ade2d1788dcc2e3628c"
+        },
+        "node": "node-3",
+        "phase": "Running",
+        "containers": [
+          {
+            "name": "app",
+            "waiting": "CrashLoopBackOff",
+            "previousTermination": "OOMKilled",
+            "restarts": 5,
+            "ready": "False",
+            "probed": true
+          }
+        ],
+        "conditions": [
+          {
+            "type": "Ready",
+            "status": "False",
+            "reason": "ContainersNotReady",
+            "lastTransitionTime": "2026-12-07T12:10:10Z"
+          }
+        ],
+        "pvcNames": [
+          "checkout-cache"
+        ],
+        "configMapNames": [
+          "checkout-config-h4k2"
+        ],
+        "secretNames": [
+          "checkout-db-creds"
+        ],
+        "createdAt": "2026-12-01T09:00:02Z",
+        "podPorts": [
+          {
+            "name": "http",
+            "port": 8080,
+            "protocol": "TCP"
+          }
+        ],
+        "serviceAccountName": "checkout"
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "f3771357e7f7ddffdd51509e98624ac21526f1ddd8fe7218e3e1a5f2ca49be68",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Event",
+          "namespace": "shop",
+          "name": "checkout-7d9-00002.backoff",
+          "uid": "uid-Event-shop-checkout-7d9-00002.backoff"
+        },
+        "eventReason": "BackOff",
+        "eventCategory": "crash",
+        "eventCount": 4,
+        "eventTime": "2026-12-07T12:10:40Z",
+        "regarding": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Pod",
+          "namespace": "shop",
+          "name": "checkout-7d9-00002",
+          "uid": "uid-Pod-shop-checkout-7d9-00002"
+        }
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "11ddf3ab5cea35139c311a40dc5b694bfd2833c94e20415eab05c5421c11d7f7",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Pod",
+          "namespace": "shop",
+          "name": "checkout-7d9-00003",
+          "uid": "uid-Pod-shop-checkout-7d9-00003"
+        },
+        "owners": [
+          {
+            "cluster": "fixture",
+            "apiVersion": "apps/v1",
+            "kind": "ReplicaSet",
+            "namespace": "shop",
+            "name": "checkout-7d9",
+            "uid": "uid-ReplicaSet-shop-checkout-7d9"
+          }
+        ],
+        "labels": {
+          "4bd80129dd621d30d60d5f9987b597e694c55427893c45b166bb8da8567b68b2": "5ef750123b8467be67eb89e297098e9447cc66374a23739fe2982fcf81b13194",
+          "4e5ef144c51cd25230c144c3e1d8e842b9860b7a3cec2699d4e24e6517fc4b20": "6b259833abafc69bdfec47b8cc4639cfdb71a421e4cc8ade2d1788dcc2e3628c"
+        },
+        "node": "node-3",
+        "phase": "Running",
+        "containers": [
+          {
+            "name": "app",
+            "waiting": "CrashLoopBackOff",
+            "previousTermination": "OOMKilled",
+            "restarts": 6,
+            "ready": "False",
+            "probed": true
+          }
+        ],
+        "conditions": [
+          {
+            "type": "Ready",
+            "status": "False",
+            "reason": "ContainersNotReady",
+            "lastTransitionTime": "2026-12-07T12:10:15Z"
+          }
+        ],
+        "pvcNames": [
+          "checkout-cache"
+        ],
+        "configMapNames": [
+          "checkout-config-h4k2"
+        ],
+        "secretNames": [
+          "checkout-db-creds"
+        ],
+        "createdAt": "2026-12-01T09:00:03Z",
+        "podPorts": [
+          {
+            "name": "http",
+            "port": 8080,
+            "protocol": "TCP"
+          }
+        ],
+        "serviceAccountName": "checkout"
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "293fa6cb93f02ec69194d60a7bfa4f52d42e56fcbb1fa38bd98084a9088f0c73",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Event",
+          "namespace": "shop",
+          "name": "checkout-7d9-00003.backoff",
+          "uid": "uid-Event-shop-checkout-7d9-00003.backoff"
+        },
+        "eventReason": "BackOff",
+        "eventCategory": "crash",
+        "eventCount": 4,
+        "eventTime": "2026-12-07T12:10:45Z",
+        "regarding": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Pod",
+          "namespace": "shop",
+          "name": "checkout-7d9-00003",
+          "uid": "uid-Pod-shop-checkout-7d9-00003"
+        }
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "2bd488fa30c8a5596e18e4a586064d0a409994def69dd4298a02934fb4efd4c2",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Pod",
+          "namespace": "shop",
+          "name": "checkout-7d9-00004",
+          "uid": "uid-Pod-shop-checkout-7d9-00004"
+        },
+        "owners": [
+          {
+            "cluster": "fixture",
+            "apiVersion": "apps/v1",
+            "kind": "ReplicaSet",
+            "namespace": "shop",
+            "name": "checkout-7d9",
+            "uid": "uid-ReplicaSet-shop-checkout-7d9"
+          }
+        ],
+        "labels": {
+          "4bd80129dd621d30d60d5f9987b597e694c55427893c45b166bb8da8567b68b2": "5ef750123b8467be67eb89e297098e9447cc66374a23739fe2982fcf81b13194",
+          "4e5ef144c51cd25230c144c3e1d8e842b9860b7a3cec2699d4e24e6517fc4b20": "6b259833abafc69bdfec47b8cc4639cfdb71a421e4cc8ade2d1788dcc2e3628c"
+        },
+        "node": "node-3",
+        "phase": "Running",
+        "containers": [
+          {
+            "name": "app",
+            "waiting": "CrashLoopBackOff",
+            "previousTermination": "OOMKilled",
+            "restarts": 3,
+            "ready": "False",
+            "probed": true
+          }
+        ],
+        "conditions": [
+          {
+            "type": "Ready",
+            "status": "False",
+            "reason": "ContainersNotReady",
+            "lastTransitionTime": "2026-12-07T12:10:20Z"
+          }
+        ],
+        "pvcNames": [
+          "checkout-cache"
+        ],
+        "configMapNames": [
+          "checkout-config-h4k2"
+        ],
+        "secretNames": [
+          "checkout-db-creds"
+        ],
+        "createdAt": "2026-12-01T09:00:04Z",
+        "podPorts": [
+          {
+            "name": "http",
+            "port": 8080,
+            "protocol": "TCP"
+          }
+        ],
+        "serviceAccountName": "checkout"
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "c71bfaf84b487f130e308ec09a49f66e103a2e8f5b11b650c2d517a52183f17f",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Event",
+          "namespace": "shop",
+          "name": "checkout-7d9-00004.backoff",
+          "uid": "uid-Event-shop-checkout-7d9-00004.backoff"
+        },
+        "eventReason": "BackOff",
+        "eventCategory": "crash",
+        "eventCount": 4,
+        "eventTime": "2026-12-07T12:10:50Z",
+        "regarding": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Pod",
+          "namespace": "shop",
+          "name": "checkout-7d9-00004",
+          "uid": "uid-Pod-shop-checkout-7d9-00004"
+        }
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "ad6a4be4f6a4ce63a3f7cced5ce27cc158ed139e88e1537d85c66a1223716362",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Pod",
+          "namespace": "shop",
+          "name": "checkout-7d9-00005",
+          "uid": "uid-Pod-shop-checkout-7d9-00005"
+        },
+        "owners": [
+          {
+            "cluster": "fixture",
+            "apiVersion": "apps/v1",
+            "kind": "ReplicaSet",
+            "namespace": "shop",
+            "name": "checkout-7d9",
+            "uid": "uid-ReplicaSet-shop-checkout-7d9"
+          }
+        ],
+        "labels": {
+          "4bd80129dd621d30d60d5f9987b597e694c55427893c45b166bb8da8567b68b2": "5ef750123b8467be67eb89e297098e9447cc66374a23739fe2982fcf81b13194",
+          "4e5ef144c51cd25230c144c3e1d8e842b9860b7a3cec2699d4e24e6517fc4b20": "6b259833abafc69bdfec47b8cc4639cfdb71a421e4cc8ade2d1788dcc2e3628c"
+        },
+        "node": "node-3",
+        "phase": "Running",
+        "containers": [
+          {
+            "name": "app",
+            "waiting": "CrashLoopBackOff",
+            "previousTermination": "OOMKilled",
+            "restarts": 4,
+            "ready": "False",
+            "probed": true
+          }
+        ],
+        "conditions": [
+          {
+            "type": "Ready",
+            "status": "False",
+            "reason": "ContainersNotReady",
+            "lastTransitionTime": "2026-12-07T12:10:25Z"
+          }
+        ],
+        "pvcNames": [
+          "checkout-cache"
+        ],
+        "configMapNames": [
+          "checkout-config-h4k2"
+        ],
+        "secretNames": [
+          "checkout-db-creds"
+        ],
+        "createdAt": "2026-12-01T09:00:05Z",
+        "podPorts": [
+          {
+            "name": "http",
+            "port": 8080,
+            "protocol": "TCP"
+          }
+        ],
+        "serviceAccountName": "checkout"
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "dc062b3e552ef52c4050ba87b09c4f8a3a340cdc56edd63a434cb61cb4eb1acc",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Event",
+          "namespace": "shop",
+          "name": "checkout-7d9-00005.backoff",
+          "uid": "uid-Event-shop-checkout-7d9-00005.backoff"
+        },
+        "eventReason": "BackOff",
+        "eventCategory": "crash",
+        "eventCount": 4,
+        "eventTime": "2026-12-07T12:10:55Z",
+        "regarding": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Pod",
+          "namespace": "shop",
+          "name": "checkout-7d9-00005",
+          "uid": "uid-Pod-shop-checkout-7d9-00005"
+        }
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "8090b30ceb214eb2b89d4221aa4d4229df271c41f88b4097b5f6076dca9b95f2",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Pod",
+          "namespace": "shop",
+          "name": "checkout-7d9-00006",
+          "uid": "uid-Pod-shop-checkout-7d9-00006"
+        },
+        "owners": [
+          {
+            "cluster": "fixture",
+            "apiVersion": "apps/v1",
+            "kind": "ReplicaSet",
+            "namespace": "shop",
+            "name": "checkout-7d9",
+            "uid": "uid-ReplicaSet-shop-checkout-7d9"
+          }
+        ],
+        "labels": {
+          "4bd80129dd621d30d60d5f9987b597e694c55427893c45b166bb8da8567b68b2": "5ef750123b8467be67eb89e297098e9447cc66374a23739fe2982fcf81b13194",
+          "4e5ef144c51cd25230c144c3e1d8e842b9860b7a3cec2699d4e24e6517fc4b20": "6b259833abafc69bdfec47b8cc4639cfdb71a421e4cc8ade2d1788dcc2e3628c"
+        },
+        "node": "node-2",
+        "phase": "Running",
+        "containers": [
+          {
+            "name": "app",
+            "restarts": 0,
+            "ready": "True",
+            "probed": true
+          }
+        ],
+        "conditions": [
+          {
+            "type": "Ready",
+            "status": "True",
+            "lastTransitionTime": "2026-12-01T09:05:00Z"
+          }
+        ],
+        "configMapNames": [
+          "checkout-config-h4k2"
+        ],
+        "secretNames": [
+          "checkout-db-creds"
+        ],
+        "createdAt": "2026-12-01T09:00:06Z",
+        "podPorts": [
+          {
+            "name": "http",
+            "port": 8080,
+            "protocol": "TCP"
+          }
+        ],
+        "serviceAccountName": "checkout"
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "6e4ffaad4c47c207b783b2ced2d01c33aff856baaef071a0a43af429de0097b2",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Pod",
+          "namespace": "shop",
+          "name": "checkout-7d9-00007",
+          "uid": "uid-Pod-shop-checkout-7d9-00007"
+        },
+        "owners": [
+          {
+            "cluster": "fixture",
+            "apiVersion": "apps/v1",
+            "kind": "ReplicaSet",
+            "namespace": "shop",
+            "name": "checkout-7d9",
+            "uid": "uid-ReplicaSet-shop-checkout-7d9"
+          }
+        ],
+        "labels": {
+          "4bd80129dd621d30d60d5f9987b597e694c55427893c45b166bb8da8567b68b2": "5ef750123b8467be67eb89e297098e9447cc66374a23739fe2982fcf81b13194",
+          "4e5ef144c51cd25230c144c3e1d8e842b9860b7a3cec2699d4e24e6517fc4b20": "6b259833abafc69bdfec47b8cc4639cfdb71a421e4cc8ade2d1788dcc2e3628c"
+        },
+        "node": "node-4",
+        "phase": "Running",
+        "containers": [
+          {
+            "name": "app",
+            "restarts": 0,
+            "ready": "True",
+            "probed": true
+          }
+        ],
+        "conditions": [
+          {
+            "type": "Ready",
+            "status": "True",
+            "lastTransitionTime": "2026-12-01T09:05:00Z"
+          }
+        ],
+        "configMapNames": [
+          "checkout-config-h4k2"
+        ],
+        "secretNames": [
+          "checkout-db-creds"
+        ],
+        "createdAt": "2026-12-01T09:00:07Z",
+        "podPorts": [
+          {
+            "name": "http",
+            "port": 8080,
+            "protocol": "TCP"
+          }
+        ],
+        "serviceAccountName": "checkout"
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "4da22168323e1f604f85c15c09f74ead4d373631d4f09fc62f10296f94867e1d",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Pod",
+          "namespace": "shop",
+          "name": "checkout-7d9-00008",
+          "uid": "uid-Pod-shop-checkout-7d9-00008"
+        },
+        "owners": [
+          {
+            "cluster": "fixture",
+            "apiVersion": "apps/v1",
+            "kind": "ReplicaSet",
+            "namespace": "shop",
+            "name": "checkout-7d9",
+            "uid": "uid-ReplicaSet-shop-checkout-7d9"
+          }
+        ],
+        "labels": {
+          "4bd80129dd621d30d60d5f9987b597e694c55427893c45b166bb8da8567b68b2": "5ef750123b8467be67eb89e297098e9447cc66374a23739fe2982fcf81b13194",
+          "4e5ef144c51cd25230c144c3e1d8e842b9860b7a3cec2699d4e24e6517fc4b20": "6b259833abafc69bdfec47b8cc4639cfdb71a421e4cc8ade2d1788dcc2e3628c"
+        },
+        "node": "node-5",
+        "phase": "Running",
+        "containers": [
+          {
+            "name": "app",
+            "restarts": 0,
+            "ready": "True",
+            "probed": true
+          }
+        ],
+        "conditions": [
+          {
+            "type": "Ready",
+            "status": "True",
+            "lastTransitionTime": "2026-12-01T09:05:00Z"
+          }
+        ],
+        "configMapNames": [
+          "checkout-config-h4k2"
+        ],
+        "secretNames": [
+          "checkout-db-creds"
+        ],
+        "createdAt": "2026-12-01T09:00:08Z",
+        "podPorts": [
+          {
+            "name": "http",
+            "port": 8080,
+            "protocol": "TCP"
+          }
+        ],
+        "serviceAccountName": "checkout"
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "2e4aa484a3f09f7dd5f51240682b992af6f036b8d8268f5b7543b778dc8be9f1",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Pod",
+          "namespace": "shop",
+          "name": "checkout-7d9-00009",
+          "uid": "uid-Pod-shop-checkout-7d9-00009"
+        },
+        "owners": [
+          {
+            "cluster": "fixture",
+            "apiVersion": "apps/v1",
+            "kind": "ReplicaSet",
+            "namespace": "shop",
+            "name": "checkout-7d9",
+            "uid": "uid-ReplicaSet-shop-checkout-7d9"
+          }
+        ],
+        "labels": {
+          "4bd80129dd621d30d60d5f9987b597e694c55427893c45b166bb8da8567b68b2": "5ef750123b8467be67eb89e297098e9447cc66374a23739fe2982fcf81b13194",
+          "4e5ef144c51cd25230c144c3e1d8e842b9860b7a3cec2699d4e24e6517fc4b20": "6b259833abafc69bdfec47b8cc4639cfdb71a421e4cc8ade2d1788dcc2e3628c"
+        },
+        "node": "node-6",
+        "phase": "Running",
+        "containers": [
+          {
+            "name": "app",
+            "restarts": 0,
+            "ready": "True",
+            "probed": true
+          }
+        ],
+        "conditions": [
+          {
+            "type": "Ready",
+            "status": "True",
+            "lastTransitionTime": "2026-12-01T09:05:00Z"
+          }
+        ],
+        "configMapNames": [
+          "checkout-config-h4k2"
+        ],
+        "secretNames": [
+          "checkout-db-creds"
+        ],
+        "createdAt": "2026-12-01T09:00:09Z",
+        "podPorts": [
+          {
+            "name": "http",
+            "port": 8080,
+            "protocol": "TCP"
+          }
+        ],
+        "serviceAccountName": "checkout"
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "22ad5a72fb930ae71de95ed76a68ed545a3938163916cb0b431138b4a2d814b9",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Pod",
+          "namespace": "shop",
+          "name": "checkout-7d9-00010",
+          "uid": "uid-Pod-shop-checkout-7d9-00010"
+        },
+        "owners": [
+          {
+            "cluster": "fixture",
+            "apiVersion": "apps/v1",
+            "kind": "ReplicaSet",
+            "namespace": "shop",
+            "name": "checkout-7d9",
+            "uid": "uid-ReplicaSet-shop-checkout-7d9"
+          }
+        ],
+        "labels": {
+          "4bd80129dd621d30d60d5f9987b597e694c55427893c45b166bb8da8567b68b2": "5ef750123b8467be67eb89e297098e9447cc66374a23739fe2982fcf81b13194",
+          "4e5ef144c51cd25230c144c3e1d8e842b9860b7a3cec2699d4e24e6517fc4b20": "6b259833abafc69bdfec47b8cc4639cfdb71a421e4cc8ade2d1788dcc2e3628c"
+        },
+        "node": "node-1",
+        "phase": "Running",
+        "containers": [
+          {
+            "name": "app",
+            "restarts": 0,
+            "ready": "True",
+            "probed": true
+          }
+        ],
+        "conditions": [
+          {
+            "type": "Ready",
+            "status": "True",
+            "lastTransitionTime": "2026-12-01T09:05:00Z"
+          }
+        ],
+        "configMapNames": [
+          "checkout-config-h4k2"
+        ],
+        "secretNames": [
+          "checkout-db-creds"
+        ],
+        "createdAt": "2026-12-01T09:00:10Z",
+        "podPorts": [
+          {
+            "name": "http",
+            "port": 8080,
+            "protocol": "TCP"
+          }
+        ],
+        "serviceAccountName": "checkout"
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "adf9bfbfd466a6f64d1127d0622b985c2b3ee5fa0360cec6237ec74bea021c56",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Pod",
+          "namespace": "shop",
+          "name": "checkout-7d9-00011",
+          "uid": "uid-Pod-shop-checkout-7d9-00011"
+        },
+        "owners": [
+          {
+            "cluster": "fixture",
+            "apiVersion": "apps/v1",
+            "kind": "ReplicaSet",
+            "namespace": "shop",
+            "name": "checkout-7d9",
+            "uid": "uid-ReplicaSet-shop-checkout-7d9"
+          }
+        ],
+        "labels": {
+          "4bd80129dd621d30d60d5f9987b597e694c55427893c45b166bb8da8567b68b2": "5ef750123b8467be67eb89e297098e9447cc66374a23739fe2982fcf81b13194",
+          "4e5ef144c51cd25230c144c3e1d8e842b9860b7a3cec2699d4e24e6517fc4b20": "6b259833abafc69bdfec47b8cc4639cfdb71a421e4cc8ade2d1788dcc2e3628c"
+        },
+        "node": "node-2",
+        "phase": "Running",
+        "containers": [
+          {
+            "name": "app",
+            "restarts": 0,
+            "ready": "True",
+            "probed": true
+          }
+        ],
+        "conditions": [
+          {
+            "type": "Ready",
+            "status": "True",
+            "lastTransitionTime": "2026-12-01T09:05:00Z"
+          }
+        ],
+        "configMapNames": [
+          "checkout-config-h4k2"
+        ],
+        "secretNames": [
+          "checkout-db-creds"
+        ],
+        "createdAt": "2026-12-01T09:00:11Z",
+        "podPorts": [
+          {
+            "name": "http",
+            "port": 8080,
+            "protocol": "TCP"
+          }
+        ],
+        "serviceAccountName": "checkout"
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "a87068e1f48b47fc5ca6a77574ef63684ca1df6978775d1b5c45a50b8bcbfa89",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Pod",
+          "namespace": "shop",
+          "name": "checkout-7d9-00012",
+          "uid": "uid-Pod-shop-checkout-7d9-00012"
+        },
+        "owners": [
+          {
+            "cluster": "fixture",
+            "apiVersion": "apps/v1",
+            "kind": "ReplicaSet",
+            "namespace": "shop",
+            "name": "checkout-7d9",
+            "uid": "uid-ReplicaSet-shop-checkout-7d9"
+          }
+        ],
+        "labels": {
+          "4bd80129dd621d30d60d5f9987b597e694c55427893c45b166bb8da8567b68b2": "5ef750123b8467be67eb89e297098e9447cc66374a23739fe2982fcf81b13194",
+          "4e5ef144c51cd25230c144c3e1d8e842b9860b7a3cec2699d4e24e6517fc4b20": "6b259833abafc69bdfec47b8cc4639cfdb71a421e4cc8ade2d1788dcc2e3628c"
+        },
+        "node": "node-4",
+        "phase": "Running",
+        "containers": [
+          {
+            "name": "app",
+            "restarts": 0,
+            "ready": "True",
+            "probed": true
+          }
+        ],
+        "conditions": [
+          {
+            "type": "Ready",
+            "status": "True",
+            "lastTransitionTime": "2026-12-01T09:05:00Z"
+          }
+        ],
+        "configMapNames": [
+          "checkout-config-h4k2"
+        ],
+        "secretNames": [
+          "checkout-db-creds"
+        ],
+        "createdAt": "2026-12-01T09:00:12Z",
+        "podPorts": [
+          {
+            "name": "http",
+            "port": 8080,
+            "protocol": "TCP"
+          }
+        ],
+        "serviceAccountName": "checkout"
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "062f2cde2e06e80621b3612a3905eec2fadc6994239824dd38f4993e1c1495a2",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Pod",
+          "namespace": "shop",
+          "name": "checkout-7d9-00013",
+          "uid": "uid-Pod-shop-checkout-7d9-00013"
+        },
+        "owners": [
+          {
+            "cluster": "fixture",
+            "apiVersion": "apps/v1",
+            "kind": "ReplicaSet",
+            "namespace": "shop",
+            "name": "checkout-7d9",
+            "uid": "uid-ReplicaSet-shop-checkout-7d9"
+          }
+        ],
+        "labels": {
+          "4bd80129dd621d30d60d5f9987b597e694c55427893c45b166bb8da8567b68b2": "5ef750123b8467be67eb89e297098e9447cc66374a23739fe2982fcf81b13194",
+          "4e5ef144c51cd25230c144c3e1d8e842b9860b7a3cec2699d4e24e6517fc4b20": "6b259833abafc69bdfec47b8cc4639cfdb71a421e4cc8ade2d1788dcc2e3628c"
+        },
+        "node": "node-5",
+        "phase": "Running",
+        "containers": [
+          {
+            "name": "app",
+            "restarts": 0,
+            "ready": "True",
+            "probed": true
+          }
+        ],
+        "conditions": [
+          {
+            "type": "Ready",
+            "status": "True",
+            "lastTransitionTime": "2026-12-01T09:05:00Z"
+          }
+        ],
+        "configMapNames": [
+          "checkout-config-h4k2"
+        ],
+        "secretNames": [
+          "checkout-db-creds"
+        ],
+        "createdAt": "2026-12-01T09:00:13Z",
+        "podPorts": [
+          {
+            "name": "http",
+            "port": 8080,
+            "protocol": "TCP"
+          }
+        ],
+        "serviceAccountName": "checkout"
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "703d2f9e8b963280a93926b1886f57799df89df96f923a47ba6b04cffee9639b",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Pod",
+          "namespace": "shop",
+          "name": "checkout-7d9-00014",
+          "uid": "uid-Pod-shop-checkout-7d9-00014"
+        },
+        "owners": [
+          {
+            "cluster": "fixture",
+            "apiVersion": "apps/v1",
+            "kind": "ReplicaSet",
+            "namespace": "shop",
+            "name": "checkout-7d9",
+            "uid": "uid-ReplicaSet-shop-checkout-7d9"
+          }
+        ],
+        "labels": {
+          "4bd80129dd621d30d60d5f9987b597e694c55427893c45b166bb8da8567b68b2": "5ef750123b8467be67eb89e297098e9447cc66374a23739fe2982fcf81b13194",
+          "4e5ef144c51cd25230c144c3e1d8e842b9860b7a3cec2699d4e24e6517fc4b20": "6b259833abafc69bdfec47b8cc4639cfdb71a421e4cc8ade2d1788dcc2e3628c"
+        },
+        "node": "node-6",
+        "phase": "Running",
+        "containers": [
+          {
+            "name": "app",
+            "restarts": 0,
+            "ready": "True",
+            "probed": true
+          }
+        ],
+        "conditions": [
+          {
+            "type": "Ready",
+            "status": "True",
+            "lastTransitionTime": "2026-12-01T09:05:00Z"
+          }
+        ],
+        "configMapNames": [
+          "checkout-config-h4k2"
+        ],
+        "secretNames": [
+          "checkout-db-creds"
+        ],
+        "createdAt": "2026-12-01T09:00:14Z",
+        "podPorts": [
+          {
+            "name": "http",
+            "port": 8080,
+            "protocol": "TCP"
+          }
+        ],
+        "serviceAccountName": "checkout"
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "4eb8a3a1eb0fdefd62fe524eda07ca5553936762a83c4bc76ef801e57234f710",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Pod",
+          "namespace": "shop",
+          "name": "checkout-7d9-00015",
+          "uid": "uid-Pod-shop-checkout-7d9-00015"
+        },
+        "owners": [
+          {
+            "cluster": "fixture",
+            "apiVersion": "apps/v1",
+            "kind": "ReplicaSet",
+            "namespace": "shop",
+            "name": "checkout-7d9",
+            "uid": "uid-ReplicaSet-shop-checkout-7d9"
+          }
+        ],
+        "labels": {
+          "4bd80129dd621d30d60d5f9987b597e694c55427893c45b166bb8da8567b68b2": "5ef750123b8467be67eb89e297098e9447cc66374a23739fe2982fcf81b13194",
+          "4e5ef144c51cd25230c144c3e1d8e842b9860b7a3cec2699d4e24e6517fc4b20": "6b259833abafc69bdfec47b8cc4639cfdb71a421e4cc8ade2d1788dcc2e3628c"
+        },
+        "node": "node-1",
+        "phase": "Running",
+        "containers": [
+          {
+            "name": "app",
+            "restarts": 0,
+            "ready": "True",
+            "probed": true
+          }
+        ],
+        "conditions": [
+          {
+            "type": "Ready",
+            "status": "True",
+            "lastTransitionTime": "2026-12-01T09:05:00Z"
+          }
+        ],
+        "configMapNames": [
+          "checkout-config-h4k2"
+        ],
+        "secretNames": [
+          "checkout-db-creds"
+        ],
+        "createdAt": "2026-12-01T09:00:15Z",
+        "podPorts": [
+          {
+            "name": "http",
+            "port": 8080,
+            "protocol": "TCP"
+          }
+        ],
+        "serviceAccountName": "checkout"
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "35425029d22f1e864ce3f6ea3e56c9de38472c2e41a8f0405ef9a179ec5f22be",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Pod",
+          "namespace": "shop",
+          "name": "checkout-7d9-00016",
+          "uid": "uid-Pod-shop-checkout-7d9-00016"
+        },
+        "owners": [
+          {
+            "cluster": "fixture",
+            "apiVersion": "apps/v1",
+            "kind": "ReplicaSet",
+            "namespace": "shop",
+            "name": "checkout-7d9",
+            "uid": "uid-ReplicaSet-shop-checkout-7d9"
+          }
+        ],
+        "labels": {
+          "4bd80129dd621d30d60d5f9987b597e694c55427893c45b166bb8da8567b68b2": "5ef750123b8467be67eb89e297098e9447cc66374a23739fe2982fcf81b13194",
+          "4e5ef144c51cd25230c144c3e1d8e842b9860b7a3cec2699d4e24e6517fc4b20": "6b259833abafc69bdfec47b8cc4639cfdb71a421e4cc8ade2d1788dcc2e3628c"
+        },
+        "node": "node-2",
+        "phase": "Running",
+        "containers": [
+          {
+            "name": "app",
+            "restarts": 0,
+            "ready": "True",
+            "probed": true
+          }
+        ],
+        "conditions": [
+          {
+            "type": "Ready",
+            "status": "True",
+            "lastTransitionTime": "2026-12-01T09:05:00Z"
+          }
+        ],
+        "configMapNames": [
+          "checkout-config-h4k2"
+        ],
+        "secretNames": [
+          "checkout-db-creds"
+        ],
+        "createdAt": "2026-12-01T09:00:16Z",
+        "podPorts": [
+          {
+            "name": "http",
+            "port": 8080,
+            "protocol": "TCP"
+          }
+        ],
+        "serviceAccountName": "checkout"
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "34f7c9a919342ea8147dab2ece137c1ce4321de4dfef63b98098bc96f9f721ec",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Pod",
+          "namespace": "shop",
+          "name": "checkout-7d9-00017",
+          "uid": "uid-Pod-shop-checkout-7d9-00017"
+        },
+        "owners": [
+          {
+            "cluster": "fixture",
+            "apiVersion": "apps/v1",
+            "kind": "ReplicaSet",
+            "namespace": "shop",
+            "name": "checkout-7d9",
+            "uid": "uid-ReplicaSet-shop-checkout-7d9"
+          }
+        ],
+        "labels": {
+          "4bd80129dd621d30d60d5f9987b597e694c55427893c45b166bb8da8567b68b2": "5ef750123b8467be67eb89e297098e9447cc66374a23739fe2982fcf81b13194",
+          "4e5ef144c51cd25230c144c3e1d8e842b9860b7a3cec2699d4e24e6517fc4b20": "6b259833abafc69bdfec47b8cc4639cfdb71a421e4cc8ade2d1788dcc2e3628c"
+        },
+        "node": "node-4",
+        "phase": "Running",
+        "containers": [
+          {
+            "name": "app",
+            "restarts": 0,
+            "ready": "True",
+            "probed": true
+          }
+        ],
+        "conditions": [
+          {
+            "type": "Ready",
+            "status": "True",
+            "lastTransitionTime": "2026-12-01T09:05:00Z"
+          }
+        ],
+        "configMapNames": [
+          "checkout-config-h4k2"
+        ],
+        "secretNames": [
+          "checkout-db-creds"
+        ],
+        "createdAt": "2026-12-01T09:00:17Z",
+        "podPorts": [
+          {
+            "name": "http",
+            "port": 8080,
+            "protocol": "TCP"
+          }
+        ],
+        "serviceAccountName": "checkout"
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "a48b417bb5f01d4a41b57c0f9429c2f49e7c143bf957137fe924c503073d0581",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Pod",
+          "namespace": "shop",
+          "name": "checkout-7d9-00018",
+          "uid": "uid-Pod-shop-checkout-7d9-00018"
+        },
+        "owners": [
+          {
+            "cluster": "fixture",
+            "apiVersion": "apps/v1",
+            "kind": "ReplicaSet",
+            "namespace": "shop",
+            "name": "checkout-7d9",
+            "uid": "uid-ReplicaSet-shop-checkout-7d9"
+          }
+        ],
+        "labels": {
+          "4bd80129dd621d30d60d5f9987b597e694c55427893c45b166bb8da8567b68b2": "5ef750123b8467be67eb89e297098e9447cc66374a23739fe2982fcf81b13194",
+          "4e5ef144c51cd25230c144c3e1d8e842b9860b7a3cec2699d4e24e6517fc4b20": "6b259833abafc69bdfec47b8cc4639cfdb71a421e4cc8ade2d1788dcc2e3628c"
+        },
+        "node": "node-5",
+        "phase": "Running",
+        "containers": [
+          {
+            "name": "app",
+            "restarts": 0,
+            "ready": "True",
+            "probed": true
+          }
+        ],
+        "conditions": [
+          {
+            "type": "Ready",
+            "status": "True",
+            "lastTransitionTime": "2026-12-01T09:05:00Z"
+          }
+        ],
+        "configMapNames": [
+          "checkout-config-h4k2"
+        ],
+        "secretNames": [
+          "checkout-db-creds"
+        ],
+        "createdAt": "2026-12-01T09:00:18Z",
+        "podPorts": [
+          {
+            "name": "http",
+            "port": 8080,
+            "protocol": "TCP"
+          }
+        ],
+        "serviceAccountName": "checkout"
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "57d83b31f03eea8a739387fd4f2d649a9ce53cf640ad739091e291644e132db9",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Pod",
+          "namespace": "shop",
+          "name": "checkout-7d9-00019",
+          "uid": "uid-Pod-shop-checkout-7d9-00019"
+        },
+        "owners": [
+          {
+            "cluster": "fixture",
+            "apiVersion": "apps/v1",
+            "kind": "ReplicaSet",
+            "namespace": "shop",
+            "name": "checkout-7d9",
+            "uid": "uid-ReplicaSet-shop-checkout-7d9"
+          }
+        ],
+        "labels": {
+          "4bd80129dd621d30d60d5f9987b597e694c55427893c45b166bb8da8567b68b2": "5ef750123b8467be67eb89e297098e9447cc66374a23739fe2982fcf81b13194",
+          "4e5ef144c51cd25230c144c3e1d8e842b9860b7a3cec2699d4e24e6517fc4b20": "6b259833abafc69bdfec47b8cc4639cfdb71a421e4cc8ade2d1788dcc2e3628c"
+        },
+        "node": "node-6",
+        "phase": "Running",
+        "containers": [
+          {
+            "name": "app",
+            "restarts": 0,
+            "ready": "True",
+            "probed": true
+          }
+        ],
+        "conditions": [
+          {
+            "type": "Ready",
+            "status": "True",
+            "lastTransitionTime": "2026-12-01T09:05:00Z"
+          }
+        ],
+        "configMapNames": [
+          "checkout-config-h4k2"
+        ],
+        "secretNames": [
+          "checkout-db-creds"
+        ],
+        "createdAt": "2026-12-01T09:00:19Z",
+        "podPorts": [
+          {
+            "name": "http",
+            "port": 8080,
+            "protocol": "TCP"
+          }
+        ],
+        "serviceAccountName": "checkout"
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "01dc9ab9cc04e35e580ebe610bd78e149f4fe6d4ebeee76ca1c56afa7c0c4f96",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Pod",
+          "namespace": "shop",
+          "name": "checkout-7d9-00020",
+          "uid": "uid-Pod-shop-checkout-7d9-00020"
+        },
+        "owners": [
+          {
+            "cluster": "fixture",
+            "apiVersion": "apps/v1",
+            "kind": "ReplicaSet",
+            "namespace": "shop",
+            "name": "checkout-7d9",
+            "uid": "uid-ReplicaSet-shop-checkout-7d9"
+          }
+        ],
+        "labels": {
+          "4bd80129dd621d30d60d5f9987b597e694c55427893c45b166bb8da8567b68b2": "5ef750123b8467be67eb89e297098e9447cc66374a23739fe2982fcf81b13194",
+          "4e5ef144c51cd25230c144c3e1d8e842b9860b7a3cec2699d4e24e6517fc4b20": "6b259833abafc69bdfec47b8cc4639cfdb71a421e4cc8ade2d1788dcc2e3628c"
+        },
+        "node": "node-1",
+        "phase": "Running",
+        "containers": [
+          {
+            "name": "app",
+            "restarts": 0,
+            "ready": "True",
+            "probed": true
+          }
+        ],
+        "conditions": [
+          {
+            "type": "Ready",
+            "status": "True",
+            "lastTransitionTime": "2026-12-01T09:05:00Z"
+          }
+        ],
+        "configMapNames": [
+          "checkout-config-h4k2"
+        ],
+        "secretNames": [
+          "checkout-db-creds"
+        ],
+        "createdAt": "2026-12-01T09:00:20Z",
+        "podPorts": [
+          {
+            "name": "http",
+            "port": 8080,
+            "protocol": "TCP"
+          }
+        ],
+        "serviceAccountName": "checkout"
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "f7be26b1d820d27c549bc18a6dd7758ad501d7b951f80ad3301da0328e766a04",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Pod",
+          "namespace": "shop",
+          "name": "checkout-7d9-00021",
+          "uid": "uid-Pod-shop-checkout-7d9-00021"
+        },
+        "owners": [
+          {
+            "cluster": "fixture",
+            "apiVersion": "apps/v1",
+            "kind": "ReplicaSet",
+            "namespace": "shop",
+            "name": "checkout-7d9",
+            "uid": "uid-ReplicaSet-shop-checkout-7d9"
+          }
+        ],
+        "labels": {
+          "4bd80129dd621d30d60d5f9987b597e694c55427893c45b166bb8da8567b68b2": "5ef750123b8467be67eb89e297098e9447cc66374a23739fe2982fcf81b13194",
+          "4e5ef144c51cd25230c144c3e1d8e842b9860b7a3cec2699d4e24e6517fc4b20": "6b259833abafc69bdfec47b8cc4639cfdb71a421e4cc8ade2d1788dcc2e3628c"
+        },
+        "node": "node-2",
+        "phase": "Running",
+        "containers": [
+          {
+            "name": "app",
+            "restarts": 0,
+            "ready": "True",
+            "probed": true
+          }
+        ],
+        "conditions": [
+          {
+            "type": "Ready",
+            "status": "True",
+            "lastTransitionTime": "2026-12-01T09:05:00Z"
+          }
+        ],
+        "configMapNames": [
+          "checkout-config-h4k2"
+        ],
+        "secretNames": [
+          "checkout-db-creds"
+        ],
+        "createdAt": "2026-12-01T09:00:21Z",
+        "podPorts": [
+          {
+            "name": "http",
+            "port": 8080,
+            "protocol": "TCP"
+          }
+        ],
+        "serviceAccountName": "checkout"
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "b5d0723e8a8d53ee38c3c2e6cfa520ae3c2dfb4e66e9298efaa1100dc5009566",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Pod",
+          "namespace": "shop",
+          "name": "checkout-7d9-00022",
+          "uid": "uid-Pod-shop-checkout-7d9-00022"
+        },
+        "owners": [
+          {
+            "cluster": "fixture",
+            "apiVersion": "apps/v1",
+            "kind": "ReplicaSet",
+            "namespace": "shop",
+            "name": "checkout-7d9",
+            "uid": "uid-ReplicaSet-shop-checkout-7d9"
+          }
+        ],
+        "labels": {
+          "4bd80129dd621d30d60d5f9987b597e694c55427893c45b166bb8da8567b68b2": "5ef750123b8467be67eb89e297098e9447cc66374a23739fe2982fcf81b13194",
+          "4e5ef144c51cd25230c144c3e1d8e842b9860b7a3cec2699d4e24e6517fc4b20": "6b259833abafc69bdfec47b8cc4639cfdb71a421e4cc8ade2d1788dcc2e3628c"
+        },
+        "node": "node-4",
+        "phase": "Running",
+        "containers": [
+          {
+            "name": "app",
+            "restarts": 0,
+            "ready": "True",
+            "probed": true
+          }
+        ],
+        "conditions": [
+          {
+            "type": "Ready",
+            "status": "True",
+            "lastTransitionTime": "2026-12-01T09:05:00Z"
+          }
+        ],
+        "configMapNames": [
+          "checkout-config-h4k2"
+        ],
+        "secretNames": [
+          "checkout-db-creds"
+        ],
+        "createdAt": "2026-12-01T09:00:22Z",
+        "podPorts": [
+          {
+            "name": "http",
+            "port": 8080,
+            "protocol": "TCP"
+          }
+        ],
+        "serviceAccountName": "checkout"
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "05d0bba78004df28d988f9b2a2ebbb4b81d6d6ead3124be4a2e0f8e19980a875",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Pod",
+          "namespace": "shop",
+          "name": "checkout-7d9-00023",
+          "uid": "uid-Pod-shop-checkout-7d9-00023"
+        },
+        "owners": [
+          {
+            "cluster": "fixture",
+            "apiVersion": "apps/v1",
+            "kind": "ReplicaSet",
+            "namespace": "shop",
+            "name": "checkout-7d9",
+            "uid": "uid-ReplicaSet-shop-checkout-7d9"
+          }
+        ],
+        "labels": {
+          "4bd80129dd621d30d60d5f9987b597e694c55427893c45b166bb8da8567b68b2": "5ef750123b8467be67eb89e297098e9447cc66374a23739fe2982fcf81b13194",
+          "4e5ef144c51cd25230c144c3e1d8e842b9860b7a3cec2699d4e24e6517fc4b20": "6b259833abafc69bdfec47b8cc4639cfdb71a421e4cc8ade2d1788dcc2e3628c"
+        },
+        "node": "node-5",
+        "phase": "Running",
+        "containers": [
+          {
+            "name": "app",
+            "restarts": 0,
+            "ready": "True",
+            "probed": true
+          }
+        ],
+        "conditions": [
+          {
+            "type": "Ready",
+            "status": "True",
+            "lastTransitionTime": "2026-12-01T09:05:00Z"
+          }
+        ],
+        "configMapNames": [
+          "checkout-config-h4k2"
+        ],
+        "secretNames": [
+          "checkout-db-creds"
+        ],
+        "createdAt": "2026-12-01T09:00:23Z",
+        "podPorts": [
+          {
+            "name": "http",
+            "port": 8080,
+            "protocol": "TCP"
+          }
+        ],
+        "serviceAccountName": "checkout"
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "5d725f968db41c480ee24a2f159b420a30e9826f6a7f5c71fcdef863cc0bbb5c",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "apps/v1",
+          "kind": "Deployment",
+          "namespace": "shop",
+          "name": "db",
+          "uid": "uid-Deployment-shop-db"
+        },
+        "labels": {
+          "4e5ef144c51cd25230c144c3e1d8e842b9860b7a3cec2699d4e24e6517fc4b20": "41a21b0d157a935f20927c113a08a883fe32359b747efa20b52a4622d6c41519"
+        },
+        "selector": {
+          "4e5ef144c51cd25230c144c3e1d8e842b9860b7a3cec2699d4e24e6517fc4b20": "41a21b0d157a935f20927c113a08a883fe32359b747efa20b52a4622d6c41519"
+        },
+        "containers": [
+          {
+            "name": "postgres",
+            "restarts": 0,
+            "imageHash": "39243a497ec5f3b75d22f33a5d5fed20630e2d14e6301023b8fb2debe8863909"
+          }
+        ],
+        "desired": 3,
+        "available": 3,
+        "createdReplicas": 3,
+        "createdAt": "2026-11-10T10:00:00Z",
+        "revision": "2",
+        "updatedReplicas": 3
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "2c68b51aabe425b66e3df20bb2d9f3fee5f0caea7d3373b6feb449e571a7ced7",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "apps/v1",
+          "kind": "ReplicaSet",
+          "namespace": "shop",
+          "name": "db-5f6",
+          "uid": "uid-ReplicaSet-shop-db-5f6"
+        },
+        "owners": [
+          {
+            "cluster": "fixture",
+            "apiVersion": "apps/v1",
+            "kind": "Deployment",
+            "namespace": "shop",
+            "name": "db",
+            "uid": "uid-Deployment-shop-db"
+          }
+        ],
+        "labels": {
+          "4e5ef144c51cd25230c144c3e1d8e842b9860b7a3cec2699d4e24e6517fc4b20": "41a21b0d157a935f20927c113a08a883fe32359b747efa20b52a4622d6c41519"
+        },
+        "containers": [
+          {
+            "name": "postgres",
+            "restarts": 0,
+            "imageHash": "39243a497ec5f3b75d22f33a5d5fed20630e2d14e6301023b8fb2debe8863909"
+          }
+        ],
+        "createdAt": "2026-11-10T10:00:00Z",
+        "revision": "2"
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "4f801aa6f5e910c3f4db1e9b37b629f0ec2161029f62a119cc22947da63124f1",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Service",
+          "namespace": "shop",
+          "name": "db",
+          "uid": "uid-Service-shop-db"
+        },
+        "selector": {
+          "4e5ef144c51cd25230c144c3e1d8e842b9860b7a3cec2699d4e24e6517fc4b20": "41a21b0d157a935f20927c113a08a883fe32359b747efa20b52a4622d6c41519"
+        },
+        "servicePorts": [
+          {
+            "port": 5432,
+            "targetPort": "5432",
+            "protocol": "TCP"
+          }
+        ]
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "d00c5abe989d1a9f60b8b0a2d9b9ef2f4d46c3209ea139e63560cd9be801e35f",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "networking.k8s.io/v1",
+          "kind": "NetworkPolicy",
+          "namespace": "shop",
+          "name": "db-ingress",
+          "uid": "uid-NetworkPolicy-shop-db-ingress"
+        },
+        "selector": {
+          "4e5ef144c51cd25230c144c3e1d8e842b9860b7a3cec2699d4e24e6517fc4b20": "41a21b0d157a935f20927c113a08a883fe32359b747efa20b52a4622d6c41519"
+        },
+        "netPolPolicyTypes": [
+          "Ingress"
+        ],
+        "netPolIngress": [
+          {
+            "peers": [
+              {
+                "podSelector": {
+                  "4e5ef144c51cd25230c144c3e1d8e842b9860b7a3cec2699d4e24e6517fc4b20": "63e3a42fcd0c2bc3820823b61f131b485a5d862055faad68bd11e4d7ee5ad107"
+                },
+                "hasPodSelector": true
+              }
+            ],
+            "ports": [
+              {
+                "protocol": "TCP",
+                "port": "5432"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "e0e8fc9dd6dfb88c4b99434721126609cf0a752736f9672a6a1f6925a947dd56",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Pod",
+          "namespace": "shop",
+          "name": "db-5f6-0",
+          "uid": "uid-Pod-shop-db-5f6-0"
+        },
+        "owners": [
+          {
+            "cluster": "fixture",
+            "apiVersion": "apps/v1",
+            "kind": "ReplicaSet",
+            "namespace": "shop",
+            "name": "db-5f6",
+            "uid": "uid-ReplicaSet-shop-db-5f6"
+          }
+        ],
+        "labels": {
+          "4e5ef144c51cd25230c144c3e1d8e842b9860b7a3cec2699d4e24e6517fc4b20": "41a21b0d157a935f20927c113a08a883fe32359b747efa20b52a4622d6c41519"
+        },
+        "node": "node-1",
+        "phase": "Running",
+        "containers": [
+          {
+            "name": "postgres",
+            "restarts": 0,
+            "ready": "True"
+          }
+        ],
+        "conditions": [
+          {
+            "type": "Ready",
+            "status": "True",
+            "lastTransitionTime": "2026-11-10T10:02:00Z"
+          }
+        ],
+        "createdAt": "2026-11-10T10:01:00Z",
+        "podPorts": [
+          {
+            "port": 5432,
+            "protocol": "TCP"
+          }
+        ]
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "87c4b812c336294d702857810c2af5b9504c07563a47ddc588ad336a114b3b49",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Pod",
+          "namespace": "shop",
+          "name": "db-5f6-1",
+          "uid": "uid-Pod-shop-db-5f6-1"
+        },
+        "owners": [
+          {
+            "cluster": "fixture",
+            "apiVersion": "apps/v1",
+            "kind": "ReplicaSet",
+            "namespace": "shop",
+            "name": "db-5f6",
+            "uid": "uid-ReplicaSet-shop-db-5f6"
+          }
+        ],
+        "labels": {
+          "4e5ef144c51cd25230c144c3e1d8e842b9860b7a3cec2699d4e24e6517fc4b20": "41a21b0d157a935f20927c113a08a883fe32359b747efa20b52a4622d6c41519"
+        },
+        "node": "node-2",
+        "phase": "Running",
+        "containers": [
+          {
+            "name": "postgres",
+            "restarts": 0,
+            "ready": "True"
+          }
+        ],
+        "conditions": [
+          {
+            "type": "Ready",
+            "status": "True",
+            "lastTransitionTime": "2026-11-10T10:02:00Z"
+          }
+        ],
+        "createdAt": "2026-11-10T10:01:00Z",
+        "podPorts": [
+          {
+            "port": 5432,
+            "protocol": "TCP"
+          }
+        ]
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "9a6757e27abf7b84d9e558891860b51dd93d96922f118884db50e6fe9fc9fc20",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Pod",
+          "namespace": "shop",
+          "name": "db-5f6-2",
+          "uid": "uid-Pod-shop-db-5f6-2"
+        },
+        "owners": [
+          {
+            "cluster": "fixture",
+            "apiVersion": "apps/v1",
+            "kind": "ReplicaSet",
+            "namespace": "shop",
+            "name": "db-5f6",
+            "uid": "uid-ReplicaSet-shop-db-5f6"
+          }
+        ],
+        "labels": {
+          "4e5ef144c51cd25230c144c3e1d8e842b9860b7a3cec2699d4e24e6517fc4b20": "41a21b0d157a935f20927c113a08a883fe32359b747efa20b52a4622d6c41519"
+        },
+        "node": "node-3",
+        "phase": "Running",
+        "containers": [
+          {
+            "name": "postgres",
+            "restarts": 0,
+            "ready": "True"
+          }
+        ],
+        "conditions": [
+          {
+            "type": "Ready",
+            "status": "True",
+            "lastTransitionTime": "2026-11-10T10:02:00Z"
+          }
+        ],
+        "createdAt": "2026-11-10T10:01:00Z",
+        "podPorts": [
+          {
+            "port": 5432,
+            "protocol": "TCP"
+          }
+        ]
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "c18598b0d14612775e77665a9d9c815eddf873f6c8c7e72c848cad0cdcd09f28",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "v1",
+          "kind": "Service",
+          "namespace": "shop",
+          "name": "payments",
+          "uid": "uid-Service-shop-payments"
+        },
+        "selector": {
+          "4e5ef144c51cd25230c144c3e1d8e842b9860b7a3cec2699d4e24e6517fc4b20": "08d74c1d83036db653f7c7b5dc3dc20510e976c6bdc43593a9faba1a1db6eac2"
+        },
+        "servicePorts": [
+          {
+            "port": 443,
+            "targetPort": "8443",
+            "protocol": "TCP"
+          }
+        ]
+      }
+    },
+    {
+      "schemaVersion": "k8g.io/v1alpha1",
+      "id": "e58390d3d5ec0da6d7e45db353711cfe0d9cfde001d46cd73a5a3750b166ed94",
+      "source": "kubernetes-api",
+      "collector": "k8g/minimized-v1",
+      "observedAt": "2026-12-07T12:30:00Z",
+      "ingestedAt": "2026-12-07T12:30:00Z",
+      "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+      "observation": {
+        "ref": {
+          "cluster": "fixture",
+          "apiVersion": "discovery.k8s.io/v1",
+          "kind": "EndpointSlice",
+          "namespace": "shop",
+          "name": "payments-x1",
+          "uid": "uid-EndpointSlice-shop-payments-x1"
+        },
+        "serviceName": "payments"
+      }
+    }
+  ],
+  "coverage": [
+    {
+      "resource": "/v1, Resource=pods",
+      "namespace": "shop",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "apps/v1, Resource=deployments",
+      "namespace": "shop",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "apps/v1, Resource=replicasets",
+      "namespace": "shop",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "apps/v1, Resource=statefulsets",
+      "namespace": "shop",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "apps/v1, Resource=daemonsets",
+      "namespace": "shop",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "/v1, Resource=services",
+      "namespace": "shop",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "discovery.k8s.io/v1, Resource=endpointslices",
+      "namespace": "shop",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "/v1, Resource=events",
+      "namespace": "shop",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "/v1, Resource=persistentvolumeclaims",
+      "namespace": "shop",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "batch/v1, Resource=jobs",
+      "namespace": "shop",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "batch/v1, Resource=cronjobs",
+      "namespace": "shop",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "autoscaling/v2, Resource=horizontalpodautoscalers",
+      "namespace": "shop",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "/v1, Resource=resourcequotas",
+      "namespace": "shop",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "policy/v1, Resource=poddisruptionbudgets",
+      "namespace": "shop",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "networking.k8s.io/v1, Resource=ingresses",
+      "namespace": "shop",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "networking.k8s.io/v1, Resource=networkpolicies",
+      "namespace": "shop",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "rbac.authorization.k8s.io/v1, Resource=roles",
+      "namespace": "shop",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "rbac.authorization.k8s.io/v1, Resource=rolebindings",
+      "namespace": "shop",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "/v1, Resource=nodes",
+      "namespace": "shop",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "/v1, Resource=persistentvolumes",
+      "namespace": "shop",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "storage.k8s.io/v1, Resource=storageclasses",
+      "namespace": "shop",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "rbac.authorization.k8s.io/v1, Resource=clusterroles",
+      "namespace": "shop",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    },
+    {
+      "resource": "rbac.authorization.k8s.io/v1, Resource=clusterrolebindings",
+      "namespace": "shop",
+      "status": "complete",
+      "objects": 0,
+      "pages": 1,
+      "continuationRemaining": false
+    }
+  ],
+  "networkPolicyEnforcement": {
+    "status": "enforced",
+    "source": "kube-system/DaemonSet/kube-router"
+  }
+}

@@ -444,6 +444,9 @@ k8g scan --config shop.json`,
 	root.AddCommand(queryCommand(out, &output, &cfg))
 	root.AddCommand(rbacCommand(out, &output, &cfg.Namespace, collect))
 	root.AddCommand(reachCommand(out, &output, &cfg.Namespace, &all, collect))
+	root.AddCommand(selectCommand(out, &output, &cfg, &all, collect))
+	root.AddCommand(correlateCommand(out, &output, &cfg, &all, collect))
+	root.AddCommand(whyCommand(out, &output, &cfg, &all, collect))
 	root.AddCommand(probeTCPCommand(out))
 	root.AddCommand(rankingCommand(out, &output))
 	run := func(cmd *cobra.Command, args []string) (err error) {

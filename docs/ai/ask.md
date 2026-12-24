@@ -1,8 +1,8 @@
 # Focused AI questions
 
 K8G can ask the configured model one question from a fixed list about one
-item: a finding, an incident, an investigation or the coverage of a
-snapshot. It is not a chat. The questions are fixed, only that item's own
+item: a finding, an incident, an investigation, a workload, a selection
+of resources or the coverage of a snapshot. It is not a chat. The questions are fixed, only that item's own
 data is sent, and the answer is checked before you see it. K8G's rules and
 gates decide; the model only explains.
 
@@ -13,6 +13,10 @@ k8g ask finding/explain shop/pod/checkout-7d9f --rule pod.crash-loop \
 k8g ask incident/summary shop/deployment/checkout --file snapshot.json ...
 k8g ask investigation/hypotheses shop/deployment/checkout ...
 k8g ask coverage/gaps -o json ...
+k8g ask workload/why-down shop/deployment/web                  # no model needed
+k8g ask selection/correlation -n shop -l app=checkout --status failing \
+  --with deployment/db ...
+k8g why "meu app web caiu" -n shop                             # routed locally
 ```
 
 In the console, `a` (or `:ask`) offers the questions about the selected
@@ -32,6 +36,8 @@ row or the open page; see [Console](../console.md#ai-answers).
 | `case/response` | an SRE case | which response step took longest and why |
 | `slo/burn` | a declared SLO (`--sre-file` or `--config`) | why the error budget is burning |
 | `sla/risk` | a declared SLA and a `--period` | why the SLA is at risk |
+| `selection/correlation` | a selection and one other resource (the flags of `k8g select`, `--with`) | how the selection relates to it, from relations and timing |
+| `workload/why-down` | a workload or one of its Pods | the most likely cause, the one resource it points to, alternatives and one read-only check |
 
 The first question of each kind is its default: the one `--ai-answers
 auto` asks. A finding is named by its resource, with `--rule` when the
@@ -54,6 +60,80 @@ of `k8g slo status` and `k8g sla status` (`--sre-file`, `--prometheus-url`,
 `--db`, `--at`), and send only the figures: attainment, budget, burn rates, alerts, coverage, downtime,
 and the breached and pending cases. The PromQL is never sent; an SLA's
 party is sent as `party-1` and its owner as `person-1`.
+
+## Why is my app down? (`workload/why-down`)
+
+The subject is the workload and its Pods, with counts by state,
+restarts, Nodes, versions and the worst findings. It also holds the
+investigation's ranked hypotheses with evidence, the change timeline,
+how the failing Pods differ from the others, and how they relate to the
+resources `correlate.Related` picks. Those are the Nodes they fail on,
+the ConfigMaps, Secrets (by name) and PVCs they read, the Services that
+select them, and Services of the namespace with no ready endpoint (a
+dependency that may be down). See [Selecting and
+correlating](../correlate.md). The subject also lists the resources an
+answer may point to, as `Kind/namespace/name` (`Node/name` for a Node).
+
+The model is asked for the most likely cause with citations, one
+`Points to:` line, alternatives and one read-only check. Every resource
+the answer names is checked against the subject's resources. Those that
+match become `pointers`; a model outside this machine names them by
+pseudonym, and the pseudonyms are restored first. Any other resource is
+removed from the text, marked `[resource not in the data removed]` and
+counted in `unknownResources`. When most of the resources an answer
+names were not sent, the whole answer is refused.
+
+Without a model, or with `ai.answers` off, K8G answers this question
+itself (`deterministic: true`, model `k8g rules (no model)`). It gives
+the top ranked hypothesis with its evidence, or the most specific
+warning or critical finding when nothing ranks. It adds the related
+resources whose correlation holds, the alternatives and one read-only
+`kubectl` command. It points to the hypothesis's resource, else to the
+first related resource with a change or failure before the Pods failed,
+a Node all of them fail on, a denied NetworkPolicy path or a dependency
+with no ready endpoint. This answer states relations and timing, never
+proof of cause.
+
+## Saying it in your words (`--text`, `k8g why`)
+
+`k8g ask --text "meu app web caiu"` (or `k8g why meu app web caiu`)
+routes the sentence locally to one question and one resource. Fixed
+keyword lists in Portuguese and English pick the question. Accents and
+case are ignored, as is one typo in a keyword of five letters or more:
+
+| Words (examples) | Question |
+|---|---|
+| caiu, fora, parou, quebrou, falhando, erro, reiniciando, por que, pq, down, crash, failing, error, restart, why | `workload/why-down` |
+| lento, lentidão, slow, latency, timeout | `investigation/hypotheses` (K8G collects no latency) |
+| verificar, check, next step | `incident/next-check` |
+| incidente, resumo, incident, summary, happening | `incident/summary` |
+| cobertura, parcial, coverage, partial, missing | `coverage/gaps` |
+| none of them | `workload/why-down`, and the reason says so |
+
+The target is the workload or Pod whose name the sentence contains, with
+space, `-`, `_`, `.` and `/` treated as the same separator. Matches rank
+in this order: the exact name, then a name the sentence starts, then a
+name it contains, then a name one typo away. A longer match wins over a
+shorter one, a namespace named in the sentence breaks a tie, and
+workloads come before Pods. When several resources match equally, or none
+does, nothing is chosen: up to seven candidates are printed as ready
+`k8g ask` commands (the unhealthy workloads when the sentence names
+none), and the command exits 2.
+
+Only the first 300 characters are read, with control characters and
+terminal escapes removed. The sentence itself is never sent to a model,
+written to a log or saved: the log records only the routed question and
+target. The Go API is `ask.Route(text, ask.NewIndex(bundle, report))`,
+which returns `ask.Routed{Question, Target, Candidates, Reason}`.
+
+## Answer language
+
+`--language en|pt-BR`, or `ai.language` in `--config`, adds one fixed
+line to the instruction ("Answer in Brazilian Portuguese (pt-BR)...").
+Nothing else changes. Any other value is an error, and a flag that
+differs from the config file is an error, never an override.
+
+## Adding a question
 
 A new
 question is one entry in `internal/sre/ask/catalog.go` (kind, ID, label,
@@ -124,7 +204,8 @@ exits 1.
 `k8g ask` and the console take the same model flags as `investigate`
 (`--model-endpoint` and `--model`, `--model-provider`, `--model-config`;
 see [providers](providers.md)). Without one, `ask` stops and says how to
-set one up.
+set one up, except for `workload/why-down`, which K8G then answers
+itself.
 
 The console can also take its model from its Settings screen (`,`), stored
 in its own settings file; see [Console settings](../console.md#settings).
@@ -132,7 +213,8 @@ That file is read only by the console: `k8g ask` and every other command
 ignore it.
 
 `ai.answers` in `--config` (`on-demand`, `auto` or `off`) declares the
-mode; `off` stops `k8g ask` and the console from sending anything. A
+mode; `off` stops `k8g ask` and the console from sending anything
+(`workload/why-down` still gets K8G's own answer). A
 `--ai-answers` flag that differs from it is an error, never an override.
 
 ## Records

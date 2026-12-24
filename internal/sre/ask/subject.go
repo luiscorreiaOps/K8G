@@ -40,6 +40,10 @@ type Subject struct {
 	Findings   []string          `json:"findings,omitempty"`
 	Lists      []string          `json:"lists,omitempty"`
 	Knowledge  []string          `json:"knowledge,omitempty"`
+	// Resources are the resources an answer may point to, written
+	// Kind/namespace/name (Kind/name for a Node), for questions that ask
+	// for one (Answer.Pointers).
+	Resources []string `json:"resources,omitempty"`
 	// Refs are the resources the item names, for pseudonymization.
 	Refs []domain.ResourceRef `json:"-"`
 

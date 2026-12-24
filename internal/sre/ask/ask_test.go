@@ -57,7 +57,7 @@ func (f *fakeModel) Answer(_ context.Context, task, system, prompt string, maxTo
 }
 
 func TestCatalogHasStableNamesAndDefaults(t *testing.T) {
-	want := []string{"finding/explain", "finding/next-check", "incident/summary", "incident/next-check", "investigation/hypotheses", "coverage/gaps", "case/handoff", "case/response", "slo/burn", "sla/risk"}
+	want := []string{"finding/explain", "finding/next-check", "incident/summary", "incident/next-check", "investigation/hypotheses", "coverage/gaps", "case/handoff", "case/response", "slo/burn", "sla/risk", "selection/correlation", "workload/why-down"}
 	var got []string
 	for _, q := range Catalog() {
 		got = append(got, q.Name())
@@ -68,7 +68,7 @@ func TestCatalogHasStableNamesAndDefaults(t *testing.T) {
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("catalog changed: %v", got)
 	}
-	for kind, id := range map[Kind]string{KindFinding: "explain", KindIncident: "summary", KindInvestigation: "hypotheses", KindCoverage: "gaps", KindCase: "handoff", KindSLO: "burn", KindSLA: "risk"} {
+	for kind, id := range map[Kind]string{KindFinding: "explain", KindIncident: "summary", KindInvestigation: "hypotheses", KindCoverage: "gaps", KindCase: "handoff", KindSLO: "burn", KindSLA: "risk", KindSelection: "correlation", KindWorkload: "why-down"} {
 		if q, ok := Default(kind); !ok || q.ID != id {
 			t.Errorf("default of %s is %v", kind, q.ID)
 		}

@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/llm/local"
 )
 
@@ -42,6 +43,16 @@ type Answer struct {
 	// they are removed from Lines.
 	UnknownCitations []string  `json:"unknownCitations,omitempty"`
 	Commands         []Command `json:"commands,omitempty"`
+	// Pointers are the resources the answer points to (workload/why-down
+	// asks for one), each one of the subject's resources: a model outside
+	// this machine names them by pseudonym, restored before validation.
+	// A resource named in the answer that is not in the subject is
+	// removed from Lines, marked, and counted in UnknownResources.
+	Pointers         []domain.ResourceRef `json:"pointers,omitempty"`
+	UnknownResources int                  `json:"unknownResources,omitempty"`
+	// Deterministic is true for an answer K8G wrote from its own rules,
+	// without a model (WhyDownFallback); it is then not Unverified.
+	Deterministic bool `json:"deterministic,omitempty"`
 	// Truncated is true when the answer was cut to its bounds;
 	// DataShortened when the item's lists were shortened to fit the
 	// prompt.
@@ -194,6 +205,11 @@ func Validate(raw string, p Prompt) Answer {
 		a.Cited = append(a.Cited, Citation{Label: lb, EvidenceID: e.ID, Summary: e.Summary})
 	}
 	sort.Slice(a.Cited, func(i, j int) bool { return labelNumber(a.Cited[i].Label) < labelNumber(a.Cited[j].Label) })
+	if pointing[p.Question.Name()] {
+		if reason := a.point(p.Refs); reason != "" {
+			return refuse(a, reason)
+		}
+	}
 	for _, l := range a.Lines {
 		a.Commands = append(a.Commands, commands(l)...)
 	}
@@ -210,7 +226,7 @@ func labelNumber(l string) int {
 
 func refuse(a Answer, reason string) Answer {
 	a.Status, a.Reason = StatusRefused, reason
-	a.Lines, a.Cited, a.Commands, a.UnknownCitations = nil, []Citation{}, nil, nil
+	a.Lines, a.Cited, a.Commands, a.UnknownCitations, a.Pointers = nil, []Citation{}, nil, nil, nil
 	return a
 }
 

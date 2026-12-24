@@ -27,10 +27,18 @@ var ErrNoModel = errors.New("no model is configured")
 // outside this machine. A model error is returned as an error; an answer
 // that fails validation comes back refused, with the reason.
 func Ask(ctx context.Context, m Model, modelName string, external bool, q Question, s Subject) (Answer, error) {
+	return AskWith(ctx, m, modelName, external, q, s, Options{})
+}
+
+// AskWith is Ask with options (the answer language).
+func AskWith(ctx context.Context, m Model, modelName string, external bool, q Question, s Subject, o Options) (Answer, error) {
 	if m == nil {
 		return Answer{}, ErrNoModel
 	}
-	p, err := Build(q, s)
+	if err := o.Validate(); err != nil {
+		return Answer{}, err
+	}
+	p, err := BuildWith(q, s, o)
 	if err != nil {
 		return Answer{}, err
 	}

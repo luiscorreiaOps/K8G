@@ -1,0 +1,341 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://k8g.io/schemas/correlation.v1alpha1.json",
+  "description": "k8g correlate -o json: a selection related to one other resource by structure (same Node, selectors, mounts by name, ownership, NetworkPolicy reach, image or version) and timing (its changes and Events before the members' failures). Relations and timing, never causal proof. Relation kinds are an open enum (#/$defs/Relation/properties/kind).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {
+      "const": "k8g.io/v1alpha1"
+    },
+    "kind": {
+      "const": "Correlation"
+    },
+    "cluster": {
+      "type": "string"
+    },
+    "namespace": {
+      "type": "string"
+    },
+    "selection": {
+      "$ref": "#/$defs/Selection"
+    },
+    "correlation": {
+      "$ref": "#/$defs/Correlation"
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "kind",
+    "cluster",
+    "namespace",
+    "selection",
+    "correlation"
+  ],
+  "$defs": {
+    "ResourceRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cluster": {
+          "type": "string"
+        },
+        "apiVersion": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "uid": {
+          "type": "string"
+        },
+        "resourceVersion": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "cluster",
+        "apiVersion",
+        "kind",
+        "name"
+      ]
+    },
+    "Query": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "namespace": {
+          "type": "string"
+        },
+        "kinds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "labels": {
+          "type": "string"
+        },
+        "owner": {
+          "type": "string"
+        },
+        "node": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "refs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ResourceRef"
+          }
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": []
+    },
+    "Selection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "query": {
+          "$ref": "#/$defs/Query"
+        },
+        "members": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ResourceRef"
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unresolved": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ResourceRef"
+          }
+        }
+      },
+      "required": [
+        "query",
+        "members",
+        "truncated",
+        "total"
+      ]
+    },
+    "FindingCount": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "rule": {
+          "type": "string"
+        },
+        "severity": {
+          "type": "string"
+        },
+        "members": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sample": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ResourceRef"
+          }
+        },
+        "evidenceRefs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "rule",
+        "severity",
+        "members",
+        "sample",
+        "evidenceRefs"
+      ]
+    },
+    "Relation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "type": "string",
+          "description": "Relation kind, an open enum: same-node, shares-node, selected-by-service, selected-by-network-policy, mounts-configmap, mounts-secret, mounts-pvc, owned-by, same-owner, same-version, same-image, network-reach-to, network-reach-from, change-before-failure, change-after-failure, event-before-failure, event-after-failure, failed-before, failed-after."
+        },
+        "type": {
+          "enum": [
+            "structural",
+            "timing"
+          ]
+        },
+        "summary": {
+          "type": "string"
+        },
+        "holds": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "of": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "coverage": {
+          "type": "string"
+        },
+        "sample": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ResourceRef"
+          }
+        },
+        "evidenceRefs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "verdict": {
+          "type": "string"
+        },
+        "port": {
+          "type": "string"
+        },
+        "at": {
+          "type": "string"
+        },
+        "changeKind": {
+          "type": "string"
+        },
+        "beforeSeconds": {
+          "type": "integer"
+        },
+        "medianSeconds": {
+          "type": "integer"
+        },
+        "proximity": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "type",
+        "summary",
+        "holds",
+        "of",
+        "coverage",
+        "sample",
+        "evidenceRefs"
+      ]
+    },
+    "Correlation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "basis": {
+          "type": "string"
+        },
+        "with": {
+          "$ref": "#/$defs/ResourceRef"
+        },
+        "withObserved": {
+          "type": "boolean"
+        },
+        "withState": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "withFindings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FindingCount"
+          }
+        },
+        "members": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "window": {
+          "type": "string"
+        },
+        "failingMembers": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "firstFailureAt": {
+          "type": "string"
+        },
+        "lastFailureAt": {
+          "type": "string"
+        },
+        "relations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Relation"
+          }
+        },
+        "noRelation": {
+          "type": "boolean"
+        },
+        "checked": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "notObservable": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "basis",
+        "with",
+        "withObserved",
+        "members",
+        "total",
+        "truncated",
+        "window",
+        "failingMembers",
+        "relations",
+        "noRelation",
+        "checked",
+        "notObservable"
+      ]
+    }
+  }
+}

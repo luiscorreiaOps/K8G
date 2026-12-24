@@ -1,0 +1,654 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://k8g.io/schemas/selection.v1alpha1.json",
+  "description": "k8g select -o json: a set of resources selected from one snapshot (selection), every member as a row, what they share (summary) and, with --compare, how they differ from the rest of their workload or namespace (comparison). Differences and counts, never causes.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {
+      "const": "k8g.io/v1alpha1"
+    },
+    "kind": {
+      "const": "Selection"
+    },
+    "cluster": {
+      "type": "string"
+    },
+    "namespace": {
+      "type": "string"
+    },
+    "selection": {
+      "$ref": "#/$defs/Selection"
+    },
+    "rows": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Row"
+      }
+    },
+    "summary": {
+      "$ref": "#/$defs/Summary"
+    },
+    "comparison": {
+      "$ref": "#/$defs/Comparison"
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "kind",
+    "cluster",
+    "namespace",
+    "selection",
+    "rows",
+    "summary"
+  ],
+  "$defs": {
+    "ResourceRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cluster": {
+          "type": "string"
+        },
+        "apiVersion": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "uid": {
+          "type": "string"
+        },
+        "resourceVersion": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "cluster",
+        "apiVersion",
+        "kind",
+        "name"
+      ]
+    },
+    "Query": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "namespace": {
+          "type": "string"
+        },
+        "kinds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "labels": {
+          "type": "string"
+        },
+        "owner": {
+          "type": "string"
+        },
+        "node": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "refs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ResourceRef"
+          }
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": []
+    },
+    "Selection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "query": {
+          "$ref": "#/$defs/Query"
+        },
+        "members": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ResourceRef"
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unresolved": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ResourceRef"
+          }
+        }
+      },
+      "required": [
+        "query",
+        "members",
+        "truncated",
+        "total"
+      ]
+    },
+    "Count": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "value": {
+          "type": "string"
+        },
+        "members": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "value",
+        "members"
+      ]
+    },
+    "MemberCount": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ref": {
+          "$ref": "#/$defs/ResourceRef"
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "ref",
+        "count"
+      ]
+    },
+    "Restarts": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sum": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "members": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "top": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MemberCount"
+          }
+        }
+      },
+      "required": [
+        "sum",
+        "max",
+        "members"
+      ]
+    },
+    "FindingCount": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "rule": {
+          "type": "string"
+        },
+        "severity": {
+          "type": "string"
+        },
+        "members": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sample": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ResourceRef"
+          }
+        },
+        "evidenceRefs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "rule",
+        "severity",
+        "members",
+        "sample",
+        "evidenceRefs"
+      ]
+    },
+    "EventPattern": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "type": "string"
+        },
+        "category": {
+          "type": "string"
+        },
+        "members": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "occurrences": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "first": {
+          "type": "string"
+        },
+        "last": {
+          "type": "string"
+        },
+        "evidenceRefs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "reason",
+        "members",
+        "occurrences",
+        "evidenceRefs"
+      ]
+    },
+    "Spread": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "known": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "oldest": {
+          "type": "string"
+        },
+        "newest": {
+          "type": "string"
+        },
+        "median": {
+          "type": "string"
+        },
+        "spanSeconds": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "known",
+        "spanSeconds"
+      ]
+    },
+    "Version": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "images": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "members": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "name",
+        "members"
+      ]
+    },
+    "Concentration": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "type": "string"
+        },
+        "dimension": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        },
+        "members": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "of": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "status",
+        "dimension",
+        "value",
+        "members",
+        "of"
+      ]
+    },
+    "Outlier": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ref": {
+          "$ref": "#/$defs/ResourceRef"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ref",
+        "reason"
+      ]
+    },
+    "Summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "members": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "missing": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "kinds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Count"
+          }
+        },
+        "namespaces": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Count"
+          }
+        },
+        "statuses": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Count"
+          }
+        },
+        "phases": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Count"
+          }
+        },
+        "restarts": {
+          "$ref": "#/$defs/Restarts"
+        },
+        "nodes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Count"
+          }
+        },
+        "zones": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Count"
+          }
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FindingCount"
+          }
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EventPattern"
+          }
+        },
+        "age": {
+          "$ref": "#/$defs/Spread"
+        },
+        "versions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Version"
+          }
+        },
+        "concentrations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Concentration"
+          }
+        },
+        "outliers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Outlier"
+          }
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "members",
+        "total",
+        "truncated",
+        "kinds",
+        "namespaces",
+        "statuses",
+        "restarts",
+        "age"
+      ]
+    },
+    "Difference": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "dimension": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        },
+        "selected": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rest": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "selectedShare": {
+          "type": "number",
+          "minimum": 0
+        },
+        "restShare": {
+          "type": "number",
+          "minimum": 0
+        },
+        "notable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "dimension",
+        "value",
+        "selected",
+        "rest",
+        "selectedShare",
+        "restShare",
+        "notable"
+      ]
+    },
+    "RestartStats": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mean": {
+          "type": "number",
+          "minimum": 0
+        },
+        "max": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "members": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "mean",
+        "max",
+        "members"
+      ]
+    },
+    "Comparison": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "basis": {
+          "type": "string"
+        },
+        "scope": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "kinds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "selected": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rest": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "differences": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Difference"
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "selectedRestarts": {
+          "$ref": "#/$defs/RestartStats"
+        },
+        "restRestarts": {
+          "$ref": "#/$defs/RestartStats"
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "basis",
+        "scope",
+        "kinds",
+        "selected",
+        "rest",
+        "differences",
+        "selectedRestarts",
+        "restRestarts"
+      ]
+    },
+    "Row": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ref": {
+          "$ref": "#/$defs/ResourceRef"
+        },
+        "node": {
+          "type": "string"
+        },
+        "phase": {
+          "type": "string"
+        },
+        "statuses": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "restarts": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ref",
+        "statuses",
+        "restarts"
+      ]
+    }
+  }
+}

@@ -214,12 +214,20 @@ type AI struct {
 	// an investigation asks its first question) or "off" (an explicit
 	// declaration that nothing is ever sent).
 	Answers string `json:"answers,omitempty"`
+	// Language is the language 'k8g ask' asks answers in: "en" or
+	// "pt-BR". It only adds a fixed instruction; --language must agree.
+	Language string `json:"language,omitempty"`
 }
 
 // Validate checks the declaration.
 func (a *AI) Validate() error {
 	if a == nil {
 		return nil
+	}
+	switch a.Language {
+	case "", "en", "pt-BR":
+	default:
+		return errors.New(`ai.language must be "en" or "pt-BR"`)
 	}
 	switch a.Answers {
 	case "", "on-demand", "auto", "off":

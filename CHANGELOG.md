@@ -20,6 +20,10 @@ contains.
 - Network reachability (`k8g reach`) from NetworkPolicy, including Cilium,
   Calico and Antrea; node disruption findings for Karpenter, Cluster
   Autoscaler, AWS, GKE and AKS.
+- `k8g select` and `k8g correlate`: pick a set of resources (labels,
+  owner, Node, name words, status, explicit refs), summarize and compare
+  it with the rest of its workload, and relate it to one other resource
+  by structure and timing, with counts and evidence, never cause.
 - `k8g explain` and `--explain`: plain-language notes and read-only
   `kubectl` commands per rule, from the knowledge pack, without a model.
 - `k8g doctor`: installation, access, coverage and integration checks, each

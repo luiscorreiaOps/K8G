@@ -70,6 +70,8 @@ type askRuntime struct {
 	model askq.Model
 	name  string
 	setup *modelSetup
+	// opts are the question options (the answer language).
+	opts askq.Options
 	// mu serializes registering a snapshot's names with the guard.
 	mu sync.Mutex
 }
@@ -123,7 +125,7 @@ func (r *askRuntime) ask(ctx context.Context, q askq.Question, s askq.Subject, b
 	}
 	log := logx.From(ctx).Named("ask")
 	log.Infof("%s asked %s about %s with model %s; data leaves this machine: %t", actor(), q.Name(), evidence.Safe(s.Target), evidence.Safe(r.name), external)
-	a, err := askq.Ask(ctx, r.model, r.name, external, q, s)
+	a, err := askq.AskWith(ctx, r.model, r.name, external, q, s, r.opts)
 	if err != nil {
 		log.Warnf("%s about %s failed: %s", q.Name(), evidence.Safe(s.Target), evidence.Safe(err.Error()))
 		return a, err
@@ -195,10 +197,8 @@ func ruleText(rule string) string {
 }
 
 func askCommand(out io.Writer, output *string, cfg *config.Config, all *bool, collect func(context.Context) (domain.Bundle, error)) *cobra.Command {
-	mf := &modelFlags{}
-	var file, rule, dbPath, period string
+	p := &askParams{mf: &modelFlags{}, sel: &selectionFlags{}, all: all, sf: &sreFlags{}}
 	var list bool
-	sf := &sreFlags{}
 	listCatalog := func() error {
 		qs := askq.Catalog()
 		switch *output {
@@ -218,6 +218,10 @@ func askCommand(out io.Writer, output *string, cfg *config.Config, all *bool, co
 				t = "SLO name, with --sre-file"
 			case askq.KindSLA:
 				t = "SLA name, with --sre-file and --period"
+			case askq.KindSelection:
+				t = "selection flags and --with"
+			case askq.KindWorkload:
+				t = "[namespace/]kind/name of a workload or Pod"
 			}
 			fmt.Fprintf(w, "%s\t%s\t%s\n", q.Name(), q.Label, t)
 		}
@@ -225,7 +229,7 @@ func askCommand(out io.Writer, output *string, cfg *config.Config, all *bool, co
 	}
 	cmd := &cobra.Command{
 		Use:   "ask QUESTION [TARGET]",
-		Short: "Ask the configured AI model one fixed question about one finding, incident, investigation or the coverage",
+		Short: "Ask the configured AI model one fixed question about one finding, incident, investigation, workload, selection or the coverage",
 		Long: `Asks the configured model one question from a fixed list about one
 item of a snapshot, and prints its answer. It is not a chat: the
 questions are predetermined, and only that item's own data is sent
@@ -249,7 +253,25 @@ declared name, evaluated first like 'k8g slo status' or 'k8g sla
 status' (an SLA's party is sent as party-1, its owner as person-1, and
 an SLO's PromQL is never sent).
 
-It needs a model, set with the same flags as investigate. A model
+workload/why-down asks why an app is down or failing, about a workload
+or one of its Pods: K8G sends its Pods by state, the investigation's
+ranked hypotheses, the change timeline, how the failing Pods differ from
+the rest and how they relate to their Nodes, ConfigMaps, Secrets (by
+name), PVCs, Services and Services with no ready endpoint. The answer
+must point to one resource of that data ("Points to:"); any other
+resource it names is removed and marked. Without a model, K8G answers
+it itself from its rules: top hypothesis, evidence, related resources
+and one read-only check. selection/correlation takes the selection
+flags of 'k8g select' and --with, as 'k8g correlate' does.
+
+--text routes a sentence in Portuguese or English ("meu app web caiu")
+locally to one question and target ('k8g why' is the same); several
+or no matching resources list candidates and exit 2. The sentence is
+never sent, logged or saved. --language (or ai.language in --config)
+asks for answers in en or pt-BR.
+
+It needs a model, set with the same flags as investigate, except for
+workload/why-down. A model
 outside this machine gets pseudonyms instead of names, through the
 egress guard. The command logs who asked which question about what,
 with which model and whether data left the machine, never the content.
@@ -269,85 +291,20 @@ k8g ask coverage/gaps -n shop --model-config models.json
 k8g ask case/handoff <incident-id> --db k8g.db --model-config models.json
 # Why is this SLO's budget burning? Why is this SLA at risk?
 k8g ask slo/burn checkout-availability --sre-file sre.yaml --model-config models.json
-k8g ask sla/risk checkout-gold --period current --sre-file sre.yaml --db k8g.db --model-config models.json`,
+k8g ask sla/risk checkout-gold --period current --sre-file sre.yaml --db k8g.db --model-config models.json
+# Why is this app down? K8G answers without a model
+k8g ask workload/why-down shop/deployment/web
+# In your words, answered in Portuguese
+k8g ask --text "meu app web caiu" -n shop --language pt-BR --model-config models.json
+# How do the failing checkout Pods relate to the db Deployment?
+k8g ask selection/correlation -n shop -l app=checkout --status failing --with deployment/db --model-config models.json`,
 		Args: cobra.MaximumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			defer mf.setup.close()
 			if list || (len(args) == 1 && strings.EqualFold(args[0], "list")) {
+				defer p.mf.setup.close()
 				return listCatalog()
 			}
-			if len(args) == 0 {
-				return fail(2, "name a question ('k8g ask list' shows them) and its target")
-			}
-			q, err := askq.Lookup(args[0])
-			if err != nil {
-				return fail(2, err.Error())
-			}
-			target := ""
-			if len(args) == 2 {
-				target = args[1]
-			}
-			if rule != "" && q.Kind != askq.KindFinding {
-				return fail(2, "--rule is for finding questions")
-			}
-			if cfg.AI != nil && cfg.AI.Answers == aiOff {
-				return fail(2, "ai.answers is off in "+cfg.Source+": nothing is sent to a model")
-			}
-			rt, err := newAskRuntime(mf)
-			if err != nil {
-				return fail(2, err.Error())
-			}
-			if rt.model == nil {
-				return fail(2, "k8g ask needs a model: "+noModelHelp)
-			}
-			if q.Kind == askq.KindCase {
-				return askCase(cmd, out, *output, rt, q, target, dbPath)
-			}
-			if q.Kind == askq.KindSLO || q.Kind == askq.KindSLA {
-				sf.db = dbPath
-				return askSRE(cmd, out, *output, cfg, rt, sf, q, target, period)
-			}
-			if cmd.Flags().Changed("sre-file") || cmd.Flags().Changed("period") {
-				return fail(2, "--sre-file and --period are for slo and sla questions")
-			}
-			if dbPath != "" {
-				return fail(2, "--db is for case questions")
-			}
-			var snap *console.Snapshot
-			if file != "" {
-				b, err := evidence.Load(file)
-				if err != nil {
-					return fail(2, "cannot load evidence file: "+err.Error())
-				}
-				snap = console.Analyze(b, 0, nil)
-			} else {
-				b, err := collect(cmd.Context())
-				if err != nil {
-					return err
-				}
-				snap = console.Analyze(b, 0, nil)
-			}
-			s, rep, err := subjectFor(cmd.Context(), q, target, rule, snap)
-			if err != nil {
-				return fail(2, err.Error())
-			}
-			a, err := rt.ask(cmd.Context(), q, s, snap.Bundle, rep)
-			if err != nil {
-				return fail(1, "the model did not answer: "+err.Error())
-			}
-			switch *output {
-			case "json", "yaml":
-				err = writeStructured(out, *output, a)
-			default:
-				err = renderAnswer(out, a)
-			}
-			if err != nil {
-				return err
-			}
-			if a.Status == askq.StatusRefused {
-				return fail(1, "the answer was refused: "+a.Reason)
-			}
-			return nil
+			return runAsk(cmd, out, *output, cfg, collect, p, args)
 		},
 	}
 	listCmd := &cobra.Command{
@@ -363,12 +320,14 @@ k8g ask list -o json`,
 		RunE: func(cmd *cobra.Command, args []string) error { return listCatalog() },
 	}
 	cmd.AddCommand(listCmd)
-	mf.register(cmd, "Model URL: a loopback origin such as http://127.0.0.1:8088, or a provider base URL", "Model name served by --model-endpoint or the provider")
-	cmd.Flags().StringVar(&dbPath, "db", "", "SQLite file 'k8g cases' reads, for case questions and incident SLIs")
-	cmd.Flags().StringVar(&period, "period", "current", "SLA period for sla questions: current, previous, YYYY-MM or YYYY-Qn")
-	sf.registerOn(cmd.Flags(), false)
-	cmd.Flags().StringVar(&file, "file", "", "Read a saved evidence file (from scan --export) instead of collecting")
-	cmd.Flags().StringVar(&rule, "rule", "", "The finding's rule, when its resource has several (e.g. pod.crash-loop)")
+	p.register(cmd)
+	cmd.Flags().StringVar(&p.dbPath, "db", "", "SQLite file 'k8g cases' reads, for case questions and incident SLIs")
+	cmd.Flags().StringVar(&p.rule, "rule", "", "The finding's rule, when its resource has several (e.g. pod.crash-loop)")
+	cmd.Flags().StringVar(&p.text, "text", "", "Route a sentence (pt-BR or en, e.g. \"meu app web caiu\") to one question and target, locally")
+	cmd.Flags().StringVar(&p.with, "with", "", "For selection/correlation: the other resource, Kind/name or namespace/Kind/name")
+	p.sel.register(cmd, false)
+	cmd.Flags().StringVar(&p.period, "period", "current", "SLA period for sla questions: current, previous, YYYY-MM or YYYY-Qn")
+	p.sf.registerOn(cmd.Flags(), false)
 	cmd.Flags().BoolVar(&list, "list", false, "List the questions and exit")
 	return cmd
 }
@@ -376,7 +335,11 @@ k8g ask list -o json`,
 // renderAnswer prints an answer as a report.
 func renderAnswer(out io.Writer, a askq.Answer) error {
 	v := newReportView(out)
-	v.title("ask", v.caps.Paint(tui.Keyword, a.Question), evidence.Safe(a.Target), "model "+evidence.Safe(a.Model), "unverified")
+	if a.Deterministic {
+		v.title("ask", v.caps.Paint(tui.Keyword, a.Question), evidence.Safe(a.Target), "K8G's rules, no model")
+	} else {
+		v.title("ask", v.caps.Paint(tui.Keyword, a.Question), evidence.Safe(a.Target), "model "+evidence.Safe(a.Model), "unverified")
+	}
 	v.line("")
 	if a.Status == askq.StatusRefused {
 		v.wrapped(3, 2, tui.Warning, "REFUSED  "+a.Reason)
@@ -400,6 +363,15 @@ func renderAnswer(out io.Writer, a askq.Answer) error {
 	if len(a.UnknownCitations) > 0 {
 		v.wrapped(3, 0, tui.Warning, "removed citations of evidence that was not sent: "+strings.Join(a.UnknownCitations, ", "))
 	}
+	if len(a.Pointers) > 0 {
+		v.heading("POINTS TO")
+		for _, r := range a.Pointers {
+			v.wrapped(3, 2, tui.Plain, v.resource(r))
+		}
+	}
+	if a.UnknownResources > 0 {
+		v.wrapped(3, 0, tui.Warning, fmt.Sprintf("removed %d %s the answer named that %s not in the data sent", a.UnknownResources, pluralWord(a.UnknownResources, "resource", "resources"), pluralWord(a.UnknownResources, "is", "are")))
+	}
 	if len(a.Commands) > 0 {
 		v.heading("COMMANDS")
 		for _, c := range a.Commands {
@@ -412,6 +384,10 @@ func renderAnswer(out io.Writer, a askq.Answer) error {
 		}
 	}
 	v.line("")
+	if a.Deterministic {
+		v.wrapped(1, 0, tui.Meta, "NOTE  K8G's own answer from its rules and the snapshot; no model was asked and nothing left this machine. Relations and timing, not proof of cause. Nothing was run.")
+		return v.flush(out)
+	}
 	v.wrapped(1, 0, tui.Meta, "NOTE  An AI answer, unverified: K8G's rules decide. Nothing was run. Data left this machine: "+yesNo(a.DataLeftMachine)+".")
 	return v.flush(out)
 }

@@ -522,6 +522,14 @@ differ, the check stops with exit 2).
 - The forecast and the at-risk projection are straight lines from the
   last hour.
 
+## Selecting and correlating resources
+
+`internal/sre/correlate` selects a set of resources (for example the 50
+failing Pods of a 500-Pod app), summarizes them, compares them with the
+rest of their workload and relates them to one other resource by
+structure and timing. The commands are `k8g select` and `k8g correlate`;
+see [Selecting and correlating resources](correlate.md).
+
 ## AI
 
 AI questions about a case (for example a handoff summary for the next

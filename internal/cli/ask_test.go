@@ -34,6 +34,8 @@ type fakeModelServer struct {
 	reply  string
 	status int
 	delay  time.Duration
+	// respond, when set, writes the reply from the request body.
+	respond func(body string) string
 }
 
 func (f *fakeModelServer) handler(w http.ResponseWriter, r *http.Request) {
@@ -41,6 +43,9 @@ func (f *fakeModelServer) handler(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.bodies = append(f.bodies, string(raw))
 	reply, status, delay := f.reply, f.status, f.delay
+	if f.respond != nil {
+		reply = f.respond(string(raw))
+	}
 	f.mu.Unlock()
 	if delay > 0 {
 		select {
@@ -117,7 +122,7 @@ func TestAskListsTheCatalog(t *testing.T) {
 	}
 	code, out, _ := runK8G(t, "ask", "list", "-o", "json")
 	var qs []map[string]any
-	if code != 0 || json.Unmarshal([]byte(out), &qs) != nil || len(qs) != 10 {
+	if code != 0 || json.Unmarshal([]byte(out), &qs) != nil || len(qs) != 12 {
 		t.Fatalf("json list: %d %s", code, out)
 	}
 }

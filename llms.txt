@@ -15,6 +15,7 @@ Pre-release: no published binaries or images, schemas are `v1alpha1`. Every link
 - [Network reachability](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/network-reachability.md): `k8g reach`, network policy verdicts from collected evidence without sending traffic
 - [External analyzers](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/external-analyzers.md): custom checks in any language over gRPC or exec, protocol and security model
 - [Remediation operations](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/remediation-operations.md): the typed operations the guarded remediation engine can execute
+- [Selecting and correlating](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/correlate.md): `k8g select` and `k8g correlate`, picking the 50 failing Pods of a 500-Pod app, what they share, and how they relate to a Node, ConfigMap, Service or database, as relations and timing
 - [SRE](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/sre.md): `k8g cases`, incident cases, the append-only case log, and MTTD, MTTA, MTTM, MTTR and MTBF with exact definitions and limits; `k8g slo` and `k8g sla`: declared SLOs (error budget, burn rates, alerts, forecast) and SLAs per calendar period (maintenance, business hours, DST, credits), with every formula
 - [Helm chart](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/charts/k8g/README.md): in-cluster Job, CronJob, API, metrics, A2A and webhook modes
 
@@ -22,7 +23,7 @@ Pre-release: no published binaries or images, schemas are `v1alpha1`. Every link
 
 - [Model foundation](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/ai/model-foundation.md): what the advisory model does, knowledge pack, evaluation gate and fine-tuning kit
 - [Model providers](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/ai/providers.md): local, on-premises and hosted providers behind an egress policy
-- [Focused AI questions](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/ai/ask.md): fixed questions about one finding, incident, investigation or the coverage, with validated, unverified answers
+- [Focused AI questions](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/ai/ask.md): fixed questions about one finding, incident, investigation, workload (why is it down, also without a model), selection or the coverage, a local router for sentences in your words, with validated answers
 - [Retrieval](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/ai/rag.md): hybrid search over runbooks and past incidents
 - [Ranking](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/ai/ranking.md): learned ordering of findings and incidents
 

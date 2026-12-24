@@ -284,3 +284,23 @@ assert not sla_validator.is_valid(bad), 'an SLA result is met, at-risk, breached
 bad=json.loads(json.dumps(sla_report));bad['slas'][0]['unknownField']=True
 assert not sla_validator.is_valid(bad), 'unknown SLA fields must be rejected'
 print('PASS: slo-report and sla-report schemas, real output over replay cases, and negatives')
+
+# select and correlate (schemas/selection and correlation): every relation
+# kind the 24-Pod correlate golden shows, a comparison and a no-relation
+# answer validate.
+correlate_fixture=str(root/'testdata/bundle-correlate.json')
+for name,runs in (('selection',[['select','--file',correlate_fixture,'-l','app=checkout','--status','failing','--compare','-o','json'],['select','--file',correlate_fixture,'--kind','*','--ref','shop/Pod/missing','--ref','shop/Service/db','-o','json']]),('correlation',[['correlate','--file',correlate_fixture,'--status','failing','--with',w,'-o','json'] for w in ('node/node-3','configmap/checkout-config-h4k2','deployment/db','service/payments','secret/checkout-db-creds','pvc/checkout-cache','pod/checkout-7d9-00010','networkpolicy/db-ingress')])):
+    schema=json.loads((root/'schemas'/f'{name}.v1alpha1.json').read_text())
+    Draft202012Validator.check_schema(schema)
+    validator=Draft202012Validator(schema)
+    docs=[json.loads(subprocess.check_output([str(root/'bin/k8g')]+run)) for run in runs]
+    for doc in docs:validator.validate(doc)
+    if name=='correlation':
+        kinds={r['kind'] for d in docs for r in d['correlation']['relations']}
+        for want in ('same-node','mounts-configmap','change-before-failure','network-reach-to','mounts-secret','mounts-pvc','same-owner','network-reach-from'):
+            assert want in kinds, f'correlation goldens lack {want}: {sorted(kinds)}'
+    else:
+        assert docs[0]['comparison']['differences'] and docs[1]['selection']['unresolved'], 'selection goldens lack a comparison or an unresolved ref'
+    malformed=dict(docs[0]);malformed['unknownField']=True
+    assert not validator.is_valid(malformed), f'{name} accepted an unknown field'
+    print(f'PASS: {name} schema and actual outputs')
