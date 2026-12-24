@@ -262,11 +262,21 @@ var clusterScopedCoverage = func() map[string]bool {
 	return m
 }()
 
+// findTarget resolves the target strictly by (namespace, kind, name), where
+// namespace is the bundle's single explicit namespace (validateSource checks
+// there is exactly one). Evidence about an object with the same kind and name
+// in any other namespace is never a match, so a draft can only ever target the
+// namespace the snapshot was collected for.
 func findTarget(b domain.Bundle, kind, name string) (domain.Evidence, error) {
+	namespaces := domain.SplitNamespaces(b.Namespace)
+	if len(namespaces) != 1 {
+		return domain.Evidence{}, errors.New("plan requires one explicit namespace")
+	}
+	namespace := namespaces[0]
 	var found *domain.Evidence
 	for i := range b.Evidence {
 		e := &b.Evidence[i]
-		if e.Observation.Ref.Kind == kind && e.Observation.Ref.Name == name {
+		if e.Observation.Ref.Namespace == namespace && e.Observation.Ref.Kind == kind && e.Observation.Ref.Name == name {
 			if found != nil {
 				return domain.Evidence{}, errors.New("ambiguous target")
 			}
@@ -274,7 +284,7 @@ func findTarget(b domain.Bundle, kind, name string) (domain.Evidence, error) {
 		}
 	}
 	if found == nil {
-		return domain.Evidence{}, errors.New(kind + " " + name + " was not observed")
+		return domain.Evidence{}, errors.New(kind + " " + namespace + "/" + name + " was not observed")
 	}
 	return *found, nil
 }

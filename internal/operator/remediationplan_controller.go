@@ -46,6 +46,16 @@ func (c *ClusterRemediation) reload() (remediation.Policy, error) {
 // resources. It follows the CLI auto-run flow (draft, validate, scope,
 // connect, AutoApprove, Execute) and adds no approval logic of its own.
 //
+// A RemediationPlan may only act on its own namespace (see targetNamespace).
+// The plan is refused, before anything is collected or drafted, when
+// spec.target.namespace names another namespace or when the cluster's
+// remediation policy covers another namespace; the drafted target is then
+// resolved strictly by (namespace, kind, name) and checked again before
+// approval. remediation.Policy.CheckPlan independently refuses to approve a
+// plan whose target namespace is not the policy's, so the plan's namespace,
+// the policy's namespace and the approved target namespace are always the
+// same.
+//
 // Duplicate execution is prevented at two layers. The terminal-Phase gate in
 // Reconcile stops a Rejected plan from being resubmitted to AutoApprove on
 // every resync. remediation.State is the durable guarantee: its
@@ -117,7 +127,7 @@ func (r *RemediationPlanReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	next := rp.Status
 	next.ObservedGeneration = rp.Generation
 
-	phase, digest, message, executed := r.execute(ctx, rp.Spec)
+	phase, digest, message, executed := r.execute(ctx, rp.Namespace, rp.Spec)
 	next.Phase = phase
 	next.Digest = digest
 	next.Message = message
@@ -136,17 +146,30 @@ func (r *RemediationPlanReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	return ctrl.Result{}, nil
 }
 
-// execute runs draft -> validate -> scope -> connect -> approve -> run and
-// returns the terminal Phase to record. executed is true once
-// remediation.Execute was called, whether or not it succeeded.
-func (r *RemediationPlanReconciler) execute(ctx context.Context, spec engine.RemediationPlanSpec) (phase, digest, message string, executed bool) {
+// execute runs namespace check -> draft -> validate -> scope -> connect ->
+// approve -> run and returns the terminal Phase to record. namespace is the
+// RemediationPlan's own namespace. executed is true once remediation.Execute
+// was called, whether or not it succeeded.
+func (r *RemediationPlanReconciler) execute(ctx context.Context, namespace string, spec engine.RemediationPlanSpec) (phase, digest, message string, executed bool) {
+	namespace, err := targetNamespace("RemediationPlan", namespace, spec.Target)
+	if err != nil {
+		return engine.RemediationPhaseRejected, "", err.Error(), false
+	}
 	cluster, err := r.clusterFor(spec.Target.ClusterRef)
 	if err != nil {
 		return engine.RemediationPhaseFailed, "", err.Error(), false
 	}
+	if cluster.Policy.Namespace != namespace {
+		return engine.RemediationPhaseRejected, "", fmt.Sprintf("%s: the remediation policy for this cluster covers namespace %q, not the RemediationPlan's namespace %q; create the RemediationPlan in the policy's namespace",
+			ReasonPolicyNamespaceMismatch, cluster.Policy.Namespace, namespace), false
+	}
 	b, err := cluster.Collect(ctx)
 	if err != nil {
 		return engine.RemediationPhaseFailed, "", "collect failed: " + err.Error(), false
+	}
+	if b.Namespace != namespace {
+		return engine.RemediationPhaseRejected, "", fmt.Sprintf("%s: the collected snapshot covers namespace %q, not the RemediationPlan's namespace %q",
+			ReasonPolicyNamespaceMismatch, b.Namespace, namespace), false
 	}
 	// now must be taken after Collect: actionplan.Build* rejects a Bundle
 	// whose CollectedAt is later than now.
@@ -154,6 +177,10 @@ func (r *RemediationPlanReconciler) execute(ctx context.Context, spec engine.Rem
 	plan, err := r.draft(b, spec, now)
 	if err != nil {
 		return engine.RemediationPhaseFailed, "", "cannot draft plan: " + err.Error(), false
+	}
+	if plan.Target.Namespace != namespace {
+		return engine.RemediationPhaseRejected, "", fmt.Sprintf("%s: the drafted target is in namespace %q, not the RemediationPlan's namespace %q",
+			ReasonTargetNamespaceMismatch, plan.Target.Namespace, namespace), false
 	}
 	if err := actionplan.Validate(plan, now); err != nil {
 		return engine.RemediationPhaseFailed, "", "invalid plan: " + err.Error(), false

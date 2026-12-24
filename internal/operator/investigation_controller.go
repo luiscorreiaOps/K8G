@@ -25,7 +25,7 @@ const defaultInvestigationMaxSteps = 2
 
 var (
 	errTargetAmbiguous   = errors.New("ambiguous target: more than one observed resource of this kind/name")
-	errTargetNotObserved = errors.New("target was not observed; check kind/name and coverage")
+	errTargetNotObserved = errors.New("target was not observed in the Investigation's namespace; check kind/name and coverage")
 )
 
 // InvestigationReconciler runs a bounded investigation without an LLM
@@ -33,6 +33,14 @@ var (
 // topology -> scope Findings with graph.Related -> planner.RunBounded, or
 // planner.RunAdaptiveWithProbes when telemetry probes are configured. A
 // terminal Phase for the current Generation is never re-run.
+//
+// An Investigation only reads about its own namespace (see targetNamespace):
+// it fails without collecting when spec.target.namespace names another one,
+// resolves the target by (namespace, kind, name), and analyzes only the
+// evidence about that namespace and cluster-scoped objects, so its summary
+// never describes another namespace's workloads. A cluster-scoped target
+// (such as a Node) matches with an empty namespace and requires
+// spec.target.namespace to be empty.
 type InvestigationReconciler struct {
 	Client client.Client
 	// Collectors holds one snapshot function per cluster, keyed by
@@ -78,7 +86,7 @@ func (r *InvestigationReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	next := inv.Status
 	next.ObservedGeneration = inv.Generation
 
-	summary, err := r.investigate(ctx, inv.Spec)
+	summary, err := r.investigate(ctx, inv.Namespace, inv.Spec)
 	if err != nil {
 		next.Phase = engine.InvestigationPhaseFailed
 		next.Message = err.Error()
@@ -100,8 +108,14 @@ func (r *InvestigationReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	return ctrl.Result{}, nil
 }
 
-func (r *InvestigationReconciler) investigate(ctx context.Context, spec engine.InvestigationSpec) (engine.InvestigationSummary, error) {
+// investigate runs the investigation for an Investigation living in
+// namespace.
+func (r *InvestigationReconciler) investigate(ctx context.Context, namespace string, spec engine.InvestigationSpec) (engine.InvestigationSummary, error) {
 	var zero engine.InvestigationSummary
+	namespace, err := targetNamespace("Investigation", namespace, spec.Target)
+	if err != nil {
+		return zero, err
+	}
 	collect, err := r.collectFor(spec.Target.ClusterRef)
 	if err != nil {
 		return zero, err
@@ -110,13 +124,19 @@ func (r *InvestigationReconciler) investigate(ctx context.Context, spec engine.I
 	if err != nil {
 		return zero, err
 	}
+	b = inNamespace(b, namespace)
 	rep := analyzers.Analyze(b)
 
 	kind := strings.ToLower(spec.Target.Kind)
 	target := ""
 	var targetRef domain.ResourceRef
 	for _, node := range rep.Topology.Nodes {
-		if strings.ToLower(node.Resource.Kind) == kind && node.Resource.Name == spec.Target.Name && node.Observed {
+		// A namespaced object matches only in the Investigation's own
+		// namespace; a cluster-scoped one (such as a Node) has an empty
+		// namespace. A kind is either namespaced or cluster-scoped, so the
+		// two cases never compete for the same target.
+		inScope := node.Resource.Namespace == namespace || node.Resource.Namespace == ""
+		if inScope && strings.ToLower(node.Resource.Kind) == kind && node.Resource.Name == spec.Target.Name && node.Observed {
 			if target != "" {
 				return zero, errTargetAmbiguous
 			}
@@ -126,6 +146,9 @@ func (r *InvestigationReconciler) investigate(ctx context.Context, spec engine.I
 	}
 	if target == "" {
 		return zero, errTargetNotObserved
+	}
+	if targetRef.Namespace == "" && spec.Target.Namespace != "" {
+		return zero, fmt.Errorf("%s: %s %s is cluster-scoped; leave spec.target.namespace empty", ReasonTargetNamespaceMismatch, targetRef.Kind, targetRef.Name)
 	}
 
 	related := graph.Related(rep.Topology, target)
