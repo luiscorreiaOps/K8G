@@ -57,6 +57,24 @@ func NewAuditWebhook(rawURL string, secret []byte) (AuditSink, error) {
 	}, nil
 }
 
+// AuditSinkRequired reports whether an external audit sink must be
+// configured. declaration is "on" (always), "off" (never: the operator
+// declared the local log enough) or "" (only when remediation reaches a
+// non-loopback API server, remote true). A local audit log is evidence
+// only while its host is trusted; for a shared cluster the sink is the
+// witness that survives a compromised host.
+func AuditSinkRequired(declaration string, remote bool) (bool, error) {
+	switch declaration {
+	case "on":
+		return true, nil
+	case "off":
+		return false, nil
+	case "":
+		return remote, nil
+	}
+	return false, errors.New(`the audit sink requirement must be "on" or "off"`)
+}
+
 func loopbackHost(host string) bool {
 	if strings.EqualFold(host, "localhost") {
 		return true

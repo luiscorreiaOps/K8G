@@ -84,6 +84,7 @@ func (s *Set) Evaluate(b domain.Bundle, completeness string, now time.Time) Resu
 				EvidenceRefs: []string{e.ID}, Confidence: "low", Explanation: r.Explanation,
 				NextSteps: append([]string{}, r.NextSteps...), Completeness: completeness,
 				GitOpsManaged: domain.GitOpsManagedFromHashedLabels(e.Observation.Labels),
+				Advisory:      true,
 			})
 		}
 	}

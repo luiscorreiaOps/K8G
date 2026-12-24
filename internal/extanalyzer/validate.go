@@ -99,6 +99,7 @@ func convert(name string, d description, resp *pb.AnalyzeResponse, sent []domain
 			ID: findingID, Analyzer: id, AnalyzerVersion: d.version, Severity: severity, Resource: ref,
 			EvidenceRefs: []string{e.ID}, Confidence: confidence, Explanation: explanation, NextSteps: next,
 			Completeness: completeness, GitOpsManaged: domain.GitOpsManagedFromHashedLabels(e.Observation.Labels),
+			Advisory: true,
 		})
 	}
 	return out

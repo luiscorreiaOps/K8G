@@ -20,6 +20,7 @@ k8g scan -n payments --local-rules rules.json
 |---|---|
 | adds findings named `local.<name>` | never removes, hides or changes a built-in finding |
 | reports `info` or `warning` | never `critical` |
+| joins the incident of its resource, marked `advisory` | never raises that incident above its built-in severity (see below) |
 | reads minimized evidence fields and labels by hash | runs no code, regular expression or template; sees no Secret, log or Event text |
 | has an explanation and next steps written by the team | never reaches a model prompt, never selects a runbook or a remediation operation |
 | expires at most 180 days after it was created | an expired rule is skipped and the report says so |
@@ -28,6 +29,23 @@ The rules file is trusted configuration: it must be a regular file, not a
 symlink, owned by you or root, not writable by group or others, at most
 1 MiB, with at most 200 rules. Text with control characters or secret shapes
 is refused.
+
+An incident's severity comes from its built-in findings. An incident made
+only of local-rule or external-analyzer findings takes their severity, at
+most `warning`, and `--fail-on critical` never trips on them. Only an explicit
+`--external-analyzer-max-severity critical` (flag, `externalAnalyzers.maxSeverity`
+in `--config`, or the Helm value) lets advisory findings count like built-in
+ones; a local rule still reports at most `warning`. The full table is in
+[external analyzers](external-analyzers.md#severity-of-advisory-findings).
+
+The same file rules apply to the runbook directory of `k8g docs index --path`
+and `--runbooks-path` (investigate, mcp, mcp serve-http, a2a-serve), whose text
+reaches model prompts and MCP/A2A clients: the directory given must not be a
+symbolic link, and it, its subdirectories and its Markdown files must be owned
+by you or root and not writable by group or others. A refusal names the path
+and the fix, `chmod go-w <path>`. Symbolic links inside the directory are not
+followed: a symlinked Markdown file is refused and a symlinked directory is
+skipped.
 
 ## Format
 

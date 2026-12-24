@@ -477,6 +477,7 @@
         },
         "maxSeverity": {
           "enum": [
+            "",
             "info",
             "warning",
             "critical"
@@ -1297,6 +1298,14 @@
             "secretKey": {
               "type": "string",
               "minLength": 1
+            },
+            "required": {
+              "type": "string",
+              "enum": [
+                "",
+                "on",
+                "off"
+              ]
             }
           }
         },

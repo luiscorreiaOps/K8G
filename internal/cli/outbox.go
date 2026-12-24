@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
+	"github.com/luiscorreiaOps/K8G/internal/logx"
+	"github.com/luiscorreiaOps/K8G/internal/remediation"
 	"github.com/spf13/cobra"
 	"sigs.k8s.io/yaml"
 )
@@ -88,6 +90,7 @@ k8g outbox retry --db ~/k8g/incidents.db --id <row-id>`,
 			if err := store.RetryDeadLetter(cmd.Context(), retryID, time.Now().UTC()); err != nil {
 				return fail(3, err.Error())
 			}
+			logx.From(cmd.Context()).Named("outbox").Infof("outbox row %q reset to pending by %s", retryID, remediation.LocalRequester())
 			_, err = fmt.Fprintf(out, "Reset outbox row %q to pending; it will be retried on the next 'watch --db' drain\n", retryID)
 			return err
 		}}

@@ -27,6 +27,11 @@ type Config struct {
 	// It is this machine's own declaration: a cluster's Helm values make
 	// their own, and neither inherits from the other.
 	Learned *Learned `json:"learned,omitempty"`
+	// ExternalAnalyzers declares how far this machine trusts advisory
+	// findings (external analyzers and local rules).
+	ExternalAnalyzers *ExternalAnalyzers `json:"externalAnalyzers,omitempty"`
+	// Remediation declares this machine's choices for 'lab-remediate'.
+	Remediation *Remediation `json:"remediation,omitempty"`
 	// Source is the file the configuration was loaded from, for messages.
 	Source string `json:"-"`
 }
@@ -41,6 +46,48 @@ type Learned struct {
 	// TrustedKeys) or "off" (an explicit declaration not to check).
 	Verify      string   `json:"verify,omitempty"`
 	TrustedKeys []string `json:"trustedKeys,omitempty"`
+}
+
+// ExternalAnalyzers is the externalAnalyzers section of a config file.
+type ExternalAnalyzers struct {
+	// MaxSeverity is --external-analyzer-max-severity: the highest severity
+	// an external finding may have and that advisory findings may give an
+	// incident (info, warning or critical). Empty declares nothing: external
+	// findings keep their severity and count at most as warning.
+	MaxSeverity string `json:"maxSeverity,omitempty"`
+}
+
+// Validate checks the declared values.
+func (e *ExternalAnalyzers) Validate() error {
+	if e == nil {
+		return nil
+	}
+	switch e.MaxSeverity {
+	case "", "info", "warning", "critical":
+		return nil
+	}
+	return errors.New(`externalAnalyzers.maxSeverity must be "info", "warning" or "critical"`)
+}
+
+// Remediation is the lab-remediate declaration of a config file.
+type Remediation struct {
+	// RequireAuditSink is "on" (always require an external audit sink) or
+	// "off" (an explicit declaration that the local audit log is enough,
+	// even for a non-loopback cluster). Unset requires a sink only when
+	// remediation reaches a non-loopback API server.
+	RequireAuditSink string `json:"requireAuditSink,omitempty"`
+}
+
+// Validate checks the declaration.
+func (r *Remediation) Validate() error {
+	if r == nil {
+		return nil
+	}
+	switch r.RequireAuditSink {
+	case "", "on", "off":
+		return nil
+	}
+	return errors.New(`remediation.requireAuditSink must be "on" or "off"`)
 }
 
 // MaxTrustedKeys bounds the trusted keys of one declaration.
@@ -105,6 +152,12 @@ func (c Config) Validate() error {
 		validNamespaces = validNamespaces && len(validation.IsDNS1123Label(n)) == 0
 	}
 	if err := c.Learned.Validate(); err != nil {
+		return err
+	}
+	if err := c.ExternalAnalyzers.Validate(); err != nil {
+		return err
+	}
+	if err := c.Remediation.Validate(); err != nil {
 		return err
 	}
 	if c.APIVersion != domain.Version || !validNamespaces || c.PageSize < 1 || c.PageSize > 1000 || c.MaxObjects < 1 || c.MaxObjects > 100000 || (c.LLM != "off" && c.LLM != "choice") {

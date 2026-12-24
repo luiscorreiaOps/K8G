@@ -16,6 +16,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/ranking"
+	"github.com/luiscorreiaOps/K8G/internal/remediation"
 	"github.com/spf13/cobra"
 	"sigs.k8s.io/yaml"
 )
@@ -332,10 +333,9 @@ k8g ranking promote --db k8g.db --version 4`,
 			if _, err := ranking.ParseWeights(rec.Version, rec.Weights); err != nil {
 				return fail(1, "stored model cannot be loaded: "+err.Error())
 			}
-			reason := "promoted by operator"
-			if actor, aerr := resolveActor(""); aerr == nil {
-				reason += " " + actor
-			}
+			// The operating-system user, not --actor or K8G_ACTOR: a
+			// promotion is attributed to whoever ran it.
+			reason := "promoted by " + remediation.LocalRequester()
 			if err := store.PromoteRankingModel(cmd.Context(), version, reason, time.Now().UTC()); err != nil {
 				return fail(1, err.Error())
 			}
@@ -360,7 +360,7 @@ k8g ranking rollback --db k8g.db`,
 				return err
 			}
 			defer store.Close()
-			from, to, err := store.RollbackRankingModel(cmd.Context(), "rolled back by operator", time.Now().UTC())
+			from, to, err := store.RollbackRankingModel(cmd.Context(), "rolled back by "+remediation.LocalRequester(), time.Now().UTC())
 			if err != nil {
 				return fail(1, err.Error())
 			}

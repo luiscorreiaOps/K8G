@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/actionplan"
+	"github.com/luiscorreiaOps/K8G/internal/config"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/execgateway"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
@@ -145,7 +146,48 @@ instead of --key: a private JSON file naming a command that receives the
 bytes to sign on stdin and prints a base64 Ed25519 signature, which K8G
 verifies before writing anything. See docs/security/approval-keys.md.`
 
-func remediateCommand(out io.Writer, output *string, connectForAuth func() (*rest.Config, string, error)) *cobra.Command {
+// auditSinkRequirement resolves --require-audit-sink with the config
+// file's remediation.requireAuditSink. Both declaring different values is
+// an error: neither overrides the other.
+func auditSinkRequirement(flagValue string, cfg *config.Config) (string, error) {
+	if flagValue != "" && flagValue != "on" && flagValue != "off" {
+		return "", fail(2, `--require-audit-sink must be "on" or "off"`)
+	}
+	fileValue := ""
+	if cfg != nil && cfg.Remediation != nil {
+		fileValue = cfg.Remediation.RequireAuditSink
+	}
+	if flagValue != "" && fileValue != "" && flagValue != fileValue {
+		return "", fail(2, fmt.Sprintf("--require-audit-sink %s conflicts with remediation.requireAuditSink %q in %s: neither overrides the other, so change one of them", flagValue, fileValue, cfg.Source))
+	}
+	if flagValue != "" {
+		return flagValue, nil
+	}
+	return fileValue, nil
+}
+
+// checkAuditSinkRequirement refuses to run remediation against a
+// non-loopback API server without an external audit sink, unless the
+// operator declared the requirement off.
+func checkAuditSinkRequirement(flagValue string, cfg *config.Config, remoteEndpoint string, sink remediation.AuditSink) error {
+	declaration, err := auditSinkRequirement(flagValue, cfg)
+	if err != nil {
+		return err
+	}
+	required, err := remediation.AuditSinkRequired(declaration, remoteEndpoint != "")
+	if err != nil {
+		return fail(2, err.Error())
+	}
+	if !required || sink != nil {
+		return nil
+	}
+	if declaration == "on" {
+		return fail(2, "an external audit sink is required (declared \"on\"): set --audit-sink-url and --audit-sink-secret-file")
+	}
+	return fail(2, "an external audit sink is required when remediation reaches a non-loopback API server (--allow-remote-endpoint): the local audit log can be rewritten by anyone who controls this machine. Set --audit-sink-url and --audit-sink-secret-file, or declare --require-audit-sink=off (or remediation.requireAuditSink \"off\" in --config) to keep the log only here")
+}
+
+func remediateCommand(out io.Writer, cfg *config.Config, output *string, connectForAuth func() (*rest.Config, string, error)) *cobra.Command {
 	root := &cobra.Command{Use: "lab-remediate", Short: "Explicit signed execution for an operator-allowlisted set of disposable lab targets only"}
 	root.Long = `Apply one reviewed remediation plan to a disposable lab cluster, under a
 signed, single-use approval, and verify the result. This is the only part
@@ -188,7 +230,8 @@ k8g lab-remediate execute --plan plan.json --policy ./lab/policy.json \
 	var labContext, labNode, remoteEndpoint string
 	root.PersistentFlags().StringVar(&labContext, "lab-context", "kind-k8g-lab", "Kubeconfig context the executor and verifier credentials must use")
 	root.PersistentFlags().StringVar(&remoteEndpoint, "allow-remote-endpoint", "", "API server host[:port] of a disposable non-loopback cluster to allow; empty allows only loopback")
-	var auditSinkURL, auditSinkSecretFile string
+	var auditSinkURL, auditSinkSecretFile, requireAuditSink string
+	root.PersistentFlags().StringVar(&requireAuditSink, "require-audit-sink", "", `Require --audit-sink-url: "on" always, "off" never (the local log is declared enough); unset requires it only with --allow-remote-endpoint`)
 	root.PersistentFlags().StringVar(&auditSinkURL, "audit-sink-url", "", "HTTPS URL that receives a signed copy of each audit record; a failed delivery stops the run")
 	root.PersistentFlags().StringVar(&auditSinkSecretFile, "audit-sink-secret-file", "", "Private file (at least 16 bytes) that signs --audit-sink-url deliveries; set both together")
 	// openState opens the policy's state and attaches the external audit
@@ -204,6 +247,18 @@ k8g lab-remediate execute --plan plan.json --policy ./lab/policy.json \
 		}
 		state.SetAuditSink(sink)
 		return state, nil
+	}
+	// openExecState is openState for commands that reach the cluster to
+	// change it: it also enforces the audit sink requirement.
+	openExecState := func(policy remediation.Policy) (*remediation.State, error) {
+		sink, err := auditSink(auditSinkURL, auditSinkSecretFile)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkAuditSinkRequirement(requireAuditSink, cfg, remoteEndpoint, sink); err != nil {
+			return nil, err
+		}
+		return openState(policy)
 	}
 	root.PersistentFlags().StringVar(&labNode, "lab-node", "k8g-lab-control-plane", "Node name 'init' checks to confirm it reached the lab cluster; stored in the policy")
 	var directory, initExecutor, initVerifier, namespace string
@@ -660,7 +715,7 @@ k8g lab-remediate break-glass-approve --plan plan.json \
 		if !autoOK {
 			return fail(4, fmt.Sprintf("%s/%s has not opted \"bump-memory-limit\" into --auto-remediate", autoRunKind, autoRunName))
 		}
-		ctx, cancel := context.WithTimeout(cmd.Context(), autoRunTimeout)
+		ctx, cancel := context.WithTimeout(remediation.WithRequester(cmd.Context(), remediation.LocalRequester()), autoRunTimeout)
 		defer cancel()
 		objScope := remediation.TargetScope{Namespace: policy.Namespace, Kind: autoRunKind, Name: autoRunName}
 		objClients, err := remediation.ConnectRemote(autoRunExecutor, autoRunVerifier, labContext, remoteEndpoint, objScope)
@@ -737,7 +792,7 @@ k8g lab-remediate break-glass-approve --plan plan.json \
 		if err != nil {
 			return fail(3, "cannot draft plan: "+err.Error())
 		}
-		state, err := openState(policy)
+		state, err := openExecState(policy)
 		if err != nil {
 			return fail(3, err.Error())
 		}
@@ -871,7 +926,7 @@ k8g lab-remediate auto-run --policy ./lab/policy.json \
 			if err != nil {
 				return fail(3, err.Error())
 			}
-			state, err := openState(policy)
+			state, err := openExecState(policy)
 			if err != nil {
 				return fail(3, err.Error())
 			}
@@ -893,7 +948,7 @@ k8g lab-remediate auto-run --policy ./lab/policy.json \
 			if clients.Metrics, err = metricsBackend(metricsEndpoint); err != nil {
 				return fail(2, err.Error())
 			}
-			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
+			ctx, cancel := context.WithTimeout(remediation.WithRequester(cmd.Context(), remediation.LocalRequester()), timeout)
 			defer cancel()
 			result, runErr := remediation.Execute(ctx, plan, policy, approval, clients, state, reload, preflight)
 			if dbPath != "" {
@@ -1018,6 +1073,13 @@ k8g lab-remediate execute --plan plan.json --policy ./lab/policy.json \
 				return fail(3, err.Error())
 			}
 			defer state.Close()
+			if cmd.Name() == "revoke" {
+				// The policy is already disabled; a record that cannot be
+				// written is reported, never a reason to undo the revoke.
+				if err := state.AuditAdmin(remediation.WithRequester(cmd.Context(), remediation.LocalRequester()), "revoke", "policy revision "+policy.Revision, "", time.Now()); err != nil {
+					return fail(3, "policy revoked, but the revoke was not recorded in the audit log: "+err.Error())
+				}
+			}
 			status, err := state.Status(policy)
 			if err != nil {
 				return fail(3, err.Error())
@@ -1063,10 +1125,17 @@ k8g lab-remediate revoke --policy ./lab/policy.json`
 		}
 		return json.NewEncoder(out).Encode(map[string]any{"ok": true, "verifiedRecords": count})
 	}}
-	verifyAudit.Long = `Re-read a lab policy's whole audit log from disk and recompute its hash
-chain, to prove no record was removed, duplicated or edited afterwards.
-Read-only. It prints {"ok": true, "verifiedRecords": N} when the chain is
-intact; otherwise it prints the first problem found and exits 5.`
+	verifyAudit.Long = `Re-read a lab policy's whole audit log from disk, recompute its hash chain
+and compare its end with the head anchor that every append updates.
+Read-only. It prints {"ok": true, "verifiedRecords": N} when they agree;
+otherwise it prints the first problem found and exits 5.
+
+What it catches: a record edited, reordered, duplicated or removed from
+the middle; records removed from the end; a deleted anchor. What it
+cannot catch: someone who can write every file in the state directory
+can rewrite the records and the anchor consistently. Only an external
+audit sink (--audit-sink-url), which keeps its own copy of each record,
+is a witness against that; compare the two when it matters.`
 	verifyAudit.Example = `# Check the audit log of a lab policy
 k8g lab-remediate verify-audit --policy ./lab/policy.json`
 	verifyAudit.Flags().StringVar(&verifyAuditPolicyPath, "policy", "", "Private lab policy file created by 'init'")
@@ -1101,6 +1170,9 @@ k8g lab-remediate verify-audit --policy ./lab/policy.json`
 		sink, err := auditSink(auditSinkURL, auditSinkSecretFile)
 		if err != nil {
 			return fail(2, err.Error())
+		}
+		if err := checkAuditSinkRequirement(requireAuditSink, cfg, remoteEndpoint, sink); err != nil {
+			return err
 		}
 		opts.AuditSink = sink
 		if gwDB != "" {
@@ -1221,8 +1293,14 @@ k8g lab-remediate serve-gateway --token-file ~/.k8g/gateway.token \
 			return fail(3, err.Error())
 		}
 		defer state.Close()
-		if err := state.Suspend(suspendIdentity, suspendReason, time.Now().UTC()); err != nil {
+		now := time.Now().UTC()
+		if err := state.Suspend(suspendIdentity, suspendReason, now); err != nil {
 			return fail(3, err.Error())
+		}
+		// The identity is already blocked; a record that cannot be written
+		// is reported, never a reason to lift the block.
+		if err := state.AuditAdmin(remediation.WithRequester(cmd.Context(), remediation.LocalRequester()), "suspend", fmt.Sprintf("identity %q", suspendIdentity), suspendReason, now); err != nil {
+			return fail(3, fmt.Sprintf("identity %q suspended, but the suspension was not recorded in the audit log: %s", suspendIdentity, err.Error()))
 		}
 		_, err = fmt.Fprintf(out, "Suspended identity %q\n", suspendIdentity)
 		return err
@@ -1261,6 +1339,11 @@ k8g lab-remediate suspend --policy ./lab/policy.json --identity "" \
 			return fail(3, err.Error())
 		}
 		defer state.Close()
+		// Lifting a block is recorded first: if the record cannot be
+		// written, the identity stays suspended.
+		if err := state.AuditAdmin(remediation.WithRequester(cmd.Context(), remediation.LocalRequester()), "resume", fmt.Sprintf("identity %q", resumeIdentity), "", time.Now()); err != nil {
+			return fail(3, "identity not resumed: the resume cannot be recorded in the audit log: "+err.Error())
+		}
 		if err := state.Resume(resumeIdentity); err != nil {
 			return fail(3, err.Error())
 		}

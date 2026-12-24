@@ -281,11 +281,17 @@ externalAnalyzers:
   # the scanner checks that the socket and the process serving it have
   # that UID (--external-analyzer-uid). The analyzer must create its socket
   # group-connectable (mode 0660, e.g. umask 0007 or chmod after bind).
-  # Per-call deadline (1s..60s), findings accepted per analyzer, highest
-  # severity an external finding may have, and analyzers run at once.
+  # Per-call deadline (1s..60s), findings accepted per analyzer, and
+  # analyzers run at once.
   timeout: 10s
   maxFindings: 200
-  maxSeverity: critical
+  # --external-analyzer-max-severity: highest severity an external finding
+  # may have and cap for advisory findings (external analyzers, learned
+  # packs) in incidents and --fail-on. "" declares nothing: findings keep
+  # their severity but an incident's severity comes from built-in findings,
+  # and one made only of advisory findings is at most warning. "critical"
+  # trusts the analyzers like K8G's own (docs/external-analyzers.md).
+  maxSeverity: ""
   concurrency: 4
   # Default resources of each analyzer sidecar.
   resources:
@@ -569,6 +575,11 @@ operator:
     url: ""
     existingSecret: ""
     secretKey: secret
+    # Whether url must be set: "on" always, "off" never (an explicit
+    # declaration that the log on the state PVC is enough). Empty requires
+    # it only when a remediation remoteEndpoint is set, and rendering fails
+    # without it.
+    required: ""
   # Multi-cluster mode. When non-empty, the chart generates a
   # --clusters-config file with one independently credentialed entry per
   # item and stops passing the single-cluster settings above (inCluster,

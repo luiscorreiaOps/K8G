@@ -84,6 +84,13 @@ for indexing and searching.
 
 Only files under --path are read; the summary is printed as JSON.
 
+Runbook text reaches model prompts and MCP/A2A clients, so the directory
+is trusted like a local rules file: --path must not be a symbolic link,
+and it, its subdirectories and its Markdown files must be owned by you or
+root and not writable by group or others (fix with chmod go-w). Every
+command that takes the directory checks this again. Symbolic links inside
+are not followed.
+
 See docs/ai/rag.md.`,
 		Example: `# Index runbooks for lexical search
 k8g docs index --path ./runbooks --db incidents.db
@@ -108,7 +115,7 @@ k8g docs index --path ./runbooks --db incidents.db \
 			return json.NewEncoder(out).Encode(summary)
 		},
 	}
-	cmd.Flags().StringVar(&root, "path", "", "Directory of Markdown runbooks to index; only files you trust to be indexed")
+	cmd.Flags().StringVar(&root, "path", "", "Directory of Markdown runbooks to index; it and its files must be yours or root's and not writable by others")
 	cmd.Flags().StringVar(&dbPath, "db", "", "SQLite incidents database the runbooks are stored in")
 	ef.register(cmd, "optional: embeds changed passages for hybrid search")
 	return cmd

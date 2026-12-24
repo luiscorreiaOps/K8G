@@ -34,17 +34,24 @@ type Document struct {
 
 // CollectionID returns a stable non-reversible identifier for a canonical
 // root path, so the database need not persist a user's absolute local path.
+// Every command that names a collection gets it from here, so each also
+// checks that no other account can change the collection (see trust.go).
 func CollectionID(root string) (string, error) {
 	canonical, err := canonicalRoot(root)
 	if err != nil {
+		return "", err
+	}
+	if err := checkTree(canonical); err != nil {
 		return "", err
 	}
 	return digest(canonical), nil
 }
 
 // Load reads only regular .md files below root. Symlinked Markdown files,
-// path escapes, invalid UTF-8 and size excesses fail the complete load so an
-// incomplete source tree cannot silently erase previously indexed entries.
+// path escapes, invalid UTF-8, size excesses and directories or files
+// another account could change (see trust.go) fail the complete load so an
+// incomplete or tampered source tree cannot silently erase or replace
+// previously indexed entries.
 func Load(root string) (string, []Document, error) {
 	canonical, err := canonicalRoot(root)
 	if err != nil {
@@ -63,7 +70,11 @@ func Load(root string) (string, []Document, error) {
 			return walkErr
 		}
 		if entry.IsDir() {
-			return nil
+			info, err := os.Lstat(path)
+			if err != nil {
+				return err
+			}
+			return checkTrusted(path, info, "directory")
 		}
 		if !strings.EqualFold(filepath.Ext(entry.Name()), ".md") {
 			return nil
@@ -77,6 +88,9 @@ func Load(root string) (string, []Document, error) {
 		}
 		if !info.Mode().IsRegular() {
 			return fmt.Errorf("runbookdocs: Markdown path is not a regular file: %q", entry.Name())
+		}
+		if err := checkTrusted(path, info, "file"); err != nil {
+			return err
 		}
 		rel, err := filepath.Rel(canonical, path)
 		if err != nil || filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
@@ -223,6 +237,9 @@ func canonicalRoot(root string) (string, error) {
 	}
 	abs, err := filepath.Abs(root)
 	if err != nil {
+		return "", err
+	}
+	if err := checkRoot(abs); err != nil {
 		return "", err
 	}
 	canonical, err := filepath.EvalSymlinks(abs)

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -23,7 +24,37 @@ type externalAnalyzerFlags struct {
 	caFile, certFile, keyFile string
 	localRules                string
 	learned                   learnedFlags
+	// declaredSeverity is the resolved --external-analyzer-max-severity
+	// (flag or config), "" when neither declares it; set by build.
+	declaredSeverity string
 }
+
+// resolveMaxSeverity resolves --external-analyzer-max-severity against the
+// externalAnalyzers.maxSeverity of --config. Both may declare it; when
+// both do and differ, the command stops, so neither silently overrides
+// the other.
+func (f *externalAnalyzerFlags) resolveMaxSeverity() (string, error) {
+	switch f.maxSeverity {
+	case "", "info", "warning", "critical":
+	default:
+		return "", fail(2, "--external-analyzer-max-severity must be info, warning or critical")
+	}
+	var fromFile, source string
+	if d := f.learned.decl; d != nil && d.cfg != nil && d.cfg.ExternalAnalyzers != nil {
+		fromFile, source = d.cfg.ExternalAnalyzers.MaxSeverity, d.source()
+	}
+	if f.maxSeverity != "" && fromFile != "" && f.maxSeverity != fromFile {
+		return "", fail(2, fmt.Sprintf("--external-analyzer-max-severity %s conflicts with externalAnalyzers.maxSeverity %s in %s: neither overrides the other, so change one of them", f.maxSeverity, fromFile, source))
+	}
+	if f.maxSeverity != "" {
+		return f.maxSeverity, nil
+	}
+	return fromFile, nil
+}
+
+// advisoryCap is the declared cap for domain.Report.AdvisorySeverityCap:
+// "" (warning) unless the operator declared one.
+func (f *externalAnalyzerFlags) advisoryCap() string { return f.declaredSeverity }
 
 func (f *externalAnalyzerFlags) register(cmd *cobra.Command) {
 	fs := cmd.Flags()
@@ -32,7 +63,7 @@ func (f *externalAnalyzerFlags) register(cmd *cobra.Command) {
 	fs.StringArrayVar(&f.exec, "external-analyzer-exec", nil, "Local program to run as an analyzer, repeatable: name=/absolute/path; runs with your privileges, so it must be owned by you or root and writable by no one else")
 	fs.DurationVar(&f.timeout, "external-analyzer-timeout", extanalyzer.DefaultTimeout, "Time limit for each external analyzer call (1s-60s); a miss shows as missing coverage")
 	fs.IntVar(&f.maxFindings, "external-analyzer-max-findings", extanalyzer.DefaultMaxFindings, "Most findings accepted from each external analyzer (1-1000)")
-	fs.StringVar(&f.maxSeverity, "external-analyzer-max-severity", "critical", "Highest severity an external finding may have (info, warning or critical); higher is lowered to it")
+	fs.StringVar(&f.maxSeverity, "external-analyzer-max-severity", "", "Highest severity an external finding may have and advisory findings may give an incident (info, warning or critical); unset: findings keep theirs, incidents count them at most as warning")
 	fs.IntVar(&f.concurrency, "external-analyzer-concurrency", extanalyzer.DefaultConcurrency, "How many external analyzers run at once (1-16)")
 	fs.StringVar(&f.caFile, "external-analyzer-ca", "", "PEM CA bundle that verifies non-loopback --external-analyzer targets, which always use TLS")
 	fs.StringVar(&f.certFile, "external-analyzer-cert", "", "PEM client certificate for TLS external analyzers; needs --external-analyzer-key")
@@ -65,6 +96,11 @@ func (f *externalAnalyzerFlags) rules(ctx context.Context) (*localrules.Set, err
 
 // build returns nil when no analyzer is configured.
 func (f *externalAnalyzerFlags) build() (*extanalyzer.Runner, error) {
+	severity, err := f.resolveMaxSeverity()
+	if err != nil {
+		return nil, err
+	}
+	f.declaredSeverity = severity
 	var specs []extanalyzer.Spec
 	for _, transport := range []struct {
 		name   string
@@ -99,7 +135,7 @@ func (f *externalAnalyzerFlags) build() (*extanalyzer.Runner, error) {
 	if err != nil {
 		return nil, err
 	}
-	r, err := extanalyzer.New(specs, extanalyzer.Options{Timeout: f.timeout, MaxFindings: f.maxFindings, MaxSeverity: f.maxSeverity, Concurrency: f.concurrency, CAFile: f.caFile, CertFile: f.certFile, KeyFile: f.keyFile, SkipLearned: off})
+	r, err := extanalyzer.New(specs, extanalyzer.Options{Timeout: f.timeout, MaxFindings: f.maxFindings, MaxSeverity: severity, Concurrency: f.concurrency, CAFile: f.caFile, CertFile: f.certFile, KeyFile: f.keyFile, SkipLearned: off})
 	if err != nil {
 		return nil, fail(2, err.Error())
 	}
@@ -158,4 +194,18 @@ func withoutExternalFindings(findings []domain.Finding) []domain.Finding {
 		}
 	}
 	return out
+}
+
+// failOnTriggered reports whether finding trips --fail-on. With warning
+// any finding does; with critical a finding whose severity, counted as
+// domain.EffectiveSeverity (an advisory finding at most at capDeclared,
+// warning when nothing is declared), is critical.
+func failOnTriggered(failOn string, finding domain.Finding, capDeclared string) bool {
+	switch failOn {
+	case "warning":
+		return true
+	case "critical":
+		return domain.EffectiveSeverity(finding, capDeclared) == "critical"
+	}
+	return false
 }

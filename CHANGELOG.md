@@ -21,7 +21,10 @@ contains.
 - Node disruption and interruption findings for Karpenter, Cluster
   Autoscaler, AWS, GKE and AKS.
 - Signed remediation with approval policies, multi-party approval, an
-  external signer, a tamper-evident audit chain and an external audit sink.
+  external signer, a tamper-evident audit chain with a head anchor (records
+  removed from the end are detected), the requester of every execution,
+  suspension, resume and revocation, and an external audit sink, required
+  for non-loopback clusters unless declared off.
 - Guardian admission webhook and audit-event reader, operator with
   `Incident` and `Investigation` resources, REST API, MCP and A2A servers,
   Prometheus exporter and Grafana dashboard.

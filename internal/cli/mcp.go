@@ -60,7 +60,7 @@ func (f *mcpOptionsFlags) register(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.incidentsDB, "incidents-db", "", "Incidents database for history, the incident graph, runbooks and ranking; only read")
 	cmd.Flags().DurationVar(&f.maxPriorIncidentAge, "max-prior-incident-age", 24*time.Hour, usageMaxPriorIncidentAge)
 	cmd.Flags().DurationVar(&f.concurrentIncidentWindow, "concurrent-incident-window", time.Hour, usageConcurrentIncidentWindow)
-	cmd.Flags().StringVar(&f.runbooksPath, "runbooks-path", "", "Runbook folder indexed by 'k8g docs index'; enables search_runbooks (requires --incidents-db)")
+	cmd.Flags().StringVar(&f.runbooksPath, "runbooks-path", "", "Runbook folder indexed by 'k8g docs index'; enables search_runbooks (requires --incidents-db); must not be writable by others")
 	// The embedding flags share the model flags' profiles file and egress
 	// guard, exactly as in 'investigate'.
 	f.ef.setup = f.mf.setup

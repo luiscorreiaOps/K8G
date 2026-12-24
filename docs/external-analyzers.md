@@ -91,8 +91,42 @@ Dropped and lowered findings are counted in the report's limitations and logged
 as rate-limited warnings naming the analyzer. Accepted findings are reported as
 `ext.<name>.<rule_id>`, where `<name>` is the name the operator configured, not
 the one the analyzer reports; `analyzerVersion` is the version from Describe.
-Their evidence reference is the object's evidence record, and they join
-incidents like built-in findings.
+Their evidence reference is the object's evidence record, they carry
+`"advisory": true` in JSON and an `advisory` mark in tables, and they join
+incidents on the same resource as built-in findings.
+
+### Severity of advisory findings
+
+An external finding keeps its own severity in the report, but K8G checks only
+that it refers to a collected object, not its reasoning. A compromised or
+careless analyzer could report everything as critical, so what that severity
+decides is bounded. The same rules apply to [local rules](local-rules.md)
+(`local.*`), which are advisory too:
+
+| Where severity is used | Without a declaration | With `--external-analyzer-max-severity critical` |
+|---|---|---|
+| Severity of an incident with built-in findings (incidents table, `--db` history, `watch` notifications and outbox, MCP and A2A incident outputs) | the highest built-in severity; advisory findings never raise it | the highest of all findings |
+| Severity of an incident made only of advisory findings | theirs, at most `warning` | theirs, up to `critical` |
+| `--fail-on critical` (scan, diagnose, investigate, replay, incidents, watch) | an advisory finding never trips it | a critical advisory finding trips it |
+| `k8g_findings` and `k8g_findings_by_rule` metrics by severity, learned ranking priors | an advisory finding counts at most as `warning` | its own severity |
+
+`--fail-on warning` trips on any finding, advisory or not, as before.
+
+`--external-analyzer-max-severity` takes `info`, `warning` or `critical`. Unset,
+external findings keep their severity (up to critical) and count at most as
+warning. Set, it also lowers external findings above it, and it is the cap for
+advisory findings in incidents and gates: `info` keeps an incident made only of
+advisory findings at `info`, and `critical` declares that you trust your
+analyzers like K8G's own analyzers. Declare it with the flag, with
+`externalAnalyzers.maxSeverity` in the `--config` file, or with
+`externalAnalyzers.maxSeverity` in the Helm chart. When the flag and the
+`--config` file both declare it and differ, the command stops with exit 2:
+neither overrides the other.
+
+The cap is part of the run, never of a file: a stored report, a replayed
+bundle or the incidents database cannot raise it. The REST API, MCP, A2A,
+metrics, console and operator modes do not run external analyzers or local
+rules, so their incidents and colors come from built-in findings only.
 
 An analyzer that cannot be reached, times out, sends an oversized or invalid
 response, speaks another protocol version or reports `STATUS_ERROR` adds a
@@ -194,7 +228,7 @@ names in lowerCamelCase or as in the proto, enums as names such as
 | `--external-analyzer-uid name=UID` | | UID that must own the unix socket of `name` and serve it; repeatable |
 | `--external-analyzer-timeout` | `10s` | deadline of each call, 1s-60s |
 | `--external-analyzer-max-findings` | `200` | findings accepted per analyzer per pass, 1-1000 |
-| `--external-analyzer-max-severity` | `critical` | highest severity of an external finding |
+| `--external-analyzer-max-severity` | unset | highest severity of an external finding and cap for advisory findings in incidents and gates (`info`, `warning` or `critical`; unset counts them at most as `warning`); see [Severity of advisory findings](#severity-of-advisory-findings) |
 | `--external-analyzer-concurrency` | `4` | analyzers run at once, 1-16 |
 | `--external-analyzer-ca`, `-cert`, `-key` | | TLS for non-loopback gRPC targets |
 

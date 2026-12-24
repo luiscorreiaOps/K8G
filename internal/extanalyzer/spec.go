@@ -18,6 +18,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/luiscorreiaOps/K8G/internal/domain"
 )
 
 // ProtocolVersion is the protocol version K8G speaks and requires in
@@ -39,7 +41,7 @@ const LearnedAnalyzerName = "learned"
 
 // RulePrefix starts every external analyzer ID. It must stay equal to
 // runbook.ExternalRulePrefix.
-const RulePrefix = "ext."
+const RulePrefix = domain.ExternalAnalyzerPrefix
 
 // Limits. Send and receive sizes apply to the encoded messages on both
 // transports.

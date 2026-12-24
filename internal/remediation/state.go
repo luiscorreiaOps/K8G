@@ -94,6 +94,11 @@ func InitializeWithKeys(directory, cluster, namespace, node string, targets []Ta
 	if err = WritePrivate(filepath.Join(stateDir, "identity.json"), stateIdentity{id}); err != nil {
 		return Policy{}, err
 	}
+	// The head anchor exists from the start, so a missing one always means
+	// the state was tampered with (see AuditHead).
+	if err = WritePrivate(filepath.Join(stateDir, auditHeadName), AuditHead{Records: 0, UpdatedAt: time.Now().UTC()}); err != nil {
+		return Policy{}, err
+	}
 	if priv != nil {
 		if err = WritePrivate(filepath.Join(abs, "approver-key.json"), SigningKey{base64.StdEncoding.EncodeToString(priv.Seed())}); err != nil {
 			return Policy{}, err
@@ -365,12 +370,111 @@ func (s *State) lastAuditHash() (string, error) {
 	return hash, err
 }
 
+// auditHeadName is the head anchor file, next to the records in the state
+// directory. It does not match auditFilePattern, so it is never read as a
+// record.
+const auditHeadName = "audit-head.json"
+const auditHeadTempName = "audit-head.json.tmp"
+
+// AuditHead anchors the end of the audit hash chain: how many records it
+// had and the SHA-256 of the last one, rewritten (temp file and rename,
+// 0600) after every append while the chain lock is held. Without it,
+// removing the last records leaves a shorter chain that still verifies;
+// with it, the removal is reported. It is written by 'lab-remediate init',
+// so a missing anchor always means tampering.
+//
+// The anchor is a local check only: someone who can write every file in
+// the state directory can rewrite both the records and the anchor. Only an
+// external audit sink, which keeps its own copy of every record, is a
+// witness against that.
+type AuditHead struct {
+	Records   int       `json:"records"`
+	LastHash  string    `json:"lastHash"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// errAuditHeadMissing reports a state whose head anchor was deleted.
+var errAuditHeadMissing = errors.New("the audit head anchor (" + auditHeadName + ") is missing: it is written by 'lab-remediate init', so it was deleted, possibly together with records from the end of the log; restore the state directory from a backup or compare with the external audit sink, and do not execute plans until it verifies")
+
+// readAuditHead reads and validates the head anchor.
+func (s *State) readAuditHead() (AuditHead, error) {
+	info, err := s.root.Lstat(auditHeadName)
+	if os.IsNotExist(err) {
+		return AuditHead{}, errAuditHeadMissing
+	}
+	if err != nil {
+		return AuditHead{}, err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
+		return AuditHead{}, errors.New("the audit head anchor must be a private regular file")
+	}
+	f, err := s.root.Open(auditHeadName)
+	if err != nil {
+		return AuditHead{}, err
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, 4097))
+	_ = f.Close()
+	if err != nil || len(raw) > 4096 {
+		return AuditHead{}, errors.New("cannot read the audit head anchor")
+	}
+	var head AuditHead
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&head) != nil || head.Records < 0 || (head.Records == 0) != (head.LastHash == "") || (head.LastHash != "" && !hexID(head.LastHash, 64)) {
+		return AuditHead{}, errors.New("the audit head anchor is corrupt")
+	}
+	return head, nil
+}
+
+// writeAuditHead replaces the head anchor atomically: a private temp file,
+// synced, renamed over the old anchor, then the directory synced.
+func (s *State) writeAuditHead(head AuditHead) error {
+	raw, err := json.Marshal(head)
+	if err != nil {
+		return err
+	}
+	if err := s.root.Remove(auditHeadTempName); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if err := s.writeRaw(auditHeadTempName, append(raw, '\n')); err != nil {
+		return err
+	}
+	if err := s.root.Rename(auditHeadTempName, auditHeadName); err != nil {
+		return err
+	}
+	dir, err := s.root.Open(".")
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
+}
+
+// checkAuditHead compares a chain of count records, whose hash at index
+// head.Records-1 is anchoredHash, with the head anchor. The chain may be
+// one record past the anchor (a crash between writing a record and its
+// anchor); shorter, or a different record where the anchor points, means
+// records were removed or replaced.
+func checkAuditHead(head AuditHead, count int, anchoredHash string) error {
+	switch {
+	case count < head.Records:
+		return fmt.Errorf("the audit log has %d records but its head anchor records %d: the last %d record(s) were removed", count, head.Records, head.Records-count)
+	case count > head.Records+1:
+		return fmt.Errorf("the audit log has %d records but its head anchor records %d: records were added without going through K8G", count, head.Records)
+	case head.Records > 0 && anchoredHash != head.LastHash:
+		return fmt.Errorf("audit record %d does not match the head anchor: the end of the log was replaced", head.Records-1)
+	}
+	return nil
+}
+
 // VerifyChain re-derives the audit hash chain from the raw bytes of every
 // audit-*.json file: sequence numbers must be contiguous from 0, and each
 // PrevHash must equal the SHA-256 of the previous record ("" for the first).
-// It returns the number of records verified, or an error locating the
-// break (deleted, reordered, edited or corrupt record). It only reads, so
-// it is safe on a live State.
+// It then checks the chain against the head anchor (AuditHead), so records
+// removed from the end are reported too. It returns the number of records
+// verified, or an error locating the break (deleted, reordered, edited or
+// corrupt record, or a missing or mismatched anchor). It only reads, so it
+// is safe on a live State.
 func (s *State) VerifyChain() (int, error) {
 	dir, err := s.root.Open(".")
 	if err != nil {
@@ -398,7 +502,12 @@ func (s *State) VerifyChain() (int, error) {
 		files = append(files, file{n, e.Name()})
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].seq < files[j].seq })
+	head, err := s.readAuditHead()
+	if err != nil {
+		return 0, err
+	}
 	expectedPrevHash := ""
+	anchoredHash := ""
 	for i, fl := range files {
 		if fl.seq != i {
 			return i, fmt.Errorf("audit hash chain has a gap or duplicate sequence: expected seq %d, found %q with seq %d", i, fl.name, fl.seq)
@@ -416,6 +525,12 @@ func (s *State) VerifyChain() (int, error) {
 		}
 		sum := sha256.Sum256(raw)
 		expectedPrevHash = hex.EncodeToString(sum[:])
+		if i == head.Records-1 {
+			anchoredHash = expectedPrevHash
+		}
+	}
+	if err := checkAuditHead(head, len(files), anchoredHash); err != nil {
+		return len(files), err
 	}
 	return len(files), nil
 }
@@ -594,6 +709,22 @@ func (s *State) Audit(result Result, stage string) error {
 	if err != nil {
 		return errors.New("cannot compute audit hash chain: " + err.Error())
 	}
+	// Refuse to extend a log whose end no longer matches its anchor: a
+	// record appended now would hide that records were removed.
+	head, err := s.readAuditHead()
+	if err != nil {
+		return err
+	}
+	tipHash := prevHash
+	if seq+1 > head.Records {
+		// One record past the anchor (crash window): the anchored record is
+		// not the tip, so only the count is checked here; verify-audit
+		// checks the anchored hash.
+		tipHash = head.LastHash
+	}
+	if err := checkAuditHead(head, seq+1, tipHash); err != nil {
+		return errors.New("audit log does not match its head anchor; run 'lab-remediate verify-audit': " + err.Error())
+	}
 	result.PrevHash = prevHash
 	name := fmt.Sprintf("audit-%012d-%s-%s.json", seq+1, result.AttemptID, stage)
 	raw, err := json.Marshal(result)
@@ -604,10 +735,13 @@ func (s *State) Audit(result Result, stage string) error {
 	if err := s.writeRaw(name, raw); err != nil {
 		return err
 	}
+	sum := sha256.Sum256(raw)
+	if err := s.writeAuditHead(AuditHead{Records: seq + 2, LastHash: hex.EncodeToString(sum[:]), UpdatedAt: time.Now().UTC()}); err != nil {
+		return fmt.Errorf("audit record %s was written but its head anchor was not updated: %w", name, err)
+	}
 	if s.sink == nil {
 		return nil
 	}
-	sum := sha256.Sum256(raw)
 	ctx, cancel := context.WithTimeout(context.Background(), auditShipTimeout)
 	defer cancel()
 	if err := s.sink(ctx, AuditCopy{Cluster: s.cluster, StateID: s.id, Name: name, Sequence: seq + 1, SHA256: hex.EncodeToString(sum[:]), PrevHash: prevHash, Record: string(raw)}); err != nil {

@@ -115,8 +115,12 @@ externalAnalyzers:
 - With at least one analyzer, the Pod disables token automounting and mounts
   the ServiceAccount token into the scanner only. Sidecars get no Kubernetes
   credentials and see only the minimized evidence K8G sends them.
-- Findings appear as `ext.<name>.<rule>`. `timeout`, `maxFindings`,
-  `maxSeverity` and `concurrency` map to the `--external-analyzer-*` flags. An
+- Findings appear as `ext.<name>.<rule>`, marked advisory. `timeout`,
+  `maxFindings`, `maxSeverity` and `concurrency` map to the
+  `--external-analyzer-*` flags. `maxSeverity` is empty by default: an
+  incident's severity then comes from built-in findings, and one made only
+  of advisory findings is at most `warning`; `critical` trusts the analyzers
+  like K8G's own (see docs/external-analyzers.md). An
   analyzer that fails or times out becomes unavailable coverage and a report
   limitation; the Job still completes.
 - The api, metrics, A2A and operator modes do not run external analyzers.
@@ -352,7 +356,10 @@ directory created by `k8g lab-remediate init`, with cooldowns, budgets, nonces
 and the local audit log. Rendering fails without it, because the operator
 refuses to start when that directory is missing and the root filesystem is
 read-only. Without `operator.auditSink` the audit log exists only on that PVC;
-the release notes warn about it.
+the release notes warn about it. When a `remoteEndpoint` is set, rendering
+fails without `operator.auditSink.url`, because whoever controls the PVC
+can rewrite the local log; declare `operator.auditSink.required: "off"` to
+accept that explicitly, or `"on"` to require a sink for every cluster.
 
 Reconciles run one at a time per controller by default
 (`operator.maxConcurrentReconciles`); Incidents and Investigations queue up

@@ -977,6 +977,10 @@
         "gitOpsManaged": {
           "type": "boolean"
         },
+        "advisory": {
+          "type": "boolean",
+          "description": "The finding comes from an external analyzer (ext.*) or a local rule (local.*). It keeps its own severity, but counts toward incident severity and --fail-on at most at the advisory cap (warning unless --external-analyzer-max-severity is declared)."
+        },
         "correlationQueries": {
           "type": "array",
           "items": {

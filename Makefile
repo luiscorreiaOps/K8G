@@ -69,7 +69,11 @@ helm-check:
 	$(HELM) template k8g-storageinsight charts/k8g -n demo --set storageInsight.enabled=true > /tmp/k8g-chart-storageinsight.yaml
 	$(HELM) template k8g-rbacinsight charts/k8g -n demo --set rbacInsight.enabled=true > /tmp/k8g-chart-rbacinsight.yaml
 	! grep -q -- '--require-complete' /tmp/k8g-chart-job.yaml
-	$(HELM) template k8g-op-remote charts/k8g -n demo --set operator.enabled=true --set operator.remediation.enabled=true --set operator.remediation.existingSecret=s $(OP_REM_STATE) --set operator.remediation.remoteEndpoint=api.example.com | grep -q -- '--remediation-remote-endpoint=api.example.com'
+	$(HELM) template k8g-op-remote charts/k8g -n demo --set operator.enabled=true --set operator.remediation.enabled=true --set operator.remediation.existingSecret=s $(OP_REM_STATE) --set operator.remediation.remoteEndpoint=api.example.com --set operator.auditSink.url=https://audit.example.com/k8g --set operator.auditSink.existingSecret=as | grep -q -- '--remediation-remote-endpoint=api.example.com'
+	# A remote endpoint needs an audit sink unless it is declared off.
+	! $(HELM) template k8g-op-remote-nosink charts/k8g -n demo --set operator.enabled=true --set operator.remediation.enabled=true --set operator.remediation.existingSecret=s $(OP_REM_STATE) --set operator.remediation.remoteEndpoint=api.example.com >/dev/null 2>&1
+	$(HELM) template k8g-op-remote-sinkoff charts/k8g -n demo --set operator.enabled=true --set operator.remediation.enabled=true --set operator.remediation.existingSecret=s $(OP_REM_STATE) --set operator.remediation.remoteEndpoint=api.example.com --set operator.auditSink.required=off | grep -q -- '--remediation-require-audit-sink=off'
+	! $(HELM) template k8g-op-sink-on charts/k8g -n demo --set operator.enabled=true --set operator.remediation.enabled=true --set operator.remediation.existingSecret=s $(OP_REM_STATE) --set operator.auditSink.required=on >/dev/null 2>&1
 	$(HELM) template k8g-sm charts/k8g -n demo --set mode=metrics --set metrics.existingSecret=tok --set metrics.service.enabled=true --set metrics.serviceMonitor.enabled=true --set 'metrics.serviceMonitor.secretReaders[0].name=alloy' --set 'metrics.serviceMonitor.secretReaders[0].namespace=observability' | grep -q 'name: k8g-sm-k8g-metrics-token-reader'
 	! $(HELM) template k8g-sm charts/k8g -n demo --set mode=metrics --set metrics.existingSecret=tok --set metrics.service.enabled=true --set metrics.serviceMonitor.enabled=true | grep -q 'metrics-token-reader'
 	$(HELM) template k8g-cil charts/k8g -n demo --set ciliumPolicies.enabled=true | grep -q -- '--include-cilium-policies'
@@ -163,6 +167,9 @@ helm-check:
 	$(HELM) template k8g-digest charts/k8g -n demo --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 | grep -q 'image: "k8g@sha256:0000000000000000000000000000000000000000000000000000000000000000"'
 	$(HELM) template k8g-ext charts/k8g -n demo $(EXT_ANALYZER) | grep -q -- '--external-analyzer=owner-label=unix:///var/run/k8g-analyzers/owner-label/owner-label.sock'
 	$(HELM) template k8g-ext charts/k8g -n demo $(EXT_ANALYZER) | grep -q -- '--external-analyzer-uid=owner-label=65540'
+	! $(HELM) template k8g-ext charts/k8g -n demo $(EXT_ANALYZER) | grep -q -- '--external-analyzer-max-severity'
+	$(HELM) template k8g-ext charts/k8g -n demo $(EXT_ANALYZER) --set externalAnalyzers.maxSeverity=critical | grep -q -- '--external-analyzer-max-severity=critical$$'
+	! $(HELM) template k8g-ext charts/k8g -n demo $(EXT_ANALYZER) --set externalAnalyzers.maxSeverity=page >/dev/null 2>&1
 	f=$$(mktemp) && trap 'rm -f "$$f"' EXIT && \
 	$(HELM) template k8g-side charts/k8g -n demo $(SIDECARS) > "$$f" && \
 	! grep -q 'name: external-analyzers$$' "$$f" && \

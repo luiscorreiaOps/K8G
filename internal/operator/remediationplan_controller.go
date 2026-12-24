@@ -127,7 +127,10 @@ func (r *RemediationPlanReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	next := rp.Status
 	next.ObservedGeneration = rp.Generation
 
-	phase, digest, message, executed := r.execute(ctx, rp.Namespace, rp.Spec)
+	// The audit record names the RemediationPlan; who created it is in the
+	// API server's own audit log, under the same UID.
+	requester := fmt.Sprintf("operator:RemediationPlan %s/%s uid=%s", rp.Namespace, rp.Name, rp.UID)
+	phase, digest, message, executed := r.execute(remediation.WithRequester(ctx, requester), rp.Namespace, rp.Spec)
 	next.Phase = phase
 	next.Digest = digest
 	next.Message = message

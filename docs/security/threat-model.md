@@ -34,6 +34,8 @@ machine for a third party ([providers](../ai/providers.md#data-protection)).
 | Store path replaced or redirected | `os.Root`, new files only, identity checks, no overwrite | Same-user filesystem compromise is out of scope |
 | Incident database read or changed by other accounts | `--db` file created 0600 whatever the umask; an existing file open to group or others is made private with its `-wal` and `-shm` files, a non-regular one is refused, and so is a `file:` path SQLite would read as a URI naming another file; a negative or newer schema version is refused | Same-user processes can read and write it |
 | External analyzer impersonated or its program swapped | Unix socket checked on every connection: a socket, not a symlink, owned by the UID declared with `--external-analyzer-uid` (or you or root); on Linux the serving process must have the declared UID too (SO_PEERCRED), otherwise the socket's directory must be safe from other accounts; the chart gives each sidecar its own UID and socket emptyDir; only the analyzer named `learned` may add routine context; exec runs the resolved file it checked, after every directory up to `/` proved safe from other accounts, in a process group killed when the call returns | Root, or an account running as the declared UID, can still serve the socket; outside Linux only the socket file's owner is checked |
+| Forged severity from an external analyzer or local rule pages people (a fabricated critical finding) | Advisory findings (`ext.*`, `local.*`) keep their own severity in reports, marked `advisory`, but an incident's severity comes from its built-in findings; an incident made only of advisory findings is at most `warning`, and `--fail-on critical`, metrics by severity and ranking priors count an advisory finding at most as `warning`. So notifications, the outbox, the incidents database and MCP/A2A incident outputs cannot be escalated by them. Only an explicit `--external-analyzer-max-severity critical` (flag, `--config` or Helm; a conflict between flag and file stops the run) lifts the cap; it is part of the run, never read from a report or bundle ([external analyzers](../external-analyzers.md#severity-of-advisory-findings)) | An advisory `warning` still makes a `warning` incident of its own and trips `--fail-on warning`; the declared critical cap trusts every configured analyzer equally |
+| Runbook text planted or changed by another account (prompt injection through `--runbooks-path` or `docs index --path`) | The runbook directory is trusted configuration like a local rules file: not a symbolic link, and it, its subdirectories and its Markdown files owned by you or root and not writable by group or others, checked by `docs index`, `docs search`, `docs find-entity`, `docs eval`, the reindex webhook, `investigate`, `mcp`, `mcp serve-http` and `a2a-serve`; symlinked Markdown is refused and symlinked directories are not followed; files are reopened and compared before they are read; runbook passages are labelled untrusted reference text | Same-user processes, root and the directory's parents are trusted; text already indexed stays in the `--db` file until the next `docs index` |
 | Secrets in operational logs | Logs carry destination names, request method and path (never query strings, headers or bodies) and credential types, never their values | Upstream error text is logged as received |
 | External telemetry backend unavailable or slow | Bounded probes; failures become report limitations, never a failed run | Missing metrics are not proof of health |
 | Learned ranking poisoned by feedback (`--ranking`) | Opt-in; scores reorder only, never change severity, hide findings or trigger actions; per-incident and per-actor weight caps, operator labels override implicit ones, bounded learning rate and weights, champion/challenger gates on a time-ordered holdout, rollback ([ranking](../ai/ranking.md)) | Anyone who can write the `--db` file or label as many actors can still bias the order within those caps |
@@ -60,7 +62,9 @@ against explicitly configured targets (see
 | Execution aimed at the wrong cluster | Credentials must be private files with ServiceAccount bearer tokens, verified TLS and an explicit CA; the API server must be loopback unless its exact host is named with `--allow-remote-endpoint`; the target namespace must carry `k8g.io/action-lab=true` and restricted Pod Security, and the lab Node is verified | The operator choosing the remote host is trusted |
 | Oversized API responses | 2 MiB response cap and 80-call budget per connection | Not a general proxy hardening layer |
 | Unsafe workload mutated | Template allowlist; deny on GitOps/Helm/Argo/Flux ownership, PDB, HPA (other than the `raise-hpa-max` target itself), quota, LimitRange or owner references | Adding workloads requires code changes |
-| Tampered execution audit | Hash-chained records; `lab-remediate verify-audit` detects gaps, duplicates and edits; an optional signed audit sink copies each record off the host before the step it records proceeds | Local records are tamper-evident only; tamper-proof retention depends on the receiver (for example S3 Object Lock) |
+| Tampered execution audit | Hash-chained records plus a head anchor (`audit-head.json`: record count and last hash, rewritten atomically, 0600, on every append); `lab-remediate verify-audit` detects records edited, reordered, duplicated or removed from the middle or the end, and a deleted anchor; `Audit` refuses to append to a log that no longer matches its anchor; an optional signed audit sink copies each record off the host before the step it records proceeds, and is required when remediation reaches a non-loopback API server unless declared off (`--require-audit-sink`, `remediation.requireAuditSink`, `operator.auditSink.required`) | Local records are tamper-evident only: whoever can write every file in the state directory can rewrite records and anchor consistently. Only the external sink is a witness; tamper-proof retention depends on the receiver (for example S3 Object Lock) |
+| Unattributed changes | Every execution and administration record (`suspend`, `resume`, `revoke`, the gateway's automatic suspension) is in the hash chain with `requestedBy`: `local:<user>@<host> uid=<uid>` from the CLI, `gateway:<identity>` from the execution gateway, `operator:RemediationPlan <ns>/<name> uid=<uid>` from the operator; approver key IDs identify who signed | `requestedBy` is attribution, not proof: the local user can claim another name. The creator of a `RemediationPlan` is in the API server's audit log, matched by the UID |
+| Lab policy widened by its own holder | The executor's Role names each target (`resourceNames`), so a target missing from it is refused by the API server even under a self-issued policy | `policy.json` is not a boundary against whoever holds the executor credential and the approver key: that user can run `init` again (or patch with the token directly) and apply any operation to a target the Role names. The boundary is in the cluster; see [cluster guard for the executor](#cluster-guard-for-the-executor) |
 | Local API used for mutation or from a browser | Only read and plan routes; constant-time bearer check; any `Origin` header rejected | A local user who can read the token file can read diagnostics |
 | Plan or investigation aimed at another namespace | A `RemediationPlan` or `Investigation` targets only its own namespace: another `spec.target.namespace`, a plan outside its policy's namespace or a snapshot of another namespace is refused before anything is collected or drafted (`TargetNamespaceMismatch`, `PolicyNamespaceMismatch`); targets resolve by namespace, kind and name; an `Investigation` sees only its namespace and cluster-scoped objects | Whoever can create a `RemediationPlan` in the policy's namespace can trigger its pre-approved actions |
 | Local API exhaustion | 2-slot concurrency, 2 req/s rate limit, 4 KiB request cap, timeouts, literal loopback bind; every refusal and timeout is logged as a rate-limited warning | Single-process limiter |
@@ -83,3 +87,40 @@ is a validating admission webhook that enforces configured rules.
 Covered by end-to-end tests on a local kind cluster and validated on Amazon EKS
 (admission via server-side dry-run, leader failover, signed remediation with a
 remote-endpoint opt-in, audit input exported from CloudWatch Logs).
+
+## Cluster guard for the executor
+
+Validated against a disposable kind cluster: a user who holds the lab
+directory and the executor kubeconfig widened `restart` to
+`restart,scale:1:3` with a fresh `lab-remediate init`, signed with the
+new approver key and the scale was applied and verified. The same token
+also patched `spec.replicas` and the container image directly, with no
+K8G involved. A target outside the executor Role's `resourceNames` was
+refused by the API server. So a check of the local policy digest, even
+one anchored in the cluster, would not help: the attacker does not need
+K8G at all.
+
+The fix belongs in the API server, keyed on the executor's username:
+
+- **Role from the policy.** Only `patch` on each target's resource, with
+  `resourceNames` per target (as `examples/lab/remediation.yaml` does).
+  Adding a target then needs someone who can write RBAC.
+- **ValidatingAdmissionPolicy per target.** With `matchConditions` on
+  `request.userInfo.username == 'system:serviceaccount:<ns>:executor'`,
+  one CEL validation per target allows only the fields of its declared
+  operations to change, for example for `restart` only: replicas,
+  selector, `template.spec` and template labels unchanged, and template
+  annotations equal except `kubectl.kubernetes.io/restartedAt`. With this
+  in place, the widened `scale` was refused at the server-side dry-run and
+  a direct `PATCH` of replicas or image returned 422, while a normal
+  `restart` still verified.
+
+Proposed delivery: `lab-remediate init` writes `cluster-guard.yaml` (the
+Role, RoleBinding, policy and binding derived from the targets) next to
+`policy.json`, for the cluster administrator to apply instead of the Role
+they write by hand today, so there is no extra step. `init`, `execute`
+and the operator would then check, with the verifier, that the binding
+exists and its digest matches the policy, and refuse otherwise. Not
+implemented yet: each operation needs its own CEL expression and a test
+per operation against a real API server.
+

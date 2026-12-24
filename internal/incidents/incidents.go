@@ -9,6 +9,10 @@ import (
 
 // Group preserves root UID identity while excluding ephemeral descendant names.
 // Missing, cyclic, ambiguous or cross-scope ownership never merges resources.
+// An incident's severity is domain.IncidentSeverity of its findings with
+// r.AdvisorySeverityCap: advisory findings (external analyzers and local
+// rules) never raise it above its built-in findings unless the operator
+// declared the cap critical.
 func Group(r domain.Report) []domain.Incident {
 	observations := map[string]domain.Evidence{}
 	regarding := map[string]domain.ResourceRef{}
@@ -55,6 +59,7 @@ func Group(r domain.Report) []domain.Incident {
 		}
 	}
 	groups := map[string]*domain.Incident{}
+	members := map[string][]domain.Finding{}
 	for _, f := range r.Findings {
 		resource := f.Resource
 		if ref, ok := regarding[resource.Key()]; ok && resource.Kind == "Event" && ref.UID != "" && ref.Cluster == resource.Cluster && ref.Namespace == resource.Namespace {
@@ -68,18 +73,17 @@ func Group(r domain.Report) []domain.Incident {
 		g := groups[id]
 		if g == nil {
 			owner.ResourceVersion = ""
-			g = &domain.Incident{ID: id, Resource: owner, Severity: f.Severity, Status: r.Status, FindingRefs: []string{}, EvidenceRefs: []string{}, Rules: []string{}, Correlation: "shared-declared-owner-not-causal-proof"}
+			g = &domain.Incident{ID: id, Resource: owner, Status: r.Status, FindingRefs: []string{}, EvidenceRefs: []string{}, Rules: []string{}, Correlation: "shared-declared-owner-not-causal-proof"}
 			groups[id] = g
 		}
-		if f.Severity == "critical" || g.Severity == "info" {
-			g.Severity = f.Severity
-		}
+		members[id] = append(members[id], f)
 		g.FindingRefs = append(g.FindingRefs, f.ID)
 		g.EvidenceRefs = append(g.EvidenceRefs, f.EvidenceRefs...)
 		g.Rules = append(g.Rules, f.Analyzer)
 	}
 	result := []domain.Incident{}
-	for _, g := range groups {
+	for id, g := range groups {
+		g.Severity = domain.IncidentSeverity(members[id], r.AdvisorySeverityCap)
 		g.FindingRefs = unique(g.FindingRefs)
 		g.EvidenceRefs = unique(g.EvidenceRefs)
 		g.Rules = unique(g.Rules)

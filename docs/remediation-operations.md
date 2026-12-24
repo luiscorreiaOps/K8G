@@ -105,3 +105,34 @@ separate executor credentials.
   sends patches whose exact bytes were approved.
 - `bump-cpu-limit`: CPU limits are not collected and no analyzer reports CPU
   throttling.
+
+## Audit trail
+
+Every execution step and every `suspend`, `resume` and `revoke` is a
+record in the policy's state directory, chained by SHA-256 to the
+previous one. Each record carries `requestedBy` (who asked: the local
+user and host from the CLI, the caller's identity from the gateway, the
+`RemediationPlan` from the operator) and the approver key IDs that
+signed.
+
+After every append, `audit-head.json` is rewritten atomically (0600) with
+the record count and the last record's hash. `lab-remediate verify-audit`
+recomputes the chain and compares it with that anchor, so it reports a
+record edited, reordered or removed anywhere, including from the end, and
+a deleted anchor. Execution refuses to append to a log that no longer
+matches its anchor; restore the state directory or start a new one with
+`init`. A crash between a record and its anchor leaves the log one record
+ahead, which is accepted and repaired by the next append.
+
+What this does not prove: someone who can write every file in the state
+directory can rewrite the records and the anchor together. Only an
+external audit sink (`--audit-sink-url`, Helm `operator.auditSink`) keeps
+a copy outside that reach. It is therefore required when remediation
+reaches a non-loopback API server (`--allow-remote-endpoint`, the
+operator's `remoteEndpoint`). To keep the log local anyway, declare it:
+`--require-audit-sink=off`, `"remediation": {"requireAuditSink": "off"}`
+in `--config`, `--remediation-require-audit-sink=off` or Helm
+`operator.auditSink.required: "off"`. `"on"` requires a sink even for a
+loopback lab. A flag and the config file that declare different values
+are an error. The loopback lab needs no new step.
+

@@ -18,6 +18,18 @@
 {{- else if and .Values.operator.remediation.enabled (not .Values.operator.remediation.statePVC.existingClaim) }}
 {{- fail "operator.remediation.enabled requires operator.remediation.statePVC.existingClaim: the operator only starts with the persistent state directory created by 'k8g lab-remediate init' (cooldowns, budgets, nonces, audit log), and the image's root filesystem is read-only" }}
 {{- end }}
+{{- $remoteRemediation := false }}
+{{- if $hasClusters }}
+{{- range .Values.operator.clusters }}
+{{- if and .remediation (dig "remoteEndpoint" "" (.remediation | default dict)) }}{{- $remoteRemediation = true }}{{- end }}
+{{- end }}
+{{- else if and .Values.operator.remediation.enabled .Values.operator.remediation.remoteEndpoint }}
+{{- $remoteRemediation = true }}
+{{- end }}
+{{- $sinkRequired := .Values.operator.auditSink.required | default "" }}
+{{- if and $anyRemediation (not .Values.operator.auditSink.url) (or (eq $sinkRequired "on") (and $remoteRemediation (ne $sinkRequired "off"))) }}
+{{- fail "operator.auditSink.url is required: remediation reaches a non-loopback API server (remoteEndpoint) or operator.auditSink.required is \"on\", and the audit log on the state PVC can be rewritten by whoever controls that volume. Set operator.auditSink, or declare operator.auditSink.required: \"off\"" }}
+{{- end }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -280,6 +292,9 @@ spec:
             - --remediation-remote-endpoint={{ . }}
             {{- end }}
             {{- end }}
+            {{- end }}
+            {{- with .Values.operator.auditSink.required }}
+            - --remediation-require-audit-sink={{ . }}
             {{- end }}
             {{- if .Values.operator.auditSink.url }}
             - --remediation-audit-sink-url={{ .Values.operator.auditSink.url }}

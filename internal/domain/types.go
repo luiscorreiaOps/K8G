@@ -555,6 +555,10 @@ type Finding struct {
 	// Learned is context a learned pack adds (ADR 0003): it never changes
 	// the finding's severity or hides it.
 	Learned *LearnedContext `json:"learned,omitempty"`
+	// Advisory marks a finding from an external analyzer or a local rule
+	// for readers of the report. It is informational: K8G decides what is
+	// advisory from the analyzer ID (AdvisoryAnalyzer), never from it.
+	Advisory bool `json:"advisory,omitempty"`
 }
 
 // LearnedContext says what a learned pack knows about a finding.
@@ -649,6 +653,11 @@ type Report struct {
 	} `json:"model"`
 	Remediation string   `json:"remediation"`
 	Limitations []string `json:"limitations"`
+	// AdvisorySeverityCap is the operator's declared
+	// --external-analyzer-max-severity for this run ("" when none; see
+	// AdvisorySeverityCap). It is never read from or written to a file, so
+	// a stored or replayed report cannot raise it.
+	AdvisorySeverityCap string `json:"-"`
 }
 
 // Incident is snapshot correlation, never a root-cause or authorization decision.

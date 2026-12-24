@@ -36,14 +36,16 @@ type Result struct {
 	Stage               string    `json:"stage"`
 	StartedAt           time.Time `json:"startedAt"`
 	FinishedAt          time.Time `json:"finishedAt,omitempty"`
-	Executor            string    `json:"executor"`
-	Verifier            string    `json:"verifier"`
-	DryRunPassed        bool      `json:"dryRunPassed"`
-	ApplyAttempted      bool      `json:"applyAttempted"`
-	Verified            bool      `json:"verified"`
-	ObservedReplicas    int32     `json:"observedReplicas"`
-	AvailableReplicas   int32     `json:"availableReplicas"`
-	Detail              string    `json:"detail,omitempty"`
+	// RequestedBy is who asked for this attempt (see WithRequester).
+	RequestedBy       string `json:"requestedBy,omitempty"`
+	Executor          string `json:"executor"`
+	Verifier          string `json:"verifier"`
+	DryRunPassed      bool   `json:"dryRunPassed"`
+	ApplyAttempted    bool   `json:"applyAttempted"`
+	Verified          bool   `json:"verified"`
+	ObservedReplicas  int32  `json:"observedReplicas"`
+	AvailableReplicas int32  `json:"availableReplicas"`
+	Detail            string `json:"detail,omitempty"`
 	// PrevHash is the SHA-256 (hex) of the previous audit record's bytes,
 	// empty for the first record (see State.Audit). Editing or removing a
 	// record breaks the next record's PrevHash.
@@ -589,7 +591,7 @@ func Execute(ctx context.Context, plan actionplan.Plan, policy Policy, approval 
 	if idErr != nil {
 		return Result{}, idErr
 	}
-	result = Result{Version: "k8g-lab-execution-v2", AttemptID: id, PlanID: plan.ID, PolicyDigest: policy.Digest(), Status: "denied", Stage: "authorization", StartedAt: time.Now().UTC(), Executor: executorIdentity(policy.Namespace), Verifier: verifierIdentity(policy.Namespace)}
+	result = Result{Version: "k8g-lab-execution-v2", AttemptID: id, PlanID: plan.ID, PolicyDigest: policy.Digest(), Status: "denied", Stage: "authorization", StartedAt: time.Now().UTC(), Executor: executorIdentity(policy.Namespace), Verifier: verifierIdentity(policy.Namespace), RequestedBy: requesterFrom(ctx)}
 	if !dryRunOnly {
 		if hexID(approval.ApproverKeyID, 64) {
 			result.ApproverKeyID = approval.ApproverKeyID

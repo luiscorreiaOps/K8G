@@ -258,7 +258,9 @@ spec:
         {{- end }}
         - --external-analyzer-timeout={{ $.Values.externalAnalyzers.timeout }}
         - --external-analyzer-max-findings={{ $.Values.externalAnalyzers.maxFindings }}
-        - --external-analyzer-max-severity={{ $.Values.externalAnalyzers.maxSeverity }}
+        {{- with $.Values.externalAnalyzers.maxSeverity }}
+        - --external-analyzer-max-severity={{ . }}
+        {{- end }}
         - --external-analyzer-concurrency={{ $.Values.externalAnalyzers.concurrency }}
         {{- end }}
       {{- if or $side $headerVolume }}

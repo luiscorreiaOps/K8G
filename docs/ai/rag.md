@@ -80,7 +80,7 @@ hybrid -o json`, or `-o table`).
 
 ```text
 docs index --path DIR --db FILE [--embedding-endpoint URL --embedding-model M]
-  -> runbookdocs.Load (bounded, regular .md files only, no symlinks)
+  -> runbookdocs.Load (bounded, regular .md files only, no symlinks, owner and mode checked)
   -> runbook_documents (unchanged) + rag_chunks (heading-aware chunks)
   -> for each chunk without a vector for M computed from its current text:
        /v1/embeddings in batches -> rag_embeddings (float32 LE BLOB)
@@ -218,6 +218,14 @@ dimensions x 4 bytes).
 
 ## Security boundaries
 
+- The runbook directory is trusted configuration, like a local rules file:
+  `--path` and `--runbooks-path` must not be symbolic links, and the
+  directory, its subdirectories and its Markdown files must be owned by you
+  or root and not writable by group or others. `docs index`, `docs search`,
+  `docs find-entity`, `docs eval`, the reindex webhook, `investigate`, `mcp`,
+  `mcp serve-http` and `a2a-serve` refuse one that is not, naming the path
+  and the fix (`chmod go-w <path>`), so another account cannot plant text a
+  model or MCP client is shown. Symbolic links inside are not followed.
 - The embedding client applies the model endpoint policy unchanged: a
   literal loopback plain-HTTP origin by default, or, with
   `--embedding-allow-nonloopback`, HTTPS to an exact `host:port` from

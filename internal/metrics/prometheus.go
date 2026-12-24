@@ -43,8 +43,11 @@ func Render(r domain.Report, scan Scan) string {
 	type ruleKey struct{ rule, severity string }
 	byRule := map[ruleKey]int{}
 	for _, f := range r.Findings {
-		findingsBySeverity[f.Severity]++
-		byRule[ruleKey{f.Analyzer, f.Severity}]++
+		// Alerts are written on these series, so an advisory finding
+		// counts at most at the advisory cap, as in incidents.
+		severity := domain.EffectiveSeverity(f, r.AdvisorySeverityCap)
+		findingsBySeverity[severity]++
+		byRule[ruleKey{f.Analyzer, severity}]++
 	}
 	incidentsBySeverity := zeroed(severities)
 	for _, i := range r.Incidents {

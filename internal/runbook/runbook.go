@@ -11,6 +11,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 )
 
@@ -34,18 +35,18 @@ const PreconditionNoRelatedEvents = "no-related-events"
 // analyzers (internal/extanalyzer). Lookup, SelectVariant and LookupSimilar
 // never match such a rule, so an external finding cannot select a typed
 // procedure, even approximately.
-const ExternalRulePrefix = "ext."
+const ExternalRulePrefix = domain.ExternalAnalyzerPrefix
 
 // LocalRulePrefix starts the analyzer IDs of findings from a cluster's
 // local declarative rules (internal/localrules). They are advisory like
 // external findings.
-const LocalRulePrefix = "local."
+const LocalRulePrefix = domain.LocalRulePrefix
 
 // Advisory reports whether rule comes from outside K8G's built-in
 // analyzers (an external analyzer or a local rule). Such a finding never
 // selects a typed procedure, a remediation operation or a model prompt.
 func Advisory(rule string) bool {
-	return strings.HasPrefix(rule, ExternalRulePrefix) || strings.HasPrefix(rule, LocalRulePrefix)
+	return domain.AdvisoryAnalyzer(rule)
 }
 
 func isExternal(rule string) bool { return Advisory(rule) }

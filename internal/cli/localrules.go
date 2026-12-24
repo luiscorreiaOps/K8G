@@ -29,7 +29,8 @@ steps.
 
 Rules are data, not code: they run no scripts or regular expressions, see
 no Secret, log or Event text, report at most warning, and never hide or
-change a built-in finding. Once a rules file passes 'k8g rules check',
+change a built-in finding or raise an incident above its built-in
+severity. Once a rules file passes 'k8g rules check',
 pass it with --local-rules to scan, diagnose, investigate, replay,
 incidents or watch.
 

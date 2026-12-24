@@ -12,6 +12,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -221,7 +222,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "cannot connect to cluster")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), h.options.Timeout)
+	ctx, cancel := context.WithTimeout(remediation.WithRequester(r.Context(), gatewayRequester(identity)), h.options.Timeout)
 	defer cancel()
 	if autoExecute {
 		signer, err := remediation.LoadSigner(h.options.AutoApproveKeyPath, h.options.AutoApproveSignerConfigPath, nil)
@@ -342,7 +343,19 @@ func (h *Handler) persistAttempt(plan actionplan.Plan, policy remediation.Policy
 		return
 	}
 	defer state.Close()
-	_ = state.Suspend(identity, "repeated remediation without progress on incident "+plan.IncidentID, now)
+	reason := "repeated remediation without progress on incident " + plan.IncidentID
+	if state.Suspend(identity, reason, now) == nil {
+		_ = state.AuditAdmin(remediation.WithRequester(ctx, "gateway:no-progress-check"), "suspend", fmt.Sprintf("identity %q", identity), reason, now)
+	}
+}
+
+// gatewayRequester is the audit requester of a gateway caller: its
+// reviewed identity, or the shared token file.
+func gatewayRequester(identity string) string {
+	if identity == "" {
+		return "gateway:token-file"
+	}
+	return "gateway:" + identity
 }
 
 // Serve listens on a literal loopback IP (unless allowNonLoopback is set)

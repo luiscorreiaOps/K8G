@@ -279,6 +279,12 @@ func (v *reportView) findings(fs []domain.Finding) {
 			mark, role := v.severityMark(f.Severity)
 			// Severity words are padded so the rule names line up.
 			first := "   " + v.caps.Paint(tui.Meta, branch) + v.caps.Paint(role, mark+" "+f.Severity) + strings.Repeat(" ", max(0, len("critical")-len(f.Severity))) + "  " + v.caps.Paint(tui.Rule, evidence.Safe(f.Analyzer))
+			// An external analyzer's or local rule's finding keeps its
+			// severity here but is marked: it counts toward incidents and
+			// --fail-on at most as the advisory cap allows.
+			if domain.AdvisoryAnalyzer(f.Analyzer) {
+				first += v.caps.Paint(tui.Meta, "  advisory")
+			}
 			if f.Rank != nil {
 				first += v.caps.Paint(tui.Meta, "  priority "+priorityText(f.Rank))
 			}

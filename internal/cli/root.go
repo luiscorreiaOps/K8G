@@ -155,7 +155,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 	f.StringVar(&cfg.LLM, "llm", "off", "AI model mode: off, or choice (investigate only)")
 	f.BoolVar(&allowExec, "allow-exec-auth", false, "Allow the kubeconfig's credential plugin (e.g. aws eks get-token) to run; only for kubeconfigs you trust")
 	f.BoolVar(&requireComplete, "require-complete", false, "Exit with 3 if any list could not be collected completely")
-	f.StringVar(&failOn, "fail-on", "", "Exit with 6 when a finding reaches this severity: warning or critical")
+	f.StringVar(&failOn, "fail-on", "", "Exit with 6 when a finding reaches this severity: warning or critical; external and local-rule findings count at most as warning unless --external-analyzer-max-severity critical")
 	f.StringVar(&otelEndpoint, "otel-endpoint", "", "Send traces of this run to an OTLP/HTTP collector (no evidence or secrets)")
 	f.StringVar(&prometheusEndpoint, "prometheus-endpoint", "", "Prometheus URL; adds CPU, memory and volume saturation findings")
 	headerFlags.register(f, "prometheus")
@@ -216,7 +216,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 			if !f.Changed("llm") {
 				cfg.LLM = loaded.LLM
 			}
-			cfg.Learned, cfg.Source = loaded.Learned, loaded.Source
+			cfg.Learned, cfg.ExternalAnalyzers, cfg.Remediation, cfg.Source = loaded.Learned, loaded.ExternalAnalyzers, loaded.Remediation, loaded.Source
 		}
 		if err := cfg.Validate(); err != nil {
 			return fail(2, err.Error())
@@ -354,7 +354,7 @@ k8g scan --config shop.json`,
 	}
 	root.AddCommand(watchCommand(out, &cfg, &output, &requireComplete, &failOn, &all, collect, connectForWatch))
 	root.AddCommand(planCommand(out, &output, collect))
-	root.AddCommand(remediateCommand(out, &output, connectForAuth))
+	root.AddCommand(remediateCommand(out, &cfg, &output, connectForAuth))
 	root.AddCommand(apiCommands(out, errOut, &cfg, collect, connectForAuth)...)
 	root.AddCommand(mcpCommand(&cfg, collect))
 	root.AddCommand(metricsCommands(out, errOut, &cfg, collect, connectForAuth)...)
@@ -475,6 +475,9 @@ k8g scan --config shop.json`,
 		analyzeCtx, analyzeSpan := telemetry.Tracer().Start(cmd.Context(), "k8g.analyze")
 		analyzeStarted := time.Now()
 		r := analyzers.Analyze(b)
+		// Advisory findings count toward incidents and --fail-on at most at
+		// this cap (domain.IncidentSeverity).
+		r.AdvisorySeverityCap = extFlags.advisoryCap()
 		if cmd.Name() != "topology" {
 			extRunner.ApplyScoped(analyzeCtx, b, &r, externalScope(cmd, args))
 			localRules.Apply(b, &r, time.Now())
@@ -650,6 +653,13 @@ k8g scan --config shop.json`,
 		if cmd.Name() == "investigate" {
 			if runbooksPath != "" && (incidentsDB == "" || cfg.LLM != "choice") {
 				return fail(2, "--runbooks-path requires --db and --llm choice")
+			}
+			if runbooksPath != "" {
+				// Refused up front, not only skipped at retrieval: the
+				// runbook text would reach the model's prompt.
+				if _, err := runbookdocs.CollectionID(runbooksPath); err != nil {
+					return fail(2, "invalid --runbooks-path: "+err.Error())
+				}
 			}
 			if activeContext && cfg.LLM != "choice" {
 				return fail(2, "--active-context requires --llm choice")
@@ -1090,7 +1100,7 @@ k8g scan --config shop.json`,
 			return fail(3, "no observations; collection is inconclusive")
 		}
 		for _, finding := range r.Findings {
-			if failOn == "warning" || failOn == "critical" && finding.Severity == "critical" {
+			if failOnTriggered(failOn, finding, r.AdvisorySeverityCap) {
 				return fail(6, "finding threshold triggered")
 			}
 		}
@@ -1112,7 +1122,7 @@ k8g scan --config shop.json`,
 			mf.register(cmd, "Model URL: a loopback origin such as http://127.0.0.1:8088, or a provider base URL", "Model name served by --model-endpoint or the provider")
 			cmd.Flags().BoolVar(&adaptive, "adaptive", false, "Re-rank after each check and stop early when one hypothesis is clear; needed for live probes")
 			cmd.Flags().StringVar(&incidentsDB, "db", "", "SQLite file of incident history: adds past and concurrent incidents and records this run")
-			cmd.Flags().StringVar(&runbooksPath, "runbooks-path", "", "Runbooks indexed by 'k8g docs index' to show the model; needs --db and --llm choice")
+			cmd.Flags().StringVar(&runbooksPath, "runbooks-path", "", "Runbooks indexed by 'k8g docs index' to show the model; needs --db and --llm choice; must not be writable by others")
 			embeddingOpts.register(cmd, "finds runbook passages and similar incidents for the model; needs --runbooks-path")
 			cmd.Flags().BoolVar(&activeContext, "active-context", false, "With --llm choice, also show the model the target's neighbours and current status")
 			cmd.Flags().DurationVar(&priorIncidentMaxAge, "max-prior-incident-age", 24*time.Hour, "Mark a past incident older than this as stale (it is still reported)")
@@ -1279,7 +1289,11 @@ when coverage is partial, 6 with --fail-on when a finding reaches that
 severity.
 
 To add your own checks, see docs/local-rules.md and
-docs/external-analyzers.md.`,
+docs/external-analyzers.md. Their findings are marked advisory: they keep
+their own severity in the report, but an incident's severity comes from
+built-in findings, and one made only of advisory findings is at most
+warning (likewise for --fail-on) unless you declare
+--external-analyzer-max-severity critical.`,
 		example: `# Check one namespace
 k8g scan -n shop
 # Check every namespace and print JSON for a script

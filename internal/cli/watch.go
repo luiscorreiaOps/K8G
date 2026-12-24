@@ -208,6 +208,7 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 		var augment monitor.Augment
 		if extRunner != nil || localRules != nil || len(extFlags.learned.dirs) > 0 {
 			augment = func(ctx context.Context, b domain.Bundle, r *domain.Report) {
+				r.AdvisorySeverityCap = extFlags.advisoryCap()
 				extRunner.Apply(ctx, b, r)
 				localRules.Apply(b, r, time.Now())
 				extFlags.learned.annotate(ctx, r, b.CollectedAt)
@@ -689,7 +690,7 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 				return fail(3, "watch sample has partial coverage")
 			}
 			for _, f := range s.Report.Findings {
-				if *failOn == "warning" || *failOn == "critical" && f.Severity == "critical" {
+				if failOnTriggered(*failOn, f, s.Report.AdvisorySeverityCap) {
 					return fail(6, "finding threshold triggered")
 				}
 			}

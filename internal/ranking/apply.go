@@ -110,7 +110,13 @@ func (r Ranker) Apply(ctx context.Context, report *domain.Report, signals map[st
 			}
 			in.GitOpsManaged = in.GitOpsManaged || f.GitOpsManaged
 			in.Anomaly = strongerSignal(in.Anomaly, f.AnomalySignal)
-			if primary == nil || severityOrder(f.Severity) < severityOrder(primary.Severity) || severityOrder(f.Severity) == severityOrder(primary.Severity) && f.ID < primary.ID {
+			// The primary finding names the incident's analyzer feature:
+			// advisory severities count at most at the advisory cap.
+			fs, ps := domain.EffectiveSeverity(*f, report.AdvisorySeverityCap), ""
+			if primary != nil {
+				ps = domain.EffectiveSeverity(*primary, report.AdvisorySeverityCap)
+			}
+			if primary == nil || severityOrder(fs) < severityOrder(ps) || severityOrder(fs) == severityOrder(ps) && f.ID < primary.ID {
 				primary = f
 			}
 		}
@@ -124,7 +130,9 @@ func (r Ranker) Apply(ctx context.Context, report *domain.Report, signals map[st
 	}
 	for i := range report.Findings {
 		f := &report.Findings[i]
-		in := Input{Severity: f.Severity, Confidence: f.Confidence, Completeness: f.Completeness, Analyzer: f.Analyzer, Resource: f.Resource, GitOpsManaged: f.GitOpsManaged, Anomaly: f.AnomalySignal}
+		// An advisory finding's severity counts at most at the report's
+		// advisory cap, as in incidents (domain.EffectiveSeverity).
+		in := Input{Severity: domain.EffectiveSeverity(*f, report.AdvisorySeverityCap), Confidence: f.Confidence, Completeness: f.Completeness, Analyzer: f.Analyzer, Resource: f.Resource, GitOpsManaged: f.GitOpsManaged, Anomaly: f.AnomalySignal}
 		if c := byFinding[f.ID]; c != nil {
 			in.History, in.BlastRadius, in.BlastUncertain, in.IncidentFindings = c.history, c.blast, c.uncertain, c.input.IncidentFindings
 		}
