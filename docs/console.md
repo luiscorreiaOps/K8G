@@ -57,6 +57,16 @@ Every action works four ways:
   In a sub-page Esc goes back one step; on a top-level screen other than
   Overview, three Esc in a row go to Overview.
 - **Commands:** `:` opens a command line, Tab completes the command name.
+- **Sorting:** Findings, Incidents and Coverage sort by a column. `>` or
+  Shift+right picks the next column, `<` or Shift+left the previous one
+  (past the last comes K8G's default order: severity, then resource);
+  Shift+up and Shift+down set ascending or descending; a click on a column
+  heading sorts by it and a second click flips it. The sorted heading
+  carries ▲ or ▼. Each screen keeps its own order, and rows that compare
+  equal keep the default order among themselves. A list is laid out once
+  per collection: sorting and filtering only reorder or pick the finished
+  rows, so a list of 100,000 findings re-sorts in about a tenth of a
+  second.
 
 Collections and investigations run in the background. The header names
 each running job with a spinner and how long it has run, and a finished
@@ -70,7 +80,7 @@ command line (`:`) and the filter (`/`) show a blinking cursor.
 
 To copy text, press `s` for text mode: the console hands the mouse to the
 terminal, so a drag selects text and the terminal's own copy works; the
-header shows `TEXT MODE` and every key still works. Press `s` again to give
+header and the footer show `TEXT MODE`, the footer says how to leave it, and every key still works. Press `s` again to give
 the mouse back to the console. Most terminals also select with Shift+drag
 (Option+drag on macOS) without leaving mouse mode.
 
@@ -81,6 +91,7 @@ the mouse back to the console. Most terminals also select with Shift+drag
 | `:explain <rule>` | the knowledge pack entry of a rule |
 | `:ns <a,b>` / `:ns all` | change the namespace scope and collect again; refused while a collection or investigation runs |
 | `:find <text>` (or `/`) | filter findings and incidents; empty clears |
+| `:sort [column] [asc\|desc]` | sort the list; alone, back to the default order |
 | `:open <n>` | open row n |
 | `:scan` (or `r`) | collect again |
 | `:overview` ... `:help` | go to a screen |

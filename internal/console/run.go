@@ -134,7 +134,7 @@ func loop(ctx context.Context, m *model, input <-chan []byte, resized <-chan str
 			last = frame
 		}
 		if m.ticking() && tick == nil {
-			tick = time.After(tickEvery)
+			tick = time.After(m.tickPace())
 		}
 		select {
 		case <-ctx.Done():

@@ -85,7 +85,15 @@ type page struct {
 	body    []line
 	buttons []button
 	empty   string
+	// headRow is 1 + the index in head of a sortable column heading, and
+	// sortSpans are its columns' x ranges from the line's start, for
+	// clicks; 0 means no heading.
+	headRow   int
+	sortSpans []span
 }
+
+// span is a column heading's x range and its sort column.
+type span struct{ x0, x1, col int }
 
 // wrap breaks l into lines of at most width cells, keeping each word's
 // role; continuation lines start with indent spaces.
@@ -163,6 +171,12 @@ type col struct {
 // last column is left as it is, so it takes the rest of the row. Every
 // row has one cell per column.
 func align(ell, sep string, cols []col, rows ...[]line) []line {
+	out, _ := alignWidths(ell, sep, cols, rows...)
+	return out
+}
+
+// alignWidths is align that also returns each column's width.
+func alignWidths(ell, sep string, cols []col, rows ...[]line) ([]line, []int) {
 	widths := make([]int, len(cols))
 	for _, r := range rows {
 		for i := 0; i < len(cols)-1 && i < len(r); i++ {
@@ -176,24 +190,41 @@ func align(ell, sep string, cols []col, rows ...[]line) []line {
 	}
 	out := make([]line, 0, len(rows))
 	for _, r := range rows {
-		var l line
-		for i, cell := range r {
-			if i > 0 {
-				l = append(l, seg{tui.Plain, sep})
-			}
-			if i == len(cols)-1 {
-				l = append(l, cell...)
-				continue
-			}
-			cell = cell.cut(widths[i], ell)
-			pad := seg{tui.Plain, strings.Repeat(" ", max(0, widths[i]-ansi.StringWidth(cell.plain())))}
-			if cols[i].right {
-				l = append(append(l, pad), cell...)
-			} else {
-				l = append(append(l, cell...), pad)
-			}
+		out = append(out, padRow(ell, sep, cols, widths, r))
+	}
+	return out, widths
+}
+
+// padRow lays one row's cells out in columns of the given widths.
+func padRow(ell, sep string, cols []col, widths []int, r []line) line {
+	var l line
+	for i, cell := range r {
+		if i > 0 {
+			l = append(l, seg{tui.Plain, sep})
 		}
-		out = append(out, l)
+		if i == len(cols)-1 {
+			l = append(l, cell...)
+			continue
+		}
+		cell = cell.cut(widths[i], ell)
+		pad := seg{tui.Plain, strings.Repeat(" ", max(0, widths[i]-ansi.StringWidth(cell.plain())))}
+		if cols[i].right {
+			l = append(append(l, pad), cell...)
+		} else {
+			l = append(append(l, cell...), pad)
+		}
+	}
+	return l
+}
+
+// spans turns column widths into click ranges for the first n columns of
+// a heading drawn after prefix cells, columns joined by sep.
+func spans(prefix int, sep string, widths []int, n int) []span {
+	var out []span
+	x := prefix
+	for i := 0; i < n && i < len(widths); i++ {
+		out = append(out, span{x0: x, x1: x + widths[i], col: i + 1})
+		x += widths[i] + len(sep)
 	}
 	return out
 }

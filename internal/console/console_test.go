@@ -33,7 +33,7 @@ type fakeSource struct {
 
 // Jobs normally show as running for at least minBusy; tests drive them
 // synchronously and need no delay.
-func init() { minBusy = 0 }
+func init() { minBusy, introMin = 0, 0 }
 
 func (f *fakeSource) Label() string { return "replay fixture" }
 func (f *fakeSource) Scope() string { return f.scope }
@@ -98,7 +98,7 @@ func start(t *testing.T, src Source, c tui.Caps, w, h int) *model {
 	return m
 }
 
-var named = map[string]bool{"enter": true, "esc": true, "tab": true, "shift+tab": true, "up": true, "down": true, "left": true, "right": true, "backspace": true, "pgdown": true, "pgup": true, "ctrl+c": true, "home": true, "end": true}
+var named = map[string]bool{"enter": true, "esc": true, "tab": true, "shift+tab": true, "up": true, "down": true, "left": true, "right": true, "backspace": true, "pgdown": true, "pgup": true, "ctrl+c": true, "home": true, "end": true, "shift+up": true, "shift+down": true, "shift+left": true, "shift+right": true}
 
 func key(s string) keyMsg {
 	if named[s] {
@@ -724,7 +724,7 @@ func TestOverviewNamesTheCluster(t *testing.T) {
 	f = fixture(t)
 	f.snap.Cluster = ClusterInfo{Name: "lab", Version: "v1.37.0"}
 	m = start(t, f, plainCaps, 120, 30)
-	if v := m.view(); !strings.Contains(v, "cluster lab · Kubernetes v1.37.0 · id ") {
+	if v := m.view(); !strings.Contains(v, "Cluster   lab  Kubernetes v1.37.0") || !strings.Contains(v, "KubeGuardrail") || !strings.Contains(v, "Snapshot") {
 		t.Fatalf("with names:\n%s", v)
 	}
 }
@@ -743,6 +743,9 @@ func TestTextModeHandsTheMouseToTheTerminal(t *testing.T) {
 	m.update(key("f"))
 	if m.s.tab != tabFindings {
 		t.Fatalf("tab = %d, want Findings", m.s.tab)
+	}
+	if f := stripStyle(m.footer()); !strings.Contains(f, "TEXT MODE") || !strings.Contains(f, "[s] back to the console") {
+		t.Fatalf("text mode must keep saying how to leave it: %q", f)
 	}
 	m.update(key("s"))
 	if m.textMode || m.termModes != mouseOn || strings.Contains(m.view(), "TEXT MODE") {
@@ -878,5 +881,36 @@ func TestCoverageColumnsLineUp(t *testing.T) {
 	}
 	if col < 0 {
 		t.Fatal("no coverage heading")
+	}
+}
+
+func TestIntroOnlyWhileTheFirstCollectionRuns(t *testing.T) {
+	m := newModel(context.Background(), newState(fixture(t), caps[0]))
+	m.update(sizeMsg{100, 30})
+	clock := time.Unix(1_700_000_000, 0)
+	m.now = func() time.Time { return clock }
+	cmds := m.start()
+	if !m.intro || !m.ticking() || m.tickPace() != introTick {
+		t.Fatal("the first collection does not open on the intro")
+	}
+	clock = clock.Add(introType / 2)
+	half := stripStyle(m.view())
+	if strings.Contains(half, introText) || !strings.Contains(half, introText[:5]) {
+		t.Fatalf("the line is not typing in:\n%s", half)
+	}
+	clock = clock.Add(introType)
+	full := stripStyle(m.view())
+	if !strings.Contains(full, introText) || !strings.Contains(full, caps[0].G().Bar) {
+		t.Fatalf("typed line or bar missing:\n%s", full)
+	}
+	checkFrame(t, m, 100, 30)
+	runCmds(m, cmds, 0)
+	if m.intro || strings.Contains(stripStyle(m.view()), introText) {
+		t.Fatal("the intro stayed after the collection")
+	}
+	// A later scan runs in the header, never on the intro.
+	runCmds(m, m.update(key("r")), 0)
+	if m.intro {
+		t.Fatal("a rescan brought the intro back")
 	}
 }

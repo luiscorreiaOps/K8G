@@ -55,6 +55,10 @@ type state struct {
 	running []activity
 	notices []notice
 	nextID  int
+	// sort is each list screen's order; cache holds built list screens.
+	sort   [tabCount]sortSpec
+	cache  map[int]cachedPage
+	tables map[int]cachedTable
 }
 
 func newState(src Source, caps tui.Caps) *state {
@@ -137,15 +141,15 @@ func (s *state) screen(t int) page {
 	}
 	switch t {
 	case tabFindings:
-		return s.findings()
+		return s.listPage(t, s.findings)
 	case tabIncidents:
-		return s.incidents()
+		return s.listPage(t, s.incidents)
 	case tabMap:
 		return s.mapPage()
 	case tabCoverage:
-		return s.coverage()
+		return s.listPage(t, s.coverage)
 	}
-	return s.overview()
+	return s.cached(t, s.overview)
 }
 
 func ref(r domain.ResourceRef) string {
@@ -198,7 +202,7 @@ func (s *state) sortedFindings() []domain.Finding {
 	var out []domain.Finding
 	q := strings.ToLower(s.filter)
 	for _, f := range fs {
-		if strings.Contains(strings.ToLower(ref(f.Resource)+" "+f.Analyzer+" "+f.Severity+" "+f.Explanation), q) {
+		if strings.Contains(findingText(f), q) {
 			out = append(out, f)
 		}
 	}
@@ -213,7 +217,7 @@ func (s *state) sortedIncidents() []domain.Incident {
 	var out []domain.Incident
 	q := strings.ToLower(s.filter)
 	for _, i := range is {
-		if strings.Contains(strings.ToLower(ref(i.Resource)+" "+strings.Join(i.Rules, " ")+" "+i.Severity), q) {
+		if strings.Contains(incidentText(i), q) {
 			out = append(out, i)
 		}
 	}
@@ -261,40 +265,45 @@ func (s *state) overview() page {
 	complete, total, status := s.coverageSummary()
 	scope := r.Namespace
 	if scope == "*" {
-		scope = "all namespaces"
+		scope = "All namespaces"
 	}
-	id := r.Cluster
-	if len(id) > 12 {
-		id = id[:12]
-	}
-	// A name and version, when known, come before the ID, which is what
-	// K8G itself goes by.
-	var about []string
-	if n := s.snap.Cluster.Name; n != "" {
-		about = append(about, "cluster "+safe(n))
-	}
-	if v := s.snap.Cluster.Version; v != "" {
-		about = append(about, "Kubernetes "+safe(v))
-	}
-	about = append(about, "id "+safe(id))
 	sep := " · "
 	if !s.caps.Unicode {
 		sep = ", "
 	}
-	info := []line{
-		txt(tui.Strong, "K8G console", tui.Meta, "  KubeGuardrail read-only evidence console"),
-		txt(tui.Meta, "source    ", safe(s.src.Label()), tui.Meta, "  "+strings.Join(about, sep)),
-		txt(tui.Meta, "scope     ", safe(scope), tui.Meta, fmt.Sprintf("  collected %s in %s", s.snap.Bundle.CollectedAt.UTC().Format("15:04:05 UTC"), s.snap.Took.Round(100*time.Millisecond))),
-		txt(tui.Meta, "coverage  ", tui.CoverageRole(status), g.Dot+" "+status, tui.Meta, fmt.Sprintf("  %d/%d lists complete, %d objects", complete, total, len(s.snap.Bundle.Evidence))),
+	cluster := s.snap.Cluster.Name
+	if cluster == "" {
+		cluster = s.src.Label()
 	}
-	// The mark on the left, the source facts beside it.
+	var about []string
+	if v := s.snap.Cluster.Version; v != "" {
+		about = append(about, "Kubernetes "+safe(v))
+	}
+	if id := r.Cluster; id != "" && s.snap.Cluster.Name == "" {
+		about = append(about, "id "+safe(id[:min(len(id), 12)]))
+	}
+	label := func(name string) seg { return seg{tui.Meta, fmt.Sprintf("%-10s", name)} }
+	info := []line{
+		txt(tui.Strong, "KubeGuardrail"),
+		txt(tui.Meta, "Kubernetes operational intelligence"),
+		nil,
+		append(line{label("Cluster")}, txt(tui.Plain, safe(cluster), tui.Meta, "  "+strings.Join(about, sep))...),
+		append(line{label("Scope")}, txt(tui.Plain, safe(scope))...),
+		append(line{label("Snapshot")}, txt(tui.Plain, s.snap.Bundle.CollectedAt.UTC().Format("15:04:05 UTC")+sep+s.snap.Took.Round(100*time.Millisecond).String())...),
+		append(line{label("Coverage")}, txt(tui.CoverageRole(status), g.Dot+" "+capital(status), tui.Meta, fmt.Sprintf("  %d/%d lists%s%d objects", complete, total, sep, len(s.snap.Bundle.Evidence)))...),
+	}
+	// The mark on the left, the cluster facts beside it; the facts may
+	// run longer than the mark.
+	art := s.caps.FoxArt()
 	var head []line
-	for i, runs := range s.caps.FoxArt() {
+	for i := range max(len(art), len(info)) {
 		l := line{{tui.Plain, " "}}
 		width := 0
-		for _, r := range runs {
-			l = append(l, seg{r.Role, r.Text})
-			width += len([]rune(r.Text))
+		if i < len(art) {
+			for _, r := range art[i] {
+				l = append(l, seg{r.Role, r.Text})
+				width += len([]rune(r.Text))
+			}
 		}
 		if i < len(info) && len(info[i]) > 0 {
 			l = append(l, seg{tui.Plain, strings.Repeat(" ", 14-width)})
@@ -304,17 +313,15 @@ func (s *state) overview() page {
 	}
 	head = append(head, nil)
 	c := counts(r.Findings)
-	max := 1
+	most := 1
 	for _, v := range c {
-		if v > max {
-			max = v
-		}
+		most = max(most, v)
 	}
 	head = append(head, txt(tui.Strong, " FINDINGS", tui.Meta, fmt.Sprintf("  %d total", len(r.Findings))))
 	for _, sev := range []string{"critical", "warning", "info"} {
 		n := c[sev]
 		width := 24
-		filled := n * width / max
+		filled := n * width / most
 		if n > 0 && filled == 0 {
 			filled = 1
 		}
@@ -322,7 +329,15 @@ func (s *state) overview() page {
 	}
 	head = append(head, nil, txt(tui.Strong, " INCIDENTS", tui.Meta, "  grouped by owning workload; open one to investigate"))
 	p := page{title: tabs[tabOverview], head: head, empty: "  No incidents: no findings to group in this snapshot."}
-	p.items = s.incidentItems(5)
+	top := s.sortedIncidents()
+	top = top[:min(len(top), 5)]
+	if rows, acts := s.incidentRows(top); len(rows) > 0 {
+		heading := []line{txt(tui.Strong, "  SEVERITY"), txt(tui.Strong, "RESOURCE"), txt(tui.Strong, "FINDINGS"), txt(tui.Strong, "RULES")}
+		aligned := align(g.Ellipsis, "  ", incidentCols, append([][]line{heading}, rows...)...)
+		for i, l := range aligned[1:] {
+			p.items = append(p.items, item{l: append(txt(" "), l...), act: acts[i]})
+		}
+	}
 	return p
 }
 
@@ -343,51 +358,61 @@ func stripStyle(s string) string {
 	return b.String()
 }
 
-func (s *state) incidentItems(limit int) []item {
-	var items []item
-	var rows [][]line
-	var shown []domain.Incident
-	for i, inc := range s.sortedIncidents() {
-		if limit > 0 && i == limit {
-			break
-		}
-		shown = append(shown, inc)
+// incidentRows are the incident list's cells and what Enter does.
+func (s *state) incidentRows(is []domain.Incident) ([][]line, []func(*state) *job) {
+	rows := make([][]line, len(is))
+	acts := make([]func(*state) *job, len(is))
+	for i, inc := range is {
 		n := len(inc.FindingRefs)
-		rows = append(rows, []line{
+		rows[i] = []line{
 			txt(tui.SeverityRole(inc.Severity), s.caps.G().Dot+" "+inc.Severity),
 			txt(refSegs(inc.Resource, 0)),
 			txt(tui.Meta, fmt.Sprintf("%d %s", n, plural(n, "finding", "findings"))),
 			txt(tui.Rule, safe(strings.Join(inc.Rules, ", "))),
-		})
+		}
+		acts[i] = func(st *state) *job { return &job{kind: "investigate", target: target(inc.Resource)} }
 	}
-	for i, l := range align(s.caps.G().Ellipsis, "  ", []col{{}, {max: 48}, {}, {}}, rows...) {
-		inc := shown[i]
-		items = append(items, item{
-			l:   append(txt(" "), l...),
-			act: func(st *state) *job { return &job{kind: "investigate", target: target(inc.Resource)} },
-		})
-	}
-	return items
+	return rows, acts
 }
 
-func (s *state) findings() page {
-	fs := s.sortedFindings()
-	head := []line{txt(tui.Meta, fmt.Sprintf(" %d %s", len(fs), plural(len(fs), "finding", "findings")), tui.Meta, filterNote(s.filter), tui.Meta, "  Enter or click opens one; / filters")}
-	p := page{title: tabs[tabFindings], head: head, empty: "  No findings from available evidence; this is not a cluster health guarantee."}
+var incidentCols = []col{{}, {max: 48}, {}, {}}
+
+func (s *state) incidents() table {
+	is := domain.SortedIncidents(s.snap.Report.Incidents)
+	p := page{title: tabs[tabIncidents], empty: "  No incidents in this snapshot."}
+	rows, acts := s.incidentRows(is)
+	tb := s.newTable(tabIncidents, p, []string{"  SEVERITY", "RESOURCE", "FINDINGS", "RULES"}, incidentCols, rows, func(i, col int) sortKey { return incidentKey(is[i], col) })
+	tb.search = make([]string, len(is))
+	for i := range tb.items {
+		tb.items[i].act = acts[i]
+		tb.search[i] = incidentText(is[i])
+	}
+	tb.head = func(n int) []line {
+		return []line{txt(tui.Meta, fmt.Sprintf(" %d incident(s)", n), tui.Meta, filterNote(s.filter), tui.Meta, "  not causal proof; Enter investigates; Shift+arrows or < > sort")}
+	}
+	return tb
+}
+
+func (s *state) findings() table {
+	fs := domain.SortedFindings(s.snap.Report.Findings)
+	p := page{title: tabs[tabFindings], empty: "  No findings from available evidence; this is not a cluster health guarantee."}
 	// Columns are as wide as their widest entry, so the observation keeps
 	// the rest of the row.
-	var rows [][]line
-	for _, f := range fs {
-		rows = append(rows, []line{txt(tui.SeverityRole(f.Severity), s.caps.G().Dot+" "+f.Severity), txt(refSegs(f.Resource, 0)), txt(tui.Rule, safe(f.Analyzer)), txt(tui.Meta, safe(f.Explanation))})
+	rows := make([][]line, len(fs))
+	for i, f := range fs {
+		rows[i] = []line{txt(tui.SeverityRole(f.Severity), s.caps.G().Dot+" "+f.Severity), txt(refSegs(f.Resource, 0)), txt(tui.Rule, safe(f.Analyzer)), txt(tui.Meta, safe(f.Explanation))}
 	}
-	for i, l := range align(s.caps.G().Ellipsis, "  ", []col{{}, {max: 48}, {max: 34}, {}}, rows...) {
+	tb := s.newTable(tabFindings, p, []string{"  SEVERITY", "RESOURCE", "RULE", "OBSERVATION"}, []col{{}, {max: 48}, {max: 34}, {}}, rows, func(i, col int) sortKey { return findingKey(fs[i], col) })
+	tb.search = make([]string, len(fs))
+	for i := range tb.items {
 		f := fs[i]
-		p.items = append(p.items, item{
-			l:   append(txt(" "), l...),
-			act: func(st *state) *job { st.push(st.findingDetail(f)); return nil },
-		})
+		tb.items[i].act = func(st *state) *job { st.push(st.findingDetail(f)); return nil }
+		tb.search[i] = findingText(f)
 	}
-	return p
+	tb.head = func(n int) []line {
+		return []line{txt(tui.Meta, fmt.Sprintf(" %d %s", n, plural(n, "finding", "findings")), tui.Meta, filterNote(s.filter), tui.Meta, "  Enter opens; / filters; Shift+arrows or < > sort")}
+	}
+	return tb
 }
 
 func filterNote(f string) string {
@@ -397,37 +422,27 @@ func filterNote(f string) string {
 	return "  filter: " + safe(f)
 }
 
-func (s *state) incidents() page {
-	head := []line{txt(tui.Meta, fmt.Sprintf(" %d incident(s)", len(s.sortedIncidents())), tui.Meta, filterNote(s.filter), tui.Meta, "  ownership correlation is not causal proof; Enter investigates")}
-	return page{title: tabs[tabIncidents], head: head, items: s.incidentItems(0), empty: "  No incidents in this snapshot."}
-}
-
-func (s *state) coverage() page {
+func (s *state) coverage() table {
 	complete, total, _ := s.coverageSummary()
 	head := []line{
 		txt(tui.Meta, fmt.Sprintf(" %d of %d lists complete; a partial list means absence proves nothing", complete, total)),
 	}
 	p := page{title: tabs[tabCoverage]}
-	rows := [][]line{{txt(tui.Strong, "RESOURCE"), txt(tui.Strong, "STATUS"), txt(tui.Strong, "OBJECTS"), txt(tui.Strong, "PAGES"), txt(tui.Strong, "REASON")}}
-	for _, c := range domain.SortedCoverage(s.snap.Report.Coverage) {
+	cs := domain.SortedCoverage(s.snap.Report.Coverage)
+	rows := make([][]line, len(cs))
+	for i, c := range cs {
 		reason := c.Reason
 		if len(c.IncompleteNamespaces) > 0 {
 			reason += " in " + strings.Join(c.IncompleteNamespaces, ",")
 		}
-		rows = append(rows, []line{txt(resourceName(c.Resource)), txt(tui.CoverageRole(c.Status), c.Status), txt(fmt.Sprint(c.Objects)), txt(fmt.Sprint(c.Pages)), txt(tui.Meta, safe(reason))})
+		rows[i] = []line{txt(resourceName(c.Resource)), txt(tui.CoverageRole(c.Status), c.Status), txt(fmt.Sprint(c.Objects)), txt(fmt.Sprint(c.Pages)), txt(tui.Meta, safe(reason))}
 	}
-	table := align(s.caps.G().Ellipsis, "  ", []col{{max: 48}, {}, {right: true}, {right: true}, {}}, rows...)
-	// The heading lines up with the rows, which the list draws after a
-	// pointer and a number column.
-	head = append(head, append(txt("      "), table[0]...))
 	p.head = head
-	for _, l := range table[1:] {
-		p.items = append(p.items, item{l: append(txt(" "), l...)})
-	}
+	tb := s.newTable(tabCoverage, p, []string{"RESOURCE", "STATUS", "OBJECTS", "PAGES", "REASON"}, []col{{max: 48}, {}, {right: true}, {right: true}, {}}, rows, func(i, col int) sortKey { return coverageKey(cs[i], col) })
 	for _, n := range s.snap.Notes {
-		p.items = append(p.items, item{l: txt(tui.Warning, " note ", safe(n))})
+		tb.extra = append(tb.extra, item{l: txt(tui.Warning, " note ", safe(n))})
 	}
-	return p
+	return tb
 }
 
 func (s *state) findingDetail(f domain.Finding) page {
@@ -570,6 +585,8 @@ func (s *state) help() page {
 		k("Tab  Shift+Tab  left/right", "next or previous screen"),
 		k("o f i m c h", "Overview, Findings, Incidents, Map, Coverage, Help"),
 		k("/", "filter findings and incidents"),
+		k("Shift+left/right  < >", "sort Findings, Incidents or Coverage by the previous or next column"),
+		k("Shift+up/down", "sort ascending or descending; or click a column heading (again flips it)"),
 		k("r", "collect a new snapshot"),
 		k("s", "text mode: the terminal takes the mouse, drag to select and copy; s again to return (Shift+drag also selects in most terminals)"),
 		k(":", "type a command"),
@@ -581,6 +598,7 @@ func (s *state) help() page {
 		k(":explain <rule>", "what a finding rule means (e.g. pod.crash-loop)"),
 		k(":ns <a,b> | :ns all", "change the namespace scope and collect again"),
 		k(":find <text>", "filter; :find alone clears it"),
+		k(":sort [column] [asc|desc]", "sort the list; :sort alone restores the default order"),
 		k(":open <n>", "open row n"),
 		k(":scan", "collect again"),
 		k(":overview ... :help", "go to a screen"),
@@ -602,4 +620,21 @@ func plural(n int, one, many string) string {
 		return one
 	}
 	return many
+}
+
+// capital upper-cases a word's first letter.
+func capital(w string) string {
+	if w == "" {
+		return w
+	}
+	return strings.ToUpper(w[:1]) + w[1:]
+}
+
+// findingText and incidentText are what the / filter searches.
+func findingText(f domain.Finding) string {
+	return strings.ToLower(ref(f.Resource) + " " + f.Analyzer + " " + f.Severity + " " + f.Explanation)
+}
+
+func incidentText(i domain.Incident) string {
+	return strings.ToLower(ref(i.Resource) + " " + strings.Join(i.Rules, " ") + " " + i.Severity)
 }

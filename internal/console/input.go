@@ -204,6 +204,10 @@ func (p *parser) escape() (any, int) {
 			}
 			return nil, n
 		}
+		if k, ok := csiKeys[final]; ok && params == "1;2" && final >= 'A' && final <= 'D' {
+			// Shift with an arrow (xterm modifier 2).
+			return keyMsg{key: "shift+" + k}, n
+		}
 		if k, ok := csiKeys[final]; ok && !strings.ContainsAny(params, "?>") {
 			return keyMsg{key: k}, n
 		}

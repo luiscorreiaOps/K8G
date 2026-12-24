@@ -16,7 +16,7 @@ import (
 const maxCommand = 200
 
 // commandNames are the accepted commands, for completion hints.
-var commandNames = []string{"overview", "findings", "incidents", "map", "coverage", "help", "investigate", "inv", "explain", "ns", "find", "open", "scan", "quit"}
+var commandNames = []string{"overview", "findings", "incidents", "map", "coverage", "help", "investigate", "inv", "explain", "ns", "find", "sort", "open", "scan", "quit"}
 
 // suggest returns the commands that start with the typed word.
 func suggest(input string) []string {
@@ -128,6 +128,9 @@ func (s *state) run(input string) *job {
 		} else {
 			s.setTab(tabFindings)
 		}
+		return nil
+	case "sort":
+		s.sortCommand(arg)
 		return nil
 	case "open":
 		n, err := strconv.Atoi(arg)

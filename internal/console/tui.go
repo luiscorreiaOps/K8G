@@ -43,6 +43,8 @@ type zone struct {
 	tab       int
 	item      int
 	button    int
+	// sort is 1 + a list column whose heading was drawn here; 0 is none.
+	sort int
 }
 
 // layout is what the last view drew where, for mouse hits.
@@ -76,6 +78,9 @@ type model struct {
 	escs      int
 	blinkFrom int
 	now       func() time.Time
+	// intro is on during the first collection, from introFrom.
+	intro     bool
+	introFrom time.Time
 }
 
 func newModel(ctx context.Context, s *state) *model {
@@ -85,13 +90,13 @@ func newModel(ctx context.Context, s *state) *model {
 // ticking reports whether the screen changes on its own: a spinner, a
 // notice to expire or a blinking input cursor.
 func (m *model) ticking() bool {
-	return len(m.s.running) > 0 || len(m.s.notices) > 0 || m.mode != ""
+	return m.intro || len(m.s.running) > 0 || len(m.s.notices) > 0 || m.mode != ""
 }
 
 // held delays a job's result until it has shown as running for minBusy,
 // so even a fast job is seen to run. The context ends the wait.
-func held(ctx context.Context, started time.Time, msg any) any {
-	if d := minBusy - time.Since(started); d > 0 {
+func held(ctx context.Context, started time.Time, least time.Duration, msg any) any {
+	if d := least - time.Since(started); d > 0 {
 		t := time.NewTimer(d)
 		defer t.Stop()
 		select {
@@ -103,7 +108,10 @@ func held(ctx context.Context, started time.Time, msg any) any {
 }
 
 // start begins the first collection.
-func (m *model) start() []cmd { return m.do(&job{kind: "scan"}) }
+func (m *model) start() []cmd {
+	m.intro, m.introFrom = true, m.now()
+	return m.do(&job{kind: "scan"})
+}
 
 // do runs a job from an action or command.
 func (m *model) do(j *job) []cmd {
@@ -127,6 +135,10 @@ func (m *model) do(j *job) []cmd {
 		}
 		id := m.s.begin("scan", "", "collecting "+safe(scope), now)
 		src, ctx := m.s.src, m.ctx
+		least := minBusy
+		if m.intro {
+			least = max(least, introMin)
+		}
 		return []cmd{func() any {
 			started := time.Now()
 			var snap *Snapshot
@@ -134,7 +146,7 @@ func (m *model) do(j *job) []cmd {
 				snap, err = src.Snapshot(ctx)
 				return err
 			})
-			return held(ctx, started, snapshotMsg{id, snap, err})
+			return held(ctx, started, least, snapshotMsg{id, snap, err})
 		}}
 	case "investigate":
 		if m.s.snap == nil {
@@ -157,7 +169,7 @@ func (m *model) do(j *job) []cmd {
 				r, err = src.Investigate(ctx, snap, target)
 				return err
 			})
-			return held(ctx, started, investigationMsg{id, target, r, err})
+			return held(ctx, started, minBusy, investigationMsg{id, target, r, err})
 		}}
 	}
 	return nil
@@ -184,6 +196,7 @@ func (m *model) update(msg any) []cmd {
 		m.frame++
 		m.s.expire(m.now())
 	case snapshotMsg:
+		m.intro = false
 		a, _ := m.s.finish(msg.id)
 		took := elapsed(m.now().Sub(a.started))
 		if msg.err != nil {
@@ -313,6 +326,14 @@ func (m *model) key(k keyMsg) []cmd {
 		m.s.setTab(tabHelp)
 	case "s":
 		m.toggleTextMode()
+	case "shift+left", "<":
+		m.s.sortStep(-1)
+	case "shift+right", ">":
+		m.s.sortStep(1)
+	case "shift+up":
+		m.s.sortDirection(false)
+	case "shift+down":
+		m.s.sortDirection(true)
 	case "o", "f", "i", "m", "c", "h":
 		return m.do(m.s.run(key))
 	}
@@ -326,7 +347,7 @@ func (m *model) toggleTextMode() {
 	m.textMode = !m.textMode
 	if m.textMode {
 		m.termModes = mouseOff
-		m.s.say("text mode: drag to select and copy with your terminal; press s to give the mouse back to the console")
+		m.s.flash, m.s.flashRole = "", tui.Plain
 		return
 	}
 	m.termModes = mouseOn
@@ -429,6 +450,8 @@ func (m *model) mouse(e mouseMsg) []cmd {
 			continue
 		}
 		switch {
+		case z.sort > 0:
+			m.s.sortHeader(z.sort)
 		case z.tab >= 0:
 			m.s.setTab(z.tab)
 		case z.button >= 0:
@@ -460,6 +483,9 @@ func (m *model) view() string {
 	if m.w < minWidth || m.h < minHeight {
 		return fmt.Sprintf("K8G console needs at least %dx%d; this terminal is %dx%d.\nEnlarge it, or press q to quit.", minWidth, minHeight, m.w, m.h)
 	}
+	if m.intro {
+		return m.introView()
+	}
 	var rows []string
 	// Header: brand badge (colored as a status light), source, scope,
 	// activity, read-only badge.
@@ -480,9 +506,9 @@ func (m *model) view() string {
 	for _, n := range m.s.notices {
 		left += "  " + c.Paint(n.role, n.text)
 	}
-	right := c.Paint(tui.OK, "READ-ONLY") + " "
+	right := c.Paint(tui.OK, headerMark(c, "◈")+"READ-ONLY") + " "
 	if m.textMode {
-		right = c.Paint(tui.Keyword, "TEXT MODE") + "  " + right
+		right = c.Paint(tui.Info, headerMark(c, "◇")+"TEXT MODE") + "   " + right
 	}
 	rows = append(rows, fit(left, right, m.w))
 	// Tabs: full names, or on a narrow terminal clickable letters plus the
@@ -542,7 +568,14 @@ func (m *model) view() string {
 			head = head[:max(0, room)]
 		}
 	}
-	for _, l := range head {
+	for i, l := range head {
+		if p.headRow == i+1 && len(m.s.stack) == 0 {
+			for _, sp := range p.sortSpans {
+				if sp.x0 < m.w {
+					lay.zones = append(lay.zones, zone{y: len(rows), x0: sp.x0, x1: min(sp.x1, m.w), tab: -1, item: -1, button: -1, sort: sp.col})
+				}
+			}
+		}
 		rows = append(rows, ansi.Truncate(l.render(c), m.w, g.Ellipsis))
 	}
 	space := m.h - len(rows) - footer
@@ -671,6 +704,10 @@ func (m *model) footer() string {
 		return ansi.Truncate(" "+c.Paint(tui.Keyword, "/")+string(m.input)+m.cursor()+c.Paint(tui.Meta, "   Enter keeps the filter, Esc clears it"), m.w, "")
 	case m.numBuf != "":
 		return " " + c.Paint(tui.Keyword, "row "+m.numBuf) + c.Paint(tui.Meta, "  type more digits or press Enter")
+	case m.textMode && m.s.flash == "":
+		// A standing message, not a one-off notice: it stays while text
+		// mode is on and says how to leave it.
+		return ansi.Truncate(" "+c.Badge(tui.Info, "TEXT MODE")+"  drag to select, then copy with your terminal   "+c.Paint(tui.Keyword, "[s]")+" back to the console", m.w, c.G().Ellipsis)
 	case m.s.flash != "":
 		role := m.s.flashRole
 		if role == tui.Plain {
@@ -684,6 +721,14 @@ func (m *model) footer() string {
 		b.WriteString(" " + c.Paint(tui.Keyword, k[0]) + " " + c.Paint(tui.Meta, k[1]) + " ")
 	}
 	return ansi.Truncate(b.String(), m.w, "")
+}
+
+// headerMark is a header badge's symbol, or nothing without Unicode.
+func headerMark(c tui.Caps, mark string) string {
+	if !c.Unicode {
+		return ""
+	}
+	return mark + " "
 }
 
 // cursor is the input cursor: a block that blinks about twice a second,

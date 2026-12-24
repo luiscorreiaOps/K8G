@@ -19,6 +19,7 @@ func TestParserKeysOfCommonTerminals(t *testing.T) {
 		"\x1b[7~\x1b[8~\x1bOH\x1bOF":      {keyMsg{key: "home"}, keyMsg{key: "end"}, keyMsg{key: "home"}, keyMsg{key: "end"}}, // rxvt, xterm SS3
 		"\x1b[5~\x1b[6~\x1b[Z":            {keyMsg{key: "pgup"}, keyMsg{key: "pgdown"}, keyMsg{key: "shift+tab"}},
 		"\x1b[1;5A":                       {keyMsg{key: "up"}}, // ctrl+up
+		"\x1b[1;2A\x1b[1;2B\x1b[1;2C\x1b[1;2D": {keyMsg{key: "shift+up"}, keyMsg{key: "shift+down"}, keyMsg{key: "shift+right"}, keyMsg{key: "shift+left"}},
 		"\r\n\t\x7f\x08\x03":              {keyMsg{key: "enter"}, keyMsg{key: "enter"}, keyMsg{key: "tab"}, keyMsg{key: "backspace"}, keyMsg{key: "backspace"}, keyMsg{key: "ctrl+c"}},
 		"q":                               {keyMsg{key: "q", runes: []rune("q")}},
 		":map x":                          {keyMsg{runes: []rune(":map x")}},
