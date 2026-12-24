@@ -10,6 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sort"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
@@ -181,9 +184,16 @@ func appendCaseEvents(ctx context.Context, tx *sql.Tx, events []sre.Event) ([]sr
 		seq++
 		r.seq, r.prevHash = seq, prev
 		r.hash = r.computeHash()
-		if _, err := tx.ExecContext(ctx, `INSERT INTO incident_case_events (`+caseColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			r.seq, r.incidentID, r.at, r.kind, r.origin, r.actor, r.recordedBy, r.owner, r.note, r.stillObserved, r.onset, r.cluster, r.namespace, r.resource, r.prevHash, r.hash); err != nil {
+		res, err := tx.ExecContext(ctx, `INSERT INTO incident_case_events (`+caseColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			r.seq, r.incidentID, r.at, r.kind, r.origin, r.actor, r.recordedBy, r.owner, r.note, r.stillObserved, r.onset, r.cluster, r.namespace, r.resource, r.prevHash, r.hash)
+		if err != nil {
 			return nil, err
+		}
+		// A trigger added outside K8G can drop the row (RAISE(IGNORE))
+		// and still report success; an event that was not stored is an
+		// error, never a silent no-op.
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			return nil, fmt.Errorf("%w: event %d was not stored (%d rows written); run 'k8g cases verify'", ErrCaseLogTampered, r.seq, n)
 		}
 		prev = r.hash
 		out = append(out, r.event())
@@ -463,8 +473,12 @@ type CaseChainReport struct {
 	FirstBrokenSeq int64  `json:"firstBrokenSeq,omitempty"`
 	Problem        string `json:"problem,omitempty"`
 	Head           string `json:"head,omitempty"`
-	// AppendOnly says both triggers that refuse UPDATE and DELETE exist.
+	// AppendOnly says the triggers on the log are exactly the ones K8G
+	// creates (the two that refuse UPDATE and DELETE, with their bodies)
+	// and no other.
 	AppendOnly bool `json:"appendOnly"`
+	// Triggers names what differs when AppendOnly is false.
+	Triggers string `json:"triggers,omitempty"`
 	// Limit states what the chain cannot detect.
 	Limit string `json:"limit"`
 }
@@ -481,11 +495,11 @@ func (s *Store) VerifyCaseChain(ctx context.Context) (CaseChainReport, error) {
 		return rep, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	var triggers int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'incident_case_events' AND name IN ('incident_case_events_no_update', 'incident_case_events_no_delete')`).Scan(&triggers); err != nil {
+	problem, err := caseLogTriggerProblem(ctx, tx)
+	if err != nil {
 		return rep, err
 	}
-	rep.AppendOnly = triggers == 2
+	rep.AppendOnly, rep.Triggers = problem == "", problem
 	rows, err := tx.QueryContext(ctx, `SELECT `+caseColumns+` FROM incident_case_events ORDER BY seq`)
 	if err != nil {
 		return rep, err
@@ -529,18 +543,18 @@ func (s *Store) VerifyCaseChain(ctx context.Context) (CaseChainReport, error) {
 var ErrCaseLogTampered = errors.New("the case log does not verify")
 
 // checkCaseLog is the cheap check a human action makes before it appends:
-// the append-only triggers are in place, every row of this incident
+// the triggers on the log are exactly K8G's append-only ones, every row of this incident
 // matches its hash, and the last two rows of the whole log match their
 // hashes and link. A full check of every row is 'k8g cases verify'.
 // Detection (Upsert) does not make this check: it keeps recording what it
 // observes, and verify still reports the damage.
 func checkCaseLog(ctx context.Context, tx *sql.Tx, incidentID string) error {
-	var triggers int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'incident_case_events' AND name IN ('incident_case_events_no_update', 'incident_case_events_no_delete')`).Scan(&triggers); err != nil {
+	problem, err := caseLogTriggerProblem(ctx, tx)
+	if err != nil {
 		return err
 	}
-	if triggers != 2 {
-		return fmt.Errorf("%w: its append-only triggers are missing, so the file was changed outside k8g; run 'k8g cases verify'", ErrCaseLogTampered)
+	if problem != "" {
+		return fmt.Errorf("%w: %s, so the file was changed outside k8g; run 'k8g cases verify'", ErrCaseLogTampered, problem)
 	}
 	check := func(query string, args ...any) error {
 		rows, err := tx.QueryContext(ctx, query, args...)
@@ -574,3 +588,70 @@ func checkCaseLog(ctx context.Context, tx *sql.Tx, incidentID string) error {
 
 // maxCaseCheckRows bounds the rows of one incident checkCaseLog reads.
 const maxCaseCheckRows = 10000
+
+// caseLogTriggers is the normalized DDL, by name, of the triggers this
+// binary's migrations create on incident_case_events, read once from a
+// scratch in-memory database (as import's knownSchemaObjects does).
+var caseLogTriggers = sync.OnceValues(func() (map[string]string, error) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1) // one connection, so one in-memory database
+	if err := (&Store{db: db}).migrate(); err != nil {
+		return nil, err
+	}
+	return readCaseLogTriggers(context.Background(), db)
+})
+
+// readCaseLogTriggers returns the normalized DDL, by name, of every
+// trigger on incident_case_events in q.
+func readCaseLogTriggers(ctx context.Context, q querier) (map[string]string, error) {
+	rows, err := q.QueryContext(ctx, `SELECT name, COALESCE(sql, '') FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'incident_case_events'`)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	err = eachRow(rows, func() error {
+		var name, ddl string
+		if err := rows.Scan(&name, &ddl); err != nil {
+			return err
+		}
+		out[name] = normalizeDDL(ddl)
+		return nil
+	})
+	return out, err
+}
+
+// caseLogTriggerProblem compares the triggers on incident_case_events in q
+// with the ones K8G creates: a missing one, one whose body differs (a
+// no-op under the same name) and any extra one (which could drop or alter
+// appended rows) are each named. It returns "" when they match exactly.
+func caseLogTriggerProblem(ctx context.Context, q querier) (string, error) {
+	want, err := caseLogTriggers()
+	if err != nil {
+		return "", err
+	}
+	have, err := readCaseLogTriggers(ctx, q)
+	if err != nil {
+		return "", err
+	}
+	var problems []string
+	for name, ddl := range have {
+		w, ok := want[name]
+		switch {
+		case !ok:
+			problems = append(problems, fmt.Sprintf("it has a trigger %q that K8G does not create", name))
+		case ddl != w:
+			problems = append(problems, fmt.Sprintf("its trigger %q has a body K8G does not create", name))
+		}
+	}
+	for name := range want {
+		if _, ok := have[name]; !ok {
+			problems = append(problems, fmt.Sprintf("its append-only trigger %q is missing", name))
+		}
+	}
+	sort.Strings(problems)
+	return strings.Join(problems, "; "), nil
+}

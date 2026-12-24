@@ -10,7 +10,8 @@ import (
 
 // lockChain is an O_EXCL lock file where flock is not available. A crash
 // can leave it behind; it is then reported for operator investigation,
-// never broken.
+// never broken. An error creating the file other than its existence is a
+// *chainLockOpenError.
 func (s *State) lockChain(wait time.Duration) (func(), error) {
 	deadline := time.Now().Add(wait)
 	for {
@@ -20,11 +21,16 @@ func (s *State) lockChain(wait time.Duration) (func(), error) {
 			return func() { _ = s.root.Remove(auditChainLockName) }, nil
 		}
 		if !os.IsExist(err) {
-			return nil, err
+			return nil, &chainLockOpenError{err}
 		}
 		if time.Now().After(deadline) {
 			return nil, errors.New("audit hash chain lock held; stale lock requires explicit operator investigation if no attempt is genuinely in flight")
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
+}
+
+// lockChainReadOnly cannot take this lock without creating its file.
+func (s *State) lockChainReadOnly(time.Duration) (func(), error) {
+	return nil, &chainLockOpenError{errors.New("the lock file cannot be created in this directory")}
 }

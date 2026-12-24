@@ -217,7 +217,7 @@ config import` restores them, for example after reinstalling a machine:
 ```bash
 k8g config export --out k8g-backup.tgz --config k8g-config.json   --model-config models.json --local-rules rules.json --learned-pack ~/k8g/learned
 k8g config import k8g-backup.tgz --dry-run      # the plan, nothing written
-k8g config import k8g-backup.tgz --replace      # replace what differs, keeping .bak copies
+k8g config import k8g-backup.tgz --replace --learned-pack ~/k8g/learned   # replace what differs, keeping .bak copies
 ```
 
 It holds the console settings, the `--config` file, the model profiles, a
@@ -241,9 +241,23 @@ sizes within bounds; a format no newer than this K8G; and each file
 against the checks of the command that owns it. It prints the plan
 (create, replace or unchanged, with a summary of the differences);
 replacing needs `--replace` and keeps the old file as
-`<name>.bak-<time>`; `--only console,models,...` restores some kinds. A
-file returns to where it was under your home directory; one from elsewhere
-needs `--dest DIR`. Exports and imports are recorded in
+`<name>.bak-<time>`; `--only console,models,...` restores some kinds.
+
+Each kind restores only to a fixed place, which the plan shows:
+
+| Kind | Where it goes |
+| --- | --- |
+| `console` | the console settings file (`--console-settings`), always |
+| `cli`, `models`, `rules` | back where it was under your home directory, ending in `.json` (rules also `.yaml`, `.yml`); from elsewhere, `--dest DIR` |
+| `db` | the file named by `--incidents-db FILE`; without it, back where it was only inside K8G's config directory (`k8g/` in your user config directory, e.g. `~/.config/k8g`), ending in `.db` |
+| `learned` | the directories named by `--learned-pack DIR`, one per pack in the backup's order; without them, back where it was only inside K8G's config directory; only a generation's own files |
+
+`--dest DIR` puts every entry but the console settings under `DIR` by its
+name in the backup. An import never writes under a hidden directory (other
+than the way to K8G's config directory), through a symbolic link (a linked
+file or any linked directory on the way), or over anything but a regular
+file, so a backup cannot aim a file at `~/.ssh`, a shell profile or an
+autostart entry. Exports and imports are recorded in
 `backup-audit.log` next to the console settings, with the account, kinds,
 paths and checksums, never content.
 

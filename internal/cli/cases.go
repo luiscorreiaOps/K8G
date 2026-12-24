@@ -384,7 +384,7 @@ k8g cases verify --db ~/k8g/incidents.db -o json`,
 				return fail(1, fmt.Sprintf("the case log does not verify at seq %d", rep.FirstBrokenSeq))
 			}
 			if !rep.AppendOnly {
-				return fail(1, "the case log's append-only triggers are missing")
+				return fail(1, "the case log's triggers are not the ones K8G creates: "+rep.Triggers)
 			}
 			return nil
 		}}
@@ -679,7 +679,7 @@ func renderCaseVerify(out io.Writer, rep incidentstore.CaseChainReport) error {
 	if rep.AppendOnly {
 		v.wrapped(3, 2, tui.Plain, "Append-only triggers are in place.")
 	} else {
-		v.wrapped(3, 2, tui.Critical, "The triggers that refuse updates and deletes are missing: the file was changed outside K8G.")
+		v.wrapped(3, 2, tui.Critical, "The triggers on the log are not the ones K8G creates ("+rep.Triggers+"): the file was changed outside K8G.")
 	}
 	if rep.Head != "" {
 		v.wrapped(3, 2, tui.Meta, "Head: "+rep.Head)

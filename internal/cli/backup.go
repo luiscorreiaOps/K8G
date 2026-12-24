@@ -210,29 +210,52 @@ func auditBackup(dir, event, archive string, entries []backup.Entry) error {
 // restoreItem is one entry of an import plan.
 type restoreItem struct {
 	backup.File
-	target string
+	// target is where the entry goes; base is the directory it was
+	// placed under (home, --dest, or a directory a flag named), from
+	// which every directory down to target must be a real one.
+	target, base string
 	// action is create, replace or unchanged; summary says how it differs.
 	action, summary string
 }
 
+// restorePlaces are where an import may write. console is the console
+// settings file. dest, when set, receives every other entry under its
+// archive name. db and learned are places the user named for the
+// incidents database and the learned packs (by pack number, from 1).
+type restorePlaces struct {
+	console, dest, db string
+	learned           []string
+	// home is the home directory; k8gDir is K8G's own config directory
+	// (<user config dir>/k8g), the only hidden directory an entry may
+	// return to without a flag.
+	home, k8gDir string
+}
+
+// defaultRestorePlaces fills home and k8gDir from the environment.
+func defaultRestorePlaces(console string) restorePlaces {
+	p := restorePlaces{console: console, home: homeDir()}
+	if dir, err := os.UserConfigDir(); err == nil {
+		p.k8gDir = filepath.Join(filepath.Clean(dir), "k8g")
+	}
+	return p
+}
+
 // importPlan decides where each entry goes and checks it with its
 // owner's own validation, on a private staging copy, before anything is
-// written. consolePath is where the console settings go; dest, when set,
-// receives every other entry under its archive name.
-func importPlan(files []backup.File, only []backup.Kind, consolePath, dest string, now time.Time) ([]restoreItem, []string, error) {
+// written.
+func importPlan(files []backup.File, only []backup.Kind, places restorePlaces, now time.Time) ([]restoreItem, []string, error) {
 	stage, err := os.MkdirTemp("", "k8g-import-")
 	if err != nil {
 		return nil, nil, err
 	}
 	defer os.RemoveAll(stage)
-	home := homeDir()
 	var items []restoreItem
 	groups := map[string]string{}
 	for _, f := range files {
 		if len(only) > 0 && !slices.Contains(only, f.Kind) {
 			continue
 		}
-		target, err := restoreTarget(f.Entry, consolePath, dest, home)
+		target, base, err := restoreTarget(f.Entry, places)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -245,9 +268,6 @@ func importPlan(files []backup.File, only []backup.Kind, consolePath, dest strin
 		}
 		if f.Kind == backup.KindLearned {
 			rel := strings.TrimPrefix(f.Origin, strings.TrimSuffix(f.Group, "/")+"/")
-			if !learnedFile.MatchString(rel) {
-				return nil, nil, fmt.Errorf("entry %s is not a file of a learned pack generation", f.Name)
-			}
 			groups[filepath.Join(stage, filepath.FromSlash(path2dir(f.Name, rel)))] = f.Name
 		}
 		var check error
@@ -271,7 +291,9 @@ func importPlan(files []backup.File, only []backup.Kind, consolePath, dest strin
 		if check != nil {
 			return nil, nil, fmt.Errorf("entry %s (%s) does not pass its checks: %w", f.Name, f.Kind, check)
 		}
-		items = append(items, planItem(f, target))
+		it := planItem(f, target)
+		it.base = base
+		items = append(items, it)
 	}
 	for dir, name := range groups {
 		if _, _, err := learn.Current(dir, now); err != nil {
@@ -287,38 +309,153 @@ func path2dir(name, rel string) string {
 	return strings.TrimSuffix(strings.TrimSuffix(name, rel), "/")
 }
 
-// restoreTarget is where an entry is restored. Only a path under the
-// home directory is restored in place; any other origin needs --dest.
-// The file name must also be one the kind writes, so an archive cannot
-// aim a settings file at, say, a shell profile.
-func restoreTarget(e backup.Entry, consolePath, dest, home string) (string, error) {
-	if e.Kind == backup.KindConsole {
-		return consolePath, nil
+// learnedPackPath splits a learned entry into its pack number (from 1)
+// and its path inside the pack, and refuses any other file.
+func learnedPackPath(e backup.Entry) (int, string, error) {
+	rel := strings.TrimPrefix(e.Origin, strings.TrimSuffix(e.Group, "/")+"/")
+	num, inName, ok := strings.Cut(strings.TrimPrefix(e.Name, "learned/"), "/")
+	n := 0
+	for _, r := range num {
+		if r < '0' || r > '9' || n > 999 {
+			ok = false
+			break
+		}
+		n = n*10 + int(r-'0')
 	}
-	var target string
+	if !ok || n < 1 || num != fmt.Sprint(n) || inName != rel || !learnedFile.MatchString(rel) {
+		return 0, "", fmt.Errorf("entry %s is not a file of a learned pack generation", e.Name)
+	}
+	return n, rel, nil
+}
+
+// restoreTarget is where an entry is restored, and the directory it was
+// placed under. Every kind has a fixed place:
+//
+//   - console: the console settings file, always;
+//   - cli, models, rules: back where it was under the home directory, or
+//     under --dest; it must end in .json (rules also .yaml or .yml);
+//   - db: the --incidents-db file, under --dest, or back where it was only
+//     when that is inside K8G's own config directory; it must end in .db
+//     unless the user named the file;
+//   - learned: the --learned-pack directory of its pack, under --dest, or
+//     back where it was only inside K8G's own config directory; only a
+//     generation's own files.
+//
+// Below its base no directory may be hidden (a dot name), except inside
+// K8G's own config directory, and no directory or target may be a link.
+// An archive therefore cannot aim a file at, say, ~/.ssh or a shell
+// profile.
+func restoreTarget(e backup.Entry, p restorePlaces) (string, string, error) {
+	if e.Kind == backup.KindConsole {
+		return p.console, filepath.Dir(p.console), nil
+	}
+	var target, base string
+	named := false
 	switch {
-	case dest != "":
-		target = filepath.Join(dest, filepath.FromSlash(e.Name))
-	case strings.HasPrefix(e.Origin, "~/") && home != "":
-		target = filepath.Join(home, filepath.FromSlash(strings.TrimPrefix(e.Origin, "~/")))
+	case e.Kind == backup.KindDB && p.db != "":
+		base, target, named = filepath.Dir(p.db), p.db, true
+	case e.Kind == backup.KindLearned && len(p.learned) > 0:
+		n, rel, err := learnedPackPath(e)
+		if err != nil {
+			return "", "", err
+		}
+		if n > len(p.learned) {
+			return "", "", fmt.Errorf("entry %s is in learned pack %d, but only %d --learned-pack directories were named: name one per pack, in order", e.Name, n, len(p.learned))
+		}
+		base = p.learned[n-1]
+		target = filepath.Join(base, filepath.FromSlash(rel))
+	case p.dest != "":
+		base, target = p.dest, filepath.Join(p.dest, filepath.FromSlash(e.Name))
 	default:
-		return "", fmt.Errorf("entry %s came from %s, outside your home directory: restore it with --dest DIR", e.Name, e.Origin)
+		rest, ok := strings.CutPrefix(e.Origin, "~/")
+		if !ok || p.home == "" {
+			return "", "", fmt.Errorf("entry %s came from %s, outside your home directory: restore it with --dest DIR", e.Name, e.Origin)
+		}
+		base, target = p.home, filepath.Join(p.home, filepath.FromSlash(rest))
+		if (e.Kind == backup.KindDB || e.Kind == backup.KindLearned) && !insideDir(p.k8gDir, target) {
+			flag := "--incidents-db FILE"
+			if e.Kind == backup.KindLearned {
+				flag = "--learned-pack DIR"
+			}
+			return "", "", fmt.Errorf("entry %s from %s: name its place with %s or --dest DIR (a %s entry returns in place only inside K8G's config directory, %s)", e.Name, e.Origin, flag, e.Kind, p.k8gDir)
+		}
+	}
+	if e.Kind == backup.KindLearned {
+		if _, _, err := learnedPackPath(e); err != nil {
+			return "", "", err
+		}
 	}
 	ext := strings.ToLower(filepath.Ext(target))
 	switch e.Kind {
 	case backup.KindCLI, backup.KindModels:
 		if ext != ".json" {
-			return "", fmt.Errorf("entry %s: a %s file must end in .json, not %s", e.Name, e.Kind, filepath.Base(target))
+			return "", "", fmt.Errorf("entry %s: a %s file must end in .json, not %s", e.Name, e.Kind, filepath.Base(target))
 		}
 	case backup.KindRules:
 		if ext != ".json" && ext != ".yaml" && ext != ".yml" {
-			return "", fmt.Errorf("entry %s: a rules file must end in .json, .yaml or .yml", e.Name)
+			return "", "", fmt.Errorf("entry %s: a rules file must end in .json, .yaml or .yml", e.Name)
+		}
+	case backup.KindDB:
+		if ext != ".db" && !named {
+			return "", "", fmt.Errorf("entry %s: an incidents database must end in .db, not %s; name the file with --incidents-db FILE", e.Name, filepath.Base(target))
 		}
 	}
-	if strings.HasPrefix(filepath.Base(target), ".") {
-		return "", fmt.Errorf("entry %s: refusing to write a hidden file (%s)", e.Name, filepath.Base(target))
+	if err := checkRestorePath(base, target, p.k8gDir, !named); err != nil {
+		return "", "", fmt.Errorf("entry %s: %w", e.Name, err)
 	}
-	return target, nil
+	return target, base, nil
+}
+
+// insideDir reports whether path is dir or inside it.
+func insideDir(dir, path string) bool {
+	if dir == "" {
+		return false
+	}
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}
+
+// checkRestorePath refuses a target outside base, a hidden directory or
+// file below base (when hidden is checked) other than inside k8gDir,
+// and a link or non-directory on the way from base to target, or a
+// target that exists but is not a regular file.
+func checkRestorePath(base, target, k8gDir string, hidden bool) error {
+	base, target = filepath.Clean(base), filepath.Clean(target)
+	rel, err := filepath.Rel(base, target)
+	if err != nil || rel == "." || !insideDir(base, target) {
+		return fmt.Errorf("%s is not inside %s", target, base)
+	}
+	parts := strings.Split(rel, string(filepath.Separator))
+	if hidden {
+		inK8G := insideDir(k8gDir, target) && target != k8gDir
+		for i, part := range parts {
+			// A hidden name is allowed only on the way to K8G's own
+			// config directory, never inside it or anywhere else.
+			if strings.HasPrefix(part, ".") && !(inK8G && insideDir(filepath.Join(base, filepath.Join(parts[:i+1]...)), k8gDir)) {
+				return fmt.Errorf("refusing to write under a hidden name (%s): only the way to K8G's own config directory (%s) may be hidden", part, k8gDir)
+			}
+		}
+	}
+	cur := base
+	for i, part := range parts {
+		cur = filepath.Join(cur, part)
+		st, err := os.Lstat(cur)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		switch {
+		case st.Mode()&fs.ModeSymlink != 0:
+			return fmt.Errorf("%s is a link; an import never writes through one", cur)
+		case i < len(parts)-1 && !st.IsDir():
+			return fmt.Errorf("%s is not a directory", cur)
+		case i == len(parts)-1 && !st.Mode().IsRegular():
+			return fmt.Errorf("%s is not a regular file", cur)
+		}
+	}
+	return nil
 }
 
 func planItem(f backup.File, target string) restoreItem {
@@ -417,6 +554,11 @@ func applyPlan(items []restoreItem, now time.Time) error {
 	for _, it := range items {
 		if it.action == "unchanged" {
 			continue
+		}
+		// Check again just before writing: no link may have appeared on
+		// the way from the base to the target since the plan.
+		if err := checkRestorePath(it.base, it.target, "", false); err != nil {
+			return err
 		}
 		if err := os.MkdirAll(filepath.Dir(it.target), 0o700); err != nil {
 			return err
@@ -594,7 +736,8 @@ k8g config export --out k8g-backup.tgz --include-db --incidents-db incidents.db 
 
 	var dryRun, replace bool
 	var only []string
-	var importKey, dest, importConsole string
+	var importKey, dest, importConsole, importDB string
+	var importLearned []string
 	imp := &cobra.Command{Use: "import FILE", Short: "Restore your K8G settings from a backup",
 		Long: `Restores a backup written by 'k8g config export'. Nothing is written
 until the whole backup checks out: its manifest, every checksum, every
@@ -607,17 +750,33 @@ unchanged, with a summary of the differences. Replacing a file needs
 prints the plan and writes nothing; --only restores some kinds:
 console, cli, models, rules, learned, db.
 
-Files return to where they were under your home directory; a file that
-came from elsewhere needs --dest DIR. The console settings always go to
-the console settings file. Afterwards it lists every key the restored
-files name, which a backup never holds, and where to put it. Every
-import is recorded in backup-audit.log next to the console settings.`,
+Each kind restores only to a fixed place, shown in the plan:
+  console  the console settings file (--console-settings), always
+  cli, models, rules
+           back where it was under your home directory, ending in .json
+           (rules also .yaml or .yml); a file from elsewhere needs --dest
+  db       the file named by --incidents-db; without it, back where it
+           was only inside K8G's config directory (k8g/ in your user
+           config directory), ending in .db
+  learned  the directories named by --learned-pack, one per pack in the
+           backup's order; without them, back where it was only inside
+           K8G's config directory; only a generation's own files
+--dest DIR puts every entry but the console settings under DIR by its
+name in the backup. A file is never written under a hidden directory
+(other than the way to K8G's config directory), through a link, or over
+anything but a regular file.
+
+Afterwards it lists every key the restored files name, which a backup
+never holds, and where to put it. Every import is recorded in
+backup-audit.log next to the console settings.`,
 		Example: `# See what would change
 k8g config import k8g-backup.tgz --dry-run
 # Restore everything, replacing what differs
 k8g config import k8g-backup.tgz --replace
 # Restore only the console settings and model profiles
-k8g config import k8g-backup.tgz --only console,models`,
+k8g config import k8g-backup.tgz --only console,models
+# Put the incidents database and a learned pack where you keep them
+k8g config import k8g-backup.tgz --incidents-db ~/k8g/incidents.db --learned-pack ~/k8g/learned`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			kinds, err := parseKinds(only)
@@ -628,17 +787,31 @@ k8g config import k8g-backup.tgz --only console,models`,
 			if err != nil {
 				return fail(2, err.Error())
 			}
+			places := defaultRestorePlaces(console)
+			abs := func(p string) (string, error) { return filepath.Abs(expandHome(p)) }
 			if dest != "" {
-				if dest, err = filepath.Abs(expandHome(dest)); err != nil {
+				if places.dest, err = abs(dest); err != nil {
 					return fail(2, err.Error())
 				}
+			}
+			if importDB != "" {
+				if places.db, err = abs(importDB); err != nil {
+					return fail(2, err.Error())
+				}
+			}
+			for _, d := range importLearned {
+				a, err := abs(d)
+				if err != nil {
+					return fail(2, err.Error())
+				}
+				places.learned = append(places.learned, a)
 			}
 			m, files, err := readBackup(args[0], importKey)
 			if err != nil {
 				return fail(2, "cannot restore "+args[0]+": "+err.Error())
 			}
 			now := time.Now()
-			items, secrets, err := importPlan(files, kinds, console, dest, now)
+			items, secrets, err := importPlan(files, kinds, places, now)
 			if err != nil {
 				return fail(2, "cannot restore "+args[0]+": "+err.Error())
 			}
@@ -683,6 +856,8 @@ k8g config import k8g-backup.tgz --only console,models`,
 	imp.Flags().StringSliceVar(&only, "only", nil, "Restore only these kinds: console, cli, models, rules, learned, db")
 	imp.Flags().StringVar(&importKey, "key-file", "", "Key file the backup was sealed with")
 	imp.Flags().StringVar(&dest, "dest", "", "Restore every file except the console settings under this directory instead of where it was")
+	imp.Flags().StringVar(&importDB, "incidents-db", "", "Restore the incidents database to this file")
+	imp.Flags().StringArrayVar(&importLearned, "learned-pack", nil, "Restore a learned pack to this directory, repeatable, one per pack in the backup's order")
 	imp.Flags().StringVar(&importConsole, "console-settings", "", "Console settings file to restore to (default: k8g/console.json in your user config directory)")
 	return []*cobra.Command{export, imp}
 }

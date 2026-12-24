@@ -55,12 +55,14 @@ func TestValidIncidentID(t *testing.T) {
 }
 
 func TestValidateIdentity(t *testing.T) {
-	for _, ok := range []string{"alice", "os:alice", "team:payments", "alice@example.com", "a.b_c+d-e/f=g"} {
+	for _, ok := range []string{"alice", "os:alice", "team:payments", "alice@example.com", "a.b_c+d-e/f=g",
+		"inboxapp-oncall-team", "fluxapp-platform", "alice@example.com:oncall", "task_test_owners"} {
 		if err := ValidateIdentity("owner", ok); err != nil {
 			t.Errorf("%q: %v", ok, err)
 		}
 	}
-	for _, bad := range []string{"", "k8g", "K8G:watch", "system:x", "a b", "alice\u202e", "ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789", strings.Repeat("a", MaxIdentityRunes+1)} {
+	for _, bad := range []string{"", "k8g", "K8G:watch", "system:x", "a b", "alice\u202e", "ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789",
+		"xoxb-" + "1234567890abcdef", "sk_live_" + "abcdefghij0123", strings.Repeat("a", MaxIdentityRunes+1)} {
 		if ValidateIdentity("owner", bad) == nil {
 			t.Errorf("%q accepted", bad)
 		}

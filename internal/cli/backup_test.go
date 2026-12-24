@@ -161,14 +161,21 @@ func TestConfigExportImportRoundTripIsByteIdentical(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	code, out, errOut = runK8G(t, "config", "import", archive, "--dry-run")
+	// The database and the learned pack came from outside K8G's config
+	// directory: they go only where the user names.
+	code, _, errOut = runK8G(t, "config", "import", archive, "--dry-run")
+	if code != 2 || !strings.Contains(errOut, "--learned-pack DIR") && !strings.Contains(errOut, "--incidents-db FILE") {
+		t.Fatalf("unnamed places: %d %s", code, errOut)
+	}
+	places := []string{"--incidents-db", h.db, "--learned-pack", h.learned}
+	code, out, errOut = runK8G(t, append([]string{"config", "import", archive, "--dry-run"}, places...)...)
 	if code != 0 || !strings.Contains(out, "create") || !strings.Contains(out, "Dry run") {
 		t.Fatalf("dry run: %d %s %s", code, out, errOut)
 	}
 	if _, err := os.Stat(filepath.Join(h.home, "k8g")); err == nil {
 		t.Fatal("a dry run wrote files")
 	}
-	code, out, errOut = runK8G(t, "config", "import", archive)
+	code, out, errOut = runK8G(t, append([]string{"config", "import", archive}, places...)...)
 	if code != 0 || !strings.Contains(out, "Restored") {
 		t.Fatalf("import: %d %s %s", code, out, errOut)
 	}

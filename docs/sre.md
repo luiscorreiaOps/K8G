@@ -135,18 +135,27 @@ the case.
   `incident_case_events`. Retention (`db trim`, the size budget, pruning)
   never removes case events; `k8g db reset` is the one explicit exception.
   The log is small (one row per transition or human action) but it is not
-  shortened to fit a `watch --db-max-bytes` budget.
+  shortened to fit a `watch --db-max-bytes` budget, so it is not counted in
+  that budget either: the budget bounds the other history, and the file can
+  grow past it by the size of the case log. Counting it would delete
+  incidents, notifications and investigations to free almost nothing. When
+  the case log alone is larger than `--db-max-bytes`, `watch` trims nothing
+  else and warns once, naming the case log; raise the budget.
 - Every row's SHA-256 covers its fields and the previous row's hash, in one
   global order. `k8g cases verify` reports the first broken row. The chain
   has no key: it detects rows edited, removed or reordered inside the log,
   and accidents, but someone who can rewrite the whole file can drop the
   triggers and recompute every hash, and a removed tail looks like a shorter
   log. Keep the file private (K8G creates it 0600).
-- Before a human action appends, K8G checks that the triggers are in place,
-  that every row of that case matches its hash and that the last two rows
-  of the log match and link; if not, the action is refused (exit code 1)
-  and says to run `k8g cases verify`. Detection keeps recording what it
-  observes on a damaged log, and `verify` keeps reporting the damage.
+- Before a human action appends, K8G checks that the triggers on the log
+  are exactly the ones it creates (same names and bodies, and no other: an
+  added trigger could drop or change appended rows), that every row of that
+  case matches its hash and that the last two rows of the log match and
+  link; if not, the action is refused (exit code 1) and says to run
+  `k8g cases verify`, which names the trigger that differs and exits 1.
+  Every append must store exactly one row, or the write fails instead of
+  reporting success. Detection keeps recording what it observes on a
+  damaged log, and `verify` keeps reporting the damage.
 - `k8g db import` refuses a database whose triggers differ from the ones K8G
   creates, not only by name.
 - Concurrent writers are safe: each change reads the case and appends in one

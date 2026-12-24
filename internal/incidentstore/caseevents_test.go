@@ -432,3 +432,65 @@ func TestHumanActionRefusesATamperedCaseLog(t *testing.T) {
 		}
 	})
 }
+
+// The triggers on the log must be exactly the ones K8G creates: an extra
+// trigger that drops inserts, or a no-op body under K8G's trigger name,
+// makes actions refuse and verify report the log as not append-only.
+func TestCaseLogTriggersMustBeExactlyK8Gs(t *testing.T) {
+	ctx := context.Background()
+	ack := sre.Action{Command: "ack", Actor: "alice", At: caseT0.Add(time.Hour)}
+	for _, tc := range []struct {
+		name, ddl, want string
+	}{
+		{"extra trigger dropping inserts", `CREATE TRIGGER zz_drop BEFORE INSERT ON incident_case_events BEGIN SELECT RAISE(IGNORE); END`, `"zz_drop" that K8G does not create`},
+		{"extra trigger after insert", `CREATE TRIGGER zz_after AFTER INSERT ON incident_case_events BEGIN SELECT 1; END`, `"zz_after" that K8G does not create`},
+		{"no-op body under K8G's name", `DROP TRIGGER incident_case_events_no_update; CREATE TRIGGER incident_case_events_no_update BEFORE UPDATE ON incident_case_events BEGIN SELECT 1; END`, `"incident_case_events_no_update" has a body K8G does not create`},
+		{"one trigger missing", `DROP TRIGGER incident_case_events_no_delete`, `"incident_case_events_no_delete" is missing`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := seedCaseLog(t)
+			if _, err := s.db.Exec(tc.ddl); err != nil {
+				t.Fatal(err)
+			}
+			before, _, _ := s.CaseEvents(ctx, "inc-0")
+			if _, err := s.RecordCaseAction(ctx, "inc-0", ack); !errors.Is(err, ErrCaseLogTampered) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("an action over a log with foreign triggers: %v", err)
+			}
+			if after, _, _ := s.CaseEvents(ctx, "inc-0"); len(after) != len(before) {
+				t.Fatalf("events %d -> %d", len(before), len(after))
+			}
+			rep, err := s.VerifyCaseChain(ctx)
+			if err != nil || rep.AppendOnly || !strings.Contains(rep.Triggers, tc.want) {
+				t.Fatalf("verify %+v %v", rep, err)
+			}
+		})
+	}
+	t.Run("untouched log", func(t *testing.T) {
+		s, _ := seedCaseLog(t)
+		if rep, err := s.VerifyCaseChain(ctx); err != nil || !rep.AppendOnly || rep.Triggers != "" {
+			t.Fatalf("%+v %v", rep, err)
+		}
+	})
+}
+
+// An insert a trigger silently drops is an error for every writer, also
+// detection, which does not run checkCaseLog first.
+func TestAppendCaseEventsRefusesADroppedRow(t *testing.T) {
+	ctx := context.Background()
+	s, _ := seedCaseLog(t)
+	if _, err := s.db.Exec(`CREATE TRIGGER zz_drop BEFORE INSERT ON incident_case_events BEGIN SELECT RAISE(IGNORE); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Upsert(ctx, "c1", "shop", []domain.Incident{caseIncident("inc-new")}, caseT0.Add(time.Hour), false, ""); !errors.Is(err, ErrCaseLogTampered) {
+		t.Fatalf("detection over a log that drops rows: %v", err)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	ev := observedEvent(sre.KindDetected, "inc-x", "c1", domain.ResourceRef{Kind: "Deployment", Namespace: "shop", Name: "api"}, caseT0, nil)
+	if _, err := appendCaseEvents(ctx, tx, []sre.Event{ev}); !errors.Is(err, ErrCaseLogTampered) {
+		t.Fatalf("append: %v", err)
+	}
+}

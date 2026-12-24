@@ -515,7 +515,7 @@ func (c *consoleAI) ImportConsole(path string, replace bool) (string, string, bo
 		return "", "", false, err
 	}
 	now := time.Now()
-	items, secrets, err := importPlan(files, []backup.Kind{backup.KindConsole}, c.path, "", now)
+	items, secrets, err := importPlan(files, []backup.Kind{backup.KindConsole}, defaultRestorePlaces(c.path), now)
 	if err != nil {
 		return "", "", false, err
 	}

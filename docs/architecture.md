@@ -133,7 +133,9 @@ into a new file. `db size` shows its size and `db trim` deletes the oldest
 history; `watch --db-max-bytes` trims on its own when the file nears that size
 or the disk is full, so real-time work never stops. Open incidents, pending
 notifications, remediation records and the append-only case log
-([SRE](sre.md)) are always kept. `db reset` empties the
+([SRE](sre.md)) are always kept; the case log is not counted in the budget,
+and when it alone exceeds `--db-max-bytes`, `watch` trims nothing else and
+warns once. `db reset` empties the
 file after offering a backup, and asks first unless `--yes` is given.
 
 **Scope.** `-n` takes one namespace or a comma-separated list of up to 50,

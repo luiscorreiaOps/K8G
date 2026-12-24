@@ -279,14 +279,45 @@ const chainLockWait = auditShipTimeout + 15*time.Second
 
 // lockChainAppend serializes Audit's read-tip, next-sequence and write
 // steps across all users of this State directory, including other
-// processes. On Unix it is a blocking flock on a lock file that is never
-// removed: the kernel wakes a waiter as soon as the holder releases it and
-// drops the lock of a process that exits however it exits, so no lock is
-// ever left behind. Elsewhere it falls back to an O_EXCL lock file that a
+// processes. On Unix it is an flock on a lock file that is never removed,
+// polled every chainLockPoll until chainLockWait: the kernel drops the
+// lock of a process that exits however it exits, so no lock is ever left
+// behind, and a wait that times out leaves nothing open. Elsewhere it falls back to an O_EXCL lock file that a
 // crash can leave behind, reported for operator investigation rather
 // than broken.
 func (s *State) lockChainAppend() (func(), error) {
 	return s.lockChain(chainLockWait)
+}
+
+// chainLockOpenError is a chain lock file that could not be opened or
+// created, as opposed to a lock another process holds.
+type chainLockOpenError struct{ err error }
+
+func (e *chainLockOpenError) Error() string {
+	return "cannot open the audit chain lock: " + e.err.Error()
+}
+func (e *chainLockOpenError) Unwrap() error { return e.err }
+
+// lockChainForVerify takes the chain lock for a verification. When the lock
+// file cannot be created (a read-only copy of the state directory, or a
+// directory without write permission), an existing one is locked through
+// a read-only descriptor; when there is none, the verification goes on
+// without the lock and unlocked says why. Writers never do this: they
+// always require the lock.
+func (s *State) lockChainForVerify() (release func(), unlocked string, err error) {
+	release, err = s.lockChain(chainLockWait)
+	var open *chainLockOpenError
+	if err == nil || !errors.As(err, &open) {
+		return release, "", err
+	}
+	created := open.err // why the lock file could not be created
+	if release, err = s.lockChainReadOnly(chainLockWait); err == nil {
+		return release, "", nil
+	}
+	if errors.As(err, &open) {
+		return func() {}, "verified without the chain lock: " + created.Error(), nil
+	}
+	return nil, "", err
 }
 
 // auditFile is one audit record file and the chain sequence number in its
@@ -518,17 +549,39 @@ func checkAuditHead(head AuditHead, count int, anchoredHash string) error {
 // verified, or an error locating the break (deleted, reordered, edited or
 // corrupt record, or a missing or mismatched anchor).
 //
-// It is safe on a live State: it holds the chain lock (lockChainAppend)
-// while it lists the records and reads the anchor, so both describe the
-// same moment even while Audit appends. Records are never changed once
-// written, so they are read after the lock is released; records appended
-// meanwhile are not in the listing and are left for the next run. Apart
-// from that short-lived lock file it writes nothing.
+// It is safe on a live State: it holds the chain lock while it lists the
+// records and reads the anchor, so both describe the same moment even while
+// Audit appends. Records are never changed once written, so they are read
+// after the lock is released; records appended meanwhile are not in the
+// listing and are left for the next run. It writes nothing but the lock
+// file, and on a state directory where that file cannot be created it
+// verifies without the lock (see VerifyChainReport).
 func (s *State) VerifyChain() (int, error) {
-	release, err := s.lockChainAppend()
+	r, err := s.VerifyChainReport()
+	return r.Records, err
+}
+
+// ChainVerification is the result of VerifyChainReport.
+type ChainVerification struct {
+	// Records is the number of records verified.
+	Records int
+	// Unlocked is set when the chain lock could not be opened (a read-only
+	// copy of the state directory): "verified without the chain lock:
+	// <reason>". An append during such a run can only make it report a
+	// mismatch at the end of the log (run it again), never pass a broken
+	// chain.
+	Unlocked string
+}
+
+// VerifyChainReport is VerifyChain that also says whether it ran without
+// the chain lock.
+func (s *State) VerifyChainReport() (ChainVerification, error) {
+	var r ChainVerification
+	release, unlocked, err := s.lockChainForVerify()
 	if err != nil {
-		return 0, fmt.Errorf("cannot read a consistent end of the audit log: %w", err)
+		return r, fmt.Errorf("cannot read a consistent end of the audit log: %w", err)
 	}
+	r.Unlocked = unlocked
 	files, err := s.auditFiles()
 	var head AuditHead
 	if err == nil {
@@ -536,16 +589,14 @@ func (s *State) VerifyChain() (int, error) {
 	}
 	release()
 	if err != nil {
-		return 0, err
+		return r, err
 	}
 	count, _, anchoredHash, err := s.walkChain(files, head.Records-1)
+	r.Records = count
 	if err != nil {
-		return count, err
+		return r, err
 	}
-	if err := checkAuditHead(head, count, anchoredHash); err != nil {
-		return count, err
-	}
-	return count, nil
+	return r, checkAuditHead(head, count, anchoredHash)
 }
 
 // walkChain checks that files (from auditFiles) form one hash chain from

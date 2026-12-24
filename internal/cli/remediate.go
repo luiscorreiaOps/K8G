@@ -1244,19 +1244,27 @@ k8g lab-remediate revoke --policy ./lab/policy.json`
 			return fail(3, err.Error())
 		}
 		defer state.Close()
-		count, verr := state.VerifyChain()
+		r, verr := state.VerifyChainReport()
+		result := map[string]any{"ok": verr == nil, "verifiedRecords": r.Records}
+		if r.Unlocked != "" {
+			result["note"] = r.Unlocked
+		}
 		if verr != nil {
-			_ = json.NewEncoder(evidence.JSONWriter(out)).Encode(map[string]any{"ok": false, "verifiedRecords": count, "error": verr.Error()})
+			result["error"] = verr.Error()
+			_ = json.NewEncoder(evidence.JSONWriter(out)).Encode(result)
 			return fail(5, "audit hash chain verification failed: "+verr.Error())
 		}
-		return json.NewEncoder(evidence.JSONWriter(out)).Encode(map[string]any{"ok": true, "verifiedRecords": count})
+		return json.NewEncoder(evidence.JSONWriter(out)).Encode(result)
 	}}
 	verifyAudit.Long = `Re-read a lab policy's whole audit log from disk, recompute its hash chain
 and compare its end with the head anchor that every append updates.
 It changes nothing; it only holds the audit chain lock for a moment, so
 the list of records and the anchor are read at the same point even while
 an execution appends. It prints {"ok": true, "verifiedRecords": N} when they agree;
-otherwise it prints the first problem found and exits 5.
+otherwise it prints the first problem found and exits 5. On a state
+directory it cannot write (a read-only copy) and that has no lock file, it
+verifies without the lock and adds "note": "verified without the chain
+lock: <reason>".
 
 What it catches: a record edited, reordered, duplicated or removed from
 the middle; records removed from the end; a deleted anchor. What it

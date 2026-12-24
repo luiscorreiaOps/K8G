@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -132,5 +133,33 @@ func TestRemediateAdoptAuditHead(t *testing.T) {
 	errOut.Reset()
 	if code := Execute(context.Background(), []string{"lab-remediate", "adopt-audit-head", "--policy", policyPath}, &out, &errOut); code != 3 || !strings.Contains(errOut.String(), "already exists") {
 		t.Fatalf("adopting twice must be refused, got exit %d: %s", code, errOut.String())
+	}
+}
+
+// verify-audit and doctor's audit-chain check only read: on a 0500 copy
+// of the state directory with no lock file they verify without the lock
+// and say so.
+func TestVerifyAuditOnAReadOnlyStateDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a directory its owner cannot write")
+	}
+	policyPath := remediationAuthorityFixture(t)
+	var policy remediation.Policy
+	if err := remediation.ReadPrivate(policyPath, &policy); err != nil {
+		t.Fatal(err)
+	}
+	dir := policy.StateDirectory
+	_ = os.Remove(filepath.Join(dir, "audit-chain.lock"))
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	var out, errOut bytes.Buffer
+	if code := Execute(context.Background(), []string{"lab-remediate", "verify-audit", "--policy", policyPath}, &out, &errOut); code != 0 ||
+		!strings.Contains(out.String(), `"ok":true`) || !strings.Contains(out.String(), `"note":"verified without the chain lock: `) {
+		t.Fatalf("verify-audit on a 0500 copy: exit %d: %s %s", code, out.String(), errOut.String())
+	}
+	if got := checkAuditChain(policyPath); got.Status != doctorOK || !strings.Contains(got.Detail, "verified without the chain lock: ") {
+		t.Fatalf("doctor on a 0500 copy: %s (%s)", got.Status, got.Detail)
 	}
 }

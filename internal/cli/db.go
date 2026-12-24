@@ -90,7 +90,8 @@ and remediation records are always kept.
 
 There is no prompt, so export first if you may need the data. A resolved
 incident that was removed is notified again if it comes back. The flag
-'watch --db-max-bytes' trims the same way on its own as the file grows.`,
+'watch --db-max-bytes' trims the same way on its own as the file grows;
+the case log is never trimmed and is not counted in that budget.`,
 		Example: `# Remove the oldest quarter of history
 k8g db trim --db ~/k8g/incidents.db
 

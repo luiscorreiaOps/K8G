@@ -439,11 +439,14 @@ func checkAuditChain(policyPath string) doctorCheck {
 		return doctorCheck{Name: "audit-chain", Status: doctorFail, Detail: err.Error()}
 	}
 	defer state.Close()
-	count, err := state.VerifyChain()
+	r, err := state.VerifyChainReport()
 	if err != nil {
-		return doctorCheck{Name: "audit-chain", Status: doctorFail, Detail: fmt.Sprintf("chain broken after %d verified record(s): %s", count, err.Error())}
+		return doctorCheck{Name: "audit-chain", Status: doctorFail, Detail: fmt.Sprintf("chain broken after %d verified record(s): %s", r.Records, err.Error())}
 	}
-	return doctorCheck{Name: "audit-chain", Status: doctorOK, Detail: fmt.Sprintf("%d record(s) verified", count)}
+	if r.Unlocked != "" {
+		return doctorCheck{Name: "audit-chain", Status: doctorOK, Detail: fmt.Sprintf("%d record(s) %s", r.Records, r.Unlocked)}
+	}
+	return doctorCheck{Name: "audit-chain", Status: doctorOK, Detail: fmt.Sprintf("%d record(s) verified", r.Records)}
 }
 
 func renderDoctor(out io.Writer, checks []doctorCheck, format string, view doctorView) error {

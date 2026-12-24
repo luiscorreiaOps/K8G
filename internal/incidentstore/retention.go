@@ -205,11 +205,24 @@ func (s *Store) trimIncidents(ctx context.Context, victims string, fraction floa
 	return incidents, notifications, nil
 }
 
-// FitBudget trims until the live pages (the file minus its free list) take
-// at most three quarters of maxBytes or nothing more can be trimmed. It
-// does nothing while they are within 90% of maxBytes.
+// ErrCaseLogOverBudget is returned by FitBudget when the case log alone
+// takes more than the budget: the log is never shortened, so trimming
+// other history could not bring the file within it.
+var ErrCaseLogOverBudget = errors.New("the case log alone is larger than the budget")
+
+// FitBudget trims until the live pages (the file minus its free list),
+// not counting the case log, take at most three quarters of maxBytes or
+// nothing more can be trimmed. It does nothing while they are within 90%
+// of maxBytes.
 //
-// The write-ahead log is not counted: LimitWAL bounds it, and while
+// The case log (incident_case_events and its indexes) is never shortened,
+// so it is left out of the comparison: counting it would delete the
+// incidents, notifications and investigations it grew past, freeing almost
+// nothing. The file can therefore grow beyond maxBytes by the size of the
+// case log. When the case log alone is larger than maxBytes, FitBudget
+// trims nothing and returns ErrCaseLogOverBudget with both sizes.
+//
+// The write-ahead log is not counted either: LimitWAL bounds it, and while
 // another process holds a read snapshot SQLite can neither checkpoint nor
 // reset it, so counting it would delete history to make room no delete
 // can make. For the same reason the checkpoints here are passive and never
@@ -220,6 +233,16 @@ func (s *Store) FitBudget(ctx context.Context, maxBytes int64) (Trimmed, error) 
 	if err != nil || used <= maxBytes*9/10 {
 		return total, err
 	}
+	caseLog, err := s.caseLogBytes(ctx)
+	if err != nil {
+		return total, err
+	}
+	if caseLog > maxBytes {
+		return total, fmt.Errorf("%w: it takes %d bytes, the budget is %d", ErrCaseLogOverBudget, caseLog, maxBytes)
+	}
+	if used-caseLog <= maxBytes*9/10 {
+		return total, nil
+	}
 	for range 8 {
 		t, err := s.trim(ctx, 0.25, "PASSIVE")
 		for k, v := range t {
@@ -228,7 +251,8 @@ func (s *Store) FitBudget(ctx context.Context, maxBytes int64) (Trimmed, error) 
 		if err != nil || t.Total() == 0 {
 			return total, err
 		}
-		if used, err = s.liveBytes(ctx); err != nil || used <= maxBytes*3/4 {
+		// Trim never touches the case log, so its size still holds.
+		if used, err = s.liveBytes(ctx); err != nil || used-caseLog <= maxBytes*3/4 {
 			break
 		}
 	}
@@ -236,6 +260,35 @@ func (s *Store) FitBudget(ctx context.Context, maxBytes int64) (Trimmed, error) 
 		s.truncateWALIfIdle(ctx)
 	}
 	return total, err
+}
+
+// caseLogBytes is the space the pages of the case log and its indexes
+// take, read from SQLite's dbstat table.
+func (s *Store) caseLogBytes(ctx context.Context) (int64, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE tbl_name = 'incident_case_events' AND type IN ('table', 'index')`)
+	if err != nil {
+		return 0, err
+	}
+	var names []string
+	if err := eachRow(rows, func() error {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return err
+		}
+		names = append(names, name)
+		return nil
+	}); err != nil {
+		return 0, err
+	}
+	var total int64
+	for _, name := range names {
+		var n int64
+		if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(pgsize), 0) FROM dbstat WHERE name = ? AND aggregate = TRUE`, name).Scan(&n); err != nil {
+			return 0, fmt.Errorf("incidentstore: cannot measure the case log: %w", err)
+		}
+		total += n
+	}
+	return total, nil
 }
 
 // truncateWALIfIdle empties the write-ahead log file when a passive

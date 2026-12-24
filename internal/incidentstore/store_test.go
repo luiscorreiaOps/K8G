@@ -839,9 +839,14 @@ func TestTrimKeepsCurrentStateAndFitsBudget(t *testing.T) {
 	if err != nil || trimmed["incidents"] == 0 {
 		t.Fatalf("FitBudget %v %v", trimmed, err)
 	}
+	// The case log is never shortened and is not counted in the budget.
 	after, _ := s.liveBytes(ctx)
-	if after > before/2*3/4+64<<10 {
-		t.Fatalf("used %d -> %d, budget %d", before, after, before/2)
+	caseLog, err := s.caseLogBytes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after-caseLog > before/2*3/4+64<<10 {
+		t.Fatalf("used %d -> %d (case log %d), budget %d", before, after, caseLog, before/2)
 	}
 	recs, err := s.List(ctx, ListFilter{Lifecycle: StatusOpen, Limit: 1000})
 	if err != nil || len(recs) != 50 {

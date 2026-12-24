@@ -435,12 +435,20 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 			}
 			return err
 		}
+		caseLogOverBudget := false
 		fitBudget := func() {
 			if dbMaxBytes <= 0 {
 				return
 			}
 			t, err := outbox.FitBudget(cmd.Context(), dbMaxBytes)
-			if err != nil {
+			if errors.Is(err, incidentstore.ErrCaseLogOverBudget) {
+				// The case log is never shortened; trimming the rest could
+				// not fit the budget, so nothing is trimmed. Said once.
+				if !caseLogOverBudget {
+					caseLogOverBudget = true
+					log.Warnf("--db-max-bytes: %s; the case log is never shortened, so no other history is trimmed to fit the budget: raise --db-max-bytes", err)
+				}
+			} else if err != nil {
 				log.WarnEvery("db-budget", "cannot keep --db within --db-max-bytes: %s", storageError(err))
 			} else if t.Total() > 0 {
 				log.Infof("--db reached its --db-max-bytes budget; removed the oldest history (%s)", t)
@@ -757,7 +765,7 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 	cmd.Flags().StringArrayVar(&anomalyExcludeFlags, "anomaly-exclude", nil, "Skip restart tracking for one Pod, as Pod/NS/NAME=REASON; repeatable")
 	cmd.Flags().BoolVar(&triggerOnChange, "trigger-on-change", false, "Take the next snapshot early when the cluster changes, never sooner than --interval; needs the watch RBAC verb")
 	cmd.Flags().StringVar(&baselineFile, "baseline-file", "", "File that keeps restart-count baselines across runs, so unusual restarts are found sooner")
-	cmd.Flags().Int64Var(&dbMaxBytes, "db-max-bytes", 0, "Keep --db near this size (at least 1 MiB) by deleting its oldest resolved history; 0 keeps everything")
+	cmd.Flags().Int64Var(&dbMaxBytes, "db-max-bytes", 0, "Keep --db near this size (at least 1 MiB) by deleting its oldest resolved history; the case log, which is never shortened, is not counted; 0 keeps everything")
 	cmd.Flags().StringVar(&outboxDB, "db", "", "SQLite file for incident history and a durable notification queue ('k8g outbox'); survives restarts")
 	rf.register(cmd)
 	extFlags.register(cmd)

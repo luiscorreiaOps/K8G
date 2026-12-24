@@ -173,11 +173,16 @@ var secretPatterns = []secretPattern{
 	{name: "aws-access-key", re: regexp.MustCompile(`(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}`)},
 	{name: "grafana-service-account-token", re: regexp.MustCompile(`glsa_[A-Za-z0-9_]{20,}`)},
 	// Model provider, payment provider, source host, chat and CI keys.
-	// The distinctive prefixes match anywhere, even glued to a letter
-	// ("xghp_...", or "...[31mghp_..." once a color escape is stripped);
-	// only the generic "sk-" needs a word start, so words such as "task-"
-	// or "disk-" are left alone.
-	{name: "provider-api-key", re: regexp.MustCompile(`sk-(?:ant|proj)-[A-Za-z0-9_-]{20,}|\bsk-[A-Za-z0-9_-]{20,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}|whsec_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{35}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}|xox[abposre]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{20,}`)},
+	// The long, distinctive prefixes match anywhere, even glued to a
+	// letter ("xghp_...", or "...[31mghp_..." once a color escape is
+	// stripped).
+	{name: "provider-api-key", re: regexp.MustCompile(`sk-(?:ant|proj)-[A-Za-z0-9_-]{20,}|whsec_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{35}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}`)},
+	// The short prefixes need a word start, which a preceding color
+	// escape ("[31m", "[0;31m") also is: "xox"/"xapp-" and "sk_test_" occur
+	// inside ordinary names (inboxapp-worker, fluxapp-controller,
+	// task_test_integration) and "sk-" inside "task-" or "disk-". The first
+	// group (the boundary) is kept; only the second is replaced.
+	{name: "provider-api-key", re: regexp.MustCompile(`(^|[^A-Za-z0-9_]|\[[0-9;]*m)(sk-[A-Za-z0-9_-]{20,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}|xox[abposre]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,})`)},
 	// URL userinfo with a password ("scheme://user:pw@" and "scheme://:pw@");
 	// the scheme and host stay. The password may hold '@', so the match
 	// runs to the last '@' before the path.
@@ -193,10 +198,11 @@ var secretPatterns = []secretPattern{
 	// "--password value", for the key names in hasSecretKeySuffix.
 	{name: "secret-assignment", find: findSecretKeys, value: secretValue},
 	{name: "secret-assignment", find: findSecretFlags, value: flagValue},
-	// Whatever is glued to the end of a redacted secret: the rest of a
+	// Whatever is glued to the end of a redacted token: the rest of a
 	// second token written right after it, or the value of a "=" or ":"
 	// that follows it ("ghp_...password=value" leaves "[redacted]=value"
-	// once the token took the key's letters).
+	// once the token took the key's letters). Only after markers of token
+	// kinds (tailKinds), so "bob@example.com:urgent" keeps ":urgent".
 	{name: "secret-tail", find: findSecretTails},
 	{name: "email", re: regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)},
 }
@@ -481,9 +487,20 @@ func isTokenByte(c byte) bool {
 	return c == '_' || c == '-' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }
 
-// findSecretTails returns, after each redaction marker, the text glued to
-// it: a run of token characters (letters, digits, "_" and "-"), or the value of an "=" or ":" written
-// right after it, up to a space, a quote or a separator.
+// tailKinds are the marker kinds findSecretTails looks after: tokens and
+// credential values, whose pattern may stop before the rest of a glued
+// token. An e-mail address or URL userinfo marker is followed by ordinary
+// text ("[redacted:email]:urgent", "[redacted:url-credentials]@host").
+var tailKinds = map[string]bool{
+	"jwt": true, "aws-access-key": true, "grafana-service-account-token": true,
+	"provider-api-key": true, "bearer-token": true, "basic-auth": true,
+	"authorization-header": true, "secret-assignment": true, "secret-tail": true,
+}
+
+// findSecretTails returns, after each redaction marker of a kind in
+// tailKinds, the text glued to it: a run of token characters (letters,
+// digits, "_" and "-"), or the value of an "=" or ":" written right after
+// it, up to a space, a quote or a separator.
 func findSecretTails(s string) [][]int {
 	var out [][]int
 	for i := 0; ; {
@@ -495,7 +512,12 @@ func findSecretTails(s string) [][]int {
 		if k < 0 {
 			return out
 		}
+		kind := s[i+j+len(redactPrefix) : i+j+k]
 		end := i + j + k + 1
+		if !tailKinds[kind] {
+			i = end
+			continue
+		}
 		start := end
 		if end < len(s) && (s[end] == '=' || s[end] == ':') {
 			start = end + 1

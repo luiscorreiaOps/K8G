@@ -200,6 +200,38 @@ func TestRedactLineKeepsJSONLogLinesValid(t *testing.T) {
 	}
 }
 
+// Resource, team and test names that contain a short token prefix
+// ("xapp-" in inboxapp-, "sk_test_" in task_test_) and an e-mail address
+// followed by ":word" are not secrets and must stay whole.
+func TestRedactLineKeepsOrdinaryNames(t *testing.T) {
+	for _, in := range []string{
+		"Deployment/inboxapp-worker-service-api",
+		"Deployment/fluxapp-source-controller",
+		"Pod/fluxapp-controller-manager-7f9c8",
+		"Pod/sandboxapp-notification-relay-5d8f6b-x2kq9",
+		"Deployment/helpdesk-proj-frontend-deployment",
+		"StatefulSet/billing-app-ledger-writer",
+		"ran task_test_integration123 again",
+		"job disk_test_volume_resize_nightly failed",
+		"inboxapp-oncall-team",
+		"owner team:fluxapp-platform-sre",
+		"Pod/taskxoxb-reconciler-worker-0",
+	} {
+		if out := RedactLine(in); out != in {
+			t.Errorf("%q changed: %q", in, out)
+		}
+	}
+	for in, want := range map[string]string{
+		"contact bob@example.com:urgent please":  "contact [redacted:email]:urgent please",
+		"paged alice@example.com:oncall-primary": "paged [redacted:email]:oncall-primary",
+		"mailto:ops@example.com_escalation":      "mailto:[redacted:email]_escalation",
+	} {
+		if out := RedactLine(in); out != want {
+			t.Errorf("%q = %q, want %q", in, out, want)
+		}
+	}
+}
+
 func TestRedactLineCatchesGluedTokens(t *testing.T) {
 	gh := "ghp_" + strings.Repeat("A1b2C3d4E5", 4)[:36]
 	gh2 := "ghp_" + strings.Repeat("Z9y8X7w6V5", 4)[:36]
@@ -211,9 +243,15 @@ func TestRedactLineCatchesGluedTokens(t *testing.T) {
 		"two tokens back to back": gh + gh2,
 		"followed by a password":  gh + "password=hunter2secret",
 		"followed by a colon":     slack + ":hunter2secret",
-		"inside a word":           "prefix" + slack + "suffix",
-		"model key glued":         "x" + "sk-ant-" + strings.Repeat("A1b2C3d4E5", 4),
-		"model key after escape":  "\x1b[31msk-proj-" + strings.Repeat("A1b2C3d4E5", 4),
+		// A Slack token needs a word start: "xox" and "xapp-" occur inside
+		// ordinary names (inboxapp-worker), so "prefix"+token is not taken.
+		// After a separator the token and what is glued after it go.
+		"inside a word":            "prefix/" + slack + "suffix",
+		"chat key after escape":    "\x1b[31m" + slack,
+		"chat key after stripped":  "[0;31m" + slack,
+		"payment key after escape": "[31msk_live_" + strings.Repeat("A1b2C3d4E5", 2),
+		"model key glued":          "x" + "sk-ant-" + strings.Repeat("A1b2C3d4E5", 4),
+		"model key after escape":   "\x1b[31msk-proj-" + strings.Repeat("A1b2C3d4E5", 4),
 	} {
 		t.Run(name, func(t *testing.T) {
 			out := RedactLine(in)
@@ -224,7 +262,7 @@ func TestRedactLineCatchesGluedTokens(t *testing.T) {
 			}
 		})
 	}
-	// Ordinary words and a URL's host stay readable.
+	// Ordinary words, resource names and a URL's host stay readable.
 	for in, keep := range map[string]string{
 		"the task-reconciliation-controller-abc restarted": "task-reconciliation-controller-abc",
 		"disk-pressure-threshold-exceeded-on-node":         "disk-pressure-threshold-exceeded-on-node",

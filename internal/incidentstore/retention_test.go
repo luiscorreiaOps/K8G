@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/sre"
 )
 
 // notifyOnce enqueues the incident's current notification once, as
@@ -376,5 +377,85 @@ func assertNoFiles(t *testing.T, path string) {
 		if _, err := os.Lstat(p); err == nil {
 			t.Errorf("%s was left behind", p)
 		}
+	}
+}
+
+// seedHistoryAndCaseLog stores 40 resolved incidents (80 case events:
+// detected and recovered) and then events more case-log rows, as
+// flapping incidents leave behind.
+func seedHistoryAndCaseLog(t *testing.T, events int) *Store {
+	t.Helper()
+	s, _ := openCaseStore(t)
+	ctx := context.Background()
+	var incs []domain.Incident
+	for i := range 40 {
+		incs = append(incs, caseIncident(fmt.Sprintf("hist-%d", i)))
+	}
+	if err := s.Upsert(ctx, "c1", "shop", incs, caseT0, true, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Upsert(ctx, "c1", "shop", nil, caseT0.Add(time.Minute), true, ""); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	evs := make([]sre.Event, 0, events)
+	for i := range events {
+		evs = append(evs, observedEvent(sre.KindDetected, fmt.Sprintf("flap-%d", i%50), "c1", domain.ResourceRef{Kind: "Deployment", Namespace: "shop", Name: "api"}, caseT0, nil))
+	}
+	if _, err := appendCaseEvents(ctx, tx, evs); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func countResolved(t *testing.T, s *Store) int {
+	t.Helper()
+	var n int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM incidents WHERE lifecycle = 'resolved'`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// TestFitBudgetDoesNotCountTheCaseLog: the case log is never shortened, so
+// a large one must not make FitBudget delete the history it grew past.
+func TestFitBudgetDoesNotCountTheCaseLog(t *testing.T) {
+	ctx := context.Background()
+	s := seedHistoryAndCaseLog(t, 20000)
+	used, err := s.liveBytes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caseLog, err := s.caseLogBytes(ctx)
+	if err != nil || caseLog < used/2 {
+		t.Fatalf("case log %d of %d bytes: %v", caseLog, used, err)
+	}
+	// A budget of the current size: with the case log counted the file is
+	// at 100% of it and FitBudget used to delete most incidents.
+	trimmed, err := s.FitBudget(ctx, used)
+	if err != nil || trimmed.Total() != 0 {
+		t.Fatalf("FitBudget trimmed %v: %v", trimmed, err)
+	}
+	if n := countResolved(t, s); n != 40 {
+		t.Fatalf("resolved incidents %d, want 40", n)
+	}
+	// A budget smaller than the case log alone: nothing is trimmed and the
+	// caller is told why.
+	trimmed, err = s.FitBudget(ctx, caseLog/2)
+	if !errors.Is(err, ErrCaseLogOverBudget) || trimmed.Total() != 0 {
+		t.Fatalf("FitBudget under the case log: %v %v", trimmed, err)
+	}
+	if n := countResolved(t, s); n != 40 {
+		t.Fatalf("resolved incidents %d, want 40", n)
+	}
+	if rep, err := s.VerifyCaseChain(ctx); err != nil || !rep.Verified || rep.Events != 20000+80 {
+		t.Fatalf("%+v %v", rep, err)
 	}
 }
