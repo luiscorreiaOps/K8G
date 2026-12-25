@@ -203,7 +203,7 @@ func TestEngineWhyDownWithoutAModelPointsAndNavigates(t *testing.T) {
 		rows = append(rows, it.l.plain())
 	}
 	all := strings.Join(rows, "\n")
-	if screenName(m) != "Answer" || !strings.Contains(v, "K8G's own answer") || !strings.Contains(all, "POINTS TO") || !strings.Contains(all, "CHECK") || !strings.Contains(all, "kubectl describe node node-3") {
+	if screenName(m) != "Answer" || !strings.Contains(v, "K8G's own answer") || !strings.Contains(all, "POINTS TO") || !strings.Contains(all, "CHECK") || !strings.Contains(all, "kubectl -n shop logs checkout-7d9-00000 --previous") || !strings.Contains(all, "Strongest signal") {
 		t.Fatalf("answer: %s %q\n%s", screenName(m), flash(m), all)
 	}
 	checkFrame(t, m, 120, 40)

@@ -114,21 +114,30 @@ func (s *state) settingsPage() page {
 		}
 		p.items = append(p.items, item{l: append(txt(" "), l...), act: func(st *state) *job { return st.editSetting(r) }, id: r.Name})
 	}
-	p.items = append(p.items, item{}, item{l: s.section("ACTIONS", "")})
-	for _, a := range []struct {
-		label string
-		act   action
+	p.items = append(p.items, item{}, item{l: s.section("ACTIONS", "Enter runs the selected one")})
+	run := "▸"
+	if !s.caps.Unicode {
+		run = ">"
+	}
+	actions := []struct {
+		label, when string
+		act         action
 	}{
-		{"Test the AI connection (the same request as 'k8g models test')", func(st *state) *job { return &job{kind: "test-ai"} }},
-		{"Preview what a hosted model would receive, without sending", func(st *state) *job { return st.previewAI() }},
-		{"Export a backup of your settings to a file", func(st *state) *job {
+		{"Test the AI connection", "runs now: one short question, as 'k8g models test'", func(st *state) *job { return &job{kind: "test-ai"} }},
+		{"Preview what a hosted model receives", "runs now: shows the request, sends nothing", func(st *state) *job { return st.previewAI() }},
+		{"Export the settings", "asks for a file, then writes the backup", func(st *state) *job {
 			return &job{kind: "input", target: "export"}
 		}},
-		{"Import the console settings from a backup", func(st *state) *job {
+		{"Import the settings", "asks for a backup file; asks again before replacing yours", func(st *state) *job {
 			return &job{kind: "input", target: "import"}
 		}},
-	} {
-		p.items = append(p.items, item{l: txt("  ", tui.Keyword, a.label), act: a.act})
+	}
+	rowsOf := make([][]line, 0, len(actions))
+	for _, a := range actions {
+		rowsOf = append(rowsOf, []line{txt(tui.Keyword, run+" "+a.label), txt(tui.Meta, a.when)})
+	}
+	for i, l := range align(ell, "   ", []col{{max: 40}, {}}, rowsOf...) {
+		p.items = append(p.items, item{l: append(txt(" "), l...), act: actions[i].act})
 	}
 	return p
 }

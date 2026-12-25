@@ -438,7 +438,7 @@ func (e *Engine) Why(ctx context.Context, snap *Snapshot, question string, targe
 			return WhyAnswer{}, err
 		}
 		if !model {
-			return whyAnswer(ask.WhyDownFallback(w, subj)), nil
+			return whyAnswer(ask.WhyDownFallback(w, subj, e.askOptions())), nil
 		}
 		s = subj
 	case q.Kind == ask.KindWorkload:
@@ -561,4 +561,17 @@ func (e *Engine) AskCLI(question string, target *domain.ResourceRef, text string
 		}
 	}
 	return shellLine(words)
+}
+
+// askOptions holds the answer language of the console's setting, so the
+// answer K8G gives without a model is in the same language a model's
+// would be.
+func (e *Engine) askOptions() ask.Options {
+	var o ask.Options
+	if e.Language != nil {
+		if l, err := ask.ParseLanguage(e.Language()); err == nil {
+			o.Language = l
+		}
+	}
+	return o
 }

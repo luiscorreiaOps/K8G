@@ -82,14 +82,6 @@ func (p *scanProgress) apply(st progress.Step) {
 	}
 }
 
-// fraction is how full the bar is, and known whether any step came.
-func (p *scanProgress) fraction() (f float64, known bool) {
-	if p == nil || !p.seen {
-		return 0, false
-	}
-	return p.step.Fraction(), true
-}
-
 // text is the line under the bar: what is read now and N of M, then
 // "analyzing" once every list is read; "" while nothing is known.
 func (p *scanProgress) text() string {
@@ -104,10 +96,4 @@ func (p *scanProgress) text() string {
 		what = "collecting"
 	}
 	return fmt.Sprintf("%s  %d of %d", what, p.step.Done, p.step.Total)
-}
-
-// cells is how many of width cells the bar fills: rounded down, so a bar
-// is full only when the collection is.
-func cells(f float64, width int) int {
-	return min(width, max(0, int(f*float64(width))))
 }

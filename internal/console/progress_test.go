@@ -5,6 +5,7 @@ package console
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -64,9 +65,9 @@ func barOf(t *testing.T, m *model, c tui.Caps) (fill, track int, line string) {
 	return
 }
 
-// The intro's bar fills with the reported steps to exact widths, never
-// moves backward, and says what is read and N of M; after the last
-// list it says analyzing. ASCII draws it with # and .
+// The intro's bar sweeps back and forth while the line under it says,
+// from the real steps, what is read and N of M, the count never going
+// back; after the last list it says analyzing. ASCII draws it with # and .
 func TestIntroBarFollowsRealProgress(t *testing.T) {
 	for _, c := range []tui.Caps{caps[0], {Color: false, Unicode: false}} {
 		src := &steppingSource{fakeSource: fixture(t), whats: []string{"reading pods in shop", "reading services in shop", "reading nodes", "reading events in shop"}, next: make(chan struct{}), at: make(chan int), back: true}
@@ -86,15 +87,18 @@ func TestIntroBarFollowsRealProgress(t *testing.T) {
 			src.next <- struct{}{}
 			<-src.at
 			m.update(tickMsg{})
-			fill, _, _ := barOf(t, m, c)
-			if want := (i + 1) * introBar / 4; fill != want {
-				t.Fatalf("%v step %d: %d cells, want %d", c, i+1, fill, want)
+			if fill, track, _ := barOf(t, m, c); fill != introRun || fill+track != introBar {
+				t.Fatalf("%v step %d: the bar is %d+%d cells, want a %d-cell sweep", c, i+1, fill, track, introRun)
 			}
-			if fill < last {
-				t.Fatalf("the bar moved back: %d < %d", fill, last)
-			}
-			last = fill
 			v := stripStyle(m.view())
+			if i < 3 {
+				n := 0
+				fmt.Sscanf(v[strings.Index(v, src.whats[i])+len(src.whats[i]):], "%d", &n)
+				if n < last || n != i+1 {
+					t.Fatalf("step %d says %d of 4 after %d:\n%s", i+1, n, last, v)
+				}
+				last = n
+			}
 			if i < 3 && !strings.Contains(v, src.whats[i]) {
 				t.Fatalf("step %d does not say what it reads:\n%s", i+1, v)
 			}
@@ -106,7 +110,7 @@ func TestIntroBarFollowsRealProgress(t *testing.T) {
 			t.Fatalf("after the last list it analyzes:\n%s", v)
 		}
 		if !c.Unicode {
-			if _, _, l := barOf(t, m, c); !strings.Contains(l, "[#") {
+			if _, _, l := barOf(t, m, c); !strings.Contains(l, "[") || !strings.Contains(l, "#") {
 				t.Fatalf("ascii bar: %q", l)
 			}
 		}
@@ -118,17 +122,20 @@ func TestIntroBarFollowsRealProgress(t *testing.T) {
 	}
 }
 
-// Without progress (a saved file) the intro sweeps with no number; a
-// step's text is sanitized and cut to the bar.
+// The bar sweeps: its block moves with time. Without progress (a saved
+// file) there is no number; a step's text is sanitized and cut.
 func TestIntroBarIndeterminateAndSanitized(t *testing.T) {
 	m := newModel(context.Background(), newState(fixture(t), caps[0]))
 	m.update(sizeMsg{100, 30})
 	clock := time.Unix(1_700_000_000, 0)
 	m.now = func() time.Time { return clock }
 	m.start()
-	f1, _, _ := barOf(t, m, caps[0])
+	f1, _, l1 := barOf(t, m, caps[0])
 	clock = clock.Add(introLap / 3)
 	m.update(tickMsg{})
+	if _, _, l2 := barOf(t, m, caps[0]); l1 == l2 {
+		t.Fatalf("the block did not move:\n%s", l2)
+	}
 	v := stripStyle(m.view())
 	if f2, _, _ := barOf(t, m, caps[0]); f1 != introRun || f2 != introRun || strings.Contains(v, " of ") || strings.Contains(v, "analyzing") {
 		t.Fatalf("indeterminate: %d %d\n%s", f1, f2, v)
@@ -143,7 +150,7 @@ func TestIntroBarIndeterminateAndSanitized(t *testing.T) {
 	if !strings.Contains(v, "reading pods in") || !strings.Contains(v, caps[0].G().Ellipsis) || strings.Contains(v, "past the bar's width") {
 		t.Fatalf("sanitized and cut:\n%s", v)
 	}
-	if f, _, _ := barOf(t, m, caps[0]); f != cells(1.0/3, introBar) {
+	if f, _, _ := barOf(t, m, caps[0]); f != introRun {
 		t.Fatalf("bar %d", f)
 	}
 	// Never blocks: many steps with nobody reading keep only the latest.

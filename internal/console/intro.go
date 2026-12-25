@@ -9,7 +9,8 @@ import (
 )
 
 // The first collection opens on a short intro: the mark, a line typed in
-// and a bar that fills with the collection's progress. It shows for at least introMin and for as long as
+// and a sweeping bar over the collection's progress line. It shows for at
+// least introMin and for as long as
 // the collection takes, and never again in the session: later scans run
 // in the header like any other job.
 const (
@@ -64,22 +65,16 @@ func (m *model) introView() string {
 	}
 	block = append(block, typed, "")
 
-	// The bar fills with the collection's real progress, never moving
-	// backward; until a step is known (a saved file reports none) a
-	// block sweeps back and forth instead, with no number.
+	// A block sweeps back and forth while the first collection runs; the
+	// line under it says what is read now and N of M, from the
+	// collection's real progress.
 	fill, track := g.Bar, g.BarEmpty
-	var bar string
-	if f, known := m.prog.fraction(); known {
-		n := cells(f, introBar)
-		bar = c.Paint(tui.Kind, strings.Repeat(fill, n)) + c.Paint(tui.Meta, strings.Repeat(track, introBar-n))
-	} else {
-		span := introBar - introRun
-		pos := int(int64(t%introLap) * int64(2*span) / int64(introLap))
-		if pos > span {
-			pos = 2*span - pos
-		}
-		bar = c.Paint(tui.Meta, strings.Repeat(track, pos)) + c.Paint(tui.Kind, strings.Repeat(fill, introRun)) + c.Paint(tui.Meta, strings.Repeat(track, span-pos))
+	span := introBar - introRun
+	pos := int(int64(t%introLap) * int64(2*span) / int64(introLap))
+	if pos > span {
+		pos = 2*span - pos
 	}
+	bar := c.Paint(tui.Meta, strings.Repeat(track, pos)) + c.Paint(tui.Kind, strings.Repeat(fill, introRun)) + c.Paint(tui.Meta, strings.Repeat(track, span-pos))
 	if !c.Unicode {
 		bar = "[" + bar + "]"
 	}
