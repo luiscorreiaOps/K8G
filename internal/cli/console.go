@@ -241,7 +241,7 @@ or by typed commands such as :investigate shop/deployment/checkout,
 with --plain it shows numbered text pages instead.
 
 With a model configured (the same model flags as investigate, or the
-Settings screen), a asks it one fixed question about the selected
+Preferences screen), a asks it one fixed question about the selected
 item; --ai-answers auto asks when you open a finding or investigation.
 Answers are unverified and never run anything.
 
@@ -253,7 +253,7 @@ Words that are no command are a question, routed locally to one fixed
 question ("meu app checkout caiu"); why an app is down is answered from
 the snapshot's evidence without a model.
 
-Settings (the , key) holds the console's own settings: its AI model and
+Preferences (the p key) holds the console's own settings: its AI model and
 how it draws. They live in a console-only file that no other command
 reads; 'k8g console settings' shows and changes them from the shell.
 
@@ -337,7 +337,7 @@ k8g console --model-endpoint http://127.0.0.1:11434 --model qwen2.5:7b`,
 	cmd.Flags().StringVar(&file, "file", "", "Open a saved evidence file (from scan --export) instead of collecting")
 	tf.register(cmd)
 	cmd.Flags().StringVar(&language, "language", "", "Answer language: en or pt-BR (or ai.language in --config or the console settings; they must agree)")
-	cmd.Flags().StringVar(&sreFile, "sre-file", "", "SLO and SLA declarations file: the SRE screen (e) shows and changes it, logging each change in sre-audit.log next to it; :slo and :sla pass it on to 'k8g slo' and 'k8g sla'")
+	cmd.Flags().StringVar(&sreFile, "sre-file", "", "SLO and SLA declarations file: the SRE screen (s) shows and changes it, logging each change in sre-audit.log next to it; :slo and :sla pass it on to 'k8g slo' and 'k8g sla'")
 	cmd.Flags().StringVar(&dbPath, "db", "", "Incidents database (from 'k8g incidents --db' or 'k8g watch --db') that :cases and :incidents list read; the console never writes it")
 	cmd.Flags().StringVar(&answers, aiAnswersFlag, aiOnDemand, "AI answers: on-demand (a asks), auto (opening a finding or investigation asks) or off (nothing is sent); also ai.answers in --config and the console settings")
 	cmd.PersistentFlags().StringVar(&settingsPath, "console-settings", "", "Console settings file (default: k8g/console.json in your user config directory); only the console reads it")

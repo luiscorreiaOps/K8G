@@ -19,7 +19,7 @@ func consoleSettingsCommand(out io.Writer, path *string) *cobra.Command {
 	root := &cobra.Command{Use: "settings", Short: "Show or change the console's own settings (its AI model and display)",
 		Long: `Shows and changes the settings of 'k8g console': the AI model it asks,
 how its answers work and how it draws. They are the same settings as the
-console's Settings screen (the , key), with the same checks and the same
+console's Preferences screen (the p key), with the same checks and the same
 audit log.
 
 The file is console-only: no other k8g command reads it, so nothing set

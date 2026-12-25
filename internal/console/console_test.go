@@ -1081,18 +1081,27 @@ func TestKeysAndCommandsIgnoreCase(t *testing.T) {
 	}
 }
 
-// s opens Settings like the other screens' letters (, too), and t is
-// text mode everywhere, a resource page included.
+// p opens Preferences like the other screens' letters (, and :settings
+// too), and t is text mode everywhere, a resource page included.
 func TestSettingsKeyAndTextModeKey(t *testing.T) {
 	m := start(t, fixture(t), caps[0], 100, 30)
-	drive(t, m, key("s"))
+	drive(t, m, key("p"))
 	if m.s.tab != tabSettings || m.textMode {
-		t.Fatalf("s: tab=%d textMode=%v", m.s.tab, m.textMode)
+		t.Fatalf("p: tab=%d textMode=%v", m.s.tab, m.textMode)
 	}
 	drive(t, m, key("o"))
 	drive(t, m, key(","))
 	if m.s.tab != tabSettings {
-		t.Fatalf(", must still open Settings: %d", m.s.tab)
+		t.Fatalf(", must still open Preferences: %d", m.s.tab)
+	}
+	drive(t, m, key("o"))
+	command("settings")(t, m)
+	if m.s.tab != tabSettings {
+		t.Fatalf(":settings must still open Preferences: %d", m.s.tab)
+	}
+	drive(t, m, key("s"))
+	if m.s.tab != tabSRE {
+		t.Fatalf("s opens SRE: %d", m.s.tab)
 	}
 	command("find checkout")(t, m)
 	drive(t, m, key("enter"))
@@ -1101,13 +1110,27 @@ func TestSettingsKeyAndTextModeKey(t *testing.T) {
 		t.Fatalf("t on a %s page must be text mode", screenName(m))
 	}
 	head := strings.Split(stripStyle(view(m)), "\n")[1]
-	if !strings.Contains(head, "Settings") || strings.ContainsAny(head, "≡=") {
+	if !strings.Contains(head, "Preferences") || strings.ContainsAny(head, "≡=") {
 		t.Fatalf("tabs: %q", head)
 	}
 	// No page binds a letter button to a global key.
-	for _, k := range []string{"q", "k", "j", "g", "r", "u", "x", "t", "s", "o", "f", "i", "m", "c", "h", "n", "b"} {
-		if _, ok := m.s.letterButton(k); ok {
-			t.Errorf("a page button uses the global key %q", k)
+	if k := globalKeyClash(m.s.current().buttons); k != "" {
+		t.Errorf("a page button uses the global key %q", k)
+	}
+}
+
+// globalKeyClash is the first button key that opens a screen or acts the
+// same everywhere (q quits, r rescans, b is back in --plain); a, u and t
+// buttons do what their global key does. "" when none.
+func globalKeyClash(buttons []button) string {
+	global := map[string]bool{"q": true, "k": true, "j": true, "g": true, "r": true, "x": true, "b": true}
+	for _, k := range tabKeys {
+		global[k] = true
+	}
+	for _, b := range buttons {
+		if global[strings.ToLower(b.key)] {
+			return b.key
 		}
 	}
+	return ""
 }

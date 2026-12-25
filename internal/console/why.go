@@ -153,7 +153,7 @@ func (s *state) confirmPage(r Routed, tgt *domain.ResourceRef, text string) page
 	if ai, ok := s.ai(); ok && ai.AIModel() != "" && ai.AIMode() != AIOff {
 		who = "model " + safe(ai.AIModel()) + "; K8G's rules check the answer"
 	} else if r.Question != QuestionWhyDown {
-		who = "needs an AI model (Settings); only why-down is answered without one"
+		who = "needs an AI model (Preferences); only why-down is answered without one"
 	}
 	var t domain.ResourceRef
 	about, tname := "the whole snapshot", "the whole snapshot"

@@ -34,7 +34,7 @@ func TestConsoleSettingsCLIHonorsConfigAndFlags(t *testing.T) {
 	}{
 		"declared off":       {base(&config.AICLI{Default: "off"}, "", ""), consolecfg.AI{CLI: "codex", AllowExternal: "on"}, "Settings ai.cli codex conflicts with ai.cli.default off in k8g.yaml"},
 		"consent refused":    {base(&config.AICLI{AllowExternal: &no}, "", ""), consolecfg.AI{CLI: "codex", AllowExternal: "on"}, "conflicts with ai.cli.allowExternal false"},
-		"consent off":        {base(&config.AICLI{AllowExternal: &yes}, "", ""), consolecfg.AI{CLI: "codex", AllowExternal: "off"}, "ai.allow-external off of the console Settings conflicts"},
+		"consent off":        {base(&config.AICLI{AllowExternal: &yes}, "", ""), consolecfg.AI{CLI: "codex", AllowExternal: "off"}, "ai.allow-external off of the console Preferences conflicts"},
 		"sandbox conflict":   {base(&config.AICLI{Sandbox: "bwrap"}, "landlock", ""), consolecfg.AI{CLI: "codex", AllowExternal: "on"}, "--model-cli-sandbox landlock conflicts with ai.cli.sandbox bwrap"},
 		"sandbox off config": {base(&config.AICLI{Sandbox: "off"}, "", ""), consolecfg.AI{CLI: "codex", AllowExternal: "on"}, "can use tools"},
 		"sandbox off flag":   {base(nil, "off", ""), consolecfg.AI{CLI: "codex", AllowExternal: "on"}, "can use tools"},

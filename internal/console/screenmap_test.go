@@ -291,6 +291,14 @@ func TestScreenMapMatchesDocs(t *testing.T) {
 	}
 	sort.Strings(names)
 	for _, name := range names {
+		// No button anywhere shadows a key that opens a screen.
+		m := start(t, src, tui.Caps{Color: true, Unicode: true}, 120, 40)
+		for _, in := range screens[name] {
+			in.do(t, m)
+		}
+		if k := globalKeyClash(m.s.current().buttons); k != "" {
+			t.Errorf("%s: a button uses the global key %q", name, k)
+		}
 		for _, g := range globalInputs {
 			before := start(t, src, tui.Caps{Color: true, Unicode: true}, 120, 40)
 			after := start(t, src, tui.Caps{Color: true, Unicode: true}, 120, 40)
@@ -304,7 +312,7 @@ func TestScreenMapMatchesDocs(t *testing.T) {
 			}
 		}
 	}
-	for _, want := range []string{"Overview", "Findings", "Incidents", "Map: chooser", "Map: tree", "Coverage", "Help", "Finding detail", "Investigation", "Explain", "Resource findings", "Settings", "Setting", "AI questions", "AI answer", "Find", "Resource", "Command", "Selection", "Summary", "Compare", "Correlate with", "Ask K8G", "Answer"} {
+	for _, want := range []string{"Overview", "Findings", "Incidents", "Map: chooser", "Map: tree", "Coverage", "Help", "Finding detail", "Investigation", "Explain", "Resource findings", "Preferences", "Setting", "AI questions", "AI answer", "Find", "Resource", "Command", "Selection", "Summary", "Compare", "Correlate with", "Ask K8G", "Answer"} {
 		if _, ok := screens[want]; !ok {
 			t.Errorf("screen %s is not reachable", want)
 		}

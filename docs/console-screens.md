@@ -54,12 +54,12 @@ flowchart LR
   Mapchooser["Map: chooser"]
   Maptree["Map: tree"]
   Overview["Overview"]
+  Preferences["Preferences"]
   Resource(["Resource"])
   Resourcefindings(["Resource findings"])
   SRE["SRE"]
   Selection(["Selection"])
   Setting(["Setting"])
-  Settings["Settings"]
   Summary(["Summary"])
   AIquestions -->|"Enter or click on a row"| Answer
   AIquestions -->|"2 (the second question)"| AIanswer
@@ -94,16 +94,16 @@ flowchart LR
   Overview -->|":investigate (selected row)"| Investigation
   Overview -->|"Space (mark the row), then :selection"| Selection
   Overview -->|"a, :ask (selected row or open page)"| AIquestions
+  Preferences -->|"Enter or click on a row"| Setting
   Resource -->|"Enter or click on a row"| Findingdetail
   Resource -->|"[l] Map (locate it)"| Maptree
   Resource -->|"[v] Investigate"| Investigation
   Resourcefindings -->|"Enter or click on a row"| Findingdetail
   Selection -->|"Enter or click on a row"| Resource
-  Selection -->|"[p] Compare with the rest"| Compare
+  Selection -->|"[d] Compare with the rest"| Compare
   Selection -->|"[w] Correlate with..."| Correlatewith
   Selection -->|"[y] Summary"| Summary
-  Setting -->|"Enter or click on a row"| Settings
-  Settings -->|"Enter or click on a row"| Setting
+  Setting -->|"Enter or click on a row"| Preferences
 ```
 
 Square boxes are screens (tabs); rounded boxes are pages opened over a
@@ -144,16 +144,16 @@ screen, which `Esc` closes.
 | Overview | `:investigate` (selected row) | Investigation |
 | Overview | `Space` (mark the row), then `:selection` | Selection |
 | Overview | `a`, `:ask` (selected row or open page) | AI questions |
+| Preferences | Enter or click on a row | Setting |
 | Resource | Enter or click on a row | Finding detail |
 | Resource | [l] Map (locate it) | Map: tree |
 | Resource | [v] Investigate | Investigation |
 | Resource findings | Enter or click on a row | Finding detail |
 | Selection | Enter or click on a row | Resource |
-| Selection | [p] Compare with the rest | Compare |
+| Selection | [d] Compare with the rest | Compare |
 | Selection | [w] Correlate with... | Correlate with |
 | Selection | [y] Summary | Summary |
-| Setting | Enter or click on a row | Settings |
-| Settings | Enter or click on a row | Setting |
+| Setting | Enter or click on a row | Preferences |
 
 ### From any screen or page
 
@@ -164,8 +164,8 @@ screen, which `Esc` closes.
 | `i`, `:incidents`, click the tab | Incidents |
 | `m`, `:map`, click the tab | Map: the last tree drawn, or the chooser |
 | `c`, `:coverage`, click the tab | Coverage |
-| `e`, `:sre`, click the tab | SRE |
-| `s`, `:settings`, click the tab | Settings |
+| `s`, `:sre`, click the tab | SRE |
+| `p`, `:preferences`, click the tab | Preferences |
 | `h` or `?`, `:help`, click the tab | Help |
 | `Tab`, `right` | next screen |
 | `Shift+Tab` | previous screen |

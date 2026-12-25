@@ -60,7 +60,7 @@ type consoleAI struct {
 	// cliConfig is the --config file, for the console's backup.
 	cliConfig string
 
-	// changeMu serializes changes from the Settings screen.
+	// changeMu serializes changes from the Preferences screen.
 	changeMu sync.Mutex
 	mu       sync.Mutex
 	settings consolecfg.Settings
@@ -114,7 +114,7 @@ func (c *consoleAI) flagValues(cmd *cobra.Command) map[string]string {
 // with different values stops the console, naming both.
 func newConsoleAI(cmd *cobra.Command, src console.Source, path string, mf *modelFlags, cfg *config.Config, answersFlag, colorFlag, language string, tf *aiToolsFlags) (*consoleAI, error) {
 	if mf.setup.dryRun {
-		return nil, fail(2, "--model-egress-dry-run prints to the terminal the console draws on; preview requests with 'k8g models egress-preview' or the Settings screen instead")
+		return nil, fail(2, "--model-egress-dry-run prints to the terminal the console draws on; preview requests with 'k8g models egress-preview' or the console's Preferences screen instead")
 	}
 	settings, _, err := consolecfg.Load(path)
 	if err != nil {
@@ -261,7 +261,7 @@ func settingsModelFlags(a consolecfg.AI, base *modelFlags) (*modelFlags, error) 
 	// The terminal AI CLI the Settings name is checked against ai.cli of
 	// --config and the --model-cli-path and --model-cli-sandbox flags as
 	// --model-cli would be: a value both declare differently is an error
-	// shown on the Settings screen, and ai.cli.default off locks it off.
+	// shown on the Preferences screen, and ai.cli.default off locks it off.
 	mf.cliFlags = cliFlags{name: a.CLI, nameFrom: "Settings ai.cli", consentOff: a.AllowExternal == "off"}
 	if base != nil {
 		mf.cliFlags.path, mf.cliFlags.sandbox, mf.cliFlags.decl = base.cliFlags.path, base.cliFlags.sandbox, base.cliDecl()
@@ -346,9 +346,9 @@ func (c *consoleAI) AIExternal() bool {
 
 func (c *consoleAI) AIHint() string {
 	if _, err := c.runtime(); err != nil {
-		return err.Error() + "; fix it on the Settings screen (,)"
+		return err.Error() + "; fix it on the Preferences screen (p)"
 	}
-	return "set the AI provider, endpoint and model on the Settings screen (,), or start the console with " + strings.TrimPrefix(noModelHelp, "configure a model with ")
+	return "set the AI provider, endpoint and model on the Preferences screen (p), or start the console with " + strings.TrimPrefix(noModelHelp, "configure a model with ")
 }
 
 // Ask asks with the current runtime and records the question, never its
@@ -444,7 +444,7 @@ func (c *consoleAI) SettingsRows() []console.SettingRow {
 				for _, p := range local.CLIPresets() {
 					bins = append(bins, p.Binary+" ("+p.Name+")")
 				}
-				r.Empty = "no terminal AI CLI found on PATH: install and sign in to " + strings.Join(bins, " or ") + ", then open Settings again"
+				r.Empty = "no terminal AI CLI found on PATH: install and sign in to " + strings.Join(bins, " or ") + ", then open Preferences again"
 			}
 		}
 		switch {

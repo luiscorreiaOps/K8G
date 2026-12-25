@@ -130,7 +130,7 @@ func (s *state) aiChooser() *job {
 	}
 	switch {
 	case !ok || a.AIModel() == "":
-		hint := "configure one in Settings or with the model flags"
+		hint := "configure one in Preferences or with the model flags"
 		if ok && a.AIHint() != "" {
 			hint = a.AIHint()
 		}

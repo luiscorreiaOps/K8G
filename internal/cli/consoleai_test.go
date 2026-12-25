@@ -72,7 +72,7 @@ func TestConsoleAsksTheModelOfItsSettings(t *testing.T) {
 func TestConsoleWithoutAModelSaysHowToSetOne(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "console.json")
 	code, out, _ := runConsole(t, "c\nask\nq\n", "--console-settings", path)
-	if code != 0 || !strings.Contains(out, "no AI model") || !strings.Contains(out, "Settings") {
+	if code != 0 || !strings.Contains(out, "no AI model") || !strings.Contains(out, "Preferences") {
 		t.Fatalf("%d\n%s", code, out)
 	}
 }

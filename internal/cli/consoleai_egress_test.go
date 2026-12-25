@@ -102,14 +102,14 @@ func TestConsoleChangeKeepsChangesMadeMeanwhile(t *testing.T) {
 }
 
 // A settings file with the removed display.intro opens the console, whose
-// Settings screen says it was removed; 'console settings set' refuses it
+// Preferences screen says it was removed; 'console settings set' refuses it
 // by name and 'show' no longer lists it.
 func TestConsoleRemovedIntroSetting(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "console.json")
 	if err := os.WriteFile(path, []byte(`{"apiVersion":"k8g.console/v1","display":{"intro":"off"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	code, out, errOut := runConsole(t, "s\nq\n", "--console-settings", path)
+	code, out, errOut := runConsole(t, "p\nq\n", "--console-settings", path)
 	if code != 0 || !strings.Contains(out, "display.intro (Intro animation) was removed") || strings.Contains(out, "Intro animation  ") {
 		t.Fatalf("%d %s\n%s", code, errOut, out)
 	}

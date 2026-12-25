@@ -15,6 +15,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/consolecfg"
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
+	"github.com/luiscorreiaOps/K8G/internal/progress"
 	"github.com/luiscorreiaOps/K8G/internal/sre"
 )
 
@@ -89,12 +90,18 @@ func (c *consoleAI) SREStatus(ctx context.Context, period string) (console.SREOv
 	// time.
 	sem := make(chan struct{}, 4)
 	var wg sync.WaitGroup
+	// One step per SLO and SLA, for the screen's progress; the work
+	// itself reports to nobody.
+	tracker := progress.Start(ctx, len(d.SLOs)+len(d.SLAs))
+	ctx = progress.Without(ctx)
 	run := func(name string, work func()) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
+			tracker.Begin("evaluating " + name)
+			defer tracker.Next()
 			// A failure in one evaluation is that item's error, never the
 			// console's end.
 			defer func() {

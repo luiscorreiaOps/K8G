@@ -32,8 +32,8 @@ by; the names are display only, and a saved snapshot shows the ID alone.
 | `i` | Incidents | findings grouped by owning workload | investigate the workload |
 | `m` | Map | ownership tree of a workload (ReplicaSets, Pods, volumes, Nodes) and what selects, scales or routes to it | focus that resource; on the root, list its findings |
 | `c` | Coverage | each resource list with status, objects and reason, plus collection notes | |
-| `e` | SRE | SLOs and SLAs of `--sre-file`, over each SLO's window or a period chosen | the SLO or SLA |
-| `s` (or `,`) | Settings | the console's own settings: its AI model and how it draws | change the setting |
+| `s` | SRE | SLOs and SLAs of `--sre-file`, over each SLO's window or a period chosen | the SLO or SLA |
+| `p` (or `,`) | Preferences | the console's own settings: its AI model and how it draws | change the setting |
 | `h` `?` | Help | keys, commands and the safety statement | |
 
 [Console screen map](console-screens.md) shows how screens and pages
@@ -136,8 +136,9 @@ selection left on it. Most terminals also select with Shift+drag
 | `:quit` (or Ctrl+C) | leave at once; `q` asks first |
 
 `--plain` mode prints each screen as numbered text and reads one line at a
-time: a number opens a row, `n`/`p` page, `b` goes back, and every command
-above works, as do a page's letter buttons (`e`, `v`). It is used automatically when stdin or stdout is not a
+time: a number opens a row, `n` (or `next`) and `prev` page, `b` goes
+back, and every command above works, as do a page's letter buttons (`y`,
+`v`). It is used automatically when stdin or stdout is not a
 terminal or `TERM=dumb`, so it also works over pipes and with screen readers.
 
 When a collection fails, Overview says so: an `ERROR` badge with
@@ -176,7 +177,7 @@ Case does not matter, space, `-`, `_`, `.`, `/` and `:` are the same
 character, and several words must all match, so `exemple pod` finds
 `shop/exemple-pod`.
 
-Where there is no list (Overview, Help, Settings, a finding), `/` opens
+Where there is no list (Overview, Help, Preferences, a finding), `/` opens
 **Find**: every resource of the snapshot, by name, `namespace/name`, kind
 and labels, ranked exact, then prefix, then substring, then the most
 severe. Each row shows the kind, namespace, name and its worst finding.
@@ -209,7 +210,7 @@ a severity (`status:critical`) is refused there, since the engine selects
 by state. The selection holds at most 5,000 resources, survives
 sorting and filtering, and is kept across collections by identity: marks
 whose resource is gone are dropped with a note. `:selection` opens the
-marked resources with `[y] Summary`, `[p] Compare with the rest`, `[w]
+marked resources with `[y] Summary`, `[d] Compare with the rest`, `[w]
 Correlate with...` and, for up to three, `[v] Investigate each`. The
 correlate picker lists first what the marked resources are worth
 correlating with (`correlate.Related`: the Nodes of the failing ones,
@@ -325,7 +326,7 @@ chat and never runs anything.
 
 The model comes from the same flags as `investigate` (`--model-endpoint`
 and `--model`, `--model-provider`, `--model-config`) or, without them,
-from [Settings](#settings). `--ai-answers` (or `ai.answers` in `--config`,
+from [Preferences](#preferences). `--ai-answers` (or `ai.answers` in `--config`,
 or the setting) chooses the mode:
 
 - `on-demand` (the default with a model): `a` asks;
@@ -342,14 +343,14 @@ showing over newer data. Without a model, `a` says how to set one up.
 
 A model outside this machine gets pseudonyms and the egress guard, as in
 `investigate`; `--model-egress-dry-run` is refused here because it would
-print over the screen (Settings has a preview). Each question is recorded
+print over the screen (Preferences has a preview). Each question is recorded
 in `console-audit.log` next to the settings file: who asked which question
 about what, with which model, and whether data left the machine, never the
 content.
 
-## Settings
+## Preferences
 
-`s` (or `,`, or `:settings`) opens the console's settings; its tab looks
+`p` (or `,`, `:preferences` or `:settings`) opens the console's settings; its tab looks
 like every other one, its key letter highlighted. Enter, a click or a number changes the selected
 setting: a list of values for a choice, the input line for text (`~` is
 your home; nothing else is expanded); `u` returns it to its default.
@@ -378,7 +379,7 @@ progress, so the bar sweeps without numbers. A later refresh shows the same
 
 `display.intro` was removed: the intro plays during the first collection
 wherever it can (a terminal large enough, not `--plain`). A settings file
-that still has it loads, the Settings screen says the setting was removed,
+that still has it loads, the Preferences screen says the setting was removed,
 and the next change drops it; `k8g console settings set display.intro`
 refuses it by name.
 
@@ -413,13 +414,13 @@ account, the setting and its old and new values.
 
 From the shell, `k8g console settings show`, `set <setting> <value>` and
 `unset <setting>` do the same, with the same checks and audit. A change
-on the Settings screen is applied on top of the file as it is then, so a
+on the Preferences screen is applied on top of the file as it is then, so a
 change made from the shell while the console runs is kept; one that now
 contradicts a flag of the running console is refused.
 
 ## SRE
 
-`e` (or `:sre`) opens the SRE screen: the SLOs of `--sre-file` with their
+`s` (or `:sre`) opens the SRE screen: the SLOs of `--sre-file` with their
 state, attainment and error budget, and the SLAs over their current
 period. It reads them as `k8g slo status` and `k8g sla status` do, with
 the console's `--db` and the Prometheus of the file; nothing is read
@@ -427,7 +428,7 @@ before the screen is opened, and `r` reads again with a new snapshot.
 
 | Key | On | Does |
 |---|---|---|
-| `p` | the screen, a resource, an SLA | the period: `24h`, `7d`, `30d`, this or last month, or typed (`YYYY-MM`, `A..B` with dates or RFC 3339 times, `Nh`, `Nd`) |
+| `y` | the screen, a resource, an SLA | the period: `24h`, `7d`, `30d`, this or last month, or typed (`YYYY-MM`, `A..B` with dates or RFC 3339 times, `Nh`, `Nd`) |
 | `n` | the screen | a new SLO: a form |
 | `l` | the screen | a new SLA: a form |
 | `v` | the screen, an SLO | a resource: its SLOs over the period and its incidents from `--db` |
@@ -454,8 +455,8 @@ than the window allows); the `k8g cases metrics` command of the strip
 closes the screen. A breached SLA reads `breached` without "so far": it
 stays breached for the rest of its period. Its page shows each
 commitment, the credit it would give (text only) and the episodes that
-missed a response time. In `--plain`, where `n` and `p` are this
-screen's buttons, `next` and `prev` page through it.
+missed a response time. In `--plain`, where `n` is this screen's
+button, `next` and `prev` page through it.
 
 A resource's incidents are those of the cluster the console observes,
 also when `--db` records several clusters; its `same from a shell`
@@ -545,7 +546,7 @@ autostart entry. Exports and imports are recorded in
 `backup-audit.log` next to the console settings, with the account, kinds,
 paths and checksums, never content.
 
-In the console, Settings exports a backup of what the console run uses
+In the console, Preferences exports a backup of what the console run uses
 (its settings, `--config` and `--model-config`) and imports only the
 console settings, asking before it replaces them; it shows the `k8g config
 import` command for the rest.

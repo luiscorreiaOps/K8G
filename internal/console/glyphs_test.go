@@ -93,7 +93,7 @@ func TestASCIIFramesAreASCII(t *testing.T) {
 		{"summary", func(t *testing.T, m *model) {
 			command("select kind:pod")(t, m)
 			command("selection")(t, m)
-			drive(t, m, key("e"))
+			drive(t, m, key("s"))
 		}},
 		{"correlate pick", func(t *testing.T, m *model) {
 			command("select kind:pod")(t, m)

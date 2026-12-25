@@ -45,7 +45,7 @@ var consoleCatalog = []suggestion{
 	{text: "open", desc: "open row n", args: true, fill: true},
 	{text: "scan", desc: "collect a new snapshot"},
 	{text: "ask", desc: "the AI questions about the selected item or the marked resources"},
-	{text: "settings", desc: "the console's settings"},
+	{text: "preferences", desc: "the console's preferences: AI model, display"},
 	{text: "cancel", desc: "cancel the AI questions and the command running"},
 	{text: "overview", desc: "go to the Overview screen"},
 	{text: "findings", desc: "go to the Findings screen"},

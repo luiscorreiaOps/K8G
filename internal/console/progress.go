@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/luiscorreiaOps/K8G/internal/progress"
 )
 
@@ -82,18 +83,30 @@ func (p *scanProgress) apply(st progress.Step) {
 	}
 }
 
+// doneText is the intro's line once every list is read: what happens
+// next, not a count that no longer moves.
+const doneText = "Initializing console..."
+
 // text is the line under the bar: what is read now and N of M, then
-// "analyzing" once every list is read; "" while nothing is known.
-func (p *scanProgress) text() string {
+// doneText once every list is read; "" while nothing is known.
+func (p *scanProgress) text() string { return p.fitted(0, "") }
+
+// fitted is text within width cells (0: no limit). Only what is read
+// gives way: the count is always shown whole.
+func (p *scanProgress) fitted(width int, ellipsis string) string {
 	if p == nil || !p.seen {
 		return ""
 	}
 	if p.step.Done >= p.step.Total {
-		return fmt.Sprintf("%d of %d read; analyzing", p.step.Total, p.step.Total)
+		return doneText
 	}
 	what := strings.Join(strings.Fields(safe(p.step.What)), " ")
 	if what == "" {
 		what = "collecting"
 	}
-	return fmt.Sprintf("%s  %d of %d", what, p.step.Done, p.step.Total)
+	count := fmt.Sprintf("%d of %d", p.step.Done, p.step.Total)
+	if width > 0 {
+		what = ansi.Truncate(what, max(1, width-len(count)-2), ellipsis)
+	}
+	return what + "  " + count
 }

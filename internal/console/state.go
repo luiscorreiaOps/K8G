@@ -27,13 +27,13 @@ const (
 )
 
 // tabs are the screen names.
-var tabs = [tabCount]string{"Overview", "Findings", "Incidents", "Map", "Coverage", "SRE", "Settings", "Help"}
+var tabs = [tabCount]string{"Overview", "Findings", "Incidents", "Map", "Coverage", "SRE", "Preferences", "Help"}
 
-// tabKeys are the keys that open the screens: the first letter of the
-// name, but e for SRE, whose s is Settings'.
-var tabKeys = [tabCount]string{"o", "f", "i", "m", "c", "e", "s", "h"}
+// tabKeys are the keys that open the screens: the first letter of each
+// name. No page button may use one, nor p.
+var tabKeys = [tabCount]string{"o", "f", "i", "m", "c", "s", "p", "h"}
 
-// tabKey is the key that opens screen t (, also opens Settings).
+// tabKey is the key that opens screen t (, also opens Preferences).
 func tabKey(t int) string { return tabKeys[t] }
 
 // tabKeyAt is where t's key is in its name, for the tab line.
@@ -868,7 +868,7 @@ func (s *state) help() page {
 		k("Enter", "open the selected row"),
 		k("Esc  Backspace", "back; on a screen, Esc three times goes to Overview; holding Esc 5s on Overview asks to quit"),
 		k("Tab  Shift+Tab  left/right", "next or previous screen"),
-		k("o f i m c e s h", "Overview, Findings, Incidents, Map, Coverage, SRE, Settings (also ,), Help"),
+		k("o f i m c s p h", "Overview, Findings, Incidents, Map, Coverage, SRE, Preferences (also ,), Help"),
 		k("/", "filter the list on screen as you type; elsewhere search every resource"),
 		k("Space  Shift+click", "mark the selected row's resource; mark a range"),
 		k("Shift+left/right  < >", "sort Findings, Incidents or Coverage by the previous or next column; scroll a command's output sideways"),
@@ -876,7 +876,7 @@ func (s *state) help() page {
 		k("r", "collect a new snapshot"),
 		k("a", "ask the AI model a fixed question about the selected finding or incident, the open page, or Coverage"),
 		k("x", "cancel the AI questions, k8g command or selection action running"),
-		k("u", "on Settings, unset the selected setting"),
+		k("u", "on Preferences, unset the selected one"),
 		k("t", "text mode: the terminal takes the mouse, drag to select and copy; t again or Esc to return (Shift+drag also selects in most terminals)"),
 		k(":", "type a command"),
 		k("q", "asks whether to leave (y or Enter leaves, n stays)"),
@@ -899,22 +899,22 @@ func (s *state) help() page {
 		k(":ask", "the AI questions of the selected item, like a"),
 		k(":cancel", "cancel what is running in the background, like x"),
 		k(":scan", "collect again"),
-		k(":overview ... :help", "go to a screen (:settings opens Settings)"),
+		k(":overview ... :help", "go to a screen (:preferences, or :settings)"),
 		k(":quit", "leave"),
 		nil,
 	}
-	body = append(body, s.section("SRE", "e opens it; needs --sre-file to change SLOs and SLAs"),
+	body = append(body, s.section("SRE", "s opens it; needs --sre-file to change SLOs and SLAs"),
 		k("Enter", "an SLO or SLA: its figures; w edits it, d removes it"),
 		k("n  l", "a new SLO, a new SLA: a form, written only on w (Save)"),
 		k("v", "choose a resource: its SLOs and incidents; n there adds an SLO from a template"),
-		k("p", "the period: 24h, 7d, 30d, this or last month, a YYYY-MM or A..B"),
+		k("y", "the period: 24h, 7d, 30d, this or last month, a YYYY-MM or A..B"),
 		k("v", "on a form, preview the declaration and what Save would refuse"),
 		nil)
 	body = append(body, s.callout("read-only for the cluster",
 		"it lists and analyzes; it never changes the cluster, runs no shell",
 		"and accepts only the commands above; the k8g commands it runs are",
 		"a closed read-only list. The only file it writes besides its own",
-		"settings is --sre-file on this machine, each change logged in",
+		"preferences is --sre-file on this machine, each change logged in",
 		"sre-audit.log. Text from the cluster and from commands is",
 		"sanitized before display. Correlations are not causal proof.",
 		"AI answers are fixed questions about one item, unverified;",

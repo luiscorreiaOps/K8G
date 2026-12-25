@@ -456,7 +456,7 @@ func (e *Engine) Why(ctx context.Context, snap *Snapshot, question string, targe
 		return WhyAnswer{}, fmt.Errorf("%s needs the usage history from Prometheus: run :rightsize %s, or 'k8g ask %s %s --prometheus-endpoint URL' in a terminal", q.Name(), strings.ToLower(target.Kind)+"/"+target.Name, q.Name(), refArg(target))
 	default:
 		if !model {
-			return WhyAnswer{}, fmt.Errorf("%s needs an AI model: set one on the Settings screen (,); only workload/why-down is answered without one", q.Name())
+			return WhyAnswer{}, fmt.Errorf("%s needs an AI model: set one on the Preferences screen (p); only workload/why-down is answered without one", q.Name())
 		}
 		if s, rep, err = e.subject(ctx, snap, q, target); err != nil {
 			return WhyAnswer{}, err

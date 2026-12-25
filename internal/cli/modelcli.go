@@ -179,7 +179,7 @@ func (m *modelFlags) cliAdvisor() (*local.CLIAdvisor, error) {
 			return nil, fmt.Errorf("--model-allow-external conflicts with ai.cli.allowExternal false in %s: neither overrides the other, so change one of them", src)
 		}
 		if *d.cli.AllowExternal && f.consentOff {
-			return nil, fmt.Errorf("ai.allow-external off of the console Settings conflicts with ai.cli.allowExternal true in %s: neither overrides the other, so change one of them", src)
+			return nil, fmt.Errorf("ai.allow-external off of the console Preferences conflicts with ai.cli.allowExternal true in %s: neither overrides the other, so change one of them", src)
 		}
 		a.AllowExternal = a.AllowExternal || *d.cli.AllowExternal
 	}

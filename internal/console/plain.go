@@ -207,7 +207,7 @@ func RunPlain(ctx context.Context, src Source, caps tui.Caps, in io.Reader, out 
 				*off += plainPage
 			}
 			continue
-		case "p", "prev":
+		case "prev":
 			if _, ok := s.letterButton(strings.ToLower(cmd)); ok {
 				break
 			}
@@ -301,13 +301,13 @@ func Width(columns string) int {
 	return n
 }
 
-// pagingHint names the paging words: n and p, or next and prev when the
-// page's own buttons use those letters (a button comes first).
+// pagingHint names the paging words: n or next, and prev (p opens
+// Preferences); next alone when the page's own n button comes first.
 func pagingHint(p page) string {
 	for _, b := range p.buttons {
-		if b.key == "n" || b.key == "p" {
+		if b.key == "n" {
 			return "next, prev page"
 		}
 	}
-	return "n next, p previous"
+	return "n next, prev previous"
 }

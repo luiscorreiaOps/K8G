@@ -149,7 +149,7 @@ func keys(t *testing.T, m *model, ks ...string) *model {
 
 func TestSREScreenListsSLOsAndSLAs(t *testing.T) {
 	src := sreFixture(t, consoleSRE)
-	m := keys(t, start(t, src, caps[0], 120, 40), "e")
+	m := keys(t, start(t, src, caps[0], 120, 40), "s")
 	v := stripStyle(view(m))
 	if st(m).tab != tabSRE || !strings.Contains(v, "api") || !strings.Contains(v, "99.950%") || !strings.Contains(v, "/work/sre.yaml") {
 		t.Fatalf("screen:\n%s", v)
@@ -160,7 +160,7 @@ func TestSREScreenListsSLOsAndSLAs(t *testing.T) {
 }
 
 func TestSREScreenWithoutABackend(t *testing.T) {
-	m := keys(t, start(t, fixture(t), caps[0], 120, 40), "e")
+	m := keys(t, start(t, fixture(t), caps[0], 120, 40), "s")
 	v := stripStyle(view(m))
 	if st(m).tab != tabSRE || !strings.Contains(v, "no SRE screen") {
 		t.Fatalf("screen:\n%s", v)
@@ -173,7 +173,7 @@ func TestSREScreenWithoutABackend(t *testing.T) {
 
 func TestSREEditObjectiveThroughTheForm(t *testing.T) {
 	src := sreFixture(t, consoleSRE)
-	m := keys(t, start(t, src, caps[0], 120, 40), "e", "enter", "w")
+	m := keys(t, start(t, src, caps[0], 120, 40), "s", "enter", "w")
 	if st(m).sre.draft == nil || st(m).current().title != formTitle {
 		t.Fatalf("no form:\n%s", stripStyle(view(m)))
 	}
@@ -196,7 +196,7 @@ func TestSREEditObjectiveThroughTheForm(t *testing.T) {
 
 func TestSREFormTypedValueAndEmptyClears(t *testing.T) {
 	src := sreFixture(t, consoleSRE)
-	m := keys(t, start(t, src, caps[0], 120, 40), "e", "enter", "w", "4")
+	m := keys(t, start(t, src, caps[0], 120, 40), "s", "enter", "w", "4")
 	if m.mode != "input" {
 		t.Fatalf("service is not typed: mode %q", m.mode)
 	}
@@ -217,7 +217,7 @@ func TestSREFormTypedValueAndEmptyClears(t *testing.T) {
 
 func TestSREFormEscWarnsOnceThenDrops(t *testing.T) {
 	src := sreFixture(t, consoleSRE)
-	m := keys(t, start(t, src, caps[0], 120, 40), "e", "enter", "w", "2", "1")
+	m := keys(t, start(t, src, caps[0], 120, 40), "s", "enter", "w", "2", "1")
 	m = keys(t, m, "esc")
 	if st(m).current().title != formTitle || st(m).flashRole != tui.Warning {
 		t.Fatalf("Esc closed a form with changes at once:\n%s", stripStyle(view(m)))
@@ -230,7 +230,7 @@ func TestSREFormEscWarnsOnceThenDrops(t *testing.T) {
 
 func TestSREFormBlocksAScanOverUnsavedChanges(t *testing.T) {
 	src := sreFixture(t, consoleSRE)
-	m := keys(t, start(t, src, caps[0], 120, 40), "e", "enter", "w", "2", "1", "r")
+	m := keys(t, start(t, src, caps[0], 120, 40), "s", "enter", "w", "2", "1", "r")
 	if st(m).sre.draft == nil || st(m).current().title != formTitle {
 		t.Fatal("r dropped a form with unsaved changes")
 	}
@@ -238,7 +238,7 @@ func TestSREFormBlocksAScanOverUnsavedChanges(t *testing.T) {
 
 func TestSRENewSLOWithATakenNameIsRefused(t *testing.T) {
 	src := sreFixture(t, consoleSRE)
-	m := keys(t, start(t, src, caps[0], 120, 40), "e", "n", "1", "enter")
+	m := keys(t, start(t, src, caps[0], 120, 40), "s", "n", "1", "enter")
 	m = typeText(t, m, "api")
 	m = keys(t, m, "enter", "w")
 	if len(src.edits) != 0 || st(m).flashRole != tui.Critical || !strings.Contains(st(m).flash, "already declared") {
@@ -248,7 +248,7 @@ func TestSRENewSLOWithATakenNameIsRefused(t *testing.T) {
 
 func TestSREInvalidSaveKeepsTheForm(t *testing.T) {
 	src := sreFixture(t, consoleSRE)
-	m := keys(t, start(t, src, caps[0], 120, 40), "e", "n", "1", "enter")
+	m := keys(t, start(t, src, caps[0], 120, 40), "s", "n", "1", "enter")
 	m = typeText(t, m, "fresh")
 	// A ratio SLO without queries.
 	m = keys(t, m, "enter", "w")
@@ -259,7 +259,7 @@ func TestSREInvalidSaveKeepsTheForm(t *testing.T) {
 
 func TestSREPreviewShowsWhatSaveWouldRefuse(t *testing.T) {
 	src := sreFixture(t, consoleSRE)
-	m := keys(t, start(t, src, caps[0], 120, 40), "e", "n", "v")
+	m := keys(t, start(t, src, caps[0], 120, 40), "s", "n", "v")
 	v := stripStyle(view(m))
 	if st(m).current().title != "Preview" || !strings.Contains(v, "Save would refuse it") {
 		t.Fatalf("preview:\n%s", v)
@@ -271,7 +271,7 @@ func TestSREPreviewShowsWhatSaveWouldRefuse(t *testing.T) {
 
 func TestSRERemoveAsksFirst(t *testing.T) {
 	src := sreFixture(t, consoleSRE)
-	m := keys(t, start(t, src, caps[0], 120, 40), "e", "enter", "d")
+	m := keys(t, start(t, src, caps[0], 120, 40), "s", "enter", "d")
 	if len(src.edits) != 0 || st(m).current().title != "Remove" {
 		t.Fatalf("removed without asking: %v", src.edits)
 	}
@@ -324,7 +324,7 @@ func TestSRECommandRefusesHostileTargets(t *testing.T) {
 
 func TestSREPeriodChooser(t *testing.T) {
 	src := sreFixture(t, consoleSRE)
-	m := keys(t, start(t, src, caps[0], 120, 40), "e", "p")
+	m := keys(t, start(t, src, caps[0], 120, 40), "s", "y")
 	if st(m).current().title == "" {
 		t.Fatal("no period chooser")
 	}
@@ -346,7 +346,7 @@ func TestSREPeriodChooser(t *testing.T) {
 func TestSREPlainMode(t *testing.T) {
 	src := sreFixture(t, consoleSRE)
 	var out strings.Builder
-	in := strings.NewReader("e\n1\nw\n2\n1\nw\nq\n")
+	in := strings.NewReader("s\n1\nw\n2\n1\nw\nq\n")
 	if err := RunPlain(t.Context(), src, caps[1], in, &out, 100); err != nil {
 		t.Fatal(err)
 	}
@@ -360,7 +360,7 @@ func TestSREPlainMode(t *testing.T) {
 
 func TestSREBackendErrorsAreShownNotFatal(t *testing.T) {
 	src := sreFixture(t, "slos: [")
-	m := keys(t, start(t, src, caps[0], 120, 40), "e")
+	m := keys(t, start(t, src, caps[0], 120, 40), "s")
 	v := stripStyle(view(m))
 	if !strings.Contains(v, "sre.yaml") || st(m).sre.declErr == "" {
 		t.Fatalf("screen:\n%s", v)
@@ -373,7 +373,7 @@ func TestSREBackendErrorsAreShownNotFatal(t *testing.T) {
 
 func TestSRESaveOverAChangeMadeElsewhereIsRefused(t *testing.T) {
 	src := sreFixture(t, consoleSRE)
-	m := keys(t, start(t, src, caps[0], 120, 40), "e", "enter", "w", "2", "1")
+	m := keys(t, start(t, src, caps[0], 120, 40), "s", "enter", "w", "2", "1")
 	// A shell changes the window while the form is open.
 	src.raw = []byte(strings.Replace(consoleSRE, "window: 30d", "window: 7d", 1))
 	m = keys(t, m, "w")
@@ -457,7 +457,7 @@ func TestSREOverviewCountsStatesAndIncidents(t *testing.T) {
 	src.fakeSRE.inc = &sre.Metrics{Since: &since, Until: &until, Cases: 2, Episodes: 3, Metrics: []sre.Summary{
 		{Metric: sre.MTTA, MedianSeconds: f64(240)}, {Metric: sre.MTTR, MedianSeconds: f64(4320)}, {Metric: sre.MTBF},
 	}}
-	m := keys(t, start(t, src, caps[0], 170, 60), "e")
+	m := keys(t, start(t, src, caps[0], 170, 60), "s")
 	v := stripStyle(view(m))
 	for _, want := range []string{"RELIABILITY", "INCIDENTS", "OBJECTIVE", "BURN", "14.40", "0.25", "99.9%", "4m", "1.2h"} {
 		if !strings.Contains(v, want) {
@@ -505,7 +505,7 @@ func TestSREOverviewCountsStatesAndIncidents(t *testing.T) {
 
 func TestSREOverviewWithoutDB(t *testing.T) {
 	src := sreFixture(t, consoleSREThree)
-	m := keys(t, start(t, src, caps[0], 170, 60), "e")
+	m := keys(t, start(t, src, caps[0], 170, 60), "s")
 	v := stripStyle(view(m))
 	if !strings.Contains(v, "start the console with --db") || len(src.incReads) != 0 {
 		t.Fatalf("without --db: reads %v\n%s", src.incReads, v)
@@ -575,10 +575,10 @@ func TestSREPeriodChangeStartsAtTheTop(t *testing.T) {
 }
 
 func TestPlainPagingWordsWhenButtonsTakeTheLetters(t *testing.T) {
-	if got := pagingHint(page{buttons: []button{{key: "p", label: "Period"}}}); got != "next, prev page" {
+	if got := pagingHint(page{buttons: []button{{key: "n", label: "New SLO"}}}); got != "next, prev page" {
 		t.Fatalf("SRE-like page: %q", got)
 	}
-	if got := pagingHint(page{}); got != "n next, p previous" {
+	if got := pagingHint(page{}); got != "n next, prev previous" {
 		t.Fatalf("plain page: %q", got)
 	}
 }
@@ -615,7 +615,7 @@ func TestStripFitsBesideTheRowNumbers(t *testing.T) {
 
 func TestSRENewIncidentSLOKeepsToTheObservedCluster(t *testing.T) {
 	src := sreFixture(t, consoleSRE)
-	m := keys(t, start(t, src, caps[0], 140, 40), "e", "n")
+	m := keys(t, start(t, src, caps[0], 140, 40), "s", "n")
 	cluster := st(m).snap.Report.Cluster
 	// measures is the seventh row; incidents its third option.
 	m = keys(t, m, "7", "3")
@@ -636,5 +636,25 @@ func TestSRENewIncidentSLOKeepsToTheObservedCluster(t *testing.T) {
 	m = keys(t, m, "8", "1")
 	if got := st(m).sre.draft.slo.SLI.Incidents.Cluster; got != cluster {
 		t.Fatalf("this cluster gave %q", got)
+	}
+}
+
+// No SRE page binds a button to a key that opens a screen or acts the
+// same everywhere.
+func TestSREButtonsAvoidGlobalKeys(t *testing.T) {
+	src := sreFixture(t, consoleSRE)
+	src.fakeSRE.db = "/work/k8g.db"
+	for _, path := range [][]string{{"s"}, {"s", "enter"}, {"s", "y"}, {"s", "n"}, {"s", "l"}, {"s", "v"}} {
+		m := keys(t, start(t, src, caps[0], 140, 40), path...)
+		if k := globalKeyClash(m.s.current().buttons); k != "" {
+			t.Errorf("%v: a button uses the global key %q", path, k)
+		}
+	}
+	m := start(t, src, caps[0], 140, 40)
+	m = drive(t, m, key(":"))
+	m = typeText(t, m, "sre demo/deployment/checkout")
+	m = keys(t, m, "enter")
+	if k := globalKeyClash(m.s.current().buttons); k != "" || screenName(m) == "SRE" {
+		t.Errorf("resource page %s: a button uses the global key %q", screenName(m), k)
 	}
 }

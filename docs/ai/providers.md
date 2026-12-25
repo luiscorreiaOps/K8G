@@ -123,14 +123,14 @@ consent) must agree: a difference stops the command and names both. A
 `--config` that selects a CLI conflicts with model flags that name another
 model.
 
-In the console, Settings has **Terminal AI CLI** (`ai.cli`), listing the
+In the console, Preferences has **Terminal AI CLI** (`ai.cli`), listing the
 presets whose program is on `PATH`. It stores the preset name only, never
 a path or an argv, and needs `ai.allow-external` on. A custom argv can only
-be declared in `--config`. The Settings choice is checked against `ai.cli`
+be declared in `--config`. The Preferences choice is checked against `ai.cli`
 of `--config` and the `--model-cli-path` and `--model-cli-sandbox` flags
 exactly as `--model-cli` is: a value they declare differently (another
 default, `"default": "off"`, `"allowExternal": false`, another sandbox) is
-an error shown on the Settings screen, never a silent override.
+an error shown on the Preferences screen, never a silent override.
 
 A terminal AI CLI runs only on a workstation. K8G refuses it inside a
 cluster (`KUBERNETES_SERVICE_HOST` or a service account token present), and

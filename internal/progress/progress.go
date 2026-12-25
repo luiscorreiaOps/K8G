@@ -38,6 +38,20 @@ func With(ctx context.Context, fn Func) context.Context {
 	return context.WithValue(ctx, key{}, fn)
 }
 
+// Without returns ctx with no Func: work under it reports to nobody, so
+// its own counts cannot mix into the caller's.
+func Without(ctx context.Context) context.Context {
+	return context.WithValue(ctx, key{}, Func(nil))
+}
+
+// Report sends st to the Func of ctx, if any: for work that counts its
+// steps itself.
+func Report(ctx context.Context, st Step) {
+	if fn, _ := ctx.Value(key{}).(Func); fn != nil {
+		fn(st)
+	}
+}
+
 // Tracker counts steps for one piece of work and reports them in order.
 // The zero of a context without a Func is a Tracker that reports nothing.
 type Tracker struct {

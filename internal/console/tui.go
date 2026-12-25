@@ -253,6 +253,13 @@ func (m *model) update(msg any) []cmd {
 	case tickMsg:
 		m.frame++
 		m.prog.drain()
+		if p := m.s.sre.prog; p != nil {
+			before := p.step
+			p.drain()
+			if p.step != before {
+				m.s.sreTouched()
+			}
+		}
 		m.s.expire(m.now())
 		m.expireFlash()
 	case snapshotMsg:
@@ -497,7 +504,7 @@ func (m *model) key(k keyMsg) []cmd {
 		m.s.sortDirection(false)
 	case "shift+down":
 		m.s.sortDirection(true)
-	case "o", "f", "i", "m", "c", "e", "s", "h":
+	case "o", "f", "i", "m", "c", "s", "p", "h":
 		return m.do(m.s.run(key))
 	}
 	return nil
@@ -751,8 +758,13 @@ func (m *model) view() string {
 	for _, a := range m.s.running {
 		label := a.label
 		if p := m.prog; p != nil && p.id == a.id && p.seen {
-			// A refresh says how far it is, as the intro's bar does.
-			label += " " + p.text()
+			// A refresh says how far it is, as the intro's bar does; the
+			// console is already up, so its last step is "almost done".
+			if t := p.text(); t == doneText {
+				label += " almost done"
+			} else {
+				label += " " + t
+			}
 		}
 		rest += "  " + c.Paint(tui.Keyword, spinner(c, m.frame)) + " " + c.Paint(tui.Info, label) + c.Paint(tui.Meta, " "+elapsed(now.Sub(a.started)))
 	}
@@ -1252,13 +1264,18 @@ func (m *model) sreJob(j *job, now time.Time) []cmd {
 		return nil
 	}
 	label := "loading the SRE figures"
+	ctx := m.ctx
 	if ref, ok := strings.CutPrefix(j.target, "item:"); ok {
 		label = "measuring " + safe(ref)
 	} else {
 		m.s.sre.loading = true
 	}
 	id := m.s.begin("sre", j.target, label, now)
-	ctx, period, target, cluster, namespaces := m.ctx, m.s.sre.period, j.target, m.s.sreCluster(), m.s.sreNamespaces()
+	if !strings.HasPrefix(j.target, "item:") {
+		m.s.sre.prog = &scanProgress{id: id, ch: make(chan progress.Step, 1)}
+		ctx = progress.With(ctx, reporter(m.s.sre.prog.ch))
+	}
+	period, target, cluster, namespaces := m.s.sre.period, j.target, m.s.sreCluster(), m.s.sreNamespaces()
 	return []cmd{func() any {
 		started := time.Now()
 		var msg sreMsg

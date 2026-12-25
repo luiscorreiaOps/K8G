@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/luiscorreiaOps/K8G/internal/progress"
 	"github.com/luiscorreiaOps/K8G/internal/tui"
 )
@@ -106,7 +107,7 @@ func TestIntroBarFollowsRealProgress(t *testing.T) {
 				t.Fatalf("no N of M:\n%s", v)
 			}
 		}
-		if v := stripStyle(m.view()); !strings.Contains(v, "4 of 4 read; analyzing") {
+		if v := stripStyle(m.view()); !strings.Contains(v, doneText) {
 			t.Fatalf("after the last list it analyzes:\n%s", v)
 		}
 		if !c.Unicode {
@@ -137,7 +138,7 @@ func TestIntroBarIndeterminateAndSanitized(t *testing.T) {
 		t.Fatalf("the block did not move:\n%s", l2)
 	}
 	v := stripStyle(m.view())
-	if f2, _, _ := barOf(t, m, caps[0]); f1 != introRun || f2 != introRun || strings.Contains(v, " of ") || strings.Contains(v, "analyzing") {
+	if f2, _, _ := barOf(t, m, caps[0]); f1 != introRun || f2 != introRun || strings.Contains(v, " of ") || strings.Contains(v, doneText) {
 		t.Fatalf("indeterminate: %d %d\n%s", f1, f2, v)
 	}
 	reporter(m.prog.ch)(progress.Step{Done: 1, Total: 3, What: "reading pods in \x1b[31mevil\x1b]0;title\x07 ns\nwith a very long tail that goes on and on past the bar's width"})
@@ -186,4 +187,22 @@ func TestRefreshShowsProgressInTheHeader(t *testing.T) {
 	<-src.at
 	src.next <- struct{}{}
 	runCmds(m, []cmd{func() any { return <-done }}, 0)
+}
+
+// A long name gives way; the count never does.
+func TestIntroCountIsNeverCut(t *testing.T) {
+	p := &scanProgress{seen: true, step: progress.Step{Done: 17, Total: 240, What: "reading replicasets in observability-and-a-long-namespace"}}
+	for _, g := range []string{"…", "..."} {
+		got := p.fitted(introBar+12, g)
+		if !strings.HasSuffix(got, "  17 of 240") || ansi.StringWidth(got) > introBar+12 || !strings.Contains(got, g) {
+			t.Fatalf("%q", got)
+		}
+	}
+	if got := p.fitted(0, "…"); !strings.Contains(got, "observability-and-a-long-namespace  17 of 240") {
+		t.Fatalf("unbounded %q", got)
+	}
+	p.step.Done = 240
+	if got := p.fitted(introBar+12, "…"); got != doneText || ansi.StringWidth(got) > introBar+12 {
+		t.Fatalf("done %q", got)
+	}
 }

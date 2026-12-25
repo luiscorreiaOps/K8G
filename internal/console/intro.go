@@ -80,8 +80,9 @@ func (m *model) introView() string {
 	}
 	block = append(block, bar)
 	// Under it, what is read now and N of M, cut to the bar's width so
-	// the block keeps its shape; a blank line while nothing is known.
-	block = append(block, c.Paint(tui.Meta, ansi.Truncate(m.prog.text(), introBar+12, g.Ellipsis)))
+	// the block keeps its shape (the count never is); a blank line while
+	// nothing is known.
+	block = append(block, c.Paint(tui.Loading, m.prog.fitted(introBar+12, g.Ellipsis)))
 
 	// Centered, each line on its own so the mark keeps its shape.
 	width := 0

@@ -71,11 +71,11 @@ func (s *state) settingsPage() page {
 	p := page{title: tabs[tabSettings]}
 	b, ok := s.settings()
 	if !ok {
-		p.head = []line{answer("SETTINGS"), nil, note("this console has no settings file")}
+		p.head = []line{answer("PREFERENCES"), nil, note("this console has no preferences file")}
 		return p
 	}
 	p.head = []line{
-		answer("SETTINGS", tui.Meta, safe(b.SettingsPath())),
+		answer("PREFERENCES", tui.Meta, safe(b.SettingsPath())),
 		note("console only: no other k8g command reads this file; the cluster is never changed"),
 	}
 	if b.Display().Intro != "" {

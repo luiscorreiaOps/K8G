@@ -227,7 +227,7 @@ func TestSelectionActionsWithTheEngine(t *testing.T) {
 			}
 			checkFrame(t, m, sz[0], sz[1])
 			drive(t, m, key("esc"))
-			drive(t, m, key("p"))
+			drive(t, m, key("d"))
 			if screenName(m) != "Compare" {
 				t.Fatalf("compare: %s %q", screenName(m), flash(m))
 			}

@@ -344,7 +344,7 @@ see [providers](providers.md)). Without one, `ask` stops and says how to
 set one up, except for `workload/why-down`, which K8G then answers
 itself.
 
-The console can also take its model from its Settings screen (`,`), stored
+The console can also take its model from its Preferences screen (`p`), stored
 in its own settings file; see [Console settings](../console.md#settings).
 That file is read only by the console: `k8g ask` and every other command
 ignore it.

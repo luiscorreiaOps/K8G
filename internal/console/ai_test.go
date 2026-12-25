@@ -40,7 +40,7 @@ func aiFixture(t *testing.T) *fakeAI {
 func (f *fakeAI) AIMode() string   { f.mu.Lock(); defer f.mu.Unlock(); return f.mode }
 func (f *fakeAI) AIModel() string  { f.mu.Lock(); defer f.mu.Unlock(); return f.model }
 func (f *fakeAI) AIExternal() bool { return false }
-func (f *fakeAI) AIHint() string   { return "set ai.model in Settings" }
+func (f *fakeAI) AIHint() string   { return "set ai.model in Preferences" }
 
 type replyModel struct{ f *fakeAI }
 
@@ -141,7 +141,7 @@ func TestAIKeyWithoutAModelSendsNothing(t *testing.T) {
 	m := start(t, src, caps[0], 120, 40)
 	drive(t, m, key("f"))
 	drive(t, m, key("a"))
-	if !strings.Contains(flash(m), "no AI model") || !strings.Contains(flash(m), "Settings") || m.s.flashRole != tui.Info || src.total() != 0 {
+	if !strings.Contains(flash(m), "no AI model") || !strings.Contains(flash(m), "Preferences") || m.s.flashRole != tui.Info || src.total() != 0 {
 		t.Fatalf("flash %q, %d calls", flash(m), src.total())
 	}
 	if !strings.Contains(view(m), "INFO") {
@@ -337,8 +337,8 @@ func TestSettingsScreenEditsLocksAndAppliesDisplay(t *testing.T) {
 	for _, c := range caps {
 		m := start(t, src, c, 120, 40)
 		drive(t, m, key(","))
-		if screenName(m) != "Settings" {
-			t.Fatalf("',' must open Settings: %s", screenName(m))
+		if screenName(m) != "Preferences" {
+			t.Fatalf("',' must open Preferences: %s", screenName(m))
 		}
 		v := view(m)
 		for _, want := range []string{"AI model", "set by --model (locked)", "console only", "Test the AI connection"} {
@@ -346,7 +346,7 @@ func TestSettingsScreenEditsLocksAndAppliesDisplay(t *testing.T) {
 				t.Errorf("settings lack %q:\n%s", want, v)
 			}
 		}
-		if strings.Contains(v, "≡") || strings.Contains(v, "\u2699") || strings.Contains(stripStyle(v), "= Settings") {
+		if strings.Contains(v, "≡") || strings.Contains(v, "\u2699") || strings.Contains(stripStyle(v), "= Preferences") {
 			t.Errorf("the Settings tab carries no mark: %+v", c)
 		}
 		checkFrame(t, m, 120, 40)

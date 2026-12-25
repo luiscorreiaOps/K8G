@@ -71,7 +71,7 @@ func (s *state) run(input string) *job {
 	if b, ok := s.letterButton(word); ok && arg == "" {
 		return b.act(s)
 	}
-	if word == "," && arg == "" {
+	if (word == "," || word == "settings") && arg == "" {
 		s.setTab(tabSettings)
 		return nil
 	}

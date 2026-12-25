@@ -572,7 +572,7 @@ func (s *state) selectionResults(filter string) page {
 	if len(members) > 0 {
 		p.buttons = []button{
 			{"y", "Summary", func(st *state) *job { return &job{kind: "sel", target: "summary"} }},
-			{"p", "Compare with the rest", func(st *state) *job { return &job{kind: "sel", target: "compare"} }},
+			{"d", "Compare with the rest", func(st *state) *job { return &job{kind: "sel", target: "compare"} }},
 			{"w", "Correlate with...", func(st *state) *job { st.pickCorrelate(); return nil }},
 		}
 		if len(members) <= maxInvestigations {

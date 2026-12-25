@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/luiscorreiaOps/K8G/internal/progress"
 	"github.com/luiscorreiaOps/K8G/internal/sre"
 	"github.com/luiscorreiaOps/K8G/internal/tui"
 )
@@ -65,7 +66,9 @@ type sreState struct {
 	err     string
 	loaded  bool
 	loading bool
-	at      time.Time
+	// prog is the real progress of the load running, nil when none.
+	prog *scanProgress
+	at   time.Time
 	// period is "" (each SLO's own window) or a report period.
 	period string
 	// items are resource reports by itemKey.
@@ -83,6 +86,13 @@ type itemEntry struct {
 }
 
 func itemKey(ref, period string) string { return ref + "|" + period }
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
 
 // sreBackend returns the source's SRE backend.
 func (s *state) sreBackend() (SREBackend, bool) {
@@ -174,16 +184,35 @@ func runSRE(ctx context.Context, b SREBackend, target, cluster string, namespace
 	if msg.declErr != nil {
 		return msg
 	}
-	ov, err := b.SREStatus(ctx, slaPeriodOf(period))
+	// Real progress: a step per SLO and SLA (the backend counts them),
+	// then the period and the incidents; the work under each reports to
+	// nobody else.
+	_, db := b.SREFiles()
+	items := len(msg.decl.SLOs) + len(msg.decl.SLAs)
+	withPeriod := period != "" && len(msg.decl.SLOs) > 0
+	total := items + btoi(withPeriod) + btoi(db != "")
+	step := func(done int, what string) {
+		progress.Report(ctx, progress.Step{Done: done, Total: total, What: what})
+	}
+	step(0, "evaluating the SLOs and SLAs")
+	statusCtx := progress.With(ctx, func(st progress.Step) { step(min(st.Done, items), st.What) })
+	ov, err := b.SREStatus(statusCtx, slaPeriodOf(period))
 	msg.ov, msg.ovErr = &ov, err
-	if period != "" && len(msg.decl.SLOs) > 0 {
-		rep, err := b.SREReport(ctx, nil, "", "", period)
+	done := items
+	quiet := progress.Without(ctx)
+	if withPeriod {
+		step(done, "measuring every SLO over "+periodLabel(period))
+		rep, err := b.SREReport(quiet, nil, "", "", period)
 		msg.byPeriod, msg.periodErr = &rep, err
+		done++
 	}
-	if _, db := b.SREFiles(); db != "" {
-		m, err := b.SREIncidents(ctx, cluster, namespaces, period)
+	if db != "" {
+		step(done, "reading the incidents of --db")
+		m, err := b.SREIncidents(quiet, cluster, namespaces, period)
 		msg.inc, msg.incErr = &m, err
+		done++
 	}
+	step(done, "")
 	return msg
 }
 
@@ -210,7 +239,7 @@ func (s *state) sreDone(msg sreMsg, now time.Time) {
 		s.sre.items[itemKey(ref, itemPeriod(msg.period))] = e
 		return
 	}
-	s.sre.loading, s.sre.loaded, s.sre.at = false, true, now
+	s.sre.loading, s.sre.loaded, s.sre.at, s.sre.prog = false, true, now, nil
 	if msg.declErr != nil {
 		s.sre.declErr = msg.declErr.Error()
 		s.sre.ov, s.sre.byPeriod = nil, nil
@@ -268,6 +297,33 @@ func periodLabel(period string) string {
 	return period
 }
 
+// sreLoading is the screen while its first load runs: a bar filled by
+// the real progress (SLOs and SLAs evaluated, then the period and the
+// incidents) and what is read now.
+func (s *state) sreLoading() []item {
+	g := s.caps.G()
+	const width = 28
+	p := s.sre.prog
+	filled := 0
+	what := "reading the SRE file"
+	if p != nil && p.seen {
+		filled = int(p.step.Fraction() * width)
+		what = p.fitted(width+24, g.Ellipsis)
+		if what == doneText {
+			what = "almost done"
+		}
+	}
+	bar := s.caps.Paint(tui.Kind, strings.Repeat(g.Bar, filled)) + s.caps.Paint(tui.Meta, strings.Repeat(g.BarEmpty, width-filled))
+	if !s.caps.Unicode {
+		bar = "[" + bar + "]"
+	}
+	return []item{
+		{l: s.section("LOADING", "each SLO's SLI from Prometheus or --db, then the SLAs")},
+		{l: txt("   " + bar)},
+		{l: txt("   ", tui.Loading, what)},
+	}
+}
+
 // srePage is the SRE screen.
 func (s *state) srePage() page {
 	p := page{title: tabs[tabSRE], settled: true}
@@ -285,13 +341,25 @@ func (s *state) srePage() page {
 	// to the cluster), then what is shown and when it was read. The keys
 	// are the buttons below; r is the console's own.
 	head := []line{answer("SRE", tui.Meta, safe(src), tui.Meta, "   on this machine; the cluster is only read")}
+	if s.sre.loading && !s.sre.loaded {
+		// The first load: nothing is known yet, so no count and no "none
+		// yet" reads as an empty file; the bar says how far it is.
+		p.head = append(head, txt(" ", tui.Meta, periodLabel(s.sre.period)+"  ·  loading..."), nil)
+		p.items = s.sreLoading()
+		return p
+	}
 	facts := []string{count(len(s.sre.decl.SLOs), "SLO", "SLOs"), count(len(s.sre.decl.SLAs), "SLA", "SLAs"), periodLabel(s.sre.period)}
 	if db == "" {
 		facts = append(facts, "no --db")
 	}
 	switch {
 	case s.sre.loading:
-		facts = append(facts, "loading...")
+		// A reload keeps the figures shown; the line says how far it is.
+		if t := s.sre.prog.text(); t != "" && t != doneText {
+			facts = append(facts, "reading again: "+t)
+		} else {
+			facts = append(facts, "reading again...")
+		}
 	case s.sre.loaded:
 		facts = append(facts, "updated "+s.sre.at.Local().Format("15:04:05")+" (r reads again)")
 	}
@@ -304,7 +372,7 @@ func (s *state) srePage() page {
 	}
 	p.head = head
 	p.buttons = []button{
-		{"p", "Period", func(st *state) *job { st.push(st.periodChooser()); return nil }},
+		{"y", "Period", func(st *state) *job { st.push(st.periodChooser()); return nil }},
 		{"n", "New SLO", func(st *state) *job { return st.newSLO() }},
 		{"l", "New SLA", func(st *state) *job { return st.newSLA() }},
 		{"v", "Resource", func(st *state) *job { st.push(st.resourceChooser()); return nil }},
@@ -318,7 +386,7 @@ func (s *state) srePage() page {
 	}
 	p.items = append(p.items, item{l: s.section("SLOS", note)})
 	if len(s.sre.decl.SLOs) == 0 {
-		p.items = append(p.items, item{l: txt("   ", tui.Meta, "none yet: n writes one, w starts from a Pod or workload")})
+		p.items = append(p.items, item{l: txt("   ", tui.Meta, "none yet: n writes one, v starts from a Pod or workload")})
 	}
 	var rows [][]line
 	for _, d := range s.sre.decl.SLOs {
@@ -739,7 +807,7 @@ func (s *state) slaDetail(name string) page {
 	p.buttons = []button{
 		{"w", "Edit", func(st *state) *job { return st.editSLA(name) }},
 		{"d", "Remove", func(st *state) *job { st.push(st.confirmRemove(sre.KindSLA, name)); return nil }},
-		{"p", "Period", func(st *state) *job { st.push(st.periodChooser()); return nil }},
+		{"y", "Period", func(st *state) *job { st.push(st.periodChooser()); return nil }},
 	}
 	return p
 }
@@ -844,7 +912,7 @@ func (s *state) itemDetail(ref string) page {
 	p := page{title: itemTitle, about: ref}
 	period := itemPeriod(s.sre.period)
 	e := s.sre.items[itemKey(ref, period)]
-	body := []line{answer("RESOURCE", tui.Strong, safe(ref)), txt("        ", tui.Meta, "SRE figures over "+periodLabel(period)+"; p changes the period"), nil}
+	body := []line{answer("RESOURCE", tui.Strong, safe(ref)), txt("        ", tui.Meta, "SRE figures over "+periodLabel(period)+"; y changes the period"), nil}
 	switch {
 	case e.loading || (e.rep == nil && e.err == ""):
 		body = append(body, txt("   ", tui.Meta, "loading..."))
@@ -905,7 +973,7 @@ func (s *state) itemDetail(ref string) page {
 	p.body = body
 	p.buttons = []button{
 		{"n", "Add an SLO", func(st *state) *job { st.push(st.templateChooser(ref)); return nil }},
-		{"p", "Period", func(st *state) *job { st.push(st.periodChooser()); return nil }},
+		{"y", "Period", func(st *state) *job { st.push(st.periodChooser()); return nil }},
 	}
 	return p
 }

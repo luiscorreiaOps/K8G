@@ -130,10 +130,10 @@ contains.
   gate, and LoRA training served through vLLM, llama.cpp or Ollama.
 - Focused AI questions (`k8g ask`, `a` in the console): fixed questions about
   one finding, incident, investigation, SRE case or the coverage, answers
-  validated and marked unverified; console Settings (`s`, `k8g console
-  settings`) and settings backups without keys (`k8g config export|import`).
+  validated and marked unverified; console Preferences (`p`, `k8g
+  console settings`) and settings backups without keys (`k8g config export|import`).
 - Terminal AI CLIs as a provider (`--model-cli claude-code|codex`, `ai.cli`
-  in `--config`, `ai.cli` in console Settings): your own signed-in CLI
+  in `--config`, `ai.cli` in console Preferences): your own signed-in CLI
   answers the fixed questions inside a bubblewrap or Landlock sandbox, data
   on stdin, behind the same consent and egress guard as a hosted provider.
   Bubblewrap adds Landlock's network rules (TCP to port 443 only, no

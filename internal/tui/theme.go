@@ -6,10 +6,11 @@
 // Design rules:
 //   - Color is never the only signal: every colored token is also a word
 //     (critical, partial, confirmed) or a glyph with an ASCII fallback.
-//   - Only the 16 standard ANSI colors plus bold, faint and reverse are
-//     used, so old terminals, light and dark themes all render it. The one
-//     exception is the brand red, a fixed 256-color red where the terminal
-//     has 256 colors, since many themes render the standard red as orange.
+//   - Only the 16 standard ANSI colors plus bold, faint, italic and
+//     reverse are used, so old terminals, light and dark themes all render
+//     it. The exceptions are the brand red, a fixed 256-color red where
+//     the terminal has 256 colors, since many themes render the standard
+//     red as orange, and the light gray of the loading line there.
 //   - Color is off unless the output is a terminal, and NO_COLOR,
 //     TERM=dumb or --color=never turn it off.
 //   - Text from the cluster is sanitized (evidence.Safe) before it is
@@ -26,6 +27,7 @@ const (
 	reset   = "\x1b[0m"
 	bold    = "\x1b[1m"
 	faint   = "\x1b[2m"
+	italic  = "\x1b[3m"
 	reverse = "\x1b[7m"
 	red     = "\x1b[31m"
 	green   = "\x1b[32m"
@@ -63,9 +65,12 @@ const (
 	Rule
 	// Match marks the part of a row a search matched.
 	Match
+	// Loading marks the line under the loading bar (what is read now):
+	// italic, a little lighter than Meta.
+	Loading
 )
 
-var sgr = map[Role]string{Critical: bold + red, Warning: yellow, Info: cyan, OK: green, Keyword: yellow, Meta: faint, Strong: bold, Fox: red, Kind: magenta, Rule: cyan, Match: bold + yellow}
+var sgr = map[Role]string{Critical: bold + red, Warning: yellow, Info: cyan, OK: green, Keyword: yellow, Meta: faint, Strong: bold, Fox: red, Kind: magenta, Rule: cyan, Match: bold + yellow, Loading: italic}
 
 // Caps is what the output terminal can show.
 type Caps struct {
@@ -80,10 +85,16 @@ type Caps struct {
 // brandRed is the fixed strong red of the brand (256-color index 160).
 const brandRed = "\x1b[38;5;160m"
 
+// loadingGray is the loading line's light gray (256-color index 248).
+const loadingGray = "\x1b[38;5;248m"
+
 // style is the escape sequence of a role on these capabilities.
 func (c Caps) style(r Role) string {
 	if r == Fox && c.Rich {
 		return brandRed
+	}
+	if r == Loading && c.Rich {
+		return italic + loadingGray
 	}
 	return sgr[r]
 }
