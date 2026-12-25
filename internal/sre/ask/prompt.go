@@ -37,6 +37,11 @@ type Prompt struct {
 	// Refs are the subject's resources: the only ones an answer may point
 	// to (see Answer.Pointers).
 	Refs []domain.ResourceRef
+	// ToolResults maps each tool result label the model got ("T1") to
+	// its call, and ToolText is those results as data; both are set
+	// after the model answered with tools (AskWithTools).
+	ToolResults map[string]ToolCall
+	ToolText    string
 }
 
 // systemPrompt is the fixed instruction text of q.

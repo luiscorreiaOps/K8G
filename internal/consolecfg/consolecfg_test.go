@@ -169,6 +169,46 @@ func TestAuditIsAppendOnlyAndHoldsNoSecret(t *testing.T) {
 	}
 }
 
+// TestAuditRefusesALogOthersCanWrite: a log group or others can write
+// could be rewritten behind the person's back, so it is refused like the
+// settings file, before and after the open, and nothing is appended.
+func TestAuditRefusesALogOthersCanWrite(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "console-audit.log")
+	for _, mode := range []os.FileMode{0o620, 0o602, 0o666, 0o622} {
+		if err := os.WriteFile(path, []byte("old\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+		err := Append(path, Entry{Event: "set"})
+		if err == nil || !strings.Contains(err.Error(), "chmod 600") {
+			t.Fatalf("mode %v: %v", mode, err)
+		}
+		if raw, _ := os.ReadFile(path); string(raw) != "old\n" {
+			t.Fatalf("mode %v: appended %q", mode, raw)
+		}
+	}
+	// The mode changes between the check and the open: the second check
+	// still refuses it.
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	testAfterCheck = func(p string) { _ = os.Chmod(p, 0o666) }
+	t.Cleanup(func() { testAfterCheck = nil })
+	if err := Append(path, Entry{Event: "set"}); err == nil {
+		t.Fatal("a mode widened after the check was accepted")
+	}
+	testAfterCheck = nil
+	if err := os.Chmod(path, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := Append(path, Entry{Event: "set"}); err != nil {
+		t.Fatalf("a log others may only read is accepted: %v", err)
+	}
+}
+
 // TestAuditRefusesALinkSwappedInAfterTheCheck: a link put at the audit
 // path between Append's check and its open is not followed.
 func TestAuditRefusesALinkSwappedInAfterTheCheck(t *testing.T) {

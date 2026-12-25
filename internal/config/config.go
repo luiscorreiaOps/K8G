@@ -223,6 +223,12 @@ type AI struct {
 	// CLI declares the terminal AI CLIs this machine may answer through
 	// (docs/ai/providers.md).
 	CLI *AICLI `json:"cli,omitempty"`
+	// Tools is "on" (the model may call K8G's read-only AI tools while
+	// it answers) or "off" (an explicit declaration that it may not:
+	// every question is asked once, without tools).
+	Tools string `json:"tools,omitempty"`
+	// ToolsMaxCalls bounds the tool calls of one question (1-12).
+	ToolsMaxCalls int `json:"toolsMaxCalls,omitempty"`
 }
 
 // AICLI declares terminal AI CLIs: the person's own installed and
@@ -317,6 +323,14 @@ func (a *AI) Validate() error {
 	case "", "on-demand", "auto", "off":
 	default:
 		return errors.New(`ai.answers must be "on-demand", "auto" or "off"`)
+	}
+	switch a.Tools {
+	case "", "on", "off":
+	default:
+		return errors.New(`ai.tools must be "on" or "off"`)
+	}
+	if a.ToolsMaxCalls < 0 || a.ToolsMaxCalls > 12 {
+		return errors.New("ai.toolsMaxCalls must be between 1 and 12")
 	}
 	return a.CLI.Validate()
 }

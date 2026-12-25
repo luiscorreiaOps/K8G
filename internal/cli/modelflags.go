@@ -40,6 +40,18 @@ type modelFlags struct {
 	// maxBuiltTimeout is the longest per-request timeout of the profiles
 	// build returned, for investigate's check against --timeout.
 	maxBuiltTimeout time.Duration
+	// invalid holds the endpoint errors build found in profiles it still
+	// returned (investigate and serve treat an unusable model per call);
+	// a command that needs the model reports them (invalidEndpoint).
+	invalid []error
+}
+
+// invalidEndpoint is the first endpoint error build found, or nil.
+func (m *modelFlags) invalidEndpoint() error {
+	if len(m.invalid) == 0 {
+		return nil
+	}
+	return m.invalid[0]
 }
 
 // register adds every model flag to cmd. endpointHelp and modelHelp phrase
@@ -299,6 +311,8 @@ func (m *modelFlags) build() (planner.Advisor, error) {
 		m.maxBuiltTimeout = max(m.maxBuiltTimeout, a.Timeout)
 		if err := a.Validate(); err != nil && conn.allowExternal {
 			return nil, err
+		} else if err != nil {
+			m.invalid = append(m.invalid, fmt.Errorf("model %s: %w", profile, err))
 		}
 		return local.NewGuarded(a, a.CacheScope(), m.cacheTTL, m.maxConsecutiveFailures, m.circuitCooldown, m.maxConcurrent).WithProfile(profile), nil
 	}
@@ -396,6 +410,8 @@ func (m *modelFlags) buildFromConfig() (planner.Advisor, error) {
 		m.maxBuiltTimeout = max(m.maxBuiltTimeout, timeout)
 		if err := a.Validate(); err != nil && conn.allowExternal {
 			return nil, fmt.Errorf("model profile %s: %w", sp.Name, err)
+		} else if err != nil {
+			m.invalid = append(m.invalid, fmt.Errorf("model profile %s: %w", sp.Name, err))
 		}
 		tier := 0
 		if conn.allowExternal {

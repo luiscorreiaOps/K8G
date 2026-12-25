@@ -46,7 +46,9 @@ type FileRecord struct {
 var testAfterCheck func(path string)
 
 // Append adds e to the append-only audit log at path (mode 0600). A link
-// at path is refused, so the log cannot be redirected.
+// at path is refused, so the log cannot be redirected, and so is a log
+// others could rewrite: one group or others can write, or one another
+// account owns, like the settings file.
 func Append(path string, e Entry) error {
 	if e.Time.IsZero() {
 		e.Time = time.Now().UTC()
@@ -56,10 +58,7 @@ func Append(path string, e Entry) error {
 		return err
 	}
 	if st, err := os.Lstat(path); err == nil {
-		if !st.Mode().IsRegular() {
-			return errors.New("the console audit log must be a regular file, not a link")
-		}
-		if err := ownedByUser(st, "the console audit log"); err != nil {
+		if err := trustedLog(st); err != nil {
 			return err
 		}
 	}
@@ -74,11 +73,8 @@ func Append(path string, e Entry) error {
 	}
 	// The file opened may not be the one checked: check it again.
 	st, err := f.Stat()
-	if err == nil && !st.Mode().IsRegular() {
-		err = errors.New("the console audit log must be a regular file, not a link")
-	}
 	if err == nil {
-		err = ownedByUser(st, "the console audit log")
+		err = trustedLog(st)
 	}
 	if err != nil {
 		f.Close()
@@ -94,4 +90,16 @@ func Append(path string, e Entry) error {
 		err = cerr
 	}
 	return err
+}
+
+// trustedLog refuses an audit log that is not a regular file, that group
+// or others can write, or that another account owns.
+func trustedLog(st os.FileInfo) error {
+	if !st.Mode().IsRegular() {
+		return errors.New("the console audit log must be a regular file, not a link")
+	}
+	if st.Mode().Perm()&0o022 != 0 {
+		return errors.New("the console audit log is writable by group or others; run chmod 600 on it")
+	}
+	return ownedByUser(st, "the console audit log")
 }

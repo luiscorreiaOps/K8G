@@ -61,12 +61,20 @@ type Answer struct {
 	// DataLeftMachine is true when the model is not on this machine.
 	DataLeftMachine bool   `json:"dataLeftMachine"`
 	PromptVersion   string `json:"promptVersion"`
+	// Tools says whether the model could call K8G's read-only tools
+	// (ToolsOff, ToolsOffered, ToolsUnavailable with ToolsReason), and
+	// ToolCalls lists every call it chose, as K8G ran or refused it.
+	Tools       string     `json:"tools,omitempty"`
+	ToolsReason string     `json:"toolsReason,omitempty"`
+	ToolCalls   []ToolCall `json:"toolCalls,omitempty"`
 }
 
-// Citation is one cited evidence item.
+// Citation is one cited evidence item, or one tool result (Tool set,
+// Label T1, ...).
 type Citation struct {
 	Label      string `json:"label"`
 	EvidenceID string `json:"evidenceID"`
+	Tool       string `json:"tool,omitempty"`
 	Summary    string `json:"summary"`
 }
 
@@ -86,8 +94,8 @@ const (
 )
 
 var (
-	citation = regexp.MustCompile(`(?i)\[\s*(E\d{1,3}(?:\s*[,;]\s*E\d{1,3})*)\s*\]`)
-	label    = regexp.MustCompile(`(?i)E\d{1,3}`)
+	citation = regexp.MustCompile(`(?i)\[\s*([ET]\d{1,3}(?:\s*[,;]\s*[ET]\d{1,3})*)\s*\]`)
+	label    = regexp.MustCompile(`(?i)[ET]\d{1,3}`)
 	toolWord = regexp.MustCompile(`(?i)(?:^|[\s"'` + "`" + `(])((?:\S*/)?(?:kubectl|oc|helm)(?:\.exe)?)\s+\S`)
 )
 
@@ -170,7 +178,7 @@ func Validate(raw string, p Prompt) Answer {
 		return refuse(a, "the answer was empty after sanitizing")
 	}
 	text := strings.Join(a.Lines, "\n")
-	if reason := local.GroundLinks(text, p.System+"\n"+p.User); reason != "" {
+	if reason := local.GroundLinks(text, p.System+"\n"+p.User+"\n"+p.ToolText); reason != "" {
 		return refuse(a, map[string]string{local.GroundingUngroundedURL: "the answer has a link or host that is not in the data sent", local.GroundingMarkup: "the answer has HTML or markdown link markup"}[reason])
 	}
 	cited := map[string]bool{}
@@ -180,7 +188,7 @@ func Validate(raw string, p Prompt) Answer {
 			var kept []string
 			for _, lb := range label.FindAllString(m, -1) {
 				lb = strings.ToUpper(lb)
-				if _, ok := p.Labels[lb]; ok {
+				if p.knownLabel(lb) {
 					cited[lb] = true
 					kept = append(kept, lb)
 				} else {
@@ -201,10 +209,9 @@ func Validate(raw string, p Prompt) Answer {
 		return refuse(a, "most citations name evidence that was not sent")
 	}
 	for lb := range cited {
-		e := p.Labels[lb]
-		a.Cited = append(a.Cited, Citation{Label: lb, EvidenceID: e.ID, Summary: e.Summary})
+		a.Cited = append(a.Cited, p.citationOf(lb))
 	}
-	sort.Slice(a.Cited, func(i, j int) bool { return labelNumber(a.Cited[i].Label) < labelNumber(a.Cited[j].Label) })
+	sortCitations(a.Cited)
 	if pointing[p.Question.Name()] {
 		if reason := a.point(p.Refs); reason != "" {
 			return refuse(a, reason)
@@ -254,6 +261,7 @@ func commands(line string) []Command {
 		}
 		text = strings.TrimRight(strings.TrimSpace(text), ".,:)")
 		text = strings.TrimSuffix(text, ";")
+		text, tail := cutAtProse(text)
 		c := classify(text)
 		if c.ReadOnly {
 			if why, prefix := runBy(line, m[2]); why != "" {
@@ -261,6 +269,9 @@ func commands(line string) []Command {
 			}
 		}
 		out = append(out, c)
+		if tail != "" && (hasShellSyntax(tail) || local.SuggestsShellCommand(tail) || local.SuggestsMutatingCommand(tail)) {
+			out = append(out, Command{Text: tail, Note: NoteNotEndorsed + "a host or shell command"})
+		}
 	}
 	if len(out) == 0 && local.SuggestsShellCommand(line) {
 		out = append(out, Command{Text: line, Note: NoteNotEndorsed + "a host or shell command"})

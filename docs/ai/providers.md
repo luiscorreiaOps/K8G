@@ -278,6 +278,28 @@ it sends to in `host`, its sign-in paths (relative to your home; `.kube`,
 is always treated as able to use tools, so it runs only inside the
 sandbox.
 
+## Tool calling
+
+`k8g ask` lets the model call K8G's read-only tools (see
+[AI tools](ask.md#ai-tools)) where the wire format has tool calling:
+
+| Provider | Tool calls |
+|---|---|
+| *(none)*, `openai`, `azure-openai`, `gemini`, `openrouter`, `groq`, `mistral`, `openai-compatible` | `tools` and `tool_calls`; the last round sends `tool_choice: "none"` |
+| `anthropic` | `tools`, `tool_use` and `tool_result`; the last round sends `tool_choice: {"type": "none"}` |
+| `bedrock` | Converse `toolConfig`, `toolUse` and `toolResult`; Converse has no "none" choice, so the last round's results tell the model to answer |
+| `--model-cli` (terminal AI CLIs) | none yet: the question is asked once, without tools, and the answer says `AI TOOLS  not available` |
+
+Every round is one request through the same egress guard, DLP, byte
+limits, retries and audit as a single question. A server that answers
+the first round with HTTP 400, 422 or 501 is taken as one that cannot
+call tools: K8G asks once without them and says so. Ollama and vLLM
+support tool calls for models whose chat template declares them; others
+fall back. There is at most one round per call of the budget, plus one
+for the answer; the results before that last round tell the model to
+answer now. A model that still calls tools on the last round, with no
+text, has no answer, and the question fails.
+
 ## Credentials
 
 A key comes from one of two places:

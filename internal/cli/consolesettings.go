@@ -32,6 +32,8 @@ write it.
 See docs/console.md.`,
 		Example: `# Show every setting and where its value comes from
 k8g console settings show
+# The same as JSON (or -o yaml)
+k8g console settings show -o json
 # Use a model on this machine
 k8g console settings set ai.endpoint http://127.0.0.1:11434
 k8g console settings set ai.model qwen2.5:7b
@@ -57,6 +59,10 @@ k8g console settings unset ai.allow-external`}
 			p, s, err := open()
 			if err != nil {
 				return err
+			}
+			// -o is the root's persistent flag, validated there.
+			if format, _ := cmd.Flags().GetString("output"); format == "json" || format == "yaml" {
+				return writeStructured(out, format, settingsView(p, &s))
 			}
 			fmt.Fprintf(out, "console settings: %s\n\n", evidence.Safe(p))
 			w := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
@@ -102,4 +108,35 @@ k8g console settings unset ai.allow-external`}
 		}}
 	root.AddCommand(show, set, unset)
 	return root
+}
+
+// settingView is one console setting in 'console settings show -o
+// json|yaml': its value ("" when unset), where the value comes from, the
+// default it falls back to, its allowed values and the flag that
+// declares the same choice for one run.
+type settingView struct {
+	Name    string   `json:"name"`
+	Label   string   `json:"label"`
+	Value   string   `json:"value"`
+	Source  string   `json:"source"`
+	Default string   `json:"default"`
+	Options []string `json:"options,omitempty"`
+	Flag    string   `json:"flag,omitempty"`
+}
+
+type settingsFileView struct {
+	File     string        `json:"file"`
+	Settings []settingView `json:"settings"`
+}
+
+func settingsView(path string, s *consolecfg.Settings) settingsFileView {
+	v := settingsFileView{File: evidence.Safe(path), Settings: []settingView{}}
+	for _, f := range consolecfg.Fields {
+		value, source := f.Get(s), "settings"
+		if value == "" {
+			source = "default"
+		}
+		v.Settings = append(v.Settings, settingView{Name: f.Name, Label: f.Label, Value: evidence.Safe(value), Source: source, Default: f.Default, Options: f.Options, Flag: f.Flag})
+	}
+	return v
 }

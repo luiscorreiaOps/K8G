@@ -21,6 +21,7 @@ import (
 // askParams are the flags of 'k8g ask' and 'k8g why'.
 type askParams struct {
 	mf                                       *modelFlags
+	tf                                       *aiToolsFlags
 	sel                                      *selectionFlags
 	all                                      *bool
 	sf                                       *sreFlags
@@ -34,6 +35,10 @@ func (p *askParams) register(cmd *cobra.Command) {
 	p.mf.register(cmd, "Model URL: a loopback origin such as http://127.0.0.1:8088, or a provider base URL", "Model name served by --model-endpoint or the provider")
 	cmd.Flags().StringVar(&p.file, "file", "", "Read a saved evidence file (from scan --export) instead of collecting")
 	cmd.Flags().StringVar(&p.language, "language", "", "Answer language: en or pt-BR (or ai.language in --config; they must agree)")
+	if p.tf == nil {
+		p.tf = &aiToolsFlags{}
+	}
+	p.tf.register(cmd)
 }
 
 // resolveLanguage combines --language with ai.language of --config: both
@@ -80,6 +85,13 @@ func runAsk(cmd *cobra.Command, out io.Writer, output string, cfg *config.Config
 	if err != nil {
 		return err
 	}
+	if p.tf == nil {
+		p.tf = &aiToolsFlags{}
+	}
+	toolsOn, maxCalls, err := p.tf.resolve(cfg)
+	if err != nil {
+		return err
+	}
 	var q askq.Question
 	target := ""
 	if p.text != "" {
@@ -109,6 +121,7 @@ func runAsk(cmd *cobra.Command, out io.Writer, output string, cfg *config.Config
 		return fail(2, err.Error())
 	}
 	rt.opts = askq.Options{Language: lang}
+	rt.tools, rt.maxCalls = toolsOn, maxCalls
 	needModel := func(q askq.Question) error {
 		if q.Kind == askq.KindWorkload && q.ID != "rightsize" {
 			return nil // K8G answers why-down itself without a model
@@ -147,12 +160,21 @@ func runAsk(cmd *cobra.Command, out io.Writer, output string, cfg *config.Config
 		return fail(2, "--sre-file and --period are for slo and sla questions")
 	}
 	if p.dbPath != "" {
-		return fail(2, "--db is for case questions")
+		if !toolsOn {
+			return fail(2, "--db is for case questions and the AI's case tools, which --ai-tools off turns off")
+		}
+		store, err := openExistingStore(p.dbPath, "k8g ask")
+		if err != nil {
+			return err
+		}
+		defer store.Close()
+		rt.toolsEnv.cases, rt.toolsEnv.dbPath = store, p.dbPath
 	}
 	snap, err := loadSnapshot(cmd.Context(), p.file, collect)
 	if err != nil {
 		return err
 	}
+	rt.toolsEnv.snap = snap
 	log := logx.From(cmd.Context()).Named("ask")
 	if p.text != "" {
 		routed := askq.Route(p.text, askq.NewIndex(snap.Bundle, snap.Report))

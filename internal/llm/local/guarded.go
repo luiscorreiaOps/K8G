@@ -141,6 +141,7 @@ func (g *Guarded) Answer(ctx context.Context, task, system, prompt string, maxTo
 }
 
 // do applies the circuit breaker, cache and concurrency limit around call.
+// An empty key is never cached.
 func (g *Guarded) do(ctx context.Context, key string, call func() (string, error)) (string, error) {
 	now := time.Now()
 	if sink, ok := telemetry.GenAIUsageSink(ctx); ok && g.profile != "" {
@@ -154,7 +155,7 @@ func (g *Guarded) do(ctx context.Context, key string, call func() (string, error
 		g.mu.Unlock()
 		return "", logx.Reported(fmt.Errorf("%w for model %s: calls resume in %s (--model-circuit-cooldown %s)", ErrCircuitOpen, g.label, left, g.cooldown))
 	}
-	if g.cacheTTL > 0 {
+	if g.cacheTTL > 0 && key != "" {
 		if entry, ok := g.cache[key]; ok {
 			if now.Before(entry.expiresAt) {
 				g.mu.Unlock()
@@ -199,7 +200,7 @@ func (g *Guarded) do(ctx context.Context, key string, call func() (string, error
 	g.consecutiveFailures = 0
 	// An empty answer (Explain's "nothing usable") is not cached: the next
 	// call asks again instead of serving "no answer" for the whole TTL.
-	if g.cacheTTL > 0 && strings.TrimSpace(value) != "" {
+	if g.cacheTTL > 0 && key != "" && strings.TrimSpace(value) != "" {
 		g.setCache(key, value, time.Now().Add(g.cacheTTL))
 	}
 	return value, nil

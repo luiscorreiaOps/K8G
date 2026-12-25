@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/luiscorreiaOps/K8G/internal/aitools"
 	"github.com/luiscorreiaOps/K8G/internal/config"
 	"github.com/luiscorreiaOps/K8G/internal/console"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
@@ -69,9 +70,18 @@ func resolveAIAnswers(flagValue string, flagSet bool, cfg *config.Config, haveMo
 type askRuntime struct {
 	model askq.Model
 	name  string
-	setup *modelSetup
+	// provider names where the model is, for logs: a provider preset,
+	// a profile file or an endpoint.
+	provider string
+	setup    *modelSetup
 	// opts are the question options (the answer language).
 	opts askq.Options
+	// tools turns on K8G's read-only AI tools for each question, at most
+	// maxCalls calls, over toolsEnv (the snapshot and --db the caller
+	// set).
+	tools    bool
+	maxCalls int
+	toolsEnv askToolsEnv
 	// mu serializes registering a snapshot's names with the guard.
 	mu sync.Mutex
 }
@@ -83,9 +93,15 @@ func newAskRuntime(mf *modelFlags) (*askRuntime, error) {
 	if err != nil {
 		return nil, err
 	}
-	r := &askRuntime{setup: mf.setup, name: mf.Model()}
+	r := &askRuntime{setup: mf.setup, name: mf.Model(), provider: modelProviderLabel(mf)}
 	if built == nil {
 		return r, nil
+	}
+	// An endpoint this command could never reach (a non-loopback one
+	// without --model-allow-nonloopback and its --model-allowed-host) is
+	// a configuration error, said before anything is asked.
+	if err := mf.invalidEndpoint(); err != nil {
+		return nil, err
 	}
 	answerer, ok := built.(local.Answerer)
 	if !ok {
@@ -98,6 +114,20 @@ func newAskRuntime(mf *modelFlags) (*askRuntime, error) {
 	return r, nil
 }
 
+// modelProviderLabel names where the model of mf is, for logs, without
+// keys or URLs' credentials (none are ever in a URL).
+func modelProviderLabel(mf *modelFlags) string {
+	switch {
+	case mf.setup != nil && mf.setup.configFile != "":
+		return "model-config profiles"
+	case mf.conn.provider != "":
+		return mf.conn.provider
+	case mf.endpoint != "":
+		return "endpoint " + mf.endpoint
+	}
+	return "none"
+}
+
 // external reports whether questions leave this machine.
 func (r *askRuntime) external() bool { return r.setup.externalGuard() != nil }
 
@@ -105,7 +135,19 @@ func (r *askRuntime) external() bool { return r.setup.externalGuard() != nil }
 // outside this machine, every name of the snapshot is registered for
 // pseudonymization first, and an item in a denied namespace is refused
 // before anything is built. It logs who asked what, never the content.
+// With tools on, the model may run K8G's read-only AI tools over the
+// runtime's toolsEnv.
 func (r *askRuntime) ask(ctx context.Context, q askq.Question, s askq.Subject, b domain.Bundle, rep domain.Report) (askq.Answer, error) {
+	var tools *aitools.Broker
+	if r != nil && r.tools && r.model != nil {
+		tools = r.newAskBroker(ctx, q, s.Target, r.toolsEnv, r.maxCalls)
+	}
+	return r.askWithTools(ctx, q, s, b, rep, tools)
+}
+
+// askWithTools is ask with the tool broker of the question: nil asks
+// once, without tools (--ai-tools off).
+func (r *askRuntime) askWithTools(ctx context.Context, q askq.Question, s askq.Subject, b domain.Bundle, rep domain.Report, tools *aitools.Broker) (askq.Answer, error) {
 	if r == nil || r.model == nil {
 		return askq.Answer{}, askq.ErrNoModel
 	}
@@ -124,13 +166,25 @@ func (r *askRuntime) ask(ctx context.Context, q askq.Question, s askq.Subject, b
 		}
 	}
 	log := logx.From(ctx).Named("ask")
-	log.Infof("%s asked %s about %s with model %s; data leaves this machine: %t", actor(), q.Name(), evidence.Safe(s.Target), evidence.Safe(r.name), external)
-	a, err := askq.AskWith(ctx, r.model, r.name, external, q, s, r.opts)
+	where, toolsText := "on this machine", "AI tools off"
+	if external {
+		where = "outside this machine"
+	}
+	var t askq.Tools
+	if tools != nil {
+		t, toolsText = tools, fmt.Sprintf("AI tools on, at most %d call(s)", tools.MaxCallsAllowed())
+	}
+	log.Infof("%s asked %s about %s with model %s (%s, %s); %s", actor(), q.Name(), evidence.Safe(s.Target), evidence.Safe(r.name), evidence.Safe(r.provider), where, toolsText)
+	a, err := askq.AskWithTools(ctx, r.model, r.name, external, q, s, r.opts, t)
 	if err != nil {
-		log.Warnf("%s about %s failed: %s", q.Name(), evidence.Safe(s.Target), evidence.Safe(err.Error()))
+		ran := 0
+		if tools != nil {
+			ran = len(tools.Calls())
+		}
+		log.Warnf("%s about %s failed after %d AI tool call(s): %s", q.Name(), evidence.Safe(s.Target), ran, evidence.Safe(err.Error()))
 		return a, err
 	}
-	log.Infof("%s about %s: %s %s; %d cited, %d unknown citation(s), %d command(s) shown as text", q.Name(), evidence.Safe(s.Target), a.Status, a.Reason, len(a.Cited), len(a.UnknownCitations), len(a.Commands))
+	log.Infof("%s about %s: %s %s; %d cited, %d unknown citation(s), %d command(s) shown as text; data left this machine: %t; AI tools %s, %d call(s)", q.Name(), evidence.Safe(s.Target), a.Status, a.Reason, len(a.Cited), len(a.UnknownCitations), len(a.Commands), external, a.Tools, len(a.ToolCalls))
 	return a, nil
 }
 
@@ -241,7 +295,19 @@ Every answer is unverified: K8G's rules decide, never the model. The
 answer is checked before you see it: control characters and links that
 were not in the data are refused, citations count only for evidence
 that was sent, and any command it suggests is shown as text, marked
-read-only or "not run and not endorsed". Nothing is ever run.
+read-only or "not run and not endorsed". No command it suggests is ever
+run.
+
+With AI tools on (the default; --ai-tools, ai.tools of --config), the
+model may also ask K8G to run its read-only AI tools before it answers,
+to check its answer against K8G's own data: findings, an investigation,
+a rule's notes, topology neighbors, coverage, incidents, selections,
+correlations, why a workload is down, cases and metrics with --db,
+K8G's offline checks and the knowledge pack. 'k8g ask
+tools' lists them. K8G validates, bounds, runs (in-process, on the same
+snapshot), logs and lists every call it chose; --ai-tools-max-calls
+bounds them (default 6, at most 12). A model that cannot call tools is
+asked once without them, and the answer says so.
 
 'k8g ask list' shows the questions. A finding is named by its resource,
 with --rule when the resource has several; an incident by its owning
@@ -276,7 +342,8 @@ It needs a model, set with the same flags as investigate, except for
 workload/why-down. A model
 outside this machine gets pseudonyms instead of names, through the
 egress guard. The command logs who asked which question about what,
-with which model and whether data left the machine, never the content.
+with which model and whether data left the machine, and every tool call
+with its validated arguments and outcome, never the content.
 It exits 1 when the answer is refused. See docs/ai/ask.md.`,
 		Example: `# List the questions
 k8g ask list
@@ -323,9 +390,9 @@ k8g ask list -o json`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error { return listCatalog() },
 	}
-	cmd.AddCommand(listCmd)
+	cmd.AddCommand(listCmd, askToolsCommand(out, output))
 	p.register(cmd)
-	cmd.Flags().StringVar(&p.dbPath, "db", "", "SQLite file 'k8g cases' reads, for case questions and incident SLIs")
+	cmd.Flags().StringVar(&p.dbPath, "db", "", "SQLite file 'k8g cases' reads, for case questions, incident SLIs and the AI's case tools")
 	cmd.Flags().StringVar(&p.rule, "rule", "", "The finding's rule, when its resource has several (e.g. pod.crash-loop)")
 	cmd.Flags().StringVar(&p.text, "text", "", "Route a sentence (pt-BR or en, e.g. \"meu app web caiu\") to one question and target, locally")
 	cmd.Flags().StringVar(&p.with, "with", "", "For selection/correlation: the other resource, Kind/name or namespace/Kind/name")
@@ -348,7 +415,8 @@ func renderAnswer(out io.Writer, a askq.Answer) error {
 	if a.Status == askq.StatusRefused {
 		v.wrapped(3, 2, tui.Warning, "REFUSED  "+a.Reason)
 		v.line("")
-		v.wrapped(3, 0, tui.Meta, "The answer failed K8G's checks and is not shown. Nothing was run.")
+		v.wrapped(3, 0, tui.Meta, "The answer failed K8G's checks and is not shown. No command was run.")
+		renderToolCalls(v, a)
 		return v.flush(out)
 	}
 	v.wrapped(3, 0, tui.Strong, a.Label)
@@ -387,12 +455,17 @@ func renderAnswer(out io.Writer, a askq.Answer) error {
 			v.wrapped(5, 0, role, c.Note)
 		}
 	}
+	renderToolCalls(v, a)
 	v.line("")
 	if a.Deterministic {
 		v.wrapped(1, 0, tui.Meta, "NOTE  K8G's own answer from its rules and the snapshot; no model was asked and nothing left this machine. Relations and timing, not proof of cause. Nothing was run.")
 		return v.flush(out)
 	}
-	v.wrapped(1, 0, tui.Meta, "NOTE  An AI answer, unverified: K8G's rules decide. Nothing was run. Data left this machine: "+yesNo(a.DataLeftMachine)+".")
+	ran := "Nothing was run."
+	if len(a.ToolCalls) > 0 {
+		ran = "Only K8G's read-only tools above were run, by K8G."
+	}
+	v.wrapped(1, 0, tui.Meta, "NOTE  An AI answer, unverified: K8G's rules decide. "+ran+" Data left this machine: "+yesNo(a.DataLeftMachine)+".")
 	return v.flush(out)
 }
 
@@ -448,6 +521,7 @@ func askCase(cmd *cobra.Command, out io.Writer, output string, rt *askRuntime, q
 	case err != nil:
 		return fail(1, "cannot read the case: "+err.Error())
 	}
+	rt.toolsEnv.cases, rt.toolsEnv.dbPath = store, dbPath
 	return askAnswer(cmd, out, output, rt, q, askq.FromCase(c))
 }
 

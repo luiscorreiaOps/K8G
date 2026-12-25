@@ -32,24 +32,7 @@ func Ask(ctx context.Context, m Model, modelName string, external bool, q Questi
 
 // AskWith is Ask with options (the answer language).
 func AskWith(ctx context.Context, m Model, modelName string, external bool, q Question, s Subject, o Options) (Answer, error) {
-	if m == nil {
-		return Answer{}, ErrNoModel
-	}
-	if err := o.Validate(); err != nil {
-		return Answer{}, err
-	}
-	p, err := BuildWith(q, s, o)
-	if err != nil {
-		return Answer{}, err
-	}
-	raw, err := m.Answer(ctx, Task, p.System, p.User, q.MaxLines*tokensPerLine)
-	if err != nil {
-		return Answer{}, err
-	}
-	a := Validate(raw, p)
-	a.Target, a.Model, a.DataLeftMachine = s.Target, modelName, external
-	a.DataShortened = p.Truncated
-	return a, nil
+	return AskWithTools(ctx, m, modelName, external, q, s, o, nil)
 }
 
 // CacheKey identifies one question about one item of one snapshot.

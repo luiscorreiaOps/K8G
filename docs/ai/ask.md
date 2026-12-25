@@ -201,6 +201,101 @@ and whether data left the machine. Before it is shown:
 A refused answer is shown as refused, with the reason; `k8g ask` then
 exits 1.
 
+## AI tools
+
+While it answers, the model may ask K8G to run its read-only tools, so it
+can check a claim instead of guessing: the findings of another rule, the
+neighbors of a workload, what the snapshot could not read. K8G decides
+what runs. The list is closed (`k8g ask tools` prints it, `-o json` with
+every argument's type, pattern and limits); each tool runs in-process on
+the question's own snapshot, the knowledge pack or the `--db` file, and
+never writes, runs a program, reads Secrets, tokens, kubeconfig or your
+files, calls the cluster or the API, or starts a server or watch.
+
+| Tool | Arguments | The same data from the CLI |
+|---|---|---|
+| `k8g_findings` | `target`, `rule`, `severity`, `namespace`, `limit` (1-40) | `k8g scan -n NS -o json` (`.findings`) |
+| `k8g_investigate` | `target` (required) | `k8g investigate TARGET -n NS` |
+| `k8g_explain_rule` | `rule` (required) | `k8g explain RULE` |
+| `k8g_topology` | `target` (required), `depth` (1-2) | `k8g topology -n NS -o json` |
+| `k8g_coverage` | none | `k8g scan -n NS -o json` (`.coverage`) |
+| `k8g_incidents` | `target`, `limit` (1-20) | `k8g incidents -n NS -o json` |
+| `k8g_cases` (`--db`) | `target`, `id`, `status`, `limit` (1-20) | `k8g cases list --db DB`, `k8g cases show --db DB --id ID` |
+| `k8g_case_metrics` (`--db`) | `namespace`, `since` (`24h`, `7d`, `30d`, `90d`) | `k8g cases metrics --db DB --since 30d` |
+| `k8g_doctor` | none | `k8g doctor` (its checks that need no cluster) |
+| `k8g_knowledge` | `query` (required), `limit` (1-8) | `k8g explain`, then `k8g explain RULE` |
+| `k8g_select` | `namespace`, `kind`, `status`, `owner`, `name`, `limit` (1-40) | `k8g select -n NS --status S -o json` |
+| `k8g_correlate` | the `k8g_select` arguments and `with` (required) | `k8g correlate -n NS ... --with KIND/NAME -o json` |
+| `k8g_why_down` | `target` (required) | `k8g ask workload/why-down TARGET` (K8G's own answer, no model) |
+
+A target is `[namespace/]kind/name`. Case results never name people
+(only whether a case has an owner) and never carry notes; selection
+results name Secrets only by name, as `k8g correlate` does. SLO and SLA
+status and rightsizing are not tools, because they query Prometheus and
+a tool never leaves the question's own data; their names
+(`k8g_slo_status`, `k8g_rightsize`) are reserved. Ask `slo/burn`,
+`sla/risk` or `workload/rightsize` for them.
+
+Every call is checked before it runs:
+
+- the tool must be in the list and available for this question (the case
+  tools need `--db`); arguments are strict JSON: unknown or repeated
+  fields, wrong types, values outside their enum, range, length or
+  character set are refused, and refused arguments are never logged;
+- a namespace the egress policy denies is refused, in an argument or in
+  a result (denied items are left out of lists, and the result says so);
+- at most 6 calls per question (`--ai-tools-max-calls`, 1-12); an
+  identical call is answered from the question's cache but still counts;
+  10 seconds per call and 45 seconds in all; each result is capped at
+  8 KiB (the list is cut, and says so) and 48 KiB in all;
+- a result is cleaned (control and bidirectional characters removed),
+  wrapped as untrusted data between `<<<K8G-TOOL-DATA` and
+  `K8G-TOOL-DATA>>>` and, for a model outside this machine, passes the
+  same egress guard as the question: pseudonyms, DLP, the policy's byte
+  limits and the egress audit. Arguments the model writes with
+  pseudonyms are restored before the tool runs.
+
+A refused or failed call returns its reason to the model, which may
+answer without it. A result that came back is labelled `T1`, `T2`, ...;
+the answer may cite it as `[T1]` alongside `[E1]`. A `T` label of a call
+that was refused, failed or never made counts as a citation of evidence
+that was not sent. Cited tool results are listed under CITED EVIDENCE
+with the call's tool and arguments.
+
+The answer then shows `K8G RAN FOR THE AI`: each call with its label,
+tool, arguments, outcome (`ok`, `refused` or `error`) and reason,
+duration, bytes and the `k8g` command that shows the same data; `-o json`
+has the same in `tools` (`off`, `offered` or `unavailable`),
+`toolsReason` and `toolCalls`.
+
+### Turning tools on and off
+
+`--ai-tools on|off` (default `on`) and `ai.tools` in `--config` declare
+it; `--ai-tools-max-calls N` and `ai.toolsMaxCalls` set the budget. A
+flag that differs from the file is an error, never an override, and so
+is a budget with tools off. With `off` the model is asked once, without
+tools, as before. Tools are on by default because they only read what
+the question already holds, through the same guard, bounded and logged,
+and they let the model check its answer. The Helm chart has no setting:
+questions are asked from the CLI and the console, not by the operator.
+
+### Providers
+
+Tools work with OpenAI-compatible servers (the default local client,
+`openai`, `gemini`, `azure-openai`, `openrouter`, `groq`, `mistral`,
+`openai-compatible`, Ollama, vLLM), `anthropic` and `bedrock`; see
+[providers](providers.md#tool-calling). When the server refuses tool
+definitions, or the model cannot call tools, K8G asks once without them,
+and the answer says `AI TOOLS  not available: ...` with the reason.
+
+### Terminal AI agents
+
+A terminal agent with its own model reaches the same tools through an
+MCP server K8G starts for one question: on `127.0.0.1` at a random
+port, with a random bearer token, serving only these tools, and stopped
+when the question ends. A request without the token, from a browser
+(`Origin`) or for another host name is refused.
+
 ## Setting up a model
 
 `k8g ask` and the console take the same model flags as `investigate`
@@ -222,6 +317,19 @@ mode; `off` stops `k8g ask` and the console from sending anything
 ## Records
 
 `k8g ask` logs who asked which question about what, with which model, and
-whether data left the machine; never the prompt or the answer. The console
+whether data left the machine; never the prompt or the answer. It logs
+every tool call the model chose, one line each, with the call's number,
+the budget, the actor, the model, the question, the target, the tool,
+its arguments (as the model saw them, so pseudonyms for a model outside
+this machine), the outcome with its reason, the duration and the bytes;
+never the result:
+
+```
+AI tool call 1 (budget 6) by ana@laptop: model qwen2.5:7b (local, on this machine), question finding/explain about pod.crash-loop on Pod demo/crash: k8g_findings {"limit":20,"rule":"pod.crash-loop"} -> ok T1; 3ms, 441 bytes
+```
+
+With `--model-egress-audit`, each call is also a `tool-call` line in the
+audit file: the arguments the model saw, and the real ones (that file
+stays on this machine), the outcome, duration and bytes. The console
 writes the same record to its audit log (`console-audit.log` next to its
 settings), since it cannot log over the screen.
