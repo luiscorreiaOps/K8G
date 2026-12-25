@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/luiscorreiaOps/K8G/internal/aitools"
 	"github.com/luiscorreiaOps/K8G/internal/backup"
 	"github.com/luiscorreiaOps/K8G/internal/config"
 	"github.com/luiscorreiaOps/K8G/internal/console"
@@ -52,6 +53,10 @@ type consoleAI struct {
 	colorFlag    string
 	// language is --language.
 	language string
+	// tools are --ai-tools and --ai-tools-max-calls; toolsMax is the
+	// resolved budget of one question.
+	tools    *aiToolsFlags
+	toolsMax int
 	// cliConfig is the --config file, for the console's backup.
 	cliConfig string
 
@@ -88,6 +93,9 @@ func (c *consoleAI) flagValues(cmd *cobra.Command) map[string]string {
 	add("ai.allow-external", "model-allow-external", map[bool]string{true: "on", false: "off"}[f.conn.allowExternal])
 	add("ai.cli", "model-cli", f.cliFlags.name)
 	add("ai.language", "language", c.language)
+	if c.tools != nil {
+		add("ai.tools", aiToolsFlag, c.tools.mode)
+	}
 	add("display.color", "color", c.colorFlag)
 	return out
 }
@@ -95,7 +103,7 @@ func (c *consoleAI) flagValues(cmd *cobra.Command) map[string]string {
 // newConsoleAI loads the settings at path and checks them against the
 // command line: a setting the file and a flag (or --config) both declare
 // with different values stops the console, naming both.
-func newConsoleAI(cmd *cobra.Command, src console.Source, path string, mf *modelFlags, cfg *config.Config, answersFlag, colorFlag, language string) (*consoleAI, error) {
+func newConsoleAI(cmd *cobra.Command, src console.Source, path string, mf *modelFlags, cfg *config.Config, answersFlag, colorFlag, language string, tf *aiToolsFlags) (*consoleAI, error) {
 	if mf.setup.dryRun {
 		return nil, fail(2, "--model-egress-dry-run prints to the terminal the console draws on; preview requests with 'k8g models egress-preview' or the Settings screen instead")
 	}
@@ -111,6 +119,17 @@ func newConsoleAI(cmd *cobra.Command, src console.Source, path string, mf *model
 		return nil, err
 	}
 	c.language = string(lang)
+	// --ai-tools and ai.tools of --config, as for 'k8g ask': both declared
+	// and different stops the console. Undeclared, tools are on.
+	c.tools = tf
+	if tf != nil {
+		if _, c.toolsMax, err = tf.resolve(cfg); err != nil {
+			return nil, err
+		}
+	}
+	if c.toolsMax == 0 {
+		c.toolsMax = aitools.DefaultMaxCalls
+	}
 	if cfg != nil {
 		c.cliConfig = cfg.Source
 	}
@@ -153,6 +172,14 @@ func newConsoleAI(cmd *cobra.Command, src console.Source, path string, mf *model
 			return nil, fail(2, fmt.Sprintf("%s %s conflicts with ai.language = %s in %s: neither overrides the other, so change one of them (k8g console settings unset ai.language)", by, lang, v, path))
 		}
 		c.locked["ai.language"], c.lockedValue["ai.language"] = by, string(lang)
+	}
+	// ai.tools of --config locks the setting as --ai-tools does.
+	if (tf == nil || !cmd.Flags().Changed(aiToolsFlag)) && cfg != nil && cfg.AI != nil && cfg.AI.Tools != "" {
+		by := "ai.tools of " + cfg.Source
+		if v := settings.AI.Tools; v != "" && v != cfg.AI.Tools {
+			return nil, fail(2, fmt.Sprintf("%s %s conflicts with ai.tools = %s in %s: neither overrides the other, so change one of them (k8g console settings unset ai.tools)", by, cfg.AI.Tools, v, path))
+		}
+		c.locked["ai.tools"], c.lockedValue["ai.tools"] = by, cfg.AI.Tools
 	}
 	if c.declaredMode != "" {
 		c.lockedValue["ai.answers"] = c.declaredMode
@@ -315,7 +342,13 @@ func (c *consoleAI) Ask(ctx context.Context, snap *console.Snapshot, q askq.Ques
 	if err != nil {
 		return askq.Answer{}, err
 	}
-	a, err := rt.askWith(quiet(ctx), q, s, snap.Bundle, r, askq.Options{Language: askq.Language(c.AILanguage())})
+	// With tools on, the model may run K8G's read-only tools over this
+	// question's snapshot; each question gets its own broker.
+	var tools *aitools.Broker
+	if rt != nil && rt.model != nil && c.AITools() {
+		tools = rt.newAskBroker(quiet(ctx), q, s.Target, askToolsEnv{snap: snap}, c.toolsMax)
+	}
+	a, err := rt.askWithTools(quiet(ctx), q, s, snap.Bundle, r, tools, askq.Options{Language: askq.Language(c.AILanguage())})
 	left := rt != nil && rt.model != nil && rt.external()
 	status := a.Status
 	if err != nil {
@@ -330,6 +363,18 @@ func (c *consoleAI) Ask(ctx context.Context, snap *console.Snapshot, q askq.Ques
 		a.Reason = strings.TrimSpace(a.Reason + "; not recorded in the console audit log: " + aerr.Error())
 	}
 	return a, err
+}
+
+// AITools reports whether the model may run K8G's read-only AI tools:
+// --ai-tools or ai.tools of --config, else ai.tools of the settings,
+// else on, as for 'k8g ask'.
+func (c *consoleAI) AITools() bool {
+	if v, ok := c.lockedValue["ai.tools"]; ok && v != "" {
+		return v != aiToolsOff
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.settings.AI.Tools != aiToolsOff
 }
 
 // AILanguage is the language K8G answers in: --language or ai.language

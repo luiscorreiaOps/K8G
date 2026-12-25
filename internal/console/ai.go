@@ -217,12 +217,13 @@ func (s *state) aiBody(a ask.Answer) []line {
 	if len(a.Cited) > 0 {
 		body = append(body, nil, s.section("CITED EVIDENCE", "sent with the question"))
 		for _, c := range a.Cited {
-			body = append(body, txt("   ", tui.Keyword, c.Label, "  ", tui.Meta, safe(c.Summary)))
+			body = append(body, txt("   ", tui.Keyword, c.Label, "  ", tui.Meta, citedText(c)))
 		}
 	}
 	if len(a.UnknownCitations) > 0 {
 		body = append(body, txt("   ", tui.Warning, "removed citations of evidence that was not sent: "+safe(strings.Join(a.UnknownCitations, ", "))))
 	}
+	body = append(body, s.toolLines(a)...)
 	if len(a.Commands) > 0 {
 		body = append(body, nil, s.section("COMMANDS", "text only; K8G runs none"))
 		for _, c := range a.Commands {
@@ -234,6 +235,63 @@ func (s *state) aiBody(a ask.Answer) []line {
 		}
 	}
 	return body
+}
+
+// citedText is what a cited item is: its summary, and for a tool result
+// ([T1]) the tool that produced it.
+func citedText(c ask.Citation) string {
+	switch {
+	case c.Tool != "" && strings.HasPrefix(c.Summary, c.Tool):
+		return safe("K8G's tool " + c.Summary)
+	case c.Tool != "":
+		return safe("from K8G's tool " + c.Tool + ": " + c.Summary)
+	}
+	return safe(c.Summary)
+}
+
+// toolLines are what K8G ran for the AI while it answered: every call
+// the model chose (its label, tool, arguments, outcome, reason, whether
+// it was cached, time, size and the k8g command that shows the same
+// data), or why it ran none. Empty when tools were off.
+func (s *state) toolLines(a ask.Answer) []line {
+	g := s.caps.G()
+	switch {
+	case a.Tools == ask.ToolsUnavailable:
+		return []line{nil, s.section("K8G RAN FOR THE AI", "nothing: tools not available"), txt("   ", tui.Meta, safeLong(a.ToolsReason)+"; asked once, without tools")}
+	case a.Tools != ask.ToolsOffered:
+		return nil
+	case len(a.ToolCalls) == 0:
+		return []line{nil, s.section("K8G RAN FOR THE AI", "tools offered; the model ran none")}
+	}
+	out := []line{nil, s.section("K8G RAN FOR THE AI", fmt.Sprintf("%d %s, read-only, logged", len(a.ToolCalls), plural(len(a.ToolCalls), "call", "calls")))}
+	for _, c := range a.ToolCalls {
+		label := c.Label
+		if label == "" {
+			label = "--"
+		}
+		args := c.Args
+		if args == "" {
+			args = "{}"
+		}
+		role, mark := tui.OK, g.Check
+		if c.Outcome != ask.OutcomeOK {
+			role, mark = tui.Warning, g.Cross
+		}
+		detail := c.Outcome
+		if c.Cached {
+			detail += " (cached)"
+		}
+		if c.Reason != "" {
+			detail += ": " + c.Reason
+		}
+		detail += fmt.Sprintf("; %dms, %d bytes", c.DurationMS, c.Bytes)
+		out = append(out, txt("   ", tui.Keyword, safe(label), "  ", tui.Strong, safe(c.Tool), " ", tui.Meta, safeLong(args)),
+			txt("     ", role, mark+" "+safeLong(detail)))
+		if c.Command != "" {
+			out = append(out, txt("     ", tui.Meta, "same data: ", tui.Keyword, safeLong(c.Command)))
+		}
+	}
+	return out
 }
 
 // withAI adds the AI section to a page whose item was asked about in

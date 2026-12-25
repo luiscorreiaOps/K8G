@@ -72,9 +72,6 @@ type RunSetup struct {
 	// SRE is set when the console was started with --sre-file, which the
 	// slo and sla commands read.
 	SRE bool
-	// Has reports whether this k8g binary has the command at path, for
-	// the allowlist's optional entries; nil means it has none of them.
-	Has func(path []string) bool
 }
 
 // cliFlag is a flag the user may type after a command: a read-only
@@ -109,9 +106,6 @@ type cliCommand struct {
 	// viaK8G commands run only as :k8g <command>, since the console has a
 	// command of the same name (:select, :correlate).
 	viaK8G bool
-	// optional commands are offered only when this k8g binary has them
-	// (RunSetup.Has): read-only commands other branches add.
-	optional bool
 }
 
 // selectionFlags are the read-only flags of k8g select and correlate a
@@ -168,9 +162,7 @@ var cliCommands = []cliCommand{
 	{path: []string{"sla", "list"}, desc: "the declared SLAs (--sre-file)", sre: true, flags: sreFlags},
 	{path: []string{"sla", "status"}, desc: "each SLA's period status (--sre-file)", sre: true, flags: append(append([]cliFlag(nil), sreFlags...), periodFlag)},
 	{path: []string{"sla", "report"}, desc: "an SLA period report (--sre-file)", sre: true, flags: append(append([]cliFlag(nil), sreFlags...), periodFlag)},
-	// A read-only listing of another branch, offered once this binary has
-	// it. Review the entry's flags when its command lands.
-	{path: []string{"ask", "tools"}, desc: "the read-only tools a model may ask K8G to run", optional: true},
+	{path: []string{"ask", "tools"}, desc: "the read-only tools the AI may run while it answers"},
 	{path: []string{"rightsize"}, desc: "requests, limits and HPA advice from usage; --patch only prints a preview", args: "[kind/name]", positional: 1, posRef: true, cluster: true, flags: []cliFlag{
 		{name: "selector", help: "equality label selector of the workloads, a=b,c=d", list: true},
 		{name: "since", help: "usage window: 1d to 90d (default 14d)"},
@@ -389,7 +381,7 @@ func quoteArg(a string) string {
 
 // cliNames lists the allowlist briefly.
 func cliNames() string {
-	return "doctor, version, explain, cases list|show|metrics|verify, incidents list|show|report, ask list, k8g select, k8g correlate, slo list|status, sla list|status|report, rightsize, models list and console settings show"
+	return "doctor, version, explain, cases list|show|metrics|verify, incidents list|show|report, ask list|tools, k8g select, k8g correlate, slo list|status, sla list|status|report, rightsize, models list and console settings show"
 }
 
 // runner returns the source's runner, when it has one.
@@ -414,10 +406,6 @@ func (s *state) cliJob(words []string) *job {
 	setup := rn.RunSetup()
 	if setup.Missing != "" {
 		s.fail(safe(setup.Missing) + "; run " + r.display + " in a terminal")
-		return nil
-	}
-	if r.spec.optional && (setup.Has == nil || !setup.Has(r.spec.path)) {
-		s.fail("this k8g has no " + strings.Join(r.spec.path, " ") + " command")
 		return nil
 	}
 	if r.spec.sre && !setup.SRE {

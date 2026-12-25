@@ -56,8 +56,9 @@ contains.
   engine, `:ask <your words>` routed locally to a fixed question and
   answered without a model for why-down, with pointers that open, and a
   closed list of read-only k8g commands (`:doctor`, `:cases list`, `:k8g
-  select`, `:slo status`, `:rightsize`, ...) run as subprocesses and
-  audited.
+  select`, `:slo status`, `:rightsize`, `:ask tools`, ...) run as
+  subprocesses and audited; with a model, AI tools are on as in `k8g ask`
+  (`ai.tools`, `--ai-tools`) and the answer lists what K8G ran for the AI.
 - Text reports laid out for people, colored on a terminal; `-o json` and
   `-o yaml` for machines.
 - Notifications to webhooks, Slack, Teams, PagerDuty, Jira and ServiceNow,

@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -271,5 +272,75 @@ func TestAskRefusesAnUnreachableEndpointUpFront(t *testing.T) {
 		if code != 2 || strings.Contains(errOut, "did not answer") || strings.Contains(errOut, "leaves this machine: true") || strings.Contains(errOut, "data left this machine: true") {
 			t.Errorf("%s: %d %s", name, code, errOut)
 		}
+	}
+}
+
+// The console asks with K8G's tools on by default, shows every call
+// under "K8G ran for the AI", names the tool of a [T1] citation, and
+// with --ai-tools off declares none.
+func TestConsoleRunsK8GToolsForTheModelAndShowsThem(t *testing.T) {
+	m := newScriptedModel(t,
+		toolCalls([2]string{"k8g_findings", `{"target":"demo/pod/crash"}`}, [2]string{"k8g_delete_pod", `{"target":"demo/pod/crash; rm -rf /"}`}),
+		text("It crash-loops [E1]; K8G's findings agree [T1]."))
+	settings := filepath.Join(t.TempDir(), "console.json")
+	code, out, errOut := runConsole(t, "f\nask\n1\nq\n", "--console-settings", settings, "--model-endpoint", m.srv.URL, "--model", "fake-model")
+	if code != 0 {
+		t.Fatalf("%d %s", code, errOut)
+	}
+	for _, want := range []string{"K8G RAN FOR THE AI", "2 calls, read-only, logged", "T1  k8g_findings", "k8g_delete_pod", "refused", "same data: k8g scan", "K8G's tool k8g_findings"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("console output lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(errOut, "rm -rf") {
+		t.Fatalf("a refused argument reached the log:\n%s", errOut)
+	}
+	if reqs := m.requests(); len(reqs) != 2 || !strings.Contains(reqs[0], `"k8g_findings"`) {
+		t.Fatalf("requests: %d", len(reqs))
+	}
+
+	off := newScriptedModel(t, text("It crash-loops [E1]."))
+	code, out, errOut = runConsole(t, "f\nask\n1\n,\nq\n", "--console-settings", settings, "--model-endpoint", off.srv.URL, "--model", "fake-model", "--ai-tools", "off")
+	if code != 0 || strings.Contains(out, "K8G RAN FOR THE AI") {
+		t.Fatalf("%d %s\n%s", code, errOut, out)
+	}
+	if reqs := off.requests(); len(reqs) != 1 || strings.Contains(reqs[0], `"tools"`) {
+		t.Fatalf("tools off must declare none: %d", len(reqs))
+	}
+	if !regexp.MustCompile(`AI tools +off +set by --ai-tools \(locked\)`).MatchString(out) {
+		t.Fatalf("the AI tools row must say the flag locks it:\n%s", out)
+	}
+}
+
+// ai.tools of the console settings, --ai-tools and ai.tools of --config
+// must agree; the settings turn tools off on their own.
+func TestConsoleAIToolsDeclarations(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "k8g.json")
+	if err := os.WriteFile(cfg, []byte(`{"apiVersion":"k8g.io/v1alpha1","ai":{"tools":"off"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errOut := runConsole(t, "q\n", "--console-settings", filepath.Join(dir, "a.json"), "--config", cfg, "--ai-tools", "on"); code != 2 || !strings.Contains(errOut, "conflicts with ai.tools") {
+		t.Fatalf("flag and --config: %d %s", code, errOut)
+	}
+	path := filepath.Join(dir, "b.json")
+	if err := os.WriteFile(path, []byte(`{"apiVersion":"k8g.console/v1","ai":{"tools":"on"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errOut := runConsole(t, "q\n", "--console-settings", path, "--config", cfg); code != 2 || !strings.Contains(errOut, "ai.tools of "+cfg+" off conflicts with ai.tools = on") {
+		t.Fatalf("--config and the settings: %d %s", code, errOut)
+	}
+	if code, _, errOut := runConsole(t, "q\n", "--console-settings", path, "--ai-tools", "off"); code != 2 || !strings.Contains(errOut, "--ai-tools off conflicts with ai.tools = on") {
+		t.Fatalf("flag and the settings: %d %s", code, errOut)
+	}
+	m := newScriptedModel(t, text("It crash-loops [E1]."))
+	if err := os.WriteFile(path, []byte(`{"apiVersion":"k8g.console/v1","ai":{"tools":"off","endpoint":"`+m.srv.URL+`","model":"settings-model"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, errOut := runConsole(t, "f\nask\n1\nq\n", "--console-settings", path); code != 0 || strings.Contains(out, "K8G RAN FOR THE AI") {
+		t.Fatalf("%d %s", code, errOut)
+	}
+	if reqs := m.requests(); len(reqs) != 1 || strings.Contains(reqs[0], `"tools"`) {
+		t.Fatalf("ai.tools off in the settings must declare none: %d", len(reqs))
 	}
 }

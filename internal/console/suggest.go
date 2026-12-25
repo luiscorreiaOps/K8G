@@ -64,9 +64,6 @@ var catalog = func() []suggestion {
 			// :explain is the console's own command; alone it runs this.
 			continue
 		}
-		if c.optional {
-			continue
-		}
 		sg := suggestion{text: strings.Join(c.path, " "), desc: c.desc + "  (k8g)", args: c.positional > 0 || len(c.flags) > 0}
 		if c.viaK8G {
 			sg.text = "k8g " + sg.text

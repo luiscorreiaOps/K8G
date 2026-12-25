@@ -91,14 +91,7 @@ func newConsoleRun(cmd *cobra.Command, db, file, sreFile, settingsPath string) *
 }
 
 func (r *consoleRun) setup() console.RunSetup {
-	return console.RunSetup{Missing: r.exeErr, DB: r.db, Live: r.live, Pass: r.pass, SRE: r.sreFile != "", Has: r.has}
-}
-
-// has reports whether this binary's command tree has exactly the command
-// at path.
-func (r *consoleRun) has(path []string) bool {
-	c, rest, err := r.root.Find(path)
-	return err == nil && c != r.root && len(rest) == 0 && c.CommandPath() == r.root.Name()+" "+strings.Join(path, " ")
+	return console.RunSetup{Missing: r.exeErr, DB: r.db, Live: r.live, Pass: r.pass, SRE: r.sreFile != ""}
 }
 
 // pass returns the console's flags the command at path takes, as

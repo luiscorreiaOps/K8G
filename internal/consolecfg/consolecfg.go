@@ -53,6 +53,9 @@ type AI struct {
 	CLI string `json:"cli,omitempty"`
 	// Language is the language of K8G's answers: en or pt-br.
 	Language string `json:"language,omitempty"`
+	// Tools is on (the model may run K8G's read-only AI tools while it
+	// answers, every call bounded and logged) or off.
+	Tools string `json:"tools,omitempty"`
 }
 
 // Display is how the console draws.
@@ -105,6 +108,8 @@ var Fields = []Field{
 		get: func(s *Settings) string { return s.AI.Answers }, set: func(s *Settings, v string) { s.AI.Answers = v }},
 	{Name: "ai.language", Label: "Answer language", Help: "the language K8G answers questions in: en or pt-BR", Options: []string{"en", "pt-BR"}, Flag: "--language", Default: "none (the model's own, English in practice)",
 		get: func(s *Settings) string { return s.AI.Language }, set: func(s *Settings, v string) { s.AI.Language = v }},
+	{Name: "ai.tools", Label: "AI tools", Help: "on lets the model run K8G's read-only tools (select, correlate, findings, ...) while it answers; every call is bounded, logged and listed in the answer", Options: []string{"on", "off"}, Flag: "--ai-tools", Default: "on",
+		get: func(s *Settings) string { return s.AI.Tools }, set: func(s *Settings, v string) { s.AI.Tools = v }},
 	{Name: "display.color", Label: "Color", Help: "auto follows the terminal and NO_COLOR", Options: []string{"auto", "always", "never"}, Flag: "--color", Default: "auto",
 		get: func(s *Settings) string { return s.Display.Color }, set: func(s *Settings, v string) { s.Display.Color = v }},
 	{Name: "display.glyphs", Label: "Symbols", Help: "unicode, or ascii for terminals and fonts without them", Options: []string{"unicode", "ascii"}, Default: "detected from the terminal",

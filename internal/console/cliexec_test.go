@@ -28,6 +28,7 @@ func TestAllowlistIsClosed(t *testing.T) {
 		"incidents show --id abc":             {"incidents", "show", "--id=abc"},
 		"incidents report --id abc":           {"incidents", "report", "--id=abc"},
 		"ask list":                            {"ask", "list"},
+		"ask tools":                           {"ask", "tools"},
 		"models list":                         {"models", "list"},
 		"console settings show":               {"console", "settings", "show"},
 		"CASES LIST":                          {"cases", "list"},
@@ -386,13 +387,6 @@ func TestSelectAndCorrelateRunOnlyAsK8G(t *testing.T) {
 	if got := src.lastRun(); len(got) == 0 || got[0] != "slo" {
 		t.Fatalf("slo list: %v %q", got, flash(m))
 	}
-	// An optional command runs only when the binary has it.
-	n = len(src.ran)
-	command("ask tools")(t, m)
-	if len(src.ran) != n || !strings.Contains(flash(m), "no ask tools command") {
-		t.Fatalf("ask tools without the command: %q", flash(m))
-	}
-	src.setup.Has = func(p []string) bool { return strings.Join(p, " ") == "ask tools" }
 	command("ask tools")(t, m)
 	if got := src.lastRun(); len(got) < 2 || got[1] != "tools" {
 		t.Fatalf("ask tools: %v %q", got, flash(m))

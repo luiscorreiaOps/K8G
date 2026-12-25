@@ -219,6 +219,7 @@ func consoleAllNamespaces(flags *pflag.FlagSet, all bool) bool {
 func consoleCommand(out io.Writer, cfg *config.Config, all *bool, collect func(context.Context) (domain.Bundle, error), cluster consoleCluster, logs *logFlags) *cobra.Command {
 	var plain bool
 	var file, answers, settingsPath, dbPath, language, sreFile string
+	var tf aiToolsFlags
 	mf := &modelFlags{}
 	cmd := &cobra.Command{
 		Use:     "console",
@@ -284,7 +285,7 @@ k8g console --model-endpoint http://127.0.0.1:11434 --model qwen2.5:7b`,
 			if err != nil {
 				return fail(2, err.Error())
 			}
-			ai, err := newConsoleAI(cmd, src, path, mf, cfg, answers, logs.color, language)
+			ai, err := newConsoleAI(cmd, src, path, mf, cfg, answers, logs.color, language, &tf)
 			if err != nil {
 				return err
 			}
@@ -324,6 +325,7 @@ k8g console --model-endpoint http://127.0.0.1:11434 --model qwen2.5:7b`,
 	}
 	cmd.Flags().BoolVar(&plain, "plain", false, "Show numbered text pages instead of the full-screen view")
 	cmd.Flags().StringVar(&file, "file", "", "Open a saved evidence file (from scan --export) instead of collecting")
+	tf.register(cmd)
 	cmd.Flags().StringVar(&language, "language", "", "Answer language: en or pt-BR (or ai.language in --config or the console settings; they must agree)")
 	cmd.Flags().StringVar(&sreFile, "sre-file", "", "SLO and SLA declarations file that :slo and :sla pass on to 'k8g slo' and 'k8g sla'; the console itself does not read it")
 	cmd.Flags().StringVar(&dbPath, "db", "", "Incidents database (from 'k8g incidents --db' or 'k8g watch --db') that :cases and :incidents list read; the console never writes it")

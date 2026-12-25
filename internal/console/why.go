@@ -312,9 +312,16 @@ func (s *state) whyResult(msg whyMsg, filter string) page {
 		sect("CHECK", "read-only; K8G runs none", w.Checks, g.Arrow+" ", tui.Keyword)
 		var cited []string
 		for _, c := range w.Answer.Cited {
-			cited = append(cited, c.Label+"  "+c.Summary)
+			cited = append(cited, c.Label+"  "+citedText(c))
 		}
 		sect("CITED EVIDENCE", "what the answer rests on", cited, "", tui.Plain)
+		for _, l := range s.toolLines(w.Answer) {
+			if l == nil {
+				p.items = append(p.items, item{})
+				continue
+			}
+			text(l)
+		}
 		var cmds []string
 		for _, c := range w.Answer.Commands {
 			mark := g.Check + " "

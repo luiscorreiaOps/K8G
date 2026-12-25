@@ -124,7 +124,7 @@ selection left on it. Most terminals also select with Shift+drag
 | `:select <query>`, `:select all`, `:select none` | mark resources ([Selection](#selection)) |
 | `:selection [summary\|compare\|investigate\|clear]` | the marked resources and what acts on them |
 | `:correlate <target>` | correlate the marked resources with one other |
-| `:doctor`, `:version`, `:explain`, `:cases ...`, `:incidents ...`, `:ask list`, `:models list`, `:console settings show` | run that k8g command ([k8g commands](#k8g-commands)) |
+| `:doctor`, `:version`, `:explain`, `:cases ...`, `:incidents ...`, `:ask list`, `:ask tools`, `:models list`, `:console settings show` | run that k8g command ([k8g commands](#k8g-commands)) |
 | `:ask <your words>`, or words that are no command | ask K8G about a resource ([Ask K8G](#ask-k8g)) |
 | `:sort [column] [asc\|desc]` | sort the list; alone, back to the default order |
 | `:open <n>` | open row n |
@@ -250,6 +250,15 @@ lists them under `POINTS TO` as rows that open. The answer language is
 `--config` set it for the run and lock the setting, and the two, or either
 and the settings file, disagreeing stops the console, as for `k8g ask`.
 
+With a model, AI tools are on by default, as for `k8g ask`: the model may
+run K8G's read-only tools over the question's snapshot (bounded, every call
+logged), and the answer page lists each call under `K8G RAN FOR THE AI`
+with its label, tool, arguments, outcome, reason, whether it was cached,
+time, size and the k8g command that shows the same data; a `[T1]` citation
+names its tool. `ai.tools` (`on`, `off`) of the settings turns them off;
+`--ai-tools` (and `--ai-tools-max-calls`) or `ai.tools` of `--config` set
+it for the run and lock the setting, and a disagreement stops the console.
+
 ### k8g commands
 
 The console runs a closed list of k8g commands, the ones that only read and
@@ -265,7 +274,7 @@ fit a page:
 | `:k8g select ...`, `:k8g correlate --with kind/name ...` | the CLI's own report of a selection (`--selector`, `--owner`, `--node`, `--name`, `--status`, `--kind`, `--limit`, `--compare`, `--rows`, `--page`, `--window`); `:select` and `:correlate` alone stay the console's |
 | `:slo list\|status`, `:sla list\|status\|report` | the declarations of the console's `--sre-file` (`--at`, `--period`); refused without it |
 | `:rightsize [kind/name]` | requests, limits and HPA advice (`--selector`, `--since`, `--rank`, `--patch`, which only prints a preview) |
-| `:ask list`, `:models list`, `:console settings show` | what can be asked, the model profiles, these settings |
+| `:ask list`, `:ask tools`, `:models list`, `:console settings show` | what can be asked, the read-only tools the AI may run, the model profiles, these settings |
 
 Each runs this same k8g binary as a subprocess with an argument list, never
 a shell, with `--color=never`, `K8G_NO_WELCOME=1` and the console's flags
@@ -348,6 +357,7 @@ your home; nothing else is expanded); `u` returns it to its default.
 | `ai.cli` | a terminal AI CLI preset whose program is on `PATH` (`claude-code`, `codex`; the screen lists only those found): your own signed-in CLI and its subscription, run in a sandbox ([details](ai/providers.md#terminal-ai-clis)); choosing one shows a consent note (usage counts against your subscription, questions go to its service, it runs in an OS sandbox) and also turns `ai.allow-external` on; the name only, never a path. `Test the AI connection` then sends `k8g models test`'s question through it | `--model-cli` |
 | `ai.answers` | `on-demand`, `auto`, `off` | `--ai-answers` |
 | `ai.language` | `en`, `pt-BR`: the language K8G answers in (unset: the model's own, English in practice) | `--language` |
+| `ai.tools` | `on`, `off`: whether the model may run K8G's read-only AI tools while it answers (unset: on) | `--ai-tools` |
 | `display.color` | `auto`, `always`, `never` | `--color` |
 | `display.glyphs` | `unicode`, `ascii` | |
 | `display.intro` | `on`, `off`: the animation during the first collection | |

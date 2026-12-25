@@ -207,9 +207,6 @@ func TestConsolePassesTheSnapshotAndDeclarations(t *testing.T) {
 	if g := strings.Join(live.pass([]string{"rightsize"}), " "); g != "--context=lab --kubeconfig=/k/config" {
 		t.Fatalf("live rightsize: %s", g)
 	}
-	if !live.has([]string{"select"}) || !live.has([]string{"slo", "status"}) || live.has([]string{"no-such"}) || live.has([]string{"slo", "nope"}) {
-		t.Fatal("has")
-	}
 	// The values are logged by name only.
 	path := filepath.Join(t.TempDir(), "console.json")
 	r = newConsoleRun(cmd, "", "/private/snap.json", "/private/sre.yaml", path)
