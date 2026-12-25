@@ -29,6 +29,11 @@ const (
 	// included; MaxTotalBytes bounds every result of a question.
 	MaxResultBytes = 8 << 10
 	MaxTotalBytes  = 48 << 10
+	// MaxRefusedCalls bounds the refused calls of a question, so a model
+	// (or an agent over MCP, which has no round limit) cannot flood the
+	// log and the audit file with them: past it, every call is refused
+	// without being run, recorded or logged.
+	MaxRefusedCalls = 2 * MaxCalls
 )
 
 // The result of each call sits between these markers as JSON, like the
@@ -115,18 +120,42 @@ type Broker struct {
 	mu    sync.Mutex
 	calls []askq.ToolCall
 	// started counts calls admitted into the budget; spent is the tool
-	// time used; bytes the result bytes sent.
+	// time used; bytes the result bytes sent, cache hits included.
 	started int
+	refused int
 	spent   time.Duration
 	bytes   int
 	labels  int
-	cache   map[string]cached
-	texts   []string
+	cache   map[cacheKey]cached
+	// attempt counts the model conversations of the question (a Router
+	// fails over to another profile); each call and text records the one
+	// it was made in.
+	attempt  int
+	attempts []int
+	texts    []attemptText
 }
 
+type attemptText struct {
+	attempt int
+	text    string
+}
+
+// cacheKey is one call: the egress identity of the model that asked
+// (nil on this machine), the tool and its canonical arguments. A model
+// behind another guard never gets a result run for this one: what a
+// tool leaves out depends on the guard's deny-list.
+type cacheKey struct {
+	egress     any
+	tool, args string
+}
+
+// cached is a result as the tool gave it, before egress: each hit is
+// checked against the deny-list and prepared again for the model that
+// asks.
 type cached struct {
-	text, local, label string
-	isError            bool
+	local, label, reason string
+	namespaces, names    []string
+	isError              bool
 }
 
 // New returns the broker of one question, offering every registered tool
@@ -147,7 +176,7 @@ func New(o Options) *Broker {
 	if o.Env.Now == nil {
 		o.Env.Now = time.Now
 	}
-	b := &Broker{o: o, cache: map[string]cached{}}
+	b := &Broker{o: o, cache: map[cacheKey]cached{}}
 	for _, d := range Catalog() {
 		if d.Available == nil || d.Available(&b.o.Env) {
 			b.defs = append(b.defs, d)
@@ -175,18 +204,47 @@ func (b *Broker) Specs() []local.ToolSpec {
 // plus the answer.
 func (b *Broker) MaxRounds() int { return b.o.MaxCalls + 1 }
 
-// Calls implements ask.Tools.
+// StartAttempt implements local.ToolAttempts: a new model conversation
+// of the question begins, and only its calls are Received.
+func (b *Broker) StartAttempt() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.attempt++
+}
+
+// Calls implements ask.Tools: every call of every attempt.
 func (b *Broker) Calls() []askq.ToolCall {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return append([]askq.ToolCall(nil), b.calls...)
 }
 
-// ResultText implements ask.Tools: every result as data on this machine.
+// Received implements ask.Tools: the calls of the current attempt, whose
+// results the answering model got.
+func (b *Broker) Received() []askq.ToolCall {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var out []askq.ToolCall
+	for i, c := range b.calls {
+		if b.attempts[i] == b.attempt {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// ResultText implements ask.Tools: every result of the current attempt,
+// as data on this machine.
 func (b *Broker) ResultText() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return strings.Join(b.texts, "\n")
+	var out []string
+	for _, t := range b.texts {
+		if t.attempt == b.attempt {
+			out = append(out, t.text)
+		}
+	}
+	return strings.Join(out, "\n")
 }
 
 // Primer implements ask.Tools.
@@ -201,13 +259,38 @@ func (b *Broker) find(name string) (Definition, bool) {
 	return Definition{}, false
 }
 
+// Texts a model gets instead of a result. For a model outside this
+// machine a reason that could carry cluster data (an argument error, a
+// tool's own error) is replaced by a fixed one; the detailed reason stays
+// in the local record: the log, the egress audit file and the answer's
+// list of calls.
+const (
+	refusedPrefix    = "K8G refused this tool call: "
+	failedPrefix     = "K8G could not run this tool: "
+	genericArgs      = "invalid arguments: they do not match this tool's arguments (names, types, enums, patterns and lengths)"
+	genericFailure   = "it failed on these arguments; the reason is in K8G's local record of this call"
+	egressRefusedMsg = "the egress guard refused this text"
+)
+
+// refusalLimit says the question's refused calls reached MaxRefusedCalls.
+var refusalLimit = fmt.Sprintf("this question's limit of %d refused tool calls is reached, so every later call is refused without a log line; answer from what you have", MaxRefusedCalls)
+
 // Run implements local.ToolRunner: it validates, bounds, runs, records and
 // logs one call. A refused or failed call goes back to the model as an
-// error text that names the reason; nothing of a refused call runs.
+// error text that names the reason; nothing of a refused call runs. Every
+// text the model gets, a result, a refusal or an error, passes the same
+// egress preparation (deny-list, pseudonyms, DLP) for a model outside
+// this machine.
 func (b *Broker) Run(ctx context.Context, call local.ToolCall) local.ToolResult {
 	start := time.Now()
 	rec := askq.ToolCall{Tool: safeToolName(call.Name)}
 	logArgs := ""
+	b.mu.Lock()
+	attempt, stopped := b.attempt, b.refused >= MaxRefusedCalls
+	b.mu.Unlock()
+	if stopped {
+		return local.ToolResult{Text: toModel(call.Egress, refusedPrefix+refusalLimit, refusedPrefix+refusalLimit), IsError: true}
+	}
 	finish := func(outcome, reason string, res local.ToolResult) local.ToolResult {
 		rec.Outcome, rec.Reason = outcome, reason
 		rec.DurationMS = time.Since(start).Milliseconds()
@@ -216,14 +299,38 @@ func (b *Broker) Run(ctx context.Context, call local.ToolCall) local.ToolResult 
 		}
 		b.mu.Lock()
 		b.calls = append(b.calls, rec)
+		b.attempts = append(b.attempts, attempt)
 		n := len(b.calls)
 		b.mu.Unlock()
-		b.logCall(n, rec, logArgs, call.Egress != nil)
+		b.logCall(n, rec, logArgs, call.Egress)
 		b.audit(call.Egress, rec, logArgs)
 		return res
 	}
-	refuse := func(reason string) local.ToolResult {
-		return finish(askq.OutcomeRefused, reason, local.ToolResult{Text: "K8G refused this tool call: " + reason, IsError: true})
+	// detail is the reason as the model gets it: in full for a model on
+	// this machine, fixed for one outside it.
+	detail := func(full, fixed string) string {
+		if call.Egress == nil {
+			return full
+		}
+		return fixed
+	}
+	refuse := func(reason, modelReason string) local.ToolResult {
+		if modelReason == "" {
+			modelReason = reason
+		}
+		b.mu.Lock()
+		b.refused++
+		n := b.refused
+		b.mu.Unlock()
+		switch {
+		case n > MaxRefusedCalls:
+			return local.ToolResult{Text: toModel(call.Egress, refusedPrefix+refusalLimit, refusedPrefix+refusalLimit), IsError: true}
+		case n == MaxRefusedCalls:
+			reason += "; " + refusalLimit
+			modelReason += "; " + refusalLimit
+		}
+		text := toModel(call.Egress, refusedPrefix+modelReason, refusedPrefix+egressRefusedMsg)
+		return finish(askq.OutcomeRefused, reason, local.ToolResult{Text: text, IsError: true})
 	}
 	d, ok := b.find(call.Name)
 	if !ok {
@@ -231,7 +338,7 @@ func (b *Broker) Run(ctx context.Context, call local.ToolCall) local.ToolResult 
 		if _, registered := lookup(call.Name); registered {
 			reason = "this tool is not available for this question (it needs " + strings.TrimSpace(needsOf(call.Name)) + ")"
 		}
-		return refuse(reason)
+		return refuse(reason, "")
 	}
 	raw := call.Args
 	if call.Egress != nil && raw != nil {
@@ -239,7 +346,8 @@ func (b *Broker) Run(ctx context.Context, call local.ToolCall) local.ToolResult 
 	}
 	args, namespaces, err := d.parse(raw)
 	if err != nil {
-		return refuse("invalid arguments: " + err.Error())
+		reason := "invalid arguments: " + err.Error()
+		return refuse(reason, detail(reason, genericArgs))
 	}
 	canon := args.canonical()
 	rec.Args = canon
@@ -253,31 +361,61 @@ func (b *Broker) Run(ctx context.Context, call local.ToolCall) local.ToolResult 
 	}
 	for _, ns := range namespaces {
 		if call.Egress.NamespaceDenied(ns) {
-			return refuse("the model egress policy denies this namespace")
+			return refuse("the model egress policy denies this namespace", "")
 		}
 	}
-	key := d.Name + "\x00" + canon
+	// deliver sends a result: the deny-list again, then egress
+	// preparation for this call's model, then the byte count.
+	deliver := func(c cached) local.ToolResult {
+		for _, ns := range c.namespaces {
+			if call.Egress.NamespaceDenied(ns) {
+				return refuse("the result names a namespace the model egress policy denies", "")
+			}
+		}
+		text := c.local
+		if call.Egress != nil {
+			call.Egress.Register(c.namespaces, c.names)
+			var err error
+			if text, err = call.Egress.Prepare(c.local); err != nil {
+				return refuse("the egress guard refused the result: "+egressReason(err), "")
+			}
+		}
+		rec.Label, rec.Bytes = c.label, len(text)
+		b.mu.Lock()
+		b.bytes += len(text)
+		b.texts = append(b.texts, attemptText{attempt, c.local})
+		b.mu.Unlock()
+		return finish(askq.OutcomeOK, "", local.ToolResult{Text: text})
+	}
+	failed := func(c cached) local.ToolResult {
+		text := toModel(call.Egress, failedPrefix+detail(c.reason, genericFailure), failedPrefix+genericFailure)
+		rec.Bytes = len(text)
+		b.mu.Lock()
+		b.bytes += len(text)
+		b.mu.Unlock()
+		return finish(askq.OutcomeError, c.reason, local.ToolResult{Text: text, IsError: true})
+	}
+	key := cacheKey{egress: call.Egress.Identity(), tool: d.Name, args: canon}
 	b.mu.Lock()
 	switch {
 	case b.started >= b.o.MaxCalls:
 		b.mu.Unlock()
-		return refuse(fmt.Sprintf("this question's budget of %d tool calls is spent; answer from what you have", b.o.MaxCalls))
+		return refuse(fmt.Sprintf("this question's budget of %d tool calls is spent; answer from what you have", b.o.MaxCalls), "")
 	case b.spent >= b.o.TotalTimeout:
 		b.mu.Unlock()
-		return refuse(fmt.Sprintf("this question's %s of tool time is spent; answer from what you have", b.o.TotalTimeout))
+		return refuse(fmt.Sprintf("this question's %s of tool time is spent; answer from what you have", b.o.TotalTimeout), "")
 	case b.bytes >= MaxTotalBytes:
 		b.mu.Unlock()
-		return refuse(fmt.Sprintf("this question's %d bytes of tool results are spent; answer from what you have", MaxTotalBytes))
+		return refuse(fmt.Sprintf("this question's %d bytes of tool results are spent; answer from what you have", MaxTotalBytes), "")
 	}
 	b.started++
 	if c, ok := b.cache[key]; ok {
 		b.mu.Unlock()
-		rec.Cached, rec.Label, rec.Bytes = true, c.label, len(c.text)
-		outcome := askq.OutcomeOK
+		rec.Cached = true
 		if c.isError {
-			outcome = askq.OutcomeError
+			return failed(c)
 		}
-		return finish(outcome, "", local.ToolResult{Text: c.text, IsError: c.isError})
+		return deliver(c)
 	}
 	timeout := min(b.o.CallTimeout, b.o.TotalTimeout-b.spent)
 	b.mu.Unlock()
@@ -289,15 +427,13 @@ func (b *Broker) Run(ctx context.Context, call local.ToolCall) local.ToolResult 
 	b.spent += took
 	b.mu.Unlock()
 	if err != nil {
-		reason := evidence.SafeText(err.Error(), 200)
-		text := "K8G could not run this tool: " + reason
-		b.remember(key, cached{text: text, isError: true})
-		rec.Bytes = len(text)
-		return finish(askq.OutcomeError, reason, local.ToolResult{Text: text, IsError: true})
+		c := cached{reason: evidence.SafeText(err.Error(), 200), isError: true}
+		b.remember(key, c)
+		return failed(c)
 	}
 	for _, r := range res.Refs {
 		if call.Egress.NamespaceDenied(r.Namespace) {
-			return refuse("the result names a namespace the model egress policy denies")
+			return refuse("the result names a namespace the model egress policy denies", "")
 		}
 	}
 	if rc.left > 0 {
@@ -307,30 +443,32 @@ func (b *Broker) Run(ctx context.Context, call local.ToolCall) local.ToolResult 
 	b.labels++
 	label := fmt.Sprintf("T%d", b.labels)
 	b.mu.Unlock()
-	localText := wrap(label, d.Name, &res)
-	text := localText
-	if call.Egress != nil {
-		var namespaces, names []string
-		for _, r := range res.Refs {
-			namespaces = append(namespaces, r.Namespace)
-			names = append(names, r.Name)
-		}
-		call.Egress.Register(namespaces, append(names, res.Names...))
-		text, err = call.Egress.Prepare(localText)
-		if err != nil {
-			return refuse("the egress guard refused the result: " + egressReason(err))
-		}
+	c := cached{local: wrap(label, d.Name, &res), label: label}
+	for _, r := range res.Refs {
+		c.namespaces = append(c.namespaces, r.Namespace)
+		c.names = append(c.names, r.Name)
 	}
-	rec.Label, rec.Bytes = label, len(text)
-	b.mu.Lock()
-	b.bytes += len(text)
-	b.texts = append(b.texts, localText)
-	b.mu.Unlock()
-	b.remember(key, cached{text: text, local: localText, label: label})
-	return finish(askq.OutcomeOK, "", local.ToolResult{Text: text})
+	c.names = append(c.names, res.Names...)
+	b.remember(key, c)
+	return deliver(c)
 }
 
-func (b *Broker) remember(key string, c cached) {
+// toModel is text as the model that asked may get it: unchanged for a
+// model on this machine; for one outside it, through the same egress
+// preparation as a result, or fallback, fixed text, when the guard
+// refuses it.
+func toModel(e *local.ToolEgress, text, fallback string) string {
+	if e == nil {
+		return text
+	}
+	out, err := e.Prepare(text)
+	if err != nil {
+		return fallback
+	}
+	return out
+}
+
+func (b *Broker) remember(key cacheKey, c cached) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.cache[key] = c
@@ -422,12 +560,15 @@ func needsOf(name string) string {
 }
 
 // logCall writes one line per call: who, which model, which question,
-// the tool, its validated arguments (pseudonymized for a model outside
-// this machine), the outcome, its duration and bytes. Never content.
-func (b *Broker) logCall(n int, c askq.ToolCall, args string, external bool) {
+// the tool, its validated arguments and the reason of a refusal or
+// failure (both pseudonymized for a model outside this machine), the
+// outcome, its duration and bytes. Never content.
+func (b *Broker) logCall(n int, c askq.ToolCall, args string, e *local.ToolEgress) {
 	if b.o.Log == nil {
 		return
 	}
+	external := e != nil
+	c.Reason = e.Pseudonymize(c.Reason)
 	if args == "" {
 		args = "-"
 	}

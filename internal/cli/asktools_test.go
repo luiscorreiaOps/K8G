@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	askq "github.com/luiscorreiaOps/K8G/internal/sre/ask"
 )
 
 // scriptedModel answers the n-th request with replies[n] (the last one
@@ -128,6 +130,8 @@ func TestAskToolsTogglesAndBudget(t *testing.T) {
 	}
 	cfgOff := writeFile(t, "off.json", `{"apiVersion":"k8g.io/v1alpha1","namespace":"default","timeout":"30s","pageSize":100,"maxObjects":10000,"llm":"off","ai":{"tools":"off"}}`, 0o600)
 	cfgOn := writeFile(t, "on.json", `{"apiVersion":"k8g.io/v1alpha1","namespace":"default","timeout":"30s","pageSize":100,"maxObjects":10000,"llm":"off","ai":{"tools":"on","toolsMaxCalls":3}}`, 0o600)
+	cfgOn3 := writeFile(t, "budget.json", `{"apiVersion":"k8g.io/v1alpha1","namespace":"default","timeout":"30s","pageSize":100,"maxObjects":10000,"llm":"off","ai":{"toolsMaxCalls":3}}`, 0o600)
+	cfgOffBudget := writeFile(t, "offbudget.json", `{"apiVersion":"k8g.io/v1alpha1","namespace":"default","timeout":"30s","pageSize":100,"maxObjects":10000,"llm":"off","ai":{"tools":"off","toolsMaxCalls":3}}`, 0o600)
 	before := len(m.requests())
 	if code, _, _ := runK8G(t, append(base, "--config", cfgOff)...); code != 0 || strings.Contains(m.requests()[before], `"tools"`) {
 		t.Fatalf("ai.tools off must ask without tools: %d", code)
@@ -143,11 +147,19 @@ func TestAskToolsTogglesAndBudget(t *testing.T) {
 		"budget zero":              {"--ai-tools-max-calls", "0"},
 		"bad mode":                 {"--ai-tools", "maybe"},
 		"budget with tools off":    {"--ai-tools", "off", "--ai-tools-max-calls", "3"},
+		"file budget, flag off":    {"--config", cfgOn3, "--ai-tools", "off"},
+		"file off, flag budget":    {"--config", cfgOff, "--ai-tools-max-calls", "3"},
+		"file off with a budget":   {"--config", cfgOffBudget},
 		"db with tools off":        {"--ai-tools", "off", "--db", filepath.Join(t.TempDir(), "x.db")},
 	} {
 		code, _, errOut := runK8G(t, append(base, args...)...)
 		if code != 2 || !strings.Contains(errOut, "ai") && !strings.Contains(errOut, "db") {
 			t.Errorf("%s: %d %s", name, code, errOut)
+		}
+	}
+	for _, args := range [][]string{{"--config", cfgOn3, "--ai-tools", "off"}, {"--config", cfgOff, "--ai-tools-max-calls", "3"}, {"--config", cfgOffBudget}} {
+		if code, _, errOut := runK8G(t, append(base, args...)...); code != 2 || !strings.Contains(errOut, "has no effect with") {
+			t.Errorf("%v: a budget with tools off must be an error: %d %s", args, code, errOut)
 		}
 	}
 	if len(m.requests()) != sent {
@@ -168,6 +180,23 @@ func TestAskSaysWhenTheModelCannotCallTools(t *testing.T) {
 	}
 	if reqs := m.requests(); len(reqs) != 2 || strings.Contains(reqs[1], `"tools"`) {
 		t.Fatalf("the fallback asks once without tools: %d", len(reqs))
+	}
+}
+
+// The calls of a profile that failed are listed even when the question
+// was then asked without tools.
+func TestToolCallsAreListedWhenToolsBecameUnavailable(t *testing.T) {
+	var buf strings.Builder
+	v := newReportView(&buf)
+	renderToolCalls(v, askq.Answer{Tools: askq.ToolsUnavailable, ToolsReason: "this model profile cannot call tools",
+		ToolCalls: []askq.ToolCall{{Label: "T1", Tool: "k8g_findings", Args: `{"limit":20}`, Outcome: askq.OutcomeOK, Command: "k8g scan -o json"}}})
+	if err := v.flush(&buf); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"AI TOOLS  not available: this model profile cannot call tools", "K8G RAN FOR THE AI (1 call(s)", "T1  k8g_findings"} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("output lacks %q:\n%s", want, buf.String())
+		}
 	}
 }
 

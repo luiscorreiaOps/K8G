@@ -55,9 +55,13 @@ type Tools interface {
 	// Primer is fixed text: what K8G is, what each tool returns and how
 	// to cite a tool result.
 	Primer() string
-	// Calls are the calls so far, in order.
+	// Calls are the calls so far, in order, of every model conversation
+	// of the question (a Router may fail over to another profile).
 	Calls() []ToolCall
-	// ResultText is every result the model got, as data on this
+	// Received are the calls of the conversation that answered: only
+	// their labels may be cited.
+	Received() []ToolCall
+	// ResultText is every result of the Received calls, as data on this
 	// machine, so links in the answer are checked against it too.
 	ResultText() string
 }
@@ -98,9 +102,12 @@ func AskWithTools(ctx context.Context, m Model, modelName string, external bool,
 	if err != nil {
 		return Answer{}, err
 	}
-	if t != nil {
+	// Only the results the answering conversation got may be cited: not
+	// those of a profile the Router failed over from, and none when the
+	// question was asked again without tools.
+	if state == ToolsOffered {
 		p.ToolResults = map[string]ToolCall{}
-		for _, c := range t.Calls() {
+		for _, c := range t.Received() {
 			if c.Label != "" && c.Outcome == OutcomeOK {
 				p.ToolResults[c.Label] = c
 			}

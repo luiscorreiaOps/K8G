@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -410,5 +411,91 @@ func TestGuardedAndRouterToolAnswers(t *testing.T) {
 	}
 	if _, err := NewRouter([]Profile{{Name: "plain", Chooser: &counting{value: "A"}}}, false).AnswerWithTools(context.Background(), "ask", "s", "p", 10, &fakeRunner{}); !errors.As(err, &tu) {
 		t.Fatalf("router of profiles without tools: %v", err)
+	}
+}
+
+// attemptRunner is fakeRunner that records the attempt of each call.
+type attemptRunner struct {
+	fakeRunner
+	attempt int
+	of      []int
+}
+
+func (r *attemptRunner) StartAttempt() { r.attempt++ }
+
+func (r *attemptRunner) Run(ctx context.Context, c ToolCall) ToolResult {
+	r.of = append(r.of, r.attempt)
+	return r.fakeRunner.Run(ctx, c)
+}
+
+// TestRouterFailoverStartsANewToolAttempt: each profile's conversation is
+// its own attempt, so the profile that answers is not credited with the
+// results a failed profile got.
+func TestRouterFailoverStartsANewToolAttempt(t *testing.T) {
+	failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(body), `"role":"tool"`) {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		fmt.Fprint(w, `{"choices":[{"message":{"tool_calls":[{"id":"c1","function":{"name":"k8g_findings","arguments":"{}"}}]}}]}`)
+	}))
+	defer failing.Close()
+	answering := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"answer"}}]}`)
+	}))
+	defer answering.Close()
+	profile := func(url string) Profile {
+		return Profile{Name: url, Chooser: NewGuarded(Advisor{Endpoint: url, Model: "m", Timeout: 5 * time.Second}, "m", 0, 0, 0, 0)}
+	}
+	r := NewRouter([]Profile{profile(failing.URL), profile(answering.URL)}, false)
+	runner := &attemptRunner{}
+	if text, err := r.AnswerWithTools(context.Background(), "ask", "s", "p", 10, runner); err != nil || text != "answer" {
+		t.Fatal(text, err)
+	}
+	if runner.attempt != 2 || len(runner.of) != 1 || runner.of[0] != 1 {
+		t.Fatalf("attempts %d, calls made in attempts %v", runner.attempt, runner.of)
+	}
+}
+
+// TestParseToolTurnMalformedArguments: arguments that are not one JSON
+// object, in any wire format, reach the runner as nil (it refuses them)
+// and are echoed as {}; an ID with a line break is an invalid envelope.
+func TestParseToolTurnMalformedArguments(t *testing.T) {
+	cases := []struct {
+		name     string
+		p        Provider
+		body     string
+		args     []string
+		envelope bool
+	}{
+		{"openai not json", ProviderOpenAICompatible, `{"choices":[{"message":{"tool_calls":[{"id":"a","function":{"name":"k8g_findings","arguments":"target=x"}}]}}]}`, []string{""}, false},
+		{"openai array", ProviderOpenAICompatible, `{"choices":[{"message":{"tool_calls":[{"id":"a","function":{"name":"k8g_findings","arguments":"[1,2]"}}]}}]}`, []string{""}, false},
+		{"openai two objects", ProviderOpenAICompatible, `{"choices":[{"message":{"tool_calls":[{"id":"a","function":{"name":"k8g_findings","arguments":"{\"a\":1}{\"b\":2}"}}]}}]}`, []string{""}, false},
+		{"openai object and null", ProviderOpenAICompatible, `{"choices":[{"message":{"tool_calls":[{"id":"","function":{"name":"k8g\nfake","arguments":{"a":1}}},{"id":"","function":{"name":"x","arguments":null}}]}}]}`, []string{`{"a":1}`, "{}"}, false},
+		{"anthropic id with a line break", ProviderAnthropic, `{"type":"message","content":[{"type":"tool_use","id":"tu\n1","name":"k8g_findings","input":{}}]}`, nil, true},
+		{"anthropic string input", ProviderAnthropic, `{"type":"message","content":[{"type":"tool_use","id":"tu1","name":"k8g_findings","input":"{\"target\":\"x\"}"}]}`, []string{""}, false},
+		{"bedrock string input", ProviderBedrock, `{"output":{"message":{"content":[{"toolUse":{"toolUseId":"b1","name":"k8g_findings","input":"str"}}]}}}`, []string{""}, false},
+		{"bedrock array input", ProviderBedrock, `{"output":{"message":{"content":[{"toolUse":{"toolUseId":"b1","name":"k8g_findings","input":[1]}}]}}}`, []string{""}, false},
+		{"bedrock no input", ProviderBedrock, `{"output":{"message":{"content":[{"toolUse":{"toolUseId":"b1","name":"k8g_findings"}}]}}}`, []string{"{}"}, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			turn, err := providerConfig{Provider: c.p}.parseToolTurn([]byte(c.body))
+			if c.envelope {
+				if err == nil {
+					t.Fatalf("accepted: %+v", turn)
+				}
+				return
+			}
+			if err != nil || len(turn.calls) != len(c.args) {
+				t.Fatalf("%v %+v", err, turn)
+			}
+			for i, call := range turn.calls {
+				if string(call.args) != c.args[i] || !json.Valid(call.echo) || !strings.HasPrefix(string(call.echo), "{") || !toolIDPattern.MatchString(call.id) {
+					t.Fatalf("call %d: id %q args %q echo %q", i, call.id, call.args, call.echo)
+				}
+			}
+		})
 	}
 }

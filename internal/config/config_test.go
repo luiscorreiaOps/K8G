@@ -85,6 +85,24 @@ func TestQueryPlaintextCredentialsDeclaration(t *testing.T) {
 	}
 }
 
+// A tool budget with tools off is a conflict, not a setting to ignore.
+func TestAIToolsOffWithABudgetIsAnError(t *testing.T) {
+	for raw, ok := range map[string]bool{
+		`{"tools":"off","toolsMaxCalls":3}`: false,
+		`{"tools":"on","toolsMaxCalls":3}`:  true,
+		`{"toolsMaxCalls":3}`:               true,
+		`{"tools":"off"}`:                   true,
+	} {
+		var a AI
+		if err := json.Unmarshal([]byte(raw), &a); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.Validate(); (err == nil) != ok {
+			t.Errorf("%s: %v", raw, err)
+		}
+	}
+}
+
 func TestRightsizeDeclaration(t *testing.T) {
 	ok := []string{
 		`{"metrics":{"cpuUsage":"my_cpu_seconds_total"},"labels":{"pod":"pod_name"}}`,

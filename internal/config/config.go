@@ -332,6 +332,9 @@ func (a *AI) Validate() error {
 	if a.ToolsMaxCalls < 0 || a.ToolsMaxCalls > 12 {
 		return errors.New("ai.toolsMaxCalls must be between 1 and 12")
 	}
+	if a.Tools == "off" && a.ToolsMaxCalls != 0 {
+		return errors.New("ai.toolsMaxCalls has no effect with ai.tools off: remove one of them")
+	}
 	return a.CLI.Validate()
 }
 

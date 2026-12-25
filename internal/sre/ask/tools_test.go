@@ -15,6 +15,9 @@ import (
 type fakeTools struct {
 	calls []ToolCall
 	text  string
+	// received, when set, are the calls of the answering attempt (a
+	// Router failed over after the others).
+	received []ToolCall
 }
 
 func (f *fakeTools) Specs() []local.ToolSpec { return []local.ToolSpec{{Name: "k8g_findings"}} }
@@ -22,8 +25,14 @@ func (f *fakeTools) MaxRounds() int          { return 3 }
 func (f *fakeTools) Run(context.Context, local.ToolCall) local.ToolResult {
 	return local.ToolResult{Text: f.text}
 }
-func (f *fakeTools) Primer() string     { return "K8G TOOLS PRIMER" }
-func (f *fakeTools) Calls() []ToolCall  { return f.calls }
+func (f *fakeTools) Primer() string    { return "K8G TOOLS PRIMER" }
+func (f *fakeTools) Calls() []ToolCall { return f.calls }
+func (f *fakeTools) Received() []ToolCall {
+	if f.received != nil {
+		return f.received
+	}
+	return f.calls
+}
 func (f *fakeTools) ResultText() string { return f.text }
 
 // toolModel answers with tools when it can: it runs one call through the
@@ -104,6 +113,41 @@ func TestAskWithToolsFallsBackWithoutTools(t *testing.T) {
 	a, err = Ask(context.Background(), plain, "pm", false, q, s)
 	if err != nil || a.Tools != ToolsOff || a.ToolCalls != nil {
 		t.Fatalf("Ask is tools off: %+v %v", a, err)
+	}
+}
+
+// A result only an earlier model profile got (the Router failed over
+// after it) cannot be cited by the profile that answered.
+func TestAskWithToolsCitesOnlyWhatTheAnsweringAttemptGot(t *testing.T) {
+	b, r := replay(t)
+	q, _ := Lookup("finding/explain")
+	s := FromFinding(finding(t, r, "pod.crash-loop"), b)
+	earlier := ToolCall{Label: "T1", Tool: "k8g_findings", Args: `{"rule":"pod.crash-loop"}`, Outcome: OutcomeOK, Bytes: 40}
+	tools := &fakeTools{text: "result", calls: []ToolCall{earlier}, received: []ToolCall{}}
+	m := &toolModel{fakeModel: fakeModel{reply: "It crash-loops [E1] and K8G confirms it [T1]."}}
+	a, err := AskWithTools(context.Background(), m, "tm", false, q, s, Options{}, tools)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(a.UnknownCitations, ",") != "T1" || len(a.ToolCalls) != 1 {
+		t.Fatalf("T1 went to another profile: %+v", a)
+	}
+}
+
+// When the question is asked again without tools, no tool result may be
+// cited, yet every call that ran is still listed.
+func TestAskWithoutToolsAfterCallsCitesNoToolResult(t *testing.T) {
+	b, r := replay(t)
+	q, _ := Lookup("finding/explain")
+	s := FromFinding(finding(t, r, "pod.crash-loop"), b)
+	ran := ToolCall{Label: "T1", Tool: "k8g_findings", Args: `{"rule":"pod.crash-loop"}`, Outcome: OutcomeOK, Bytes: 40}
+	m := &toolModel{fakeModel: fakeModel{reply: "It crash-loops [E1], see [T1]."}, toolErr: &local.ToolsUnavailableError{Reason: "this model profile cannot call tools"}}
+	a, err := AskWithTools(context.Background(), m, "tm", false, q, s, Options{}, &fakeTools{text: "result", calls: []ToolCall{ran}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Tools != ToolsUnavailable || strings.Join(a.UnknownCitations, ",") != "T1" || len(a.ToolCalls) != 1 {
+		t.Fatalf("%+v", a)
 	}
 }
 

@@ -61,6 +61,15 @@ type ToolRunner interface {
 	MaxRounds() int
 }
 
+// ToolAttempts is implemented by a ToolRunner that tells the model
+// conversations of one question apart. AnswerWithTools starts one before
+// its first request, so when a Router fails over, the profile that
+// answers is credited only with the results it got, never with a label an
+// earlier profile received.
+type ToolAttempts interface {
+	StartAttempt()
+}
+
 // ToolAnswerer is the tool-calling capability of Answerer: the same
 // question, with tools the model may call before it answers. Advisor,
 // Guarded and Router implement it.
@@ -110,6 +119,17 @@ func (g *EgressGuard) ToolEgress(task string) *ToolEgress {
 		return nil
 	}
 	return &ToolEgress{guard: g, task: task}
+}
+
+// Identity is a comparable value, equal for two egress paths that apply
+// the same guard (the same policy and pseudonym table), and nil for a
+// model on this machine. A tool result cache keyed by it never serves
+// one model's result to a model behind another guard.
+func (e *ToolEgress) Identity() any {
+	if e == nil {
+		return nil
+	}
+	return e.guard
 }
 
 // Restore puts the original names back into text a model wrote.
@@ -264,6 +284,9 @@ func (a Advisor) AnswerWithTools(ctx context.Context, task, system, prompt strin
 	opts := sendOptions{cred: a.APIKey, timeoutSetting: a.TimeoutSetting, legacy: legacy}
 	if e.external {
 		opts.retries = hostedRetries
+	}
+	if at, ok := tools.(ToolAttempts); ok {
+		at.StartAttempt()
 	}
 	msgs := cfg.firstMessages(system, prompt)
 	for round := 0; ; round++ {

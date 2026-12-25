@@ -71,8 +71,15 @@ func (f *aiToolsFlags) resolve(cfg *config.Config) (bool, int, error) {
 	if max == 0 {
 		max = aitools.DefaultMaxCalls
 	}
-	if mode == aiToolsOff && f.cmd != nil && f.cmd.Flags().Changed(aiToolsMaxCallsFlag) {
-		return false, 0, fail(2, "--"+aiToolsMaxCallsFlag+" has no effect with AI tools off")
+	// A budget with tools off is a conflict, wherever each is declared
+	// (both in the file is a config error).
+	if mode == aiToolsOff {
+		switch {
+		case f.cmd != nil && f.cmd.Flags().Changed(aiToolsMaxCallsFlag):
+			return false, 0, fail(2, "--"+aiToolsMaxCallsFlag+" has no effect with AI tools off")
+		case fileMax != 0:
+			return false, 0, fail(2, fmt.Sprintf("ai.toolsMaxCalls of %s has no effect with AI tools off: remove it or turn tools on", source))
+		}
 	}
 	return mode != aiToolsOff, max, nil
 }
@@ -136,17 +143,22 @@ func (r *askRuntime) offlineChecks(env askToolsEnv) []aitools.Check {
 }
 
 // renderToolCalls prints what K8G ran for the AI, or why it ran nothing.
+// Every call is listed, also those of a model profile that failed before
+// the question was asked again without tools.
 func renderToolCalls(v *reportView, a askq.Answer) {
 	switch a.Tools {
 	case askq.ToolsUnavailable:
 		v.wrapped(1, 0, tui.Meta, "AI TOOLS  not available: "+evidence.Safe(a.ToolsReason)+"; the question was asked once, without tools.")
-		return
+		if len(a.ToolCalls) == 0 {
+			return
+		}
 	case askq.ToolsOff, "":
 		return
-	}
-	if len(a.ToolCalls) == 0 {
-		v.wrapped(1, 0, tui.Meta, "AI TOOLS  offered; the model ran none.")
-		return
+	default:
+		if len(a.ToolCalls) == 0 {
+			v.wrapped(1, 0, tui.Meta, "AI TOOLS  offered; the model ran none.")
+			return
+		}
 	}
 	v.heading(fmt.Sprintf("K8G RAN FOR THE AI (%d call(s), read-only, logged)", len(a.ToolCalls)))
 	for _, c := range a.ToolCalls {

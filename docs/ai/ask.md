@@ -245,9 +245,13 @@ Every call is checked before it runs:
 - a namespace the egress policy denies is refused, in an argument or in
   a result (denied items are left out of lists, and the result says so);
 - at most 6 calls per question (`--ai-tools-max-calls`, 1-12); an
-  identical call is answered from the question's cache but still counts;
-  10 seconds per call and 45 seconds in all; each result is capped at
-  8 KiB (the list is cut, and says so) and 48 KiB in all;
+  identical call by the same model is answered from the question's cache
+  but still counts, and its bytes too (a model behind another egress
+  guard never gets a cached result); 10 seconds per call and 45 seconds
+  in all; each result is capped at 8 KiB (the list is cut, and says so)
+  and 48 KiB in all;
+- at most 24 refused calls per question are recorded and logged; after
+  that every call is refused without running or a log line;
 - a result is cleaned (control and bidirectional characters removed),
   wrapped as untrusted data between `<<<K8G-TOOL-DATA` and
   `K8G-TOOL-DATA>>>` and, for a model outside this machine, passes the
@@ -256,28 +260,40 @@ Every call is checked before it runs:
   pseudonyms are restored before the tool runs.
 
 A refused or failed call returns its reason to the model, which may
-answer without it. A result that came back is labelled `T1`, `T2`, ...;
-the answer may cite it as `[T1]` alongside `[E1]`. A `T` label of a call
-that was refused, failed or never made counts as a citation of evidence
-that was not sent. Cited tool results are listed under CITED EVIDENCE
-with the call's tool and arguments.
+answer without it. That text passes the egress guard like a result; for
+a model outside this machine a reason that could carry cluster data (an
+argument error, a tool's own error) is replaced by a fixed one, and the
+detailed reason stays in the answer's list of calls, the log
+(pseudonymized) and the egress audit file. A result that came back is
+labelled `T1`, `T2`, ...; the answer may cite it as `[T1]` alongside
+`[E1]`. A `T` label of a call that was refused, failed or never made, or
+whose result went to another model (a profile the router failed over
+from, or before the question was asked again without tools), counts as
+a citation of evidence that was not sent. Cited tool results are listed
+under CITED EVIDENCE with the call's tool and arguments.
 
 The answer then shows `K8G RAN FOR THE AI`: each call with its label,
 tool, arguments, outcome (`ok`, `refused` or `error`) and reason,
 duration, bytes and the `k8g` command that shows the same data; `-o json`
 has the same in `tools` (`off`, `offered` or `unavailable`),
-`toolsReason` and `toolCalls`.
+`toolsReason` and `toolCalls`, every call that ran, also when tools
+then became unavailable.
 
 ### Turning tools on and off
 
 `--ai-tools on|off` (default `on`) and `ai.tools` in `--config` declare
 it; `--ai-tools-max-calls N` and `ai.toolsMaxCalls` set the budget. A
 flag that differs from the file is an error, never an override, and so
-is a budget with tools off. With `off` the model is asked once, without
-tools, as before. Tools are on by default because they only read what
-the question already holds, through the same guard, bounded and logged,
-and they let the model check its answer. The Helm chart has no setting:
-questions are asked from the CLI and the console, not by the operator.
+is a budget with tools off, wherever each is declared (`ai.tools: off`
+with `ai.toolsMaxCalls`, or `--ai-tools off` with the file's budget).
+With `off` the model is asked once, without tools, as before. Tools are
+on by default because they only read what the question already holds,
+through the same guard, bounded and logged, and they let the model check
+its answer. The Helm chart has no setting: questions are asked from the
+CLI and the console, not by the operator. The console offers the same
+tools, one broker per question over its snapshot (see
+[console](../console.md)); its questions have no `--db`, so the case
+tools are not offered there.
 
 ### Providers
 
@@ -290,11 +306,13 @@ and the answer says `AI TOOLS  not available: ...` with the reason.
 
 ### Terminal AI agents
 
-A terminal agent with its own model reaches the same tools through an
-MCP server K8G starts for one question: on `127.0.0.1` at a random
-port, with a random bearer token, serving only these tools, and stopped
-when the question ends. A request without the token, from a browser
-(`Origin`) or for another host name is refused.
+Terminal AI CLIs (`--model-cli`) get no tools yet: the question is asked
+once, without them, and the answer says `AI TOOLS  not available` (see
+[providers](providers.md#tool-calling)). The broker has an MCP server
+for them, on `127.0.0.1` at a random port with a random bearer token for
+one question, serving only these tools, refusing a request without the
+token, from a browser (`Origin`) or for another host name, but `k8g ask`
+does not start it.
 
 ## Setting up a model
 
@@ -317,12 +335,13 @@ mode; `off` stops `k8g ask` and the console from sending anything
 ## Records
 
 `k8g ask` logs who asked which question about what, with which model, and
-whether data left the machine; never the prompt or the answer. It logs
-every tool call the model chose, one line each, with the call's number,
-the budget, the actor, the model, the question, the target, the tool,
-its arguments (as the model saw them, so pseudonyms for a model outside
-this machine), the outcome with its reason, the duration and the bytes;
-never the result:
+whether data left the machine; never the prompt or the answer. The CLI
+logs every tool call the model chose, one line each (up to the refused
+call limit), with the call's number, the budget, the actor, the model,
+the question, the target, the tool, its arguments and the reason of a
+refusal or failure (as the model saw them, so pseudonyms for a model
+outside this machine), the outcome, the duration and the bytes; never
+the result:
 
 ```
 AI tool call 1 (budget 6) by ana@laptop: model qwen2.5:7b (local, on this machine), question finding/explain about pod.crash-loop on Pod demo/crash: k8g_findings {"limit":20,"rule":"pod.crash-loop"} -> ok T1; 3ms, 441 bytes
@@ -331,5 +350,5 @@ AI tool call 1 (budget 6) by ana@laptop: model qwen2.5:7b (local, on this machin
 With `--model-egress-audit`, each call is also a `tool-call` line in the
 audit file: the arguments the model saw, and the real ones (that file
 stays on this machine), the outcome, duration and bytes. The console
-writes the same record to its audit log (`console-audit.log` next to its
-settings), since it cannot log over the screen.
+records each question in its audit log (`console-audit.log` next to its
+settings), but asks without tools, so it has no tool calls to record.
