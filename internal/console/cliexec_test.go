@@ -168,6 +168,16 @@ func TestDBCommandsNeedTheConsolesDB(t *testing.T) {
 	if !strings.Contains(flash(m), "usage: :cases") {
 		t.Fatalf("usage: %q", flash(m))
 	}
+	// slo and sla commands the console does not run say how, rather than
+	// becoming a question to Ask K8G.
+	for _, in := range []string{"slo check", "sla check", "slo validate", "slo", "sla"} {
+		before := len(src.fakeRunner.ran)
+		command(in)(t, m)
+		word := strings.Fields(in)[0]
+		if !strings.Contains(flash(m), "usage: :"+word) || len(src.fakeRunner.ran) != before || screenName(m) == "Ask K8G" {
+			t.Fatalf("%q: %q on %s", in, flash(m), screenName(m))
+		}
+	}
 }
 
 func TestCommandOutputIsSanitizedAndCut(t *testing.T) {
@@ -333,11 +343,13 @@ func TestAllowlistSelectionAndSRECommands(t *testing.T) {
 		"k8g select --owner deployment/web --rows 0":           {"select", "--owner=deployment/web", "--rows=0"},
 		"k8g correlate --status failing --with node/node-3":    {"correlate", "--status=failing", "--with=node/node-3"},
 		"k8g correlate --with shop/Deployment/db --window 30m": {"correlate", "--with=shop/Deployment/db", "--window=30m"},
-		"slo list":                             {"slo", "list"},
-		"slo status --at 2026-12-01T00:00:00Z": {"slo", "status", "--at=2026-12-01T00:00:00Z"},
-		"sla report --period 2026-Q4":          {"sla", "report", "--period=2026-Q4"},
-		"sla status --period previous":         {"sla", "status", "--period=previous"},
-		"rightsize":                            {"rightsize"},
+		"slo list":                              {"slo", "list"},
+		"slo status --at 2026-12-01T00:00:00Z":  {"slo", "status", "--at=2026-12-01T00:00:00Z"},
+		"sla report --period 2026-Q4":           {"sla", "report", "--period=2026-Q4"},
+		"sla status --period previous":          {"sla", "status", "--period=previous"},
+		"rightsize":                             {"rightsize"},
+		"slo status checkout-availability":      {"slo", "status", "checkout-availability"},
+		"sla report crm-gold --period previous": {"sla", "report", "crm-gold", "--period=previous"},
 	}
 	for in, want := range ok {
 		r, why := parseCLI(strings.Fields(in))
@@ -357,6 +369,8 @@ func TestAllowlistSelectionAndSRECommands(t *testing.T) {
 		"sla report --out x", "sla report --period a/b", "rightsize --apply", "rightsize --namespace x", "rightsize --prometheus-endpoint http://x",
 		"rightsize --file /x", "rightsize --timezone America/Sao_Paulo", "rightsize a/b/c/d", "rightsize ../x", "rightsize x;y/z", "rightsize --rank cost",
 		"rightsize deployment/a deployment/b", "rightsize --patch=true", "rightsize -o yaml",
+		"slo list checkout", "sla list x", "slo status ../x", "slo status a;b", "slo status $(id)", "sla status a/b",
+		"slo status a b c d e f g h i",
 	} {
 		if r, why := parseCLI(strings.Fields(in)); why == "" {
 			t.Errorf("%q was accepted as %v %v", in, r.spec.path, r.args)
@@ -410,5 +424,18 @@ func TestDoctorFromAFileSaysWhatItChecks(t *testing.T) {
 	command("doctor")(t, m)
 	if v := stripStyle(view(m)); strings.Contains(v, "not the file") {
 		t.Fatalf("live doctor page:\n%s", v)
+	}
+}
+
+// rightsize, which reads up to five minutes of usage history, gets the
+// long bound; every other run the short one.
+func TestRunTimeoutPerCommand(t *testing.T) {
+	if RunTimeoutFor([]string{"rightsize", "--rank=waste"}) != LongRunTimeout || LongRunTimeout <= 5*time.Minute {
+		t.Fatal("rightsize gets more than its five-minute history read")
+	}
+	for _, a := range [][]string{{"slo", "status"}, {"doctor"}, nil} {
+		if RunTimeoutFor(a) != RunTimeout {
+			t.Fatalf("%v", a)
+		}
 	}
 }

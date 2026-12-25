@@ -2,8 +2,11 @@ package rightsize
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"math"
 	"strings"
+	"sync"
 	"testing"
 
 	"time"
@@ -480,3 +483,53 @@ func TestPatchPreview(t *testing.T) {
 }
 
 func hashOf(s string) string { return domain.Hash(s) }
+
+// A namespace-wide run reads several workloads' histories at once, keeps
+// the workloads in order, and fails on the first workload (in order)
+// whose history cannot be read.
+func TestRunReadsHistoriesConcurrentlyInOrder(t *testing.T) {
+	var ws []Workload
+	for i := range 12 {
+		ws = append(ws, Workload{Kind: "Deployment", Namespace: "shop", Name: fmt.Sprintf("w%02d", i)})
+	}
+	var mu sync.Mutex
+	inFlight, most := 0, 0
+	slow := readerFunc(func(ctx context.Context, w Workload, from, to time.Time) (History, error) {
+		mu.Lock()
+		inFlight++
+		most = max(most, inFlight)
+		mu.Unlock()
+		time.Sleep(20 * time.Millisecond)
+		mu.Lock()
+		inFlight--
+		mu.Unlock()
+		if w.Name == "w07" || w.Name == "w09" {
+			return History{}, errors.New("read failed")
+		}
+		return History{From: from, To: to}, nil
+	})
+	scope := Scope{Namespace: "shop", Window: 14 * 24 * time.Hour, Now: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), Location: time.UTC}
+	_, err := Run(context.Background(), NewSource(ws, slow), scope)
+	if err == nil || !strings.HasPrefix(err.Error(), "deployment/w07:") {
+		t.Fatalf("the first failing workload in order: %v", err)
+	}
+	if most < 2 || most > historyParallel {
+		t.Fatalf("at most %d reads at once, more than one: %d", historyParallel, most)
+	}
+	ok := readerFunc(func(ctx context.Context, w Workload, from, to time.Time) (History, error) {
+		return History{From: from, To: to}, nil
+	})
+	rep, err := Run(context.Background(), NewSource(ws, ok), scope)
+	if err != nil || len(rep.Workloads) != 12 {
+		t.Fatalf("%v %d", err, len(rep.Workloads))
+	}
+	for i, w := range rep.Workloads {
+		if w.Workload.Name != fmt.Sprintf("w%02d", i) {
+			t.Fatalf("order: %d is %s", i, w.Workload.Name)
+		}
+	}
+	none, err := Run(context.Background(), NewSource(ws, nil), scope)
+	if err != nil || none.Usage != "none" || len(none.Workloads) != 12 {
+		t.Fatalf("no history: %v %s %d", err, none.Usage, len(none.Workloads))
+	}
+}

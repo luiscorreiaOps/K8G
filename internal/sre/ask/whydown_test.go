@@ -330,3 +330,22 @@ func TestSelectionCorrelationSubject(t *testing.T) {
 		t.Fatal("no evidence or refs")
 	}
 }
+
+// The answer's parts are told apart in every answer language.
+func TestWhyDownPartInEveryLanguage(t *testing.T) {
+	for line, want := range map[string][2]string{
+		"Alternative (confidence 0.40): x":       {PartAlternative, ""},
+		"Alternativa (confiança 0.40): x":        {PartAlternative, ""},
+		"Also: BackOff on 2 of 3 pods":           {PartAlternative, ""},
+		"Também: BackOff em 2 de 3 pods":         {PartAlternative, ""},
+		"Check: kubectl -n shop get pods":        {PartCheck, "kubectl -n shop get pods"},
+		"Verifique: kubectl -n shop get pods":    {PartCheck, "kubectl -n shop get pods"},
+		"Most likely (K8G's ranking): OOMKilled": {PartCause, ""},
+		"Mais provável: OOMKilled":               {PartCause, ""},
+	} {
+		part, rest := WhyDownPart(line)
+		if part != want[0] || want[1] != "" && rest != want[1] {
+			t.Errorf("%q: %s %q", line, part, rest)
+		}
+	}
+}

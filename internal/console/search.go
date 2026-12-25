@@ -161,6 +161,9 @@ type resource struct {
 	// findings are the indexes of its findings in the snapshot's report.
 	findings []int
 	worst    string
+	// labels are its observed labels (the snapshot's own map, not a
+	// copy), for :select label: without the selection engine.
+	labels map[string]string
 }
 
 // resIndex is every observed resource of one snapshot, folded once.
@@ -240,6 +243,7 @@ func buildIndex(snap *Snapshot) *resIndex {
 		var b strings.Builder
 		b.WriteString(fold(safe(r.ref.Kind + " " + r.ref.Namespace + "/" + r.ref.Name)))
 		if ls := labels[resKey(r.ref)]; len(ls) > 0 {
+			r.labels = ls
 			keys := make([]string, 0, len(ls))
 			for k := range ls {
 				keys = append(keys, k)

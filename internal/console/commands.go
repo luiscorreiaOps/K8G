@@ -60,7 +60,7 @@ func (s *state) run(input string) *job {
 	if c, _, ok := lookupCLI(fields); ok && !c.viaK8G && !(word == "explain" && arg != "") {
 		return s.cliJob(fields)
 	}
-	if usage, ok := cliUsage[word]; ok && (arg != "" || word == "cases" || word == "models") {
+	if usage, ok := cliUsage[word]; ok && (arg != "" || word == "cases" || word == "models" || word == "slo" || word == "sla") {
 		s.fail("usage: :" + usage)
 		return nil
 	}
@@ -183,6 +183,8 @@ var cliUsage = map[string]string{
 	"incidents": "incidents list|show --id <id>|report --id <id> (reads the console's --db); :incidents alone is the screen",
 	"models":    "models list",
 	"console":   "console settings show",
+	"slo":       "slo list|status [name...] [--at TIME] (reads the console's --sre-file); 'slo check' runs in a terminal",
+	"sla":       "sla list|status|report [name...] [--period P] [--at TIME] (reads the console's --sre-file); 'sla check' runs in a terminal",
 }
 
 // selectionCommand runs :selection [summary|compare|investigate].

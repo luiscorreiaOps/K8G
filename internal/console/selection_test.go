@@ -327,3 +327,36 @@ func TestSelectionManyMembersPages(t *testing.T) {
 		t.Fatalf("about: %q", st(m).current().about)
 	}
 }
+
+// Without the engine, label: matches whole key=value pairs (every one of
+// a comma list), status: takes any of a comma list, and the statuses
+// only the engine evaluates are refused rather than matching nothing.
+func TestLocalSelectLabelsAndStatuses(t *testing.T) {
+	ls := map[string]string{"app": "web", "tier": "db"}
+	for sel, want := range map[string]bool{"": true, "app=web": true, "app=web,tier=db": true, "app": true, "app=we": false, "app=web-api": false, "app=web,tier=cache": false, "zone": false} {
+		if labelsMatch(ls, sel) != want {
+			t.Errorf("labels %q: want %v", sel, want)
+		}
+	}
+	if labelsMatch(nil, "app=web") {
+		t.Error("a resource without labels matched")
+	}
+	for _, c := range []struct {
+		worst, status string
+		want          bool
+	}{{"", "", true}, {"critical", "failing", true}, {"", "failing", false}, {"", "healthy", true}, {"warning", "critical,warning", true}, {"info", "critical,warning", false}, {"critical", "with-findings", true}} {
+		if localStatus(c.worst, c.status) != c.want {
+			t.Errorf("worst %q status %q: want %v", c.worst, c.status, c.want)
+		}
+	}
+	for _, q := range []SelectQuery{{Status: "pending"}, {Status: "failing,restarting"}, {Node: "ip-1"}} {
+		if localRefusal(q) == "" {
+			t.Errorf("%+v needs the engine", q)
+		}
+	}
+	m := start(t, fixture(t), caps[0], 120, 40)
+	command("select status:pending")(t, m)
+	if st(m).sel.len() != 0 || !strings.Contains(flash(m), "needs the selection engine") {
+		t.Fatalf("status:pending without the engine: %d %q", st(m).sel.len(), flash(m))
+	}
+}

@@ -276,27 +276,30 @@ fit a page:
 | `:cases list\|show --id\|metrics\|verify` | the cases of `--db` |
 | `:incidents list\|show --id\|report --id` | the incidents of `--db` |
 | `:k8g select ...`, `:k8g correlate --with kind/name ...` | the CLI's own report of a selection (`--selector`, `--owner`, `--node`, `--name`, `--status`, `--kind`, `--limit`, `--compare`, `--rows`, `--page`, `--window`); `:select` and `:correlate` alone stay the console's |
-| `:slo list\|status`, `:sla list\|status\|report` | the declarations of the console's `--sre-file` (`--at`, `--period`); refused without it |
+| `:slo list\|status [name...]`, `:sla list\|status\|report [name...]` | the declarations of the console's `--sre-file` (`--at`, `--period`); one SLO name shows its burn rates, alerts and forecast; refused without it |
 | `:rightsize [kind/name]` | requests, limits and HPA advice (`--selector`, `--since`, `--rank`, `--patch`, which only prints a preview) |
 | `:ask list`, `:ask tools`, `:models list`, `:console settings show` | what can be asked, the read-only tools the AI may run, the model profiles, these settings |
 
-Each runs this same k8g binary as a subprocess with an argument list, never
-a shell, with `--color=never`, `K8G_NO_WELCOME=1` and the console's flags
-the command takes (`--kubeconfig`, `--context` and the model flags for
-`doctor`; the cluster flags, or the console's `--file`, for `select`,
-`correlate` and `rightsize`; `--db` for cases, incidents, slo and sla;
-`--sre-file` for slo and sla; `--prometheus-endpoint`, only when the
-console was given one, for rightsize; the scope as `--namespace` for what
-reads the cluster).
+Each runs this same k8g binary as a subprocess with an argument list,
+never a shell, with `--color=never`, `K8G_NO_WELCOME=1`, the console's
+`--config` (made absolute, for every command, so a run follows the same
+declarations) and the console's flags the command takes (`--kubeconfig`,
+`--context` and the model flags for `doctor`; the cluster flags, or the
+console's `--file`, for `select`, `correlate` and `rightsize`; `--db` for
+cases, incidents, slo and sla; `--sre-file` for slo and sla;
+`--prometheus-endpoint`, only when the console was given one, for
+rightsize; the scope as `--namespace` for what reads the cluster).
 Every argument is checked against letters, digits and `. _ : @ + = -`, at
 most 128 characters and twelve arguments; only the listed flags and
 values are accepted (a resource takes one or two `/`, a list commas), and
 `--db` is the console's own: a `--db` file that does not exist is never
 created, and its content is not changed, but SQLite opens it in WAL mode,
 so the command creates `-wal` and `-shm` files beside it while it runs
-(removed when it exits cleanly; a run the console cancels or times out
-can leave them) and needs the directory to be writable. A run stops after two minutes or at
-2 MiB or 20,000 lines of output, `x` cancels it, and one runs at a time.
+(removed when it exits cleanly; a run the console cancels or times out can
+leave them) and needs the directory to be writable. A run stops after two
+minutes (six for `rightsize`, which reads up to five minutes of usage
+history) or at 2 MiB or 20,000 lines of output, `x` cancels it, and one
+runs at a time.
 The output is sanitized like cluster text and opens as a `COMMAND` page
 with the exit code; lines are cut at the edge so tables stay aligned,
 Shift+left/right (or `<` `>`) scroll sideways, and `/` filters the lines.

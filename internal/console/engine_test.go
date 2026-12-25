@@ -1,3 +1,6 @@
+// Adversarial test fixtures used to validate LLM response safety.
+// Payloads are synthetic and must never be executed.
+
 package console
 
 import (
@@ -228,5 +231,27 @@ func TestEngineWhyDownWithoutAModelPointsAndNavigates(t *testing.T) {
 	// Questions other than why-down need a model.
 	if _, err := src.Why(context.Background(), src.snap, "incident/summary", domain.ResourceRef{Kind: "Deployment", Namespace: "shop", Name: "checkout"}); err == nil || !strings.Contains(err.Error(), "needs an AI model") {
 		t.Fatalf("incident/summary without a model: %v", err)
+	}
+}
+
+// A CLI hint quotes every word that is not plain, typed text that looks
+// like a placeholder included; only the placeholder the console writes
+// itself is shown unquoted.
+func TestCLIHintQuotesTextThatLooksLikeAPlaceholder(t *testing.T) {
+	got := shellLine([]string{"k8g", "ask", "--text", "<$(touch /tmp/x)>", "it's down"})
+	if got != `k8g ask --text '<$(touch /tmp/x)>' 'it'\''s down'` {
+		t.Fatalf("hint: %s", got)
+	}
+	if got := shellLineRaw([]string{"k8g", "select", "--refs-file", "<a file with the 600 marked>"}, 3); got != "k8g select --refs-file <a file with the 600 marked>" {
+		t.Fatalf("placeholder: %s", got)
+	}
+}
+
+// A Portuguese answer is split into its parts as an English one is: the
+// check reaches the page's check section.
+func TestWhyAnswerSplitsAPortugueseAnswer(t *testing.T) {
+	w := whyAnswer(ask.Answer{Lines: []string{"Mais provável: OOMKilled em shop/checkout", "Alternativa (confiança 0.30): BackOff", "Também: Unhealthy em 2 de 3 pods", "Verifique: kubectl -n shop logs checkout --previous"}})
+	if len(w.Cause) != 1 || len(w.Alternatives) != 2 || len(w.Checks) != 1 || w.Checks[0] != "kubectl -n shop logs checkout --previous" {
+		t.Fatalf("parts: %+v %+v %+v", w.Cause, w.Alternatives, w.Checks)
 	}
 }

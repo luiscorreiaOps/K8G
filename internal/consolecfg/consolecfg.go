@@ -384,6 +384,15 @@ func Decode(raw []byte) (Settings, error) {
 	if err := s.Validate(); err != nil {
 		return Default(), fmt.Errorf("invalid console settings: %w", err)
 	}
+	// Options are kept as spelled in Fields (pt-BR), whatever case the
+	// file has, so a file and a flag naming the same value agree.
+	for _, f := range Fields {
+		if v := f.get(&s); v != "" && len(f.Options) > 0 {
+			if n, err := f.Normalize(v); err == nil {
+				f.set(&s, n)
+			}
+		}
+	}
 	return s, nil
 }
 

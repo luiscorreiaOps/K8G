@@ -325,3 +325,15 @@ func TestRemovedIntroLoadsAndIsDropped(t *testing.T) {
 		t.Fatalf("the next save drops only the removed key: %s", raw)
 	}
 }
+
+// An option is read as spelled in Fields whatever case the file has, so
+// a file written as pt-br and a flag given as pt-BR agree.
+func TestDecodeKeepsOptionsAsSpelledInFields(t *testing.T) {
+	s, err := Decode([]byte(`{"apiVersion":"` + APIVersion + `","ai":{"language":"PT-br","tools":"OFF"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.AI.Language != "pt-BR" || s.AI.Tools != "off" {
+		t.Fatalf("decoded %q %q", s.AI.Language, s.AI.Tools)
+	}
+}

@@ -314,8 +314,8 @@ through the same guard, bounded and logged, and they let the model check
 its answer. The Helm chart has no setting: questions are asked from the
 CLI and the console, not by the operator. The console offers the same
 tools, one broker per question over its snapshot (see
-[console](../console.md)); its questions have no `--db`, so the case
-tools are not offered there.
+[console](../console.md)); with the console's `--db` the case tools read
+it too, opened read-only for each question and never created.
 
 ### Providers
 

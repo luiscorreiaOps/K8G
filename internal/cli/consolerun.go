@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -27,6 +28,9 @@ type consoleRun struct {
 	// they read the same snapshot; sreFile is its --sre-file, passed to
 	// slo and sla.
 	file, sreFile string
+	// config is the console's --config, made absolute, passed to every
+	// run.
+	config string
 	// prometheus is the console's --prometheus-endpoint, passed only to
 	// rightsize.
 	prometheus string
@@ -43,7 +47,8 @@ type consoleRun struct {
 var errNoRunner = errors.New("this console cannot run k8g commands")
 
 // clusterFlags are passed only to commands that read the cluster.
-var clusterFlags = map[string]bool{"kubeconfig": true, "context": true, "config": true, "allow-exec-auth": true, "in-cluster": true, "timeout": true}
+// --config is not one: every run gets it (newConsoleRun).
+var clusterFlags = map[string]bool{"kubeconfig": true, "context": true, "allow-exec-auth": true, "in-cluster": true, "timeout": true}
 
 // passedFlags are the console's flags passed on: the cluster's, the
 // model's (any flag of the console named model or model-*), --db and
@@ -74,6 +79,15 @@ func newConsoleRun(cmd *cobra.Command, db, file, sreFile, settingsPath string) *
 	// is passed on to rightsize only.
 	if f := cmd.Flag("prometheus-endpoint"); f != nil && f.Changed {
 		r.prometheus = f.Value.String()
+	}
+	// --config is the root's flag too: every command the console runs
+	// gets it, so a run follows the same declarations (denied
+	// namespaces, the sre section, AI and model settings) as the console.
+	if f := cmd.Flag("config"); f != nil && f.Changed && f.Value.String() != "" {
+		r.config = f.Value.String()
+		if abs, err := filepath.Abs(r.config); err == nil {
+			r.config = abs
+		}
 	}
 	cmd.Flags().Visit(func(f *pflag.Flag) {
 		if passedFlag(f.Name) {
@@ -107,6 +121,9 @@ func (r *consoleRun) pass(path []string) []string {
 		return target.Flags().Lookup(name) != nil && r.root.PersistentFlags().Lookup(name) == nil || target.InheritedFlags().Lookup(name) != nil && r.root.PersistentFlags().Lookup(name) == nil
 	}
 	var out []string
+	if r.config != "" {
+		out = append(out, "--config="+r.config)
+	}
 	names := make([]string, 0, len(r.given))
 	for n := range r.given {
 		names = append(names, n)
@@ -153,7 +170,7 @@ func (r *consoleRun) pass(path []string) []string {
 }
 
 func (r *consoleRun) run(ctx context.Context, args []string, columns int) console.RunOutput {
-	res := selfrun.Run(ctx, r.exe, args, selfrun.Options{Timeout: console.RunTimeout, MaxBytes: console.MaxOutput, MaxLines: console.MaxLines, Columns: columns})
+	res := selfrun.Run(ctx, r.exe, args, selfrun.Options{Timeout: console.RunTimeoutFor(args), MaxBytes: console.MaxOutput, MaxLines: console.MaxLines, Columns: columns})
 	return console.RunOutput{Output: res.Output, Exit: res.Exit, Cut: res.Cut, TimedOut: res.TimedOut, Err: res.Err, Took: res.Took}
 }
 
@@ -177,7 +194,7 @@ func (r *consoleRun) record(args []string, exit int, status string) error {
 // itself.
 func (r *consoleRun) passedOn(name string) bool {
 	switch name {
-	case "db", "incidents-db", "console-settings", "file", "sre-file", "prometheus-endpoint":
+	case "db", "incidents-db", "console-settings", "file", "sre-file", "prometheus-endpoint", "config":
 		return true
 	}
 	return passedFlag(name)

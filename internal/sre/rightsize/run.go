@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -120,8 +121,9 @@ func Run(ctx context.Context, src Source, scope Scope) (Report, error) {
 		rep.Limitations = append(rep.Limitations, fmt.Sprintf("only the first %d of %d workloads were analysed", scope.MaxWorkloads, len(ws)))
 		ws = ws[:scope.MaxWorkloads]
 	}
+	hs, errs := histories(ctx, src, ws, from, to)
 	noHistory := false
-	for _, w := range ws {
+	for i, w := range ws {
 		if rep.Cluster == "" {
 			rep.Cluster = w.Cluster
 		}
@@ -129,16 +131,13 @@ func Run(ctx context.Context, src Source, scope Scope) (Report, error) {
 			return rep, err
 		}
 		var hp *History
-		if !noHistory {
-			h, err := src.History(ctx, w, from, to)
-			switch {
-			case errors.Is(err, ErrNoHistory):
-				noHistory = true
-			case err != nil:
-				return rep, fmt.Errorf("%s/%s: %w", strings.ToLower(w.Kind), w.Name, err)
-			default:
-				hp = &h
-			}
+		switch err := errs[i]; {
+		case noHistory, errors.Is(err, ErrNoHistory):
+			noHistory = true
+		case err != nil:
+			return rep, fmt.Errorf("%s/%s: %w", strings.ToLower(w.Kind), w.Name, err)
+		default:
+			hp = &hs[i]
 		}
 		rep.Workloads = append(rep.Workloads, Analyze(w, hp, scope))
 	}
@@ -151,6 +150,52 @@ func Run(ctx context.Context, src Source, scope Scope) (Report, error) {
 		"Recommendations are a preview: nothing was applied, and nothing here writes to the cluster.")
 	rank(&rep)
 	return rep, nil
+}
+
+// historyParallel is how many workloads' histories are read at once in a
+// namespace-wide run (each read has its own requests in flight).
+const historyParallel = 4
+
+// histories reads the history of every workload, historyParallel at a
+// time, in the order of ws. Once one reports ErrNoHistory (no usage
+// source) or the context ends, the reads not started are skipped with
+// that error.
+func histories(ctx context.Context, src Source, ws []Workload, from, to time.Time) ([]History, []error) {
+	hs := make([]History, len(ws))
+	errs := make([]error, len(ws))
+	sem := make(chan struct{}, historyParallel)
+	var (
+		wg   sync.WaitGroup
+		mu   sync.Mutex
+		stop error
+	)
+	for i := range ws {
+		sem <- struct{}{}
+		mu.Lock()
+		skip := stop
+		mu.Unlock()
+		if skip == nil {
+			skip = ctx.Err()
+		}
+		if skip != nil {
+			<-sem
+			errs[i] = skip
+			continue
+		}
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			hs[i], errs[i] = src.History(ctx, ws[i], from, to)
+			if errors.Is(errs[i], ErrNoHistory) {
+				mu.Lock()
+				stop = ErrNoHistory
+				mu.Unlock()
+			}
+		}(i)
+	}
+	wg.Wait()
+	return hs, errs
 }
 
 // rank orders the workloads by waste (cores plus GiB/4 released) and by

@@ -121,7 +121,7 @@ var Limits = []string{
 	"K8G sees only what it collects: an incident it did not observe, or observed late, is not in these figures.",
 	"Onset is the earliest evidence K8G stored for the episode, not the true start of the problem.",
 	"Human times are what people recorded with 'k8g cases'; an unrecorded acknowledgement is missing, not zero.",
-	"SLOs and error budgets are not computed here: they need declared objectives and time series (Prometheus), not snapshots.",
+	"SLOs and error budgets are not computed here: 'k8g slo status' computes them from declared objectives over time series (Prometheus) or these cases.",
 }
 
 // Compute aggregates the episodes of cases that started (DetectedAt, or

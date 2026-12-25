@@ -300,6 +300,7 @@ const maxCLIRefs = 6
 // by the query's flags, else by the members.
 func (e *Engine) SelectCLI(action string, q *SelectQuery, sel []domain.ResourceRef, with *domain.ResourceRef) string {
 	words := []string{"k8g", "select"}
+	raw := -1 // the index of a placeholder word, shown unquoted
 	if action == "correlate" {
 		words[1] = "correlate"
 	}
@@ -323,6 +324,7 @@ func (e *Engine) SelectCLI(action string, q *SelectQuery, sel []domain.ResourceR
 		}
 	case len(sel) > maxCLIRefs:
 		words = append(words, "--refs-file", fmt.Sprintf("<a file with the %d marked, one namespace/Kind/name per line>", len(sel)))
+		raw = len(words) - 1
 	default:
 		for _, r := range sel {
 			words = append(words, "--ref", refArg(r))
@@ -334,7 +336,7 @@ func (e *Engine) SelectCLI(action string, q *SelectQuery, sel []domain.ResourceR
 	case action == "correlate" && with != nil:
 		words = append(words, "--with", refArg(*with))
 	}
-	return shellLine(words)
+	return shellLineRaw(words, raw)
 }
 
 // source is where a shown command reads: the console's file, or the
@@ -366,18 +368,25 @@ func refArg(r domain.ResourceRef) string {
 
 // shellLine joins words as a POSIX shell would read them back, every
 // word sanitized: it is shown to be copied, never run.
-func shellLine(words []string) string {
+func shellLine(words []string) string { return shellLineRaw(words, -1) }
+
+// shellLineRaw is shellLine with the word at index raw shown as written:
+// a placeholder the console wrote for the reader to replace. Only the
+// position marks it, so text from a name or typed by the user that
+// merely looks like "<...>" is quoted like any other word.
+func shellLineRaw(words []string, raw int) string {
 	out := make([]string, len(words))
 	for i, w := range words {
+		if i == raw {
+			out[i] = evidence.Safe(w)
+			continue
+		}
 		out[i] = shellWord(evidence.Safe(w))
 	}
 	return strings.Join(out, " ")
 }
 
 func shellWord(s string) string {
-	if strings.HasPrefix(s, "<") && strings.HasSuffix(s, ">") {
-		return s // a placeholder the reader replaces
-	}
 	if s != "" && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_./~:@%+=,") == "" {
 		return s
 	}
@@ -525,16 +534,16 @@ func (e *Engine) subject(ctx context.Context, snap *Snapshot, q ask.Question, t 
 
 // whyAnswer splits an answer's lines into the parts the answer page
 // shows: the alternatives (Alternative..., Also...) and the check
-// (Check...) apart from the rest, which is the cause. Lines a model
+// (Check...), in any answer language (ask.WhyDownPart), apart from the rest, which is the cause. Lines a model
 // writes otherwise all stay in the cause, in order.
 func whyAnswer(a ask.Answer) WhyAnswer {
 	w := WhyAnswer{Answer: a, Pointers: a.Pointers, Deterministic: a.Deterministic}
 	for _, l := range a.Lines {
-		switch {
-		case strings.HasPrefix(l, "Alternative"), strings.HasPrefix(l, "Also:"):
+		switch part, rest := ask.WhyDownPart(l); part {
+		case ask.PartAlternative:
 			w.Alternatives = append(w.Alternatives, l)
-		case strings.HasPrefix(l, "Check:"):
-			w.Checks = append(w.Checks, strings.TrimSpace(strings.TrimPrefix(l, "Check:")))
+		case ask.PartCheck:
+			w.Checks = append(w.Checks, rest)
 		default:
 			w.Cause = append(w.Cause, l)
 		}

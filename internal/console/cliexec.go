@@ -125,6 +125,9 @@ var selectionFlags = []cliFlag{
 // accepts.
 var sreFlags = []cliFlag{{name: "at", help: "evaluate as of this RFC 3339 time instead of now"}}
 
+// maxSRENames bounds the SLO or SLA names one slo or sla run takes.
+const maxSRENames = 8
+
 var periodFlag = cliFlag{name: "period", help: "current, previous, YYYY-MM or YYYY-Qn"}
 
 var timeFlagHelp = "RFC 3339 time or a duration such as 30d"
@@ -158,10 +161,10 @@ var cliCommands = []cliCommand{
 	{path: []string{"correlate"}, desc: "relate selected resources to one other resource (:k8g correlate)", args: "--with <Kind/name>", viaK8G: true, cluster: true, required: []string{"with"},
 		flags: append(append([]cliFlag(nil), selectionFlags...), cliFlag{name: "with", help: "the other resource: node/ip-1, deployment/db", ref: true}, cliFlag{name: "window", help: "how far before the failures a change counts, 1m to 24h"})},
 	{path: []string{"slo", "list"}, desc: "the declared SLOs (--sre-file)", sre: true, flags: sreFlags},
-	{path: []string{"slo", "status"}, desc: "each SLO's attainment, budget and burn (--sre-file)", sre: true, flags: sreFlags},
+	{path: []string{"slo", "status"}, desc: "each SLO's attainment, budget and burn; one name shows its burn rates, alerts and forecast (--sre-file)", args: "[name...]", positional: maxSRENames, sre: true, flags: sreFlags},
 	{path: []string{"sla", "list"}, desc: "the declared SLAs (--sre-file)", sre: true, flags: sreFlags},
-	{path: []string{"sla", "status"}, desc: "each SLA's period status (--sre-file)", sre: true, flags: append(append([]cliFlag(nil), sreFlags...), periodFlag)},
-	{path: []string{"sla", "report"}, desc: "an SLA period report (--sre-file)", sre: true, flags: append(append([]cliFlag(nil), sreFlags...), periodFlag)},
+	{path: []string{"sla", "status"}, desc: "each SLA's period status (--sre-file)", args: "[name...]", positional: maxSRENames, sre: true, flags: append(append([]cliFlag(nil), sreFlags...), periodFlag)},
+	{path: []string{"sla", "report"}, desc: "an SLA period report (--sre-file)", args: "[name...]", positional: maxSRENames, sre: true, flags: append(append([]cliFlag(nil), sreFlags...), periodFlag)},
 	{path: []string{"ask", "tools"}, desc: "the read-only tools the AI may run while it answers"},
 	{path: []string{"rightsize"}, desc: "requests, limits and HPA advice from usage; --patch only prints a preview", args: "[kind/name]", positional: 1, posRef: true, cluster: true, flags: []cliFlag{
 		{name: "selector", help: "equality label selector of the workloads, a=b,c=d", list: true},
@@ -184,8 +187,11 @@ const (
 // Bounds on a run, which the Runner applies and the page reports.
 const (
 	RunTimeout = 2 * time.Minute
-	MaxOutput  = 2 << 20
-	MaxLines   = 20000
+	// LongRunTimeout bounds rightsize, which reads up to 5 minutes of
+	// usage history after the cluster.
+	LongRunTimeout = 6 * time.Minute
+	MaxOutput      = 2 << 20
+	MaxLines       = 20000
 	// maxLineRunes cuts a single line of output.
 	maxLineRunes = 4096
 )
@@ -448,6 +454,15 @@ func (s *state) cliJob(words []string) *job {
 	return &job{kind: "run", target: r.display, argv: argv}
 }
 
+// RunTimeoutFor is the bound of the run of args (the command path
+// first): LongRunTimeout for rightsize, RunTimeout for the others.
+func RunTimeoutFor(args []string) time.Duration {
+	if len(args) > 0 && args[0] == "rightsize" {
+		return LongRunTimeout
+	}
+	return RunTimeout
+}
+
 // passOK checks a flag the console passes through: --name=value, with no
 // control character and a bounded length.
 func passOK(p string) bool {
@@ -628,7 +643,7 @@ func (s *state) outputResult(res runResult, logged, filter string) page {
 	role, label := tui.OK, fmt.Sprintf("exit %d", res.exit)
 	switch {
 	case res.timedOut:
-		role, label = tui.Critical, "stopped after "+RunTimeout.String()
+		role, label = tui.Critical, "stopped after "+RunTimeoutFor(res.argv).String()
 	case res.cut && res.err != nil:
 		role, label = tui.Warning, "stopped at the output cap"
 	case res.exit != 0:

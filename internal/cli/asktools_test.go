@@ -4,6 +4,7 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -371,5 +372,36 @@ func TestConsoleAIToolsDeclarations(t *testing.T) {
 	}
 	if reqs := m.requests(); len(reqs) != 1 || strings.Contains(reqs[0], `"tools"`) {
 		t.Fatalf("ai.tools off in the settings must declare none: %d", len(reqs))
+	}
+}
+
+// With the console's --db, the model is offered the case tools too; the
+// database is only read, and a console without --db offers none of them.
+func TestConsoleOffersTheCaseToolsWithItsDatabase(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "k8g.db")
+	if _, stderr, code := runCLI(t, "incidents", "--file", replayFixture, "--db", db, "-o", "json"); code != 0 {
+		t.Fatalf("seed: %d %s", code, stderr)
+	}
+	before, err := os.ReadFile(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := filepath.Join(t.TempDir(), "console.json")
+	with := newScriptedModel(t, text("It crash-loops [E1]."))
+	if code, _, errOut := runConsole(t, "f\nask\n1\nq\n", "--console-settings", settings, "--model-endpoint", with.srv.URL, "--model", "fake-model", "--db", db); code != 0 {
+		t.Fatalf("%d %s", code, errOut)
+	}
+	if reqs := with.requests(); len(reqs) != 1 || !strings.Contains(reqs[0], `"k8g_cases"`) || !strings.Contains(reqs[0], `"k8g_case_metrics"`) {
+		t.Fatalf("with --db the case tools are offered: %d requests", len(reqs))
+	}
+	if after, err := os.ReadFile(db); err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("the console's AI tools changed the database: %v", err)
+	}
+	without := newScriptedModel(t, text("It crash-loops [E1]."))
+	if code, _, errOut := runConsole(t, "f\nask\n1\nq\n", "--console-settings", settings, "--model-endpoint", without.srv.URL, "--model", "fake-model"); code != 0 {
+		t.Fatalf("%d %s", code, errOut)
+	}
+	if reqs := without.requests(); len(reqs) != 1 || strings.Contains(reqs[0], `"k8g_cases"`) || !strings.Contains(reqs[0], `"k8g_findings"`) {
+		t.Fatalf("without --db no case tool: %d requests", len(reqs))
 	}
 }

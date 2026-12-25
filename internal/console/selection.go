@@ -336,22 +336,7 @@ func (s *state) localSelect(q SelectQuery) ([]domain.ResourceRef, int) {
 		if len(q.Kinds) > 0 && !kindIn(r.ref.Kind, q.Kinds) {
 			continue
 		}
-		switch q.Status {
-		case "", "any":
-		case "failing", "problem":
-			if r.worst == "" {
-				continue
-			}
-		case "healthy", "ok":
-			if r.worst != "" {
-				continue
-			}
-		default:
-			if r.worst != q.Status {
-				continue
-			}
-		}
-		if q.Labels != "" && !strings.Contains(r.text, fold(q.Labels)) {
+		if !localStatus(r.worst, q.Status) || !labelsMatch(r.labels, q.Labels) {
 			continue
 		}
 		total++
@@ -360,6 +345,65 @@ func (s *state) localSelect(q SelectQuery) ([]domain.ResourceRef, int) {
 		}
 	}
 	return out, total
+}
+
+// localStatuses are the status: values the console evaluates without the
+// selection engine, from the findings alone; the others (pending,
+// not-ready, restarting) need the engine.
+var localStatuses = map[string]bool{"": true, "any": true, "failing": true, "problem": true, "with-findings": true, "healthy": true, "ok": true, "critical": true, "warning": true, "info": true}
+
+// localRefusal says why the console cannot evaluate q without the
+// selection engine ("" when it can).
+func localRefusal(q SelectQuery) string {
+	if q.Owner != "" || q.Node != "" {
+		return "owner: and node: need the selection engine, which this console lacks"
+	}
+	for _, st := range strings.Split(q.Status, ",") {
+		if !localStatuses[st] {
+			return "status:" + st + " needs the selection engine, which this console lacks; without it status: is failing, with-findings, healthy, critical, warning or info"
+		}
+	}
+	return ""
+}
+
+// localStatus reports whether a resource whose worst finding is worst
+// has one of the comma-separated statuses (any of them).
+func localStatus(worst, statuses string) bool {
+	for _, st := range strings.Split(statuses, ",") {
+		switch st {
+		case "", "any":
+			return true
+		case "failing", "problem", "with-findings":
+			if worst != "" {
+				return true
+			}
+		case "healthy", "ok":
+			if worst == "" {
+				return true
+			}
+		default:
+			if worst == st {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// labelsMatch reports whether labels has every comma-separated
+// requirement of selector: key=value exactly, or a bare key present.
+func labelsMatch(labels map[string]string, selector string) bool {
+	if selector == "" {
+		return true
+	}
+	for _, part := range strings.Split(selector, ",") {
+		k, v, eq := strings.Cut(part, "=")
+		got, ok := labels[k]
+		if !ok || eq && got != v {
+			return false
+		}
+	}
+	return true
 }
 
 // kindAliases are the short kind names :select accepts.
@@ -384,8 +428,8 @@ func (m *model) selectJob(q *SelectQuery, now time.Time) []cmd {
 	s := m.s
 	e, ok := s.engine()
 	if !ok {
-		if q.Owner != "" || q.Node != "" {
-			s.fail("owner: and node: need the selection engine, which this console lacks")
+		if why := localRefusal(*q); why != "" {
+			s.fail(why)
 			return nil
 		}
 		refs, total := s.localSelect(*q)
@@ -419,7 +463,8 @@ func (s *state) applySelect(q SelectQuery, refs []domain.ResourceRef, total int)
 			break
 		}
 	}
-	if before == 0 {
+	// The query stands for the selection only when it made all of it.
+	if before == 0 && !full {
 		s.sel.query = &q
 	} else {
 		s.sel.query = nil

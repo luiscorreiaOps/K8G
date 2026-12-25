@@ -99,8 +99,8 @@ func RunPlain(ctx context.Context, src Source, caps tui.Caps, in io.Reader, out 
 		case "select":
 			e, ok := s.engine()
 			if !ok {
-				if j.query.Owner != "" || j.query.Node != "" {
-					s.fail("owner: and node: need the selection engine, which this console lacks")
+				if why := localRefusal(*j.query); why != "" {
+					s.fail(why)
 					return true
 				}
 				refs, total := s.localSelect(*j.query)

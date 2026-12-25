@@ -161,6 +161,8 @@ type History struct {
 // HistoryReader reads one workload's usage history. A reader without a
 // metrics backend returns ErrNoHistory.
 type HistoryReader interface {
+	// History must be safe for concurrent use: a namespace-wide Run
+	// reads several workloads at once.
 	History(ctx context.Context, w Workload, from, to time.Time) (History, error)
 }
 

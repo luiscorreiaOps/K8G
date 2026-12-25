@@ -245,3 +245,45 @@ func TestConsoleSelectsAndAsksEndToEnd(t *testing.T) {
 		t.Fatalf("the audit holds the typed text or a passed path:\n%s", b)
 	}
 }
+
+// Every command the console runs gets its --config, made absolute, so a
+// run follows the same declarations; the audit log names the flag only.
+func TestConsolePassesItsConfigToEveryRun(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	r := newConsoleRun(consoleCmd(t, "--config", "k8g.json"), "", "", "", filepath.Join(dir, "console.json"))
+	want := "--config=" + filepath.Join(dir, "k8g.json")
+	for _, p := range [][]string{{"doctor"}, {"select"}, {"slo", "status"}, {"sla", "report"}, {"cases", "list"}, {"version"}} {
+		g := r.pass(p)
+		if len(g) == 0 || g[0] != want || strings.Count(strings.Join(g, " "), "--config") != 1 {
+			t.Fatalf("%v: %v", p, g)
+		}
+	}
+	if err := r.record(append([]string{"slo", "status"}, r.pass([]string{"slo", "status"})...), 0, "ok"); err != nil {
+		t.Fatal(err)
+	}
+	logged, err := os.ReadFile(r.auditPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(logged), "k8g slo status --config") || strings.Contains(string(logged), "k8g.json") {
+		t.Fatalf("audit line: %s", logged)
+	}
+	if g := newConsoleRun(consoleCmd(t), "", "", "", filepath.Join(dir, "c.json")).pass([]string{"doctor"}); strings.Contains(strings.Join(g, " "), "--config") {
+		t.Fatalf("no --config given: %v", g)
+	}
+}
+
+// A settings file and --language naming the same language in another
+// case agree: the console starts.
+func TestConsoleLanguageCaseDoesNotConflict(t *testing.T) {
+	settings := filepath.Join(t.TempDir(), "console.json")
+	if err := os.WriteFile(settings, []byte(`{"apiVersion":"k8g.console/v1","ai":{"language":"pt-br"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, flag := range []string{"pt-BR", "pt-br", "PT-BR"} {
+		if code, _, errOut := runConsole(t, "q\n", "--console-settings", settings, "--language", flag); code != 0 || strings.Contains(errOut, "conflicts") {
+			t.Fatalf("--language %s: %d %s", flag, code, errOut)
+		}
+	}
+}

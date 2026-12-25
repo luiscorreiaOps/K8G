@@ -308,6 +308,30 @@ var fallbackTexts = map[Language]fallbackText{
 	},
 }
 
+// Parts of a why-down answer, as WhyDownPart names them.
+const (
+	PartCause       = "cause"
+	PartAlternative = "alternative"
+	PartCheck       = "check"
+)
+
+// WhyDownPart says which part of a why-down answer line is, in every
+// answer language: an alternative (Alternative..., Also: ...), the check
+// (Check: ..., with rest the check itself) or the cause.
+func WhyDownPart(line string) (part, rest string) {
+	for _, t := range fallbackTexts {
+		alt, _, _ := strings.Cut(t.alternative, " ")
+		also, _, _ := strings.Cut(t.also, " ")
+		switch {
+		case strings.HasPrefix(line, alt), strings.HasPrefix(line, also):
+			return PartAlternative, line
+		case strings.HasPrefix(line, strings.TrimSpace(t.check)):
+			return PartCheck, strings.TrimSpace(strings.TrimPrefix(line, strings.TrimSpace(t.check)))
+		}
+	}
+	return PartCause, line
+}
+
 // WhyDownFallback is K8G's own answer to workload/why-down, written
 // without a model from w and its subject s (FromWhyDown), in the language
 // of o (English when none): the top ranked hypothesis with its evidence,

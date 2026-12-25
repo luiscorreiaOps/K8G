@@ -82,6 +82,12 @@ func (c *consoleAI) flagValues(cmd *cobra.Command) map[string]string {
 	f := c.flags
 	add := func(setting, flag, value string) {
 		if cmd.Flags().Changed(flag) {
+			// An option is compared as the settings store it (pt-BR).
+			if field, err := consolecfg.Lookup(setting); err == nil && len(field.Options) > 0 {
+				if n, err := field.Normalize(value); err == nil {
+					value = n
+				}
+			}
 			out[setting] = value
 		}
 	}
@@ -353,7 +359,18 @@ func (c *consoleAI) Ask(ctx context.Context, snap *console.Snapshot, q askq.Ques
 	// question's snapshot; each question gets its own broker.
 	var tools *aitools.Broker
 	if rt != nil && rt.model != nil && c.AITools() {
-		tools = rt.newAskBroker(quiet(ctx), q, s.Target, askToolsEnv{snap: snap}, c.toolsMax)
+		env := askToolsEnv{snap: snap}
+		// With the console's --db, the case tools read it too: opened
+		// read-only for this question, never created, closed after it.
+		if c.runs != nil && c.runs.db != "" {
+			store, err := openExistingStore(c.runs.db, "the console's AI tools")
+			if err != nil {
+				return askq.Answer{}, err
+			}
+			defer store.Close()
+			env.cases, env.dbPath = store, c.runs.db
+		}
+		tools = rt.newAskBroker(quiet(ctx), q, s.Target, env, c.toolsMax)
 	}
 	a, err := rt.askWithTools(quiet(ctx), q, s, snap.Bundle, r, tools, askq.Options{Language: askq.Language(c.AILanguage())})
 	left := rt != nil && rt.model != nil && rt.external()
