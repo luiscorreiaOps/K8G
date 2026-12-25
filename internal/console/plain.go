@@ -175,10 +175,20 @@ func RunPlain(ctx context.Context, src Source, caps tui.Caps, in io.Reader, out 
 				return true
 			}
 			fmt.Fprintf(out, "%s\n", caps.Paint(tui.Meta, "loading the SRE figures ..."))
-			if !strings.HasPrefix(j.target, "item:") {
-				s.sre.loading = true
+			cluster, namespaces := s.sreCluster(), s.sreNamespaces()
+			if strings.HasPrefix(j.target, "item:") {
+				s.sreDone(runSRE(ctx, b, j.target, cluster, namespaces, s.sre.period), time.Now())
+				return true
 			}
-			s.sreDone(runSRE(ctx, b, j.target, s.sreCluster(), s.sreNamespaces(), s.sre.period), time.Now())
+			// The declarations, then each module in turn.
+			gen := s.sreStart()
+			msg := runSRE(ctx, b, "overview", cluster, namespaces, s.sre.period)
+			msg.gen = gen
+			for _, mj := range s.sreDone(msg, time.Now()) {
+				m := runSRE(ctx, b, mj.target, cluster, namespaces, s.sre.period)
+				m.gen = gen
+				s.sreDone(m, time.Now())
+			}
 		}
 		return true
 	}

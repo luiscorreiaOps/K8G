@@ -281,10 +281,11 @@ func (s *state) whyResult(msg whyMsg, filter string) page {
 	q := parseQuery(filter)
 	p := page{title: "Answer", about: whyAbout(msg.target), head: head, match: q}
 	width := max(40, s.width-8)
-	text := func(l line) {
+	// text adds a line, wrapped; copy is the command a click on it copies.
+	text := func(l line, copy ...string) {
 		for _, wl := range wrap(l, width, 5) {
 			if q.empty() || q.match(fold(wl.plain())) {
-				p.items = append(p.items, item{l: wl})
+				p.items = append(p.items, item{l: wl, copy: strings.Join(copy, "")})
 			}
 		}
 	}
@@ -315,22 +316,27 @@ func (s *state) whyResult(msg whyMsg, filter string) page {
 			cited = append(cited, c.Label+"  "+citedText(c))
 		}
 		sect("CITED EVIDENCE", "what the answer rests on", cited, "", tui.Plain)
-		for _, l := range s.toolLines(w.Answer) {
+		tools, toolCopies := s.toolLines(w.Answer)
+		for i, l := range tools {
 			if l == nil {
 				p.items = append(p.items, item{})
 				continue
 			}
-			text(l)
+			text(l, toolCopies[i])
 		}
-		var cmds []string
-		for _, c := range w.Answer.Commands {
-			mark := g.Check + " "
-			if !c.ReadOnly {
-				mark = g.Cross + " "
+		if len(w.Answer.Commands) > 0 {
+			if len(p.items) > 0 {
+				p.items = append(p.items, item{})
 			}
-			cmds = append(cmds, mark+c.Text)
+			p.items = append(p.items, item{l: s.section("COMMANDS", "text only; K8G runs none; a click copies a read-only one")})
+			for _, c := range w.Answer.Commands {
+				mark, copy := g.Check+" ", c.Text
+				if !c.ReadOnly {
+					mark, copy = g.Cross+" ", ""
+				}
+				text(txt("   ", tui.Plain, mark, tui.Command, safeLong(c.Text)), copy)
+			}
 		}
-		sect("COMMANDS", "text only; K8G runs none", cmds, "", tui.Plain)
 	}
 	p.items = append(p.items, s.pointerItems(w.Pointers, len(p.items) > 0)...)
 	if !w.Deterministic {

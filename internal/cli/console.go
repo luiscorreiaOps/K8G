@@ -305,7 +305,7 @@ k8g console --model-endpoint http://127.0.0.1:11434 --model qwen2.5:7b`,
 				}
 			}
 			ai.runs = newConsoleRun(cmd, dbPath, file, sreFile, path)
-			ai.sreBackend = &consoleSRE{cfg: cfg, file: sreFile, db: dbPath, auditPath: consolecfg.AuditPath(path)}
+			ai.sreBackend = &consoleSRE{cfg: cfg, file: sreFile, db: dbPath, auditPath: consolecfg.AuditPath(path), slots: make(chan struct{}, sreSlots)}
 			ai.Engine = &console.Engine{File: file, NamespaceScope: src.Scope, Language: ai.AILanguage, AI: ai, Investigator: src.Investigate}
 			src = ai
 			w := out

@@ -94,6 +94,9 @@ type item struct {
 	id string
 	// res is the resource the row is about, which Space marks.
 	res *domain.ResourceRef
+	// copy is the command a click on the row copies: a shown command's
+	// lines, which are not rows to select (no number, no cursor).
+	copy string
 }
 
 type button struct {
@@ -134,6 +137,28 @@ type page struct {
 	// settled keeps the cursor on a row that opens (see settle): lists
 	// whose first item is a section heading.
 	settled bool
+	// bodyCopy and headCopy map a body or head line to the command a
+	// click on it copies: every command the console shows copies with a
+	// click.
+	bodyCopy map[int]string
+	headCopy map[int]string
+}
+
+// commandLines are the lines of shellCommand that hold the command: all
+// but the IN A TERMINAL heading, which is no command.
+func commandLines(from, to int) (int, int) { return from + 1, to }
+
+// clickCopies makes a click on body lines from..to-1 copy text.
+func (p *page) clickCopies(from, to int, text string) {
+	if text == "" {
+		return
+	}
+	if p.bodyCopy == nil {
+		p.bodyCopy = map[int]string{}
+	}
+	for i := from; i < to; i++ {
+		p.bodyCopy[i] = text
+	}
 }
 
 // span is a column heading's x range and its sort column.

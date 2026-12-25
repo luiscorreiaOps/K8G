@@ -27,6 +27,8 @@ type fakeSRE struct {
 	inc      *sre.Metrics
 	incReads []string
 	ov       *SREOverview
+	// slaGate, when set, holds the SLAs' evaluation until it is closed.
+	slaGate chan struct{}
 }
 
 func (f *fakeSRE) SREFiles() (string, string) { return f.file, f.db }
@@ -50,16 +52,32 @@ func (f *fakeSRE) SREDeclarations() (sre.Declarations, error) {
 	return sre.ParseDeclarations(f.raw, f.file)
 }
 
-func (f *fakeSRE) SREStatus(_ context.Context, _ string) (SREOverview, error) {
+func (f *fakeSRE) SREStatus(ctx context.Context, _ string, part SREPart) (SREOverview, error) {
 	f.mu.Lock()
 	f.statuses++
+	gate := f.slaGate
 	f.mu.Unlock()
+	if part == SRESLAs && gate != nil {
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return SREOverview{}, ctx.Err()
+		}
+	}
 	d, err := f.SREDeclarations()
 	if err != nil {
 		return SREOverview{}, err
 	}
+	only := func(ov SREOverview) SREOverview {
+		if part == SRESLOs {
+			ov.SLAs = nil
+		} else {
+			ov.SLOs = nil
+		}
+		return ov
+	}
 	if f.ov != nil {
-		return *f.ov, nil
+		return only(*f.ov), nil
 	}
 	var ov SREOverview
 	att := 99.95
@@ -69,7 +87,7 @@ func (f *fakeSRE) SREStatus(_ context.Context, _ string) (SREOverview, error) {
 	for _, a := range d.SLAs {
 		ov.SLAs = append(ov.SLAs, sre.SLAStatus{Name: a.Name, Party: a.Party, Service: a.Service, Owner: a.Owner, Timezone: a.Timezone, State: sre.SLAMet})
 	}
-	return ov, nil
+	return only(ov), nil
 }
 
 func (f *fakeSRE) SREReport(_ context.Context, names []string, forRef, cluster, period string) (sre.ItemReport, error) {
@@ -721,5 +739,128 @@ func TestHelpSaysHowToCopyFirst(t *testing.T) {
 	tm, nav := strings.Index(v, "t  text mode: select and copy with the mouse"), strings.Index(v, "NAVIGATE")
 	if tm < 0 || nav < 0 || tm > nav || !strings.Contains(v, "copies with e") {
 		t.Fatalf("help:\n%s", v)
+	}
+}
+
+// The SRE screen loads in modules: with the SLAs held back, the SLOs and
+// the incidents are shown, the SLAs say they still load, and a load that
+// a period change replaced is dropped when it ends.
+func TestSREModulesLoadOnTheirOwn(t *testing.T) {
+	src := sreFixture(t, consoleSREThree)
+	src.fakeSRE.db = "/work/k8g.db"
+	gate := make(chan struct{})
+	src.fakeSRE.slaGate = gate
+	m := start(t, src, caps[0], 170, 60)
+	msgs := make(chan any, 16)
+	pending := 0
+	run := func(cs []cmd) {
+		for _, c := range cs {
+			pending++
+			go func(c cmd) { msgs <- c() }(c)
+		}
+	}
+	// settle handles messages until only the held SLAs are left.
+	settle := func() {
+		t.Helper()
+		deadline := time.After(10 * time.Second)
+		for !(st(m).sre.seen && pending == 1 && !st(m).sre.mods[modSLOs].loading && !st(m).sre.mods[modIncidents].loading) {
+			select {
+			case msg := <-msgs:
+				pending--
+				run(m.update(msg))
+			case <-deadline:
+				t.Fatalf("still %d jobs:\n%s", pending, stripStyle(view(m)))
+			}
+		}
+	}
+	run(m.update(key("s")))
+	settle()
+	v := stripStyle(view(m))
+	for _, want := range []string{"loading: SLAs", "99.950%", "INCIDENTS", "MTTR", "still loading: SLAs", "evaluating the SLAs over their SLOs"} {
+		if !strings.Contains(v, want) {
+			t.Fatalf("while the SLAs load, the screen lacks %q:\n%s", want, v)
+		}
+	}
+	if strings.Contains(v, "SLA breached") || !st(m).sre.mods[modSLAs].loading {
+		t.Fatalf("the SLAs are counted before they are read:\n%s", v)
+	}
+	// A period change replaces the load: the held SLAs of the old one end
+	// (cancelled) and are dropped, never shown as this period's.
+	old := st(m).sre.gen
+	run(m.do(st(m).setSREPeriod("7d")))
+	if st(m).sre.gen == old {
+		t.Fatal("the period change did not start a new load")
+	}
+	deadline := time.After(10 * time.Second)
+	// Until the new load holds only its own SLAs and the old one's ended.
+	for mods := &st(m).sre.mods; mods[modSLOs].loading || mods[modPeriod].loading || mods[modIncidents].loading || !mods[modSLAs].loading || !mods[modPeriod].have || pending > 1; {
+		select {
+		case msg := <-msgs:
+			pending--
+			run(m.update(msg))
+		case <-deadline:
+			t.Fatalf("still %d jobs", pending)
+		}
+	}
+	if e := st(m).sre.mods[modSLAs]; e.err != "" || !e.loading {
+		t.Fatalf("the replaced load's SLAs were installed: %+v", e)
+	}
+	close(gate)
+	for pending > 0 {
+		pending--
+		run(m.update(<-msgs))
+	}
+	v = stripStyle(view(m))
+	if st(m).sre.loading || !strings.Contains(v, "SLA breached") || strings.Contains(v, "still loading") {
+		t.Fatalf("after every module:\n%s", v)
+	}
+}
+
+// Every shown command copies with one click on any of its lines, whole
+// and on one line; its IN A TERMINAL heading is no command and copies
+// nothing, and the command is no numbered row.
+func TestClickOnAShownCommandCopiesIt(t *testing.T) {
+	src := sreFixture(t, consoleSREThree)
+	src.fakeSRE.db = "/work/k8g.db"
+	since, until := time.Date(2026, 11, 25, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
+	src.fakeSRE.inc = &sre.Metrics{Since: &since, Until: &until, Cases: 1, Episodes: 1, Metrics: []sre.Summary{}}
+	// A narrow screen breaks the command over lines.
+	m := keys(t, start(t, src, caps[0], 90, 60), "s")
+	click := func(want string) string {
+		t.Helper()
+		rows := strings.Split(stripStyle(view(m)), "\n")
+		for y, r := range rows {
+			if strings.Contains(r, want) {
+				m.termModes = ""
+				m = drive(t, m, mouseMsg{x: 10, y: y, button: mouseLeft, press: true})
+				return m.termModes
+			}
+		}
+		t.Fatalf("no row with %q:\n%s", want, strings.Join(rows, "\n"))
+		return ""
+	}
+	cluster := st(m).snap.Report.Cluster
+	whole := "k8g cases metrics --db /work/k8g.db --since 30d --cluster " + cluster
+	v := stripStyle(view(m))
+	if !strings.Contains(v, " \\\n") {
+		t.Fatalf("the command is not broken over lines at 90 columns:\n%s", v)
+	}
+	for _, at := range []string{"$ k8g cases metrics", "--cluster " + cluster[:12]} {
+		if got := click(at); !strings.HasPrefix(got, "\x1b]52;c;") || !strings.Contains(got, osc52(whole)[7:20]) {
+			t.Fatalf("a click on %q copied %q", at, got)
+		}
+	}
+	if got := click("IN A TERMINAL"); got != "" {
+		t.Fatalf("the heading copied %q", got)
+	}
+	for _, l := range strings.Split(v, "\n") {
+		if strings.Contains(l, "$ k8g") && strings.TrimSpace(strings.SplitN(l, "$", 2)[0]) != "" {
+			t.Fatalf("the command is a numbered row: %q", l)
+		}
+	}
+	// An SLO's page: the same on a page of text.
+	m = keys(t, m, "1")
+	if got := click("$ k8g slo status"); got != osc52(commandLine("k8g", "slo", "status", "api", "--sre-file", src.fakeSRE.file, "--db", "/work/k8g.db")) {
+		t.Fatalf("the SLO page copied %q:\n%s", got, stripStyle(view(m)))
 	}
 }

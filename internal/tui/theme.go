@@ -68,9 +68,13 @@ const (
 	// Loading marks the line under the loading bar (what is read now):
 	// italic, a little lighter than Meta.
 	Loading
+	// Command marks a shell command shown to be typed or copied: blue,
+	// the one color no state, key or kind uses, so a command never reads
+	// as a key to press or a severity.
+	Command
 )
 
-var sgr = map[Role]string{Critical: bold + red, Warning: yellow, Info: cyan, OK: green, Keyword: yellow, Meta: faint, Strong: bold, Fox: red, Kind: magenta, Rule: cyan, Match: bold + yellow, Loading: italic}
+var sgr = map[Role]string{Critical: bold + red, Warning: yellow, Info: cyan, OK: green, Keyword: yellow, Meta: faint, Strong: bold, Fox: red, Kind: magenta, Rule: cyan, Match: bold + yellow, Loading: italic, Command: brightBlue}
 
 // Caps is what the output terminal can show.
 type Caps struct {
@@ -88,6 +92,13 @@ const brandRed = "\x1b[38;5;160m"
 // loadingGray is the loading line's light gray (256-color index 248).
 const loadingGray = "\x1b[38;5;248m"
 
+// brightBlue is a command's color on 16 colors; commandBlue its light
+// sky blue on 256 (index 117), readable on dark and light themes alike.
+const (
+	brightBlue  = "\x1b[94m"
+	commandBlue = "\x1b[38;5;117m"
+)
+
 // style is the escape sequence of a role on these capabilities.
 func (c Caps) style(r Role) string {
 	if r == Fox && c.Rich {
@@ -95,6 +106,9 @@ func (c Caps) style(r Role) string {
 	}
 	if r == Loading && c.Rich {
 		return italic + loadingGray
+	}
+	if r == Command && c.Rich {
+		return commandBlue
 	}
 	return sgr[r]
 }

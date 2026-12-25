@@ -26,9 +26,15 @@ type consoleSRE struct {
 	cfg       *config.Config
 	file, db  string
 	auditPath string
+	// slots bound the evaluations running at once, across the screen's
+	// modules: four.
+	slots chan struct{}
 	// mu serializes changes to the file.
 	mu sync.Mutex
 }
+
+// sreSlots is how many SLO and SLA evaluations run at once.
+const sreSlots = 4
 
 func (c *consoleAI) sre() (*consoleSRE, error) {
 	if c.sreBackend == nil {
@@ -69,7 +75,7 @@ func (c *consoleAI) SREDeclarations() (sre.Declarations, error) {
 
 // SREStatus evaluates every SLO over its window and every SLA over the
 // period spec (current, previous, YYYY-MM).
-func (c *consoleAI) SREStatus(ctx context.Context, period string) (console.SREOverview, error) {
+func (c *consoleAI) SREStatus(ctx context.Context, period string, part console.SREPart) (console.SREOverview, error) {
 	s, err := c.sre()
 	if err != nil {
 		return console.SREOverview{}, err
@@ -81,12 +87,23 @@ func (c *consoleAI) SREStatus(ctx context.Context, period string) (console.SREOv
 	if period == "" {
 		period = "current"
 	}
+	// One part at a time: the screen loads SLOs and SLAs as separate
+	// modules, so neither waits for the other.
+	if part == console.SRESLOs {
+		d.SLAs = nil
+	} else {
+		d.SLOs = nil
+	}
 	ov := console.SREOverview{SLOs: make([]sre.SLOStatus, len(d.SLOs)), SLAs: make([]sre.SLAStatus, len(d.SLAs)), Errors: map[string]string{}}
 	var mu sync.Mutex
 	// Each SLO and SLA is evaluated on its own, so one that cannot be read
 	// (no --db for an incident SLI) does not hide the others; four at a
-	// time.
-	sem := make(chan struct{}, 4)
+	// time across every part running, so two parts at once never double
+	// the queries.
+	sem := s.slots
+	if sem == nil {
+		sem = make(chan struct{}, sreSlots)
+	}
 	var wg sync.WaitGroup
 	// One step per SLO and SLA, for the screen's progress; the work
 	// itself reports to nobody.
@@ -96,7 +113,16 @@ func (c *consoleAI) SREStatus(ctx context.Context, period string) (console.SREOv
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			sem <- struct{}{}
+			// A load the screen replaced stops here: what waits for a
+			// slot is never evaluated.
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				mu.Lock()
+				ov.Errors[name] = "not evaluated: " + ctx.Err().Error()
+				mu.Unlock()
+				return
+			}
 			defer func() { <-sem }()
 			tracker.Begin("evaluating " + name)
 			defer tracker.Next()

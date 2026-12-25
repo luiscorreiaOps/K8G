@@ -49,12 +49,17 @@ func clipboardTool(ctx context.Context, src Source, text string) (string, error)
 
 // copyCommand is the button that copies a shown command, as one line.
 func copyCommand(args ...string) button {
+	text := commandLine(args...)
+	return button{"e", "Copy command", func(st *state) *job { return &job{kind: "copy", target: text} }}
+}
+
+// commandLine is args as one shell line, each word quoted as needed.
+func commandLine(args ...string) string {
 	words := make([]string, len(args))
 	for i, a := range args {
 		words[i] = shellWord(a)
 	}
-	text := strings.Join(words, " ")
-	return button{"e", "Copy command", func(st *state) *job { return &job{kind: "copy", target: text} }}
+	return strings.Join(words, " ")
 }
 
 // copyMsg is the end of a copy: the tool that copied, or why none did.

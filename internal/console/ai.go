@@ -178,22 +178,27 @@ func item0(l line, act action) item { return item{l: l, act: act} }
 // aiPage shows one answer.
 func (s *state) aiPage(a ask.Answer) page {
 	body := []line{answer("AI", safe(a.Label)), txt(tui.Meta, "            "+safe(a.Target)+"   model "+safe(a.Model)+"   "+safe(a.Question)), nil}
-	body = append(body, s.aiBody(a)...)
+	text, copies := s.aiBody(a)
+	at := map[int]string{}
+	for i, c := range copies {
+		at[len(body)+i] = c
+	}
+	body = append(body, text...)
 	body = append(body, nil, note("unverified AI answer: K8G's rules decide, and nothing here was run"))
 	if len(a.Pointers) == 0 || a.Status == ask.StatusRefused {
-		return page{title: "AI answer", about: safe(a.Question), body: body}
+		return page{title: "AI answer", about: safe(a.Question), body: body, bodyCopy: at}
 	}
 	// The resources the answer points to are rows that open: the text
 	// becomes rows too, wrapped to the screen.
 	p := page{title: "AI answer", about: safe(a.Question), head: append(body[:3:3], s.keys([2]string{"Enter", "open what it points to"}, [2]string{"Esc", "back"}), nil)}
 	width := max(40, s.width-8)
-	for _, l := range body[3:] {
+	for i, l := range body[3:] {
 		if l == nil {
 			p.items = append(p.items, item{})
 			continue
 		}
 		for _, wl := range wrap(l, width, 5) {
-			p.items = append(p.items, item{l: wl})
+			p.items = append(p.items, item{l: wl, copy: at[3+i]})
 		}
 	}
 	p.items = append(p.items, s.pointerItems(a.Pointers, true)...)
@@ -202,12 +207,15 @@ func (s *state) aiPage(a ask.Answer) page {
 
 // aiBody is an answer's text, citations and commands, or why it was
 // refused.
-func (s *state) aiBody(a ask.Answer) []line {
+// aiBody is an answer's text; copies maps a line to the command a click
+// on it copies: a read-only one only, so a click never puts a command
+// that changes the cluster on the clipboard.
+func (s *state) aiBody(a ask.Answer) (body []line, copies map[int]string) {
 	g := s.caps.G()
 	if a.Status == ask.StatusRefused {
-		return []line{txt("   ", tui.Warning, "refused", tui.Meta, "  "+safe(a.Reason)), txt(tui.Meta, "   the answer failed K8G's checks and is not shown")}
+		return []line{txt("   ", tui.Warning, "refused", tui.Meta, "  "+safe(a.Reason)), txt(tui.Meta, "   the answer failed K8G's checks and is not shown")}, nil
 	}
-	var body []line
+	copies = map[int]string{}
 	for _, l := range a.Lines {
 		body = append(body, txt("   ", safeLong(l)))
 	}
@@ -223,18 +231,25 @@ func (s *state) aiBody(a ask.Answer) []line {
 	if len(a.UnknownCitations) > 0 {
 		body = append(body, txt("   ", tui.Warning, "removed citations of evidence that was not sent: "+safe(strings.Join(a.UnknownCitations, ", "))))
 	}
-	body = append(body, s.toolLines(a)...)
+	tools, toolCopies := s.toolLines(a)
+	for i, c := range toolCopies {
+		copies[len(body)+i] = c
+	}
+	body = append(body, tools...)
 	if len(a.Commands) > 0 {
-		body = append(body, nil, s.section("COMMANDS", "text only; K8G runs none"))
+		body = append(body, nil, s.section("COMMANDS", "text only; K8G runs none; a click copies a read-only one"))
 		for _, c := range a.Commands {
 			role, mark := tui.OK, g.Check
 			if !c.ReadOnly {
 				role, mark = tui.Warning, g.Cross
 			}
-			body = append(body, txt("   ", role, mark+" ", safeLong(c.Text)), txt("     ", tui.Meta, safe(c.Note)))
+			if c.ReadOnly {
+				copies[len(body)] = c.Text
+			}
+			body = append(body, txt("   ", role, mark+" ", tui.Command, safeLong(c.Text)), txt("     ", tui.Meta, safe(c.Note)))
 		}
 	}
-	return body
+	return body, copies
 }
 
 // citedText is what a cited item is: its summary, and for a tool result
@@ -253,17 +268,20 @@ func citedText(c ask.Citation) string {
 // the model chose (its label, tool, arguments, outcome, reason, whether
 // it was cached, time, size and the k8g command that shows the same
 // data), or why it ran none. Empty when tools were off.
-func (s *state) toolLines(a ask.Answer) []line {
+// toolLines are what K8G ran for the AI; copies maps a line to the
+// read-only k8g command a click on it copies.
+func (s *state) toolLines(a ask.Answer) (out []line, copies map[int]string) {
 	g := s.caps.G()
 	switch {
 	case a.Tools == ask.ToolsUnavailable:
-		return []line{nil, s.section("K8G RAN FOR THE AI", "nothing: tools not available"), txt("   ", tui.Meta, safeLong(a.ToolsReason)+"; asked once, without tools")}
+		return []line{nil, s.section("K8G RAN FOR THE AI", "nothing: tools not available"), txt("   ", tui.Meta, safeLong(a.ToolsReason)+"; asked once, without tools")}, nil
 	case a.Tools != ask.ToolsOffered:
-		return nil
+		return nil, nil
 	case len(a.ToolCalls) == 0:
-		return []line{nil, s.section("K8G RAN FOR THE AI", "tools offered; the model ran none")}
+		return []line{nil, s.section("K8G RAN FOR THE AI", "tools offered; the model ran none")}, nil
 	}
-	out := []line{nil, s.section("K8G RAN FOR THE AI", fmt.Sprintf("%d %s, read-only, logged", len(a.ToolCalls), plural(len(a.ToolCalls), "call", "calls")))}
+	copies = map[int]string{}
+	out = []line{nil, s.section("K8G RAN FOR THE AI", fmt.Sprintf("%d %s, read-only, logged", len(a.ToolCalls), plural(len(a.ToolCalls), "call", "calls")))}
 	for _, c := range a.ToolCalls {
 		label := c.Label
 		if label == "" {
@@ -288,10 +306,11 @@ func (s *state) toolLines(a ask.Answer) []line {
 		out = append(out, txt("   ", tui.Keyword, safe(label), "  ", tui.Strong, safe(c.Tool), " ", tui.Meta, safeLong(args)),
 			txt("     ", role, mark+" "+safeLong(detail)))
 		if c.Command != "" {
-			out = append(out, txt("     ", tui.Meta, "same data: ", tui.Keyword, safeLong(c.Command)))
+			copies[len(out)] = c.Command
+			out = append(out, txt("     ", tui.Meta, "same data: ", tui.Command, safeLong(c.Command)))
 		}
 	}
-	return out
+	return out, copies
 }
 
 // withAI adds the AI section to a page whose item was asked about in
@@ -307,18 +326,28 @@ func (s *state) withAI(p page) page {
 	}
 	key := s.aiKey(q, p.ai)
 	var extra []line
+	var copies map[int]string // by line of extra
 	switch e, done := s.answers[key]; {
 	case done && e.err != "":
 		extra = []line{s.section("AI", "unverified"), txt(tui.Meta, "   the model did not answer: "+safe(e.err)+"; press a to ask again")}
 	case done:
-		extra = append([]line{s.section("AI", safe(q.Label)+"  model "+safe(e.answer.Model))}, s.aiBody(e.answer)...)
+		text, c := s.aiBody(e.answer)
+		copies = map[int]string{}
+		for i, cmd := range c {
+			copies[1+i] = cmd
+		}
+		extra = append([]line{s.section("AI", safe(q.Label)+"  model "+safe(e.answer.Model))}, text...)
 		extra = append(extra, note("unverified AI answer: K8G's rules decide"))
 	case s.asking(key):
 		extra = []line{s.section("AI", "unverified"), txt(tui.Meta, "   asking "+safe(a.AIModel())+": "+safe(q.Label))}
 	default:
 		return p
 	}
+	from := len(p.body) + 1
 	p.body = append(append(append([]line(nil), p.body...), nil), extra...)
+	for i, cmd := range copies {
+		p.clickCopies(from+i, from+i+1, cmd)
+	}
 	return p
 }
 

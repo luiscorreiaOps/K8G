@@ -93,8 +93,11 @@ contains.
   a change made elsewhere is refused; reliability and incident strips
   (SLOs and SLAs by state, the period's mean MTTx from `--db`) open the
   screen, and the SLO table shows objective, budget left and 1h burn
-  rate; each figure shows its k8g command as a terminal command, copied
-  with `e` (OSC 52, or `wl-copy`/`xsel` run without a shell); a
+  rate; each figure shows its k8g command as a terminal command in
+  blue, copied with `e` or one click on it (OSC 52, or `wl-copy`/`xsel`
+  run without a shell); the screen loads in modules (SLOs, SLAs,
+  period, incidents), each showing its figures and progress on its
+  own; a
   resource's incidents keep to its cluster when one `--db` holds several
   (`slo report --cluster`); up to 500 SLOs and 500 SLAs per file.
 - Read-only by default: collection uses GET only, and the console has no

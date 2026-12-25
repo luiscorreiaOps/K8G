@@ -463,13 +463,23 @@ incident strip's `k8g cases metrics` (all the observed namespaces in one
 `--namespace a,b`, `--since 30d` for a period that ends now), an SLO's
 `slo status`, an SLA's `sla status`, a resource's `slo report`. Every
 one quotes what needs quoting and breaks only between arguments, with a
-trailing `\`, so its lines paste as one command. `e` (Copy command, or a
-click on the button or on the command) copies it as one line: the
-console sends it to the terminal's clipboard (OSC 52) and, where the
-terminal ignores that (VTE ones such as GNOME's), `k8g` runs `wl-copy`
-or `xsel` with the command on stdin, never through a shell. A resource's
-incidents are those of the cluster the console observes, also when
-`--db` records several clusters; its command carries that `--cluster`.
+trailing `\`, so its lines paste as one command. It is drawn in blue, a
+color no key or state uses. `e` (Copy command), or one click on any line
+of the command, copies it whole as one line; this holds for every
+command the console shows, the read-only commands of an AI answer and
+the k8g commands it ran included (a command that would change something
+is shown but not copied by a click): the console sends it to the
+terminal's clipboard (OSC 52) and, where the terminal ignores that (VTE
+ones such as GNOME's), `k8g` runs `wl-copy` or `xsel` with the command
+on stdin, never through a shell. A resource's incidents are those of the
+cluster the console observes, also when `--db` records several clusters;
+its command carries that `--cluster`. The screen loads in modules: the
+declarations first, then the SLOs, the SLAs, a chosen period and the
+incidents, each on its own, so a slow one (an SLA evaluates its SLOs
+again) never holds back the others. Each section shows its figures as
+soon as its module has them; one still loading shows its bar and count,
+and the header line lists what is left (`loading: SLAs 30 of 150`). A
+period change or a save stops the load running and starts again.
 
 A form lists the fields of an SLO (name, objective, window, service,
 description, resource, then what it measures: a ratio, a latency or

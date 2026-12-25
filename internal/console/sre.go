@@ -37,9 +37,11 @@ type SREBackend interface {
 	// SREFiles are the console's --sre-file and --db, "" when not given.
 	SREFiles() (file, db string)
 	SREDeclarations() (sre.Declarations, error)
-	// SREStatus evaluates every SLO over its window and every SLA over
-	// slaPeriod (current, previous, YYYY-MM).
-	SREStatus(ctx context.Context, slaPeriod string) (SREOverview, error)
+	// SREStatus evaluates part of the declarations: every SLO over its
+	// window, or every SLA over slaPeriod (current, previous, YYYY-MM).
+	// The other part's list is empty. Parts may run at once; the
+	// backend bounds how many evaluations run together.
+	SREStatus(ctx context.Context, slaPeriod string, part SREPart) (SREOverview, error)
 	// SREReport measures SLOs over period: those named, all of them, or
 	// one resource's ([NAMESPACE/]KIND/NAME) with its incidents.
 	// cluster limits a resource's incidents to one cluster's cases.
@@ -52,6 +54,16 @@ type SREBackend interface {
 	SREEdit(e sre.Edit) (sre.EditResult, error)
 	SREPreview(e sre.Edit) ([]byte, sre.EditResult, error)
 }
+
+// SREPart is a part of the declarations SREStatus evaluates.
+type SREPart int
+
+const (
+	// SRESLOs are the SLOs, each over its window.
+	SRESLOs SREPart = iota
+	// SRESLAs are the SLAs, over their period.
+	SRESLAs
+)
 
 // sreState is the SRE screen's data and its open form.
 type sreState struct {
@@ -67,8 +79,13 @@ type sreState struct {
 	err     string
 	loaded  bool
 	loading bool
-	// prog is the real progress of the load running, nil when none.
-	prog *scanProgress
+	// seen is true once the declarations were read: the screen then
+	// shows them while each module fills its part.
+	seen bool
+	// mods are the screen's modules, each loaded on its own; gen counts
+	// the loads, so a module of a replaced load is dropped.
+	mods [modCount]sreModule
+	gen  int
 	at   time.Time
 	// period is "" (each SLO's own window) or a report period.
 	period string
@@ -80,6 +97,38 @@ type sreState struct {
 	field *formField
 }
 
+// The SRE screen loads in modules, each on its own: a slow one (an SLA
+// evaluates its SLOs again) never holds back the others, and each says
+// how far it is while it loads.
+const (
+	modSLOs = iota
+	modSLAs
+	modPeriod
+	modIncidents
+	modCount
+)
+
+var modNames = [modCount]string{"slos", "slas", "period", "incidents"}
+
+// sreModule is one module's load.
+type sreModule struct {
+	loading bool
+	// have: the module's figures (possibly of the load before) are shown.
+	have bool
+	err  string
+	// prog is the real progress of a module that reports it.
+	prog *scanProgress
+}
+
+func modIndex(name string) int {
+	for i, n := range modNames {
+		if n == name {
+			return i
+		}
+	}
+	return -1
+}
+
 type itemEntry struct {
 	rep     *sre.ItemReport
 	err     string
@@ -87,13 +136,6 @@ type itemEntry struct {
 }
 
 func itemKey(ref, period string) string { return ref + "|" + period }
-
-func btoi(b bool) int {
-	if b {
-		return 1
-	}
-	return 0
-}
 
 // sreBackend returns the source's SRE backend.
 func (s *state) sreBackend() (SREBackend, bool) {
@@ -146,10 +188,8 @@ const itemTitle = "Resource"
 // sreReload loads the screen again: declarations, statuses and, with a
 // period, every SLO over it.
 func (s *state) sreReload() *job {
-	if s.sre.loading {
-		s.warn("the SRE figures are still loading")
-		return nil
-	}
+	// A load running is replaced: its modules stop and their results,
+	// of the old period or file, are dropped.
 	s.sre.err = ""
 	s.sre.items = nil
 	return &job{kind: "sre", target: "overview"}
@@ -157,7 +197,9 @@ func (s *state) sreReload() *job {
 
 // sreMsg is a finished SRE load.
 type sreMsg struct {
-	id        int
+	id int
+	// gen is the load the message belongs to (see sreState.gen).
+	gen       int
 	target    string
 	decl      sre.Declarations
 	declErr   error
@@ -172,49 +214,109 @@ type sreMsg struct {
 	period    string
 }
 
-// runSRE does an SRE load: "overview", or "item:<ref>" (a resource's
-// report over the period).
+// runSRE does one SRE read: "overview" (the declarations), a module
+// ("mod:slos", "mod:slas", "mod:period", "mod:incidents"), or
+// "item:<ref>" (a resource's report over the period).
 func runSRE(ctx context.Context, b SREBackend, target, cluster string, namespaces []string, period string) sreMsg {
 	msg := sreMsg{target: target, period: period}
-	if ref, ok := strings.CutPrefix(target, "item:"); ok {
-		rep, err := b.SREReport(ctx, nil, ref, cluster, itemPeriod(period))
-		msg.item, msg.itemErr = &rep, err
-		return msg
-	}
-	msg.decl, msg.declErr = b.SREDeclarations()
-	if msg.declErr != nil {
-		return msg
-	}
-	// Real progress: a step per SLO and SLA (the backend counts them),
-	// then the period and the incidents; the work under each reports to
-	// nobody else.
-	_, db := b.SREFiles()
-	items := len(msg.decl.SLOs) + len(msg.decl.SLAs)
-	withPeriod := period != "" && len(msg.decl.SLOs) > 0
-	total := items + btoi(withPeriod) + btoi(db != "")
-	step := func(done int, what string) {
-		progress.Report(ctx, progress.Step{Done: done, Total: total, What: what})
-	}
-	step(0, "evaluating the SLOs and SLAs")
-	statusCtx := progress.With(ctx, func(st progress.Step) { step(min(st.Done, items), st.What) })
-	ov, err := b.SREStatus(statusCtx, slaPeriodOf(period))
-	msg.ov, msg.ovErr = &ov, err
-	done := items
 	quiet := progress.Without(ctx)
-	if withPeriod {
-		step(done, "measuring every SLO over "+periodLabel(period))
+	switch target {
+	case "overview":
+		msg.decl, msg.declErr = b.SREDeclarations()
+	case "mod:slos", "mod:slas":
+		// The backend reports a step per SLO or SLA evaluated.
+		part := SRESLOs
+		if target == "mod:slas" {
+			part = SRESLAs
+		}
+		ov, err := b.SREStatus(ctx, slaPeriodOf(period), part)
+		msg.ov, msg.ovErr = &ov, err
+	case "mod:period":
 		rep, err := b.SREReport(quiet, nil, "", "", period)
 		msg.byPeriod, msg.periodErr = &rep, err
-		done++
-	}
-	if db != "" {
-		step(done, "reading the incidents of --db")
+	case "mod:incidents":
 		m, err := b.SREIncidents(quiet, cluster, namespaces, period)
 		msg.inc, msg.incErr = &m, err
-		done++
+	default:
+		if ref, ok := strings.CutPrefix(target, "item:"); ok {
+			rep, err := b.SREReport(quiet, nil, ref, cluster, itemPeriod(period))
+			msg.item, msg.itemErr = &rep, err
+		}
 	}
-	step(done, "")
 	return msg
+}
+
+// sreStart begins a load of the screen and returns its generation.
+func (s *state) sreStart() int {
+	s.sre.gen++
+	s.sre.loading = true
+	for i := range s.sre.mods {
+		s.sre.mods[i].loading, s.sre.mods[i].prog = false, nil
+	}
+	return s.sre.gen
+}
+
+// sreModules are the modules to load once the declarations are read;
+// a module with nothing to read is done at once.
+func (s *state) sreModules(now time.Time) []*job {
+	_, db := s.sreFiles()
+	d := s.sre.decl
+	want := [modCount]bool{len(d.SLOs) > 0, len(d.SLAs) > 0, s.sre.period != "" && len(d.SLOs) > 0, db != ""}
+	var jobs []*job
+	for i, w := range want {
+		m := &s.sre.mods[i]
+		m.loading, m.prog = w, nil
+		if w {
+			jobs = append(jobs, &job{kind: "sre", target: "mod:" + modNames[i]})
+			continue
+		}
+		m.have, m.err = true, ""
+		switch i {
+		case modSLOs:
+			s.sreSetStatus(nil, nil, "slo/")
+		case modSLAs:
+			s.sreSetStatus(nil, nil, "sla/")
+		case modPeriod:
+			s.sre.byPeriod, s.sre.periodErr = nil, ""
+		case modIncidents:
+			s.sre.inc, s.sre.incErr = nil, ""
+		}
+	}
+	s.sreSettle(now)
+	return jobs
+}
+
+// sreSettle ends the load when no module is left.
+func (s *state) sreSettle(now time.Time) {
+	for _, m := range s.sre.mods {
+		if m.loading {
+			return
+		}
+	}
+	s.sre.loading, s.sre.loaded, s.sre.at = false, true, now
+}
+
+// sreSetStatus installs the SLOs (prefix "slo/") or the SLAs ("sla/") of
+// a status read, keeping the other part.
+func (s *state) sreSetStatus(slos []sre.SLOStatus, slas []sre.SLAStatus, prefix string) {
+	ov := s.sre.ov
+	if ov == nil {
+		ov = &SREOverview{}
+		s.sre.ov = ov
+	}
+	if ov.Errors == nil {
+		ov.Errors = map[string]string{}
+	}
+	for k := range ov.Errors {
+		if strings.HasPrefix(k, prefix) {
+			delete(ov.Errors, k)
+		}
+	}
+	if prefix == "slo/" {
+		ov.SLOs = slos
+	} else {
+		ov.SLAs = slas
+	}
 }
 
 // itemPeriod is the period a resource report covers: the screen's, or
@@ -227,7 +329,7 @@ func itemPeriod(period string) string {
 }
 
 // sreDone installs a finished load.
-func (s *state) sreDone(msg sreMsg, now time.Time) {
+func (s *state) sreDone(msg sreMsg, now time.Time) []*job {
 	defer s.sreTouched()
 	if ref, ok := strings.CutPrefix(msg.target, "item:"); ok {
 		if s.sre.items == nil {
@@ -238,27 +340,64 @@ func (s *state) sreDone(msg sreMsg, now time.Time) {
 			e = itemEntry{err: msg.itemErr.Error()}
 		}
 		s.sre.items[itemKey(ref, itemPeriod(msg.period))] = e
-		return
+		return nil
 	}
-	s.sre.loading, s.sre.loaded, s.sre.at, s.sre.prog = false, true, now, nil
-	if msg.declErr != nil {
-		s.sre.declErr = msg.declErr.Error()
-		s.sre.ov, s.sre.byPeriod = nil, nil
-		return
+	if msg.gen != s.sre.gen {
+		// A load since replaced this one (a period change, a save).
+		return nil
 	}
-	s.sre.decl, s.sre.declErr = msg.decl, ""
-	s.sre.ov, s.sre.err = msg.ov, ""
-	if msg.ovErr != nil {
-		s.sre.err = msg.ovErr.Error()
+	if msg.target == "overview" {
+		s.sre.seen = true
+		if msg.declErr != nil {
+			s.sre.declErr = msg.declErr.Error()
+			s.sre.ov, s.sre.byPeriod = nil, nil
+			s.sre.loading, s.sre.loaded, s.sre.at = false, true, now
+			return nil
+		}
+		s.sre.decl, s.sre.declErr = msg.decl, ""
+		return s.sreModules(now)
 	}
-	s.sre.byPeriod, s.sre.periodErr = msg.byPeriod, ""
-	if msg.periodErr != nil {
-		s.sre.periodErr = msg.periodErr.Error()
+	i := modIndex(strings.TrimPrefix(msg.target, "mod:"))
+	if i < 0 {
+		return nil
 	}
-	s.sre.inc, s.sre.incErr = msg.inc, ""
-	if msg.incErr != nil {
-		s.sre.inc, s.sre.incErr = nil, msg.incErr.Error()
+	m := &s.sre.mods[i]
+	m.loading, m.prog, m.have, m.err = false, nil, true, ""
+	errText := func(err error) string {
+		if err == nil {
+			return ""
+		}
+		return err.Error()
 	}
+	switch i {
+	case modSLOs, modSLAs:
+		ov := msg.ov
+		if ov == nil {
+			ov = &SREOverview{}
+		}
+		prefix := "slo/"
+		if i == modSLAs {
+			prefix = "sla/"
+		}
+		s.sreSetStatus(ov.SLOs, ov.SLAs, prefix)
+		for k, v := range ov.Errors {
+			if strings.HasPrefix(k, prefix) {
+				s.sre.ov.Errors[k] = v
+			}
+		}
+		m.err = errText(msg.ovErr)
+	case modPeriod:
+		s.sre.byPeriod, s.sre.periodErr = msg.byPeriod, errText(msg.periodErr)
+		m.err = s.sre.periodErr
+	case modIncidents:
+		s.sre.inc, s.sre.incErr = msg.inc, errText(msg.incErr)
+		if msg.incErr != nil {
+			s.sre.inc = nil
+		}
+		m.err = s.sre.incErr
+	}
+	s.sreSettle(now)
+	return nil
 }
 
 // stateRole colors an SLO, SLA or period state.
@@ -298,31 +437,81 @@ func periodLabel(period string) string {
 	return period
 }
 
-// sreLoading is the screen while its first load runs: a bar filled by
-// the real progress (SLOs and SLAs evaluated, then the period and the
-// incidents) and what is read now.
+// sreLoading is the screen until the declarations are read, which
+// takes a moment: the modules then show the file while they fill it.
 func (s *state) sreLoading() []item {
+	return []item{
+		{l: s.section("LOADING", "")},
+		{l: txt("   ", tui.Loading, "reading the SRE file")},
+	}
+}
+
+// modWhat says what a module reads while it loads.
+func (s *state) modWhat(i int) string {
+	switch i {
+	case modSLOs:
+		return "evaluating each SLO's SLI"
+	case modSLAs:
+		return "evaluating the SLAs over their SLOs"
+	case modPeriod:
+		return "measuring every SLO over " + periodLabel(s.sre.period)
+	}
+	return "reading the incidents of --db"
+}
+
+// modLine is a loading module's line: its bar, when it reports how far
+// it is, and what it reads now, with its count.
+func (s *state) modLine(i int) item {
+	m := s.sre.mods[i]
 	g := s.caps.G()
-	const width = 28
-	p := s.sre.prog
-	filled := 0
-	what := "reading the SRE file"
-	if p != nil && p.seen {
-		filled = int(p.step.Fraction() * width)
-		what = p.fitted(width+24, g.Ellipsis)
-		if what == doneText {
-			what = "almost done"
+	const width = 16
+	what := s.modWhat(i) + "..."
+	l := txt("   ")
+	if p := m.prog; p != nil && p.seen {
+		filled := int(p.step.Fraction() * width)
+		bar := s.caps.Paint(tui.Kind, strings.Repeat(g.Bar, filled)) + s.caps.Paint(tui.Meta, strings.Repeat(g.BarEmpty, width-filled))
+		if !s.caps.Unicode {
+			bar = "[" + bar + "]"
+		}
+		l = txt("   " + bar + "  ")
+		if t := p.fitted(max(24, s.width-width-12), g.Ellipsis); t != "" && t != doneText {
+			what = t
 		}
 	}
-	bar := s.caps.Paint(tui.Kind, strings.Repeat(g.Bar, filled)) + s.caps.Paint(tui.Meta, strings.Repeat(g.BarEmpty, width-filled))
-	if !s.caps.Unicode {
-		bar = "[" + bar + "]"
+	return item{l: append(l, txt(tui.Loading, what)...)}
+}
+
+// modCount is a loading module's count for the header: "SLOs 30 of 350".
+func (s *state) modCount(i int) string {
+	name := map[int]string{modSLOs: "SLOs", modSLAs: "SLAs", modPeriod: "the period", modIncidents: "incidents"}[i]
+	if p := s.sre.mods[i].prog; p != nil && p.seen && p.step.Total > 0 {
+		return fmt.Sprintf("%s %d of %d", name, min(p.step.Done, p.step.Total), p.step.Total)
 	}
-	return []item{
-		{l: s.section("LOADING", "each SLO's SLI from Prometheus or --db, then the SLAs")},
-		{l: txt("   " + bar)},
-		{l: txt("   ", tui.Loading, what)},
+	return name
+}
+
+// loadingModules lists the modules still loading, for the header.
+func (s *state) loadingModules() string {
+	var out []string
+	for i, m := range s.sre.mods {
+		if m.loading {
+			out = append(out, s.modCount(i))
+		}
 	}
+	return strings.Join(out, ", ")
+}
+
+// modState is a module's line under its section: its progress while it
+// loads, else its error; nothing when its figures are shown.
+func (s *state) modState(i int) []item {
+	m := s.sre.mods[i]
+	switch {
+	case m.loading:
+		return []item{s.modLine(i)}
+	case m.err != "":
+		return []item{{l: txt("   ", tui.Critical, safeLong(m.err))}}
+	}
+	return nil
 }
 
 // srePage is the SRE screen.
@@ -342,9 +531,9 @@ func (s *state) srePage() page {
 	// to the cluster), then what is shown and when it was read. The keys
 	// are the buttons below; r is the console's own.
 	head := []line{answer("SRE", tui.Meta, safe(src), tui.Meta, "   on this machine; the cluster is only read")}
-	if s.sre.loading && !s.sre.loaded {
-		// The first load: nothing is known yet, so no count and no "none
-		// yet" reads as an empty file; the bar says how far it is.
+	if !s.sre.seen {
+		// Nothing is known yet, so no count and no "none yet" reads as an
+		// empty file.
 		p.head = append(head, txt(" ", tui.Meta, periodLabel(s.sre.period)+"  ·  loading..."), nil)
 		p.items = s.sreLoading()
 		return p
@@ -355,11 +544,16 @@ func (s *state) srePage() page {
 	}
 	switch {
 	case s.sre.loading:
-		// A reload keeps the figures shown; the line says how far it is.
-		if t := s.sre.prog.text(); t != "" && t != doneText {
-			facts = append(facts, "reading again: "+t)
+		// Each module shows its figures when it has them; the line says
+		// which are still loading. A reload keeps the figures shown.
+		label := "loading: "
+		if !s.sre.at.IsZero() {
+			label = "reading again: "
+		}
+		if t := s.loadingModules(); t != "" {
+			facts = append(facts, label+t)
 		} else {
-			facts = append(facts, "reading again...")
+			facts = append(facts, strings.TrimSuffix(label, ": ")+"...")
 		}
 	case s.sre.loaded:
 		facts = append(facts, "updated "+s.sre.at.Local().Format("15:04:05")+" (r reads again)")
@@ -374,7 +568,14 @@ func (s *state) srePage() page {
 		// file in an editor, then r.
 		validate = []string{"k8g", "slo", "validate", "--sre-file", file}
 		head = append(head, txt(" ", tui.Critical, safeLong(s.sre.declErr)), txt(" ", tui.Meta, "fix the file in an editor, then press r"), nil)
+		from := len(head)
 		head = append(head, s.shellCommand("what is wrong with the file, in full", validate...)...)
+		if p.headCopy == nil {
+			p.headCopy = map[int]string{}
+		}
+		for i := from + 1; i < len(head); i++ {
+			p.headCopy[i] = commandLine(validate...)
+		}
 		head = append(head, nil)
 	}
 	p.head = head
@@ -397,6 +598,11 @@ func (s *state) srePage() page {
 		note = "over " + periodLabel(s.sre.period) + "; Enter shows the window, burn rates and alerts"
 	}
 	p.items = append(p.items, item{l: s.section("SLOS", note)})
+	if s.sre.period != "" {
+		p.items = append(p.items, s.modState(modPeriod)...)
+	} else {
+		p.items = append(p.items, s.modState(modSLOs)...)
+	}
 	if len(s.sre.decl.SLOs) == 0 {
 		p.items = append(p.items, item{l: txt("   ", tui.Meta, "none yet: n writes one, v starts from a Pod or workload")})
 	}
@@ -430,6 +636,7 @@ func (s *state) srePage() page {
 	}
 	// SLAs.
 	p.items = append(p.items, item{}, item{l: s.section("SLAS", "over "+map[bool]string{true: "the period of " + periodLabel(s.sre.period), false: "their current period"}[slaPeriodOf(s.sre.period) != "current"])})
+	p.items = append(p.items, s.modState(modSLAs)...)
 	if len(s.sre.decl.SLAs) == 0 {
 		p.items = append(p.items, item{l: txt("   ", tui.Meta, "none yet: l builds one over your SLOs")})
 	}
@@ -575,6 +782,9 @@ func (s *state) setSREPeriod(period string) *job {
 	// Figures of the old period would read as the new one's while it
 	// loads: they go, and the rows wait for theirs.
 	s.sre.byPeriod, s.sre.ov, s.sre.inc, s.sre.incErr = nil, nil, nil, ""
+	for i := range s.sre.mods {
+		s.sre.mods[i].have, s.sre.mods[i].err = false, ""
+	}
 	// Other figures: the screen starts again from its top.
 	s.off[tabSRE], s.cursor[tabSRE] = 0, 0
 	s.sreTouched()
@@ -690,7 +900,9 @@ func (s *state) sloDetail(name string) page {
 		args = append(args, "--db", db)
 	}
 	body = append(body, nil)
+	cmdFrom := len(body)
 	body = append(body, s.shellCommand("this SLO's state, budget, burn rates and alerts", args...)...)
+	cmdTo := len(body)
 	p.body = body
 	p.buttons = []button{
 		{"w", "Edit", func(st *state) *job { return st.editSLO(name) }},
@@ -701,6 +913,8 @@ func (s *state) sloDetail(name string) page {
 		ref := d.Subject.String()
 		p.buttons = append(p.buttons, button{"v", "Resource", func(st *state) *job { return st.openItem(ref) }})
 	}
+	from, to := commandLines(cmdFrom, cmdTo)
+	p.clickCopies(from, to, commandLine(args...))
 	return p
 }
 
@@ -814,7 +1028,9 @@ func (s *state) slaDetail(name string) page {
 		args = append(args, "--db", db)
 	}
 	body = append(body, nil)
+	cmdFrom := len(body)
 	body = append(body, s.shellCommand("this SLA's commitments and credit", args...)...)
+	cmdTo := len(body)
 	p.body = body
 	p.buttons = []button{
 		{"w", "Edit", func(st *state) *job { return st.editSLA(name) }},
@@ -822,6 +1038,8 @@ func (s *state) slaDetail(name string) page {
 		{"y", "Period", func(st *state) *job { st.push(st.periodChooser()); return nil }},
 		copyCommand(args...),
 	}
+	from, to := commandLines(cmdFrom, cmdTo)
+	p.clickCopies(from, to, commandLine(args...))
 	return p
 }
 
@@ -982,13 +1200,17 @@ func (s *state) itemDetail(ref string) page {
 		}
 	}
 	body = append(body, nil)
+	cmdFrom := len(body)
 	body = append(body, s.shellCommand("this resource's SLOs and incidents over "+periodLabel(period), args...)...)
+	cmdTo := len(body)
 	p.body = body
 	p.buttons = []button{
 		{"n", "Add an SLO", func(st *state) *job { st.push(st.templateChooser(ref)); return nil }},
 		{"y", "Period", func(st *state) *job { st.push(st.periodChooser()); return nil }},
 		copyCommand(args...),
 	}
+	from, to := commandLines(cmdFrom, cmdTo)
+	p.clickCopies(from, to, commandLine(args...))
 	return p
 }
 
@@ -1207,9 +1429,18 @@ func (s *state) strip(stats []stat) []item {
 // computes them. Nothing is shown before the first read.
 func (s *state) sreOverview() []item {
 	ov := s.sre.ov
-	if ov == nil && s.sre.inc == nil && s.sre.incErr == "" {
+	if !s.sre.seen {
 		return nil
 	}
+	mods := s.sre.mods
+	sloMod := modSLOs
+	if s.sre.period != "" {
+		sloMod = modPeriod
+	}
+	// Each part counts once its module has read it; the others say they
+	// still load.
+	slosIn := mods[sloMod].have
+	slasIn := mods[modSLAs].have
 	var out []item
 	of := func(n, total int, st string) stat {
 		role := stateRole(st)
@@ -1219,11 +1450,12 @@ func (s *state) sreOverview() []item {
 		return stat{value: txt(role, fmt.Sprintf("%d/%d", n, total))}
 	}
 	var stats []stat
-	if ov != nil {
+	if ov != nil || s.sre.byPeriod != nil {
 		n := map[string]int{}
 		total := 0
 		switch {
-		case s.sre.period == "":
+		case !slosIn:
+		case s.sre.period == "" && ov != nil:
 			for _, o := range ov.SLOs {
 				n[o.State]++
 			}
@@ -1250,7 +1482,7 @@ func (s *state) sreOverview() []item {
 				stats = append(stats, stat{"no data", txt(tui.Meta, fmt.Sprintf("%d/%d", other, total))})
 			}
 		}
-		if len(ov.SLAs) > 0 {
+		if slasIn && ov != nil && len(ov.SLAs) > 0 {
 			b, r := 0, 0
 			for _, a := range ov.SLAs {
 				switch a.State {
@@ -1270,9 +1502,19 @@ func (s *state) sreOverview() []item {
 			}
 		}
 	}
-	if len(stats) > 0 {
+	var waiting []string
+	if mods[sloMod].loading && !slosIn {
+		waiting = append(waiting, s.modCount(sloMod))
+	}
+	if mods[modSLAs].loading && !slasIn {
+		waiting = append(waiting, s.modCount(modSLAs))
+	}
+	if len(stats) > 0 || len(waiting) > 0 {
 		out = append(out, item{l: s.section("RELIABILITY", periodLabel(s.sre.period))})
 		out = append(out, s.strip(stats)...)
+		if len(waiting) > 0 {
+			out = append(out, item{l: txt("   ", tui.Loading, "still loading: "+strings.Join(waiting, ", ")+"; the rest is shown")})
+		}
 		out = append(out, item{})
 	}
 	_, db := s.sreFiles()
@@ -1280,6 +1522,8 @@ func (s *state) sreOverview() []item {
 	switch {
 	case db == "":
 		out = append(out, item{l: s.section("INCIDENTS", "")}, item{l: txt("   ", tui.Meta, "start the console with --db to add the incidents and their MTTD, MTTA, MTTR and MTBF")}, item{})
+	case mods[modIncidents].loading && s.sre.inc == nil:
+		out = append(out, item{l: s.section("INCIDENTS", note)}, s.modLine(modIncidents), item{})
 	case s.sre.incErr != "":
 		out = append(out, item{l: s.section("INCIDENTS", note)}, item{l: txt("   ", tui.Critical, safeLong(s.sre.incErr))}, item{})
 	case s.sre.inc != nil:
@@ -1311,10 +1555,14 @@ func (s *state) sreOverview() []item {
 		// The command of these figures, under them; a click or Enter on
 		// it copies it.
 		args := s.incidentCommand(db, m)
-		copyIt := copyCommand(args...).act
 		out = append(out, item{})
-		for _, l := range s.shellCommand("these incident figures, with each case's times", args...) {
-			out = append(out, item{l: append(txt("   "), l...), act: copyIt})
+		for i, l := range s.shellCommand("these incident figures, with each case's times", args...) {
+			it := item{l: append(txt("   "), l...)}
+			if i > 0 {
+				// A click on any of its lines copies the whole command.
+				it.copy = commandLine(args...)
+			}
+			out = append(out, it)
 		}
 		out = append(out, item{})
 	}
@@ -1430,9 +1678,9 @@ func (s *state) shellCommand(note string, args ...string) []line {
 		}
 	}
 	lines = append(lines, cur)
-	out := []line{head, txt("   ", tui.Meta, "$ ", tui.Keyword, lines[0])}
+	out := []line{head, txt("   ", tui.Meta, "$ ", tui.Command, lines[0])}
 	for _, l := range lines[1:] {
-		out = append(out, txt("     ", tui.Keyword, l))
+		out = append(out, txt("     ", tui.Command, l))
 	}
 	return out
 }

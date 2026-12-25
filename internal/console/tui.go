@@ -51,6 +51,8 @@ type zone struct {
 	sort int
 	// sugg is 1 + a suggestion of the command line drawn here.
 	sugg int
+	// copy is a shown command a click here copies.
+	copy string
 }
 
 // layout is what the last view drew where, for mouse hits.
@@ -64,10 +66,14 @@ type layout struct {
 // model is the full-screen UI around state: input modes, size, the
 // spinner frame and the last layout.
 type model struct {
-	ctx  context.Context
-	s    *state
-	w, h int
-	mode string // "", "command", "filter" or "input"
+	ctx context.Context
+	// sreCtx is the SRE screen's load running; sreCancel stops its
+	// modules when a new load replaces it.
+	sreCtx    context.Context
+	sreCancel context.CancelFunc
+	s         *state
+	w, h      int
+	mode      string // "", "command", "filter" or "input"
 	// inputTarget is what the "input" mode asks for (see inputDone).
 	inputTarget string
 	input       []rune
@@ -267,11 +273,13 @@ func (m *model) update(msg any) []cmd {
 	case tickMsg:
 		m.frame++
 		m.prog.drain()
-		if p := m.s.sre.prog; p != nil {
-			before := p.step
-			p.drain()
-			if p.step != before {
-				m.s.sreTouched()
+		for i := range m.s.sre.mods {
+			if p := m.s.sre.mods[i].prog; p != nil {
+				before := p.step
+				p.drain()
+				if p.step != before {
+					m.s.sreTouched()
+				}
 			}
 		}
 		m.s.expire(m.now())
@@ -333,7 +341,12 @@ func (m *model) update(msg any) []cmd {
 		m.testDone(msg)
 	case sreMsg:
 		m.s.finish(msg.id)
-		m.s.sreDone(msg, m.now())
+		// The declarations start the modules, each a job of its own.
+		var out []cmd
+		for _, j := range m.s.sreDone(msg, m.now()) {
+			out = append(out, m.do(j)...)
+		}
+		return out
 	case copyMsg:
 		m.s.copied(msg)
 	case mouseMsg:
@@ -721,6 +734,8 @@ func (m *model) mouse(e mouseMsg) []cmd {
 		case z.sugg > 0:
 			m.sugSel = z.sugg - 1
 			return m.typing(keyMsg{key: "enter"})
+		case z.copy != "":
+			return m.do(&job{kind: "copy", target: z.copy})
 		case z.item >= 0 && e.shift:
 			m.s.markRange(z.item)
 		case z.sort > 0:
@@ -866,6 +881,9 @@ func (m *model) view() string {
 		}
 	}
 	for i, l := range head {
+		if text, ok := p.headCopy[dropped+i]; ok {
+			lay.zones = append(lay.zones, zone{y: len(rows), x0: 0, x1: m.w, tab: -1, item: -1, button: -1, copy: text})
+		}
 		if p.headRow == dropped+i+1 && len(m.s.stack) == 0 {
 			for _, sp := range p.sortSpans {
 				if sp.x0 < m.w {
@@ -970,8 +988,11 @@ func (m *model) items(p page, space int) []string {
 		} else {
 			text = ansi.Truncate(c.Paint(tui.Keyword, pointer)+c.Paint(tui.Meta, num)+highlight(l, p.match).render(c), m.w, g.Ellipsis)
 		}
-		if it.act != nil {
+		switch {
+		case it.act != nil:
 			m.lay.zones = append(m.lay.zones, zone{y: m.lay.itemsTop + len(rows), x0: 0, x1: m.w, tab: -1, item: i, button: -1})
+		case it.copy != "":
+			m.lay.zones = append(m.lay.zones, zone{y: m.lay.itemsTop + len(rows), x0: 0, x1: m.w, tab: -1, item: -1, button: -1, copy: it.copy})
 		}
 		rows = append(rows, text)
 	}
@@ -987,19 +1008,35 @@ func (m *model) body(p page, space int) []string {
 		return m.flatBody(p, space)
 	}
 	var all []string
-	for _, l := range p.body {
+	var from []int // the body line of each drawn row
+	for i, l := range p.body {
 		for _, w := range wrap(l, m.w-1, 5) {
 			all = append(all, ansi.Truncate(w.render(c), m.w, c.G().Ellipsis))
+			from = append(from, i)
 		}
 	}
 	off := m.s.offset()
 	*off = max(0, min(*off, len(all)-space))
 	end := min(len(all), *off+space)
 	rows := append([]string(nil), all[*off:end]...)
+	m.bodyZones(p, from[*off:end])
 	if len(all) > space {
 		m.lay.position = fmt.Sprintf("lines %d-%d of %d", *off+1, end, len(all))
 	}
 	return rows
+}
+
+// bodyZones records the drawn body rows a click on copies a command;
+// lines[i] is the body line of row i.
+func (m *model) bodyZones(p page, lines []int) {
+	if len(p.bodyCopy) == 0 || m.lay == nil {
+		return
+	}
+	for i, l := range lines {
+		if text, ok := p.bodyCopy[l]; ok {
+			m.lay.zones = append(m.lay.zones, zone{y: m.lay.itemsTop + i, x0: 0, x1: m.w, tab: -1, item: -1, button: -1, copy: text})
+		}
+	}
 }
 
 // flatBody draws a body that does not wrap: only the lines on screen are
@@ -1016,6 +1053,11 @@ func (m *model) flatBody(p page, space int) []string {
 		hoff = m.s.stack[n-1].hoff
 	}
 	rows := make([]string, 0, end-*off)
+	lines := make([]int, 0, end-*off)
+	for i := *off; i < end; i++ {
+		lines = append(lines, i)
+	}
+	m.bodyZones(p, lines)
 	for _, l := range p.body[*off:end] {
 		r := highlight(l, p.match).render(c)
 		if hoff > 0 {
@@ -1282,30 +1324,53 @@ func (m *model) sreJob(j *job, now time.Time) []cmd {
 	if !ok {
 		return nil
 	}
-	label := "loading the SRE figures"
-	ctx := m.ctx
-	if ref, ok := strings.CutPrefix(j.target, "item:"); ok {
-		label = "measuring " + safe(ref)
-	} else {
-		m.s.sre.loading = true
+	target := j.target
+	period, cluster, namespaces := m.s.sre.period, m.s.sreCluster(), m.s.sreNamespaces()
+	if ref, ok := strings.CutPrefix(target, "item:"); ok {
+		ctx := m.ctx
+		id := m.s.begin("sre", target, "measuring "+safe(ref), now)
+		return []cmd{func() any {
+			started := time.Now()
+			var msg sreMsg
+			if err := guard(func() error { msg = runSRE(ctx, b, target, cluster, namespaces, period); return nil }); err != nil {
+				msg = sreMsg{target: target, period: period, itemErr: err}
+			}
+			msg.id = id
+			return held(ctx, started, minBusy, msg)
+		}}
 	}
-	id := m.s.begin("sre", j.target, label, now)
-	if !strings.HasPrefix(j.target, "item:") {
-		m.s.sre.prog = &scanProgress{id: id, ch: make(chan progress.Step, 1)}
-		ctx = progress.With(ctx, reporter(m.s.sre.prog.ch))
-	}
-	period, target, cluster, namespaces := m.s.sre.period, j.target, m.s.sreCluster(), m.s.sreNamespaces()
-	return []cmd{func() any {
-		started := time.Now()
-		var msg sreMsg
-		err := guard(func() error {
-			msg = runSRE(ctx, b, target, cluster, namespaces, period)
-			return nil
-		})
-		if err != nil {
-			msg = sreMsg{target: target, period: period, declErr: err, itemErr: err}
+	if target == "overview" {
+		// A new load: the modules of the one before stop.
+		if m.sreCancel != nil {
+			m.sreCancel()
 		}
-		msg.id = id
-		return held(ctx, started, minBusy, msg)
+		m.sreCtx, m.sreCancel = context.WithCancel(m.ctx)
+		m.s.sreStart()
+	}
+	ctx := m.sreCtx
+	if ctx == nil {
+		ctx = m.ctx
+	}
+	gen := m.s.sre.gen
+	label := "loading the SRE file"
+	id := 0
+	if i := modIndex(strings.TrimPrefix(target, "mod:")); i >= 0 {
+		label = "loading the SRE " + modNames[i]
+		id = m.s.begin("sre", target, label, now)
+		if i == modSLOs || i == modSLAs {
+			p := &scanProgress{id: id, ch: make(chan progress.Step, 1)}
+			m.s.sre.mods[i].prog = p
+			ctx = progress.With(ctx, reporter(p.ch))
+		}
+	} else {
+		id = m.s.begin("sre", target, label, now)
+	}
+	return []cmd{func() any {
+		var msg sreMsg
+		if err := guard(func() error { msg = runSRE(ctx, b, target, cluster, namespaces, period); return nil }); err != nil {
+			msg = sreMsg{target: target, period: period, declErr: err, ovErr: err, periodErr: err, incErr: err}
+		}
+		msg.id, msg.gen = id, gen
+		return msg
 	}}
 }
