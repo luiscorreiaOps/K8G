@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -108,12 +109,6 @@ func runAsk(cmd *cobra.Command, out io.Writer, output string, cfg *config.Config
 		if len(args) == 2 {
 			target = args[1]
 		}
-		if p.rule != "" && q.Kind != askq.KindFinding {
-			return fail(2, "--rule is for finding questions")
-		}
-		if (p.with != "" || p.sel.set()) && q.Kind != askq.KindSelection {
-			return fail(2, "--with and the selection flags are for selection/correlation")
-		}
 	}
 	answersOff := cfg.AI != nil && cfg.AI.Answers == aiOff
 	rt, err := newAskRuntime(p.mf)
@@ -134,6 +129,18 @@ func runAsk(cmd *cobra.Command, out io.Writer, output string, cfg *config.Config
 		}
 		return nil
 	}
+	// Every flag given must be one the question uses: checked here, before
+	// anything is read or asked, so none is silently ignored. --db serves
+	// the AI's tools only when a model answers with them on (why-down is
+	// answered by K8G's rules without a model).
+	toolsRun := toolsOn && rt.model != nil && !answersOff
+	asked := useText
+	if p.text == "" {
+		asked = q.Name()
+	}
+	if err := checkAskFlags(cmd, askUse(q, p.text != ""), asked, toolsRun); err != nil {
+		return err
+	}
 	if p.text == "" {
 		if err := needModel(q); err != nil {
 			return err
@@ -142,9 +149,6 @@ func runAsk(cmd *cobra.Command, out io.Writer, output string, cfg *config.Config
 			return askCase(cmd, out, output, rt, q, target, p.dbPath)
 		}
 		if q.Kind == askq.KindWorkload && q.ID == "rightsize" {
-			if p.dbPath != "" {
-				return fail(2, "--db is for case questions")
-			}
 			w, window, err := p.rs.rightsizeFor(cmd, target, p.file, &p.sf.plain)
 			if err != nil {
 				return err
@@ -156,13 +160,7 @@ func runAsk(cmd *cobra.Command, out io.Writer, output string, cfg *config.Config
 			return askSRE(cmd, out, output, cfg, rt, p.sf, q, target, p.period)
 		}
 	}
-	if cmd.Flags().Changed("sre-file") || cmd.Flags().Changed("period") {
-		return fail(2, "--sre-file and --period are for slo and sla questions")
-	}
 	if p.dbPath != "" {
-		if !toolsOn {
-			return fail(2, "--db is for case questions and the AI's case tools, which --ai-tools off turns off")
-		}
 		store, err := openExistingStore(p.dbPath, "k8g ask")
 		if err != nil {
 			return err
@@ -231,7 +229,7 @@ func runAsk(cmd *cobra.Command, out io.Writer, output string, cfg *config.Config
 	var a askq.Answer
 	if wd != nil && (rt.model == nil || answersOff) {
 		log.Infof("%s asked %s about %s; answered by K8G's rules, no model", actor(), q.Name(), evidence.Safe(s.Target))
-		a = askq.WhyDownFallback(*wd, s)
+		a = askq.WhyDownFallback(*wd, s, rt.opts)
 	} else {
 		if a, err = rt.ask(cmd.Context(), q, s, snap.Bundle, rep); err != nil {
 			return fail(1, "the model did not answer: "+err.Error())
@@ -248,6 +246,80 @@ func runAsk(cmd *cobra.Command, out io.Writer, output string, cfg *config.Config
 	}
 	if a.Status == askq.StatusRefused {
 		return fail(1, "the answer was refused: "+a.Reason)
+	}
+	return nil
+}
+
+// Uses of 'k8g ask' flags: a question's kind, workload/why-down and
+// workload/rightsize apart, or --text.
+const (
+	useText      = "--text"
+	useWhyDown   = "workload/why-down"
+	useRightsize = "workload/rightsize"
+)
+
+// askUse is what the flags of a run are checked against: q's kind (its
+// name for the two workload questions), or useText.
+func askUse(q askq.Question, text bool) string {
+	switch {
+	case text:
+		return useText
+	case q.Kind == askq.KindWorkload && q.ID == "rightsize":
+		return useRightsize
+	case q.Kind == askq.KindWorkload:
+		return useWhyDown
+	}
+	return string(q.Kind)
+}
+
+// askFlagScope says which uses a group of 'k8g ask' flags serves;
+// withTools lists the uses they serve only when a model answers with AI
+// tools on.
+type askFlagScope struct {
+	flags     []string
+	what      string
+	uses      []string
+	withTools []string
+	toolsWhat string
+}
+
+var (
+	snapshotUses = []string{string(askq.KindFinding), string(askq.KindIncident), string(askq.KindInvestigation), string(askq.KindCoverage), string(askq.KindSelection), useWhyDown, useText}
+	// askFlagScopes is the one table of which question uses which flag.
+	// Flags not listed (model, AI tools, --language, output) serve every
+	// question.
+	askFlagScopes = []askFlagScope{
+		{flags: []string{"rule"}, what: "finding questions (the finding's rule, when its resource has several)", uses: []string{string(askq.KindFinding)}},
+		{flags: []string{"with", "selector", "owner", "node", "name", "status", "kind", "ref", "refs-file", "limit"}, what: "selection/correlation (the members and the other resource)", uses: []string{string(askq.KindSelection)}},
+		{flags: []string{"sre-file", "prometheus-url", "header", "header-file", "at"}, what: "slo and sla questions (the declarations and their evaluation)", uses: []string{string(askq.KindSLO), string(askq.KindSLA)}},
+		{flags: []string{"period"}, what: "sla questions (the SLA period)", uses: []string{string(askq.KindSLA)}},
+		{flags: []string{"prometheus-endpoint", "prometheus-header", "prometheus-header-file"}, what: "workload/rightsize (its usage history)", uses: []string{useRightsize}},
+		{flags: []string{plaintextCredentialsFlag}, what: "workload/rightsize, slo and sla questions (a credential header over plain http to Prometheus)", uses: []string{useRightsize, string(askq.KindSLO), string(askq.KindSLA)}},
+		{flags: []string{"file"}, what: "questions about a snapshot (a saved evidence file instead of collecting)", uses: append([]string{useRightsize}, snapshotUses...)},
+		{flags: []string{"db"}, what: "case, slo and sla questions", uses: []string{string(askq.KindCase), string(askq.KindSLO), string(askq.KindSLA)},
+			withTools: snapshotUses, toolsWhat: "the AI's case tools, when a model answers with AI tools on (not with no model, ai.answers off or --ai-tools off)"},
+	}
+)
+
+// checkAskFlags refuses, with exit 2, the first flag given for a use it
+// does not serve, naming the flag, what it is for and what was asked
+// (the question's name or --text). toolsRun says whether a model answers
+// with AI tools on, which the withTools uses of a scope need.
+func checkAskFlags(cmd *cobra.Command, use, asked string, toolsRun bool) error {
+	for _, sc := range askFlagScopes {
+		for _, f := range sc.flags {
+			if !cmd.Flags().Changed(f) || slices.Contains(sc.uses, use) {
+				continue
+			}
+			what := sc.what
+			if slices.Contains(sc.withTools, use) {
+				if toolsRun {
+					continue
+				}
+				what += " and " + sc.toolsWhat
+			}
+			return fail(2, fmt.Sprintf("--%s is for %s, not for %s", f, what, asked))
+		}
 	}
 	return nil
 }

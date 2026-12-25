@@ -270,16 +270,62 @@ func timingFirst(rels []correlate.Relation, n int) []correlate.Relation {
 // fallbackModel labels answers WhyDownFallback writes.
 const fallbackModel = "k8g rules (no model)"
 
+// fallbackText are the fixed words of WhyDownFallback in one language.
+// What they wrap (explanations, rule meanings, relation summaries) is
+// K8G's data and stays as written.
+type fallbackText struct {
+	label, ranked, signal, noPods, nothing, noEndpoint, related, pointsTo, alternative, also, check, notProof string
+}
+
+var fallbackTexts = map[Language]fallbackText{
+	LanguageEnglish: {
+		label:       "Why is this app down or failing?",
+		ranked:      "Most likely (K8G's ranking, confidence %.2f): %s on %s: %s %s",
+		signal:      "Strongest signal, from K8G's findings (no ranked hypothesis): %s %s on %d of %d pods",
+		noPods:      "No Pod of %s is in this snapshot, and K8G has no ranked hypothesis for it.",
+		nothing:     "K8G has no ranked hypothesis and no warning or critical finding for %s.",
+		noEndpoint:  "%s has no ready endpoint (%s)",
+		related:     "Related: ",
+		pointsTo:    "Points to: ",
+		alternative: "Alternative (confidence %.2f): %s on %s %s",
+		also:        "Also: %s %s on %d of %d pods %s",
+		check:       "Check: ",
+		notProof:    "Relations and timing are not proof of cause.",
+	},
+	LanguagePortuguese: {
+		label:       "Por que este app caiu ou está falhando?",
+		ranked:      "Mais provável (ranking do K8G, confiança %.2f): %s em %s: %s %s",
+		signal:      "Sinal mais forte, dos achados do K8G (nenhuma hipótese ranqueada): %s %s em %d de %d pods",
+		noPods:      "Nenhum Pod de %s está neste snapshot, e o K8G não tem hipótese ranqueada para ele.",
+		nothing:     "O K8G não tem hipótese ranqueada nem achado de severidade warning ou critical para %s.",
+		noEndpoint:  "%s não tem endpoint pronto (%s)",
+		related:     "Relacionado: ",
+		pointsTo:    "Aponta para: ",
+		alternative: "Alternativa (confiança %.2f): %s em %s %s",
+		also:        "Também: %s %s em %d de %d pods %s",
+		check:       "Verifique: ",
+		notProof:    "Relações e proximidade no tempo não são prova de causa.",
+	},
+}
+
 // WhyDownFallback is K8G's own answer to workload/why-down, written
-// without a model from w and its subject s (FromWhyDown): the top ranked
-// hypothesis with its evidence, the resource it points to, the related
-// resources whose correlation holds (timing before the failures, a shared
-// Node, a dependency with no ready endpoint), the alternatives and one
-// read-only check. It is deterministic and marked Deterministic, not
-// Unverified; it states relations and timing, never proof of cause.
-func WhyDownFallback(w WhyDown, s Subject) Answer {
+// without a model from w and its subject s (FromWhyDown), in the language
+// of o (English when none): the top ranked hypothesis with its evidence,
+// or, when nothing ranks, the strongest finding; the related resources
+// whose correlation holds (timing before the failures, a shared Node, a
+// dependency with no ready endpoint), the alternatives and one read-only
+// check. It points to the hypothesis's resource, else to the finding's,
+// else to the workload: a related resource is listed as a correlation,
+// never pointed to as the cause. It is deterministic and marked
+// Deterministic, not Unverified; it states relations and timing, never
+// proof of cause.
+func WhyDownFallback(w WhyDown, s Subject, o Options) Answer {
 	q, _ := Lookup("workload/why-down")
-	a := Answer{Question: q.Name(), Label: q.Label, Target: s.Target, Model: fallbackModel, Status: StatusAnswered, Deterministic: true, Cited: []Citation{}}
+	tx, ok := fallbackTexts[o.Language]
+	if !ok {
+		tx = fallbackTexts[LanguageEnglish]
+	}
+	a := Answer{Question: q.Name(), Label: tx.label, Target: s.Target, Model: fallbackModel, Status: StatusAnswered, Deterministic: true, Cited: []Citation{}}
 	// Only evidence the subject holds is cited, by its label.
 	cited := map[string]bool{}
 	cite := func(ids []string) string {
@@ -298,26 +344,26 @@ func WhyDownFallback(w WhyDown, s Subject) Answer {
 	line := func(text string) { a.Lines = append(a.Lines, evidence.SafeText(text, 1000)) }
 	hs := w.ranked()
 	fs := causeFirst(w.Summary.Findings)
-	var pointer, fromFinding domain.ResourceRef
+	pointer := w.Workload
 	switch {
 	case len(hs) > 0:
 		h := hs[0]
-		line(fmt.Sprintf("Most likely (K8G's ranking, confidence %.2f): %s on %s: %s %s", h.Confidence, h.Category, refText(h.Resource), h.Explanation, cite(h.EvidenceRefs)))
+		line(fmt.Sprintf(tx.ranked, h.Confidence, h.Category, refText(h.Resource), h.Explanation, cite(h.EvidenceRefs)))
 		pointer = h.Resource
 	case len(fs) > 0:
 		f := fs[0]
-		text := fmt.Sprintf("Most likely, from K8G's findings (no ranked hypothesis): %s %s on %d of %d pods", f.Severity, f.Rule, f.Members, w.Pods.Total)
+		text := fmt.Sprintf(tx.signal, f.Severity, f.Rule, f.Members, w.Pods.Total)
 		if e, ok := knowledge.Lookup(f.Rule); ok && e.Meaning != "" {
 			text += ": " + e.Meaning
 		}
 		line(text + " " + cite(f.EvidenceRefs))
 		if len(f.Sample) > 0 {
-			fromFinding = f.Sample[0]
+			pointer = f.Sample[0]
 		}
 	case w.Pods.Total == 0:
-		line("No Pod of " + refText(w.Workload) + " is in this snapshot, and K8G has no ranked hypothesis for it.")
+		line(fmt.Sprintf(tx.noPods, refText(w.Workload)))
 	default:
-		line("K8G has no ranked hypothesis and no warning or critical finding for " + refText(w.Workload) + ".")
+		line(fmt.Sprintf(tx.nothing, refText(w.Workload)))
 	}
 	var others []domain.ResourceRef
 	var related []string
@@ -344,39 +390,29 @@ func WhyDownFallback(w WhyDown, s Subject) Answer {
 		}
 		var parts []string
 		if cand.Why == correlate.WhyNoEndpoint {
-			parts = append(parts, refText(cand.Ref)+" has no ready endpoint ("+strings.Join(corr.WithState, ", ")+")")
+			parts = append(parts, fmt.Sprintf(tx.noEndpoint, refText(cand.Ref), strings.Join(corr.WithState, ", ")))
 		}
 		for _, rel := range timingFirst(corr.Relations, 2-len(parts)) {
 			parts = append(parts, rel.Summary+" "+cite(rel.EvidenceRefs))
 		}
 		others = append(others, cand.Ref)
-		related = append(related, "Related: "+strings.Join(parts, "; "))
+		related = append(related, tx.related+strings.Join(parts, "; "))
 	}
-	if pointer.Kind == "" {
-		switch {
-		case len(others) > 0:
-			pointer = others[0]
-		case fromFinding.Kind != "":
-			pointer = fromFinding
-		default:
-			pointer = w.Workload
-		}
-	}
-	line("Points to: " + resourceName(pointer))
+	line(tx.pointsTo + resourceName(pointer))
 	for _, r := range related[:min(4, len(related))] {
 		line(r)
 	}
 	for _, h := range hs[min(1, len(hs)):min(3, len(hs))] {
-		line(fmt.Sprintf("Alternative (confidence %.2f): %s on %s %s", h.Confidence, h.Category, refText(h.Resource), cite(h.EvidenceRefs)))
+		line(fmt.Sprintf(tx.alternative, h.Confidence, h.Category, refText(h.Resource), cite(h.EvidenceRefs)))
 	}
 	if len(hs) == 0 {
 		for _, f := range fs[min(1, len(fs)):min(3, len(fs))] {
-			line(fmt.Sprintf("Also: %s %s on %d of %d pods %s", f.Severity, f.Rule, f.Members, w.Pods.Total, cite(f.EvidenceRefs)))
+			line(fmt.Sprintf(tx.also, f.Severity, f.Rule, f.Members, w.Pods.Total, cite(f.EvidenceRefs)))
 		}
 	}
 	check := checkFor(pointer)
-	line("Check: " + check)
-	line("Relations and timing are not proof of cause.")
+	line(tx.check + check)
+	line(tx.notProof)
 	a.Commands = []Command{classify(check)}
 	seen := map[string]bool{}
 	for _, r := range append([]domain.ResourceRef{pointer}, others...) {

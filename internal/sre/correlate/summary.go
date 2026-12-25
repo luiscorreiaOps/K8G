@@ -43,8 +43,10 @@ type Restarts struct {
 
 // FindingCount is one finding rule and severity over the members.
 type FindingCount struct {
-	Rule         string               `json:"rule"`
-	Severity     string               `json:"severity"`
+	Rule     string `json:"rule"`
+	Severity string `json:"severity"`
+	// Members is how many members have the finding; a member with one
+	// finding per container counts once.
 	Members      int                  `json:"members"`
 	Sample       []domain.ResourceRef `json:"sample"`
 	EvidenceRefs []string             `json:"evidenceRefs"`
@@ -197,9 +199,12 @@ func (x *index) summarize(s Selection, pos []int) Summary {
 	kinds, nss, phases, nodes, zones := counter{}, counter{}, counter{}, counter{}, counter{}
 	statuses := counter{}
 	versions := map[string]*Version{}
+	// A member counts once per severity and rule, however many findings
+	// (one per container) it has of them.
 	type fc struct {
-		c   FindingCount
-		ids map[string]bool
+		c       FindingCount
+		ids     map[string]bool
+		members map[int]bool
 	}
 	findings := map[string]*fc{}
 	type ec struct {
@@ -264,12 +269,14 @@ func (x *index) summarize(s Selection, pos []int) Summary {
 			key := f.Severity + "\x00" + f.Analyzer
 			g := findings[key]
 			if g == nil {
-				g = &fc{c: FindingCount{Rule: evidence.Safe(f.Analyzer), Severity: evidence.Safe(f.Severity), Sample: []domain.ResourceRef{}, EvidenceRefs: []string{}}, ids: map[string]bool{}}
+				g = &fc{c: FindingCount{Rule: evidence.Safe(f.Analyzer), Severity: evidence.Safe(f.Severity), Sample: []domain.ResourceRef{}, EvidenceRefs: []string{}}, ids: map[string]bool{}, members: map[int]bool{}}
 				findings[key] = g
 			}
-			g.c.Members++
-			if len(g.c.Sample) < MaxSample {
-				g.c.Sample = append(g.c.Sample, safeRef(m.ref))
+			if !g.members[i] {
+				g.members[i] = true
+				if len(g.c.Sample) < MaxSample {
+					g.c.Sample = append(g.c.Sample, safeRef(m.ref))
+				}
 			}
 			for _, id := range f.EvidenceRefs {
 				if len(g.ids) < maxIDs && !g.ids[id] {
@@ -318,6 +325,7 @@ func (x *index) summarize(s Selection, pos []int) Summary {
 		sum.Restarts.Top = append(sum.Restarts.Top, MemberCount{Ref: safeRef(restarts[i].Ref), Count: restarts[i].Count})
 	}
 	for _, g := range findings {
+		g.c.Members = len(g.members)
 		for id := range g.ids {
 			g.c.EvidenceRefs = append(g.c.EvidenceRefs, id)
 		}

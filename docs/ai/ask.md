@@ -78,23 +78,33 @@ answer may point to, as `Kind/namespace/name` (`Node/name` for a Node).
 
 The model is asked for the most likely cause with citations, one
 `Points to:` line, alternatives and one read-only check. Every resource
-the answer names is checked against the subject's resources. Those that
-match become `pointers`; a model outside this machine names them by
-pseudonym, and the pseudonyms are restored first. Any other resource is
-removed from the text, marked `[resource not in the data removed]` and
-counted in `unknownResources`. When most of the resources an answer
-names were not sent, the whole answer is refused.
+the answer names is checked against the subject's resources, written as
+`Kind/namespace/name`, `namespace/Kind/name`, `Kind namespace/name`
+(the kind spelled as Kubernetes spells it, `Deployment`, `ConfigMap`) or
+`Node/name`. Those that match become `pointers`; a model outside this
+machine names them by pseudonym, and the pseudonyms are restored first.
+Any other resource is removed from the text, marked `[resource not in
+the data removed]` and counted in `unknownResources`; only a
+`namespace/Kind/name` or `Kind namespace/name` written exactly as in
+the data sent (a Pod named in a relation, for example) is left as it
+is, and it is not a pointer. When most of the resources an answer names
+were not sent, the whole answer is refused.
 
 Without a model, or with `ai.answers` off, K8G answers this question
 itself (`deterministic: true`, model `k8g rules (no model)`). It gives
-the top ranked hypothesis with its evidence, or the most specific
-warning or critical finding when nothing ranks. It adds the related
-resources whose correlation holds, the alternatives and one read-only
-`kubectl` command. It points to the hypothesis's resource, else to the
-first related resource with a change or failure before the Pods failed,
-a Node all of them fail on, a denied NetworkPolicy path or a dependency
-with no ready endpoint. This answer states relations and timing, never
-proof of cause.
+the top ranked hypothesis with its evidence ("Most likely"), or, when
+nothing ranks, the most specific warning or critical finding ("Strongest
+signal", never called the most likely cause). It adds the related
+resources whose correlation holds (a change or failure before the Pods
+failed, a Node all of them fail on, a denied NetworkPolicy path or a
+dependency with no ready endpoint), the alternatives and one read-only
+`kubectl` command. It points to the hypothesis's resource, else to a Pod
+with that finding, else to the workload: a related resource is listed as
+`Related:` and in `pointers` after the first, never as what the answer
+points to. With `--language pt-BR` (or `ai.language`) its fixed words
+are in Portuguese ("Aponta para:", "Verifique:"); explanations, rule
+meanings and relation summaries stay as K8G writes them. This answer
+states relations and timing, never proof of cause.
 
 ## Saying it in your words (`--text`, `k8g why`)
 
@@ -200,6 +210,18 @@ and whether data left the machine. Before it is shown:
 
 A refused answer is shown as refused, with the reason; `k8g ask` then
 exits 1.
+
+A flag the question does not use is refused before anything is read or
+asked (exit 2), with the flag and what it is for; it is never ignored.
+`--rule` is for finding questions; `--with` and the selection flags for
+`selection/correlation`; `--sre-file`, `--prometheus-url`, `--header`,
+`--header-file` and `--at` for SLO and SLA questions; `--period` for SLA
+questions; `--prometheus-endpoint` and its header flags for
+`workload/rightsize`; `--allow-plaintext-credentials` for those three;
+`--file` for questions about a snapshot (not case, SLO or SLA); and
+`--db` for case, SLO and SLA questions, or for the AI's case tools when
+a model answers with tools on. `--text` takes none of the
+question-specific flags: name the question to use them.
 
 ## AI tools
 

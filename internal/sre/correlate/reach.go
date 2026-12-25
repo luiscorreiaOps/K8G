@@ -94,20 +94,25 @@ func (c *correlator) reach(pods []int) {
 		n     int64
 		proto string
 	}
+	// Ports are evaluated once per number and protocol: two containers
+	// (or two Service ports) declaring TCP/8080 are one port.
 	var toPorts []port
+	seen := map[port]bool{}
+	addPort := func(n int64, proto string) {
+		pp := port{n, orValue(proto, "TCP")}
+		if !seen[pp] {
+			seen[pp] = true
+			toPorts = append(toPorts, pp)
+		}
+	}
 	if c.with.Kind == "Service" {
 		for _, p := range c.withObs().ServicePorts {
-			toPorts = append(toPorts, port{p.Port, orValue(p.Protocol, "TCP")})
+			addPort(p.Port, p.Protocol)
 		}
 	} else {
-		seen := map[port]bool{}
 		for _, i := range theirs {
 			for _, p := range x.obs(i).PodPorts {
-				pp := port{p.Port, orValue(p.Protocol, "TCP")}
-				if !seen[pp] {
-					seen[pp] = true
-					toPorts = append(toPorts, pp)
-				}
+				addPort(p.Port, p.Protocol)
 			}
 		}
 		sort.Slice(toPorts, func(a, b int) bool { return toPorts[a].n < toPorts[b].n })
@@ -115,15 +120,24 @@ func (c *correlator) reach(pods []int) {
 	if len(toPorts) > maxReachPorts {
 		toPorts = toPorts[:maxReachPorts]
 	}
+	// Holders of a verdict are a set: a member counts once per verdict,
+	// direction and port.
 	type verdictKey struct{ kind, verdict, port string }
 	holders := map[verdictKey][]int{}
+	held := map[verdictKey]map[int]bool{}
 	policyIDs := map[verdictKey][]string{}
 	var order []verdictKey
 	record := func(k verdictKey, members []int, res netreach.Result) {
-		if _, ok := holders[k]; !ok {
+		if _, ok := held[k]; !ok {
 			order = append(order, k)
+			held[k] = map[int]bool{}
 		}
-		holders[k] = append(holders[k], members...)
+		for _, i := range members {
+			if !held[k][i] {
+				held[k][i] = true
+				holders[k] = append(holders[k], i)
+			}
+		}
 		policyIDs[k] = append(policyIDs[k], x.policyEvidence(res)...)
 	}
 	if len(toPorts) == 0 {
@@ -141,14 +155,19 @@ func (c *correlator) reach(pods []int) {
 	if c.with.Kind != "Service" {
 		for _, g := range groups {
 			rep := x.obs(g.rep)
-			ports := rep.PodPorts
-			if len(ports) > maxReachPorts {
-				ports = ports[:maxReachPorts]
+			var ports []port
+			mine := map[port]bool{}
+			for _, p := range rep.PodPorts {
+				pp := port{p.Port, orValue(p.Protocol, "TCP")}
+				if !mine[pp] && len(ports) < maxReachPorts {
+					mine[pp] = true
+					ports = append(ports, pp)
+				}
 			}
 			for _, pp := range ports {
-				label := orValue(pp.Protocol, "TCP") + "/" + strconv.FormatInt(pp.Port, 10)
+				label := pp.proto + "/" + strconv.FormatInt(pp.n, 10)
 				c.checked("NetworkPolicy reachability from " + c.withLabel() + " to the members on " + label)
-				res := netreach.Evaluate(sub, complete, netreach.Query{From: to, To: netreach.Endpoint{Kind: "Pod", Namespace: rep.Ref.Namespace, Name: rep.Ref.Name}, Port: pp.Port, Protocol: orValue(pp.Protocol, "TCP")})
+				res := netreach.Evaluate(sub, complete, netreach.Query{From: to, To: netreach.Endpoint{Kind: "Pod", Namespace: rep.Ref.Namespace, Name: rep.Ref.Name}, Port: pp.n, Protocol: pp.proto})
 				record(verdictKey{RelReachFrom, res.Verdict, label}, g.members, res)
 			}
 		}

@@ -99,7 +99,10 @@ rest, or a minority version.
 `--compare` sets the selection against the rest of its owning workloads.
 For members without an owner, the rest is the rest of their namespaces.
 Each value is counted on both sides with its share. Differences of 20
-points or more are marked notable.
+points or more are marked notable. When `--limit` cut the selection, the
+matching members it did not keep are on neither side: they are not in
+the rest, the heading says how many were left out and `-o json` counts
+them in `comparison.excluded`, with a note.
 
 ## Correlating
 

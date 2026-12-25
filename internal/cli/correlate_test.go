@@ -59,6 +59,37 @@ func TestSelectCommand(t *testing.T) {
 	}
 }
 
+func TestSelectCompareOnALimitedSelection(t *testing.T) {
+	file := shopFile(t, fixture.Options{Pods: 200, Failing: 100})
+	args := []string{"select", "--file", file, "-l", "app=checkout", "--status", "failing", "--limit", "10", "--compare"}
+	out, stderr, code := runCLI(t, args...)
+	if code != 0 {
+		t.Fatalf("code %d: %s", code, stderr)
+	}
+	for _, want := range []string{"Compared with the rest (10 selected, 100 rest, 90 matching left out by --limit)", "the other 90 matching members are on neither side"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q:\n%s", want, out)
+		}
+	}
+	out, _, code = runCLI(t, append(args, "-o", "json")...)
+	var doc struct {
+		Selection struct {
+			Total     int
+			Truncated bool
+		}
+		Comparison struct {
+			Selected, Rest, Excluded int
+			Notes                    []string
+		}
+	}
+	if code != 0 || json.Unmarshal([]byte(out), &doc) != nil {
+		t.Fatalf("json %d %s", code, out)
+	}
+	if !doc.Selection.Truncated || doc.Selection.Total != 100 || doc.Comparison.Selected != 10 || doc.Comparison.Rest != 100 || doc.Comparison.Excluded != 90 || len(doc.Comparison.Notes) != 1 {
+		t.Fatalf("json comparison %+v", doc)
+	}
+}
+
 func TestSelectExitCodes(t *testing.T) {
 	file := shopFile(t, fixture.Options{Pods: 20, Failing: 2})
 	for _, tc := range []struct {

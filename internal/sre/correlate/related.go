@@ -84,13 +84,13 @@ func (x *index) related(pos []int) []Candidate {
 		if o.Node != "" && x.facts(i).failing {
 			count(nodes, domain.ResourceRef{Kind: "Node", Name: o.Node})
 		}
-		for _, n := range o.ConfigMapNames {
+		for _, n := range distinct(o.ConfigMapNames) {
 			count(reads, domain.ResourceRef{Kind: "ConfigMap", Namespace: o.Ref.Namespace, Name: n})
 		}
-		for _, n := range o.SecretNames {
+		for _, n := range distinct(o.SecretNames) {
 			count(reads, domain.ResourceRef{Kind: "Secret", Namespace: o.Ref.Namespace, Name: n})
 		}
-		for _, n := range o.PVCNames {
+		for _, n := range distinct(o.PVCNames) {
 			count(reads, domain.ResourceRef{Kind: "PersistentVolumeClaim", Namespace: o.Ref.Namespace, Name: n})
 		}
 	}

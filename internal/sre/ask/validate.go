@@ -213,7 +213,7 @@ func Validate(raw string, p Prompt) Answer {
 	}
 	sortCitations(a.Cited)
 	if pointing[p.Question.Name()] {
-		if reason := a.point(p.Refs); reason != "" {
+		if reason := a.point(p.Refs, p.User+"\n"+p.ToolText); reason != "" {
 			return refuse(a, reason)
 		}
 	}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/luiscorreiaOps/K8G/internal/analyzers"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/sre/correlate"
 	"github.com/luiscorreiaOps/K8G/internal/sre/correlate/fixture"
 )
@@ -111,17 +112,24 @@ func TestWhyDownFallbackWithoutAModel(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := FromWhyDown(w, b)
-	a := WhyDownFallback(w, s)
+	a := WhyDownFallback(w, s, Options{})
 	if !a.Deterministic || a.Unverified || a.Status != StatusAnswered || a.Model != fallbackModel {
 		t.Fatalf("answer %+v", a)
 	}
 	text := strings.Join(a.Lines, "\n")
-	for _, want := range []string{"pod.oom-killed on 50 of 500 pods", "Points to: Node/node-3", "MemoryPressure", "2 minutes before", "4 minutes before", "payments has no ready endpoint", "Check: kubectl describe node node-3", "not proof of cause"} {
+	// Nothing ranks: the strongest finding leads, is not called the most
+	// likely cause, and is what the answer points to. The Node and the
+	// ConfigMap the failing Pods correlate with are listed as related,
+	// never pointed to as the cause.
+	for _, want := range []string{"Strongest signal, from K8G's findings (no ranked hypothesis): warning pod.oom-killed on 50 of 500 pods", "Points to: Pod/shop/checkout-7d9-00000", "Related: Node node-3 condition MemoryPressure", "2 minutes before", "4 minutes before", "payments has no ready endpoint", "Check: kubectl -n shop logs checkout-7d9-00000 --previous", "not proof of cause"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("fallback lacks %q:\n%s", want, text)
 		}
 	}
-	if len(a.Pointers) != 3 || resourceName(a.Pointers[0]) != "Node/node-3" || resourceName(a.Pointers[1]) != "ConfigMap/shop/"+fixture.ConfigMap {
+	if strings.Contains(text, "Most likely") || strings.Contains(text, "Points to: Node/") || strings.Contains(text, "Points to: ConfigMap/") {
+		t.Errorf("a finding or a correlation is presented as the cause:\n%s", text)
+	}
+	if len(a.Pointers) != 3 || resourceName(a.Pointers[0]) != "Pod/shop/checkout-7d9-00000" || resourceName(a.Pointers[1]) != "Node/node-3" || resourceName(a.Pointers[2]) != "ConfigMap/shop/"+fixture.ConfigMap {
 		t.Fatalf("pointers %v", a.Pointers)
 	}
 	if len(a.Commands) != 1 || !a.Commands[0].ReadOnly {
@@ -140,7 +148,7 @@ func TestWhyDownFallbackWithoutAModel(t *testing.T) {
 	inv := nodeHypothesis(b)
 	w.Investigation = inv
 	s = FromWhyDown(w, b)
-	a = WhyDownFallback(w, s)
+	a = WhyDownFallback(w, s, Options{})
 	if !strings.HasPrefix(a.Lines[0], "Most likely (K8G's ranking, confidence 0.81): node-pressure on Node node-3") || resourceName(a.Pointers[0]) != "Node/node-3" {
 		t.Fatalf("ranked: %v %v", a.Lines, a.Pointers)
 	}
@@ -148,7 +156,7 @@ func TestWhyDownFallbackWithoutAModel(t *testing.T) {
 		t.Fatalf("alternatives: %v", a.Lines)
 	}
 	// Deterministic: the same data, the same answer.
-	if b2 := WhyDownFallback(w, FromWhyDown(w, b)); strings.Join(b2.Lines, "\n") != strings.Join(a.Lines, "\n") {
+	if b2 := WhyDownFallback(w, FromWhyDown(w, b), Options{}); strings.Join(b2.Lines, "\n") != strings.Join(a.Lines, "\n") {
 		t.Fatal("fallback is not deterministic")
 	}
 	// A healthy workload says so and points to itself.
@@ -157,9 +165,99 @@ func TestWhyDownFallbackWithoutAModel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a = WhyDownFallback(wdb, FromWhyDown(wdb, b))
+	a = WhyDownFallback(wdb, FromWhyDown(wdb, b), Options{})
 	if !strings.Contains(a.Lines[0], "no ranked hypothesis and no warning or critical finding") || resourceName(a.Pointers[0]) != "Deployment/shop/db" {
 		t.Fatalf("healthy: %v %v", a.Lines, a.Pointers)
+	}
+}
+
+func TestWhyDownFallbackInPortuguese(t *testing.T) {
+	b, r := shop(t, fixture.Options{DependencyDown: true})
+	w, err := NewWhyDown(b, r, checkout, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := FromWhyDown(w, b)
+	en := WhyDownFallback(w, s, Options{Language: LanguageEnglish})
+	if def := WhyDownFallback(w, s, Options{}); strings.Join(def.Lines, "\n") != strings.Join(en.Lines, "\n") || def.Label != en.Label {
+		t.Fatal("no language must answer in English")
+	}
+	pt := WhyDownFallback(w, s, Options{Language: LanguagePortuguese})
+	text := strings.Join(pt.Lines, "\n")
+	if pt.Label != "Por que este app caiu ou está falhando?" {
+		t.Errorf("label %q", pt.Label)
+	}
+	for _, want := range []string{
+		"Sinal mais forte, dos achados do K8G (nenhuma hipótese ranqueada): warning pod.oom-killed em 50 de 500 pods",
+		"Aponta para: Pod/shop/checkout-7d9-00000",
+		"Relacionado: Node node-3 condition MemoryPressure",
+		"Service shop/payments não tem endpoint pronto",
+		"Também: warning pod.crash-loop em 50 de 500 pods",
+		"Verifique: kubectl -n shop logs checkout-7d9-00000 --previous",
+		"Relações e proximidade no tempo não são prova de causa.",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("pt-BR fallback lacks %q:\n%s", want, text)
+		}
+	}
+	for _, english := range []string{"Strongest signal", "Points to:", "Related:", "Also:", "Check:", "not proof of cause", "has no ready endpoint"} {
+		if strings.Contains(text, english) {
+			t.Errorf("pt-BR fallback keeps the English %q:\n%s", english, text)
+		}
+	}
+	// The same pointers, command and citations in both languages.
+	if len(pt.Pointers) != len(en.Pointers) || pt.Pointers[0] != en.Pointers[0] || pt.Commands[0].Text != en.Commands[0].Text || len(pt.Cited) != len(en.Cited) {
+		t.Fatalf("pt-BR differs beyond its words: %+v vs %+v", pt, en)
+	}
+	// A ranked hypothesis and its alternatives.
+	w.Investigation = nodeHypothesis(b)
+	pt = WhyDownFallback(w, FromWhyDown(w, b), Options{Language: LanguagePortuguese})
+	if !strings.HasPrefix(pt.Lines[0], "Mais provável (ranking do K8G, confiança 0.81): node-pressure em Node node-3") || !strings.Contains(strings.Join(pt.Lines, "\n"), "Alternativa (confiança 0.55): oom-killed em Pod shop/checkout-7d9-00001") {
+		t.Fatalf("pt-BR ranked: %q", pt.Lines)
+	}
+	// A healthy workload, and one without Pods.
+	db := domain.ResourceRef{Kind: "Deployment", Namespace: "shop", Name: fixture.DB}
+	wdb, _ := NewWhyDown(b, r, db, nil)
+	if pt := WhyDownFallback(wdb, FromWhyDown(wdb, b), Options{Language: LanguagePortuguese}); pt.Lines[0] != "O K8G não tem hipótese ranqueada nem achado de severidade warning ou critical para Deployment shop/db." {
+		t.Fatalf("pt-BR healthy: %q", pt.Lines[0])
+	}
+}
+
+func TestWhyDownCountsPodsNotContainers(t *testing.T) {
+	// 5 of 20 Pods crash-loop, each with two containers in that state: the
+	// analyzers report every finding twice per Pod.
+	b := fixture.Shop(fixture.Options{Pods: 20, Failing: 5})
+	var ev []domain.Evidence
+	for _, e := range b.Evidence {
+		o := e.Observation
+		if o.Ref.Kind == "Pod" && len(o.Containers) == 1 && o.Containers[0].Waiting == "CrashLoopBackOff" {
+			c := o.Containers[0]
+			c.Name = "sidecar"
+			o.Containers = append(o.Containers, c)
+		}
+		ev = append(ev, evidence.New(o, fixture.CollectedAt))
+	}
+	b.Evidence = ev
+	r := analyzers.Analyze(b)
+	w, err := NewWhyDown(b, r, checkout, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := FromWhyDown(w, b)
+	findings := strings.Join(s.Findings, "\n")
+	for _, want := range []string{"warning pod.crash-loop on 5 pods", "warning pod.oom-killed on 5 pods", "info pod.missing-resource-requests on 20 pods"} {
+		if !strings.Contains(findings, want) {
+			t.Errorf("subject lacks %q:\n%s", want, findings)
+		}
+	}
+	text := strings.Join(WhyDownFallback(w, s, Options{}).Lines, "\n")
+	for _, want := range []string{"pod.oom-killed on 5 of 20 pods", "pod.crash-loop on 5 of 20 pods"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("fallback lacks %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "on 10 of 20 pods") {
+		t.Fatalf("a Pod was counted once per container:\n%s", text)
 	}
 }
 

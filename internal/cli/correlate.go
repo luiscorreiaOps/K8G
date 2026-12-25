@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -42,11 +43,6 @@ func (f *selectionFlags) register(cmd *cobra.Command, withFile bool) {
 	if withFile {
 		fl.StringVar(&f.file, "file", "", "Read a saved evidence file (from scan --export) instead of the cluster")
 	}
-}
-
-// set reports whether any selection flag was given.
-func (f *selectionFlags) set() bool {
-	return f.selector != "" || f.owner != "" || f.node != "" || f.name != "" || f.status != "" || len(f.kinds) > 0 || len(f.refs) > 0 || f.refsFile != ""
 }
 
 // selectionNamespace is the namespace the selection is limited to: -n when
@@ -107,23 +103,38 @@ func (f *selectionFlags) query(cmd *cobra.Command, cfg *config.Config, all bool)
 }
 
 // readRefsFile reads a regular file (not a link, device or pipe) of at
-// most correlate.MaxRefsFileBytes. Its content is only parsed as refs.
+// most correlate.MaxRefsFileBytes. It is opened without following a link
+// and without blocking, and what was opened is checked again (a regular
+// file, the same one as checked, within the size cap), so a file swapped
+// between the check and the open is refused. Its content is only parsed
+// as refs.
 func readRefsFile(path string) ([]byte, error) {
+	notRegular := errors.New("not a regular file (links, devices and pipes are refused)")
 	st, err := os.Lstat(path)
 	if err != nil {
 		return nil, errors.New("cannot read the file")
 	}
 	if !st.Mode().IsRegular() {
-		return nil, errors.New("not a regular file (links, devices and pipes are refused)")
+		return nil, notRegular
 	}
-	if st.Size() > correlate.MaxRefsFileBytes {
-		return nil, fmt.Errorf("larger than %d bytes", correlate.MaxRefsFileBytes)
-	}
-	fh, err := os.Open(path)
+	fh, err := os.OpenFile(path, os.O_RDONLY|refsFileOpenFlags, 0) // #nosec G304 -- a path the user named, checked before and after the open
 	if err != nil {
+		if errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.EMLINK) {
+			return nil, notRegular
+		}
 		return nil, errors.New("cannot read the file")
 	}
 	defer fh.Close()
+	opened, err := fh.Stat()
+	if err != nil {
+		return nil, errors.New("cannot read the file")
+	}
+	if !opened.Mode().IsRegular() || !os.SameFile(st, opened) {
+		return nil, notRegular
+	}
+	if opened.Size() > correlate.MaxRefsFileBytes {
+		return nil, fmt.Errorf("larger than %d bytes", correlate.MaxRefsFileBytes)
+	}
 	content, err := io.ReadAll(io.LimitReader(fh, correlate.MaxRefsFileBytes+1))
 	if err != nil {
 		return nil, errors.New("cannot read the file")
@@ -453,7 +464,11 @@ func renderSelection(out io.Writer, doc selectOutput, offset, rows, page int) er
 		}
 	}
 	if c := doc.Comparison; c != nil {
-		v.heading(fmt.Sprintf("Compared with the rest (%d selected, %d rest)", c.Selected, c.Rest))
+		heading := fmt.Sprintf("Compared with the rest (%d selected, %d rest)", c.Selected, c.Rest)
+		if c.Excluded > 0 {
+			heading = fmt.Sprintf("Compared with the rest (%d selected, %d rest, %d matching left out by --limit)", c.Selected, c.Rest, c.Excluded)
+		}
+		v.heading(heading)
 		v.wrapped(3, 0, tui.Meta, "Within "+strings.Join(c.Scope, ", ")+fmt.Sprintf("; restarts per member %.2f selected, %.2f rest. Differences, not causes.", c.SelectedRestarts.Mean, c.RestRestarts.Mean))
 		shown := 0
 		v.block(func(w io.Writer) {

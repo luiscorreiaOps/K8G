@@ -57,9 +57,13 @@ type Comparison struct {
 	// Scope names the owners or namespaces compared within.
 	Scope []string `json:"scope"`
 	// Kinds are the member kinds compared (the rest has the same kinds).
-	Kinds       []string     `json:"kinds"`
-	Selected    int          `json:"selected"`
-	Rest        int          `json:"rest"`
+	Kinds    []string `json:"kinds"`
+	Selected int      `json:"selected"`
+	Rest     int      `json:"rest"`
+	// Excluded counts the members the query matched but the selection did
+	// not keep (its limit): they are on neither side, so the rest never
+	// holds a member of the selection.
+	Excluded    int          `json:"excluded,omitempty"`
 	Differences []Difference `json:"differences"`
 	// Truncated is true when more differences than listed were found;
 	// notable ones are kept first.
@@ -72,15 +76,46 @@ type Comparison struct {
 // Compare sets s against the rest of its members' ownership roots, or of
 // their namespaces when a member has no owner: statuses, phases, nodes,
 // zones, versions, images, finding rules and Event reasons, each counted
-// on both sides with its share, and restarts per member.
+// on both sides with its share, and restarts per member. When s was cut
+// to its limit, the members it matched but did not keep are left out of
+// the rest (Excluded) and a note says so.
 func Compare(b domain.Bundle, r domain.Report, s Selection) Comparison {
 	x := newIndex(b, r)
-	return x.compare(x.members(s))
+	pos := x.members(s)
+	if !s.Truncated {
+		return x.compare(pos, nil)
+	}
+	kept := map[int]bool{}
+	for _, i := range pos {
+		kept[i] = true
+	}
+	cq, err := x.compile(s.Query)
+	if err != nil {
+		c := x.compare(pos, nil)
+		c.Notes = append(c.Notes, fmt.Sprintf("The selection was cut to %d of %d matching members by its limit, and the others could not be found again: the rest may include some of them.", len(s.Members), s.Total))
+		return c
+	}
+	hits, _, _ := x.match(cq)
+	var dropped []int
+	for _, i := range hits {
+		if !kept[i] {
+			dropped = append(dropped, i)
+		}
+	}
+	c := x.compare(pos, dropped)
+	c.Excluded = len(dropped)
+	c.Notes = append(c.Notes, fmt.Sprintf("The selection was cut to %d of %d matching members by its limit: the comparison sets those %d against the rest, and the other %d matching members are on neither side.", len(pos), len(pos)+len(dropped), len(pos), len(dropped)))
+	return c
 }
 
-func (x *index) compare(pos []int) Comparison {
+// compare sets the members at pos against the rest of their scope;
+// excluded are positions on neither side.
+func (x *index) compare(pos, excluded []int) Comparison {
 	c := Comparison{Basis: BasisOwner, Scope: []string{}, Kinds: []string{}, Differences: []Difference{}}
 	in := map[int]bool{}
+	for _, i := range excluded {
+		in[i] = true
+	}
 	kinds := map[string]bool{}
 	roots := map[string]domain.ResourceRef{}
 	namespaces := map[string]bool{}

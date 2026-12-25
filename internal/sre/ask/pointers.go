@@ -27,6 +27,11 @@ var (
 	namespacedRef = regexp.MustCompile(`\b([A-Za-z][A-Za-z0-9]{1,62})/([A-Za-z0-9](?:[-A-Za-z0-9]{0,61}[A-Za-z0-9])?)/([A-Za-z0-9](?:[A-Za-z0-9._:-]{0,251}[A-Za-z0-9])?)`)
 	clusterRef    = regexp.MustCompile(`(?i)\b(node|nodes|persistentvolume|pv)/([A-Za-z0-9](?:[A-Za-z0-9._:-]{0,251}[A-Za-z0-9])?)\b(?:[^/]|$)`)
 	pointsTo      = regexp.MustCompile(`(?i)^\W*(points? to|aponta para)\b`)
+	// namespaceFirst is namespace/Kind/name; spaced is "Kind namespace/name",
+	// the way the data itself writes resources, with Kind written exactly
+	// as its canonical name (Deployment, Pod, ConfigMap, ...).
+	namespaceFirst = regexp.MustCompile(`\b([a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?)/([A-Za-z][A-Za-z0-9]{1,62})/([A-Za-z0-9](?:[A-Za-z0-9._:-]{0,251}[A-Za-z0-9])?)`)
+	spaced         = regexp.MustCompile(`\b([A-Z][A-Za-z]{1,62})[ \t]+([a-z](?:[-a-z0-9]{0,61}[a-z0-9])?)/([A-Za-z0-9](?:[A-Za-z0-9._:-]{0,251}[A-Za-z0-9])?)`)
 )
 
 // clusterKinds are kinds named without a namespace.
@@ -34,9 +39,13 @@ var clusterKinds = map[string]bool{"Node": true, "PersistentVolume": true}
 
 // point checks the resources a's lines name against refs: known ones
 // become Pointers (those on a "Points to:" line first), unknown ones are
-// removed and marked. It returns a refusal reason when most named
-// resources are unknown.
-func (a *Answer) point(refs []domain.ResourceRef) string {
+// removed and marked. A resource is recognized as Kind/namespace/name,
+// namespace/Kind/name, "Kind namespace/name" or Node/name (and
+// PersistentVolume/name). A "Kind namespace/name" or namespace/Kind/name
+// that is not in refs but is written as is in data, the text sent, is
+// left alone and is not a pointer. It returns a refusal reason when most
+// named resources are unknown.
+func (a *Answer) point(refs []domain.ResourceRef, data string) string {
 	known := map[string]domain.ResourceRef{}
 	for _, r := range refs {
 		known[pointerKey(r.Kind, r.Namespace, r.Name)] = r
@@ -93,6 +102,38 @@ func (a *Answer) point(refs []domain.ResourceRef) string {
 			}
 			bad++
 			return RemovedResource + tail
+		})
+		// The other spellings: the kind must be a kind, and a string that
+		// is also a Kind/namespace/name (a namespace named like a kind) was
+		// read above.
+		other := func(m, kind, ns, name string) string {
+			k, isKind := correlate.CanonicalKind(kind)
+			if !isKind || clusterKinds[k] {
+				return m
+			}
+			if r, ok := check(kind, ns, name); ok {
+				keep(r)
+				return m
+			}
+			if strings.Contains(data, m) {
+				return m
+			}
+			bad++
+			return RemovedResource
+		}
+		line = namespaceFirst.ReplaceAllStringFunc(line, func(m string) string {
+			p := namespaceFirst.FindStringSubmatch(m)
+			if _, ambiguous := correlate.CanonicalKind(p[1]); ambiguous {
+				return m
+			}
+			return other(m, p[2], p[1], p[3])
+		})
+		line = spaced.ReplaceAllStringFunc(line, func(m string) string {
+			p := spaced.FindStringSubmatch(m)
+			if k, _ := correlate.CanonicalKind(p[1]); k != p[1] {
+				return m // prose ("Pods 3/5"), not a kind's own name
+			}
+			return other(m, p[1], p[2], p[3])
 		})
 		a.Lines[i] = line
 	}

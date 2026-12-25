@@ -336,10 +336,13 @@ ranked hypotheses, the change timeline, how the failing Pods differ from
 the rest and how they relate to their Nodes, ConfigMaps, Secrets (by
 name), PVCs, Services and Services with no ready endpoint. The answer
 must point to one resource of that data ("Points to:"); any other
-resource it names is removed and marked. Without a model, K8G answers
-it itself from its rules: top hypothesis, evidence, related resources
-and one read-only check. selection/correlation takes the selection
-flags of 'k8g select' and --with, as 'k8g correlate' does.
+resource it names (Kind/namespace/name, namespace/Kind/name, "Kind
+namespace/name" or Node/name) that is not in the data sent is removed
+and marked. Without a model, K8G answers it itself from its rules: top
+hypothesis (or, when nothing ranks, the strongest finding), evidence,
+related resources and one read-only check, in the --language asked.
+selection/correlation takes the selection flags of 'k8g select' and
+--with, as 'k8g correlate' does.
 
 --text routes a sentence in Portuguese or English ("meu app web caiu")
 locally to one question and target ('k8g why' is the same); several
@@ -353,7 +356,8 @@ outside this machine gets pseudonyms instead of names, through the
 egress guard. The command logs who asked which question about what,
 with which model and whether data left the machine, and every tool call
 with its validated arguments and outcome, never the content.
-It exits 1 when the answer is refused. See docs/ai/ask.md.`,
+It exits 1 when the answer is refused, and 2, before anything is read
+or asked, for a flag the question does not use. See docs/ai/ask.md.`,
 		Example: `# List the questions
 k8g ask list
 # What does this finding mean? Local model, saved snapshot

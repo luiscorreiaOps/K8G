@@ -584,6 +584,10 @@
           "type": "integer",
           "minimum": 0
         },
+        "excluded": {
+          "type": "integer",
+          "minimum": 0
+        },
         "differences": {
           "type": "array",
           "items": {

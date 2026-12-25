@@ -352,13 +352,40 @@ func (x *index) selectMembers(q Query) (Selection, error) {
 		return Selection{Query: q}, err
 	}
 	sel := Selection{Query: q, Members: []domain.ResourceRef{}}
-	var ownerNS map[string]bool
+	hits, matchedRefs, ownerNS := x.match(c)
+	if len(ownerNS) > 1 && c.owner.namespace == "" {
+		var list []string
+		for n := range ownerNS {
+			list = append(list, n)
+		}
+		sort.Strings(list)
+		return Selection{Query: q}, invalid("owner %s/%s exists in several namespaces (%s); name it as namespace/Kind/name", c.owner.kind, c.owner.name, strings.Join(list, ", "))
+	}
+	sort.Slice(hits, func(a, b int) bool { return lessRef(x.obs(hits[a]).Ref, x.obs(hits[b]).Ref) })
+	sel.Total = len(hits)
+	if len(hits) > c.limit {
+		hits, sel.Truncated = hits[:c.limit], true
+	}
+	for _, i := range hits {
+		sel.Members = append(sel.Members, x.obs(i).Ref)
+	}
+	for _, r := range q.Refs {
+		if !matchedRefs[refID(r)] {
+			sel.Unresolved = append(sel.Unresolved, safeRef(r))
+		}
+	}
+	return sel, nil
+}
+
+// match returns every evidence position c selects, before the limit, in
+// evidence order; the refs that matched; and, with an owner, the
+// namespaces it was found in.
+func (x *index) match(c *compiled) (hits []int, matchedRefs, ownerNS map[string]bool) {
 	if c.owner != nil {
 		ownerNS = map[string]bool{}
 	}
-	matchedRefs := map[string]bool{}
+	matchedRefs = map[string]bool{}
 	seen := map[string]bool{}
-	var hits []int
 	for i := range x.b.Evidence {
 		o := x.obs(i)
 		ref := o.Ref
@@ -414,28 +441,7 @@ func (x *index) selectMembers(q Query) (Selection, error) {
 		seen[id] = true
 		hits = append(hits, i)
 	}
-	if len(ownerNS) > 1 && c.owner.namespace == "" {
-		var list []string
-		for n := range ownerNS {
-			list = append(list, n)
-		}
-		sort.Strings(list)
-		return Selection{Query: q}, invalid("owner %s/%s exists in several namespaces (%s); name it as namespace/Kind/name", c.owner.kind, c.owner.name, strings.Join(list, ", "))
-	}
-	sort.Slice(hits, func(a, b int) bool { return lessRef(x.obs(hits[a]).Ref, x.obs(hits[b]).Ref) })
-	sel.Total = len(hits)
-	if len(hits) > c.limit {
-		hits, sel.Truncated = hits[:c.limit], true
-	}
-	for _, i := range hits {
-		sel.Members = append(sel.Members, x.obs(i).Ref)
-	}
-	for _, r := range q.Refs {
-		if !matchedRefs[refID(r)] {
-			sel.Unresolved = append(sel.Unresolved, safeRef(r))
-		}
-	}
-	return sel, nil
+	return hits, matchedRefs, ownerNS
 }
 
 func labelsMatch(reqs []hashedRequirement, l map[string]string) bool {

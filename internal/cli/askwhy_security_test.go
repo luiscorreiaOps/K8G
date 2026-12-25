@@ -21,10 +21,13 @@ func TestWhyDownWithoutAModelIsK8GsOwnAnswer(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("%d %s", code, errOut)
 	}
-	for _, want := range []string{"K8G's rules, no model", "pod.oom-killed on 50 of 500 pods", "Points to: Node/node-3", "4 minutes before", "payments has no ready endpoint", "POINTS TO", "read-only; not run by K8G", "no model was asked"} {
+	for _, want := range []string{"K8G's rules, no model", "Strongest signal", "pod.oom-killed on 50 of 500 pods", "Points to: Pod/shop/checkout-7d9-00000", "Related: Node node-3", "4 minutes before", "payments has no ready endpoint", "POINTS TO", "read-only; not run by K8G", "no model was asked"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
+	}
+	if strings.Contains(out, "Most likely") || strings.Contains(out, "Points to: Node/node-3") {
+		t.Errorf("a finding or a correlation is presented as the cause:\n%s", out)
 	}
 	code, out, _ = runK8G(t, "ask", "workload/why-down", "pod/checkout-7d9-00003", "--file", file, "-o", "json")
 	var a struct {
@@ -32,8 +35,18 @@ func TestWhyDownWithoutAModelIsK8GsOwnAnswer(t *testing.T) {
 		Target                    string
 		Pointers                  []struct{ Kind, Name string }
 	}
-	if code != 0 || json.Unmarshal([]byte(out), &a) != nil || !a.Deterministic || a.Unverified || a.Target != "Deployment shop/checkout" || a.Pointers[0].Name != "node-3" {
+	if code != 0 || json.Unmarshal([]byte(out), &a) != nil || !a.Deterministic || a.Unverified || a.Target != "Deployment shop/checkout" || a.Pointers[0].Kind != "Pod" || a.Pointers[0].Name != "checkout-7d9-00000" || a.Pointers[1].Name != "node-3" {
 		t.Fatalf("json %d %s", code, out)
+	}
+	// Without a model, --language pt-BR answers in Portuguese too.
+	code, out, errOut = runK8G(t, "ask", "workload/why-down", "shop/deployment/checkout", "--file", file, "--language", "pt-BR")
+	if code != 0 {
+		t.Fatalf("pt-BR: %d %s", code, errOut)
+	}
+	for _, want := range []string{"Por que este app caiu ou está falhando?", "Sinal mais forte", "em 50 de 500 pods", "Aponta para: Pod/shop/checkout-7d9-00000", "Relacionado: Node node-3", "Verifique: kubectl -n shop logs checkout-7d9-00000 --previous"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("pt-BR output lacks %q:\n%s", want, out)
+		}
 	}
 	for _, tc := range []struct {
 		args []string
