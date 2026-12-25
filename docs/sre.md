@@ -300,7 +300,13 @@ two disagreeing is an error).
   of the longest burn window, on a grid aligned to the step. Step `i`
   covers `[start + i*step, start + (i+1)*step)` and is answered by the
   point at its end. Series are summed (at most 64). `bad` is turned into
-  `good = total - bad`; `good > total` is clamped and counted.
+  `good = total - bad`; `good > total` is clamped and counted. A `bad`
+  query that returns no series at all in the read (a 5xx counter that
+  Prometheus has not seen yet) means no bad events: each step whose
+  `total` is answered counts with `bad = 0` and as covered, and
+  `quality.badAbsentSteps` says how many steps were read that way. A
+  missing `total` is always a gap, and a `good` query without series is
+  never read as 0.
 - **latency**: one series; a step is good when its value is at or under the
   threshold, bad above it or when `+Inf`, and has no traffic when `NaN`
   (no requests). The unit is seconds of good time.
@@ -351,14 +357,58 @@ above `share * period / long`:
 window the thresholds are 14.4, 6, 3 and 1. Alert states are computed and
 shown; K8G sends them nowhere.
 
-Forecast, from the 1h burn `B`: `exhausted` when remaining is 0 or less;
-`none` when `B` is 0, or the window rolls and `B <= 1` (the budget then
-lasts), or a calendar month ends first; otherwise it runs out in
-`remaining% / 100 * period / B` seconds. It is a straight line from the
-last hour, not a prediction.
+An alert whose long or short window the step does not divide is
+`unevaluable`: it can never fire. A step of 10m, 15m or 30m leaves
+page-1h (its 5m short window) unevaluable, and 1h leaves page-1h and
+page-6h, so no page alert at all; 1m and 5m serve every alert. `slo
+validate` lists these as warnings (`warnings` in its JSON), `status` and
+`check` repeat them, and `check --fail-on page` (or `ticket`, `at-risk`)
+stops with exit 2 before reading anything when an SLO's step leaves no
+alert of that severity to evaluate, instead of passing forever.
+
+Forecast, from the 1h burn `B`, assuming `B` and the window's average
+traffic `r = total / seconds with data` go on: `exhausted` when remaining
+is 0 or less; `none` when `B` is 0. The budget is a ratio (`allowed = b *
+total`), so it is not a fixed pool that `B` drains:
+
+- **calendar-month.** Nothing leaves the window and the allowance grows
+  with the traffic. With `e` the seconds of the month with data so far
+  (the elapsed time when there are no gaps), `c` the consumed fraction and
+  `t` seconds from now, bad reaches allowed when
+  `c*b*r*e + B*b*r*t = b*r*(e + t)`, so
+
+  ```
+  t = e * (1 - c) / (B - 1)          seconds, only when B > 1
+  x = E * (1 - c) / (B - 1)          the same as a fraction of the month,
+                                     E = e / period (x and E in one unit)
+  ```
+
+  `B <= 1` is `none` (the allowance grows at least as fast as the
+  errors), and so is a `t` at or past the end of the month. Day 1 of 30
+  at 50% consumed and `B = 2` runs out in half a day; day 20 at 94.9% and
+  `B = 0.5` never does.
+- **rolling.** The oldest steps leave as new ones enter. The window is
+  replayed forward step by step (at most 4320 slices): the good and bad of
+  the steps that leave are taken out, `r` per second enters with `B * b`
+  of it bad, and the forecast is the first time bad reaches `b * total`,
+  interpolated within the slice. Not within one window is `none`: after a
+  window has gone by, consumption is `B`. Recent errors can therefore run
+  a budget out at `B <= 1`, and old errors leaving can make it last longer
+  than `remaining / B`.
+
+A forecast past the window or month end, or too far to hold as a time,
+is `none`, never a wrapped date. It is a projection of the last hour, not
+a prediction.
 
 State: `no-data` (no traffic or no data in the window) before `exhausted`
-(remaining <= 0) before `at-risk` (an alert fires) before `ok`.
+(remaining <= 0) before `at-risk` (an alert fires) before `ok`. A
+calendar month that has just begun is `period-start`, not `no-data`: from
+00:00 UTC on the 1st until the first step ends its window is empty, and
+for its first hour a window with data but no traffic yet is too young to
+measure. A young window with no data at all is still `no-data`.
+`check --fail-on no-data` does not fire on `period-start`, so a cron run
+at midnight on the 1st does not fail every month; burn rates and alerts
+still read the hours before midnight.
 
 ### Commands
 
@@ -370,7 +420,9 @@ k8g slo check    [NAME...] [--fail-on exhausted,page,ticket,at-risk,no-data,low-
 ```
 
 `-o json|yaml` everywhere (`status` follows
-`schemas/slo-report.v1alpha1.json`). `check` exits 6 when an SLO meets a
+`schemas/slo-report.v1alpha1.json`). `--db` must name an existing file:
+a path that does not exist stops with exit 2, never an empty database
+read as "no incidents" (the same holds for `k8g sla`). `check` exits 6 when an SLO meets a
 `--fail-on` condition (default `exhausted,page`), 0 otherwise; a usage or
 declaration error exits 2 and an unknown name 3. `--at` evaluates as of an
 RFC 3339 time.
@@ -481,7 +533,10 @@ clock:
 
 A timer stopped at or under its limit is **met** (exactly at the limit is
 met), past it **breached** (stopped or still running), and running under
-it **pending**; a stop before the start is **unknown**. The deadline is
+it **pending**; a stop before the start is **unknown**. With `--at`, a
+response recorded after `--at` has not happened yet: detected 10:00,
+acknowledged 10:30 with a 15m limit is pending at 10:10 (10 minutes
+elapsed), breached from 10:15. The deadline is
 where the clock reaches the limit. Maintenance does not pause timers. A
 case that spans two periods counts in the period it was detected in. A
 reopened case is judged per episode.
@@ -520,7 +575,8 @@ differ, the check stops with exit 2).
 - Watch integration, in-cluster evaluation and an SLO metrics endpoint
   are not in this version: `k8g slo` and `k8g sla` are CLI evaluations
   (cron or CI), and the Helm chart declares nothing for them.
-- The forecast and the at-risk projection are straight lines from the
+- The SLO forecast assumes the last hour's burn and the window's average
+  traffic go on; the SLA at-risk projection is a straight line from the
   last hour.
 
 ## Selecting and correlating resources
@@ -584,6 +640,11 @@ rightsize:
   labels: {pod: pod, container: container, namespace: namespace}
   policy: {cpuPercentile: 95, memoryPercentile: 99, cpuHeadroom: 0.15}
 ```
+
+Keys of the `rightsize` section, like those of `sre`, are case-sensitive:
+`CPUPercentile` next to `cpuPercentile`, or a `Rightsize` section next to
+`rightsize`, is an unknown field and the config is refused, so one
+spelling cannot silently override the other.
 
 Bounds: window 24h to 90d (`--since`, default 14d); step 5m, longer for
 windows over about 34 days so a series stays under 10000 points; range
@@ -721,7 +782,13 @@ records a state change, and `sre.Decide` is its only gate.
 sla/risk NAME --period P` why an SLA is at risk. Both evaluate the
 declaration first (same flags as `slo status` and `sla status`) and send
 only the figures: never the PromQL; an SLA's party is sent as `party-1`
-and its owner as `person-1`.
+and its owner as `person-1`. The SLA's and the SLOs' own names are sent as
+`sla-1`, `slo-1`, `slo-2`, ... (a name such as `customer-a-gold` would name
+the party), and `RestoreNames` in `internal/sre/ask` puts the declared
+names back, as whole tokens, in the validated answer on this machine. A
+read error is sent only as its class (`timeout`, `unreachable`,
+`bad query` or `no data`), never its text: a Prometheus error can quote a
+series' labels, customer names included.
 
 `workload/rightsize` (`k8g ask workload/rightsize ns/deployment/name
 --prometheus-endpoint ...`) explains a workload's rightsizing from the

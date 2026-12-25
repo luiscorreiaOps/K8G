@@ -544,24 +544,32 @@ func askSRE(cmd *cobra.Command, out io.Writer, output string, cfg *config.Config
 	if name == "" {
 		return fail(2, q.Name()+" needs the name of a declared "+string(q.Kind)+"; 'k8g "+string(q.Kind)+" list' shows them")
 	}
-	var s askq.Subject
+	var (
+		s     askq.Subject
+		names map[string]string
+	)
 	if q.Kind == askq.KindSLO {
 		rep, err := runSLOs(cmd, cfg, sf, []string{name})
 		if err != nil {
 			return err
 		}
 		s = askq.FromSLO(rep.SLOs[0])
+		names = askq.SLOPseudonyms(rep.SLOs[0])
 	} else {
 		rep, err := runSLAs(cmd, cfg, sf, []string{name}, period)
 		if err != nil {
 			return err
 		}
 		s = askq.FromSLA(rep.SLAs[0])
+		names = askq.SLAPseudonyms(rep.SLAs[0])
 	}
 	a, err := rt.ask(cmd.Context(), q, s, domain.Bundle{}, domain.Report{})
 	if err != nil {
 		return fail(1, "the model did not answer: "+err.Error())
 	}
+	// The declared names went to the model as slo-1, sla-1; the answer
+	// shown here names them again.
+	a = askq.RestoreNames(a, names)
 	switch output {
 	case "json", "yaml":
 		err = writeStructured(out, output, a)

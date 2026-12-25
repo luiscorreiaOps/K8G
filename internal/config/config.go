@@ -554,20 +554,29 @@ func ReadTrusted(path string, max int64) ([]byte, error) {
 	return raw, nil
 }
 
-// checkSREKeys applies sre.CheckKeys to the sre section: its keys must be
-// spelled exactly, so a differently cased key cannot override another.
+// exactSections are the sections of the config whose keys must be spelled
+// exactly, with the type each decodes into: encoding/json matches keys
+// without regard to case, so "CPUPercentile" next to "cpuPercentile", or a
+// "Rightsize" section next to "rightsize", would let the later one win
+// silently.
+var exactSections = map[string]any{"sre": sre.Declarations{}, "rightsize": Rightsize{}}
+
+// checkSREKeys applies sre.CheckKeysAs to the sre and rightsize sections
+// and refuses a top-level key that differs from one of them only in case.
 func checkSREKeys(raw []byte) error {
 	var top map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &top); err != nil {
 		return errors.New("invalid config JSON")
 	}
 	for k, v := range top {
-		if strings.EqualFold(k, "sre") && k != "sre" {
-			return fmt.Errorf("unknown field %q: the section is sre", k)
-		}
-		if k == "sre" {
-			if err := sre.CheckKeys(v); err != nil {
-				return fmt.Errorf("sre section of the config: %v", err)
+		for name, like := range exactSections {
+			if strings.EqualFold(k, name) && k != name {
+				return fmt.Errorf("unknown field %q: the section is %s (keys are case-sensitive)", k, name)
+			}
+			if k == name {
+				if err := sre.CheckKeysAs(v, like); err != nil {
+					return fmt.Errorf("%s section of the config: %v", name, err)
+				}
 			}
 		}
 	}

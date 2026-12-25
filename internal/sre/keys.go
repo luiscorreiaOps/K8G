@@ -14,13 +14,20 @@ import (
 // so "Window" would otherwise fill window, and with both present the
 // later one would silently win.
 func CheckKeys(raw []byte) error {
+	return CheckKeysAs(raw, Declarations{})
+}
+
+// CheckKeysAs is CheckKeys for a document decoded into a value of like's
+// type, such as the rightsize section of --config: every struct key must
+// match its json tag exactly; map keys are free.
+func CheckKeysAs(raw []byte, like any) error {
 	var v any
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.UseNumber()
 	if err := d.Decode(&v); err != nil {
 		return err
 	}
-	return exactKeys(v, reflect.TypeOf(Declarations{}), "")
+	return exactKeys(v, reflect.TypeOf(like), "")
 }
 
 func exactKeys(v any, t reflect.Type, path string) error {

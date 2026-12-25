@@ -124,7 +124,8 @@
             "ok",
             "at-risk",
             "exhausted",
-            "no-data"
+            "no-data",
+            "period-start"
           ]
         },
         "attainmentPercent": {
@@ -319,7 +320,8 @@
           "enum": [
             "ok",
             "firing",
-            "no-data"
+            "no-data",
+            "unevaluable"
           ]
         }
       }
@@ -387,6 +389,10 @@
           "minimum": 0
         },
         "noTrafficSteps": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "badAbsentSteps": {
           "type": "integer",
           "minimum": 0
         },

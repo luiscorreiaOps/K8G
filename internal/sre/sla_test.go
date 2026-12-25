@@ -165,7 +165,7 @@ func TestResponseTimers(t *testing.T) {
 	}
 	exact := det.Add(15 * time.Minute)
 	late := det.Add(16 * time.Minute)
-	res := det.Add(3 * time.Hour)
+	res := det.Add(20 * time.Minute)
 	cases := []Case{
 		mk("at-limit", "critical", &exact, &res),
 		mk("late", "critical", &late, &res),
@@ -189,6 +189,46 @@ func TestResponseTimers(t *testing.T) {
 	st = EvaluateSLA(a, p, SLAInput{Cases: cases}, det.Add(2*time.Hour))
 	if st.Response.Breached != 2 {
 		t.Fatalf("running past its limit: %+v", st.Response)
+	}
+}
+
+// With --at, a response recorded after --at has not happened yet. Detected
+// 10:00, acknowledged 10:30, limit 15m, evaluated at 10:10: pending with
+// 600 seconds elapsed, not breached at 1800. At 10:20 it is breached
+// (running past 15m), and at 10:40 breached with the real stop.
+func TestResponseTimersIgnoreStopsAfterNow(t *testing.T) {
+	a := baseSLA()
+	a.Timezone = "UTC"
+	a.Availability = nil
+	a.Response = &ResponseCommitment{Scope: Scope{Namespace: "shop"}, Clock: Clock24x7, Severities: map[string]string{"critical": "sev1"},
+		Targets: map[string]ResponseTarget{"sev1": {Acknowledge: "15m", Resolve: "4h"}}}
+	det := ts("2026-11-10T10:00:00Z")
+	ack := ts("2026-11-10T10:30:00Z")
+	res := ts("2026-11-10T11:00:00Z")
+	c := Case{IncidentID: "late-ack", Namespace: "shop", Resource: "Deployment/x", Observed: &ObservedState{Severity: "critical"},
+		Episodes: []Episode{{Number: 1, StartedAt: det, DetectedAt: &det, FirstResponseAt: &ack, ResolvedAt: &res}}}
+	p, _ := ParsePeriod(PeriodMonth, time.UTC, "2026-11", time.Now())
+	for _, tc := range []struct {
+		at       string
+		outcome  string
+		elapsed  float64
+		stopped  bool
+		resolveO string
+	}{
+		{"2026-11-10T10:10:00Z", OutcomePending, 600, false, OutcomePending},
+		{"2026-11-10T10:20:00Z", OutcomeBreached, 1200, false, OutcomePending},
+		{"2026-11-10T10:40:00Z", OutcomeBreached, 1800, true, OutcomePending},
+		{"2026-11-10T12:00:00Z", OutcomeBreached, 1800, true, OutcomeMet},
+	} {
+		st := EvaluateSLA(a, p, SLAInput{Cases: []Case{c}}, ts(tc.at))
+		cr := st.Response.Cases[0]
+		ackT, resT := cr.Timers[0], cr.Timers[1]
+		if ackT.Outcome != tc.outcome || ackT.ElapsedSeconds != tc.elapsed || (ackT.StoppedAt != nil) != tc.stopped || resT.Outcome != tc.resolveO {
+			t.Fatalf("at %s: acknowledge %+v resolve %+v", tc.at, ackT, resT)
+		}
+		if tc.at == "2026-11-10T10:10:00Z" && (cr.Outcome != OutcomePending || st.Response.Breached != 0) {
+			t.Fatalf("at 10:10 the case is %s with %d breached", cr.Outcome, st.Response.Breached)
+		}
 	}
 }
 

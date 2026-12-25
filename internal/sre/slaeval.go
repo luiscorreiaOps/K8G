@@ -471,7 +471,8 @@ func outcomeRank(o string) int {
 }
 
 // timers evaluates the declared limits of one episode: each runs on the
-// clock from detected to its stop (first response, mitigated, resolved).
+// clock from detected to its stop (first response, mitigated, resolved);
+// a stop after now has not happened as of now.
 // At or under the limit is met; past it breached, whether stopped or
 // still running; running and under it, pending. A stop before the start
 // (clocks disagreeing) is unknown.
@@ -489,10 +490,16 @@ func timers(t ResponseTarget, ep Episode, clock []Interval, now time.Time) ([]Ti
 		limit, _ := time.ParseDuration(spec.limit)
 		tr := TimerResult{Name: spec.name, Limit: spec.limit, LimitSeconds: limit.Seconds(), StartedAt: start}
 		tr.Deadline = deadline(clock, start, limit)
+		// A stop recorded after now (an --at in the past) has not
+		// happened yet as of now: the timer is still running.
+		stop := spec.stop
+		if stop != nil && stop.After(now) {
+			stop = nil
+		}
 		end := now
-		if spec.stop != nil {
-			tr.StoppedAt = spec.stop
-			end = *spec.stop
+		if stop != nil {
+			tr.StoppedAt = stop
+			end = *stop
 		}
 		switch {
 		case end.Before(start):
@@ -500,7 +507,7 @@ func timers(t ResponseTarget, ep Episode, clock []Interval, now time.Time) ([]Ti
 		default:
 			tr.ElapsedSeconds = Measure(Intersect(clock, []Interval{{start, end}}))
 			switch {
-			case tr.ElapsedSeconds <= tr.LimitSeconds && spec.stop != nil:
+			case tr.ElapsedSeconds <= tr.LimitSeconds && stop != nil:
 				tr.Outcome = OutcomeMet
 			case tr.ElapsedSeconds > tr.LimitSeconds:
 				tr.Outcome = OutcomeBreached

@@ -139,7 +139,7 @@ func TestBurnWindowsTheStepCannotServe(t *testing.T) {
 	s := ratioSLO(99.9, "30d")
 	s.SLI.Ratio.Step = "15m"
 	st := EvaluateSLO(s, series(s, now, 10, func(time.Time) float64 { return 0 }, nil), now)
-	if st.BurnRates[0].BurnRate != nil || !strings.Contains(st.BurnRates[0].Unavailable, "15m") || st.Alerts[0].State != AlertNoData || st.Alerts[1].State != AlertOK {
+	if st.BurnRates[0].BurnRate != nil || !strings.Contains(st.BurnRates[0].Unavailable, "15m") || st.Alerts[0].State != AlertUnevaluable || st.Alerts[1].State != AlertOK {
 		t.Fatalf("5m with a 15m step: %+v %+v", st.BurnRates[0], st.Alerts[0])
 	}
 }
@@ -285,5 +285,202 @@ func TestKeysAreCaseSensitive(t *testing.T) {
 	}
 	if err := CheckKeys([]byte(`{"slas":[{"response":{"severities":{"critical":"Sev1"},"targets":{"Sev1":{"acknowledge":"1m"}}}}]}`)); err != nil {
 		t.Fatalf("map keys are free: %v", err)
+	}
+}
+
+// A calendar month at a tiny burn gave left = 9.6e9 seconds, which wrapped
+// negative as a time.Duration: the forecast said "at" with ExhaustsAt in
+// 1734. Past the month end, or past what a Duration holds, it is none.
+func TestForecastFarFutureIsNoneNotWrapped(t *testing.T) {
+	s := ratioSLO(99.9, WindowCalendarMonth)
+	win := Interval{ts("2026-11-01T00:00:00Z"), ts("2026-11-20T00:00:00Z")}
+	tl := Tally{Good: 999500, Bad: 500, Total: 1e6, Covered: 19 * 86400, Expected: 19 * 86400}
+	rem := 50.0
+	// 30 days / 9.6e9 s is the burn the audit found; 1 + 1e-12 makes
+	// e(1-c)/(B-1) = 8.2e17 s, past any Duration.
+	for _, burn := range []float64{30 * 86400 / 9.6e9, 1 + 1e-12, 1 + 1e-9} {
+		f := forecastSLO(s, SLIData{Kind: SLIRatio, Step: 5 * time.Minute}, win, tl, &rem, &burn)
+		if f.State != ForecastNone || f.ExhaustsAt != nil || f.SecondsLeft != nil {
+			t.Fatalf("burn %g: %+v", burn, f)
+		}
+	}
+}
+
+// burnSeries is series with the error ratio given as a burn rate of s.
+func burnSeries(s SLO, now time.Time, burnAt func(time.Time) float64) SLIData {
+	return series(s, now, 1000, func(t time.Time) float64 { return burnAt(t) * s.Budget() }, nil)
+}
+
+// The calendar-month budget is a ratio (allowed = b * total so far), not a
+// fixed pool. Day 20 of a 30-day month with 94.9% consumed at a 1h burn of
+// 0.5 was forecast to run out on 2026-11-24, yet at that time only 88.9% is
+// consumed: below a burn of 1 the allowance grows faster than the errors.
+func TestCalendarForecastBelowBurnOneLasts(t *testing.T) {
+	s := ratioSLO(99.9, WindowCalendarMonth)
+	now := ts("2026-11-21T00:00:00Z")
+	early := (0.949*480 - 0.5) / 479
+	burnAt := func(t time.Time) float64 {
+		if t.Before(now.Add(-time.Hour)) {
+			return early
+		}
+		return 0.5
+	}
+	st := EvaluateSLO(s, burnSeries(s, now, burnAt), now)
+	if !near(*st.Budget.ConsumedPercent, 94.9) || !near(*st.Forecast.BurnRate, 0.5) || st.Forecast.State != ForecastNone {
+		t.Fatalf("consumed %v forecast %+v", *st.Budget.ConsumedPercent, st.Forecast)
+	}
+	// Where the fixed-pool forecast put the exhaustion (now + 73.44h,
+	// truncated to the step), the budget is 88.9% consumed.
+	then := ts("2026-11-24T01:25:00Z")
+	later := EvaluateSLO(s, burnSeries(s, then, burnAt), then)
+	if math.Abs(*later.Budget.ConsumedPercent-88.94) > 0.01 || later.State == StateExhausted {
+		t.Fatalf("at the old forecast: consumed %v state %s", *later.Budget.ConsumedPercent, later.State)
+	}
+}
+
+// Day 1 of a 30-day month, 50% consumed, 1h burn 2: x = E(1-c)/(B-1) =
+// (1/30)(0.5)/1 of the month, 0.5 days. The fixed pool said 7.5 days.
+func TestCalendarForecastIsRatioBased(t *testing.T) {
+	s := ratioSLO(99.9, WindowCalendarMonth)
+	now := ts("2026-11-02T00:00:00Z")
+	burnAt := func(t time.Time) float64 {
+		if t.Before(now.Add(-time.Hour)) {
+			return 10.0 / 23
+		}
+		return 2
+	}
+	st := EvaluateSLO(s, burnSeries(s, now, burnAt), now)
+	f := st.Forecast
+	if !near(*st.Budget.ConsumedPercent, 50) || f.State != ForecastAt || !near(*f.SecondsLeft, 43200) || f.ExhaustsAt.Sub(ts("2026-11-02T12:00:00Z")).Abs() > time.Millisecond {
+		t.Fatalf("consumed %v forecast %+v", *st.Budget.ConsumedPercent, f)
+	}
+	// Replaying the month at burn 2 agrees: not spent at 11:55, spent at 12:05.
+	before := EvaluateSLO(s, burnSeries(s, ts("2026-11-02T11:55:00Z"), burnAt), ts("2026-11-02T11:55:00Z"))
+	after := EvaluateSLO(s, burnSeries(s, ts("2026-11-02T12:05:00Z"), burnAt), ts("2026-11-02T12:05:00Z"))
+	if before.State == StateExhausted || after.State != StateExhausted {
+		t.Fatalf("11:55 %s (%v%%), 12:05 %s (%v%%)", before.State, *before.Budget.ConsumedPercent, after.State, *after.Budget.ConsumedPercent)
+	}
+}
+
+// A rolling window lets old errors leave. Half a 30d window at burn 1, then
+// 15 days clean and the last hour at burn 2: the errors of the first half
+// leave as burn 2 enters, so the budget runs out after 14d22h, not after
+// the 7.46 days of a fixed pool.
+func TestRollingForecastLetsOldErrorsLeave(t *testing.T) {
+	s := ratioSLO(99.9, "30d")
+	now := ts("2026-12-15T12:00:00Z")
+	burnAt := func(t time.Time) float64 {
+		switch {
+		case t.Before(now.Add(-15 * 24 * time.Hour)):
+			return 1
+		case t.Before(now.Add(-time.Hour)):
+			return 0
+		}
+		return 2
+	}
+	st := EvaluateSLO(s, burnSeries(s, now, burnAt), now)
+	want := (14*24 + 22) * 3600.0
+	if f := st.Forecast; f.State != ForecastAt || math.Abs(*f.SecondsLeft-want) > 60 {
+		t.Fatalf("forecast %+v, want %v seconds", f, want)
+	}
+	at := now.Add(time.Duration(want) * time.Second)
+	before := EvaluateSLO(s, burnSeries(s, at.Add(-10*time.Minute), burnAt), at.Add(-10*time.Minute))
+	after := EvaluateSLO(s, burnSeries(s, at.Add(10*time.Minute), burnAt), at.Add(10*time.Minute))
+	if before.State == StateExhausted || after.State != StateExhausted {
+		t.Fatalf("before %s (%v%%), after %s (%v%%)", before.State, *before.Budget.ConsumedPercent, after.State, *after.Budget.ConsumedPercent)
+	}
+}
+
+// A rolling window at a 1h burn under 1 still runs out when recent errors
+// stay in it while cleaner old steps leave: 28 days at burn 0.5, 47 hours
+// at burn 5, the last hour at 0.9. Consumed 79.43% rises 0.4/30 of the
+// window a day (0.9 enters, 0.5 leaves): 15d10h15m, 1332900 seconds. The
+// old rule (rolling and burn <= 1 is none) said it lasts.
+func TestRollingForecastRecentErrorsBelowBurnOne(t *testing.T) {
+	s := ratioSLO(99.9, "30d")
+	now := ts("2026-12-15T12:00:00Z")
+	burnAt := func(t time.Time) float64 {
+		switch {
+		case t.Before(now.Add(-48 * time.Hour)):
+			return 0.5
+		case t.Before(now.Add(-time.Hour)):
+			return 5
+		}
+		return 0.9
+	}
+	st := EvaluateSLO(s, burnSeries(s, now, burnAt), now)
+	c := *st.Budget.ConsumedPercent / 100
+	// (1 - c) of the window at 0.4 net per day (0.9 enters, 0.5 leaves).
+	want := (1 - c) * 30 * 86400 / 0.4
+	if f := st.Forecast; f.State != ForecastAt || math.Abs(*f.SecondsLeft-want) > 60 || math.Abs(want-1332900) > 1 {
+		t.Fatalf("consumed %v forecast %+v want %v", c, f, want)
+	}
+	// And a steady burn under 1 lasts.
+	steady := EvaluateSLO(s, burnSeries(s, now, func(time.Time) float64 { return 0.9 }), now)
+	if steady.Forecast.State != ForecastNone {
+		t.Fatalf("steady 0.9: %+v", steady.Forecast)
+	}
+}
+
+// From 00:00 to 00:04 UTC on the 1st the calendar-month window is empty;
+// it was no-data, so a midnight cron with --fail-on no-data failed every
+// month. It is period-start; a young window with no data stays no-data.
+func TestCalendarMonthPeriodStart(t *testing.T) {
+	s := ratioSLO(99.9, WindowCalendarMonth)
+	steady := func(time.Time) float64 { return 0.0001 }
+	for _, at := range []string{"2026-12-01T00:00:00Z", "2026-12-01T00:04:59Z"} {
+		now := ts(at)
+		st := EvaluateSLO(s, series(s, now, 1000, steady, nil), now)
+		if st.State != StatePeriodStart || st.WindowStart != st.WindowEnd || st.BurnRates[2].BurnRate == nil {
+			t.Fatalf("%s: state %s window %s..%s burn 1h %v", at, st.State, st.WindowStart, st.WindowEnd, st.BurnRates[2])
+		}
+	}
+	// 00:30 with data but no traffic since midnight: still too young.
+	now := ts("2026-12-01T00:30:00Z")
+	quiet := series(s, now, 1000, steady, nil)
+	for i := range quiet.Buckets {
+		if !quiet.Start.Add(time.Duration(i) * quiet.Step).Before(ts("2026-12-01T00:00:00Z")) {
+			quiet.Buckets[i] = Bucket{Present: true}
+		}
+	}
+	if st := EvaluateSLO(s, quiet, now); st.State != StatePeriodStart {
+		t.Fatalf("young and quiet: %s", st.State)
+	}
+	// 00:30 with no data at all, 01:00 without traffic, and a rolling
+	// window: no-data.
+	if st := EvaluateSLO(s, SLIData{Kind: SLIRatio, Step: 5 * time.Minute, Start: s.FetchRange(now).From}, now); st.State != StateNoData {
+		t.Fatalf("young without data: %s", st.State)
+	}
+	hour := ts("2026-12-01T01:00:00Z")
+	if st := EvaluateSLO(s, series(s, hour, 0, steady, nil), hour); st.State != StateNoData {
+		t.Fatalf("an hour without traffic: %s", st.State)
+	}
+	r := ratioSLO(99.9, "30d")
+	if st := EvaluateSLO(r, series(r, now, 0, steady, nil), now); st.State != StateNoData {
+		t.Fatalf("rolling: %s", st.State)
+	}
+}
+
+// A step of 10m to 30m cannot measure the 5m short window of page-1h, and
+// 1h cannot measure the 30m of page-6h either: those alerts never fire.
+func TestUnevaluableAlertsByStep(t *testing.T) {
+	want := map[string][]string{"": nil, "1m": nil, "5m": nil, "10m": {"page-1h"}, "15m": {"page-1h"}, "30m": {"page-1h"}, "1h": {"page-1h", "page-6h"}}
+	for step, names := range want {
+		s := ratioSLO(99.9, "30d")
+		s.SLI.Ratio.Step = step
+		var got []string
+		for _, p := range s.UnevaluableAlerts() {
+			got = append(got, p.Name)
+		}
+		if strings.Join(got, ",") != strings.Join(names, ",") || s.CanFire("page") != (step != "1h") || !s.CanFire("ticket") || (s.StepWarning() == "") != (len(names) == 0) {
+			t.Errorf("step %q: unevaluable %v, page can fire %v, warning %q", step, got, s.CanFire("page"), s.StepWarning())
+		}
+	}
+	s := ratioSLO(99.9, "30d")
+	s.SLI.Ratio.Step = "1h"
+	now := ts("2026-12-15T12:00:00Z")
+	st := EvaluateSLO(s, series(s, now, 10, func(time.Time) float64 { return 0.5 }, nil), now)
+	if st.Alerts[0].State != AlertUnevaluable || st.Alerts[1].State != AlertUnevaluable || st.Alerts[2].State != AlertFiring {
+		t.Fatalf("1h step alerts %+v", st.Alerts)
 	}
 }

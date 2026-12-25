@@ -66,18 +66,18 @@ func Read(ctx context.Context, q Querier, sli sre.SLI, fetch sre.Interval) (sre.
 	if n == 0 {
 		return d, nil
 	}
-	run := func(what, text string, maxSeries int) ([]point, error) {
+	run := func(what, text string, maxSeries int) ([]point, int, error) {
 		pts, series, err := fetchSeries(ctx, q, strings.ReplaceAll(text, sre.WindowPlaceholder, stepText(step)), start, n, step, maxSeries, &d.Quality)
 		if err != nil {
-			return nil, fmt.Errorf("%s query: %w", what, err)
+			return nil, 0, fmt.Errorf("%s query: %w", what, err)
 		}
 		d.Quality.Series = max(d.Quality.Series, series)
-		return pts, nil
+		return pts, series, nil
 	}
 	switch {
 	case sli.Ratio != nil:
 		r := sli.Ratio
-		total, err := run("total", r.Total, MaxSeries)
+		total, _, err := run("total", r.Total, MaxSeries)
 		if err != nil {
 			return d, err
 		}
@@ -85,12 +85,24 @@ func Read(ctx context.Context, q Querier, sli sre.SLI, fetch sre.Interval) (sre.
 		if r.Bad != "" {
 			part, which = r.Bad, "bad"
 		}
-		other, err := run(which, part, MaxSeries)
+		other, otherSeries, err := run(which, part, MaxSeries)
 		if err != nil {
 			return d, err
 		}
+		// A bad query such as sum(increase(http_requests_total{code=~"5.."}
+		// [$window])) has no series until the first error: Prometheus
+		// knows no 5xx series yet. With no bad series anywhere in the
+		// read, a step whose total is answered had no bad events; it is
+		// counted in BadAbsentSteps. A missing total stays a gap, and a
+		// good query without series is never read as 0 (that would be
+		// all bad).
+		noBadSeries := which == "bad" && otherSeries == 0
 		for i := range d.Buckets {
 			t, o := total[i], other[i]
+			if noBadSeries && t.set && !t.invalid {
+				o = point{set: true}
+				d.Quality.BadAbsentSteps++
+			}
 			if !t.set || !o.set || t.invalid || o.invalid {
 				continue
 			}
@@ -110,7 +122,7 @@ func Read(ctx context.Context, q Querier, sli sre.SLI, fetch sre.Interval) (sre.
 	case sli.Latency != nil:
 		l := sli.Latency
 		threshold, _ := time.ParseDuration(l.Threshold)
-		vals, err := run("latency", l.Query, 1)
+		vals, _, err := run("latency", l.Query, 1)
 		if err != nil {
 			return d, err
 		}

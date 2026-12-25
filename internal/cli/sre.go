@@ -142,9 +142,11 @@ func (r *sreRuntime) needs(slos []sre.SLO, response bool) error {
 		if r.flags.db == "" {
 			return fail(2, "incident SLIs and SLA response times read --db, the file of 'k8g cases'")
 		}
-		store, err := incidentstore.Open(r.flags.db)
+		// A mistyped --db must not become an empty database that reads
+		// as "no incidents": the SLO would be met and the SLA kept.
+		store, err := openExistingStore(r.flags.db, "'"+r.cmd.CommandPath()+"'")
 		if err != nil {
-			return fail(1, "cannot open incidents database: "+storageError(err))
+			return err
 		}
 		r.store = store
 	}

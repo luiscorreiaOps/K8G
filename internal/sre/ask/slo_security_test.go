@@ -122,3 +122,119 @@ func TestSLOAnswersAreValidated(t *testing.T) {
 		}
 	}
 }
+
+// dupSeries is a Prometheus error that quotes the label set of a series.
+const dupSeries = `cannot read the SLI from Prometheus: total query: prometheus query failed: execution: found duplicate series for the match group {customer="acme-bank", tier="gold"} on the right hand-side of the operation`
+
+// Upstream error text reached the subject, cut at 240 bytes: a
+// duplicate-series error quoted {customer="acme-bank",...}. Only its class
+// is sent now, for an SLO and for an SLA's availability line.
+func TestSLOReadErrorsAreSentAsAClassOnly(t *testing.T) {
+	st := burningSLO(t)
+	st.Error = dupSeries
+	q, _ := Lookup("slo/burn")
+	p, err := Build(q, FromSLO(st))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(p.User, "acme") || strings.Contains(p.User, "duplicate") || !strings.Contains(p.User, `"read error":"bad query"`) {
+		t.Fatalf("read error in the prompt:\n%s", p.User)
+	}
+	sla := customerSLA(t, map[string]string{"acme-bank-checkout": dupSeries})
+	q, _ = Lookup("sla/risk")
+	if p, err = Build(q, FromSLA(sla)); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(p.User, "acme") || !strings.Contains(p.User, "read error: bad query") {
+		t.Fatalf("SLA read error in the prompt:\n%s", p.User)
+	}
+	for msg, want := range map[string]string{
+		dupSeries: ReadErrorBadQuery,
+		"cannot read the SLI from Prometheus: total query: prometheus request failed: context deadline exceeded":                           ReadErrorTimeout,
+		"cannot read the SLI from Prometheus: total query: prometheus request failed: dial tcp 10.0.0.1:9090: connect: connection refused": ReadErrorUnreachable,
+		"cannot read the SLI from Prometheus: bad query: returned 65 series, more than 64: aggregate it with sum()":                        ReadErrorBadQuery,
+		"cannot read the SLI from Prometheus: total query: prometheus answered HTTP 502 with a body that is not a Prometheus API response": ReadErrorUnreachable,
+		"cannot read cases: database is locked": ReadErrorUnreachable,
+		"no data for customer acme-bank":        ReadErrorNoData,
+	} {
+		if got := ReadErrorClass(msg); got != want {
+			t.Errorf("%q: %s, want %s", msg, got, want)
+		}
+	}
+}
+
+// customerSLA is an SLA whose own name and SLO name carry the customer,
+// with read errors per SLO.
+func customerSLA(t *testing.T, readErrors map[string]string) sre.SLAStatus {
+	t.Helper()
+	slo := sre.SLO{Name: "acme-bank-checkout", Objective: 99.9, Window: "30d", SLI: sre.SLI{Ratio: &sre.RatioSLI{Good: "a[$window]", Total: "b[$window]"}}}
+	a := sre.SLA{Name: "customer-a-gold", Party: "acme-bank", Service: "checkout", Owner: "team-shop", Period: sre.PeriodMonth, Timezone: "UTC",
+		Availability: []sre.AvailabilityCommitment{{SLOs: []string{slo.Name}, Target: 99.5}}}
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	p, _ := sre.ParsePeriod(sre.PeriodMonth, time.UTC, "2026-12", now)
+	return sre.EvaluateSLA(a, p, sre.SLAInput{SLOs: map[string]sre.SLO{slo.Name: slo}, Data: map[string]sre.SLIData{}, Errors: readErrors}, now)
+}
+
+// The SLA's own name (customer-a-gold) and its SLO's (acme-bank-checkout)
+// undid the party-1 pseudonym. They are sent as sla-1 and slo-1, and
+// RestoreNames puts them back in the answer on this machine, as whole
+// tokens only.
+func TestSLAAndSLONamesArePseudonymizedAndRestored(t *testing.T) {
+	st := customerSLA(t, nil)
+	q, _ := Lookup("sla/risk")
+	p, err := Build(q, FromSLA(st))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, leak := range []string{"customer-a", "acme"} {
+		if strings.Contains(p.User, leak) {
+			t.Fatalf("the prompt names %q:\n%s", leak, p.User)
+		}
+	}
+	if !strings.Contains(p.User, `"target":"SLA sla-1 2026-12"`) || !strings.Contains(p.User, "over SLO slo-1 (") {
+		t.Fatalf("prompt lacks the pseudonyms:\n%s", p.User)
+	}
+	reply := "sla-1 is at risk: slo-1 burns its budget.\nslo-10 and xsla-1 are other names."
+	a, err := Ask(context.Background(), &fakeModel{reply: reply}, "m", false, q, FromSLA(st))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a = RestoreNames(a, SLAPseudonyms(st))
+	joined := strings.Join(a.Lines, "\n")
+	if a.Target != "SLA customer-a-gold 2026-12" || !strings.Contains(joined, "customer-a-gold is at risk: acme-bank-checkout burns its budget.") || !strings.Contains(joined, "slo-10 and xsla-1 are other names.") {
+		t.Fatalf("restored %q: %q", a.Target, joined)
+	}
+	slo := burningSLO(t)
+	q, _ = Lookup("slo/burn")
+	if p, err = Build(q, FromSLO(slo)); err != nil || strings.Contains(p.User, "checkout-availability") || !strings.Contains(p.User, `"target":"SLO slo-1"`) {
+		t.Fatalf("SLO name in the prompt: %v\n%s", err, p.User)
+	}
+	if got := RestoreNames(Answer{Target: "SLO slo-1", Lines: []string{"slo-1 burns."}}, SLOPseudonyms(slo)); got.Target != "SLO checkout-availability" || got.Lines[0] != "checkout-availability burns." {
+		t.Fatalf("SLO restore: %+v", got)
+	}
+}
+
+// The declared names come back in one pass over whole tokens: a name
+// that looks like another pseudonym is not replaced again, and a label
+// glued to another token is not a token of its own.
+func TestRestoreNamesIsOnePassOverWholeTokens(t *testing.T) {
+	names := map[string]string{"sla-1": "gold", "slo-1": "slo-2", "slo-2": "checkout-latency"}
+	a := RestoreNames(Answer{Target: "sla-1", Lines: []string{
+		"slo-1 burns; slo-2 holds.",
+		"slo-1slo-1 and xslo-1 and slo-10 stay as written",
+		"(sla-1) [slo-2]",
+	}}, names)
+	want := []string{
+		"slo-2 burns; checkout-latency holds.",
+		"slo-1slo-1 and xslo-1 and slo-10 stay as written",
+		"(gold) [checkout-latency]",
+	}
+	if a.Target != "gold" {
+		t.Fatalf("target %q", a.Target)
+	}
+	for i, l := range a.Lines {
+		if l != want[i] {
+			t.Fatalf("line %d: %q, want %q", i, l, want[i])
+		}
+	}
+}

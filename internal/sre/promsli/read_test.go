@@ -233,3 +233,60 @@ func (f *fake) QueryRange(context.Context, string, time.Time, time.Time, time.Du
 	f.requests.Add(1)
 	return prometheus.Result{ResultType: "matrix"}, nil
 }
+
+// A bad query with no series (no 5xx yet) used to make every step a gap:
+// 0% coverage and no-data. A step with a total now counts as 0 bad, the
+// count is reported, and a step without a total stays a gap.
+func TestReadRatioBadWithoutSeriesIsZeroBad(t *testing.T) {
+	fetch := sre.Interval{From: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), To: time.Date(2026, 12, 1, 1, 0, 0, 0, time.UTC)}
+	sli := sre.SLI{Ratio: &sre.RatioSLI{Bad: `sum(increase(http_requests_total{code=~"5.."}[$window]))`, Total: `sum(increase(http_requests_total[$window]))`}}
+	f := &fake{values: func(q string, ts time.Time) []string {
+		if strings.Contains(q, "5..") {
+			return nil
+		}
+		if ts.Equal(fetch.From.Add(30 * time.Minute)) {
+			return []string{""} // the 6th step has no total: a gap
+		}
+		return []string{"100"}
+	}}
+	d, err := Read(context.Background(), client(t, f), sli, fetch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tl := d.Tally([]sre.Interval{fetch})
+	if tl.Total != 1100 || tl.Good != 1100 || tl.Bad != 0 || tl.Covered != 3300 || tl.Expected != 3600 || d.Quality.BadAbsentSteps != 11 || d.Buckets[5].Present {
+		t.Fatalf("tally %+v quality %+v", tl, d.Quality)
+	}
+	// Once one bad series exists, a step it does not answer is a gap again.
+	f.values = func(q string, ts time.Time) []string {
+		if strings.Contains(q, "5..") {
+			if ts.Equal(fetch.From.Add(5 * time.Minute)) {
+				return []string{"2"}
+			}
+			return []string{""}
+		}
+		return []string{"100"}
+	}
+	d, err = Read(context.Background(), client(t, f), sli, fetch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tl = d.Tally([]sre.Interval{fetch})
+	if tl.Total != 100 || tl.Bad != 2 || tl.Covered != 300 || d.Quality.BadAbsentSteps != 0 {
+		t.Fatalf("one bad series: tally %+v quality %+v", tl, d.Quality)
+	}
+	// A good query without series is not read as all bad.
+	f.values = func(q string, ts time.Time) []string {
+		if strings.Contains(q, "ok") {
+			return nil
+		}
+		return []string{"100"}
+	}
+	d, err = Read(context.Background(), client(t, f), ratio, fetch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tl = d.Tally([]sre.Interval{fetch}); tl.Covered != 0 || d.Quality.BadAbsentSteps != 0 {
+		t.Fatalf("no good series: tally %+v quality %+v", tl, d.Quality)
+	}
+}

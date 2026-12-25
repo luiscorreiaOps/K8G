@@ -97,16 +97,18 @@ It reads no Prometheus and no database. Exit 2 when invalid.`,
 				return err
 			}
 			res := struct {
-				Valid bool `json:"valid"`
-				SLOs  int  `json:"slos"`
-				SLAs  int  `json:"slas"`
-			}{true, len(d.SLOs), len(d.SLAs)}
+				Valid    bool     `json:"valid"`
+				SLOs     int      `json:"slos"`
+				SLAs     int      `json:"slas"`
+				Warnings []string `json:"warnings"`
+			}{true, len(d.SLOs), len(d.SLAs), stepWarnings(d.SLOs)}
 			if *output == "json" || *output == "yaml" {
 				return writeStructured(out, *output, res)
 			}
 			v := newReportView(out)
 			g := v.caps.G()
 			v.title("slo validate", v.caps.Paint(tui.OK, g.Check+" valid"), fmt.Sprintf("%d %s", res.SLOs, pluralWord(res.SLOs, "SLO", "SLOs")), fmt.Sprintf("%d %s", res.SLAs, pluralWord(res.SLAs, "SLA", "SLAs")))
+			renderStepWarnings(v, res.Warnings)
 			return v.flush(out)
 		}}
 }
@@ -134,7 +136,14 @@ k8g slo status --sre-file sre.yaml --db k8g.db --at 2026-12-01T00:00:00Z`,
 		}}
 }
 
+// runSLOs evaluates the SLOs named.
 func runSLOs(cmd *cobra.Command, cfg *config.Config, flags *sreFlags, names []string) (sre.SLOReport, error) {
+	return runSLOsChecked(cmd, cfg, flags, names, nil)
+}
+
+// runSLOsChecked is runSLOs with a precheck that sees the SLOs before
+// anything is read and may refuse them.
+func runSLOsChecked(cmd *cobra.Command, cfg *config.Config, flags *sreFlags, names []string, precheck func([]sre.SLO) error) (sre.SLOReport, error) {
 	now, err := flags.now()
 	if err != nil {
 		return sre.SLOReport{}, err
@@ -146,6 +155,11 @@ func runSLOs(cmd *cobra.Command, cfg *config.Config, flags *sreFlags, names []st
 	slos, err := selectSLOs(d, names)
 	if err != nil {
 		return sre.SLOReport{}, err
+	}
+	if precheck != nil {
+		if err := precheck(slos); err != nil {
+			return sre.SLOReport{}, err
+		}
 	}
 	rt := flags.runtime(cmd, cfg, d)
 	defer rt.close()
@@ -171,7 +185,9 @@ func sloCheckCommand(out io.Writer, output *string, cfg *config.Config, flags *s
   page          a page alert fires (1h and 5m, or 6h and 30m);
   ticket        a ticket alert fires (1d and 2h, or 3d and 6h);
   at-risk       any alert fires;
-  no-data       the window has no data or no traffic, or the read failed;
+  no-data       the window has no data or no traffic, or the read failed
+                (not period-start: a calendar month's first step, or
+                its first hour without traffic yet);
   low-coverage  less of the window than --min-coverage had data.
 
 Exit 0 otherwise. Nothing is sent anywhere.`,
@@ -186,7 +202,7 @@ k8g slo check checkout-availability --sre-file sre.yaml --fail-on exhausted,no-d
 			if minCoverage < 0 || minCoverage > 100 {
 				return fail(2, "--min-coverage is a percent from 0 to 100")
 			}
-			rep, err := runSLOs(cmd, cfg, flags, args)
+			rep, err := runSLOsChecked(cmd, cfg, flags, args, func(slos []sre.SLO) error { return alertPoliciesCanFire(slos, failOn) })
 			if err != nil {
 				return err
 			}
@@ -230,6 +246,7 @@ k8g slo check checkout-availability --sre-file sre.yaml --fail-on exhausted,no-d
 						fmt.Fprintf(w, "%s\t%s\t%s\n", r.Name, r.State, dash(strings.Join(r.Matched, ", ")))
 					}
 				})
+				renderStepWarnings(v, reportStepWarnings(rep))
 				if err := v.flush(out); err != nil {
 					return err
 				}
@@ -242,6 +259,76 @@ k8g slo check checkout-availability --sre-file sre.yaml --fail-on exhausted,no-d
 	cmd.Flags().StringSliceVar(&failOn, "fail-on", []string{"exhausted", "page"}, "Conditions that exit 6: "+strings.Join(sloPolicies, ", "))
 	cmd.Flags().Float64Var(&minCoverage, "min-coverage", 90, "Percent of the window that must have data, for low-coverage")
 	return cmd
+}
+
+// alertPolicies are the --fail-on conditions met by an alert firing, and
+// the severity each needs ("" for any).
+var alertPolicies = map[string]string{"page": "page", "ticket": "ticket", "at-risk": ""}
+
+// alertPoliciesCanFire refuses, before anything is read, a --fail-on
+// alert condition that an SLO's step makes impossible: with a 1h step no
+// page alert is ever evaluated, so 'check --fail-on page' would pass
+// forever. A step that leaves only some alerts of a severity unevaluable
+// is a warning (stepWarnings), not an error.
+func alertPoliciesCanFire(slos []sre.SLO, failOn []string) error {
+	for _, p := range failOn {
+		sev, ok := alertPolicies[p]
+		if !ok {
+			continue
+		}
+		for _, s := range slos {
+			if !s.CanFire(sev) {
+				return fail(2, fmt.Sprintf("--fail-on %s can never match slo %q: its step %s does not divide the windows of any %s alert; declare a step of 1m or 5m, or leave %s out", p, evidence.Safe(s.Name), stepWord(s), alertWord(sev), p))
+			}
+		}
+	}
+	return nil
+}
+
+func alertWord(severity string) string {
+	if severity == "" {
+		return "burn"
+	}
+	return severity
+}
+
+// stepWarnings are the SLOs' StepWarning texts.
+func stepWarnings(slos []sre.SLO) []string {
+	out := []string{}
+	for _, s := range slos {
+		if w := s.StepWarning(); w != "" {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// reportStepWarnings are the step warnings of an evaluated report, from
+// its unevaluable alerts.
+func reportStepWarnings(rep sre.SLOReport) []string {
+	var out []string
+	for _, s := range rep.SLOs {
+		var names []string
+		for _, a := range s.Alerts {
+			if a.State == sre.AlertUnevaluable {
+				names = append(names, a.Name)
+			}
+		}
+		if len(names) > 0 {
+			out = append(out, fmt.Sprintf("slo %q: its step %s cannot evaluate %s; a step of 1m or 5m serves every alert", evidence.Safe(s.Name), s.Step, strings.Join(names, ", ")))
+		}
+	}
+	return out
+}
+
+func renderStepWarnings(v *reportView, warnings []string) {
+	if len(warnings) == 0 {
+		return
+	}
+	v.heading("Warnings")
+	for _, w := range warnings {
+		v.wrapped(3, 2, tui.Warning, w)
+	}
 }
 
 func sloMatches(s sre.SLOStatus, policy string, minCoverage float64) bool {
@@ -361,6 +448,7 @@ func renderSLOReport(out io.Writer, rep sre.SLOReport, detail bool) error {
 			v.wrapped(3, 2, tui.Warning, s.Name+": "+s.Error)
 		}
 	}
+	renderStepWarnings(v, reportStepWarnings(rep))
 	if detail && len(rep.SLOs) == 1 {
 		renderSLODetail(v, rep.SLOs[0])
 	}
@@ -426,6 +514,7 @@ func qualityParts(q sre.DataQuality) []string {
 	add(q.DuplicatePoints, "duplicate points (dropped)")
 	add(q.ClampedPoints, "points with more good than total (capped)")
 	add(q.NoTrafficSteps, "steps without traffic")
+	add(q.BadAbsentSteps, "steps read as 0 bad (the bad query has no series yet)")
 	add(q.Cases, "matching cases")
 	if q.Clusters > 1 {
 		add(q.Clusters, "clusters")

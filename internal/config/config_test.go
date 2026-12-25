@@ -135,3 +135,37 @@ func TestRightsizeDeclaration(t *testing.T) {
 		}
 	}
 }
+
+// encoding/json matched rightsize keys without regard to case: with
+// "cpuPercentile": 99 and "CPUPercentile": 90 the last won (90), and a
+// "Rightsize" section next to "rightsize" replaced it. Both are refused,
+// like in the sre section; map keys (metric names) stay free.
+func TestRightsizeKeysAreCaseSensitive(t *testing.T) {
+	load := func(raw string) error {
+		p := filepath.Join(t.TempDir(), "config")
+		if err := os.WriteFile(p, []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Load(p)
+		return err
+	}
+	for raw, want := range map[string]string{
+		`{"rightsize":{"policy":{"cpuPercentile":99,"CPUPercentile":90}}}`:                          "rightsize section of the config: unknown field \"policy.CPUPercentile\"",
+		`{"rightsize":{"policy":{"cpuPercentile":99}},"Rightsize":{"policy":{"cpuPercentile":90}}}`: "unknown field \"Rightsize\": the section is rightsize",
+		`{"Rightsize":{"policy":{"cpuPercentile":90}}}`:                                             "unknown field \"Rightsize\"",
+		`{"rightsize":{"Policy":{"cpuPercentile":90}}}`:                                             "unknown field \"Policy\"",
+		`{"SRE":{}}`: "the section is sre",
+	} {
+		if err := load(raw); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: got %v, want %q", raw, err, want)
+		}
+	}
+	p := filepath.Join(t.TempDir(), "config")
+	if err := os.WriteFile(p, []byte(`{"rightsize":{"policy":{"cpuPercentile":99}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(p)
+	if err != nil || c.Rightsize.Policy.CPUPercentile != 99 {
+		t.Fatalf("exact keys: %v %+v", err, c.Rightsize)
+	}
+}

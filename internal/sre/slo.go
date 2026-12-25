@@ -2,7 +2,9 @@ package sre
 
 import (
 	"math"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -36,6 +38,10 @@ type DataQuality struct {
 	ClampedPoints int `json:"clampedPoints,omitempty"`
 	// NoTrafficSteps had no events (latency: no value to compare).
 	NoTrafficSteps int `json:"noTrafficSteps,omitempty"`
+	// BadAbsentSteps had a total but no bad value because the bad query
+	// returned no series at all in the read (no errors recorded yet);
+	// they were read as 0 bad events and count as covered.
+	BadAbsentSteps int `json:"badAbsentSteps,omitempty"`
 	// Cases matched an incident SLI; Clusters is how many clusters they
 	// came from.
 	Cases    int `json:"cases,omitempty"`
@@ -162,6 +168,17 @@ func (s SLO) SLOWindow(now time.Time) Interval {
 	return Interval{time.Date(end.Year(), end.Month(), 1, 0, 0, 0, 0, time.UTC), end}
 }
 
+// periodStart says a calendar-month window has just begun: empty, or
+// under ForecastWindow old with data but no traffic. A young window with
+// no data at all is still no-data: a gap is not excused by the date.
+func periodStart(s SLO, win Interval, t Tally) bool {
+	if _, rolling := s.Rolling(); rolling {
+		return false
+	}
+	age := win.To.Sub(win.From)
+	return age <= 0 || (age < ForecastWindow && t.Covered > 0 && t.Total <= 0)
+}
+
 // periodSeconds is the length the budget is spread over: the rolling
 // window, or the whole calendar month of End.
 func (s SLO) periodSeconds(win Interval) float64 {
@@ -223,6 +240,11 @@ const (
 	StateAtRisk    = "at-risk"
 	StateExhausted = "exhausted"
 	StateNoData    = "no-data"
+	// StatePeriodStart is a calendar month too young to measure: its
+	// window is empty (the first step after midnight UTC on the 1st) or
+	// under an hour old with data but no traffic yet. It is not no-data,
+	// so a cron run at midnight does not fail on it every month.
+	StatePeriodStart = "period-start"
 )
 
 // Forecast states.
@@ -238,7 +260,64 @@ const (
 	AlertFiring = "firing"
 	AlertOK     = "ok"
 	AlertNoData = "no-data"
+	// AlertUnevaluable is an alert whose long or short window the SLI's
+	// step does not divide: it can never fire (SLO.UnevaluableAlerts).
+	AlertUnevaluable = "unevaluable"
 )
+
+// stepServes says a burn window w can be measured in whole steps.
+func stepServes(step, w time.Duration) bool { return step > 0 && w >= step && w%step == 0 }
+
+// UnevaluableAlerts are the burn pairs whose long or short window the
+// SLI's step does not divide: with a step of 10m to 30m page-1h (short 5m)
+// never fires, and with 1h no page alert does.
+func (s SLO) UnevaluableAlerts() []BurnPair {
+	step := s.SLI.Step()
+	var out []BurnPair
+	for _, p := range BurnPairs {
+		if !stepServes(step, p.Long) || !stepServes(step, p.Short) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// CanFire says at least one alert of severity ("" for any) can be
+// evaluated with the SLI's step.
+func (s SLO) CanFire(severity string) bool {
+	dead := s.UnevaluableAlerts()
+	for _, p := range BurnPairs {
+		if (severity == "" || p.Severity == severity) && !slices.ContainsFunc(dead, func(d BurnPair) bool { return d.Name == p.Name }) {
+			return true
+		}
+	}
+	return false
+}
+
+// StepWarning says which alerts the step leaves unevaluable, or "".
+func (s SLO) StepWarning() string {
+	if p := s.StepProblem(); p != "" {
+		return "slo " + strconv.Quote(s.Name) + ": " + p
+	}
+	return ""
+}
+
+// StepProblem is StepWarning without the SLO's name.
+func (s SLO) StepProblem() string {
+	dead := s.UnevaluableAlerts()
+	if len(dead) == 0 {
+		return ""
+	}
+	names := make([]string, len(dead))
+	for i, p := range dead {
+		names[i] = p.Name + " (" + stepText(p.Long) + " and " + stepText(p.Short) + ")"
+	}
+	verb := "that alert never fires"
+	if len(dead) > 1 {
+		verb = "those alerts never fire"
+	}
+	return "its step " + stepText(s.SLI.Step()) + " does not divide the windows of " + strings.Join(names, ", ") + ", so " + verb + "; a step of 1m or 5m serves every alert"
+}
 
 // SLOReport is 'k8g slo status -o json'.
 type SLOReport struct {
@@ -345,7 +424,7 @@ var SLOLimits = []string{
 	"A step without data is a gap: it counts neither as good nor as bad, and coverage says how much of each window had data.",
 	"A step that a window covers in part counts in proportion to the part covered.",
 	"Alerts are computed states shown here; K8G sends them nowhere.",
-	"The forecast is linear at the 1h burn rate: it ignores errors that will leave a rolling window.",
+	"The forecast assumes the 1h burn rate and the window's average traffic go on: a rolling window lets its oldest steps leave, and a calendar month's allowance grows with its traffic.",
 	"An incident SLI counts the time from watchedSince as watched: K8G cannot tell from the database when it was not running.",
 }
 
@@ -373,7 +452,7 @@ func EvaluateSLO(s SLO, d SLIData, now time.Time) SLOStatus {
 	for _, w := range BurnWindows {
 		br := BurnRate{Window: stepText(w)}
 		step := s.SLI.Step()
-		if w < step || w%step != 0 {
+		if !stepServes(step, w) {
 			br.Unavailable = "the step (" + stepText(step) + ") does not divide this window"
 			st.BurnRates = append(st.BurnRates, br)
 			continue
@@ -393,9 +472,13 @@ func EvaluateSLO(s SLO, d SLIData, now time.Time) SLOStatus {
 	}
 	period := s.periodSeconds(win)
 	firing := false
+	dead := s.UnevaluableAlerts()
 	for _, p := range BurnPairs {
 		a := BurnAlert{Name: p.Name, Severity: p.Severity, Long: stepText(p.Long), Short: stepText(p.Short), Threshold: p.BudgetShare * period / p.Long.Seconds(), LongBurn: burns[p.Long], ShortBurn: burns[p.Short], State: AlertNoData}
-		if a.LongBurn != nil && a.ShortBurn != nil {
+		switch {
+		case slices.ContainsFunc(dead, func(d BurnPair) bool { return d.Name == p.Name }):
+			a.State = AlertUnevaluable
+		case a.LongBurn != nil && a.ShortBurn != nil:
 			a.State = AlertOK
 			if *a.LongBurn >= a.Threshold && *a.ShortBurn >= a.Threshold {
 				a.State = AlertFiring
@@ -404,13 +487,10 @@ func EvaluateSLO(s SLO, d SLIData, now time.Time) SLOStatus {
 		}
 		st.Alerts = append(st.Alerts, a)
 	}
-	_, rolling := s.Rolling()
-	var periodEnd time.Time
-	if !rolling {
-		periodEnd = win.From.AddDate(0, 1, 0)
-	}
-	st.Forecast = forecast(st.Budget.RemainingPercent, burns[ForecastWindow], period, rolling, win.To, periodEnd)
+	st.Forecast = forecastSLO(s, d, win, t, st.Budget.RemainingPercent, burns[ForecastWindow])
 	switch {
+	case !ok && periodStart(s, win, t):
+		st.State = StatePeriodStart
 	case !ok:
 		st.State = StateNoData
 	case st.Budget.Remaining <= 0:
@@ -423,11 +503,24 @@ func EvaluateSLO(s SLO, d SLIData, now time.Time) SLOStatus {
 	return st
 }
 
-// forecast projects the remaining budget at burn: seconds left =
-// remaining fraction * period / burn. A rolling window at a burn of 1 or
-// less is not forecast to run out; a calendar month that would run out
-// after its end is not either.
-func forecast(remainingPercent, burn *float64, period float64, rolling bool, at, periodEnd time.Time) Forecast {
+// forecastSLO says when the budget runs out if the 1h burn B and the
+// window's average traffic rate (total / seconds with data) go on. The
+// budget is a ratio, allowed = b * total, so the model follows the window
+// kind (docs/sre.md, Forecast):
+//
+//   - calendar-month: nothing leaves and the allowance grows with the
+//     traffic. With e the seconds of the month with data and c the
+//     consumed fraction, the budget runs out after
+//     t = e * (1 - c) / (B - 1) seconds, only when B > 1; as a fraction of
+//     the month, x = E * (1 - c) / (B - 1) with E = e / period.
+//   - rolling: the oldest steps leave as new ones enter. The window is
+//     replayed step by step: old good and bad leave, new traffic enters at
+//     the average rate with B * b of it bad, and the first time bad
+//     reaches b * total is when it runs out; never within one window means
+//     never at that burn.
+//
+// A time past the month end, or past what a time.Duration holds, is none.
+func forecastSLO(s SLO, d SLIData, win Interval, t Tally, remainingPercent, burn *float64) Forecast {
 	f := Forecast{State: ForecastUnknown, BurnWindow: stepText(ForecastWindow), BurnRate: burn}
 	switch {
 	case remainingPercent == nil:
@@ -442,20 +535,74 @@ func forecast(remainingPercent, burn *float64, period float64, rolling bool, at,
 	case *burn <= 0:
 		f.State, f.Reason = ForecastNone, "no errors in the last "+stepText(ForecastWindow)
 		return f
-	case rolling && *burn <= 1:
-		f.State, f.Reason = ForecastNone, "at a burn rate of 1 or less a rolling window's budget lasts"
-		return f
 	}
-	left := *remainingPercent / 100 * period / *burn
-	when := at.Add(time.Duration(left * float64(time.Second))).UTC()
-	if !rolling && !when.Before(periodEnd) {
+	B, b := *burn, s.Budget()
+	var left, horizon float64
+	if _, rolling := s.Rolling(); rolling {
+		var ok bool
+		if left, ok = rollingLeft(d, win, t, b, B); !ok {
+			f.State, f.Reason = ForecastNone, "at this burn the rolling window's budget lasts: errors leave as fast as they come"
+			return f
+		}
+		horizon = win.To.Sub(win.From).Seconds()
+	} else {
+		if B <= 1 {
+			f.State, f.Reason = ForecastNone, "at a burn rate of 1 or less a calendar month's budget lasts: it grows with the traffic"
+			return f
+		}
+		c := 1 - *remainingPercent/100
+		left = t.Covered * (1 - c) / (B - 1)
+		horizon = win.From.AddDate(0, 1, 0).Sub(win.To).Seconds()
+	}
+	// Compare in seconds before converting: a burn just over 1 gives a left
+	// far past the month (or a time.Duration overflow that wraps negative
+	// and lands centuries back), which is no exhaustion, never "at".
+	if !(left >= 0 && left < horizon && left < maxForecastSeconds) {
 		f.State, f.Reason = ForecastNone, "at this burn the budget lasts until the month ends"
 		return f
 	}
+	when := win.To.Add(time.Duration(left * float64(time.Second))).UTC()
 	f.State, f.SecondsLeft, f.ExhaustsAt = ForecastAt, fptr(left), &when
 	f.Reason = "at the burn rate of the last " + stepText(ForecastWindow)
 	return f
 }
+
+// maxReplaySlices bounds the steps a rolling forecast replays.
+const maxReplaySlices = 4320
+
+// rollingLeft replays a rolling window forward (see forecastSLO): g is
+// bad - b * total of the window shifted by u seconds, linear within a
+// slice, so the first slice where it turns non-negative is interpolated.
+func rollingLeft(d SLIData, win Interval, t Tally, b, B float64) (float64, bool) {
+	if t.Covered <= 0 || t.Total <= 0 {
+		return 0, false
+	}
+	rate := t.Total / t.Covered
+	step := d.Step
+	if step <= 0 {
+		return 0, false
+	}
+	n := int((win.To.Sub(win.From) + step - 1) / step)
+	slice := time.Duration((n+maxReplaySlices-1)/maxReplaySlices) * step
+	oldBad, oldTotal := t.Bad, t.Total
+	prevU, prevG := 0.0, oldBad-b*oldTotal
+	for from := win.From; from.Before(win.To); from = from.Add(slice) {
+		to := earlierOf(from.Add(slice), win.To)
+		out := d.Tally([]Interval{{from, to}})
+		oldBad -= out.Bad
+		oldTotal -= out.Total
+		u := to.Sub(win.From).Seconds()
+		g := oldBad + B*b*rate*u - b*(oldTotal+rate*u)
+		if g >= 0 {
+			return prevU + (u-prevU)*(-prevG)/(g-prevG), true
+		}
+		prevU, prevG = u, g
+	}
+	return 0, false
+}
+
+// maxForecastSeconds is the longest left a time.Duration holds.
+const maxForecastSeconds = float64(math.MaxInt64) / float64(time.Second)
 
 func coverageOf(d SLIData, t Tally, in Interval) Coverage {
 	c := Coverage{CoveredSeconds: t.Covered, ExpectedSeconds: t.Expected}
