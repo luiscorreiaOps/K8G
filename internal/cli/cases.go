@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -337,12 +338,10 @@ k8g cases metrics --db ~/k8g/incidents.db --namespace shop \
 				return err
 			}
 			defer store.Close()
-			cases, truncated, err := store.CasesActive(cmd.Context(), incidentstore.CaseFilter{Cluster: cluster, Namespace: namespace, Since: from, Until: to})
+			m, err := caseMetrics(cmd.Context(), store, cluster, namespace, from, to)
 			if err != nil {
-				return fail(1, "cannot read cases: "+err.Error())
+				return err
 			}
-			m := sre.Compute(cases, from, to)
-			m.Truncated = truncated
 			if *output == "json" || *output == "yaml" {
 				return renderStructured(out, m, *output)
 			}
@@ -714,4 +713,17 @@ func renderCaseVerify(out io.Writer, rep incidentstore.CaseChainReport) error {
 	}
 	v.wrapped(3, 2, tui.Meta, rep.Limit)
 	return v.flush(out)
+}
+
+// caseMetrics are the response metrics of the episodes detected in
+// [from, to] of cluster and namespace ("" for all): 'k8g cases metrics',
+// and the console's SRE screen.
+func caseMetrics(ctx context.Context, store *incidentstore.Store, cluster, namespace string, from, to time.Time) (sre.Metrics, error) {
+	cases, truncated, err := store.CasesActive(ctx, incidentstore.CaseFilter{Cluster: cluster, Namespace: namespace, Since: from, Until: to})
+	if err != nil {
+		return sre.Metrics{}, fail(1, "cannot read cases: "+evidence.SafeText(err.Error(), 300))
+	}
+	m := sre.Compute(cases, from, to)
+	m.Truncated = truncated
+	return m, nil
 }

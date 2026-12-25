@@ -293,7 +293,9 @@ func (s *state) sloSections(d *sreDraft) []formSection {
 			case sre.SLILatency:
 				o.SLI = sre.SLI{Latency: &sre.LatencySLI{Step: "5m"}}
 			case sre.SLIIncidents:
-				o.SLI = sre.SLI{Incidents: &sre.IncidentSLI{WatchedSince: time.Now().UTC().Truncate(time.Second).Format(time.RFC3339)}}
+				// Of the observed cluster, as a resource's template: one --db
+				// may record several.
+				o.SLI = sre.SLI{Incidents: &sre.IncidentSLI{Cluster: st.sreCluster(), WatchedSince: time.Now().UTC().Truncate(time.Second).Format(time.RFC3339)}}
 				if o.Subject != nil {
 					o.SLI.Incidents.Namespace = o.Subject.Namespace
 					o.SLI.Incidents.Resource = o.Subject.Resource
@@ -336,6 +338,18 @@ func (s *state) sloSections(d *sreDraft) []formSection {
 	case o.SLI.Incidents != nil:
 		i := o.SLI.Incidents
 		sli.fields = append(sli.fields,
+			formField{label: "cluster", help: "empty: every cluster in --db", value: i.Cluster, options: []string{"this cluster", "every cluster"}, custom: true,
+				get: func() string { return i.Cluster },
+				set: func(st *state, v string) error {
+					switch v = strings.TrimSpace(v); v {
+					case "this cluster":
+						v = st.sreCluster()
+					case "every cluster":
+						v = ""
+					}
+					i.Cluster = v
+					return nil
+				}},
 			s.text("namespace", "of the incidents counted", &i.Namespace),
 			s.text("resource", "Kind/name of their root resource (optional)", &i.Resource),
 			s.choice("min severity", "empty counts every incident", &i.MinSeverity, false, "", "info", "warning", "critical"),

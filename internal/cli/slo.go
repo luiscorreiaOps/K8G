@@ -482,6 +482,9 @@ func renderSLODetail(v *reportView, s sre.SLOStatus) {
 	if parts := qualityParts(q); len(parts) > 0 {
 		v.field(3, 12, "data", strings.Join(parts, ", "))
 	}
+	if q.UnknownCluster {
+		v.wrapped(17, 2, tui.Warning, sre.UnknownClusterNote+".")
+	}
 	v.heading("Burn rates")
 	v.block(func(w io.Writer) {
 		fmt.Fprintln(w, "WINDOW\tERROR RATIO\tBURN RATE\tCOVERAGE\tNOTE")

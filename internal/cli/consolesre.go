@@ -1,16 +1,20 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/luiscorreiaOps/K8G/internal/config"
 	"github.com/luiscorreiaOps/K8G/internal/console"
 	"github.com/luiscorreiaOps/K8G/internal/consolecfg"
+	"github.com/luiscorreiaOps/K8G/internal/evidence"
+	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/sre"
 )
 
@@ -35,6 +39,10 @@ func (c *consoleAI) sre() (*consoleSRE, error) {
 }
 
 func (s *consoleSRE) flags() *sreFlags { return &sreFlags{file: s.file, db: s.db} }
+
+// The console finds its SRE screen by asserting SREBackend: a method
+// missing here would hide the screen instead of failing the build.
+var _ console.SREBackend = (*consoleAI)(nil)
 
 // SREFiles names the console's --sre-file and --db ("" when not given).
 func (c *consoleAI) SREFiles() (file, db string) {
@@ -151,6 +159,47 @@ func (c *consoleAI) SREReport(ctx context.Context, names []string, forRef, clust
 		return sre.ItemReport{}, errors.New("no SLO is declared yet")
 	}
 	return runItemReport(ctx, s.command(ctx), s.cfg, s.flags(), itemQuery{names: names, forRef: forRef, cluster: cluster, period: period})
+}
+
+// SREIncidents are the response metrics of the episodes detected over
+// period ("" is the last 30 days) in cluster ("" for all) and namespaces
+// (none for all), as 'k8g cases metrics' computes them from --db.
+func (c *consoleAI) SREIncidents(ctx context.Context, cluster string, namespaces []string, period string) (sre.Metrics, error) {
+	s, err := c.sre()
+	if err != nil {
+		return sre.Metrics{}, err
+	}
+	if s.db == "" {
+		return sre.Metrics{}, errors.New("no --db")
+	}
+	p, err := sre.ParseReportPeriod(cmp.Or(period, "30d"), time.Now(), time.UTC)
+	if err != nil {
+		return sre.Metrics{}, err
+	}
+	store, err := openExistingStore(s.db, "the console's SRE screen")
+	if err != nil {
+		return sre.Metrics{}, err
+	}
+	defer store.Close()
+	ctx, cancel := context.WithTimeout(ctx, sreReadTimeout)
+	defer cancel()
+	if len(namespaces) <= 1 {
+		return caseMetrics(ctx, store, cluster, strings.Join(namespaces, ""), p.Span.From, p.Span.To)
+	}
+	// Several namespaces: the cases of each, as 'k8g cases metrics
+	// --namespace' reads them one at a time, computed together.
+	var all []sre.Case
+	truncated := false
+	for _, ns := range namespaces {
+		got, more, err := store.CasesActive(ctx, incidentstore.CaseFilter{Cluster: cluster, Namespace: ns, Since: p.Span.From, Until: p.Span.To})
+		if err != nil {
+			return sre.Metrics{}, fail(1, "cannot read cases: "+evidence.SafeText(err.Error(), 300))
+		}
+		all, truncated = append(all, got...), truncated || more
+	}
+	m := sre.Compute(all, p.Span.From, p.Span.To)
+	m.Truncated = truncated
+	return m, nil
 }
 
 // SREEdit applies one change to --sre-file, as 'k8g slo set' and the

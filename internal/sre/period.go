@@ -213,6 +213,9 @@ type ItemReport struct {
 	// empty reads the cases of every cluster in --db.
 	Cluster string            `json:"cluster,omitempty"`
 	SLOs    []SLOPeriodStatus `json:"slos"`
+	// Warnings are what the reader should check before trusting the
+	// figures, such as a cluster --db has no incident of.
+	Warnings []string `json:"warnings,omitempty"`
 	// Incidents are the resource's cases in the period, from --db; absent
 	// without a resource or without --db.
 	Incidents *ItemIncidents `json:"incidents,omitempty"`

@@ -443,7 +443,7 @@ func (m *model) key(k keyMsg) []cmd {
 		m.s.page(1, m.lay.visible)
 	case "home", "g":
 		m.s.jump(false, m.lay.visible)
-	case "end", "G":
+	case "end":
 		m.s.jump(true, m.lay.visible)
 	case "enter":
 		if pendingNumber != "" {
@@ -1258,12 +1258,12 @@ func (m *model) sreJob(j *job, now time.Time) []cmd {
 		m.s.sre.loading = true
 	}
 	id := m.s.begin("sre", j.target, label, now)
-	ctx, period, target, cluster := m.ctx, m.s.sre.period, j.target, m.s.sreCluster()
+	ctx, period, target, cluster, namespaces := m.ctx, m.s.sre.period, j.target, m.s.sreCluster(), m.s.sreNamespaces()
 	return []cmd{func() any {
 		started := time.Now()
 		var msg sreMsg
 		err := guard(func() error {
-			msg = runSRE(ctx, b, target, cluster, period)
+			msg = runSRE(ctx, b, target, cluster, namespaces, period)
 			return nil
 		})
 		if err != nil {

@@ -2,11 +2,13 @@ package console
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/luiscorreiaOps/K8G/internal/sre"
 	"github.com/luiscorreiaOps/K8G/internal/tui"
 )
@@ -21,9 +23,22 @@ type fakeSRE struct {
 	edits    []sre.EditResult
 	reports  []string
 	clusters []string
+	inc      *sre.Metrics
+	incReads []string
+	ov       *SREOverview
 }
 
 func (f *fakeSRE) SREFiles() (string, string) { return f.file, f.db }
+
+func (f *fakeSRE) SREIncidents(_ context.Context, cluster string, namespaces []string, period string) (sre.Metrics, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.incReads = append(f.incReads, fmt.Sprintf("%s|%s|%s", cluster, strings.Join(namespaces, ","), period))
+	if f.inc == nil {
+		return sre.Metrics{Metrics: []sre.Summary{}}, nil
+	}
+	return *f.inc, nil
+}
 
 func (f *fakeSRE) SREDeclarations() (sre.Declarations, error) {
 	f.mu.Lock()
@@ -38,6 +53,9 @@ func (f *fakeSRE) SREStatus(_ context.Context, _ string) (SREOverview, error) {
 	d, err := f.SREDeclarations()
 	if err != nil {
 		return SREOverview{}, err
+	}
+	if f.ov != nil {
+		return *f.ov, nil
 	}
 	var ov SREOverview
 	att := 99.95
@@ -367,30 +385,6 @@ func TestSRESaveOverAChangeMadeElsewhereIsRefused(t *testing.T) {
 	}
 }
 
-func TestSREAttentionCountsWhatNeedsIt(t *testing.T) {
-	s := &state{}
-	if s.sreAttention() != nil {
-		t.Fatal("an empty screen has an attention line")
-	}
-	s.sre.ov = &SREOverview{
-		SLOs: []sre.SLOStatus{{Name: "a", State: sre.StateExhausted}, {Name: "b", State: sre.StateOK}, {Name: "c", State: sre.StateAtRisk}},
-		SLAs: []sre.SLAStatus{{Name: "x", State: sre.SLABreached}, {Name: "y", State: sre.SLAMet}},
-	}
-	got := s.sreAttention().plain()
-	for _, want := range []string{"1 SLA breached", "1 SLO budget exhausted", "1 SLO at risk"} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("%q lacks %q", got, want)
-		}
-	}
-	if strings.Index(got, "SLA breached") > strings.Index(got, "SLO budget") {
-		t.Fatalf("a broken contract is not first: %q", got)
-	}
-	s.sre.ov.SLOs, s.sre.ov.SLAs = nil, []sre.SLAStatus{{Name: "y", State: sre.SLAMet}}
-	if s.sreAttention() != nil {
-		t.Fatal("all met still shows an attention line")
-	}
-}
-
 func TestSREResourcePageKeepsToTheObservedCluster(t *testing.T) {
 	src := sreFixture(t, "")
 	src.fakeSRE.db = "/work/k8g.db"
@@ -405,11 +399,242 @@ func TestSREResourcePageKeepsToTheObservedCluster(t *testing.T) {
 	if n := len(src.clusters); n == 0 || src.clusters[n-1] != cluster {
 		t.Fatalf("the resource report was read for clusters %q, want %q", src.clusters, cluster)
 	}
-	if v := strings.Join(strings.Fields(stripStyle(view(m))), " "); !strings.Contains(v, "--db /work/k8g.db --cluster "+cluster) {
+	if v := strings.ReplaceAll(strings.Join(strings.Fields(stripStyle(view(m))), " "), " \\", ""); !strings.Contains(v, "--db /work/k8g.db --cluster "+cluster) {
 		t.Fatalf("the shell command does not name the cluster:\n%s", v)
 	}
 	m = keys(t, m, "n", "2")
 	if d := st(m).sre.draft; d == nil || d.slo.SLI.Incidents == nil || d.slo.SLI.Incidents.Cluster != cluster {
 		t.Fatalf("an incidents template is not scoped to the observed cluster: %+v", d)
+	}
+}
+
+const consoleSREThree = `apiVersion: k8g.sre/v1alpha1
+slos:
+  - name: api
+    objective: 99.9
+    window: 30d
+    sli:
+      ratio:
+        good: sum(increase(ok[$window]))
+        total: sum(increase(all[$window]))
+  - name: web
+    objective: 99.5
+    window: 7d
+    sli:
+      ratio:
+        good: sum(increase(ok[$window]))
+        total: sum(increase(all[$window]))
+  - name: jobs
+    objective: 99
+    window: 7d
+    sli:
+      ratio:
+        good: sum(increase(ok[$window]))
+        total: sum(increase(all[$window]))
+slas:
+  - name: gold
+    party: customer-a
+    service: shop
+    owner: team
+    period: month
+    timezone: UTC
+    availability: [{slos: [api], target: 99.5}]
+`
+
+func TestSREOverviewCountsStatesAndIncidents(t *testing.T) {
+	src := sreFixture(t, consoleSREThree)
+	src.fakeSRE.db = "/work/k8g.db"
+	f64 := func(v float64) *float64 { return &v }
+	src.fakeSRE.ov = &SREOverview{
+		SLOs: []sre.SLOStatus{
+			{Name: "api", Objective: 99.9, Window: "30d", State: sre.StateExhausted, AttainmentPercent: f64(98), BurnRates: []sre.BurnRate{{Window: "5m", BurnRate: f64(30)}, {Window: "1h", BurnRate: f64(14.4)}}},
+			{Name: "web", Objective: 99.5, Window: "7d", State: sre.StateOK, AttainmentPercent: f64(99.9), BurnRates: []sre.BurnRate{{Window: "1h", BurnRate: f64(0.25)}}},
+			{Name: "jobs", Objective: 99, Window: "7d", State: sre.StateExhausted},
+		},
+		SLAs: []sre.SLAStatus{{Name: "gold", Party: "customer-a", State: sre.SLABreached}},
+	}
+	since, until := time.Date(2026, 11, 25, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
+	src.fakeSRE.inc = &sre.Metrics{Since: &since, Until: &until, Cases: 2, Episodes: 3, Metrics: []sre.Summary{
+		{Metric: sre.MTTA, MedianSeconds: f64(240)}, {Metric: sre.MTTR, MedianSeconds: f64(4320)}, {Metric: sre.MTBF},
+	}}
+	m := keys(t, start(t, src, caps[0], 170, 60), "e")
+	v := stripStyle(view(m))
+	for _, want := range []string{"RELIABILITY", "INCIDENTS", "OBJECTIVE", "BURN", "14.40", "0.25", "99.9%", "4m", "1.2h"} {
+		if !strings.Contains(v, want) {
+			t.Fatalf("the screen lacks %q:\n%s", want, v)
+		}
+	}
+	if strings.Index(v, "RELIABILITY") > strings.Index(v, "INCIDENTS") || strings.Index(v, "INCIDENTS") > strings.Index(v, "SLOS") {
+		t.Fatalf("the overview is not first:\n%s", v)
+	}
+	// Each figure sits under its label: the strip's columns line up.
+	under := func(row, label, value string) {
+		t.Helper()
+		lines := strings.Split(v, "\n")
+		for i, l := range lines[:len(lines)-1] {
+			if !strings.Contains(l, row) {
+				continue
+			}
+			c := strings.Index(l, label)
+			if c < 0 || c >= len(lines[i+1]) {
+				break
+			}
+			if got := strings.Fields(lines[i+1][c:])[0]; got != value {
+				t.Fatalf("under %q: %q, want %q:\n%s", label, got, value, v)
+			}
+			return
+		}
+		t.Fatalf("no %q under the %q labels:\n%s", label, row, v)
+	}
+	under("SLA breached", "ok", "1/3")
+	under("SLA breached", "exhausted", "2/3")
+	under("SLA breached", "SLA breached", "1/1")
+	under("MTTD", "incidents", "3")
+	under("MTTD", "MTTA", "4m")
+	under("MTTD", "MTTR", "1.2h")
+	under("MTTD", "MTBF", "—")
+	cluster := st(m).snap.Report.Cluster
+	flat := strings.ReplaceAll(strings.Join(strings.Fields(v), " "), " \\", "")
+	if !strings.Contains(flat, "k8g cases metrics --db /work/k8g.db --since 2026-11-25T00:00:00Z --until 2026-12-25T00:00:00Z --cluster "+cluster) {
+		t.Fatalf("the shell command is not the same read:\n%s", flat)
+	}
+	if n := len(src.incReads); n == 0 || !strings.HasPrefix(src.incReads[n-1], cluster+"|") {
+		t.Fatalf("incidents were read for %q, want cluster %q", src.incReads, cluster)
+	}
+}
+
+func TestSREOverviewWithoutDB(t *testing.T) {
+	src := sreFixture(t, consoleSREThree)
+	m := keys(t, start(t, src, caps[0], 170, 60), "e")
+	v := stripStyle(view(m))
+	if !strings.Contains(v, "start the console with --db") || len(src.incReads) != 0 {
+		t.Fatalf("without --db: reads %v\n%s", src.incReads, v)
+	}
+}
+
+func TestSRENamespacesOfTheScope(t *testing.T) {
+	s := &state{}
+	if s.sreNamespaces() != nil {
+		t.Fatal("no snapshot has namespaces")
+	}
+	for scope, want := range map[string]string{"": "", "*": "", "shop": "shop", "shop,pay": "shop|pay"} {
+		s.snap = &Snapshot{}
+		s.snap.Report.Namespace = scope
+		if got := strings.Join(s.sreNamespaces(), "|"); got != want {
+			t.Errorf("%q: %q, want %q", scope, got, want)
+		}
+	}
+	s.snap.Report.Namespace, s.snap.Report.Cluster = "shop,pay", "c1"
+	got := shellText(s.shellCommand(s.incidentCommand("/db", &sre.Metrics{})...))
+	if !strings.Contains(got, "--cluster c1 --namespace shop") || !strings.Contains(got, "once for each namespace: shop, pay") {
+		t.Fatalf("several namespaces: %q", got)
+	}
+}
+
+// shellText is a shown command as one line, continuations joined.
+func shellText(ls []line) string {
+	var b []string
+	for _, l := range ls {
+		b = append(b, strings.TrimSuffix(strings.TrimSpace(l.plain()), " \\"))
+	}
+	return strings.Join(b, " ")
+}
+
+func TestShownCommandsPasteAsOne(t *testing.T) {
+	digest := strings.Repeat("ab", 32)
+	for _, w := range []int{0, 40, 60, 80, 120, 200} {
+		s := &state{width: w}
+		ls := s.shellCommand("k8g", "cases", "metrics", "--db", "/srv/my files/k8g.db", "--cluster", digest, "--namespace", "it's")
+		for i, l := range ls[1:] {
+			p := strings.TrimRight(l.plain(), " ")
+			if i < len(ls)-2 && !strings.HasSuffix(p, " \\") {
+				t.Fatalf("width %d: line %d does not continue: %q", w, i, p)
+			}
+			if strings.Contains(p, digest[:10]) && !strings.Contains(p, digest) {
+				t.Fatalf("width %d: the digest is cut: %q", w, p)
+			}
+		}
+		got := shellText(ls)
+		if !strings.Contains(got, "--db '/srv/my files/k8g.db'") || !strings.Contains(got, `--namespace 'it'\''s'`) {
+			t.Fatalf("width %d: not quoted: %q", w, got)
+		}
+	}
+}
+
+func TestSREPeriodChangeStartsAtTheTop(t *testing.T) {
+	s := &state{}
+	s.off[tabSRE], s.cursor[tabSRE] = 20, 7
+	s.sre.ov, s.sre.inc = &SREOverview{}, &sre.Metrics{Episodes: 3}
+	s.setSREPeriod("7d")
+	if s.sre.ov != nil || s.sre.inc != nil || s.sreOverview() != nil {
+		t.Fatal("the old period's figures stay while the new one loads")
+	}
+	if s.off[tabSRE] != 0 || s.cursor[tabSRE] != 0 || s.sre.period != "7d" {
+		t.Fatalf("after a period change: offset %d, cursor %d, period %q", s.off[tabSRE], s.cursor[tabSRE], s.sre.period)
+	}
+}
+
+func TestPlainPagingWordsWhenButtonsTakeTheLetters(t *testing.T) {
+	if got := pagingHint(page{buttons: []button{{key: "p", label: "Period"}}}); got != "next, prev page" {
+		t.Fatalf("SRE-like page: %q", got)
+	}
+	if got := pagingHint(page{}); got != "n next, p previous" {
+		t.Fatalf("plain page: %q", got)
+	}
+}
+
+func TestShownCommandsAreWholeOrNotShown(t *testing.T) {
+	s := &state{width: 120}
+	long := "/srv/" + strings.Repeat("d", 300) + "/k8g.db"
+	if got := shellText(s.shellCommand("k8g", "cases", "metrics", "--db", long)); !strings.Contains(got, long) {
+		t.Fatalf("a long path is cut: %q", got)
+	}
+	for _, bad := range []string{"/srv/a\x1b[31mb.db", "/srv/a\nrm -rf b", "/srv/a\u200bb", "/srv/" + strings.Repeat("x", 2000)} {
+		got := shellText(s.shellCommand("k8g", "cases", "metrics", "--db", bad))
+		if strings.Contains(got, "k8g cases") || !strings.Contains(got, "not shown") {
+			t.Fatalf("%q shown as %q", bad, got)
+		}
+	}
+}
+
+func TestStripFitsBesideTheRowNumbers(t *testing.T) {
+	for _, w := range []int{60, 64, 72, 80} {
+		s := &state{width: w}
+		var stats []stat
+		for _, l := range []string{"ok", "at-risk", "exhausted", "no data", "SLA breached", "SLA at-risk"} {
+			stats = append(stats, stat{l, txt("12/34")})
+		}
+		for _, it := range s.strip(stats) {
+			// The list adds 5 columns of row numbers.
+			if n := ansi.StringWidth(it.l.plain()) + 5; n > w {
+				t.Fatalf("width %d: %d columns: %q", w, n, it.l.plain())
+			}
+		}
+	}
+}
+
+func TestSRENewIncidentSLOKeepsToTheObservedCluster(t *testing.T) {
+	src := sreFixture(t, consoleSRE)
+	m := keys(t, start(t, src, caps[0], 140, 40), "e", "n")
+	cluster := st(m).snap.Report.Cluster
+	// measures is the seventh row; incidents its third option.
+	m = keys(t, m, "7", "3")
+	i := st(m).sre.draft.slo.SLI.Incidents
+	if i == nil || i.Cluster != cluster || cluster == "" {
+		t.Fatalf("incident SLI %+v, observed cluster %q", i, cluster)
+	}
+	v := stripStyle(view(m))
+	if !strings.Contains(v, "cluster") || !strings.Contains(v, "every cluster in --db") {
+		t.Fatalf("the form hides the cluster:\n%s", v)
+	}
+	// cluster is the eighth row: every cluster clears it, this cluster
+	// brings it back.
+	m = keys(t, m, "8", "2")
+	if got := st(m).sre.draft.slo.SLI.Incidents.Cluster; got != "" {
+		t.Fatalf("every cluster left %q", got)
+	}
+	m = keys(t, m, "8", "1")
+	if got := st(m).sre.draft.slo.SLI.Incidents.Cluster; got != cluster {
+		t.Fatalf("this cluster gave %q", got)
 	}
 }

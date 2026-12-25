@@ -137,14 +137,15 @@ func runItemReport(ctx context.Context, cmd *cobra.Command, cfg *config.Config, 
 		if err != nil {
 			return rep, fail(1, "cannot read cases: "+evidence.SafeText(err.Error(), 300))
 		}
-		// A mistyped --cluster must not read as "no incidents".
+		// A mistyped --cluster must not read as "no incidents" unnoticed;
+		// a healthy cluster with none yet is not an error either.
 		if q.cluster != "" && len(got.cases) == 0 {
 			known, err := rt.store.List(ctx, incidentstore.ListFilter{Cluster: q.cluster, Limit: 1})
 			if err != nil {
 				return rep, fail(1, "cannot read incidents: "+evidence.SafeText(err.Error(), 300))
 			}
 			if len(known) == 0 {
-				return rep, fail(2, "--cluster: no incident of this cluster is recorded in --db; 'k8g cases list -o json' shows the cluster values it holds")
+				rep.Warnings = append(rep.Warnings, "--db has no incident of this cluster yet: none is counted. A cluster with no incident recorded reads the same as a mistyped --cluster; 'k8g cases list -o json' shows the cluster values it holds.")
 			}
 		}
 		inc := sre.ResourceIncidents(got.cases, got.truncated, q.cluster, ns, kind, name, p.Span, now)
@@ -205,6 +206,9 @@ func renderItemReport(out io.Writer, rep sre.ItemReport) error {
 		}
 	} else if rep.Subject != "" {
 		v.wrapped(3, 2, tui.Meta, "Pass --db to add this resource's incidents.")
+	}
+	for _, w := range rep.Warnings {
+		v.wrapped(3, 2, tui.Warning, evidence.SafeText(w, 400))
 	}
 	v.heading("Limits")
 	for _, l := range rep.Limits {

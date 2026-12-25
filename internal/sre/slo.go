@@ -54,7 +54,15 @@ type DataQuality struct {
 	UnknownSeverity int `json:"unknownSeverity,omitempty"`
 	// Truncated says the case bound of the database was reached.
 	Truncated bool `json:"truncated,omitempty"`
+	// UnknownCluster says the incident SLI names a cluster --db has no
+	// incident of at all: a cluster with none yet and a cluster value
+	// that matches nothing (mistyped, or recorded from another endpoint)
+	// read the same, as time without an incident.
+	UnknownCluster bool `json:"unknownCluster,omitempty"`
 }
+
+// UnknownClusterNote explains DataQuality.UnknownCluster.
+const UnknownClusterNote = "--db has no incident of the declared cluster: a cluster with none yet and a cluster value that matches nothing read the same; 'k8g cases list -o json' shows the cluster values --db holds"
 
 // SLIData is what an SLI read returned: step buckets (Prometheus) or, for
 // an incident SLI, the bad intervals and the watched time.

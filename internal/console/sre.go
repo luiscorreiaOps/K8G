@@ -9,7 +9,10 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/luiscorreiaOps/K8G/internal/sre"
 	"github.com/luiscorreiaOps/K8G/internal/tui"
 )
@@ -39,6 +42,11 @@ type SREBackend interface {
 	// one resource's ([NAMESPACE/]KIND/NAME) with its incidents.
 	// cluster limits a resource's incidents to one cluster's cases.
 	SREReport(ctx context.Context, names []string, forRef, cluster, period string) (sre.ItemReport, error)
+	// SREIncidents are the response metrics of the episodes of --db
+	// detected over period ("" is the last 30 days) in cluster ("" for
+	// all) and namespaces (none for all), as 'k8g cases metrics'
+	// computes them.
+	SREIncidents(ctx context.Context, cluster string, namespaces []string, period string) (sre.Metrics, error)
 	SREEdit(e sre.Edit) (sre.EditResult, error)
 	SREPreview(e sre.Edit) ([]byte, sre.EditResult, error)
 }
@@ -51,10 +59,13 @@ type sreState struct {
 	// byPeriod is every SLO over period, when a period is chosen.
 	byPeriod  *sre.ItemReport
 	periodErr string
-	err       string
-	loaded    bool
-	loading   bool
-	at        time.Time
+	// inc are the response metrics of the screen's period, with --db.
+	inc     *sre.Metrics
+	incErr  string
+	err     string
+	loaded  bool
+	loading bool
+	at      time.Time
 	// period is "" (each SLO's own window) or a report period.
 	period string
 	// items are resource reports by itemKey.
@@ -145,12 +156,14 @@ type sreMsg struct {
 	periodErr error
 	item      *sre.ItemReport
 	itemErr   error
+	inc       *sre.Metrics
+	incErr    error
 	period    string
 }
 
 // runSRE does an SRE load: "overview", or "item:<ref>" (a resource's
 // report over the period).
-func runSRE(ctx context.Context, b SREBackend, target, cluster, period string) sreMsg {
+func runSRE(ctx context.Context, b SREBackend, target, cluster string, namespaces []string, period string) sreMsg {
 	msg := sreMsg{target: target, period: period}
 	if ref, ok := strings.CutPrefix(target, "item:"); ok {
 		rep, err := b.SREReport(ctx, nil, ref, cluster, itemPeriod(period))
@@ -166,6 +179,10 @@ func runSRE(ctx context.Context, b SREBackend, target, cluster, period string) s
 	if period != "" && len(msg.decl.SLOs) > 0 {
 		rep, err := b.SREReport(ctx, nil, "", "", period)
 		msg.byPeriod, msg.periodErr = &rep, err
+	}
+	if _, db := b.SREFiles(); db != "" {
+		m, err := b.SREIncidents(ctx, cluster, namespaces, period)
+		msg.inc, msg.incErr = &m, err
 	}
 	return msg
 }
@@ -207,6 +224,10 @@ func (s *state) sreDone(msg sreMsg, now time.Time) {
 	s.sre.byPeriod, s.sre.periodErr = msg.byPeriod, ""
 	if msg.periodErr != nil {
 		s.sre.periodErr = msg.periodErr.Error()
+	}
+	s.sre.inc, s.sre.incErr = msg.inc, ""
+	if msg.incErr != nil {
+		s.sre.inc, s.sre.incErr = nil, msg.incErr.Error()
 	}
 }
 
@@ -260,8 +281,11 @@ func (s *state) srePage() page {
 	if src == "" {
 		src = "no --sre-file"
 	}
-	head := []line{answer("SRE", tui.Meta, safe(src))}
-	facts := []string{count(len(s.sre.decl.SLOs), "SLO", "SLOs"), count(len(s.sre.decl.SLAs), "SLA", "SLAs"), "period: " + periodLabel(s.sre.period)}
+	// Two lines: where the declarations are (written only there, never
+	// to the cluster), then what is shown and when it was read. The keys
+	// are the buttons below; r is the console's own.
+	head := []line{answer("SRE", tui.Meta, safe(src), tui.Meta, "   on this machine; the cluster is only read")}
+	facts := []string{count(len(s.sre.decl.SLOs), "SLO", "SLOs"), count(len(s.sre.decl.SLAs), "SLA", "SLAs"), periodLabel(s.sre.period)}
 	if db == "" {
 		facts = append(facts, "no --db")
 	}
@@ -269,17 +293,11 @@ func (s *state) srePage() page {
 	case s.sre.loading:
 		facts = append(facts, "loading...")
 	case s.sre.loaded:
-		facts = append(facts, "updated "+s.sre.at.Local().Format("15:04:05"))
+		facts = append(facts, "updated "+s.sre.at.Local().Format("15:04:05")+" (r reads again)")
 	}
-	head = append(head, txt(" ", tui.Meta, strings.Join(facts, "   ")))
-	if l := s.sreAttention(); l != nil {
-		head = append(head, l)
-	}
-	head = append(head, s.keys([2]string{"Enter", "open"}, [2]string{"p", "period"}, [2]string{"n", "new SLO"}, [2]string{"l", "new SLA"}, [2]string{"v", "a resource"}, [2]string{"r", "read again"}), nil)
+	head = append(head, txt(" ", tui.Meta, strings.Join(facts, "  ·  ")), nil)
 	if file == "" {
 		head = append(head, note("start the console with --sre-file PATH to declare SLOs and SLAs here (a new file is created on the first save)"), nil)
-	} else {
-		head = append(head, note("changes are written to this file on this machine and logged in sre-audit.log; the cluster is only read"), nil)
 	}
 	if s.sre.declErr != "" {
 		head = append(head, txt(" ", tui.Critical, safeLong(s.sre.declErr)), txt(" ", tui.Meta, "fix the file in an editor ('k8g slo validate' says what is wrong), then press r"), nil)
@@ -292,8 +310,9 @@ func (s *state) srePage() page {
 		{"v", "Resource", func(st *state) *job { st.push(st.resourceChooser()); return nil }},
 	}
 	ell := s.caps.G().Ellipsis
+	p.items = append(p.items, s.sreOverview()...)
 	// SLOs.
-	note := "over each one's window"
+	note := "over each one's window; burn over the last hour"
 	if s.sre.period != "" {
 		note = "over " + periodLabel(s.sre.period) + "; Enter shows the window, burn rates and alerts"
 	}
@@ -306,9 +325,22 @@ func (s *state) srePage() page {
 		rows = append(rows, s.sloRow(d))
 	}
 	if len(rows) > 0 {
-		rows = append([][]line{{txt(tui.Meta, "NAME"), txt(tui.Meta, "STATE"), txt(tui.Meta, "ATTAINED"), txt(tui.Meta, map[bool]string{true: "BUDGET USED", false: "BUDGET LEFT"}[s.sre.period != ""]), txt(tui.Meta, map[bool]string{true: "COVERAGE", false: "WINDOW"}[s.sre.period != ""]), txt(tui.Meta, "ABOUT")}}, rows...)
+		head := []line{txt(tui.Meta, "NAME"), txt(tui.Meta, "STATE"), txt(tui.Meta, "OBJECTIVE"), txt(tui.Meta, "ATTAINED"), txt(tui.Meta, "BUDGET"), txt(tui.Meta, "BURN"), txt(tui.Meta, "WINDOW")}
+		if s.sre.period != "" {
+			head = []line{txt(tui.Meta, "NAME"), txt(tui.Meta, "STATE"), txt(tui.Meta, "OBJECTIVE"), txt(tui.Meta, "ATTAINED"), txt(tui.Meta, "USED"), txt(tui.Meta, "COVERAGE")}
+		}
+		rows = append([][]line{head}, rows...)
 	}
-	for i, l := range align(ell, "  ", []col{{max: 36}, {max: 10}, {max: 9, right: true}, {max: 11, right: true}, {max: 14}, {}}, rows...) {
+	// The name gives way first, so the figures fit an 80-column screen.
+	name := 40
+	if s.width > 0 {
+		name = min(40, max(14, s.width-66))
+	}
+	cols := []col{{max: name}, {max: 10}, {max: 9, right: true}, {max: 9, right: true}, {max: 9, right: true}, {max: 7, right: true}, {}}
+	if s.sre.period != "" {
+		cols = []col{{max: name}, {max: 10}, {max: 9, right: true}, {max: 9, right: true}, {max: 9, right: true}, {}}
+	}
+	for i, l := range align(ell, "  ", cols, rows...) {
 		if i == 0 {
 			p.items = append(p.items, item{l: append(txt("   "), l...)})
 			continue
@@ -326,9 +358,9 @@ func (s *state) srePage() page {
 		rows = append(rows, s.slaRow(a))
 	}
 	if len(rows) > 0 {
-		rows = append([][]line{{txt(tui.Meta, "NAME"), txt(tui.Meta, "STATE"), txt(tui.Meta, "PERIOD"), txt(tui.Meta, "WITH"), txt(tui.Meta, "COMMITMENTS")}}, rows...)
+		rows = append([][]line{{txt(tui.Meta, "NAME"), txt(tui.Meta, "STATE"), txt(tui.Meta, "PERIOD"), txt(tui.Meta, "WITH")}}, rows...)
 	}
-	for i, l := range align(ell, "  ", []col{{max: 36}, {max: 15}, {max: 16}, {max: 20}, {}}, rows...) {
+	for i, l := range align(ell, "  ", []col{{max: name}, {max: 15}, {max: 16}, {}}, rows...) {
 		if i == 0 {
 			p.items = append(p.items, item{l: append(txt("   "), l...)})
 			continue
@@ -339,54 +371,40 @@ func (s *state) srePage() page {
 	if s.sre.err != "" {
 		p.items = append(p.items, item{}, item{l: txt(" ", tui.Critical, safeLong(s.sre.err))})
 	}
+	p.items = append(p.items, s.sreFooter()...)
 	return p
 }
 
 // sloRow is one SLO's row: its window status, or its figures over the
 // period chosen.
 func (s *state) sloRow(d sre.SLO) []line {
-	about := d.Service
-	if d.Subject != nil {
-		about = d.Subject.String()
-	}
-	if about == "" {
-		about = d.SLI.Kind()
-	}
-	pending := []line{txt(tui.Strong, safe(d.Name)), txt(tui.Meta, "..."), txt(""), txt(""), txt(tui.Meta, d.Window), txt(tui.Meta, safe(about))}
+	objective := txt(tui.Meta, fmt.Sprintf("%g%%", d.Objective))
 	if s.sre.period != "" {
+		pending := []line{txt(tui.Strong, safe(d.Name)), txt(tui.Meta, "..."), objective, txt(""), txt(""), txt("")}
 		if s.sre.byPeriod == nil {
 			return pending
 		}
 		for _, st := range s.sre.byPeriod.SLOs {
 			if st.Name == d.Name {
-				return []line{txt(tui.Strong, safe(d.Name)), txt(stateRole(st.State), st.State), txt(pctText(st.AttainmentPercent, 3)), txt(pctText(st.Budget.ConsumedPercent, 1)), txt(tui.Meta, fmt.Sprintf("%.0f%%", st.Coverage.Percent)), txt(tui.Meta, safe(about))}
+				return []line{txt(tui.Strong, safe(d.Name)), txt(stateRole(st.State), st.State), objective, txt(pctText(st.AttainmentPercent, 3)), txt(stateRole(st.State), pctText(st.Budget.ConsumedPercent, 1)), txt(tui.Meta, fmt.Sprintf("%.0f%%", st.Coverage.Percent))}
 			}
 		}
 		return pending
 	}
+	pending := []line{txt(tui.Strong, safe(d.Name)), txt(tui.Meta, "..."), objective, txt(""), txt(""), txt(""), txt(tui.Meta, d.Window)}
 	if s.sre.ov == nil {
 		return pending
 	}
 	for _, st := range s.sre.ov.SLOs {
 		if st.Name == d.Name {
-			return []line{txt(tui.Strong, safe(d.Name)), txt(stateRole(st.State), st.State), txt(pctText(st.AttainmentPercent, 3)), txt(pctText(st.Budget.RemainingPercent, 1)), txt(tui.Meta, d.Window), txt(tui.Meta, safe(about))}
+			return []line{txt(tui.Strong, safe(d.Name)), txt(stateRole(st.State), st.State), objective, txt(pctText(st.AttainmentPercent, 3)), txt(stateRole(st.State), pctText(st.Budget.RemainingPercent, 1)), burnText(st), txt(tui.Meta, d.Window)}
 		}
 	}
 	return pending
 }
 
 func (s *state) slaRow(a sre.SLA) []line {
-	var parts []string
-	if n := len(a.Availability); n > 0 {
-		parts = append(parts, fmt.Sprintf("%d availability", n))
-	}
-	if a.Response != nil {
-		parts = append(parts, "response times")
-	}
-	if n := len(a.Maintenance); n > 0 {
-		parts = append(parts, fmt.Sprintf("%d maintenance", n))
-	}
-	row := []line{txt(tui.Strong, safe(a.Name)), txt(tui.Meta, "..."), txt(tui.Meta, a.Period), txt(tui.Meta, safe(a.Party)), txt(tui.Meta, strings.Join(parts, ", "))}
+	row := []line{txt(tui.Strong, safe(a.Name)), txt(tui.Meta, "..."), txt(tui.Meta, a.Period), txt(tui.Meta, safe(a.Party))}
 	if st, ok := s.slaStatus(a.Name); ok {
 		state := st.State
 		if !st.Final && state != sre.SLANotInEffect {
@@ -475,7 +493,11 @@ func (s *state) periodChooser() page {
 // setSREPeriod changes the period and reloads.
 func (s *state) setSREPeriod(period string) *job {
 	s.sre.period = period
-	s.sre.byPeriod = nil
+	// Figures of the old period would read as the new one's while it
+	// loads: they go, and the rows wait for theirs.
+	s.sre.byPeriod, s.sre.ov, s.sre.inc, s.sre.incErr = nil, nil, nil, ""
+	// Other figures: the screen starts again from its top.
+	s.off[tabSRE], s.cursor[tabSRE] = 0, 0
 	s.sreTouched()
 	s.say("period: " + periodLabel(period))
 	return s.sreReload()
@@ -517,8 +539,11 @@ func (s *state) sloDetail(name string) page {
 			body = append(body, kv("error", txt(tui.Critical, safeLong(e.Errors["slo/"+name]))))
 		}
 		body = append(body, kv("attained", txt(pctText(st.AttainmentPercent, 3), tui.Meta, fmt.Sprintf("   objective %g%%", d.Objective))))
+		if st.Quality.UnknownCluster {
+			body = append(body, kv("check", txt(tui.Warning, sre.UnknownClusterNote)))
+		}
 		body = append(body, kv("budget", txt(pctText(st.Budget.RemainingPercent, 1)+" left", tui.Meta, "   used "+pctText(st.Budget.ConsumedPercent, 1))))
-		body = append(body, kv("coverage", txt(fmt.Sprintf("%.1f%%", st.Coverage.Percent), tui.Meta, fmt.Sprintf("   %d gaps", st.Coverage.GapCount))))
+		body = append(body, kv("coverage", txt(fmt.Sprintf("%.1f%%", st.Coverage.Percent), tui.Meta, fmt.Sprintf("   %d %s", st.Coverage.GapCount, plural(st.Coverage.GapCount, "gap", "gaps")))))
 		if st.Forecast.Reason != "" || st.Forecast.ExhaustsAt != nil {
 			f := st.Forecast.State
 			if st.Forecast.ExhaustsAt != nil {
@@ -553,6 +578,9 @@ func (s *state) sloDetail(name string) page {
 			body = append(body, nil, s.section(strings.ToUpper(periodLabel(s.sre.period)), s.sre.byPeriod.Period.Label))
 			body = append(body, kv("state", txt(stateRole(st.State), st.State)))
 			body = append(body, kv("attained", txt(pctText(st.AttainmentPercent, 3), tui.Meta, "   budget used "+pctText(st.Budget.ConsumedPercent, 1)+fmt.Sprintf(", coverage %.1f%%", st.Coverage.Percent))))
+			if st.Quality.UnknownCluster {
+				body = append(body, kv("check", txt(tui.Warning, sre.UnknownClusterNote)))
+			}
 			if st.Error != "" {
 				body = append(body, kv("error", txt(tui.Critical, safeLong(st.Error))))
 			}
@@ -576,8 +604,14 @@ func (s *state) sloDetail(name string) page {
 	if len(users) > 0 {
 		body = append(body, kv("in SLA", txt(safe(strings.Join(users, ", ")))))
 	}
-	file, _ := s.sreFiles()
-	body = append(body, nil, txt(" ", tui.Meta, "same from a shell: ", tui.Keyword, "k8g slo status "+safe(name)+" --sre-file "+safe(file)))
+	// The same reads as the console: an incident SLI needs --db.
+	file, db := s.sreFiles()
+	args := []string{"k8g", "slo", "status", name, "--sre-file", file}
+	if db != "" {
+		args = append(args, "--db", db)
+	}
+	body = append(body, nil)
+	body = append(body, s.shellCommand(args...)...)
 	p.body = body
 	p.buttons = []button{
 		{"w", "Edit", func(st *state) *job { return st.editSLO(name) }},
@@ -695,11 +729,12 @@ func (s *state) slaDetail(name string) page {
 		body = append(body, txt("   ", tui.Meta, "loading..."))
 	}
 	file, db := s.sreFiles()
-	cmd := "k8g sla status " + safe(name) + " --sre-file " + safe(file)
+	args := []string{"k8g", "sla", "status", name, "--sre-file", file}
 	if db != "" {
-		cmd += " --db " + safe(db)
+		args = append(args, "--db", db)
 	}
-	body = append(body, nil, txt(" ", tui.Meta, "same from a shell: ", tui.Keyword, cmd))
+	body = append(body, nil)
+	body = append(body, s.shellCommand(args...)...)
 	p.body = body
 	p.buttons = []button{
 		{"w", "Edit", func(st *state) *job { return st.editSLA(name) }},
@@ -837,6 +872,10 @@ func (s *state) itemDetail(ref string) page {
 		switch inc := rep.Incidents; {
 		case inc == nil:
 			body = append(body, txt("   ", tui.Meta, "start the console with --db to see this resource's incidents"))
+		case inc.Episodes == 0 && len(rep.Warnings) > 0:
+			// The console's cluster is the one it observes, never mistyped:
+			// --db simply has no incident of it yet.
+			body = append(body, txt("   ", tui.Meta, "none recorded: --db has no incident of this cluster yet"))
 		case inc.Episodes == 0:
 			body = append(body, txt("   ", tui.Meta, "none recorded in the period"))
 		default:
@@ -854,14 +893,15 @@ func (s *state) itemDetail(ref string) page {
 		}
 	}
 	file, db := s.sreFiles()
-	cmd := "k8g slo report --for " + safe(ref) + " --period " + period + " --sre-file " + safe(file)
+	args := []string{"k8g", "slo", "report", "--for", ref, "--period", period, "--sre-file", file}
 	if db != "" {
-		cmd += " --db " + safe(db)
+		args = append(args, "--db", db)
 		if c := s.sreCluster(); c != "" {
-			cmd += " --cluster " + safe(c)
+			args = append(args, "--cluster", c)
 		}
 	}
-	body = append(body, nil, txt(" ", tui.Meta, "same from a shell: ", tui.Keyword, cmd))
+	body = append(body, nil)
+	body = append(body, s.shellCommand(args...)...)
 	p.body = body
 	p.buttons = []button{
 		{"n", "Add an SLO", func(st *state) *job { st.push(st.templateChooser(ref)); return nil }},
@@ -1007,54 +1047,302 @@ func (s *state) sreCluster() string {
 	return s.snap.Report.Cluster
 }
 
-// sreAttention is one line counting what needs attention on the screen:
-// broken contracts first, then spent budgets and what is at risk; nil
-// when nothing does. Each count names a state the rows below show.
-func (s *state) sreAttention() line {
-	var breached, slaRisk, exhausted, sloRisk, below int
-	if ov := s.sre.ov; ov != nil {
-		for _, a := range ov.SLAs {
-			switch a.State {
-			case sre.SLABreached:
-				breached++
-			case sre.SLAAtRisk:
-				slaRisk++
+// burnText is an SLO's burn rate over the last hour, as 'k8g slo
+// status' shows it: above 1 the budget goes faster than the window
+// allows.
+func burnText(st sre.SLOStatus) line {
+	for _, b := range st.BurnRates {
+		if b.Window != "1h" || b.BurnRate == nil {
+			continue
+		}
+		role := tui.Plain
+		if *b.BurnRate > 1 {
+			role = tui.Warning
+		}
+		return txt(role, fmt.Sprintf("%.2f", *b.BurnRate))
+	}
+	return txt(tui.Meta, "-")
+}
+
+// sreNamespaces are the namespaces the console observes, none when it
+// observes them all.
+func (s *state) sreNamespaces() []string {
+	if s.snap == nil {
+		return nil
+	}
+	ns := s.snap.Report.Namespace
+	if ns == "" || ns == "*" {
+		return nil
+	}
+	return strings.Split(ns, ",")
+}
+
+// stat is one figure of a strip: a label over its value.
+type stat struct {
+	label string
+	value line
+}
+
+// strip lays stats out as two lines, labels over values, each in a column
+// of the same width, so each figure keeps its place from one read to the
+// next and a problem shows by its color. A column is never narrower than
+// its label; stats that do not fit the screen go on to a second strip.
+func (s *state) strip(stats []stat) []item {
+	w := 2
+	for _, st := range stats {
+		w = max(w, ansi.StringWidth(st.label)+2, ansi.StringWidth(st.value.plain())+2)
+	}
+	per := len(stats)
+	if s.width > 0 {
+		w = max(w, min(20, (s.width-12)/max(len(stats), 1)))
+		// The list puts 5 columns of row numbers before the strip's 3.
+		per = max(1, (s.width-8)/w)
+	}
+	var out []item
+	for len(stats) > 0 {
+		row := stats[:min(per, len(stats))]
+		stats = stats[len(row):]
+		labels, values := txt("   "), txt("   ")
+		for i, st := range row {
+			pad := func(n int) string {
+				if i == len(row)-1 {
+					return ""
+				}
+				return strings.Repeat(" ", w-n)
+			}
+			labels = append(labels, txt(tui.Meta, st.label+pad(ansi.StringWidth(st.label)))...)
+			values = append(values, st.value...)
+			values = append(values, txt(pad(ansi.StringWidth(st.value.plain())))...)
+		}
+		out = append(out, item{l: labels}, item{l: values})
+	}
+	return out
+}
+
+// sreOverview is the screen's first part: how many SLOs and SLAs are in
+// each state, in fixed places, and, with --db, the incidents of the
+// period in the scope the console observes, as 'k8g cases metrics'
+// computes them. Nothing is shown before the first read.
+func (s *state) sreOverview() []item {
+	ov := s.sre.ov
+	if ov == nil && s.sre.inc == nil && s.sre.incErr == "" {
+		return nil
+	}
+	var out []item
+	of := func(n, total int, st string) stat {
+		role := stateRole(st)
+		if n == 0 {
+			role = tui.Meta
+		}
+		return stat{value: txt(role, fmt.Sprintf("%d/%d", n, total))}
+	}
+	var stats []stat
+	if ov != nil {
+		n := map[string]int{}
+		total := 0
+		switch {
+		case s.sre.period == "":
+			for _, o := range ov.SLOs {
+				n[o.State]++
+			}
+			total = len(ov.SLOs)
+			for _, c := range []struct{ label, state string }{{"ok", sre.StateOK}, {"at-risk", sre.StateAtRisk}, {"exhausted", sre.StateExhausted}} {
+				st := of(n[c.state], total, c.state)
+				st.label = c.label
+				stats = append(stats, st)
+			}
+			if other := total - n[sre.StateOK] - n[sre.StateAtRisk] - n[sre.StateExhausted]; other > 0 {
+				stats = append(stats, stat{"no data", txt(tui.Meta, fmt.Sprintf("%d/%d", other, total))})
+			}
+		case s.sre.byPeriod != nil:
+			for _, o := range s.sre.byPeriod.SLOs {
+				n[o.State]++
+			}
+			total = len(s.sre.byPeriod.SLOs)
+			for _, c := range []struct{ label, state string }{{"met", sre.PeriodMet}, {"below", sre.PeriodBelow}} {
+				st := of(n[c.state], total, c.state)
+				st.label = c.label
+				stats = append(stats, st)
+			}
+			if other := total - n[sre.PeriodMet] - n[sre.PeriodBelow]; other > 0 {
+				stats = append(stats, stat{"no data", txt(tui.Meta, fmt.Sprintf("%d/%d", other, total))})
 			}
 		}
-		if s.sre.period == "" {
-			for _, o := range ov.SLOs {
-				switch o.State {
-				case sre.StateExhausted:
-					exhausted++
-				case sre.StateAtRisk:
-					sloRisk++
+		if len(ov.SLAs) > 0 {
+			b, r := 0, 0
+			for _, a := range ov.SLAs {
+				switch a.State {
+				case sre.SLABreached:
+					b++
+				case sre.SLAAtRisk:
+					r++
 				}
 			}
-		}
-	}
-	if r := s.sre.byPeriod; r != nil && s.sre.period != "" {
-		for _, o := range r.SLOs {
-			if o.State == sre.PeriodBelow {
-				below++
+			st := of(b, len(ov.SLAs), sre.SLABreached)
+			st.label = "SLA breached"
+			stats = append(stats, st)
+			if r > 0 {
+				st := of(r, len(ov.SLAs), sre.SLAAtRisk)
+				st.label = "SLA at-risk"
+				stats = append(stats, st)
 			}
 		}
 	}
-	var out line
-	add := func(n int, role tui.Role, what string) {
-		if n == 0 {
-			return
-		}
-		if out == nil {
-			out = txt(" ")
-		} else {
-			out = append(out, txt(tui.Meta, "  ·  ")...)
-		}
-		out = append(out, txt(role, fmt.Sprintf("%d %s", n, what))...)
+	if len(stats) > 0 {
+		out = append(out, item{l: s.section("RELIABILITY", periodLabel(s.sre.period))})
+		out = append(out, s.strip(stats)...)
+		out = append(out, item{})
 	}
-	add(breached, tui.Critical, "SLA breached")
-	add(exhausted, tui.Critical, "SLO budget exhausted")
-	add(below, tui.Critical, "SLO below objective")
-	add(slaRisk, tui.Warning, "SLA at risk")
-	add(sloRisk, tui.Warning, "SLO at risk")
+	_, db := s.sreFiles()
+	note := "median times, " + incidentPeriod(s.sre.period)
+	switch {
+	case db == "":
+		out = append(out, item{l: s.section("INCIDENTS", "")}, item{l: txt("   ", tui.Meta, "start the console with --db to add the incidents and their MTTD, MTTA, MTTR and MTBF")}, item{})
+	case s.sre.incErr != "":
+		out = append(out, item{l: s.section("INCIDENTS", note)}, item{l: txt("   ", tui.Critical, safeLong(s.sre.incErr))}, item{})
+	case s.sre.inc != nil:
+		m := s.sre.inc
+		out = append(out, item{l: s.section("INCIDENTS", note+", "+s.incidentScope())})
+		dash := "-"
+		if s.caps.Unicode {
+			dash = "—"
+		}
+		count := txt(tui.Meta, "0")
+		if m.Episodes > 0 {
+			count = txt(tui.Strong, fmt.Sprint(m.Episodes))
+		}
+		stats := []stat{{"incidents", count}}
+		for _, want := range []sre.Metric{sre.MTTD, sre.MTTA, sre.MTTR, sre.MTBF} {
+			v := txt(tui.Meta, dash)
+			for _, sm := range m.Metrics {
+				if sm.Metric == want && sm.MedianSeconds != nil {
+					v = txt(tui.Plain, humanDur(*sm.MedianSeconds))
+				}
+			}
+			stats = append(stats, stat{string(want), v})
+		}
+		out = append(out, s.strip(stats)...)
+		if m.Truncated {
+			out = append(out, item{l: txt("   ", tui.Warning, "only the most recently active cases were read")})
+		}
+		out = append(out, item{})
+	}
+	return out
+}
+
+// incidentPeriod names the period the incidents cover.
+func incidentPeriod(period string) string {
+	if period == "" {
+		return "last 30 days"
+	}
+	return periodLabel(period)
+}
+
+// sreFooter is the shell command of the overview's incidents, at the end
+// of the screen as on the other SRE pages.
+func (s *state) sreFooter() []item {
+	_, db := s.sreFiles()
+	m := s.sre.inc
+	if db == "" || m == nil || m.Episodes == 0 || s.sre.incErr != "" {
+		return nil
+	}
+	out := []item{{}}
+	for _, l := range s.shellCommand(s.incidentCommand(db, m)...) {
+		out = append(out, item{l: append(txt("    "), l...)})
+	}
+	return out
+}
+
+// incidentScope names where the incidents were read.
+func (s *state) incidentScope() string {
+	ns := s.sreNamespaces()
+	where := "every namespace"
+	switch len(ns) {
+	case 0:
+	case 1:
+		where = "namespace " + safe(ns[0])
+	default:
+		where = fmt.Sprintf("%d namespaces", len(ns))
+	}
+	if s.sreCluster() == "" {
+		return where
+	}
+	return where + " of this cluster"
+}
+
+// incidentCommand is 'k8g cases metrics' over the same episodes; with
+// several namespaces it is run once per namespace.
+func (s *state) incidentCommand(db string, m *sre.Metrics) []string {
+	args := []string{"k8g", "cases", "metrics", "--db", db}
+	if m.Since != nil {
+		args = append(args, "--since", m.Since.UTC().Format(time.RFC3339))
+	}
+	if m.Until != nil {
+		args = append(args, "--until", m.Until.UTC().Format(time.RFC3339))
+	}
+	if c := s.sreCluster(); c != "" {
+		args = append(args, "--cluster", c)
+	}
+	if ns := s.sreNamespaces(); len(ns) > 0 {
+		// With several, shellCommand notes it is one run per namespace.
+		args = append(args, "--namespace", ns[0])
+	}
+	return args
+}
+
+// shellCommand shows args as a command to copy: each argument quoted
+// for a POSIX shell when it needs it, lines broken only between
+// arguments with a trailing backslash, so a path or a cluster digest is
+// never cut and the lines paste as one command. With several namespaces
+// in scope, the incidents command is noted as one per namespace.
+func (s *state) shellCommand(args ...string) []line {
+	width := s.width - 12
+	if s.width <= 0 {
+		width = 100
+	}
+	if width < 40 {
+		width = 40
+	}
+	// An argument is shown whole or the command is not shown: a path cut
+	// short or stripped of a character would run something else.
+	for _, a := range args {
+		if utf8.RuneCountInString(a) > 1024 || strings.IndexFunc(a, func(r rune) bool { return unicode.IsControl(r) || unicode.In(r, unicode.Cf) }) >= 0 {
+			return []line{txt(" ", tui.Meta, "same from a shell: not shown, a path or value holds control characters or is too long")}
+		}
+	}
+	var words []string
+	for i := 0; i < len(args); i++ {
+		w := shellWord(args[i])
+		// A flag and its value stay together when they fit.
+		if strings.HasPrefix(args[i], "--") && i+1 < len(args) && !strings.HasPrefix(args[i+1], "--") {
+			if v := shellWord(args[i+1]); len(w)+1+len(v) <= width-4 {
+				w += " " + v
+				i++
+			}
+		}
+		words = append(words, w)
+	}
+	lines := []string{"same from a shell:"}
+	cur := ""
+	for _, w := range words {
+		if cur != "" && len(cur)+1+len(w)+2 > width {
+			lines = append(lines, cur+" \\")
+			cur = "  " + w
+			continue
+		}
+		if cur == "" {
+			cur = w
+		} else {
+			cur += " " + w
+		}
+	}
+	lines = append(lines, cur)
+	out := []line{txt(" ", tui.Meta, lines[0])}
+	for _, l := range lines[1:] {
+		out = append(out, txt("   ", tui.Keyword, l))
+	}
+	if ns := s.sreNamespaces(); len(ns) > 1 && len(args) > 2 && args[1] == "cases" {
+		out = append(out, txt("   ", tui.Meta, "once for each namespace: "+safe(strings.Join(ns, ", "))))
+	}
 	return out
 }

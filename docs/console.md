@@ -440,16 +440,28 @@ before the screen is opened, and `r` reads again with a new snapshot.
 `:sre namespace/kind/name` opens a resource directly; `v` on the screen
 lists the Pods and workloads of the snapshot, filtered with `/`.
 
-Under the counts, one line names what needs attention, worst first:
-SLAs breached, SLO budgets exhausted (or SLOs below objective over a
-chosen period), then SLAs and SLOs at risk. A breached SLA reads
-`breached` without "so far": it stays breached for the rest of its
-period. Its page shows each commitment, the credit it would give (text
-only) and the episodes that missed a response time.
+The screen opens with two strips, each figure in a fixed place under its
+label: RELIABILITY counts the SLOs `ok`, `at-risk` and `exhausted` (`met`
+and `below` over a chosen period) and the SLAs breached, out of all of
+them; INCIDENTS, with `--db`, counts the episodes of the period in the
+cluster and namespaces the console observes and gives their median MTTD,
+MTTA, MTTR and MTBF, as `k8g cases metrics` computes them (the last 30
+days when each SLO keeps its window); a dash is a time no episode has
+yet. A zero is dim and a problem has its state's color. The SLO table
+shows each objective, attainment, error budget and, over the SLOs'
+windows, the burn rate of the last hour (above 1 the budget goes faster
+than the window allows); the `k8g cases metrics` command of the strip
+closes the screen. A breached SLA reads `breached` without "so far": it
+stays breached for the rest of its period. Its page shows each
+commitment, the credit it would give (text only) and the episodes that
+missed a response time. In `--plain`, where `n` and `p` are this
+screen's buttons, `next` and `prev` page through it.
 
 A resource's incidents are those of the cluster the console observes,
 also when `--db` records several clusters; its `same from a shell`
-command carries that `--cluster`.
+command carries that `--cluster`. Every `same from a shell` command
+quotes what needs quoting and breaks only between arguments, with a
+trailing `\`, so its lines paste as one command.
 
 A form lists the fields of an SLO (name, objective, window, service,
 description, resource, then what it measures: a ratio, a latency or

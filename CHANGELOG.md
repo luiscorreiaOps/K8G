@@ -90,9 +90,11 @@ contains.
 - Console SRE screen (`e`, `:sre`): SLOs and SLAs over any period, one
   resource's SLOs and incidents, and forms that add or change SLOs and
   SLAs in `--sre-file` on the workstation, each change logged; a save over
-  a change made elsewhere is refused, breached SLAs head the screen, and a
-  resource's incidents keep to its cluster when one `--db` holds several
-  (`slo report --cluster`).
+  a change made elsewhere is refused; reliability and incident strips
+  (SLOs and SLAs by state, the period's MTTx from `--db`) open the screen,
+  and the SLO table shows objective and 1h burn rate; a resource's
+  incidents keep to its cluster when one `--db` holds several (`slo
+  report --cluster`).
 - Read-only by default: collection uses GET only, and the console has no
   write path to the cluster.
 - Signed remediation with approval policies, multi-party approval, a

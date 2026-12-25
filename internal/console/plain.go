@@ -170,7 +170,7 @@ func RunPlain(ctx context.Context, src Source, caps tui.Caps, in io.Reader, out 
 			if !strings.HasPrefix(j.target, "item:") {
 				s.sre.loading = true
 			}
-			s.sreDone(runSRE(ctx, b, j.target, s.sreCluster(), s.sre.period), time.Now())
+			s.sreDone(runSRE(ctx, b, j.target, s.sreCluster(), s.sreNamespaces(), s.sre.period), time.Now())
 		}
 		return true
 	}
@@ -255,7 +255,7 @@ func printPlain(out io.Writer, s *state, width int) {
 			fmt.Fprintln(out, ansi.Truncate(c.Paint(tui.Keyword, num)+p.items[i].l.render(c), width, "..."))
 		}
 		if len(p.items) > plainPage {
-			fmt.Fprintln(out, c.Paint(tui.Meta, fmt.Sprintf("rows %d-%d of %d; n next, p previous", off+1, end, len(p.items))))
+			fmt.Fprintln(out, c.Paint(tui.Meta, fmt.Sprintf("rows %d-%d of %d; %s", off+1, end, len(p.items), pagingHint(p))))
 		}
 		fmt.Fprintln(out, c.Paint(tui.Meta, "type a row number to open it"))
 	case len(p.body) > 0:
@@ -274,7 +274,7 @@ func printPlain(out io.Writer, s *state, width int) {
 			fmt.Fprintln(out, l.render(c))
 		}
 		if len(all) > end || off > 0 {
-			fmt.Fprintln(out, c.Paint(tui.Meta, fmt.Sprintf("lines %d-%d of %d; n next, p previous", off+1, end, len(all))))
+			fmt.Fprintln(out, c.Paint(tui.Meta, fmt.Sprintf("lines %d-%d of %d; %s", off+1, end, len(all), pagingHint(p))))
 		}
 	case p.empty != "":
 		fmt.Fprintln(out, c.Paint(tui.Meta, p.empty))
@@ -299,4 +299,15 @@ func printPlain(out io.Writer, s *state, width int) {
 func Width(columns string) int {
 	n, _ := strconv.Atoi(columns)
 	return n
+}
+
+// pagingHint names the paging words: n and p, or next and prev when the
+// page's own buttons use those letters (a button comes first).
+func pagingHint(p page) string {
+	for _, b := range p.buttons {
+		if b.key == "n" || b.key == "p" {
+			return "next, prev page"
+		}
+	}
+	return "n next, p previous"
 }

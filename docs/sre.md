@@ -446,11 +446,16 @@ is a gap and coverage says how much of the period had data.
 One `--db` can record several clusters (each company's or environment's),
 and the same namespace and name can exist in more than one. `--cluster`
 keeps the incidents to one cluster, the `cluster` value of `k8g cases list
--o json`; a value the file never recorded is an error, not "no
-incidents". The console passes the cluster it observes, and its incidents
+-o json`; when the file has no incident of that cluster, the report
+says so with a warning (a cluster with none yet and a mistyped value
+read the same), never as a plain "no incidents". The console passes the cluster it observes, and its incidents
 templates scope the SLI to it. An incident SLI without `cluster` counts
 the cases of every cluster in `--db`: declare `cluster` (`slo set
---incidents-cluster`) when one file records several.
+--incidents-cluster`) when one file records several. The cluster value
+is a digest of the API endpoint and its CA, so a file recorded through
+another endpoint holds another value; when `--db` has no incident of an
+SLI's declared cluster at all, `slo status` says so
+(`quality.unknownCluster`), since that reads as time without an incident.
 
 An SLO may name the resource it is about, which `report --for` and the
 console use; it changes nothing in how the SLO is measured:

@@ -202,7 +202,15 @@ func (r *sreRuntime) read(ctx context.Context, s sre.SLO, fetch sre.Interval, no
 		if err != nil {
 			return sre.SLIData{}, "cannot read cases: " + evidence.SafeText(err.Error(), 300)
 		}
-		return sre.IncidentData(*i, got.cases, got.truncated, fetch, now), ""
+		d := sre.IncidentData(*i, got.cases, got.truncated, fetch, now)
+		if i.Cluster != "" && len(got.cases) == 0 {
+			known, err := r.store.List(ctx, incidentstore.ListFilter{Cluster: i.Cluster, Limit: 1})
+			if err != nil {
+				return sre.SLIData{}, "cannot read incidents: " + evidence.SafeText(err.Error(), 300)
+			}
+			d.Quality.UnknownCluster = len(known) == 0
+		}
+		return d, ""
 	}
 	d, err := promsli.Read(ctx, r.prom, s.SLI, fetch)
 	if err != nil {

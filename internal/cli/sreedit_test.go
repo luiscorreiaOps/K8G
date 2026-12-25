@@ -328,3 +328,67 @@ func TestSREConcurrentEditsAllLand(t *testing.T) {
 		t.Fatalf("%d SLOs, %d audit entries", len(d.SLOs), len(auditEntries(t, file)))
 	}
 }
+
+func TestSLOReportForAClusterWithoutIncidentsWarns(t *testing.T) {
+	t.Setenv("K8G_NO_WELCOME", "1")
+	dir := t.TempDir()
+	db := filepath.Join(dir, "k8g.db")
+	if _, e, code := runCLI(t, "incidents", "--file", replayFixture, "--db", db); code != 0 {
+		t.Fatalf("recording: %d %s", code, e)
+	}
+	file := filepath.Join(dir, "sre.yaml")
+	if err := os.WriteFile(file, []byte("apiVersion: k8g.sre/v1alpha1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, e, code := runCLI(t, "slo", "report", "--for", "shop/deployment/web", "--sre-file", file, "--db", db, "--cluster", "no-such-cluster", "-o", "json")
+	if code != 0 {
+		t.Fatalf("a cluster with no incident is not an error: %d %s", code, e)
+	}
+	var rep struct {
+		Warnings  []string `json:"warnings"`
+		Incidents struct {
+			Episodes int `json:"episodes"`
+		} `json:"incidents"`
+	}
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatal(err)
+	}
+	if rep.Incidents.Episodes != 0 || len(rep.Warnings) != 1 || !strings.Contains(rep.Warnings[0], "no incident of this cluster") {
+		t.Fatalf("report %+v", rep)
+	}
+	if _, e, code := runCLI(t, "slo", "report", "--sre-file", file, "--db", db, "--cluster", "x"); code == 0 || !strings.Contains(e, "--cluster applies to --for") {
+		t.Fatalf("--cluster without --for: %d %s", code, e)
+	}
+}
+
+func TestIncidentSLIOfAnUnrecordedClusterIsFlagged(t *testing.T) {
+	t.Setenv("K8G_NO_WELCOME", "1")
+	dir := t.TempDir()
+	db := filepath.Join(dir, "k8g.db")
+	if _, e, code := runCLI(t, "incidents", "--file", replayFixture, "--db", db); code != 0 {
+		t.Fatalf("recording: %d %s", code, e)
+	}
+	file := filepath.Join(dir, "sre.yaml")
+	decl := "apiVersion: k8g.sre/v1alpha1\nslos:\n  - name: scoped\n    objective: 99\n    window: 7d\n    sli:\n      incidents:\n        cluster: no-such-cluster\n        namespace: shop\n        watchedSince: \"2026-01-01T00:00:00Z\"\n  - name: unscoped\n    objective: 99\n    window: 7d\n    sli:\n      incidents:\n        namespace: shop\n        watchedSince: \"2026-01-01T00:00:00Z\"\n"
+	if err := os.WriteFile(file, []byte(decl), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, e, code := runCLI(t, "slo", "status", "--sre-file", file, "--db", db, "-o", "json")
+	if code != 0 {
+		t.Fatalf("status: %d %s", code, e)
+	}
+	var rep struct {
+		SLOs []struct {
+			Name    string `json:"name"`
+			Quality struct {
+				UnknownCluster bool `json:"unknownCluster"`
+			} `json:"quality"`
+		} `json:"slos"`
+	}
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.SLOs) != 2 || !rep.SLOs[0].Quality.UnknownCluster || rep.SLOs[1].Quality.UnknownCluster {
+		t.Fatalf("quality %+v", rep.SLOs)
+	}
+}
