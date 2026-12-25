@@ -8,11 +8,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/sre"
 	"github.com/luiscorreiaOps/K8G/internal/tui"
 	"github.com/spf13/cobra"
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 // casesCommand is 'k8g cases': incident response on the cases kept in a
@@ -333,12 +335,16 @@ k8g cases metrics --db ~/k8g/incidents.db --namespace shop \
 			if err != nil {
 				return fail(2, err.Error())
 			}
+			namespaces, err := metricsNamespaces(namespace)
+			if err != nil {
+				return fail(2, err.Error())
+			}
 			store, err := open("metrics")
 			if err != nil {
 				return err
 			}
 			defer store.Close()
-			m, err := caseMetrics(cmd.Context(), store, cluster, namespace, from, to)
+			m, err := caseMetrics(cmd.Context(), store, cluster, namespaces, from, to)
 			if err != nil {
 				return err
 			}
@@ -349,7 +355,7 @@ k8g cases metrics --db ~/k8g/incidents.db --namespace shop \
 		}}
 	cmd.Flags().StringVar(&since, "since", "30d", "Episodes detected since this time (RFC 3339) or duration ago, e.g. 36h or 30d; empty for all")
 	cmd.Flags().StringVar(&until, "until", "", "Episodes detected before this time (RFC 3339) or duration ago")
-	cmd.Flags().StringVar(&namespace, "namespace", "", "Only cases of resources in this namespace")
+	cmd.Flags().StringVar(&namespace, "namespace", "", "Only cases of resources in these namespaces (comma-separated)")
 	cmd.Flags().StringVar(&cluster, "cluster", "", "Only cases from this cluster identity hash")
 	return cmd
 }
@@ -718,12 +724,39 @@ func renderCaseVerify(out io.Writer, rep incidentstore.CaseChainReport) error {
 // caseMetrics are the response metrics of the episodes detected in
 // [from, to] of cluster and namespace ("" for all): 'k8g cases metrics',
 // and the console's SRE screen.
-func caseMetrics(ctx context.Context, store *incidentstore.Store, cluster, namespace string, from, to time.Time) (sre.Metrics, error) {
-	cases, truncated, err := store.CasesActive(ctx, incidentstore.CaseFilter{Cluster: cluster, Namespace: namespace, Since: from, Until: to})
-	if err != nil {
-		return sre.Metrics{}, fail(1, "cannot read cases: "+evidence.SafeText(err.Error(), 300))
+func caseMetrics(ctx context.Context, store *incidentstore.Store, cluster string, namespaces []string, from, to time.Time) (sre.Metrics, error) {
+	if len(namespaces) == 0 {
+		namespaces = []string{""}
 	}
-	m := sre.Compute(cases, from, to)
+	// Several namespaces: the cases of each, computed together.
+	var all []sre.Case
+	truncated := false
+	for _, ns := range namespaces {
+		got, more, err := store.CasesActive(ctx, incidentstore.CaseFilter{Cluster: cluster, Namespace: ns, Since: from, Until: to})
+		if err != nil {
+			return sre.Metrics{}, fail(1, "cannot read cases: "+evidence.SafeText(err.Error(), 300))
+		}
+		all, truncated = append(all, got...), truncated || more
+	}
+	m := sre.Compute(all, from, to)
 	m.Truncated = truncated
 	return m, nil
+}
+
+// metricsNamespaces is the --namespace list of 'cases metrics': one
+// namespace or several, comma-separated.
+func metricsNamespaces(v string) ([]string, error) {
+	if strings.TrimSpace(v) == "" {
+		return nil, nil
+	}
+	ns := domain.SplitNamespaces(v)
+	if len(ns) == 0 || len(ns) > domain.MaxNamespaces {
+		return nil, fmt.Errorf("--namespace: 1 to %d namespaces, comma-separated", domain.MaxNamespaces)
+	}
+	for _, n := range ns {
+		if len(validation.IsDNS1123Label(n)) > 0 {
+			return nil, fmt.Errorf("--namespace: %q is not a namespace name", evidence.Safe(n))
+		}
+	}
+	return ns, nil
 }

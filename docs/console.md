@@ -442,27 +442,34 @@ before the screen is opened, and `r` reads again with a new snapshot.
 lists the Pods and workloads of the snapshot, filtered with `/`.
 
 The screen opens with two strips, each figure in a fixed place under its
-label: RELIABILITY counts the SLOs `ok`, `at-risk` and `exhausted` (`met`
-and `below` over a chosen period) and the SLAs breached, out of all of
-them; INCIDENTS, with `--db`, counts the episodes of the period in the
-cluster and namespaces the console observes and gives their median MTTD,
-MTTA, MTTR and MTBF, as `k8g cases metrics` computes them (the last 30
-days when each SLO keeps its window); a dash is a time no episode has
-yet. A zero is dim and a problem has its state's color. The SLO table
-shows each objective, attainment, error budget and, over the SLOs'
-windows, the burn rate of the last hour (above 1 the budget goes faster
-than the window allows); the `k8g cases metrics` command of the strip
-closes the screen. A breached SLA reads `breached` without "so far": it
-stays breached for the rest of its period. Its page shows each
-commitment, the credit it would give (text only) and the episodes that
-missed a response time. In `--plain`, where `n` is this screen's
-button, `next` and `prev` page through it.
+label: RELIABILITY counts the SLOs `ok`, `at-risk` and `exhausted`
+(`met` and `below` over a chosen period) and the SLAs breached, out of
+all of them; INCIDENTS, with `--db`, counts the episodes of the period
+in the cluster and namespaces the console observes and gives their mean
+MTTD, MTTA, MTTR and MTBF, as `k8g cases metrics` computes them (the
+last 30 days when each SLO keeps its window); a dash is a time no
+episode has yet. A zero is dim and a problem has its state's color. The
+SLO table shows each objective, attainment, error budget left and, over
+the SLOs' windows, the burn rate of the last hour (`1x` spends the
+budget exactly in the window, above it faster). A breached SLA reads
+`breached` without "so far": it stays breached for the rest of its
+period. Its page shows each commitment, the credit it would give (text
+only) and the episodes that missed a response time. In `--plain`, where
+`n` is this screen's button, `next` and `prev` page through it.
 
-A resource's incidents are those of the cluster the console observes,
-also when `--db` records several clusters; its `same from a shell`
-command carries that `--cluster`. Every `same from a shell` command
-quotes what needs quoting and breaks only between arguments, with a
-trailing `\`, so its lines paste as one command.
+Each SRE figure comes with the k8g command that gives it from a
+terminal, under an IN A TERMINAL heading, after a `$` prompt: the
+incident strip's `k8g cases metrics` (all the observed namespaces in one
+`--namespace a,b`, `--since 30d` for a period that ends now), an SLO's
+`slo status`, an SLA's `sla status`, a resource's `slo report`. Every
+one quotes what needs quoting and breaks only between arguments, with a
+trailing `\`, so its lines paste as one command. `e` (Copy command, or a
+click on the button or on the command) copies it as one line: the
+console sends it to the terminal's clipboard (OSC 52) and, where the
+terminal ignores that (VTE ones such as GNOME's), `k8g` runs `wl-copy`
+or `xsel` with the command on stdin, never through a shell. A resource's
+incidents are those of the cluster the console observes, also when
+`--db` records several clusters; its command carries that `--cluster`.
 
 A form lists the fields of an SLO (name, objective, window, service,
 description, resource, then what it measures: a ratio, a latency or

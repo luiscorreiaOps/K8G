@@ -13,8 +13,6 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/config"
 	"github.com/luiscorreiaOps/K8G/internal/console"
 	"github.com/luiscorreiaOps/K8G/internal/consolecfg"
-	"github.com/luiscorreiaOps/K8G/internal/evidence"
-	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/progress"
 	"github.com/luiscorreiaOps/K8G/internal/sre"
 )
@@ -190,23 +188,8 @@ func (c *consoleAI) SREIncidents(ctx context.Context, cluster string, namespaces
 	defer store.Close()
 	ctx, cancel := context.WithTimeout(ctx, sreReadTimeout)
 	defer cancel()
-	if len(namespaces) <= 1 {
-		return caseMetrics(ctx, store, cluster, strings.Join(namespaces, ""), p.Span.From, p.Span.To)
-	}
-	// Several namespaces: the cases of each, as 'k8g cases metrics
-	// --namespace' reads them one at a time, computed together.
-	var all []sre.Case
-	truncated := false
-	for _, ns := range namespaces {
-		got, more, err := store.CasesActive(ctx, incidentstore.CaseFilter{Cluster: cluster, Namespace: ns, Since: p.Span.From, Until: p.Span.To})
-		if err != nil {
-			return sre.Metrics{}, fail(1, "cannot read cases: "+evidence.SafeText(err.Error(), 300))
-		}
-		all, truncated = append(all, got...), truncated || more
-	}
-	m := sre.Compute(all, p.Span.From, p.Span.To)
-	m.Truncated = truncated
-	return m, nil
+	// As 'k8g cases metrics --namespace a,b' computes them.
+	return caseMetrics(ctx, store, cluster, namespaces, p.Span.From, p.Span.To)
 }
 
 // SREEdit applies one change to --sre-file, as 'k8g slo set' and the

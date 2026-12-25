@@ -129,7 +129,7 @@ k8g cases resolve --db FILE --id ID --note SUMMARY [--still-observed] [--actor A
 k8g cases reopen  --db FILE --id ID [--note TEXT] [--actor A]
 k8g cases assign  --db FILE --id ID --owner O [--actor A]
 k8g cases note    --db FILE --id ID --text TEXT [--actor A]
-k8g cases metrics --db FILE [--since 30d] [--until T] [--namespace N] [--cluster C]
+k8g cases metrics --db FILE [--since 30d] [--until T] [--namespace N[,N...]] [--cluster C]
 k8g cases verify  --db FILE
 ```
 
@@ -230,8 +230,10 @@ SLOs and SLAs are declared in a file named by `--sre-file`
 lives in one of the two; declaring a list in both, or `prometheus`
 differently in both, is an error: neither overrides the other. The file is
 read with the config file's rules: owned by you or root, not group- or
-world-writable, at most 256 KiB, one document. Every field is checked;
-unknown, repeated or differently cased keys (`Window` next to `window`) are
+world-writable, at most 4 MiB, one document. It holds at most 500 SLOs
+and 500 SLAs; they are evaluated four at a time, so a larger file takes
+longer, never more queries at once. Every field is checked; unknown,
+repeated or differently cased keys (`Window` next to `window`) are
 errors.
 
 ```yaml

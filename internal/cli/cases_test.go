@@ -1,12 +1,14 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/sre"
 )
@@ -216,5 +218,66 @@ func TestCasesListSaysWhenLimitCutsIt(t *testing.T) {
 	out, _, _ = runCLI(t, "cases", "list", "--db", db)
 	if strings.Contains(out, "of 5 cases") || strings.Contains(out, "--limit shows") || !strings.Contains(out, "5 cases") {
 		t.Fatalf("an uncut list names no limit:\n%s", out)
+	}
+}
+
+// --namespace takes a list: the episodes of a,b are those of a and of b,
+// as the console's SRE screen counts its namespaces in one command.
+func TestCasesMetricsOfSeveralNamespaces(t *testing.T) {
+	db, _ := casesDB(t)
+	episodes := func(ns string) int {
+		t.Helper()
+		out, stderr, code := runCLI(t, "cases", "metrics", "--db", db, "--since", "", "--namespace", ns, "-o", "json")
+		if code != 0 {
+			t.Fatalf("%s: %d %s", ns, code, stderr)
+		}
+		var m sre.Metrics
+		if err := json.Unmarshal([]byte(out), &m); err != nil {
+			t.Fatal(err)
+		}
+		return m.Episodes
+	}
+	list, _, _ := runCLI(t, "cases", "list", "--db", db, "-o", "json")
+	var got struct {
+		Cases []struct {
+			Namespace string `json:"namespace"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal([]byte(list), &got); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	var ns []string
+	for _, c := range got.Cases {
+		if c.Namespace != "" && !seen[c.Namespace] {
+			seen[c.Namespace] = true
+			ns = append(ns, c.Namespace)
+		}
+	}
+	if len(ns) != 1 {
+		t.Fatalf("the fixture records %d namespaces, want 1", len(ns))
+	}
+	// A second namespace, recorded as 'k8g incidents --db' records one.
+	other := "teste-other"
+	store, err := incidentstore.Open(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Add(-time.Hour)
+	inc := domain.Incident{ID: "other-1", Resource: domain.ResourceRef{Kind: "Deployment", Namespace: other, Name: "api"}, Severity: "critical", Status: "complete",
+		Timeline: []domain.IncidentObservation{{EvidenceID: "e1", ObservedAt: now}}}
+	if err := store.Upsert(context.Background(), "c-other", other, []domain.Incident{inc}, now, true, ""); err != nil {
+		t.Fatal(err)
+	}
+	_ = store.Close()
+	ns = append(ns, other)
+	a, b := episodes(ns[0]), episodes(ns[1])
+	if both := episodes(ns[0] + "," + ns[1]); a == 0 || b == 0 || both != a+b {
+		t.Fatalf("%s %d + %s %d, together %d", ns[0], a, ns[1], b, both)
+	}
+	for _, bad := range []string{"shop,Bad_Name", "shop,../x", ","} {
+		if _, stderr, code := runCLI(t, "cases", "metrics", "--db", db, "--namespace", bad); code != 2 || !strings.Contains(stderr, "--namespace") {
+			t.Errorf("%q: %d %s", bad, code, stderr)
+		}
 	}
 }

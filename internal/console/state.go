@@ -860,7 +860,14 @@ func tuiStatus(status string) tui.Role {
 
 func (s *state) help() page {
 	k := func(key, what string) line { return txt("   ", tui.Keyword, fmt.Sprintf("%-28s", key), what) }
-	body := []line{
+	// Copying is the first thing a mouse-driven screen hides: say how,
+	// before anything else.
+	body := append(s.callout("t  text mode: select and copy with the mouse",
+		"The console takes the mouse for clicks, so the terminal cannot select",
+		"text. Press t: the terminal gets the mouse back, drag to select and",
+		"copy; t again or Esc returns. A shown command copies with e.",
+	), nil)
+	body = append(body, []line{
 		s.section("NAVIGATE", "every action works by mouse, number, arrows or command"),
 		k("click", "select a row, click again to open; click a tab or a [n] button"),
 		k("1-9 (and 10+ Enter)", "open row or button by number"),
@@ -878,6 +885,7 @@ func (s *state) help() page {
 		k("x", "cancel the AI questions, k8g command or selection action running"),
 		k("u", "on Preferences, unset the selected one"),
 		k("t", "text mode: the terminal takes the mouse, drag to select and copy; t again or Esc to return (Shift+drag also selects in most terminals)"),
+		k("e", "where a command is shown (IN A TERMINAL), copy it as one line"),
 		k(":", "type a command"),
 		k("q", "asks whether to leave (y or Enter leaves, n stays)"),
 		k("Ctrl+C", "quit at once"),
@@ -902,7 +910,7 @@ func (s *state) help() page {
 		k(":overview ... :help", "go to a screen (:preferences, or :settings)"),
 		k(":quit", "leave"),
 		nil,
-	}
+	}...)
 	body = append(body, s.section("SRE", "s opens it; needs --sre-file to change SLOs and SLAs"),
 		k("Enter", "an SLO or SLA: its figures; w edits it, d removes it"),
 		k("n  l", "a new SLO, a new SLA: a form, written only on w (Save)"),

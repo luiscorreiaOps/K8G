@@ -17,6 +17,7 @@ import (
 // same ApplyEdit the CLI uses.
 type fakeSRE struct {
 	mu       sync.Mutex
+	statuses int
 	file     string
 	db       string
 	raw      []byte
@@ -50,6 +51,9 @@ func (f *fakeSRE) SREDeclarations() (sre.Declarations, error) {
 }
 
 func (f *fakeSRE) SREStatus(_ context.Context, _ string) (SREOverview, error) {
+	f.mu.Lock()
+	f.statuses++
+	f.mu.Unlock()
 	d, err := f.SREDeclarations()
 	if err != nil {
 		return SREOverview{}, err
@@ -455,11 +459,12 @@ func TestSREOverviewCountsStatesAndIncidents(t *testing.T) {
 	}
 	since, until := time.Date(2026, 11, 25, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
 	src.fakeSRE.inc = &sre.Metrics{Since: &since, Until: &until, Cases: 2, Episodes: 3, Metrics: []sre.Summary{
-		{Metric: sre.MTTA, MedianSeconds: f64(240)}, {Metric: sre.MTTR, MedianSeconds: f64(4320)}, {Metric: sre.MTBF},
+		// The strip shows means (MT is mean time), never the medians.
+		{Metric: sre.MTTA, MeanSeconds: f64(240), MedianSeconds: f64(60)}, {Metric: sre.MTTR, MeanSeconds: f64(4320), MedianSeconds: f64(600)}, {Metric: sre.MTBF},
 	}}
 	m := keys(t, start(t, src, caps[0], 170, 60), "s")
 	v := stripStyle(view(m))
-	for _, want := range []string{"RELIABILITY", "INCIDENTS", "OBJECTIVE", "BURN", "14.40", "0.25", "99.9%", "4m", "1.2h"} {
+	for _, want := range []string{"RELIABILITY", "INCIDENTS", "mean times", "OBJECTIVE", "BUDGET LEFT", "BURN 1H", "14.40x", "0.25x", "99.9%", "4m", "1.2h", "IN A TERMINAL", "$ k8g cases metrics"} {
 		if !strings.Contains(v, want) {
 			t.Fatalf("the screen lacks %q:\n%s", want, v)
 		}
@@ -495,8 +500,14 @@ func TestSREOverviewCountsStatesAndIncidents(t *testing.T) {
 	under("MTTD", "MTBF", "—")
 	cluster := st(m).snap.Report.Cluster
 	flat := strings.ReplaceAll(strings.Join(strings.Fields(v), " "), " \\", "")
-	if !strings.Contains(flat, "k8g cases metrics --db /work/k8g.db --since 2026-11-25T00:00:00Z --until 2026-12-25T00:00:00Z --cluster "+cluster) {
+	// The default period ends now, so the command reads it as --since 30d.
+	if !strings.Contains(flat, "$ k8g cases metrics --db /work/k8g.db --since 30d --cluster "+cluster) {
 		t.Fatalf("the shell command is not the same read:\n%s", flat)
+	}
+	// e copies that command, as one line.
+	j := st(m).current().buttons
+	if b := j[len(j)-1]; b.key != "e" || !strings.HasPrefix(b.act(st(m)).target, "k8g cases metrics --db /work/k8g.db --since 30d --cluster "+cluster) {
+		t.Fatalf("copy button %q", b.label)
 	}
 	if n := len(src.incReads); n == 0 || !strings.HasPrefix(src.incReads[n-1], cluster+"|") {
 		t.Fatalf("incidents were read for %q, want cluster %q", src.incReads, cluster)
@@ -525,9 +536,9 @@ func TestSRENamespacesOfTheScope(t *testing.T) {
 		}
 	}
 	s.snap.Report.Namespace, s.snap.Report.Cluster = "shop,pay", "c1"
-	got := shellText(s.shellCommand(s.incidentCommand("/db", &sre.Metrics{})...))
-	if !strings.Contains(got, "--cluster c1 --namespace shop") || !strings.Contains(got, "once for each namespace: shop, pay") {
-		t.Fatalf("several namespaces: %q", got)
+	got := shellText(s.shellCommand("", s.incidentCommand("/db", &sre.Metrics{})...))
+	if got != "k8g cases metrics --db /db --since 30d --cluster c1 --namespace shop,pay" {
+		t.Fatalf("several namespaces, one command: %q", got)
 	}
 }
 
@@ -535,7 +546,12 @@ func TestSRENamespacesOfTheScope(t *testing.T) {
 func shellText(ls []line) string {
 	var b []string
 	for _, l := range ls {
-		b = append(b, strings.TrimSuffix(strings.TrimSpace(l.plain()), " \\"))
+		p := strings.TrimSpace(l.plain())
+		if strings.Contains(p, "IN A TERMINAL") {
+			continue
+		}
+		p = strings.TrimPrefix(p, "$ ")
+		b = append(b, strings.TrimSuffix(p, " \\"))
 	}
 	return strings.Join(b, " ")
 }
@@ -544,7 +560,10 @@ func TestShownCommandsPasteAsOne(t *testing.T) {
 	digest := strings.Repeat("ab", 32)
 	for _, w := range []int{0, 40, 60, 80, 120, 200} {
 		s := &state{width: w}
-		ls := s.shellCommand("k8g", "cases", "metrics", "--db", "/srv/my files/k8g.db", "--cluster", digest, "--namespace", "it's")
+		ls := s.shellCommand("", "k8g", "cases", "metrics", "--db", "/srv/my files/k8g.db", "--cluster", digest, "--namespace", "it's")
+		if !strings.Contains(ls[0].plain(), "IN A TERMINAL") || !strings.HasPrefix(strings.TrimSpace(ls[1].plain()), "$ k8g cases metrics") {
+			t.Fatalf("width %d: not shown as a terminal command: %q / %q", w, ls[0].plain(), ls[1].plain())
+		}
 		for i, l := range ls[1:] {
 			p := strings.TrimRight(l.plain(), " ")
 			if i < len(ls)-2 && !strings.HasSuffix(p, " \\") {
@@ -586,11 +605,11 @@ func TestPlainPagingWordsWhenButtonsTakeTheLetters(t *testing.T) {
 func TestShownCommandsAreWholeOrNotShown(t *testing.T) {
 	s := &state{width: 120}
 	long := "/srv/" + strings.Repeat("d", 300) + "/k8g.db"
-	if got := shellText(s.shellCommand("k8g", "cases", "metrics", "--db", long)); !strings.Contains(got, long) {
+	if got := shellText(s.shellCommand("", "k8g", "cases", "metrics", "--db", long)); !strings.Contains(got, long) {
 		t.Fatalf("a long path is cut: %q", got)
 	}
 	for _, bad := range []string{"/srv/a\x1b[31mb.db", "/srv/a\nrm -rf b", "/srv/a\u200bb", "/srv/" + strings.Repeat("x", 2000)} {
-		got := shellText(s.shellCommand("k8g", "cases", "metrics", "--db", bad))
+		got := shellText(s.shellCommand("", "k8g", "cases", "metrics", "--db", bad))
 		if strings.Contains(got, "k8g cases") || !strings.Contains(got, "not shown") {
 			t.Fatalf("%q shown as %q", bad, got)
 		}
@@ -656,5 +675,51 @@ func TestSREButtonsAvoidGlobalKeys(t *testing.T) {
 	m = keys(t, m, "enter")
 	if k := globalKeyClash(m.s.current().buttons); k != "" || screenName(m) == "SRE" {
 		t.Errorf("resource page %s: a button uses the global key %q", screenName(m), k)
+	}
+}
+
+// r on the SRE screen collects a new snapshot, and the SRE figures are
+// read again as soon as it arrives, with no key pressed after it.
+func TestSREReadsAgainWhenTheSnapshotArrives(t *testing.T) {
+	src := sreFixture(t, consoleSRE)
+	m := keys(t, start(t, src, caps[0], 120, 40), "s")
+	if src.statuses != 1 || !st(m).sre.loaded {
+		t.Fatalf("first load: %d statuses, loaded %v", src.statuses, st(m).sre.loaded)
+	}
+	m = keys(t, m, "r")
+	if src.statuses != 2 || !st(m).sre.loaded || st(m).sre.loading {
+		t.Fatalf("after r: %d statuses, loaded %v, loading %v\n%s", src.statuses, st(m).sre.loaded, st(m).sre.loading, stripStyle(view(m)))
+	}
+}
+
+// The copy button puts the shown command on the clipboard as one line,
+// and copy refuses text that could carry an escape or a second line.
+func TestCopyCommandIsTheShownCommandOnOneLine(t *testing.T) {
+	s := &state{width: 60}
+	args := []string{"k8g", "cases", "metrics", "--db", "/srv/my files/k8g.db", "--cluster", strings.Repeat("ab", 32), "--namespace", "shop,pay"}
+	j := copyCommand(args...).act(s)
+	if j == nil || j.kind != "copy" || j.target != shellText(s.shellCommand("", args...)) || strings.Contains(j.target, "\\") {
+		t.Fatalf("copy %+v\nshown %q", j, shellText(s.shellCommand("", args...)))
+	}
+	if copyCommand(args...).key != "e" {
+		t.Fatal("the copy button is e")
+	}
+	for _, bad := range []string{"", "a\nb", "a\x1b]52;c;x\x07", strings.Repeat("x", maxCopy+1)} {
+		if _, ok := copyText(bad); ok {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	if got := osc52("k8g x"); got != "\x1b]52;c;azhnIHg=\x07" {
+		t.Fatalf("osc52 %q", got)
+	}
+}
+
+// Help opens with how to copy: text mode and its key, before the keys.
+func TestHelpSaysHowToCopyFirst(t *testing.T) {
+	m := keys(t, start(t, fixture(t), caps[0], 120, 40), "h")
+	v := stripStyle(view(m))
+	tm, nav := strings.Index(v, "t  text mode: select and copy with the mouse"), strings.Index(v, "NAVIGATE")
+	if tm < 0 || nav < 0 || tm > nav || !strings.Contains(v, "copies with e") {
+		t.Fatalf("help:\n%s", v)
 	}
 }

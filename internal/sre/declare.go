@@ -23,11 +23,12 @@ import (
 // (--sre-file). Fields are only added within a version.
 const DeclarationsVersion = "k8g.sre/v1alpha1"
 
-// Bounds of the declarations.
+// Bounds of the declarations. Evaluations run four at a time whatever
+// the count, so a larger file takes longer, never more at once.
 const (
-	MaxDeclarationBytes = 256 << 10
-	MaxSLOs             = 100
-	MaxSLAs             = 50
+	MaxDeclarationBytes = 4 << 20
+	MaxSLOs             = 500
+	MaxSLAs             = 500
 	MaxQueryBytes       = 2000
 	MaxDescriptionRunes = 200
 	// MaxPoints bounds the steps one SLI read spans (window or period

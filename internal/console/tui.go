@@ -200,6 +200,20 @@ func (m *model) do(j *job) []cmd {
 		return m.testAIJob(now)
 	case "sre":
 		return m.sreJob(j, now)
+	case "copy":
+		text, ok := copyText(j.target)
+		if !ok {
+			m.s.fail("nothing to copy: the command holds control characters or is too long")
+			return nil
+		}
+		// The terminal's clipboard first (OSC 52), then the desktop's
+		// tool for terminals that ignore it.
+		m.termModes += osc52(text)
+		ctx, src := m.ctx, m.s.src
+		return []cmd{func() any {
+			how, err := clipboardTool(ctx, src, text)
+			return copyMsg{how: how, err: err}
+		}}
 	case "input":
 		m.mode, m.inputTarget = "input", j.target
 		m.input = []rune(m.s.inputValue(j.target))
@@ -281,6 +295,9 @@ func (m *model) update(msg any) []cmd {
 		if !first {
 			m.s.announce(m.s.caps.G().Check+" collected in "+took, tui.OK, m.now())
 		}
+		// The SRE screen reads again with the new snapshot at once, not
+		// on the next key: its old figures would stand unmarked.
+		return append(m.autoAsk(), m.do(m.s.sreWanted())...)
 	case crashMsg:
 		// A crash cannot say which job it was: a panic in perform lost
 		// the job's id. Every running job is then ended.
@@ -317,6 +334,8 @@ func (m *model) update(msg any) []cmd {
 	case sreMsg:
 		m.s.finish(msg.id)
 		m.s.sreDone(msg, m.now())
+	case copyMsg:
+		m.s.copied(msg)
 	case mouseMsg:
 		if m.confirmQuit {
 			return nil

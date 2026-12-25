@@ -161,6 +161,14 @@ func RunPlain(ctx context.Context, src Source, caps tui.Caps, in io.Reader, out 
 			fmt.Fprint(out, caps.Paint(tui.Keyword, inputPrompt(j.target)+": "))
 			text, _ := r.ReadString('\n')
 			return runJob(s.inputDone(ctx, j.target, cleanInput(text)))
+		case "copy":
+			text, ok := copyText(j.target)
+			if !ok {
+				s.fail("nothing to copy: the command holds control characters or is too long")
+				return true
+			}
+			how, err := clipboardTool(ctx, s.src, text)
+			s.copied(copyMsg{how: how, err: err, plain: true})
 		case "sre":
 			b, ok := s.sreBackend()
 			if !ok {
