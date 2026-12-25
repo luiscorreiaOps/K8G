@@ -249,7 +249,14 @@ func settingsModelFlags(a consolecfg.AI, base *modelFlags) (*modelFlags, error) 
 	mf := &modelFlags{setup: egressFrom(base), endpoint: a.Endpoint, model: a.Model,
 		circuitCooldown: 30 * time.Second, rateWindow: time.Minute, tokenWindow: time.Minute, timeWindow: time.Hour, timeout: timeout}
 	mf.conn = connFlags{prefix: "model", provider: a.Provider, apiKeyEnv: a.APIKeyEnv, apiKeyFile: a.APIKeyFile, allowExternal: a.AllowExternal == "on"}
-	mf.cliFlags.name = a.CLI
+	// The terminal AI CLI the Settings name is checked against ai.cli of
+	// --config and the --model-cli-path and --model-cli-sandbox flags as
+	// --model-cli would be: a value both declare differently is an error
+	// shown on the Settings screen, and ai.cli.default off locks it off.
+	mf.cliFlags = cliFlags{name: a.CLI, nameFrom: "Settings ai.cli", consentOff: a.AllowExternal == "off"}
+	if base != nil {
+		mf.cliFlags.path, mf.cliFlags.sandbox, mf.cliFlags.decl = base.cliFlags.path, base.cliFlags.sandbox, base.cliDecl()
+	}
 	if a.Endpoint != "" && mf.conn.allowExternal && local.NeedsEgressGuard(a.Endpoint) {
 		u, err := url.Parse(a.Endpoint)
 		if err != nil || u.Host == "" {

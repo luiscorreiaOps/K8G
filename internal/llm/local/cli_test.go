@@ -35,6 +35,8 @@ func TestMain(m *testing.M) {
 			os.Exit(fakeCodex(os.Args[1:]))
 		case "fake-custom":
 			os.Exit(fakeCustom(os.Args[2:]))
+		case "fake-probe":
+			os.Exit(fakeProbe(os.Args[2:]))
 		}
 	}
 	os.Exit(m.Run())
@@ -114,7 +116,7 @@ func claudeResult(w io.Writer, isError bool, subtype, result string) {
 
 func fakeClaude(args []string) int {
 	stdin, _ := io.ReadAll(os.Stdin)
-	want := []string{"-p", "--output-format", "json", "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence", "--disable-slash-commands", "--system-prompt"}
+	want := []string{"-p", "--output-format", "json", "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence", "--disable-slash-commands", "--no-chrome", "--system-prompt"}
 	if len(args) < len(want)+1 || strings.Join(args[:len(want)], "\x00") != strings.Join(want, "\x00") {
 		claudeResult(os.Stdout, false, "success", "ARGV-BAD "+strconv.Quote(strings.Join(args, " ")))
 		return 0
@@ -425,6 +427,10 @@ func TestCLIConsentGuardSandboxAndCluster(t *testing.T) {
 	if err := cliAdvisor(t, "codex", "ok", aisandbox.ModeOff).Validate(); err == nil || !strings.Contains(err.Error(), "can use tools") {
 		t.Errorf("codex without a sandbox: %v", err)
 	}
+	if err := cliAdvisor(t, "claude-code", "ok", aisandbox.ModeOff).Validate(); err == nil || !strings.Contains(err.Error(), "as its own installer puts it") {
+		t.Errorf("a claude on PATH that is not Claude Code's install ran with the sandbox declared off: %v", err)
+	}
+	fakeClaudeInstall(t)
 	if err := cliAdvisor(t, "claude-code", "ok", aisandbox.ModeOff).Validate(); err != nil {
 		t.Errorf("claude-code (no tools) with the sandbox declared off: %v", err)
 	}
@@ -534,6 +540,15 @@ func TestCustomCLIValidation(t *testing.T) {
 		"newline":          {Name: "tool", Argv: []string{"/opt/t", "a\nb"}, Host: ok.Host},
 		"no host":          {Name: "tool", Argv: ok.Argv},
 		"kube":             {Name: "tool", Argv: ok.Argv, Host: ok.Host, ConfigPaths: []string{".kube"}},
+		"shell rc":         {Name: "tool", Argv: ok.Argv, Host: ok.Host, ConfigPaths: []string{".zshrc"}},
+		"k8g state":        {Name: "tool", Argv: ok.Argv, Host: ok.Host, ConfigPaths: []string{".cache/k8g"}},
+		"project dir":      {Name: "tool", Argv: ok.Argv, Host: ok.Host, ConfigPaths: []string{"Documentos/Projetos/K8G"}},
+		"autostart":        {Name: "tool", Argv: ok.Argv, Host: ok.Host, ConfigPaths: []string{".config/autostart"}},
+		"ro cluster":       {Name: "tool", Argv: ok.Argv, Host: ok.Host, ReadOnlyPaths: []string{"/etc/kubernetes"}},
+		"ro other home":    {Name: "tool", Argv: ok.Argv, Host: ok.Host, ReadOnlyPaths: []string{"/home/someoneelse"}},
+		"ro root kube":     {Name: "tool", Argv: ok.Argv, Host: ok.Host, ReadOnlyPaths: []string{"/root/.kube"}},
+		"ro rancher":       {Name: "tool", Argv: ok.Argv, Host: ok.Host, ReadOnlyPaths: []string{"/var/lib/rancher"}},
+		"ro home project":  {Name: "tool", Argv: ok.Argv, Host: ok.Host, ReadOnlyPaths: []string{filepath.Join(home, "Documentos")}},
 		"ssh below":        {Name: "tool", Argv: ok.Argv, Host: ok.Host, ConfigPaths: []string{".ssh/keys"}},
 		"config root":      {Name: "tool", Argv: ok.Argv, Host: ok.Host, ConfigPaths: []string{".config"}},
 		"above aws":        {Name: "tool", Argv: ok.Argv, Host: ok.Host, ConfigPaths: []string{".config/gcloud/.."}},

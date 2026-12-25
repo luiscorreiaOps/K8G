@@ -237,9 +237,11 @@ type AICLI struct {
 	// Default names the entry used when no --model-cli flag is given, or
 	// is "off" (an explicit declaration that no terminal AI CLI runs).
 	Default string `json:"default,omitempty"`
-	// Sandbox is "auto" (bubblewrap, else Landlock, else refuse),
-	// "bwrap", "landlock" or "off" (an explicit declaration; only a CLI
-	// with no tools may then run).
+	// Sandbox is "auto" (bubblewrap with Landlock's network rules, else
+	// Landlock, else refuse), "bwrap", "bwrap-shared-net" (an explicit
+	// declaration: bubblewrap alone, the host network open), "landlock"
+	// or "off" (an explicit declaration; only a CLI with no tools may
+	// then run).
 	Sandbox string `json:"sandbox,omitempty"`
 	// AllowExternal is the consent to send questions to the CLI's
 	// service; false is an explicit refusal.
@@ -273,9 +275,9 @@ func (c *AICLI) Validate() error {
 		return nil
 	}
 	switch c.Sandbox {
-	case "", "auto", "bwrap", "landlock", "off":
+	case "", "auto", "bwrap", "bwrap-shared-net", "landlock", "off":
 	default:
-		return errors.New(`ai.cli.sandbox must be "auto", "bwrap", "landlock" or "off"`)
+		return errors.New(`ai.cli.sandbox must be "auto", "bwrap", "bwrap-shared-net", "landlock" or "off"`)
 	}
 	if len(c.CLIs) > MaxAICLIs {
 		return fmt.Errorf("ai.cli.clis has more than %d entries", MaxAICLIs)

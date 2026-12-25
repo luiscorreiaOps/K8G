@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/luiscorreiaOps/K8G/internal/aisandbox"
 	"github.com/luiscorreiaOps/K8G/internal/knowledge"
@@ -125,30 +127,35 @@ var (
 	cliHostPattern  = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$`)
 )
 
-// deniedHomePaths are never mounted into a sandbox, nor anything below or
-// above them: credentials and configuration of other tools, and K8G's own.
-var deniedHomePaths = []string{
-	".kube", ".ssh", ".aws", ".azure", ".gnupg", ".docker", ".config/gcloud", ".config/gh", ".config/k8g", ".config/helm",
-	".password-store", ".local/share/keyrings", ".netrc", ".git-credentials", ".pki", ".minikube", ".k8g", ".terraform.d",
-}
+// CheckHomePath validates a sign-in path relative to the home directory
+// by its shape (aisandbox.CheckSignInPath): one dot-entry at the top of the
+// home, .config/NAME or .local/share/NAME, never credentials, K8G's state,
+// a shared directory or a file another program runs at start-up.
+func CheckHomePath(rel string) error { return aisandbox.CheckSignInPath(rel) }
 
-// CheckHomePath validates a sign-in path relative to the home directory:
-// clean, inside it, not a whole shared directory and not a denied one.
-func CheckHomePath(rel string) error {
-	clean := filepath.Clean(rel)
-	if rel == "" || filepath.IsAbs(rel) || clean != rel || clean == "." || strings.HasPrefix(clean, "..") {
-		return fmt.Errorf("sign-in path %q must be a clean path relative to the home directory", rel)
+// readOnlyPath checks a declared extra read-only path of the custom CLI
+// whose program is bin and returns it with symbolic links resolved: the
+// resolved path must pass aisandbox.CheckReadOnlyPath, and one in the home
+// directory must be the CLI's own install tree (hold its program).
+func readOnlyPath(home, p, bin string) (string, error) {
+	if !filepath.IsAbs(p) || filepath.Clean(p) != p {
+		return "", errors.New("readOnlyPaths must be absolute and clean")
 	}
-	switch clean {
-	case ".config", ".local", ".local/share", ".cache", ".var":
-		return fmt.Errorf("sign-in path %q is a shared directory: name the CLI's own directory inside it", rel)
+	real := p
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		real = r
 	}
-	for _, d := range deniedHomePaths {
-		if clean == d || strings.HasPrefix(clean, d+"/") || strings.HasPrefix(d, clean+"/") {
-			return fmt.Errorf("sign-in path %q would expose %s, which a terminal AI CLI never sees", rel, "~/"+d)
+	if err := aisandbox.CheckReadOnlyPath(home, real); err != nil {
+		return "", err
+	}
+	if rh, err := filepath.EvalSymlinks(home); err == nil {
+		if rel, err := filepath.Rel(rh, real); err == nil && !strings.HasPrefix(rel, "..") {
+			if rb, err := filepath.EvalSymlinks(bin); err != nil || !strings.HasPrefix(rb, real+"/") {
+				return "", fmt.Errorf("readOnlyPaths entry %s is in the home directory but does not hold the CLI's program %s: only its own install tree may be named there", p, bin)
+			}
 		}
 	}
-	return nil
+	return real, nil
 }
 
 // Validate checks a custom CLI declaration.
@@ -185,30 +192,23 @@ func (c CLICustom) Validate() error {
 	if len(c.ConfigPaths) > 8 || len(c.ReadOnlyPaths) > 8 {
 		return fmt.Errorf("custom CLI %s: at most 8 configPaths and 8 readOnlyPaths", c.Name)
 	}
+	home, _ := os.UserHomeDir()
 	for _, p := range c.ConfigPaths {
 		if err := CheckHomePath(p); err != nil {
 			return fmt.Errorf("custom CLI %s: %w", c.Name, err)
 		}
-	}
-	home, _ := os.UserHomeDir()
-	for _, p := range c.ReadOnlyPaths {
-		if !filepath.IsAbs(p) || filepath.Clean(p) != p {
-			return fmt.Errorf("custom CLI %s: readOnlyPaths must be absolute and clean", c.Name)
-		}
-		for _, bad := range []string{"/", "/etc", "/home", "/root", "/var", "/run", "/proc", "/sys", "/dev", "/tmp"} {
-			if p == bad || strings.HasPrefix(p, "/run/") || strings.HasPrefix(p, "/var/run/") || strings.HasPrefix(p, "/proc/") || strings.HasPrefix(p, "/sys/") || strings.HasPrefix(p, "/var/lib/kubelet") {
-				return fmt.Errorf("custom CLI %s: readOnlyPaths entry %s is too broad or sensitive", c.Name, p)
-			}
-		}
 		if home != "" {
-			if p == home || strings.HasPrefix(home, p+"/") {
-				return fmt.Errorf("custom CLI %s: readOnlyPaths entry %s would expose the home directory", c.Name, p)
+			if _, err := aisandbox.SignInPath(home, p); err != nil {
+				return fmt.Errorf("custom CLI %s: %w", c.Name, err)
 			}
-			if rel, err := filepath.Rel(home, p); err == nil && !strings.HasPrefix(rel, "..") {
-				if err := CheckHomePath(rel); err != nil {
-					return fmt.Errorf("custom CLI %s: %w", c.Name, err)
-				}
-			}
+		}
+	}
+	for _, p := range c.ReadOnlyPaths {
+		if home == "" {
+			return fmt.Errorf("custom CLI %s: readOnlyPaths need a known home directory", c.Name)
+		}
+		if _, err := readOnlyPath(home, p, c.Argv[0]); err != nil {
+			return fmt.Errorf("custom CLI %s: %w", c.Name, err)
 		}
 	}
 	return nil
@@ -290,7 +290,7 @@ func (a CLIAdvisor) resolve() (cliTarget, error) {
 			return t, err
 		}
 		t = cliTarget{name: a.Custom.Name, title: a.Custom.Name, host: a.Custom.Host, format: formatText, argv: a.Custom.Argv,
-			configPaths: a.Custom.ConfigPaths, readOnly: a.Custom.ReadOnlyPaths, signIn: "sign in to the CLI in a terminal, then try again"}
+			configPaths: a.Custom.ConfigPaths, readOnly: append([]string(nil), a.Custom.ReadOnlyPaths...), signIn: "sign in to the CLI in a terminal, then try again"}
 	} else {
 		p, ok := LookupCLIPreset(a.Preset)
 		if !ok {
@@ -323,6 +323,23 @@ func (a CLIAdvisor) resolve() (cliTarget, error) {
 		return t, err
 	}
 	t.binary = bin
+	if mode != aisandbox.ModeOff {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return t, errors.New("terminal AI CLI: the home directory is unknown")
+		}
+		if _, err := aisandbox.ResolveSignIn(home, t.configPaths); err != nil {
+			return t, fmt.Errorf("terminal AI CLI %s: %w", t.name, err)
+		}
+		for i, p := range t.readOnly {
+			if t.readOnly[i], err = readOnlyPath(home, p, t.binary); err != nil {
+				return t, fmt.Errorf("terminal AI CLI %s: %w", t.name, err)
+			}
+		}
+		if _, _, err := aisandbox.InstallRoots(home, t.binary, lookOnPath); err != nil {
+			return t, fmt.Errorf("terminal AI CLI %s: %w", t.name, err)
+		}
+	}
 	return t, nil
 }
 
@@ -333,6 +350,8 @@ func (a CLIAdvisor) binary(t cliTarget) (string, error) {
 	switch {
 	case a.Custom != nil:
 		path = t.argv[0]
+	case path != "" && t.mode == aisandbox.ModeOff:
+		return "", fmt.Errorf("with the sandbox declared off, terminal AI CLI %s runs only the %s program found on PATH: drop --model-cli-path (path of ai.cli.clis in --config), or run it in the sandbox", t.name, t.title)
 	case path != "":
 		if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 			return "", errors.New("the terminal AI CLI path must be absolute and clean")
@@ -358,6 +377,11 @@ func (a CLIAdvisor) binary(t cliTarget) (string, error) {
 	}
 	if st.Mode().Perm()&0o022 != 0 {
 		return "", fmt.Errorf("terminal AI CLI %s: %s is writable by group or others; fix its permissions", t.name, path)
+	}
+	// Unsandboxed, only Claude Code as its own installers put it may run
+	// under the preset's name: when in doubt, refuse.
+	if t.mode == aisandbox.ModeOff && !aisandbox.LooksLikeClaudeInstall(real) {
+		return "", fmt.Errorf("with the sandbox declared off, terminal AI CLI %s runs only %s as its own installer puts it (npm @anthropic-ai/claude-code or the native installer); %s is not, so run it in the sandbox", t.name, t.title, real)
 	}
 	return real, nil
 }
@@ -458,9 +482,10 @@ func (t cliTarget) build(system, model, prompt, outFile string) ([]string, strin
 	case formatClaudeJSON:
 		// -p one-shot; JSON result; --tools "" removes every built-in
 		// tool; no MCP server but --mcp-config's (none); no user, project
-		// or local settings; nothing saved; no skills or commands; K8G's
-		// system prompt instead of the coding-agent one.
-		args := []string{"-p", "--output-format", "json", "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence", "--disable-slash-commands", "--system-prompt", system}
+		// or local settings; nothing saved; no skills or commands; no
+		// browser integration; K8G's system prompt instead of the
+		// coding-agent one.
+		args := []string{"-p", "--output-format", "json", "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence", "--disable-slash-commands", "--no-chrome", "--system-prompt", system}
 		if model != "" {
 			args = append(args, "--model", model)
 		}
@@ -580,24 +605,26 @@ func (a CLIAdvisor) run(ctx context.Context, t cliTarget, task, system string, o
 	}
 
 	var rw []string
-	for _, p := range t.configPaths {
-		rw = append(rw, filepath.Join(home, p))
-	}
 	cliHome := home
 	if t.mode == aisandbox.ModeLandlock {
 		// Landlock cannot hide the real home, only refuse it: the CLI gets
 		// a writable home of its own whose sign-in entries link to the
-		// real ones, as bubblewrap's tmpfs home holds only those.
+		// resolved real ones, as bubblewrap's tmpfs home holds only those.
 		if cliHome, err = landlockHome(home, t.configPaths); err != nil {
+			a.Guard.afterSend(rec, 1, -1, err)
 			return "", err
 		}
 		defer os.RemoveAll(cliHome)
 		rw = append(rw, cliHome)
 	}
-	ro, pathDirs := aisandbox.InstallRoots(t.binary, lookOnPath)
+	ro, pathDirs, err := aisandbox.InstallRoots(home, t.binary, lookOnPath)
+	if err != nil {
+		a.Guard.afterSend(rec, 1, -1, err)
+		return "", fmt.Errorf("terminal AI CLI %s: %w", t.name, err)
+	}
 	ro = append(ro, t.readOnly...)
 	cmd, mode, err := aisandbox.Command(ctx, aisandbox.Spec{Mode: t.mode, Binary: t.binary, Args: args, Env: cliEnv(cliHome, work, pathDirs),
-		Home: home, WorkDir: work, ReadOnly: ro, ReadWrite: rw, NetPorts: []uint16{443}})
+		Home: home, WorkDir: work, ReadOnly: ro, SignIn: t.configPaths, ReadWrite: rw, NetPorts: []uint16{443}})
 	if err != nil {
 		a.Guard.afterSend(rec, 1, -1, err)
 		return "", err
@@ -630,8 +657,13 @@ func (a CLIAdvisor) run(ctx context.Context, t cliTarget, task, system string, o
 }
 
 // landlockHome creates the CLI's home for a Landlock run: an empty private
-// directory with a link to each sign-in path that exists.
+// directory with a link to each sign-in path that exists, to its resolved
+// real path (aisandbox.ResolveSignIn), which is all Landlock allows.
 func landlockHome(home string, configPaths []string) (string, error) {
+	mounts, err := aisandbox.ResolveSignIn(home, configPaths)
+	if err != nil {
+		return "", fmt.Errorf("terminal AI CLI: %w", err)
+	}
 	dir, err := os.MkdirTemp("", "k8g-ai-cli-home-")
 	if err != nil {
 		return "", fmt.Errorf("terminal AI CLI: cannot create its home: %w", err)
@@ -639,12 +671,9 @@ func landlockHome(home string, configPaths []string) (string, error) {
 	if dir, err = filepath.EvalSymlinks(dir); err != nil {
 		return "", err
 	}
-	for _, p := range configPaths {
-		real := filepath.Join(home, p)
-		if _, err := os.Lstat(real); err != nil {
-			continue
-		}
-		link := filepath.Join(dir, p)
+	for _, m := range mounts {
+		real := m.Source
+		link := filepath.Join(dir, m.Rel)
 		if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
 			_ = os.RemoveAll(dir)
 			return "", err
@@ -779,19 +808,34 @@ func (a CLIAdvisor) failure(t cliTarget, code int, runErr error, excerpt, why st
 	return errors.New(msg)
 }
 
+// readCapped reads the answer file the CLI wrote: opened without
+// following a symbolic link (or blocking on a FIFO), checked as a regular
+// file on the open descriptor, and read up to max bytes.
 func readCapped(path string, max int) ([]byte, error) {
-	st, err := os.Lstat(path)
+	f, err := openNoFollow(path)
+	if err != nil {
+		return nil, errors.New("no answer file")
+	}
+	defer f.Close()
+	st, err := f.Stat()
 	if err != nil || !st.Mode().IsRegular() {
 		return nil, errors.New("no answer file")
 	}
 	if st.Size() > int64(max) {
 		return nil, fmt.Errorf("answer larger than %d bytes", max)
 	}
-	return os.ReadFile(path) // #nosec G304 -- a file in the run's own temporary directory
+	raw, err := io.ReadAll(io.LimitReader(f, int64(max)+1))
+	if err != nil {
+		return nil, errors.New("no answer file")
+	}
+	if len(raw) > max {
+		return nil, fmt.Errorf("answer larger than %d bytes", max)
+	}
+	return raw, nil
 }
 
 var (
-	ansiPattern = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)?|\x1b[@-Z\\-_]`)
+	ansiPattern = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)?|\x1b[PX^_][^\x1b]*(\x1b\\)?|\x1b[@-Z\\-_]`)
 	wordPattern = regexp.MustCompile(`^[a-z_]{1,40}$`)
 )
 
@@ -804,7 +848,7 @@ func SanitizeCLIText(s string, max int) string {
 		if r == '\n' || r == '\t' || r == '\r' {
 			return ' '
 		}
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) || r == '\u202e' || r == '\u202d' || r == '\u2066' || r == '\u2067' || r == '\u2068' || r == '\u2069' {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) || unicode.Is(unicode.Bidi_Control, r) || r == '\u200b' || r == '\ufeff' {
 			return -1
 		}
 		return r

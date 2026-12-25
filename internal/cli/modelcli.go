@@ -43,12 +43,25 @@ type cliFlags struct {
 	// decl is ai.cli of --config, from the command's context or set by
 	// the caller (the console).
 	decl *aiCLIDecl
+	// nameFrom says where name came from, for conflicts: --model-cli, or
+	// the console's Settings.
+	nameFrom string
+	// consentOff is an explicit refusal to send outside (ai.allow-external
+	// off in the console's Settings); a flag cannot say it.
+	consentOff bool
+}
+
+func (f cliFlags) nameSource() string {
+	if f.nameFrom == "" {
+		return "--model-cli"
+	}
+	return f.nameFrom
 }
 
 func (f *cliFlags) register(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.name, "model-cli", "", "Answer through your terminal AI CLI: "+strings.Join(local.CLIPresetNames(), ", ")+" or a name from ai.cli of --config; it sends to its own service, so it needs --model-allow-external")
 	cmd.Flags().StringVar(&f.path, "model-cli-path", "", "Absolute path of the --model-cli program, instead of finding it on PATH")
-	cmd.Flags().StringVar(&f.sandbox, "model-cli-sandbox", "", "How the CLI is contained: auto (bubblewrap, else Landlock, else refuse), bwrap, landlock, or off (only a CLI with no tools)")
+	cmd.Flags().StringVar(&f.sandbox, "model-cli-sandbox", "", "How the CLI is contained: auto (bubblewrap with Landlock's network rules, else Landlock, else refuse), bwrap, bwrap-shared-net (bubblewrap alone, the host network open), landlock, or off (only a CLI with no tools)")
 }
 
 // declFor returns ai.cli of --config for m.
@@ -88,7 +101,10 @@ func (m *modelFlags) cliAdvisor() (*local.CLIAdvisor, error) {
 		src = d.source
 	}
 	if d != nil && d.cli.Default == "off" && f.name != "" {
-		return nil, fmt.Errorf("--model-cli %s conflicts with ai.cli.default off in %s: neither overrides the other, so change one of them", f.name, src)
+		return nil, fmt.Errorf("%s %s conflicts with ai.cli.default off in %s: neither overrides the other, so change one of them", f.nameSource(), f.name, src)
+	}
+	if d != nil && d.cli.Default != "" && d.cli.Default != "off" && f.name != "" && f.name != d.cli.Default {
+		return nil, fmt.Errorf("%s %s conflicts with ai.cli.default %s in %s: neither overrides the other, so change one of them", f.nameSource(), f.name, d.cli.Default, src)
 	}
 	name := m.cliSelected()
 	if name == "" {
@@ -161,6 +177,9 @@ func (m *modelFlags) cliAdvisor() (*local.CLIAdvisor, error) {
 	if d != nil && d.cli.AllowExternal != nil {
 		if !*d.cli.AllowExternal && m.conn.allowExternal {
 			return nil, fmt.Errorf("--model-allow-external conflicts with ai.cli.allowExternal false in %s: neither overrides the other, so change one of them", src)
+		}
+		if *d.cli.AllowExternal && f.consentOff {
+			return nil, fmt.Errorf("ai.allow-external off of the console Settings conflicts with ai.cli.allowExternal true in %s: neither overrides the other, so change one of them", src)
 		}
 		a.AllowExternal = a.AllowExternal || *d.cli.AllowExternal
 	}

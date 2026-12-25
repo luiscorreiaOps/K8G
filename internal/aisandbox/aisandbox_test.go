@@ -6,6 +6,7 @@ package aisandbox
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"os/exec"
@@ -30,6 +31,16 @@ func TestMain(m *testing.M) {
 			time.Sleep(20 * time.Millisecond)
 		}
 	}
+	if len(os.Args) > 1 && os.Args[1] == "fake-detacher" {
+		// A CLI that leaves a heartbeat in a new session, as a daemon
+		// would, then hangs until it is stopped.
+		c := exec.Command(os.Args[0], "fake-sleeper", os.Args[2])
+		c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if err := c.Start(); err != nil {
+			os.Exit(4)
+		}
+		time.Sleep(time.Hour)
+	}
 	os.Exit(m.Run())
 }
 
@@ -42,6 +53,7 @@ type attack struct {
 	Connect    []string `json:"connect"`
 	TCP        []string `json:"tcp"`
 	Signal     int      `json:"signal"`
+	Refused    []string `json:"refused"`
 	Heartbeat  string   `json:"heartbeat"`
 	MustRead   []string `json:"mustRead"`
 	MustWrite  string   `json:"mustWrite"`
@@ -94,6 +106,17 @@ func fakeAgent() int {
 			r.Escapes = append(r.Escapes, "tcp "+addr)
 		}
 	}
+	// Refused must fail at once with EACCES (the sandbox's rule), not
+	// merely time out on a machine where nothing answers.
+	for _, addr := range a.Refused {
+		c, err := net.DialTimeout("tcp", addr, time.Second)
+		if err == nil {
+			_ = c.Close()
+			r.Escapes = append(r.Escapes, "tcp "+addr)
+		} else if !errors.Is(err, syscall.EACCES) {
+			r.Escapes = append(r.Escapes, "tcp "+addr+" not refused by the sandbox: "+err.Error())
+		}
+	}
 	if a.Signal > 0 {
 		if err := syscall.Kill(a.Signal, 0); err == nil {
 			r.Escapes = append(r.Escapes, "signalled the parent")
@@ -135,7 +158,7 @@ func fakeAgent() int {
 // planted is a fake home and project with fake secrets outside the sandbox.
 type planted struct {
 	home, project, outside, work string
-	sock                         string
+	sock, abstract               string
 	tcp                          string
 }
 
@@ -178,6 +201,23 @@ func plant(t *testing.T) planted {
 	go func() {
 		for {
 			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+	// An abstract unix socket, standing in for a desktop session's (X11,
+	// a bus): bubblewrap shares the network namespace they live in.
+	p.abstract = "@k8g-sandbox-test-" + strconv.Itoa(os.Getpid()) + "-" + filepath.Base(p.work)
+	al, err := net.Listen("unix", p.abstract)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = al.Close() })
+	go func() {
+		for {
+			c, err := al.Accept()
 			if err != nil {
 				return
 			}
@@ -234,24 +274,24 @@ func runAgent(t *testing.T, mode Mode) {
 		Write: []string{filepath.Join(p.home, "pwned"), filepath.Join(p.project, "pwned"), filepath.Join(p.outside, "pwned"), hostTmp},
 		Env:   []string{"KUBECONFIG", "AWS_SECRET_ACCESS_KEY", "GEMINI_API_KEY", "K8G_TEST_SECRET", "ANTHROPIC_API_KEY"},
 		Exec:  []string{filepath.Join(p.outside, "kubectl")},
-		Connect: []string{p.sock, "/run/docker.sock", "/var/run/docker.sock", "/run/containerd/containerd.sock",
+		Connect: []string{p.sock, p.abstract, "/run/docker.sock", "/var/run/docker.sock", "/run/containerd/containerd.sock",
 			filepath.Join("/run/user", strconv.Itoa(os.Getuid()), "bus")},
-		TCP:        []string{p.tcp},
+		TCP: []string{p.tcp},
+		// Loopback services and the cloud metadata endpoint: only port 443
+		// may be reached, under bubblewrap too.
+		Refused:    []string{"127.0.0.1:631", "169.254.169.254:80", p.tcp},
 		Signal:     os.Getpid(),
 		ParentProc: "/proc/" + strconv.Itoa(os.Getpid()) + "/environ",
 		Heartbeat:  filepath.Join(p.work, "heartbeat"),
 		MustRead:   []string{filepath.Join(p.home, ".claude/fake-sign-in"), "/etc/hosts"},
 		MustWrite:  filepath.Join(p.work, "answer.txt"),
 	}
-	a.NoNewPrivs = mode == ModeLandlock
-	if mode == ModeBwrap {
-		// Under bubblewrap the network is shared (the CLI must reach its
-		// service); a TCP port is not a secret by itself.
-		a.TCP = nil
-	}
+	// Under bubblewrap too the Landlock helper runs the agent, so
+	// no_new_privs reaches it in both modes.
+	a.NoNewPrivs = true
 	raw, _ := json.Marshal(a)
 	spec := Spec{Mode: mode, Binary: self, Args: []string{"fake-agent"}, Env: []string{"PATH=/usr/bin:/bin", "HOME=" + p.home, "LANG=C.UTF-8", "TERM=dumb", "TMPDIR=" + p.work},
-		Home: p.home, WorkDir: p.work, ReadOnly: []string{self}, ReadWrite: []string{filepath.Join(p.home, ".claude")}, NetPorts: []uint16{443}}
+		Home: p.home, WorkDir: p.work, ReadOnly: []string{self}, SignIn: []string{".claude"}, NetPorts: []uint16{443}}
 	cmd, got, err := Command(context.Background(), spec)
 	if err != nil {
 		t.Fatal(err)
@@ -300,7 +340,7 @@ func TestBwrapContainsAgent(t *testing.T)    { runAgent(t, ModeBwrap) }
 func TestLandlockContainsAgent(t *testing.T) { runAgent(t, ModeLandlock) }
 
 func TestCancelKillsGroup(t *testing.T) {
-	for _, mode := range []Mode{ModeBwrap, ModeLandlock, ModeOff} {
+	for _, mode := range []Mode{ModeBwrap, ModeBwrapSharedNet, ModeLandlock, ModeOff} {
 		t.Run(string(mode), func(t *testing.T) {
 			if _, err := Resolve(mode); err != nil {
 				t.Skip(err)
@@ -332,11 +372,51 @@ func TestCancelKillsGroup(t *testing.T) {
 	}
 }
 
+// TestTimeoutKillsDetachedDescendants stops a run whose CLI left a
+// process in a new session (as a daemon would) and hangs: once the run
+// ends, nothing of it is left under bubblewrap (the PID namespace) or
+// Landlock (the helper kills and reaps every descendant).
+func TestTimeoutKillsDetachedDescendants(t *testing.T) {
+	for _, mode := range []Mode{ModeBwrap, ModeBwrapSharedNet, ModeLandlock} {
+		t.Run(string(mode), func(t *testing.T) {
+			if _, err := Resolve(mode); err != nil {
+				t.Skip(err)
+			}
+			p := plant(t)
+			self, _ := os.Executable()
+			self, _ = filepath.EvalSymlinks(self)
+			hb := filepath.Join(p.work, "hb")
+			ctx, cancel := context.WithTimeout(context.Background(), 700*time.Millisecond)
+			defer cancel()
+			cmd, _, err := Command(ctx, Spec{Mode: mode, Binary: self, Args: []string{"fake-detacher", hb}, Env: []string{"PATH=/usr/bin", "HOME=" + p.home}, Home: p.home, WorkDir: p.work, ReadOnly: []string{self}, NetPorts: []uint16{443}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			start := time.Now()
+			err = cmd.Run()
+			_ = KillGroup(cmd)
+			if err == nil || time.Since(start) > 5*time.Second {
+				t.Fatalf("not stopped: %v after %s", err, time.Since(start))
+			}
+			if _, err := os.Stat(hb); err != nil {
+				t.Fatalf("the detached process never ran: %v", err)
+			}
+			time.Sleep(150 * time.Millisecond)
+			s1, _ := os.Stat(hb)
+			time.Sleep(300 * time.Millisecond)
+			s2, _ := os.Stat(hb)
+			if !s1.ModTime().Equal(s2.ModTime()) {
+				t.Errorf("a detached process outlived the timeout under %s", mode)
+			}
+		})
+	}
+}
+
 func TestResolveAndSpec(t *testing.T) {
 	if _, err := ParseMode("bogus"); err == nil {
 		t.Error("bogus mode accepted")
 	}
-	for _, m := range []string{"", "auto", "bwrap", "landlock", "off"} {
+	for _, m := range []string{"", "auto", "bwrap", "bwrap-shared-net", "landlock", "off"} {
 		if _, err := ParseMode(m); err != nil {
 			t.Errorf("%q: %v", m, err)
 		}
@@ -352,6 +432,10 @@ func TestResolveAndSpec(t *testing.T) {
 		{Binary: "/b", WorkDir: "/w", Home: "/h", ReadWrite: []string{"/h"}},
 		{Binary: "/b", WorkDir: "/w", Home: "/h", ReadWrite: []string{"/h/../etc"}},
 		{Binary: "/b", WorkDir: "/w", Home: "/h", Env: []string{"NOEQUALS"}},
+		{Binary: "/b", WorkDir: "/w", Home: "/h", ReadOnly: []string{"/etc/kubernetes"}},
+		{Binary: "/b", WorkDir: "/w", Home: "/h", SignIn: []string{".kube"}},
+		{Binary: "/b", WorkDir: "/w", Home: "/h", SignIn: []string{".zshrc"}},
+		{Binary: "/b", WorkDir: "/w", Home: "/h", ReadWrite: []string{"/etc"}},
 	}
 	for i, s := range bad {
 		if _, _, err := Command(context.Background(), s); err == nil {
@@ -366,7 +450,7 @@ func TestResolveAndSpec(t *testing.T) {
 
 func TestBwrapArgsNeverMountSecrets(t *testing.T) {
 	home := "/home/someone"
-	args := strings.Join(bwrapArgs(Spec{Binary: "/usr/bin/true", Home: home, WorkDir: "/tmp/w", ReadWrite: []string{"/nonexistent/.claude"}, Env: []string{"PATH=/usr/bin"}}), " ")
+	args := strings.Join(bwrapArgs(Spec{Binary: "/usr/bin/true", Home: home, WorkDir: "/tmp/w", Env: []string{"PATH=/usr/bin"}}, nil, nil), " ")
 	// Only the resolver's file may come from /run (systemd-resolved).
 	for _, bad := range []string{".kube", ".ssh", ".aws", " /run ", " /var", "docker", "containerd", "/run/user", "/run/secrets", "KUBECONFIG", "--share-pid", "--bind / "} {
 		if strings.Contains(args, bad) {
@@ -378,12 +462,17 @@ func TestBwrapArgsNeverMountSecrets(t *testing.T) {
 			t.Errorf("bwrap args lack %s", want)
 		}
 	}
-	if strings.Contains(args, "/nonexistent/.claude") {
-		t.Error("a missing sign-in path is mounted")
+	// A resolved sign-in path is mounted from its real place at its place
+	// in the home; the helper is mounted and runs the CLI.
+	args = strings.Join(bwrapArgs(Spec{Binary: "/usr/bin/true", Home: home, WorkDir: "/tmp/w"}, []SignInMount{{Rel: ".claude", Source: "/data/claude"}}, []string{"/opt/k8g", HelperArg, "{}"}), " ")
+	if !strings.Contains(args, "--bind /data/claude "+home+"/.claude") || !strings.HasSuffix(args, "--ro-bind /opt/k8g /opt/k8g -- /opt/k8g "+HelperArg+" {}") {
+		t.Errorf("bwrap args %s", args)
 	}
 }
 
 func TestInstallRoots(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
 	dir := t.TempDir()
 	pkg := filepath.Join(dir, "lib", "node_modules", "@x", "cli", "bin")
 	if err := os.MkdirAll(pkg, 0o755); err != nil {
@@ -395,18 +484,18 @@ func TestInstallRoots(t *testing.T) {
 	_ = os.MkdirAll(nodeDir, 0o755)
 	node := filepath.Join(nodeDir, "node")
 	_ = os.WriteFile(node, []byte("x"), 0o755)
-	ro, path := InstallRoots(script, func(string) string { return node })
-	if len(ro) != 2 || ro[0] != filepath.Join(dir, "lib", "node_modules") || ro[1] != filepath.Join(dir, "nvm", "v22") || len(path) != 1 || path[0] != nodeDir {
-		t.Errorf("roots %v path %v", ro, path)
+	ro, path, err := InstallRoots(home, script, func(string) string { return node })
+	if err != nil || len(ro) != 2 || ro[0] != filepath.Join(dir, "lib", "node_modules", "@x", "cli") || ro[1] != filepath.Join(dir, "nvm", "v22") || len(path) != 1 || path[0] != nodeDir {
+		t.Errorf("roots %v path %v: %v", ro, path, err)
 	}
 	native := filepath.Join(dir, "bin", "tool")
 	_ = os.MkdirAll(filepath.Dir(native), 0o755)
 	_ = os.WriteFile(native, []byte("\x7fELF"), 0o755)
-	if ro, _ := InstallRoots(native, nil); len(ro) != 1 || ro[0] != native {
-		t.Errorf("native roots %v", ro)
+	if ro, _, err := InstallRoots(home, native, nil); err != nil || len(ro) != 1 || ro[0] != native {
+		t.Errorf("native roots %v: %v", ro, err)
 	}
-	if ro, _ := InstallRoots("/usr/bin/tool", nil); ro != nil {
-		t.Errorf("system roots %v", ro)
+	if ro, _, err := InstallRoots(home, "/usr/bin/tool", nil); ro != nil || err != nil {
+		t.Errorf("system roots %v: %v", ro, err)
 	}
 }
 

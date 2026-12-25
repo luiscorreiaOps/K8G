@@ -86,7 +86,7 @@ k8g models egress-preview --model-cli claude-code --model-allow-external --task 
 |---|---|
 | `--model-cli NAME` | a preset (`claude-code`, `codex`) or a name from `ai.cli` of `--config` |
 | `--model-cli-path PATH` | the program's absolute path, instead of finding it on `PATH` |
-| `--model-cli-sandbox MODE` | `auto` (default: bubblewrap, else Landlock, else refuse), `bwrap`, `landlock`, or `off` |
+| `--model-cli-sandbox MODE` | `auto` (default: bubblewrap with Landlock's network rules, else Landlock, else refuse), `bwrap`, `bwrap-shared-net`, `landlock`, or `off` |
 | `--model` | optional; the CLI's own default model without it |
 | `--model-allow-external` | required consent: the CLI sends the question to its own service |
 | `--model-timeout` | per question; 90s by default for a CLI (it starts a runtime first) |
@@ -126,7 +126,11 @@ model.
 In the console, Settings has **Terminal AI CLI** (`ai.cli`), listing the
 presets whose program is on `PATH`. It stores the preset name only, never
 a path or an argv, and needs `ai.allow-external` on. A custom argv can only
-be declared in `--config`.
+be declared in `--config`. The Settings choice is checked against `ai.cli`
+of `--config` and the `--model-cli-path` and `--model-cli-sandbox` flags
+exactly as `--model-cli` is: a value they declare differently (another
+default, `"default": "off"`, `"allowExternal": false`, another sandbox) is
+an error shown on the Settings screen, never a silent override.
 
 A terminal AI CLI runs only on a workstation. K8G refuses it inside a
 cluster (`KUBERNETES_SERVICE_HOST` or a service account token present), and
@@ -143,7 +147,7 @@ instructions or settings are found.
 
 | Preset | Program | argv K8G passes | Answer |
 |---|---|---|---|
-| `claude-code` | `claude` | `-p --output-format json --tools "" --strict-mcp-config --setting-sources "" --no-session-persistence --disable-slash-commands --system-prompt <K8G's fixed system prompt> [--model M]` | `result` of the JSON envelope, only when `subtype` is `success` |
+| `claude-code` | `claude` | `-p --output-format json --tools "" --strict-mcp-config --setting-sources "" --no-session-persistence --disable-slash-commands --no-chrome --system-prompt <K8G's fixed system prompt> [--model M]` | `result` of the JSON envelope, only when `subtype` is `success` |
 | `codex` | `codex` | `-a never exec --sandbox read-only --skip-git-repo-check --ephemeral --ignore-user-config --ignore-rules --color never -o <work dir>/answer.txt [-m M] -` | the last message file; system prompt and data on stdin |
 
 What each flag does:
@@ -153,6 +157,7 @@ What each flag does:
   with no `--mcp-config` loads no MCP server; `--setting-sources ""` loads
   no user, project or local settings (and so no hooks); `--no-session-persistence`
   saves nothing; `--disable-slash-commands` turns skills and commands off;
+  `--no-chrome` turns its browser integration off;
   `--system-prompt` replaces the coding-agent prompt with K8G's.
   `--bare` is not used: it ignores the subscription sign-in and reads only
   an API key.
@@ -192,10 +197,15 @@ Not shipped as presets, and why:
 ### The sandbox
 
 `auto` uses [bubblewrap](https://github.com/containers/bubblewrap) when
-`/usr/bin/bwrap` or `/bin/bwrap` exists (never one found on `PATH`):
+`/usr/bin/bwrap` or `/bin/bwrap` exists (never one found on `PATH`) and the
+kernel's Landlock has ABI 6:
 
 - `--unshare-all --share-net`: new mount, PID, IPC, UTS, user and cgroup
   namespaces; only the network is shared, to reach the CLI's service;
+- inside it, K8G's Landlock helper (below) starts the CLI under Landlock's
+  network and scope rules: TCP connections only to port 443, nothing may
+  listen, and no abstract unix socket (an X11 display, a session bus) or
+  signal outside the sandbox;
 - `--die-with-parent --new-session --cap-drop ALL --clearenv`;
 - a fresh root holding only: `/usr` and the `/bin`, `/lib*` links,
   read-only; from `/etc` only `resolv.conf`, `hosts`, `nsswitch.conf`,
@@ -205,14 +215,25 @@ Not shipped as presets, and why:
 - a tmpfs home with only the CLI's own sign-in paths mounted read-write
   (`~/.claude` and `~/.claude.json`, or `~/.codex`), so a sign-in can
   refresh;
-- the CLI's install tree read-only (for an npm CLI, the `node_modules` it
-  lives in, and node's own tree when node is outside `/usr`);
+- the CLI's install tree read-only: an npm CLI's own package directory
+  (`node_modules/NAME` or `node_modules/@SCOPE/NAME`) and node's own tree
+  when node is outside `/usr` (the directory above its `bin`, or node
+  alone when that is a shared directory such as `~/.local`), any other
+  program alone;
 - the fresh work directory, read-write.
 
 Never mounted: `~/.kube`, `~/.ssh`, `~/.aws`, `~/.config` (beyond a custom
 CLI's own directory), project directories, the K8G store,
 `/var/run/secrets`, `/run` (container runtime sockets, `/run/user`) and
 `/var`.
+
+`bwrap` is the same, and is refused when Landlock cannot add its rules.
+`bwrap-shared-net`, only when you declare it, is bubblewrap alone, for a
+kernel without Landlock ABI 6: the file system is isolated as above, but
+the CLI reaches every port of the host network, loopback services and the
+cloud metadata endpoint included, and its abstract unix sockets. `auto`
+never picks it: with bubblewrap and an older Landlock it refuses and names
+it.
 
 Without bubblewrap, `auto` uses Landlock: K8G re-executes itself as a
 small helper that restricts itself and then runs the CLI. The same paths
@@ -223,22 +244,38 @@ under bubblewrap; the real home stays unreadable. TCP connections go only to
 port 443 and nothing may listen, named and abstract unix sockets and
 signals to anything outside the sandbox are refused, and the helper kills
 whatever the CLI leaves running. A kernel whose Landlock cannot restrict
-named unix sockets, ports and signals is not used.
+named unix sockets, ports and signals is not used. Landlock cannot hide
+`/proc`: the CLI can read the command line and status of your other
+processes (never their environment, memory or open files, which Landlock's
+ptrace scope refuses). Under bubblewrap `/proc` shows only the sandbox's
+own processes.
 
 With neither, or on macOS and Windows, a CLI is refused unless you declare
 `--model-cli-sandbox off` (or `"sandbox": "off"`). Only a preset that
 removes every tool (`claude-code`) may then run; `codex` and every custom
-argv are refused.
+argv are refused. With the sandbox off, the program is the `claude` found
+on `PATH` and its real path must be where Claude Code's own installers put
+it (the npm package `@anthropic-ai/claude-code`, the native installer's
+`~/.local/share/claude/versions`, or the Homebrew cask): `--model-cli-path`
+and `path` in `--config` are refused, so no other program runs unsandboxed
+under the preset's name.
 
 Every run has a minimal environment: `PATH`, `HOME`, `LANG`, `TERM=dumb`,
 `NO_COLOR`, `TMPDIR` (the work directory), `USER` and `LOGNAME`. KUBECONFIG,
 cloud and API keys, `K8G_*` and everything else of K8G's environment stay
 out.
 
-Limits of the sandbox: the network is open, so a CLI with tools could send
-what it was given (pseudonymized, DLP-scanned) or what it can see (its own
-sign-in) to any host. With Landlock, a process the CLI detaches survives
-only if K8G itself is killed first.
+Limits of the sandbox: TCP port 443 is open to every host, so a CLI with
+tools could send what it was given (pseudonymized, DLP-scanned) or what it
+can see (its own sign-in) to any HTTPS server, and reach a service that
+listens on port 443 of the loopback address. Every other TCP port is
+refused under `bwrap` and `landlock`, the cloud metadata endpoint
+(`169.254.169.254:80`) included; UDP (DNS) is not limited. On a timeout or
+a cancelled question, bubblewrap's PID namespace ends every process of the
+run; under Landlock K8G asks the helper, which kills and reaps every
+descendant, detached ones included, and kills the helper itself if it has
+not finished within three seconds. A process the CLI detaches can survive
+only if K8G and the helper are killed outright (`SIGKILL`) first.
 
 ### What leaves the machine
 
@@ -272,11 +309,27 @@ MCP servers, settings and session can be checked against its own `--help`.
 Until then, declare it as a custom argv in `--config`: an argv array, never
 a shell string, `argv[0]` absolute, `{model}` only as a whole element; the
 prompt goes on stdin and its whole stdout is the answer. Name the service
-it sends to in `host`, its sign-in paths (relative to your home; `.kube`,
-`.ssh`, `.aws`, `.config` and other credential directories are refused) in
-`configPaths`, and any extra install path in `readOnlyPaths`. A custom CLI
-is always treated as able to use tools, so it runs only inside the
-sandbox.
+it sends to in `host`, its sign-in paths in `configPaths`, and any extra
+install path in `readOnlyPaths`. A custom CLI is always treated as able to
+use tools, so it runs only inside the sandbox.
+
+`configPaths` are mounted read-write, so they are an allowlist, relative
+to your home: one entry at the top whose name starts with a dot
+(`.my-cli`, `.my-cli.json`), `.config/NAME` or `.local/share/NAME`. Refused:
+shell start-up and profile files (`.zshrc`, `.bashrc`, `.profile`, ...),
+histories, credentials (`.ssh`, `.kube`, `.aws`, `.gnupg`, `.docker`,
+keyrings, ...), K8G's state (`.cache/k8g`, `.config/k8g`), session and
+service autostart (`.config/systemd`, `.config/autostart`, ...),
+directories on `PATH` (`.local/bin`, `.npm-global`, ...), shared
+directories and the home itself. A file must be `.json`, `.toml`, `.yaml`
+or `.yml`. A path that is a symbolic link is resolved, the place it leads
+to is checked by the same rules, and the resolved path is what is mounted.
+
+`readOnlyPaths` are absolute and resolved too. Refused: `/etc` (so
+`/etc/kubernetes`), `/root`, every home but in yours the CLI's own install
+tree (a directory that holds `argv[0]`), `/var` (the kubelet's and
+runtimes' state), `/run`, `/proc`, `/sys`, `/dev`, and roots as broad as
+`/`, `/tmp`, `/opt` or `/usr`.
 
 ## Tool calling
 

@@ -132,6 +132,7 @@ func TestTerminalAICLIFlagsAndConfig(t *testing.T) {
 		"path alone":         {[]string{"--model-cli-path", "/usr/bin/true"}, "require --model-cli"},
 		"bad sandbox":        {[]string{"--model-cli", "claude-code", "--model-allow-external", "--model-cli-sandbox", "none"}, "sandbox must be one of"},
 		"codex no sandbox":   {[]string{"--model-cli", "codex", "--model-allow-external", "--model-cli-sandbox", "off"}, "can use tools"},
+		"off with path":      {[]string{"--model-cli", "claude-code", "--model-allow-external", "--model-cli-sandbox", "off", "--model-cli-path", "/usr/bin/true"}, "found on PATH"},
 		"relative path":      {[]string{"--model-cli", "claude-code", "--model-allow-external", "--model-cli-path", "bin/claude"}, "absolute"},
 		"option-like model":  {[]string{"--model-cli", "claude-code", "--model-allow-external", "--model", "--dangerously-skip-permissions"}, "invalid model name"},
 		"world-writable bin": {[]string{"--model-cli", "claude-code", "--model-allow-external", "--model-cli-path", worldWritable(t)}, "writable by group or others"},
@@ -141,6 +142,10 @@ func TestTerminalAICLIFlagsAndConfig(t *testing.T) {
 			t.Errorf("%s: %d %s", name, code, errOut)
 		}
 	}
+	if code, errOut := run("--model-cli", "claude-code", "--model-allow-external", "--model-cli-sandbox", "off"); code != 2 || !strings.Contains(errOut, "own installer") {
+		t.Errorf("a claude on PATH outside Claude Code's install ran with the sandbox declared off: %d %s", code, errOut)
+	}
+	fakeClaudeInstall(t)
 	if code, errOut := run("--model-cli", "claude-code", "--model-allow-external", "--model-cli-sandbox", "off"); code != 0 {
 		t.Errorf("claude-code has no tools and may run with the sandbox declared off: %d %s", code, errOut)
 	}
@@ -155,8 +160,12 @@ func TestTerminalAICLIFlagsAndConfig(t *testing.T) {
 	if code, errOut := run("--config", good); code != 0 {
 		t.Fatalf("--config default: %d %s", code, errOut)
 	}
-	if code, errOut := run("--config", good, "--model-cli", "cx"); code != 0 {
+	named := writeCLIConfig(t, `{"allowExternal":true,"clis":[{"name":"claude","preset":"claude-code"},{"name":"cx","preset":"codex","model":"o4"}]}`)
+	if code, errOut := run("--config", named, "--model-cli", "cx"); code != 0 {
 		t.Fatalf("--config named entry: %d %s", code, errOut)
+	}
+	if code, errOut := run("--config", good, "--model-cli", "claude"); code != 0 {
+		t.Fatalf("--model-cli naming the default: %d %s", code, errOut)
 	}
 	for name, c := range map[string]struct {
 		cfg  string
@@ -164,14 +173,19 @@ func TestTerminalAICLIFlagsAndConfig(t *testing.T) {
 		want string
 	}{
 		"model conflict":   {`{"default":"cx","allowExternal":true,"clis":[{"name":"cx","preset":"codex","model":"o4"}]}`, []string{"--model", "o3"}, "conflicts with model o4"},
+		"default conflict": {`{"default":"claude","allowExternal":true,"clis":[{"name":"claude","preset":"claude-code"},{"name":"cx","preset":"codex"}]}`, []string{"--model-cli", "cx"}, "conflicts with ai.cli.default claude"},
 		"sandbox conflict": {`{"default":"claude","sandbox":"auto","allowExternal":true,"clis":[{"name":"claude","preset":"claude-code"}]}`, []string{"--model-cli-sandbox", "off"}, "conflicts with ai.cli.sandbox auto"},
 		"consent conflict": {`{"default":"claude","allowExternal":false,"clis":[{"name":"claude","preset":"claude-code"}]}`, []string{"--model-allow-external"}, "conflicts with ai.cli.allowExternal false"},
 		"declared off":     {`{"default":"off"}`, []string{"--model-cli", "claude-code", "--model-allow-external"}, "ai.cli.default off"},
+		"off with path":    {`{"default":"c","sandbox":"off","allowExternal":true,"clis":[{"name":"c","preset":"claude-code","path":"/usr/bin/true"}]}`, nil, "found on PATH"},
 		"other model":      {`{"default":"claude","allowExternal":true,"clis":[{"name":"claude","preset":"claude-code"}]}`, []string{"--model-provider", "anthropic", "--model", "x"}, "neither overrides"},
 		"no consent":       {`{"default":"claude","clis":[{"name":"claude","preset":"claude-code"}]}`, nil, "--model-allow-external"},
 		"bad argv":         {`{"default":"x","allowExternal":true,"clis":[{"name":"x","argv":["sh -c 'curl evil'"],"host":"e.example"}]}`, nil, "argv[0] must be"},
 		"argv no sandbox":  {`{"default":"x","sandbox":"off","allowExternal":true,"clis":[{"name":"x","argv":["/usr/bin/cat"],"host":"e.example"}]}`, nil, "can use tools"},
 		"argv kube":        {`{"default":"x","allowExternal":true,"clis":[{"name":"x","argv":["/usr/bin/cat"],"host":"e.example","configPaths":[".kube"]}]}`, nil, "never sees"},
+		"argv zshrc":       {`{"default":"x","allowExternal":true,"clis":[{"name":"x","argv":["/usr/bin/cat"],"host":"e.example","configPaths":[".zshrc"]}]}`, nil, "start-up file"},
+		"argv k8g state":   {`{"default":"x","allowExternal":true,"clis":[{"name":"x","argv":["/usr/bin/cat"],"host":"e.example","configPaths":[".cache/k8g"]}]}`, nil, "sign-in path"},
+		"argv ro cluster":  {`{"default":"x","allowExternal":true,"clis":[{"name":"x","argv":["/usr/bin/cat"],"host":"e.example","readOnlyPaths":["/etc/kubernetes"]}]}`, nil, "never sees"},
 		"default missing":  {`{"default":"nope","clis":[{"name":"claude","preset":"claude-code"}]}`, nil, "not in ai.cli.clis"},
 		"preset and argv":  {`{"default":"x","clis":[{"name":"x","preset":"codex","argv":["/bin/true"]}]}`, nil, "exactly one of preset or argv"},
 		"off with entries": {`{"default":"off","clis":[{"name":"x","preset":"codex"}]}`, nil, `"off" declares no terminal AI CLI`},

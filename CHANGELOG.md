@@ -124,6 +124,9 @@ contains.
   in `--config`, `ai.cli` in console Settings): your own signed-in CLI
   answers the fixed questions inside a bubblewrap or Landlock sandbox, data
   on stdin, behind the same consent and egress guard as a hosted provider.
+  Bubblewrap adds Landlock's network rules (TCP to port 443 only, no
+  abstract unix sockets); sign-in paths are an allowlist checked where
+  their links lead; a timeout ends every process the CLI started.
 - AI tools for `k8g ask`: the model may run K8G's read-only tools (findings,
   investigate, explain, topology, coverage, incidents, select, correlate,
   why-down, cases with `--db`, doctor, knowledge pack) to check its answer,
