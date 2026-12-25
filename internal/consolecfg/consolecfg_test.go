@@ -21,7 +21,7 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := Default()
-	for name, value := range map[string]string{"ai.provider": "OpenAI", "ai.model": "gpt-test", "ai.key-file": key, "ai.allow-external": "on", "ai.answers": "auto", "display.color": "never", "display.glyphs": "ascii", "display.intro": "off", "display.message-seconds": "7"} {
+	for name, value := range map[string]string{"ai.provider": "OpenAI", "ai.model": "gpt-test", "ai.key-file": key, "ai.allow-external": "on", "ai.answers": "auto", "display.color": "never", "display.glyphs": "ascii", "display.message-seconds": "7"} {
 		if _, err := s.Set(name, value); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -107,7 +107,6 @@ func TestDecodeNamesUnknownAndInvalidFields(t *testing.T) {
 		`{"apiVersion":"k8g.console/v1","display":{"glyphs":"emoji"}}`:                    "display.glyphs",
 		`{"apiVersion":"k8g.console/v1","ai":{"allowExternal":"yes"}}`:                    "ai.allow-external",
 		`{"apiVersion":"k8g.console/v1","ai":{"endpoint":"https://h/v1?key=sk-1234567"}}`: "ai.endpoint",
-		`{"apiVersion":"k8g.console/v1","display":{"intro":"maybe"}}`:                     "display.intro",
 		`{"apiVersion":"k8g.console/v1","ai":{"answers":"off"},"ai":{"answers":"auto"}}`:  "",
 	} {
 		_, err := Decode([]byte(raw))
@@ -293,5 +292,36 @@ func TestLanguageKeepsItsSpelling(t *testing.T) {
 		if _, err := f.Normalize(bad); err == nil {
 			t.Errorf("%q accepted", bad)
 		}
+	}
+}
+
+// display.intro was removed: a file that has it still loads (any value),
+// set refuses it saying so, and the next save drops it.
+func TestRemovedIntroLoadsAndIsDropped(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "console.json")
+	if err := os.WriteFile(path, []byte(`{"apiVersion":"k8g.console/v1","display":{"intro":"off","glyphs":"ascii"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, _, err := Load(path)
+	if err != nil || s.Display.Intro != "off" || s.Display.Glyphs != "ascii" {
+		t.Fatalf("a file with the removed key must load: %+v %v", s.Display, err)
+	}
+	if _, err := Lookup("display.intro"); err == nil || !strings.Contains(err.Error(), "display.intro was removed") {
+		t.Fatalf("lookup: %v", err)
+	}
+	if _, err := s.Set("display.intro", "on"); err == nil || !strings.Contains(err.Error(), "was removed") {
+		t.Fatalf("set: %v", err)
+	}
+	for _, f := range Fields {
+		if f.Name == "display.intro" {
+			t.Fatal("the removed setting is still a field")
+		}
+	}
+	if err := Save(path, s); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(path)
+	if strings.Contains(string(raw), "intro") || !strings.Contains(string(raw), "ascii") {
+		t.Fatalf("the next save drops only the removed key: %s", raw)
 	}
 }

@@ -346,8 +346,8 @@ func TestSettingsScreenEditsLocksAndAppliesDisplay(t *testing.T) {
 				t.Errorf("settings lack %q:\n%s", want, v)
 			}
 		}
-		if c.Unicode && !strings.Contains(v, "≡ Settings") || !c.Unicode && strings.Contains(v, "≡") || strings.Contains(v, "\u2699") {
-			t.Errorf("gear glyph wrong for %+v", c)
+		if strings.Contains(v, "≡") || strings.Contains(v, "\u2699") || strings.Contains(stripStyle(v), "= Settings") {
+			t.Errorf("the Settings tab carries no mark: %+v", c)
 		}
 		checkFrame(t, m, 120, 40)
 	}
@@ -372,7 +372,7 @@ func TestSettingsScreenEditsLocksAndAppliesDisplay(t *testing.T) {
 		t.Fatalf("option chooser: %s\n%s", screenName(m), view(m))
 	}
 	drive(t, m, key("2"))
-	if src.settings.Display.Glyphs != "ascii" || m.s.caps.Unicode || strings.Contains(view(m), "≡") {
+	if src.settings.Display.Glyphs != "ascii" || m.s.caps.Unicode || strings.Contains(view(m), "·") {
 		t.Fatalf("ascii not applied: %+v %+v", src.settings.Display, m.s.caps)
 	}
 	drive(t, m, key("u"))

@@ -182,15 +182,18 @@ func wrap(l line, width, indent int) []line {
 			}
 			continue
 		}
-		if curW+ww > width && curW > indent {
+		// A word that fits a fresh line starts one; a word longer than a
+		// whole line (a path, a URL, a digest) starts where it is when
+		// there is room, so a short word before it is not left alone.
+		if curW+ww > width && curW > indent && (ww <= width-indent || width-curW < minPiece) {
 			out = append(out, trimRight(cur))
 			cur = line{{tui.Plain, pad}}
 			curW = indent
 		}
-		// A word longer than a whole line (a digest, a URL, text without
-		// spaces) is cut into line-sized pieces, never shortened.
+		// A word longer than its line is cut into line-sized pieces,
+		// never shortened; a path breaks after a "/" when it can.
 		for ww > width-curW {
-			head, rest := cutWidth(w.s, width-curW)
+			head, rest := cutPath(w.s, width-curW)
 			if head == "" {
 				break
 			}
@@ -317,6 +320,23 @@ func indent(prefix string, ls []line) []line {
 
 // cutWidth splits s after at most width cells, keeping wide characters
 // whole.
+// minPiece is the narrowest room a long word starts in at a line's end.
+const minPiece = 12
+
+// cutPath is cutWidth, but cuts just after the last "/" or other path
+// separator of the head when that keeps at least a third of the line, so
+// a wrapped path breaks between its parts.
+func cutPath(s string, width int) (head, rest string) {
+	head, rest = cutWidth(s, width)
+	if rest == "" {
+		return head, rest
+	}
+	if i := strings.LastIndexAny(head, "/\\:;,=&?"); i >= 0 && ansi.StringWidth(head[:i+1]) >= width/3 {
+		return s[:i+1], s[i+1:]
+	}
+	return head, rest
+}
+
 func cutWidth(s string, width int) (head, rest string) {
 	w := 0
 	for i, r := range s {

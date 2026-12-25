@@ -28,12 +28,9 @@ const (
 // tabs are the screen names; the first letter is the screen's key.
 var tabs = [tabCount]string{"Overview", "Findings", "Incidents", "Map", "Coverage", "Settings", "Help"}
 
-// tabKey is the key that opens screen t: its first letter, except
-// Settings, whose s is text mode.
+// tabKey is the key that opens screen t: its first letter (, also opens
+// Settings).
 func tabKey(t int) string {
-	if t == tabSettings {
-		return ","
-	}
 	return strings.ToLower(tabs[t][:1])
 }
 
@@ -365,6 +362,12 @@ func (s *state) coverageSummary() (complete, total int, status string) {
 	return complete, total, s.snap.Report.Status
 }
 
+// Fixer is a Source that knows what to do about a failed collection's
+// error: the advice 'k8g doctor' gives for the same message.
+type Fixer interface {
+	Fix(err string) string
+}
+
 // failedPage is every screen while the last collection failed: what
 // failed, why, and what to do about it.
 func (s *state) failedPage(t int) page {
@@ -372,9 +375,16 @@ func (s *state) failedPage(t int) page {
 	body := []line{nil, answerRole(tui.Critical, "ERROR", tui.Strong, "Collection failed", tui.Meta, "  "+safe(s.src.Label())), nil,
 		s.section("CAUSE", ""), txt("   ", safeLong(s.err)), nil,
 		s.section("WHAT TO DO", "read-only; nothing here changes the cluster"),
+	}
+	if f, ok := s.src.(Fixer); ok {
+		if fix := f.Fix(s.err); fix != "" {
+			body = append(body, txt("   ", safeLong(fix)), nil)
+		}
+	}
+	body = append(body,
 		k("r", "collect again"),
 		k(":doctor", "check access and what K8G can read, right here"),
-	}
+	)
 	if s.canScope() {
 		body = append(body, k(":ns <namespace>", "narrow the scope when a list is denied (:ns all for every namespace)"))
 	}
@@ -804,7 +814,7 @@ func (s *state) help() page {
 		k("Enter", "open the selected row"),
 		k("Esc  Backspace", "back; on a screen, Esc three times goes to Overview; holding Esc 5s on Overview asks to quit"),
 		k("Tab  Shift+Tab  left/right", "next or previous screen"),
-		k("o f i m c , h", "Overview, Findings, Incidents, Map, Coverage, Settings, Help"),
+		k("o f i m c s h", "Overview, Findings, Incidents, Map, Coverage, Settings (also ,), Help"),
 		k("/", "filter the list on screen as you type; elsewhere search every resource"),
 		k("Space  Shift+click", "mark the selected row's resource; mark a range"),
 		k("Shift+left/right  < >", "sort Findings, Incidents or Coverage by the previous or next column; scroll a command's output sideways"),
@@ -813,7 +823,7 @@ func (s *state) help() page {
 		k("a", "ask the AI model a fixed question about the selected finding or incident, the open page, or Coverage"),
 		k("x", "cancel the AI questions, k8g command or selection action running"),
 		k("u", "on Settings, unset the selected setting"),
-		k("s", "text mode: the terminal takes the mouse, drag to select and copy; s again or Esc to return (Shift+drag also selects in most terminals)"),
+		k("t", "text mode: the terminal takes the mouse, drag to select and copy; t again or Esc to return (Shift+drag also selects in most terminals)"),
 		k(":", "type a command"),
 		k("q", "asks whether to leave (y or Enter leaves, n stays)"),
 		k("Ctrl+C", "quit at once"),

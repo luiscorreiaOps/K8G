@@ -10,6 +10,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/progress"
 	"github.com/luiscorreiaOps/K8G/internal/tui"
 )
 
@@ -91,6 +92,8 @@ type model struct {
 	// intro is on during the first collection, from introFrom.
 	intro     bool
 	introFrom time.Time
+	// prog is the real progress of the running collection.
+	prog *scanProgress
 	// escFrom and escLast time a held Esc on Overview; confirmQuit is on
 	// while the quit question is open.
 	escFrom, escLast time.Time
@@ -130,9 +133,6 @@ func held(ctx context.Context, started time.Time, least time.Duration, msg any) 
 // start begins the first collection.
 func (m *model) start() []cmd {
 	m.intro, m.introFrom = true, m.now()
-	if b, ok := m.s.settings(); ok && b.Display().Intro == "off" {
-		m.intro = false
-	}
 	return m.do(&job{kind: "scan"})
 }
 
@@ -157,7 +157,8 @@ func (m *model) do(j *job) []cmd {
 			scope = "all namespaces"
 		}
 		id := m.s.begin("scan", "", "collecting "+safe(scope), now)
-		src, ctx := m.s.src, m.ctx
+		m.prog = &scanProgress{id: id, ch: make(chan progress.Step, 1)}
+		src, ctx := m.s.src, progress.With(m.ctx, reporter(m.prog.ch))
 		least := minBusy
 		if m.intro {
 			least = max(least, introMin)
@@ -246,6 +247,7 @@ func (m *model) update(msg any) []cmd {
 		m.s.width = msg.w
 	case tickMsg:
 		m.frame++
+		m.prog.drain()
 		m.s.expire(m.now())
 		m.expireFlash()
 	case snapshotMsg:
@@ -253,6 +255,9 @@ func (m *model) update(msg any) []cmd {
 		// running: no "collected" notice for it.
 		first := m.intro
 		m.intro = false
+		if m.prog != nil && m.prog.id == msg.id {
+			m.prog = nil
+		}
 		a, _ := m.s.finish(msg.id)
 		took := elapsed(m.now().Sub(a.started))
 		if msg.err != nil {
@@ -469,8 +474,8 @@ func (m *model) key(k keyMsg) []cmd {
 		m.blinkFrom = m.frame
 	case "?":
 		m.s.setTab(tabHelp)
-	case "s":
-		// s enters and leaves text mode; Esc also leaves it.
+	case "t":
+		// t enters and leaves text mode; Esc also leaves it.
 		m.toggleTextMode()
 	case "shift+left", "<":
 		if !m.hscroll(-8) {
@@ -484,7 +489,7 @@ func (m *model) key(k keyMsg) []cmd {
 		m.s.sortDirection(false)
 	case "shift+down":
 		m.s.sortDirection(true)
-	case "o", "f", "i", "m", "c", "h":
+	case "o", "f", "i", "m", "c", "s", "h":
 		return m.do(m.s.run(key))
 	}
 	return nil
@@ -737,7 +742,12 @@ func (m *model) view() string {
 	rest := c.Paint(tui.Meta, dotSep(c)) + "Scope " + safe(scope)
 	now := m.now()
 	for _, a := range m.s.running {
-		rest += "  " + c.Paint(tui.Keyword, spinner(c, m.frame)) + " " + c.Paint(tui.Info, a.label) + c.Paint(tui.Meta, " "+elapsed(now.Sub(a.started)))
+		label := a.label
+		if p := m.prog; p != nil && p.id == a.id && p.seen {
+			// A refresh says how far it is, as the intro's bar does.
+			label += " " + p.text()
+		}
+		rest += "  " + c.Paint(tui.Keyword, spinner(c, m.frame)) + " " + c.Paint(tui.Info, label) + c.Paint(tui.Meta, " "+elapsed(now.Sub(a.started)))
 	}
 	for _, n := range m.s.notices {
 		rest += "  " + c.Paint(n.role, n.text)
@@ -752,10 +762,7 @@ func (m *model) view() string {
 	// Tabs: full names, or on a narrow terminal clickable letters plus the
 	// active screen's name.
 	full := 1
-	for t, name := range tabs {
-		if t == tabSettings {
-			name = gear(c) + " " + name
-		}
+	for _, name := range tabs {
 		full += ansi.StringWidth(name) + 3
 	}
 	x := 1
@@ -779,11 +786,6 @@ func (m *model) view() string {
 		}
 		label := " " + name + " "
 		styled := " " + c.Paint(tui.Keyword, name[:1]) + name[1:] + " "
-		if t == tabSettings {
-			// Its key is ",", not its first letter: the gear marks it.
-			label = " " + gear(c) + " " + name + " "
-			styled = " " + c.Paint(tui.Keyword, gear(c)) + " " + name + " "
-		}
 		w := ansi.StringWidth(label)
 		if t == m.s.tab {
 			styled = c.Reverse(label)
@@ -1030,7 +1032,7 @@ func (m *model) footer() string {
 	case m.textMode && m.s.flash == "":
 		// A standing message, not a one-off notice: it stays while text
 		// mode is on and says how to leave it.
-		return ansi.Truncate(" "+c.Badge(tui.Info, "TEXT MODE")+"  drag to select, then copy with your terminal   "+c.Paint(tui.Keyword, "[s]")+" or "+c.Paint(tui.Keyword, "[Esc]")+" back to the console", m.w, c.G().Ellipsis)
+		return ansi.Truncate(" "+c.Badge(tui.Info, "TEXT MODE")+"  drag to select, then copy with your terminal   "+c.Paint(tui.Keyword, "[t]")+" or "+c.Paint(tui.Keyword, "[Esc]")+" back to the console", m.w, c.G().Ellipsis)
 	case m.s.flash != "":
 		role := m.s.flashRole
 		if role == tui.Plain {

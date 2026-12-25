@@ -58,10 +58,16 @@ type AI struct {
 	Tools string `json:"tools,omitempty"`
 }
 
+// RemovedIntro is the name of the removed intro setting.
+const RemovedIntro = "display.intro"
+
 // Display is how the console draws.
 type Display struct {
-	Color          string `json:"color,omitempty"`
-	Glyphs         string `json:"glyphs,omitempty"`
+	Color  string `json:"color,omitempty"`
+	Glyphs string `json:"glyphs,omitempty"`
+	// Intro is a removed setting: a file that still has it loads, the
+	// value is ignored (the intro always plays where it can), and the
+	// Settings screen says so.
 	Intro          string `json:"intro,omitempty"`
 	MessageSeconds int    `json:"messageSeconds,omitempty"`
 }
@@ -114,8 +120,6 @@ var Fields = []Field{
 		get: func(s *Settings) string { return s.Display.Color }, set: func(s *Settings, v string) { s.Display.Color = v }},
 	{Name: "display.glyphs", Label: "Symbols", Help: "unicode, or ascii for terminals and fonts without them", Options: []string{"unicode", "ascii"}, Default: "detected from the terminal",
 		get: func(s *Settings) string { return s.Display.Glyphs }, set: func(s *Settings, v string) { s.Display.Glyphs = v }},
-	{Name: "display.intro", Label: "Intro animation", Help: "the animation while the first snapshot is collected", Options: []string{"on", "off"}, Default: "on",
-		get: func(s *Settings) string { return s.Display.Intro }, set: func(s *Settings, v string) { s.Display.Intro = v }},
 	{Name: "display.message-seconds", Label: "Message time (seconds)", Help: "how long footer messages stay, 2 to 30; errors stay a little longer", Default: "5",
 		get: func(s *Settings) string {
 			if s.Display.MessageSeconds == 0 {
@@ -131,6 +135,9 @@ var Fields = []Field{
 // Lookup returns the field named name, in any case.
 func Lookup(name string) (Field, error) {
 	name = strings.ToLower(strings.TrimSpace(name))
+	if name == RemovedIntro {
+		return Field{}, fmt.Errorf("%s was removed: the intro always plays where it can (a terminal, not --plain, large enough); a settings file that still has it loads and ignores it", RemovedIntro)
+	}
 	for _, f := range Fields {
 		if f.Name == name {
 			return f, nil
@@ -416,6 +423,8 @@ func Encode(s Settings) ([]byte, error) {
 // Save writes s to path atomically (a private temporary file renamed over
 // it), mode 0600, creating the directory with mode 0700.
 func Save(path string, s Settings) error {
+	// The removed intro setting is dropped on the first save.
+	s.Display.Intro = ""
 	if err := s.Validate(); err != nil {
 		return err
 	}

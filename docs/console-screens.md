@@ -94,7 +94,7 @@ flowchart LR
   Overview -->|"Space (mark the row), then :selection"| Selection
   Overview -->|"a, :ask (selected row or open page)"| AIquestions
   Resource -->|"Enter or click on a row"| Findingdetail
-  Resource -->|"[t] Map"| Maptree
+  Resource -->|"[l] Map (locate it)"| Maptree
   Resource -->|"[v] Investigate"| Investigation
   Resourcefindings -->|"Enter or click on a row"| Findingdetail
   Selection -->|"Enter or click on a row"| Resource
@@ -144,7 +144,7 @@ screen, which `Esc` closes.
 | Overview | `Space` (mark the row), then `:selection` | Selection |
 | Overview | `a`, `:ask` (selected row or open page) | AI questions |
 | Resource | Enter or click on a row | Finding detail |
-| Resource | [t] Map | Map: tree |
+| Resource | [l] Map (locate it) | Map: tree |
 | Resource | [v] Investigate | Investigation |
 | Resource findings | Enter or click on a row | Finding detail |
 | Selection | Enter or click on a row | Resource |
@@ -163,7 +163,7 @@ screen, which `Esc` closes.
 | `i`, `:incidents`, click the tab | Incidents |
 | `m`, `:map`, click the tab | Map: the last tree drawn, or the chooser |
 | `c`, `:coverage`, click the tab | Coverage |
-| `,`, `:settings`, click the tab | Settings |
+| `s`, `:settings`, click the tab | Settings |
 | `h` or `?`, `:help`, click the tab | Help |
 | `Tab`, `right` | next screen |
 | `Shift+Tab` | previous screen |

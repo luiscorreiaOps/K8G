@@ -77,11 +77,11 @@ func TestConsoleChangeKeepsChangesMadeMeanwhile(t *testing.T) {
 	if code, _, errOut := runK8G(t, "console", "settings", "set", "display.glyphs", "ascii", "--console-settings", path); code != 0 {
 		t.Fatal(errOut)
 	}
-	if _, err := c.SetSetting("display.intro", "off"); err != nil {
+	if _, err := c.SetSetting("display.message-seconds", "7"); err != nil {
 		t.Fatal(err)
 	}
 	s, _, err := consolecfg.Load(path)
-	if err != nil || s.Display.Glyphs != "ascii" || s.Display.Intro != "off" {
+	if err != nil || s.Display.Glyphs != "ascii" || s.Display.MessageSeconds != 7 {
 		t.Fatalf("the console reverted a change made meanwhile: %+v %v", s.Display, err)
 	}
 	if got := c.Display(); got.Glyphs != "ascii" {
@@ -93,10 +93,32 @@ func TestConsoleChangeKeepsChangesMadeMeanwhile(t *testing.T) {
 		t.Fatal(errOut)
 	}
 	before, _ := os.ReadFile(path)
-	if _, err := c.SetSetting("display.intro", "on"); err == nil || !strings.Contains(err.Error(), "--color") {
+	if _, err := c.SetSetting("display.message-seconds", "9"); err == nil || !strings.Contains(err.Error(), "--color") {
 		t.Fatalf("a contradiction with a flag was not refused: %v", err)
 	}
 	if after, _ := os.ReadFile(path); string(after) != string(before) {
 		t.Fatal("a refused change wrote the file")
+	}
+}
+
+// A settings file with the removed display.intro opens the console, whose
+// Settings screen says it was removed; 'console settings set' refuses it
+// by name and 'show' no longer lists it.
+func TestConsoleRemovedIntroSetting(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "console.json")
+	if err := os.WriteFile(path, []byte(`{"apiVersion":"k8g.console/v1","display":{"intro":"off"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := runConsole(t, "s\nq\n", "--console-settings", path)
+	if code != 0 || !strings.Contains(out, "display.intro (Intro animation) was removed") || strings.Contains(out, "Intro animation  ") {
+		t.Fatalf("%d %s\n%s", code, errOut, out)
+	}
+	code, _, errOut = runK8G(t, "console", "settings", "set", "display.intro", "on", "--console-settings", path)
+	if code != 2 || !strings.Contains(errOut, "display.intro was removed") {
+		t.Fatalf("set: %d %s", code, errOut)
+	}
+	code, out, errOut = runK8G(t, "console", "settings", "show", "-o", "json", "--console-settings", path)
+	if code != 0 || strings.Contains(out, "intro") {
+		t.Fatalf("show: %d %s %s", code, out, errOut)
 	}
 }

@@ -412,7 +412,7 @@ func (s *state) openResource(r resource) *job {
 		p.buttons = []button{{"v", "Investigate", func(st *state) *job { return &job{kind: "investigate", target: t} }}}
 		if r.id != "" {
 			id := r.id
-			p.buttons = append(p.buttons, button{"t", "Map", func(st *state) *job { st.openMap(id); return nil }})
+			p.buttons = append(p.buttons, button{"l", "Map (locate it)", func(st *state) *job { st.openMap(id); return nil }})
 		}
 		s.push(p)
 		return nil

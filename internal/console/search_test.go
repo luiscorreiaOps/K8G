@@ -136,7 +136,7 @@ func TestEnterOnAResourceWithAndWithoutFindings(t *testing.T) {
 		t.Fatalf("find from Overview opens the search: %s", screenName(m))
 	}
 	drive(t, m, key("enter"))
-	if screenName(m) != "Resource" || !strings.Contains(stripStyle(view(m)), "[v] Investigate") || !strings.Contains(stripStyle(view(m)), "[t] Map") {
+	if screenName(m) != "Resource" || !strings.Contains(stripStyle(view(m)), "[v] Investigate") || !strings.Contains(stripStyle(view(m)), "[l] Map (locate it)") {
 		t.Fatalf("a resource with findings opens them with investigate and map:\n%s", view(m))
 	}
 	drive(t, m, key("v"))

@@ -667,7 +667,7 @@ func (s *state) outputResult(res runResult, logged, filter string) page {
 			head = append(head, note("this console reads a file; doctor checks the current kubeconfig and context, not the file"))
 		}
 	}
-	head = append(head, s.keys([2]string{"/", "filter lines"}, [2]string{"Shift+" + arrowsLR(s.caps), "scroll sideways"}, [2]string{"s", "text mode to copy"}, [2]string{"Esc", "back"}), nil)
+	head = append(head, s.keys([2]string{"/", "filter lines"}, [2]string{"Shift+" + arrowsLR(s.caps), "scroll sideways"}, [2]string{"t", "text mode to copy"}, [2]string{"Esc", "back"}), nil)
 	p := page{title: "Command", about: res.display, head: head, nowrap: true, match: q}
 	for _, l := range shown {
 		if !s.caps.Unicode {
@@ -687,7 +687,7 @@ func (s *state) outputResult(res runResult, logged, filter string) page {
 
 // asciiGlyphs turns the symbols k8g's reports draw into the console's
 // ASCII stand-ins, for a terminal without Unicode.
-var asciiGlyphs = strings.NewReplacer("✓", "+", "✗", "x", "●", "*", "○", "o", "◐", "~", "→", "->", "›", ">", "█", "#", "░", ".", "─", "-", "├", "|", "└", "`", "│", "|", "…", "...", "–", "-", "·", "-", "▌", "|", "▏", "|", "≡", "=")
+var asciiGlyphs = strings.NewReplacer("✓", "+", "✗", "x", "●", "*", "○", "o", "◐", "~", "→", "->", "›", ">", "█", "#", "░", ".", "─", "-", "├", "|", "└", "`", "│", "|", "…", "...", "–", "-", "·", "-", "▌", "|", "▏", "|")
 
 func arrowsLR(c tui.Caps) string {
 	if c.Unicode {

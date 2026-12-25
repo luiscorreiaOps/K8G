@@ -32,7 +32,7 @@ by; the names are display only, and a saved snapshot shows the ID alone.
 | `i` | Incidents | findings grouped by owning workload | investigate the workload |
 | `m` | Map | ownership tree of a workload (ReplicaSets, Pods, volumes, Nodes) and what selects, scales or routes to it | focus that resource; on the root, list its findings |
 | `c` | Coverage | each resource list with status, objects and reason, plus collection notes | |
-| `,` | Settings | the console's own settings: its AI model and how it draws | change the setting |
+| `s` (or `,`) | Settings | the console's own settings: its AI model and how it draws | change the setting |
 | `h` `?` | Help | keys, commands and the safety statement | |
 
 [Console screen map](console-screens.md) shows how screens and pages
@@ -107,9 +107,9 @@ in cyan; they leave after a few seconds (an error after eight) or at the
 next key. The command line (`:`) and the filter (`/`) show a blinking
 cursor.
 
-To copy text, press `s` for text mode: the console hands the mouse to the
+To copy text, press `t` for text mode: the console hands the mouse to the
 terminal, so a drag selects text and the terminal's own copy works; the
-header and the footer show `TEXT MODE`, the footer says how to leave it, and every key still works. Press `s` again or Esc to give
+header and the footer show `TEXT MODE`, the footer says how to leave it, and every key still works. Press `t` again or Esc to give
 the mouse back to the console; the screen is redrawn then, which clears a
 selection left on it. Most terminals also select with Shift+drag
 (Option+drag on macOS) without leaving mouse mode.
@@ -140,7 +140,11 @@ above works, as do a page's letter buttons (`e`, `v`). It is used automatically 
 terminal or `TERM=dumb`, so it also works over pipes and with screen readers.
 
 When a collection fails, Overview says so: an `ERROR` badge with
-`Collection failed`, the cause, and a WHAT TO DO section (`r` retries,
+`Collection failed`, the cause, wrapped to the width (long paths break
+between their parts, never cut at the edge), and a WHAT TO DO section that
+starts with the advice `k8g doctor` gives for the same error (a missing
+context: `kubectl config get-contexts`, `--context NAME`, unset a stale
+`KUBECONFIG`), then the keys (`r` retries,
 `:doctor` checks the connection, `:ns` narrows the scope when the account
 may not list everything, `--context` and `--kubeconfig` pick another
 cluster, `--file` opens a saved snapshot). The `K8G` badge in the header is
@@ -175,7 +179,7 @@ Where there is no list (Overview, Help, Settings, a finding), `/` opens
 **Find**: every resource of the snapshot, by name, `namespace/name`, kind
 and labels, ranked exact, then prefix, then substring, then the most
 severe. Each row shows the kind, namespace, name and its worst finding.
-Enter opens the resource's findings (with `[v] Investigate` and `[t] Map`)
+Enter opens the resource's findings (with `[v] Investigate` and `[l] Map (locate it)`)
 or, without findings, its map. A filtered list also offers `also N
 resources match` to continue in Find. The search index is built once per
 collection; with 10,000 resources a keystroke takes a few milliseconds.
@@ -341,8 +345,8 @@ content.
 
 ## Settings
 
-`,` (or `:settings`) opens the console's settings; the tab carries a `≡` mark
-(`=` without Unicode), a text glyph, never an emoji. Enter, a click or a number changes the selected
+`s` (or `,`, or `:settings`) opens the console's settings; its tab looks
+like every other one, its key letter highlighted. Enter, a click or a number changes the selected
 setting: a list of values for a choice, the input line for text (`~` is
 your home; nothing else is expanded); `u` returns it to its default.
 
@@ -360,8 +364,19 @@ your home; nothing else is expanded); `u` returns it to its default.
 | `ai.tools` | `on`, `off`: whether the model may run K8G's read-only AI tools while it answers (unset: on) | `--ai-tools` |
 | `display.color` | `auto`, `always`, `never` | `--color` |
 | `display.glyphs` | `unicode`, `ascii` | |
-| `display.intro` | `on`, `off`: the animation during the first collection | |
 | `display.message-seconds` | 2 to 30: how long footer messages stay (errors a little longer) | |
+
+The intro's bar fills with the first collection's real progress (one step
+per list read, never moving backward), with what is read and `N of M` under
+it, then `analyzing` once every list is read; a saved file reports no
+progress, so the bar sweeps without numbers. A later refresh shows the same
+`N of M` in the header.
+
+`display.intro` was removed: the intro plays during the first collection
+wherever it can (a terminal large enough, not `--plain`). A settings file
+that still has it loads, the Settings screen says the setting was removed,
+and the next change drops it; `k8g console settings set display.intro`
+refuses it by name.
 
 No setting takes a key: only the name of a variable or the path of a
 private key file, and the key itself is never stored or shown. Turning

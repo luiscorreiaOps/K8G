@@ -22,7 +22,7 @@ func TestHeaderKeepsItsBadgesWithALongSource(t *testing.T) {
 	for _, c := range caps {
 		for _, w := range []int{50, 80, 120} {
 			m := start(t, labeled{fullFixture(t), longReplay}, c, w, 24)
-			drive(t, m, key("s"))
+			drive(t, m, key("t"))
 			head := strings.Split(stripStyle(view(m)), "\n")[0]
 			if !strings.Contains(head, "TEXT MODE") || !strings.Contains(head, "READ-ONLY") {
 				t.Fatalf("%v %d: the badges were cut:\n%q", c, w, head)
@@ -106,7 +106,7 @@ func TestASCIIFramesAreASCII(t *testing.T) {
 		{"ask pick", func(t *testing.T, m *model) { command("ask app down")(t, m) }},
 		{"answer", func(t *testing.T, m *model) { command("ask crash caiu")(t, m); drive(t, m, key("enter")) }},
 		{"ai chooser", func(t *testing.T, m *model) { drive(t, m, key("i")); drive(t, m, key("a")) }},
-		{"text mode", func(t *testing.T, m *model) { drive(t, m, key("s")) }},
+		{"text mode", func(t *testing.T, m *model) { drive(t, m, key("t")) }},
 		{"error message", func(t *testing.T, m *model) { command("nope")(t, m) }},
 		{"warning message", func(t *testing.T, m *model) { command("select kind:")(t, m) }},
 		{"quit box", func(t *testing.T, m *model) { drive(t, m, key("q")) }},

@@ -731,7 +731,7 @@ func TestOverviewNamesTheCluster(t *testing.T) {
 
 func TestTextModeHandsTheMouseToTheTerminal(t *testing.T) {
 	m := start(t, fixture(t), caps[0], 100, 30)
-	m.update(key("s"))
+	m.update(key("t"))
 	if !m.textMode || m.termModes != mouseOff {
 		t.Fatalf("text mode on: textMode=%v termModes=%q", m.textMode, m.termModes)
 	}
@@ -744,15 +744,15 @@ func TestTextModeHandsTheMouseToTheTerminal(t *testing.T) {
 	if m.s.tab != tabFindings {
 		t.Fatalf("tab = %d, want Findings", m.s.tab)
 	}
-	if f := stripStyle(m.footer()); !strings.Contains(f, "TEXT MODE") || !strings.Contains(f, "[s] or [Esc] back to the console") {
+	if f := stripStyle(m.footer()); !strings.Contains(f, "TEXT MODE") || !strings.Contains(f, "[t] or [Esc] back to the console") {
 		t.Fatalf("text mode must keep saying how to leave it: %q", f)
 	}
-	m.update(key("s"))
+	m.update(key("t"))
 	if m.textMode || m.termModes != mouseOn+eraseScreen || strings.Contains(m.view(), "TEXT MODE") {
-		t.Fatalf("s did not leave text mode: textMode=%v termModes=%q", m.textMode, m.termModes)
+		t.Fatalf("t did not leave text mode: textMode=%v termModes=%q", m.textMode, m.termModes)
 	}
 	// Esc leaves it too, before it goes back or counts toward Overview.
-	m.update(key("s"))
+	m.update(key("t"))
 	m.termModes = ""
 	m.update(key("esc"))
 	if m.textMode || m.termModes != mouseOn+eraseScreen || m.escs != 0 || m.s.tab != tabFindings {
@@ -801,7 +801,7 @@ func TestErrorsShowAsErrors(t *testing.T) {
 	if st(m).flashRole != tui.Critical || !strings.Contains(footer, caps[0].G().Cross) || !strings.Contains(footer, caps[0].Paint(tui.Critical, caps[0].G().Cross)[:4]) {
 		t.Fatalf("a refused command must show as an error: %q", footer)
 	}
-	m = drive(t, m, key("s"))
+	m = drive(t, m, key("t"))
 	if st(m).flashRole == tui.Critical {
 		t.Fatal("information must not show as an error")
 	}
@@ -1077,6 +1077,37 @@ func TestKeysAndCommandsIgnoreCase(t *testing.T) {
 		}
 		if key, err := st(m).resolve(target); err != "" || key == "" {
 			t.Fatalf("%s must resolve for :map: %q", target, err)
+		}
+	}
+}
+
+// s opens Settings like the other screens' letters (, too), and t is
+// text mode everywhere, a resource page included.
+func TestSettingsKeyAndTextModeKey(t *testing.T) {
+	m := start(t, fixture(t), caps[0], 100, 30)
+	drive(t, m, key("s"))
+	if m.s.tab != tabSettings || m.textMode {
+		t.Fatalf("s: tab=%d textMode=%v", m.s.tab, m.textMode)
+	}
+	drive(t, m, key("o"))
+	drive(t, m, key(","))
+	if m.s.tab != tabSettings {
+		t.Fatalf(", must still open Settings: %d", m.s.tab)
+	}
+	command("find checkout")(t, m)
+	drive(t, m, key("enter"))
+	drive(t, m, key("t"))
+	if !m.textMode {
+		t.Fatalf("t on a %s page must be text mode", screenName(m))
+	}
+	head := strings.Split(stripStyle(view(m)), "\n")[1]
+	if !strings.Contains(head, "Settings") || strings.ContainsAny(head, "≡=") {
+		t.Fatalf("tabs: %q", head)
+	}
+	// No page binds a letter button to a global key.
+	for _, k := range []string{"q", "k", "j", "g", "r", "u", "x", "t", "s", "o", "f", "i", "m", "c", "h", "n", "b"} {
+		if _, ok := m.s.letterButton(k); ok {
+			t.Errorf("a page button uses the global key %q", k)
 		}
 	}
 }

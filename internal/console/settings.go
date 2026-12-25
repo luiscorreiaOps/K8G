@@ -66,29 +66,25 @@ func (s *state) settings() (SettingsBackend, bool) {
 	return b, ok
 }
 
-// gear is the Settings tab's mark: a plain text glyph one cell wide,
-// never a pictograph that terminals may draw as an emoji.
-func gear(c tui.Caps) string {
-	if c.Unicode {
-		return "≡"
-	}
-	return "="
-}
-
 // settingsPage is the Settings screen.
 func (s *state) settingsPage() page {
 	p := page{title: tabs[tabSettings]}
 	b, ok := s.settings()
 	if !ok {
-		p.head = []line{answer("SETTINGS", gear(s.caps)), nil, note("this console has no settings file")}
+		p.head = []line{answer("SETTINGS"), nil, note("this console has no settings file")}
 		return p
 	}
 	p.head = []line{
 		answer("SETTINGS", tui.Meta, safe(b.SettingsPath())),
 		note("console only: no other k8g command reads this file; the cluster is never changed"),
+	}
+	if b.Display().Intro != "" {
+		p.head = append(p.head, note(consolecfg.RemovedIntro+" (Intro animation) was removed: the intro always plays where it can; this file's value is ignored and dropped on the next change"))
+	}
+	p.head = append(p.head,
 		s.keys([2]string{"Enter", "change"}, [2]string{"number", "change row n"}, [2]string{"u", "unset the selected setting"}),
 		nil,
-	}
+	)
 	// Settings show grouped (every AI setting, then the display ones),
 	// whatever their order in the file format.
 	rows := grouped(b.SettingsRows())

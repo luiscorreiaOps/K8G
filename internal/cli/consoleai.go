@@ -365,6 +365,10 @@ func (c *consoleAI) Ask(ctx context.Context, snap *console.Snapshot, q askq.Ques
 	return a, err
 }
 
+// Fix is what 'k8g doctor' says to do about a connection error, for the
+// console's failed-collection page.
+func (c *consoleAI) Fix(err string) string { return connectionFix(err) }
+
 // AITools reports whether the model may run K8G's read-only AI tools:
 // --ai-tools or ai.tools of --config, else ai.tools of the settings,
 // else on, as for 'k8g ask'.
