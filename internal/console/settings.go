@@ -352,20 +352,26 @@ func inputPrompt(target string) string {
 		return "import from file"
 	case strings.HasPrefix(target, "set:"):
 		return strings.TrimPrefix(target, "set:")
+	case strings.HasPrefix(target, "sre:"):
+		return strings.TrimPrefix(target, "sre:")
 	}
 	return target
 }
 
 // inputDone runs what the input line asked for.
-func (s *state) inputDone(ctx context.Context, target, text string) {
+func (s *state) inputDone(ctx context.Context, target, text string) *job {
 	text = strings.TrimSpace(text)
+	if strings.HasPrefix(target, "sre:") {
+		// An SRE field takes an empty value: it clears an optional one.
+		return s.sreInput(text)
+	}
 	if text == "" {
 		s.say("nothing typed; nothing changed")
-		return
+		return nil
 	}
 	b, ok := s.settings()
 	if !ok {
-		return
+		return nil
 	}
 	switch {
 	case strings.HasPrefix(target, "set:"):
@@ -376,15 +382,22 @@ func (s *state) inputDone(ctx context.Context, target, text string) {
 		msg, err := b.ExportBackup(ctx, text)
 		if err != nil {
 			s.fail("export: " + safe(err.Error()))
-			return
+			return nil
 		}
 		s.flash, s.flashRole = safe(msg), tui.OK
 	}
+	return nil
 }
 
 // inputValue is what the input line starts with: a text setting's
 // current value.
 func (s *state) inputValue(target string) string {
+	if strings.HasPrefix(target, "sre:") {
+		if f := s.sre.field; f != nil && f.get != nil {
+			return f.get()
+		}
+		return ""
+	}
 	b, ok := s.settings()
 	if !ok || !strings.HasPrefix(target, "set:") {
 		return ""

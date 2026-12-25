@@ -32,6 +32,7 @@ by; the names are display only, and a saved snapshot shows the ID alone.
 | `i` | Incidents | findings grouped by owning workload | investigate the workload |
 | `m` | Map | ownership tree of a workload (ReplicaSets, Pods, volumes, Nodes) and what selects, scales or routes to it | focus that resource; on the root, list its findings |
 | `c` | Coverage | each resource list with status, objects and reason, plus collection notes | |
+| `e` | SRE | SLOs and SLAs of `--sre-file`, over each SLO's window or a period chosen | the SLO or SLA |
 | `s` (or `,`) | Settings | the console's own settings: its AI model and how it draws | change the setting |
 | `h` `?` | Help | keys, commands and the safety statement | |
 
@@ -208,7 +209,7 @@ a severity (`status:critical`) is refused there, since the engine selects
 by state. The selection holds at most 5,000 resources, survives
 sorting and filtering, and is kept across collections by identity: marks
 whose resource is gone are dropped with a note. `:selection` opens the
-marked resources with `[e] Summary`, `[p] Compare with the rest`, `[w]
+marked resources with `[y] Summary`, `[p] Compare with the rest`, `[w]
 Correlate with...` and, for up to three, `[v] Investigate each`. The
 correlate picker lists first what the marked resources are worth
 correlating with (`correlate.Related`: the Nodes of the failing ones,
@@ -416,6 +417,63 @@ on the Settings screen is applied on top of the file as it is then, so a
 change made from the shell while the console runs is kept; one that now
 contradicts a flag of the running console is refused.
 
+## SRE
+
+`e` (or `:sre`) opens the SRE screen: the SLOs of `--sre-file` with their
+state, attainment and error budget, and the SLAs over their current
+period. It reads them as `k8g slo status` and `k8g sla status` do, with
+the console's `--db` and the Prometheus of the file; nothing is read
+before the screen is opened, and `r` reads again with a new snapshot.
+
+| Key | On | Does |
+|---|---|---|
+| `p` | the screen, a resource, an SLA | the period: `24h`, `7d`, `30d`, this or last month, or typed (`YYYY-MM`, `A..B` with dates or RFC 3339 times, `Nh`, `Nd`) |
+| `n` | the screen | a new SLO: a form |
+| `l` | the screen | a new SLA: a form |
+| `v` | the screen, an SLO | a resource: its SLOs over the period and its incidents from `--db` |
+| `n` | a resource | an SLO for it from a template: availability from kube-state-metrics (Deployment, StatefulSet, DaemonSet, Pod) or the time without an open incident |
+| `w` | an SLO or SLA | edit it in a form |
+| `d` | an SLO or SLA | remove it, after `1` confirms |
+| `w` | a form | save |
+| `v` | a form | preview: the declaration as it would be written, and what a save would refuse |
+
+`:sre namespace/kind/name` opens a resource directly; `v` on the screen
+lists the Pods and workloads of the snapshot, filtered with `/`.
+
+Under the counts, one line names what needs attention, worst first:
+SLAs breached, SLO budgets exhausted (or SLOs below objective over a
+chosen period), then SLAs and SLOs at risk. A breached SLA reads
+`breached` without "so far": it stays breached for the rest of its
+period. Its page shows each commitment, the credit it would give (text
+only) and the episodes that missed a response time.
+
+A resource's incidents are those of the cluster the console observes,
+also when `--db` records several clusters; its `same from a shell`
+command carries that `--cluster`.
+
+A form lists the fields of an SLO (name, objective, window, service,
+description, resource, then what it measures: a ratio, a latency or
+incidents, with their queries or scope) or of an SLA (party, service,
+owner, period, time zone, effective dates, then its availability
+commitments with credit tiers, maintenance windows and response times,
+each a sub-form). Enter changes a field: a list for a choice, toggles for
+several, the input line for text, where an empty value clears an optional
+field. Nothing is written until `w`: the declaration is then checked with
+the whole file and the declarations of `--config` (as `k8g slo validate`
+does), and a refused one keeps the form open with the reason. Esc over
+unsaved changes warns once; `r` over them is refused.
+
+The console writes only `--sre-file`, on this machine, the way `k8g slo
+set` does: the same checks, comments and order kept, the file replaced
+atomically (0600, never through a symlink), refused when it changed while
+the form was open, and each change recorded first in `sre-audit.log` next
+to the file, with who made it and `via: console`, and in the console's
+audit log. Declarations in `--config` are shown and never changed. Without
+`--sre-file` the screen says how to start with one; a new file is created
+on the first save. Every form has its shell command: `k8g slo set`, `k8g
+sla set`, `k8g slo remove`, `k8g slo report --for` (see
+[SRE](sre.md#changing-declarations)).
+
 ## Backup
 
 `k8g config export` writes your K8G settings to one new file, and `k8g
@@ -508,7 +566,8 @@ The console has no write path to the cluster: it lists and analyzes, runs
 investigations in-process and accepts only the commands above, never a
 shell; the k8g commands it runs are a closed list of read-only ones, run as
 an argument list. The only files it writes are its own settings, their
-audit log and the backups you ask for. An AI answer never triggers an action and never
+audit log, the backups you ask for and the `--sre-file` changes saved on
+the SRE screen, each recorded in `sre-audit.log`. An AI answer never triggers an action and never
 changes data. Text from the
 cluster is sanitized before it is drawn, so object names,
 reasons or messages cannot carry terminal escapes, bidirectional overrides

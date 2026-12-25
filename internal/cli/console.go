@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -295,7 +296,16 @@ k8g console --model-endpoint http://127.0.0.1:11434 --model qwen2.5:7b`,
 					return fail(2, "--db: "+err.Error())
 				}
 			}
+			if sreFile != "" {
+				if sreFile, err = consolecfg.ExpandHome(sreFile); err != nil {
+					return fail(2, "--sre-file: "+err.Error())
+				}
+				if sreFile, err = filepath.Abs(sreFile); err != nil {
+					return fail(2, "--sre-file: "+err.Error())
+				}
+			}
 			ai.runs = newConsoleRun(cmd, dbPath, file, sreFile, path)
+			ai.sreBackend = &consoleSRE{cfg: cfg, file: sreFile, db: dbPath, auditPath: consolecfg.AuditPath(path)}
 			ai.Engine = &console.Engine{File: file, NamespaceScope: src.Scope, Language: ai.AILanguage, AI: ai, Investigator: src.Investigate}
 			src = ai
 			w := out
@@ -327,7 +337,7 @@ k8g console --model-endpoint http://127.0.0.1:11434 --model qwen2.5:7b`,
 	cmd.Flags().StringVar(&file, "file", "", "Open a saved evidence file (from scan --export) instead of collecting")
 	tf.register(cmd)
 	cmd.Flags().StringVar(&language, "language", "", "Answer language: en or pt-BR (or ai.language in --config or the console settings; they must agree)")
-	cmd.Flags().StringVar(&sreFile, "sre-file", "", "SLO and SLA declarations file that :slo and :sla pass on to 'k8g slo' and 'k8g sla'; the console itself does not read it")
+	cmd.Flags().StringVar(&sreFile, "sre-file", "", "SLO and SLA declarations file: the SRE screen (e) shows and changes it, logging each change in sre-audit.log next to it; :slo and :sla pass it on to 'k8g slo' and 'k8g sla'")
 	cmd.Flags().StringVar(&dbPath, "db", "", "Incidents database (from 'k8g incidents --db' or 'k8g watch --db') that :cases and :incidents list read; the console never writes it")
 	cmd.Flags().StringVar(&answers, aiAnswersFlag, aiOnDemand, "AI answers: on-demand (a asks), auto (opening a finding or investigation asks) or off (nothing is sent); also ai.answers in --config and the console settings")
 	cmd.PersistentFlags().StringVar(&settingsPath, "console-settings", "", "Console settings file (default: k8g/console.json in your user config directory); only the console reads it")

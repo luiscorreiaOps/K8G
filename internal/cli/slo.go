@@ -49,6 +49,7 @@ k8g slo status checkout-availability --sre-file sre.yaml -o json
 k8g slo check --sre-file sre.yaml --fail-on exhausted,page`}
 	flags.register(root)
 	root.AddCommand(sloListCommand(out, output, cfg, flags), sloValidateCommand(out, output, cfg, flags), sloStatusCommand(out, output, cfg, flags), sloCheckCommand(out, output, cfg, flags))
+	root.AddCommand(sloReportCommand(out, output, cfg, flags), sloSetCommand(out, output, cfg, flags), sloRemoveCommand(out, output, cfg, flags), showCommand(out, output, cfg, flags, sre.KindSLO))
 	return root
 }
 

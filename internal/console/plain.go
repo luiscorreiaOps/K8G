@@ -38,6 +38,9 @@ func RunPlain(ctx context.Context, src Source, caps tui.Caps, in io.Reader, out 
 		case "quit":
 			return false
 		case "scan":
+			if s.draftOpen() {
+				return true
+			}
 			fmt.Fprintf(out, "%s\n", caps.Paint(tui.Meta, "collecting evidence from "+safe(src.Label())+" ..."))
 			started := time.Now()
 			snap, err := src.Snapshot(ctx)
@@ -157,7 +160,17 @@ func RunPlain(ctx context.Context, src Source, caps tui.Caps, in io.Reader, out 
 		case "input":
 			fmt.Fprint(out, caps.Paint(tui.Keyword, inputPrompt(j.target)+": "))
 			text, _ := r.ReadString('\n')
-			s.inputDone(ctx, j.target, cleanInput(text))
+			return runJob(s.inputDone(ctx, j.target, cleanInput(text)))
+		case "sre":
+			b, ok := s.sreBackend()
+			if !ok {
+				return true
+			}
+			fmt.Fprintf(out, "%s\n", caps.Paint(tui.Meta, "loading the SRE figures ..."))
+			if !strings.HasPrefix(j.target, "item:") {
+				s.sre.loading = true
+			}
+			s.sreDone(runSRE(ctx, b, j.target, s.sreCluster(), s.sre.period), time.Now())
 		}
 		return true
 	}
@@ -165,6 +178,9 @@ func RunPlain(ctx context.Context, src Source, caps tui.Caps, in io.Reader, out 
 		return nil
 	}
 	for ctx.Err() == nil {
+		if !runJob(s.sreWanted()) {
+			return nil
+		}
 		printPlain(out, s, width)
 		fmt.Fprint(out, caps.Paint(tui.Keyword, "k8g> "))
 		text, err := r.ReadString('\n')

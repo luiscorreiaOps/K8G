@@ -67,7 +67,7 @@ func (s *state) run(input string) *job {
 	if n, err := strconv.Atoi(word); err == nil && arg == "" {
 		return s.openNumber(n)
 	}
-	// A page's letter button: [e] Summary, [v] Investigate.
+	// A page's letter button: [y] Summary, [v] Investigate.
 	if b, ok := s.letterButton(word); ok && arg == "" {
 		return b.act(s)
 	}
@@ -103,6 +103,19 @@ func (s *state) run(input string) *job {
 			return nil
 		}
 		return &job{kind: "investigate", target: s.canonicalTarget(ns, kind, name)}
+	case "sre": // without a target, the tab loop above handled it
+		ns, kind, name, err := domain.ParseTarget(arg)
+		if err != nil {
+			s.fail("usage: :sre [namespace/]kind/name, a resource's SLOs and incidents: " + safe(err.Error()))
+			return nil
+		}
+		t := s.canonicalTarget(ns, kind, name)
+		if strings.Count(t, "/") != 2 {
+			s.fail("name the namespace: :sre namespace/kind/name")
+			return nil
+		}
+		s.setTab(tabSRE)
+		return s.openItem(sreRef(t))
 	case "map": // without a target, the tab loop above handled it
 		key, err := s.resolve(arg)
 		if err != "" {

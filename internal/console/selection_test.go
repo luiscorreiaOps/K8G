@@ -216,11 +216,11 @@ func TestSelectionActionsWithTheEngine(t *testing.T) {
 			command("select kind:pod")(t, m)
 			command("selection")(t, m)
 			v := stripStyle(view(m))
-			if screenName(m) != "Selection" || !strings.Contains(v, "CLI  k8g select") || !strings.Contains(v, "[e] Summary") {
+			if screenName(m) != "Selection" || !strings.Contains(v, "CLI  k8g select") || !strings.Contains(v, "[y] Summary") {
 				t.Fatalf("selection page:\n%s", v)
 			}
 			checkFrame(t, m, sz[0], sz[1])
-			drive(t, m, key("e"))
+			drive(t, m, key("y"))
 			v = stripStyle(view(m))
 			if screenName(m) != "Summary" || !strings.Contains(v, "MEMBERS") && !strings.Contains(v, "members") || !strings.Contains(v, "Pod crash") {
 				t.Fatalf("summary page:\n%s", v)
@@ -290,10 +290,10 @@ func TestSelectionActionErrorsAndCancel(t *testing.T) {
 	drive(t, m, key("f"))
 	drive(t, m, key("space"))
 	command("selection")(t, m)
-	if v := stripStyle(view(m)); !strings.Contains(v, "need the selection engine") || strings.Contains(v, "[e] Summary") && false {
+	if v := stripStyle(view(m)); !strings.Contains(v, "need the selection engine") || strings.Contains(v, "[y] Summary") && false {
 		t.Fatalf("no engine:\n%s", v)
 	}
-	drive(t, m, key("e"))
+	drive(t, m, key("y"))
 	if !strings.Contains(flash(m), "selection engine") {
 		t.Fatalf("summary without engine: %q", flash(m))
 	}
@@ -301,7 +301,7 @@ func TestSelectionActionErrorsAndCancel(t *testing.T) {
 
 func TestSelectionInPlainMode(t *testing.T) {
 	var out strings.Builder
-	in := strings.NewReader(":select kind:pod\n:selection\ne\nq\n")
+	in := strings.NewReader(":select kind:pod\n:selection\ny\nq\n")
 	if err := RunPlain(t.Context(), fullFixture(t), caps[1], in, &out, 100); err != nil {
 		t.Fatal(err)
 	}

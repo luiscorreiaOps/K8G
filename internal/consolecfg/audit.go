@@ -34,6 +34,10 @@ type Entry struct {
 	ExitCode *int   `json:"exitCode,omitempty"`
 	// Files describe a backup: kinds, paths and checksums.
 	Files []FileRecord `json:"files,omitempty"`
+	// File and Changes describe an edit of an SLO and SLA declarations
+	// file (--sre-file): its path and the fields that changed.
+	File    string   `json:"file,omitempty"`
+	Changes []string `json:"changes,omitempty"`
 	// Via is where the change was made: console or cli.
 	Via string `json:"via,omitempty"`
 }
@@ -57,7 +61,10 @@ func Append(path string, e Entry) error {
 	if e.Time.IsZero() {
 		e.Time = time.Now().UTC()
 	}
-	e.Old, e.New, e.Target, e.Command = evidence.Safe(e.Old), evidence.Safe(e.New), evidence.Safe(e.Target), evidence.SafeText(e.Command, 4096)
+	e.Old, e.New, e.Target, e.Command, e.File = evidence.Safe(e.Old), evidence.Safe(e.New), evidence.Safe(e.Target), evidence.SafeText(e.Command, 4096), evidence.Safe(e.File)
+	for i, c := range e.Changes {
+		e.Changes[i] = evidence.Safe(c)
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}

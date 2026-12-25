@@ -40,6 +40,10 @@ contains.
   in a time zone with maintenance, response limits on a 24x7 or
   business-hours clock, credit tiers and Markdown reports; `check` exits 6
   by policy, and `k8g ask slo/burn` and `sla/risk` explain them.
+- `k8g slo set|remove|show`, `k8g sla set|remove|show` and `k8g slo
+  report`: change the SRE file with whole-file checks, comments kept and
+  each change in `sre-audit.log`; SLOs from templates for a resource;
+  any period, or one resource's SLOs and incidents.
 - `k8g rightsize`: requests, limits and HPA settings per workload from
   Prometheus usage, with facts, coverage and confidence; a preview, never
   applied.
@@ -83,8 +87,14 @@ contains.
 
 ### Security
 
+- Console SRE screen (`e`, `:sre`): SLOs and SLAs over any period, one
+  resource's SLOs and incidents, and forms that add or change SLOs and
+  SLAs in `--sre-file` on the workstation, each change logged; a save over
+  a change made elsewhere is refused, breached SLAs head the screen, and a
+  resource's incidents keep to its cluster when one `--db` holds several
+  (`slo report --cluster`).
 - Read-only by default: collection uses GET only, and the console has no
-  write path.
+  write path to the cluster.
 - Signed remediation with approval policies, multi-party approval, a
   tamper-evident audit chain that detects removed records, the requester of
   every execution, and an external audit sink required for remote clusters.

@@ -88,6 +88,41 @@ type SLO struct {
 	// Window is a rolling "Nd" (1d to 90d) or "calendar-month" (UTC).
 	Window string `json:"window"`
 	SLI    SLI    `json:"sli"`
+	// Subject is the resource the SLO is about, so 'k8g slo report --for'
+	// and the console find it; it changes nothing in the evaluation.
+	Subject *Subject `json:"subject,omitempty"`
+}
+
+// Subject is one resource: Kind/name, in a namespace unless it is
+// cluster-scoped.
+type Subject struct {
+	Namespace string `json:"namespace,omitempty"`
+	Resource  string `json:"resource"`
+}
+
+// String is namespace/Kind/name, or Kind/name.
+func (s Subject) String() string {
+	if s.Namespace == "" {
+		return s.Resource
+	}
+	return s.Namespace + "/" + s.Resource
+}
+
+// Is reports whether s names the resource kind/name in namespace; kinds
+// compare without regard to case (deployment, Deployment).
+func (s Subject) Is(namespace, kind, name string) bool {
+	k, n, _ := strings.Cut(s.Resource, "/")
+	return s.Namespace == namespace && strings.EqualFold(k, kind) && n == name
+}
+
+func (s Subject) validate(where string) error {
+	if s.Namespace != "" && !dnsRE.MatchString(s.Namespace) {
+		return fieldError(where, "subject.namespace", "must be a namespace name")
+	}
+	if !kindRE.MatchString(s.Resource) {
+		return fieldError(where, "subject.resource", "must be Kind/name, such as Deployment/checkout")
+	}
+	return nil
 }
 
 // SLI declares exactly one indicator.
@@ -331,6 +366,11 @@ func (s SLO) Validate() error {
 		}
 	case s.SLI.Incidents != nil:
 		if err := s.SLI.Incidents.validate(where); err != nil {
+			return err
+		}
+	}
+	if s.Subject != nil {
+		if err := s.Subject.validate(where); err != nil {
 			return err
 		}
 	}

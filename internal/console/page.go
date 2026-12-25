@@ -131,6 +131,9 @@ type page struct {
 	// them, so a command's tables stay aligned; Shift+left/right scroll
 	// sideways.
 	nowrap bool
+	// settled keeps the cursor on a row that opens (see settle): lists
+	// whose first item is a section heading.
+	settled bool
 }
 
 // span is a column heading's x range and its sort column.

@@ -69,6 +69,9 @@ type consoleAI struct {
 	last     *console.Snapshot
 	// runs runs the console's k8g commands (consolerun.go).
 	runs *consoleRun
+	// sreBackend reads and changes the console's --sre-file for the SRE
+	// screen (consolesre.go).
+	sreBackend *consoleSRE
 }
 
 // quiet is ctx without a logger: nothing reaches the full-screen

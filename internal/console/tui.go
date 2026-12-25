@@ -148,6 +148,9 @@ func (m *model) do(j *job) []cmd {
 	now := m.now()
 	switch j.kind {
 	case "scan":
+		if m.s.draftOpen() {
+			return nil
+		}
 		if a, ok := m.s.scanning(); ok {
 			m.s.warn(runningLabel(a, now) + " is already running; the header says when it finishes")
 			return nil
@@ -195,6 +198,8 @@ func (m *model) do(j *job) []cmd {
 		return cmds
 	case "test-ai":
 		return m.testAIJob(now)
+	case "sre":
+		return m.sreJob(j, now)
 	case "input":
 		m.mode, m.inputTarget = "input", j.target
 		m.input = []rune(m.s.inputValue(j.target))
@@ -302,13 +307,16 @@ func (m *model) update(msg any) []cmd {
 		m.s.whyDone(msg, m.now())
 	case testMsg:
 		m.testDone(msg)
+	case sreMsg:
+		m.s.finish(msg.id)
+		m.s.sreDone(msg, m.now())
 	case mouseMsg:
 		if m.confirmQuit {
 			return nil
 		}
-		return append(m.mouse(msg), m.autoAsk()...)
+		return append(append(m.mouse(msg), m.autoAsk()...), m.do(m.s.sreWanted())...)
 	case keyMsg:
-		return append(m.key(msg), m.autoAsk()...)
+		return append(append(m.key(msg), m.autoAsk()...), m.do(m.s.sreWanted())...)
 	}
 	return m.autoAsk()
 }
@@ -489,7 +497,7 @@ func (m *model) key(k keyMsg) []cmd {
 		m.s.sortDirection(false)
 	case "shift+down":
 		m.s.sortDirection(true)
-	case "o", "f", "i", "m", "c", "s", "h":
+	case "o", "f", "i", "m", "c", "e", "s", "h":
 		return m.do(m.s.run(key))
 	}
 	return nil
@@ -588,8 +596,7 @@ func (m *model) typing(k keyMsg) []cmd {
 			return nil
 		}
 		if mode == "input" {
-			m.s.inputDone(m.ctx, m.inputTarget, text)
-			return nil
+			return m.do(m.s.inputDone(m.ctx, m.inputTarget, text))
 		}
 		return m.do(m.s.run(text))
 	case "backspace":
@@ -785,7 +792,8 @@ func (m *model) view() string {
 			continue
 		}
 		label := " " + name + " "
-		styled := " " + c.Paint(tui.Keyword, name[:1]) + name[1:] + " "
+		k := tabKeyAt(t)
+		styled := " " + name[:k] + c.Paint(tui.Keyword, name[k:k+1]) + name[k+1:] + " "
 		w := ansi.StringWidth(label)
 		if t == m.s.tab {
 			styled = c.Reverse(label)
@@ -1024,7 +1032,11 @@ func (m *model) footer() string {
 		}
 		return ansi.Truncate(" "+c.Paint(tui.Keyword, ":")+string(m.input)+m.cursor()+hint, m.w, "")
 	case m.mode == "input":
-		return ansi.Truncate(" "+c.Paint(tui.Keyword, inputPrompt(m.inputTarget)+": ")+string(m.input)+m.cursor()+c.Paint(tui.Meta, "   Enter saves, Esc cancels; ~ is your home, nothing else is expanded"), m.w, "")
+		hint := "   Enter saves, Esc cancels; ~ is your home, nothing else is expanded"
+		if strings.HasPrefix(m.inputTarget, "sre:") {
+			hint = "   Enter sets it (empty clears it), Esc cancels; nothing is written before Save"
+		}
+		return ansi.Truncate(" "+c.Paint(tui.Keyword, inputPrompt(m.inputTarget)+": ")+string(m.input)+m.cursor()+c.Paint(tui.Meta, hint), m.w, "")
 	case m.mode == "filter":
 		return ansi.Truncate(" "+c.Paint(tui.Keyword, "/")+string(m.input)+m.cursor()+c.Paint(tui.Meta, "   filters as you type; Enter keeps it, Esc clears it"), m.w, "")
 	case m.numBuf != "":
@@ -1230,4 +1242,34 @@ func (m *model) expireFlash() {
 		m.s.flash, m.s.flashRole = "", tui.Plain
 		m.flashSeen, m.flashUntil = "", time.Time{}
 	}
+}
+
+// sreJob loads the SRE screen, or one resource's report, in the
+// background.
+func (m *model) sreJob(j *job, now time.Time) []cmd {
+	b, ok := m.s.sreBackend()
+	if !ok {
+		return nil
+	}
+	label := "loading the SRE figures"
+	if ref, ok := strings.CutPrefix(j.target, "item:"); ok {
+		label = "measuring " + safe(ref)
+	} else {
+		m.s.sre.loading = true
+	}
+	id := m.s.begin("sre", j.target, label, now)
+	ctx, period, target, cluster := m.ctx, m.s.sre.period, j.target, m.s.sreCluster()
+	return []cmd{func() any {
+		started := time.Now()
+		var msg sreMsg
+		err := guard(func() error {
+			msg = runSRE(ctx, b, target, cluster, period)
+			return nil
+		})
+		if err != nil {
+			msg = sreMsg{target: target, period: period, declErr: err, itemErr: err}
+		}
+		msg.id = id
+		return held(ctx, started, minBusy, msg)
+	}}
 }

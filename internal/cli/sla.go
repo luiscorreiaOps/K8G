@@ -47,6 +47,7 @@ k8g sla check --sre-file sre.yaml --db k8g.db`}
 	flags.register(root)
 	root.AddCommand(slaListCommand(out, output, cfg, flags), slaValidateCommand(out, output, cfg, flags))
 	root.AddCommand(slaStatusCommand(out, output, cfg, flags, "status"), slaStatusCommand(out, output, cfg, flags, "report"), slaCheckCommand(out, output, cfg, flags))
+	root.AddCommand(slaSetCommand(out, output, cfg, flags), slaRemoveCommand(out, output, cfg, flags), showCommand(out, output, cfg, flags, sre.KindSLA))
 	return root
 }
 

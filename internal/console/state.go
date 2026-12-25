@@ -20,18 +20,25 @@ const (
 	tabIncidents
 	tabMap
 	tabCoverage
+	tabSRE
 	tabSettings
 	tabHelp
 	tabCount
 )
 
-// tabs are the screen names; the first letter is the screen's key.
-var tabs = [tabCount]string{"Overview", "Findings", "Incidents", "Map", "Coverage", "Settings", "Help"}
+// tabs are the screen names.
+var tabs = [tabCount]string{"Overview", "Findings", "Incidents", "Map", "Coverage", "SRE", "Settings", "Help"}
 
-// tabKey is the key that opens screen t: its first letter (, also opens
-// Settings).
-func tabKey(t int) string {
-	return strings.ToLower(tabs[t][:1])
+// tabKeys are the keys that open the screens: the first letter of the
+// name, but e for SRE, whose s is Settings'.
+var tabKeys = [tabCount]string{"o", "f", "i", "m", "c", "e", "s", "h"}
+
+// tabKey is the key that opens screen t (, also opens Settings).
+func tabKey(t int) string { return tabKeys[t] }
+
+// tabKeyAt is where t's key is in its name, for the tab line.
+func tabKeyAt(t int) int {
+	return max(strings.Index(strings.ToLower(tabs[t]), tabKeys[t]), 0)
 }
 
 // detail is a page opened over the current screen (a finding, an
@@ -52,6 +59,7 @@ type detail struct {
 // liveKey is what a live page was built from.
 type liveKey struct {
 	seq    int
+	sreSeq int
 	filter string
 	caps   tui.Caps
 	marks  int
@@ -100,6 +108,9 @@ type state struct {
 	// sel is the marked resources; markSeq counts its changes.
 	sel     selection
 	markSeq int
+	// sre is the SRE screen's data and form; sreSeq counts its changes.
+	sre    sreState
+	sreSeq int
 }
 
 func newState(src Source, caps tui.Caps) *state {
@@ -115,14 +126,38 @@ func (s *state) current() page {
 		if d.p.live == nil {
 			return s.withAI(d.p)
 		}
-		key := liveKey{s.snapSeq, d.filter, s.caps, s.markSeq, s.width}
+		key := liveKey{s.snapSeq, s.sreSeq, d.filter, s.caps, s.markSeq, s.width}
 		if d.built == nil || d.builtFor != key {
 			p := d.p.live(s, d.filter)
 			d.built, d.builtFor = &p, key
 		}
-		return s.withAI(*d.built)
+		return s.settle(s.withAI(*d.built))
 	}
-	return s.screen(s.tab)
+	return s.settle(s.screen(s.tab))
+}
+
+// settle keeps the cursor of a settled page on a row that opens: a list
+// that starts with a section heading selects its first row, and a list
+// that shrank selects its last. Other pages keep their cursor, so their
+// text above the rows stays in view.
+func (s *state) settle(p page) page {
+	i := s.cursorPos()
+	if !p.settled || i < len(p.items) && p.items[i].act != nil {
+		return p
+	}
+	for j := min(i, len(p.items)); j < len(p.items); j++ {
+		if p.items[j].act != nil {
+			s.setCursor(j)
+			return p
+		}
+	}
+	for j := min(i, len(p.items)) - 1; j >= 0; j-- {
+		if p.items[j].act != nil {
+			s.setCursor(j)
+			return p
+		}
+	}
+	return p
 }
 
 // filterRef is the filter the screen on top answers to: a live page's
@@ -191,7 +226,17 @@ func (s *state) back() bool {
 		}
 		return false
 	}
+	top := s.stack[len(s.stack)-1]
+	if d := s.sre.draft; top.p.title == formTitle && d != nil && d.dirty && !d.warned {
+		d.warned = true
+		s.warn("unsaved changes: w saves them, Esc again drops them")
+		return true
+	}
 	s.stack = s.stack[:len(s.stack)-1]
+	if top.p.title == formTitle {
+		s.sre.draft = nil
+		s.sreTouched()
+	}
 	return true
 }
 
@@ -205,6 +250,12 @@ func (s *state) setTab(t int) {
 func (s *state) setSnapshot(snap *Snapshot) {
 	s.snap, s.err, s.stack = snap, "", nil
 	s.snapSeq++
+	// The SRE figures are read again with it, and a closed form's draft
+	// goes.
+	s.sre.draft, s.sre.field = nil, nil
+	if !s.sre.loading {
+		s.sre.loaded, s.sre.items, s.sre.err = false, nil, ""
+	}
 	s.answers = nil
 	if s.mapRoot != "" && !s.observed(s.mapRoot) {
 		s.mapRoot = ""
@@ -240,6 +291,9 @@ func (s *state) screen(t int) page {
 	}
 	if t == tabSettings {
 		return s.settingsPage()
+	}
+	if t == tabSRE {
+		return s.srePage()
 	}
 	if s.snap == nil {
 		if s.err != "" {
@@ -814,7 +868,7 @@ func (s *state) help() page {
 		k("Enter", "open the selected row"),
 		k("Esc  Backspace", "back; on a screen, Esc three times goes to Overview; holding Esc 5s on Overview asks to quit"),
 		k("Tab  Shift+Tab  left/right", "next or previous screen"),
-		k("o f i m c s h", "Overview, Findings, Incidents, Map, Coverage, Settings (also ,), Help"),
+		k("o f i m c e s h", "Overview, Findings, Incidents, Map, Coverage, SRE, Settings (also ,), Help"),
 		k("/", "filter the list on screen as you type; elsewhere search every resource"),
 		k("Space  Shift+click", "mark the selected row's resource; mark a range"),
 		k("Shift+left/right  < >", "sort Findings, Incidents or Coverage by the previous or next column; scroll a command's output sideways"),
@@ -831,6 +885,7 @@ func (s *state) help() page {
 		s.section("COMMANDS", ""),
 		k(":investigate <target>", "investigate [namespace/]kind/name (alias :inv)"),
 		k(":map <target>", "topology map around a resource"),
+		k(":sre [target]", "the SRE screen, or a resource's SLOs and incidents over a period"),
 		k(":explain <rule>", "what a finding rule means (e.g. pod.crash-loop)"),
 		k(":ns <a,b> | :ns all", "change the namespace scope and collect again"),
 		k(":find <text>", "filter the list, or search every resource; :find alone clears it"),
@@ -848,10 +903,19 @@ func (s *state) help() page {
 		k(":quit", "leave"),
 		nil,
 	}
-	body = append(body, s.callout("read-only console",
+	body = append(body, s.section("SRE", "e opens it; needs --sre-file to change SLOs and SLAs"),
+		k("Enter", "an SLO or SLA: its figures; w edits it, d removes it"),
+		k("n  l", "a new SLO, a new SLA: a form, written only on w (Save)"),
+		k("v", "choose a resource: its SLOs and incidents; n there adds an SLO from a template"),
+		k("p", "the period: 24h, 7d, 30d, this or last month, a YYYY-MM or A..B"),
+		k("v", "on a form, preview the declaration and what Save would refuse"),
+		nil)
+	body = append(body, s.callout("read-only for the cluster",
 		"it lists and analyzes; it never changes the cluster, runs no shell",
 		"and accepts only the commands above; the k8g commands it runs are",
-		"a closed read-only list. Text from the cluster and from them is",
+		"a closed read-only list. The only file it writes besides its own",
+		"settings is --sre-file on this machine, each change logged in",
+		"sre-audit.log. Text from the cluster and from commands is",
 		"sanitized before display. Correlations are not causal proof.",
 		"AI answers are fixed questions about one item, unverified;",
 		"K8G's rules decide, and nothing an answer suggests is run.")...)

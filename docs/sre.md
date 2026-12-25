@@ -427,6 +427,87 @@ read as "no incidents" (the same holds for `k8g sla`). `check` exits 6 when an S
 declaration error exits 2 and an unknown name 3. `--at` evaluates as of an
 RFC 3339 time.
 
+`k8g slo report` measures SLOs over any period, each objective applied to
+the period whatever its declared window:
+
+```
+k8g slo report [NAME...] [--period 7d] [--timezone Z]
+k8g slo report --for NAMESPACE/KIND/NAME [--period P] [--db FILE [--cluster C]]
+```
+
+`--period` is `Nh` (1 to 72), `Nd` (1 to 93), `today`, `month`,
+`previous-month`, `YYYY-MM` or `FROM..TO` (dates, the last included, or
+RFC 3339 times), at most 93 days, cut to now. With `--for` it reports the
+SLOs about that resource (those whose `subject` is it, and incident SLIs
+scoped to it) and, with `--db`, its incidents in the period: episodes,
+open time, response metrics and the latest episodes. A step without data
+is a gap and coverage says how much of the period had data.
+
+One `--db` can record several clusters (each company's or environment's),
+and the same namespace and name can exist in more than one. `--cluster`
+keeps the incidents to one cluster, the `cluster` value of `k8g cases list
+-o json`; a value the file never recorded is an error, not "no
+incidents". The console passes the cluster it observes, and its incidents
+templates scope the SLI to it. An incident SLI without `cluster` counts
+the cases of every cluster in `--db`: declare `cluster` (`slo set
+--incidents-cluster`) when one file records several.
+
+An SLO may name the resource it is about, which `report --for` and the
+console use; it changes nothing in how the SLO is measured:
+
+```yaml
+    subject: {namespace: shop, resource: Deployment/checkout}
+```
+
+### Changing declarations
+
+```
+k8g slo set NAME [--objective P] [--window W] [--service S] [--description D]
+                 [--good Q | --bad Q] [--total Q] [--step S]
+                 [--latency-query Q --threshold T]
+                 [--incidents-namespace N] [--incidents-resource K/N] [--incidents-cluster C]
+                 [--min-severity S] [--watched-since T]
+                 [--for NAMESPACE/KIND/NAME [--sli availability|incidents]] [--subject REF|none]
+                 [--rename NEW] [--from-file F|-] [--dry-run]
+k8g slo remove NAME [--dry-run]
+k8g slo show NAME [-o json]
+k8g sla set NAME [--party P] [--service S] [--owner O] [--period month|quarter] [--timezone Z]
+                 [--effective-from D] [--effective-until D]
+                 [--availability SLO[,SLO]=TARGET]... [--fail-on S,...]
+                 [--rename NEW] [--from-file F|-] [--dry-run]
+k8g sla remove NAME [--dry-run]
+k8g sla show NAME [-o json]
+```
+
+They change `--sre-file` only, on the machine they run on; the cluster is
+never written and Prometheus and `--db` are only read. `set` adds the
+declaration or changes the fields given; a new SLO needs `--objective`.
+`--for` with `--sli availability` writes the kube-state-metrics queries of
+a Deployment, StatefulSet, DaemonSet or Pod; `--sli incidents` counts the
+time without an open incident of that resource. `--from-file` takes a
+whole declaration as `show` prints it, with the same strict keys. A rename
+of an SLO also renames it in the SLAs of the same file; an SLO an SLA
+names is not removed.
+
+Each change is checked with the whole file and the declarations of
+`--config` before anything is written, as `validate` would check it; a
+file that does not read is not changed. A YAML file keeps its comments,
+its order and the style of the lines that did not change; a JSON file is
+written indented. A list declared in `--config` is not changed (edit the
+config file). Edits of one file run one at a time, across processes (the
+console and a shell), each reading what the one before wrote. The file is
+replaced atomically with mode 0600, never through a symlink, and not at
+all when it changed during the edit. Every
+change is first appended to `sre-audit.log` next to the file, with who
+made it (user and host), the event (`slo-add`, `sla-update`,
+`slo-remove`, ...), the fields changed and whether it came from the CLI or
+the console; when that record cannot be written, the file is not changed.
+A change made from what was read earlier (a console form, or `set` over
+a declaration of the file) is refused when that declaration changed,
+appeared or disappeared since: nothing is written, and the change is
+made again from the file as it is. `--dry-run` prints the declaration and
+the change, writing nothing.
+
 ## SLAs (`k8g sla`)
 
 An SLA is a commitment to a party for a service, measured per calendar

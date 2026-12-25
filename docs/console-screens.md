@@ -56,6 +56,7 @@ flowchart LR
   Overview["Overview"]
   Resource(["Resource"])
   Resourcefindings(["Resource findings"])
+  SRE["SRE"]
   Selection(["Selection"])
   Setting(["Setting"])
   Settings["Settings"]
@@ -98,9 +99,9 @@ flowchart LR
   Resource -->|"[v] Investigate"| Investigation
   Resourcefindings -->|"Enter or click on a row"| Findingdetail
   Selection -->|"Enter or click on a row"| Resource
-  Selection -->|"[e] Summary"| Summary
   Selection -->|"[p] Compare with the rest"| Compare
   Selection -->|"[w] Correlate with..."| Correlatewith
+  Selection -->|"[y] Summary"| Summary
   Setting -->|"Enter or click on a row"| Settings
   Settings -->|"Enter or click on a row"| Setting
 ```
@@ -148,9 +149,9 @@ screen, which `Esc` closes.
 | Resource | [v] Investigate | Investigation |
 | Resource findings | Enter or click on a row | Finding detail |
 | Selection | Enter or click on a row | Resource |
-| Selection | [e] Summary | Summary |
 | Selection | [p] Compare with the rest | Compare |
 | Selection | [w] Correlate with... | Correlate with |
+| Selection | [y] Summary | Summary |
 | Setting | Enter or click on a row | Settings |
 | Settings | Enter or click on a row | Setting |
 
@@ -163,6 +164,7 @@ screen, which `Esc` closes.
 | `i`, `:incidents`, click the tab | Incidents |
 | `m`, `:map`, click the tab | Map: the last tree drawn, or the chooser |
 | `c`, `:coverage`, click the tab | Coverage |
+| `e`, `:sre`, click the tab | SRE |
 | `s`, `:settings`, click the tab | Settings |
 | `h` or `?`, `:help`, click the tab | Help |
 | `Tab`, `right` | next screen |
