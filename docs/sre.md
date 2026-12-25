@@ -231,8 +231,12 @@ lives in one of the two; declaring a list in both, or `prometheus`
 differently in both, is an error: neither overrides the other. The file is
 read with the config file's rules: owned by you or root, not group- or
 world-writable, at most 4 MiB, one document. It holds at most 500 SLOs
-and 500 SLAs; they are evaluated four at a time, so a larger file takes
-longer, never more queries at once. Every field is checked; unknown,
+and 500 SLAs; a file over either is refused whole, and the message says
+which limit, by how many, and to remove them or split the file
+(`k8g slo validate`, the console's SRE screen); adding one past the
+limit from the CLI or the console is refused the same way. They are
+evaluated four at a time, so a larger file takes longer, never more
+queries at once. Every field is checked; unknown,
 repeated or differently cased keys (`Window` next to `window`) are
 errors.
 

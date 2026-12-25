@@ -864,3 +864,27 @@ func TestClickOnAShownCommandCopiesIt(t *testing.T) {
 		t.Fatalf("the SLO page copied %q:\n%s", got, stripStyle(view(m)))
 	}
 }
+
+// A file over the limit is refused, said in full, and never shown as an
+// empty file (no "0 SLOs", no "none yet").
+func TestSREFileOverTheLimitIsRefusedInFull(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("apiVersion: k8g.sre/v1alpha1\nslos:\n")
+	for i := range sre.MaxSLOs + 1 {
+		fmt.Fprintf(&b, "  - name: s%d\n    objective: 99\n    window: 1d\n    sli:\n      incidents:\n        namespace: shop\n        watchedSince: \"2026-12-01T00:00:00Z\"\n", i)
+	}
+	src := sreFixture(t, b.String())
+	m := keys(t, start(t, src, caps[0], 80, 60), "s")
+	v := stripStyle(view(m))
+	flat := strings.Join(strings.Fields(v), " ")
+	for _, want := range []string{"501 SLOs, over the limit of 500 per file: remove 1, or split them over several files", "the file was refused", "fix the file in an editor, then press r", "$ k8g slo validate"} {
+		if !strings.Contains(flat, want) {
+			t.Fatalf("lacks %q:\n%s", want, v)
+		}
+	}
+	for _, bad := range []string{"0 SLOs", "none yet", "SLOS "} {
+		if strings.Contains(v, bad) {
+			t.Fatalf("shows %q for a refused file:\n%s", bad, v)
+		}
+	}
+}

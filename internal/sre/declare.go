@@ -426,8 +426,15 @@ func (d *Declarations) Check(source string) error {
 			return fmt.Errorf("%s: %w", source, err)
 		}
 	}
-	if len(d.SLOs) > MaxSLOs || len(d.SLAs) > MaxSLAs {
-		return fmt.Errorf("%s: at most %d SLOs and %d SLAs", source, MaxSLOs, MaxSLAs)
+	// Which limit, by how much, and what to do: the file is the user's
+	// to split or trim.
+	switch {
+	case len(d.SLOs) > MaxSLOs && len(d.SLAs) > MaxSLAs:
+		return fmt.Errorf("%s: %d SLOs and %d SLAs, over the limit of %d SLOs and %d SLAs per file: remove %d SLOs and %d SLAs, or split them over several files", source, len(d.SLOs), len(d.SLAs), MaxSLOs, MaxSLAs, len(d.SLOs)-MaxSLOs, len(d.SLAs)-MaxSLAs)
+	case len(d.SLOs) > MaxSLOs:
+		return fmt.Errorf("%s: %d SLOs, over the limit of %d per file: remove %d, or split them over several files", source, len(d.SLOs), MaxSLOs, len(d.SLOs)-MaxSLOs)
+	case len(d.SLAs) > MaxSLAs:
+		return fmt.Errorf("%s: %d SLAs, over the limit of %d per file: remove %d, or split them over several files", source, len(d.SLAs), MaxSLAs, len(d.SLAs)-MaxSLAs)
 	}
 	seen := map[string]bool{}
 	for _, s := range d.SLOs {

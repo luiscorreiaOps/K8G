@@ -178,7 +178,7 @@ func applyTo(d Declarations, e Edit) (Declarations, EditResult, error) {
 		}
 		if at < 0 {
 			if len(d.SLOs) >= MaxSLOs {
-				return d, res, fmt.Errorf("at most %d SLOs: remove one first", MaxSLOs)
+				return d, res, fmt.Errorf("the file has %d SLOs, the limit per file: remove one before adding another, or declare it in another file", len(d.SLOs))
 			}
 			d.SLOs = append(d.SLOs, s)
 			res.Action = EditAdded
@@ -218,7 +218,7 @@ func applyTo(d Declarations, e Edit) (Declarations, EditResult, error) {
 		}
 		if at < 0 {
 			if len(d.SLAs) >= MaxSLAs {
-				return d, res, fmt.Errorf("at most %d SLAs: remove one first", MaxSLAs)
+				return d, res, fmt.Errorf("the file has %d SLAs, the limit per file: remove one before adding another, or declare it in another file", len(d.SLAs))
 			}
 			d.SLAs = append(d.SLAs, a)
 			res.Action = EditAdded

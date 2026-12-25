@@ -474,7 +474,11 @@ func (s *state) modLine(i int) item {
 			bar = "[" + bar + "]"
 		}
 		l = txt("   " + bar + "  ")
-		if t := p.fitted(max(24, s.width-width-12), g.Ellipsis); t != "" && t != doneText {
+		switch t := p.fitted(max(24, s.width-width-12), g.Ellipsis); {
+		case strings.TrimSpace(p.step.What) == "":
+			// Nothing evaluated yet: what the module does, with its count.
+			what = fmt.Sprintf("%s  %d of %d", s.modWhat(i), p.step.Done, p.step.Total)
+		case t != "" && t != doneText:
 			what = t
 		}
 	}
@@ -539,6 +543,10 @@ func (s *state) srePage() page {
 		return p
 	}
 	facts := []string{count(len(s.sre.decl.SLOs), "SLO", "SLOs"), count(len(s.sre.decl.SLAs), "SLA", "SLAs"), periodLabel(s.sre.period)}
+	if s.sre.declErr != "" {
+		// A file refused is not an empty one: no count of what it holds.
+		facts = []string{"the file was refused, nothing in it is shown", periodLabel(s.sre.period)}
+	}
 	if db == "" {
 		facts = append(facts, "no --db")
 	}
@@ -567,7 +575,13 @@ func (s *state) srePage() page {
 		// What is wrong, then the command that says it in full: fix the
 		// file in an editor, then r.
 		validate = []string{"k8g", "slo", "validate", "--sre-file", file}
-		head = append(head, txt(" ", tui.Critical, safeLong(s.sre.declErr)), txt(" ", tui.Meta, "fix the file in an editor, then press r"), nil)
+		// The whole message, wrapped: which limit or line, and by how much.
+		width := 100
+		if s.width > 0 {
+			width = max(40, s.width-4)
+		}
+		head = append(head, wrap(txt(" ", tui.Critical, safeLong(s.sre.declErr)), width, 3)...)
+		head = append(head, txt(" ", tui.Meta, "fix the file in an editor, then press r"), nil)
 		from := len(head)
 		head = append(head, s.shellCommand("what is wrong with the file, in full", validate...)...)
 		if p.headCopy == nil {
@@ -591,6 +605,10 @@ func (s *state) srePage() page {
 		p.buttons = append(p.buttons, copyCommand(args...))
 	}
 	ell := s.caps.G().Ellipsis
+	if s.sre.declErr != "" {
+		// Nothing below would be true of the file: it was not read.
+		return p
+	}
 	p.items = append(p.items, s.sreOverview()...)
 	// SLOs.
 	note := "over each one's window; burn rate over the last hour (1x spends the budget exactly in the window)"
@@ -1557,7 +1575,7 @@ func (s *state) sreOverview() []item {
 		args := s.incidentCommand(db, m)
 		out = append(out, item{})
 		for i, l := range s.shellCommand("these incident figures, with each case's times", args...) {
-			it := item{l: append(txt("   "), l...)}
+			it := item{l: append(txt("  "), l...)}
 			if i > 0 {
 				// A click on any of its lines copies the whole command.
 				it.copy = commandLine(args...)
