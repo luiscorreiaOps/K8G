@@ -15,24 +15,6 @@ import (
 // maxCommand bounds a typed command, in runes.
 const maxCommand = 200
 
-// commandNames are the accepted commands, for completion hints.
-var commandNames = []string{"overview", "findings", "incidents", "map", "coverage", "help", "investigate", "inv", "explain", "ns", "find", "sort", "open", "scan", "ask", "cancel", "quit"}
-
-// suggest returns the commands that start with the typed word.
-func suggest(input string) []string {
-	word, _, _ := strings.Cut(strings.TrimSpace(input), " ")
-	if word == "" || strings.Contains(input, " ") {
-		return nil
-	}
-	var out []string
-	for _, c := range commandNames {
-		if strings.HasPrefix(c, strings.ToLower(word)) {
-			out = append(out, c)
-		}
-	}
-	return out
-}
-
 // cleanInput keeps printable runes only, bounded to maxCommand.
 func cleanInput(s string) string {
 	var b strings.Builder
@@ -49,13 +31,45 @@ func cleanInput(s string) string {
 
 // run executes one typed command. Only the fixed commands exist; nothing
 // is passed to a shell. It returns a job for work outside the state.
+// letterButton is the current page's button for a letter key, as in
+// [v] Investigate.
+func (s *state) letterButton(key string) (button, bool) {
+	if len(key) != 1 || key < "a" || key > "z" {
+		return button{}, false
+	}
+	for _, b := range s.current().buttons {
+		if b.key == key {
+			return b, true
+		}
+	}
+	return button{}, false
+}
+
 func (s *state) run(input string) *job {
 	input = strings.TrimSpace(cleanInput(input))
 	input = strings.TrimPrefix(input, ":")
 	word, arg, _ := strings.Cut(input, " ")
 	word, arg = strings.ToLower(word), strings.TrimSpace(arg)
+	// The k8g commands the console runs: :doctor, :cases list, :k8g
+	// version. A screen name alone (:incidents) and the console's own
+	// commands (:ask, :explain <rule>) keep their meaning.
+	fields := strings.Fields(input)
+	if word == "k8g" {
+		return s.cliJob(fields)
+	}
+	if c, _, ok := lookupCLI(fields); ok && !c.viaK8G && !(word == "explain" && arg != "") {
+		return s.cliJob(fields)
+	}
+	if usage, ok := cliUsage[word]; ok && (arg != "" || word == "cases" || word == "models") {
+		s.fail("usage: :" + usage)
+		return nil
+	}
 	if n, err := strconv.Atoi(word); err == nil && arg == "" {
 		return s.openNumber(n)
+	}
+	// A page's letter button: [e] Summary, [v] Investigate.
+	if b, ok := s.letterButton(word); ok && arg == "" {
+		return b.act(s)
 	}
 	for t, name := range tabs {
 		if arg == "" && (word == strings.ToLower(name) || (len(word) == 1 && word == tabKey(t))) {
@@ -121,27 +135,25 @@ func (s *state) run(input string) *job {
 		s.filter = ""
 		return &job{kind: "scan"}
 	case "find", "filter":
-		s.filter = arg
-		for t := range s.cursor {
-			s.cursor[t] = 0
-		}
-		// Show the filtered list: Incidents when on it, Findings otherwise,
-		// closing any detail page over it.
-		if s.tab == tabIncidents {
-			s.setTab(tabIncidents)
-		} else {
-			s.setTab(tabFindings)
-		}
+		s.find(arg)
 		return nil
+	case "select", "sel":
+		return s.selectCommand(arg)
+	case "selection":
+		return s.selectionCommand(arg)
+	case "correlate":
+		return s.correlateCommand(arg)
 	case "sort":
 		s.sortCommand(arg)
 		return nil
 	case "ask", "ai":
+		if arg != "" {
+			// :ask <your words>: routed locally to a fixed question.
+			return s.askText(arg)
+		}
 		return s.aiChooser()
 	case "cancel":
-		if n := s.cancelAsks(); n == 0 {
-			s.say("no AI question is running")
-		}
+		s.cancelJobs()
 		return nil
 	case "open":
 		n, err := strconv.Atoi(arg)
@@ -151,7 +163,38 @@ func (s *state) run(input string) *job {
 		}
 		return s.openNumber(n)
 	}
+	if _, ok := s.asker(); ok && len(fields) > 1 {
+		// Words that are no command are a question to K8G, routed
+		// locally; nothing is asked before the user confirms.
+		return s.askText(input)
+	}
 	s.fail("unknown command " + safe(word) + "; type :help")
+	return nil
+}
+
+// cliUsage says how to call the k8g command groups the console runs a
+// part of.
+var cliUsage = map[string]string{
+	"cases":     "cases list|show --id <id>|metrics|verify (reads the console's --db)",
+	"incidents": "incidents list|show --id <id>|report --id <id> (reads the console's --db); :incidents alone is the screen",
+	"models":    "models list",
+	"console":   "console settings show",
+}
+
+// selectionCommand runs :selection [summary|compare|investigate].
+func (s *state) selectionCommand(arg string) *job {
+	switch strings.ToLower(arg) {
+	case "":
+		s.push(s.selectionPage())
+		return nil
+	case "summary", "compare":
+		return &job{kind: "sel", target: strings.ToLower(arg)}
+	case "investigate":
+		return &job{kind: "investigate-each"}
+	case "clear", "none":
+		return s.selectCommand("none")
+	}
+	s.fail("usage: :selection [summary|compare|investigate|clear]")
 	return nil
 }
 

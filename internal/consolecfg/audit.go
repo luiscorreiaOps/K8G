@@ -16,7 +16,7 @@ import (
 type Entry struct {
 	Time  time.Time `json:"time"`
 	Actor string    `json:"actor"`
-	// Event is set, unset, import, export or ask.
+	// Event is set, unset, import, export, ask or run.
 	Event   string `json:"event"`
 	Setting string `json:"setting,omitempty"`
 	Old     string `json:"old,omitempty"`
@@ -28,6 +28,10 @@ type Entry struct {
 	Model           string `json:"model,omitempty"`
 	Status          string `json:"status,omitempty"`
 	DataLeftMachine *bool  `json:"dataLeftMachine,omitempty"`
+	// Command and ExitCode describe a k8g command the console ran (its
+	// arguments, never its output).
+	Command  string `json:"command,omitempty"`
+	ExitCode *int   `json:"exitCode,omitempty"`
 	// Files describe a backup: kinds, paths and checksums.
 	Files []FileRecord `json:"files,omitempty"`
 	// Via is where the change was made: console or cli.
@@ -53,7 +57,7 @@ func Append(path string, e Entry) error {
 	if e.Time.IsZero() {
 		e.Time = time.Now().UTC()
 	}
-	e.Old, e.New, e.Target = evidence.Safe(e.Old), evidence.Safe(e.New), evidence.Safe(e.Target)
+	e.Old, e.New, e.Target, e.Command = evidence.Safe(e.Old), evidence.Safe(e.New), evidence.Safe(e.Target), evidence.SafeText(e.Command, 4096)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}

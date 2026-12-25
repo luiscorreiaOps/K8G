@@ -115,6 +115,18 @@ func (s *state) mapPage() page {
 		}
 		return links[i].from < links[j].from
 	})
+	q := parseQuery(s.filter)
+	p.match = q
+	if !q.empty() {
+		kept := links[:0]
+		for _, l := range links {
+			if q.match(fold(ref(nodes[l.from].Resource) + " " + l.relation)) {
+				kept = append(kept, l)
+			}
+		}
+		p.head = append(p.head[:len(p.head)-1], countLine(len(kept), len(targets), "linked resource", "linked resources", q), nil)
+		links = kept
+	}
 	if len(links) > 0 {
 		p.items = append(p.items, item{l: nil}, item{l: txt(tui.Strong, " LINKED")})
 		for _, l := range links {
@@ -126,7 +138,9 @@ func (s *state) mapPage() page {
 				what = safe(r.Kind + " " + strings.TrimPrefix(r.Namespace+"/", "/") + r.Name)
 			}
 			mark, role := s.mark(byRes[l.from], n.Observed)
+			r := n.Resource
 			p.items = append(p.items, item{
+				res: &r,
 				l:   txt(" ", role, mark, " ", refSegs(n.Resource, 0), tui.Meta, " "+strings.ReplaceAll(l.relation, "_", " ")+" "+gl.Arrow+" ", what),
 				act: func(st *state) *job { st.mapRoot = l.from; st.cursor[tabMap] = 0; return nil },
 			})
@@ -200,7 +214,12 @@ func (s *state) mapItem(n domain.Node, fs []domain.Finding, prefix, _ string, is
 	}
 	id := n.ID
 	fsCopy := fs
-	return item{l: l, act: func(st *state) *job {
+	r := n.Resource
+	var res *domain.ResourceRef
+	if n.Observed {
+		res = &r
+	}
+	return item{l: l, res: res, act: func(st *state) *job {
 		if id != st.mapRoot {
 			st.mapRoot = id
 			st.cursor[tabMap] = 0
@@ -240,9 +259,14 @@ func (s *state) mapChooser(nodes map[string]domain.Node) page {
 		byRes[f.Resource.Key()] = append(byRes[f.Resource.Key()], f)
 	}
 	var ids []string
+	total := 0
+	q := parseQuery(s.filter)
 	for id, n := range nodes {
 		if n.Observed && workloadKinds[n.Resource.Kind] {
-			ids = append(ids, id)
+			total++
+			if q.match(fold(ref(n.Resource))) {
+				ids = append(ids, id)
+			}
 		}
 	}
 	sort.Slice(ids, func(i, j int) bool {
@@ -252,15 +276,24 @@ func (s *state) mapChooser(nodes map[string]domain.Node) page {
 		}
 		return ref(nodes[ids[i]].Resource) < ref(nodes[ids[j]].Resource)
 	})
-	p := page{title: tabs[tabMap], head: []line{answer("MAP", tui.Meta, "choose a workload or Service to draw its topology"), s.keys([2]string{"Enter", "draw its map"}, [2]string{":map <target>", "map any resource"}), nil}, empty: "  No workloads or Services in this snapshot."}
+	p := page{title: tabs[tabMap], head: []line{answer("MAP", tui.Meta, "choose a workload or Service to draw its topology"), s.keys([2]string{"Enter", "draw its map"}, [2]string{"/", "filter"}, [2]string{":map <target>", "map any resource"}), nil}, empty: "No workloads or Services in this snapshot.", match: q}
+	if !q.empty() {
+		p.head = append(p.head[:2], countLine(len(ids), total, "workload or Service", "workloads and Services", q), nil)
+		p.empty = "no workload or Service matches '" + safe(q.raw) + "': Esc clears the filter"
+	}
 	for _, id := range ids {
 		id := id
 		n := nodes[id]
 		mark, role := s.mark(byRes[id], true)
+		r := n.Resource
 		p.items = append(p.items, item{
+			res: &r,
 			l:   txt(" ", role, mark, " ", refSegs(n.Resource, 0), tui.Meta, fmt.Sprintf("  %d %s", len(byRes[id]), plural(len(byRes[id]), "finding", "findings"))),
-			act: func(st *state) *job { st.mapRoot = id; st.cursor[tabMap] = 0; return nil },
+			act: func(st *state) *job { st.mapRoot, st.filter = id, ""; st.cursor[tabMap] = 0; return nil },
 		})
+	}
+	if extra := s.alsoResources(q); len(extra) > 0 {
+		p.items = append(p.items, extra...)
 	}
 	return p
 }

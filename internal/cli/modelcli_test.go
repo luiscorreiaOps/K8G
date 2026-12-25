@@ -23,6 +23,7 @@ import (
 // The test binary is also the Landlock helper and a fake claude (first
 // argument -p) and codex (-a): they report how often the replay's
 // namespace reached stdin and whether k8g's environment leaked.
+// Otherwise it may be k8g itself, run by a console test (actAsK8G).
 func TestMain(m *testing.M) {
 	aisandbox.HelperMain()
 	if len(os.Args) > 1 && (os.Args[1] == "-p" || os.Args[1] == "-a") {
@@ -46,6 +47,7 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
+	actAsK8G()
 	os.Exit(m.Run())
 }
 

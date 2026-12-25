@@ -138,16 +138,25 @@ func (r *askRuntime) external() bool { return r.setup.externalGuard() != nil }
 // With tools on, the model may run K8G's read-only AI tools over the
 // runtime's toolsEnv.
 func (r *askRuntime) ask(ctx context.Context, q askq.Question, s askq.Subject, b domain.Bundle, rep domain.Report) (askq.Answer, error) {
+	if r == nil {
+		return askq.Answer{}, askq.ErrNoModel
+	}
+	return r.askWith(ctx, q, s, b, rep, r.opts)
+}
+
+// askWith is ask with the question options opts (the console's answer
+// language, which its Settings screen may change between questions).
+func (r *askRuntime) askWith(ctx context.Context, q askq.Question, s askq.Subject, b domain.Bundle, rep domain.Report, opts askq.Options) (askq.Answer, error) {
 	var tools *aitools.Broker
 	if r != nil && r.tools && r.model != nil {
 		tools = r.newAskBroker(ctx, q, s.Target, r.toolsEnv, r.maxCalls)
 	}
-	return r.askWithTools(ctx, q, s, b, rep, tools)
+	return r.askWithTools(ctx, q, s, b, rep, tools, opts)
 }
 
-// askWithTools is ask with the tool broker of the question: nil asks
+// askWithTools is askWith with the tool broker of the question: nil asks
 // once, without tools (--ai-tools off).
-func (r *askRuntime) askWithTools(ctx context.Context, q askq.Question, s askq.Subject, b domain.Bundle, rep domain.Report, tools *aitools.Broker) (askq.Answer, error) {
+func (r *askRuntime) askWithTools(ctx context.Context, q askq.Question, s askq.Subject, b domain.Bundle, rep domain.Report, tools *aitools.Broker, opts askq.Options) (askq.Answer, error) {
 	if r == nil || r.model == nil {
 		return askq.Answer{}, askq.ErrNoModel
 	}
@@ -175,7 +184,7 @@ func (r *askRuntime) askWithTools(ctx context.Context, q askq.Question, s askq.S
 		t, toolsText = tools, fmt.Sprintf("AI tools on, at most %d call(s)", tools.MaxCallsAllowed())
 	}
 	log.Infof("%s asked %s about %s with model %s (%s, %s); %s", actor(), q.Name(), evidence.Safe(s.Target), evidence.Safe(r.name), evidence.Safe(r.provider), where, toolsText)
-	a, err := askq.AskWithTools(ctx, r.model, r.name, external, q, s, r.opts, t)
+	a, err := askq.AskWithTools(ctx, r.model, r.name, external, q, s, opts, t)
 	if err != nil {
 		ran := 0
 		if tools != nil {

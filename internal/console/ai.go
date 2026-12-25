@@ -49,6 +49,11 @@ const (
 type aiItem struct {
 	subj ask.Subject
 	rep  domain.Report
+	// ref is the resource the item is about, and failing is set when it
+	// has a warning or critical finding: "Why is this down?" then comes
+	// first.
+	ref     *domain.ResourceRef
+	failing bool
 }
 
 // aiRequest is one question about one item.
@@ -111,6 +116,18 @@ func (s *state) aiTarget() *aiItem {
 // nothing can be asked. Nothing is sent from here.
 func (s *state) aiChooser() *job {
 	a, ok := s.ai()
+	if !ok || a.AIModel() == "" || a.AIMode() == AIOff {
+		// Without a model, a failing item still has K8G's own answer.
+		if first := s.whyFirst(s.aiTarget()); len(first) > 0 {
+			it := s.aiTarget()
+			s.push(page{title: "AI questions", about: safe(it.subj.Target), head: []line{
+				answer("ASK K8G", safe(it.subj.Target)),
+				note("no model is used: K8G answers from this snapshot's evidence"),
+				s.keys([2]string{"Enter", "ask"}, [2]string{"Esc", "back"}), nil,
+			}, items: first})
+			return nil
+		}
+	}
 	switch {
 	case !ok || a.AIModel() == "":
 		hint := "configure one in Settings or with the model flags"
@@ -134,7 +151,7 @@ func (s *state) aiChooser() *job {
 	if a.AIExternal() {
 		where = "outside this machine, names pseudonymized"
 	}
-	p := page{title: "AI questions", about: safe(item.subj.Target), head: []line{
+	p := page{title: "AI questions", about: safe(item.subj.Target), items: s.whyFirst(item), head: []line{
 		answer("AI", safe(item.subj.Target)),
 		txt(tui.Meta, "            model "+safe(a.AIModel())+", "+where),
 		nil,
@@ -163,7 +180,24 @@ func (s *state) aiPage(a ask.Answer) page {
 	body := []line{answer("AI", safe(a.Label)), txt(tui.Meta, "            "+safe(a.Target)+"   model "+safe(a.Model)+"   "+safe(a.Question)), nil}
 	body = append(body, s.aiBody(a)...)
 	body = append(body, nil, note("unverified AI answer: K8G's rules decide, and nothing here was run"))
-	return page{title: "AI answer", about: safe(a.Question), body: body}
+	if len(a.Pointers) == 0 || a.Status == ask.StatusRefused {
+		return page{title: "AI answer", about: safe(a.Question), body: body}
+	}
+	// The resources the answer points to are rows that open: the text
+	// becomes rows too, wrapped to the screen.
+	p := page{title: "AI answer", about: safe(a.Question), head: append(body[:3:3], s.keys([2]string{"Enter", "open what it points to"}, [2]string{"Esc", "back"}), nil)}
+	width := max(40, s.width-8)
+	for _, l := range body[3:] {
+		if l == nil {
+			p.items = append(p.items, item{})
+			continue
+		}
+		for _, wl := range wrap(l, width, 5) {
+			p.items = append(p.items, item{l: wl})
+		}
+	}
+	p.items = append(p.items, s.pointerItems(a.Pointers, true)...)
+	return p
 }
 
 // aiBody is an answer's text, citations and commands, or why it was
@@ -240,16 +274,19 @@ func (s *state) asking(key string) bool {
 	return false
 }
 
-// cancelAsks cancels every running AI question.
-func (s *state) cancelAsks() int {
+// cancelJobs cancels the AI questions, the k8g command and the
+// selection actions running, and says what it cancelled.
+func (s *state) cancelJobs() {
 	n := 0
 	for _, a := range s.running {
-		if a.kind == "ask" && a.cancel != nil {
+		if (a.kind == "ask" || a.kind == "run" || a.kind == "sel" || a.kind == "select" || a.kind == "why") && a.cancel != nil {
 			a.cancel()
 			n++
 		}
 	}
-	return n
+	if n == 0 {
+		s.say("nothing to cancel: no AI question, command or selection action is running")
+	}
 }
 
 // askJob starts one question in the background, or serves it from the

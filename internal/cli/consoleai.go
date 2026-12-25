@@ -34,6 +34,9 @@ var connectionFields = []string{"ai.provider", "ai.endpoint", "ai.model", "ai.ke
 // questions are recorded in the console's audit log instead.
 type consoleAI struct {
 	console.Source
+	// Engine selects, correlates and routes questions with
+	// internal/sre/correlate and internal/sre/ask (console.Engine).
+	*console.Engine
 	path string
 	// flags are the model flags of the command line; fromFlags is set
 	// when they name a model, which then locks the connection settings.
@@ -47,6 +50,8 @@ type consoleAI struct {
 	// neither declared it.
 	declaredMode string
 	colorFlag    string
+	// language is --language.
+	language string
 	// cliConfig is the --config file, for the console's backup.
 	cliConfig string
 
@@ -57,6 +62,8 @@ type consoleAI struct {
 	rt       *askRuntime
 	rtErr    error
 	last     *console.Snapshot
+	// runs runs the console's k8g commands (consolerun.go).
+	runs *consoleRun
 }
 
 // quiet is ctx without a logger: nothing reaches the full-screen
@@ -80,6 +87,7 @@ func (c *consoleAI) flagValues(cmd *cobra.Command) map[string]string {
 	add("ai.key-file", "model-api-key-file", f.conn.apiKeyFile)
 	add("ai.allow-external", "model-allow-external", map[bool]string{true: "on", false: "off"}[f.conn.allowExternal])
 	add("ai.cli", "model-cli", f.cliFlags.name)
+	add("ai.language", "language", c.language)
 	add("display.color", "color", c.colorFlag)
 	return out
 }
@@ -87,7 +95,7 @@ func (c *consoleAI) flagValues(cmd *cobra.Command) map[string]string {
 // newConsoleAI loads the settings at path and checks them against the
 // command line: a setting the file and a flag (or --config) both declare
 // with different values stops the console, naming both.
-func newConsoleAI(cmd *cobra.Command, src console.Source, path string, mf *modelFlags, cfg *config.Config, answersFlag, colorFlag string) (*consoleAI, error) {
+func newConsoleAI(cmd *cobra.Command, src console.Source, path string, mf *modelFlags, cfg *config.Config, answersFlag, colorFlag, language string) (*consoleAI, error) {
 	if mf.setup.dryRun {
 		return nil, fail(2, "--model-egress-dry-run prints to the terminal the console draws on; preview requests with 'k8g models egress-preview' or the Settings screen instead")
 	}
@@ -95,7 +103,14 @@ func newConsoleAI(cmd *cobra.Command, src console.Source, path string, mf *model
 	if err != nil {
 		return nil, fail(2, "console settings "+path+": "+err.Error())
 	}
-	c := &consoleAI{Source: src, path: path, flags: mf, settings: settings, colorFlag: colorFlag, locked: map[string]string{}, lockedValue: map[string]string{}}
+	c := &consoleAI{Source: src, path: path, flags: mf, settings: settings, colorFlag: colorFlag, language: language, locked: map[string]string{}, lockedValue: map[string]string{}}
+	// --language and ai.language of --config, as for 'k8g ask': both
+	// declared and different stops the console.
+	lang, err := resolveLanguage(language, cmd.Flags().Changed("language"), cfg)
+	if err != nil {
+		return nil, err
+	}
+	c.language = string(lang)
 	if cfg != nil {
 		c.cliConfig = cfg.Source
 	}
@@ -130,6 +145,14 @@ func newConsoleAI(cmd *cobra.Command, src console.Source, path string, mf *model
 		c.declaredMode, c.locked["ai.answers"] = answersFlag, "--"+aiAnswersFlag
 	case cfg != nil && cfg.AI != nil && cfg.AI.Answers != "":
 		c.declaredMode, c.locked["ai.answers"] = cfg.AI.Answers, "ai.answers of "+cfg.Source
+	}
+	// ai.language of --config locks the setting as --language does.
+	if !cmd.Flags().Changed("language") && lang != "" {
+		by := "ai.language of " + cfg.Source
+		if v := settings.AI.Language; v != "" && v != string(lang) {
+			return nil, fail(2, fmt.Sprintf("%s %s conflicts with ai.language = %s in %s: neither overrides the other, so change one of them (k8g console settings unset ai.language)", by, lang, v, path))
+		}
+		c.locked["ai.language"], c.lockedValue["ai.language"] = by, string(lang)
 	}
 	if c.declaredMode != "" {
 		c.lockedValue["ai.answers"] = c.declaredMode
@@ -292,7 +315,7 @@ func (c *consoleAI) Ask(ctx context.Context, snap *console.Snapshot, q askq.Ques
 	if err != nil {
 		return askq.Answer{}, err
 	}
-	a, err := rt.ask(quiet(ctx), q, s, snap.Bundle, r)
+	a, err := rt.askWith(quiet(ctx), q, s, snap.Bundle, r, askq.Options{Language: askq.Language(c.AILanguage())})
 	left := rt != nil && rt.model != nil && rt.external()
 	status := a.Status
 	if err != nil {
@@ -309,6 +332,18 @@ func (c *consoleAI) Ask(ctx context.Context, snap *console.Snapshot, q askq.Ques
 	return a, err
 }
 
+// AILanguage is the language K8G answers in: --language or ai.language
+// of --config, else ai.language of the settings, else none (the model's
+// own default, English in practice).
+func (c *consoleAI) AILanguage() string {
+	if v, ok := c.lockedValue["ai.language"]; ok && v != "" {
+		return v
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.settings.AI.Language
+}
+
 // SettingsPath is the console settings file.
 func (c *consoleAI) SettingsPath() string { return c.path }
 
@@ -319,6 +354,23 @@ func (c *consoleAI) SettingsRows() []console.SettingRow {
 	var rows []console.SettingRow
 	for _, f := range consolecfg.Fields {
 		r := console.SettingRow{Name: f.Name, Label: f.Label, Help: f.Help, Options: f.Options, Value: f.Get(&c.settings), Source: "settings", Locked: c.locked[f.Name]}
+		if f.Name == "ai.cli" {
+			// Only the presets whose program is on PATH are offered, each
+			// after a consent note naming the service it sends to.
+			r.Options, r.Choice, r.OptionNotes = local.AvailableCLIPresets(), true, map[string]string{}
+			for _, name := range r.Options {
+				if p, ok := local.LookupCLIPreset(name); ok {
+					r.OptionNotes[name] = fmt.Sprintf("%s (the %s program on PATH), which sends to %s", p.Title, p.Binary, p.Host)
+				}
+			}
+			if len(r.Options) == 0 {
+				var bins []string
+				for _, p := range local.CLIPresets() {
+					bins = append(bins, p.Binary+" ("+p.Name+")")
+				}
+				r.Empty = "no terminal AI CLI found on PATH: install and sign in to " + strings.Join(bins, " or ") + ", then open Settings again"
+			}
+		}
 		switch {
 		case r.Locked != "":
 			r.Value, r.Source = c.lockedValue[f.Name], r.Locked

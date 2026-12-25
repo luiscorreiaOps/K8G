@@ -26,9 +26,11 @@ func RunPlain(ctx context.Context, src Source, caps tui.Caps, in io.Reader, out 
 		width = 100
 	}
 	s := newState(src, caps)
+	s.width = width
 	caps = s.caps
 	r := bufio.NewReader(io.LimitReader(in, 1<<20))
-	runJob := func(j *job) bool {
+	var runJob func(j *job) bool
+	runJob = func(j *job) bool {
 		if j == nil {
 			return true
 		}
@@ -86,6 +88,72 @@ func RunPlain(ctx context.Context, src Source, caps tui.Caps, in io.Reader, out 
 				return true
 			}
 			s.flash, s.flashRole = safe(text), tui.OK
+		case "run":
+			fmt.Fprintf(out, "%s\n", caps.Paint(tui.Meta, "running "+j.target+" ..."))
+			rn, ok := s.runner()
+			if !ok {
+				s.fail("this console cannot run k8g commands")
+				return true
+			}
+			s.runDone(runCLI(ctx, rn, j.target, j.argv, width), time.Now())
+		case "select":
+			e, ok := s.engine()
+			if !ok {
+				if j.query.Owner != "" || j.query.Node != "" {
+					s.fail("owner: and node: need the selection engine, which this console lacks")
+					return true
+				}
+				refs, total := s.localSelect(*j.query)
+				s.applySelect(*j.query, refs, total)
+				return true
+			}
+			refs, total, err := e.Select(ctx, s.snap, *j.query)
+			if err != nil {
+				s.fail("select failed: " + safe(err.Error()))
+				return true
+			}
+			s.applySelect(*j.query, refs, total)
+		case "sel":
+			e, ok := s.engine()
+			if !ok || s.snap == nil || s.sel.len() == 0 {
+				s.say("nothing is marked, or this console lacks the selection engine")
+				return true
+			}
+			fmt.Fprintf(out, "%s\n", caps.Paint(tui.Meta, j.target+" of "+fmt.Sprint(s.sel.len())+" resources ..."))
+			sel := s.sel.members()
+			var rep SelectionReport
+			var err error
+			switch j.target {
+			case "summary":
+				rep, err = e.Summary(ctx, s.snap, sel)
+			case "compare":
+				rep, err = e.Compare(ctx, s.snap, sel)
+			default:
+				rep, err = e.Correlate(ctx, s.snap, sel, *j.with)
+			}
+			if err != nil {
+				s.fail(j.target + " failed: " + safe(err.Error()))
+				return true
+			}
+			s.push(s.reportPage(selMsg{action: j.target, refs: sel, with: j.with, report: rep, snap: s.snap}))
+		case "why":
+			a, ok := s.asker()
+			if !ok || s.snap == nil || j.with == nil {
+				return true
+			}
+			fmt.Fprintf(out, "%s\n", caps.Paint(tui.Meta, "asking K8G about "+refLabel(*j.with)+" ..."))
+			ans, err := a.Why(ctx, s.snap, j.target, *j.with)
+			if err != nil {
+				s.fail("the question failed: " + safe(err.Error()))
+				return true
+			}
+			s.push(s.whyPage(whyMsg{question: j.target, target: *j.with, ans: ans, snap: s.snap}))
+		case "investigate-each":
+			for _, t := range s.selectionTargets() {
+				if !runJob(&job{kind: "investigate", target: t}) {
+					return false
+				}
+			}
 		case "input":
 			fmt.Fprint(out, caps.Paint(tui.Keyword, inputPrompt(j.target)+": "))
 			text, _ := r.ReadString('\n')
@@ -115,12 +183,18 @@ func RunPlain(ctx context.Context, src Source, caps tui.Caps, in io.Reader, out 
 			}
 			continue
 		case "n", "next":
+			if _, ok := s.letterButton(strings.ToLower(cmd)); ok {
+				break
+			}
 			p := s.current()
 			if off := s.offset(); *off+plainPage < max(len(p.items), len(p.body)) {
 				*off += plainPage
 			}
 			continue
 		case "p", "prev":
+			if _, ok := s.letterButton(strings.ToLower(cmd)); ok {
+				break
+			}
 			off := s.offset()
 			*off = max(0, *off-plainPage)
 			continue
@@ -140,7 +214,10 @@ func printPlain(out io.Writer, s *state, width int) {
 		scope = "all namespaces"
 	}
 	fmt.Fprintln(out)
-	fmt.Fprintln(out, ansi.Truncate(c.Paint(tui.Strong, "== "+p.title+" ==")+c.Paint(tui.Meta, "  "+safe(s.src.Label())+"  scope "+safe(scope)+"  read-only"), width, "..."))
+	// A long source is cut in the middle, keeping its file name.
+	fixed := len("== "+p.title+" ==") + len("    scope "+safe(scope)+"  read-only")
+	label := shortMiddle(safe(s.src.Label()), max(12, width-fixed), c.G().Ellipsis)
+	fmt.Fprintln(out, ansi.Truncate(c.Paint(tui.Strong, "== "+p.title+" ==")+c.Paint(tui.Meta, "  "+label+"  scope "+safe(scope)+"  read-only"), width, "..."))
 	var tabsLine []string
 	for t, name := range tabs {
 		tabsLine = append(tabsLine, c.Paint(tui.Keyword, tabKey(t))+" "+name)
@@ -168,6 +245,11 @@ func printPlain(out io.Writer, s *state, width int) {
 	case len(p.body) > 0:
 		var all []line
 		for _, l := range p.body {
+			if p.nowrap {
+				// A command's output keeps its lines whole.
+				all = append(all, l)
+				continue
+			}
 			all = append(all, wrap(l, width, 5)...)
 		}
 		off = min(off, max(0, len(all)-1))

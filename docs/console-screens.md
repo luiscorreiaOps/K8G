@@ -37,8 +37,15 @@ go test ./internal/console -run TestScreenMapMatchesDocs -update-screen-map
 flowchart LR
   AIanswer(["AI answer"])
   AIquestions(["AI questions"])
+  Answer(["Answer"])
+  AskK8G(["Ask K8G"])
+  Command(["Command"])
+  Compare(["Compare"])
+  Correlate(["Correlate"])
+  Correlatewith(["Correlate with"])
   Coverage["Coverage"]
   Explain(["Explain"])
+  Find(["Find"])
   Findingdetail(["Finding detail"])
   Findings["Findings"]
   Help["Help"]
@@ -47,28 +54,53 @@ flowchart LR
   Mapchooser["Map: chooser"]
   Maptree["Map: tree"]
   Overview["Overview"]
+  Resource(["Resource"])
   Resourcefindings(["Resource findings"])
+  Selection(["Selection"])
   Setting(["Setting"])
   Settings["Settings"]
-  AIquestions -->|"Enter or click on a row"| AIanswer
+  Summary(["Summary"])
+  AIquestions -->|"Enter or click on a row"| Answer
+  AIquestions -->|"2 (the second question)"| AIanswer
+  Answer -->|"Enter or click on a row"| Resource
+  Answer -->|"Space (mark the row), then :selection"| Selection
+  AskK8G -->|"Enter or click on a row"| Answer
+  Correlatewith -->|"Enter or click on a row"| Correlate
+  Correlatewith -->|"Space (mark the row), then :selection"| Selection
   Coverage -->|"a, :ask (selected row or open page)"| AIquestions
+  Find -->|"Enter or click on a row"| Resource
+  Find -->|"Space (mark the row), then :selection"| Selection
   Findingdetail -->|"[1] Investigate"| Investigation
   Findingdetail -->|"[2] Map"| Maptree
+  Findingdetail -->|"[a] Ask AI"| AIquestions
   Findingdetail -->|"a, :ask (selected row or open page)"| AIquestions
   Findings -->|"Enter or click on a row"| Findingdetail
   Findings -->|":investigate (selected row)"| Investigation
+  Findings -->|"Space (mark the row), then :selection"| Selection
   Findings -->|"a, :ask (selected row or open page)"| AIquestions
   Incidents -->|"Enter or click on a row"| Investigation
   Incidents -->|":investigate (selected row)"| Investigation
+  Incidents -->|"Space (mark the row), then :selection"| Selection
   Incidents -->|"a, :ask (selected row or open page)"| AIquestions
   Investigation -->|"[1] Map"| Maptree
+  Investigation -->|"[a] Ask AI"| AIquestions
   Investigation -->|"a, :ask (selected row or open page)"| AIquestions
   Mapchooser -->|"Enter or click on a row"| Maptree
+  Mapchooser -->|"Space (mark the row), then :selection"| Selection
   Maptree -->|"Enter or click on a row"| Resourcefindings
+  Maptree -->|"Space (mark the row), then :selection"| Selection
   Overview -->|"Enter or click on a row"| Investigation
   Overview -->|":investigate (selected row)"| Investigation
+  Overview -->|"Space (mark the row), then :selection"| Selection
   Overview -->|"a, :ask (selected row or open page)"| AIquestions
+  Resource -->|"Enter or click on a row"| Findingdetail
+  Resource -->|"[t] Map"| Maptree
+  Resource -->|"[v] Investigate"| Investigation
   Resourcefindings -->|"Enter or click on a row"| Findingdetail
+  Selection -->|"Enter or click on a row"| Resource
+  Selection -->|"[e] Summary"| Summary
+  Selection -->|"[p] Compare with the rest"| Compare
+  Selection -->|"[w] Correlate with..."| Correlatewith
   Setting -->|"Enter or click on a row"| Settings
   Settings -->|"Enter or click on a row"| Setting
 ```
@@ -78,25 +110,47 @@ screen, which `Esc` closes.
 
 | From | Action | Opens |
 |---|---|---|
-| AI questions | Enter or click on a row | AI answer |
+| AI questions | Enter or click on a row | Answer |
+| AI questions | `2` (the second question) | AI answer |
+| Answer | Enter or click on a row | Resource |
+| Answer | `Space` (mark the row), then `:selection` | Selection |
+| Ask K8G | Enter or click on a row | Answer |
+| Correlate with | Enter or click on a row | Correlate |
+| Correlate with | `Space` (mark the row), then `:selection` | Selection |
 | Coverage | `a`, `:ask` (selected row or open page) | AI questions |
+| Find | Enter or click on a row | Resource |
+| Find | `Space` (mark the row), then `:selection` | Selection |
 | Finding detail | [1] Investigate | Investigation |
 | Finding detail | [2] Map | Map: tree |
+| Finding detail | [a] Ask AI | AI questions |
 | Finding detail | `a`, `:ask` (selected row or open page) | AI questions |
 | Findings | Enter or click on a row | Finding detail |
 | Findings | `:investigate` (selected row) | Investigation |
+| Findings | `Space` (mark the row), then `:selection` | Selection |
 | Findings | `a`, `:ask` (selected row or open page) | AI questions |
 | Incidents | Enter or click on a row | Investigation |
 | Incidents | `:investigate` (selected row) | Investigation |
+| Incidents | `Space` (mark the row), then `:selection` | Selection |
 | Incidents | `a`, `:ask` (selected row or open page) | AI questions |
 | Investigation | [1] Map | Map: tree |
+| Investigation | [a] Ask AI | AI questions |
 | Investigation | `a`, `:ask` (selected row or open page) | AI questions |
 | Map: chooser | Enter or click on a row | Map: tree |
+| Map: chooser | `Space` (mark the row), then `:selection` | Selection |
 | Map: tree | Enter or click on a row | Resource findings |
+| Map: tree | `Space` (mark the row), then `:selection` | Selection |
 | Overview | Enter or click on a row | Investigation |
 | Overview | `:investigate` (selected row) | Investigation |
+| Overview | `Space` (mark the row), then `:selection` | Selection |
 | Overview | `a`, `:ask` (selected row or open page) | AI questions |
+| Resource | Enter or click on a row | Finding detail |
+| Resource | [t] Map | Map: tree |
+| Resource | [v] Investigate | Investigation |
 | Resource findings | Enter or click on a row | Finding detail |
+| Selection | Enter or click on a row | Resource |
+| Selection | [e] Summary | Summary |
+| Selection | [p] Compare with the rest | Compare |
+| Selection | [w] Correlate with... | Correlate with |
 | Setting | Enter or click on a row | Settings |
 | Settings | Enter or click on a row | Setting |
 
@@ -120,6 +174,9 @@ screen, which `Esc` closes.
 | `:map <target>` | Map: tree |
 | `:investigate <target>` | Investigation |
 | `:explain <rule>` | Explain |
-| `:find <text>`, `/` | Incidents when on it, otherwise Findings, filtered |
+| `:find <text>`, `/` | filters the list on screen (Findings, Incidents, Coverage, Map, the search, a command's output, an answer); elsewhere opens Find, the search of every resource |
+| `:doctor`, `:version`, `:cases list`... (k8g commands) | Command: the output of the k8g command |
+| `:select all`, then `:selection` | Selection: the marked resources and what acts on them |
+| `:ask <your words>`, words that are no command | Ask K8G: what K8G understood, before it asks |
 
 <!-- screen-map:end -->

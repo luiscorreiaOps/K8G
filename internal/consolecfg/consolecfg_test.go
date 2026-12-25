@@ -278,3 +278,20 @@ func TestDecodeRefusesDuplicateKeysAndTrailingText(t *testing.T) {
 		}
 	}
 }
+
+func TestLanguageKeepsItsSpelling(t *testing.T) {
+	f, err := Lookup("ai.language")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for in, want := range map[string]string{"pt-br": "pt-BR", "PT-BR": "pt-BR", "EN": "en", " en ": "en"} {
+		if got, err := f.Normalize(in); err != nil || got != want {
+			t.Errorf("%q: %q %v", in, got, err)
+		}
+	}
+	for _, bad := range []string{"pt", "es", "pt_BR", ""} {
+		if _, err := f.Normalize(bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}

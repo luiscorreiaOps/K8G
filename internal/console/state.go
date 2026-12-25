@@ -43,6 +43,22 @@ type detail struct {
 	p   page
 	off int
 	cur int
+	// filter is a live page's own filter; hoff scrolls a page that does
+	// not wrap sideways.
+	filter string
+	hoff   int
+	// built is the live page built for builtFor.
+	built    *page
+	builtFor liveKey
+}
+
+// liveKey is what a live page was built from.
+type liveKey struct {
+	seq    int
+	filter string
+	caps   tui.Caps
+	marks  int
+	width  int
 }
 
 // state is the console's model, shared by the terminal UI and the plain
@@ -80,6 +96,13 @@ type state struct {
 	// the default).
 	baseCaps   tui.Caps
 	messageFor time.Duration
+	// index is the snapshot's resource index, for search.
+	index *resIndex
+	// width is the terminal's width, for pages that lay text out.
+	width int
+	// sel is the marked resources; markSeq counts its changes.
+	sel     selection
+	markSeq int
 }
 
 func newState(src Source, caps tui.Caps) *state {
@@ -91,9 +114,71 @@ func newState(src Source, caps tui.Caps) *state {
 // current returns the page on screen.
 func (s *state) current() page {
 	if n := len(s.stack); n > 0 {
-		return s.withAI(s.stack[n-1].p)
+		d := &s.stack[n-1]
+		if d.p.live == nil {
+			return s.withAI(d.p)
+		}
+		key := liveKey{s.snapSeq, d.filter, s.caps, s.markSeq, s.width}
+		if d.built == nil || d.builtFor != key {
+			p := d.p.live(s, d.filter)
+			d.built, d.builtFor = &p, key
+		}
+		return s.withAI(*d.built)
 	}
 	return s.screen(s.tab)
+}
+
+// filterRef is the filter the screen on top answers to: a live page's
+// own, the list filter on Findings, Incidents, Coverage and Map, or nil
+// where there is no list to filter (Overview, Help, Settings, a detail
+// page); / then opens the resource search.
+func (s *state) filterRef() *string {
+	if n := len(s.stack); n > 0 {
+		if s.stack[n-1].p.live != nil {
+			return &s.stack[n-1].filter
+		}
+		return nil
+	}
+	switch s.tab {
+	case tabFindings, tabIncidents, tabCoverage, tabMap:
+		if s.snap != nil {
+			return &s.filter
+		}
+	}
+	return nil
+}
+
+// setFilter filters the list on screen and puts the cursor on its first
+// row, the best match.
+func (s *state) setFilter(text string) {
+	f := s.filterRef()
+	if f == nil {
+		return
+	}
+	*f = text
+	if len(s.stack) == 0 {
+		for _, t := range []int{tabFindings, tabIncidents, tabCoverage, tabMap} {
+			s.cursor[t], s.off[t] = 0, 0
+		}
+		return
+	}
+	d := &s.stack[len(s.stack)-1]
+	d.cur, d.off = 0, 0
+}
+
+// find runs :find and the / filter's Enter: it filters the list on
+// screen, or opens the resource search where there is none.
+func (s *state) find(text string) {
+	if s.filterRef() != nil {
+		s.setFilter(text)
+		return
+	}
+	if s.snap == nil {
+		s.fail("no snapshot yet; search works once the collection finishes")
+		return
+	}
+	s.push(s.findPage())
+	s.setFilter(text)
 }
 
 func (s *state) push(p page) { s.stack = append(s.stack, detail{p: p}) }
@@ -128,6 +213,7 @@ func (s *state) setSnapshot(snap *Snapshot) {
 		s.mapRoot = ""
 	}
 	s.cursor, s.off = [tabCount]int{}, [tabCount]int{}
+	s.keepSelection()
 }
 
 // offset is the scroll offset of the current page.
@@ -159,13 +245,11 @@ func (s *state) screen(t int) page {
 		return s.settingsPage()
 	}
 	if s.snap == nil {
-		p := page{title: tabs[t]}
 		if s.err != "" {
-			p.head = []line{txt(tui.Critical, "Collection failed"), txt(safe(s.err)), nil, txt("Press ", tui.Keyword, "r", " to retry, or run ", tui.Keyword, "k8g doctor", " in another terminal to check access.")}
-		} else {
-			p.head = []line{txt(tui.Meta, "Collecting evidence from "+safe(s.src.Label())+"...")}
+			return s.failedPage(t)
 		}
-		return p
+		return page{title: tabs[t], body: []line{nil, answerRole(tui.Info, "COLLECTING", "evidence from "+safe(s.src.Label())), nil,
+			txt("   ", tui.Meta, "the screens fill in when it finishes; the header shows how long it has run")}}
 	}
 	switch t {
 	case tabFindings:
@@ -232,13 +316,13 @@ var severityOrder = map[string]int{"critical": 0, "warning": 1, "info": 2}
 
 func (s *state) sortedFindings() []domain.Finding {
 	fs := domain.SortedFindings(s.snap.Report.Findings)
-	if s.filter == "" {
+	q := parseQuery(s.filter)
+	if q.empty() {
 		return fs
 	}
 	var out []domain.Finding
-	q := strings.ToLower(s.filter)
 	for _, f := range fs {
-		if strings.Contains(findingText(f), q) {
+		if q.match(findingText(f)) {
 			out = append(out, f)
 		}
 	}
@@ -247,13 +331,13 @@ func (s *state) sortedFindings() []domain.Finding {
 
 func (s *state) sortedIncidents() []domain.Incident {
 	is := domain.SortedIncidents(s.snap.Report.Incidents)
-	if s.filter == "" {
+	q := parseQuery(s.filter)
+	if q.empty() {
 		return is
 	}
 	var out []domain.Incident
-	q := strings.ToLower(s.filter)
 	for _, i := range is {
-		if strings.Contains(incidentText(i), q) {
+		if q.match(incidentText(i)) {
 			out = append(out, i)
 		}
 	}
@@ -279,6 +363,55 @@ func (s *state) coverageSummary() (complete, total int, status string) {
 		}
 	}
 	return complete, total, s.snap.Report.Status
+}
+
+// failedPage is every screen while the last collection failed: what
+// failed, why, and what to do about it.
+func (s *state) failedPage(t int) page {
+	k := func(key, what string) line { return txt("   ", tui.Keyword, fmt.Sprintf("%-26s", key), what) }
+	body := []line{nil, answerRole(tui.Critical, "ERROR", tui.Strong, "Collection failed", tui.Meta, "  "+safe(s.src.Label())), nil,
+		s.section("CAUSE", ""), txt("   ", safeLong(s.err)), nil,
+		s.section("WHAT TO DO", "read-only; nothing here changes the cluster"),
+		k("r", "collect again"),
+		k(":doctor", "check access and what K8G can read, right here"),
+	}
+	if s.canScope() {
+		body = append(body, k(":ns <namespace>", "narrow the scope when a list is denied (:ns all for every namespace)"))
+	}
+	body = append(body,
+		k("--context, --kubeconfig", "start the console on another context or kubeconfig"),
+		k("--file <snapshot.json>", "explore a saved snapshot offline"),
+	)
+	return page{title: tabs[t], body: body}
+}
+
+// canScope reports whether the source's scope can change (a cluster,
+// not a saved file).
+func (s *state) canScope() bool {
+	if rn, ok := s.runner(); ok {
+		return rn.RunSetup().Live
+	}
+	return true
+}
+
+// brandRole colors the K8G badge in the header as a status light: green
+// once a collection succeeded with nothing above info, the worst
+// severity's color with findings above it, red while the last collection
+// failed, and neutral while there is no snapshot yet.
+func (s *state) brandRole() tui.Role {
+	switch {
+	case s.err != "":
+		return tui.Critical
+	case s.snap == nil:
+		return tui.Strong
+	}
+	switch s.worst() {
+	case "critical":
+		return tui.Critical
+	case "warning":
+		return tui.Warning
+	}
+	return tui.OK
 }
 
 // worst is the highest severity among the findings, or "" when none.
@@ -373,7 +506,8 @@ func (s *state) overview() page {
 		heading := []line{txt(tui.Strong, "  SEVERITY"), txt(tui.Strong, "RESOURCE"), txt(tui.Strong, "FINDINGS"), txt(tui.Strong, "RULES")}
 		aligned := align(g.Ellipsis, "  ", incidentCols, append([][]line{heading}, rows...)...)
 		for i, l := range aligned[1:] {
-			p.items = append(p.items, item{l: append(txt(" "), l...), act: acts[i], ai: incidentAI(top[i])})
+			r := top[i].Resource
+			p.items = append(p.items, item{l: append(txt(" "), l...), act: acts[i], ai: incidentAI(top[i]), res: &r})
 		}
 	}
 	return p
@@ -418,7 +552,8 @@ func (s *state) findingAI(f domain.Finding) *aiItem {
 	if s.snap == nil {
 		return nil
 	}
-	return &aiItem{subj: ask.FromFinding(f, s.snap.Bundle), rep: s.snap.Report}
+	r := f.Resource
+	return &aiItem{subj: ask.FromFinding(f, s.snap.Bundle), rep: s.snap.Report, ref: &r, failing: f.Severity == "critical" || f.Severity == "warning"}
 }
 
 // incidentAI is the AI item of an incident.
@@ -427,7 +562,8 @@ func incidentAI(inc domain.Incident) func(*state) *aiItem {
 		if st.snap == nil {
 			return nil
 		}
-		return &aiItem{subj: ask.FromIncident(inc, st.snap.Report, st.snap.Bundle), rep: st.snap.Report}
+		r := inc.Resource
+		return &aiItem{subj: ask.FromIncident(inc, st.snap.Report, st.snap.Bundle), rep: st.snap.Report, ref: &r, failing: inc.Severity == "critical" || inc.Severity == "warning"}
 	}
 }
 
@@ -442,10 +578,12 @@ func (s *state) incidents() table {
 	for i := range tb.items {
 		tb.items[i].act = acts[i]
 		tb.items[i].ai = incidentAI(is[i])
+		r := is[i].Resource
+		tb.items[i].res = &r
 		tb.search[i] = incidentText(is[i])
 	}
 	tb.head = func(n int) []line {
-		return []line{summary(fmt.Sprintf("%d %s", n, plural(n, "incident", "incidents")), filterNote(s.filter)), note("ownership correlation is not causal proof: an incident groups findings by owning workload")}
+		return []line{countLine(n, len(is), "incident", "incidents", parseQuery(s.filter)), note("ownership correlation is not causal proof: an incident groups findings by owning workload")}
 	}
 	tb.keys = [][2]string{{"Enter", "investigate"}, {"a", "ask AI"}, {"/", "filter"}}
 	return tb
@@ -466,20 +604,15 @@ func (s *state) findings() table {
 		f := fs[i]
 		tb.items[i].act = func(st *state) *job { st.push(st.findingDetail(f)); return nil }
 		tb.items[i].ai = func(st *state) *aiItem { return st.findingAI(f) }
+		r := f.Resource
+		tb.items[i].res = &r
 		tb.search[i] = findingText(f)
 	}
 	tb.head = func(n int) []line {
-		return []line{summary(fmt.Sprintf("%d %s", n, plural(n, "finding", "findings")), filterNote(s.filter))}
+		return []line{countLine(n, len(fs), "finding", "findings", parseQuery(s.filter))}
 	}
 	tb.keys = [][2]string{{"Enter", "open"}, {"a", "ask AI"}, {"/", "filter"}}
 	return tb
-}
-
-func filterNote(f string) string {
-	if f == "" {
-		return ""
-	}
-	return "filter: " + safe(f)
 }
 
 func (s *state) coverage() table {
@@ -487,7 +620,6 @@ func (s *state) coverage() table {
 	head := []line{
 		summary(fmt.Sprintf("%d of %d lists complete", complete, total)),
 		note("a partial list means absence proves nothing: what it misses may exist"),
-		s.keys([2]string{"a", "ask AI what the partial lists may hide"}),
 	}
 	p := page{title: tabs[tabCoverage]}
 	cs := domain.SortedCoverage(s.snap.Report.Coverage)
@@ -501,6 +633,18 @@ func (s *state) coverage() table {
 	}
 	p.head = head
 	tb := s.newTable(tabCoverage, p, []string{"RESOURCE", "STATUS", "OBJECTS", "PAGES", "REASON"}, []col{{max: 48}, {}, {right: true}, {right: true}, {}}, rows, func(i, col int) sortKey { return coverageKey(cs[i], col) })
+	tb.search = make([]string, len(cs))
+	for i, c := range cs {
+		tb.search[i] = coverageText(c)
+	}
+	tb.head = func(n int) []line {
+		q := parseQuery(s.filter)
+		if q.empty() {
+			return head
+		}
+		return []line{countLine(n, len(cs), "list", "lists", q), head[1]}
+	}
+	tb.keys = [][2]string{{"a", "ask AI what the partial lists may hide"}, {"/", "filter"}}
 	for _, n := range s.snap.Notes {
 		tb.extra = append(tb.extra, item{l: txt(tui.Warning, " note ", safe(n))})
 	}
@@ -549,7 +693,8 @@ func (s *state) findingDetail(f domain.Finding) page {
 
 // openMap shows the map rooted at key.
 func (s *state) openMap(key string) {
-	s.mapRoot = key
+	// A new map is not filtered by an earlier search.
+	s.mapRoot, s.filter = key, ""
 	s.setTab(tabMap)
 	s.cursor[tabMap] = 0
 }
@@ -660,12 +805,13 @@ func (s *state) help() page {
 		k("Esc  Backspace", "back; on a screen, Esc three times goes to Overview; holding Esc 5s on Overview asks to quit"),
 		k("Tab  Shift+Tab  left/right", "next or previous screen"),
 		k("o f i m c , h", "Overview, Findings, Incidents, Map, Coverage, Settings, Help"),
-		k("/", "filter findings and incidents"),
-		k("Shift+left/right  < >", "sort Findings, Incidents or Coverage by the previous or next column"),
+		k("/", "filter the list on screen as you type; elsewhere search every resource"),
+		k("Space  Shift+click", "mark the selected row's resource; mark a range"),
+		k("Shift+left/right  < >", "sort Findings, Incidents or Coverage by the previous or next column; scroll a command's output sideways"),
 		k("Shift+up/down", "sort ascending or descending; or click a column heading (again flips it)"),
 		k("r", "collect a new snapshot"),
 		k("a", "ask the AI model a fixed question about the selected finding or incident, the open page, or Coverage"),
-		k("x", "cancel the AI questions running"),
+		k("x", "cancel the AI questions, k8g command or selection action running"),
 		k("u", "on Settings, unset the selected setting"),
 		k("s", "text mode: the terminal takes the mouse, drag to select and copy; s again or Esc to return (Shift+drag also selects in most terminals)"),
 		k(":", "type a command"),
@@ -677,11 +823,16 @@ func (s *state) help() page {
 		k(":map <target>", "topology map around a resource"),
 		k(":explain <rule>", "what a finding rule means (e.g. pod.crash-loop)"),
 		k(":ns <a,b> | :ns all", "change the namespace scope and collect again"),
-		k(":find <text>", "filter; :find alone clears it"),
+		k(":find <text>", "filter the list, or search every resource; :find alone clears it"),
+		k(":select <query> | all | none", "mark resources: words, kind:, ns:, label:, owner:, node:, status:"),
+		k(":selection", "the marked resources: summary, compare, correlate"),
+		k(":correlate <target>", "correlate the marked resources with one other"),
+		k(":doctor  :version  :cases ...", "run a read-only k8g command; type : to see which"),
+		k(":ask <your words>", "Ask K8G: routes your words to a fixed question and a resource"),
 		k(":sort [column] [asc|desc]", "sort the list; :sort alone restores the default order"),
 		k(":open <n>", "open row n"),
 		k(":ask", "the AI questions of the selected item, like a"),
-		k(":cancel", "cancel the AI questions running, like x"),
+		k(":cancel", "cancel what is running in the background, like x"),
 		k(":scan", "collect again"),
 		k(":overview ... :help", "go to a screen (:settings opens Settings)"),
 		k(":quit", "leave"),
@@ -689,7 +840,8 @@ func (s *state) help() page {
 	}
 	body = append(body, s.callout("read-only console",
 		"it lists and analyzes; it never changes the cluster, runs no shell",
-		"and accepts only the commands above. Text from the cluster is",
+		"and accepts only the commands above; the k8g commands it runs are",
+		"a closed read-only list. Text from the cluster and from them is",
 		"sanitized before display. Correlations are not causal proof.",
 		"AI answers are fixed questions about one item, unverified;",
 		"K8G's rules decide, and nothing an answer suggests is run.")...)
@@ -714,11 +866,30 @@ func capital(w string) string {
 	return strings.ToUpper(w[:1]) + w[1:]
 }
 
-// findingText and incidentText are what the / filter searches.
+// findingText and incidentText are what the / filter searches, folded.
 func findingText(f domain.Finding) string {
-	return strings.ToLower(ref(f.Resource) + " " + f.Analyzer + " " + f.Severity + " " + f.Explanation)
+	return fold(ref(f.Resource) + " " + f.Analyzer + " " + f.Severity + " " + safe(f.Explanation))
 }
 
 func incidentText(i domain.Incident) string {
-	return strings.ToLower(ref(i.Resource) + " " + strings.Join(i.Rules, " ") + " " + i.Severity)
+	return fold(ref(i.Resource) + " " + safe(strings.Join(i.Rules, " ")) + " " + i.Severity)
+}
+
+// coverageText is what the / filter searches in a coverage row.
+func coverageText(c domain.Coverage) string {
+	return fold(resourceName(c.Resource) + " " + c.Resource + " " + c.Status + " " + safe(c.Reason) + " " + strings.Join(c.IncompleteNamespaces, " "))
+}
+
+// investigationFailed is the page of an investigation that failed: the
+// same shape as a failed collection.
+func (s *state) investigationFailed(tgt, took string, err error) page {
+	k := func(key, what string) line { return txt("   ", tui.Keyword, fmt.Sprintf("%-26s", key), what) }
+	body := []line{answerRole(tui.Critical, "ERROR", tui.Strong, "Investigation failed", "  ", targetLabel(tgt), tui.Meta, "  after "+took), nil,
+		s.section("CAUSE", ""), txt("   ", safeLong(err.Error())), nil,
+		s.section("WHAT TO DO", "read-only; nothing here changes the cluster"),
+		k(":investigate "+safe(tgt), "try again"),
+		k("r", "collect a new snapshot first, if the resource changed"),
+		k(":doctor", "check access and what K8G can read, right here"),
+	}
+	return page{title: "Investigation failed", about: targetLabel(tgt), body: body}
 }

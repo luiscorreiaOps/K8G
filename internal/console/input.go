@@ -28,6 +28,8 @@ type mouseMsg struct {
 	x, y   int
 	button int
 	press  bool
+	// shift is held: a Shift+click marks a range.
+	shift bool
 }
 
 type sizeMsg struct{ w, h int }
@@ -164,7 +166,7 @@ func (p *parser) escape() (any, int) {
 				return nil, 6
 			}
 			base := raw &^ 0x1c
-			return mouseMsg{x: x, y: y, button: base, press: base&3 != 3 || base >= 64}, 6
+			return mouseMsg{x: x, y: y, button: base, press: base&3 != 3 || base >= 64, shift: raw&4 != 0}, 6
 		}
 		end := 2
 		for end < len(b) && (b[end] < 0x40 || b[end] > 0x7e) {
@@ -190,7 +192,7 @@ func (p *parser) escape() (any, int) {
 			if btn&32 != 0 { // motion
 				return nil, n
 			}
-			return mouseMsg{x: x - 1, y: y - 1, button: btn &^ 0x1c, press: final == 'M'}, n
+			return mouseMsg{x: x - 1, y: y - 1, button: btn &^ 0x1c, press: final == 'M', shift: btn&4 != 0}, n
 		case params == "200" && final == '~':
 			p.inPaste = true
 			return nil, n

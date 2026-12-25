@@ -61,9 +61,11 @@ const (
 	Kind
 	// Rule marks a finding rule's name (pod.crash-loop).
 	Rule
+	// Match marks the part of a row a search matched.
+	Match
 )
 
-var sgr = map[Role]string{Critical: bold + red, Warning: yellow, Info: cyan, OK: green, Keyword: yellow, Meta: faint, Strong: bold, Fox: red, Kind: magenta, Rule: cyan}
+var sgr = map[Role]string{Critical: bold + red, Warning: yellow, Info: cyan, OK: green, Keyword: yellow, Meta: faint, Strong: bold, Fox: red, Kind: magenta, Rule: cyan, Match: bold + yellow}
 
 // Caps is what the output terminal can show.
 type Caps struct {

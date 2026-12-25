@@ -20,7 +20,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -52,6 +51,8 @@ type AI struct {
 	// CLI is a terminal AI CLI preset name (never a path or an argv):
 	// the person's own signed-in CLI, found by its fixed name on PATH.
 	CLI string `json:"cli,omitempty"`
+	// Language is the language of K8G's answers: en or pt-br.
+	Language string `json:"language,omitempty"`
 }
 
 // Display is how the console draws.
@@ -102,6 +103,8 @@ var Fields = []Field{
 		get: func(s *Settings) string { return s.AI.AllowExternal }, set: func(s *Settings, v string) { s.AI.AllowExternal = v }},
 	{Name: "ai.answers", Label: "AI answers", Help: "on-demand: a key asks; auto: opening a finding or investigation asks; off: nothing is sent", Options: []string{"on-demand", "auto", "off"}, Flag: "--ai-answers", Default: "on-demand with a model, off without",
 		get: func(s *Settings) string { return s.AI.Answers }, set: func(s *Settings, v string) { s.AI.Answers = v }},
+	{Name: "ai.language", Label: "Answer language", Help: "the language K8G answers questions in: en or pt-BR", Options: []string{"en", "pt-BR"}, Flag: "--language", Default: "none (the model's own, English in practice)",
+		get: func(s *Settings) string { return s.AI.Language }, set: func(s *Settings, v string) { s.AI.Language = v }},
 	{Name: "display.color", Label: "Color", Help: "auto follows the terminal and NO_COLOR", Options: []string{"auto", "always", "never"}, Flag: "--color", Default: "auto",
 		get: func(s *Settings) string { return s.Display.Color }, set: func(s *Settings, v string) { s.Display.Color = v }},
 	{Name: "display.glyphs", Label: "Symbols", Help: "unicode, or ascii for terminals and fonts without them", Options: []string{"unicode", "ascii"}, Default: "detected from the terminal",
@@ -151,11 +154,14 @@ func (f Field) Normalize(value string) (string, error) {
 		return "", fmt.Errorf("%s: empty value; use unset to clear it", f.Name)
 	}
 	if len(f.Options) > 0 {
-		v := strings.ToLower(value)
-		if !slices.Contains(f.Options, v) {
-			return "", fmt.Errorf("%s must be one of %s", f.Name, strings.Join(f.Options, ", "))
+		// Options match case-insensitively and are kept as spelled here
+		// (pt-BR).
+		for _, o := range f.Options {
+			if strings.EqualFold(o, value) {
+				return o, nil
+			}
 		}
-		return v, nil
+		return "", fmt.Errorf("%s must be one of %s", f.Name, strings.Join(f.Options, ", "))
 	}
 	switch f.Name {
 	case "ai.endpoint":

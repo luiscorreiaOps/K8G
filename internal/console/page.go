@@ -5,6 +5,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/tui"
 )
@@ -70,9 +71,15 @@ func safeLong(s string) string { return evidence.SafeText(s, 8<<10) }
 
 // job is work an action asks the runner to do outside the state.
 type job struct {
-	kind   string // "investigate", "scan", "ask" or "quit"
+	kind   string // "investigate", "scan", "ask", "run" or "quit"
 	target string
 	ai     *aiRequest
+	// argv is the validated command line of a "run" job.
+	argv []string
+	// query and with are a selection job's query and the resource it is
+	// correlated with.
+	query *SelectQuery
+	with  *domain.ResourceRef
 }
 
 // action runs on the state when an item or button is chosen.
@@ -85,6 +92,8 @@ type item struct {
 	ai func(s *state) *aiItem
 	// id names what the row is (a setting's name).
 	id string
+	// res is the resource the row is about, which Space marks.
+	res *domain.ResourceRef
 }
 
 type button struct {
@@ -112,6 +121,16 @@ type page struct {
 	sortSpans []span
 	// ai is what the page is about, for the AI key and auto answers.
 	ai *aiItem
+	// live, on a page opened over a screen, builds the page for the
+	// page's own filter, so / filters it as it is typed (the resource
+	// search, a command's output).
+	live func(s *state, filter string) page
+	// match is the filter the rows answer to, highlighted on screen.
+	match query
+	// nowrap cuts body lines at the screen's edge instead of wrapping
+	// them, so a command's tables stay aligned; Shift+left/right scroll
+	// sideways.
+	nowrap bool
 }
 
 // span is a column heading's x range and its sort column.

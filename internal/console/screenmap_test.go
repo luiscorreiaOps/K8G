@@ -77,12 +77,39 @@ func hasButton(n int) func(m *model) bool {
 	return func(m *model) bool { return len(m.s.current().buttons) >= n }
 }
 
+// pressButton presses the nth button by its own key.
+func pressButton(n int) func(t *testing.T, m *model) {
+	return func(t *testing.T, m *model) {
+		drive(t, m, key(m.s.current().buttons[n-1].key))
+	}
+}
+
+// markAndOpen marks the selected row and opens the selection.
+func markAndOpen(t *testing.T, m *model) {
+	drive(t, m, key("home"))
+	drive(t, m, key("space"))
+	command("selection")(t, m)
+}
+
+func hasMarkable(m *model) bool {
+	p := m.s.current()
+	for _, it := range p.items {
+		if it.res != nil {
+			return true
+		}
+	}
+	return false
+}
+
 // localInputs are the actions whose effect depends on the screen; the
 // crawler records where each leads.
 var localInputs = []input{
 	{"Enter or click on a row", 0, always, pressKeys("home", "enter")},
-	{"[1]", 1, hasButton(1), pressKeys("1")},
-	{"[2]", 2, hasButton(2), pressKeys("2")},
+	{"[1]", 1, hasButton(1), pressButton(1)},
+	{"[2]", 2, hasButton(2), pressButton(2)},
+	{"[3]", 3, hasButton(3), pressButton(3)},
+	{"`Space` (mark the row), then `:selection`", 0, hasMarkable, markAndOpen},
+	{"`2` (the second question)", 0, func(m *model) bool { return screenName(m) == "AI questions" }, pressKeys("2")},
 	{"`:investigate` (selected row)", 0, always, command("investigate")},
 	{"`a`, `:ask` (selected row or open page)", 0, always, pressKeys("a")},
 }
@@ -148,12 +175,15 @@ var globalInputs = func() []globalInput {
 		globalInput{input{label: "`:map <target>`", applies: always, do: command("map demo/deployment/checkout")}, "Map: tree", toScreen("Map: tree")},
 		globalInput{input{label: "`:investigate <target>`", applies: always, do: command("investigate demo/deployment/checkout")}, "Investigation", toScreen("Investigation")},
 		globalInput{input{label: "`:explain <rule>`", applies: always, do: command("explain pod.crash-loop")}, "Explain", toScreen("Explain")},
-		globalInput{input{label: "`:find <text>`, `/`", applies: always, do: command("find crash")}, "Incidents when on it, otherwise Findings, filtered", func(b, a *model, _ string) string {
-			if b.s.tab == tabIncidents {
-				return toTab(tabIncidents)(b, a, "")
+		globalInput{input{label: "`:find <text>`, `/`", applies: always, do: command("find crash")}, "filters the list on screen (Findings, Incidents, Coverage, Map, the search, a command's output, an answer); elsewhere opens Find, the search of every resource", func(b, a *model, _ string) string {
+			if b.s.filterRef() != nil {
+				return toScreen(screenName(b))(b, a, "")
 			}
-			return toTab(tabFindings)(b, a, "")
+			return toScreen("Find")(b, a, "")
 		}},
+		globalInput{input{label: "`:doctor`, `:version`, `:cases list`... (k8g commands)", applies: always, do: command("doctor")}, "Command: the output of the k8g command", toScreen("Command")},
+		globalInput{input{label: "`:select all`, then `:selection`", applies: always, do: func(t *testing.T, m *model) { command("select all")(t, m); command("selection")(t, m) }}, "Selection: the marked resources and what acts on them", toScreen("Selection")},
+		globalInput{input{label: "`:ask <your words>`, words that are no command", applies: always, do: command("ask why is crash down")}, "Ask K8G: what K8G understood, before it asks", toScreen("Ask K8G")},
 	)
 }()
 
@@ -175,7 +205,7 @@ type edge struct{ from, via, to string }
 // on a fresh model each time, and returns every screen with the path that
 // reaches it and the screen it was opened from.
 func crawl(t *testing.T) (screens map[string][]input, parent map[string]string, edges []edge) {
-	src := aiFixture(t)
+	src := fullFixture(t)
 	replay := func(path []input) *model {
 		m := start(t, src, tui.Caps{Color: true, Unicode: true}, 120, 40)
 		for _, in := range path {
@@ -215,7 +245,8 @@ func crawl(t *testing.T) (screens map[string][]input, parent map[string]string, 
 			}
 			label := in.label
 			if in.button > 0 {
-				label = fmt.Sprintf("[%d] %s", in.button, m.s.current().buttons[in.button-1].label)
+				b := m.s.current().buttons[in.button-1]
+				label = fmt.Sprintf("[%s] %s", b.key, b.label)
 			}
 			in.do(t, m)
 			to := screenName(m)
@@ -253,7 +284,7 @@ func crawl(t *testing.T) (screens map[string][]input, parent map[string]string, 
 // compares the resulting map with docs/console-screens.md.
 func TestScreenMapMatchesDocs(t *testing.T) {
 	screens, parent, edges := crawl(t)
-	src := aiFixture(t)
+	src := fullFixture(t)
 	var names []string
 	for name := range screens {
 		names = append(names, name)
@@ -273,7 +304,7 @@ func TestScreenMapMatchesDocs(t *testing.T) {
 			}
 		}
 	}
-	for _, want := range []string{"Overview", "Findings", "Incidents", "Map: chooser", "Map: tree", "Coverage", "Help", "Finding detail", "Investigation", "Explain", "Resource findings", "Settings", "Setting", "AI questions", "AI answer"} {
+	for _, want := range []string{"Overview", "Findings", "Incidents", "Map: chooser", "Map: tree", "Coverage", "Help", "Finding detail", "Investigation", "Explain", "Resource findings", "Settings", "Setting", "AI questions", "AI answer", "Find", "Resource", "Command", "Selection", "Summary", "Compare", "Correlate with", "Ask K8G", "Answer"} {
 		if _, ok := screens[want]; !ok {
 			t.Errorf("screen %s is not reachable", want)
 		}

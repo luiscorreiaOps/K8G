@@ -59,18 +59,19 @@ func TestConsoleAsksTheModelOfItsSettings(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "settings-model") || len(m.requests()) != 1 {
 		t.Fatalf("%d\n%s\n%s", code, out, errOut)
 	}
-	// off in the settings sends nothing.
+	// off in the settings sends nothing: a failing item gets K8G's own
+	// answer instead, and Coverage says answers are off.
 	s.AI.Answers = "off"
 	path = writeSettings(t, s)
-	code, out, _ = runConsole(t, "f\nask\n1\nq\n", "--console-settings", path)
-	if code != 0 || !strings.Contains(out, "AI answers are off") || len(m.requests()) != 1 {
+	code, out, _ = runConsole(t, "f\nask\n1\nb\nb\nc\nask\nq\n", "--console-settings", path)
+	if code != 0 || !strings.Contains(out, "no model is used") || !strings.Contains(out, "K8G's own answer") || !strings.Contains(out, "AI answers are off") || len(m.requests()) != 1 {
 		t.Fatalf("off: %d %d\n%s", code, len(m.requests()), out)
 	}
 }
 
 func TestConsoleWithoutAModelSaysHowToSetOne(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "console.json")
-	code, out, _ := runConsole(t, "f\nask\nq\n", "--console-settings", path)
+	code, out, _ := runConsole(t, "c\nask\nq\n", "--console-settings", path)
 	if code != 0 || !strings.Contains(out, "no AI model") || !strings.Contains(out, "Settings") {
 		t.Fatalf("%d\n%s", code, out)
 	}
@@ -241,5 +242,61 @@ func TestConsoleSettingsScreenTestsTheConnection(t *testing.T) {
 	after, _ := os.ReadFile(path)
 	if code != 0 || !strings.Contains(out, "nothing was changed") || !bytes.Equal(before, after) {
 		t.Fatalf("failed test: %d\n%s", code, out)
+	}
+}
+
+// The Settings screen offers only the terminal AI CLIs found on PATH,
+// stores the preset name after a consent note, and never runs the CLI.
+func TestConsoleSettingsOfferOnlyCLIsOnPath(t *testing.T) {
+	bin := t.TempDir()
+	ran := filepath.Join(t.TempDir(), "ran")
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\ntouch "+ran+"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	path := filepath.Join(t.TempDir(), "console.json")
+	code, out, errOut := runConsole(t, ",\n9\n1\n1\nq\n", "--console-settings", path)
+	if code != 0 {
+		t.Fatalf("%d\n%s\n%s", code, out, errOut)
+	}
+	for _, want := range []string{"claude-code", "counts against your subscription", "OS sandbox", "api.anthropic.com"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "codex  ") {
+		t.Fatalf("codex is offered without its program on PATH:\n%s", out)
+	}
+	s, _, err := consolecfg.Load(path)
+	if err != nil || s.AI.CLI != "claude-code" || s.AI.AllowExternal != "on" {
+		t.Fatalf("stored: %+v %v", s.AI, err)
+	}
+	raw, _ := os.ReadFile(path)
+	if strings.Contains(string(raw), bin) {
+		t.Fatalf("a path was stored: %s", raw)
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Fatal("the CLI was run")
+	}
+	// Nothing on PATH: none offered, and the screen says why.
+	t.Setenv("PATH", t.TempDir())
+	code, out, _ = runConsole(t, ",\n9\nq\n", "--console-settings", filepath.Join(t.TempDir(), "c.json"))
+	if code != 0 || !strings.Contains(out, "no terminal AI CLI found on PATH") || strings.Contains(out, "claude-code  ") {
+		t.Fatalf("empty PATH:\n%s", out)
+	}
+}
+
+// The answer language of the settings reaches the question the model
+// gets.
+func TestConsoleAsksInTheLanguageOfItsSettings(t *testing.T) {
+	m := newLoopbackModel(t, "Esta pendente [E1].")
+	s := consolecfg.Default()
+	s.AI.Endpoint, s.AI.Model, s.AI.Language = m.srv.URL, "settings-model", "pt-BR"
+	code, out, errOut := runConsole(t, "f\nask\n2\nq\n", "--console-settings", writeSettings(t, s))
+	if code != 0 || len(m.requests()) != 1 {
+		t.Fatalf("%d %d\n%s\n%s", code, len(m.requests()), out, errOut)
+	}
+	if !strings.Contains(m.requests()[0], "Brazilian Portuguese") {
+		t.Fatalf("the language did not reach the model: %s", m.requests()[0])
 	}
 }

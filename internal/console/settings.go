@@ -3,6 +3,7 @@ package console
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -50,6 +51,13 @@ type SettingRow struct {
 	// Locked names the flag that set the value for this run; the row is
 	// then not editable.
 	Locked string
+	// Choice marks a setting set only from Options; Empty says why none
+	// is offered when Options is empty (no terminal AI CLI on PATH).
+	Choice bool
+	Empty  string
+	// OptionNotes describe options that need consent first: a terminal
+	// AI CLI, with the service it sends to.
+	OptionNotes map[string]string
 }
 
 // settings returns the source's backend, when it has one.
@@ -58,12 +66,13 @@ func (s *state) settings() (SettingsBackend, bool) {
 	return b, ok
 }
 
-// gear is the Settings tab's mark.
+// gear is the Settings tab's mark: a plain text glyph one cell wide,
+// never a pictograph that terminals may draw as an emoji.
 func gear(c tui.Caps) string {
 	if c.Unicode {
-		return "⚙"
+		return "≡"
 	}
-	return "*"
+	return "="
 }
 
 // settingsPage is the Settings screen.
@@ -80,7 +89,9 @@ func (s *state) settingsPage() page {
 		s.keys([2]string{"Enter", "change"}, [2]string{"number", "change row n"}, [2]string{"u", "unset the selected setting"}),
 		nil,
 	}
-	rows := b.SettingsRows()
+	// Settings show grouped (every AI setting, then the display ones),
+	// whatever their order in the file format.
+	rows := grouped(b.SettingsRows())
 	var cells [][]line
 	for _, r := range rows {
 		value := txt(safe(r.Value))
@@ -126,6 +137,15 @@ func (s *state) settingsPage() page {
 	return p
 }
 
+// grouped orders rows as the screen shows them: the AI settings, then
+// the display ones, each group in the file format's order.
+func grouped(rows []SettingRow) []SettingRow {
+	sort.SliceStable(rows, func(i, j int) bool {
+		return strings.HasPrefix(rows[i].Name, "ai.") && !strings.HasPrefix(rows[j].Name, "ai.")
+	})
+	return rows
+}
+
 // editSetting opens the editor of one setting: a chooser of its values,
 // a confirmation for a hosted provider, or the input line.
 func (s *state) editSetting(r SettingRow) *job {
@@ -133,10 +153,13 @@ func (s *state) editSetting(r SettingRow) *job {
 		s.warn(safe(r.Label) + " is set by " + safe(r.Locked) + " for this run; change the flag to change it")
 		return nil
 	}
-	if len(r.Options) == 0 {
+	if len(r.Options) == 0 && !r.Choice {
 		return &job{kind: "input", target: "set:" + r.Name}
 	}
 	p := page{title: "Setting", about: safe(r.Label), head: []line{answer("SETTING", safe(r.Label)), txt(tui.Meta, "            "+safe(r.Help)), nil}}
+	if len(r.Options) == 0 && r.Empty != "" {
+		p.head = append(p.head, note(safe(r.Empty)), nil)
+	}
 	for _, o := range r.Options {
 		o := o
 		mark := ""
@@ -147,6 +170,11 @@ func (s *state) editSetting(r SettingRow) *job {
 			if r.Name == "ai.allow-external" && o == "on" {
 				st.back()
 				st.push(st.externalConsent())
+				return nil
+			}
+			if n, ok := r.OptionNotes[o]; ok {
+				st.back()
+				st.push(st.cliConsent(r.Name, o, n))
 				return nil
 			}
 			st.back()
@@ -177,6 +205,38 @@ func (s *state) externalConsent() page {
 	return page{title: "Setting", about: "Allow a hosted provider", body: body, buttons: []button{
 		{"1", "Allow", func(st *state) *job { st.back(); st.applySetting("ai.allow-external", "on"); return nil }},
 		{"2", "Preview", func(st *state) *job { return st.previewAI() }},
+	}}
+}
+
+// cliConsent explains what answering through a terminal AI CLI means
+// before it is chosen. Choosing it also turns ai.allow-external on: the
+// CLI sends each question to its own service.
+func (s *state) cliConsent(name, preset, about string) page {
+	body := []line{answer("SETTING", "Terminal AI CLI: "+safe(preset)), txt(tui.Meta, "            "+safe(about)), nil}
+	body = append(body, s.callout("before you choose it",
+		"questions are answered by your own signed-in AI CLI, so each one",
+		"counts against your subscription to it and goes to its service,",
+		"outside this machine; names are pseudonymized and secrets removed",
+		"first, as for a hosted provider. K8G runs it in an OS sandbox",
+		"(bubblewrap or Landlock) with no tools, in an empty directory.")...)
+	body = append(body, nil, txt("   Press ", tui.Keyword, "1", " to use it (this also sets Allow a hosted provider on), Esc to keep it off."),
+		txt("   Then ", tui.Keyword, "Test the AI connection", " sends one short question to check it."))
+	return page{title: "Setting", about: "Terminal AI CLI", body: body, buttons: []button{
+		{"1", "Use it", func(st *state) *job {
+			st.back()
+			if b, ok := st.settings(); ok {
+				for _, r := range b.SettingsRows() {
+					if r.Name == "ai.allow-external" && r.Value != "on" {
+						st.applySetting("ai.allow-external", "on")
+						if st.flashRole != tui.OK {
+							return nil
+						}
+					}
+				}
+			}
+			st.applySetting(name, preset)
+			return nil
+		}},
 	}}
 }
 

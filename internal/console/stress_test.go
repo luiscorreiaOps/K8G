@@ -56,6 +56,9 @@ func TestStressFullScreens(t *testing.T) {
 		// An investigation whose scope holds thousands of findings.
 		m = drive(t, m, key("esc"))
 		m = drive(t, m, keyMsg{runes: []rune(":investigate stress/Deployment/hot\r")})
+		if screenName(m) != "Investigation" {
+			t.Fatalf("the investigation did not open: %s %q", screenName(m), st(m).flash)
+		}
 		started := time.Now()
 		pageThrough(t, m, w, h, "Investigation")
 		t.Logf("%dx%d investigation paged in %s", w, h, time.Since(started).Round(time.Millisecond))
@@ -214,6 +217,7 @@ func stressFixture(t *testing.T, n int) *fakeSource {
 	}
 	src.snap.Report.Findings = findings
 	src.snap.Report.Incidents = incidents
+	src.snap.Report.Topology.Nodes = append(src.snap.Report.Topology.Nodes, domain.Node{ID: hot.Key(), Resource: hot, Observed: true})
 	cov := src.snap.Report.Coverage
 	for i := range 400 {
 		c := cov[i%len(cov)]

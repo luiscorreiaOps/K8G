@@ -40,8 +40,12 @@ func (s *state) section(title, note string) line {
 }
 
 // answer is the first line of a page that answers an action.
-func answer(kind string, about ...any) line {
-	return append(line{{tui.Plain, " "}, badge(tui.Kind, kind), {tui.Plain, "  "}}, txt(about...)...)
+func answer(kind string, about ...any) line { return answerRole(tui.Kind, kind, about...) }
+
+// answerRole is answer with the badge in role r: ERROR in red for a
+// failure, COLLECTING in the info color while waiting.
+func answerRole(r tui.Role, kind string, about ...any) line {
+	return append(line{{tui.Plain, " "}, badge(r, kind), {tui.Plain, "  "}}, txt(about...)...)
 }
 
 // note is a caveat, apart from the data it is about: muted, behind a

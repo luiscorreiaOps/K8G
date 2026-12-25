@@ -156,7 +156,13 @@ func TestSortingAHundredThousandRowsStaysResponsive(t *testing.T) {
 		timed("key "+k, 2*time.Second, func() { m = drive(t, m, key(k)) })
 	}
 	timed("filter", 2*time.Second, func() { st(m).filter = "pod-0000" })
-	if got := len(st(m).current().items); got != 100 {
+	got := 0
+	for _, it := range st(m).current().items {
+		if it.res != nil {
+			got++
+		}
+	}
+	if got != 100 {
 		t.Fatalf("filter kept %d rows, want 100", got)
 	}
 	timed("clear filter", 2*time.Second, func() { st(m).filter = "" })

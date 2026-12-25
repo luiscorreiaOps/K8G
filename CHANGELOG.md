@@ -51,6 +51,13 @@ contains.
   numbers, keys or commands; sortable lists that stay responsive with
   100,000 rows, background jobs, a text mode for copying, and `--plain`
   for terminals without a full screen.
+- Console search over every resource (`/`, filters as you type), marking
+  and `:select` with summary, compare and correlate on the selection
+  engine, `:ask <your words>` routed locally to a fixed question and
+  answered without a model for why-down, with pointers that open, and a
+  closed list of read-only k8g commands (`:doctor`, `:cases list`, `:k8g
+  select`, `:slo status`, `:rightsize`, ...) run as subprocesses and
+  audited.
 - Text reports laid out for people, colored on a terminal; `-o json` and
   `-o yaml` for machines.
 - Notifications to webhooks, Slack, Teams, PagerDuty, Jira and ServiceNow,

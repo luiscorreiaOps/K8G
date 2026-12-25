@@ -263,13 +263,17 @@ func (s *state) listPage(t int, build func() table) page {
 		}
 		tb := c.tb
 		idx := make([]int, 0, len(tb.items))
-		q := strings.ToLower(s.filter)
+		q := parseQuery(s.filter)
 		for i := range tb.items {
-			if q == "" || tb.search == nil || strings.Contains(tb.search[i], q) {
+			if q.empty() || tb.search == nil || q.match(tb.search[i]) {
 				idx = append(idx, i)
 			}
 		}
 		p := tb.p
+		p.match = q
+		if !q.empty() && len(idx) == 0 {
+			p.empty = "nothing here matches '" + safe(q.raw) + "': Esc clears the filter"
+		}
 		if tb.head != nil {
 			p.head = tb.head(len(idx))
 		}
@@ -295,8 +299,27 @@ func (s *state) listPage(t int, build func() table) page {
 			p.items = append(p.items, tb.items[i])
 		}
 		p.items = append(p.items, tb.extra...)
+		p.items = append(p.items, s.alsoResources(q)...)
 		return p
 	})
+}
+
+// alsoResources is the row under a filtered list that leads to every
+// resource the filter matches, healthy ones included: a list holds only
+// what has findings.
+func (s *state) alsoResources(q query) []item {
+	if q.empty() || s.snap == nil {
+		return nil
+	}
+	n := len(s.resources().find(q))
+	if n == 0 {
+		return nil
+	}
+	raw := q.raw
+	return []item{{l: nil}, {
+		l:   txt(" ", tui.Keyword, s.caps.G().Arrow+" ", fmt.Sprintf("also %d %s match '%s'", n, plural(n, "resource", "resources"), safe(raw)), tui.Meta, "  open the resource search"),
+		act: func(st *state) *job { st.push(st.findPage()); st.setFilter(raw); return nil },
+	}}
 }
 
 // ordered is the row indexes idx in spec's order. Every row's key is

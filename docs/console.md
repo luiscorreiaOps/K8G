@@ -11,6 +11,8 @@ k8g console -n shop,payments --context prod --allow-exec-auth
 k8g console --file bundle.json           # an exported snapshot, offline
 k8g console --plain                      # numbered text pages
 k8g console --model-endpoint http://127.0.0.1:11434 --model qwen2.5:7b   # with AI answers
+k8g console --db ~/k8g/incidents.db      # :cases list and :incidents list read it
+k8g console --sre-file sre.yaml --language pt-BR   # :slo status; answers in Portuguese
 ```
 
 On a cluster it opens on every namespace unless `-n` or `--config` declares
@@ -60,7 +62,12 @@ Every action works four ways:
   In a sub-page Esc goes back one step; on a top-level screen other than
   Overview, three Esc in a row go to Overview. On Overview, holding Esc for five
   seconds asks whether to leave the console: `y` or Enter leaves, `n` stays.
-- **Commands:** `:` opens a command line, Tab completes the command name.
+- **Commands:** `:` opens a command line; as you type, up to seven
+  [suggestions](#command-line) appear above the footer.
+- **Search:** `/` filters the list on screen as you type, or searches every
+  resource where there is no list ([Search](#search)).
+- **Marking:** Space marks the resource of the selected row; Shift+click
+  marks a range ([Selection](#selection)).
 - **Sorting:** Findings, Incidents and Coverage sort by a column.
   Shift+right picks the next column, Shift+left the previous one (`>` and
   `<` do the same; past the last comes K8G's default order: severity, then
@@ -113,19 +120,182 @@ selection left on it. Most terminals also select with Shift+drag
 | `:map <target>` | map around a resource |
 | `:explain <rule>` | the knowledge pack entry of a rule |
 | `:ns <a,b>` / `:ns all` | change the namespace scope and collect again; refused while a collection runs |
-| `:find <text>` (or `/`) | filter findings and incidents; empty clears |
+| `:find <text>` (or `/`) | filter the list on screen; elsewhere, search every resource; alone, clear |
+| `:select <query>`, `:select all`, `:select none` | mark resources ([Selection](#selection)) |
+| `:selection [summary\|compare\|investigate\|clear]` | the marked resources and what acts on them |
+| `:correlate <target>` | correlate the marked resources with one other |
+| `:doctor`, `:version`, `:explain`, `:cases ...`, `:incidents ...`, `:ask list`, `:models list`, `:console settings show` | run that k8g command ([k8g commands](#k8g-commands)) |
+| `:ask <your words>`, or words that are no command | ask K8G about a resource ([Ask K8G](#ask-k8g)) |
 | `:sort [column] [asc\|desc]` | sort the list; alone, back to the default order |
 | `:open <n>` | open row n |
 | `:ask` (or `a`) | ask the AI a fixed question about the selected row or the open page |
-| `:cancel` (or `x`) | cancel the AI questions running |
+| `:cancel` (or `x`) | cancel the AI questions, k8g command or selection action running |
 | `:scan` (or `r`) | collect again |
 | `:overview` ... `:help` | go to a screen |
 | `:quit` (or Ctrl+C) | leave at once; `q` asks first |
 
 `--plain` mode prints each screen as numbered text and reads one line at a
 time: a number opens a row, `n`/`p` page, `b` goes back, and every command
-above works. It is used automatically when stdin or stdout is not a
+above works, as do a page's letter buttons (`e`, `v`). It is used automatically when stdin or stdout is not a
 terminal or `TERM=dumb`, so it also works over pipes and with screen readers.
+
+When a collection fails, Overview says so: an `ERROR` badge with
+`Collection failed`, the cause, and a WHAT TO DO section (`r` retries,
+`:doctor` checks the connection, `:ns` narrows the scope when the account
+may not list everything, `--context` and `--kubeconfig` pick another
+cluster, `--file` opens a saved snapshot). The `K8G` badge in the header is
+green after a collection with nothing above info, yellow or red with
+warnings or critical findings, red while the last collection failed, and
+neutral while collecting. A failed investigation opens the same kind of page.
+
+### Command line
+
+After `:`, up to seven suggestions follow what you type, case-insensitive:
+names that start with it first, then names that contain it, each with one
+line on what it does; the whole list is never shown. Up and Down or Tab pick
+one, Enter runs it (or fills the line when it needs a value), Esc closes
+the line, and a click runs a suggestion. After a command they suggest its
+arguments: rules after `:explain `, resources after `:investigate ` and
+`:map `, namespaces after `:ns `, filters after `:select `, and each k8g
+command's flags and values (`:cases list --status ` offers `open`, ...).
+Words that are no command offer `Ask K8G: <your words>`.
+
+### Search
+
+`/` (or `:find <text>`) filters the list on screen as you type: Findings,
+Incidents, Coverage, the Map chooser and a tree's linked resources, the
+search results, a selection, an AI answer and a command's output. A count
+line says `12 of 1000 findings match 'exemple'`, the matching text is
+highlighted, Enter keeps the filter and Esc (or `:find` alone) clears it.
+Case does not matter, space, `-`, `_`, `.`, `/` and `:` are the same
+character, and several words must all match, so `exemple pod` finds
+`shop/exemple-pod`.
+
+Where there is no list (Overview, Help, Settings, a finding), `/` opens
+**Find**: every resource of the snapshot, by name, `namespace/name`, kind
+and labels, ranked exact, then prefix, then substring, then the most
+severe. Each row shows the kind, namespace, name and its worst finding.
+Enter opens the resource's findings (with `[v] Investigate` and `[t] Map`)
+or, without findings, its map. A filtered list also offers `also N
+resources match` to continue in Find. The search index is built once per
+collection; with 10,000 resources a keystroke takes a few milliseconds.
+
+### Selection
+
+Space marks the resource of the selected row in any resource list
+(Findings, Incidents, Map, Find, an answer's pointers) and moves on;
+Shift+click marks every row from the selected one to the clicked one. A
+mark column shows `✓` (`+` in ASCII), and the footer shows `N SELECTED`
+with the keys. `:select` marks by query:
+
+```text
+:select web kind:pod ns:shop label:app=web owner:deploy/web node:ip-1 status:failing
+:select status:failing,pending   # any of
+:select all       # every row the list shows, after its filter
+:select none      # clear
+```
+
+The query runs on K8G's selection engine (`k8g select`, see
+[correlate.md](correlate.md)): every filter must hold, the kind is Pod
+unless `kind:` says otherwise, and `status:` takes its states (`failing`,
+`pending`, `not-ready`, `restarting`, `healthy`, `with-findings`, several
+with commas). `problem` and `ok` stand for `with-findings` and `healthy`;
+a severity (`status:critical`) is refused there, since the engine selects
+by state. The selection holds at most 5,000 resources, survives
+sorting and filtering, and is kept across collections by identity: marks
+whose resource is gone are dropped with a note. `:selection` opens the
+marked resources with `[e] Summary`, `[p] Compare with the rest`, `[w]
+Correlate with...` and, for up to three, `[v] Investigate each`. The
+correlate picker lists first what the marked resources are worth
+correlating with (`correlate.Related`: the Nodes of the failing ones,
+what they read, the Services that select them, Services with no ready
+endpoint), then every resource; `:correlate node-3` or `:correlate
+shop/deployment/db` picks one directly. Each result page is a background
+job (`x` cancels) and shows its `CLI` line, the `k8g select` or `k8g
+correlate` command with the same flags and the console's `--file` (`-n`
+or `-A` live). A selection marked by hand is named with `--ref` (six at
+most) or, for more, `--refs-file`. `[a] Ask AI` on a correlation asks
+`selection/correlation`; a summary or comparison has no question of its
+own.
+
+### Ask K8G
+
+Type what you want to know, such as `:ask my shop web app is down, why?`,
+or the words alone after `:` and pick `Ask K8G: ...`. K8G routes the words
+on this machine to one of its [fixed questions](ai/ask.md) and a resource
+of the snapshot; the words themselves are never sent to a model, logged or
+written. With several possible resources it lists them and asks which;
+with none it says so; it never guesses. Before asking it shows `Question:
+... · Target: ...`, who will answer and the CLI commands that do the same
+(`k8g ask workload/why-down shop/Deployment/web --file ...` and `k8g ask
+--text '...'`, the only place the typed words appear, on screen); Enter
+asks, Esc cancels. Routing is `ask.Route` over the snapshot's workloads
+and Pods, in Portuguese or English (`meu app checkout caiu`, `o db esta
+lento`, `why is web down`). A coverage question needs no resource;
+questions other than `workload/why-down` need a model, and
+`workload/rightsize` needs usage history (`:rightsize`).
+
+The answer shows the most likely cause first, then what else could explain
+it, the read-only checks to make, the evidence it cites, and the resources
+it points to, which open like search results. With a model it carries the
+`AI` badge and `UNVERIFIED`; without one, K8G answers from the snapshot's
+evidence by itself and the page says `no model, not AI`. On a failing
+workload or incident, `a` offers `Why is this down?` first, with or
+without a model. Without a model (or with AI answers off) the answer is
+`WhyDownFallback`: K8G's top ranked hypothesis or its most specific
+finding, the related resources whose relation holds, alternatives and one
+read-only check. Any AI answer that points to resources (`Answer.Pointers`)
+lists them under `POINTS TO` as rows that open. The answer language is
+`ai.language` (`en` or `pt-BR`): `--language` or `ai.language` of
+`--config` set it for the run and lock the setting, and the two, or either
+and the settings file, disagreeing stops the console, as for `k8g ask`.
+
+### k8g commands
+
+The console runs a closed list of k8g commands, the ones that only read and
+fit a page:
+
+| Command | Why |
+|---|---|
+| `:doctor` | checks the console's kubeconfig, context and model flags; with `--file` it still checks the current kubeconfig, not the file, and its page says so |
+| `:version` | the build |
+| `:explain [rule]` | the rule list (`:explain <rule>` stays the console's own page) |
+| `:cases list\|show --id\|metrics\|verify` | the cases of `--db` |
+| `:incidents list\|show --id\|report --id` | the incidents of `--db` |
+| `:k8g select ...`, `:k8g correlate --with kind/name ...` | the CLI's own report of a selection (`--selector`, `--owner`, `--node`, `--name`, `--status`, `--kind`, `--limit`, `--compare`, `--rows`, `--page`, `--window`); `:select` and `:correlate` alone stay the console's |
+| `:slo list\|status`, `:sla list\|status\|report` | the declarations of the console's `--sre-file` (`--at`, `--period`); refused without it |
+| `:rightsize [kind/name]` | requests, limits and HPA advice (`--selector`, `--since`, `--rank`, `--patch`, which only prints a preview) |
+| `:ask list`, `:models list`, `:console settings show` | what can be asked, the model profiles, these settings |
+
+Each runs this same k8g binary as a subprocess with an argument list, never
+a shell, with `--color=never`, `K8G_NO_WELCOME=1` and the console's flags
+the command takes (`--kubeconfig`, `--context` and the model flags for
+`doctor`; the cluster flags, or the console's `--file`, for `select`,
+`correlate` and `rightsize`; `--db` for cases, incidents, slo and sla;
+`--sre-file` for slo and sla; `--prometheus-endpoint`, only when the
+console was given one, for rightsize; the scope as `--namespace` for what
+reads the cluster).
+Every argument is checked against letters, digits and `. _ : @ + = -`, at
+most 128 characters and twelve arguments; only the listed flags and
+values are accepted (a resource takes one or two `/`, a list commas), and
+`--db` is the console's own: a `--db` file that does not exist is never
+created, and its content is not changed, but SQLite opens it in WAL mode,
+so the command creates `-wal` and `-shm` files beside it while it runs
+(removed when it exits cleanly; a run the console cancels or times out
+can leave them) and needs the directory to be writable. A run stops after two minutes or at
+2 MiB or 20,000 lines of output, `x` cancels it, and one runs at a time.
+The output is sanitized like cluster text and opens as a `COMMAND` page
+with the exit code; lines are cut at the edge so tables stay aligned,
+Shift+left/right (or `<` `>`) scroll sideways, and `/` filters the lines.
+Every run is recorded in `console-audit.log`: who, the command and its exit
+code, never the output, and the console's own flag values by name only.
+
+The rest is not offered: `scan`, `watch` and `serve` run long or take the
+terminal; `investigate`, `map` and `explain <rule>` are console pages
+already; commands that write (`cases ack`, `config import`, `console
+settings set`, remediation, `--out`, `--replace`) or reach new places
+(`models test`, integrations) belong in a terminal, where you see and own
+what they do.
 
 ## AI answers
 
@@ -162,8 +332,8 @@ content.
 
 ## Settings
 
-`,` (or `:settings`) opens the console's settings; the tab carries a gear
-(`*` without Unicode). Enter, a click or a number changes the selected
+`,` (or `:settings`) opens the console's settings; the tab carries a `≡` mark
+(`=` without Unicode), a text glyph, never an emoji. Enter, a click or a number changes the selected
 setting: a list of values for a choice, the input line for text (`~` is
 your home; nothing else is expanded); `u` returns it to its default.
 
@@ -175,8 +345,9 @@ your home; nothing else is expanded); `u` returns it to its default.
 | `ai.key-env` | the NAME of the environment variable holding the key | `--model-api-key-env` |
 | `ai.key-file` | a key file, mode 0600 and yours | `--model-api-key-file` |
 | `ai.allow-external` | `on`, `off` (default) | `--model-allow-external` |
-| `ai.cli` | a terminal AI CLI preset whose program is on `PATH` (`claude-code`, `codex`): your own signed-in CLI and its subscription, run in a sandbox ([details](ai/providers.md#terminal-ai-clis)); needs `ai.allow-external` on; the name only, never a path | `--model-cli` |
+| `ai.cli` | a terminal AI CLI preset whose program is on `PATH` (`claude-code`, `codex`; the screen lists only those found): your own signed-in CLI and its subscription, run in a sandbox ([details](ai/providers.md#terminal-ai-clis)); choosing one shows a consent note (usage counts against your subscription, questions go to its service, it runs in an OS sandbox) and also turns `ai.allow-external` on; the name only, never a path. `Test the AI connection` then sends `k8g models test`'s question through it | `--model-cli` |
 | `ai.answers` | `on-demand`, `auto`, `off` | `--ai-answers` |
+| `ai.language` | `en`, `pt-BR`: the language K8G answers in (unset: the model's own, English in practice) | `--language` |
 | `display.color` | `auto`, `always`, `never` | `--color` |
 | `display.glyphs` | `unicode`, `ascii` | |
 | `display.intro` | `on`, `off`: the animation during the first collection | |
@@ -307,8 +478,9 @@ escape-sequence processing; it has not been run on either yet.
 
 The console has no write path to the cluster: it lists and analyzes, runs
 investigations in-process and accepts only the commands above, never a
-shell. The only files it writes are its own settings, their audit log and
-the backups you ask for. An AI answer never triggers an action and never
+shell; the k8g commands it runs are a closed list of read-only ones, run as
+an argument list. The only files it writes are its own settings, their
+audit log and the backups you ask for. An AI answer never triggers an action and never
 changes data. Text from the
 cluster is sanitized before it is drawn, so object names,
 reasons or messages cannot carry terminal escapes, bidirectional overrides

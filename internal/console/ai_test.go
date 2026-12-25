@@ -346,7 +346,7 @@ func TestSettingsScreenEditsLocksAndAppliesDisplay(t *testing.T) {
 				t.Errorf("settings lack %q:\n%s", want, v)
 			}
 		}
-		if c.Unicode && !strings.Contains(v, "⚙") || !c.Unicode && strings.Contains(v, "⚙") {
+		if c.Unicode && !strings.Contains(v, "≡ Settings") || !c.Unicode && strings.Contains(v, "≡") || strings.Contains(v, "\u2699") {
 			t.Errorf("gear glyph wrong for %+v", c)
 		}
 		checkFrame(t, m, 120, 40)
@@ -359,7 +359,7 @@ func TestSettingsScreenEditsLocksAndAppliesDisplay(t *testing.T) {
 	}
 	// display.glyphs: pick ascii.
 	idx := -1
-	for i, r := range src.SettingsRows() {
+	for i, r := range grouped(src.SettingsRows()) {
 		if r.Name == "display.glyphs" {
 			idx = i
 		}
@@ -367,12 +367,12 @@ func TestSettingsScreenEditsLocksAndAppliesDisplay(t *testing.T) {
 	if idx < 0 {
 		t.Fatal("no glyphs row")
 	}
-	command("open 9")(t, m)
+	command("open "+strconv.Itoa(idx+1))(t, m)
 	if screenName(m) != "Setting" {
 		t.Fatalf("option chooser: %s\n%s", screenName(m), view(m))
 	}
 	drive(t, m, key("2"))
-	if src.settings.Display.Glyphs != "ascii" || m.s.caps.Unicode || strings.Contains(view(m), "⚙") {
+	if src.settings.Display.Glyphs != "ascii" || m.s.caps.Unicode || strings.Contains(view(m), "≡") {
 		t.Fatalf("ascii not applied: %+v %+v", src.settings.Display, m.s.caps)
 	}
 	drive(t, m, key("u"))

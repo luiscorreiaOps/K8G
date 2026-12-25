@@ -218,7 +218,7 @@ func consoleAllNamespaces(flags *pflag.FlagSet, all bool) bool {
 
 func consoleCommand(out io.Writer, cfg *config.Config, all *bool, collect func(context.Context) (domain.Bundle, error), cluster consoleCluster, logs *logFlags) *cobra.Command {
 	var plain bool
-	var file, answers, settingsPath string
+	var file, answers, settingsPath, dbPath, language, sreFile string
 	mf := &modelFlags{}
 	cmd := &cobra.Command{
 		Use:     "console",
@@ -242,6 +242,14 @@ With a model configured (the same model flags as investigate, or the
 Settings screen), a asks it one fixed question about the selected
 item; --ai-answers auto asks when you open a finding or investigation.
 Answers are unverified and never run anything.
+
+From the command line (:) the console also runs a few read-only k8g
+commands and shows their output: doctor, version, explain, cases and
+incidents (with --db), k8g select and correlate, slo and sla (with
+--sre-file), rightsize, ask list, models list and console settings show.
+Words that are no command are a question, routed locally to one fixed
+question ("meu app checkout caiu"); why an app is down is answered from
+the snapshot's evidence without a model.
 
 Settings (the , key) holds the console's own settings: its AI model and
 how it draws. They live in a console-only file that no other command
@@ -276,11 +284,18 @@ k8g console --model-endpoint http://127.0.0.1:11434 --model qwen2.5:7b`,
 			if err != nil {
 				return fail(2, err.Error())
 			}
-			ai, err := newConsoleAI(cmd, src, path, mf, cfg, answers, logs.color)
+			ai, err := newConsoleAI(cmd, src, path, mf, cfg, answers, logs.color, language)
 			if err != nil {
 				return err
 			}
 			defer ai.close()
+			if dbPath != "" {
+				if dbPath, err = consolecfg.ExpandHome(dbPath); err != nil {
+					return fail(2, "--db: "+err.Error())
+				}
+			}
+			ai.runs = newConsoleRun(cmd, dbPath, file, sreFile, path)
+			ai.Engine = &console.Engine{File: file, NamespaceScope: src.Scope, Language: ai.AILanguage, AI: ai, Investigator: src.Investigate}
 			src = ai
 			w := out
 			if tw, ok := out.(interface{ Underlying() io.Writer }); ok {
@@ -309,6 +324,9 @@ k8g console --model-endpoint http://127.0.0.1:11434 --model qwen2.5:7b`,
 	}
 	cmd.Flags().BoolVar(&plain, "plain", false, "Show numbered text pages instead of the full-screen view")
 	cmd.Flags().StringVar(&file, "file", "", "Open a saved evidence file (from scan --export) instead of collecting")
+	cmd.Flags().StringVar(&language, "language", "", "Answer language: en or pt-BR (or ai.language in --config or the console settings; they must agree)")
+	cmd.Flags().StringVar(&sreFile, "sre-file", "", "SLO and SLA declarations file that :slo and :sla pass on to 'k8g slo' and 'k8g sla'; the console itself does not read it")
+	cmd.Flags().StringVar(&dbPath, "db", "", "Incidents database (from 'k8g incidents --db' or 'k8g watch --db') that :cases and :incidents list read; the console never writes it")
 	cmd.Flags().StringVar(&answers, aiAnswersFlag, aiOnDemand, "AI answers: on-demand (a asks), auto (opening a finding or investigation asks) or off (nothing is sent); also ai.answers in --config and the console settings")
 	cmd.PersistentFlags().StringVar(&settingsPath, "console-settings", "", "Console settings file (default: k8g/console.json in your user config directory); only the console reads it")
 	mf.register(cmd, "Model URL for AI answers, e.g. http://127.0.0.1:11434 (as in 'k8g investigate')", "Model name served by the endpoint")

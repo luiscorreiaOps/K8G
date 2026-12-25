@@ -48,6 +48,8 @@ type zone struct {
 	button    int
 	// sort is 1 + a list column whose heading was drawn here; 0 is none.
 	sort int
+	// sugg is 1 + a suggestion of the command line drawn here.
+	sugg int
 }
 
 // layout is what the last view drew where, for mouse hits.
@@ -93,10 +95,16 @@ type model struct {
 	// while the quit question is open.
 	escFrom, escLast time.Time
 	confirmQuit      bool
+	// sugBase is the command line the suggestions were made for, and
+	// sugSel the picked one (-1: none). findOpened is set when / opened
+	// the resource search, so Esc closes it again.
+	sugBase    string
+	sugSel     int
+	findOpened bool
 }
 
 func newModel(ctx context.Context, s *state) *model {
-	return &model{ctx: ctx, s: s, w: 80, h: 24, lay: &layout{}, now: time.Now}
+	return &model{ctx: ctx, s: s, w: 80, h: 24, lay: &layout{}, now: time.Now, sugSel: -1}
 }
 
 // ticking reports whether the screen changes on its own: a spinner, a
@@ -165,6 +173,25 @@ func (m *model) do(j *job) []cmd {
 		}}
 	case "ask":
 		return m.askJob(j.ai, now)
+	case "run":
+		return m.runJob(j, now)
+	case "why":
+		return m.whyJob(j, now)
+	case "sel":
+		return m.selJob(j, now)
+	case "select":
+		return m.selectJob(j.query, now)
+	case "investigate-each":
+		ts := m.s.selectionTargets()
+		if len(ts) == 0 || len(ts) > maxInvestigations {
+			m.s.fail(fmt.Sprintf("investigate each works on 1 to %d marked resources; %d are marked", maxInvestigations, len(ts)))
+			return nil
+		}
+		var cmds []cmd
+		for _, t := range ts {
+			cmds = append(cmds, m.do(&job{kind: "investigate", target: t})...)
+		}
+		return cmds
 	case "test-ai":
 		return m.testAIJob(now)
 	case "input":
@@ -216,6 +243,7 @@ func (m *model) update(msg any) []cmd {
 	switch msg := msg.(type) {
 	case sizeMsg:
 		m.w, m.h = msg.w, msg.h
+		m.s.width = msg.w
 	case tickMsg:
 		m.frame++
 		m.s.expire(m.now())
@@ -246,7 +274,8 @@ func (m *model) update(msg any) []cmd {
 		a, _ := m.s.finish(msg.id)
 		took := elapsed(m.now().Sub(a.started))
 		if msg.err != nil {
-			m.s.fail("investigation of " + targetLabel(msg.target) + " failed after " + took + ": " + safe(msg.err.Error()))
+			m.s.push(m.s.investigationFailed(msg.target, took, msg.err))
+			m.s.fail("investigation of " + targetLabel(msg.target) + " failed after " + took)
 			return nil
 		}
 		if msg.snap != m.s.snap {
@@ -259,6 +288,13 @@ func (m *model) update(msg any) []cmd {
 		m.s.announce(m.s.caps.G().Check+" investigated "+targetLabel(msg.target)+" in "+took, tui.OK, m.now())
 	case aiMsg:
 		m.aiDone(msg)
+	case runMsg:
+		m.s.finish(msg.id)
+		m.s.runDone(msg.res, m.now())
+	case selMsg:
+		m.s.selDone(msg, m.now())
+	case whyMsg:
+		m.s.whyDone(msg, m.now())
 	case testMsg:
 		m.testDone(msg)
 	case mouseMsg:
@@ -321,6 +357,10 @@ func (m *model) key(k keyMsg) []cmd {
 	}
 	pendingNumber := m.numBuf
 	m.numBuf = ""
+	// A page's own letter buttons ([v] Investigate) come first.
+	if b, ok := m.s.letterButton(key); ok {
+		return m.do(b.act(m.s))
+	}
 	switch key {
 	case "q":
 		// q asks first, like holding Esc; Esc is the key for back. On a
@@ -339,6 +379,13 @@ func (m *model) key(k keyMsg) []cmd {
 		if m.textMode {
 			m.escs = 0
 			m.toggleTextMode()
+			return nil
+		}
+		if f := m.s.filterRef(); f != nil && *f != "" && len(m.s.stack) == 0 {
+			// A filtered list clears its filter first.
+			m.escs = 0
+			m.s.setFilter("")
+			m.s.say("filter cleared")
 			return nil
 		}
 		if m.s.back() {
@@ -371,7 +418,15 @@ func (m *model) key(k keyMsg) []cmd {
 		m.s.move(1)
 	case "pgup":
 		m.s.page(-1, m.lay.visible)
-	case "pgdown", " ":
+	case " ":
+		// Space marks the resource of the selected row and moves on;
+		// elsewhere it pages down.
+		if m.s.toggleMark() {
+			m.s.move(1)
+			return nil
+		}
+		m.s.page(1, m.lay.visible)
+	case "pgdown":
 		m.s.page(1, m.lay.visible)
 	case "home", "g":
 		m.s.jump(false, m.lay.visible)
@@ -392,14 +447,25 @@ func (m *model) key(k keyMsg) []cmd {
 	case "u":
 		m.s.unsetSelected()
 	case "x":
-		if n := m.s.cancelAsks(); n == 0 {
-			m.s.say("no AI question is running")
-		}
+		m.s.cancelJobs()
 	case ":":
 		m.mode, m.input = "command", nil
+		m.sugBase, m.sugSel = "", -1
 		m.blinkFrom = m.frame
 	case "/":
-		m.mode, m.input = "filter", []rune(m.s.filter)
+		// / filters the list on screen as it is typed; where there is no
+		// list, it opens the search of every resource.
+		f := m.s.filterRef()
+		if f == nil {
+			if m.s.snap == nil {
+				m.s.fail("no snapshot yet; search works once the collection finishes")
+				return nil
+			}
+			m.s.push(m.s.findPage())
+			m.findOpened = true
+			f = m.s.filterRef()
+		}
+		m.mode, m.input = "filter", []rune(*f)
 		m.blinkFrom = m.frame
 	case "?":
 		m.s.setTab(tabHelp)
@@ -407,9 +473,13 @@ func (m *model) key(k keyMsg) []cmd {
 		// s enters and leaves text mode; Esc also leaves it.
 		m.toggleTextMode()
 	case "shift+left", "<":
-		m.s.sortStep(-1)
+		if !m.hscroll(-8) {
+			m.s.sortStep(-1)
+		}
 	case "shift+right", ">":
-		m.s.sortStep(1)
+		if !m.hscroll(8) {
+			m.s.sortStep(1)
+		}
 	case "shift+up":
 		m.s.sortDirection(false)
 	case "shift+down":
@@ -471,19 +541,46 @@ func (m *model) digit(d string) []cmd {
 
 func (m *model) typing(k keyMsg) []cmd {
 	m.blinkFrom = m.frame
+	if m.mode == "command" {
+		switch k.key {
+		case "up", "down", "tab", "shift+tab":
+			m.pick(k.key)
+			return nil
+		case "enter":
+			if list := m.s.suggestions(m.sugBase); m.sugSel >= 0 && m.sugSel < len(list) {
+				sg := list[m.sugSel]
+				m.sugSel = -1
+				switch {
+				case sg.act != nil:
+					m.mode, m.input = "", nil
+					return m.do(sg.act(m.s))
+				case sg.fill:
+					m.input = []rune(sg.text + " ")
+					m.sugBase = string(m.input)
+					return nil
+				}
+				m.mode, m.input = "", nil
+				return m.do(m.s.run(sg.text))
+			}
+		}
+	}
 	switch k.key {
 	case "esc":
 		if m.mode == "filter" {
-			m.s.filter = ""
+			m.s.setFilter("")
+			if m.findOpened {
+				m.s.back()
+			}
 		}
-		m.mode, m.input = "", nil
+		m.mode, m.input, m.findOpened = "", nil, false
 		return nil
 	case "enter":
 		text := string(m.input)
 		mode := m.mode
-		m.mode, m.input = "", nil
+		m.mode, m.input, m.findOpened = "", nil, false
 		if mode == "filter" {
-			return m.do(m.s.run("find " + text))
+			// The filter already applies; Enter keeps it.
+			return nil
 		}
 		if mode == "input" {
 			m.s.inputDone(m.ctx, m.inputTarget, text)
@@ -494,12 +591,12 @@ func (m *model) typing(k keyMsg) []cmd {
 		if len(m.input) > 0 {
 			m.input = m.input[:len(m.input)-1]
 		} else {
-			m.mode = ""
+			if m.mode == "filter" && m.findOpened {
+				m.s.back()
+			}
+			m.mode, m.findOpened = "", false
 		}
-	case "tab":
-		if s := suggest(string(m.input)); len(s) > 0 {
-			m.input = []rune(s[0] + " ")
-		}
+	case "tab", "up", "down", "shift+tab", "left", "right":
 	default:
 		if len(k.runes) == 0 {
 			break
@@ -513,11 +610,57 @@ func (m *model) typing(k keyMsg) []cmd {
 		}
 		m.input = []rune(cleanInput(string(m.input) + string(k.runes)))
 	}
-	if m.mode == "filter" {
-		m.s.filter = cleanInput(string(m.input))
-		m.s.cursor[tabFindings], m.s.cursor[tabIncidents] = 0, 0
+	switch m.mode {
+	case "filter":
+		m.s.setFilter(cleanInput(string(m.input)))
+	case "command":
+		m.sugBase, m.sugSel = string(m.input), -1
 	}
 	return nil
+}
+
+// pick moves the picked suggestion; Tab also completes the line with it.
+func (m *model) pick(key string) {
+	list := m.s.suggestions(m.sugBase)
+	if len(list) == 0 {
+		return
+	}
+	switch key {
+	case "up", "shift+tab":
+		m.sugSel--
+		if m.sugSel < 0 {
+			m.sugSel = len(list) - 1
+		}
+	default:
+		m.sugSel = (m.sugSel + 1) % len(list)
+	}
+	if key == "tab" && list[m.sugSel].act == nil {
+		text := list[m.sugSel].text
+		if list[m.sugSel].args {
+			text += " "
+		}
+		m.input = []rune(text)
+		if len(list) == 1 {
+			// The only candidate is complete: hint its arguments.
+			m.sugBase, m.sugSel = text, -1
+		}
+	}
+}
+
+// hscroll scrolls a page that does not wrap sideways; it reports false
+// on other pages.
+func (m *model) hscroll(delta int) bool {
+	n := len(m.s.stack)
+	if n == 0 || !m.s.current().nowrap {
+		return false
+	}
+	widest := 0
+	for _, l := range m.s.current().body {
+		widest = max(widest, ansi.StringWidth(l.plain()))
+	}
+	d := &m.s.stack[n-1]
+	d.hoff = max(0, min(d.hoff+delta, widest-m.w/2))
+	return true
 }
 
 func (m *model) mouse(e mouseMsg) []cmd {
@@ -537,6 +680,11 @@ func (m *model) mouse(e mouseMsg) []cmd {
 			continue
 		}
 		switch {
+		case z.sugg > 0:
+			m.sugSel = z.sugg - 1
+			return m.typing(keyMsg{key: "enter"})
+		case z.item >= 0 && e.shift:
+			m.s.markRange(z.item)
 		case z.sort > 0:
 			m.s.sortHeader(z.sort)
 		case z.tab >= 0:
@@ -576,28 +724,31 @@ func (m *model) view() string {
 	var rows []string
 	// Header: brand badge (colored as a status light), source, scope,
 	// activity, read-only badge.
-	worst := m.s.worst()
-	markRole := tui.OK
-	if worst != "" {
-		markRole = tui.SeverityRole(worst)
-	}
+	markRole := m.s.brandRole()
 	scope := m.s.src.Scope()
 	if scope == "*" {
 		scope = "all namespaces"
-	}
-	left := " " + c.Badge(markRole, "K8G") + "  " + capital(safe(m.s.src.Label())) + c.Paint(tui.Meta, " · ") + "Scope " + safe(scope)
-	now := m.now()
-	for _, a := range m.s.running {
-		left += "  " + c.Paint(tui.Keyword, spinner(c, m.frame)) + " " + c.Paint(tui.Info, a.label) + c.Paint(tui.Meta, " "+elapsed(now.Sub(a.started)))
-	}
-	for _, n := range m.s.notices {
-		left += "  " + c.Paint(n.role, n.text)
 	}
 	right := c.Paint(tui.OK, headerMark(c, "◈")+"READ-ONLY") + " "
 	if m.textMode {
 		right = c.Paint(tui.Info, headerMark(c, "◇")+"TEXT MODE") + "   " + right
 	}
-	rows = append(rows, fit(left, right, m.w))
+	brand := " " + c.Badge(markRole, "K8G") + "  "
+	rest := c.Paint(tui.Meta, dotSep(c)) + "Scope " + safe(scope)
+	now := m.now()
+	for _, a := range m.s.running {
+		rest += "  " + c.Paint(tui.Keyword, spinner(c, m.frame)) + " " + c.Paint(tui.Info, a.label) + c.Paint(tui.Meta, " "+elapsed(now.Sub(a.started)))
+	}
+	for _, n := range m.s.notices {
+		rest += "  " + c.Paint(n.role, n.text)
+	}
+	// A long source (a replay file deep in a tree) gives way first, cut
+	// in the middle so its file name stays; the badges on the right
+	// always fit.
+	label := capital(safe(m.s.src.Label()))
+	room := m.w - ansi.StringWidth(right) - 1 - ansi.StringWidth(brand) - ansi.StringWidth(stripStyle(c.Paint(tui.Meta, dotSep(c))+"Scope "+safe(scope)))
+	label = shortMiddle(label, max(12, room), g.Ellipsis)
+	rows = append(rows, fit(brand+label+rest, right, m.w))
 	// Tabs: full names, or on a narrow terminal clickable letters plus the
 	// active screen's name.
 	full := 1
@@ -696,11 +847,33 @@ func (m *model) view() string {
 		rows = append(rows, m.body(p, space)...)
 	default:
 		if p.empty != "" {
-			rows = append(rows, ansi.Truncate(c.Paint(tui.Meta, p.empty), m.w, g.Ellipsis))
+			rows = append(rows, ansi.Truncate(note(strings.TrimSpace(p.empty)).render(c), m.w, g.Ellipsis))
 		}
 	}
 	for len(rows) < m.h-footer {
 		rows = append(rows, "")
+	}
+	if m.mode == "command" {
+		if list := m.s.suggestions(m.sugBase); len(list) > 0 {
+			// The suggestions sit over the bottom of the page, above the
+			// input line; at most what leaves the header and tabs visible.
+			list = list[:min(len(list), max(1, m.h-footer-4))]
+			sug := m.suggestRows(list, m.sugSel, m.w)
+			top := m.h - footer - len(sug)
+			kept := lay.zones[:0]
+			for _, z := range lay.zones {
+				if z.y < top {
+					kept = append(kept, z)
+				}
+			}
+			lay.zones = kept
+			for i, r := range sug {
+				rows[top+i] = r
+				if i > 0 {
+					lay.zones = append(lay.zones, zone{y: top + i, x0: 0, x1: m.w, tab: -1, item: -1, button: -1, sugg: i})
+				}
+			}
+		}
 	}
 	if len(p.buttons) > 0 || len(m.s.stack) > 0 {
 		rows = append(rows, m.buttons(p, len(rows)))
@@ -743,13 +916,18 @@ func (m *model) items(p page, space int) []string {
 		if i == cur && it.act != nil {
 			pointer = g.Pointer
 		}
+		l := it.l
+		if it.res != nil && m.s.sel.has(*it.res) && len(l) > 0 && strings.HasPrefix(l[0].s, " ") {
+			// A marked row shows the mark in its first cell.
+			l = append(line{{tui.Keyword, g.Check}, {l[0].r, l[0].s[1:]}}, l[1:]...)
+		}
 		var text string
 		if i == cur && it.act != nil && c.Color {
-			plain := pointer + num + it.l.plain()
+			plain := pointer + num + l.plain()
 			plain = ansi.Truncate(plain, m.w, g.Ellipsis)
 			text = c.Reverse(plain + strings.Repeat(" ", max(0, m.w-ansi.StringWidth(plain))))
 		} else {
-			text = ansi.Truncate(c.Paint(tui.Keyword, pointer)+c.Paint(tui.Meta, num)+it.l.render(c), m.w, g.Ellipsis)
+			text = ansi.Truncate(c.Paint(tui.Keyword, pointer)+c.Paint(tui.Meta, num)+highlight(l, p.match).render(c), m.w, g.Ellipsis)
 		}
 		if it.act != nil {
 			m.lay.zones = append(m.lay.zones, zone{y: m.lay.itemsTop + len(rows), x0: 0, x1: m.w, tab: -1, item: i, button: -1})
@@ -764,6 +942,9 @@ func (m *model) items(p page, space int) []string {
 
 func (m *model) body(p page, space int) []string {
 	c := m.s.caps
+	if p.nowrap {
+		return m.flatBody(p, space)
+	}
 	var all []string
 	for _, l := range p.body {
 		for _, w := range wrap(l, m.w-1, 5) {
@@ -776,6 +957,37 @@ func (m *model) body(p page, space int) []string {
 	rows := append([]string(nil), all[*off:end]...)
 	if len(all) > space {
 		m.lay.position = fmt.Sprintf("lines %d-%d of %d", *off+1, end, len(all))
+	}
+	return rows
+}
+
+// flatBody draws a body that does not wrap: only the lines on screen are
+// drawn, each from the page's sideways offset and cut at the edge, so a
+// command's long output costs only what shows.
+func (m *model) flatBody(p page, space int) []string {
+	c := m.s.caps
+	g := c.G()
+	off := m.s.offset()
+	*off = max(0, min(*off, len(p.body)-space))
+	end := min(len(p.body), *off+space)
+	hoff := 0
+	if n := len(m.s.stack); n > 0 {
+		hoff = m.s.stack[n-1].hoff
+	}
+	rows := make([]string, 0, end-*off)
+	for _, l := range p.body[*off:end] {
+		r := highlight(l, p.match).render(c)
+		if hoff > 0 {
+			r = ansi.Cut(r, hoff, hoff+maxLineRunes+1)
+		}
+		rows = append(rows, ansi.Truncate(r, m.w, g.Ellipsis))
+	}
+	if len(p.body) > space || hoff > 0 {
+		pos := fmt.Sprintf("lines %d-%d of %d", *off+1, end, len(p.body))
+		if hoff > 0 {
+			pos += fmt.Sprintf(", from column %d", hoff+1)
+		}
+		m.lay.position = pos
 	}
 	return rows
 }
@@ -804,18 +1016,15 @@ func (m *model) footer() string {
 	case m.confirmQuit:
 		return ansi.Truncate(" "+c.Badge(tui.Warning, "QUIT?")+"  "+c.Paint(tui.Keyword, "y")+" or Enter leaves, "+c.Paint(tui.Keyword, "n")+" stays", m.w, "")
 	case m.mode == "command":
-		hint := ""
-		if s := suggest(string(m.input)); len(s) > 0 {
-			hint = c.Paint(tui.Meta, "   tab: "+strings.Join(s, " "))
-		}
-		if len(m.input) == 0 && hint == "" {
-			hint = c.Paint(tui.Meta, "   type a command (Tab completes, Enter runs, Esc cancels)")
+		hint := c.Paint(tui.Meta, "   Enter runs, Esc cancels")
+		if len(m.input) == 0 {
+			hint = c.Paint(tui.Meta, "   type a command: matching ones show above (doctor, find, select, explain...)")
 		}
 		return ansi.Truncate(" "+c.Paint(tui.Keyword, ":")+string(m.input)+m.cursor()+hint, m.w, "")
 	case m.mode == "input":
 		return ansi.Truncate(" "+c.Paint(tui.Keyword, inputPrompt(m.inputTarget)+": ")+string(m.input)+m.cursor()+c.Paint(tui.Meta, "   Enter saves, Esc cancels; ~ is your home, nothing else is expanded"), m.w, "")
 	case m.mode == "filter":
-		return ansi.Truncate(" "+c.Paint(tui.Keyword, "/")+string(m.input)+m.cursor()+c.Paint(tui.Meta, "   Enter keeps the filter, Esc clears it"), m.w, "")
+		return ansi.Truncate(" "+c.Paint(tui.Keyword, "/")+string(m.input)+m.cursor()+c.Paint(tui.Meta, "   filters as you type; Enter keeps it, Esc clears it"), m.w, "")
 	case m.numBuf != "":
 		return " " + c.Paint(tui.Keyword, "row "+m.numBuf) + c.Paint(tui.Meta, "  type more digits or press Enter")
 	case m.textMode && m.s.flash == "":
@@ -831,6 +1040,10 @@ func (m *model) footer() string {
 		// in a badge, then the message.
 		label := map[tui.Role]string{tui.Critical: "ERROR", tui.Warning: "WARNING", tui.Info: "INFO", tui.OK: "DONE"}[role]
 		return ansi.Truncate(" "+c.Badge(role, label)+"  "+c.Paint(role, flashText(c, role, m.s.flash)), m.w, c.G().Ellipsis)
+	}
+	if n := m.s.sel.len(); n > 0 {
+		// The selection bar: how many are marked and what acts on them.
+		return ansi.Truncate(" "+c.Badge(tui.Info, fmt.Sprintf("%d SELECTED", n))+"  "+c.Paint(tui.Keyword, ":selection")+c.Paint(tui.Meta, " summary, compare, correlate  ")+c.Paint(tui.Keyword, "Space")+c.Paint(tui.Meta, " mark  ")+c.Paint(tui.Keyword, ":select none")+c.Paint(tui.Meta, " clears"), m.w, c.G().Ellipsis)
 	}
 	keys := [][2]string{{"click/num/arrows", "select"}, {"Enter", "open"}, {"Esc", "back"}, {"Tab", "screens"}, {"/", "filter"}, {":", "command"}, {"?", "help"}, {"q", "quit"}}
 	var b strings.Builder
@@ -865,9 +1078,49 @@ func (m *model) cursor() string {
 func fit(left, right string, width int) string {
 	lw, rw := ansi.StringWidth(left), ansi.StringWidth(right)
 	if lw+rw+1 > width {
-		return ansi.Truncate(left, width, "")
+		// The left part is cut, never the right one (the READ-ONLY and
+		// TEXT MODE badges), while the left keeps some room.
+		if width-rw-1 < 12 {
+			return ansi.Truncate(left, width, "")
+		}
+		left = ansi.Truncate(left, width-rw-1, "")
+		lw = ansi.StringWidth(left)
 	}
 	return left + strings.Repeat(" ", width-lw-rw) + right
+}
+
+// shortMiddle cuts s to width cells in the middle, keeping its last path
+// element whole when it fits ("Replay /very/…/replay.json").
+func shortMiddle(s string, width int, ell string) string {
+	if ansi.StringWidth(s) <= width {
+		return s
+	}
+	tail := s
+	if i := strings.LastIndexAny(s, "/\\"); i >= 0 {
+		tail = s[i:]
+	}
+	ew := ansi.StringWidth(ell)
+	tw := ansi.StringWidth(tail)
+	if tw+ew+4 > width {
+		// Not even the file name fits: keep its end.
+		r := []rune(s)
+		keep := max(0, width-ew)
+		if keep > len(r) {
+			keep = len(r)
+		}
+		return ell + string(r[len(r)-keep:])
+	}
+	head := ansi.Truncate(s, width-tw-ew, "")
+	return head + ell + tail
+}
+
+// dotSep is the separator between header parts: a middle dot, or a
+// comma without Unicode.
+func dotSep(c tui.Caps) string {
+	if c.Unicode {
+		return " · "
+	}
+	return ", "
 }
 
 var unicodeSpinner = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
