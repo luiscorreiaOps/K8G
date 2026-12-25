@@ -97,6 +97,9 @@ type item struct {
 	// copy is the command a click on the row copies: a shown command's
 	// lines, which are not rows to select (no number, no cursor).
 	copy string
+	// sorts are a heading row's sortable columns, from the line's start,
+	// for clicks.
+	sorts []span
 }
 
 type button struct {

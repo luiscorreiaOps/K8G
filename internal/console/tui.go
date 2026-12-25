@@ -994,6 +994,13 @@ func (m *model) items(p page, space int) []string {
 		case it.copy != "":
 			m.lay.zones = append(m.lay.zones, zone{y: m.lay.itemsTop + len(rows), x0: 0, x1: m.w, tab: -1, item: -1, button: -1, copy: it.copy})
 		}
+		// A heading row: each sortable title sorts by its column.
+		base := ansi.StringWidth(pointer + num)
+		for _, sp := range it.sorts {
+			if x0 := base + sp.x0; x0 < m.w {
+				m.lay.zones = append(m.lay.zones, zone{y: m.lay.itemsTop + len(rows), x0: x0, x1: min(base+sp.x1, m.w), tab: -1, item: -1, button: -1, sort: sp.col})
+			}
+		}
 		rows = append(rows, text)
 	}
 	if len(p.items) > space {

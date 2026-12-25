@@ -97,7 +97,7 @@ contains.
   blue, copied with `e` or one click on it (OSC 52, or `wl-copy`/`xsel`
   run without a shell); the screen loads in modules (SLOs, SLAs,
   period, incidents), each showing its figures and progress on its
-  own; a
+  own; its tables sort by any column, as the list screens do; a
   resource's incidents keep to its cluster when one `--db` holds several
   (`slo report --cluster`); up to 500 SLOs and 500 SLAs per file.
 - Read-only by default: collection uses GET only, and the console has no

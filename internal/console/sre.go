@@ -550,6 +550,9 @@ func (s *state) srePage() page {
 	if db == "" {
 		facts = append(facts, "no --db")
 	}
+	if s.sort[tabSRE].col != 0 && s.sre.declErr == "" {
+		facts = append(facts, s.sortLabelOf(tabSRE))
+	}
 	switch {
 	case s.sre.loading:
 		// Each module shows its figures when it has them; the line says
@@ -625,15 +628,17 @@ func (s *state) srePage() page {
 		p.items = append(p.items, item{l: txt("   ", tui.Meta, "none yet: n writes one, v starts from a Pod or workload")})
 	}
 	var rows [][]line
-	for _, d := range s.sre.decl.SLOs {
-		rows = append(rows, s.sloRow(d))
+	slos := s.sre.decl.SLOs
+	sloIdx := s.sreOrder(len(slos), func(i, col int) sortKey { return s.sloKey(slos[i], col) })
+	for _, i := range sloIdx {
+		rows = append(rows, s.sloRow(slos[i]))
 	}
 	if len(rows) > 0 {
-		head := []line{txt(tui.Meta, "NAME"), txt(tui.Meta, "STATE"), txt(tui.Meta, "OBJECTIVE"), txt(tui.Meta, "ATTAINED"), txt(tui.Meta, "BUDGET LEFT"), txt(tui.Meta, "BURN 1H"), txt(tui.Meta, "WINDOW")}
+		titles := []string{"NAME", "STATE", "OBJECTIVE", "ATTAINED", "BUDGET LEFT", "BURN 1H", "WINDOW"}
 		if s.sre.period != "" {
-			head = []line{txt(tui.Meta, "NAME"), txt(tui.Meta, "STATE"), txt(tui.Meta, "OBJECTIVE"), txt(tui.Meta, "ATTAINED"), txt(tui.Meta, "USED"), txt(tui.Meta, "COVERAGE")}
+			titles = []string{"NAME", "STATE", "OBJECTIVE", "ATTAINED", "USED", "COVERAGE"}
 		}
-		rows = append([][]line{head}, rows...)
+		rows = append([][]line{s.headingCells(tabSRE, titles, false)}, rows...)
 	}
 	// The name gives way first, so the figures fit an 80-column screen.
 	name := 40
@@ -644,12 +649,13 @@ func (s *state) srePage() page {
 	if s.sre.period != "" {
 		cols = []col{{max: name}, {max: 10}, {max: 9, right: true}, {max: 9, right: true}, {max: 9, right: true}, {}}
 	}
-	for i, l := range align(ell, "  ", cols, rows...) {
+	aligned, widths := alignWidths(ell, "  ", cols, rows...)
+	for i, l := range aligned {
 		if i == 0 {
-			p.items = append(p.items, item{l: append(txt("   "), l...)})
+			p.items = append(p.items, item{l: append(txt("   "), l...), sorts: spans(3, "  ", widths, len(widths))})
 			continue
 		}
-		d := s.sre.decl.SLOs[i-1]
+		d := slos[sloIdx[i-1]]
 		p.items = append(p.items, item{l: append(txt("   "), l...), id: "slo/" + d.Name, act: func(st *state) *job { st.push(st.sloPage(d.Name)); return nil }})
 	}
 	// SLAs.
@@ -659,18 +665,26 @@ func (s *state) srePage() page {
 		p.items = append(p.items, item{l: txt("   ", tui.Meta, "none yet: l builds one over your SLOs")})
 	}
 	rows = nil
-	for _, a := range s.sre.decl.SLAs {
-		rows = append(rows, s.slaRow(a))
+	slas := s.sre.decl.SLAs
+	slaIdx := s.sreOrder(len(slas), func(i, col int) sortKey { return s.slaKey(slas[i], col) })
+	for _, i := range slaIdx {
+		rows = append(rows, s.slaRow(slas[i]))
 	}
 	if len(rows) > 0 {
-		rows = append([][]line{{txt(tui.Meta, "NAME"), txt(tui.Meta, "STATE"), txt(tui.Meta, "PERIOD"), txt(tui.Meta, "WITH")}}, rows...)
+		// Only NAME and STATE sort the SLAs; the arrow shows on them.
+		head := []line{txt(tui.Strong, "NAME"), txt(tui.Strong, "STATE"), txt(tui.Strong, "PERIOD"), txt(tui.Strong, "WITH")}
+		if col := s.sort[tabSRE].col; col == 1 || col == 2 {
+			copy(head[:2], s.headingCells(tabSRE, []string{"NAME", "STATE"}, false))
+		}
+		rows = append([][]line{head}, rows...)
 	}
-	for i, l := range align(ell, "  ", []col{{max: name}, {max: 15}, {max: 16}, {}}, rows...) {
+	aligned, widths = alignWidths(ell, "  ", []col{{max: name}, {max: 15}, {max: 16}, {}}, rows...)
+	for i, l := range aligned {
 		if i == 0 {
-			p.items = append(p.items, item{l: append(txt("   "), l...)})
+			p.items = append(p.items, item{l: append(txt("   "), l...), sorts: spans(3, "  ", widths, 2)})
 			continue
 		}
-		a := s.sre.decl.SLAs[i-1]
+		a := slas[slaIdx[i-1]]
 		p.items = append(p.items, item{l: append(txt("   "), l...), id: "sla/" + a.Name, act: func(st *state) *job { st.push(st.slaPage(a.Name)); return nil }})
 	}
 	if s.sre.err != "" {

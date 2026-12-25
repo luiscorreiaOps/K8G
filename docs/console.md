@@ -69,7 +69,10 @@ Every action works four ways:
   resource where there is no list ([Search](#search)).
 - **Marking:** Space marks the resource of the selected row; Shift+click
   marks a range ([Selection](#selection)).
-- **Sorting:** Findings, Incidents and Coverage sort by a column.
+- **Sorting:** Findings, Incidents, Coverage and the SRE screen sort by
+  a column (on SRE: name, state worst first, objective, attained,
+  budget, burn, window; the SLAs follow name and state; its default is
+  the file's order, and a row still loading or without data stays last).
   Shift+right picks the next column, Shift+left the previous one (`>` and
   `<` do the same; past the last comes K8G's default order: severity, then
   resource);

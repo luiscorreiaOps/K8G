@@ -860,14 +860,7 @@ func tuiStatus(status string) tui.Role {
 
 func (s *state) help() page {
 	k := func(key, what string) line { return txt("   ", tui.Keyword, fmt.Sprintf("%-28s", key), what) }
-	// Copying is the first thing a mouse-driven screen hides: say how,
-	// before anything else.
-	body := append(s.callout("t  text mode: select and copy with the mouse",
-		"The console takes the mouse for clicks, so the terminal cannot select",
-		"text. Press t: the terminal gets the mouse back, drag to select and",
-		"copy; t again or Esc returns. A shown command copies with e.",
-	), nil)
-	body = append(body, []line{
+	body := []line{
 		s.section("NAVIGATE", "every action works by mouse, number, arrows or command"),
 		k("click", "select a row, click again to open; click a tab or a [n] button"),
 		k("1-9 (and 10+ Enter)", "open row or button by number"),
@@ -878,7 +871,7 @@ func (s *state) help() page {
 		k("o f i m c s p h", "Overview, Findings, Incidents, Map, Coverage, SRE, Preferences (also ,), Help"),
 		k("/", "filter the list on screen as you type; elsewhere search every resource"),
 		k("Space  Shift+click", "mark the selected row's resource; mark a range"),
-		k("Shift+left/right  < >", "sort Findings, Incidents or Coverage by the previous or next column; scroll a command's output sideways"),
+		k("Shift+left/right  < >", "sort Findings, Incidents, Coverage or the SRE tables by the previous or next column; scroll a command's output sideways"),
 		k("Shift+up/down", "sort ascending or descending; or click a column heading (again flips it)"),
 		k("r", "collect a new snapshot"),
 		k("a", "ask the AI model a fixed question about the selected finding or incident, the open page, or Coverage"),
@@ -910,7 +903,7 @@ func (s *state) help() page {
 		k(":overview ... :help", "go to a screen (:preferences, or :settings)"),
 		k(":quit", "leave"),
 		nil,
-	}...)
+	}
 	body = append(body, s.section("SRE", "s opens it; needs --sre-file to change SLOs and SLAs"),
 		k("Enter", "an SLO or SLA: its figures; w edits it, d removes it"),
 		k("n  l", "a new SLO, a new SLA: a form, written only on w (Save)"),

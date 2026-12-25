@@ -3,6 +3,7 @@ package console
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -732,12 +733,12 @@ func TestCopyCommandIsTheShownCommandOnOneLine(t *testing.T) {
 	}
 }
 
-// Help opens with how to copy: text mode and its key, before the keys.
-func TestHelpSaysHowToCopyFirst(t *testing.T) {
-	m := keys(t, start(t, fixture(t), caps[0], 120, 40), "h")
+// Help lists text mode and its key like every other key, and the key
+// that copies a shown command; no note box above the keys.
+func TestHelpListsTextModeLikeTheOtherKeys(t *testing.T) {
+	m := keys(t, start(t, fixture(t), caps[0], 160, 60), "h")
 	v := stripStyle(view(m))
-	tm, nav := strings.Index(v, "t  text mode: select and copy with the mouse"), strings.Index(v, "NAVIGATE")
-	if tm < 0 || nav < 0 || tm > nav || !strings.Contains(v, "copies with e") {
+	if strings.Contains(v, "select and copy with the mouse") || !strings.Contains(v, "text mode: the terminal takes the mouse") || !strings.Contains(v, "copy it as one line") {
 		t.Fatalf("help:\n%s", v)
 	}
 }
@@ -886,5 +887,109 @@ func TestSREFileOverTheLimitIsRefusedInFull(t *testing.T) {
 		if strings.Contains(v, bad) {
 			t.Fatalf("shows %q for a refused file:\n%s", bad, v)
 		}
+	}
+}
+
+// Up arrows and the mouse wheel go back to the top of a long SRE screen:
+// past the first SLO the strips above it show again, as Home shows them.
+func TestUpGoesBackToTheTopOfALongScreen(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("apiVersion: k8g.sre/v1alpha1\nslos:\n")
+	for i := range 60 {
+		fmt.Fprintf(&b, "  - name: s%03d\n    objective: 99\n    window: 1d\n    sli:\n      incidents:\n        namespace: shop\n        watchedSince: \"2026-12-01T00:00:00Z\"\n", i)
+	}
+	src := sreFixture(t, b.String())
+	src.fakeSRE.db = "/work/k8g.db"
+	m := keys(t, start(t, src, caps[0], 120, 40), "s")
+	top := func(how string) {
+		t.Helper()
+		if v := stripStyle(view(m)); !strings.Contains(v, "RELIABILITY") || !strings.Contains(v, "INCIDENTS") {
+			t.Fatalf("%s: the top is not shown:\n%s", how, v)
+		}
+	}
+	for range 40 {
+		m = keys(t, m, "down")
+	}
+	for range 45 {
+		m = keys(t, m, "up")
+	}
+	top("up arrows")
+	for range 10 {
+		m = drive(t, m, mouseMsg{x: 5, y: 20, button: mouseWheelDown})
+	}
+	if strings.Contains(stripStyle(view(m)), "RELIABILITY") {
+		t.Fatal("the wheel did not scroll down")
+	}
+	for range 30 {
+		m = drive(t, m, mouseMsg{x: 5, y: 20, button: mouseWheelUp})
+	}
+	top("mouse wheel")
+}
+
+// The SRE screen sorts its SLOs as the list screens sort: by a column
+// with Shift+left/right or :sort, either way with Shift+up/down, or by a
+// click on a heading; a row without a value stays last.
+func TestSRESortsLikeTheLists(t *testing.T) {
+	src := sreFixture(t, consoleSREThree)
+	f64 := func(v float64) *float64 { return &v }
+	src.fakeSRE.ov = &SREOverview{
+		SLOs: []sre.SLOStatus{
+			{Name: "api", Objective: 99.9, Window: "30d", State: sre.StateExhausted, AttainmentPercent: f64(98), Budget: sre.ErrorBudget{RemainingPercent: f64(-50)}},
+			{Name: "web", Objective: 99.5, Window: "7d", State: sre.StateOK, AttainmentPercent: f64(99.9), Budget: sre.ErrorBudget{RemainingPercent: f64(80)}},
+			{Name: "jobs", Objective: 99, Window: "7d", State: sre.StateAtRisk},
+		},
+		SLAs: []sre.SLAStatus{{Name: "gold", Party: "customer-a", State: sre.SLABreached}},
+	}
+	m := keys(t, start(t, src, caps[0], 170, 60), "s")
+	order := func() string {
+		t.Helper()
+		var got []string
+		for _, l := range strings.Split(stripStyle(view(m)), "\n") {
+			for _, n := range []string{"api", "web", "jobs"} {
+				// A row: its number, then its name (the cursor's has a mark).
+				f := strings.Fields(strings.TrimPrefix(strings.TrimSpace(l), "›"))
+				if len(f) > 1 && f[1] == n {
+					if _, err := strconv.Atoi(f[0]); err == nil {
+						got = append(got, n)
+					}
+				}
+			}
+		}
+		return strings.Join(got, ",")
+	}
+	if got := order(); got != "api,web,jobs" {
+		t.Fatalf("file order: %s", got)
+	}
+	m = keys(t, m, "shift+right", "shift+right")
+	if got := order(); got != "api,jobs,web" || !strings.Contains(stripStyle(view(m)), "sorted by state, ascending") {
+		t.Fatalf("by state: %s\n%s", got, stripStyle(view(m)))
+	}
+	m = keys(t, m, "shift+down")
+	if got := order(); got != "web,jobs,api" {
+		t.Fatalf("by state, descending: %s", got)
+	}
+	st(m).sortCommand("budget desc")
+	// jobs has no budget: last either way.
+	if got := order(); got != "web,api,jobs" {
+		t.Fatalf("by budget, descending: %s", got)
+	}
+	st(m).sortCommand("budget")
+	if got := order(); got != "api,web,jobs" {
+		t.Fatalf("by budget: %s", got)
+	}
+	// A click on OBJECTIVE sorts by it.
+	rows := strings.Split(stripStyle(view(m)), "\n")
+	for y, r := range rows {
+		if x := strings.Index(r, "OBJECTIVE"); x > 0 {
+			m = drive(t, m, mouseMsg{x: x + 1, y: y, button: mouseLeft, press: true})
+			break
+		}
+	}
+	if got := order(); got != "jobs,web,api" || !strings.Contains(stripStyle(view(m)), "sorted by objective, ascending") {
+		t.Fatalf("by objective (click): %s", got)
+	}
+	st(m).sortCommand("")
+	if got := order(); got != "api,web,jobs" {
+		t.Fatalf("back to the file's order: %s", got)
 	}
 }

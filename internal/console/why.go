@@ -328,7 +328,7 @@ func (s *state) whyResult(msg whyMsg, filter string) page {
 			if len(p.items) > 0 {
 				p.items = append(p.items, item{})
 			}
-			p.items = append(p.items, item{l: s.section("COMMANDS", "text only; K8G runs none; a click copies a read-only one")})
+			p.items = append(p.items, item{l: s.section("COMMANDS", "text only; K8G runs none")})
 			for _, c := range w.Answer.Commands {
 				mark, copy := g.Check+" ", c.Text
 				if !c.ReadOnly {

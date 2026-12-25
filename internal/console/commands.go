@@ -377,6 +377,22 @@ func (s *state) move(delta int) {
 		i = j
 	}
 	s.setCursor(i)
+	// Going up past the first row that opens shows what is above it (a
+	// screen's strips and headings), as Home does: they are no rows to
+	// select, so the cursor alone never brings them back.
+	if step < 0 && !hasActBefore(p, i) {
+		*s.offset() = 0
+	}
+}
+
+// hasActBefore reports whether a row before i opens.
+func hasActBefore(p page, i int) bool {
+	for j := 0; j < i && j < len(p.items); j++ {
+		if p.items[j].act != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // open runs the selected item's action.

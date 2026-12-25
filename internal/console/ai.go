@@ -237,7 +237,7 @@ func (s *state) aiBody(a ask.Answer) (body []line, copies map[int]string) {
 	}
 	body = append(body, tools...)
 	if len(a.Commands) > 0 {
-		body = append(body, nil, s.section("COMMANDS", "text only; K8G runs none; a click copies a read-only one"))
+		body = append(body, nil, s.section("COMMANDS", "text only; K8G runs none"))
 		for _, c := range a.Commands {
 			role, mark := tui.OK, g.Check
 			if !c.ReadOnly {

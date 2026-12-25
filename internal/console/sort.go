@@ -25,6 +25,7 @@ var sortColumns = map[int][]string{
 	tabFindings:  {"severity", "resource", "rule"},
 	tabIncidents: {"severity", "resource", "findings", "rules"},
 	tabCoverage:  {"resource", "status", "objects", "pages"},
+	tabSRE:       {"name", "state", "objective", "attained", "budget", "burn", "window"},
 }
 
 // sortKey is one row's value in the sort column: a number or a text.
@@ -78,13 +79,16 @@ func (s *state) sortable() bool {
 func (s *state) setSort(spec sortSpec) {
 	s.sort[s.tab] = spec
 	s.cursor[s.tab], s.off[s.tab] = 0, 0
+	if s.tab == tabSRE {
+		s.sreTouched()
+	}
 	s.say(s.sortLabel())
 }
 
 // sortStep moves the sort column by delta, through the default order.
 func (s *state) sortStep(delta int) {
 	if !s.sortable() {
-		s.say("this screen has no columns to sort; Findings, Incidents and Coverage do")
+		s.say("this screen has no columns to sort; Findings, Incidents, Coverage and SRE do")
 		return
 	}
 	n := len(sortColumns[s.tab]) + 1
@@ -96,7 +100,7 @@ func (s *state) sortStep(delta int) {
 // sortDirection sets the current list's direction.
 func (s *state) sortDirection(desc bool) {
 	if !s.sortable() {
-		s.say("this screen has no columns to sort; Findings, Incidents and Coverage do")
+		s.say("this screen has no columns to sort; Findings, Incidents, Coverage and SRE do")
 		return
 	}
 	spec := s.sort[s.tab]
@@ -123,7 +127,7 @@ func (s *state) sortHeader(col int) {
 // to the default order.
 func (s *state) sortCommand(arg string) {
 	if !s.sortable() {
-		s.fail("sort works on Findings, Incidents and Coverage")
+		s.fail("sort works on Findings, Incidents, Coverage and SRE")
 		return
 	}
 	cols := sortColumns[s.tab]
@@ -163,6 +167,9 @@ func (s *state) sortLabel() string { return s.sortLabelOf(s.tab) }
 func (s *state) sortLabelOf(t int) string {
 	spec := s.sort[t]
 	if spec.col == 0 {
+		if t == tabSRE {
+			return "file order"
+		}
 		if t == tabCoverage {
 			return "default order: problems first, then resource"
 		}
