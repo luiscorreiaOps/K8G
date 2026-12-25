@@ -14,6 +14,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/logx"
+	"github.com/luiscorreiaOps/K8G/internal/progress"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -296,13 +297,32 @@ func Collect(ctx context.Context, client dynamic.Interface, cfg *rest.Config, cl
 	if o.AntreaPolicies {
 		clusterScopedResources = append(append([]schema.GroupVersionResource{}, clusterScopedResources...), AntreaClusterNetworkPoliciesGVR, AntreaTiersGVR)
 	}
+	steps := len(clusterScopedResources) + 1 // CoreDNS
+	for _, gvr := range namespacedResources {
+		if gvr == eventsGVR {
+			steps++ // Events are one step over every namespace
+		} else {
+			steps += len(namespaces)
+		}
+	}
+	if o.GatekeeperConstraints {
+		steps++
+	}
+	if o.SchedulingSimulation {
+		steps++
+	}
+	track := progress.Start(ctx, steps)
+	defer track.Finish()
 	for _, gvr := range clusterScopedResources {
+		track.Begin("reading " + gvr.Resource)
 		c, evs := collectResource(ctx, client, discover, available, failed, gvr, false, ns, o, cluster, &total, &bytesUsed)
 		c.Namespace = scope
 		b.Evidence = append(b.Evidence, evs...)
 		b.Coverage = append(b.Coverage, c)
+		track.Next()
 	}
 	if o.GatekeeperConstraints {
+		track.Begin("reading Gatekeeper constraints")
 		gvrs, groupCoverage := gatekeeperConstraintGVRs(discover, available, failed)
 		if groupCoverage != nil {
 			groupCoverage.Namespace = scope
@@ -314,6 +334,7 @@ func Collect(ctx context.Context, client dynamic.Interface, cfg *rest.Config, cl
 			b.Evidence = append(b.Evidence, evs...)
 			b.Coverage = append(b.Coverage, c)
 		}
+		track.Next()
 	}
 	// Events are listed last: a busy cluster holds thousands of them, and
 	// listing them earlier spent the shared budget before the workloads
@@ -327,25 +348,33 @@ func Collect(ctx context.Context, client dynamic.Interface, cfg *rest.Config, cl
 		}
 		var parts []domain.Coverage
 		for _, n := range namespaces {
+			track.Begin(readingIn(gvr.Resource, n))
 			c, evs := collectResource(ctx, client, discover, available, failed, gvr, true, n, o, cluster, &total, &bytesUsed)
 			c.Namespace = n
 			b.Evidence = append(b.Evidence, evs...)
 			parts = append(parts, c)
+			track.Next()
 		}
 		b.Coverage = append(b.Coverage, mergeNamespaceCoverage(parts, scope))
 	}
+	track.Begin("reading CoreDNS")
 	coreDNSEvs, coreDNSCoverage := collectCoreDNSInsight(ctx, client, b.Evidence, cluster, o, &total, &bytesUsed)
 	b.Evidence = append(b.Evidence, coreDNSEvs...)
 	if merged, ok := mergeScopedCoverage(coreDNSCoverage, scope); ok {
 		b.Coverage = append(b.Coverage, merged)
 	}
+	track.Next()
 	if events {
+		track.Begin("reading events")
 		parts, evs := collectEvents(ctx, client, discover, available, failed, namespaces, o, cluster, &total, &bytesUsed)
 		b.Evidence = append(b.Evidence, evs...)
 		b.Coverage = append(b.Coverage, mergeNamespaceCoverage(parts, scope))
+		track.Next()
 	}
 	if o.SchedulingSimulation {
+		track.Begin("simulating scheduling")
 		simulateScheduling(ctx, client, o, b.Evidence)
+		track.Next()
 	}
 	for _, e := range b.Evidence {
 		if domain.NetworkPolicyEngine(e.Observation.Ref) != "" {
@@ -355,6 +384,15 @@ func Collect(ctx context.Context, client dynamic.Interface, cfg *rest.Config, cl
 		}
 	}
 	return b
+}
+
+// readingIn names a step: the resource, and the namespace when there is
+// one.
+func readingIn(resource, ns string) string {
+	if ns == "" {
+		return "reading " + resource
+	}
+	return "reading " + resource + " in " + ns
 }
 
 // collectResource lists one GVR page by page until done or until the context

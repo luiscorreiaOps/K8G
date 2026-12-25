@@ -6,7 +6,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -180,6 +182,60 @@ func ShortClusterName(s string) string {
 	return s
 }
 
+// contextNotFound says which context was looked for and in which files,
+// so a KUBECONFIG naming a file that is gone, or a kubeconfig with no
+// current context, is not mistaken for a wrong --context. It keeps the
+// words "context not found" that doctor maps to its fix.
+func contextNotFound(rules *clientcmd.ClientConfigLoadingRules, name string) error {
+	paths := rules.GetLoadingPrecedence()
+	if rules.ExplicitPath != "" {
+		paths = []string{rules.ExplicitPath}
+	}
+	var read, missing []string
+	for _, p := range paths {
+		if _, err := os.Stat(p); err == nil {
+			read = append(read, printable(p))
+		} else {
+			missing = append(missing, printable(p))
+		}
+	}
+	from := "no kubeconfig file exists"
+	if len(read) > 0 {
+		from = "read from " + strings.Join(read, ", ")
+	}
+	if len(missing) > 0 {
+		from += "; missing: " + strings.Join(missing, ", ")
+	}
+	if name == "" {
+		return fmt.Errorf("kubeconfig context not found: the kubeconfig has no current context (%s); pass --context NAME or run 'kubectl config use-context NAME' ('kubectl config get-contexts' lists them)", from)
+	}
+	return fmt.Errorf("kubeconfig context not found: %s is not in the kubeconfig (%s); 'kubectl config get-contexts' lists the contexts", safeName(name), from)
+}
+
+// printable drops control and bidirectional formatting characters from a
+// path taken from KUBECONFIG, so it cannot rewrite the terminal or reorder
+// the message, and bounds its length.
+func printable(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) || (r >= 0x200b && r <= 0x200f) || (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069) {
+			return -1
+		}
+		return r
+	}, s)
+	if len(s) > 256 {
+		s = s[:256] + "..."
+	}
+	return s
+}
+
+// safeName quotes a kubeconfig name for a message: printable and short.
+func safeName(s string) string {
+	if len(s) > 128 {
+		s = s[:128]
+	}
+	return strconv.Quote(s)
+}
+
 func buildRESTConfig(o Options) (*rest.Config, string, error) {
 	var cfg *rest.Config
 	if o.InCluster {
@@ -204,7 +260,7 @@ func buildRESTConfig(o Options) (*rest.Config, string, error) {
 		}
 		c := raw.Contexts[name]
 		if c == nil {
-			return nil, "", errors.New("kubeconfig context not found")
+			return nil, "", contextNotFound(rules, name)
 		}
 		if a := raw.AuthInfos[c.AuthInfo]; a != nil {
 			if a.Exec != nil && !o.AllowExecAuth {

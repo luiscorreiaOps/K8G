@@ -118,6 +118,6 @@ contains.
   on stdin, behind the same consent and egress guard as a hosted provider.
 - AI tools for `k8g ask`: the model may run K8G's read-only tools (findings,
   investigate, explain, topology, coverage, incidents, select, correlate,
-  why-down, cases with `--db`, doctor, knowledge pack) to check its answer, each call validated,
-  bounded, logged and listed in the answer (`--ai-tools on|off`,
-  `ai.tools`, `k8g ask tools`).
+  why-down, cases with `--db`, doctor, knowledge pack) to check its answer,
+  each call validated, bounded, logged and listed in the answer (`--ai-tools
+  on|off`, `ai.tools`, `k8g ask tools`).

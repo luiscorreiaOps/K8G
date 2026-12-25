@@ -54,7 +54,7 @@ func connectionFix(err string) string {
 	case strings.Contains(err, "--allow-exec-auth"):
 		return "The kubeconfig authenticates through an exec plugin (for example 'aws eks get-token'). Pass --allow-exec-auth if you trust that kubeconfig."
 	case strings.Contains(err, "context not found"):
-		return "The --context name is not in the kubeconfig. List contexts with 'kubectl config get-contexts' and pass one of them, or add the cluster (EKS: 'aws eks update-kubeconfig --name <cluster>')."
+		return "The context K8G looked for is not in the kubeconfig it read (the message names both; a KUBECONFIG naming a file that no longer exists reads as empty). List contexts with 'kubectl config get-contexts' and pass one with --context, select one with 'kubectl config use-context', unset a stale KUBECONFIG, or add the cluster (EKS: 'aws eks update-kubeconfig --name <cluster>')."
 	case strings.Contains(err, "cannot load kubeconfig"):
 		return "No readable kubeconfig. Set --kubeconfig or KUBECONFIG, or create one (EKS: 'aws eks update-kubeconfig --name <cluster>'; GKE: 'gcloud container clusters get-credentials'; AKS: 'az aks get-credentials')."
 	case strings.Contains(err, "in-cluster credentials unavailable"):

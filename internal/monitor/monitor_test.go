@@ -324,9 +324,9 @@ func TestStopOnCancellationAndOutputFailure(t *testing.T) {
 	}
 }
 func TestDeadlineInterruptsWait(t *testing.T) {
+	b := fixture(t) // built first: under -race it can take longer than the deadline
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	b := fixture(t)
 	calls := 0
 	start := time.Now()
 	err := Run(ctx, 2, time.Second, nil, nil, "", func(context.Context) (domain.Bundle, error) { calls++; return b, nil }, func(Sample) error { return nil })
