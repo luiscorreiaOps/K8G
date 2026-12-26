@@ -993,3 +993,22 @@ func TestSRESortsLikeTheLists(t *testing.T) {
 		t.Fatalf("back to the file's order: %s", got)
 	}
 }
+
+// Every key in Help leaves at least two spaces before what it does, even
+// one as wide as its column.
+func TestHelpKeysNeverTouchTheirText(t *testing.T) {
+	if got := keyCol("123456789012345678901234567890", 28); !strings.HasSuffix(got, "0  ") {
+		t.Fatalf("keyCol: %q", got)
+	}
+	if got := keyCol("ab", 6); got != "ab    " {
+		t.Fatalf("keyCol: %q", got)
+	}
+	m := keys(t, start(t, fixture(t), caps[0], 200, 120), "h")
+	for _, l := range strings.Split(stripStyle(view(m)), "\n") {
+		for _, k := range []string{":select <query>|all|none", ":doctor, :version, ..."} {
+			if i := strings.Index(l, k); i >= 0 && !strings.HasPrefix(l[i+len(k):], "  ") {
+				t.Fatalf("help line: %q", l)
+			}
+		}
+	}
+}

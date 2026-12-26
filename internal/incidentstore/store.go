@@ -121,9 +121,33 @@ func Open(path string) (*Store, error) {
 		_ = db.Close()
 		// A busy file is another process's database now: keep it.
 		removeCreated(path, created && !isBusy(err))
-		return nil, err
+		return nil, explainCantOpen(path, err)
 	}
 	return s, nil
+}
+
+// explainCantOpen replaces SQLite's bare "unable to open database file"
+// with the file it could not open and why, such as a database or its -wal
+// written by another account.
+func explainCantOpen(path string, err error) error {
+	if !strings.Contains(err.Error(), "unable to open database file") {
+		return err
+	}
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		f, oerr := os.OpenFile(path+suffix, os.O_RDWR, 0)
+		if oerr == nil {
+			_ = f.Close()
+			continue
+		}
+		if suffix != "" && errors.Is(oerr, os.ErrNotExist) {
+			continue
+		}
+		if errors.Is(oerr, os.ErrPermission) {
+			return fmt.Errorf("%w (K8G needs to read and write it: it may belong to another user, as when another account or a container created it)", oerr)
+		}
+		return oerr
+	}
+	return err
 }
 
 // prepareFile makes sure the database file at path is private before

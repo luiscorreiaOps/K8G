@@ -108,7 +108,7 @@ It reads no Prometheus and no database. Exit 2 when invalid.`,
 			}
 			v := newReportView(out)
 			g := v.caps.G()
-			v.title("slo validate", v.caps.Paint(tui.OK, g.Check+" valid"), fmt.Sprintf("%d %s", res.SLOs, pluralWord(res.SLOs, "SLO", "SLOs")), fmt.Sprintf("%d %s", res.SLAs, pluralWord(res.SLAs, "SLA", "SLAs")))
+			v.title(cmd.Parent().Name()+" validate", v.caps.Paint(tui.OK, g.Check+" valid"), fmt.Sprintf("%d %s", res.SLOs, pluralWord(res.SLOs, "SLO", "SLOs")), fmt.Sprintf("%d %s", res.SLAs, pluralWord(res.SLAs, "SLA", "SLAs")))
 			renderStepWarnings(v, res.Warnings)
 			return v.flush(out)
 		}}

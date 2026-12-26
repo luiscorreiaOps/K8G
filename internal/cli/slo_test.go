@@ -292,3 +292,17 @@ func mustRead(t *testing.T, path string) string {
 	}
 	return string(b)
 }
+
+// sla validate names itself in its title, not slo validate.
+func TestSLAValidateNamesItself(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "sre.yaml")
+	if err := os.WriteFile(file, []byte("apiVersion: k8g.sre/v1alpha1\nslos:\n  - name: a\n    objective: 99\n    window: 30d\n    sli:\n      incidents:\n        namespace: demo\n        watchedSince: \"2026-01-01T00:00:00Z\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []string{"slo", "sla"} {
+		out, stderr, code := runCLI(t, c, "validate", "--sre-file", file)
+		if code != 0 || !strings.Contains(out, c+" validate") {
+			t.Fatalf("%s validate: code %d\n%s\n%s", c, code, out, stderr)
+		}
+	}
+}

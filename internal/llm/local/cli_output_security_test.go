@@ -1,6 +1,8 @@
 // Adversarial test fixtures used to validate LLM response safety.
 // Payloads are synthetic and must never be executed.
 
+//go:build unix
+
 package local
 
 import (

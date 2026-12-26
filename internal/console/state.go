@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
@@ -425,7 +426,7 @@ type Fixer interface {
 // failedPage is every screen while the last collection failed: what
 // failed, why, and what to do about it.
 func (s *state) failedPage(t int) page {
-	k := func(key, what string) line { return txt("   ", tui.Keyword, fmt.Sprintf("%-26s", key), what) }
+	k := func(key, what string) line { return txt("   ", tui.Keyword, keyCol(key, 26), what) }
 	body := []line{nil, answerRole(tui.Critical, "ERROR", tui.Strong, "Collection failed", tui.Meta, "  "+safe(s.src.Label())), nil,
 		s.section("CAUSE", ""), txt("   ", safeLong(s.err)), nil,
 		s.section("WHAT TO DO", "read-only; nothing here changes the cluster"),
@@ -859,7 +860,7 @@ func tuiStatus(status string) tui.Role {
 }
 
 func (s *state) help() page {
-	k := func(key, what string) line { return txt("   ", tui.Keyword, fmt.Sprintf("%-28s", key), what) }
+	k := func(key, what string) line { return txt("   ", tui.Keyword, keyCol(key, 28), what) }
 	body := []line{
 		s.section("NAVIGATE", "every action works by mouse, number, arrows or command"),
 		k("click", "select a row, click again to open; click a tab or a [n] button"),
@@ -890,10 +891,10 @@ func (s *state) help() page {
 		k(":explain <rule>", "what a finding rule means (e.g. pod.crash-loop)"),
 		k(":ns <a,b> | :ns all", "change the namespace scope and collect again"),
 		k(":find <text>", "filter the list, or search every resource; :find alone clears it"),
-		k(":select <query> | all | none", "mark resources: words, kind:, ns:, label:, owner:, node:, status:"),
+		k(":select <query>|all|none", "mark resources: words, kind:, ns:, label:, owner:, node:, status:"),
 		k(":selection", "the marked resources: summary, compare, correlate"),
 		k(":correlate <target>", "correlate the marked resources with one other"),
-		k(":doctor  :version  :cases ...", "run a read-only k8g command; type : to see which"),
+		k(":doctor, :version, ...", "run a read-only k8g command; type : to see which"),
 		k(":ask <your words>", "Ask K8G: routes your words to a fixed question and a resource"),
 		k(":sort [column] [asc|desc]", "sort the list; :sort alone restores the default order"),
 		k(":open <n>", "open row n"),
@@ -958,7 +959,7 @@ func coverageText(c domain.Coverage) string {
 // investigationFailed is the page of an investigation that failed: the
 // same shape as a failed collection.
 func (s *state) investigationFailed(tgt, took string, err error) page {
-	k := func(key, what string) line { return txt("   ", tui.Keyword, fmt.Sprintf("%-26s", key), what) }
+	k := func(key, what string) line { return txt("   ", tui.Keyword, keyCol(key, 26), what) }
 	body := []line{answerRole(tui.Critical, "ERROR", tui.Strong, "Investigation failed", "  ", targetLabel(tgt), tui.Meta, "  after "+took), nil,
 		s.section("CAUSE", ""), txt("   ", safeLong(err.Error())), nil,
 		s.section("WHAT TO DO", "read-only; nothing here changes the cluster"),
@@ -967,4 +968,13 @@ func (s *state) investigationFailed(tgt, took string, err error) page {
 		k(":doctor", "check access and what K8G can read, right here"),
 	}
 	return page{title: "Investigation failed", about: targetLabel(tgt), body: body}
+}
+
+// keyCol pads a key to its column, always leaving two spaces before the
+// text that follows, even when the key is as wide as the column.
+func keyCol(key string, width int) string {
+	if n := utf8.RuneCountInString(key); n+2 > width {
+		return key + "  "
+	}
+	return fmt.Sprintf("%-*s", width, key)
 }
