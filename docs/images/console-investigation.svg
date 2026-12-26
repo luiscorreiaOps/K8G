@@ -5,7 +5,8 @@
 <text x="24.4" y="40.0" fill="#14161b" font-weight="bold" xml:space="preserve"> K8G </text>
 <text x="66.4" y="40.0" fill="#d7dae0" xml:space="preserve">  Replay snapshot.json</text>
 <text x="251.2" y="40.0" fill="#d7dae0" opacity="0.5" xml:space="preserve"> · </text>
-<text x="276.4" y="40.0" fill="#d7dae0" xml:space="preserve">Scope demo                                               </text>
+<text x="276.4" y="40.0" fill="#d7dae0" xml:space="preserve">Scope demo  </text>
+<text x="377.2" y="40.0" fill="#98c379" xml:space="preserve">✓ investigated Pod demo/oom-test in 0.0s</text>
 <text x="755.2" y="40.0" fill="#98c379" xml:space="preserve">◈ READ-ONLY</text>
 <rect x="24.4" y="44.0" width="84.0" height="17" fill="#d7dae0"/>
 <text x="24.4" y="57.0" fill="#14161b" xml:space="preserve"> Overview </text>
@@ -17,8 +18,12 @@
 <text x="326.8" y="57.0" fill="#d7dae0" xml:space="preserve">ap   </text>
 <text x="368.8" y="57.0" fill="#e5c07b" xml:space="preserve">C</text>
 <text x="377.2" y="57.0" fill="#d7dae0" xml:space="preserve">overage   </text>
-<text x="461.2" y="57.0" fill="#e5c07b" xml:space="preserve">H</text>
-<text x="469.6" y="57.0" fill="#d7dae0" xml:space="preserve">elp  </text>
+<text x="461.2" y="57.0" fill="#e5c07b" xml:space="preserve">S</text>
+<text x="469.6" y="57.0" fill="#d7dae0" xml:space="preserve">RE   </text>
+<text x="511.6" y="57.0" fill="#e5c07b" xml:space="preserve">P</text>
+<text x="520.0" y="57.0" fill="#d7dae0" xml:space="preserve">references   </text>
+<text x="629.2" y="57.0" fill="#e5c07b" xml:space="preserve">H</text>
+<text x="637.6" y="57.0" fill="#d7dae0" xml:space="preserve">elp  </text>
 <text x="16.0" y="74.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">────────────────────────────────────────────────────────────────────────────────────────────────────</text>
 <text x="24.4" y="91.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">path</text>
 <text x="74.8" y="91.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">Overview</text>
@@ -69,8 +74,10 @@
 <text x="469.6" y="397.0" fill="#d7dae0" xml:space="preserve">oom-test</text>
 <text x="24.4" y="533.0" fill="#e5c07b" xml:space="preserve">[1]</text>
 <text x="49.6" y="533.0" fill="#d7dae0" xml:space="preserve"> Map   </text>
-<text x="108.4" y="533.0" fill="#e5c07b" xml:space="preserve">[esc]</text>
-<text x="150.4" y="533.0" fill="#d7dae0" xml:space="preserve"> Back   </text>
+<text x="108.4" y="533.0" fill="#e5c07b" xml:space="preserve">[a]</text>
+<text x="133.6" y="533.0" fill="#d7dae0" xml:space="preserve"> Ask AI   </text>
+<text x="217.6" y="533.0" fill="#e5c07b" xml:space="preserve">[esc]</text>
+<text x="259.6" y="533.0" fill="#d7dae0" xml:space="preserve"> Back   </text>
 <text x="16.0" y="550.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">────────────────────────────────────────────────────────────────────────────────────────────────────</text>
 <text x="24.4" y="567.0" fill="#e5c07b" xml:space="preserve">click/num/arrows</text>
 <text x="167.2" y="567.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">select</text>
