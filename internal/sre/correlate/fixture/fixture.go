@@ -49,7 +49,7 @@ var CollectedAt = time.Date(2026, 12, 7, 12, 30, 0, 0, time.UTC)
 const (
 	App        = "checkout"
 	ConfigMap  = "checkout-config-h4k2"
-	Secret     = "checkout-db-creds"
+	Secret     = "checkout-db-creds" // #nosec G101 -- a Secret's name in a fixture, not a credential
 	PVC        = "checkout-cache"
 	DB         = "db"
 	Policy     = "db-ingress"

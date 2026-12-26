@@ -577,7 +577,7 @@ func (a CLIAdvisor) run(ctx context.Context, t cliTarget, task, system string, o
 	if work, err = filepath.EvalSymlinks(work); err != nil {
 		return "", errors.New("terminal AI CLI: cannot resolve its work directory")
 	}
-	if err := os.Chmod(work, 0o700); err != nil {
+	if err := os.Chmod(work, 0o700); err != nil { // #nosec G302 -- a directory needs x; owner only
 		return "", err
 	}
 	outFile := filepath.Join(work, "answer.txt")
@@ -683,7 +683,7 @@ func landlockHome(home string, configPaths []string) (string, error) {
 			return "", err
 		}
 	}
-	return dir, os.Chmod(dir, 0o700)
+	return dir, os.Chmod(dir, 0o700) // #nosec G302 -- a directory needs x; owner only
 }
 
 func (a CLIAdvisor) actor() string {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -341,8 +342,11 @@ func restrictSelf(s helperSpec) error {
 		if rights == 0 {
 			return nil
 		}
+		if f < 0 || f > math.MaxInt32 {
+			return fmt.Errorf("%s: descriptor %d out of range", path, f)
+		}
 		pb := unix.LandlockPathBeneathAttr{Allowed_access: rights, Parent_fd: int32(f)}
-		_, _, errno := unix.Syscall6(unix.SYS_LANDLOCK_ADD_RULE, uintptr(fd), unix.LANDLOCK_RULE_PATH_BENEATH, uintptr(unsafe.Pointer(&pb)), 0, 0, 0)
+		_, _, errno := unix.Syscall6(unix.SYS_LANDLOCK_ADD_RULE, uintptr(fd), unix.LANDLOCK_RULE_PATH_BENEATH, uintptr(unsafe.Pointer(&pb)), 0, 0, 0) // #nosec G103 -- the syscall takes a pointer to its attribute struct
 		if errno != 0 {
 			return fmt.Errorf("%s: %w", path, errno)
 		}
@@ -387,7 +391,7 @@ func enforce(fd int, attr rulesetAttr, ports []uint16) error {
 	if attr.handledNet != 0 {
 		for _, p := range ports {
 			np := netPortAttr{allowed: unix.LANDLOCK_ACCESS_NET_CONNECT_TCP, port: uint64(p)}
-			_, _, errno := unix.Syscall6(unix.SYS_LANDLOCK_ADD_RULE, uintptr(fd), ruleNetPort, uintptr(unsafe.Pointer(&np)), 0, 0, 0)
+			_, _, errno := unix.Syscall6(unix.SYS_LANDLOCK_ADD_RULE, uintptr(fd), ruleNetPort, uintptr(unsafe.Pointer(&np)), 0, 0, 0) // #nosec G103 -- the syscall takes a pointer to its attribute struct
 			if errno != 0 {
 				return fmt.Errorf("port %d: %w", p, errno)
 			}
@@ -403,7 +407,7 @@ func enforce(fd int, attr rulesetAttr, ports []uint16) error {
 }
 
 func createRuleset(attr rulesetAttr) (int, error) {
-	fd, _, errno := unix.Syscall(unix.SYS_LANDLOCK_CREATE_RULESET, uintptr(unsafe.Pointer(&attr)), unsafe.Sizeof(attr), 0)
+	fd, _, errno := unix.Syscall(unix.SYS_LANDLOCK_CREATE_RULESET, uintptr(unsafe.Pointer(&attr)), unsafe.Sizeof(attr), 0) // #nosec G103 -- the syscall takes a pointer to its attribute struct
 	if errno != 0 {
 		return -1, errno
 	}

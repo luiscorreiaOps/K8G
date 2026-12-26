@@ -78,7 +78,7 @@ func (s *Store) enqueue(ctx context.Context, destination, fingerprint, event str
 		return false, err
 	}
 	defer tx.Rollback()
-	query := `SELECT 1 FROM outbox WHERE destination = ? AND fingerprint = ? AND status IN (?` + strings.Repeat(", ?", len(blocking)-1) + `) LIMIT 1`
+	query := `SELECT 1 FROM outbox WHERE destination = ? AND fingerprint = ? AND status IN (?` + strings.Repeat(", ?", len(blocking)-1) + `) LIMIT 1` // #nosec G202 -- only ? placeholders are joined; values are bound
 	args := []any{destination, fingerprint}
 	for _, b := range blocking {
 		args = append(args, b)

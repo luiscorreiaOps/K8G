@@ -88,12 +88,12 @@ func Append(path string, e Entry) error {
 		err = trustedLog(st)
 	}
 	if err != nil {
-		f.Close()
+		_ = f.Close()
 		return err
 	}
 	raw, err := json.Marshal(e)
 	if err != nil {
-		f.Close()
+		_ = f.Close()
 		return err
 	}
 	_, err = f.Write(append(raw, '\n'))

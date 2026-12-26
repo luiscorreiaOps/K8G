@@ -42,7 +42,7 @@ func Copy(ctx context.Context, text string) (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, path, args...)
+	cmd := exec.CommandContext(ctx, path, args...) // #nosec G204 -- path is wl-copy or xsel found on PATH, args are fixed; no shell
 	cmd.Stdin = strings.NewReader(text)
 	if err := cmd.Run(); err != nil {
 		return "", errors.New(name + " failed: " + err.Error())
