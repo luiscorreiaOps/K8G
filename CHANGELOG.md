@@ -26,6 +26,9 @@ contains.
   running, and a workload whose every desired Pod the scheduler placed. A
   refutation always comes from an observation, never from missing evidence,
   and its explanation says which observation decided it.
+- A Service with no ready endpoints splits into two hypotheses: a selector
+  that matches no Pod, and selected Pods that are not Ready, each decided
+  by the Service's own selector and the Pods' Ready condition.
 - `k8g select` and `k8g correlate`: pick a set of resources (labels,
   owner, Node, name words, status, explicit refs), summarize and compare
   it with the rest of its workload, and relate it to one other resource
@@ -48,6 +51,8 @@ contains.
 - `k8g rightsize`: requests, limits and HPA settings per workload from
   Prometheus usage, with facts, coverage and confidence; a preview, never
   applied.
+- `plan bump-cpu-limit`: the operation a `pod.cpu-throttled` finding
+  suggests, x1.5 up to 8 cores, only for a container that has a CPU limit.
 
 ### Interfaces
 
@@ -67,16 +72,21 @@ contains.
 - `k8g otlp-receive-serve`: an authenticated OTLP/HTTP receiver, so an
   OpenTelemetry Collector exporting a record at WARN or above makes K8G
   collect and persist an incident now. The record's own text never becomes a
-  finding and is never stored.
+  finding and is never stored. Also the chart's `otlp-receive` mode, with
+  `k8g otlp-receive-health` as its probe.
 - `--otel-logs` exports K8G's own log events to the OTLP endpoint as written
   locally, without terminal colors, so export cannot disclose more than the
   local log.
-- `k8g query pyroscope`: a continuous profile over a window, as the functions
-  holding the most self time; `pod.oom-killed` findings carry the matching
-  query.
+- `k8g query pyroscope`: a continuous profile over a window, as the
+  functions holding the most self time; `pod.oom-killed` findings carry the
+  matching query.
 - Notifications to webhooks, Slack, Teams, PagerDuty, Jira and ServiceNow,
   delivered from an outbox that never delays sampling; several `watch`
   processes on one `--db` queue and send each notification once.
+- An agent skill (`skills/k8g/SKILL.md`) that drives K8G read-only; a test
+  checks every command it names against the binary.
+- `k8g agui-serve`: the read-only pipeline as an AG-UI event stream, with a
+  closed request set (`scan`, `incidents`), no model and no write path.
 - REST API, MCP and A2A servers, Prometheus metrics, a Grafana dashboard,
   the Guardian admission webhook and an operator with `Incident` and
   `Investigation` resources, all installable with the Helm chart.
@@ -99,6 +109,9 @@ contains.
 - Signed remediation with approval policies, multi-party approval, a
   tamper-evident audit chain that detects removed records, the requester of
   every execution, and an external audit sink required for remote clusters.
+- `identityScopes` in a remediation policy narrows what each gateway
+  identity may execute; it can only narrow, and an identity with no entry
+  cannot execute.
 - Remediation cluster guard: `lab-remediate init` writes the executor Role
   and a ValidatingAdmissionPolicy, so the API server refuses any change by
   the executor outside its declared targets and operations, even a direct
@@ -137,3 +150,10 @@ contains.
 - AI tools: the model may run K8G's read-only tools to check its answer,
   each call validated, bounded, logged and listed in the answer
   (`--ai-tools on|off`).
+- `--model-structured-output`: OpenAI-compatible and Azure providers answer
+  as JSON that K8G validates against the task's schema itself; other
+  providers refuse the setting.
+- `--model-deep-review`: one extra request in which the model corrects what
+  the tool results do not support; an unusable review keeps the answer.
+  Both are console settings too (`ai.structured-output`,
+  `ai.deep-review`), and neither combines with a terminal AI CLI.

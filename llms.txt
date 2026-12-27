@@ -9,6 +9,7 @@ Pre-release: no published binaries or images, schemas are `v1alpha1`. Every link
 - [README](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/README.md): what K8G does, quickstart, detections, ways to run it
 - [Architecture](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/architecture.md): the read-only pipeline (collect, minimize, analyze, report), investigations, probes, incidents, remediation and every serving mode
 - [Changelog](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/CHANGELOG.md): unreleased changes
+- [Support matrix](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/support-matrix.md): what has been run against the real thing and what has not, per Kubernetes version, platform, backend, integration, Git host and model provider
 
 ## Features
 
@@ -17,7 +18,9 @@ Pre-release: no published binaries or images, schemas are `v1alpha1`. Every link
 - [Remediation operations](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/remediation-operations.md): the typed operations the guarded remediation engine can execute
 - [Selecting and correlating](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/correlate.md): `k8g select` and `k8g correlate`, picking the 50 failing Pods of a 500-Pod app, what they share, and how they relate to a Node, ConfigMap, Service or database, as relations and timing
 - [SRE](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/sre.md): `k8g cases`, incident cases, the append-only case log, and MTTD, MTTA, MTTM, MTTR and MTBF with exact definitions and limits; `k8g slo` and `k8g sla`: declared SLOs (error budget, burn rates, alerts, forecast) and SLAs per calendar period (maintenance, business hours, DST, credits), with every formula; `k8g rightsize` (requests, limits and HPA from usage: method, formulas, confidence)
-- [Helm chart](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/charts/k8g/README.md): in-cluster Job, CronJob, API, metrics, A2A and webhook modes
+- [Helm chart](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/charts/k8g/README.md): in-cluster Job, CronJob, API, metrics, A2A, OTLP receiver and webhook modes
+- [Agent skill](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/skills/k8g/SKILL.md): the loadable skill that teaches an agent to drive K8G read-only, kept honest by a test that checks every command it names
+- [AG-UI event stream](https://raw.githubusercontent.com/luiscorreiaOps/K8G/main/docs/agui.md): `k8g agui-serve`, the read-only pipeline as Agent User Interaction Protocol events over SSE, with a closed request set and no model
 
 ## AI layer
 
