@@ -795,3 +795,149 @@ func TestMissingConfigFromContainerStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestImagePullHypothesisContradictedByEveryContainerRunning(t *testing.T) {
+	b, r, steps := fixture()
+	podRef := r.Findings[0].Resource
+	status := domain.Evidence{ID: "status", Observation: domain.Observation{Ref: podRef, Containers: []domain.Container{{Name: "app", Ready: "True"}, {Name: "sidecar", Ready: "True"}}}}
+	b.Evidence = append(b.Evidence, status)
+	steps[0].EvidenceRefs = append(steps[0].EvidenceRefs, "status")
+	got := onlyCategory(Evaluate(b, r, steps))("registry-auth")
+	if len(got) != 1 {
+		t.Fatalf("expected exactly 1 registry-auth candidate, got %+v", got)
+	}
+	h := got[0]
+	if h.State != "contradicted" {
+		t.Fatalf("expected running containers to contradict an image-pull hypothesis, got %+v", h)
+	}
+	if len(h.ContradictingEvidenceRefs) != 1 || h.ContradictingEvidenceRefs[0] != "status" {
+		t.Fatalf("expected ContradictingEvidenceRefs=[status], got %+v", h.ContradictingEvidenceRefs)
+	}
+	if ranked := Rank(got); ranked[0].Confidence != 0 || ranked[0].Role != RoleCorrelation {
+		t.Fatalf("expected a contradicted hypothesis ranked at 0 confidence, got %+v", ranked[0])
+	}
+}
+
+func TestImagePullHypothesisIndependentlyConfirmedByImageWaitingReason(t *testing.T) {
+	for _, reason := range []string{"ImagePullBackOff", "ErrImagePull", "InvalidImageName", "ImageInspectError", "ErrImageNeverPull", "RegistryUnavailable"} {
+		t.Run(reason, func(t *testing.T) {
+			b, r, steps := fixture()
+			podRef := r.Findings[0].Resource
+			status := domain.Evidence{ID: "status", Observation: domain.Observation{Ref: podRef, Containers: []domain.Container{{Name: "app", Waiting: reason}}}}
+			b.Evidence = append(b.Evidence, status)
+			steps[0].EvidenceRefs = append(steps[0].EvidenceRefs, "status")
+			got := onlyCategory(Evaluate(b, r, steps))("registry-auth")
+			if len(got) != 1 || got[0].State != "independently-confirmed" {
+				t.Fatalf("expected waiting reason %s to independently confirm the image-pull hypothesis, got %+v", reason, got)
+			}
+			if len(got[0].ContradictingEvidenceRefs) != 0 {
+				t.Fatalf("expected no contradicting evidence while a container waits on its image, got %+v", got[0].ContradictingEvidenceRefs)
+			}
+		})
+	}
+}
+
+func TestImagePullHypothesisUnaffectedByPartialOrUncollectedContainerState(t *testing.T) {
+	for _, mode := range []string{"uncollected", "one-terminated", "one-container-not-observed"} {
+		t.Run(mode, func(t *testing.T) {
+			b, r, steps := fixture()
+			podRef := r.Findings[0].Resource
+			containers := []domain.Container{{Name: "app"}}
+			switch mode {
+			case "one-terminated":
+				containers = []domain.Container{{Name: "app", Ready: "True"}, {Name: "init", Terminated: "Error", IsInit: true}}
+			case "one-container-not-observed":
+				// One container is running and nothing was collected about
+				// the other: refuting here would refute from absence, since
+				// the unobserved container could be the one that cannot pull.
+				containers = []domain.Container{{Name: "app", Ready: "True"}, {Name: "sidecar"}}
+			}
+			status := domain.Evidence{ID: "status", Observation: domain.Observation{Ref: podRef, Containers: containers}}
+			b.Evidence = append(b.Evidence, status)
+			steps[0].EvidenceRefs = append(steps[0].EvidenceRefs, "status")
+			got := onlyCategory(Evaluate(b, r, steps))("registry-auth")
+			if len(got) != 1 {
+				t.Fatalf("expected exactly 1 registry-auth candidate, got %+v", got)
+			}
+			if len(got[0].ContradictingEvidenceRefs) != 0 || len(got[0].ConfirmingEvidenceRefs) != 0 {
+				t.Fatalf("expected %s container state to neither confirm nor contradict, got %+v", mode, got[0])
+			}
+		})
+	}
+}
+
+// schedulingFixture is a Deployment finding whose Event says the scheduler
+// could not place its Pods, with desiredReplicas declared and podCount Pods
+// observed as scheduled.
+func schedulingFixture(desiredReplicas int64, podCount int, lastPodUnscheduled bool) (domain.Bundle, domain.Report, []domain.InvestigationStep) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	workload := domain.ResourceRef{Cluster: "c", APIVersion: "apps/v1", Kind: "Deployment", Namespace: "demo", Name: "web", UID: "w"}
+	b := domain.Bundle{CollectedAt: now, Evidence: []domain.Evidence{
+		{ID: "event", Observation: domain.Observation{Ref: domain.ResourceRef{Kind: "Event"}, Regarding: &workload, EventCategory: "insufficient-cpu", EventTime: now.Add(-time.Minute).Format(time.RFC3339)}},
+		{ID: "workload", Observation: domain.Observation{Ref: workload, Desired: desiredReplicas}},
+	}}
+	g := domain.Graph{}
+	refs := []string{"event", "workload"}
+	for i := 0; i < podCount; i++ {
+		pod := domain.ResourceRef{Cluster: "c", APIVersion: "v1", Kind: "Pod", Namespace: "demo", Name: fmt.Sprintf("web-%d", i), UID: fmt.Sprintf("p%d", i)}
+		status := "True"
+		if lastPodUnscheduled && i == podCount-1 {
+			status = "False"
+		}
+		id := fmt.Sprintf("pod-%d", i)
+		b.Evidence = append(b.Evidence, domain.Evidence{ID: id, Observation: domain.Observation{Ref: pod, Conditions: []domain.Condition{{Type: "PodScheduled", Status: status}}}})
+		g.Edges = append(g.Edges, domain.Edge{From: workload.Key(), To: pod.Key(), Relation: "owns"})
+		refs = append(refs, id)
+	}
+	r := domain.Report{Findings: []domain.Finding{{ID: "finding", Analyzer: "workload.unavailable", Resource: workload}}, Topology: g}
+	return b, r, []domain.InvestigationStep{{EvidenceRefs: refs}}
+}
+
+func TestSchedulingBlockerContradictedOnlyWhenEveryDesiredPodIsScheduled(t *testing.T) {
+	cases := []struct {
+		name               string
+		desired            int64
+		pods               int
+		lastPodUnscheduled bool
+		contradicted       bool
+	}{
+		{name: "every desired Pod scheduled", desired: 2, pods: 2, contradicted: true},
+		{name: "fewer Pods than replicas were created", desired: 3, pods: 2},
+		{name: "one observed Pod is not scheduled", desired: 2, pods: 2, lastPodUnscheduled: true},
+		{name: "no replica count to compare against", desired: 0, pods: 2},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			b, r, steps := schedulingFixture(c.desired, c.pods, c.lastPodUnscheduled)
+			got := onlyCategory(Evaluate(b, r, steps))("insufficient-cpu")
+			if len(got) != 1 {
+				t.Fatalf("expected exactly 1 insufficient-cpu candidate, got %+v", got)
+			}
+			if c.contradicted {
+				if got[0].State != "contradicted" || len(got[0].ContradictingEvidenceRefs) != c.pods {
+					t.Fatalf("expected a complete scheduled Pod set to contradict the hypothesis with one ref per Pod, got %+v", got[0])
+				}
+				return
+			}
+			if len(got[0].ContradictingEvidenceRefs) != 0 {
+				t.Fatalf("expected no contradiction from an incomplete Pod set, got %+v", got[0])
+			}
+		})
+	}
+}
+
+func TestMountAndUnboundPVCAreNotRefutedByScheduling(t *testing.T) {
+	for _, category := range []string{"mount", "unbound-pvc"} {
+		t.Run(category, func(t *testing.T) {
+			b, r, steps := schedulingFixture(2, 2, false)
+			b.Evidence[0].Observation.EventCategory = category
+			got := onlyCategory(Evaluate(b, r, steps))(category)
+			if len(got) != 1 {
+				t.Fatalf("expected exactly 1 %s candidate, got %+v", category, got)
+			}
+			if len(got[0].ContradictingEvidenceRefs) != 0 {
+				t.Fatalf("expected %s to survive a scheduled Pod set: it happens after scheduling, got %+v", category, got[0])
+			}
+		})
+	}
+}

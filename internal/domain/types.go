@@ -622,7 +622,10 @@ type AIExplanation struct {
 
 // CorrelationQuery is one suggested query alongside a Finding.
 type CorrelationQuery struct {
-	Type        string `json:"type"` // "promql" or "logql"
+	// Type is "promql", "logql" or "profileql" (a Pyroscope selector for
+	// 'k8g query pyroscope'). An open set: a reader must tolerate a type it
+	// does not know rather than fail on it.
+	Type        string `json:"type"`
 	Query       string `json:"query"`
 	Description string `json:"description,omitempty"`
 }
@@ -1007,8 +1010,10 @@ type Hypothesis struct {
 	ExcludedEvidenceRefs []string `json:"excludedEvidenceRefs"`
 	// ContradictingEvidenceRefs are independently collected observations that
 	// refute Category for Resource (e.g. the PVC of an "unbound-pvc"
-	// hypothesis is Bound, or every container of a "probe-failure" Pod is
-	// Ready). Set by Evaluate and never inferred from missing evidence. Rank
+	// hypothesis is Bound, every container of a "probe-failure" Pod is
+	// Ready, every container of an image-pull Pod is running, or every
+	// desired Pod of a workload blamed on a scheduling blocker was placed).
+	// Set by Evaluate and never inferred from missing evidence. Rank
 	// assigns Confidence 0 when set, so the hypothesis cannot rank as a cause.
 	ContradictingEvidenceRefs []string `json:"contradictingEvidenceRefs,omitempty"`
 	// ConfirmingEvidenceRefs are observations from a second, independent

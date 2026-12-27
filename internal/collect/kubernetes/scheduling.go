@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -61,6 +62,11 @@ func simulateScheduling(ctx context.Context, client dynamic.Interface, o Options
 			verdicts = append(verdicts, evaluateNodeCandidate(pod, node, nodes, pods, namespaceLabels))
 		}
 		ev.Observation.SchedulingCandidates = verdicts
+		// The Evidence ID is the digest of the record, so changing an
+		// Observation after evidence.New invalidates it: every bundle check
+		// (export, the Evidence Vault, replay) would reject the whole
+		// bundle. Re-digest the record it just changed.
+		ev.ID = evidence.Digest(*ev)
 	}
 }
 

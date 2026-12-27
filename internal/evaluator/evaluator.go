@@ -89,6 +89,9 @@ func Evaluate(b domain.Bundle, r domain.Report, steps []domain.InvestigationStep
 	unreadyNode := map[string]string{}
 	visitedPods := map[string]bool{}
 	exits := map[string]podExitFact{}
+	podImageFacts := map[string]podImageFact{}
+	podScheduled := map[string]string{}
+	workloadDesired := map[string]int64{}
 	for _, e := range b.Evidence {
 		if !allowed[e.ID] {
 			continue
@@ -104,6 +107,9 @@ func Evaluate(b domain.Bundle, r domain.Report, steps []domain.InvestigationStep
 		if o.Ref.Kind == "Pod" && o.Node != "" {
 			podNode[o.Ref.Key()] = o.Node
 		}
+		if workloadKinds[o.Ref.Kind] && o.Desired > 0 {
+			workloadDesired[o.Ref.Key()] = o.Desired
+		}
 		if o.Ref.Kind == "Pod" {
 			visitedPods[o.Ref.Key()] = true
 			if fact, ok := podExits(e); ok {
@@ -113,6 +119,15 @@ func Evaluate(b domain.Bundle, r domain.Report, steps []domain.InvestigationStep
 				if condition.Type == "PodScheduled" && condition.Status == "False" {
 					unscheduled[o.Ref.Key()] = true
 				}
+				// A Pod the scheduler placed is a positive observation, not
+				// the absence of a negative one: it refutes a hypothesis that
+				// says scheduling is blocked right now.
+				if condition.Type == "PodScheduled" && condition.Status == "True" {
+					podScheduled[o.Ref.Key()] = e.ID
+				}
+			}
+			if fact, ok := podImages(e); ok {
+				podImageFacts[o.Ref.Key()] = fact
 			}
 			if len(o.PVCNames) > 0 {
 				podPVCNames[o.Ref.Key()] = o.PVCNames
@@ -217,6 +232,12 @@ func Evaluate(b domain.Bundle, r domain.Report, steps []domain.InvestigationStep
 			}
 			if category == "probe-failure" && f.Resource.Kind == "Pod" {
 				h.ContradictingEvidenceRefs, h.ConfirmingEvidenceRefs = probeFailureEvidence(f.Resource, podProbeFacts)
+			}
+			if imagePullCategories[category] && f.Resource.Kind == "Pod" {
+				h.ContradictingEvidenceRefs, h.ConfirmingEvidenceRefs = imagePullEvidence(f.Resource, podImageFacts)
+			}
+			if schedulingBlockerCategories[category] {
+				h.ContradictingEvidenceRefs, h.ConfirmingEvidenceRefs = schedulingBlockerEvidence(f.Resource, podScheduled, unscheduled, visitedPods, workloadDesired, r.Topology)
 			}
 			if fact, ok := exits[f.Resource.Key()]; ok && f.Resource.Kind == "Pod" {
 				switch {
@@ -413,6 +434,152 @@ func probeFailureEvidence(resource domain.ResourceRef, podProbeFacts map[string]
 		return []string{fact.ID}, nil
 	}
 	return nil, nil
+}
+
+// A container's termination reason deliberately refutes nothing. Only the
+// last and previous terminated states are collected, so "no observed
+// termination reported OOMKilled" does not mean an earlier restart was not
+// OOMKilled, and podExits leaves a probed container that exited with Error
+// unclassified. Both directions would refute from missing evidence, which
+// the Hypothesis contract forbids; termination reasons only confirm.
+//
+// imagePullCategories are the Event categories that say a container's image
+// could not be pulled. They share one independent check: what the Pod's
+// containers are doing now.
+var imagePullCategories = map[string]bool{"registry-auth": true, "image-not-found": true, "transport-timeout": true, "dns": true}
+
+// schedulingBlockerCategories are the Event categories that say the
+// scheduler could not place a Pod. "unbound-pvc" is excluded (pvcBoundness
+// checks the PVC itself, which is more specific) and so is "mount": a volume
+// mount fails after the Pod is already scheduled, so being scheduled does
+// not refute it.
+var schedulingBlockerCategories = map[string]bool{
+	"insufficient-cpu":    true,
+	"insufficient-memory": true,
+	"taint":               true,
+	"autoscaler-limit":    true,
+	"node-affinity":       true,
+	"pod-affinity":        true,
+	"pod-anti-affinity":   true,
+	"topology-spread":     true,
+	"node-pod-capacity":   true,
+}
+
+// podImageFact is what a Pod's containers report about their images,
+// recorded only when at least one container's state was observed, so
+// silence is never read as a running image.
+type podImageFact struct {
+	ID string
+	// AnyImageWaiting is true when a container waits with an image-pull
+	// reason.
+	AnyImageWaiting bool
+	// AllRunning is true when every container in the Pod is neither waiting
+	// nor terminated: their images resolved and their processes started. A
+	// container whose state was not collected makes it false, because "the
+	// images resolved" cannot be claimed about a container nobody looked at.
+	AllRunning bool
+}
+
+// imageWaitingReasons are the kubelet waiting reasons that mean the image
+// itself could not be obtained.
+var imageWaitingReasons = map[string]bool{"ImagePullBackOff": true, "ErrImagePull": true, "ErrImageNeverPull": true, "InvalidImageName": true, "ImageInspectError": true, "RegistryUnavailable": true}
+
+// podImages reads one Pod observation into a podImageFact. Init containers
+// count: an init container that cannot pull blocks the Pod as much as a
+// regular one.
+func podImages(e domain.Evidence) (podImageFact, bool) {
+	fact := podImageFact{ID: e.ID, AllRunning: true}
+	observed := false
+	for _, c := range e.Observation.Containers {
+		if c.Waiting == "" && c.Terminated == "" && c.Ready == "" {
+			// Nothing about this container's state was collected, so the Pod
+			// cannot be called fully running: the container nobody observed
+			// could be the one that cannot pull.
+			fact.AllRunning = false
+			continue
+		}
+		observed = true
+		if imageWaitingReasons[c.Waiting] {
+			fact.AnyImageWaiting = true
+		}
+		if c.Waiting != "" || c.Terminated != "" {
+			fact.AllRunning = false
+		}
+	}
+	return fact, observed
+}
+
+// imagePullEvidence checks an image-pull hypothesis on a Pod against what
+// its containers report now, a source independent of the Event: a container
+// waiting with an image-pull reason confirms it; every container running
+// (image resolved, process started) contradicts it; anything else counts as
+// neither.
+func imagePullEvidence(resource domain.ResourceRef, podImageFacts map[string]podImageFact) (contradicting, confirming []string) {
+	fact, ok := podImageFacts[resource.Key()]
+	if !ok {
+		return nil, nil
+	}
+	if fact.AnyImageWaiting {
+		return nil, []string{fact.ID}
+	}
+	if fact.AllRunning {
+		return []string{fact.ID}, nil
+	}
+	return nil, nil
+}
+
+// schedulingBlockerEvidence checks a scheduling-blocker hypothesis against
+// the PodScheduled condition of the Pods it concerns, a source independent
+// of the FailedScheduling Event: the scheduler cannot be unable to place
+// Pods it has placed.
+//
+// For a Pod, its own PodScheduled "True" contradicts the hypothesis. For a
+// workload, every Pod must be accounted for before the hypothesis can be
+// refuted: a Deployment whose three observed Pods are scheduled says nothing
+// about two replicas that were never created, and those missing replicas are
+// exactly what a scheduling blocker produces. So the contradiction needs the
+// workload's desired replica count, at least that many observed Pods, and
+// every one of them scheduled. Partial coverage therefore refutes nothing.
+//
+// It never confirms: PodScheduled "False" is what produced the finding in
+// the first place, so reading it back would confirm the hypothesis with its
+// own evidence.
+func schedulingBlockerEvidence(resource domain.ResourceRef, podScheduled map[string]string, unscheduled, visitedPods map[string]bool, workloadDesired map[string]int64, g domain.Graph) (contradicting, confirming []string) {
+	key := resource.Key()
+	if resource.Kind == "Pod" {
+		if id, ok := podScheduled[key]; ok {
+			return []string{id}, nil
+		}
+		return nil, nil
+	}
+	if !workloadKinds[resource.Kind] {
+		return nil, nil
+	}
+	desired, ok := workloadDesired[key]
+	if !ok {
+		return nil, nil
+	}
+	var ids []string
+	for k := range graph.Related(g, key) {
+		if !visitedPods[k] {
+			continue
+		}
+		if unscheduled[k] {
+			return nil, nil
+		}
+		id, scheduled := podScheduled[k]
+		if !scheduled {
+			// A Pod whose PodScheduled condition was not observed leaves the
+			// set incomplete.
+			return nil, nil
+		}
+		ids = append(ids, id)
+	}
+	if len(ids) < int(desired) {
+		return nil, nil
+	}
+	sort.Strings(ids)
+	return ids, nil
 }
 
 // correlatedTraceIDBoost is added when CorrelatedTraceIDs is non-empty. It

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -234,5 +235,47 @@ func TestSimulateSchedulingSkipsAlreadyScheduledPods(t *testing.T) {
 				t.Fatalf("an already-scheduled Pod must never get schedulingCandidates, got %v", e.Observation.SchedulingCandidates)
 			}
 		}
+	}
+}
+
+// TestSimulateSchedulingKeepsTheBundleValid guards the invariant that broke
+// once: the simulation changes an Observation after evidence.New computed
+// its ID, so without re-digesting, every bundle check (scan --export, the
+// Evidence Vault, replay) rejects the whole bundle.
+func TestSimulateSchedulingKeepsTheBundleValid(t *testing.T) {
+	pod := map[string]any{
+		"apiVersion": "v1", "kind": "Pod",
+		"metadata": map[string]any{"namespace": "default", "name": "pending-pod", "uid": "pod-uid"},
+		"spec":     map[string]any{"nodeSelector": map[string]any{"disktype": "ssd"}, "containers": []any{}},
+		"status":   map[string]any{"phase": "Pending"},
+	}
+	node := map[string]any{
+		"apiVersion": "v1", "kind": "Node",
+		"metadata": map[string]any{"name": "n1", "labels": map[string]any{"disktype": "hdd"}},
+	}
+	server := schedulingTestServer(pod, node)
+	defer server.Close()
+	client, err := dynamic.NewForConfig(&rest.Config{Host: server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	o := Options{Namespace: "default", PageSize: 100, MaxObjects: 1000, SchedulingSimulation: true}
+	b := Collect(ctx, client, nil, "test-cluster", o)
+	if err := evidence.Validate(b); err != nil {
+		t.Fatalf("a bundle collected with the scheduling simulation must still validate: %v", err)
+	}
+	var simulated int
+	for _, e := range b.Evidence {
+		if len(e.Observation.SchedulingCandidates) > 0 {
+			simulated++
+			if e.ID != evidence.Digest(e) {
+				t.Errorf("%s: the Evidence ID does not match its content after the simulation", e.Observation.Ref.Name)
+			}
+		}
+	}
+	if simulated == 0 {
+		t.Fatal("no Evidence carried scheduling verdicts, so the check would pass vacuously")
 	}
 }
