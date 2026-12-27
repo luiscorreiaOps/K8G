@@ -15,9 +15,9 @@ build:
 	CGO_ENABLED=0 $(GO) build -trimpath -o bin/k8g ./cmd/k8g
 	CGO_ENABLED=0 $(GO) build -trimpath -o bin/k8g-operator ./cmd/k8g-operator
 fmt:
-	gofmt -w cmd internal tests
+	gofmt -w cmd internal tests skills
 fmt-check:
-	@test -z "$$(gofmt -l cmd internal tests)" || (gofmt -l cmd internal tests; exit 1)
+	@test -z "$$(gofmt -l cmd internal tests skills)" || (gofmt -l cmd internal tests skills; exit 1)
 test:
 	$(GO) test ./...
 race:
