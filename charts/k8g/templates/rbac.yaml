@@ -413,11 +413,11 @@ roleRef:
   name: {{ printf "%s-%s-cni-reader" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
   apiGroup: rbac.authorization.k8s.io
 {{- end }}
-{{- if .Values.api.serviceAccountAuth.enabled }}
+{{- if or .Values.api.serviceAccountAuth.enabled (and (eq .Values.mode "otlp-receive") .Values.otlpReceive.serviceAccountAuth) }}
 ---
-# api.serviceAccountAuth: TokenReview and SubjectAccessReview have no
-# namespaced form. They let the API verify callers' tokens and grant no read
-# access to cluster resources.
+# api.serviceAccountAuth and otlpReceive.serviceAccountAuth: TokenReview and
+# SubjectAccessReview have no namespaced form. They let the server verify
+# callers' tokens and grant no read access to cluster resources.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:

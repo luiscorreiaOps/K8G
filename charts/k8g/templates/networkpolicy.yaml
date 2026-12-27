@@ -19,6 +19,10 @@ spec:
     - ports:
         - port: {{ .Values.a2a.port }}
           protocol: TCP
+    {{- else if and (eq .Values.mode "otlp-receive") .Values.otlpReceive.service.enabled (ne .Values.otlpReceive.listenAddress "127.0.0.1") }}
+    - ports:
+        - port: {{ .Values.otlpReceive.port }}
+          protocol: TCP
     {{- end }}
     {{/* mode=api and mode=scan never accept ingress: the API listener is
          always loopback-only. */}}

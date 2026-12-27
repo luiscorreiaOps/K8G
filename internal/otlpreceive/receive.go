@@ -21,6 +21,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -257,6 +258,19 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	// The body is read before the decode slot is taken: a sender that
+	// sends it slowly then holds only its own connection, never the slot
+	// every other export -- and the chart's health probe -- needs. Reading
+	// is bounded by maxBodyBytes and the server's read timeout.
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes+1))
+	if err != nil {
+		http.Error(w, "cannot read request body", http.StatusBadRequest)
+		return
+	}
+	if len(body) > maxBodyBytes {
+		http.Error(w, "request body exceeded size budget", http.StatusRequestEntityTooLarge)
+		return
+	}
 	wait := time.NewTimer(decodeWait)
 	select {
 	case h.decoding <- struct{}{}:
@@ -270,15 +284,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { <-h.decoding }()
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes+1))
-	if err != nil {
-		http.Error(w, "cannot read request body", http.StatusBadRequest)
-		return
-	}
-	if len(body) > maxBodyBytes {
-		http.Error(w, "request body exceeded size budget", http.StatusRequestEntityTooLarge)
-		return
-	}
 	// The OTLP/HTTP exporter compresses with gzip by default, so this is
 	// the normal path, not an edge case. The decompressed body gets the
 	// same budget as the compressed one, which also bounds a zip bomb.
@@ -420,4 +425,47 @@ func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback boo
 		return nil
 	}
 	return err
+}
+
+// Health checks that a running otlp-receive-serve answers: it exports an
+// empty batch with the token, which the server authenticates, decodes and
+// accepts without triggering anything, because there are no records in it.
+// That is exactly what a readiness probe needs to know and nothing more.
+//
+// The address must be loopback, so this runs on the same host or in the
+// same Pod: the listener is loopback by default and a probe that had to
+// reach the Pod IP could not see it.
+func Health(ctx context.Context, address, token string) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return err
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || !ip.IsLoopback() {
+		return errors.New("health target must be literal loopback")
+	}
+	if len(token) != 64 {
+		return errors.New("health check needs the server's token")
+	}
+	body, err := proto.Marshal(&collectorlogs.ExportLogsServiceRequest{})
+	if err != nil {
+		return err
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+address+Path, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	request.Header.Set("Content-Type", "application/x-protobuf")
+	request.Header.Set("Authorization", "Bearer "+token)
+	client := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect denied") }}
+	response, err := client.Do(request)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("the server answered HTTP %d", response.StatusCode)
+	}
+	return nil
 }

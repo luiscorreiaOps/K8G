@@ -140,6 +140,8 @@ jobs:
         run: python3 scripts/local-api-e2e.py
       - name: Test A2A deployment
         run: python3 scripts/a2a-e2e.py
+      - name: Test the chart's OTLP receiver deployment
+        run: python3 scripts/otlp-receive-chart-e2e.py
       - name: Test MCP HTTP transport
         run: python3 scripts/mcp-e2e.py
       - name: Test OIDC token verification

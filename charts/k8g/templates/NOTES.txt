@@ -18,6 +18,12 @@ Port-forward: kubectl -n {{ .Release.Namespace }} port-forward deployment/{{ inc
 Agent Card (unauthenticated): GET /.well-known/agent-card.json
 JSON-RPC credentials come from Secret {{ .Values.a2a.existingSecret }} (token.json); the advertised Agent Card URL is {{ .Values.a2a.publicURL }}.
 Listener: {{ .Values.a2a.listenAddress }}:{{ .Values.a2a.port }}{{ if .Values.a2a.tls.enabled }} (TLS){{ end }}. Service: {{ if .Values.a2a.service.enabled }}enabled{{ else }}none{{ end }}. No execution, approval key or ingress is installed.
+{{ else if eq .Values.mode "otlp-receive" }}
+OTLP/HTTP logs receiver Deployment: {{ include "k8g.name" . }}
+Endpoint: POST {{ .Values.otlpReceive.listenAddress }}:{{ .Values.otlpReceive.port }}/v1/logs (protobuf or JSON, gzip accepted)
+Credentials come from Secret {{ .Values.otlpReceive.existingSecret }} (token.json), sent as "Authorization: Bearer <token>"{{ if .Values.otlpReceive.serviceAccountAuth }}; ServiceAccount tokens of this namespace are accepted too{{ end }}.
+A record at severity WARN or above for a resource in this namespace triggers a fresh read-only scan; its text never becomes a finding and is never stored. Incidents are persisted to {{ .Values.otlpReceive.incidentsPVC.mountPath }}/incidents.db on PVC {{ .Values.otlpReceive.incidentsPVC.existingClaim }}.
+Service: {{ if .Values.otlpReceive.service.enabled }}{{ include "k8g.name" . }}-otlp{{ else }}none{{ end }}. No execution, approval key or ingress is installed.
 {{ else }}
 Reports go to container stdout (kubectl logs). No model or mutation path is enabled.
 {{ if .Values.schedule }}CronJob: {{ include "k8g.name" . }}{{ else }}Job: {{ include "k8g.name" . }}-{{ .Release.Revision }}{{ end }}{{ if and .Values.learned.enabled .Values.learned.build.schedule }}

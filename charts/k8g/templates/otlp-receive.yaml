@@ -1,0 +1,109 @@
+{{- if eq .Values.mode "otlp-receive" }}
+{{- if .Values.schedule }}{{ fail "OTLP receive mode cannot have a scan schedule" }}{{- end }}
+{{- $secret := required "otlpReceive.existingSecret is required in otlp-receive mode (the token file from 'k8g otlp-receive-token')" .Values.otlpReceive.existingSecret }}
+{{- $claim := required "otlpReceive.incidentsPVC.existingClaim is required in otlp-receive mode: a receiver nothing watches synchronously must persist what it finds, and that database has to survive rescheduling" .Values.otlpReceive.incidentsPVC.existingClaim }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "k8g.name" . }}
+spec:
+  # One replica on purpose: the receiver writes one SQLite incidents
+  # database on one volume, and a second writer would contend for it.
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: k8g-otlp-receive
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: k8g-otlp-receive
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        {{- if ne .Values.meshInjection "unset" }}
+        {{- include "k8g.meshLabels" . | nindent 8 }}
+        {{- end }}
+      {{- if ne .Values.meshInjection "unset" }}
+      annotations:
+        {{- include "k8g.meshOptOutAnnotations" . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "k8g.name" . }}
+      {{- with (include "k8g.scheduling" .) }}{{ . | trim | nindent 6 }}{{ end }}
+      automountServiceAccountToken: true
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: otlp-receive
+          image: {{ if .Values.image.digest }}{{ printf "%s@%s" .Values.image.repository .Values.image.digest | quote }}{{ else }}{{ printf "%s:%s" .Values.image.repository .Values.image.tag | quote }}{{ end }}
+          {{- include "k8g.stateEnv" . | nindent 10 }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - otlp-receive-serve
+            - --in-cluster
+            - --namespace={{ .Release.Namespace }}
+            - --listen={{ .Values.otlpReceive.listenAddress }}:{{ .Values.otlpReceive.port }}
+            {{- if ne .Values.otlpReceive.listenAddress "127.0.0.1" }}
+            - --allow-nonloopback-bind
+            {{- if not .Values.otlpReceive.allowPlaintextListen }}
+            {{- fail "otlpReceive.listenAddress is not loopback: set otlpReceive.allowPlaintextListen: true when a mesh sidecar or a TLS-terminating proxy encrypts the traffic, since this server speaks plain HTTP" }}
+            {{- end }}
+            - --allow-plaintext-listen=true
+            {{- end }}
+            - --token-file=/var/run/k8g-otlp/token.json
+            - --incidents-db={{ .Values.otlpReceive.incidentsPVC.mountPath }}/incidents.db
+            {{- if .Values.otlpReceive.serviceAccountAuth }}
+            - --serviceaccount-auth
+            {{- end }}
+            - --timeout={{ .Values.timeout }}
+            - --page-size={{ .Values.pageSize }}
+            - --max-objects={{ .Values.maxObjects }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          # An exec probe, not tcpSocket: the listener is loopback by
+          # default and kubelet probes the Pod IP, which would never reach
+          # it. The health command exports an empty batch, so it proves the
+          # listener is up and the token is accepted without collecting
+          # anything.
+          readinessProbe:
+            exec:
+              command: [/k8g, otlp-receive-health, "--address=127.0.0.1:{{ .Values.otlpReceive.port }}", "--token-file=/var/run/k8g-otlp/token.json"]
+            initialDelaySeconds: 2
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            exec:
+              command: [/k8g, otlp-receive-health, "--address=127.0.0.1:{{ .Values.otlpReceive.port }}", "--token-file=/var/run/k8g-otlp/token.json"]
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            timeoutSeconds: 3
+          volumeMounts:
+            {{- include "k8g.stateMount" . | nindent 12 }}
+            - name: otlp-token
+              mountPath: /var/run/k8g-otlp
+              readOnly: true
+            - name: incidents
+              mountPath: {{ .Values.otlpReceive.incidentsPVC.mountPath }}
+      volumes:
+        {{- include "k8g.stateVolume" . | nindent 8 }}
+        - name: otlp-token
+          secret:
+            secretName: {{ $secret | quote }}
+            defaultMode: 288
+            items:
+              - key: token.json
+                path: token.json
+        - name: incidents
+          persistentVolumeClaim:
+            claimName: {{ $claim | quote }}
+{{- end }}

@@ -114,11 +114,38 @@ a2a:
     # Same as metrics.tls. publicURL should then use https://, and clients
     # must trust the Secret's ca.crt.
     enabled: false
+# mode=otlp-receive: an authenticated OTLP/HTTP logs receiver. A record at
+# severity WARN or above, for a resource in this namespace, triggers a fresh
+# read-only scan whose incidents are persisted; the record's own text never
+# becomes a finding and is never stored. Only the logs signal is accepted.
+otlpReceive:
+  # Token file from 'k8g otlp-receive-token', as key token.json.
+  existingSecret: ""
+  port: 8098
+  # Loopback by default; same trade-off as metrics.listenAddress. A
+  # collector running elsewhere needs a routable address, and then only the
+  # token protects the endpoint.
+  listenAddress: 127.0.0.1
+  # Same as metrics.allowPlaintextListen: required on a routable address,
+  # because this server speaks plain HTTP and relies on a mesh or a
+  # TLS-terminating proxy.
+  allowPlaintextListen: false
+  # Also accept Kubernetes ServiceAccount tokens of this namespace, in
+  # addition to the token file.
+  serviceAccountAuth: false
+  # Required: the incidents database must survive rescheduling, since
+  # nothing watches this receiver synchronously.
+  incidentsPVC:
+    existingClaim: ""
+    mountPath: /var/lib/k8g-incidents
+  service:
+    enabled: false
+    port: 8098
 networkPolicy:
   # Off by default because CNI NetworkPolicy support varies. Selects the scan,
-  # api, metrics or a2a Pods of this release and denies all ingress except to
-  # the metrics or a2a port when that mode's Service is enabled with a
-  # non-loopback listenAddress. When enabled, the operator and the Guardian
+  # api, metrics, a2a or otlp-receive Pods of this release and denies all
+  # ingress except to the metrics, a2a or otlp-receive port when that mode's
+  # Service is enabled with a non-loopback listenAddress. When enabled, the operator and the Guardian
   # webhook get their own policies: the operator accepts ingress only on its
   # health port (8081) and the webhook only on 8443; the webhook gets no
   # egress at all unless guardianWebhook.policyCRD is enabled.

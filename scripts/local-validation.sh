@@ -58,6 +58,7 @@ PY
     python3 scripts/mcp-e2e.py
     python3 scripts/oidc-e2e.py
     python3 scripts/webhook-adapters-e2e.py
+    python3 scripts/otlp-receive-chart-e2e.py
     python3 scripts/guardian-ebpf-e2e.py
     python3 scripts/scheduling-simulation-e2e.py
     python3 scripts/console-e2e.py

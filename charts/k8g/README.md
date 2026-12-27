@@ -1,6 +1,7 @@
 # K8G Helm chart
 
-Runs K8G inside a cluster. The default `scan`, `api`, `metrics` and `a2a` modes
+Runs K8G inside a cluster. The default `scan`, `api`, `metrics`, `a2a` and
+`otlp-receive` modes
 use a namespace-scoped, read-only ServiceAccount and create no ClusterRoles.
 Opt-in features (node, storage and RBAC insight, Kubernetes service-account
 authentication, the operator, the Guardian webhook) add cluster-scoped

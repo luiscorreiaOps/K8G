@@ -88,6 +88,7 @@ var helpIndex = []struct{ group, name, short string }{
 	{"secrets", "a2a-health", "Check that the A2A endpoint answers"},
 	{"secrets", "alertmanager-webhook-token", "Create the Alertmanager webhook token file"},
 	{"secrets", "otlp-receive-token", "Create the OTLP receiver token file"},
+	{"secrets", "otlp-receive-health", "Check the OTLP receiver answers"},
 	{"secrets", "generic-webhook-secret", "Create the generic webhook signing secret"},
 	{"secrets", "sentry-webhook-import-secret", "Store Sentry's client secret in a private file"},
 	{"setup", "doctor", "Check the installation, cluster access and integrations"},

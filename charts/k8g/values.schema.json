@@ -153,7 +153,8 @@
         "scan",
         "api",
         "metrics",
-        "a2a"
+        "a2a",
+        "otlp-receive"
       ]
     },
     "serviceAccount": {
@@ -1724,6 +1725,77 @@
                 "pattern": "^-----BEGIN PUBLIC KEY-----\\n[A-Za-z0-9+/=\\n]+-----END PUBLIC KEY-----\\n?$",
                 "maxLength": 4096
               }
+            }
+          }
+        }
+      }
+    },
+    "otlpReceive": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "existingSecret",
+        "port",
+        "listenAddress",
+        "allowPlaintextListen",
+        "serviceAccountAuth",
+        "incidentsPVC",
+        "service"
+      ],
+      "properties": {
+        "existingSecret": {
+          "type": "string",
+          "maxLength": 253
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1024,
+          "maximum": 65535
+        },
+        "listenAddress": {
+          "type": "string",
+          "minLength": 1
+        },
+        "allowPlaintextListen": {
+          "type": "boolean"
+        },
+        "serviceAccountAuth": {
+          "type": "boolean"
+        },
+        "incidentsPVC": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "existingClaim",
+            "mountPath"
+          ],
+          "properties": {
+            "existingClaim": {
+              "type": "string",
+              "maxLength": 253
+            },
+            "mountPath": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            }
+          }
+        },
+        "service": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled",
+            "port"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "port": {
+              "type": "integer",
+              "minimum": 1024,
+              "maximum": 65535
             }
           }
         }

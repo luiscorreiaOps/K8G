@@ -64,6 +64,14 @@ helm-check:
 	$(HELM) template k8g-a2a charts/k8g -n demo --set mode=a2a --set a2a.existingSecret=k8g-a2a-token --set a2a.publicURL=http://k8g-a2a.demo.svc:8097/a2a > /tmp/k8g-chart-a2a.yaml
 	$(HELM) template k8g-a2a-tls charts/k8g -n demo --set mode=a2a --set a2a.existingSecret=k8g-a2a-token --set a2a.publicURL=https://k8g-a2a.demo.svc:8097/a2a --set a2a.tls.enabled=true > /tmp/k8g-chart-a2a-tls.yaml
 	$(HELM) template k8g-metrics-tls charts/k8g -n demo --set mode=metrics --set metrics.existingSecret=k8g-metrics-token --set metrics.tls.enabled=true > /tmp/k8g-chart-metrics-tls.yaml
+	$(HELM) template k8g-otlp charts/k8g -n demo --set mode=otlp-receive --set otlpReceive.existingSecret=k8g-otlp-token --set otlpReceive.incidentsPVC.existingClaim=k8g-incidents > /tmp/k8g-chart-otlp.yaml
+	grep -q -- '--incidents-db=/var/lib/k8g-incidents/incidents.db' /tmp/k8g-chart-otlp.yaml
+	grep -q 'claimName: "k8g-incidents"' /tmp/k8g-chart-otlp.yaml
+# The receiver speaks plain HTTP, so a routable listen address must say so.
+	! $(HELM) template k8g-otlp charts/k8g -n demo --set mode=otlp-receive --set otlpReceive.existingSecret=s --set otlpReceive.incidentsPVC.existingClaim=c --set otlpReceive.listenAddress=0.0.0.0 >/dev/null 2>&1
+	$(HELM) template k8g-otlp charts/k8g -n demo --set mode=otlp-receive --set otlpReceive.existingSecret=s --set otlpReceive.incidentsPVC.existingClaim=c --set otlpReceive.listenAddress=0.0.0.0 --set otlpReceive.allowPlaintextListen=true --set otlpReceive.service.enabled=true | grep -q 'allow-nonloopback-bind'
+# A receiver with nothing watching it synchronously must persist what it finds.
+	! $(HELM) template k8g-otlp charts/k8g -n demo --set mode=otlp-receive --set otlpReceive.existingSecret=s >/dev/null 2>&1
 	$(HELM) template k8g-netpol charts/k8g -n demo --set networkPolicy.enabled=true > /tmp/k8g-chart-netpol.yaml
 	$(HELM) template k8g-nodeinsight charts/k8g -n demo --set nodeInsight.enabled=true > /tmp/k8g-chart-nodeinsight.yaml
 	$(HELM) template k8g-storageinsight charts/k8g -n demo --set storageInsight.enabled=true > /tmp/k8g-chart-storageinsight.yaml
@@ -73,6 +81,12 @@ helm-check:
 	# A remote endpoint needs an audit sink unless it is declared off.
 	! $(HELM) template k8g-op-remote-nosink charts/k8g -n demo --set operator.enabled=true --set operator.remediation.enabled=true --set operator.remediation.existingSecret=s $(OP_REM_STATE) --set operator.remediation.remoteEndpoint=api.example.com >/dev/null 2>&1
 	$(HELM) template k8g-op-remote-sinkoff charts/k8g -n demo --set operator.enabled=true --set operator.remediation.enabled=true --set operator.remediation.existingSecret=s $(OP_REM_STATE) --set operator.remediation.remoteEndpoint=api.example.com --set operator.auditSink.required=off | grep -q -- '--remediation-require-audit-sink=off'
+# A routable receiver behind a NetworkPolicy must still be reachable on its
+# port, and ServiceAccount tokens need the TokenReview grant to be verified.
+	$(HELM) template k8g-otlp charts/k8g -n demo --set mode=otlp-receive --set otlpReceive.existingSecret=s --set otlpReceive.incidentsPVC.existingClaim=c --set otlpReceive.listenAddress=0.0.0.0 --set otlpReceive.allowPlaintextListen=true --set otlpReceive.service.enabled=true --set networkPolicy.enabled=true > /tmp/k8g-chart-otlp-netpol.yaml
+	grep -A3 '^  ingress:' /tmp/k8g-chart-otlp-netpol.yaml | grep -q 'port: 8098'
+	$(HELM) template k8g-otlp charts/k8g -n demo --set mode=otlp-receive --set otlpReceive.existingSecret=s --set otlpReceive.incidentsPVC.existingClaim=c --set otlpReceive.serviceAccountAuth=true | grep -q 'resources: \[tokenreviews\]'
+	! $(HELM) template k8g-otlp charts/k8g -n demo --set mode=otlp-receive --set otlpReceive.existingSecret=s --set otlpReceive.incidentsPVC.existingClaim=c | grep -q tokenreviews
 	! $(HELM) template k8g-op-sink-on charts/k8g -n demo --set operator.enabled=true --set operator.remediation.enabled=true --set operator.remediation.existingSecret=s $(OP_REM_STATE) --set operator.auditSink.required=on >/dev/null 2>&1
 	$(HELM) template k8g-op-guard-on charts/k8g -n demo --set operator.enabled=true --set operator.remediation.enabled=true --set operator.remediation.existingSecret=s $(OP_REM_STATE) --set operator.clusterGuard.required=on | grep -q -- '--remediation-require-cluster-guard=on'
 	! $(HELM) template k8g-op-guard-default charts/k8g -n demo --set operator.enabled=true | grep -q -- '--remediation-require-cluster-guard'

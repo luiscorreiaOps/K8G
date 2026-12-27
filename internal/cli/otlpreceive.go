@@ -173,5 +173,36 @@ k8g incidents list --db ~/k8g/incidents.db`,
 	serve.Flags().BoolVar(&allowNonLoopback, "allow-nonloopback-bind", false, "Allow a non-loopback --listen, so the collector can reach it; then only the token protects it")
 	plain.register(serve, false)
 	serve.Flags().BoolVar(&serviceAccountAuth, "serviceaccount-auth", false, usageServiceAccountAuth)
-	return []*cobra.Command{token, serve}
+
+	var healthAddress, healthToken string
+	health := &cobra.Command{Use: "otlp-receive-health", Short: "Check the OTLP receiver is listening and accepting authenticated exports",
+		Long: `Check that a running 'k8g otlp-receive-serve' answers: export an empty
+batch with its token and exit 0 if the server accepted it.
+
+An empty batch carries no records, so nothing is collected and nothing is
+persisted; what it proves is that the listener is up and the token is
+accepted. Nothing is printed on success; exit code 3 means the server did
+not answer. The address must be loopback, so run it on the same host or in
+the same Pod, which is also where the chart's readiness probe runs it.`,
+		Example: `# Check the receiver on its default address
+k8g otlp-receive-health --token-file ~/.config/k8g-tokens/otlp.token
+
+# Check a receiver on another port
+k8g otlp-receive-health --address 127.0.0.1:9098 --token-file /var/run/k8g/token`,
+		Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+			if healthToken == "" {
+				return fail(2, "otlp-receive-health requires --token-file")
+			}
+			tok, err := localapi.LoadToken(healthToken)
+			if err != nil {
+				return fail(2, err.Error())
+			}
+			if err := otlpreceive.Health(cmd.Context(), healthAddress, tok); err != nil {
+				return fail(3, "OTLP receiver health check failed: "+healthCause(err))
+			}
+			return nil
+		}}
+	health.Flags().StringVar(&healthAddress, "address", "127.0.0.1:8098", "Loopback IP and port of the running 'k8g otlp-receive-serve'")
+	health.Flags().StringVar(&healthToken, "token-file", "", "Token file from 'k8g otlp-receive-token' (required)")
+	return []*cobra.Command{token, serve, health}
 }
