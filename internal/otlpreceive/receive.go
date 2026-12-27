@@ -72,6 +72,21 @@ const SeverityFloor = 13
 // Kubernetes namespace, as the OTel semantic conventions define it.
 const namespaceAttribute = "k8s.namespace.name"
 
+// maxNameLen is the longest Kubernetes object name (a DNS subdomain). A
+// longer attribute value cannot name a real object, so it is ignored rather
+// than kept as a dedup key: a sender must not be able to park megabytes per
+// entry in the dedup table.
+const maxNameLen = 253
+
+// maxConcurrentDecodes bounds how many exports are decoded at once, so
+// parallel requests cannot multiply the memory one decode may use. Decoding
+// takes milliseconds and an export is only a trigger, so one at a time is
+// enough; a request that finds no free slot within decodeWait gets 429,
+// which OTLP exporters retry.
+const maxConcurrentDecodes = 1
+
+const decodeWait = 5 * time.Second
+
 type Options struct {
 	// Logger reports limits that refused work; nil discards them.
 	Logger *logx.Logger
@@ -99,13 +114,14 @@ type Handler struct {
 	mu       sync.Mutex
 	lastSeen map[string]time.Time
 	inFlight chan struct{}
+	decoding chan struct{}
 }
 
 func New(o Options) (*Handler, error) {
 	if len(o.Token) != 64 || o.Namespace == "" || o.Timeout < time.Second || o.Timeout > 10*time.Minute || o.Collect == nil || o.Store == nil {
 		return nil, errors.New("invalid otlp-receive server configuration")
 	}
-	return &Handler{options: o, lastSeen: map[string]time.Time{}, inFlight: make(chan struct{}, maxInFlightCollections)}, nil
+	return &Handler{options: o, lastSeen: map[string]time.Time{}, inFlight: make(chan struct{}, maxInFlightCollections), decoding: make(chan struct{}, maxConcurrentDecodes)}, nil
 }
 
 func (h *Handler) authenticate(r *http.Request) bool {
@@ -123,9 +139,10 @@ func (h *Handler) authenticate(r *http.Request) bool {
 	return err == nil
 }
 
-// shouldTrigger reports false for a resource seen within dedupWindow. Each
-// call sweeps expired entries so the map stays bounded.
-func (h *Handler) shouldTrigger(resource string, now time.Time) bool {
+// sweep drops dedup entries older than dedupWindow. It runs once per
+// request, not once per resource: a request naming many resources must not
+// walk the whole table for each of them.
+func (h *Handler) sweep(now time.Time) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for k, seen := range h.lastSeen {
@@ -133,6 +150,12 @@ func (h *Handler) shouldTrigger(resource string, now time.Time) bool {
 			delete(h.lastSeen, k)
 		}
 	}
+}
+
+// shouldTrigger reports false for a resource seen within dedupWindow.
+func (h *Handler) shouldTrigger(resource string, now time.Time) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	if seen, ok := h.lastSeen[resource]; ok && now.Sub(seen) <= dedupWindow {
 		return false
 	}
@@ -155,10 +178,16 @@ func decode(contentType string, body []byte) (*collectorlogs.ExportLogsServiceRe
 	}
 	switch strings.TrimSpace(strings.ToLower(media)) {
 	case "application/json":
+		if err := checkJSONBudget(body); err != nil {
+			return nil, err
+		}
 		if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(body, req); err != nil {
 			return nil, err
 		}
 	case "", "application/x-protobuf", "application/protobuf":
+		if err := checkProtobufBudget(body); err != nil {
+			return nil, err
+		}
 		if err := proto.Unmarshal(body, req); err != nil {
 			return nil, err
 		}
@@ -197,7 +226,9 @@ func resourceKey(rs *logspb.ResourceLogs) (namespace, key string) {
 	for _, kv := range rs.GetResource().GetAttributes() {
 		switch kv.GetKey() {
 		case namespaceAttribute, "k8s.pod.name", "k8s.deployment.name", "k8s.node.name":
-			parts[kv.GetKey()] = kv.GetValue().GetStringValue()
+			if v := kv.GetValue().GetStringValue(); len(v) <= maxNameLen {
+				parts[kv.GetKey()] = v
+			}
 		}
 	}
 	namespace = parts[namespaceAttribute]
@@ -226,6 +257,19 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	wait := time.NewTimer(decodeWait)
+	select {
+	case h.decoding <- struct{}{}:
+		wait.Stop()
+	case <-wait.C:
+		w.Header().Set("Retry-After", "1")
+		http.Error(w, "too many exports at once", http.StatusTooManyRequests)
+		return
+	case <-r.Context().Done():
+		wait.Stop()
+		return
+	}
+	defer func() { <-h.decoding }()
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes+1))
 	if err != nil {
 		http.Error(w, "cannot read request body", http.StatusBadRequest)
@@ -246,6 +290,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	req, err := decode(r.Header.Get("Content-Type"), body)
+	if errors.Is(err, errTooManyElements) {
+		http.Error(w, errTooManyElements.Error(), http.StatusRequestEntityTooLarge)
+		return
+	}
 	if err != nil {
 		http.Error(w, "invalid OTLP logs export", http.StatusBadRequest)
 		return
@@ -253,6 +301,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	accepted, otherNamespace, belowFloor, repeats := 0, 0, 0, 0
 	trigger := false
 	now := time.Now()
+	h.sweep(now)
 	for _, rs := range req.GetResourceLogs() {
 		namespace, key := resourceKey(rs)
 		severe := false

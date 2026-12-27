@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func window() (time.Time, time.Time) {
@@ -178,5 +180,36 @@ func TestTopDeniesRedirects(t *testing.T) {
 	client, _ := New(redirector.URL, 5*time.Second)
 	if _, err := client.Top(context.Background(), "cpu{}", from, until, 10); err == nil {
 		t.Error("a redirect must be denied")
+	}
+}
+
+func TestNegativeOrOverflowingValuesAreRefused(t *testing.T) {
+	for name, levels := range map[string][][]int64{
+		"overflow": {{0, math.MaxInt64, math.MaxInt64, 0}, {0, math.MaxInt64, math.MaxInt64, 0}, {0, 5, 5, 1}},
+		"negative": {{0, 10, -10, 0}, {0, 5, 5, 1}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var f flamebearer
+			f.Flamebearer.Names = []string{"hidden", "shown"}
+			f.Flamebearer.Levels = levels
+			f.Flamebearer.NumTicks = 10
+			if _, err := reduce(f, "q", time.Unix(0, 0), time.Unix(60, 0), 10); err == nil {
+				t.Fatal("expected a profile whose values wrap or go negative to be refused, not to drop a function")
+			}
+		})
+	}
+}
+
+func TestLongNamesAreCutOnACharacterBoundary(t *testing.T) {
+	var f flamebearer
+	f.Flamebearer.Names = []string{strings.Repeat("x", maxFunctionNameLen-1) + "ééé"}
+	f.Flamebearer.Levels = [][]int64{{0, 1, 1, 0}}
+	f.Flamebearer.NumTicks = 1
+	p, err := reduce(f, "q", time.Unix(0, 0), time.Unix(60, 0), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if name := p.Functions[0].Name; !utf8.ValidString(name) || strings.Contains(name, `\x`) {
+		t.Fatalf("expected the cut to keep whole characters, got %q", name[len(name)-12:])
 	}
 }

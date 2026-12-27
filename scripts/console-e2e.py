@@ -17,8 +17,10 @@ import pty
 import re
 import select
 import signal
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 root = pathlib.Path(__file__).resolve().parents[1]
@@ -38,8 +40,11 @@ class Console:
         import termios
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
         environment = dict(os.environ)
+        # The console keeps its settings and its audit log of the commands
+        # run from it under the user's config directory; a test must not
+        # write into the real one of whoever runs it.
         environment.update({"TERM": "xterm-256color", "K8G_NO_WELCOME": "1", "NO_COLOR": "1",
-                            "COLUMNS": str(columns), "LINES": str(rows)})
+                            "COLUMNS": str(columns), "LINES": str(rows), "XDG_CONFIG_HOME": config_home})
         environment.update(env or {})
         self.proc = subprocess.Popen(args, stdin=slave, stdout=slave, stderr=slave,
                                      env=environment, close_fds=True)
@@ -84,10 +89,12 @@ class Console:
         self.buffer = ""
 
     def close(self, expect_code=None, timeout=20):
+        forced = False
         if self.proc.poll() is None:
             try:
                 self.proc.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
+                forced = True
                 self.proc.send_signal(signal.SIGINT)
                 try:
                     self.proc.wait(timeout=10)
@@ -97,9 +104,13 @@ class Console:
         self.read(0.5)
         os.close(self.master)
         if expect_code is not None:
+            assert not forced, f"the console did not exit on its own within {timeout}s\n{self.buffer[-1200:]}"
             assert self.proc.returncode == expect_code, (
                 f"console exited {self.proc.returncode}, expected {expect_code}\n{self.buffer[-1200:]}")
         return self.proc.returncode
+
+
+config_home = tempfile.mkdtemp(prefix="console-e2e-")
 
 
 def check_lab():
@@ -110,8 +121,47 @@ def check_lab():
     assert server.startswith(("https://127.0.0.1:", "https://localhost:")), "refusing a nonlocal cluster"
 
 
+def wait_for_lab_faults(limit=300):
+    """Wait until the lab's crash-loop fixture is in a crash loop.
+
+    The findings screen is asserted to list crash-loop, which K8G reports
+    once a container waits in CrashLoopBackOff (or has restarted several
+    times). Right after 'make lab-apply' every Pod is still Pending, and the
+    console collects once when it starts, so without this wait the script
+    passes or fails depending on what ran before it.
+    """
+    start = time.time()
+    end = start + limit
+    while time.time() < end:
+        raw = subprocess.run(["kubectl", "--context", context, "-n", namespace, "get", "pods", "-o", "json"],
+                             text=True, capture_output=True).stdout
+        try:
+            pods = json.loads(raw).get("items", [])
+        except ValueError:
+            pods = []
+        for pod in pods:
+            if pod.get("status", {}).get("phase") in ("Succeeded", "Failed"):
+                continue
+            for status in pod.get("status", {}).get("containerStatuses") or []:
+                state = status.get("state") or {}
+                waiting = (state.get("waiting") or {}).get("reason", "")
+                terminated = (state.get("terminated") or {}).get("reason", "")
+                # The same two states the crash-loop rule reads: the kubelet
+                # reports CrashLoopBackOff only for part of each back-off and
+                # the last termination for the rest. Three restarts put the
+                # back-off at 40s or more, so the state still holds when the
+                # console collects a moment later.
+                if status.get("restartCount", 0) >= 3 and (
+                        waiting == "CrashLoopBackOff" or (not waiting and terminated)):
+                    return time.time() - start
+        time.sleep(3)
+    raise AssertionError(f"no container in namespace {namespace} reached a crash loop within {limit}s: are the lab fixtures applied?")
+
+
 def main():
     check_lab()
+    waited = wait_for_lab_faults()
+    started = time.time()
     checks = []
 
     # 1. The full-screen console against the real cluster.
@@ -168,6 +218,15 @@ def main():
         assert "\x1b[?1049l" in c.raw, "the console never left the alternate screen"
         assert "\x1b[?25h" in c.raw, "the console never restored the cursor"
         checks.append("clean exit with the terminal restored")
+
+        # A command run from the console is audited, and in the isolated
+        # config directory, never in the real one.
+        audit = pathlib.Path(config_home, "k8g", "console-audit.log")
+        assert audit.is_file(), f"the :version command left no audit entry in {audit}"
+        entries = [json.loads(line) for line in audit.read_text().splitlines() if line.strip()]
+        assert any(e.get("command", "").startswith("k8g version") and e.get("via") == "console" for e in entries), (
+            f"no audited k8g version run in {entries}")
+        checks.append(":version audited in the isolated config directory")
     finally:
         if c.proc.poll() is None:
             c.proc.kill()
@@ -179,17 +238,24 @@ def main():
         plain.expect("Overview", timeout=90, label="the plain overview")
         assert "\x1b[?1049h" not in plain.raw, "--plain must never enter the alternate screen"
         checks.append("--plain rendered without the alternate screen")
-        plain.send("q")
-        plain.send("y")
-        plain.close(timeout=20)
+        # Plain mode reads whole lines and quits on "q" without asking.
+        # A short wait: a plain console that ignores "q" must fail here,
+        # not end up killed by the timeout fallback in close().
+        plain.send("q\r")
+        plain.close(expect_code=0, timeout=10)
+        checks.append("--plain quit on q")
     finally:
         if plain.proc.poll() is None:
             plain.proc.kill()
 
     print(f"PASS: the interactive console drove a real pty against kind-k8g-lab -- {len(checks)} checks: "
-          + "; ".join(checks))
+          + "; ".join(checks)
+          + f" ({waited:.0f}s waiting for the lab's crash loop, {time.time() - started:.0f}s in the console)")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    finally:
+        shutil.rmtree(config_home, ignore_errors=True)

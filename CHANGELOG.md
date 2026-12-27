@@ -67,8 +67,9 @@ contains.
   OpenTelemetry Collector exporting a record at WARN or above makes K8G
   collect and persist an incident now. The record's own text never becomes a
   finding and is never stored.
-- `--otel-logs` exports K8G's own log events to the OTLP endpoint, byte for
-  byte as written locally, so export cannot disclose more than the local log.
+- `--otel-logs` exports K8G's own log events to the OTLP endpoint as written
+  locally, without terminal colors, so export cannot disclose more than the
+  local log.
 - `k8g query pyroscope`: a continuous profile over a window, as the functions
   holding the most self time; `pod.oom-killed` findings carry the matching
   query.

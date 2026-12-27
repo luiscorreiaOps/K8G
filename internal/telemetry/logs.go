@@ -1,6 +1,7 @@
 package telemetry
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"time"
@@ -17,10 +18,11 @@ import (
 // still writing them where they were going.
 //
 // It exports the formatted line, not a reconstruction of it: whatever a
-// terminal or a file receives is byte for byte what the collector receives,
-// already reduced to one line, escaped and redacted by logx and its callers.
-// So enabling export cannot disclose more than the local log already shows,
-// and no second redaction pass can fall behind the first.
+// terminal or a file receives is what the collector receives, already
+// reduced to one line, escaped and redacted by logx and its callers, minus
+// the terminal colors logx adds on a TTY. So enabling export cannot disclose
+// more than the local log already shows, and no second redaction pass can
+// fall behind the first.
 //
 // It carries no evidence, no collected object and no request body: only the
 // log events K8G itself emits.
@@ -87,6 +89,29 @@ func (w *LogWriter) SetLocal(local io.Writer) { w.local = local }
 // WriteLevel; this path exists for anything else writing to the same sink.
 func (w *LogWriter) Write(p []byte) (int, error) { return w.WriteLevel(logx.Info, p) }
 
+// withoutColor removes the ANSI color sequences logx adds to the level
+// column on a terminal; a collector stores text, and the codes would reach
+// it as noise. Every ESC byte in a line is one of those: logx escapes
+// control characters in messages (oneLine) before the line is built.
+func withoutColor(p []byte) []byte {
+	if bytes.IndexByte(p, 0x1b) < 0 {
+		return p
+	}
+	out := make([]byte, 0, len(p))
+	for i := 0; i < len(p); i++ {
+		if p[i] == 0x1b && i+1 < len(p) && p[i+1] == '[' {
+			j := i + 2
+			for j < len(p) && (p[j] < 0x40 || p[j] > 0x7e) {
+				j++
+			}
+			i = j
+			continue
+		}
+		out = append(out, p[i])
+	}
+	return out
+}
+
 // WriteLevel mirrors p with its level, then writes it locally. The local
 // write decides the result: a collector that is down or slow must never turn
 // into a failed local log line. Export failures surface when Shutdown
@@ -97,7 +122,7 @@ func (w *LogWriter) WriteLevel(level logx.Level, p []byte) (int, error) {
 		record.SetTimestamp(time.Now())
 		record.SetSeverity(severity(level))
 		record.SetSeverityText(level.String())
-		record.SetBody(attribute.StringValue(string(p)))
+		record.SetBody(attribute.StringValue(string(withoutColor(p))))
 		w.logger.Emit(context.Background(), record)
 	}
 	if w.local == nil {

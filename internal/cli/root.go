@@ -172,7 +172,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 	f.BoolVar(&requireComplete, "require-complete", false, "Exit with 3 if any list could not be collected completely")
 	f.StringVar(&failOn, "fail-on", "", "Exit with 6 when a finding reaches this severity: warning or critical; external and local-rule findings count at most as warning unless --external-analyzer-max-severity critical")
 	f.StringVar(&otelEndpoint, "otel-endpoint", "", "Send traces of this run to an OTLP/HTTP collector (no evidence or secrets)")
-	f.BoolVar(&otelLogs, "otel-logs", false, "Also send this run's own log events to --otel-endpoint, exactly as written locally (redacted, one line each)")
+	f.BoolVar(&otelLogs, "otel-logs", false, "Also send this run's own log events to --otel-endpoint, as written locally without colors (redacted, one line each)")
 	f.StringVar(&prometheusEndpoint, "prometheus-endpoint", "", "Prometheus URL; adds CPU, memory and volume saturation findings")
 	headerFlags.register(f, "prometheus")
 	f.Float64Var(&prometheusThreshold, "prometheus-saturation-threshold", metricsprobe.DefaultThresholdPercent, "Saturation percentage that makes a finding")

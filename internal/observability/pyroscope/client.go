@@ -14,12 +14,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 )
@@ -166,6 +168,11 @@ func reduce(f flamebearer, query string, from, until time.Time, limit int) (Prof
 			if index < 0 || index >= len(names) {
 				return Profile{}, errors.New("pyroscope profile references a function name that is not in the table")
 			}
+			// Values come from the remote profile: a negative one or a sum
+			// that wraps would silently drop a function from the ranking.
+			if level[i+1] < 0 || level[i+2] < 0 || total[index] > math.MaxInt64-level[i+1] || self[index] > math.MaxInt64-level[i+2] {
+				return Profile{}, errors.New("pyroscope profile carries a negative or overflowing value")
+			}
 			total[index] += level[i+1]
 			self[index] += level[i+2]
 		}
@@ -178,7 +185,13 @@ func reduce(f flamebearer, query string, from, until time.Time, limit int) (Prof
 		}
 		name := names[index]
 		if len(name) > maxFunctionNameLen {
-			name = name[:maxFunctionNameLen] + "…"
+			// Cut on a character boundary, so the cut itself never shows
+			// as an invalid byte.
+			cut := maxFunctionNameLen
+			for cut > 0 && !utf8.RuneStart(name[cut]) {
+				cut--
+			}
+			name = name[:cut] + "…"
 		}
 		percent := 0.0
 		if out.TotalValue > 0 {

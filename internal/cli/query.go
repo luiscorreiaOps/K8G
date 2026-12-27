@@ -571,13 +571,14 @@ k8g query tempo trace --url https://tempo:3200 --id 4bf92f3577b34da6a3ce929d0e0e
 	var pyroscopeHeaderFlags []string
 	pyroscopeCmd := &cobra.Command{Use: "pyroscope", Short: "Read a continuous profile over a window as its heaviest functions",
 		Long: `Runs one read-only profile query against Grafana Pyroscope and prints the
-functions holding the most self time, as JSON or a table. No flame graph is
+functions holding the most self time, as JSON or YAML. No flame graph is
 rendered or stored: a terminal can act on a ranked list, not on a picture.
 
-Use it next to a pod.oom-killed or a CPU-throttling finding, over the window
-in which the failure happened: those findings carry the matching query under
-correlationQueries. Function names come from the remote profile and are
-escaped before being shown.`,
+Use it next to a pod.oom-killed finding, over the window in which the kill
+happened: the finding carries the matching allocation query under
+correlationQueries. For CPU, 'k8g rightsize' reports throttling, and a CPU
+profile of the same window shows where the time went. Function names come
+from the remote profile and are escaped before being shown.`,
 		Example: `# What used CPU in the namespace over the last 15 minutes
 k8g query pyroscope --url http://pyroscope:4040 --since 15m \
   --query 'process_cpu:cpu:nanoseconds:cpu:nanoseconds{namespace="shop"}'

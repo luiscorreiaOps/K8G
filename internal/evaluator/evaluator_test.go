@@ -941,3 +941,35 @@ func TestMountAndUnboundPVCAreNotRefutedByScheduling(t *testing.T) {
 		})
 	}
 }
+
+// The waiting reason says an image cannot be pulled, not why, so it must not
+// confirm the image-pull categories no Event names: with one registry-auth
+// Event only registry-auth is confirmed.
+func TestImageWaitingConfirmsOnlyTheCategoryAnEventNames(t *testing.T) {
+	b, r, steps := fixture()
+	podRef := r.Findings[0].Resource
+	b.Evidence = append(b.Evidence, domain.Evidence{ID: "status", Observation: domain.Observation{Ref: podRef, Containers: []domain.Container{{Name: "app", Waiting: "ImagePullBackOff"}}}})
+	steps[0].EvidenceRefs = append(steps[0].EvidenceRefs, "status")
+	got, _ := Evaluate(b, r, steps)
+	for _, h := range got {
+		want := "insufficient-evidence"
+		if h.Category == "registry-auth" {
+			want = "independently-confirmed"
+		}
+		if h.State != want || (want != "independently-confirmed" && len(h.ConfirmingEvidenceRefs) != 0) {
+			t.Fatalf("%s: expected %s, got %+v", h.Category, want, h)
+		}
+	}
+}
+
+// During a rollout the old Pods can fill the replica count while the new Pod
+// is Pending; when the planner did not visit that Pod, the scheduled set is
+// incomplete and must not refute the blocker.
+func TestSchedulingBlockerNotRefutedPastAnUnvisitedPod(t *testing.T) {
+	b, r, steps := schedulingFixture(3, 4, true)
+	steps[0].EvidenceRefs = steps[0].EvidenceRefs[:len(steps[0].EvidenceRefs)-1]
+	got := onlyCategory(Evaluate(b, r, steps))("insufficient-cpu")
+	if len(got) != 1 || len(got[0].ContradictingEvidenceRefs) != 0 {
+		t.Fatalf("expected an unvisited Pod of the workload to block the contradiction, got %+v", got)
+	}
+}

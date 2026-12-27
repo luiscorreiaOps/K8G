@@ -92,7 +92,14 @@ func Evaluate(b domain.Bundle, r domain.Report, steps []domain.InvestigationStep
 	podImageFacts := map[string]podImageFact{}
 	podScheduled := map[string]string{}
 	workloadDesired := map[string]int64{}
+	// collectedPods holds every Pod in the bundle, visited or not. It is only
+	// used to block a refutation: a Pod the planner did not visit may be the
+	// one that cannot be scheduled.
+	collectedPods := map[string]bool{}
 	for _, e := range b.Evidence {
+		if e.Observation.Ref.Kind == "Pod" {
+			collectedPods[e.Observation.Ref.Key()] = true
+		}
 		if !allowed[e.ID] {
 			continue
 		}
@@ -234,10 +241,10 @@ func Evaluate(b domain.Bundle, r domain.Report, steps []domain.InvestigationStep
 				h.ContradictingEvidenceRefs, h.ConfirmingEvidenceRefs = probeFailureEvidence(f.Resource, podProbeFacts)
 			}
 			if imagePullCategories[category] && f.Resource.Kind == "Pod" {
-				h.ContradictingEvidenceRefs, h.ConfirmingEvidenceRefs = imagePullEvidence(f.Resource, podImageFacts)
+				h.ContradictingEvidenceRefs, h.ConfirmingEvidenceRefs = imagePullEvidence(f.Resource, podImageFacts, len(h.EvidenceRefs) > 0)
 			}
 			if schedulingBlockerCategories[category] {
-				h.ContradictingEvidenceRefs, h.ConfirmingEvidenceRefs = schedulingBlockerEvidence(f.Resource, podScheduled, unscheduled, visitedPods, workloadDesired, r.Topology)
+				h.ContradictingEvidenceRefs, h.ConfirmingEvidenceRefs = schedulingBlockerEvidence(f.Resource, podScheduled, unscheduled, visitedPods, collectedPods, workloadDesired, r.Topology)
 			}
 			if fact, ok := exits[f.Resource.Key()]; ok && f.Resource.Kind == "Pod" {
 				switch {
@@ -510,16 +517,23 @@ func podImages(e domain.Evidence) (podImageFact, bool) {
 }
 
 // imagePullEvidence checks an image-pull hypothesis on a Pod against what
-// its containers report now, a source independent of the Event: a container
-// waiting with an image-pull reason confirms it; every container running
-// (image resolved, process started) contradicts it; anything else counts as
-// neither.
-func imagePullEvidence(resource domain.ResourceRef, podImageFacts map[string]podImageFact) (contradicting, confirming []string) {
+// its containers report now, a source independent of the Event: every
+// container running (image resolved, process started) contradicts it, and a
+// container waiting with an image-pull reason confirms it, but only when a
+// supporting Event names this category. The waiting reason says the pull
+// fails, not why: the four image-pull categories share it, so on its own it
+// would confirm registry-auth, image-not-found, transport-timeout and dns at
+// once. The Event names the cause; the container state confirms it is
+// current. Anything else counts as neither.
+func imagePullEvidence(resource domain.ResourceRef, podImageFacts map[string]podImageFact, eventNamesCategory bool) (contradicting, confirming []string) {
 	fact, ok := podImageFacts[resource.Key()]
 	if !ok {
 		return nil, nil
 	}
 	if fact.AnyImageWaiting {
+		if !eventNamesCategory {
+			return nil, nil
+		}
 		return nil, []string{fact.ID}
 	}
 	if fact.AllRunning {
@@ -539,12 +553,15 @@ func imagePullEvidence(resource domain.ResourceRef, podImageFacts map[string]pod
 // about two replicas that were never created, and those missing replicas are
 // exactly what a scheduling blocker produces. So the contradiction needs the
 // workload's desired replica count, at least that many observed Pods, and
-// every one of them scheduled. Partial coverage therefore refutes nothing.
+// every one of them scheduled. Partial coverage therefore refutes nothing:
+// a Pod of the workload that was collected but not visited (a rollout's new
+// Pod, say, while the old ones still fill the count) leaves the set
+// incomplete.
 //
 // It never confirms: PodScheduled "False" is what produced the finding in
 // the first place, so reading it back would confirm the hypothesis with its
 // own evidence.
-func schedulingBlockerEvidence(resource domain.ResourceRef, podScheduled map[string]string, unscheduled, visitedPods map[string]bool, workloadDesired map[string]int64, g domain.Graph) (contradicting, confirming []string) {
+func schedulingBlockerEvidence(resource domain.ResourceRef, podScheduled map[string]string, unscheduled, visitedPods, collectedPods map[string]bool, workloadDesired map[string]int64, g domain.Graph) (contradicting, confirming []string) {
 	key := resource.Key()
 	if resource.Kind == "Pod" {
 		if id, ok := podScheduled[key]; ok {
@@ -562,6 +579,9 @@ func schedulingBlockerEvidence(resource domain.ResourceRef, podScheduled map[str
 	var ids []string
 	for k := range graph.Related(g, key) {
 		if !visitedPods[k] {
+			if collectedPods[k] {
+				return nil, nil
+			}
 			continue
 		}
 		if unscheduled[k] {

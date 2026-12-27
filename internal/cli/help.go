@@ -113,7 +113,7 @@ var rootFlagSections = []struct {
 }{
 	{"Cluster access", []string{"context", "kubeconfig", "namespace", "all-namespaces", "in-cluster", "allow-exec-auth", "config", "timeout", "page-size", "max-objects"}},
 	{"Output", []string{"output", "color", "explain", "llm", "fail-on", "require-complete"}},
-	{"Logs and tracing", []string{"log-level", "log-format", "debug", "otel-endpoint"}},
+	{"Logs and tracing", []string{"log-level", "log-format", "debug", "otel-endpoint", "otel-logs"}},
 	{"Prometheus", []string{"prometheus-endpoint", "prometheus-header", "prometheus-header-file", "prometheus-saturation-threshold"}},
 	{"Optional sources (each adds lists to collect)", []string{"include-cert-manager", "include-policy-reports", "include-cluster-policy-reports", "include-trivy-reports", "include-gateway-api", "include-vpa", "include-fluxcd", "include-gatekeeper-constraints", "include-kuma-mesh", "include-scheduling-simulation", "include-cilium-policies", "include-calico-policies", "include-antrea-policies"}},
 }

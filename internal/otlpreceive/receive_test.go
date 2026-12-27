@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +23,7 @@ import (
 	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
 	resourcepb "go.opentelemetry.io/proto/otlp/resource/v1"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -353,5 +355,84 @@ func TestDedupTableIsBounded(t *testing.T) {
 	}
 	if h.handler.shouldTrigger("demo/k8s.pod.name/pod-0", now) {
 		t.Error("a resource recorded before the table filled must still be deduplicated")
+	}
+}
+
+func TestOverlongNamesNeverBecomeDedupKeys(t *testing.T) {
+	h := newHarness(t)
+	raw, err := proto.Marshal(export("demo", strings.Repeat("x", maxNameLen+1), 17, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := h.post(t, "application/x-protobuf", raw, testToken()); w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", w.Code)
+	}
+	h.waitForCollection(t)
+	for k := range h.handler.lastSeen {
+		if len(k) > 2*maxNameLen {
+			t.Fatalf("an overlong attribute value became a %d-byte dedup key", len(k))
+		}
+	}
+}
+
+func TestBodiesThatDecodeIntoTooManyValuesAreRefused(t *testing.T) {
+	// Two bytes per empty ResourceLogs on the wire, far more once decoded.
+	wire := bytes.Repeat([]byte{0x0a, 0x00}, maxElements+1)
+	jsonBody := []byte(`{"resourceLogs":[` + strings.TrimSuffix(strings.Repeat("{},", maxElements+1), ",") + `]}`)
+	deep := []byte(`{"resourceLogs":[{"scopeLogs":[{"logRecords":[{"body":` + strings.Repeat(`{"arrayValue":{"values":[`, 64) + `{}` + strings.Repeat(`]}}`, 64) + `}]}]}]}`)
+	for name, c := range map[string]struct {
+		contentType string
+		body        []byte
+	}{"protobuf": {"application/x-protobuf", wire}, "json": {"application/json", jsonBody}, "deep json": {"application/json", deep}} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			if w := h.post(t, c.contentType, c.body, testToken()); w.Code != http.StatusRequestEntityTooLarge {
+				t.Fatalf("expected 413, got %d", w.Code)
+			}
+			if h.collected.Load() != 0 {
+				t.Fatal("a refused export triggered a collection")
+			}
+		})
+	}
+}
+
+func TestDeeplyNestedProtobufIsRefused(t *testing.T) {
+	// AnyValue{array_value: ArrayValue{values: AnyValue{...}}}, nested past
+	// maxNesting, inside one LogRecord body.
+	inner := []byte{}
+	for i := 0; i < 2*maxNesting; i++ {
+		array := protowire.AppendTag(nil, 1, protowire.BytesType)
+		array = protowire.AppendBytes(array, inner)
+		inner = protowire.AppendBytes(protowire.AppendTag(nil, 5, protowire.BytesType), array)
+	}
+	record := protowire.AppendBytes(protowire.AppendTag(nil, 5, protowire.BytesType), inner)
+	scope := protowire.AppendBytes(protowire.AppendTag(nil, 2, protowire.BytesType), record)
+	resource := protowire.AppendBytes(protowire.AppendTag(nil, 2, protowire.BytesType), scope)
+	body := protowire.AppendBytes(protowire.AppendTag(nil, 1, protowire.BytesType), resource)
+	if err := checkProtobufBudget(body); !errors.Is(err, errTooManyElements) {
+		t.Fatalf("expected nesting past %d to be refused, got %v", maxNesting, err)
+	}
+}
+
+func TestParallelExportsWaitForTheDecodeSlot(t *testing.T) {
+	h := newHarness(t)
+	h.handler.decoding <- struct{}{} // another export is being decoded
+	raw, err := proto.Marshal(export("demo", "web", 17, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodPost, Path, bytes.NewReader(raw))
+	r.Header.Set("Content-Type", "application/x-protobuf")
+	r.Header.Set("Authorization", "Bearer "+testToken())
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	w := httptest.NewRecorder()
+	h.handler.ServeHTTP(w, r.WithContext(ctx))
+	if h.collected.Load() != 0 || w.Body.Len() != 0 {
+		t.Fatalf("an export was answered while the decode slot was taken: %q", w.Body.String())
+	}
+	<-h.handler.decoding
+	if w := h.post(t, "application/x-protobuf", raw, testToken()); w.Code != http.StatusOK {
+		t.Fatalf("expected the export to go through once the slot is free, got %d", w.Code)
 	}
 }
