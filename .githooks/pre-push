@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Refuses a push whose cluster-free CI jobs do not pass, and says plainly
+# which jobs it did not run, so "validated" cannot quietly mean "part of it".
+#
+# Install with: make hooks     Remove with: git config --unset core.hooksPath
+# Skip once (and own the consequence): git push --no-verify
+set -u
+cd "$(git rev-parse --show-toplevel)" || exit 1
+
+# Everything this hook prints goes to stderr, the convention for git hooks:
+# git owns the hook's stdout and a long-running command writing into it
+# killed the push with SIGPIPE (exit 141) after the checks had passed.
+exec 1>&2
+
+# git writes the refs being pushed to stdin. They are not needed here, but
+# they are read to the end so git never writes into a closed pipe.
+cat >/dev/null
+
+echo "pre-push: running the CI jobs that need no cluster (make ci-fast)"
+if ! make ci-fast; then
+  cat >&2 <<'MSG'
+
+pre-push: refused. The cluster-free CI jobs did not pass, so this push would
+break the pipeline. Fix it, or push with --no-verify and say so.
+MSG
+  exit 1
+fi
+
+cat <<'MSG'
+
+pre-push: the cluster-free jobs passed. NOT verified by this hook:
+  e2e-core, e2e-admission, e2e-resilience   (need the kind lab: make ci)
+  kubernetes-matrix, docker, publish        (runner-only)
+A local pass is not a green CI run.
+MSG
+exit 0

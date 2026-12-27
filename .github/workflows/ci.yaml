@@ -75,10 +75,25 @@ jobs:
         with:
           cache: go-next
           go-version: "1.27"
-      - name: Vet, lint, test and gosec on Go 1.27
-        run: |
-          go version
-          make vet lint test security
+      - name: Report the toolchain this leg actually got
+        run: go version
+      # One target per step. Four in one step can only report "exit code 2",
+      # which is what a failure here did report, and that says nothing about
+      # which of them failed.
+      - name: Build the pinned analysis tools
+        # Separated from the checks that use them: staticcheck and gosec are
+        # fetched and built at job time, so a proxy or cache problem shows as
+        # its own failure instead of looking like a finding. The versions
+        # come from the Makefile, the same ones lint and security run.
+        run: make analysis-tools
+      - name: Vet on Go 1.27
+        run: make vet
+      - name: Lint on Go 1.27
+        run: make lint
+      - name: Test on Go 1.27
+        run: make test
+      - name: Static security analysis on Go 1.27
+        run: make security
   security:
     name: Security & SBOM
     runs-on: ubuntu-latest

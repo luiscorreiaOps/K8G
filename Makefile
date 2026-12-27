@@ -24,8 +24,9 @@ race:
 	$(GO) test -race ./...
 vet:
 	$(GO) vet ./...
+STATICCHECK_VERSION ?= 2026.2.2
 lint:
-	$(GO) run honnef.co/go/tools/cmd/staticcheck@2026.2.2 ./...
+	$(GO) run honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION) ./...
 # G304 (file path from a variable) is excluded: such paths come from flags,
 # config or chart mounts, which the threat model trusts. Paths from untrusted
 # content (cloned repositories, runbook trees) use os.Root. Other accepted
@@ -34,8 +35,30 @@ GOSEC_VERSION ?= v2.31.0
 .PHONY: security
 security:
 	$(GO) run github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VERSION) -quiet -exclude-generated -exclude=G304 ./...
+# analysis-tools builds the pinned staticcheck and gosec ahead of lint and
+# security, from the same versions, so a module proxy or build failure shows
+# as its own step instead of as a finding. lint and security reuse the build
+# cache it fills.
+.PHONY: analysis-tools
+analysis-tools:
+	GOBIN=$(CURDIR)/.cache/analysis-tools $(GO) install honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION)
+	GOBIN=$(CURDIR)/.cache/analysis-tools $(GO) install github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VERSION)
 .PHONY: privacy-check llms-check
 check: fmt-check vet lint test test-evaluation privacy-check llms-check build smoke
+# ci and ci-fast run what the CI workflow runs, with the command list read
+# out of .github/workflows/ci.yaml at run time so the two cannot drift.
+# ci-fast is the jobs that need no cluster; ci adds the end-to-end jobs and
+# needs the kind lab up and KUBECONFIG set. Neither replaces a green CI run:
+# a local pass is a local pass.
+.PHONY: ci ci-fast hooks
+ci-fast:
+	$(PYTHON) scripts/ci-local.py --group fast
+ci:
+	$(PYTHON) scripts/ci-local.py --group all
+# hooks installs the pre-push gate in .githooks (git does not version hooks).
+hooks:
+	git config core.hooksPath .githooks
+	@echo "pre-push gate installed; 'git config --unset core.hooksPath' removes it"
 privacy-check:
 	python3 scripts/check-repo-privacy.py
 llms-check:
@@ -72,6 +95,12 @@ helm-check:
 	$(HELM) template k8g-otlp charts/k8g -n demo --set mode=otlp-receive --set otlpReceive.existingSecret=s --set otlpReceive.incidentsPVC.existingClaim=c --set otlpReceive.listenAddress=0.0.0.0 --set otlpReceive.allowPlaintextListen=true --set otlpReceive.service.enabled=true | grep -q 'allow-nonloopback-bind'
 # A receiver with nothing watching it synchronously must persist what it finds.
 	! $(HELM) template k8g-otlp charts/k8g -n demo --set mode=otlp-receive --set otlpReceive.existingSecret=s >/dev/null 2>&1
+# A routable receiver behind a NetworkPolicy must still be reachable on its
+# port, and ServiceAccount tokens need the TokenReview grant to be verified.
+	$(HELM) template k8g-otlp charts/k8g -n demo --set mode=otlp-receive --set otlpReceive.existingSecret=s --set otlpReceive.incidentsPVC.existingClaim=c --set otlpReceive.listenAddress=0.0.0.0 --set otlpReceive.allowPlaintextListen=true --set otlpReceive.service.enabled=true --set networkPolicy.enabled=true > /tmp/k8g-chart-otlp-netpol.yaml
+	grep -A3 '^  ingress:' /tmp/k8g-chart-otlp-netpol.yaml | grep -q 'port: 8098'
+	$(HELM) template k8g-otlp charts/k8g -n demo --set mode=otlp-receive --set otlpReceive.existingSecret=s --set otlpReceive.incidentsPVC.existingClaim=c --set otlpReceive.serviceAccountAuth=true | grep -q 'resources: \[tokenreviews\]'
+	! $(HELM) template k8g-otlp charts/k8g -n demo --set mode=otlp-receive --set otlpReceive.existingSecret=s --set otlpReceive.incidentsPVC.existingClaim=c | grep -q tokenreviews
 	$(HELM) template k8g-netpol charts/k8g -n demo --set networkPolicy.enabled=true > /tmp/k8g-chart-netpol.yaml
 	$(HELM) template k8g-nodeinsight charts/k8g -n demo --set nodeInsight.enabled=true > /tmp/k8g-chart-nodeinsight.yaml
 	$(HELM) template k8g-storageinsight charts/k8g -n demo --set storageInsight.enabled=true > /tmp/k8g-chart-storageinsight.yaml
@@ -81,12 +110,6 @@ helm-check:
 	# A remote endpoint needs an audit sink unless it is declared off.
 	! $(HELM) template k8g-op-remote-nosink charts/k8g -n demo --set operator.enabled=true --set operator.remediation.enabled=true --set operator.remediation.existingSecret=s $(OP_REM_STATE) --set operator.remediation.remoteEndpoint=api.example.com >/dev/null 2>&1
 	$(HELM) template k8g-op-remote-sinkoff charts/k8g -n demo --set operator.enabled=true --set operator.remediation.enabled=true --set operator.remediation.existingSecret=s $(OP_REM_STATE) --set operator.remediation.remoteEndpoint=api.example.com --set operator.auditSink.required=off | grep -q -- '--remediation-require-audit-sink=off'
-# A routable receiver behind a NetworkPolicy must still be reachable on its
-# port, and ServiceAccount tokens need the TokenReview grant to be verified.
-	$(HELM) template k8g-otlp charts/k8g -n demo --set mode=otlp-receive --set otlpReceive.existingSecret=s --set otlpReceive.incidentsPVC.existingClaim=c --set otlpReceive.listenAddress=0.0.0.0 --set otlpReceive.allowPlaintextListen=true --set otlpReceive.service.enabled=true --set networkPolicy.enabled=true > /tmp/k8g-chart-otlp-netpol.yaml
-	grep -A3 '^  ingress:' /tmp/k8g-chart-otlp-netpol.yaml | grep -q 'port: 8098'
-	$(HELM) template k8g-otlp charts/k8g -n demo --set mode=otlp-receive --set otlpReceive.existingSecret=s --set otlpReceive.incidentsPVC.existingClaim=c --set otlpReceive.serviceAccountAuth=true | grep -q 'resources: \[tokenreviews\]'
-	! $(HELM) template k8g-otlp charts/k8g -n demo --set mode=otlp-receive --set otlpReceive.existingSecret=s --set otlpReceive.incidentsPVC.existingClaim=c | grep -q tokenreviews
 	! $(HELM) template k8g-op-sink-on charts/k8g -n demo --set operator.enabled=true --set operator.remediation.enabled=true --set operator.remediation.existingSecret=s $(OP_REM_STATE) --set operator.auditSink.required=on >/dev/null 2>&1
 	$(HELM) template k8g-op-guard-on charts/k8g -n demo --set operator.enabled=true --set operator.remediation.enabled=true --set operator.remediation.existingSecret=s $(OP_REM_STATE) --set operator.clusterGuard.required=on | grep -q -- '--remediation-require-cluster-guard=on'
 	! $(HELM) template k8g-op-guard-default charts/k8g -n demo --set operator.enabled=true | grep -q -- '--remediation-require-cluster-guard'
