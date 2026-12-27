@@ -146,6 +146,14 @@ jobs:
         run: python3 scripts/oidc-e2e.py
       - name: Test webhook integrations
         run: python3 scripts/webhook-adapters-e2e.py
+      - name: Inject faults into a real evidence bundle
+        run: python3 scripts/chaos-replay.py
+      - name: Drive the interactive console on a real terminal
+        run: python3 scripts/console-e2e.py
+      # Last of the functional steps: it taints and cordons the lab Node and
+      # restores it, so nothing after it depends on the Node being schedulable.
+      - name: Check the scheduling simulation against the real scheduler
+        run: python3 scripts/scheduling-simulation-e2e.py
       - name: Validate runtime contracts
         run: make contracts
       - name: Upload failure diagnostics

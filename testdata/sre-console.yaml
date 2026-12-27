@@ -1,0 +1,24 @@
+apiVersion: k8g.sre/v1alpha1
+# A minimal SRE file for the console end-to-end test: one SLO measured from
+# incident minutes (no Prometheus needed) and one SLA over it.
+slos:
+  - name: demo-availability
+    service: demo
+    objective: 99.5
+    window: 30d
+    sli:
+      incidents:
+        namespace: demo
+        minSeverity: warning
+        start: detected
+        watchedSince: "2026-12-01T00:00:00Z"
+slas:
+  - name: demo-standard
+    party: internal
+    service: demo
+    owner: team-demo
+    period: month
+    timezone: UTC
+    availability:
+      - slos: [demo-availability]
+        target: 99.0

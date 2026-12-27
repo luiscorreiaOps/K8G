@@ -13,6 +13,8 @@ import pathlib
 import subprocess
 import time
 
+import kindload
+
 root = pathlib.Path(__file__).resolve().parents[1]
 os.chdir(root)
 assert os.environ.get("KUBECONFIG"), "dedicated lab KUBECONFIG required"
@@ -46,7 +48,7 @@ assert server.startswith(("https://127.0.0.1:", "https://localhost:")), "refusin
 assert kubectl("get", "node", "k8g-lab-control-plane", "-o", "name").strip() == "node/k8g-lab-control-plane"
 
 ok(["make", "image"])
-ok([kind_bin, "load", "docker-image", "k8g:dev", "--name", "k8g-lab"])
+kindload.load_image("k8g:dev", "k8g-lab", kind_bin)
 
 # The chart's default guardianWebhook.policy protects these lab objects.
 kubectl("apply", "-f", "examples/lab/remediation.yaml")
@@ -174,7 +176,13 @@ try:
     operator_deployment = f"{release}-k8g-operator"
     kubectl("-n", namespace, "rollout", "status", f"deployment/{operator_deployment}", "--timeout=60s")
 
+    # An earlier run stopped by a failure can leave this namespace and the
+    # ConfigMap behind; the run that follows must still start from a known
+    # state, so both go before anything is created. The namespace delete waits,
+    # because a terminating namespace cannot be recreated.
+    run(["kubectl", "--context", context, "delete", "namespace", cm_namespace, "--ignore-not-found", "--wait=true", "--timeout=120s"])
     kubectl("create", "namespace", cm_namespace)
+    run(["kubectl", "--context", context, "-n", namespace, "delete", "configmap", "k8g-guardian-crd-protected", "--ignore-not-found"])
     kubectl("-n", cm_namespace, "create", "configmap", "k8g-guardian-crd-protected", "--from-literal=x=1")
     kubectl("-n", namespace, "create", "configmap", "k8g-guardian-crd-protected", "--from-literal=x=1")
     try:

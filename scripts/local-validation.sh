@@ -59,6 +59,12 @@ PY
     python3 scripts/oidc-e2e.py
     python3 scripts/webhook-adapters-e2e.py
     python3 scripts/guardian-ebpf-e2e.py
+    python3 scripts/scheduling-simulation-e2e.py
+    python3 scripts/console-e2e.py
+    python3 scripts/chaos-replay.py
+    # The soak needs minutes, not seconds: run the short form here and a
+    # longer one by hand when judging a memory trend.
+    python3 scripts/soak-watch.py --minutes 3
     make image
     kind_load k8g:dev k8g-lab
     job="k8g-regression-$(date +%s)"

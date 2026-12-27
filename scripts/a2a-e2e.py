@@ -14,6 +14,8 @@ import time
 import urllib.error
 import urllib.request
 
+import kindload
+
 os.environ.setdefault("K8G_NO_WELCOME", "1")
 
 root = pathlib.Path(__file__).resolve().parents[1]
@@ -51,7 +53,7 @@ assert server.startswith(("https://127.0.0.1:", "https://localhost:")), "refusin
 assert kubectl("get", "node", "k8g-lab-control-plane", "-o", "name").strip() == "node/k8g-lab-control-plane"
 
 ok(["make", "image"])
-ok([kind_bin, "load", "docker-image", "k8g:dev", "--name", "k8g-lab"])
+kindload.load_image("k8g:dev", "k8g-lab", kind_bin)
 
 token_path.unlink(missing_ok=True)
 ok(["./bin/k8g", "a2a-token", "--file", str(token_path)])

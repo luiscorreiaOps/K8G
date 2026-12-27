@@ -15,6 +15,8 @@ import pathlib
 import subprocess
 import time
 
+import kindload
+
 root = pathlib.Path(__file__).resolve().parents[1]
 os.chdir(root)
 assert os.environ.get("KUBECONFIG"), "dedicated lab KUBECONFIG required"
@@ -48,7 +50,7 @@ assert server.startswith(("https://127.0.0.1:", "https://localhost:")), "refusin
 assert kubectl("get", "node", "k8g-lab-control-plane", "-o", "name").strip() == "node/k8g-lab-control-plane"
 
 ok(["make", "image"])
-ok([kind_bin, "load", "docker-image", "k8g:dev", "--name", "k8g-lab"])
+kindload.load_image("k8g:dev", "k8g-lab", kind_bin)
 
 kubectl("apply", "-f", "examples/lab/remediation.yaml")
 
