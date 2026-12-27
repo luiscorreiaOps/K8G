@@ -1,0 +1,302 @@
+package agui
+
+import (
+	"bufio"
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/incidents"
+)
+
+func testToken() string {
+	raw := make([]byte, 32)
+	for i := range raw {
+		raw[i] = byte(i)
+	}
+	return hex.EncodeToString(raw)
+}
+
+func testReport() domain.Report {
+	ref := domain.ResourceRef{Cluster: "c", APIVersion: "v1", Kind: "Pod", Namespace: "demo", Name: "checkout", UID: "u1"}
+	return domain.Report{SchemaVersion: domain.Version, Cluster: "c", Namespace: "demo", Status: "complete",
+		Findings: []domain.Finding{{ID: "f1", Analyzer: "pod.crash-loop", AnalyzerVersion: "1", Severity: "critical",
+			Resource: ref, EvidenceRefs: []string{"e1"}, Confidence: "high",
+			Explanation: "container app keeps restarting", NextSteps: []string{"read its logs"}, Completeness: "complete"}}}
+}
+
+func newHandler(t *testing.T, collectErr error) *Handler {
+	t.Helper()
+	h, err := New(Options{
+		Token: testToken(), Namespace: "demo", Timeout: 10 * time.Second,
+		Collect: func(context.Context) (domain.Bundle, error) {
+			if collectErr != nil {
+				return domain.Bundle{}, collectErr
+			}
+			return domain.Bundle{SchemaVersion: domain.Version, Cluster: "c", Namespace: "demo"}, nil
+		},
+		Analyze: func(domain.Bundle) domain.Report { return testReport() },
+		Group:   func(r domain.Report) []domain.Incident { return incidents.Group(r) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+// post runs one request and returns the decoded event stream.
+func post(t *testing.T, h *Handler, body string, token string, method, path string) (int, []map[string]any) {
+	t.Helper()
+	if method == "" {
+		method = http.MethodPost
+	}
+	if path == "" {
+		path = Path
+	}
+	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Accept", "text/event-stream")
+	if token != "" {
+		r.Header.Set("Authorization", "Bearer "+token)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	var events []map[string]any
+	scanner := bufio.NewScanner(strings.NewReader(w.Body.String()))
+	for scanner.Scan() {
+		line := scanner.Text()
+		if !strings.HasPrefix(line, "data: ") {
+			continue
+		}
+		var e map[string]any
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &e); err != nil {
+			t.Fatalf("an event is not JSON: %q (%v)", line, err)
+		}
+		events = append(events, e)
+	}
+	return w.Code, events
+}
+
+func input(content string) string {
+	return `{"threadId":"t1","runId":"r1","messages":[{"id":"m1","role":"user","content":"` + content + `"}],"tools":[],"context":[],"forwardedProps":null}`
+}
+
+func types(events []map[string]any) []string {
+	out := make([]string, 0, len(events))
+	for _, e := range events {
+		out = append(out, e["type"].(string))
+	}
+	return out
+}
+
+func TestRunStreamsTheDeterministicPipeline(t *testing.T) {
+	code, events := post(t, newHandler(t, nil), input("scan"), testToken(), "", "")
+	if code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", code)
+	}
+	want := []string{"RunStarted", "StepStarted", "StepFinished", "StepStarted", "StepFinished",
+		"TextMessageStart", "TextMessageContent", "TextMessageContent", "TextMessageEnd", "RunFinished"}
+	got := types(events)
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("unexpected event sequence:\n got %v\nwant %v", got, want)
+	}
+	for _, e := range events {
+		if e["threadId"] != "t1" || e["runId"] != "r1" {
+			t.Fatalf("every event must carry the run's identity: %+v", e)
+		}
+	}
+	var text strings.Builder
+	for _, e := range events {
+		if e["type"] == "TextMessageContent" {
+			text.WriteString(e["delta"].(string))
+		}
+	}
+	if !strings.Contains(text.String(), "pod.crash-loop") || !strings.Contains(text.String(), "critical") {
+		t.Fatalf("the answer must carry the finding's rule and severity: %q", text.String())
+	}
+}
+
+func TestIncidentsRequestGroupsTheSameReport(t *testing.T) {
+	_, events := post(t, newHandler(t, nil), input("incidents"), testToken(), "", "")
+	var text strings.Builder
+	for _, e := range events {
+		if e["type"] == "TextMessageContent" {
+			text.WriteString(e["delta"].(string) + "\n")
+		}
+	}
+	if !strings.Contains(text.String(), "incident(s)") {
+		t.Fatalf("expected the incidents answer, got %q", text.String())
+	}
+	if types(events)[len(events)-1] != "RunFinished" {
+		t.Fatalf("a successful run must end with RunFinished: %v", types(events))
+	}
+}
+
+// TestAnythingOutsideTheClosedSetIsRefused is the contract that keeps this
+// from being a chat endpoint: the server interprets nothing.
+func TestAnythingOutsideTheClosedSetIsRefused(t *testing.T) {
+	for name, content := range map[string]string{
+		"a sentence":         "please scan the cluster and fix it",
+		"an unknown request": "delete",
+		"an empty message":   "",
+		"a near miss":        "scan all",
+	} {
+		t.Run(name, func(t *testing.T) {
+			code, events := post(t, newHandler(t, nil), input(content), testToken(), "", "")
+			if code != http.StatusOK {
+				t.Fatalf("a refusal is still a run: expected 200, got %d", code)
+			}
+			got := types(events)
+			if len(got) != 2 || got[0] != "RunStarted" || got[1] != "RunError" {
+				t.Fatalf("expected RunStarted then RunError, got %v", got)
+			}
+			if _, ok := events[1]["message"].(string); !ok {
+				t.Fatalf("RunError must say why: %+v", events[1])
+			}
+		})
+	}
+}
+
+func TestCollectionFailureEndsTheRunWithAnError(t *testing.T) {
+	_, events := post(t, newHandler(t, errors.New("the API server refused")), input("scan"), testToken(), "", "")
+	got := types(events)
+	if got[len(got)-1] != "RunError" {
+		t.Fatalf("a failed collection must end the run with RunError, got %v", got)
+	}
+}
+
+func TestRejectsUnauthenticatedWrongPathMethodAndInput(t *testing.T) {
+	h := newHandler(t, nil)
+	if code, _ := post(t, h, input("scan"), "", "", ""); code != http.StatusUnauthorized {
+		t.Errorf("expected 401 without a token, got %d", code)
+	}
+	if code, _ := post(t, h, input("scan"), testToken()[:62]+"ff", "", ""); code != http.StatusUnauthorized {
+		t.Errorf("expected 401 for a wrong token, got %d", code)
+	}
+	if code, _ := post(t, h, input("scan"), testToken(), "", "/other"); code != http.StatusNotFound {
+		t.Errorf("expected 404 on another path, got %d", code)
+	}
+	if code, _ := post(t, h, input("scan"), testToken(), http.MethodGet, ""); code != http.StatusMethodNotAllowed {
+		t.Errorf("expected 405 for GET, got %d", code)
+	}
+	for name, body := range map[string]string{
+		"no threadId":      `{"runId":"r1","messages":[],"tools":[],"context":[],"forwardedProps":null}`,
+		"an unknown field": `{"threadId":"t","runId":"r","messages":[],"tools":[],"context":[],"forwardedProps":null,"surprise":1}`,
+		"not JSON":         `{`,
+	} {
+		if code, _ := post(t, h, body, testToken(), "", ""); code != http.StatusBadRequest {
+			t.Errorf("%s: expected 400, got %d", name, code)
+		}
+	}
+}
+
+func TestNewRejectsInvalidOptions(t *testing.T) {
+	valid := Options{Token: testToken(), Namespace: "demo", Timeout: time.Second,
+		Collect: func(context.Context) (domain.Bundle, error) { return domain.Bundle{}, nil },
+		Analyze: func(domain.Bundle) domain.Report { return domain.Report{} },
+		Group:   func(domain.Report) []domain.Incident { return nil }}
+	for name, mutate := range map[string]func(*Options){
+		"short token":  func(o *Options) { o.Token = "abc" },
+		"no namespace": func(o *Options) { o.Namespace = "" },
+		"no timeout":   func(o *Options) { o.Timeout = 0 },
+		"long timeout": func(o *Options) { o.Timeout = time.Hour },
+		"no collector": func(o *Options) { o.Collect = nil },
+		"no analyzer":  func(o *Options) { o.Analyze = nil },
+		"no grouping":  func(o *Options) { o.Group = nil },
+	} {
+		o := valid
+		mutate(&o)
+		if _, err := New(o); err == nil {
+			t.Errorf("%s: expected New to refuse the configuration", name)
+		}
+	}
+}
+
+// TestConcurrentRunsAreBoundedBeforeAnyStream covers the same class the
+// OTLP receiver bounds: every run reads the cluster, so parallel requests
+// would multiply API traffic. The refusal must come as a status, before a
+// stream exists, so a client can retry it.
+func TestConcurrentRunsAreBoundedBeforeAnyStream(t *testing.T) {
+	release := make(chan struct{})
+	started := make(chan struct{}, 1)
+	h, err := New(Options{
+		Token: testToken(), Namespace: "demo", Timeout: 10 * time.Second,
+		Collect: func(ctx context.Context) (domain.Bundle, error) {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			<-release
+			return domain.Bundle{SchemaVersion: domain.Version, Cluster: "c", Namespace: "demo"}, nil
+		},
+		Analyze: func(domain.Bundle) domain.Report { return testReport() },
+		Group:   func(r domain.Report) []domain.Incident { return incidents.Group(r) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { post(t, h, input("scan"), testToken(), "", "") }()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first run never reached the collection")
+	}
+
+	r := httptest.NewRequest(http.MethodPost, Path, strings.NewReader(input("scan")))
+	r.Header.Set("Authorization", "Bearer "+testToken())
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r.WithContext(ctx))
+	if w.Body.Len() != 0 {
+		t.Fatalf("a refused run must not have started a stream: %q", w.Body.String())
+	}
+	close(release)
+}
+
+// TestInputIsReadWholeBeforeASlotIsTaken: an ambiguous or oversized input
+// is refused before any stream, and a client still sending its body does
+// not hold the only run slot.
+func TestInputIsReadWholeBeforeASlotIsTaken(t *testing.T) {
+	h := newHandler(t, nil)
+	long := strings.Repeat("i", maxIDBytes+1)
+	for name, body := range map[string]string{
+		"a repeated key":        `{"threadId":"t","threadId":"u","runId":"r","messages":[],"tools":[],"context":[],"forwardedProps":null}`,
+		"a second value":        input("scan") + `{"threadId":"t"}`,
+		"a stray bracket":       input("scan") + `]`,
+		"an oversized threadId": `{"threadId":"` + long + `","runId":"r","messages":[],"tools":[],"context":[],"forwardedProps":null}`,
+		"an oversized runId":    `{"threadId":"t","runId":"` + long + `","messages":[],"tools":[],"context":[],"forwardedProps":null}`,
+	} {
+		if code, events := post(t, h, body, testToken(), "", ""); code != http.StatusBadRequest || len(events) != 0 {
+			t.Errorf("%s: expected 400 before any stream, got %d with %d events", name, code, len(events))
+		}
+	}
+
+	// A body that never completes must not keep a valid run waiting.
+	stalled, writer := io.Pipe()
+	defer writer.Close()
+	r := httptest.NewRequest(http.MethodPost, Path, stalled)
+	r.Header.Set("Authorization", "Bearer "+testToken())
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go h.ServeHTTP(httptest.NewRecorder(), r.WithContext(ctx))
+	_, _ = writer.Write([]byte(`{"threadId":`))
+	done := make(chan []string, 1)
+	go func() { _, events := post(t, h, input("scan"), testToken(), "", ""); done <- types(events) }()
+	select {
+	case kinds := <-done:
+		if len(kinds) == 0 || kinds[len(kinds)-1] != "RunFinished" {
+			t.Fatalf("the run beside a stalled body did not finish: %v", kinds)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("a stalled body held the run slot")
+	}
+}

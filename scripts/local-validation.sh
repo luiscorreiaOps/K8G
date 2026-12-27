@@ -56,6 +56,7 @@ PY
     python3 scripts/gitops-flux-gitea-e2e.py
     python3 scripts/operator-e2e.py
     python3 scripts/mcp-e2e.py
+    python3 scripts/agui-e2e.py
     python3 scripts/oidc-e2e.py
     python3 scripts/webhook-adapters-e2e.py
     python3 scripts/otlp-receive-chart-e2e.py

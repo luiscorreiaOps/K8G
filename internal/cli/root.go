@@ -429,6 +429,7 @@ k8g scan --config shop.json`,
 	root.AddCommand(genericWebhookCommands(out, errOut, &cfg, collect)...)
 	root.AddCommand(sentryWebhookCommands(out, errOut, &cfg, collect)...)
 	root.AddCommand(a2aCommands(out, errOut, &cfg, collect, connectForAuth)...)
+	root.AddCommand(aguiCommands(out, errOut, &cfg, collect)...)
 	root.AddCommand(guardianWebhookCommand(out, errOut))
 	root.AddCommand(integrationsCommand(out, errOut))
 	root.AddCommand(modelsCommand(out))

@@ -144,6 +144,8 @@ jobs:
         run: python3 scripts/otlp-receive-chart-e2e.py
       - name: Test MCP HTTP transport
         run: python3 scripts/mcp-e2e.py
+      - name: Test the AG-UI event stream
+        run: python3 scripts/agui-e2e.py
       - name: Test OIDC token verification
         run: python3 scripts/oidc-e2e.py
       - name: Test webhook integrations
