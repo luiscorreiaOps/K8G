@@ -90,6 +90,7 @@ func Evaluate(b domain.Bundle, r domain.Report, steps []domain.InvestigationStep
 	visitedPods := map[string]bool{}
 	exits := map[string]podExitFact{}
 	podImageFacts := map[string]podImageFact{}
+	podReady := map[string]podReadyFact{}
 	podScheduled := map[string]string{}
 	workloadDesired := map[string]int64{}
 	// collectedPods holds every Pod in the bundle, visited or not. It is only
@@ -135,6 +136,11 @@ func Evaluate(b domain.Bundle, r domain.Report, steps []domain.InvestigationStep
 			}
 			if fact, ok := podImages(e); ok {
 				podImageFacts[o.Ref.Key()] = fact
+			}
+			for _, condition := range o.Conditions {
+				if condition.Type == "Ready" && condition.Status != "" {
+					podReady[o.Ref.Key()] = podReadyFact{ID: e.ID, Ready: condition.Status == "True"}
+				}
 			}
 			if len(o.PVCNames) > 0 {
 				podPVCNames[o.Ref.Key()] = o.PVCNames
@@ -210,6 +216,21 @@ func Evaluate(b domain.Bundle, r domain.Report, steps []domain.InvestigationStep
 					return result, true
 				}
 				result = append(result, domain.Hypothesis{ID: id, Resource: f.Resource, Category: CategoryNodeNotReady, State: "independently-confirmed", EvidenceRefs: []string{}, ExcludedEvidenceRefs: []string{}, ConfirmingEvidenceRefs: unready, Explanation: "A Node this resource's Pods run on is not Ready; their status may be stale and they will be evicted. Correlation with the Node's state, not causal proof."})
+			}
+		}
+		if f.Analyzer == "service.no-endpoints" {
+			for _, h := range serviceEndpointHypotheses(f, r.Topology, podReady, visitedPods, collectedPods, podsComplete(b)) {
+				if text := stateExplanation(h.Category, f.Resource.Kind, len(h.ContradictingEvidenceRefs) > 0, len(h.ConfirmingEvidenceRefs) > 0); text != "" {
+					h.Explanation = text
+				}
+				if seen[h.ID] {
+					continue
+				}
+				seen[h.ID] = true
+				if len(result) == MaxHypotheses {
+					return result, true
+				}
+				result = append(result, h)
 			}
 		}
 		for _, category := range candidates[f.Analyzer] {
@@ -443,6 +464,16 @@ func stateExplanation(category, kind string, contradicted, confirmed bool) strin
 		return ""
 	}
 	switch {
+	case category == CategorySelectorMismatch:
+		if contradicted {
+			return "This Service selects at least one observed Pod, so its selector does match something (contradictingEvidenceRefs). The endpoints are missing for another reason."
+		}
+		return "The Pod list of this namespace was complete and no Pod carries the labels this Service selects, so it matches nothing (confirmingEvidenceRefs)."
+	case category == CategoryEndpointsNotReady:
+		if contradicted {
+			return "Every Pod this Service selects that was observed reports Ready, so readiness is not what leaves it without endpoints (contradictingEvidenceRefs). Look at endpoint reconciliation."
+		}
+		return "A Pod this Service selects reports Ready False, so no endpoint is published for it (confirmingEvidenceRefs)."
 	case category == "unbound-pvc":
 		if contradicted {
 			return "Every PersistentVolumeClaim this Pod mounts is Bound, so an unbound claim does not hold it now (contradictingEvidenceRefs). An earlier Event may be stale."
@@ -970,3 +1001,157 @@ func unreadyNodesFor(resource domain.ResourceRef, podNode, unreadyNode map[strin
 	sort.Strings(out)
 	return out
 }
+
+// CategorySelectorMismatch and CategoryEndpointsNotReady are the two
+// hypotheses a Service with no ready endpoints splits into. Unlike the
+// event-category families they are built from structure: the Service's own
+// selector edges and the readiness of the Pods they reach.
+const (
+	CategorySelectorMismatch  = "selector-mismatch"
+	CategoryEndpointsNotReady = "endpoints-not-ready"
+)
+
+// podReadyFact is a Pod's own Ready condition, recorded only when the
+// condition was observed, so silence is never read as not ready.
+type podReadyFact struct {
+	ID    string
+	Ready bool
+}
+
+// podsComplete reports whether the Pod list of this bundle's scope was
+// complete. Only then can "no Pod matches" mean anything: with a partial
+// list, a Pod that matches may simply not have been collected.
+//
+// Only the core list counts: another resource named "pods" (PodMetrics, in
+// metrics.k8s.io) says nothing about Pod labels. Every core entry must be
+// complete, and with none the answer is no.
+func podsComplete(b domain.Bundle) bool {
+	seen := false
+	for _, c := range b.Coverage {
+		if c.Resource != corePodsResource {
+			continue
+		}
+		if c.Status != "complete" {
+			return false
+		}
+		seen = true
+	}
+	return seen
+}
+
+// corePodsResource is how the collector names the core Pod list in
+// coverage (schema.GroupVersionResource.String of v1 pods).
+const corePodsResource = "/v1, Resource=pods"
+
+// serviceEndpointHypotheses turns a service.no-endpoints finding into the
+// two candidates an operator actually has to tell apart, each with the
+// independent observation that supports or refutes it:
+//
+//   - selector-mismatch: no observed Pod matches the Service's selector.
+//     Confirmed by a complete Pod list with no match; contradicted by any
+//     Pod the Service selects, since the selector then does match something.
+//   - endpoints-not-ready: the Pods it selects are not Ready. Confirmed by
+//     a selected Pod whose own Ready condition is False; contradicted by a
+//     selected Pod that reports Ready True, because a ready backing Pod
+//     means the gap is in endpoint reconciliation, not readiness.
+//
+// A Service that selects nothing yields only the first hypothesis, and one
+// whose selected Pods never reported readiness yields neither state: a Pod
+// nobody looked at is not evidence either way.
+//
+// Two things deliberately decide nothing, for the same reason the
+// scheduling family refuses them. "No Pod matches" is read from the
+// Service's own selector edges, so it is only an observation when the graph
+// actually holds this Service: with no node for it, an empty edge set is
+// absence of data, not absence of matches. And a selected Pod that was
+// collected but never visited blocks the readiness refutation, because that
+// Pod may be the one holding the Service without endpoints.
+func serviceEndpointHypotheses(f domain.Finding, g domain.Graph, podReady map[string]podReadyFact, visitedPods, collectedPods map[string]bool, complete bool) []domain.Hypothesis {
+	if f.Resource.Kind != "Service" {
+		return nil
+	}
+	inGraph := false
+	for _, n := range g.Nodes {
+		if n.ID == f.Resource.Key() {
+			inGraph = true
+			break
+		}
+	}
+	var selected []string
+	for _, e := range g.Edges {
+		if e.From == f.Resource.Key() && e.Relation == "selects" {
+			selected = append(selected, e.To)
+		}
+	}
+	sort.Strings(selected)
+
+	mismatch := domain.Hypothesis{
+		ID: domain.Hash([]string{"service-hypothesis-v1", f.Resource.Key(), CategorySelectorMismatch}), Resource: f.Resource,
+		Category: CategorySelectorMismatch, State: "insufficient-evidence", EvidenceRefs: []string{}, ExcludedEvidenceRefs: []string{},
+		Explanation: "The Service may select no Pod at all, which is a label mistake rather than a readiness problem. Compare its selector with the Pods' labels.",
+	}
+	notReady := domain.Hypothesis{
+		ID: domain.Hash([]string{"service-hypothesis-v1", f.Resource.Key(), CategoryEndpointsNotReady}), Resource: f.Resource,
+		Category: CategoryEndpointsNotReady, State: "insufficient-evidence", EvidenceRefs: []string{}, ExcludedEvidenceRefs: []string{},
+		Explanation: "The Pods this Service selects may be running but not Ready, so no endpoint is published for them. Readiness is the Pods' own condition, not the Service's.",
+	}
+	var ready, unready []string
+	unvisited := false
+	for _, key := range selected {
+		fact, ok := podReady[key]
+		if !ok || !visitedPods[key] {
+			// Collected but not visited, or visited without a Ready
+			// condition: either way this Pod's readiness is unknown, and it
+			// may be the one the Service is missing.
+			unvisited = unvisited || collectedPods[key]
+			continue
+		}
+		if fact.Ready {
+			ready = append(ready, fact.ID)
+		} else {
+			unready = append(unready, fact.ID)
+		}
+	}
+	sort.Strings(ready)
+	sort.Strings(unready)
+
+	switch {
+	case len(selected) > 0:
+		// The selector matches: that refutes the mismatch outright, and the
+		// evidence is the Service observation the finding already rests on.
+		mismatch.ContradictingEvidenceRefs = append([]string(nil), f.EvidenceRefs...)
+		mismatch.State = "contradicted"
+	case complete && inGraph:
+		// A complete Pod list with no match is a positive observation, not
+		// an absence: every Pod was looked at and none carries the labels.
+		mismatch.ConfirmingEvidenceRefs = append([]string(nil), f.EvidenceRefs...)
+		mismatch.State = "independently-confirmed"
+	}
+	switch {
+	case len(unready) > 0:
+		// A selected Pod that is not Ready is what leaves the Service
+		// without an endpoint, so it decides before any Ready one: a mix
+		// confirms, exactly as a Pending claim next to a Bound one does.
+		notReady.ConfirmingEvidenceRefs = unready
+		notReady.State = "independently-confirmed"
+	case len(ready) > 0 && !unvisited:
+		// Every selected Pod that was observed reports Ready, and none was
+		// left unvisited.
+		notReady.ContradictingEvidenceRefs = ready
+		notReady.State = "contradicted"
+	}
+	if len(selected) == 0 {
+		// Nothing to be unready: the second hypothesis does not arise.
+		return []domain.Hypothesis{mismatch}
+	}
+	return []domain.Hypothesis{mismatch, notReady}
+}
+
+// A "recent-change" hypothesis deliberately has no refutation. The changes
+// it rests on are already filtered to those that preceded the first failure
+// signal (internal/changes), so there is no later-change case left to
+// refute, and nothing collected says a change was rolled back or that its
+// effect ended: the previous spec is not in the snapshot. Refuting it would
+// mean inferring from what the snapshot does not contain, which the
+// Hypothesis contract forbids. Its confidence is capped below
+// ProbableCauseThreshold instead (recentChangeMaxConfidence).

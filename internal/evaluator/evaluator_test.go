@@ -2,6 +2,7 @@ package evaluator
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -1012,6 +1013,88 @@ func TestUnboundPVCHypothesisNeedsEveryClaimBoundToBeContradicted(t *testing.T) 
 	}
 }
 
+// serviceFixture is a Service with no ready endpoints, selecting the Pods
+// given as (name, ready) pairs, with the Pod list declared complete or not.
+func serviceFixture(complete bool, pods map[string]string) (domain.Bundle, domain.Report, []domain.InvestigationStep) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	svc := domain.ResourceRef{Cluster: "c", APIVersion: "v1", Kind: "Service", Namespace: "demo", Name: "checkout", UID: "s1"}
+	status := "partial"
+	if complete {
+		status = "complete"
+	}
+	b := domain.Bundle{CollectedAt: now,
+		Coverage: []domain.Coverage{{Resource: "/v1, Resource=pods", Namespace: "demo", Status: status}},
+		Evidence: []domain.Evidence{{ID: "service", Observation: domain.Observation{Ref: svc}}}}
+	// graph.Build puts the Service in Nodes; the evaluator treats an absent
+	// node as absence of data rather than absence of matches.
+	g := domain.Graph{Nodes: []domain.Node{{ID: svc.Key(), Resource: svc, Observed: true}}}
+	refs := []string{"service"}
+	names := make([]string, 0, len(pods))
+	for name := range pods {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		pod := domain.ResourceRef{Cluster: "c", APIVersion: "v1", Kind: "Pod", Namespace: "demo", Name: name, UID: "u-" + name}
+		id := "pod-" + name
+		conditions := []domain.Condition{}
+		if pods[name] != "" {
+			conditions = append(conditions, domain.Condition{Type: "Ready", Status: pods[name]})
+		}
+		b.Evidence = append(b.Evidence, domain.Evidence{ID: id, Observation: domain.Observation{Ref: pod, Conditions: conditions}})
+		g.Edges = append(g.Edges, domain.Edge{From: svc.Key(), To: pod.Key(), Relation: "selects"})
+		refs = append(refs, id)
+	}
+	r := domain.Report{Findings: []domain.Finding{{ID: "finding", Analyzer: "service.no-endpoints", Resource: svc, EvidenceRefs: []string{"service"}}}, Topology: g}
+	return b, r, []domain.InvestigationStep{{EvidenceRefs: refs}}
+}
+
+func TestServiceWithoutEndpointsSplitsIntoTwoDecidableHypotheses(t *testing.T) {
+	cases := []struct {
+		name           string
+		complete       bool
+		pods           map[string]string
+		mismatchState  string
+		notReadyState  string
+		notReadyAbsent bool
+	}{
+		{name: "no Pod matches and the list is complete", complete: true, mismatchState: "independently-confirmed", notReadyAbsent: true},
+		{name: "no Pod matches but the list is partial", mismatchState: "insufficient-evidence", notReadyAbsent: true},
+		{name: "a selected Pod is not Ready", complete: true, pods: map[string]string{"checkout-1": "False"},
+			mismatchState: "contradicted", notReadyState: "independently-confirmed"},
+		{name: "a selected Pod is Ready", complete: true, pods: map[string]string{"checkout-1": "True"},
+			mismatchState: "contradicted", notReadyState: "contradicted"},
+		{name: "readiness was never observed", complete: true, pods: map[string]string{"checkout-1": ""},
+			mismatchState: "contradicted", notReadyState: "insufficient-evidence"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			b, r, steps := serviceFixture(c.complete, c.pods)
+			by := onlyCategory(Evaluate(b, r, steps))
+			mismatch := by(CategorySelectorMismatch)
+			if len(mismatch) != 1 {
+				t.Fatalf("expected one selector-mismatch hypothesis, got %+v", mismatch)
+			}
+			if mismatch[0].State != c.mismatchState {
+				t.Errorf("selector-mismatch: expected %s, got %s", c.mismatchState, mismatch[0].State)
+			}
+			notReady := by(CategoryEndpointsNotReady)
+			if c.notReadyAbsent {
+				if len(notReady) != 0 {
+					t.Fatalf("a Service that selects nothing cannot have unready endpoints, got %+v", notReady)
+				}
+				return
+			}
+			if len(notReady) != 1 {
+				t.Fatalf("expected one endpoints-not-ready hypothesis, got %+v", notReady)
+			}
+			if notReady[0].State != c.notReadyState {
+				t.Errorf("endpoints-not-ready: expected %s, got %s", c.notReadyState, notReady[0].State)
+			}
+		})
+	}
+}
+
 // When the collected state decides a hypothesis, its explanation must say
 // why, not repeat the sentence about a supporting Event.
 func TestStateDecidedHypothesesExplainWhy(t *testing.T) {
@@ -1058,4 +1141,109 @@ func TestStateDecidedHypothesesExplainWhy(t *testing.T) {
 		}
 		check(t, got[0], "contradicted", "is Bound")
 	})
+}
+
+// TestServiceMismatchNeedsTheServiceInTheGraph: with no node for the
+// Service, an empty edge set means nobody looked, not that nothing matches.
+func TestServiceMismatchNeedsTheServiceInTheGraph(t *testing.T) {
+	b, r, steps := serviceFixture(true, nil)
+	r.Topology = domain.Graph{}
+	got := onlyCategory(Evaluate(b, r, steps))(CategorySelectorMismatch)
+	if len(got) != 1 {
+		t.Fatalf("expected one selector-mismatch hypothesis, got %+v", got)
+	}
+	if got[0].State != "insufficient-evidence" {
+		t.Fatalf("an absent graph must confirm nothing, got %s", got[0].State)
+	}
+}
+
+// TestServiceReadinessNotRefutedPastAnUnvisitedPod mirrors the scheduling
+// family: a selected Pod collected but not visited may be the one the
+// Service is missing, so one Ready Pod does not refute the hypothesis.
+func TestServiceReadinessNotRefutedPastAnUnvisitedPod(t *testing.T) {
+	b, r, steps := serviceFixture(true, map[string]string{"checkout-1": "True", "checkout-2": "False"})
+	// Drop the last Pod from what the planner visited; it stays collected.
+	steps[0].EvidenceRefs = steps[0].EvidenceRefs[:len(steps[0].EvidenceRefs)-1]
+	got := onlyCategory(Evaluate(b, r, steps))(CategoryEndpointsNotReady)
+	if len(got) != 1 {
+		t.Fatalf("expected one endpoints-not-ready hypothesis, got %+v", got)
+	}
+	if len(got[0].ContradictingEvidenceRefs) != 0 {
+		t.Fatalf("an unvisited selected Pod must block the refutation, got %+v", got[0])
+	}
+}
+
+func TestServiceHypothesesRankContradictedAtZero(t *testing.T) {
+	b, r, steps := serviceFixture(true, map[string]string{"checkout-1": "True"})
+	ranked := Rank(onlyCategory(Evaluate(b, r, steps))(CategoryEndpointsNotReady))
+	if len(ranked) != 1 {
+		t.Fatalf("expected one hypothesis, got %+v", ranked)
+	}
+	if ranked[0].Confidence != 0 || ranked[0].Role != RoleCorrelation {
+		t.Fatalf("a contradicted hypothesis must rank at zero and never as a probable cause, got %+v", ranked[0])
+	}
+}
+
+// TestServiceReadinessDecidedByTheUnreadyPod mirrors the claim case: a
+// selected Pod that is not Ready is what leaves the Service without an
+// endpoint, so a mix of Ready and not-Ready confirms instead of refuting.
+func TestServiceReadinessDecidedByTheUnreadyPod(t *testing.T) {
+	b, r, steps := serviceFixture(true, map[string]string{"checkout-1": "True", "checkout-2": "False"})
+	got := onlyCategory(Evaluate(b, r, steps))(CategoryEndpointsNotReady)
+	if len(got) != 1 {
+		t.Fatalf("expected one endpoints-not-ready hypothesis, got %+v", got)
+	}
+	if got[0].State != "independently-confirmed" {
+		t.Fatalf("a not-Ready selected Pod must decide: got %s (%+v)", got[0].State, got[0])
+	}
+	if len(got[0].ContradictingEvidenceRefs) != 0 || len(got[0].ConfirmingEvidenceRefs) != 1 {
+		t.Fatalf("only the not-Ready Pod may be cited, got %+v", got[0])
+	}
+}
+
+// TestServiceHypothesesExplainWhatDecidedThem: once the collected state
+// decides, the text must say which observation did it, not keep the
+// sentence written for an undecided candidate.
+func TestServiceHypothesesExplainWhatDecidedThem(t *testing.T) {
+	cases := []struct {
+		name     string
+		pods     map[string]string
+		complete bool
+		category string
+		says     string
+	}{
+		{"selector matches nothing", nil, true, CategorySelectorMismatch, "no Pod carries the labels"},
+		{"selector matches a Pod", map[string]string{"checkout-1": "True"}, true, CategorySelectorMismatch, "does match something"},
+		{"a selected Pod is not Ready", map[string]string{"checkout-1": "False"}, true, CategoryEndpointsNotReady, "reports Ready False"},
+		{"every selected Pod is Ready", map[string]string{"checkout-1": "True"}, true, CategoryEndpointsNotReady, "readiness is not what leaves it"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			b, r, steps := serviceFixture(c.complete, c.pods)
+			got := onlyCategory(Evaluate(b, r, steps))(c.category)
+			if len(got) != 1 {
+				t.Fatalf("expected one %s hypothesis, got %+v", c.category, got)
+			}
+			if !strings.Contains(got[0].Explanation, c.says) {
+				t.Fatalf("expected the explanation to say %q, got %q", c.says, got[0].Explanation)
+			}
+			if strings.Contains(got[0].Explanation, "may select no Pod at all") ||
+				strings.Contains(got[0].Explanation, "may be running but not Ready") {
+				t.Fatalf("a decided hypothesis kept the undecided text: %q", got[0].Explanation)
+			}
+		})
+	}
+}
+
+// TestServiceMismatchReadsTheCorePodList: only the core Pod list says
+// every Pod was looked at. A complete list of another resource named
+// "pods" (PodMetrics, from metrics.k8s.io) says nothing about Pod labels,
+// so it must not stand in for a partial core list.
+func TestServiceMismatchReadsTheCorePodList(t *testing.T) {
+	b, r, steps := serviceFixture(false, nil)
+	b.Coverage = append([]domain.Coverage{{Resource: "metrics.k8s.io/v1beta1, Resource=pods", Namespace: "demo", Status: "complete"}}, b.Coverage...)
+	mismatch := onlyCategory(Evaluate(b, r, steps))(CategorySelectorMismatch)
+	if len(mismatch) != 1 || mismatch[0].State != "insufficient-evidence" {
+		t.Fatalf("a complete PodMetrics list must not confirm a selector mismatch over a partial Pod list: %+v", mismatch)
+	}
 }
