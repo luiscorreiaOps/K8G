@@ -2486,3 +2486,35 @@ func TestRegistryLookupFailureIsNotPodDNS(t *testing.T) {
 		t.Fatalf("pod.image-pull missing: %v", rules)
 	}
 }
+
+// TestOOMFindingCarriesTheProfileQuery checks the one cross-reference
+// between a finding and continuous profiling: an OOM kill says a container
+// reached its memory limit, and the allocation profile of that Pod is what
+// names the allocation sites.
+func TestOOMFindingCarriesTheProfileQuery(t *testing.T) {
+	for _, c := range []struct {
+		rule    string
+		ref     domain.ResourceRef
+		queries int
+	}{
+		{rule: "pod.oom-killed", ref: domain.ResourceRef{Kind: "Pod", Namespace: "shop", Name: "checkout-1"}, queries: 1},
+		{rule: "pod.crash-loop", ref: domain.ResourceRef{Kind: "Pod", Namespace: "shop", Name: "checkout-1"}},
+		{rule: "pod.oom-killed", ref: domain.ResourceRef{Kind: "Deployment", Namespace: "shop", Name: "checkout"}},
+		{rule: "pod.oom-killed", ref: domain.ResourceRef{Kind: "Pod", Name: "checkout-1"}},
+	} {
+		got := profileQueriesFor(c.rule, c.ref)
+		if len(got) != c.queries {
+			t.Errorf("%s on %s/%s: expected %d profile query, got %+v", c.rule, c.ref.Kind, c.ref.Name, c.queries, got)
+			continue
+		}
+		if c.queries == 0 {
+			continue
+		}
+		if got[0].Type != "profileql" {
+			t.Errorf("expected a profileql query, got %q", got[0].Type)
+		}
+		if !strings.Contains(got[0].Query, `namespace="shop"`) || !strings.Contains(got[0].Query, `pod="checkout-1"`) {
+			t.Errorf("the query must be scoped to the Pod, got %q", got[0].Query)
+		}
+	}
+}

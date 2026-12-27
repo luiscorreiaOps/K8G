@@ -1,0 +1,108 @@
+{
+  "alpha": 0.3,
+  "warmup": 5,
+  "totalObservations": 2360,
+  "totalLabeledWindows": 7,
+  "totalDetectedWindows": 7,
+  "totalFalsePositives": 405,
+  "windowRecall": 1,
+  "falsePositivesPer1000": 171.61016949152543,
+  "series": [
+    {
+      "series": "daily-cycle",
+      "origin": "synthetic",
+      "observations": 295,
+      "labeledWindows": 0,
+      "detectedWindows": 0,
+      "missedWindows": 0,
+      "falsePositives": 127,
+      "falsePositivesPer1000": 430.50847457627117,
+      "trendShiftFalsePositives": 103,
+      "meanLeadObservations": 0
+    },
+    {
+      "series": "repeated-spikes",
+      "origin": "synthetic",
+      "observations": 295,
+      "labeledWindows": 3,
+      "detectedWindows": 3,
+      "missedWindows": 0,
+      "falsePositives": 64,
+      "falsePositivesPer1000": 216.94915254237287,
+      "trendShiftFalsePositives": 18,
+      "meanLeadObservations": 0
+    },
+    {
+      "series": "restart-burst",
+      "origin": "synthetic",
+      "observations": 295,
+      "labeledWindows": 1,
+      "detectedWindows": 1,
+      "missedWindows": 0,
+      "falsePositives": 43,
+      "falsePositivesPer1000": 145.76271186440678,
+      "trendShiftFalsePositives": 43,
+      "meanLeadObservations": 0
+    },
+    {
+      "series": "rolling-deploy-dips",
+      "origin": "synthetic",
+      "observations": 295,
+      "labeledWindows": 0,
+      "detectedWindows": 0,
+      "missedWindows": 0,
+      "falsePositives": 62,
+      "falsePositivesPer1000": 210.16949152542372,
+      "trendShiftFalsePositives": 36,
+      "meanLeadObservations": 0
+    },
+    {
+      "series": "single-spike",
+      "origin": "synthetic",
+      "observations": 295,
+      "labeledWindows": 1,
+      "detectedWindows": 1,
+      "missedWindows": 0,
+      "falsePositives": 35,
+      "falsePositivesPer1000": 118.64406779661017,
+      "trendShiftFalsePositives": 10,
+      "meanLeadObservations": 0
+    },
+    {
+      "series": "slow-ramp",
+      "origin": "synthetic",
+      "observations": 295,
+      "labeledWindows": 1,
+      "detectedWindows": 1,
+      "missedWindows": 0,
+      "falsePositives": 15,
+      "falsePositivesPer1000": 50.847457627118644,
+      "trendShiftFalsePositives": 3,
+      "meanLeadObservations": 2
+    },
+    {
+      "series": "steady-noise",
+      "origin": "synthetic",
+      "observations": 295,
+      "labeledWindows": 0,
+      "detectedWindows": 0,
+      "missedWindows": 0,
+      "falsePositives": 21,
+      "falsePositivesPer1000": 71.1864406779661,
+      "trendShiftFalsePositives": 0,
+      "meanLeadObservations": 0
+    },
+    {
+      "series": "sustained-step",
+      "origin": "synthetic",
+      "observations": 295,
+      "labeledWindows": 1,
+      "detectedWindows": 1,
+      "missedWindows": 0,
+      "falsePositives": 38,
+      "falsePositivesPer1000": 128.8135593220339,
+      "trendShiftFalsePositives": 16,
+      "meanLeadObservations": 0
+    }
+  ]
+}

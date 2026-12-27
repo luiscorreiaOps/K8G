@@ -13,6 +13,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/observability/httpheaders"
 	"github.com/luiscorreiaOps/K8G/internal/observability/loki"
 	"github.com/luiscorreiaOps/K8G/internal/observability/prometheus"
+	"github.com/luiscorreiaOps/K8G/internal/observability/pyroscope"
 	"github.com/luiscorreiaOps/K8G/internal/observability/tempo"
 	"github.com/spf13/cobra"
 	"sigs.k8s.io/yaml"
@@ -564,6 +565,75 @@ k8g query tempo trace --url https://tempo:3200 --id 4bf92f3577b34da6a3ce929d0e0e
 	traceCmd.Flags().StringArrayVar(&tempoHeaderFlags, "header", nil, usageQueryHeader)
 	traceCmd.Flags().StringVar(&tempoHeaderFile, "header-file", "", usageQueryHeaderFile)
 	tempoCmd.AddCommand(searchCmd, traceCmd)
-	root.AddCommand(promCmd, lokiCmd, grafanaCmd, tempoCmd)
+	var pyroscopeURL, pyroscopeQuery, pyroscopeStartStr, pyroscopeEndStr, pyroscopeHeaderFile string
+	var pyroscopeLimit int
+	var pyroscopeSince time.Duration
+	var pyroscopeHeaderFlags []string
+	pyroscopeCmd := &cobra.Command{Use: "pyroscope", Short: "Read a continuous profile over a window as its heaviest functions",
+		Long: `Runs one read-only profile query against Grafana Pyroscope and prints the
+functions holding the most self time, as JSON or a table. No flame graph is
+rendered or stored: a terminal can act on a ranked list, not on a picture.
+
+Use it next to a pod.oom-killed or a CPU-throttling finding, over the window
+in which the failure happened: those findings carry the matching query under
+correlationQueries. Function names come from the remote profile and are
+escaped before being shown.`,
+		Example: `# What used CPU in the namespace over the last 15 minutes
+k8g query pyroscope --url http://pyroscope:4040 --since 15m \
+  --query 'process_cpu:cpu:nanoseconds:cpu:nanoseconds{namespace="shop"}'
+
+# Memory of one Pod around an OOM, by explicit window
+k8g query pyroscope --url http://pyroscope:4040 \
+  --query 'memory:alloc_space:bytes:space:bytes{namespace="shop",pod="checkout-7d9"}' \
+  --start 2026-01-15T10:00:00Z --end 2026-01-15T10:15:00Z`,
+		Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+			if pyroscopeURL == "" || pyroscopeQuery == "" {
+				return fail(2, "query pyroscope requires --url and --query")
+			}
+			client, err := pyroscope.New(pyroscopeURL, 15*time.Second)
+			if err != nil {
+				return fail(2, err.Error())
+			}
+			if client.Headers, err = parseHeaders(pyroscopeHeaderFlags, pyroscopeHeaderFile); err != nil {
+				return fail(2, err.Error())
+			}
+			if err := credentialsOverHTTP(cmd, pyroscopeURL, client.Headers); err != nil {
+				return err
+			}
+			var from, until time.Time
+			switch {
+			case pyroscopeStartStr != "" || pyroscopeEndStr != "":
+				if pyroscopeStartStr == "" || pyroscopeEndStr == "" {
+					return fail(2, "--start and --end go together (RFC3339); use --since for a window ending now")
+				}
+				if from, err = time.Parse(time.RFC3339, pyroscopeStartStr); err != nil {
+					return fail(2, "invalid --start: "+err.Error())
+				}
+				if until, err = time.Parse(time.RFC3339, pyroscopeEndStr); err != nil {
+					return fail(2, "invalid --end: "+err.Error())
+				}
+			default:
+				if pyroscopeSince <= 0 || pyroscopeSince > 24*time.Hour {
+					return fail(2, "--since must be between 1s and 24h, or give --start and --end")
+				}
+				until = time.Now().UTC()
+				from = until.Add(-pyroscopeSince)
+			}
+			profile, err := client.Top(cmd.Context(), pyroscopeQuery, from, until, pyroscopeLimit)
+			if err != nil {
+				return fail(1, "query failed: "+err.Error())
+			}
+			return renderQueryResult(out, output, profile)
+		}}
+	pyroscopeCmd.Flags().StringVar(&pyroscopeURL, "url", "", "Pyroscope base URL, e.g. http://pyroscope.profiling.svc:4040 (required)")
+	pyroscopeCmd.Flags().StringVar(&pyroscopeQuery, "query", "", "Pyroscope selector, e.g. 'process_cpu:cpu:nanoseconds:cpu:nanoseconds{namespace=\"shop\"}' (required)")
+	pyroscopeCmd.Flags().DurationVar(&pyroscopeSince, "since", 15*time.Minute, "Window ending now; ignored when --start and --end are given")
+	pyroscopeCmd.Flags().StringVar(&pyroscopeStartStr, "start", "", "Start of the window as RFC3339 (2026-01-15T10:00:00Z)")
+	pyroscopeCmd.Flags().StringVar(&pyroscopeEndStr, "end", "", "End of the window as RFC3339")
+	pyroscopeCmd.Flags().IntVar(&pyroscopeLimit, "limit", pyroscope.DefaultLimit, "Most functions to return (1-200)")
+	pyroscopeCmd.Flags().StringArrayVar(&pyroscopeHeaderFlags, "header", nil, usageQueryHeader)
+	pyroscopeCmd.Flags().StringVar(&pyroscopeHeaderFile, "header-file", "", usageQueryHeaderFile)
+
+	root.AddCommand(promCmd, lokiCmd, grafanaCmd, tempoCmd, pyroscopeCmd)
 	return root
 }

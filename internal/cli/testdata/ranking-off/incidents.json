@@ -467,6 +467,11 @@
           "type": "logql",
           "query": "{namespace=\"demo\", pod=\"crash\"}",
           "description": "Logs for this specific Pod."
+        },
+        {
+          "type": "profileql",
+          "query": "memory:alloc_space:bytes:space:bytes{namespace=\"demo\", pod=\"crash\"}",
+          "description": "Allocation profile for this Pod, to run over the window of the OOM kill ('k8g query pyroscope'; requires Grafana Pyroscope)."
         }
       ]
     },

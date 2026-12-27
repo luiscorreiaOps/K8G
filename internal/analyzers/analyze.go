@@ -98,6 +98,7 @@ func Analyze(b domain.Bundle) domain.Report {
 		refs = append(refs, extra...)
 		sort.Strings(refs)
 		f := domain.Finding{ID: id, Analyzer: rule, AnalyzerVersion: "1", Severity: severity, Resource: e.Observation.Ref, EvidenceRefs: refs, Confidence: "high", Explanation: explanation, NextSteps: []string{next}, Completeness: r.Status, GitOpsManaged: domain.GitOpsManagedFromHashedLabels(e.Observation.Labels), CorrelationQueries: correlationQueriesFor(e.Observation.Ref)}
+		f.CorrelationQueries = append(f.CorrelationQueries, profileQueriesFor(rule, e.Observation.Ref)...)
 		findingIndex[id] = len(r.Findings)
 		r.Findings = append(r.Findings, f)
 	}
@@ -915,6 +916,27 @@ func hasPolicyType(types []string, want string) bool {
 // for use with "k8g query prometheus/loki". It relies only on the common
 // "namespace"/"pod" Loki labels and kube-state-metrics metric names.
 // Cluster-scoped resources get no queries.
+// profileQueriesFor returns the continuous-profiling query that belongs
+// next to a finding, for the rules where a profile actually answers the
+// question the finding raises. Only pod.oom-killed qualifies today: it says
+// a container reached its memory limit, and the allocation profile of that
+// Pod over the failure window is what names the allocation sites. CPU
+// profiles are not attached to any rule: K8G has no CPU-throttling rule,
+// and throttling is reported by 'k8g rightsize' instead.
+//
+// Like every CorrelationQuery, this implies no backend is configured and no
+// claim that the query returns data.
+func profileQueriesFor(rule string, ref domain.ResourceRef) []domain.CorrelationQuery {
+	if rule != "pod.oom-killed" || ref.Kind != "Pod" || ref.Namespace == "" || ref.Name == "" {
+		return nil
+	}
+	return []domain.CorrelationQuery{{
+		Type:        "profileql",
+		Query:       fmt.Sprintf(`memory:alloc_space:bytes:space:bytes{namespace=%q, pod=%q}`, ref.Namespace, ref.Name),
+		Description: "Allocation profile for this Pod, to run over the window of the OOM kill ('k8g query pyroscope'; requires Grafana Pyroscope).",
+	}}
+}
+
 func correlationQueriesFor(ref domain.ResourceRef) []domain.CorrelationQuery {
 	if ref.Namespace == "" {
 		return nil
