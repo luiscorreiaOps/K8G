@@ -431,6 +431,29 @@ func checkCPUBumpPrecondition(plan actionplan.Plan, containers []corev1.Containe
 	return nil
 }
 
+// checkCPULimitBumpPrecondition re-verifies that the named container at
+// ContainerIndex still has a CPU limit equal (by Cmp) to BeforeCPULimit,
+// so a limit changed since the plan was drafted forces a replan instead of
+// being overwritten.
+func checkCPULimitBumpPrecondition(plan actionplan.Plan, containers []corev1.Container) error {
+	if plan.ContainerIndex < 0 || plan.ContainerIndex >= len(containers) {
+		return errors.New("container index no longer exists; replan required")
+	}
+	c := containers[plan.ContainerIndex]
+	if c.Name != plan.ContainerName {
+		return errors.New("container at this index no longer matches; replan required")
+	}
+	before, err := apiresource.ParseQuantity(plan.BeforeCPULimit)
+	if err != nil {
+		return errors.New("plan has no valid prior CPU limit")
+	}
+	live, ok := c.Resources.Limits[corev1.ResourceCPU]
+	if !ok || live.Cmp(before) != 0 {
+		return errors.New("CPU limit changed; replan required")
+	}
+	return nil
+}
+
 // checkMemoryRequestBumpPrecondition re-verifies that the named container
 // at ContainerIndex still has a memory request equal (by Cmp) to
 // BeforeMemoryRequest, and that a memory limit, if set, still admits
@@ -769,6 +792,9 @@ func buildRollbackPatch(plan actionplan.Plan, uid, resourceVersion string) ([]by
 	case "bump-cpu-request":
 		path := "/spec/template/spec/containers/" + strconv.Itoa(plan.ContainerIndex) + "/resources/requests/cpu"
 		ops = append(ops, rollbackOperation{Op: "test", Path: path, Value: plan.AfterCPURequest}, rollbackOperation{Op: "replace", Path: path, Value: plan.BeforeCPURequest})
+	case "bump-cpu-limit":
+		path := "/spec/template/spec/containers/" + strconv.Itoa(plan.ContainerIndex) + "/resources/limits/cpu"
+		ops = append(ops, rollbackOperation{Op: "test", Path: path, Value: plan.AfterCPULimit}, rollbackOperation{Op: "replace", Path: path, Value: plan.BeforeCPULimit})
 	case "bump-memory-request":
 		path := "/spec/template/spec/containers/" + strconv.Itoa(plan.ContainerIndex) + "/resources/requests/memory"
 		ops = append(ops, rollbackOperation{Op: "test", Path: path, Value: plan.AfterMemoryRequest}, rollbackOperation{Op: "replace", Path: path, Value: plan.BeforeMemoryRequest})
@@ -818,6 +844,11 @@ func runDeployment(ctx context.Context, plan actionplan.Plan, policy Policy, app
 			return fail("precheck", err.Error())
 		}
 	}
+	if plan.Operation == "bump-cpu-limit" {
+		if err := checkCPULimitBumpPrecondition(plan, before.Spec.Template.Spec.Containers); err != nil {
+			return fail("precheck", err.Error())
+		}
+	}
 	if plan.Operation == "bump-memory-request" {
 		if err := checkMemoryRequestBumpPrecondition(plan, before.Spec.Template.Spec.Containers); err != nil {
 			return fail("precheck", err.Error())
@@ -839,6 +870,8 @@ func runDeployment(ctx context.Context, plan actionplan.Plan, policy Policy, app
 			e.Template.Spec.Containers[plan.ContainerIndex].Resources.Limits[corev1.ResourceMemory] = apiresource.MustParse(plan.AfterMemoryLimit)
 		case "bump-cpu-request":
 			e.Template.Spec.Containers[plan.ContainerIndex].Resources.Requests[corev1.ResourceCPU] = apiresource.MustParse(plan.AfterCPURequest)
+		case "bump-cpu-limit":
+			e.Template.Spec.Containers[plan.ContainerIndex].Resources.Limits[corev1.ResourceCPU] = apiresource.MustParse(plan.AfterCPULimit)
 		case "bump-memory-request":
 			e.Template.Spec.Containers[plan.ContainerIndex].Resources.Requests[corev1.ResourceMemory] = apiresource.MustParse(plan.AfterMemoryRequest)
 		default:
@@ -1039,6 +1072,11 @@ func runStatefulSet(ctx context.Context, plan actionplan.Plan, policy Policy, ap
 			return fail("precheck", err.Error())
 		}
 	}
+	if plan.Operation == "bump-cpu-limit" {
+		if err := checkCPULimitBumpPrecondition(plan, before.Spec.Template.Spec.Containers); err != nil {
+			return fail("precheck", err.Error())
+		}
+	}
 	if plan.Operation == "bump-memory-request" {
 		if err := checkMemoryRequestBumpPrecondition(plan, before.Spec.Template.Spec.Containers); err != nil {
 			return fail("precheck", err.Error())
@@ -1060,6 +1098,8 @@ func runStatefulSet(ctx context.Context, plan actionplan.Plan, policy Policy, ap
 			e.Template.Spec.Containers[plan.ContainerIndex].Resources.Limits[corev1.ResourceMemory] = apiresource.MustParse(plan.AfterMemoryLimit)
 		case "bump-cpu-request":
 			e.Template.Spec.Containers[plan.ContainerIndex].Resources.Requests[corev1.ResourceCPU] = apiresource.MustParse(plan.AfterCPURequest)
+		case "bump-cpu-limit":
+			e.Template.Spec.Containers[plan.ContainerIndex].Resources.Limits[corev1.ResourceCPU] = apiresource.MustParse(plan.AfterCPULimit)
 		case "bump-memory-request":
 			e.Template.Spec.Containers[plan.ContainerIndex].Resources.Requests[corev1.ResourceMemory] = apiresource.MustParse(plan.AfterMemoryRequest)
 		default:
@@ -1220,8 +1260,8 @@ func runStatefulSet(ctx context.Context, plan actionplan.Plan, policy Policy, ap
 }
 
 func runDaemonSet(ctx context.Context, plan actionplan.Plan, policy Policy, approval Approval, target Target, patch []byte, c Clients, reload func() (Policy, error), dryRunOnly bool, envReplicas int64, result *Result, fail failFunc, state *State) (Result, error) {
-	if plan.Operation != "restart" && plan.Operation != "fix-probe" && plan.Operation != "bump-memory-limit" && plan.Operation != "bump-cpu-request" && plan.Operation != "bump-memory-request" {
-		return fail("precheck", "only restart, fix-probe, bump-memory-limit, bump-cpu-request or bump-memory-request is supported for a DaemonSet")
+	if plan.Operation != "restart" && plan.Operation != "fix-probe" && plan.Operation != "bump-memory-limit" && plan.Operation != "bump-cpu-limit" && plan.Operation != "bump-cpu-request" && plan.Operation != "bump-memory-request" {
+		return fail("precheck", "only restart, fix-probe, bump-memory-limit, bump-cpu-limit, bump-cpu-request or bump-memory-request is supported for a DaemonSet")
 	}
 	before, getErr := c.Verifier.AppsV1().DaemonSets(policy.Namespace).Get(ctx, plan.Target.Name, metav1.GetOptions{})
 	if getErr != nil {
@@ -1257,6 +1297,11 @@ func runDaemonSet(ctx context.Context, plan actionplan.Plan, policy Policy, appr
 			return fail("precheck", err.Error())
 		}
 	}
+	if plan.Operation == "bump-cpu-limit" {
+		if err := checkCPULimitBumpPrecondition(plan, before.Spec.Template.Spec.Containers); err != nil {
+			return fail("precheck", err.Error())
+		}
+	}
 	if plan.Operation == "bump-memory-request" {
 		if err := checkMemoryRequestBumpPrecondition(plan, before.Spec.Template.Spec.Containers); err != nil {
 			return fail("precheck", err.Error())
@@ -1274,6 +1319,10 @@ func runDaemonSet(ctx context.Context, plan actionplan.Plan, policy Policy, appr
 		}
 		if plan.Operation == "bump-cpu-request" {
 			e.Template.Spec.Containers[plan.ContainerIndex].Resources.Requests[corev1.ResourceCPU] = apiresource.MustParse(plan.AfterCPURequest)
+			return e
+		}
+		if plan.Operation == "bump-cpu-limit" {
+			e.Template.Spec.Containers[plan.ContainerIndex].Resources.Limits[corev1.ResourceCPU] = apiresource.MustParse(plan.AfterCPULimit)
 			return e
 		}
 		if plan.Operation == "bump-memory-request" {

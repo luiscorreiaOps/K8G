@@ -198,7 +198,7 @@ try:
 
     # Phase 1: workload operations.
     lab1 = work / "lab1"
-    p = init(lab1, "Deployment/scale-demo:restart,fix-probe,bump-memory-limit,bump-cpu-request,bump-memory-request,scale:1:3",
+    p = init(lab1, "Deployment/scale-demo:restart,fix-probe,bump-memory-limit,bump-cpu-limit,bump-cpu-request,bump-memory-request,scale:1:3",
              "Deployment/restart-only:restart", "StatefulSet/scale-demo-sts:restart,scale:1:3", "DaemonSet/restart-demo-ds:restart")
     guard_file = lab1 / "cluster-guard.yaml"
     check("init writes the cluster guard privately", guard_file.is_file() and (guard_file.stat().st_mode & 0o077) == 0)
@@ -240,6 +240,10 @@ try:
     patch_case(t, "memory limit with a CPU limit change", "deny", "deploy/scale-demo",
                [{"op": "replace", "path": c0 + "/resources/limits/memory", "value": "48Mi"}, {"op": "replace", "path": c0 + "/resources/limits/cpu", "value": "2"}], True)
     patch_case(t, "CPU request raise", "allow", "deploy/scale-demo", [{"op": "replace", "path": c0 + "/resources/requests/cpu", "value": "15m"}], True)
+    patch_case(t, "CPU limit raise", "allow", "deploy/scale-demo", [{"op": "replace", "path": c0 + "/resources/limits/cpu", "value": "150m"}], True)
+    patch_case(t, "CPU limit above the ceiling", "deny", "deploy/scale-demo", [{"op": "replace", "path": c0 + "/resources/limits/cpu", "value": "9"}], True)
+    patch_case(t, "CPU limit removed", "deny", "deploy/scale-demo", [{"op": "remove", "path": c0 + "/resources/limits/cpu"}], True)
+    patch_case(t, "CPU limit on a restart-only target", "deny", "deploy/restart-only", [{"op": "replace", "path": c0 + "/resources/limits/cpu", "value": "150m"}], True)
     patch_case(t, "memory request raise", "allow", "deploy/scale-demo", [{"op": "replace", "path": c0 + "/resources/requests/memory", "value": "12Mi"}], True)
     patch_case(t, "memory request with a command change", "deny", "deploy/scale-demo",
                [{"op": "replace", "path": c0 + "/resources/requests/memory", "value": "12Mi"}, {"op": "replace", "path": c0 + "/command", "value": ["sh"]}], True)

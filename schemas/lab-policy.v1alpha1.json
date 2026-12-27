@@ -75,6 +75,7 @@
                 "restart",
                 "fix-probe",
                 "bump-memory-limit",
+                "bump-cpu-limit",
                 "bump-cpu-request",
                 "bump-memory-request",
                 "raise-hpa-max"
@@ -98,6 +99,7 @@
                 "restart",
                 "fix-probe",
                 "bump-memory-limit",
+                "bump-cpu-limit",
                 "bump-cpu-request",
                 "bump-memory-request",
                 "raise-hpa-max"

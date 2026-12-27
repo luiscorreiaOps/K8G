@@ -133,6 +133,10 @@ type Container struct {
 	PreviousTermination string `json:"previousTermination,omitempty"`
 	Restarts            int32  `json:"restarts"`
 	MemoryLimit         string `json:"memoryLimit,omitempty"`
+	// CPULimit is spec.resources.limits.cpu, empty when unset. A
+	// container that reaches it is throttled rather than killed, which
+	// is why it is collected separately from the request.
+	CPULimit string `json:"cpuLimit,omitempty"`
 	// Ready is status.containerStatuses[].ready as "True"/"False", or "" when
 	// not collected. A tri-state string so that absence is never read as "not
 	// ready"; a Running container with Ready "False" indicates a failing

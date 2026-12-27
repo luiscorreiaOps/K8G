@@ -16,6 +16,7 @@ target's `autoRemediate`.
 | `fix-probe` | Deployment, StatefulSet, DaemonSet | one container's liveness `failureThreshold` +2, up to 10 | rollout fully available | previous `failureThreshold` |
 | `bump-memory-limit` | Deployment, StatefulSet, DaemonSet | one container's memory limit x1.5, up to 4Gi | rollout fully available | previous limit |
 | `bump-cpu-request` | Deployment, StatefulSet, DaemonSet | one container's CPU request x1.5, up to 8 cores | rollout fully available | previous request |
+| `bump-cpu-limit` | Deployment, StatefulSet, DaemonSet | one container's CPU limit x1.5, up to 8 cores | rollout fully available | previous limit |
 | `bump-memory-request` | Deployment, StatefulSet, DaemonSet | one container's memory request x1.5, up to 4Gi and never above that container's memory limit | rollout fully available, then the live request equals the approved value and fits the limit | previous request |
 | `raise-hpa-max` | HorizontalPodAutoscaler | `maxReplicas` + ceil(25%) (at least +1), up to 50, within the target's `minReplicas`/`maxReplicas` | the HPA controller has reconciled since the raise, can scale, and either wants fewer replicas than the new ceiling or reports every Resource utilization at or below target; then the scale target is fully available | previous `maxReplicas` |
 
@@ -135,6 +136,7 @@ staying equal:
 | `fix-probe` | one or more containers' `livenessProbe.failureThreshold`, to 1..10 |
 | `bump-memory-limit` | containers' `resources.limits.memory`, to a positive value up to 4Gi |
 | `bump-cpu-request` | containers' `resources.requests.cpu`, to a positive value up to 8 |
+| `bump-cpu-limit` | containers' `resources.limits.cpu`, to a positive value up to 8 |
 | `bump-memory-request` | containers' `resources.requests.memory`, to a positive value up to 4Gi |
 | `raise-hpa-max` | the HPA's `spec.maxReplicas`, to a value within the target's `minReplicas`/`maxReplicas` |
 
@@ -189,8 +191,6 @@ The admission policy needs Kubernetes 1.30 or later (`admissionregistration.k8s.
   pod template in the signed patch. Evidence bundles do not carry templates
   (they can hold literal environment values), and the transport guard only
   sends patches whose exact bytes were approved.
-- `bump-cpu-limit`: CPU limits are not collected and no analyzer reports CPU
-  throttling.
 
 ## Per-identity scope
 

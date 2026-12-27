@@ -121,9 +121,20 @@ draft=json.loads((root/'testdata/plan.json').read_text())
 validator.validate(draft)
 for path in (root/'.cache/lab').glob('plan-*.json'):
     validator.validate(json.loads(path.read_text()))
+# A bump-cpu-limit draft carries its own two fields and a patch on
+# resources.limits.cpu; the same plan with its patch pointed at the request
+# is not that operation.
+cpu_limit=json.loads((root/'testdata/plan-bump-cpu-limit.json').read_text())
+validator.validate(cpu_limit)
+assert cpu_limit['operation']=='bump-cpu-limit'
+wrong=json.loads(json.dumps(cpu_limit))
+wrong['patch'][3]['path']=wrong['patch'][3]['path'].replace('/limits/','/requests/')
+assert not validator.is_valid(wrong), 'a bump-cpu-limit patch on the CPU request must be rejected'
+missing=json.loads(json.dumps(cpu_limit)); del missing['afterCpuLimit']
+assert not validator.is_valid(missing), 'a bump-cpu-limit plan without afterCpuLimit must be rejected'
 draft['execution']='approved'
 assert not validator.is_valid(draft), 'draft schema must reject claimed authorization'
-print('PASS: plan schema, reviewed fixture, available actual drafts and authorization negative')
+print('PASS: plan schema, reviewed fixtures (scale-up, bump-cpu-limit), available actual drafts and negatives')
 
 policy_schema=json.loads((root/'schemas/lab-policy.v1alpha1.json').read_text())
 Draft202012Validator.check_schema(policy_schema)
@@ -135,6 +146,14 @@ tampered=dict(policy_docs[0]);tampered['enabled']='yes'
 assert not policy_validator.is_valid(tampered), 'policy schema must reject a non-boolean enabled flag'
 tampered=dict(policy_docs[1]);tampered['requiredApprovals']=0
 assert not policy_validator.is_valid(tampered), 'policy schema must reject requiredApprovals below 1'
+# bump-cpu-limit is an operation a target may allow, and identityScopes
+# narrows it per gateway identity; neither may carry fields of its own.
+scoped=json.loads(json.dumps(policy_docs[0]))
+scoped['targets'][0]['operations'].append('bump-cpu-limit')
+scoped['identityScopes']=[{'identity':'ci','targets':[{'kind':scoped['targets'][0]['kind'],'name':scoped['targets'][0]['name']}],'operations':['bump-cpu-limit']},{'identity':'oncall'}]
+policy_validator.validate(scoped)
+scoped['identityScopes'][0]['grant']='everything'
+assert not policy_validator.is_valid(scoped), 'policy schema must reject an unknown field in an identity scope'
 print(f'PASS: lab-policy schema, reviewed fixtures and {len(policy_docs)-2} real authority file(s)')
 
 approval_schema=json.loads((root/'schemas/lab-approval.v1alpha1.json').read_text())

@@ -111,6 +111,23 @@ func draftBumpCPU(t *testing.T, p Policy) actionplan.Plan {
 	}
 	return plan
 }
+
+// draftBumpCPULimit mirrors draftBumpCPU for "bump-cpu-limit". The CPU
+// limit must match examples/lab/remediation.yaml.
+func draftBumpCPULimit(t *testing.T, p Policy) actionplan.Plan {
+	t.Helper()
+	now := time.Now().UTC()
+	name := p.Targets[0].Name
+	ref := domain.ResourceRef{Cluster: p.Cluster, APIVersion: "apps/v1", Kind: "Deployment", Namespace: p.Namespace, Name: name, UID: "uid", ResourceVersion: "1"}
+	containers := []domain.Container{{Name: "app", CPURequest: "10m", CPULimit: "100m"}}
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: p.Cluster, Namespace: p.Namespace, CollectedAt: now.Add(-time.Second), Evidence: []domain.Evidence{evidence.New(domain.Observation{Ref: ref, Desired: 1, Containers: containers}, now.Add(-time.Second))}, Coverage: []domain.Coverage{{Resource: "deployments", Namespace: p.Namespace, Status: "complete"}}}
+	plan, err := actionplan.BuildBumpCPULimit(b, "Deployment", name, "app", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return plan
+}
+
 func TestApprovalAuthenticatesExactPlanAndPolicy(t *testing.T) {
 	p, key, _ := authority(t)
 	plan := draft(t, p)

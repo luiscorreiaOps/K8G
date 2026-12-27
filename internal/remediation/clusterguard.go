@@ -589,6 +589,11 @@ func OperationGuardExpression(t Target, op string) (string, error) {
 			break
 		}
 		return "(" + containersOnly + " && " + containerFieldOnly([]string{"resources", "requests", "memory"}, quantityBound(guardMaxMemory)) + ")", nil
+	case "bump-cpu-limit":
+		if !restartableKinds[t.Kind] {
+			break
+		}
+		return "(" + containersOnly + " && " + containerFieldOnly([]string{"resources", "limits", "cpu"}, quantityBound(guardMaxCPU)) + ")", nil
 	case "bump-cpu-request":
 		if !restartableKinds[t.Kind] {
 			break

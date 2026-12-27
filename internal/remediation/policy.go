@@ -31,7 +31,7 @@ const PolicyVersion = "k8g-lab-policy-v3"
 // radius small regardless of configuration.
 const maxReplicaCeiling = 50
 
-var validOperations = map[string]bool{"scale": true, "restart": true, "fix-probe": true, "bump-memory-limit": true, "bump-cpu-request": true, "bump-memory-request": true, "raise-hpa-max": true}
+var validOperations = map[string]bool{"scale": true, "restart": true, "fix-probe": true, "bump-memory-limit": true, "bump-cpu-limit": true, "bump-cpu-request": true, "bump-memory-request": true, "raise-hpa-max": true}
 var scalableKinds = map[string]bool{"Deployment": true, "StatefulSet": true}
 var restartableKinds = map[string]bool{"Deployment": true, "StatefulSet": true, "DaemonSet": true}
 
@@ -50,8 +50,9 @@ var resourcePaths = map[string][2]string{
 // TemplateDigest pins the pod template the target must still match at
 // execution time (for a HorizontalPodAutoscaler, HPASpecDigest of its spec).
 // Operations is the subset of {"scale","restart","fix-probe",
-// "bump-memory-limit","bump-cpu-request","bump-memory-request"} a workload
-// target permits, or {"raise-hpa-max"} for a HorizontalPodAutoscaler.
+// "bump-memory-limit","bump-cpu-limit","bump-cpu-request",
+// "bump-memory-request"} a workload target permits, or {"raise-hpa-max"}
+// for a HorizontalPodAutoscaler.
 type Target struct {
 	Kind           string   `json:"kind"`
 	Name           string   `json:"name"`
@@ -87,7 +88,7 @@ func (t Target) validate() error {
 	seen := map[string]bool{}
 	for _, op := range t.Operations {
 		if !validOperations[op] || seen[op] {
-			return errors.New("target operations must be a non-empty, deduplicated subset of scale/restart/fix-probe/bump-memory-limit/bump-cpu-request/bump-memory-request/raise-hpa-max")
+			return errors.New("target operations must be a non-empty, deduplicated subset of scale/restart/fix-probe/bump-memory-limit/bump-cpu-limit/bump-cpu-request/bump-memory-request/raise-hpa-max")
 		}
 		seen[op] = true
 		if op == "scale" && !scalableKinds[t.Kind] {
@@ -382,12 +383,12 @@ func (p Policy) AllowsIdentity(identity, kind, name, operation string) error {
 	if len(p.IdentityScopes) == 0 {
 		return nil
 	}
-	for _, s := range p.IdentityScopes {
 	// A plan names its operation "scale-up" where a policy names it
 	// "scale" (see CheckPlan); scopes are written in policy terms.
 	if operation == "scale-up" {
 		operation = "scale"
 	}
+	for _, s := range p.IdentityScopes {
 		if s.Identity != identity {
 			continue
 		}
@@ -460,6 +461,10 @@ func (p Policy) CheckPlan(plan actionplan.Plan, now time.Time) error {
 	case "bump-memory-limit":
 		if !containsString(t.Operations, "bump-memory-limit") {
 			return errors.New("target does not allow bump-memory-limit")
+		}
+	case "bump-cpu-limit":
+		if !containsString(t.Operations, "bump-cpu-limit") {
+			return errors.New("target does not allow bump-cpu-limit")
 		}
 	case "bump-cpu-request":
 		if !containsString(t.Operations, "bump-cpu-request") {

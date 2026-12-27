@@ -23,6 +23,11 @@ type Suggestion struct {
 //     when it has a memory limit, otherwise bump-memory-request when it has
 //     a memory request. Init containers and Pods without an observed
 //     Deployment/StatefulSet/DaemonSet owner are skipped.
+//   - "pod.cpu-throttled": bump-cpu-limit on the owning workload's container
+//     when it has a CPU limit. The limit is what the kernel throttles
+//     against, so raising the request would change what the scheduler
+//     reserves and not the throttling; a container with no limit is skipped,
+//     because nothing is throttling it.
 //   - "hpa.at-ceiling-above-target", "hpa.scaling-limited": raise-hpa-max
 //     when the HPA is pinned at maxReplicas with unmet demand (a
 //     ScalingLimited at minReplicas is not).
@@ -68,6 +73,20 @@ func Suggest(b domain.Bundle, findings []domain.Finding) []Suggestion {
 				if op := memoryOperation(workload, c.Name); op != "" {
 					add(Suggestion{Operation: op, Kind: workload.Ref.Kind, Name: workload.Ref.Name, ContainerName: c.Name}, f.ID)
 				}
+			}
+		case "pod.cpu-throttled":
+			workload, ok := owningWorkload(o, byKindName)
+			if !ok {
+				continue
+			}
+			for _, c := range o.Containers {
+				// An init container is not what a steady throttling signal
+				// is about, and a container with no CPU limit is not being
+				// throttled by one.
+				if c.IsInit || !positiveQuantity(c.CPULimit) {
+					continue
+				}
+				add(Suggestion{Operation: "bump-cpu-limit", Kind: workload.Ref.Kind, Name: workload.Ref.Name, ContainerName: c.Name}, f.ID)
 			}
 		case "hpa.at-ceiling-above-target", "hpa.scaling-limited":
 			if o.Ref.Kind == hpaKind && hpaScaleTargetValid(o) && hpaSaturated(o) && RaisedHPAMax(o.HPAMaxReplicas) <= maxHPAMaxReplicas {

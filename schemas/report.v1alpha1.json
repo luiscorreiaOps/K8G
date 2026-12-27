@@ -151,6 +151,9 @@
         "memoryLimit": {
           "type": "string"
         },
+        "cpuLimit": {
+          "type": "string"
+        },
         "restarts": {
           "type": "integer"
         },

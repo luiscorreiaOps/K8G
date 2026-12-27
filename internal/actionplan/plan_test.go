@@ -570,3 +570,164 @@ func TestStrictDecode(t *testing.T) {
 		t.Fatal("tampered hash accepted")
 	}
 }
+
+// TestBuildBumpCPULimit covers the operation that addresses
+// pod.cpu-throttled: the limit is what the kernel throttles against.
+func TestBuildBumpCPULimit(t *testing.T) {
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	bundle := func(limit string) domain.Bundle {
+		o := domain.Observation{
+			Ref:        domain.ResourceRef{Cluster: "c", APIVersion: "apps/v1", Kind: "Deployment", Namespace: "demo", Name: "checkout", UID: "u1", ResourceVersion: "42"},
+			Containers: []domain.Container{{Name: "api", CPULimit: limit}},
+		}
+		return domain.Bundle{SchemaVersion: domain.Version, Cluster: "c", Namespace: "demo", CollectedAt: now,
+			Coverage: []domain.Coverage{{Resource: "/v1, Resource=pods", Namespace: "demo", Status: "complete"}},
+			Evidence: []domain.Evidence{evidence.New(o, now)}}
+	}
+
+	p, err := BuildBumpCPULimit(bundle("500m"), "Deployment", "checkout", "api", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Operation != "bump-cpu-limit" || p.BeforeCPULimit != "500m" || p.AfterCPULimit != "750m" {
+		t.Fatalf("expected a 1.5x raise of the CPU limit, got %+v", p)
+	}
+	// The patch must test the live object and the live limit before
+	// replacing it, and touch nothing else.
+	if len(p.Patch) != 4 || p.Patch[3].Op != "replace" ||
+		p.Patch[3].Path != "/spec/template/spec/containers/0/resources/limits/cpu" {
+		t.Fatalf("unexpected patch: %+v", p.Patch)
+	}
+	if string(p.Patch[2].Value) != `"500m"` {
+		t.Fatalf("the patch must test the limit it saw: %+v", p.Patch[2])
+	}
+
+	for name, c := range map[string]struct{ limit, kind, container string }{
+		"no CPU limit set":        {limit: "", kind: "Deployment", container: "api"},
+		"a zero limit":            {limit: "0", kind: "Deployment", container: "api"},
+		"already at the ceiling":  {limit: "8", kind: "Deployment", container: "api"},
+		"a kind with no template": {limit: "500m", kind: "Service", container: "api"},
+		"an unobserved container": {limit: "500m", kind: "Deployment", container: "sidecar"},
+	} {
+		if _, err := BuildBumpCPULimit(bundle(c.limit), c.kind, "checkout", c.container, now); err == nil {
+			t.Errorf("%s: expected the draft to be refused", name)
+		}
+	}
+}
+
+// TestSuggestCPUThrottledOnlyWithALimit checks the evidence rule: the
+// operation is suggested only for a container that actually has a CPU
+// limit to raise.
+func TestSuggestCPUThrottledOnlyWithALimit(t *testing.T) {
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	pod := domain.Observation{
+		Ref:    domain.ResourceRef{Cluster: "c", APIVersion: "v1", Kind: "Pod", Namespace: "demo", Name: "checkout-1", UID: "p1"},
+		Owners: []domain.ResourceRef{{Cluster: "c", APIVersion: "apps/v1", Kind: "ReplicaSet", Namespace: "demo", Name: "checkout-abc", UID: "rs"}},
+		Containers: []domain.Container{
+			{Name: "api", CPULimit: "500m"},
+			{Name: "sidecar"},
+			{Name: "init-thing", CPULimit: "500m", IsInit: true},
+		},
+	}
+	rs := domain.Observation{
+		Ref:    domain.ResourceRef{Cluster: "c", APIVersion: "apps/v1", Kind: "ReplicaSet", Namespace: "demo", Name: "checkout-abc", UID: "rs"},
+		Owners: []domain.ResourceRef{{Cluster: "c", APIVersion: "apps/v1", Kind: "Deployment", Namespace: "demo", Name: "checkout", UID: "d1"}},
+	}
+	deployment := domain.Observation{
+		Ref:        domain.ResourceRef{Cluster: "c", APIVersion: "apps/v1", Kind: "Deployment", Namespace: "demo", Name: "checkout", UID: "d1"},
+		Containers: []domain.Container{{Name: "api", CPULimit: "500m"}, {Name: "sidecar"}},
+	}
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "c", Namespace: "demo", CollectedAt: now,
+		Evidence: []domain.Evidence{evidence.New(pod, now), evidence.New(rs, now), evidence.New(deployment, now)}}
+	findings := []domain.Finding{{ID: "f1", Analyzer: "pod.cpu-throttled", Resource: pod.Ref}}
+
+	got := Suggest(b, findings)
+	if len(got) != 1 {
+		t.Fatalf("expected exactly one suggestion, got %+v", got)
+	}
+	s := got[0]
+	if s.Operation != "bump-cpu-limit" || s.Kind != "Deployment" || s.Name != "checkout" || s.ContainerName != "api" {
+		t.Fatalf("expected bump-cpu-limit on the owning Deployment's api container, got %+v", s)
+	}
+}
+
+// TestValidateRefusesATamperedCPULimitPlan is the check a plan loaded from
+// disk goes through: its ID is recomputed by whoever edited it, so only the
+// typed rules can refuse a limit, a patch or a field the operation does not
+// produce.
+func TestValidateRefusesATamperedCPULimitPlan(t *testing.T) {
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	o := domain.Observation{
+		Ref:        domain.ResourceRef{Cluster: "c", APIVersion: "apps/v1", Kind: "Deployment", Namespace: "demo", Name: "checkout", UID: "u1", ResourceVersion: "42"},
+		Containers: []domain.Container{{Name: "api", CPULimit: "500m", CPURequest: "250m"}},
+	}
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "c", Namespace: "demo", CollectedAt: now,
+		Coverage: []domain.Coverage{{Resource: "deployments", Namespace: "demo", Status: "complete"}},
+		Evidence: []domain.Evidence{evidence.New(o, now)}}
+	p, err := BuildBumpCPULimit(b, "Deployment", "checkout", "api", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resign := func(q Plan) Plan { q.ID = Digest(q); return q }
+	for name, tamper := range map[string]func(Plan) Plan{
+		"a limit past the fixed ratio": func(q Plan) Plan {
+			q.AfterCPULimit = "64"
+			q.Patch = cpuLimitPatch(q.Target, q.ContainerIndex, q.BeforeCPULimit, q.AfterCPULimit)
+			return q
+		},
+		"a limit that is not a quantity": func(q Plan) Plan { q.AfterCPULimit = "lots"; return q },
+		"a prior limit the baseline does not show": func(q Plan) Plan {
+			q.BeforeCPULimit, q.AfterCPULimit = "2", "3"
+			q.Patch = cpuLimitPatch(q.Target, q.ContainerIndex, q.BeforeCPULimit, q.AfterCPULimit)
+			return q
+		},
+		"a patch on another field": func(q Plan) Plan {
+			q.Patch = cpuRequestPatch(q.Target, q.ContainerIndex, "250m", q.AfterCPULimit)
+			return q
+		},
+		"a CPU-request change riding along":  func(q Plan) Plan { q.BeforeCPURequest, q.AfterCPURequest = "250m", "8"; return q },
+		"a memory-limit change riding along": func(q Plan) Plan { q.BeforeMemoryLimit, q.AfterMemoryLimit = "1Gi", "4Gi"; return q },
+		"no container identity":              func(q Plan) Plan { q.ContainerName = ""; return q },
+	} {
+		if err := Validate(resign(tamper(p)), now); err == nil {
+			t.Errorf("%s: expected the plan to be refused", name)
+		}
+	}
+
+	// The CPU-limit fields belong to bump-cpu-limit alone.
+	r, err := BuildBumpCPURequest(b, "Deployment", "checkout", "api", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.BeforeCPULimit, r.AfterCPULimit = "500m", "8"
+	if Validate(resign(r), now) == nil {
+		t.Error("a bump-cpu-request plan carrying a CPU-limit change must be refused")
+	}
+}
+
+// TestValidateRefusesAContainerIndexThatNamesAnotherContainer: the patch
+// addresses a container by index while the reviewer reads its name; a plan
+// whose index points at another container of the baseline is refused.
+func TestValidateRefusesAContainerIndexThatNamesAnotherContainer(t *testing.T) {
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	o := domain.Observation{
+		Ref:        domain.ResourceRef{Cluster: "c", APIVersion: "apps/v1", Kind: "Deployment", Namespace: "demo", Name: "checkout", UID: "u1", ResourceVersion: "42"},
+		Containers: []domain.Container{{Name: "api", CPULimit: "500m"}, {Name: "side", CPULimit: "500m"}},
+	}
+	b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "c", Namespace: "demo", CollectedAt: now,
+		Coverage: []domain.Coverage{{Resource: "deployments", Namespace: "demo", Status: "complete"}},
+		Evidence: []domain.Evidence{evidence.New(o, now)}}
+	p, err := BuildBumpCPULimit(b, "Deployment", "checkout", "api", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, idx := range []int{1, 2} {
+		q := p
+		q.ContainerIndex = idx
+		q.Patch = cpuLimitPatch(q.Target, idx, q.BeforeCPULimit, q.AfterCPULimit)
+		q.ID = Digest(q)
+		if Validate(q, now) == nil {
+			t.Errorf("index %d with container api was accepted", idx)
+		}
+	}
+}

@@ -160,7 +160,7 @@ func templateContainers(m map[string]any) []domain.Container {
 	for _, v := range objects(m, "spec", "template", "spec", "containers") {
 		c := asMap(v)
 		name := str(c, "name")
-		cont := domain.Container{Name: name, MemoryLimit: str(c, "resources", "limits", "memory"), CPURequest: str(c, "resources", "requests", "cpu"), MemoryRequest: str(c, "resources", "requests", "memory")}
+		cont := domain.Container{Name: name, MemoryLimit: str(c, "resources", "limits", "memory"), CPULimit: str(c, "resources", "limits", "cpu"), CPURequest: str(c, "resources", "requests", "cpu"), MemoryRequest: str(c, "resources", "requests", "memory")}
 		if image, _, _ := unstructured.NestedString(c, "image"); image != "" {
 			cont.ImageHash = domain.Hash(image)
 		}
@@ -241,6 +241,7 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 		sort.Strings(o.PVCNames)
 		o.ConfigMapNames, o.SecretNames = podConfigSources(m)
 		limits := map[string]string{}
+		cpuLimits := map[string]string{}
 		cpuRequests := map[string]string{}
 		memRequests := map[string]string{}
 		type probeSpec struct{ failureThreshold, periodSeconds, initialDelaySeconds int64 }
@@ -251,6 +252,7 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 				c := asMap(v)
 				name := str(c, "name")
 				limits[name] = str(c, "resources", "limits", "memory")
+				cpuLimits[name] = str(c, "resources", "limits", "cpu")
 				cpuRequests[name] = str(c, "resources", "requests", "cpu")
 				memRequests[name] = str(c, "resources", "requests", "memory")
 				if lp, ok := c["livenessProbe"]; ok {
@@ -273,7 +275,7 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 						ready = "False"
 					}
 				}
-				o.Containers = append(o.Containers, domain.Container{Name: name, Waiting: str(c, "state", "waiting", "reason"), Terminated: str(c, "state", "terminated", "reason"), PreviousTermination: str(c, "lastState", "terminated", "reason"), Restarts: int32Field(c, "restartCount"), MemoryLimit: limits[name], Ready: ready, LivenessProbeFailureThreshold: toInt32(lp.failureThreshold), LivenessProbePeriodSeconds: toInt32(lp.periodSeconds), LivenessProbeInitialDelaySeconds: toInt32(lp.initialDelaySeconds), IsInit: field == "initContainerStatuses", Probed: probed[name], CPURequest: cpuRequests[name], MemoryRequest: memRequests[name]})
+				o.Containers = append(o.Containers, domain.Container{Name: name, Waiting: str(c, "state", "waiting", "reason"), Terminated: str(c, "state", "terminated", "reason"), PreviousTermination: str(c, "lastState", "terminated", "reason"), Restarts: int32Field(c, "restartCount"), MemoryLimit: limits[name], Ready: ready, LivenessProbeFailureThreshold: toInt32(lp.failureThreshold), LivenessProbePeriodSeconds: toInt32(lp.periodSeconds), LivenessProbeInitialDelaySeconds: toInt32(lp.initialDelaySeconds), IsInit: field == "initContainerStatuses", Probed: probed[name], CPULimit: cpuLimits[name], CPURequest: cpuRequests[name], MemoryRequest: memRequests[name]})
 			}
 		}
 	case "Deployment", "StatefulSet", "ReplicaSet":

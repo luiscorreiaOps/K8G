@@ -1,0 +1,84 @@
+{
+  "schemaVersion": "k8g.io/v1alpha1",
+  "id": "81d9821b046348d6a5cbe5fb1868daa10f0516c268975255ff5b794280612c1f",
+  "operation": "bump-cpu-limit",
+  "policyVersion": "draft-v2",
+  "createdAt": "2026-12-07T12:01:00Z",
+  "expiresAt": "2026-12-07T12:06:00Z",
+  "target": {
+    "cluster": "fixture-cluster",
+    "apiVersion": "apps/v1",
+    "kind": "Deployment",
+    "namespace": "demo",
+    "name": "checkout",
+    "uid": "checkout-uid",
+    "resourceVersion": "1"
+  },
+  "baseline": {
+    "schemaVersion": "k8g.io/v1alpha1",
+    "id": "8163e9e60aa2e4fac8ed715a29987a4ee8509be89b71afd804b48f4c8935414b",
+    "source": "kubernetes-api",
+    "collector": "k8g/minimized-v1",
+    "observedAt": "2026-12-07T12:01:00Z",
+    "ingestedAt": "2026-12-07T12:01:00Z",
+    "redaction": "allowlisted-status; labels/selectors hashed; free-text omitted",
+    "observation": {
+      "ref": {
+        "cluster": "fixture-cluster",
+        "apiVersion": "apps/v1",
+        "kind": "Deployment",
+        "namespace": "demo",
+        "name": "checkout",
+        "uid": "checkout-uid",
+        "resourceVersion": "1"
+      },
+      "containers": [
+        {
+          "name": "api",
+          "restarts": 0,
+          "cpuLimit": "500m",
+          "cpuRequest": "250m"
+        }
+      ],
+      "desired": 2
+    }
+  },
+  "sourceBundleDigest": "143e2d1c4fb034baef97d126f21a0344442a9fd4d2381e0207bfec37c08d149b",
+  "containerName": "api",
+  "beforeCpuLimit": "500m",
+  "afterCpuLimit": "750m",
+  "patch": [
+    {
+      "op": "test",
+      "path": "/metadata/uid",
+      "value": "checkout-uid"
+    },
+    {
+      "op": "test",
+      "path": "/metadata/resourceVersion",
+      "value": "1"
+    },
+    {
+      "op": "test",
+      "path": "/spec/template/spec/containers/0/resources/limits/cpu",
+      "value": "500m"
+    },
+    {
+      "op": "replace",
+      "path": "/spec/template/spec/containers/0/resources/limits/cpu",
+      "value": "750m"
+    }
+  ],
+  "risk": "requires-human-review",
+  "dryRun": "not-performed",
+  "execution": "not-authorized",
+  "requiredChecks": [
+    "authenticated-plan-bound-single-use-approval",
+    "live-UID-resourceVersion-and-replicas",
+    "PDB-HPA-quota-health-and-GitOps-ownership",
+    "server-side-dry-run",
+    "isolated-executor-identity-and-policy",
+    "independent-availability-verification",
+    "separate-authorization-for-recovery"
+  ]
+}

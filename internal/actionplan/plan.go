@@ -60,7 +60,7 @@ var restartableKinds = map[string]bool{"Deployment": true, "StatefulSet": true, 
 var coverageResourceNames = map[string]string{"Deployment": "deployments", "StatefulSet": "statefulsets", "DaemonSet": "daemonsets", hpaKind: "horizontalpodautoscalers"}
 
 // containerOperations target one container of a workload's pod template.
-var containerOperations = map[string]bool{"fix-probe": true, "bump-memory-limit": true, "bump-cpu-request": true, "bump-memory-request": true}
+var containerOperations = map[string]bool{"fix-probe": true, "bump-memory-limit": true, "bump-cpu-limit": true, "bump-cpu-request": true, "bump-memory-request": true}
 
 type PatchOperation struct {
 	Op    string          `json:"op"`
@@ -97,8 +97,12 @@ type Plan struct {
 	AfterMemoryLimit       string `json:"afterMemoryLimit,omitempty"`
 	BeforeCPURequest       string `json:"beforeCpuRequest,omitempty"`
 	AfterCPURequest        string `json:"afterCpuRequest,omitempty"`
-	BeforeMemoryRequest    string `json:"beforeMemoryRequest,omitempty"`
-	AfterMemoryRequest     string `json:"afterMemoryRequest,omitempty"`
+	// Before/AfterCPULimit (bump-cpu-limit only) are the container's CPU
+	// limit as observed and as the plan would set it.
+	BeforeCPULimit      string `json:"beforeCpuLimit,omitempty"`
+	AfterCPULimit       string `json:"afterCpuLimit,omitempty"`
+	BeforeMemoryRequest string `json:"beforeMemoryRequest,omitempty"`
+	AfterMemoryRequest  string `json:"afterMemoryRequest,omitempty"`
 	// BeforeMaxReplicas/AfterMaxReplicas (raise-hpa-max only) are the
 	// HorizontalPodAutoscaler's spec.maxReplicas.
 	BeforeMaxReplicas int64            `json:"beforeMaxReplicas,omitempty"`
@@ -180,6 +184,18 @@ func memoryLimitPatch(ref domain.ResourceRef, containerIndex int, before, after 
 // replacing it.
 func cpuRequestPatch(ref domain.ResourceRef, containerIndex int, before, after string) []PatchOperation {
 	path := "/spec/template/spec/containers/" + strconv.Itoa(containerIndex) + "/resources/requests/cpu"
+	return []PatchOperation{
+		{Op: "test", Path: "/metadata/uid", Value: rawValue(ref.UID)},
+		{Op: "test", Path: "/metadata/resourceVersion", Value: rawValue(ref.ResourceVersion)},
+		{Op: "test", Path: path, Value: rawValue(before)},
+		{Op: "replace", Path: path, Value: rawValue(after)},
+	}
+}
+
+// cpuLimitPatch tests the current CPU limit at containerIndex before
+// replacing it.
+func cpuLimitPatch(ref domain.ResourceRef, containerIndex int, before, after string) []PatchOperation {
+	path := "/spec/template/spec/containers/" + strconv.Itoa(containerIndex) + "/resources/limits/cpu"
 	return []PatchOperation{
 		{Op: "test", Path: "/metadata/uid", Value: rawValue(ref.UID)},
 		{Op: "test", Path: "/metadata/resourceVersion", Value: rawValue(ref.ResourceVersion)},
@@ -509,6 +525,64 @@ func BuildBumpCPURequest(b domain.Bundle, kind, name, containerName string, now 
 	return p, Validate(p, now)
 }
 
+// BuildBumpCPULimit drafts a bounded increase
+// (x cpuRequestBumpNumerator/cpuRequestBumpDenominator, up to
+// maxCPURequestMillis) of one container's CPU limit. It addresses a
+// "pod.cpu-throttled" container: the limit is what the kernel throttles
+// against, so raising it is the change that removes the throttling, while
+// raising the request only changes what the scheduler reserves.
+//
+// The baseline must show a positive limit; an unset limit is rejected
+// rather than invented, because a container without a CPU limit is not
+// throttled by one and the fix would be somewhere else.
+func BuildBumpCPULimit(b domain.Bundle, kind, name, containerName string, now time.Time) (Plan, error) {
+	if !restartableKinds[kind] {
+		return Plan{}, errors.New("bump-cpu-limit is not a valid operation for kind " + kind)
+	}
+	if err := validateSource(b, now); err != nil {
+		return Plan{}, err
+	}
+	e, err := findTarget(b, kind, name)
+	if err != nil {
+		return Plan{}, err
+	}
+	index := -1
+	var beforeRaw string
+	for i, c := range e.Observation.Containers {
+		if c.Name == containerName {
+			index, beforeRaw = i, c.CPULimit
+			break
+		}
+	}
+	if index < 0 {
+		return Plan{}, errors.New("container " + containerName + " was not observed in this target's own template")
+	}
+	before, err := apiresource.ParseQuantity(beforeRaw)
+	if err != nil || before.Sign() <= 0 {
+		return Plan{}, errors.New("container " + containerName + " has no CPU limit configured; nothing to bump")
+	}
+	afterValue := before.MilliValue() * cpuRequestBumpNumerator / cpuRequestBumpDenominator
+	if afterValue <= before.MilliValue() {
+		return Plan{}, errors.New("CPU limit is too small to bump by a meaningful amount")
+	}
+	if afterValue > maxCPURequestMillis {
+		return Plan{}, errors.New("CPU limit is already at or above the safe ceiling")
+	}
+	after := apiresource.NewMilliQuantity(afterValue, apiresource.DecimalSI)
+	p := commonFields(e, b, now)
+	p.Operation = "bump-cpu-limit"
+	p.ContainerName = containerName
+	p.ContainerIndex = index
+	p.BeforeCPULimit = before.String()
+	p.AfterCPULimit = after.String()
+	p.Patch = cpuLimitPatch(p.Target, index, p.BeforeCPULimit, p.AfterCPULimit)
+	if p.GitOpsManaged {
+		return Plan{}, errors.New("target is GitOps-managed (matches a known GitOps/Helm ownership label key); a direct imperative draft is denied -- update the Git source and let the owning controller reconcile instead (see 'k8g plan gitops-pr')")
+	}
+	p.ID = Digest(p)
+	return p, Validate(p, now)
+}
+
 // BuildBumpMemoryRequest drafts a bounded increase
 // (x memoryRequestBumpNumerator/memoryRequestBumpDenominator, up to
 // maxMemoryRequestBytes) of one container's memory request. It addresses a
@@ -652,7 +726,7 @@ func Validate(p Plan, now time.Time) error {
 		return errors.New("unsupported or altered plan")
 	}
 	switch p.Operation {
-	case "scale-up", "restart", "fix-probe", "bump-memory-limit", "bump-cpu-request", "bump-memory-request", "raise-hpa-max":
+	case "scale-up", "restart", "fix-probe", "bump-memory-limit", "bump-cpu-limit", "bump-cpu-request", "bump-memory-request", "raise-hpa-max":
 	default:
 		return errors.New("unsupported operation")
 	}
@@ -683,6 +757,16 @@ func Validate(p Plan, now time.Time) error {
 	if len(p.SourceBundleDigest) != 64 {
 		return errors.New("invalid source digest")
 	}
+	// The patch addresses its container by index and the person reviewing
+	// the plan reads its name: in the baseline both must be the same
+	// container. The executor checks the live object again, but a plan
+	// whose two identities disagree is not one a person approved.
+	if containerOperations[p.Operation] {
+		cs := e.Observation.Containers
+		if p.ContainerIndex < 0 || p.ContainerIndex >= len(cs) || cs[p.ContainerIndex].Name != p.ContainerName {
+			return errors.New("plan container index does not name its container in the baseline")
+		}
+	}
 	baselineBundle := domain.Bundle{SchemaVersion: domain.Version, Cluster: r.Cluster, Namespace: r.Namespace, CollectedAt: p.CreatedAt, Evidence: []domain.Evidence{e}, Coverage: []domain.Coverage{{Resource: coverageResourceNames[r.Kind], Namespace: r.Namespace, Status: "complete"}}}
 	if evidence.Validate(baselineBundle) != nil || e.IngestedAt.After(p.CreatedAt) {
 		return errors.New("invalid baseline scope or ingestion time")
@@ -705,6 +789,9 @@ func Validate(p Plan, now time.Time) error {
 	}
 	if p.Operation != "bump-memory-request" && (p.BeforeMemoryRequest != "" || p.AfterMemoryRequest != "") {
 		return errors.New("only a bump-memory-request plan may carry a memory-request change")
+	}
+	if p.Operation != "bump-cpu-limit" && (p.BeforeCPULimit != "" || p.AfterCPULimit != "") {
+		return errors.New("only a bump-cpu-limit plan may carry a CPU-limit change")
 	}
 	if p.Operation != "raise-hpa-max" && (p.BeforeMaxReplicas != 0 || p.AfterMaxReplicas != 0) {
 		return errors.New("only a raise-hpa-max plan may carry a maxReplicas change")
@@ -818,6 +905,39 @@ func Validate(p Plan, now time.Time) error {
 			return errors.New("baseline does not actually show this container with this CPU request")
 		}
 		if domain.Hash(p.Patch) != domain.Hash(cpuRequestPatch(r, p.ContainerIndex, p.BeforeCPURequest, p.AfterCPURequest)) {
+			return errors.New("patch differs from typed operation or preconditions")
+		}
+	case "bump-cpu-limit":
+		if p.BeforeReplicas != 0 || p.AfterReplicas != 0 || p.RestartedAt != "" || p.BeforeFailureThreshold != 0 || p.AfterFailureThreshold != 0 || p.BeforeMemoryLimit != "" || p.AfterMemoryLimit != "" || p.BeforeCPURequest != "" || p.AfterCPURequest != "" {
+			return errors.New("bump-cpu-limit plan must not carry a replica change, restart timestamp, probe change, memory-limit change or CPU-request change")
+		}
+		if p.ContainerName == "" || p.ContainerIndex < 0 {
+			return errors.New("bump-cpu-limit plan is missing its own container identity")
+		}
+		before, err := apiresource.ParseQuantity(p.BeforeCPULimit)
+		if err != nil || before.Sign() <= 0 {
+			return errors.New("bump-cpu-limit plan has no valid prior CPU limit")
+		}
+		after, err := apiresource.ParseQuantity(p.AfterCPULimit)
+		if err != nil || after.Cmp(before) <= 0 || after.MilliValue() != before.MilliValue()*cpuRequestBumpNumerator/cpuRequestBumpDenominator {
+			return errors.New("draft permits only a bounded CPU-limit increase at the fixed ratio")
+		}
+		if after.MilliValue() > maxCPURequestMillis {
+			return errors.New("CPU limit exceeds the safe ceiling")
+		}
+		found := false
+		for _, c := range p.Baseline.Observation.Containers {
+			if c.Name == p.ContainerName {
+				if baseline, err := apiresource.ParseQuantity(c.CPULimit); err == nil && baseline.Cmp(before) == 0 {
+					found = true
+				}
+				break
+			}
+		}
+		if !found {
+			return errors.New("baseline does not actually show this container with this CPU limit")
+		}
+		if domain.Hash(p.Patch) != domain.Hash(cpuLimitPatch(r, p.ContainerIndex, p.BeforeCPULimit, p.AfterCPULimit)) {
 			return errors.New("patch differs from typed operation or preconditions")
 		}
 	case "bump-memory-request":

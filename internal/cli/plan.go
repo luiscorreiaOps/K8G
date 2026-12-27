@@ -204,6 +204,34 @@ func planCommand(out io.Writer, output *string, collect func(context.Context) (d
 	bumpCPU.Flags().StringVar(&cpuExport, "export", "", "Also save the plan to this new file (0600, never overwritten)")
 	bumpCPU.Flags().StringVar(&cpuContainer, "container", "", "Container whose CPU request is raised 1.5x (at most 8 cores); required")
 	bumpCPU.Flags().StringVar(&cpuIncidentID, "incident-id", "", "Link the plan to this incident ID from 'k8g incidents --db'; bookkeeping only")
+	var cpuLimitFile, cpuLimitExport, cpuLimitContainer, cpuLimitIncidentID string
+	bumpCPULimit := &cobra.Command{Use: "bump-cpu-limit kind/name", Short: "Draft a 1.5x CPU limit raise for one container", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		kind, name, perr := parseKindName(args[0])
+		if perr != nil || cpuLimitContainer == "" {
+			return fail(2, "use kind/name and explicit --container")
+		}
+		b, err := planSource(cmd.Context(), cpuLimitFile, collect)
+		if err != nil {
+			return fail(1, "cannot obtain source evidence: "+err.Error())
+		}
+		p, err := actionplan.BuildBumpCPULimit(b, kind, name, cpuLimitContainer, time.Now().UTC())
+		if err != nil {
+			return fail(3, "cannot draft plan: "+err.Error())
+		}
+		if cpuLimitIncidentID != "" {
+			p = actionplan.WithIncidentID(p, cpuLimitIncidentID)
+		}
+		if cpuLimitExport != "" {
+			if err := actionplan.Save(cpuLimitExport, p, time.Now().UTC()); err != nil {
+				return fail(1, "cannot export plan: "+err.Error())
+			}
+		}
+		return renderPlan(out, p, *output)
+	}}
+	bumpCPULimit.Flags().StringVar(&cpuLimitFile, "file", "", "Draft from a saved bundle at most 5 minutes old instead of reading the cluster")
+	bumpCPULimit.Flags().StringVar(&cpuLimitExport, "export", "", "Also save the plan to this new file (0600, never overwritten)")
+	bumpCPULimit.Flags().StringVar(&cpuLimitContainer, "container", "", "Container whose CPU limit is raised 1.5x (at most 8 cores); required")
+	bumpCPULimit.Flags().StringVar(&cpuLimitIncidentID, "incident-id", "", "Link the plan to this incident ID from 'k8g incidents --db'; bookkeeping only")
 	var memReqFile, memReqExport, memReqContainer, memReqIncidentID string
 	bumpMemoryRequest := &cobra.Command{Use: "bump-memory-request kind/name", Short: "Draft a 1.5x memory request raise for one container", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		kind, name, perr := parseKindName(args[0])
@@ -421,7 +449,7 @@ k8g plan validate --file plan.json
 
 # Print the checked plan as JSON
 k8g plan validate --file plan.json -o json`
-	cmd.AddCommand(scale, restart, fixProbe, bumpMemory, bumpCPU, bumpMemoryRequest, raiseHPAMax, suggest, validate, gitopsPRCommand(out, output, collect))
+	cmd.AddCommand(scale, restart, fixProbe, bumpMemory, bumpCPU, bumpCPULimit, bumpMemoryRequest, raiseHPAMax, suggest, validate, gitopsPRCommand(out, output, collect))
 	return cmd
 }
 
@@ -474,6 +502,8 @@ func renderPlan(out io.Writer, p actionplan.Plan, format string) error {
 		effect = fmt.Sprintf("Container %s memory limit: %s -> %s", p.ContainerName, p.BeforeMemoryLimit, p.AfterMemoryLimit)
 	case "bump-cpu-request":
 		effect = fmt.Sprintf("Container %s CPU request: %s -> %s", p.ContainerName, p.BeforeCPURequest, p.AfterCPURequest)
+	case "bump-cpu-limit":
+		effect = fmt.Sprintf("Container %s CPU limit: %s -> %s", p.ContainerName, p.BeforeCPULimit, p.AfterCPULimit)
 	case "bump-memory-request":
 		effect = fmt.Sprintf("Container %s memory request: %s -> %s", p.ContainerName, p.BeforeMemoryRequest, p.AfterMemoryRequest)
 	case "raise-hpa-max":

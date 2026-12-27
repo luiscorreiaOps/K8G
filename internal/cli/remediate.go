@@ -421,8 +421,8 @@ Each --target is "Kind/Name:operations", for example
 "Deployment/checkout:restart,fix-probe". When the operations include scale
 or raise-hpa-max, add ":min:max" to bound the replica count (for
 raise-hpa-max, the HPA's new maxReplicas). Operation names: scale, restart,
-fix-probe, bump-memory-limit, bump-cpu-request, bump-memory-request,
-raise-hpa-max.
+fix-probe, bump-memory-limit, bump-cpu-limit, bump-cpu-request,
+bump-memory-request, raise-hpa-max.
 
 Approval without a human is off by default. To allow it, list operations
 in --auto-remediate and also set --auto-cooldown, --auto-budget-window
