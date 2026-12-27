@@ -863,9 +863,9 @@ configure.`
 
 const watchExample = `# Take 2 snapshots 5 seconds apart and show what changed
 k8g watch -n shop
-# 10 snapshots one minute apart; the timeout covers the whole run
-k8g watch -n shop --samples 10 --interval 1m --timeout 11m
+# 8 snapshots one minute apart; --timeout covers the whole run, and 10m is its ceiling
+k8g watch -n shop --samples 8 --interval 1m --timeout 9m
 # Also save each snapshot for replay or compare
-k8g watch -n shop --samples 10 --interval 1m --timeout 11m --store-dir runs
-# Post new incidents to Slack for an hour, keeping history in k8g.db
-k8g watch -A --samples 60 --interval 1m --timeout 1h --db k8g.db --notify-slack-webhook "$SLACK_URL"`
+k8g watch -n shop --samples 8 --interval 1m --timeout 9m --store-dir runs
+# Post new incidents to Slack, keeping history in k8g.db
+k8g watch -A --samples 8 --interval 1m --timeout 9m --db k8g.db --notify-slack-webhook "$SLACK_URL"`

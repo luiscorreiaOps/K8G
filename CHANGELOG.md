@@ -20,6 +20,11 @@ contains.
 - Network reachability (`k8g reach`) from NetworkPolicy, including Cilium,
   Calico and Antrea; node disruption findings for Karpenter, Cluster
   Autoscaler, AWS, GKE and AKS.
+- Hypotheses that independently collected facts refute are marked
+  contradicted and ranked at zero confidence, never as a cause: a Bound PVC,
+  containers that are Ready, containers whose images are running, and a
+  workload whose every desired Pod the scheduler placed. A refutation always
+  comes from an observation, never from missing evidence.
 - `k8g select` and `k8g correlate`: pick a set of resources (labels,
   owner, Node, name words, status, explicit refs), summarize and compare
   it with the rest of its workload, and relate it to one other resource
@@ -58,6 +63,15 @@ contains.
   workstation; every shown command can be copied with `e` or a click.
 - Text reports laid out for people, colored on a terminal; `-o json` and
   `-o yaml` for machines.
+- `k8g otlp-receive-serve`: an authenticated OTLP/HTTP receiver, so an
+  OpenTelemetry Collector exporting a record at WARN or above makes K8G
+  collect and persist an incident now. The record's own text never becomes a
+  finding and is never stored.
+- `--otel-logs` exports K8G's own log events to the OTLP endpoint, byte for
+  byte as written locally, so export cannot disclose more than the local log.
+- `k8g query pyroscope`: a continuous profile over a window, as the functions
+  holding the most self time; `pod.oom-killed` findings carry the matching
+  query.
 - Notifications to webhooks, Slack, Teams, PagerDuty, Jira and ServiceNow,
   delivered from an outbox that never delays sampling; several `watch`
   processes on one `--db` queue and send each notification once.

@@ -78,7 +78,7 @@ prompts under an egress policy.
 | Helm Job or CronJob | Periodic in-cluster reports ([chart](charts/k8g/README.md)) |
 | `serve`, `mcp`, `a2a-serve` | REST API, AI assistants and other agents; token-authenticated and read-only |
 | `metrics-serve` | Prometheus metrics for alerting and a [Grafana dashboard](docs/grafana.md) |
-| Webhook receivers | Investigations started by Alertmanager, Sentry or a signed caller |
+| Webhook and OTLP receivers | Investigations started by Alertmanager, Sentry, a signed caller or an OpenTelemetry Collector |
 | Operator | `Incident` and `Investigation` custom resources |
 | Guardian webhook | Admission rules such as "never delete this namespace" |
 
