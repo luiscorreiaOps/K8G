@@ -278,7 +278,7 @@ func (l *Logger) Banner(title string, fields ...Field) {
 		fmt.Fprintf(&b, "  %-*s  %s\n", keyWidth, oneLine(f.Key), oneLine(fmt.Sprint(f.Value)))
 	}
 	b.WriteString(strings.Repeat("=", width) + "\n")
-	l.raw(b.String())
+	l.raw(Info, b.String())
 }
 
 // Section writes a "---" separator line with a message (an info event in
@@ -292,7 +292,7 @@ func (l *Logger) Section(format string, args ...any) {
 		l.write(Info, msg, nil)
 		return
 	}
-	l.raw(rule('-', " "+l.core.now().UTC().Format(time.RFC3339)+"  "+oneLine(msg)+" "))
+	l.raw(Info, rule('-', " "+l.core.now().UTC().Format(time.RFC3339)+"  "+oneLine(msg)+" "))
 }
 
 // Closing writes a "===" line ending a run (an info event in JSON).
@@ -305,7 +305,7 @@ func (l *Logger) Closing(format string, args ...any) {
 		l.write(Info, msg, nil)
 		return
 	}
-	l.raw(rule('=', " "+oneLine(msg)+" "))
+	l.raw(Info, rule('=', " "+oneLine(msg)+" "))
 }
 
 func rule(ch byte, text string) string {
@@ -348,12 +348,26 @@ func (l *Logger) write(level Level, msg string, fields []Field) {
 		}
 		line = fmt.Sprintf("%s  %s  %-18s %s %s\n", now.Format("2006-01-02T15:04:05.000Z"), tag, "["+l.component+"]", levelMarks[level], oneLine(msg))
 	}
-	l.raw(line)
+	l.raw(level, line)
 }
 
-func (l *Logger) raw(s string) {
+// LevelWriter receives each log line together with the level that produced
+// it. A writer installed with SetOutput that implements it is handed the
+// severity as well, so a sink such as an OTLP log exporter never has to
+// parse K8G's own output. The bytes are exactly the bytes written locally:
+// already one line, already escaped (oneLine) and already redacted by the
+// caller, so a sink cannot receive more than the local log shows.
+type LevelWriter interface {
+	WriteLevel(level Level, p []byte) (n int, err error)
+}
+
+func (l *Logger) raw(level Level, s string) {
 	l.core.mu.Lock()
 	defer l.core.mu.Unlock()
+	if lw, ok := l.core.out.(LevelWriter); ok {
+		_, _ = lw.WriteLevel(level, []byte(s))
+		return
+	}
 	_, _ = io.WriteString(l.core.out, s)
 }
 

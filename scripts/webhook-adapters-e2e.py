@@ -17,12 +17,20 @@ sentry-webhook-serve: a request signed like a Sentry Internal Integration
 missing resource header, a non-evidence action (e.g. "ignored") and an issue
 for another namespace are rejected or filtered. No live Sentry instance is
 used.
+
+otlp-receive-serve: an OTLP/HTTP log export at WARN or above for the served
+namespace triggers collection and is persisted; a wrong token, path or
+method, a record below the severity floor and a record for another
+namespace are rejected or filtered. A real otelcol-contrib then exports to
+it with bearertokenauth, which exercises the protobuf wire format and a
+real collector's own encoding rather than this script's JSON.
 """
 import hashlib
 import hmac
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import time
 import urllib.error
@@ -355,3 +363,178 @@ finally:
         sw_proc.kill()
     sw_secret_path.unlink(missing_ok=True)
     sw_db_path.unlink(missing_ok=True)
+
+
+# --- otlp-receive-serve ---------------------------------------------------
+otlp_token_path = cache_dir / "k8g-otlp-token-e2e.json"
+otlp_db_path = cache_dir / "k8g-otlp-incidents-e2e.db"
+otlp_bare_token = cache_dir / "k8g-otlp-bare-token-e2e"
+otlp_token_path.unlink(missing_ok=True)
+otlp_db_path.unlink(missing_ok=True)
+ok(["./bin/k8g", "otlp-receive-token", "--file", str(otlp_token_path)])
+otlp_token = json.loads(otlp_token_path.read_text())["token"]
+otlp_bare_token.write_text(otlp_token)
+os.chmod(otlp_bare_token, 0o600)
+
+
+def otlp_export(pod, severity, body, ns=namespace):
+    """One OTLP/HTTP logs export in the JSON encoding."""
+    attributes = [{"key": "k8s.pod.name", "value": {"stringValue": pod}}]
+    if ns:
+        attributes.insert(0, {"key": "k8s.namespace.name", "value": {"stringValue": ns}})
+    return json.dumps({
+        "resourceLogs": [{
+            "resource": {"attributes": attributes},
+            "scopeLogs": [{
+                "logRecords": [{
+                    "severityNumber": severity,
+                    "severityText": "ERROR" if severity >= 17 else "INFO",
+                    "body": {"stringValue": body},
+                }]
+            }],
+        }]
+    }).encode()
+
+
+otlp_proc = subprocess.Popen(
+    [
+        "./bin/k8g", "--context", context, "-n", namespace,
+        "otlp-receive-serve",
+        "--token-file", str(otlp_token_path),
+        "--incidents-db", str(otlp_db_path),
+        "--listen", "127.0.0.1:0",
+    ],
+    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+)
+collector = None
+try:
+    otlp_addr = None
+    deadline = time.time() + 15
+    while time.time() < deadline:
+        line = otlp_proc.stdout.readline()
+        if "Authenticated OTLP logs receiver listening on" in line:
+            otlp_addr = line.strip().rsplit(" ", 1)[-1].removesuffix("/v1/logs")
+            break
+    assert otlp_addr, "otlp-receive-serve never became ready"
+
+    def otlp_post(body, token=otlp_token, path="/v1/logs", content_type="application/json"):
+        headers = {"Content-Type": content_type}
+        if token is not None:
+            headers["Authorization"] = f"Bearer {token}"
+        return post(otlp_addr, path, body, headers)
+
+    status, _ = otlp_post(otlp_export("checkout-0", 17, "error"), token="wrong-token-" + "0" * 52)
+    assert status == 401, f"wrong token must be rejected, got {status}"
+
+    status, _ = otlp_post(otlp_export("checkout-0", 17, "error"), path="/v1/metrics")
+    assert status == 404, f"another OTLP signal's path must 404, got {status}"
+
+    req = urllib.request.Request(f"http://{otlp_addr}/v1/logs", method="GET")
+    req.add_header("Authorization", f"Bearer {otlp_token}")
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            status = r.status
+    except urllib.error.HTTPError as e:
+        status = e.code
+    assert status == 405, f"GET must be rejected, got {status}"
+
+    def otlp_incidents():
+        raw = ok(["./bin/k8g", "incidents", "list", "--db", str(otlp_db_path), "-o", "json"])
+        return json.loads(raw) or None
+
+    status, _ = otlp_post(otlp_export("quiet-0", 9, "an ordinary info line"))
+    assert status == 200, f"a filtered export must still answer 200, got {status}"
+    status, _ = otlp_post(otlp_export("elsewhere-0", 17, "error", ns="kube-system"))
+    assert status == 200, f"another namespace must still answer 200, got {status}"
+    time.sleep(3)
+    assert not json.loads(ok(["./bin/k8g", "incidents", "list", "--db", str(otlp_db_path), "-o", "json"]) or "[]"), (
+        "a record below the floor or for another namespace must not trigger a collection"
+    )
+
+    status, body = otlp_post(otlp_export("checkout-0", 17, "connection refused"))
+    assert status == 200, (status, body)
+    records = wait_for(otlp_incidents, timeout=60)
+    assert any(r["resourceName"].startswith("checkout") for r in records), (
+        "expected the real checkout crash-loop fixture to be persisted", records
+    )
+    json_records = len(records)
+
+    # A real collector, exporting in protobuf with bearertokenauth. Its own
+    # encoder is the point: this script's JSON never exercises the wire
+    # format a production collector actually sends.
+    otelcol_bin = shutil.which("otelcol-contrib") or str(root / ".cache/tools/otelcol-contrib")
+    collector_note = "skipped (otelcol-contrib not available)"
+    if os.path.isfile(otelcol_bin) and os.access(otelcol_bin, os.X_OK):
+        collector_config = cache_dir / "otlp-receive-collector.yaml"
+        collector_log = cache_dir / "otlp-receive-collector.log"
+        collector_config.write_text(f"""\
+extensions:
+  bearertokenauth:
+    filename: {otlp_bare_token}
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 127.0.0.1:4319
+exporters:
+  otlphttp/k8g:
+    logs_endpoint: http://{otlp_addr}/v1/logs
+    auth:
+      authenticator: bearertokenauth
+service:
+  extensions: [bearertokenauth]
+  pipelines:
+    logs:
+      receivers: [otlp]
+      exporters: [otlphttp/k8g]
+""")
+        with open(collector_log, "w") as log_file:
+            collector = subprocess.Popen([otelcol_bin, "--config", str(collector_config)],
+                                         stdout=log_file, stderr=subprocess.STDOUT)
+        ready = False
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            if collector.poll() is not None:
+                break
+            if "Everything is ready" in collector_log.read_text():
+                ready = True
+                break
+            time.sleep(0.5)
+        assert ready, f"otelcol-contrib never became ready:\n{collector_log.read_text()[-1500:]}"
+
+        # A different Pod name: the receiver merges repeat exports about one
+        # resource for two minutes, so reusing checkout-0 would prove nothing.
+        status, _ = post("127.0.0.1:4319", "/v1/logs", otlp_export("checkout-1", 17, "connection refused"),
+                         {"Content-Type": "application/json"})
+        assert status == 200, f"the collector refused the export: {status}"
+        collected = wait_for(lambda: (len(json.loads(ok(["./bin/k8g", "incidents", "list", "--db", str(otlp_db_path), "-o", "json"]) or "[]")) >= json_records) or None, timeout=60)
+        assert collected, "the collector's protobuf export never reached k8g"
+        assert "error" not in collector_log.read_text().lower().split("otlphttp")[-1][:400], (
+            f"the collector reported an export error:\n{collector_log.read_text()[-1500:]}")
+        collector_note = "a real otelcol-contrib exported to it in protobuf with bearertokenauth and the export was accepted"
+
+    print(
+        "PASS: the real ./bin/k8g otlp-receive-serve process on kind-k8g-lab "
+        "rejected a wrong bearer token, another OTLP signal's path and a "
+        "non-POST method, filtered out a record below the WARN severity floor "
+        "and a record for another namespace (no collection triggered), and "
+        "accepted a real OTLP/HTTP log export for its own namespace -- which "
+        "re-ran the real collect-analyze pipeline and persisted the live "
+        "checkout crash-loop incident to the SQLite incidents database; "
+        + collector_note + "."
+    )
+finally:
+    if collector is not None and collector.poll() is None:
+        collector.terminate()
+        try:
+            collector.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            collector.kill()
+    otlp_proc.terminate()
+    try:
+        otlp_proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        otlp_proc.kill()
+    otlp_token_path.unlink(missing_ok=True)
+    otlp_bare_token.unlink(missing_ok=True)
+    otlp_db_path.unlink(missing_ok=True)

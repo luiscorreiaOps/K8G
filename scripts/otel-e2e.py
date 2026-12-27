@@ -53,6 +53,9 @@ service:
     metrics:
       receivers: [otlp]
       exporters: [file]
+    logs:
+      receivers: [otlp]
+      exporters: [file]
 """
 )
 
@@ -100,6 +103,19 @@ try:
         ]
     )
 
+    # --otel-logs mirrors K8G's own log events. The local stderr of this run
+    # is kept so the exported bodies can be compared with it: the contract is
+    # that a collector receives exactly the lines written locally, never a
+    # reconstruction that could escape redaction.
+    logs_run = run([
+        "./bin/k8g", "replay", "--file", "testdata/replay.json",
+        "--otel-endpoint", "http://127.0.0.1:4318", "--otel-logs",
+        "--log-level", "debug", "-o", "json",
+    ])
+    assert logs_run.returncode == 0, f"replay --otel-logs exited {logs_run.returncode}: {logs_run.stderr}"
+    local_log_lines = [l for l in logs_run.stderr.splitlines() if l.strip()]
+    assert local_log_lines, "replay --log-level debug wrote no local log lines to compare against"
+
     kubeconfig = os.environ.get("KUBECONFIG")
     if kubeconfig:
         context = "kind-k8g-lab"
@@ -136,6 +152,8 @@ try:
 
     span_names = set()
     metric_names = set()
+    log_bodies = []
+    log_severities = set()
     with open(output_path) as f:
         lines = [l for l in f if l.strip()]
     assert lines, f"otelcol-contrib never wrote any OTLP records to {output_path}"
@@ -149,6 +167,14 @@ try:
             for sm in rm.get("scopeMetrics", []):
                 for m in sm.get("metrics", []):
                     metric_names.add(m["name"])
+        for rl in doc.get("resourceLogs", []):
+            for sl in rl.get("scopeLogs", []):
+                for record in sl.get("logRecords", []):
+                    body = record.get("body", {}).get("stringValue")
+                    if body is not None:
+                        log_bodies.append(body)
+                    if record.get("severityText"):
+                        log_severities.add(record["severityText"])
 
     expected_spans = {"k8g.analyze", "k8g.replay", "k8g.investigate"}
     if expect_collect_span:
@@ -160,10 +186,21 @@ try:
     missing_metrics = expected_metrics - metric_names
     assert not missing_metrics, f"missing metrics {missing_metrics}, got {metric_names}"
 
+    assert log_bodies, f"--otel-logs exported no log records; collector log:\n{log_path.read_text()[-2000:]}"
+    exported = {b.strip() for b in log_bodies}
+    matched = [l for l in local_log_lines if l.strip() in exported]
+    assert matched, (
+        "no exported log body matched a line K8G wrote locally; "
+        f"local sample {local_log_lines[:2]}, exported sample {list(exported)[:2]}"
+    )
+    assert log_severities <= {"debug", "info", "warn", "error"}, f"unexpected severities {log_severities}"
+
     print(
         f"PASS: real OTLP/HTTP export over --otel-endpoint to a live otelcol-contrib "
         f"collector -- {len(lines)} OTLP record(s) decoded, spans {sorted(span_names)}, "
         f"metrics {sorted(metric_names)}"
+        + f", {len(log_bodies)} log record(s) over --otel-logs with severities {sorted(log_severities)} "
+        f"({len(matched)} of {len(local_log_lines)} local lines matched byte for byte)"
         + (" (including a real kind-k8g-lab k8g.collect span)" if expect_collect_span else " (file-only; set KUBECONFIG to also exercise k8g.collect against kind-k8g-lab)")
     )
 finally:

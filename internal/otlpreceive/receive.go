@@ -1,0 +1,374 @@
+// Package otlpreceive receives OTLP/HTTP log exports from an OpenTelemetry
+// Collector and uses them as a trigger for K8G's own read-only
+// collect-analyze-group pipeline, persisting the result to an
+// incidentstore.Store, exactly as internal/alertwebhook does for
+// Alertmanager.
+//
+// What it deliberately does not do: it never turns a record's text into a
+// finding, never stores or logs a record body, and never raises a severity
+// from what a sender claims. An exported log is an untrusted external
+// signal; all it may do is make K8G look at the cluster now. Every finding
+// still comes from K8G's own collection.
+//
+// Only the logs signal is accepted. Metrics and traces would each need
+// their own semantics (a metric point is not an event), and claiming to
+// receive them while ignoring them would be worse than refusing the path.
+package otlpreceive
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/subtle"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/luiscorreiaOps/K8G/internal/analyzers"
+	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/httpserve"
+	"github.com/luiscorreiaOps/K8G/internal/incidents"
+	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
+	"github.com/luiscorreiaOps/K8G/internal/logx"
+	collectorlogs "go.opentelemetry.io/proto/otlp/collector/logs/v1"
+	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+)
+
+// Path is the OTLP/HTTP logs endpoint every collector expects.
+const Path = "/v1/logs"
+
+// maxBodyBytes caps the request body regardless of Content-Length. The
+// OTLP specification has no size limit, so this is K8G's: a collector
+// batching more than this must lower its batch size.
+const maxBodyBytes = 4 << 20
+
+// dedupWindow suppresses repeat triggers for the same resource. A collector
+// exports on its own schedule and a crash-looping Pod produces a steady
+// stream; one collection per window per resource is enough.
+const dedupWindow = 2 * time.Minute
+
+// maxInFlightCollections keeps a burst of exports from starting parallel
+// collections; extra requests are coalesced into the running one.
+const maxInFlightCollections = 1
+
+// dedupBound caps the dedup table. Entries older than dedupWindow are swept
+// on each request; once full, a resource that is not already in the table
+// triggers a collection without being recorded, so the table cannot grow
+// with the number of distinct resource names a sender invents.
+const dedupBound = 10000
+
+// SeverityFloor is the lowest severity number that may trigger a
+// collection. 13 is WARN in the OTLP severity range (1-24); anything below
+// is ordinary application logging.
+const SeverityFloor = 13
+
+// namespaceAttribute is the resource attribute that scopes a record to a
+// Kubernetes namespace, as the OTel semantic conventions define it.
+const namespaceAttribute = "k8s.namespace.name"
+
+type Options struct {
+	// Logger reports limits that refused work; nil discards them.
+	Logger *logx.Logger
+
+	// Token is the bearer token a collector must present, as written by
+	// "k8g otlp-receive-token" (64 hex characters).
+	Token string
+	// Namespace scopes what may trigger a collection: a record for another
+	// namespace is counted and ignored.
+	Namespace string
+	// Timeout bounds one collection.
+	Timeout time.Duration
+	Collect func(context.Context) (domain.Bundle, error)
+	Store   *incidentstore.Store
+	// Notify, if set, is called after each background collection with how
+	// many records were accepted and the collection or persistence error.
+	Notify func(acceptedCount int, err error)
+	// TokenReviewer, if set, accepts Kubernetes bearer tokens in addition
+	// to Token (typically internal/k8sauth.Verifier.Verify).
+	TokenReviewer func(ctx context.Context, token string) (string, error)
+}
+
+type Handler struct {
+	options  Options
+	mu       sync.Mutex
+	lastSeen map[string]time.Time
+	inFlight chan struct{}
+}
+
+func New(o Options) (*Handler, error) {
+	if len(o.Token) != 64 || o.Namespace == "" || o.Timeout < time.Second || o.Timeout > 10*time.Minute || o.Collect == nil || o.Store == nil {
+		return nil, errors.New("invalid otlp-receive server configuration")
+	}
+	return &Handler{options: o, lastSeen: map[string]time.Time{}, inFlight: make(chan struct{}, maxInFlightCollections)}, nil
+}
+
+func (h *Handler) authenticate(r *http.Request) bool {
+	const prefix = "Bearer "
+	header := r.Header.Get("Authorization")
+	if subtle.ConstantTimeCompare([]byte(header), []byte(prefix+h.options.Token)) == 1 {
+		return true
+	}
+	if h.options.TokenReviewer == nil || len(header) <= len(prefix) || !strings.HasPrefix(header, prefix) {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	_, err := h.options.TokenReviewer(ctx, header[len(prefix):])
+	return err == nil
+}
+
+// shouldTrigger reports false for a resource seen within dedupWindow. Each
+// call sweeps expired entries so the map stays bounded.
+func (h *Handler) shouldTrigger(resource string, now time.Time) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for k, seen := range h.lastSeen {
+		if now.Sub(seen) > dedupWindow {
+			delete(h.lastSeen, k)
+		}
+	}
+	if seen, ok := h.lastSeen[resource]; ok && now.Sub(seen) <= dedupWindow {
+		return false
+	}
+	if len(h.lastSeen) >= dedupBound {
+		// Full: trigger, but do not record. Dedup degrades, memory does not.
+		return true
+	}
+	h.lastSeen[resource] = now
+	return true
+}
+
+// decode parses an OTLP/HTTP logs request. The content type decides the
+// encoding: protobuf is the default an OTel Collector sends, JSON is the
+// documented alternative.
+func decode(contentType string, body []byte) (*collectorlogs.ExportLogsServiceRequest, error) {
+	req := &collectorlogs.ExportLogsServiceRequest{}
+	media := contentType
+	if i := strings.IndexByte(media, ';'); i >= 0 {
+		media = media[:i]
+	}
+	switch strings.TrimSpace(strings.ToLower(media)) {
+	case "application/json":
+		if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(body, req); err != nil {
+			return nil, err
+		}
+	case "", "application/x-protobuf", "application/protobuf":
+		if err := proto.Unmarshal(body, req); err != nil {
+			return nil, err
+		}
+	default:
+		return nil, errors.New("unsupported content type")
+	}
+	return req, nil
+}
+
+// gunzip decompresses a gzip body, refusing anything that would exceed the
+// same budget the compressed body had.
+func gunzip(body []byte) ([]byte, error) {
+	reader, err := gzip.NewReader(bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	defer reader.Close()
+	out, err := io.ReadAll(io.LimitReader(reader, maxBodyBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(out) > maxBodyBytes {
+		return nil, errors.New("decompressed body exceeded size budget")
+	}
+	return out, nil
+}
+
+// resourceKey is the identity a record's resource attributes name, used for
+// dedup only. It is built from namespace and the first of pod, deployment
+// or node present; attribute values beyond those are never read.
+func resourceKey(rs *logspb.ResourceLogs) (namespace, key string) {
+	if rs.GetResource() == nil {
+		return "", ""
+	}
+	parts := map[string]string{}
+	for _, kv := range rs.GetResource().GetAttributes() {
+		switch kv.GetKey() {
+		case namespaceAttribute, "k8s.pod.name", "k8s.deployment.name", "k8s.node.name":
+			parts[kv.GetKey()] = kv.GetValue().GetStringValue()
+		}
+	}
+	namespace = parts[namespaceAttribute]
+	for _, k := range []string{"k8s.pod.name", "k8s.deployment.name", "k8s.node.name"} {
+		if v := parts[k]; v != "" {
+			return namespace, namespace + "/" + k + "/" + v
+		}
+	}
+	return namespace, namespace + "/namespace"
+}
+
+func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if !h.authenticate(r) {
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		http.Error(w, "authentication required", http.StatusUnauthorized)
+		return
+	}
+	if r.URL.Path != Path {
+		http.NotFound(w, r)
+		return
+	}
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes+1))
+	if err != nil {
+		http.Error(w, "cannot read request body", http.StatusBadRequest)
+		return
+	}
+	if len(body) > maxBodyBytes {
+		http.Error(w, "request body exceeded size budget", http.StatusRequestEntityTooLarge)
+		return
+	}
+	// The OTLP/HTTP exporter compresses with gzip by default, so this is
+	// the normal path, not an edge case. The decompressed body gets the
+	// same budget as the compressed one, which also bounds a zip bomb.
+	if strings.EqualFold(r.Header.Get("Content-Encoding"), "gzip") {
+		body, err = gunzip(body)
+		if err != nil {
+			http.Error(w, "cannot decompress request body", http.StatusBadRequest)
+			return
+		}
+	}
+	req, err := decode(r.Header.Get("Content-Type"), body)
+	if err != nil {
+		http.Error(w, "invalid OTLP logs export", http.StatusBadRequest)
+		return
+	}
+	accepted, otherNamespace, belowFloor, repeats := 0, 0, 0, 0
+	trigger := false
+	now := time.Now()
+	for _, rs := range req.GetResourceLogs() {
+		namespace, key := resourceKey(rs)
+		severe := false
+		for _, ss := range rs.GetScopeLogs() {
+			for _, record := range ss.GetLogRecords() {
+				if int(record.GetSeverityNumber()) >= SeverityFloor {
+					severe = true
+				}
+			}
+		}
+		if !severe {
+			belowFloor++
+			continue
+		}
+		// The server is scoped to one namespace; a record for another is
+		// not evidence about it.
+		if namespace != h.options.Namespace {
+			otherNamespace++
+			continue
+		}
+		accepted++
+		if h.shouldTrigger(key, now) {
+			trigger = true
+		} else {
+			repeats++
+		}
+	}
+	if (otherNamespace > 0 || belowFloor > 0) && h.options.Logger != nil {
+		h.options.Logger.WarnEvery("otlp-receive-filtered",
+			"%d exported resource(s) were for another namespace and %d were below severity %d; they did not trigger a collection",
+			otherNamespace, belowFloor, SeverityFloor)
+	}
+	if trigger {
+		h.collectInBackground(accepted)
+	}
+	// An empty ExportLogsServiceResponse is OTLP's full success: a
+	// collector must not retry a batch K8G deliberately filtered.
+	raw, err := proto.Marshal(&collectorlogs.ExportLogsServiceResponse{})
+	if err != nil {
+		http.Error(w, "cannot encode response", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/x-protobuf")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
+}
+
+// collectInBackground runs the same read-only pipeline as "k8g incidents"
+// and persists the result, bounded by maxInFlightCollections.
+func (h *Handler) collectInBackground(accepted int) {
+	select {
+	case h.inFlight <- struct{}{}:
+	default:
+		if h.options.Logger != nil {
+			h.options.Logger.WarnEvery("otlp-receive-inflight",
+				"a collection is already running; this export was coalesced into it")
+		}
+		return
+	}
+	go func() {
+		defer func() { <-h.inFlight }()
+		ctx, cancel := context.WithTimeout(context.Background(), h.options.Timeout)
+		defer cancel()
+		bundle, err := h.options.Collect(ctx)
+		if err == nil {
+			report := analyzers.Analyze(bundle)
+			report.Incidents = incidents.Group(report)
+			err = h.options.Store.Upsert(ctx, bundle.Cluster, bundle.Namespace, report.Incidents,
+				time.Now().UTC(), domain.ResolvableCoverage(report.Coverage), "")
+		}
+		if h.options.Notify != nil {
+			h.options.Notify(accepted, err)
+		}
+	}()
+}
+
+// Serve runs the receiver on address until ctx is done. It binds only to a
+// literal loopback IP unless allowNonLoopback is set, which an in-cluster
+// collector usually needs; then only the token protects it.
+func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback bool, ready func(string)) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return errors.New("listen address must include a literal IP and port")
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return errors.New("listen address must include a literal IP and port")
+	}
+	if !allowNonLoopback && !ip.IsLoopback() {
+		return errors.New("otlp-receive server may bind only to a literal loopback IP unless --allow-nonloopback-bind is explicitly set")
+	}
+	listener, err := httpserve.Listen(address)
+	if err != nil {
+		return err
+	}
+	server := &http.Server{Handler: logx.AccessLog(h.options.Logger, h), ErrorLog: logx.ServerErrorLog(h.options.Logger),
+		ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second,
+		IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192,
+		BaseContext: func(net.Listener) context.Context { return ctx }}
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-ctx.Done():
+			shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			_ = server.Shutdown(shutdown) // Serve reports the outcome
+		case <-done:
+		}
+	}()
+	if ready != nil {
+		ready(listener.Addr().String())
+	}
+	err = server.Serve(listener)
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
+}

@@ -99,6 +99,7 @@ func executeWithInput(ctx context.Context, args []string, in io.Reader, out, err
 func New(out, errOut io.Writer) *cobra.Command {
 	cfg := config.Default()
 	var path, kubeconfig, output, file, export, failOn, otelEndpoint, prometheusEndpoint string
+	var otelLogs bool
 	var decryptKeyFile, decryptExpectCluster string
 	var all, allowExec, requireComplete, inCluster, certManager, policyReports, clusterPolicyReports, trivyReports, gatewayAPI, vpa, fluxCD, gatekeeperConstraints, kumaMeshInsight, schedulingSimulation, ciliumPolicies, calicoPolicies, antreaPolicies, adaptive bool
 	var maxSteps int
@@ -171,6 +172,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 	f.BoolVar(&requireComplete, "require-complete", false, "Exit with 3 if any list could not be collected completely")
 	f.StringVar(&failOn, "fail-on", "", "Exit with 6 when a finding reaches this severity: warning or critical; external and local-rule findings count at most as warning unless --external-analyzer-max-severity critical")
 	f.StringVar(&otelEndpoint, "otel-endpoint", "", "Send traces of this run to an OTLP/HTTP collector (no evidence or secrets)")
+	f.BoolVar(&otelLogs, "otel-logs", false, "Also send this run's own log events to --otel-endpoint, exactly as written locally (redacted, one line each)")
 	f.StringVar(&prometheusEndpoint, "prometheus-endpoint", "", "Prometheus URL; adds CPU, memory and volume saturation findings")
 	headerFlags.register(f, "prometheus")
 	f.Float64Var(&prometheusThreshold, "prometheus-saturation-threshold", metricsprobe.DefaultThresholdPercent, "Saturation percentage that makes a finding")
@@ -200,12 +202,29 @@ func New(out, errOut io.Writer) *cobra.Command {
 		// Initialized once for every subcommand, not per command: long-running
 		// servers also emit spans and metrics, and PersistentPostRunE shuts the
 		// provider down when RunE returns.
+		if otelLogs && otelEndpoint == "" {
+			return fail(2, "--otel-logs needs --otel-endpoint: there is nowhere to send the log events")
+		}
 		if otelEndpoint != "" {
 			shutdown, initErr := telemetry.Init(cmd.Context(), otelEndpoint, Version)
 			if initErr != nil {
 				return fail(2, "cannot initialize OTel exporter: "+initErr.Error())
 			}
 			otelShutdown = shutdown
+			if otelLogs {
+				writer, logErr := telemetry.NewLogWriter(cmd.Context(), otelEndpoint, Version, nil)
+				if logErr != nil {
+					return fail(2, "cannot initialize OTel log exporter: "+logErr.Error())
+				}
+				// Installing the tee returns the sink it replaced, which
+				// becomes its local half: the terminal or file still gets
+				// every line, byte for byte.
+				writer.SetLocal(logx.From(cmd.Context()).SetOutput(writer))
+				traceShutdown := shutdown
+				otelShutdown = func(ctx context.Context) error {
+					return errors.Join(writer.Shutdown(ctx), traceShutdown(ctx))
+				}
+			}
 		}
 		if path != "" {
 			loaded, err := config.Load(path)
@@ -406,6 +425,7 @@ k8g scan --config shop.json`,
 	root.AddCommand(mcpCommand(&cfg, collect))
 	root.AddCommand(metricsCommands(out, errOut, &cfg, collect, connectForAuth)...)
 	root.AddCommand(alertmanagerWebhookCommands(out, errOut, &cfg, collect, connectForAuth)...)
+	root.AddCommand(otlpReceiveCommands(out, errOut, &cfg, collect, connectForAuth)...)
 	root.AddCommand(genericWebhookCommands(out, errOut, &cfg, collect)...)
 	root.AddCommand(sentryWebhookCommands(out, errOut, &cfg, collect)...)
 	root.AddCommand(a2aCommands(out, errOut, &cfg, collect, connectForAuth)...)
