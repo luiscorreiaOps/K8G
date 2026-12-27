@@ -163,7 +163,39 @@ type Policy struct {
 	// counts as one signature and still needs RequiredApprovals-1 approver
 	// co-signatures.
 	BreakGlassBypassesQuorum bool `json:"breakGlassBypassesQuorum,omitempty"`
+	// IdentityScopes, when present, narrows what each authenticated
+	// identity of an execution gateway may do: only a listed identity may
+	// execute at all, and only the targets and operations its entry names.
+	// It can only narrow -- every target must be one the policy already
+	// allowlists, and every operation one that target already allows -- so
+	// reading the policy's targets still tells you the whole blast radius.
+	// Empty keeps the previous behaviour, where any authenticated identity
+	// may request any allowlisted target.
+	IdentityScopes []IdentityScope `json:"identityScopes,omitempty"`
 }
+
+// IdentityScope is one gateway identity's slice of the policy.
+type IdentityScope struct {
+	// Identity is the authenticated name the gateway reports (the bearer
+	// token's identity, or the reviewed ServiceAccount).
+	Identity string `json:"identity"`
+	// Targets are the kind/name pairs this identity may act on. Empty
+	// means every target the policy allowlists.
+	Targets []IdentityTarget `json:"targets,omitempty"`
+	// Operations are the operations this identity may request. Empty means
+	// every operation the chosen target already allows.
+	Operations []string `json:"operations,omitempty"`
+}
+
+// IdentityTarget names one allowlisted target by kind and name.
+type IdentityTarget struct {
+	Kind string `json:"kind"`
+	Name string `json:"name"`
+}
+
+// maxIdentityScopes caps the per-identity table, like maxApprovers caps
+// the approver set.
+const maxIdentityScopes = 64
 
 // maxApprovers caps the trusted approver set, and so the co-signatures an
 // approval can carry.
@@ -279,6 +311,9 @@ func (p Policy) ValidateIdentity() error {
 			anyAuto = true
 		}
 	}
+	if err := p.validateIdentityScopes(); err != nil {
+		return err
+	}
 	if anyAuto && p.quorum() > 1 {
 		return errors.New("a policy that requires more than one approver cannot opt targets into automatic remediation")
 	}
@@ -290,6 +325,93 @@ func (p Policy) ValidateIdentity() error {
 		return errors.New("policy must not carry automatic-remediation bounds with no autoRemediate target")
 	}
 	return nil
+}
+
+// validateIdentityScopes checks that the per-identity table only narrows
+// the policy: every identity distinct, every target already allowlisted,
+// and every operation already allowed by that target. A scope that named
+// something the policy does not allow would read like a grant.
+func (p Policy) validateIdentityScopes() error {
+	if len(p.IdentityScopes) == 0 {
+		return nil
+	}
+	if len(p.IdentityScopes) > maxIdentityScopes {
+		return errors.New("policy declares more than " + strconv.Itoa(maxIdentityScopes) + " identity scopes")
+	}
+	seen := map[string]bool{}
+	for _, s := range p.IdentityScopes {
+		if s.Identity == "" || len(s.Identity) > 253 {
+			return errors.New("every identity scope needs an identity of 1 to 253 characters")
+		}
+		if seen[s.Identity] {
+			return errors.New("duplicate identity scope: " + s.Identity)
+		}
+		seen[s.Identity] = true
+		scoped := p.Targets
+		if len(s.Targets) > 0 {
+			scoped = nil
+			for _, ref := range s.Targets {
+				target, err := p.find(ref.Kind, ref.Name)
+				if err != nil {
+					return errors.New("identity scope " + s.Identity + " names a target the policy does not allowlist: " + ref.Kind + "/" + ref.Name)
+				}
+				scoped = append(scoped, target)
+			}
+		}
+		for _, op := range s.Operations {
+			allowed := false
+			for _, target := range scoped {
+				for _, t := range target.Operations {
+					allowed = allowed || t == op
+				}
+			}
+			if !allowed {
+				return errors.New("identity scope " + s.Identity + " names operation " + op + ", which none of its targets allows")
+			}
+		}
+	}
+	return nil
+}
+
+// AllowsIdentity reports whether identity may execute kind/name with
+// operation. With no IdentityScopes it allows what the policy already
+// allows; with them it is an allowlist, so an identity with no entry is
+// refused. It is a narrowing check only: the plan still has to pass every
+// other policy check.
+func (p Policy) AllowsIdentity(identity, kind, name, operation string) error {
+	if len(p.IdentityScopes) == 0 {
+		return nil
+	}
+	for _, s := range p.IdentityScopes {
+	// A plan names its operation "scale-up" where a policy names it
+	// "scale" (see CheckPlan); scopes are written in policy terms.
+	if operation == "scale-up" {
+		operation = "scale"
+	}
+		if s.Identity != identity {
+			continue
+		}
+		if len(s.Targets) > 0 {
+			match := false
+			for _, ref := range s.Targets {
+				match = match || (ref.Kind == kind && ref.Name == name)
+			}
+			if !match {
+				return errors.New("this identity may not act on " + kind + "/" + name)
+			}
+		}
+		if len(s.Operations) > 0 {
+			match := false
+			for _, op := range s.Operations {
+				match = match || op == operation
+			}
+			if !match {
+				return errors.New("this identity may not request " + operation)
+			}
+		}
+		return nil
+	}
+	return errors.New("this identity has no scope in the policy")
 }
 
 // find returns the allowlisted Target matching kind/name.

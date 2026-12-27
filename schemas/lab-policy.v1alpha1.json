@@ -51,7 +51,12 @@
         ],
         "properties": {
           "kind": {
-            "enum": ["Deployment", "StatefulSet", "DaemonSet", "HorizontalPodAutoscaler"]
+            "enum": [
+              "Deployment",
+              "StatefulSet",
+              "DaemonSet",
+              "HorizontalPodAutoscaler"
+            ]
           },
           "name": {
             "type": "string",
@@ -65,7 +70,15 @@
             "type": "array",
             "minItems": 1,
             "items": {
-              "enum": ["scale", "restart", "fix-probe", "bump-memory-limit", "bump-cpu-request", "bump-memory-request", "raise-hpa-max"]
+              "enum": [
+                "scale",
+                "restart",
+                "fix-probe",
+                "bump-memory-limit",
+                "bump-cpu-request",
+                "bump-memory-request",
+                "raise-hpa-max"
+              ]
             }
           },
           "minReplicas": {
@@ -80,7 +93,15 @@
           "autoRemediate": {
             "type": "array",
             "items": {
-              "enum": ["scale", "restart", "fix-probe", "bump-memory-limit", "bump-cpu-request", "bump-memory-request", "raise-hpa-max"]
+              "enum": [
+                "scale",
+                "restart",
+                "fix-probe",
+                "bump-memory-limit",
+                "bump-cpu-request",
+                "bump-memory-request",
+                "raise-hpa-max"
+              ]
             }
           }
         }
@@ -132,6 +153,55 @@
     },
     "breakGlassBypassesQuorum": {
       "type": "boolean"
+    },
+    "identityScopes": {
+      "type": "array",
+      "maxItems": 64,
+      "description": "Narrows what each authenticated gateway identity may do. When present it is an allowlist: an identity with no entry may not execute. Every target must already be allowlisted and every operation already allowed by that target.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "identity"
+        ],
+        "properties": {
+          "identity": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253
+          },
+          "targets": {
+            "type": "array",
+            "maxItems": 64,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "name"
+              ],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          },
+          "operations": {
+            "type": "array",
+            "maxItems": 16,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
     }
   }
 }

@@ -192,6 +192,34 @@ The admission policy needs Kubernetes 1.30 or later (`admissionregistration.k8s.
 - `bump-cpu-limit`: CPU limits are not collected and no analyzer reports CPU
   throttling.
 
+## Per-identity scope
+
+A policy may narrow what each authenticated gateway identity is allowed to
+do, with `identityScopes`:
+
+```json
+"identityScopes": [
+  {"identity": "ci", "targets": [{"kind": "Deployment", "name": "checkout"}], "operations": ["scale"]},
+  {"identity": "oncall"}
+]
+```
+
+When the list is present it is an allowlist: an identity with no entry may
+not execute at all, one with an entry may act only on the targets it names
+(all allowlisted targets when it names none) and request only the
+operations it names (all the target already allows when it names none).
+
+It can only narrow. A scope that named a target the policy does not
+allowlist, or an operation that target does not allow, is rejected when the
+policy is validated, so reading `targets` still tells you the whole blast
+radius. A policy without `identityScopes` behaves as before: any
+authenticated identity may request any allowlisted target.
+
+The check runs in the execution gateway before it connects to the cluster
+or opens state, and before automatic approval records an attempt, so a
+refused identity spends no cooldown or budget. It is a narrowing check on
+top of every other policy check, never a replacement for one.
+
 ## Audit trail
 
 Every execution step and every `suspend`, `resume`, `revoke` and

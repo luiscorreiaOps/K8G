@@ -213,6 +213,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, message)
 		return
 	}
+	// Per-identity scope, when the policy declares one: checked before any
+	// connection or state is opened, and before auto-approval records an
+	// attempt, so a refused identity spends nothing.
+	if err := policy.AllowsIdentity(identity, plan.Target.Kind, plan.Target.Name, plan.Operation); err != nil {
+		h.options.Logger.WarnEvery("identity-scope", "an identity was refused by its policy scope: %s", err)
+		writeError(w, 403, "denied by the identity's policy scope: "+err.Error())
+		return
+	}
 	approval := req.Approval
 	scope, err := remediation.ScopeForPlan(plan, policy.Node)
 	if err != nil {
