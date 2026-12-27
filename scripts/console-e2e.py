@@ -165,8 +165,20 @@ def main():
     checks = []
 
     # 1. The full-screen console against the real cluster.
+    # The SRE screen only offers a command to copy once it has incident
+    # metrics, so the database is seeded with a real collection first. The
+    # SRE file is a copy: the form checks must be free to write to it.
+    db = root / ".cache/lab/console-e2e.db"
+    for suffix in ("", "-wal", "-shm"):
+        pathlib.Path(str(db) + suffix).unlink(missing_ok=True)
+    seeded = subprocess.run(["./bin/k8g", "incidents", "--context", context, "-n", namespace,
+                             "--db", str(db), "-o", "json"], capture_output=True, text=True)
+    assert seeded.returncode in (0, 1, 3), f"seeding the database failed: {seeded.stderr[:300]}"
+    sre_file = root / ".cache/lab/console-e2e-sre.yaml"
+    sre_file.write_text((root / "testdata/sre-console.yaml").read_text())
+
     c = Console(["./bin/k8g", "console", "--context", context, "-n", namespace, "--llm", "off",
-                 "--sre-file", "testdata/sre-console.yaml"])
+                 "--sre-file", str(sre_file), "--db", str(db)])
     try:
         c.expect("READ-ONLY", timeout=90, label="the read-only badge")
         checks.append("intro and read-only badge")
@@ -190,6 +202,41 @@ def main():
         c.expect("demo-availability", timeout=60, label="the SLO from --sre-file on the SRE screen")
         checks.append("SRE screen loaded the declared SLO")
 
+        # The form that edits the SRE file: "w" on the SLO opens it with
+        # the declaration's own values, and "v" previews what a save would
+        # write. Nothing is saved here.
+        c.clear()
+        c.send("1")
+        c.read(1.0)
+        c.send("w")
+        c.expect("demo", timeout=30, label="the edit form of the SLO")
+        form = c.buffer
+        c.clear()
+        c.send("v")
+        c.read(1.5)
+        if "99.5" not in c.buffer and "99.5" not in form:
+            raise AssertionError(f"the form or its preview must carry the declared objective:\n{c.buffer[-900:]}")
+        checks.append("w opened the SLO's form and v previewed its declaration")
+        c.send("\x1b")
+        c.read(0.5)
+        c.send("\x1b")
+        c.read(0.5)
+
+        # Sorting: the line above the table names the current order, and
+        # ">" picks the next column.
+        c.clear()
+        c.send("f")
+        c.expect("Findings", timeout=30, label="the findings screen")
+        before = c.buffer
+        c.clear()
+        c.send(">")
+        c.expect("sorted by", timeout=30, label="the sort line naming the column")
+        if c.buffer == before:
+            raise AssertionError("pressing > did not change the findings screen at all")
+        if "\u25b2" not in c.buffer and "\u25bc" not in c.buffer:
+            raise AssertionError(f"the sorted column carries no marker:\n{c.buffer[-800:]}")
+        checks.append("> sorted the findings list, named the column and marked the heading")
+
         # The lab's own fault fixtures must show up as findings.
         c.clear()
         c.send("f")
@@ -207,6 +254,23 @@ def main():
         c.send(":version\r")
         c.expect("K8G", timeout=30, label="the :version page")
         checks.append(":version ran as a console command")
+
+        # Copy: "e" copies the command a page shows. The SRE screen shows
+        # one under each declaration. Whatever the host has, the console
+        # must say what happened -- copied, sent to the terminal, or which
+        # tool is missing -- and never silently claim success.
+        c.clear()
+        c.send("s")
+        c.expect("demo-availability", timeout=60, label="the SRE screen")
+        if "[e]" not in c.buffer:
+            raise AssertionError(f"the SRE screen offers no command to copy:\n{c.buffer[-700:]}")
+        c.clear()
+        c.send("e")
+        c.read(1.5)
+        lowered = c.buffer.lower()
+        if not any(s in lowered for s in ("clipboard", "copied", "no clipboard tool")):
+            raise AssertionError(f"pressing e reported neither a copy nor a reason:\n{c.buffer[-900:]}")
+        checks.append("e reported the outcome of copying the shown command")
 
         # Quitting asks first, then leaves.
         c.clear()
@@ -248,6 +312,9 @@ def main():
         if plain.proc.poll() is None:
             plain.proc.kill()
 
+    for suffix in ("", "-wal", "-shm"):
+        pathlib.Path(str(db) + suffix).unlink(missing_ok=True)
+    sre_file.unlink(missing_ok=True)
     print(f"PASS: the interactive console drove a real pty against kind-k8g-lab -- {len(checks)} checks: "
           + "; ".join(checks)
           + f" ({waited:.0f}s waiting for the lab's crash loop, {time.time() - started:.0f}s in the console)")

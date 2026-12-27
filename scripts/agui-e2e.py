@@ -9,8 +9,8 @@ checks the event sequence of a real run, that the findings it streams are
 the lab's real ones, and that anything outside the closed request set ends
 the run with RunError instead of being interpreted.
 
-The client here is deliberately plain: 40 lines of urllib, so the contract
-is exercised rather than a library's idea of it.
+The client here is deliberately plain urllib, so the contract is exercised
+rather than a library's idea of it.
 """
 import json
 import os

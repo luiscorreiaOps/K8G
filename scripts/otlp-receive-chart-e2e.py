@@ -10,6 +10,7 @@ and persisted its incidents to the volume. Touches no other namespace.
 import json
 import os
 import pathlib
+import secrets
 import subprocess
 import time
 import urllib.error
@@ -30,6 +31,10 @@ claim_name = "k8g-otlp-incidents-e2e"
 token_path = root / ".cache/lab" / f"{secret_name}.json"
 kind_bin = os.environ.get("KIND", "kind")
 helm_bin = os.environ.get("HELM", "helm")
+# The exported record's text. Unique to this run, so finding it anywhere
+# persisted proves a leak, and a phrase the lab itself produces cannot pass
+# for one.
+marker = f"k8g-otlp-e2e-marker-{secrets.token_hex(8)}"
 
 
 def run(args, **kw):
@@ -121,7 +126,7 @@ try:
             attributes.insert(0, {"key": "k8s.namespace.name", "value": {"stringValue": ns}})
         return json.dumps({"resourceLogs": [{
             "resource": {"attributes": attributes},
-            "scopeLogs": [{"logRecords": [{"severityNumber": severity, "body": {"stringValue": "connection refused"}}]}],
+            "scopeLogs": [{"logRecords": [{"severityNumber": severity, "body": {"stringValue": marker}}]}],
         }]}).encode()
 
     assert export(record("checkout-0"), auth=False) == 401, "an unauthenticated export must be refused"
@@ -153,7 +158,7 @@ try:
     assert any(r["resourceName"].startswith("checkout") for r in records), (
         "expected the live checkout crash-loop fixture", records)
     # The record's own text must not be anywhere in what was persisted.
-    assert "connection refused" not in json.dumps(records), (
+    assert marker not in json.dumps(records), (
         "an exported record's text reached a persisted incident")
 
     print("PASS: the chart's otlp-receive mode on kind-k8g-lab -- the Deployment came up with a "

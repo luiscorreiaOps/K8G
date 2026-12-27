@@ -61,6 +61,10 @@ PY
     python3 scripts/webhook-adapters-e2e.py
     python3 scripts/otlp-receive-chart-e2e.py
     python3 scripts/guardian-ebpf-e2e.py
+    python3 scripts/pyroscope-e2e.py
+    # Installs Envoy Gateway from docker.io; heavier than the CI suites, so it
+    # runs here and not in CI.
+    python3 scripts/gateway-api-e2e.py
     python3 scripts/scheduling-simulation-e2e.py
     python3 scripts/console-e2e.py
     python3 scripts/chaos-replay.py

@@ -242,6 +242,8 @@ jobs:
         run: make lab-up lab-apply
       - name: Test webhook HA, certificate rotation and failure policies
         run: python3 scripts/guardian-webhook-ha-e2e.py
+      - name: Test continuous profiling against a real Pyroscope
+        run: python3 scripts/pyroscope-e2e.py
       - name: Test eBPF sensors and event correlation
         run: python3 scripts/guardian-ebpf-e2e.py
       - name: Validate runtime contracts
