@@ -21,10 +21,11 @@ contains.
   Calico and Antrea; node disruption findings for Karpenter, Cluster
   Autoscaler, AWS, GKE and AKS.
 - Hypotheses that independently collected facts refute are marked
-  contradicted and ranked at zero confidence, never as a cause: a Bound PVC,
-  containers that are Ready, containers whose images are running, and a
-  workload whose every desired Pod the scheduler placed. A refutation always
-  comes from an observation, never from missing evidence.
+  contradicted and ranked at zero confidence, never as a cause: every PVC
+  of the Pod Bound, containers that are Ready, containers whose images are
+  running, and a workload whose every desired Pod the scheduler placed. A
+  refutation always comes from an observation, never from missing evidence,
+  and its explanation says which observation decided it.
 - `k8g select` and `k8g correlate`: pick a set of resources (labels,
   owner, Node, name words, status, explicit refs), summarize and compare
   it with the rest of its workload, and relate it to one other resource

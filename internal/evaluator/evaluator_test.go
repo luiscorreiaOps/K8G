@@ -973,3 +973,89 @@ func TestSchedulingBlockerNotRefutedPastAnUnvisitedPod(t *testing.T) {
 		t.Fatalf("expected an unvisited Pod of the workload to block the contradiction, got %+v", got)
 	}
 }
+
+// One Bound claim says nothing about the Pod's other claims: a Pending one
+// holds the Pod, and an unobserved one leaves the set incomplete.
+func TestUnboundPVCHypothesisNeedsEveryClaimBoundToBeContradicted(t *testing.T) {
+	cases := []struct {
+		name   string
+		claims map[string]string // claim name -> observed phase, "" for not collected
+		want   string
+	}{
+		{name: "every claim bound", claims: map[string]string{"data": "Bound", "logs": "Bound"}, want: "contradicted"},
+		{name: "one bound and one pending", claims: map[string]string{"data": "Bound", "logs": "Pending"}, want: "independently-confirmed"},
+		{name: "one bound and one not collected", claims: map[string]string{"data": "Bound", "logs": ""}, want: "insufficient-evidence"},
+		{name: "one bound and one lost", claims: map[string]string{"data": "Bound", "logs": "Lost"}, want: "insufficient-evidence"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			b, r, steps := fixture()
+			r.Findings[0].Analyzer = "pod.pending"
+			podRef := r.Findings[0].Resource
+			b.Evidence = append(b.Evidence, domain.Evidence{ID: "status", Observation: domain.Observation{Ref: podRef, Conditions: []domain.Condition{{Type: "PodScheduled", Status: "False"}}, PVCNames: []string{"data", "logs"}}})
+			steps[0].EvidenceRefs = append(steps[0].EvidenceRefs, "status")
+			for name, phase := range c.claims {
+				if phase == "" {
+					continue
+				}
+				b.Evidence = append(b.Evidence, domain.Evidence{ID: "pvc-" + name, Observation: domain.Observation{Ref: domain.ResourceRef{Cluster: "c", APIVersion: "v1", Kind: "PersistentVolumeClaim", Namespace: podRef.Namespace, Name: name}, Phase: phase}})
+				steps[0].EvidenceRefs = append(steps[0].EvidenceRefs, "pvc-"+name)
+			}
+			got := onlyCategory(Evaluate(b, r, steps))("unbound-pvc")
+			if len(got) != 1 || got[0].State != c.want {
+				t.Fatalf("expected %s, got %+v", c.want, got)
+			}
+			if c.want == "independently-confirmed" && (len(got[0].ContradictingEvidenceRefs) != 0 || len(got[0].ConfirmingEvidenceRefs) != 1 || got[0].ConfirmingEvidenceRefs[0] != "pvc-logs") {
+				t.Fatalf("expected only the Pending claim to confirm, got %+v", got[0])
+			}
+		})
+	}
+}
+
+// When the collected state decides a hypothesis, its explanation must say
+// why, not repeat the sentence about a supporting Event.
+func TestStateDecidedHypothesesExplainWhy(t *testing.T) {
+	const eventText = "Related event category is a supporting signal"
+	check := func(t *testing.T, h domain.Hypothesis, state, says string) {
+		t.Helper()
+		if h.State != state {
+			t.Fatalf("expected %s, got %+v", state, h)
+		}
+		if strings.Contains(h.Explanation, eventText) || !strings.Contains(h.Explanation, says) {
+			t.Fatalf("expected the %s explanation to say %q, got %q", state, says, h.Explanation)
+		}
+	}
+	t.Run("workload scheduled", func(t *testing.T) {
+		b, r, steps := schedulingFixture(2, 2, false)
+		got := onlyCategory(Evaluate(b, r, steps))("insufficient-cpu")
+		if len(got) != 1 {
+			t.Fatalf("expected 1 candidate, got %+v", got)
+		}
+		check(t, got[0], "contradicted", "Every Pod this workload wants was observed scheduled")
+	})
+	t.Run("image pull confirmed", func(t *testing.T) {
+		b, r, steps := fixture()
+		podRef := r.Findings[0].Resource
+		b.Evidence = append(b.Evidence, domain.Evidence{ID: "status", Observation: domain.Observation{Ref: podRef, Containers: []domain.Container{{Name: "app", Waiting: "ImagePullBackOff"}}}})
+		steps[0].EvidenceRefs = append(steps[0].EvidenceRefs, "status")
+		got := onlyCategory(Evaluate(b, r, steps))("registry-auth")
+		if len(got) != 1 {
+			t.Fatalf("expected 1 candidate, got %+v", got)
+		}
+		check(t, got[0], "independently-confirmed", "the pull fails now")
+	})
+	t.Run("pvc bound", func(t *testing.T) {
+		b, r, steps := fixture()
+		r.Findings[0].Analyzer = "pod.pending"
+		podRef := r.Findings[0].Resource
+		b.Evidence = append(b.Evidence,
+			domain.Evidence{ID: "status", Observation: domain.Observation{Ref: podRef, Conditions: []domain.Condition{{Type: "PodScheduled", Status: "False"}}, PVCNames: []string{"data"}}},
+			domain.Evidence{ID: "pvc", Observation: domain.Observation{Ref: domain.ResourceRef{Cluster: "c", APIVersion: "v1", Kind: "PersistentVolumeClaim", Namespace: podRef.Namespace, Name: "data"}, Phase: "Bound"}})
+		steps[0].EvidenceRefs = append(steps[0].EvidenceRefs, "status", "pvc")
+		got := onlyCategory(Evaluate(b, r, steps))("unbound-pvc")
+		if len(got) != 1 {
+			t.Fatalf("expected 1 candidate, got %+v", got)
+		}
+		check(t, got[0], "contradicted", "is Bound")
+	})
+}

@@ -246,6 +246,9 @@ func Evaluate(b domain.Bundle, r domain.Report, steps []domain.InvestigationStep
 			if schedulingBlockerCategories[category] {
 				h.ContradictingEvidenceRefs, h.ConfirmingEvidenceRefs = schedulingBlockerEvidence(f.Resource, podScheduled, unscheduled, visitedPods, collectedPods, workloadDesired, r.Topology)
 			}
+			if text := stateExplanation(category, f.Resource.Kind, len(h.ContradictingEvidenceRefs) > 0, len(h.ConfirmingEvidenceRefs) > 0); text != "" {
+				h.Explanation = text
+			}
 			if fact, ok := exits[f.Resource.Key()]; ok && f.Resource.Kind == "Pod" {
 				switch {
 				case category == CategoryOOMKilled && len(fact.OOM) > 0:
@@ -396,12 +399,17 @@ type pvcFact struct {
 
 // pvcBoundnessEvidence checks an "unbound-pvc" hypothesis on a Pod against
 // the observed Phase of each of its PVCs (matched by namespace and name):
-// "Bound" contradicts it, "Pending" independently confirms it, and any
-// other or missing phase counts as neither.
+// any claim "Pending" independently confirms it, and only every claim
+// observed and "Bound" contradicts it. One Bound claim says nothing about
+// the Pod's other claims, and a Pending one is exactly what holds the Pod,
+// so a mix confirms; an unobserved claim or any other phase leaves the set
+// incomplete and refutes nothing.
 func pvcBoundnessEvidence(resource domain.ResourceRef, pvcNames []string, pvcFacts map[string]pvcFact) (contradicting, confirming []string) {
+	complete := len(pvcNames) > 0
 	for _, name := range pvcNames {
 		fact, ok := pvcFacts[resource.Namespace+"\x00"+name]
 		if !ok {
+			complete = false
 			continue
 		}
 		switch fact.Phase {
@@ -409,11 +417,54 @@ func pvcBoundnessEvidence(resource domain.ResourceRef, pvcNames []string, pvcFac
 			contradicting = append(contradicting, fact.ID)
 		case "Pending":
 			confirming = append(confirming, fact.ID)
+		default:
+			complete = false
 		}
 	}
+	if len(confirming) > 0 {
+		sort.Strings(confirming)
+		return nil, confirming
+	}
+	if !complete {
+		return nil, nil
+	}
 	sort.Strings(contradicting)
-	sort.Strings(confirming)
-	return contradicting, confirming
+	return contradicting, nil
+}
+
+// stateExplanation says why the observed state contradicts or confirms a
+// hypothesis, for the categories checked against it. The default text
+// speaks of a supporting Event, which is wrong once the collected state
+// itself has decided: a reader must see why a candidate was ruled out or
+// confirmed, not a sentence about Events. Contradicting wins, as it does
+// for the state. "" keeps the default.
+func stateExplanation(category, kind string, contradicted, confirmed bool) string {
+	if !contradicted && !confirmed {
+		return ""
+	}
+	switch {
+	case category == "unbound-pvc":
+		if contradicted {
+			return "Every PersistentVolumeClaim this Pod mounts is Bound, so an unbound claim does not hold it now (contradictingEvidenceRefs). An earlier Event may be stale."
+		}
+		return "A PersistentVolumeClaim this Pod mounts is Pending, so the Pod cannot start until it binds (confirmingEvidenceRefs)."
+	case category == "probe-failure":
+		if contradicted {
+			return "Every container of this Pod reports Ready now, so a failing probe does not keep it out of service (contradictingEvidenceRefs). An earlier Event may be stale."
+		}
+		return "A container of this Pod that configures a probe reports Ready False, so its probe fails now (confirmingEvidenceRefs). The Event names which probe and why."
+	case imagePullCategories[category]:
+		if contradicted {
+			return "Every container of this Pod is running, so its images were pulled and a pull failure is not current (contradictingEvidenceRefs). An earlier Event may be stale."
+		}
+		return "A container of this Pod waits on its image pull and an Event names this cause, so the pull fails now for this reason (confirmingEvidenceRefs)."
+	case schedulingBlockerCategories[category] && contradicted:
+		if kind == "Pod" {
+			return "This Pod is scheduled onto a Node, so the scheduler is not blocked by this constraint for it (contradictingEvidenceRefs). An earlier FailedScheduling Event may be stale."
+		}
+		return "Every Pod this workload wants was observed scheduled onto a Node, so the scheduler is not blocked by this constraint for it (contradictingEvidenceRefs). An earlier FailedScheduling Event may be stale."
+	}
+	return ""
 }
 
 // podProbeFact is a Pod's container readiness, recorded only when at least
