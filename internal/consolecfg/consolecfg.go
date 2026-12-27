@@ -56,6 +56,12 @@ type AI struct {
 	// Tools is on (the model may run K8G's read-only AI tools while it
 	// answers, every call bounded and logged) or off.
 	Tools string `json:"tools,omitempty"`
+	// StructuredOutput is on (the provider is asked for a JSON answer
+	// matching the question's schema, which K8G validates itself) or off.
+	StructuredOutput string `json:"structuredOutput,omitempty"`
+	// DeepReview is on (one extra request after the tool rounds, asking
+	// the model to check its answer against the tool results) or off.
+	DeepReview string `json:"deepReview,omitempty"`
 }
 
 // RemovedIntro is the name of the removed intro setting.
@@ -130,7 +136,17 @@ var Fields = []Field{
 	// Last, so the positions of the settings before it do not move.
 	{Name: "ai.cli", Label: "Terminal AI CLI", Help: "answer through your own signed-in AI CLI (its subscription), run in a sandbox; needs ai.allow-external on", Options: CLIPresets, Flag: "--model-cli", Default: "none",
 		get: func(s *Settings) string { return s.AI.CLI }, set: func(s *Settings, v string) { s.AI.CLI = v }},
+	{Name: "ai.structured-output", Label: "AI structured output", Help: "on asks an OpenAI-compatible or Azure provider for a JSON answer matching the question's schema, when it answers without K8G's tools; K8G validates it against the same schema", Options: []string{"on", "off"}, Flag: "--model-structured-output", Default: "off",
+		get: func(s *Settings) string { return s.AI.StructuredOutput }, set: func(s *Settings, v string) { s.AI.StructuredOutput = v }},
+	{Name: "ai.deep-review", Label: "AI deep review", Help: "on spends one extra request, after the model ran K8G's tools, asking it to check its answer against their results", Options: []string{"on", "off"}, Flag: "--model-deep-review", Default: "off",
+		get: func(s *Settings) string { return s.AI.DeepReview }, set: func(s *Settings, v string) { s.AI.DeepReview = v }},
 }
+
+// structuredProviders are the provider presets whose wire format defines
+// structured output (OpenAI-compatible and Azure OpenAI). As on the
+// command line, it needs a named provider: a model server on this machine
+// names its format with ai.provider openai-compatible.
+var structuredProviders = map[string]bool{"openai": true, "azure-openai": true, "gemini": true, "openrouter": true, "groq": true, "mistral": true, "openai-compatible": true}
 
 // Lookup returns the field named name, in any case.
 func Lookup(name string) (Field, error) {
@@ -322,6 +338,17 @@ func (s *Settings) Validate() error {
 	}
 	if s.AI.CLI != "" && (s.AI.Provider != "" || s.AI.Endpoint != "" || s.AI.APIKeyEnv != "" || s.AI.APIKeyFile != "") {
 		return errors.New("ai.cli runs your terminal AI CLI, which uses its own sign-in: unset ai.provider, ai.endpoint, ai.key-env and ai.key-file, or unset ai.cli")
+	}
+	// Both talk to a model server or hosted provider: a terminal AI CLI
+	// runs its own loop, so neither would apply and must not look set.
+	if s.AI.CLI != "" && (s.AI.StructuredOutput == "on" || s.AI.DeepReview == "on") {
+		return errors.New("ai.structured-output and ai.deep-review apply to a model server or hosted provider, not to a terminal AI CLI: turn them off or unset ai.cli")
+	}
+	if s.AI.StructuredOutput == "on" && s.AI.CLI == "" && !structuredProviders[s.AI.Provider] {
+		if s.AI.Provider == "" {
+			return errors.New("ai.structured-output needs ai.provider, an OpenAI-compatible one or azure-openai (openai-compatible for a model server on this machine): set it, or turn ai.structured-output off")
+		}
+		return fmt.Errorf("ai.structured-output is only defined by OpenAI-compatible and Azure OpenAI providers, not %s: turn it off or change ai.provider", s.AI.Provider)
 	}
 	return nil
 }

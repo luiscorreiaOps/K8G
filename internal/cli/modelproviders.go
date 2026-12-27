@@ -115,6 +115,13 @@ type connectionSpec struct {
 	TLSTrustFile     string   `json:"tlsTrustFile,omitempty"`
 	APIVersion       string   `json:"apiVersion,omitempty"`
 	ReasoningEffort  string   `json:"reasoningEffort,omitempty"`
+	// StructuredOutput asks the provider for a JSON answer matching the
+	// task's schema, which K8G validates itself. Only openai-compatible and
+	// azure-openai define the field; any other provider is an error.
+	StructuredOutput bool `json:"structuredOutput,omitempty"`
+	// DeepReview spends one extra request, after the tool rounds, asking
+	// the model to check its answer against the tool results it received.
+	DeepReview bool `json:"deepReview,omitempty"`
 }
 
 // modelConnection is a resolved, validated connection. apiKey never
@@ -130,6 +137,8 @@ type modelConnection struct {
 	apiKey              local.Credential
 	apiVersion          string
 	reasoningEffort     string
+	structuredOutput    bool
+	deepReview          bool
 	maxCompletionTokens bool
 	embeddings          bool
 }
@@ -152,7 +161,7 @@ func (c modelConnection) hostPort() string {
 
 func (c modelConnection) advisor(model string, timeout time.Duration, guard *local.EgressGuard) local.Advisor {
 	return local.Advisor{Endpoint: c.endpoint, Model: model, Timeout: timeout, AllowNonLoopback: c.allowNonLoopback, AllowedHosts: c.allowedHosts, TLSTrustFile: c.tlsTrustFile,
-		Provider: c.provider, ProviderName: c.label, APIKey: c.apiKey, AllowExternal: c.allowExternal, Guard: guard, APIVersion: c.apiVersion, ReasoningEffort: c.reasoningEffort, MaxCompletionTokens: c.maxCompletionTokens}
+		Provider: c.provider, ProviderName: c.label, APIKey: c.apiKey, AllowExternal: c.allowExternal, Guard: guard, APIVersion: c.apiVersion, ReasoningEffort: c.reasoningEffort, MaxCompletionTokens: c.maxCompletionTokens, StructuredOutput: c.structuredOutput, DeepReview: c.deepReview}
 }
 
 func (c modelConnection) embedder(model string, timeout time.Duration, batch int, guard *local.EgressGuard) *local.Embedder {
@@ -208,7 +217,7 @@ func expandHome(p string) string {
 // leaves the machine (hosted or on-premises) so a blocked provider or host
 // fails before any request is built.
 func resolveConnection(spec connectionSpec, flagPrefix string, policy local.EffectivePolicy) (modelConnection, error) {
-	c := modelConnection{endpoint: spec.Endpoint, allowExternal: spec.AllowExternal, allowNonLoopback: spec.AllowNonLoopback, allowedHosts: append([]string(nil), spec.AllowedHosts...), tlsTrustFile: spec.TLSTrustFile, apiVersion: spec.APIVersion, reasoningEffort: spec.ReasoningEffort, embeddings: true}
+	c := modelConnection{endpoint: spec.Endpoint, allowExternal: spec.AllowExternal, allowNonLoopback: spec.AllowNonLoopback, allowedHosts: append([]string(nil), spec.AllowedHosts...), tlsTrustFile: spec.TLSTrustFile, apiVersion: spec.APIVersion, reasoningEffort: spec.ReasoningEffort, structuredOutput: spec.StructuredOutput, deepReview: spec.DeepReview, embeddings: true}
 	key, err := readAPIKey(spec.APIKeyFile, spec.APIKeyEnv, flagPrefix)
 	if err != nil {
 		return c, err
@@ -247,8 +256,10 @@ func resolveConnection(spec connectionSpec, flagPrefix string, policy local.Effe
 				c.allowedHosts = append(c.allowedHosts, u.Host)
 			}
 		}
-	} else if spec.Region != "" || spec.APIVersion != "" || spec.ReasoningEffort != "" {
-		return c, fmt.Errorf("--%s-region, --%s-api-version and --%s-reasoning-effort require --%s-provider", flagPrefix, flagPrefix, flagPrefix, flagPrefix)
+	} else if spec.Region != "" || spec.APIVersion != "" || spec.ReasoningEffort != "" || spec.StructuredOutput {
+		// Deep review is not in this list: the original local client runs
+		// tools too, so it can review an answer without a provider.
+		return c, fmt.Errorf("--%s-region, --%s-api-version, --%s-reasoning-effort and --%s-structured-output require --%s-provider", flagPrefix, flagPrefix, flagPrefix, flagPrefix, flagPrefix)
 	}
 	if c.endpoint == "" {
 		return c, fmt.Errorf("requires --%s-endpoint or --%s-provider", flagPrefix, flagPrefix)
@@ -272,14 +283,16 @@ func resolveConnection(spec connectionSpec, flagPrefix string, policy local.Effe
 // model, under a prefix ("model", "embedding"). The endpoint, model and
 // on-premises flags stay where they were registered before providers.
 type connFlags struct {
-	prefix          string
-	provider        string
-	region          string
-	apiKeyFile      string
-	apiKeyEnv       string
-	allowExternal   bool
-	apiVersion      string
-	reasoningEffort string
+	prefix           string
+	provider         string
+	region           string
+	apiKeyFile       string
+	apiKeyEnv        string
+	allowExternal    bool
+	apiVersion       string
+	reasoningEffort  string
+	structuredOutput bool
+	deepReview       bool
 }
 
 func (f *connFlags) register(cmd *cobra.Command, prefix string, chat bool) {
@@ -292,13 +305,15 @@ func (f *connFlags) register(cmd *cobra.Command, prefix string, chat bool) {
 	cmd.Flags().StringVar(&f.apiVersion, prefix+"-api-version", "", "Azure OpenAI api-version for deployment URLs, e.g. 2024-10-21; empty uses the v1 API")
 	if chat {
 		cmd.Flags().StringVar(&f.reasoningEffort, prefix+"-reasoning-effort", "", "Reasoning effort for OpenAI-compatible or Azure reasoning models: "+strings.Join(local.ReasoningEfforts, ", "))
+		cmd.Flags().BoolVar(&f.structuredOutput, prefix+"-structured-output", false, "Ask an OpenAI-compatible or Azure provider for a JSON answer matching the task's schema; K8G validates it against the same schema")
+		cmd.Flags().BoolVar(&f.deepReview, prefix+"-deep-review", false, "Spend one extra request letting the model check its own answer against the tool results it received")
 	}
 }
 
 func (f *connFlags) set() bool {
-	return f.provider != "" || f.region != "" || f.apiKeyFile != "" || f.apiKeyEnv != "" || f.allowExternal || f.apiVersion != "" || f.reasoningEffort != ""
+	return f.provider != "" || f.region != "" || f.apiKeyFile != "" || f.apiKeyEnv != "" || f.allowExternal || f.apiVersion != "" || f.reasoningEffort != "" || f.structuredOutput || f.deepReview
 }
 
 func (f *connFlags) spec(endpoint string, allowNonLoopback bool, allowedHosts []string, tlsTrustFile string) connectionSpec {
-	return connectionSpec{Provider: f.provider, Endpoint: endpoint, Region: f.region, APIKeyFile: f.apiKeyFile, APIKeyEnv: f.apiKeyEnv, AllowExternal: f.allowExternal, AllowNonLoopback: allowNonLoopback, AllowedHosts: allowedHosts, TLSTrustFile: tlsTrustFile, APIVersion: f.apiVersion, ReasoningEffort: f.reasoningEffort}
+	return connectionSpec{Provider: f.provider, Endpoint: endpoint, Region: f.region, APIKeyFile: f.apiKeyFile, APIKeyEnv: f.apiKeyEnv, AllowExternal: f.allowExternal, AllowNonLoopback: allowNonLoopback, AllowedHosts: allowedHosts, TLSTrustFile: tlsTrustFile, APIVersion: f.apiVersion, ReasoningEffort: f.reasoningEffort, StructuredOutput: f.structuredOutput, DeepReview: f.deepReview}
 }

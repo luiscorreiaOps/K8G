@@ -66,6 +66,18 @@ type Advisor struct {
 	// MaxCompletionTokens sends max_completion_tokens instead of the
 	// deprecated max_tokens (OpenAI and Azure OpenAI).
 	MaxCompletionTokens bool
+	// StructuredOutput asks the provider for a JSON answer matching the
+	// task's schema, which K8G then validates itself (see structured.go).
+	// It never widens what the model may say: the schema is the same closed
+	// set the plain-text contract allows.
+	StructuredOutput bool
+	// DeepReview spends one extra request, after the tool rounds, asking
+	// the model to check its own answer against the tool results it
+	// actually received. It changes nothing about what the answer must
+	// pass: the reviewed text goes through the same validation, and an
+	// unusable review keeps the first answer. Without tool results there
+	// is nothing to check against, so it does nothing there.
+	DeepReview bool
 }
 
 func (a Advisor) providerConfig(external bool) providerConfig {
@@ -76,7 +88,7 @@ func (a Advisor) providerConfig(external bool) providerConfig {
 	// chat_template_kwargs is a vLLM extension that llama.cpp and Ollama
 	// accept; hosted APIs reject unknown fields, so it goes only to local
 	// and on-premises servers.
-	return providerConfig{Provider: p, Model: a.Model, APIKey: a.APIKey, APIVersion: a.APIVersion, ReasoningEffort: a.ReasoningEffort, MaxCompletionTokens: a.MaxCompletionTokens, sendTemplateKwargs: !external && p == ProviderOpenAICompatible}
+	return providerConfig{Provider: p, Model: a.Model, APIKey: a.APIKey, APIVersion: a.APIVersion, ReasoningEffort: a.ReasoningEffort, MaxCompletionTokens: a.MaxCompletionTokens, StructuredOutput: a.StructuredOutput, sendTemplateKwargs: !external && p == ProviderOpenAICompatible}
 }
 
 // providerLabel is ProviderName, or the wire format.
@@ -172,6 +184,9 @@ func (a Advisor) Validate() error {
 		if a.Model == "" || len(a.Model) > 128 {
 			return errors.New("invalid model name")
 		}
+		if a.StructuredOutput {
+			return errStructuredNeedsProvider
+		}
 	} else if err := a.providerConfig(e.external).validate(); err != nil {
 		return err
 	}
@@ -228,12 +243,32 @@ func (a Advisor) Choose(ctx context.Context, prompt string, labels []string) (st
 	if len(prompt) > maxChoosePromptBytes {
 		return "", fmt.Errorf("choose prompt is %d bytes, above the %d-byte limit", len(prompt), maxChoosePromptBytes)
 	}
-	content, err := a.call(ctx, "choose", knowledge.ChooseSystemPrompt(labels), prompt, 10)
+	var schema *responseSchema
+	tokens := 10
+	if a.StructuredOutput {
+		s := choiceSchema(labels, knowledge.Abstain)
+		schema = &s
+		// The answer is now a small JSON object, not a bare letter.
+		tokens = 40
+	}
+	content, err := a.callSchema(ctx, "choose", knowledge.ChooseSystemPrompt(labels), prompt, tokens, schema)
 	if err != nil {
 		return "", err
 	}
-	return Parse(StripReasoning(content), labels)
+	answer := StripReasoning(content)
+	if schema != nil {
+		// Validated here, not trusted from the provider, and then put
+		// through the same Parse the plain-text answer goes through.
+		if answer, err = schema.extract(answer); err != nil {
+			return "", err
+		}
+	}
+	return Parse(answer, labels)
 }
+
+// errStructuredNeedsProvider refuses structured output on the original
+// client, whose wire format has no field for it.
+var errStructuredNeedsProvider = errors.New("structured output needs an explicit provider (openai-compatible or azure-openai)")
 
 // maxChoosePromptBytes bounds the user prompt of one Choose call.
 const maxChoosePromptBytes = 4096
@@ -264,11 +299,30 @@ func (a Advisor) Note(ctx context.Context, task, system, prompt string, maxToken
 	if len(prompt) > maxExplainPromptChars {
 		return "", fmt.Errorf("%s prompt is %d bytes, above the %d-byte limit", task, len(prompt), maxExplainPromptChars)
 	}
-	content, err := a.call(ctx, task, system, prompt, maxTokens)
+	var schema *responseSchema
+	if a.StructuredOutput {
+		// The note still has to fit the same token budget, so the schema
+		// bounds it by characters instead of letting the model spend the
+		// budget on JSON wrapped around a truncated note.
+		s := noteSchema(maxTokens * 4)
+		schema = &s
+	}
+	content, err := a.callSchema(ctx, task, system, prompt, maxTokens, schema)
 	if err != nil {
 		return "", err
 	}
 	content = StripReasoning(content)
+	if schema != nil {
+		// A note that does not match the schema is an unusable answer, the
+		// same as one the grounding check drops: reported without a note
+		// rather than repaired.
+		note, extractErr := schema.extract(content)
+		if extractErr != nil {
+			logx.From(ctx).Named("advisor").WarnEvery(task+"-structured", "model note did not match the requested schema (%s); reported without a note", extractErr)
+			return "", nil
+		}
+		content = note
+	}
 	if a.Guard != nil && a.Guard.Mapper != nil {
 		content = a.Guard.Mapper.Restore(content)
 	}
@@ -297,11 +351,23 @@ func (a Advisor) Answer(ctx context.Context, task, system, prompt string, maxTok
 	if len(prompt) > MaxAnswerPromptBytes {
 		return "", fmt.Errorf("%s prompt is %d bytes, above the %d-byte limit", task, len(prompt), MaxAnswerPromptBytes)
 	}
-	content, err := a.call(ctx, task, system, prompt, maxTokens)
+	var schema *responseSchema
+	if a.StructuredOutput {
+		s := noteSchema(maxTokens * 4)
+		schema = &s
+	}
+	content, err := a.callSchema(ctx, task, system, prompt, maxTokens, schema)
 	if err != nil {
 		return "", err
 	}
 	content = StripReasoning(content)
+	if schema != nil {
+		// Unlike Note, Answer reports the failure: its caller shows a whole
+		// answer page and has to say that there is no answer.
+		if content, err = schema.extract(content); err != nil {
+			return "", err
+		}
+	}
 	if a.Guard != nil && a.Guard.Mapper != nil {
 		content = a.Guard.Mapper.Restore(content)
 	}
@@ -312,12 +378,22 @@ func (a Advisor) Answer(ctx context.Context, task, system, prompt string, maxTok
 // answer. It enforces endpoint validation, a timeout of at most MaxRequestTimeout, no
 // proxy, no redirects and an 8 KiB response limit; a request to any
 // non-loopback endpoint also goes through the egress guard.
-func (a Advisor) call(ctx context.Context, task, system, prompt string, maxTokens int) (string, error) {
+// callSchema sends one request, with an optional structured-output schema.
+// A schema reaches the wire only when the provider supports it and
+// StructuredOutput is on; the answer comes back raw, for the caller to
+// validate against that same schema.
+func (a Advisor) callSchema(ctx context.Context, task, system, prompt string, maxTokens int, schema *responseSchema) (string, error) {
 	e, err := a.policy().resolve()
 	if err != nil {
 		return "", err
 	}
 	if a.Provider == "" && !a.AllowExternal && a.APIKey.IsZero() {
+		// The original client has no response_format field, so honouring
+		// the setting here is impossible; refusing beats exporting nothing
+		// and reporting success.
+		if a.StructuredOutput {
+			return "", errStructuredNeedsProvider
+		}
 		return a.callLegacy(ctx, e, task, system, prompt, maxTokens)
 	}
 	cfg := a.providerConfig(e.external)
@@ -331,7 +407,7 @@ func (a Advisor) call(ctx context.Context, task, system, prompt string, maxToken
 	timeout := clampTimeout(ctx, a.Timeout, a.TimeoutSetting)
 	ctx, cancel := withRequestTimeout(ctx, timeout)
 	defer cancel()
-	raw, err := json.Marshal(cfg.chatPayload(system, prompt, maxTokens))
+	raw, err := json.Marshal(cfg.chatPayload(system, prompt, maxTokens, schema))
 	if err != nil {
 		return "", errors.New("invalid model request")
 	}

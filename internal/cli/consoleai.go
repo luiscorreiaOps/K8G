@@ -26,7 +26,7 @@ import (
 
 // connectionFields are the console settings that name the model; model
 // flags on the command line replace them all.
-var connectionFields = []string{"ai.provider", "ai.endpoint", "ai.model", "ai.key-env", "ai.key-file", "ai.allow-external", "ai.cli"}
+var connectionFields = []string{"ai.provider", "ai.endpoint", "ai.model", "ai.key-env", "ai.key-file", "ai.allow-external", "ai.cli", "ai.structured-output", "ai.deep-review"}
 
 // consoleAI wraps the console's source with the AI questions and the
 // console settings: the model comes from the model flags or, without
@@ -99,8 +99,10 @@ func (c *consoleAI) flagValues(cmd *cobra.Command) map[string]string {
 	add("ai.model", "model", f.model)
 	add("ai.key-env", "model-api-key-env", f.conn.apiKeyEnv)
 	add("ai.key-file", "model-api-key-file", f.conn.apiKeyFile)
-	add("ai.allow-external", "model-allow-external", map[bool]string{true: "on", false: "off"}[f.conn.allowExternal])
+	add("ai.allow-external", "model-allow-external", onOff(f.conn.allowExternal))
 	add("ai.cli", "model-cli", f.cliFlags.name)
+	add("ai.structured-output", "model-structured-output", onOff(f.conn.structuredOutput))
+	add("ai.deep-review", "model-deep-review", onOff(f.conn.deepReview))
 	add("ai.language", "language", c.language)
 	if c.tools != nil {
 		add("ai.tools", aiToolsFlag, c.tools.mode)
@@ -108,6 +110,8 @@ func (c *consoleAI) flagValues(cmd *cobra.Command) map[string]string {
 	add("display.color", "color", c.colorFlag)
 	return out
 }
+
+func onOff(b bool) string { return map[bool]string{true: "on", false: "off"}[b] }
 
 // newConsoleAI loads the settings at path and checks them against the
 // command line: a setting the file and a flag (or --config) both declare
@@ -257,7 +261,8 @@ func settingsModelFlags(a consolecfg.AI, base *modelFlags) (*modelFlags, error) 
 	}
 	mf := &modelFlags{setup: egressFrom(base), endpoint: a.Endpoint, model: a.Model,
 		circuitCooldown: 30 * time.Second, rateWindow: time.Minute, tokenWindow: time.Minute, timeWindow: time.Hour, timeout: timeout}
-	mf.conn = connFlags{prefix: "model", provider: a.Provider, apiKeyEnv: a.APIKeyEnv, apiKeyFile: a.APIKeyFile, allowExternal: a.AllowExternal == "on"}
+	mf.conn = connFlags{prefix: "model", provider: a.Provider, apiKeyEnv: a.APIKeyEnv, apiKeyFile: a.APIKeyFile, allowExternal: a.AllowExternal == "on",
+		structuredOutput: a.StructuredOutput == "on", deepReview: a.DeepReview == "on"}
 	// The terminal AI CLI the Settings name is checked against ai.cli of
 	// --config and the --model-cli-path and --model-cli-sandbox flags as
 	// --model-cli would be: a value both declare differently is an error

@@ -300,3 +300,62 @@ func TestConsoleAsksInTheLanguageOfItsSettings(t *testing.T) {
 		t.Fatalf("the language did not reach the model: %s", m.requests()[0])
 	}
 }
+
+// TestConsoleSettingsCarryStructuredOutputAndDeepReview: the two model
+// options the command line has are console settings too, reach the
+// runtime built from the settings, and lock like every other setting.
+func TestConsoleSettingsCarryStructuredOutputAndDeepReview(t *testing.T) {
+	mf, err := settingsModelFlags(consolecfg.AI{Provider: "openai-compatible", Endpoint: "http://127.0.0.1:1", Model: "m", StructuredOutput: "on", DeepReview: "on"}, nil)
+	if err != nil || !mf.conn.structuredOutput || !mf.conn.deepReview {
+		t.Fatalf("settings did not reach the model flags: %+v %v", mf, err)
+	}
+	if mf, _ = settingsModelFlags(consolecfg.AI{Endpoint: "http://127.0.0.1:1", Model: "m", DeepReview: "off"}, nil); mf.conn.structuredOutput || mf.conn.deepReview {
+		t.Fatalf("off must stay off: %+v", mf.conn)
+	}
+
+	m := newLoopbackModel(t, "It is pending [E1].")
+	s := consolecfg.Default()
+	// The tool rounds have their own typed contract, so the JSON answer
+	// applies to a question asked without K8G's tools.
+	s.AI.Provider, s.AI.Endpoint, s.AI.Model, s.AI.StructuredOutput, s.AI.Tools = "openai-compatible", m.srv.URL, "settings-model", "on", "off"
+	path := writeSettings(t, s)
+	runConsole(t, "f\nask\n1\nq\n", "--console-settings", path)
+	reqs := m.requests()
+	if len(reqs) == 0 || !strings.Contains(reqs[0], `"response_format"`) || !strings.Contains(reqs[0], `"json_schema"`) {
+		t.Fatalf("ai.structured-output on did not ask for a JSON answer: %d %v", len(reqs), reqs)
+	}
+
+	// A flag and the file that disagree stop the console, naming both.
+	s = consolecfg.Default()
+	s.AI.DeepReview = "on"
+	path = writeSettings(t, s)
+	if code, _, errOut := runConsole(t, "q\n", "--console-settings", path, "--model-deep-review=false"); code != 2 || !strings.Contains(errOut, "--model-deep-review off conflicts with ai.deep-review = on") {
+		t.Fatalf("conflict: %d %s", code, errOut)
+	}
+	// The model flags name the model: a deep review in the file would
+	// silently stay off for this run.
+	if code, _, errOut := runConsole(t, "q\n", "--console-settings", path, "--model-endpoint", "http://127.0.0.1:1", "--model", "m"); code != 2 || !strings.Contains(errOut, "ai.deep-review") {
+		t.Fatalf("mixed: %d %s", code, errOut)
+	}
+	// Equal values lock the setting for the run.
+	if code, out, errOut := runConsole(t, ",\nq\n", "--console-settings", path, "--model-endpoint", "http://127.0.0.1:1", "--model", "m", "--model-deep-review"); code != 0 || !strings.Contains(out, "set by --model-deep-review (locked)") {
+		t.Fatalf("equal: %d\n%s\n%s", code, out, errOut)
+	}
+
+	// 'k8g console settings' refuses what the runtime could not honor.
+	for _, c := range []struct{ setup, set []string }{
+		{[]string{"ai.cli", "claude-code"}, []string{"ai.deep-review", "on"}},
+		{[]string{"ai.provider", "anthropic"}, []string{"ai.structured-output", "on"}},
+		{nil, []string{"ai.structured-output", "on"}},
+	} {
+		p := filepath.Join(t.TempDir(), "console.json")
+		if c.setup != nil {
+			if code, _, errOut := runK8G(t, append([]string{"console", "settings", "set", "--console-settings", p}, c.setup...)...); code != 0 {
+				t.Fatalf("setup %v: %d %s", c.setup, code, errOut)
+			}
+		}
+		if code, _, errOut := runK8G(t, append([]string{"console", "settings", "set", "--console-settings", p}, c.set...)...); code == 0 || !strings.Contains(errOut, "ai.structured-output") {
+			t.Errorf("%v then %v was accepted: %d %s", c.setup, c.set, code, errOut)
+		}
+	}
+}

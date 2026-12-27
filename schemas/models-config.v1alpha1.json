@@ -163,6 +163,14 @@
             "max"
           ]
         },
+        "deepReview": {
+          "type": "boolean",
+          "description": "Spend one extra request, after the tool rounds, letting the model check its own answer against the tool results it received. The reviewed answer passes the same validation; an unusable review keeps the first answer."
+        },
+        "structuredOutput": {
+          "type": "boolean",
+          "description": "Ask an openai-compatible or azure-openai provider for a JSON answer matching the task's schema; K8G validates the answer against the same schema. Any other provider is an error."
+        },
         "model": {
           "type": "string",
           "minLength": 1,

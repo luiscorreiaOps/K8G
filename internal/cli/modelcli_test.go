@@ -136,6 +136,8 @@ func TestTerminalAICLIFlagsAndConfig(t *testing.T) {
 		"relative path":      {[]string{"--model-cli", "claude-code", "--model-allow-external", "--model-cli-path", "bin/claude"}, "absolute"},
 		"option-like model":  {[]string{"--model-cli", "claude-code", "--model-allow-external", "--model", "--dangerously-skip-permissions"}, "invalid model name"},
 		"world-writable bin": {[]string{"--model-cli", "claude-code", "--model-allow-external", "--model-cli-path", worldWritable(t)}, "writable by group or others"},
+		"with deep review":   {[]string{"--model-cli", "claude-code", "--model-allow-external", "--model-deep-review"}, "not to a terminal AI CLI"},
+		"with structured":    {[]string{"--model-cli", "claude-code", "--model-allow-external", "--model-structured-output"}, "not to a terminal AI CLI"},
 	} {
 		code, errOut := run(c.args...)
 		if code != 2 || !strings.Contains(errOut, c.want) {

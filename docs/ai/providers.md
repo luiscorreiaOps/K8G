@@ -715,6 +715,23 @@ Model names, namespaces and resources are never attributes.
 - **OpenAI reasoning models** reject `temperature`. Set
   `--model-reasoning-effort` (`none`, `minimal`, `low`, `medium` or `high`),
   which also omits it.
+- **Structured output.** `--model-structured-output` (or `structuredOutput`
+  in a profile) asks an OpenAI-compatible or Azure provider to answer as
+  JSON matching the task's schema: the candidate labels plus `ABSTAIN` for a
+  choice, one bounded note otherwise. K8G validates the answer against the
+  same schema itself -- a provider's claim to have honoured strict mode is
+  not evidence that it did -- and an answer that does not validate is an
+  invalid answer, with the same deterministic fallback as any other. It
+  never widens what the model may say. Any other provider rejects the
+  setting rather than ignoring it.
+- **Deep review.** `--model-deep-review` (or `deepReview`) spends one
+  extra request after the tool rounds (retried like any other on a
+  transient error), asking the model to correct anything the tool results
+  it received do not support. The reviewed answer
+  passes the same validation, its tokens are counted in the same question,
+  and a review that fails, comes back empty or asks for more tools keeps the
+  first answer. With no tool results there is nothing to check against, so
+  it does nothing.
 - **Azure.** Without `--model-api-version` the v1 API is used and the model
   is the deployment name. With it, the request goes to
   `/openai/deployments/{model}/...?api-version=...`.

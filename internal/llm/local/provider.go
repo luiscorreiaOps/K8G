@@ -57,7 +57,11 @@ type providerConfig struct {
 	APIVersion          string
 	ReasoningEffort     string
 	MaxCompletionTokens bool
-	sendTemplateKwargs  bool
+	// StructuredOutput asks the provider to answer as JSON matching the
+	// task's schema. K8G validates the answer against the same schema
+	// itself; see structured.go.
+	StructuredOutput   bool
+	sendTemplateKwargs bool
 }
 
 func (c providerConfig) validate() error {
@@ -88,6 +92,12 @@ func (c providerConfig) validate() error {
 	}
 	if c.MaxCompletionTokens && c.Provider != ProviderOpenAICompatible && c.Provider != ProviderAzureOpenAI {
 		return errors.New("max_completion_tokens is only valid for openai-compatible and azure-openai providers")
+	}
+	// Refused rather than ignored for a provider whose wire format has no
+	// equivalent field: a setting that silently does nothing is worse than
+	// one that is rejected.
+	if c.StructuredOutput && c.Provider != ProviderOpenAICompatible && c.Provider != ProviderAzureOpenAI {
+		return errors.New("structured output is only valid for openai-compatible and azure-openai providers")
 	}
 	if c.Provider == ProviderBedrock && c.APIKey.IsZero() {
 		return errors.New("bedrock requires an API key")
@@ -167,7 +177,7 @@ func (c providerConfig) embeddingsURL(u *url.URL) (string, error) {
 }
 
 // chatPayload builds the request body for one system+user exchange.
-func (c providerConfig) chatPayload(system, prompt string, maxTokens int) any {
+func (c providerConfig) chatPayload(system, prompt string, maxTokens int, schema *responseSchema) any {
 	switch c.Provider {
 	case ProviderAnthropic:
 		// No temperature: API version 2026-10-21 removes it and some newer
@@ -196,6 +206,9 @@ func (c providerConfig) chatPayload(system, prompt string, maxTokens int) any {
 		payload["reasoning_effort"] = c.ReasoningEffort
 	} else {
 		payload["temperature"] = 0
+	}
+	if c.StructuredOutput && schema != nil {
+		payload["response_format"] = schema.responseFormat()
 	}
 	if c.sendTemplateKwargs {
 		payload["chat_template_kwargs"] = map[string]any{"enable_thinking": false}

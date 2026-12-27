@@ -441,3 +441,23 @@ func testEgressGuard(t *testing.T) *local.EgressGuard {
 	}
 	return g
 }
+
+// TestStructuredOutputNeedsAProviderAndDeepReviewDoesNot: structured output
+// has a wire field only in the provider formats, so without a provider it
+// is refused by name; deep review works on the original local client,
+// which runs tools too.
+func TestStructuredOutputNeedsAProviderAndDeepReviewDoesNot(t *testing.T) {
+	policy := local.EffectivePolicy{}
+	_, err := resolveConnection(connectionSpec{Endpoint: "http://127.0.0.1:8080", StructuredOutput: true}, "model", policy)
+	if err == nil || !strings.Contains(err.Error(), "--model-structured-output") {
+		t.Fatalf("expected structured output without a provider to be refused by name, got %v", err)
+	}
+	c, err := resolveConnection(connectionSpec{Endpoint: "http://127.0.0.1:8080", DeepReview: true}, "model", policy)
+	if err != nil || !c.deepReview {
+		t.Fatalf("expected deep review on the local client to be accepted, got %+v %v", c, err)
+	}
+	c, err = resolveConnection(connectionSpec{Provider: "openai-compatible", Endpoint: "http://127.0.0.1:8080", StructuredOutput: true}, "model", policy)
+	if err != nil || !c.structuredOutput {
+		t.Fatalf("expected structured output with an openai-compatible provider, got %+v %v", c, err)
+	}
+}

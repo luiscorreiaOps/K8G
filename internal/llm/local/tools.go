@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/luiscorreiaOps/K8G/internal/logx"
 	"github.com/luiscorreiaOps/K8G/internal/telemetry"
 )
 
@@ -94,6 +95,11 @@ const (
 	// finalRoundNote is added to the last results, when the next request
 	// is the last one the loop sends.
 	finalRoundNote = "K8G: no more tool calls are allowed for this question. Answer now from the data and the tool results you have."
+	// reviewNote asks for one self-check against the tool results. It is
+	// deliberately narrow: correct what the results do not support, drop
+	// what they contradict, and keep the answer otherwise. It never asks
+	// for more reasoning, more tools or a longer answer.
+	reviewNote = "K8G: review the answer you just gave against the tool results in this conversation. Remove or correct anything the results do not support, and say nothing the results do not show. No more tool calls. Reply with the corrected answer only, or repeat it unchanged if it is already supported."
 )
 
 // toolIDPattern bounds the call IDs a provider returns; they are echoed
@@ -331,6 +337,14 @@ func (a Advisor) AnswerWithTools(ctx context.Context, task, system, prompt strin
 				return "", &InvalidOutputError{msg: "the model gave an empty answer"}
 			}
 			content := StripReasoning(turn.text)
+			if a.DeepReview && round > 0 {
+				// Exactly one extra request, and only when tool results
+				// exist to check against.
+				if reviewed := a.review(ctx, cfg, e, task, system, out, opts, timeout,
+					append(msgs, cfg.assistantTurn(turn)), specs, maxTokens); reviewed != "" {
+					content = reviewed
+				}
+			}
 			if a.Guard != nil && a.Guard.Mapper != nil {
 				content = a.Guard.Mapper.Restore(content)
 			}
@@ -365,7 +379,9 @@ func (c providerConfig) firstMessages(system, prompt string) []any {
 // definitions. On the final round the model is told not to call tools
 // (tool_choice none where the format has it).
 func (c providerConfig) toolPayload(system string, msgs []any, specs []ToolSpec, final bool, maxTokens int) map[string]any {
-	payload, _ := c.chatPayload(system, "", maxTokens).(map[string]any)
+	// Tool calling has its own typed contract; a response schema would
+	// describe the wrong thing.
+	payload, _ := c.chatPayload(system, "", maxTokens, nil).(map[string]any)
 	payload["messages"] = msgs
 	switch c.Provider {
 	case ProviderAnthropic:
@@ -427,11 +443,28 @@ func (c providerConfig) assistantTurn(t toolTurn) any {
 	for _, call := range t.calls {
 		calls = append(calls, map[string]any{"id": call.id, "type": "function", "function": map[string]any{"name": call.name, "arguments": string(call.echo)}})
 	}
-	m := map[string]any{"role": "assistant", "tool_calls": calls, "content": nil}
+	m := map[string]any{"role": "assistant", "content": nil}
+	// An answer turn carries no calls; OpenAI-compatible servers differ on
+	// whether they accept "tool_calls": null, so it is left out.
+	if len(calls) > 0 {
+		m["tool_calls"] = calls
+	}
 	if t.text != "" {
 		m["content"] = t.text
 	}
 	return m
+}
+
+// reviewMessage carries reviewNote as a plain user turn, in the shape each
+// provider expects.
+func (c providerConfig) reviewMessage() any {
+	switch c.Provider {
+	case ProviderAnthropic:
+		return map[string]any{"role": "user", "content": []any{map[string]any{"type": "text", "text": reviewNote}}}
+	case ProviderBedrock:
+		return map[string]any{"role": "user", "content": []any{map[string]any{"text": reviewNote}}}
+	}
+	return map[string]any{"role": "user", "content": reviewNote}
 }
 
 // resultMessages carries each call's result back, in call order, plus
@@ -640,4 +673,48 @@ func (r *Router) AnswerWithTools(ctx context.Context, task, system, prompt strin
 			return ta.AnswerWithTools(ctx, task, system, prompt, maxTokens, tools)
 		})
 	})
+}
+
+// review spends one request asking the model to check the answer it just
+// gave against the tool results in the same conversation. It returns the
+// corrected answer, or "" to keep the original: a review that fails, times
+// out, comes back empty or asks for more tools is not a reason to lose an
+// answer that already passed. A tool call in the review is never run, so
+// the model cannot start another round here.
+func (a Advisor) review(ctx context.Context, cfg providerConfig, e endpoint, task, system string, out outbound, opts sendOptions, timeout time.Duration, msgs []any, specs []ToolSpec, maxTokens int) string {
+	msgs = append(msgs, cfg.reviewMessage())
+	// The tools stay declared, as the final round of the loop sends them:
+	// the history holds tool calls, and Anthropic and Bedrock refuse such a
+	// request without definitions, while OpenAI refuses tool_choice "none"
+	// without tools. "none" forbids a call where the format has it; where
+	// it does not (Bedrock), a review that calls a tool is discarded below.
+	raw, err := json.Marshal(cfg.toolPayload(system, msgs, specs, true, maxTokens))
+	if err != nil {
+		return ""
+	}
+	req := wireRequest{url: cfg.chatURL(e.url), header: cfg.authHeader(), body: raw}
+	if opts.legacy {
+		req.header = http.Header{}
+	}
+	rctx, cancel := withRequestTimeout(ctx, timeout)
+	defer cancel()
+	body, err := send(rctx, e.tls, req, timeout, maxToolResponseBody, a.guardedSend(opts, e, task+"-review", req, out))
+	if err != nil {
+		logx.From(ctx).Named("advisor").WarnEvery(task+"-review", "the answer review request failed (%s); the unreviewed answer stands", err)
+		return ""
+	}
+	turn, err := cfg.parseToolTurn(body)
+	if err != nil {
+		return ""
+	}
+	if sink, ok := telemetry.GenAIUsageSink(ctx); ok && turn.hasUsage {
+		// The review is not free: its tokens belong to the same question.
+		sink.InputTokens += turn.inputTokens
+		sink.OutputTokens += turn.outputTokens
+		sink.Reported = true
+	}
+	if len(turn.calls) > 0 {
+		return ""
+	}
+	return strings.TrimSpace(StripReasoning(turn.text))
 }

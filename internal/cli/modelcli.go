@@ -113,6 +113,11 @@ func (m *modelFlags) cliAdvisor() (*local.CLIAdvisor, error) {
 		}
 		return nil, nil
 	}
+	// A terminal AI CLI runs its own loop: neither option would reach it,
+	// so asking for one is an error rather than silently ignored.
+	if m.conn.structuredOutput || m.conn.deepReview {
+		return nil, errors.New("--model-structured-output and --model-deep-review apply to a model server or hosted provider, not to a terminal AI CLI")
+	}
 	if m.otherModelSource() {
 		if f.name == "" {
 			return nil, fmt.Errorf("ai.cli.default of %s selects the terminal AI CLI %s, and the model flags name another model: neither overrides the other, so drop one of them", src, name)

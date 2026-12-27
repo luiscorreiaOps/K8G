@@ -499,3 +499,162 @@ func TestParseToolTurnMalformedArguments(t *testing.T) {
 		})
 	}
 }
+
+// deepReviewServer answers a tool call, then an answer, then whatever
+// review is configured, recording every request body.
+func deepReviewServer(t *testing.T, review string, reviewStatus int) (*httptest.Server, *[]map[string]any) {
+	t.Helper()
+	var mu sync.Mutex
+	var bodies []map[string]any
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		mu.Lock()
+		bodies = append(bodies, b)
+		n := len(bodies)
+		mu.Unlock()
+		switch n {
+		case 1:
+			fmt.Fprint(w, `{"choices":[{"message":{"content":"","tool_calls":[{"id":"c1","function":{"name":"k8g_findings","arguments":{"target":"demo/pod/web"}}}]}}]}`)
+		case 2:
+			fmt.Fprint(w, `{"choices":[{"message":{"content":"the Pod restarted 12 times [T1]"}}]}`)
+		default:
+			if reviewStatus != 0 {
+				w.WriteHeader(reviewStatus)
+				return
+			}
+			fmt.Fprint(w, review)
+		}
+	}))
+	t.Cleanup(s.Close)
+	return s, &bodies
+}
+
+func TestDeepReviewSpendsOneRequestAndTakesTheCorrection(t *testing.T) {
+	srv, bodies := deepReviewServer(t, `{"choices":[{"message":{"content":"the Pod restarted 3 times [T1]"}}]}`, 0)
+	a := Advisor{Endpoint: srv.URL, Model: "local", Timeout: 5 * time.Second, DeepReview: true}
+	text, err := a.AnswerWithTools(context.Background(), "ask", "sys", "data", 100, &fakeRunner{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text != "the Pod restarted 3 times [T1]" {
+		t.Fatalf("expected the corrected answer, got %q", text)
+	}
+	if len(*bodies) != 3 {
+		t.Fatalf("expected exactly one extra request, got %d", len(*bodies))
+	}
+	last := (*bodies)[2]
+	if last["tool_choice"] != "none" {
+		t.Errorf("the review must forbid tool calls: it cannot start another round (tool_choice %v)", last["tool_choice"])
+	}
+	msgs, _ := last["messages"].([]any)
+	final, _ := msgs[len(msgs)-1].(map[string]any)
+	if content, _ := final["content"].(string); !strings.Contains(content, "review the answer you just gave") {
+		t.Fatalf("the review turn is missing its instruction: %v", final)
+	}
+}
+
+func TestDeepReviewKeepsTheAnswerWhenTheReviewIsUnusable(t *testing.T) {
+	for name, c := range map[string]struct {
+		review string
+		status int
+	}{
+		"an empty review":           {review: `{"choices":[{"message":{"content":"  "}}]}`},
+		"a review that fails":       {status: 500},
+		"a review asking for tools": {review: `{"choices":[{"message":{"content":"","tool_calls":[{"id":"c2","function":{"name":"k8g_findings","arguments":{"target":"x"}}}]}}]}`},
+		"an unparseable review":     {review: `not json`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv, _ := deepReviewServer(t, c.review, c.status)
+			a := Advisor{Endpoint: srv.URL, Model: "local", Timeout: 5 * time.Second, DeepReview: true}
+			text, err := a.AnswerWithTools(context.Background(), "ask", "sys", "data", 100, &fakeRunner{})
+			if err != nil {
+				t.Fatalf("a failed review must not lose the answer: %v", err)
+			}
+			if text != "the Pod restarted 12 times [T1]" {
+				t.Fatalf("expected the original answer to stand, got %q", text)
+			}
+		})
+	}
+}
+
+func TestDeepReviewDoesNothingWithoutToolResults(t *testing.T) {
+	var count int
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		count++
+		mu.Unlock()
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"answered without tools"}}]}`)
+	}))
+	defer srv.Close()
+	a := Advisor{Endpoint: srv.URL, Model: "local", Timeout: 5 * time.Second, DeepReview: true}
+	text, err := a.AnswerWithTools(context.Background(), "ask", "sys", "data", 100, &fakeRunner{})
+	if err != nil || text != "answered without tools" {
+		t.Fatalf("%q %v", text, err)
+	}
+	if count != 1 {
+		t.Fatalf("with no tool results there is nothing to review against; expected 1 request, got %d", count)
+	}
+}
+
+// TestDeepReviewPerProvider sends the review in each hosted wire format.
+// Every format that carries a tool call in its history must still declare
+// the tools in the same request (Anthropic and Bedrock refuse the request
+// otherwise, and OpenAI refuses a tool_choice without tools), so the review
+// keeps the definitions and forbids a call where the format can: what it
+// cannot do is run one, since a review that calls a tool is discarded.
+func TestDeepReviewPerProvider(t *testing.T) {
+	for _, wc := range toolWireCases() {
+		t.Run(string(wc.provider), func(t *testing.T) {
+			var pseudo string
+			f := newFakeProvider(t, func(n int, c captured) (int, http.Header, string) {
+				switch n {
+				case 1:
+					pseudo = pseudonymOf(t, c)
+					return 200, nil, wc.call(`{"target":"` + pseudo + `"}`)
+				case 2:
+					return 200, nil, wc.answer("pod " + pseudo + " restarted 12 times [T1]")
+				}
+				return 200, nil, wc.answer("pod " + pseudo + " restarted 3 times [T1]")
+			})
+			a := f.hosted(t, wc.provider, wc.base, nil)
+			a.DeepReview = true
+			registerNames(a)
+			text, err := a.AnswerWithTools(context.Background(), "ask", "fixed system", toolData, 200, &fakeRunner{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if text != "pod checkout-api-7d9 restarted 3 times [T1]" {
+				t.Fatalf("expected the reviewed answer with names restored, got %q", text)
+			}
+			f.mu.Lock()
+			reqs := append([]captured(nil), f.requests...)
+			f.mu.Unlock()
+			if len(reqs) != 3 {
+				t.Fatalf("expected exactly one review request, got %d requests", len(reqs))
+			}
+			review := reqs[2]
+			if strings.Contains(string(review.raw), "checkout-api-7d9") {
+				t.Fatalf("a real name reached the provider in the review: %s", review.raw)
+			}
+			declared := review.body["tools"]
+			if wc.provider == ProviderBedrock {
+				config, _ := review.body["toolConfig"].(map[string]any)
+				declared = config["tools"]
+			}
+			if list, _ := declared.([]any); len(list) == 0 {
+				t.Fatalf("the review must keep the tool definitions its history refers to: %s", review.raw)
+			}
+			if !strings.Contains(string(review.raw), "review the answer you just gave") {
+				t.Fatalf("the review turn is missing its instruction: %s", review.raw)
+			}
+			switch wc.provider {
+			case ProviderOpenAICompatible, ProviderAnthropic:
+				if got := wc.choice(review.body); got != "none" {
+					t.Fatalf("the review must forbid tool calls, got tool_choice %q", got)
+				}
+			}
+		})
+	}
+}

@@ -268,6 +268,17 @@ names its tool. `ai.tools` (`on`, `off`) of the settings turns them off;
 `--ai-tools` (and `--ai-tools-max-calls`) or `ai.tools` of `--config` set
 it for the run and lock the setting, and a disagreement stops the console.
 
+`ai.structured-output` and `ai.deep-review` (`on`, `off`, default `off`)
+are the console's `--model-structured-output` and `--model-deep-review`
+(see [providers](ai/providers.md)). Structured output needs an
+OpenAI-compatible provider or `azure-openai` in `ai.provider` and applies
+to an answer given without K8G's tools; a deep review applies after the
+model ran them. Neither applies to a terminal AI CLI, so either one on with
+`ai.cli` is refused, on the command line as well. The flag locks the
+setting for the run, a flag and the file that disagree stop the console,
+and with the model named by flags a value in the file is refused rather
+than ignored.
+
 ### k8g commands
 
 The console runs a closed list of k8g commands, the ones that only read and
