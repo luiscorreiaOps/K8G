@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -308,5 +309,45 @@ func TestCredentialTransportURL(t *testing.T) {
 		if err := credentialTransportURL(bad); err == nil {
 			t.Errorf("%q must be refused", bad)
 		}
+	}
+}
+
+// TestGitOpsPRSaysTheOutcomeIsUnknownWhenRecoveryCannotAnswer covers the
+// third case: the creation was ambiguous and the lookup could not settle
+// it either. Reporting a plain failure there would invite a retry that
+// creates a duplicate pull request.
+func TestGitOpsPRSaysTheOutcomeIsUnknownWhenRecoveryCannotAnswer(t *testing.T) {
+	bareDir, branch := seedGitOpsPRBareRepo(t)
+	creds := writeTestCredentials(t)
+
+	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			hj, ok := w.(http.Hijacker)
+			if !ok {
+				t.Fatal("httptest server does not support hijacking")
+			}
+			conn, _, err := hj.Hijack()
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn.Close()
+			return
+		}
+		// The lookup cannot answer either.
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer host.Close()
+
+	out, err := runGitOpsPRPush(t, bareDir, branch, creds,
+		"--pr-owner", "acme", "--pr-repo", "service", "--pr-provider", "github", "--pr-host-url", host.URL)
+	if err == nil {
+		t.Fatalf("expected a failure, got:\n%s", out.String())
+	}
+	if !strings.Contains(err.Error(), "outcome is unknown") || !strings.Contains(err.Error(), "could create a duplicate") {
+		t.Fatalf("expected the error to say the outcome is unknown and warn about a duplicate, got: %v", err)
+	}
+	// The pushed branch, not the base: that is what the operator looks up.
+	if !strings.Contains(err.Error(), "branch k8g/") {
+		t.Fatalf("expected the pushed branch name so the operator can look it up, got: %v", err)
 	}
 }

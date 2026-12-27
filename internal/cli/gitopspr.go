@@ -222,12 +222,27 @@ func gitopsPRCommand(out io.Writer, output *string, collect func(context.Context
 				// was created; check before failing so a retry does not create
 				// a duplicate.
 				var ambiguous *prprovider.AmbiguousError
-				if errors.As(err, &ambiguous) {
+				unknown := errors.As(err, &ambiguous)
+				if unknown {
 					if finder, ok := provider.(prprovider.Finder); ok {
-						if existing, found, findErr := finder.FindOpenPullRequest(cmd.Context(), prOwner, prRepo, branch); findErr == nil && found {
-							pr, err = existing, nil
+						existing, found, findErr := finder.FindOpenPullRequest(cmd.Context(), prOwner, prRepo, branch)
+						switch {
+						case findErr == nil && found:
+							pr, err, unknown = existing, nil, false
+						case findErr == nil:
+							// The host answered and has no open pull request
+							// for this branch: the creation definitely did
+							// not take effect.
+							unknown = false
 						}
 					}
+				}
+				if err != nil && unknown {
+					// Neither the creation nor the lookup gave an answer, so
+					// the pull request may exist. Saying "failed" here would
+					// invite a retry that creates a duplicate.
+					return fail(1, "branch "+branch+" pushed, but the pull request outcome is unknown ("+err.Error()+
+						"): check the host for an open pull request from this branch before retrying, since a retry could create a duplicate")
 				}
 			}
 			if err != nil {
