@@ -62,9 +62,12 @@ expects.
 
 The last user message selects the work from a closed set, matched exactly:
 "scan" for the findings of this namespace, "incidents" for them grouped by
-owning workload. Anything else ends the run with RunError; this server
-interprets nothing and is not a chat endpoint. No model is involved, and
-there is no write path to the cluster.
+owning workload, "coverage" for what the collection could and could not
+read, and "changes" for the changes around each failing workload's first
+failure signal, separating those that preceded it from those that followed
+it and cannot explain it. Anything else ends the run with RunError; this
+server interprets nothing and is not a chat endpoint. No model is involved,
+and there is no write path to the cluster.
 
 Requests need "Authorization: Bearer <token>" with the token from
 'k8g agui-token'. The server listens on loopback unless

@@ -90,13 +90,24 @@ func walk(b []byte, m message, depth int, budget *int) error {
 			return protowire.ParseError(n)
 		}
 		b = b[n:]
-		if child, ok := submessages[m][number]; ok {
+		if child, ok := childOf(m, number); ok {
 			if err := walk(value, child, depth+1, budget); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+// childOf resolves a field number to the submessage it carries, in
+// whichever signal's tree m belongs to. The two trees share the common
+// messages (Resource, KeyValue, AnyValue), which keeps one walk for both.
+func childOf(m message, number protowire.Number) (message, bool) {
+	if child, ok := submessages[m][number]; ok {
+		return child, true
+	}
+	child, ok := traceSubmessages[m][number]
+	return child, ok
 }
 
 // checkJSONBudget counts the JSON tokens of a body the same way, streaming,
@@ -126,4 +137,35 @@ func checkJSONBudget(body []byte) error {
 			depth--
 		}
 	}
+}
+
+// The traces message tree, counted the same way (see checkProtobufBudget).
+// A span carries attributes, events and links, each of which carries
+// attributes of its own, so a traces body decodes into more values per byte
+// than a logs body and needs the same bound walked over its own fields.
+const (
+	msgTraceRequest message = iota + 100
+	msgResourceSpans
+	msgScopeSpans
+	msgSpan
+	msgSpanEvent
+	msgSpanLink
+	msgSpanStatus
+)
+
+var traceSubmessages = map[message]map[protowire.Number]message{
+	msgTraceRequest:  {1: msgResourceSpans},
+	msgResourceSpans: {1: msgResource, 2: msgScopeSpans},
+	msgScopeSpans:    {1: msgScope, 2: msgSpan},
+	msgSpan:          {9: msgKeyValue, 11: msgSpanEvent, 13: msgSpanLink, 15: msgSpanStatus},
+	msgSpanEvent:     {3: msgKeyValue},
+	msgSpanLink:      {4: msgKeyValue},
+	msgSpanStatus:    {},
+}
+
+// checkTraceProtobufBudget walks an ExportTraceServiceRequest on the wire,
+// counting every field exactly as the logs walk does.
+func checkTraceProtobufBudget(body []byte) error {
+	budget := maxElements
+	return walk(body, msgTraceRequest, 0, &budget)
 }

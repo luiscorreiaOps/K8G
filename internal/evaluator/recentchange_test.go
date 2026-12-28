@@ -1,6 +1,7 @@
 package evaluator
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -137,5 +138,59 @@ func TestWorkloadReadsPodEventsAndUnreadyNode(t *testing.T) {
 	}
 	if states[CategoryNodeNotReady] != "independently-confirmed" {
 		t.Fatalf("a Pod on a not-Ready Node must confirm node-not-ready, got %v", states)
+	}
+}
+
+// TestChangeAfterTheFailureRefutesTheHypothesis: a change that landed after
+// the failure was already observed cannot explain it. The hypothesis is
+// reported as contradicted rather than dropped, so an operator about to
+// blame that deploy sees why it is not the cause.
+func TestChangeAfterTheFailureRefutesTheHypothesis(t *testing.T) {
+	// Without Events reaching back over the window before the failure, a
+	// change that preceded it may have expired: no refutation, and the
+	// later change is still listed under afterFailure.
+	b, r, ids := rolloutCase("2026-12-07T11:58:00Z")
+	hyps, _ := Evaluate(b, r, []domain.InvestigationStep{{EvidenceRefs: []string{ids["web-7d9"], ids["scaled"]}}})
+	if h := recentChange(hyps); h != nil && h.State == "contradicted" {
+		t.Fatalf("a refutation came from missing evidence: the Events before the failure expired, got %+v", h)
+	}
+	// A long-repeating Event keeps a first occurrence far in the past; it
+	// must not count as coverage of the hours whose other Events expired.
+	repeating := domain.Observation{Ref: domain.ResourceRef{Cluster: "c", APIVersion: "v1", Kind: "Event", Namespace: "demo", Name: "old-backoff", UID: "uid-old-backoff"},
+		EventReason: "Pulled", EventFirstTime: "2026-12-07T08:00:00Z", EventTime: "2026-12-07T11:59:00Z"}
+	b.Evidence = append(b.Evidence, evidence.New(repeating, b.CollectedAt))
+	r.Topology = graph.Build(b)
+	hyps, _ = Evaluate(b, r, []domain.InvestigationStep{{EvidenceRefs: []string{ids["web-7d9"], ids["scaled"]}}})
+	if h := recentChange(hyps); h != nil && h.State == "contradicted" {
+		t.Fatalf("a repeating Event's first occurrence was taken as Event coverage, got %+v", h)
+	}
+	// With an Event last seen before the window, the evidence covers it,
+	// and a change that landed only after the failure refutes it.
+	covering := domain.Observation{Ref: domain.ResourceRef{Cluster: "c", APIVersion: "v1", Kind: "Event", Namespace: "demo", Name: "pulled", UID: "uid-pulled"},
+		EventReason: "Pulled", EventTime: "2026-12-07T11:10:00Z"}
+	b.Evidence = append(b.Evidence, evidence.New(covering, b.CollectedAt))
+	r.Topology = graph.Build(b)
+	hyps, _ = Evaluate(b, r, []domain.InvestigationStep{{EvidenceRefs: []string{ids["web-7d9"], ids["scaled"]}}})
+	h := recentChange(hyps)
+	if h == nil {
+		t.Fatal("expected a contradicted recent-change hypothesis, got none")
+	}
+	if h.State != "contradicted" {
+		t.Fatalf("expected state contradicted, got %q (%s)", h.State, h.Explanation)
+	}
+	if len(h.ContradictingEvidenceRefs) == 0 {
+		t.Fatal("a refutation must name the observation that decided it")
+	}
+	if !strings.Contains(h.Explanation, "2026-12-07T11:55:00Z") {
+		t.Fatalf("the explanation must name the first failure signal it compared against, got %q", h.Explanation)
+	}
+	if ranked := recentChange(Rank(hyps)); ranked.Confidence != 0 {
+		t.Fatalf("a contradicted hypothesis must rank at zero confidence, got %v", ranked.Confidence)
+	}
+	// The other side: the same change before the failure still supports it.
+	b, r, ids = rolloutCase("2026-12-07T11:50:00Z")
+	hyps, _ = Evaluate(b, r, []domain.InvestigationStep{{EvidenceRefs: []string{ids["web-7d9"], ids["scaled"]}}})
+	if h := recentChange(hyps); h == nil || h.State != "supporting-event-observed" {
+		t.Fatalf("a change before the failure must still support the hypothesis, got %+v", h)
 	}
 }

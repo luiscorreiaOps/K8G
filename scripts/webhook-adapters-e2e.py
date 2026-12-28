@@ -396,6 +396,30 @@ def otlp_export(pod, severity, body, ns=namespace):
     }).encode()
 
 
+def otlp_trace_export(pod, code, name, ns=namespace):
+    """One OTLP/HTTP traces export in the JSON encoding. code is the span
+    status: 2 is ERROR, the only status this receiver acts on."""
+    attributes = [{"key": "k8s.pod.name", "value": {"stringValue": pod}}]
+    if ns:
+        attributes.insert(0, {"key": "k8s.namespace.name", "value": {"stringValue": ns}})
+    return json.dumps({
+        "resourceSpans": [{
+            "resource": {"attributes": attributes},
+            "scopeSpans": [{
+                "spans": [{
+                    "traceId": "5b8aa5a2d2c872e8321cf37308d69df2",
+                    "spanId": "051581bf3cb55c13",
+                    "name": name,
+                    "kind": 2,
+                    "startTimeUnixNano": "1700000000000000000",
+                    "endTimeUnixNano": "1700000000500000000",
+                    "status": {"code": code, "message": name},
+                }]
+            }],
+        }]
+    }).encode()
+
+
 otlp_proc = subprocess.Popen(
     [
         "./bin/k8g", "--context", context, "-n", namespace,
@@ -479,12 +503,16 @@ receivers:
 exporters:
   otlphttp/k8g:
     logs_endpoint: http://{otlp_addr}/v1/logs
+    traces_endpoint: http://{otlp_addr}/v1/traces
     auth:
       authenticator: bearertokenauth
 service:
   extensions: [bearertokenauth]
   pipelines:
     logs:
+      receivers: [otlp]
+      exporters: [otlphttp/k8g]
+    traces:
       receivers: [otlp]
       exporters: [otlphttp/k8g]
 """)
@@ -511,11 +539,51 @@ service:
         assert collected, "the collector's protobuf export never reached k8g"
         assert "error" not in collector_log.read_text().lower().split("otlphttp")[-1][:400], (
             f"the collector reported an export error:\n{collector_log.read_text()[-1500:]}")
-        collector_note = "a real otelcol-contrib exported to it in protobuf with bearertokenauth and the export was accepted"
+        # The traces signal through the same real collector: a span whose
+        # status is ERROR is the trigger, and the collector encodes it in
+        # protobuf on the wire exactly as it does a log record. A triggered
+        # collection upserts the same lab incidents rather than adding
+        # rows, so the proof is that the occurrence counter advanced, not
+        # that the row count grew: Upsert does occurrences=occurrences+1
+        # for an incident it has already recorded.
+        def occurrences():
+            rows = json.loads(ok(["./bin/k8g", "incidents", "list", "--db", str(otlp_db_path), "-o", "json"]) or "[]")
+            return sum(r["occurrences"] for r in rows)
+
+        # The log export's own collection may still be in flight: wait for
+        # the counter to stop moving, or the OK-span check below would
+        # count that collection and fail for the wrong reason.
+        def settled(quiet=6, timeout=90):
+            deadline = time.time() + timeout
+            last, since = occurrences(), time.time()
+            while time.time() < deadline:
+                time.sleep(2)
+                now = occurrences()
+                if now != last:
+                    last, since = now, time.time()
+                elif time.time() - since >= quiet:
+                    return last
+            raise AssertionError("the incident counter never stopped moving")
+
+        before_traces = settled()
+        assert before_traces, "the logs part must have persisted something, or the traces check proves nothing"
+        status, _ = post("127.0.0.1:4319", "/v1/traces", otlp_trace_export("checkout-2", 1, "GET /healthz"),
+                         {"Content-Type": "application/json"})
+        assert status == 200, f"the collector refused the OK-status trace export: {status}"
+        time.sleep(8)
+        assert occurrences() == before_traces, (
+            "a span whose status is not ERROR must not trigger a collection", before_traces, occurrences())
+        status, _ = post("127.0.0.1:4319", "/v1/traces", otlp_trace_export("checkout-3", 2, "POST /pay"),
+                         {"Content-Type": "application/json"})
+        assert status == 200, f"the collector refused the error trace export: {status}"
+        traced = wait_for(lambda: (occurrences() > before_traces) or None, timeout=60)
+        assert traced, "the collector's protobuf trace export never triggered a collection"
+        collector_note = ("a real otelcol-contrib exported logs and traces to it in protobuf with "
+                          "bearertokenauth; the error span triggered a collection and the OK span did not")
 
     print(
         "PASS: the real ./bin/k8g otlp-receive-serve process on kind-k8g-lab "
-        "rejected a wrong bearer token, another OTLP signal's path and a "
+        "rejected a wrong bearer token, the metrics signal's path and a "
         "non-POST method, filtered out a record below the WARN severity floor "
         "and a record for another namespace (no collection triggered), and "
         "accepted a real OTLP/HTTP log export for its own namespace -- which "

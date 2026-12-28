@@ -191,3 +191,105 @@ func TestNewClampsInvalidParameters(t *testing.T) {
 		t.Fatalf("expected insufficient-baseline on first observation, got %s", obs.Status)
 	}
 }
+
+// TestZScoreIsScaledToSigmaNotToMeanAbsoluteDeviation pins both sides of
+// the spike test with the conversion factor written out here rather than
+// read from the package: the detector tracks a mean absolute deviation, and
+// a |z| >= 3 threshold is a 3-sigma threshold only once that deviation is
+// multiplied by sqrt(pi/2). Comparing against the raw deviation instead
+// fires at 2.39 sigma, so the 2.6-sigma value below would be flagged.
+func TestZScoreIsScaledToSigmaNotToMeanAbsoluteDeviation(t *testing.T) {
+	const sqrtPiOver2 = 1.2533141373155003
+	prefix := []float64{10, 12, 10, 12, 10, 12, 10, 12, 10, 12, 10, 12}
+	build := func() (*Detector, float64, float64) {
+		d := New(0.3, 5)
+		for _, v := range prefix {
+			d.Observe(v)
+		}
+		st := d.Capture()
+		return d, st.Mean, st.Deviation * sqrtPiOver2
+	}
+	d, mean, sigma := build()
+	if sigma <= 0 {
+		t.Fatal("the prefix must leave a positive deviation, or neither side of this test means anything")
+	}
+	if obs := d.Observe(mean + 2.6*sigma); obs.Status != StatusNormal {
+		t.Errorf("2.6 sigma must stay normal, got %s (z=%.2f)", obs.Status, obs.ZScore)
+	}
+	d, mean, sigma = build()
+	if obs := d.Observe(mean + 3.4*sigma); obs.Status != StatusAnomalous {
+		t.Errorf("3.4 sigma must be anomalous, got %s (z=%.2f)", obs.Status, obs.ZScore)
+	}
+}
+
+// TestTrendShiftNeedsTheDecisionIntervalToHold pins cusumConfirm from both
+// sides: the observation that first crosses the decision interval reports
+// nothing and leaves the sums standing, and the crossing is reported once
+// it has held cusumConfirm observations.
+func TestTrendShiftNeedsTheDecisionIntervalToHold(t *testing.T) {
+	d := New(0.3, 5)
+	for _, v := range []float64{10, 11, 9, 10, 11, 9, 10, 11, 9, 10} {
+		d.Observe(v)
+	}
+	crossed, reported := -1, -1
+	for i := 0; i < 60 && crossed < 0; i++ {
+		if d.Observe(14).TrendShift && reported < 0 {
+			reported = i
+		}
+		if d.cusumHigh > cusumThreshold || d.cusumLow > cusumThreshold {
+			crossed = i
+		}
+	}
+	if crossed < 0 {
+		t.Fatalf("no observation left the decision interval crossed (a trend shift was reported at step %d instead): a crossing must be counted, not reported on sight", reported)
+	}
+	if reported >= 0 {
+		t.Fatalf("step %d reported a trend shift before the crossing held %d observations", reported, cusumConfirm)
+	}
+	for i := 1; i < cusumConfirm; i++ {
+		obs := d.Observe(14)
+		switch {
+		case i == cusumConfirm-1 && !obs.TrendShift:
+			t.Fatalf("a crossing held %d observations must report a trend shift", cusumConfirm)
+		case i < cusumConfirm-1 && obs.TrendShift:
+			t.Fatalf("observation %d after the crossing is still short of %d", i+1, cusumConfirm)
+		}
+	}
+}
+
+// TestReportedTrendShiftBecomesTheNewReference: a level that was already
+// reported must not be reported again for as long as the series stays
+// there, which is what a cycling series does on every pass.
+func TestReportedTrendShiftBecomesTheNewReference(t *testing.T) {
+	d := New(0.3, 5)
+	for _, v := range []float64{10, 11, 9, 10, 11, 9, 10, 11, 9, 10} {
+		d.Observe(v)
+	}
+	shifted := false
+	for i := 0; i < 60 && !shifted; i++ {
+		shifted = d.Observe(14).TrendShift
+	}
+	if !shifted {
+		t.Fatal("expected a sustained step to be reported as a trend shift")
+	}
+	for i := 0; i < 60; i++ {
+		if obs := d.Observe(14); obs.TrendShift {
+			t.Fatalf("step %d: the same level must not be reported as a trend shift twice", i)
+		}
+	}
+}
+
+// TestRestoreCannotArmATrendShift: a hand-edited baseline file must not be
+// able to make the next observation report a trend shift it did not earn.
+func TestRestoreCannotArmATrendShift(t *testing.T) {
+	for _, above := range []int{-3, cusumConfirm, cusumConfirm + 10} {
+		d := Restore(State{Alpha: 0.3, Warmup: 5, Mean: 10, Deviation: 1, Initialized: true, Count: 50, CusumAbove: above})
+		if d.cusumAbove != 0 {
+			t.Errorf("CusumAbove %d must be refused, got %d", above, d.cusumAbove)
+		}
+	}
+	d := Restore(State{Alpha: 0.3, Warmup: 5, Mean: 10, Deviation: 1, Initialized: true, Count: 50, CusumAbove: cusumConfirm - 1})
+	if d.cusumAbove != cusumConfirm-1 {
+		t.Errorf("a valid CusumAbove must survive a restore, got %d", d.cusumAbove)
+	}
+}

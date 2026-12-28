@@ -56,25 +56,30 @@ k8g otlp-receive-token --file ~/.config/k8g-tokens/otlp.token
 	var credential, address, incidentsDB string
 	var allowNonLoopback, serviceAccountAuth bool
 	var plain plaintextListen
-	serve := &cobra.Command{Use: "otlp-receive-serve", Short: "Receive OTLP/HTTP log exports from an OpenTelemetry Collector and persist an automatically re-collected Incident",
-		Long: `Turn severe OTLP log exports into K8G incidents. Point an OpenTelemetry
-Collector's otlphttp exporter at this server: each export carrying a record
-at severity WARN or above, for a resource in the served namespace, triggers
-a fresh read-only scan, and the incidents it finds are saved to
---incidents-db, opened and later resolved.
+	serve := &cobra.Command{Use: "otlp-receive-serve", Short: "Receive OTLP/HTTP log and trace exports from an OpenTelemetry Collector and persist an automatically re-collected Incident",
+		Long: `Turn severe OTLP exports into K8G incidents. Point an OpenTelemetry
+Collector's otlphttp exporter at this server: an export carrying a log
+record at severity WARN or above, or a span whose status is ERROR, for a
+resource in the served namespace, triggers a fresh read-only scan, and the
+incidents it finds are saved to --incidents-db, opened and later resolved.
 
-What it does not do: a record's text never becomes a finding, is never
-stored and is never logged. An exported log is an untrusted external
-signal, so all it may do is make K8G look at the cluster now; every finding
-still comes from K8G's own collection. Only the logs signal is accepted:
-metrics and traces would each need their own semantics, and accepting them
-while ignoring them would be worse than refusing the path.
+What it does not do: a record's text and a span's name, status message and
+attributes never become a finding, are never stored and are never logged.
+An export is an untrusted external signal, so all it may do is make K8G
+look at the cluster now; every finding still comes from K8G's own
+collection.
+
+Metrics are refused (404 on /v1/metrics). A metric point is not an event:
+deciding that one means a failure is a threshold, and a threshold belongs
+to rules you can review and replay ('k8g scan --local-rules', 'k8g slo'),
+not to an endpoint that would define it silently.
 
 Requests need "Authorization: Bearer <token>" with the token from
 'k8g otlp-receive-token'. Repeated exports about the same resource are
-merged for two minutes, a burst runs one scan at a time, and a record for
-another namespace or below WARN is counted and ignored. Both OTLP/HTTP
-encodings are accepted, protobuf and JSON.
+merged for two minutes whichever signal they came from, a burst runs one
+scan at a time, and an export for another namespace, below WARN or without
+a failing span is counted and ignored. Both OTLP/HTTP encodings are
+accepted, protobuf and JSON.
 
 The receiver listens on loopback unless --allow-nonloopback-bind is set,
 which it usually needs because the collector runs elsewhere. Then only the
@@ -90,6 +95,7 @@ Collector configuration:
   exporters:
     otlphttp/k8g:
       logs_endpoint: http://k8g.monitoring.svc:8098/v1/logs
+      traces_endpoint: http://k8g.monitoring.svc:8098/v1/traces
       auth:
         authenticator: bearertokenauth`,
 		Example: `# Create the token, then receive exports for one namespace

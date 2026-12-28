@@ -194,16 +194,21 @@ type Observation struct {
 	// CreatedReplicas means the controller could not create the Pods at all
 	// (commonly a ResourceQuota denial), an earlier failure than
 	// Desired > Available.
-	CreatedReplicas      int64        `json:"createdReplicas,omitempty"`
-	Generation           int64        `json:"generation,omitempty"`
-	ObservedGeneration   int64        `json:"observedGeneration,omitempty"`
-	ServiceType          string       `json:"serviceType,omitempty"`
-	ServiceName          string       `json:"serviceName,omitempty"`
-	ReadyEndpoints       int          `json:"readyEndpoints,omitempty"`
-	EventReason          string       `json:"eventReason,omitempty"`
-	EventCategory        string       `json:"eventCategory,omitempty"`
-	EventCount           int64        `json:"eventCount,omitempty"`
-	EventTime            string       `json:"eventTime,omitempty"`
+	CreatedReplicas    int64  `json:"createdReplicas,omitempty"`
+	Generation         int64  `json:"generation,omitempty"`
+	ObservedGeneration int64  `json:"observedGeneration,omitempty"`
+	ServiceType        string `json:"serviceType,omitempty"`
+	ServiceName        string `json:"serviceName,omitempty"`
+	ReadyEndpoints     int    `json:"readyEndpoints,omitempty"`
+	EventReason        string `json:"eventReason,omitempty"`
+	EventCategory      string `json:"eventCategory,omitempty"`
+	EventCount         int64  `json:"eventCount,omitempty"`
+	EventTime          string `json:"eventTime,omitempty"`
+	// EventFirstTime is when the Event first occurred, where EventTime is
+	// its latest occurrence. A repeating Warning Event's first occurrence
+	// is when the failure began, which is not the same question as when it
+	// was last seen.
+	EventFirstTime       string       `json:"eventFirstTime,omitempty"`
 	Regarding            *ResourceRef `json:"regarding,omitempty"`
 	RiskySecurityContext bool         `json:"riskySecurityContext,omitempty"`
 	// StorageClassName is a PVC's spec.storageClassName. omitempty makes an
@@ -958,6 +963,11 @@ type RecentChanges struct {
 	// Truncated is true when more changes matched than are listed; the
 	// ones closest to the failure are kept.
 	Truncated bool `json:"truncated,omitempty"`
+	// AfterFailure are changes in the same scope and window that happened
+	// after FirstFailureAt. They cannot explain the failure: it was already
+	// observed before them. They are listed so an operator about to blame a
+	// deploy can see it landed on a workload that was already failing.
+	AfterFailure []RecentChange `json:"afterFailure,omitempty"`
 	// OldestEventAt is the earliest Event time in the collected evidence.
 	// Events expire (after one hour by default), so event-based changes
 	// before it cannot be shown.

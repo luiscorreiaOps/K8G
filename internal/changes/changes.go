@@ -134,6 +134,26 @@ var (
 	fluxHelmReleaseNamespace   = domain.Hash("helm.toolkit.fluxcd.io/namespace")
 )
 
+// eventStart is when an Event first occurred: EventTime is its latest
+// occurrence, which for a repeating Warning Event is not when the failure
+// began. The earlier of the two is taken, so a firstTimestamp that is
+// somehow later than lastTimestamp cannot move a failure forward in time.
+func eventStart(o domain.Observation) (time.Time, bool) {
+	last, lastOK := parseTime(o.EventTime)
+	first, firstOK := parseTime(o.EventFirstTime)
+	switch {
+	case firstOK && lastOK:
+		if first.Before(last) {
+			return first, true
+		}
+		return last, true
+	case firstOK:
+		return first, true
+	default:
+		return last, lastOK
+	}
+}
+
 func parseTime(s string) (time.Time, bool) {
 	if s == "" {
 		return time.Time{}, false
@@ -271,7 +291,7 @@ func NewSet(b domain.Bundle, g domain.Graph, findings []domain.Finding) *Set {
 		}
 		key := f.Resource.Key()
 		if e, ok := s.ix.byKey[key]; ok && f.Resource.Kind == "Event" && e.Observation.Regarding != nil {
-			if at, ok := parseTime(e.Observation.EventTime); ok {
+			if at, ok := eventStart(e.Observation); ok {
 				k := e.Observation.Regarding.Key()
 				s.failEvents[k] = append(s.failEvents[k], signal{at: at, ids: []string{e.ID}})
 			}
@@ -375,7 +395,7 @@ func (s *Set) firstFailure(members map[string]bool) (signal, bool) {
 		}
 		for _, ev := range s.ix.events[key] {
 			if failureEventReasons[ev.Observation.EventReason] {
-				if at, ok := parseTime(ev.Observation.EventTime); ok {
+				if at, ok := eventStart(ev.Observation); ok {
 					consider(at, ev.ID)
 				}
 			}
@@ -427,6 +447,26 @@ func (s *Set) ForTarget(target string, window time.Duration) *domain.RecentChang
 	if len(view.Changes) > MaxChanges {
 		view.Changes = view.Changes[len(view.Changes)-MaxChanges:]
 		view.Truncated = true
+	}
+	// Everything from just after the failure to when the bundle was
+	// collected: a change cannot be later than the evidence that shows it,
+	// so this is the whole span in which a change can postdate the failure.
+	afterTo := s.b.CollectedAt
+	if !afterTo.After(first.at) {
+		afterTo = first.at.Add(window)
+	}
+	for _, tc := range s.changesIn(members, deps, first.at.Add(time.Second), afterTo) {
+		// Negative by construction: these follow the first failure. The
+		// field says how long before it a change was, so a change after it
+		// reports a negative distance rather than a misleading zero.
+		tc.change.BeforeFailureSeconds = int64(first.at.Sub(tc.at) / time.Second)
+		view.AfterFailure = append(view.AfterFailure, tc.change)
+	}
+	sort.SliceStable(view.AfterFailure, func(i, j int) bool {
+		return view.AfterFailure[i].At < view.AfterFailure[j].At
+	})
+	if len(view.AfterFailure) > MaxChanges {
+		view.AfterFailure = view.AfterFailure[:MaxChanges]
 	}
 	view.Context = s.nodeContext(deps)
 	view.OldestEventAt, view.Limitations = s.limitations(deps, windowStart)
@@ -654,6 +694,11 @@ func bundleLimitations(b domain.Bundle) ([]string, time.Time) {
 		o := e.Observation
 		kinds[o.Ref.Kind] = true
 		if o.Ref.Kind == "Event" {
+			// The retention horizon comes from each Event's latest
+			// occurrence: an Event expires a TTL after it was last
+			// updated, so a long-repeating one keeps a first occurrence
+			// far older than anything else that survived. Its start would
+			// claim coverage of hours whose other Events are gone.
 			if at, ok := parseTime(o.EventTime); ok && (oldest.IsZero() || at.Before(oldest)) {
 				oldest = at
 			}
@@ -880,6 +925,14 @@ func Suspects(b domain.Bundle, view *domain.RecentChanges) []domain.RecentChange
 // Suspects is the package Suspects over the indexed bundle.
 func (s *Set) Suspects(view *domain.RecentChanges) []domain.RecentChange {
 	return suspects(s.owned, view)
+}
+
+// Later are the changes in view.AfterFailure that would have been suspects
+// had they happened before the failure. A change this list holds, with no
+// suspect before the failure, is what refutes a recent-change hypothesis:
+// the workload was already failing when it landed.
+func (s *Set) Later(view *domain.RecentChanges) []domain.RecentChange {
+	return suspects(s.owned, &domain.RecentChanges{Root: view.Root, Changes: view.AfterFailure})
 }
 
 // owners maps each owner key to the keys of the resources it owns.

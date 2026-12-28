@@ -26,9 +26,11 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/luiscorreiaOps/K8G/internal/changes"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/httpserve"
@@ -71,7 +73,14 @@ const streamGrace = 2 * time.Second
 const (
 	RequestScan      = "scan"
 	RequestIncidents = "incidents"
+	RequestCoverage  = "coverage"
+	RequestChanges   = "changes"
 )
+
+// requests is the set in the order a refusal names them. A request is one
+// word with no argument: a request that took a target would have to be
+// parsed, and parsing is what this server does not do.
+var requests = []string{RequestScan, RequestIncidents, RequestCoverage, RequestChanges}
 
 // runAgentInput is the subset of AG-UI's RunAgentInput this server reads.
 // Unknown fields are refused rather than ignored, so a client cannot
@@ -269,13 +278,17 @@ func requestOf(messages []message) (string, error) {
 		if len(messages[i].Content) > maxMessageBytes {
 			return "", errors.New("the message is longer than this server accepts")
 		}
-		switch strings.ToLower(strings.TrimSpace(messages[i].Content)) {
-		case RequestScan:
-			return RequestScan, nil
-		case RequestIncidents:
-			return RequestIncidents, nil
+		asked := strings.ToLower(strings.TrimSpace(messages[i].Content))
+		for _, request := range requests {
+			if asked == request {
+				return request, nil
+			}
 		}
-		return "", fmt.Errorf("this server answers only %q or %q; it does not interpret anything else", RequestScan, RequestIncidents)
+		quoted := make([]string, len(requests))
+		for i, request := range requests {
+			quoted[i] = strconv.Quote(request)
+		}
+		return "", fmt.Errorf("this server answers only %s; it does not interpret anything else", strings.Join(quoted, ", "))
 	}
 	return "", errors.New("no user message in RunAgentInput")
 }
@@ -325,7 +338,7 @@ func (h *Handler) run(ctx context.Context, sw writer, ids map[string]any, reques
 	if err := sw.send(start); err != nil {
 		return
 	}
-	for _, line := range h.lines(request, report) {
+	for _, line := range h.lines(request, bundle, report) {
 		content := event{"type": "TextMessageContent", "messageId": messageID, "delta": line}
 		for k, v := range ids {
 			content[k] = v
@@ -351,7 +364,24 @@ func (h *Handler) run(ctx context.Context, sw writer, ids map[string]any, reques
 // lines is the answer, one delta per line: the findings or the incidents,
 // with their own severities and rules, and never a conclusion the report
 // does not carry.
-func (h *Handler) lines(request string, report domain.Report) []string {
+func (h *Handler) lines(request string, bundle domain.Bundle, report domain.Report) []string {
+	switch request {
+	case RequestCoverage:
+		out := []string{fmt.Sprintf("Coverage of namespace %s is %s.", h.options.Namespace, report.Status)}
+		for _, c := range report.Coverage {
+			line := fmt.Sprintf("%s: %s, %d object(s)", evidence.Safe(c.Resource), c.Status, c.Objects)
+			if c.Reason != "" {
+				line += " (" + evidence.Safe(c.Reason) + ")"
+			}
+			out = append(out, line)
+		}
+		if len(out) == 1 {
+			out = append(out, "No collection target reported a coverage entry.")
+		}
+		return out
+	case RequestChanges:
+		return h.changeLines(bundle, report)
+	}
 	if request == RequestIncidents {
 		incidents := h.options.Group(report)
 		if len(incidents) == 0 {
@@ -374,6 +404,48 @@ func (h *Handler) lines(request string, report domain.Report) []string {
 	for _, f := range report.Findings {
 		out = append(out, fmt.Sprintf("%s %s on %s/%s: %s", f.Severity, f.Analyzer,
 			evidence.Safe(f.Resource.Kind), evidence.Safe(f.Resource.Name), evidence.Safe(f.Explanation)))
+	}
+	return out
+}
+
+// changeLines reports, per failing workload, the changes that preceded its
+// first failure signal and the ones that followed it. Timing only: a change
+// before a failure is a supporting signal, and one after it cannot explain
+// the failure at all.
+func (h *Handler) changeLines(bundle domain.Bundle, report domain.Report) []string {
+	var out []string
+	roots := map[string]bool{}
+	var set *changes.Set
+	for _, f := range report.Findings {
+		if f.Severity != "warning" && f.Severity != "critical" {
+			continue
+		}
+		if set == nil {
+			set = changes.NewSet(bundle, report.Topology, report.Findings)
+		}
+		root := set.Root(f.Resource.Key())
+		if roots[root] {
+			continue
+		}
+		roots[root] = true
+		view := set.ForTarget(root, changes.DefaultWindow)
+		if view == nil {
+			continue
+		}
+		before, after := set.Suspects(view), set.Later(view)
+		out = append(out, fmt.Sprintf("%s/%s: first failure signal at %s; %d change(s) before it, %d after it.",
+			evidence.Safe(view.Root.Kind), evidence.Safe(view.Root.Name), view.FirstFailureAt, len(before), len(after)))
+		for _, c := range before {
+			out = append(out, fmt.Sprintf("  before, %ds: %s %s/%s: %s", c.BeforeFailureSeconds, c.Kind,
+				evidence.Safe(c.Resource.Kind), evidence.Safe(c.Resource.Name), evidence.Safe(c.Summary)))
+		}
+		for _, c := range after {
+			out = append(out, fmt.Sprintf("  after: %s %s/%s: %s (cannot explain a failure that preceded it)", c.Kind,
+				evidence.Safe(c.Resource.Kind), evidence.Safe(c.Resource.Name), evidence.Safe(c.Summary)))
+		}
+	}
+	if len(out) == 0 {
+		return []string{"No failing workload in namespace " + h.options.Namespace + " has a timestamped failure signal to place changes against."}
 	}
 	return out
 }

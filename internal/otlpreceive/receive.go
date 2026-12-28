@@ -10,9 +10,17 @@
 // signal; all it may do is make K8G look at the cluster now. Every finding
 // still comes from K8G's own collection.
 //
-// Only the logs signal is accepted. Metrics and traces would each need
-// their own semantics (a metric point is not an event), and claiming to
-// receive them while ignoring them would be worse than refusing the path.
+// Two signals are accepted, each with its own trigger: a log record at
+// SeverityFloor or above, and a span whose status is ERROR. Both are read
+// the same way -- the record or span itself is never inspected beyond that
+// one field, and the resource attributes only far enough to name a
+// namespace and one object for dedup.
+//
+// Metrics are refused. A metric point is not an event: deciding that one
+// means a failure is a threshold, and a threshold belongs to the rules that
+// can be reviewed and replayed ('k8g scan --local-rules', 'k8g slo'), not
+// to an endpoint that would silently define it. Claiming to receive metrics
+// while ignoring them would be worse than refusing the path.
 package otlpreceive
 
 import (
@@ -36,13 +44,17 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/logx"
 	collectorlogs "go.opentelemetry.io/proto/otlp/collector/logs/v1"
-	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
+	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 )
 
-// Path is the OTLP/HTTP logs endpoint every collector expects.
-const Path = "/v1/logs"
+// Path is the OTLP/HTTP logs endpoint every collector expects, and
+// TracesPath the traces one.
+const (
+	Path       = "/v1/logs"
+	TracesPath = "/v1/traces"
+)
 
 // maxBodyBytes caps the request body regardless of Content-Length. The
 // OTLP specification has no size limit, so this is K8G's: a collector
@@ -222,12 +234,12 @@ func gunzip(body []byte) ([]byte, error) {
 // resourceKey is the identity a record's resource attributes name, used for
 // dedup only. It is built from namespace and the first of pod, deployment
 // or node present; attribute values beyond those are never read.
-func resourceKey(rs *logspb.ResourceLogs) (namespace, key string) {
-	if rs.GetResource() == nil {
+func resourceKey(attributes []*commonpb.KeyValue) (namespace, key string) {
+	if len(attributes) == 0 {
 		return "", ""
 	}
 	parts := map[string]string{}
-	for _, kv := range rs.GetResource().GetAttributes() {
+	for _, kv := range attributes {
 		switch kv.GetKey() {
 		case namespaceAttribute, "k8s.pod.name", "k8s.deployment.name", "k8s.node.name":
 			if v := kv.GetValue().GetStringValue(); len(v) <= maxNameLen {
@@ -252,7 +264,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "authentication required", http.StatusUnauthorized)
 		return
 	}
-	if r.URL.Path != Path {
+	if r.URL.Path != Path && r.URL.Path != TracesPath {
 		http.NotFound(w, r)
 		return
 	}
@@ -297,6 +309,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if r.URL.Path == TracesPath {
+		h.serveTraces(w, r.Header.Get("Content-Type"), body)
+		return
+	}
 	req, err := decode(r.Header.Get("Content-Type"), body)
 	if errors.Is(err, errTooManyElements) {
 		http.Error(w, errTooManyElements.Error(), http.StatusRequestEntityTooLarge)
@@ -306,12 +322,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid OTLP logs export", http.StatusBadRequest)
 		return
 	}
-	accepted, otherNamespace, belowFloor, repeats := 0, 0, 0, 0
-	trigger := false
-	now := time.Now()
-	h.sweep(now)
+	var signals []signal
 	for _, rs := range req.GetResourceLogs() {
-		namespace, key := resourceKey(rs)
+		namespace, key := resourceKey(rs.GetResource().GetAttributes())
 		severe := false
 		for _, ss := range rs.GetScopeLogs() {
 			for _, record := range ss.GetLogRecords() {
@@ -320,31 +333,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		if !severe {
-			belowFloor++
-			continue
-		}
-		// The server is scoped to one namespace; a record for another is
-		// not evidence about it.
-		if namespace != h.options.Namespace {
-			otherNamespace++
-			continue
-		}
-		accepted++
-		if h.shouldTrigger(key, now) {
-			trigger = true
-		} else {
-			repeats++
-		}
+		signals = append(signals, signal{namespace: namespace, key: key, severe: severe})
 	}
-	if (otherNamespace > 0 || belowFloor > 0) && h.options.Logger != nil {
-		h.options.Logger.WarnEvery("otlp-receive-filtered",
-			"%d exported resource(s) were for another namespace and %d were below severity %d; they did not trigger a collection",
-			otherNamespace, belowFloor, SeverityFloor)
-	}
-	if trigger {
-		h.collectInBackground(accepted)
-	}
+	h.triage(signals, fmt.Sprintf("below severity %d", SeverityFloor))
 	// An empty ExportLogsServiceResponse is OTLP's full success: a
 	// collector must not retry a batch K8G deliberately filtered.
 	raw, err := proto.Marshal(&collectorlogs.ExportLogsServiceResponse{})
@@ -355,6 +346,50 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/x-protobuf")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(raw)
+}
+
+// signal is one exported resource reduced to what decides a trigger: the
+// namespace it names, its dedup key, and whether anything it carried passed
+// this signal's floor.
+type signal struct {
+	namespace string
+	key       string
+	severe    bool
+}
+
+// triage counts the signals, starts at most one background collection, and
+// reports how many were accepted. belowFloorReason names this signal's
+// floor for the log line, since a log record and a span do not share one.
+func (h *Handler) triage(signals []signal, belowFloorReason string) int {
+	accepted, otherNamespace, belowFloor := 0, 0, 0
+	trigger := false
+	now := time.Now()
+	h.sweep(now)
+	for _, s := range signals {
+		if !s.severe {
+			belowFloor++
+			continue
+		}
+		// The server is scoped to one namespace; a record for another is
+		// not evidence about it.
+		if s.namespace != h.options.Namespace {
+			otherNamespace++
+			continue
+		}
+		accepted++
+		if h.shouldTrigger(s.key, now) {
+			trigger = true
+		}
+	}
+	if (otherNamespace > 0 || belowFloor > 0) && h.options.Logger != nil {
+		h.options.Logger.WarnEvery("otlp-receive-filtered",
+			"%d exported resource(s) were for another namespace and %d were %s; they did not trigger a collection",
+			otherNamespace, belowFloor, belowFloorReason)
+	}
+	if trigger {
+		h.collectInBackground(accepted)
+	}
+	return accepted
 }
 
 // collectInBackground runs the same read-only pipeline as "k8g incidents"

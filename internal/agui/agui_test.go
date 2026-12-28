@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"github.com/luiscorreiaOps/K8G/internal/evidence"
+	"github.com/luiscorreiaOps/K8G/internal/graph"
 	"github.com/luiscorreiaOps/K8G/internal/incidents"
 )
 
@@ -160,8 +162,14 @@ func TestAnythingOutsideTheClosedSetIsRefused(t *testing.T) {
 			if len(got) != 2 || got[0] != "RunStarted" || got[1] != "RunError" {
 				t.Fatalf("expected RunStarted then RunError, got %v", got)
 			}
-			if _, ok := events[1]["message"].(string); !ok {
+			message, ok := events[1]["message"].(string)
+			if !ok {
 				t.Fatalf("RunError must say why: %+v", events[1])
+			}
+			// It names the closed set as a client reads it, each request
+			// quoted once, never with escaped quotes from nested quoting.
+			if !strings.Contains(message, `"scan", "incidents", "coverage", "changes"`) || strings.Contains(message, `\"`) {
+				t.Fatalf("the refusal must name the requests plainly, got %q", message)
 			}
 		})
 	}
@@ -358,5 +366,107 @@ func TestAClientThatStopsReadingFreesTheRunSlot(t *testing.T) {
 	}
 	if !strings.Contains(status, " 200 ") {
 		t.Fatalf("a client that stopped reading kept the run slot: %q", status)
+	}
+}
+
+// TestCoverageRequestReportsWhatWasCollected: a UI needs to know whether a
+// clean scan means a healthy namespace or an incomplete collection.
+func TestCoverageRequestReportsWhatWasCollected(t *testing.T) {
+	h, err := New(Options{
+		Token: testToken(), Namespace: "demo", Timeout: 10 * time.Second,
+		Collect: func(context.Context) (domain.Bundle, error) {
+			return domain.Bundle{SchemaVersion: domain.Version, Cluster: "c", Namespace: "demo"}, nil
+		},
+		Analyze: func(domain.Bundle) domain.Report {
+			r := testReport()
+			r.Status = "partial"
+			r.Coverage = []domain.Coverage{
+				{Resource: "pods", Namespace: "demo", Status: "complete", Objects: 12},
+				{Resource: "events", Namespace: "demo", Status: "partial", Reason: "forbidden", Objects: 0},
+			}
+			return r
+		},
+		Group: func(r domain.Report) []domain.Incident { return incidents.Group(r) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, events := post(t, h, input("coverage"), testToken(), "", "")
+	if code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", code)
+	}
+	var text string
+	for _, e := range events {
+		if e["type"] == "TextMessageContent" {
+			text += e["delta"].(string) + "\n"
+		}
+		if e["type"] == "RunError" {
+			t.Fatalf("coverage must be an accepted request: %v", e["message"])
+		}
+	}
+	for _, want := range []string{"is partial", "pods: complete", "events: partial", "forbidden"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the coverage answer must contain %q, got:\n%s", want, text)
+		}
+	}
+}
+
+// TestChangesRequestSeparatesBeforeFromAfterTheFailure: a change after the
+// failure was already observed cannot explain it, and the answer has to say
+// so rather than list both together.
+func TestChangesRequestSeparatesBeforeFromAfterTheFailure(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	ref := func(kind, apiVersion, name string) domain.ResourceRef {
+		return domain.ResourceRef{Cluster: "c", APIVersion: apiVersion, Kind: kind, Namespace: "demo", Name: name, UID: "uid-" + name}
+	}
+	dep, rs, pod := ref("Deployment", "apps/v1", "web"), ref("ReplicaSet", "apps/v1", "web-7d9"), ref("Pod", "v1", "web-7d9-a")
+	build := func(rsAt string) (domain.Bundle, domain.Report) {
+		obs := []domain.Observation{
+			{Ref: dep, CreatedAt: "2026-11-01T00:00:00Z"},
+			{Ref: rs, Owners: []domain.ResourceRef{dep}, CreatedAt: rsAt, Revision: "3"},
+			{Ref: pod, Owners: []domain.ResourceRef{rs}, Conditions: []domain.Condition{{Type: "Ready", Status: "False", LastTransitionTime: "2026-12-07T11:55:00Z"}}},
+		}
+		b := domain.Bundle{SchemaVersion: domain.Version, Cluster: "c", Namespace: "demo", CollectedAt: now}
+		for _, o := range obs {
+			b.Evidence = append(b.Evidence, evidence.New(o, now))
+		}
+		r := domain.Report{SchemaVersion: domain.Version, Cluster: "c", Namespace: "demo", Status: "complete",
+			Topology: graph.Build(b),
+			Findings: []domain.Finding{{ID: "f1", Analyzer: "pod.crash-loop", Severity: "critical", Resource: pod}}}
+		return b, r
+	}
+	ask := func(rsAt string) string {
+		b, r := build(rsAt)
+		h, err := New(Options{
+			Token: testToken(), Namespace: "demo", Timeout: 10 * time.Second,
+			Collect: func(context.Context) (domain.Bundle, error) { return b, nil },
+			Analyze: func(domain.Bundle) domain.Report { return r },
+			Group:   func(r domain.Report) []domain.Incident { return incidents.Group(r) },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		code, events := post(t, h, input("changes"), testToken(), "", "")
+		if code != http.StatusOK {
+			t.Fatalf("expected 200, got %d", code)
+		}
+		var text string
+		for _, e := range events {
+			if e["type"] == "TextMessageContent" {
+				text += e["delta"].(string) + "\n"
+			}
+			if e["type"] == "RunError" {
+				t.Fatalf("changes must be an accepted request: %v", e["message"])
+			}
+		}
+		return text
+	}
+	before := ask("2026-12-07T11:50:00Z")
+	if !strings.Contains(before, "1 change(s) before it, 0 after it") {
+		t.Errorf("a rollout before the failure must be counted before it, got:\n%s", before)
+	}
+	after := ask("2026-12-07T11:58:00Z")
+	if !strings.Contains(after, "0 change(s) before it, 1 after it") || !strings.Contains(after, "cannot explain a failure that preceded it") {
+		t.Errorf("a rollout after the failure must be reported as unable to explain it, got:\n%s", after)
 	}
 }

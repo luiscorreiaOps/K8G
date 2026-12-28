@@ -634,6 +634,15 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 		if o.EventTime == "" {
 			o.EventTime = str(m, "eventTime")
 		}
+		// core/v1 records the first occurrence in firstTimestamp; an
+		// events.k8s.io series keeps it in eventTime and moves only
+		// series.lastObservedTime. Either way the first occurrence is when
+		// the failure began, and a 50-occurrence CrashLoopBackOff whose
+		// lastTimestamp is a minute old began hours ago.
+		o.EventFirstTime = str(m, "firstTimestamp")
+		if o.EventFirstTime == "" {
+			o.EventFirstTime = str(m, "eventTime")
+		}
 		// An events.k8s.io series (scheduler, newer controllers) keeps
 		// lastTimestamp unset and eventTime at its first occurrence; the
 		// latest one is series.lastObservedTime.

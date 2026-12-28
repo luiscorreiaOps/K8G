@@ -100,6 +100,14 @@ def build():
         "restart-burst", "A restart counter: flat at zero, then a burst of restarts that then stops climbing.",
         v, [{"fromIndex": 200, "toIndex": 214, "kind": "step"}], 7, "counter"))
 
+    rng = random.Random(9)
+    v = noise(rng, 300, 100.0, 2.0)
+    for i in range(150, 190):
+        v[i] += 2.5
+    out.append(series(
+        "sub-spike-drift", "A shift of 1.25 sigma held for 40 observations and then released: no single step reaches the spike threshold, so only the trend check can find it. The series the CUSUM has to justify itself on.",
+        v, [{"fromIndex": 150, "toIndex": 189, "kind": "drift"}], 9, "drift"))
+
     rng = random.Random(8)
     v = noise(rng, 300, 100.0, 1.5)
     for start in (50, 110, 170, 230):

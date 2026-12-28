@@ -40,11 +40,15 @@ func NewClassifier(loaded *Baseline, exceptions map[string]string) *Classifier {
 		exceptions: exceptions,
 	}
 	for _, name := range [...]string{"findings.count", "incidents.count", "pods.restarts.total"} {
-		c.global[name] = anomaly.New(0.3, 5)
+		c.global[name] = anomaly.New(anomaly.DefaultAlpha, anomaly.DefaultWarmup)
 	}
 	if loaded != nil {
 		for name, st := range loaded.Detectors {
 			if _, ok := c.global[name]; ok {
+				// The file carries learned state; the smoothing is this
+				// build's (see anomaly.DefaultAlpha), so an old baseline
+				// does not keep an old parameter forever.
+				st.Alpha, st.Warmup = anomaly.DefaultAlpha, anomaly.DefaultWarmup
 				c.global[name] = anomaly.Restore(st)
 			}
 		}
@@ -56,7 +60,9 @@ func NewClassifier(loaded *Baseline, exceptions map[string]string) *Classifier {
 			if rb.MLForest != nil {
 				forest = mlforest.Restore(*rb.MLForest)
 			}
-			c.resources[key] = &trackedResource{uid: rb.UID, detector: anomaly.Restore(rb.State), forest: forest}
+			st := rb.State
+			st.Alpha, st.Warmup = anomaly.DefaultAlpha, anomaly.DefaultWarmup
+			c.resources[key] = &trackedResource{uid: rb.UID, detector: anomaly.Restore(st), forest: forest}
 		}
 	}
 	return c
@@ -103,13 +109,13 @@ func (c *Classifier) Classify(report *domain.Report, b domain.Bundle) (anomalyFi
 			if len(c.resources) >= maxTrackedResources {
 				continue
 			}
-			tracked = &trackedResource{uid: e.Observation.Ref.UID, detector: anomaly.New(0.3, 5), forest: mlforest.New(mlForestSeed(key))}
+			tracked = &trackedResource{uid: e.Observation.Ref.UID, detector: anomaly.New(anomaly.DefaultAlpha, anomaly.DefaultWarmup), forest: mlforest.New(mlForestSeed(key))}
 			c.resources[key] = tracked
 		case tracked.uid != e.Observation.Ref.UID:
 			// Same key, different UID: a recreated resource gets a fresh
 			// baseline.
 			tracked.uid = e.Observation.Ref.UID
-			tracked.detector = anomaly.New(0.3, 5)
+			tracked.detector = anomaly.New(anomaly.DefaultAlpha, anomaly.DefaultWarmup)
 			tracked.forest = mlforest.New(mlForestSeed(key))
 		}
 		if report.Status == "complete" {

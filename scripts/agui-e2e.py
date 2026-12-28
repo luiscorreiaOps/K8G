@@ -100,6 +100,18 @@ try:
     assert "incident(s)" in grouped_text, grouped_text[:300]
     assert [e["type"] for e in grouped][-1] == "RunFinished"
 
+    covered = events("coverage")
+    coverage_text = "\n".join(e["delta"] for e in covered if e["type"] == "TextMessageContent")
+    assert "Coverage of namespace" in coverage_text, coverage_text[:300]
+    assert "pods" in coverage_text, f"the coverage answer must name what was collected:\n{coverage_text[:400]}"
+    assert [e["type"] for e in covered][-1] == "RunFinished"
+
+    changed = events("changes")
+    changes_text = "\n".join(e["delta"] for e in changed if e["type"] == "TextMessageContent")
+    assert "first failure signal at" in changes_text or "no timestamped failure signal" in changes_text.lower(), (
+        f"the changes answer must either place changes against a failure signal or say there is none:\n{changes_text[:400]}")
+    assert [e["type"] for e in changed][-1] == "RunFinished"
+
     refused = events("please fix the cluster")
     assert [e["type"] for e in refused] == ["RunStarted", "RunError"], [e["type"] for e in refused]
     assert refused[1].get("message"), refused[1]
@@ -118,7 +130,8 @@ try:
     print(f"PASS: the real ./bin/k8g agui-serve process on kind-k8g-lab streamed an AG-UI run to a plain "
           f"client: {len(scan)} events in order (RunStarted, two step pairs, the message, RunFinished), every "
           f"event carrying the run's identity, the lab's real crash-loop finding in the streamed text, the "
-          f"incidents request grouped from the same report, a message outside the closed set ending the run "
+          f"incidents request grouped from the same report, the coverage and changes requests answered from "
+          f"the same collection, a message outside the closed set ending the run "
           f"with RunError instead of being interpreted, and an unauthenticated or wrongly authenticated "
           f"request refused before any stream began.")
 finally:

@@ -167,6 +167,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--group", choices=["fast", "cluster", "all"], default="fast")
     parser.add_argument("--list", action="store_true", help="print the commands and exit")
+    parser.add_argument("--only", default="", help="comma-separated job names from the group, to re-run one after fixing it")
     args = parser.parse_args()
 
     workflow = yaml.safe_load(WORKFLOW.read_text())
@@ -179,6 +180,15 @@ def main():
     if unknown:
         sys.exit(f"the workflow has jobs this script does not classify: {unknown}; "
                  f"add them to FAST, CLUSTER or EXCLUDED so nothing is silently skipped")
+    if args.only:
+        # Narrowing is for re-running one job after fixing it. It never
+        # widens the group, and an unknown name is an error rather than a
+        # silent empty run.
+        only = [name.strip() for name in args.only.split(",") if name.strip()]
+        outside = [name for name in only if name not in wanted]
+        if outside:
+            sys.exit(f"--only names jobs outside group {args.group}: {outside}")
+        wanted = [name for name in wanted if name in only]
 
     plan = [(name, steps_of(jobs[name], name), go_version_of(jobs[name])) for name in wanted]
     if args.list:

@@ -320,9 +320,18 @@ checksums: build sbom
 GORELEASER_VERSION ?= v2.20.5
 release-snapshot:
 	$(GO) run github.com/goreleaser/goreleaser/v2@$(GORELEASER_VERSION) release --snapshot --clean
+# lab-up reuses an existing k8g-lab instead of failing on it. On a CI
+# runner no cluster exists and this creates one; locally the e2e jobs run
+# one after another on the same machine, and the second would otherwise die
+# on "node(s) already exist". Use lab-down first for a clean lab.
 lab-up:
 	mkdir -p .cache/lab
-	$(KIND) create cluster --name k8g-lab --kubeconfig "$(KUBECONFIG)" --wait 120s$(if $(KIND_NODE_IMAGE), --image "$(KIND_NODE_IMAGE)")
+	@if $(KIND) get clusters 2>/dev/null | grep -qx k8g-lab; then \
+		echo "kind cluster k8g-lab already exists; reusing it (make lab-down recreates it)"; \
+		$(KIND) export kubeconfig --name k8g-lab --kubeconfig "$(KUBECONFIG)"; \
+	else \
+		$(KIND) create cluster --name k8g-lab --kubeconfig "$(KUBECONFIG)" --wait 120s$(if $(KIND_NODE_IMAGE), --image "$(KIND_NODE_IMAGE)"); \
+	fi
 lab-apply:
 	./scripts/lab-apply.sh
 e2e: build

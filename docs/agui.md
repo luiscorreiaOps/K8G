@@ -26,6 +26,15 @@ and lowercasing:
 |---|---|
 | `scan` | the findings of the served namespace, one per `TextMessageContent` |
 | `incidents` | the same report grouped by owning workload |
+| `coverage` | what the collection read and what it could not, with the reason |
+| `changes` | per failing workload, its first failure signal, the changes that preceded it and the ones that followed it |
+
+A request is one word and takes no argument: a request with a target would
+have to be parsed, and parsing is what this server does not do.
+
+`changes` reports timing, never cause. A change listed after the first
+failure signal cannot explain that failure — the workload was already
+failing when it landed — and the line says so.
 
 Anything else ends the run with `RunError` and a reason.
 

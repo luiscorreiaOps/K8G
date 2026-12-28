@@ -319,15 +319,37 @@ func Evaluate(b domain.Bundle, r domain.Report, steps []domain.InvestigationStep
 			continue
 		}
 		relevant := set.Suspects(view)
-		if len(relevant) == 0 {
+		later := set.Later(view)
+		if len(relevant) == 0 && len(later) == 0 {
 			continue
 		}
 		if len(result) == MaxHypotheses {
 			return result, true
 		}
+		h := domain.Hypothesis{ID: domain.Hash([]string{"change-hypothesis-v1", root}), Resource: view.Root, Category: CategoryRecentChange, State: "insufficient-evidence", EvidenceRefs: []string{}, ExcludedEvidenceRefs: []string{}}
+		if len(relevant) == 0 {
+			// Every change found landed after the failure had already been
+			// observed. That refutes the hypothesis only when the evidence
+			// covers the whole window before the failure: with expired
+			// Events, a coverage gap or a dependency not collected, a
+			// change that did precede it may simply not be visible, and a
+			// refutation never comes from missing evidence. The later
+			// changes stay listed under recentChanges.afterFailure.
+			if len(view.Limitations) > 0 {
+				continue
+			}
+			// The observation that decides it is the first occurrence of
+			// the failure signal itself, not its latest.
+			h.State = "contradicted"
+			h.Explanation = fmt.Sprintf("No change to this workload or what it depends on preceded its first failure signal (%s). The %d change(s) found within %s all landed after it, so none of them can explain it; the workload was already failing when they arrived (investigation.recentChanges.afterFailure).", view.FirstFailureAt, len(later), view.Window)
+			h.ContradictingEvidenceRefs = append(h.ContradictingEvidenceRefs, view.FirstFailureEvidenceRefs...)
+			sort.Strings(h.ContradictingEvidenceRefs)
+			result = append(result, h)
+			continue
+		}
 		view.Changes = relevant
 		closest := view.Changes[len(view.Changes)-1]
-		h := domain.Hypothesis{ID: domain.Hash([]string{"change-hypothesis-v1", root}), Resource: view.Root, Category: CategoryRecentChange, State: "insufficient-evidence", EvidenceRefs: []string{}, ExcludedEvidenceRefs: []string{}, Explanation: fmt.Sprintf("%d change(s) to this workload or what it depends on preceded its first failure signal within %s, the closest %s before (investigation.recentChanges). Timing is a supporting signal, not causal proof.", len(view.Changes), view.Window, time.Duration(closest.BeforeFailureSeconds)*time.Second)}
+		h.Explanation = fmt.Sprintf("%d change(s) to this workload or what it depends on preceded its first failure signal within %s, the closest %s before (investigation.recentChanges). Timing is a supporting signal, not causal proof.", len(view.Changes), view.Window, time.Duration(closest.BeforeFailureSeconds)*time.Second)
 		visited := map[string]bool{}
 		for _, c := range view.Changes {
 			for _, id := range c.EvidenceRefs {

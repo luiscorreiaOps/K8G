@@ -35,11 +35,12 @@ import (
 )
 
 // productAlpha and productWarmup are what internal/monitor/classify.go
-// constructs its detectors with. The harness measures the shipped
-// configuration first; the sweep explores alternatives.
+// constructs its detectors with, taken from the package itself so the two
+// cannot drift apart. The harness measures the shipped configuration
+// first; the sweep explores alternatives.
 const (
-	productAlpha  = 0.3
-	productWarmup = 5
+	productAlpha  = anomaly.DefaultAlpha
+	productWarmup = anomaly.DefaultWarmup
 )
 
 type window struct {

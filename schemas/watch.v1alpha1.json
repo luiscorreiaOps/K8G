@@ -221,6 +221,9 @@
         "eventTime": {
           "type": "string"
         },
+        "eventFirstTime": {
+          "type": "string"
+        },
         "containers": {
           "type": "array",
           "items": {
@@ -2485,6 +2488,12 @@
         },
         "truncated": {
           "type": "boolean"
+        },
+        "afterFailure": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RecentChange"
+          }
         },
         "oldestEventAt": {
           "type": "string",

@@ -38,7 +38,7 @@ Clusters reached through a credential plugin (EKS, GKE) need
 |---|---|---|
 | Prometheus-compatible | Tested | `scripts/e2e.sh` and the rightsize and SLO paths query a real endpoint in the lab |
 | OpenTelemetry Collector (export) | Tested | `scripts/otel-e2e.py` exports traces, metrics and logs to a live `otelcol-contrib` |
-| OpenTelemetry Collector (ingestion) | Tested | `scripts/webhook-adapters-e2e.py` has a real collector export to `otlp-receive-serve` with bearertokenauth |
+| OpenTelemetry Collector (ingestion) | Tested | `scripts/webhook-adapters-e2e.py` has a real collector exporting logs and traces to `otlp-receive-serve` with bearertokenauth; metrics are refused by design |
 | Grafana Pyroscope | Tested | `scripts/pyroscope-e2e.py` reads a live self-profile from a real server |
 | Loki, Tempo, Jaeger, Elasticsearch, Grafana | Implemented | typed clients with `httptest` contract tests; no run against a real instance in this repository |
 

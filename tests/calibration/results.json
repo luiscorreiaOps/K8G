@@ -1,12 +1,12 @@
 {
-  "alpha": 0.3,
+  "alpha": 0.1,
   "warmup": 5,
-  "totalObservations": 2360,
-  "totalLabeledWindows": 7,
-  "totalDetectedWindows": 7,
-  "totalFalsePositives": 405,
+  "totalObservations": 2655,
+  "totalLabeledWindows": 8,
+  "totalDetectedWindows": 8,
+  "totalFalsePositives": 79,
   "windowRecall": 1,
-  "falsePositivesPer1000": 171.61016949152543,
+  "falsePositivesPer1000": 29.75517890772128,
   "series": [
     {
       "series": "daily-cycle",
@@ -15,9 +15,9 @@
       "labeledWindows": 0,
       "detectedWindows": 0,
       "missedWindows": 0,
-      "falsePositives": 127,
-      "falsePositivesPer1000": 430.50847457627117,
-      "trendShiftFalsePositives": 103,
+      "falsePositives": 15,
+      "falsePositivesPer1000": 50.847457627118644,
+      "trendShiftFalsePositives": 12,
       "meanLeadObservations": 0
     },
     {
@@ -27,9 +27,9 @@
       "labeledWindows": 3,
       "detectedWindows": 3,
       "missedWindows": 0,
-      "falsePositives": 64,
-      "falsePositivesPer1000": 216.94915254237287,
-      "trendShiftFalsePositives": 18,
+      "falsePositives": 11,
+      "falsePositivesPer1000": 37.28813559322034,
+      "trendShiftFalsePositives": 2,
       "meanLeadObservations": 0
     },
     {
@@ -39,9 +39,9 @@
       "labeledWindows": 1,
       "detectedWindows": 1,
       "missedWindows": 0,
-      "falsePositives": 43,
-      "falsePositivesPer1000": 145.76271186440678,
-      "trendShiftFalsePositives": 43,
+      "falsePositives": 1,
+      "falsePositivesPer1000": 3.389830508474576,
+      "trendShiftFalsePositives": 1,
       "meanLeadObservations": 0
     },
     {
@@ -51,9 +51,9 @@
       "labeledWindows": 0,
       "detectedWindows": 0,
       "missedWindows": 0,
-      "falsePositives": 62,
-      "falsePositivesPer1000": 210.16949152542372,
-      "trendShiftFalsePositives": 36,
+      "falsePositives": 28,
+      "falsePositivesPer1000": 94.91525423728814,
+      "trendShiftFalsePositives": 7,
       "meanLeadObservations": 0
     },
     {
@@ -63,9 +63,9 @@
       "labeledWindows": 1,
       "detectedWindows": 1,
       "missedWindows": 0,
-      "falsePositives": 35,
-      "falsePositivesPer1000": 118.64406779661017,
-      "trendShiftFalsePositives": 10,
+      "falsePositives": 1,
+      "falsePositivesPer1000": 3.389830508474576,
+      "trendShiftFalsePositives": 0,
       "meanLeadObservations": 0
     },
     {
@@ -75,10 +75,10 @@
       "labeledWindows": 1,
       "detectedWindows": 1,
       "missedWindows": 0,
-      "falsePositives": 15,
-      "falsePositivesPer1000": 50.847457627118644,
-      "trendShiftFalsePositives": 3,
-      "meanLeadObservations": 2
+      "falsePositives": 2,
+      "falsePositivesPer1000": 6.779661016949152,
+      "trendShiftFalsePositives": 0,
+      "meanLeadObservations": 12
     },
     {
       "series": "steady-noise",
@@ -87,10 +87,22 @@
       "labeledWindows": 0,
       "detectedWindows": 0,
       "missedWindows": 0,
-      "falsePositives": 21,
-      "falsePositivesPer1000": 71.1864406779661,
-      "trendShiftFalsePositives": 0,
+      "falsePositives": 5,
+      "falsePositivesPer1000": 16.949152542372882,
+      "trendShiftFalsePositives": 2,
       "meanLeadObservations": 0
+    },
+    {
+      "series": "sub-spike-drift",
+      "origin": "synthetic",
+      "observations": 295,
+      "labeledWindows": 1,
+      "detectedWindows": 1,
+      "missedWindows": 0,
+      "falsePositives": 3,
+      "falsePositivesPer1000": 10.169491525423728,
+      "trendShiftFalsePositives": 0,
+      "meanLeadObservations": 16
     },
     {
       "series": "sustained-step",
@@ -99,9 +111,9 @@
       "labeledWindows": 1,
       "detectedWindows": 1,
       "missedWindows": 0,
-      "falsePositives": 38,
-      "falsePositivesPer1000": 128.8135593220339,
-      "trendShiftFalsePositives": 16,
+      "falsePositives": 13,
+      "falsePositivesPer1000": 44.067796610169495,
+      "trendShiftFalsePositives": 4,
       "meanLeadObservations": 0
     }
   ]

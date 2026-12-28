@@ -350,3 +350,72 @@ func TestTimelineAndFirstFailureOfOneResource(t *testing.T) {
 		t.Fatal("a resource without a failing finding has a failure signal")
 	}
 }
+
+// TestFirstFailureUsesTheEventsFirstOccurrence: a repeating Warning Event
+// says when the failure was last seen in EventTime and when it began in
+// EventFirstTime. Anchoring the window on the latest occurrence makes every
+// change since the failure began look like it preceded it.
+func TestFirstFailureUsesTheEventsFirstOccurrence(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	ref := func(kind, apiVersion, name string) domain.ResourceRef {
+		return domain.ResourceRef{Cluster: "c", APIVersion: apiVersion, Kind: kind, Namespace: "demo", Name: name, UID: "uid-" + name}
+	}
+	dep, rs, pod := ref("Deployment", "apps/v1", "web"), ref("ReplicaSet", "apps/v1", "web-7d9"), ref("Pod", "v1", "web-7d9-a")
+	build := func(first string) *domain.RecentChanges {
+		obs := []domain.Observation{
+			{Ref: dep, CreatedAt: "2026-11-01T00:00:00Z"},
+			{Ref: rs, Owners: []domain.ResourceRef{dep}, CreatedAt: "2026-12-07T11:50:00Z", Revision: "3"},
+			{Ref: pod, Owners: []domain.ResourceRef{rs}},
+			{Ref: ref("Event", "v1", "backoff"), Regarding: &pod, EventReason: "BackOff", EventCount: 40,
+				EventTime: "2026-12-07T11:59:00Z", EventFirstTime: first},
+		}
+		b := domain.Bundle{CollectedAt: now}
+		for _, o := range obs {
+			b.Evidence = append(b.Evidence, evidence.New(o, now))
+		}
+		g := graph.Build(b)
+		findings := []domain.Finding{{ID: "f", Analyzer: "pod.crash-loop", Severity: "warning", Resource: pod}}
+		return ForTarget(b, g, findings, pod.Key(), DefaultWindow)
+	}
+	// The failure began an hour before the rollout: the rollout cannot have
+	// preceded it, and is reported as a change after the failure.
+	view := build("2026-12-07T10:45:00Z")
+	if view == nil {
+		t.Fatal("expected a view")
+	}
+	if view.FirstFailureAt != "2026-12-07T10:45:00Z" {
+		t.Fatalf("expected the window to be anchored on the first occurrence, got %s", view.FirstFailureAt)
+	}
+	for _, c := range view.Changes {
+		if c.Resource.Kind == "ReplicaSet" {
+			t.Fatalf("a rollout after the failure began must not be a change that preceded it: %+v", c)
+		}
+	}
+	found := false
+	for _, c := range view.AfterFailure {
+		if c.Resource.Kind == "ReplicaSet" {
+			found = true
+			if c.BeforeFailureSeconds >= 0 {
+				t.Errorf("a change after the failure must report a negative distance, got %d", c.BeforeFailureSeconds)
+			}
+		}
+	}
+	if !found {
+		t.Error("expected the rollout to be listed as a change after the failure")
+	}
+	// The other side: a first occurrence after the rollout leaves it a
+	// change that did precede the failure.
+	view = build("2026-12-07T11:55:00Z")
+	if view == nil || view.FirstFailureAt != "2026-12-07T11:55:00Z" {
+		t.Fatalf("expected the later first occurrence to anchor the window, got %+v", view)
+	}
+	found = false
+	for _, c := range view.Changes {
+		if c.Resource.Kind == "ReplicaSet" {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("expected the rollout to precede a failure that began after it")
+	}
+}

@@ -238,6 +238,13 @@ func (v *reportView) recentChanges(rc domain.RecentChanges) {
 	if rc.Truncated {
 		v.wrapped(3, 0, tui.Meta, "Older changes omitted.")
 	}
+	if len(rc.AfterFailure) > 0 {
+		v.wrapped(3, 0, tui.Meta, "After the first failure signal, so none of these can explain it:")
+		for _, c := range rc.AfterFailure {
+			v.line("   " + v.caps.Paint(tui.Meta, c.At))
+			v.wrapped(5, 0, tui.Plain, evidence.Safe(fmt.Sprintf("%s %s: %s", c.Resource.Kind, c.Resource.Name, c.Summary)))
+		}
+	}
 	for _, c := range rc.Context {
 		v.wrapped(3, 2, tui.Meta, evidence.Safe("context: "+c))
 	}
