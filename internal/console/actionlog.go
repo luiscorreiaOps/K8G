@@ -92,14 +92,13 @@ func firstLine(err error) string {
 // clearConfirmFor is how long a first c waits for the second.
 const clearConfirmFor = 5 * time.Second
 
-// actionLog is the log's page: a stream of timestamped lines grouped by
-// day, newest first, unlike the console's lists so it reads as a log.
+// actionLog is the log's page: one timestamped line per action with its
+// level and key=value fields, newest first, so it reads as a log file.
 func (s *state) actionLog() page {
 	return page{title: "Action log", live: func(st *state, filter string) page { return st.actionLogPage(filter) }}
 }
 
 func (s *state) actionLogPage(filter string) page {
-	g := s.caps.G()
 	p := page{title: "Action log", buttons: []button{{"c", "Clear", func(st *state) *job { st.clearActionLog(time.Now()); return nil }}}}
 	b, ok := s.history()
 	if !ok {
@@ -124,43 +123,35 @@ func (s *state) actionLogPage(filter string) page {
 	}
 	p.foot = append(p.foot, footnote("what the console did for you, kept on this machine; changes are in console-audit.log, which this never clears"))
 	q := parseQuery(filter)
-	day := ""
 	shown := 0
-	gutter := "│"
-	if !s.caps.Unicode {
-		gutter = "|"
-	}
+	// One log line per action: time, level, then key=value fields, cut at
+	// the screen's edge (nowrap) like a terminal shows a log file.
+	p.nowrap = true
 	for i := len(acts) - 1; i >= 0; i-- {
 		a := acts[i]
-		t := a.Time.Local()
-		mark, role := g.Check, tui.OK
-		switch a.Status {
-		case "failed", "timeout":
-			mark, role = g.Cross, tui.Critical
-		case "refused":
-			mark, role = g.Cross, tui.Warning
-		case "cancelled":
-			mark, role = "-", tui.Meta
-		}
-		text := strings.Join([]string{a.Kind, a.What, a.Status, a.Detail}, " ")
+		text := strings.Join([]string{a.Kind, a.What, a.Status, a.Detail, a.Level()}, " ")
 		if !q.empty() && !q.match(fold(text)) {
 			continue
 		}
-		if d := t.Format("Mon 02 Jan 2006"); d != day {
-			day = d
-			if shown > 0 {
-				p.body = append(p.body, nil)
+		role := map[string]tui.Role{"INFO": tui.Info, "WARN": tui.Warning, "ERROR": tui.Critical}[a.Level()]
+		l := txt(" ", tui.Meta, a.LogTime()+"  ", role, fmt.Sprintf("%-5s", a.Level()), tui.Plain, "  ")
+		for j, f := range a.LogFields() {
+			v := safe(f.Value)
+			vr := tui.Plain
+			switch f.Key {
+			case "action":
+				vr, v = tui.Keyword, fmt.Sprintf("%-11s", v)
+			case "status", "result":
+				if a.Status != "ok" {
+					vr = role
+				}
 			}
-			p.body = append(p.body, txt(" ", tui.Strong, d))
+			if j > 0 {
+				l = append(l, seg{tui.Plain, " "})
+			}
+			l = append(l, txt(tui.Meta, f.Key+"=", vr, v)...)
 		}
-		detail := a.Detail
-		if a.Status != "ok" {
-			detail = strings.TrimSuffix(a.Status+": "+detail, ": ")
-		}
-		// A log line is cut at the screen's edge, never wrapped.
-		detail = trimTo(safe(detail), max(20, s.width-80), g.Ellipsis)
-		p.body = append(p.body, txt(" ", tui.Meta, gutter+" "+t.Format("15:04:05")+"  ", role, mark+" ", tui.Keyword, fmt.Sprintf("%-11s", a.Kind),
-			tui.Plain, fmt.Sprintf("%-40s", trimTo(safe(a.What), 40, g.Ellipsis)), tui.Meta, fmt.Sprintf("  %7s  ", elapsed(a.Took())), role, safe(detail)))
+		p.body = append(p.body, l)
 		shown++
 	}
 	switch {

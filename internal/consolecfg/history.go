@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -249,4 +250,50 @@ func ClearActions(path string) error {
 	}
 	_ = f.Close()
 	return WriteAtomic(path, nil)
+}
+
+// Level is an action's log level: INFO when it went through, WARN when
+// it was refused or cancelled, ERROR when it failed or timed out.
+func (a Action) Level() string {
+	switch a.Status {
+	case "failed", "timeout":
+		return "ERROR"
+	case "refused", "cancelled":
+		return "WARN"
+	}
+	return "INFO"
+}
+
+// LogField is one key=value of an action's log line.
+type LogField struct{ Key, Value string }
+
+// LogFields are an action's log line after its time and level, in
+// key=value form: what ran, on what, its status, how long it took and
+// what came of it. A value with a space or a quote is quoted.
+func (a Action) LogFields() []LogField {
+	f := []LogField{{"action", a.Kind}, {"target", logValue(a.What)}, {"status", a.Status}, {"took", logTook(a.Took())}}
+	if a.Detail != "" {
+		f = append(f, LogField{"result", logValue(a.Detail)})
+	}
+	return f
+}
+
+// LogTime is an action's time as a log line opens with it, local.
+func (a Action) LogTime() string { return a.Time.Local().Format("2006-01-02 15:04:05") }
+
+func logValue(v string) string {
+	if v == "" || strings.ContainsAny(v, " \"=") {
+		return `"` + strings.ReplaceAll(v, `"`, `\"`) + `"`
+	}
+	return v
+}
+
+func logTook(d time.Duration) string {
+	switch {
+	case d < time.Second:
+		return fmt.Sprintf("%dms", d.Milliseconds())
+	case d < time.Minute:
+		return fmt.Sprintf("%.1fs", d.Seconds())
+	}
+	return fmt.Sprintf("%dm%02ds", int(d.Minutes()), int(d.Seconds())%60)
 }

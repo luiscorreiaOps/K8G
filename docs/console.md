@@ -445,12 +445,14 @@ contradicts a flag of the running console is refused.
 
 ### Action log
 
-Preferences > Action log shows what the console did for you, newest
-first, grouped by day: each collection, investigation, k8g command, AI
-question and AI test, when it ran, for how long and how it ended (a
+Preferences > Action log shows what the console did for you as a log,
+newest first: one line per collection, investigation, k8g command, AI
+question and AI test, with its time, a level (INFO when it went through,
+WARN when refused or cancelled, ERROR when it failed or timed out) and
+key=value fields: `action`, `target`, `status`, `took` and `result` (a
 collection's findings and incidents, a command's exit code, the first line
-of an error, a command the console refused). It is a record of actions,
-not of changes: changes stay in `console-audit.log`.
+of an error). It is a record of actions, not of changes: changes stay in
+`console-audit.log`.
 
 The log is `console-history.jsonl` next to the settings file, mode 0600,
 refused when it is a link, belongs to another account or others can write

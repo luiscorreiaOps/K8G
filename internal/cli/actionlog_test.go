@@ -26,7 +26,7 @@ func TestConsoleHistoryShowsAndClearsTheConsolesLog(t *testing.T) {
 		}
 	}
 	code, out, errOut := runK8G(t, "console", "history", "--console-settings", path)
-	if code != 0 || !strings.Contains(out, "console action log") || !strings.Contains(out, "failed: exit 3") || strings.Index(out, "k8g doctor") > strings.Index(out, "dev · observability") {
+	if code != 0 || !strings.Contains(out, "console action log") || !strings.Contains(out, "ERROR  action=run") || !strings.Contains(out, `result="exit 3"`) || strings.Index(out, "k8g doctor") > strings.Index(out, "dev · observability") {
 		t.Fatalf("code %d, out:\n%s\nerr: %s", code, out, errOut)
 	}
 	code, out, _ = runK8G(t, "console", "history", "-o", "json", "--console-settings", path)

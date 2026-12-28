@@ -68,7 +68,7 @@ func TestTheActionLogOpensFromPreferencesAndClearsOnSecondC(t *testing.T) {
 	}
 	m.s.push(m.s.actionLog())
 	v := stripStyle(view(m))
-	for _, want := range []string{"ACTION LOG", "2 actions kept, newest first", "at most 500", "│", "run", "refused", "scan", "findings"} {
+	for _, want := range []string{"ACTION LOG", "2 actions kept, newest first", "at most 500", "WARN   action=run", "status=refused", "INFO   action=scan", "findings"} {
 		if !strings.Contains(v, want) {
 			t.Fatalf("the log lacks %q:\n%s", want, v)
 		}

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 
@@ -75,14 +74,13 @@ func clearConsoleHistory(path, via string) error {
 	return consolecfg.Append(consolecfg.AuditPath(path), consolecfg.Entry{Actor: actor(), Event: "clear-history", File: consolecfg.HistoryPath(path), Via: via})
 }
 
-// renderHistoryText prints the log as the console shows it: days, then a
-// line per action, newest first.
+// renderHistoryText prints the log as the console shows it: a log line
+// per action, newest first.
 func renderHistoryText(out io.Writer, path string, acts []consolecfg.Action, skipped int) error {
 	var caps tui.Caps
 	if tw, ok := out.(*tui.Writer); ok {
 		caps = tw.Caps()
 	}
-	g := caps.G()
 	var b strings.Builder
 	b.WriteString("\n " + caps.Badge(tui.Fox, "K8G") + " " + caps.Paint(tui.Strong, "console action log") + "  " + caps.Paint(tui.Meta, evidence.Safe(path)) + "\n")
 	b.WriteString("   " + caps.Paint(tui.Meta, fmt.Sprintf("%d kept, newest first; at most %d, past that the oldest go", len(acts), consolecfg.HistoryMax)) + "\n")
@@ -92,46 +90,29 @@ func renderHistoryText(out io.Writer, path string, acts []consolecfg.Action, ski
 	if len(acts) == 0 {
 		b.WriteString("\n   " + caps.Paint(tui.Meta, "nothing logged yet") + "\n")
 	}
-	day := ""
+	if len(acts) > 0 {
+		b.WriteString("\n")
+	}
+	// The console's log line: time, level, key=value fields.
 	for i := len(acts) - 1; i >= 0; i-- {
 		a := acts[i]
-		t := a.Time.Local()
-		if d := t.Format("Mon 02 Jan 2006"); d != day {
-			day = d
-			b.WriteString("\n " + caps.Paint(tui.Strong, d) + "\n")
+		role := map[string]tui.Role{"INFO": tui.Info, "WARN": tui.Warning, "ERROR": tui.Critical}[a.Level()]
+		parts := []string{caps.Paint(tui.Meta, a.LogTime()), caps.Paint(role, fmt.Sprintf("%-5s", a.Level()))}
+		var fields []string
+		for _, f := range a.LogFields() {
+			v, vr := evidence.Safe(f.Value), tui.Plain
+			switch f.Key {
+			case "action":
+				vr, v = tui.Keyword, fmt.Sprintf("%-11s", v)
+			case "status", "result":
+				if a.Status != "ok" {
+					vr = role
+				}
+			}
+			fields = append(fields, caps.Paint(tui.Meta, f.Key+"=")+caps.Paint(vr, v))
 		}
-		mark, role := g.Check, tui.OK
-		switch a.Status {
-		case "failed", "timeout":
-			mark, role = g.Cross, tui.Critical
-		case "refused":
-			mark, role = g.Cross, tui.Warning
-		case "cancelled":
-			mark, role = "-", tui.Meta
-		}
-		detail := a.Detail
-		if a.Status != "ok" {
-			detail = strings.TrimSuffix(a.Status+": "+detail, ": ")
-		}
-		what := []rune(a.What)
-		if len(what) > 40 {
-			what = append(what[:40-len([]rune(g.Ellipsis))], []rune(g.Ellipsis)...)
-		}
-		fmt.Fprintf(&b, " %s %s  %s %s%s  %s  %s\n", caps.Paint(tui.Meta, "│"), caps.Paint(tui.Meta, t.Format("15:04:05")), caps.Paint(role, mark),
-			caps.Paint(tui.Keyword, fmt.Sprintf("%-11s", a.Kind)), fmt.Sprintf("%-40s", string(what)), caps.Paint(tui.Meta, fmt.Sprintf("%7s", humanTook(a))), caps.Paint(role, detail))
+		b.WriteString(" " + strings.Join(parts, "  ") + "  " + strings.Join(fields, " ") + "\n")
 	}
 	_, err := io.WriteString(out, b.String()+"\n")
 	return err
-}
-
-// humanTook is an action's duration, short.
-func humanTook(a consolecfg.Action) string {
-	d := a.Took()
-	switch {
-	case d < 10*time.Second:
-		return fmt.Sprintf("%.1fs", d.Seconds())
-	case d.Minutes() < 1:
-		return fmt.Sprintf("%ds", int(d.Seconds()))
-	}
-	return fmt.Sprintf("%dm%02ds", int(d.Minutes()), int(d.Seconds())%60)
 }
