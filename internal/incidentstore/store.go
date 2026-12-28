@@ -16,7 +16,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -222,6 +224,55 @@ func isBusy(err error) bool {
 }
 
 func (s *Store) Close() error { return s.db.Close() }
+
+// OpenReadOnly opens the existing database at path for reading only: the
+// file is never created, migrated or made private, and SQLite refuses any
+// write (mode=ro, query_only). SQLite may add the -wal and -shm files a
+// reader of a WAL database needs, with the database file's mode, as any
+// reader would. Its schema must be the one this binary writes, so every
+// query matches the tables; an older file is upgraded by any command that
+// opens it with Open.
+func OpenReadOnly(path string) (*Store, error) {
+	if path == "" {
+		return nil, errors.New("incidentstore: path must not be empty")
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	st, err := os.Stat(abs)
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("incidentstore: %s is not a regular file", path)
+	}
+	// A file: URI is the only form the driver opens with mode=ro; the
+	// path is escaped so '?' or '#' in a name stay part of it.
+	u := url.URL{Scheme: "file", Path: filepath.ToSlash(abs), RawQuery: "mode=ro&_pragma=busy_timeout(5000)&_pragma=query_only(1)"}
+	if runtime.GOOS == "windows" {
+		u.Path = "/" + u.Path
+	}
+	db, err := sql.Open("sqlite", u.String())
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	var version int
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+		_ = db.Close()
+		return nil, explainCantOpen(abs, err)
+	}
+	if version > schemaVersion {
+		_ = db.Close()
+		return nil, fmt.Errorf("incidentstore: the database was written by a newer k8g (schema %d, this binary reads %d): read it with that version", version, schemaVersion)
+	}
+	if version != schemaVersion {
+		_ = db.Close()
+		return nil, fmt.Errorf("incidentstore: run 'k8g db size --db FILE' once to upgrade the database: it was written by an older k8g (schema %d, this binary reads %d) and a read never upgrades it", version, schemaVersion)
+	}
+	return &Store{db: db, path: abs}, nil
+}
 
 // migrations[i] upgrades the schema from version i-1 to i (index 0 is
 // unused). They are applied incrementally from the current PRAGMA

@@ -412,6 +412,34 @@ roleRef:
   kind: Role
   name: {{ printf "%s-%s-cni-reader" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
   apiGroup: rbac.authorization.k8s.io
+---
+# Calico installed by its operator runs calico-node in calico-system, a
+# namespace most clusters lack, so a Role there could not be created. Get
+# on the DaemonSet named calico-node only, in any namespace: where it is
+# absent the read answers NotFound, which the detection needs to claim
+# "not-enforced"; a forbidden read would leave the verdict unknown.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ printf "%s-%s-calico-cni-reader" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
+rules:
+  - apiGroups: [apps]
+    resources: [daemonsets]
+    resourceNames: [calico-node]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ printf "%s-%s-calico-cni-reader" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "k8g.name" . }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  kind: ClusterRole
+  name: {{ printf "%s-%s-calico-cni-reader" (include "k8g.name" .) .Release.Namespace | trunc 63 | trimSuffix "-" }}
+  apiGroup: rbac.authorization.k8s.io
 {{- end }}
 {{- if or .Values.api.serviceAccountAuth.enabled (and (eq .Values.mode "otlp-receive") .Values.otlpReceive.serviceAccountAuth) }}
 ---

@@ -273,17 +273,41 @@ func ask(out io.Writer, in *bufio.Reader, question string, def bool) bool {
 // openExistingStore opens the incidents database at path for a command
 // that only reads it (named in messages), refusing a path that does not
 // exist instead of creating an empty database there: a mistyped --db
-// would otherwise answer "nothing found".
+// would otherwise answer "nothing found". It opens the file read-only
+// (incidentstore.OpenReadOnly): a command that only reads the database
+// never migrates it, changes its mode or writes it, so the console, which
+// runs these commands on its --db, never writes it either.
 func openExistingStore(path, command string) (*incidentstore.Store, error) {
-	if path == "" {
-		return nil, fail(2, command+" requires --db")
+	if err := requireExistingDB(path, command); err != nil {
+		return nil, err
 	}
-	if _, err := os.Stat(path); err != nil {
-		return nil, fail(2, "--db "+evidence.Safe(path)+" does not exist: the database is created by 'k8g incidents --db' or 'k8g watch --db'; "+command+" only reads an existing one")
+	store, err := incidentstore.OpenReadOnly(path)
+	if err != nil {
+		return nil, fail(1, "cannot open incidents database: "+storageError(err))
+	}
+	return store, nil
+}
+
+// openExistingStoreToWrite is openExistingStore for a command that
+// records in the database (a case action): it opens it normally, which
+// upgrades an older schema in place.
+func openExistingStoreToWrite(path, command string) (*incidentstore.Store, error) {
+	if err := requireExistingDB(path, command); err != nil {
+		return nil, err
 	}
 	store, err := incidentstore.Open(path)
 	if err != nil {
 		return nil, fail(1, "cannot open incidents database: "+storageError(err))
 	}
 	return store, nil
+}
+
+func requireExistingDB(path, command string) error {
+	if path == "" {
+		return fail(2, command+" requires --db")
+	}
+	if _, err := os.Stat(path); err != nil {
+		return fail(2, "--db "+evidence.Safe(path)+" does not exist: the database is created by 'k8g incidents --db' or 'k8g watch --db'; "+command+" only works on an existing one")
+	}
+	return nil
 }

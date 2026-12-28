@@ -7,14 +7,14 @@ opens a row or a `[n]` button.
 
 | Screen or page | Shows |
 |---|---|
-| Overview | source, scope, coverage, findings by severity, top incidents |
+| Overview | source, scope, when the snapshot was collected and how long it took, coverage, findings by severity, top incidents |
 | Findings | every finding, most severe first; `/` filters |
-| Incidents | findings grouped by owning workload; `/` filters |
+| Incidents | findings grouped by owning workload; with `--db`, how many times each was recorded and when first and last; `/` filters |
 | Map: chooser | workloads and Services to draw a map from |
 | Map: tree | ownership tree of one resource, then what selects, scales or routes to it |
 | Coverage | each resource list with status, objects and reason |
 | Help | keys, commands and the safety statement |
-| Finding detail | observation, next step, knowledge pack entry, evidence references |
+| Finding detail | observation, next step, knowledge pack entry, each piece of evidence with the object it observed and when, and a warning when it was read from partial lists |
 | Investigation | runbook steps, hypotheses ranked by evidence, recent changes, findings in scope |
 | Resource findings | the findings of one resource on the map |
 | Explain | the knowledge pack entry of a rule |

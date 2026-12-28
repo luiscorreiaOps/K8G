@@ -37,7 +37,8 @@ selectors in Antrea policies are stored the same way. Pod IPs
 
 Only one network plugin enforces policy, so its semantics decide how policies
 combine. The engine comes from the enforcement detection
-(`networkPolicyInsight`, `kube-system` DaemonSets):
+(`networkPolicyInsight`: the plugin DaemonSets in `kube-system`, and
+`calico-node` in `calico-system`, where Calico's operator runs it):
 
 - `calico-node` or `canal`: Calico semantics.
 - `antrea-agent`: Antrea semantics.

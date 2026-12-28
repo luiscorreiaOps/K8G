@@ -20,6 +20,9 @@ contains.
 - Network reachability (`k8g reach`) from NetworkPolicy, including Cilium,
   Calico and Antrea; node disruption findings for Karpenter, Cluster
   Autoscaler, AWS, GKE and AKS.
+- `networkpolicy.not-enforced` only when every policy engine DaemonSet
+  was read, including `calico-node` in `calico-system`, where Calico's
+  operator runs it; one that could not be read makes enforcement unknown.
 - Hypotheses that independently collected facts refute are marked
   contradicted and ranked at zero confidence, never as a cause: every PVC
   of the Pod Bound, containers that are Ready, containers whose images are
@@ -90,6 +93,9 @@ contains.
 - Console SRE screen (`s`): SLOs, SLAs and incidents over any period,
   loaded in modules, sortable, with forms that edit the SRE file on the
   workstation; every shown command can be copied with `e` or a click.
+- With `--db`, console incidents show how often and since when each was
+  recorded, read without writing the file; a finding's evidence names
+  the object it observed and when.
 - Text reports laid out for people, colored on a terminal; `-o json` and
   `-o yaml` for machines.
 - `k8g otlp-receive-serve`: an authenticated OTLP/HTTP receiver, so an
@@ -111,7 +117,8 @@ contains.
   processes on one `--db` queue and send each notification once.
 - `integrations test` resolves the PagerDuty alert it opens, and
   `--notify-pagerduty-events-url` reaches EU accounts or a local receiver;
-  given without a routing key file it is an error, never ignored.
+  given without a routing key file it is an error, never ignored. The
+  resolve is sent even after a failed or interrupted trigger.
 - Commands that only read `--db` (incidents, cases list/show/metrics/
   verify, slo, sla, ask, the console) open it read-only: they never
   migrate it, change its mode or write it.

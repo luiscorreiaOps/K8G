@@ -58,12 +58,16 @@ k8g cases resolve --db ~/k8g/incidents.db --id <incident-id> \
 k8g cases metrics --db ~/k8g/incidents.db --since 30d`}
 	var dbPath string
 	root.PersistentFlags().StringVar(&dbPath, "db", "", "SQLite file written by 'k8g incidents --db' or 'k8g watch --db' (required)")
+	// Reading commands open the file read-only; an action records in it.
 	open := func(name string) (*incidentstore.Store, error) {
 		return openExistingStore(dbPath, "cases "+name)
 	}
+	openToWrite := func(name string) (*incidentstore.Store, error) {
+		return openExistingStoreToWrite(dbPath, "cases "+name)
+	}
 	root.AddCommand(casesListCommand(out, output, open), casesShowCommand(out, output, open))
 	for _, a := range casesActions {
-		root.AddCommand(casesActionCommand(out, output, open, a))
+		root.AddCommand(casesActionCommand(out, output, openToWrite, a))
 	}
 	root.AddCommand(casesMetricsCommand(out, output, open), casesVerifyCommand(out, output, open))
 	return root

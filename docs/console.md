@@ -11,7 +11,7 @@ k8g console -n shop,payments --context prod --allow-exec-auth
 k8g console --file bundle.json           # an exported snapshot, offline
 k8g console --plain                      # numbered text pages
 k8g console --model-endpoint http://127.0.0.1:11434 --model qwen2.5:7b   # with AI answers
-k8g console --db ~/k8g/incidents.db      # :cases list and :incidents list read it
+k8g console --db ~/k8g/incidents.db      # incident history; :cases, :incidents list
 k8g console --sre-file sre.yaml --language pt-BR   # :slo status; answers in Portuguese
 ```
 
@@ -309,10 +309,11 @@ Every argument is checked against letters, digits and `. _ : @ + = -`, at
 most 128 characters and twelve arguments; only the listed flags and
 values are accepted (a resource takes one or two `/`, a list commas), and
 `--db` is the console's own: a `--db` file that does not exist is never
-created, and its content is not changed, but SQLite opens it in WAL mode,
-so the command creates `-wal` and `-shm` files beside it while it runs
-(removed when it exits cleanly; a run the console cancels or times out can
-leave them) and needs the directory to be writable. A run stops after two
+created, and every command the console runs on it opens it read-only, so
+it is never migrated, never made private and never written. A file of an
+older schema is refused with the command that upgrades it. A reader of a
+WAL database may still add the `-wal` and `-shm` files beside it, with the
+database file's mode, so the directory must be writable. A run stops after two
 minutes (six for `rightsize`, which reads up to five minutes of usage
 history) or at 2 MiB or 20,000 lines of output, `x` cancels it, and one
 runs at a time.

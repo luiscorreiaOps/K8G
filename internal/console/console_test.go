@@ -724,7 +724,7 @@ func TestOverviewNamesTheCluster(t *testing.T) {
 	f = fixture(t)
 	f.snap.Cluster = ClusterInfo{Name: "lab", Version: "v1.37.0"}
 	m = start(t, f, plainCaps, 120, 30)
-	if v := m.view(); !strings.Contains(v, "Cluster  replay fixture  cluster lab · Kubernetes v1.37.0") || !strings.Contains(v, "KubeGuardrail") || !strings.Contains(v, "Snapshot") {
+	if v := m.view(); !strings.Contains(v, "Cluster    replay fixture  cluster lab · Kubernetes v1.37.0") || !strings.Contains(v, "KubeGuardrail") || !strings.Contains(v, "Collected") || !strings.Contains(v, "took ") {
 		t.Fatalf("with names:\n%s", v)
 	}
 }

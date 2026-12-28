@@ -254,8 +254,10 @@ antreaPolicies:
   enabled: false
 networkPolicyInsight:
   # Role in kube-system allowing get on the named network plugin DaemonSets
-  # only (aws-node, calico-node, cilium, ...), so scans can report
-  # networkpolicy.not-enforced when policies exist but are not applied.
+  # only (aws-node, calico-node, cilium, ...), plus get on DaemonSets named
+  # calico-node in any namespace (Calico's operator runs it in
+  # calico-system), so scans can report networkpolicy.not-enforced when
+  # policies exist but are not applied.
   enabled: false
 clusterPolicyReports:
   # Cluster-scoped ClusterPolicyReports (results for Namespaces, ClusterRoles

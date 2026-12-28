@@ -519,13 +519,15 @@ func (s *state) overview() page {
 	if id := r.Cluster; id != "" && s.snap.Cluster.Name == "" {
 		about = append(about, "id "+safe(id[:min(len(id), 12)]))
 	}
-	label := func(name string) seg { return seg{tui.Meta, fmt.Sprintf("%-9s", name)} }
+	label := func(name string) seg { return seg{tui.Meta, fmt.Sprintf("%-11s", name)} }
 	info := []line{
 		txt(tui.Strong, "KubeGuardrail"),
 		txt(tui.Meta, "Kubernetes operational intelligence"),
 		append(line{label("Cluster")}, txt(tui.Plain, safe(cluster), tui.Meta, "  "+strings.Join(about, sep))...),
 		append(line{label("Scope")}, txt(tui.Plain, safe(scope))...),
-		append(line{label("Snapshot")}, txt(tui.Plain, s.snap.Bundle.CollectedAt.UTC().Format("15:04:05 UTC")+sep+s.snap.Took.Round(100*time.Millisecond).String())...),
+		// The collection's clock time, then how long it took: "took" so
+		// the duration is not read as the snapshot's age.
+		append(line{label("Collected")}, txt(tui.Plain, clockStamp(s.snap.Bundle.CollectedAt, time.Now()), tui.Meta, sep+"took "+s.snap.Took.Round(100*time.Millisecond).String())...),
 		append(line{label("Coverage")}, txt(tui.CoverageRole(status), g.Dot+" "+capital(status), tui.Meta, fmt.Sprintf("  %d/%d lists%s%d objects", complete, total, sep, len(s.snap.Bundle.Evidence)))...),
 	}
 	// The mark on the left, the cluster facts beside it; the facts may
@@ -638,7 +640,39 @@ func (s *state) incidents() table {
 	is := domain.SortedIncidents(s.snap.Report.Incidents)
 	p := page{title: tabs[tabIncidents], empty: "  No incidents in this snapshot."}
 	rows, acts := s.incidentRows(is)
-	tb := s.newTable(tabIncidents, p, []string{"  SEVERITY", "RESOURCE", "FINDINGS", "RULES"}, incidentCols, rows, func(i, col int) sortKey { return incidentKey(is[i], col) })
+	heads, cols := []string{"  SEVERITY", "RESOURCE", "FINDINGS", "RULES"}, incidentCols
+	key := func(i, col int) sortKey { return incidentKey(is[i], col) }
+	hist := s.snap.History
+	if hist != nil {
+		// With --db, how often and since when each incident was recorded
+		// goes before the rules, which take the rest of the row.
+		for i, inc := range is {
+			rows[i] = append(rows[i][:3:3], append(seenCells(hist, inc.ID), rows[i][3])...)
+		}
+		heads = []string{"  SEVERITY", "RESOURCE", "FINDINGS", "SEEN", "FIRST SEEN", "LAST SEEN", "RULES"}
+		cols = []col{{}, {max: 48}, {}, {right: true}, {}, {}, {}}
+		key = func(i, col int) sortKey {
+			h, ok := hist[is[i].ID]
+			switch col {
+			case 4:
+				return sortKey{n: h.Occurrences}
+			case 5:
+				if !ok {
+					return sortKey{}
+				}
+				return sortKey{n: int(h.FirstSeen.Unix())}
+			case 6:
+				if !ok {
+					return sortKey{}
+				}
+				return sortKey{n: int(h.LastSeen.Unix())}
+			case 7:
+				return incidentKey(is[i], 4)
+			}
+			return incidentKey(is[i], col)
+		}
+	}
+	tb := s.newTable(tabIncidents, p, heads, cols, rows, key)
 	tb.search = make([]string, len(is))
 	for i := range tb.items {
 		tb.items[i].act = acts[i]
@@ -651,8 +685,22 @@ func (s *state) incidents() table {
 		return []line{countLine(n, len(is), "incident", "incidents", parseQuery(s.filter))}
 	}
 	tb.p.foot = []line{footnote("ownership correlation is not causal proof: an incident groups findings by owning workload")}
+	if hist != nil {
+		tb.p.foot = append(tb.p.foot, footnote("SEEN, FIRST SEEN and LAST SEEN come from --db; a dash means --db has no record of it, not that it is new"))
+	}
 	tb.keys = [][2]string{{"Enter", "investigate"}, {"a", "ask AI"}, {"/", "filter"}}
 	return tb
+}
+
+// seenCells are an incident's --db history cells: how many times it was
+// recorded, first and last time, or dashes when --db has no record.
+func seenCells(hist map[string]IncidentSeen, id string) []line {
+	h, ok := hist[id]
+	if !ok {
+		return []line{txt(tui.Meta, "-"), txt(tui.Meta, "-"), txt(tui.Meta, "-")}
+	}
+	at := func(t time.Time) line { return txt(tui.Meta, t.UTC().Format("2006-01-02 15:04")) }
+	return []line{txt(fmt.Sprintf("%dx", h.Occurrences)), at(h.FirstSeen), at(h.LastSeen)}
 }
 
 func (s *state) findings() table {
@@ -742,12 +790,33 @@ func (s *state) findingDetail(f domain.Finding) page {
 			body = append(body, txt("   ", tui.Meta, g.Pointer+" ", c))
 		}
 	}
-	body = append(body, nil, s.section("EVIDENCE", fmt.Sprintf("%d reference(s), confidence %s", len(f.EvidenceRefs), safe(f.Confidence))))
-	for _, id := range f.EvidenceRefs {
-		if len(id) > 12 {
-			id = id[:12]
+	body = append(body, nil, s.section("EVIDENCE", fmt.Sprintf("%d %s, confidence %s", len(f.EvidenceRefs), plural(len(f.EvidenceRefs), "observation", "observations"), safe(f.Confidence))))
+	if f.Completeness != "" && f.Completeness != "complete" {
+		body = append(body, txt("   ", tui.Warning, "read from "+safe(f.Completeness)+" lists: what they miss may change this finding"))
+	}
+	// Each reference names the object it observed and when, from the
+	// snapshot; the short ID ties it to the exported evidence.
+	byID := map[string]domain.Evidence{}
+	if s.snap != nil {
+		for _, e := range s.snap.Bundle.Evidence {
+			byID[e.ID] = e
 		}
-		body = append(body, txt(tui.Meta, "   "+safe(id)))
+	}
+	for _, id := range f.EvidenceRefs {
+		short := id
+		if len(short) > 12 {
+			short = short[:12]
+		}
+		e, ok := byID[id]
+		if !ok {
+			body = append(body, txt(tui.Meta, "   "+safe(short)+"  not in this snapshot"))
+			continue
+		}
+		when := "observed " + clockStamp(e.ObservedAt, time.Now())
+		if e.Observation.EventTime != "" {
+			when = "event " + safe(e.Observation.EventTime)
+		}
+		body = append(body, txt("   ", refSegs(e.Observation.Ref, 0), tui.Meta, "  "+when+"  "+safe(short)))
 	}
 	t := target(f.Resource)
 	return page{title: "Finding", about: safe(f.Analyzer) + " on " + refLabel(f.Resource), body: body, buttons: []button{
@@ -978,4 +1047,15 @@ func keyCol(key string, width int) string {
 		return key + "  "
 	}
 	return fmt.Sprintf("%-*s", width, key)
+}
+
+// clockStamp is t in UTC, with its date when that is not now's date: a
+// snapshot read from --file may be days old, and a bare time of day
+// would read as today.
+func clockStamp(t, now time.Time) string {
+	t, now = t.UTC(), now.UTC()
+	if t.Year() == now.Year() && t.YearDay() == now.YearDay() {
+		return t.Format("15:04:05 UTC")
+	}
+	return t.Format("2006-01-02 15:04:05 UTC")
 }

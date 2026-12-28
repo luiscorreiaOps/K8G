@@ -32,6 +32,19 @@ type Snapshot struct {
 	Notes []string
 	// Cluster names the cluster for people; empty fields are not shown.
 	Cluster ClusterInfo
+	// History is what the console's --db recorded about this snapshot's
+	// incidents, by incident ID; nil without --db. An incident missing
+	// from it was never recorded there, which is not proof it is new.
+	History map[string]IncidentSeen
+}
+
+// IncidentSeen is one incident's record in the --db that 'k8g watch
+// --db' and 'k8g incidents --db' write: the incident ID is the hash of
+// the owning workload and its UID, so it is the same in every snapshot.
+type IncidentSeen struct {
+	FirstSeen, LastSeen time.Time
+	Occurrences         int
+	Lifecycle           string
 }
 
 // ClusterInfo is what people call a cluster, shown beside its ID: the

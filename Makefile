@@ -143,6 +143,7 @@ helm-check:
 	$(HELM) template k8g-ant charts/k8g -n demo --set antreaPolicies.enabled=true | grep -q -- '--include-antrea-policies'
 	$(HELM) template k8g-ant charts/k8g -n demo --set antreaPolicies.enabled=true | grep -q 'resources: \[clusternetworkpolicies, tiers\]'
 	$(HELM) template k8g-cni charts/k8g -n demo --set networkPolicyInsight.enabled=true | grep -q 'resourceNames: \[aws-node, kindnet, calico-node'
+	$(HELM) template k8g-cni charts/k8g -n demo --set networkPolicyInsight.enabled=true | grep -q 'resourceNames: \[calico-node\]'
 	! $(HELM) template k8g-cni charts/k8g -n demo | grep -q -- 'cni-reader\|include-cilium-policies\|include-calico-policies\|include-antrea-policies\|projectcalico\|antrea.io'
 	$(HELM) template k8g-op-signer charts/k8g -n demo --set operator.enabled=true --set operator.remediation.enabled=true --set operator.remediation.existingSecret=s $(OP_REM_STATE) --set operator.remediation.signerConfigFile=signer.json | grep -q -- '--remediation-signer-config=/etc/k8g-remediation/signer.json'
 	! $(HELM) template k8g-op-signer charts/k8g -n demo --set operator.enabled=true --set operator.remediation.enabled=true --set operator.remediation.existingSecret=s $(OP_REM_STATE) --set operator.remediation.signerConfigFile=signer.json | grep -q -- '--remediation-key'

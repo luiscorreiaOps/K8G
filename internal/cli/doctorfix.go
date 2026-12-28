@@ -197,7 +197,7 @@ func withFixes(checks []doctorCheck, coverage []domain.Coverage) []doctorCheck {
 			case strings.HasPrefix(c.Detail, "not-enforced"):
 				c.Fix = "Install or enable a network plugin that enforces NetworkPolicy."
 			default:
-				c.Fix = "K8G could not identify the network plugin. If it enforces NetworkPolicy natively, ignore this. Otherwise let K8G read the network plugin DaemonSets: kubectl -n kube-system create role k8g-cni-reader --verb=get --resource=daemonsets.apps " + cniResourceNames() + " && kubectl -n kube-system create rolebinding k8g-cni-reader --role=k8g-cni-reader --serviceaccount=<namespace>:<serviceaccount>"
+				c.Fix = "K8G could not identify the network plugin. If it enforces NetworkPolicy natively, ignore this. Otherwise let K8G read the network plugin DaemonSets: kubectl -n kube-system create role k8g-cni-reader --verb=get --resource=daemonsets.apps " + cniResourceNames() + " && kubectl -n kube-system create rolebinding k8g-cni-reader --role=k8g-cni-reader --serviceaccount=<namespace>:<serviceaccount>; Calico's operator runs calico-node in calico-system, so allow get on the DaemonSet calico-node there too (or install the chart with networkPolicyInsight.enabled=true)"
 			}
 		case "jira":
 			switch {

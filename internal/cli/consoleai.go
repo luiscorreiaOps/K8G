@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/url"
@@ -19,6 +20,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/consolecfg"
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
+	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/llm/local"
 	"github.com/luiscorreiaOps/K8G/internal/logx"
 	askq "github.com/luiscorreiaOps/K8G/internal/sre/ask"
@@ -35,6 +37,8 @@ var connectionFields = []string{"ai.provider", "ai.endpoint", "ai.model", "ai.ke
 // questions are recorded in the console's audit log instead.
 type consoleAI struct {
 	console.Source
+	// db is the console's --db, read for its incidents' history.
+	db string
 	// Engine selects, correlates and routes questions with
 	// internal/sre/correlate and internal/sre/ask (console.Engine).
 	*console.Engine
@@ -312,6 +316,13 @@ func (c *consoleAI) close() {
 
 func (c *consoleAI) Snapshot(ctx context.Context) (*console.Snapshot, error) {
 	snap, err := c.Source.Snapshot(ctx)
+	if err == nil && c.db != "" {
+		if h, herr := incidentHistory(ctx, c.db, snap.Report.Incidents); herr != nil {
+			snap.Notes = append(snap.Notes, "incident history from --db unavailable: "+herr.Error())
+		} else {
+			snap.History = h
+		}
+	}
 	if err == nil {
 		c.mu.Lock()
 		c.last = snap
@@ -776,4 +787,33 @@ func shellQuote(s string) string {
 		return s
 	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// maxHistoryLookups bounds the --db reads of one snapshot.
+const maxHistoryLookups = 2000
+
+// incidentHistory reads what db recorded about each incident: one lookup
+// by ID through a read-only connection, so the console never creates,
+// migrates or writes the file.
+func incidentHistory(ctx context.Context, db string, incidents []domain.Incident) (map[string]console.IncidentSeen, error) {
+	store, err := incidentstore.OpenReadOnly(db)
+	if err != nil {
+		return nil, err
+	}
+	defer store.Close()
+	out := make(map[string]console.IncidentSeen, len(incidents))
+	for i, inc := range incidents {
+		if i == maxHistoryLookups {
+			break
+		}
+		r, err := store.Get(ctx, inc.ID)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		out[inc.ID] = console.IncidentSeen{FirstSeen: r.FirstSeen, LastSeen: r.LastSeen, Occurrences: r.Occurrences, Lifecycle: r.Lifecycle}
+	}
+	return out, nil
 }

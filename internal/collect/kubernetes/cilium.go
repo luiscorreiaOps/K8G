@@ -3,6 +3,7 @@ package kubernetes
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
@@ -276,12 +277,28 @@ var daemonSetsGVR = schema.GroupVersionResource{Group: "apps", Version: "v1", Re
 
 // policyEngines are kube-system DaemonSets of network plugins that enforce
 // NetworkPolicy. aws-node (EKS VPC CNI) enforces only when its node agent
-// runs with --enable-network-policy=true.
+// runs with --enable-network-policy set to true.
 var policyEngines = []string{"calico-node", "cilium", "antrea-agent", "kube-router", "weave-net", "canal"}
 
-// PolicyEngineDaemonSets lists every DaemonSet name the detection reads.
+// PolicyEngineDaemonSets lists every DaemonSet name the detection reads in
+// kube-system.
 func PolicyEngineDaemonSets() []string {
 	return append([]string{"aws-node", "kindnet"}, policyEngines...)
+}
+
+// CalicoOperatorNamespace is where Calico installed by its operator runs
+// calico-node. On EKS that install sits beside an aws-node without the
+// policy agent, so the detection must read it there too, or it would
+// claim "not-enforced" for a cluster Calico enforces.
+const CalicoOperatorNamespace = "calico-system"
+
+// policyEngineLocations is every namespace/name the detection reads.
+func policyEngineLocations() [][2]string {
+	var out [][2]string
+	for _, name := range PolicyEngineDaemonSets() {
+		out = append(out, [2]string{"kube-system", name})
+	}
+	return append(out, [2]string{CalicoOperatorNamespace, "calico-node"})
 }
 
 // kindnetPolicySince is the first kindnetd image tag (kind v0.24) that
@@ -289,8 +306,8 @@ func PolicyEngineDaemonSets() []string {
 const kindnetPolicySince = "20240813"
 
 // ClassifyEnforcement decides enforcement from the container args and
-// "image=<ref>" entries of the kube-system DaemonSets found. readable is
-// false when no DaemonSet lookup succeeded.
+// "image=<ref>" entries of the engine DaemonSets found, by name. readable
+// is false when no DaemonSet lookup succeeded.
 func ClassifyEnforcement(present map[string][]string, readable bool) domain.NetworkPolicyEnforcement {
 	if !readable {
 		return domain.NetworkPolicyEnforcement{Status: "unknown", Source: "kube-system DaemonSets could not be read"}
@@ -318,27 +335,46 @@ func ClassifyEnforcement(present map[string][]string, readable bool) domain.Netw
 	}
 	if args, ok := present["aws-node"]; ok {
 		for _, a := range args {
-			if a == "--enable-network-policy=true" {
+			if networkPolicyFlagOn(a) {
 				return domain.NetworkPolicyEnforcement{Status: "enforced", Source: "kube-system/aws-node network policy agent"}
 			}
 		}
-		return domain.NetworkPolicyEnforcement{Status: "not-enforced", Source: "kube-system/aws-node runs with --enable-network-policy=false"}
+		return domain.NetworkPolicyEnforcement{Status: "not-enforced", Source: "kube-system/aws-node runs without --enable-network-policy=true"}
 	}
 	return domain.NetworkPolicyEnforcement{Status: "unknown", Source: "no known NetworkPolicy engine found in kube-system"}
+}
+
+// networkPolicyFlagOn reports whether a node agent argument turns
+// NetworkPolicy enforcement on: --enable-network-policy alone (a boolean
+// flag) or with a value that parses as true.
+func networkPolicyFlagOn(arg string) bool {
+	if arg == "--enable-network-policy" {
+		return true
+	}
+	v, ok := strings.CutPrefix(arg, "--enable-network-policy=")
+	if !ok {
+		return false
+	}
+	on, err := strconv.ParseBool(v)
+	return err == nil && on
 }
 
 // DetectNetworkPolicyEnforcement Gets each known DaemonSet and reads only its
 // container args and images.
 func DetectNetworkPolicyEnforcement(ctx context.Context, client dynamic.Interface) domain.NetworkPolicyEnforcement {
 	present := map[string][]string{}
+	where := map[string]string{}
 	readable := false
-	for _, name := range PolicyEngineDaemonSets() {
-		ds, err := client.Resource(daemonSetsGVR).Namespace("kube-system").Get(ctx, name, metav1.GetOptions{})
+	var unread []string
+	for _, loc := range policyEngineLocations() {
+		namespace, name := loc[0], loc[1]
+		ds, err := client.Resource(daemonSetsGVR).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
 			readable = true
 			continue
 		}
 		if err != nil {
+			unread = append(unread, namespace+"/"+name)
 			continue
 		}
 		readable = true
@@ -351,7 +387,26 @@ func DetectNetworkPolicyEnforcement(ctx context.Context, client dynamic.Interfac
 				args = append(args, "image="+image)
 			}
 		}
-		present[name] = args
+		present[name], where[name] = args, namespace
 	}
-	return ClassifyEnforcement(present, readable)
+	e := ClassifyEnforcement(present, readable)
+	// ClassifyEnforcement names engines as kube-system ones; say where an
+	// engine found elsewhere (calico-system) runs.
+	for name, namespace := range where {
+		if namespace != "kube-system" {
+			e.Source = strings.Replace(e.Source, "kube-system/"+name, namespace+"/"+name, 1)
+		}
+	}
+	return withUnread(e, unread)
+}
+
+// withUnread keeps "not-enforced" a fact: an engine DaemonSet that could
+// not be read (forbidden, timed out) may be the one enforcing, so the
+// verdict is then unknown. "enforced" rests on an engine that was read.
+// unread holds namespace/name.
+func withUnread(e domain.NetworkPolicyEnforcement, unread []string) domain.NetworkPolicyEnforcement {
+	if e.Status != "not-enforced" || len(unread) == 0 {
+		return e
+	}
+	return domain.NetworkPolicyEnforcement{Status: "unknown", Source: strings.Join(unread, ", ") + " could not be read"}
 }

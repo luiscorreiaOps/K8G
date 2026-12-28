@@ -1231,3 +1231,20 @@ func TestNormalizeCollectsPodConfigMapAndSecretNamesOnly(t *testing.T) {
 		}
 	}
 }
+
+// TestAnUnreadEngineMakesNotEnforcedUnknown pins that "not-enforced" is
+// claimed only when every engine DaemonSet was read: a forbidden one may be
+// the one enforcing.
+func TestAnUnreadEngineMakesNotEnforcedUnknown(t *testing.T) {
+	notEnforced := ClassifyEnforcement(map[string][]string{"aws-node": {"--enable-network-policy=false"}}, true)
+	if got := withUnread(notEnforced, []string{"kube-system/calico-node"}); got.Status != "unknown" || !strings.Contains(got.Source, "kube-system/calico-node could not be read") {
+		t.Fatalf("unread engine: %+v", got)
+	}
+	if got := withUnread(notEnforced, nil); got.Status != "not-enforced" {
+		t.Fatalf("every engine read: %+v", got)
+	}
+	enforced := ClassifyEnforcement(map[string][]string{"calico-node": nil}, true)
+	if got := withUnread(enforced, []string{"kube-system/cilium"}); got.Status != "enforced" {
+		t.Fatalf("an engine that was read enforces: %+v", got)
+	}
+}

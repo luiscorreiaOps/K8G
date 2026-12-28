@@ -867,7 +867,7 @@ func Analyze(b domain.Bundle) domain.Report {
 				scope = "the cluster"
 			}
 			add("networkpolicy.not-enforced", "warning",
-				fmt.Sprintf("%s in %s %s no effect: the network plugin does not enforce NetworkPolicy (%s). All Pod traffic is currently allowed regardless of policy.", policyCount(len(policies)), scope, map[bool]string{true: "has", false: "have"}[len(policies) == 1], enf.Source),
+				fmt.Sprintf("%s in %s %s no effect: the network plugin does not enforce NetworkPolicy (%s), so its rules do not restrict Pod traffic.", policyCount(len(policies)), scope, map[bool]string{true: "has", false: "have"}[len(policies) == 1], enf.Source),
 				"Enable NetworkPolicy enforcement in the network plugin (on EKS, set enableNetworkPolicy to true in the VPC CNI add-on configuration), or install a policy engine such as Calico or Cilium.",
 				policies[0], extra...)
 		}
