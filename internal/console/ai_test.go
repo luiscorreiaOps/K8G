@@ -345,7 +345,7 @@ func TestSettingsScreenEditsLocksAndAppliesDisplay(t *testing.T) {
 		// The description box describes the first setting from the first
 		// frame on.
 		for _, want := range []string{"AI model", "set by --model (locked)", "console only", "Test the AI connection",
-			"WHERE ANSWERS COME FROM", "PRIVACY", "HOW IT ANSWERS", "DISPLAY", "NOW", "answer through your own signed-in AI CLI"} {
+			"WHERE ANSWERS COME FROM", "PRIVACY", "HOW IT ANSWERS", "DISPLAY", "AI answers", "answer through your own signed-in AI CLI"} {
 			if !strings.Contains(v, want) {
 				t.Errorf("settings lack %q:\n%s", want, v)
 			}

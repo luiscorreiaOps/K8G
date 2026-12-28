@@ -192,19 +192,34 @@ func (s *state) answersSummary(rows map[string]SettingRow) line {
 		values[name] = r.Value
 	}
 	a := consolecfg.AnswersFrom(values)
-	l := line{{tui.Plain, " "}, badge(tui.Kind, "NOW"), {tui.Plain, "  "}}
-	role := tui.Plain
-	switch {
-	case a.Kind == "off" || a.Kind == "none":
-		role = tui.Meta
-	case a.Blocked:
-		role = tui.Warning
+	sep := "  ·  "
+	if !s.caps.Unicode {
+		sep = "  -  "
 	}
-	l = append(l, seg{role, safe(a.Sentence())})
-	if a.Kind == "cli" {
+	// A label as on the Overview, then the answer source in front and
+	// what it is after: no second badge under the screen's own.
+	l := txt(" ", tui.Meta, "AI answers  ")
+	switch a.Kind {
+	case "cli":
+		l = append(l, txt(tui.Keyword, safe(a.Subject), tui.Meta, sep+"terminal AI CLI")...)
 		if n, ok := rows["ai.cli"].OptionNotes[a.Subject]; ok {
-			l = append(l, seg{tui.Meta, " (" + safe(n) + ")"})
+			l = append(l, seg{tui.Meta, sep + safe(n)})
 		}
+	case "provider":
+		l = append(l, txt(tui.Keyword, safe(a.Subject), tui.Meta, sep+"hosted provider, model "+safe(a.Model))...)
+		if a.Blocked {
+			l = append(l, txt(tui.Warning, sep+"blocked until ai.allow-external is on")...)
+		}
+	case "local":
+		where := "model on this machine"
+		if a.Endpoint != "" {
+			where += " at " + a.Endpoint
+		}
+		l = append(l, txt(tui.Keyword, safe(a.Subject), tui.Meta, sep+safe(where))...)
+	case "off":
+		l = append(l, txt(tui.Plain, "off", tui.Meta, sep+"nothing is sent to a model")...)
+	default:
+		l = append(l, txt(tui.Plain, "off", tui.Meta, sep+"no model set: choose a terminal AI CLI (ai.cli) or an AI model (ai.model)")...)
 	}
 	return l
 }
