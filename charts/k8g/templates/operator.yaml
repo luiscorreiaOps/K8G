@@ -249,13 +249,13 @@ spec:
         - name: cluster-{{ .name }}-kubeconfig
           secret:
             secretName: {{ .kubeconfigSecret }}
-            defaultMode: 0400
+            defaultMode: 288
         {{- end }}
         {{- if .remediation }}
         - name: cluster-{{ .name }}-remediation
           secret:
             secretName: {{ .remediation.existingSecret }}
-            defaultMode: 0400
+            defaultMode: 288
         {{- if .remediation.statePVC.existingClaim }}
         - name: cluster-{{ .name }}-remediation-state
           persistentVolumeClaim:
@@ -267,7 +267,7 @@ spec:
         - name: remediation-credentials
           secret:
             secretName: {{ .Values.operator.remediation.existingSecret }}
-            defaultMode: 0400
+            defaultMode: 288
         {{- if .Values.operator.remediation.statePVC.existingClaim }}
         - name: remediation-state
           persistentVolumeClaim:
@@ -279,7 +279,7 @@ spec:
         - name: audit-sink
           secret:
             secretName: {{ required "operator.auditSink.existingSecret is required when operator.auditSink.url is set" .existingSecret }}
-            defaultMode: 0400
+            defaultMode: 288
             items:
               - key: {{ .secretKey }}
                 path: secret

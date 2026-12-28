@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/user"
 	"slices"
 	"strings"
 	"text/tabwriter"
@@ -24,6 +23,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/localrules"
 	"github.com/luiscorreiaOps/K8G/internal/logx"
 	"github.com/luiscorreiaOps/K8G/internal/observability/prometheus"
+	"github.com/luiscorreiaOps/K8G/internal/osuser"
 	"github.com/luiscorreiaOps/K8G/internal/routine"
 	"github.com/spf13/cobra"
 	"google.golang.org/grpc"
@@ -778,10 +778,7 @@ k8g learn list --dir ~/k8g-learned/prod --trust ~/.k8g/learn.key.pub`,
 // actor names who runs this command for the change history: the OS
 // account, and the host it runs on.
 func actor() string {
-	name := "unknown"
-	if u, err := user.Current(); err == nil && u.Username != "" {
-		name = u.Username
-	}
+	name := osuser.Name()
 	if h, err := os.Hostname(); err == nil && h != "" {
 		name += "@" + h
 	}

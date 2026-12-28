@@ -25,6 +25,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/incidents"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/logx"
+	"github.com/luiscorreiaOps/K8G/internal/reviewbudget"
 	"github.com/luiscorreiaOps/K8G/internal/servetls"
 )
 
@@ -73,6 +74,7 @@ type Options struct {
 }
 
 type Handler struct {
+	reviews  reviewbudget.Budget
 	options  Options
 	mu       sync.Mutex
 	lastSeen map[string]time.Time
@@ -144,7 +146,7 @@ func (h *Handler) authenticate(r *http.Request) bool {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	_, err := h.options.TokenReviewer(ctx, header[len(prefix):])
+	_, err := h.reviews.Review(ctx, h.options.TokenReviewer, header[len(prefix):])
 	return err == nil
 }
 

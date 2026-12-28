@@ -261,7 +261,7 @@ spec:
         - name: certs
           secret:
             secretName: {{ $svcName }}-certs
-            defaultMode: 0400
+            defaultMode: 288
         - name: mode
           configMap:
             name: {{ $svcName }}-mode

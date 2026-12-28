@@ -8,12 +8,12 @@ import (
 	"net"
 	"net/http"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/httpserve"
 	"github.com/luiscorreiaOps/K8G/internal/logx"
+	"github.com/luiscorreiaOps/K8G/internal/reviewbudget"
 	"github.com/luiscorreiaOps/K8G/internal/servetls"
 )
 
@@ -67,6 +67,7 @@ type Options struct {
 }
 
 type Handler struct {
+	reviews         reviewbudget.Budget
 	options         Options
 	refreshInterval time.Duration
 
@@ -76,8 +77,21 @@ type Handler struct {
 	cached   []byte
 	cachedAt time.Time
 
-	collectMu  sync.Mutex
-	refreshing int32
+	collectMu sync.Mutex
+
+	// refreshMu guards refreshing, the one collection in flight. Every
+	// collection runs detached from the request that wanted it, bounded
+	// by Options.Timeout: a client that gives up (a 2s health probe, a
+	// scraper's own timeout) neither cancels it nor decides what is
+	// cached, and every request waiting for it gets its result.
+	refreshMu  sync.Mutex
+	refreshing *refresh
+}
+
+// refresh is one collection in flight; done closes when err is set.
+type refresh struct {
+	done chan struct{}
+	err  error
 }
 
 func New(o Options) (*Handler, error) {
@@ -120,18 +134,26 @@ func (h *Handler) collectAndCache(ctx context.Context) ([]byte, error) {
 	return body, nil
 }
 
-// triggerBackgroundRefresh starts a background collectAndCache unless one
-// is already running.
-func (h *Handler) triggerBackgroundRefresh() {
-	if !atomic.CompareAndSwapInt32(&h.refreshing, 0, 1) {
-		return
+// startRefresh starts a detached collectAndCache unless one is already
+// running, and returns the one in flight.
+func (h *Handler) startRefresh() *refresh {
+	h.refreshMu.Lock()
+	defer h.refreshMu.Unlock()
+	if h.refreshing != nil {
+		return h.refreshing
 	}
+	r := &refresh{done: make(chan struct{})}
+	h.refreshing = r
 	go func() {
-		defer atomic.StoreInt32(&h.refreshing, 0)
 		ctx, cancel := context.WithTimeout(context.Background(), h.options.Timeout)
 		defer cancel()
-		_, _ = h.collectAndCache(ctx)
+		_, r.err = h.collectAndCache(ctx)
+		h.refreshMu.Lock()
+		h.refreshing = nil
+		h.refreshMu.Unlock()
+		close(r.done)
 	}()
+	return r
 }
 
 // bodyForRequest returns the cached render, triggering a background refresh
@@ -140,13 +162,29 @@ func (h *Handler) bodyForRequest(ctx context.Context) ([]byte, error) {
 	h.cacheMu.RLock()
 	cached, age := h.cached, time.Since(h.cachedAt)
 	h.cacheMu.RUnlock()
-	if cached == nil {
-		return h.collectAndCache(ctx)
+	if cached != nil {
+		if age >= h.refreshInterval {
+			h.startRefresh()
+		}
+		return cached, nil
 	}
-	if age >= h.refreshInterval {
-		h.triggerBackgroundRefresh()
+	// Cold cache: wait for the detached collection, not run it in this
+	// request's context, so giving up here does not cut it short.
+	r := h.startRefresh()
+	select {
+	case <-r.done:
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
-	return cached, nil
+	if r.err != nil {
+		return nil, r.err
+	}
+	h.cacheMu.RLock()
+	defer h.cacheMu.RUnlock()
+	if h.cached == nil {
+		return nil, errors.New("no collection has completed yet")
+	}
+	return h.cached, nil
 }
 
 func (h *Handler) authenticate(r *http.Request) bool {
@@ -164,7 +202,7 @@ func (h *Handler) authenticate(r *http.Request) bool {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	_, err := h.options.TokenReviewer(ctx, header[len(prefix):])
+	_, err := h.reviews.Review(ctx, h.options.TokenReviewer, header[len(prefix):])
 	return err == nil
 }
 

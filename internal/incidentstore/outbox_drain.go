@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"sort"
 	"sync"
 	"time"
 )
@@ -107,6 +106,7 @@ type OutboxDrainResult struct {
 }
 
 type outboxRow struct {
+	rowid           int64
 	id, destination string
 }
 
@@ -192,29 +192,32 @@ func (d *OutboxDrainer) Drain(ctx context.Context, now time.Time, send OutboxSen
 	// assigns in insert order even across processes. created_at would not
 	// do: RFC 3339 drops trailing zeros of the fraction, so its text does
 	// not sort as time within a second.
-	// Only ids are listed: a destination that is down keeps its rows
-	// pending, and each payload is read when its row is claimed, so a long
-	// queue costs a pass its ids, not every payload at once.
-	rows, err := d.Store.db.QueryContext(ctx, `SELECT id, destination FROM outbox WHERE status = ? ORDER BY rowid ASC`, OutboxPending)
+	// The pass covers the rows queued up to now (rowid <= last), so rows
+	// queued during it wait for the next one, and memory does not grow with
+	// the queue: only a count per destination is read here, and each
+	// destination reads its rows outboxPageSize at a time as it sends them.
+	var last sql.NullInt64
+	if err := d.Store.db.QueryRowContext(ctx, `SELECT MAX(rowid) FROM outbox`).Scan(&last); err != nil {
+		return res, err
+	}
+	rows, err := d.Store.db.QueryContext(ctx, `SELECT destination, COUNT(*) FROM outbox WHERE status = ? AND rowid <= ? GROUP BY destination ORDER BY destination`, OutboxPending, last.Int64)
 	if err != nil {
 		return res, err
 	}
-	byDestination := map[string][]outboxRow{}
+	var names []string
+	counts := map[string]int{}
 	if err := eachRow(rows, func() error {
-		var r outboxRow
-		if err := rows.Scan(&r.id, &r.destination); err != nil {
+		var name string
+		var n int
+		if err := rows.Scan(&name, &n); err != nil {
 			return err
 		}
-		byDestination[r.destination] = append(byDestination[r.destination], r)
+		names = append(names, name)
+		counts[name] = n
 		return nil
 	}); err != nil {
 		return res, err
 	}
-	names := make([]string, 0, len(byDestination))
-	for name := range byDestination {
-		names = append(names, name)
-	}
-	sort.Strings(names)
 
 	sendCtx := ctx
 	if d.Budget > 0 {
@@ -231,8 +234,7 @@ func (d *OutboxDrainer) Drain(ctx context.Context, now time.Time, send OutboxSen
 	slots := make(chan struct{}, d.concurrency())
 	var wg sync.WaitGroup
 	for i, name := range names {
-		pending := byDestination[name]
-		results[i] = OutboxDestinationResult{Destination: name, Pending: len(pending)}
+		results[i] = OutboxDestinationResult{Destination: name, Pending: counts[name]}
 		if at, waiting := d.retryAt(name, now); waiting {
 			results[i].Deferred, results[i].RetryAt = true, at
 			continue
@@ -247,7 +249,7 @@ func (d *OutboxDrainer) Drain(ctx context.Context, now time.Time, send OutboxSen
 				results[i].OutOfTime = true
 				return
 			}
-			errs[i] = d.drainDestination(ctx, sendCtx, now, owner, pending, send, &results[i])
+			errs[i] = d.drainDestination(ctx, sendCtx, now, owner, name, last.Int64, send, &results[i])
 		}()
 	}
 	wg.Wait()
@@ -259,25 +261,68 @@ func (d *OutboxDrainer) Drain(ctx context.Context, now time.Time, send OutboxSen
 	return res, errors.Join(errs...)
 }
 
-// drainDestination sends the rows of one destination in order until one
-// fails, one is claimed by another drain, or sendCtx ends. Database writes
-// ignore the end of ctx and of the budget: a send that happened is always
-// recorded.
-func (d *OutboxDrainer) drainDestination(ctx, sendCtx context.Context, now time.Time, owner string, pending []outboxRow, send OutboxSend, r *OutboxDestinationResult) error {
+// drainDestination sends the rows of one destination queued up to rowid
+// last, in order, until one fails, one is claimed by another drain, or
+// sendCtx ends. Database writes ignore the end of ctx and of the budget: a
+// send that happened is always recorded.
+func (d *OutboxDrainer) drainDestination(ctx, sendCtx context.Context, now time.Time, owner, destination string, last int64, send OutboxSend, r *OutboxDestinationResult) error {
 	ts := now.UTC().Format(time.RFC3339Nano)
 	dbCtx := context.WithoutCancel(ctx)
-	for _, p := range pending {
-		if sendCtx.Err() != nil {
-			r.OutOfTime = true
-			return nil
-		}
-		attempts, event, payload, claimed, err := d.claim(dbCtx, owner, p.id)
+	for after := int64(0); ; {
+		page, err := d.pendingPage(dbCtx, destination, after, last)
 		if err != nil {
 			return err
 		}
+		if len(page) == 0 {
+			break
+		}
+		after = page[len(page)-1].rowid
+		done, err := d.sendPage(ctx, sendCtx, dbCtx, now, ts, owner, page, send, r)
+		if err != nil || done {
+			return err
+		}
+	}
+	d.record(r.Destination, false, now)
+	return nil
+}
+
+// outboxPageSize is how many rows of one destination a drain reads at once.
+const outboxPageSize = 256
+
+// pendingPage lists, in queue order, up to outboxPageSize Pending rows of
+// destination with after < rowid <= last.
+func (d *OutboxDrainer) pendingPage(ctx context.Context, destination string, after, last int64) ([]outboxRow, error) {
+	rows, err := d.Store.db.QueryContext(ctx, `SELECT rowid, id FROM outbox WHERE status = ? AND destination = ? AND rowid > ? AND rowid <= ? ORDER BY rowid ASC LIMIT ?`, OutboxPending, destination, after, last, outboxPageSize)
+	if err != nil {
+		return nil, err
+	}
+	var page []outboxRow
+	err = eachRow(rows, func() error {
+		r := outboxRow{destination: destination}
+		if err := rows.Scan(&r.rowid, &r.id); err != nil {
+			return err
+		}
+		page = append(page, r)
+		return nil
+	})
+	return page, err
+}
+
+// sendPage sends one page; done means the destination stops for this
+// drain (a failure, a claim by another drain, or the end of sendCtx).
+func (d *OutboxDrainer) sendPage(ctx, sendCtx, dbCtx context.Context, now time.Time, ts, owner string, pending []outboxRow, send OutboxSend, r *OutboxDestinationResult) (bool, error) {
+	for _, p := range pending {
+		if sendCtx.Err() != nil {
+			r.OutOfTime = true
+			return true, nil
+		}
+		attempts, event, payload, claimed, err := d.claim(dbCtx, owner, p.id)
+		if err != nil {
+			return true, err
+		}
 		if !claimed {
 			r.Claimed = true
-			return nil
+			return true, nil
 		}
 		started := time.Now()
 		rowCtx, cancel := context.WithTimeout(sendCtx, d.sendTimeout())
@@ -285,7 +330,7 @@ func (d *OutboxDrainer) drainDestination(ctx, sendCtx context.Context, now time.
 		cancel()
 		if sendErr == nil {
 			if _, err := d.Store.db.ExecContext(dbCtx, `UPDATE outbox SET status = ?, updated_at = ?, claim_owner = NULL, claim_until = NULL WHERE id = ?`, OutboxSent, ts, p.id); err != nil {
-				return err
+				return true, err
 			}
 			r.Sent++
 			r.Pending--
@@ -295,7 +340,7 @@ func (d *OutboxDrainer) drainDestination(ctx, sendCtx context.Context, now time.
 		// drain's own time ran out is read from sendCtx, not the error.
 		if sendCtx.Err() != nil && !d.slowDestination(ctx, sendCtx, started) {
 			r.OutOfTime = true
-			return d.release(dbCtx, owner, p.id)
+			return true, d.release(dbCtx, owner, p.id)
 		}
 		attempts++
 		status := OutboxPending
@@ -303,7 +348,7 @@ func (d *OutboxDrainer) drainDestination(ctx, sendCtx context.Context, now time.
 			status = OutboxDead
 		}
 		if _, err := d.Store.db.ExecContext(dbCtx, `UPDATE outbox SET status = ?, attempts = ?, last_error = ?, updated_at = ?, claim_owner = NULL, claim_until = NULL WHERE id = ? AND claim_owner = ?`, status, attempts, sendErr.Error(), ts, p.id, owner); err != nil {
-			return err
+			return true, err
 		}
 		if status == OutboxDead {
 			r.Dead++
@@ -311,10 +356,9 @@ func (d *OutboxDrainer) drainDestination(ctx, sendCtx context.Context, now time.
 		}
 		r.Err = sendErr
 		r.RetryAt = d.record(p.destination, true, now)
-		return nil
+		return true, nil
 	}
-	d.record(r.Destination, false, now)
-	return nil
+	return false, nil
 }
 
 // claim takes row id for owner when it is still Pending and no other

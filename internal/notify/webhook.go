@@ -45,7 +45,7 @@ type payload struct {
 // Send delivers one event. event is a short label ("incident",
 // "guardian-signal"); data is marshaled as-is under the "data" key.
 func (w Webhook) Send(ctx context.Context, event string, data any) error {
-	targetURL, err := validWebhookURL(w.URL)
+	targetURL, err := CheckWebhookURL(w.URL)
 	if err != nil {
 		return err
 	}
@@ -68,6 +68,21 @@ func (w Webhook) Send(ctx context.Context, event string, data any) error {
 // "k8g integrations test".
 func (w Webhook) SendTest(ctx context.Context) error {
 	return w.Send(ctx, "test", map[string]string{"message": "k8g integrations test: connectivity check, not a real incident or guardian signal"})
+}
+
+// CheckWebhookURL validates a generic webhook URL before anything is sent
+// to it: the payload is cluster data and the signature authenticates it,
+// so it travels like every other destination's credentials, over https,
+// or plain http only to a loopback host.
+func CheckWebhookURL(raw string) (string, error) {
+	targetURL, err := validWebhookURL(raw)
+	if err != nil {
+		return "", err
+	}
+	if !credentialSafeURL(targetURL) {
+		return "", errors.New("webhook URL must use https (plain http is accepted only for loopback hosts)")
+	}
+	return targetURL, nil
 }
 
 func validWebhookURL(raw string) (string, error) {

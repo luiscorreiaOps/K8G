@@ -485,6 +485,14 @@ CREATE INDEX IF NOT EXISTS idx_outbox_claim_owner ON outbox(claim_owner);
 `,
 	// The append-only, hash-chained incident case log (caseevents.go).
 	18: caseEventsMigration,
+	// Outbox drain pages (outbox_drain.go): one destination's Pending rows
+	// in queue order, read a page at a time, without scanning the rows of
+	// a destination that is down. It replaces idx_outbox_status, whose
+	// queries it serves by its first column.
+	19: `
+CREATE INDEX IF NOT EXISTS idx_outbox_status_destination ON outbox(status, destination);
+DROP INDEX IF EXISTS idx_outbox_status;
+`,
 }
 
 var schemaVersion = len(migrations) - 1
@@ -854,17 +862,40 @@ type RemediationRecord struct {
 }
 
 // UpsertRemediation records one remediation attempt. Plan IDs are
-// single-use, so this is normally an insert; REPLACE lets a retried write
-// of the same plan ID overwrite instead of failing.
+// single-use, so this is normally an insert; a later write of the same
+// plan ID replaces the record, except that a denied attempt never replaces
+// an existing one: a replayed approval is refused at its nonce, and that
+// refusal must not hide the record of the attempt that ran.
 func (s *Store) UpsertRemediation(ctx context.Context, r RemediationRecord) error {
 	finishedAt := sql.NullString{}
 	if r.FinishedAt != nil {
 		finishedAt = sql.NullString{String: r.FinishedAt.UTC().Format(time.RFC3339Nano), Valid: true}
 	}
-	_, err := s.db.ExecContext(ctx, `REPLACE INTO remediations (plan_id, operation, resource_kind, resource_namespace, resource_name, status, stage, started_at, finished_at, plan_data, result_data, incident_id, identity) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		r.PlanID, r.Operation, r.ResourceKind, r.ResourceNamespace, r.ResourceName, r.Status, r.Stage, r.StartedAt.UTC().Format(time.RFC3339Nano), finishedAt, string(r.Plan), string(r.Result), r.IncidentID, r.Identity)
-	return err
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if r.Status == RemediationDenied {
+		var exists int
+		err := tx.QueryRowContext(ctx, `SELECT 1 FROM remediations WHERE plan_id = ? LIMIT 1`, r.PlanID).Scan(&exists)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `REPLACE INTO remediations (plan_id, operation, resource_kind, resource_namespace, resource_name, status, stage, started_at, finished_at, plan_data, result_data, incident_id, identity) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.PlanID, r.Operation, r.ResourceKind, r.ResourceNamespace, r.ResourceName, r.Status, r.Stage, r.StartedAt.UTC().Format(time.RFC3339Nano), finishedAt, string(r.Plan), string(r.Result), r.IncidentID, r.Identity); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
+
+// RemediationDenied is the status of an attempt a gate refused before it
+// changed anything.
+const RemediationDenied = "denied"
 
 // RemediationFilter narrows ListRemediations; zero-value fields mean "any".
 type RemediationFilter struct {

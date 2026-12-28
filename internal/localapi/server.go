@@ -34,6 +34,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/observability/prometheus"
 	"github.com/luiscorreiaOps/K8G/internal/observability/tempo"
 	"github.com/luiscorreiaOps/K8G/internal/planner"
+	"github.com/luiscorreiaOps/K8G/internal/reviewbudget"
 	"github.com/luiscorreiaOps/K8G/internal/tracegraph"
 	"golang.org/x/time/rate"
 )
@@ -197,6 +198,7 @@ type Options struct {
 	MaxPriorIncidentAge, ConcurrentIncidentWindow time.Duration
 }
 type Handler struct {
+	reviews reviewbudget.Budget
 	options Options
 	slots   chan struct{}
 	limit   *rate.Limiter
@@ -224,7 +226,7 @@ func (h *Handler) authenticate(r *http.Request) bool {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	_, err := h.options.TokenReviewer(ctx, header[len(prefix):])
+	_, err := h.reviews.Review(ctx, h.options.TokenReviewer, header[len(prefix):])
 	return err == nil
 }
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {

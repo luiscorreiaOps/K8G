@@ -77,7 +77,7 @@ prompts under an egress policy.
 | CLI and `console` | Scans, investigations and an interactive [console](docs/console.md) from a workstation |
 | Helm Job or CronJob | Periodic in-cluster reports ([chart](charts/k8g/README.md)) |
 | `serve`, `mcp`, `a2a-serve`, `agui-serve` | REST API, AI assistants, other agents and agent UIs; token-authenticated and read-only |
-| `metrics-serve` | Prometheus metrics for alerting and a [Grafana dashboard](docs/grafana.md) |
+| `metrics-serve` | Prometheus metrics for alerting and [dashboards](docs/dashboards.md) |
 | Webhook and OTLP receivers | Investigations started by Alertmanager, Sentry, a signed caller or an OpenTelemetry Collector |
 | Operator | `Incident` and `Investigation` custom resources |
 | Guardian webhook | Admission rules such as "never delete this namespace" |
@@ -91,7 +91,7 @@ Run `k8g --help` for every command and `k8g <command> --help` for its flags.
 - **Design:** [architecture](docs/architecture.md), [threat model](docs/security/threat-model.md), [support matrix](docs/support-matrix.md), [decision records](docs/adr)
 - **Features:** [network reachability](docs/network-reachability.md), [external analyzers](docs/external-analyzers.md), [SRE cases, response times, SLOs and SLAs](docs/sre.md), [remediation operations](docs/remediation-operations.md), [approval keys](docs/security/approval-keys.md)
 - **AI layer:** [model foundation](docs/ai/model-foundation.md), [retrieval](docs/ai/rag.md), [ranking](docs/ai/ranking.md), [providers](docs/ai/providers.md)
-- **Interfaces:** [console](docs/console.md), [AG-UI stream](docs/agui.md), [Dashboards](docs/grafana.md), [local rules](docs/local-rules.md), [learning](docs/learning.md), [local API](docs/openapi.json), [Helm chart](charts/k8g/README.md)
+- **Interfaces:** [console](docs/console.md), [AG-UI stream](docs/agui.md), [dashboards](docs/dashboards.md), [local rules](docs/local-rules.md), [learning](docs/learning.md), [local API](docs/openapi.json), [Helm chart](charts/k8g/README.md)
 - **Index:** [llms.txt](llms.txt)
 
 ## Data handling

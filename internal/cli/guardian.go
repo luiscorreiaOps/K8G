@@ -240,6 +240,9 @@ func guardianWatchCommand(out io.Writer, use, short, logFlagName, logFlagDesc st
 		}
 		var webhook *notify.Webhook
 		if webhookURL != "" {
+			if _, err := notify.CheckWebhookURL(webhookURL); err != nil {
+				return fail(2, "--notify-webhook: "+err.Error())
+			}
 			var secret []byte
 			if webhookSecretFile != "" {
 				raw, err := os.ReadFile(webhookSecretFile)
@@ -546,6 +549,9 @@ func guardianWatchRuntimeCommand(out io.Writer) *cobra.Command {
 		}
 		var webhook *notify.Webhook
 		if webhookURL != "" {
+			if _, err := notify.CheckWebhookURL(webhookURL); err != nil {
+				return fail(2, "--notify-webhook: "+err.Error())
+			}
 			var secret []byte
 			if webhookSecretFile != "" {
 				raw, err := os.ReadFile(webhookSecretFile)

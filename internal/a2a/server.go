@@ -26,6 +26,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/observability/prometheus"
 	"github.com/luiscorreiaOps/K8G/internal/observability/tempo"
 	"github.com/luiscorreiaOps/K8G/internal/planner"
+	"github.com/luiscorreiaOps/K8G/internal/reviewbudget"
 	"github.com/luiscorreiaOps/K8G/internal/servetls"
 	"github.com/luiscorreiaOps/K8G/internal/telemetry"
 	"go.opentelemetry.io/otel/trace"
@@ -268,6 +269,7 @@ type Options struct {
 }
 
 type Handler struct {
+	reviews reviewbudget.Budget
 	options Options
 	store   *taskStore
 	bus     *taskBus
@@ -334,7 +336,7 @@ func (h *Handler) authenticate(r *http.Request) (identity string, ok bool) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	reviewed, err := h.options.TokenReviewer(ctx, header[len(prefix):])
+	reviewed, err := h.reviews.Review(ctx, h.options.TokenReviewer, header[len(prefix):])
 	if err != nil {
 		return "", false
 	}

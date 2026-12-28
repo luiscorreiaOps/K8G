@@ -4,10 +4,11 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/user"
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/luiscorreiaOps/K8G/internal/osuser"
 )
 
 type requesterKey struct{}
@@ -48,10 +49,7 @@ func cleanRequester(who string) string {
 // LocalRequester names the operating-system user running this process,
 // for audit records written by the CLI.
 func LocalRequester() string {
-	name := "unknown"
-	if u, err := user.Current(); err == nil && u.Username != "" {
-		name = u.Username
-	}
+	name := osuser.Name()
 	host, _ := os.Hostname()
 	if host == "" {
 		host = "unknown-host"

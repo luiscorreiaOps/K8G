@@ -37,9 +37,10 @@ func testHTTPHandler(t *testing.T) (*HTTPHandler, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Relax the rate limit (1 req/s, burst 2) so request-handling tests,
-	// which each need an initialize handshake first, do not have to sleep.
+	// Relax both rate limits so request-handling tests, which each make
+	// many calls in a row, do not have to sleep.
 	h.limit = rate.NewLimiter(rate.Every(time.Millisecond), 1000)
+	h.work = rate.NewLimiter(rate.Every(time.Millisecond), 1000)
 	return h, token
 }
 
@@ -351,5 +352,37 @@ func TestInitializeAsANotificationMakesNoSession(t *testing.T) {
 	h.sessions.mu.Unlock()
 	if n != 0 {
 		t.Fatalf("notifications left %d sessions behind", n)
+	}
+}
+
+// TestAHandshakeDoesNotSpendTheToolCallBudget pins the limits a real
+// client meets: initialize, the initialized notification and tools/list
+// in a row leave room for tool calls, and tool calls, the only requests
+// that read the cluster or the store, stay at a burst of two.
+func TestAHandshakeDoesNotSpendTheToolCallBudget(t *testing.T) {
+	token := testToken()
+	h, err := NewHTTP(HTTPOptions{Options: testOptions(t), Token: token})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	session := initializeSession(t, srv, token)
+	for i, body := range []string{
+		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"describe_rule","arguments":{"rule":"pod.crash-loop"}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"describe_rule","arguments":{"rule":"pod.crash-loop"}}}`,
+	} {
+		resp := postRPCWithSession(t, srv, token, session, body)
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusTooManyRequests {
+			t.Fatalf("request %d of a handshake and two tool calls was refused with 429", i+2)
+		}
+	}
+	resp := postRPCWithSession(t, srv, token, session, `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"describe_rule","arguments":{"rule":"pod.crash-loop"}}}`)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("a third tool call in the same second: want 429, got %d", resp.StatusCode)
 	}
 }

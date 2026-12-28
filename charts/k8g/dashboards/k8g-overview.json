@@ -42,7 +42,7 @@
       "icon": "doc",
       "targetBlank": true,
       "tooltip": "What each panel means",
-      "url": "https://github.com/luiscorreiaOps/K8G/blob/main/docs/grafana.md",
+      "url": "https://github.com/luiscorreiaOps/K8G/blob/main/docs/dashboards.md",
       "asDropdown": false,
       "includeVars": false,
       "keepTime": false,
@@ -1677,7 +1677,7 @@
       },
       "options": {
         "mode": "markdown",
-        "content": "[K8G](https://github.com/luiscorreiaOps/K8G) finds out why a Kubernetes workload is broken and shows the evidence. Metrics from `k8g metrics-serve`: each scrape serves the most recent read-only scan of the instance's scope. Labels are categorical only (severity, status, rule, version); resource names never become labels. Open a finding with `k8g scan`, a rule with `k8g explain <rule>`, and when coverage is partial check access and dependencies with `k8g doctor`. [Repository](https://github.com/luiscorreiaOps/K8G) \u00b7 [Dashboard guide](https://github.com/luiscorreiaOps/K8G/blob/main/docs/grafana.md)"
+        "content": "[K8G](https://github.com/luiscorreiaOps/K8G) finds out why a Kubernetes workload is broken and shows the evidence. Metrics from `k8g metrics-serve`: each scrape serves the most recent read-only scan of the instance's scope. Labels are categorical only (severity, status, rule, version); resource names never become labels. Open a finding with `k8g scan`, a rule with `k8g explain <rule>`, and when coverage is partial check access and dependencies with `k8g doctor`. [Repository](https://github.com/luiscorreiaOps/K8G) \u00b7 [Dashboard guide](https://github.com/luiscorreiaOps/K8G/blob/main/docs/dashboards.md)"
       }
     }
   ]

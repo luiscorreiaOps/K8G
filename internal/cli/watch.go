@@ -249,6 +249,9 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 		}
 		var webhook *notify.Webhook
 		if webhookURL != "" {
+			if _, err := notify.CheckWebhookURL(webhookURL); err != nil {
+				return fail(2, "--notify-webhook: "+err.Error())
+			}
 			var secret []byte
 			if webhookSecretFile != "" {
 				raw, err := os.ReadFile(webhookSecretFile)

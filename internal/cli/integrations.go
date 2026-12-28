@@ -37,7 +37,7 @@ k8g integrations test --notify-slack-webhook "$SLACK_WEBHOOK_URL" \
 	var jiraURL, jiraProject, jiraIssueType, jiraCredentialsFile string
 	var serviceNowOpts serviceNowOptions
 	addFlags := func(cmd *cobra.Command) {
-		cmd.Flags().StringVar(&webhookURL, "notify-webhook", "", "URL that receives JSON notifications by POST (http or https)")
+		cmd.Flags().StringVar(&webhookURL, "notify-webhook", "", "URL that receives JSON notifications by POST (https; plain http only to a loopback host)")
 		cmd.Flags().StringVar(&webhookSecretFile, "notify-webhook-secret-file", "", "File whose trimmed contents HMAC-sign webhook deliveries (X-K8G-Signature)")
 		cmd.Flags().StringVar(&slackURL, "notify-slack-webhook", "", "Slack incoming webhook URL")
 		cmd.Flags().StringVar(&teamsURL, "notify-teams-webhook", "", "Microsoft Teams incoming webhook URL")

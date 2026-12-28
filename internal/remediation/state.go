@@ -59,6 +59,19 @@ func InitializeWithKeys(directory, cluster, namespace, node string, targets []Ta
 	if err = os.Mkdir(abs, 0700); err != nil {
 		return p, err
 	}
+	// The directory is new (Mkdir refuses an existing one), so a failure
+	// below removes only what this call created: a refused init leaves
+	// nothing that would make the corrected retry fail with "file exists".
+	p, err = initializeIn(abs, cluster, namespace, node, targets, autoCooldown, autoBudgetWindow, autoBudgetMax, enableBreakGlass, keys)
+	if err != nil {
+		_ = os.RemoveAll(abs)
+		return Policy{}, err
+	}
+	return p, nil
+}
+
+func initializeIn(abs, cluster, namespace, node string, targets []Target, autoCooldown, autoBudgetWindow time.Duration, autoBudgetMax int, enableBreakGlass bool, keys AuthorityKeys) (Policy, error) {
+	var p Policy
 	id, err := randomID()
 	if err != nil {
 		return p, err

@@ -193,3 +193,23 @@ func TestRemediateKeygenApproveAndCosign(t *testing.T) {
 		t.Fatalf("a second signature by the same approver must be refused, got %d", code)
 	}
 }
+
+// TestAutoRunRefusesARevokedPolicyBeforeTouchingTheCluster pins that
+// auto-run on a revoked lab stops at the policy, not after connecting and
+// reporting "no-action" as if the lab were live. The kubeconfigs point at
+// nothing, so reaching the cluster would fail with a different error.
+func TestAutoRunRefusesARevokedPolicyBeforeTouchingTheCluster(t *testing.T) {
+	policyPath := remediationAuthorityFixture(t)
+	dir := filepath.Dir(policyPath)
+	var out, errOut bytes.Buffer
+	if code := Execute(context.Background(), []string{"lab-remediate", "revoke", "--policy", policyPath}, &out, &errOut); code != 0 {
+		t.Fatalf("revoke: exit %d: %s", code, errOut.String())
+	}
+	out.Reset()
+	errOut.Reset()
+	missing := filepath.Join(dir, "absent.kubeconfig")
+	code := Execute(context.Background(), []string{"lab-remediate", "auto-run", "--policy", policyPath, "--key", filepath.Join(dir, "approver-key.json"), "--executor-kubeconfig", missing, "--verifier-kubeconfig", missing, "--kind", "Deployment", "--name", "demo"}, &out, &errOut)
+	if code != 4 || !strings.Contains(errOut.String(), "laboratory policy is disabled") {
+		t.Fatalf("auto-run on a revoked policy: exit %d, stderr %q; want exit 4 and the disabled policy named", code, errOut.String())
+	}
+}

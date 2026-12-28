@@ -407,3 +407,43 @@ func TestServeHTTPKeepsServingStaleCacheWhenRefreshFails(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+// TestAClientThatGivesUpDoesNotCutTheFirstCollection: the first scrape
+// starts the first collection. A client that gives up first (a 2s health
+// probe against a cluster that takes longer) must not cancel it, or the
+// cache would hold whatever the cut collection had read, served as the
+// real metrics; the collection finishes on its own deadline and is cached.
+func TestAClientThatGivesUpDoesNotCutTheFirstCollection(t *testing.T) {
+	var cutShort atomic.Bool
+	finished := make(chan struct{})
+	h, err := New(Options{Token: testToken(), Timeout: 5 * time.Second, Analyze: okAnalyze,
+		Collect: func(ctx context.Context) (domain.Bundle, error) {
+			defer close(finished)
+			select {
+			case <-time.After(300 * time.Millisecond):
+			case <-ctx.Done():
+				cutShort.Store(true)
+			}
+			return okCollect(ctx)
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := h.bodyForRequest(ctx); err == nil {
+		t.Fatal("the impatient client got an answer before the collection finished")
+	}
+	select {
+	case <-finished:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the collection never finished")
+	}
+	if cutShort.Load() {
+		t.Fatal("the client giving up cancelled the collection")
+	}
+	body, err := h.bodyForRequest(context.Background())
+	if err != nil || len(body) == 0 {
+		t.Fatalf("the finished collection was not cached: %v", err)
+	}
+}

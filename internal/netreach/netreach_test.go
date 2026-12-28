@@ -256,3 +256,39 @@ func TestEnforcementLimitationAndCiliumCoverageNote(t *testing.T) {
 		t.Fatalf("%+v", r.Limitations)
 	}
 }
+
+// TestThePluginHintNamesOnlyFlagsNotGiven pins that the note on a cluster
+// without an enforcing plugin does not tell the user to pass a flag they
+// already passed: an engine asked for and not served is not installed, and
+// one asked for but not read is said as such.
+func TestThePluginHintNamesOnlyFlagsNotGiven(t *testing.T) {
+	complete := func(r string) bool { return r != "ciliumnetworkpolicies" }
+	hint := func(cov []domain.Coverage) string {
+		for _, n := range coverageNotes("kubernetes", nil, complete, cov) {
+			if strings.HasPrefix(n, "Only Kubernetes NetworkPolicies") {
+				return n
+			}
+		}
+		t.Fatal("no Kubernetes note")
+		return ""
+	}
+	if n := hint(nil); !strings.Contains(n, "--include-cilium-policies, --include-calico-policies, --include-antrea-policies") {
+		t.Fatalf("nothing asked for: want every flag, got %q", n)
+	}
+	unserved := []domain.Coverage{
+		{Resource: "cilium.io/v2, Resource=ciliumnetworkpolicies", Status: "partial", Reason: "resource-unavailable"},
+		{Resource: "cilium.io/v2, Resource=ciliumclusterwidenetworkpolicies", Status: "partial", Reason: "resource-unavailable"},
+		{Resource: "crd.projectcalico.org/v1, Resource=networkpolicies", Status: "partial", Reason: "resource-unavailable"},
+		{Resource: "crd.antrea.io/v1beta1, Resource=networkpolicies", Status: "partial", Reason: "discovery-resource-unavailable"},
+	}
+	if n := hint(unserved); strings.Contains(n, "--include-") || strings.Contains(n, "asked for") {
+		t.Fatalf("every engine asked for and absent: want no flag, got %q", n)
+	}
+	if n := hint(unserved[2:]); !strings.Contains(n, "with --include-cilium-policies.") || strings.Contains(n, "calico-policies") {
+		t.Fatalf("only Cilium not asked for: want only its flag, got %q", n)
+	}
+	denied := []domain.Coverage{{Resource: "cilium.io/v2, Resource=ciliumnetworkpolicies", Status: "partial", Reason: "access-denied"}}
+	if n := hint(denied); !strings.Contains(n, "Cilium policies were asked for but not read completely") || strings.Contains(n, "--include-cilium-policies") {
+		t.Fatalf("Cilium asked for and denied: want it said, got %q", n)
+	}
+}

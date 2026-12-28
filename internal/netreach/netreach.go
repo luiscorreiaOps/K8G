@@ -297,7 +297,7 @@ func Evaluate(b domain.Bundle, complete func(resource string) bool, q Query) Res
 		r.Verdict = Indeterminate
 		r.Limitations = append(r.Limitations, "Pod pairs disagree; Pods of the same workload carry different labels or ports.")
 	}
-	r.Limitations = append(r.Limitations, coverageNotes(engine, r.Enforcement, complete)...)
+	r.Limitations = append(r.Limitations, coverageNotes(engine, r.Enforcement, complete, b.Coverage)...)
 	return r
 }
 
@@ -306,13 +306,32 @@ func Evaluate(b domain.Bundle, complete func(resource string) bool, q Query) Res
 var engineResources = map[string]struct {
 	resources []string
 	flag      string
+	group     string
 }{
-	"cilium": {[]string{"ciliumnetworkpolicies"}, "--include-cilium-policies"},
-	"calico": {[]string{"networkpolicies.crd.projectcalico.org", "globalnetworkpolicies.crd.projectcalico.org", "tiers.crd.projectcalico.org"}, "--include-calico-policies"},
-	"antrea": {[]string{"networkpolicies.crd.antrea.io", "clusternetworkpolicies.crd.antrea.io", "tiers.crd.antrea.io"}, "--include-antrea-policies"},
+	"cilium": {[]string{"ciliumnetworkpolicies"}, "--include-cilium-policies", "cilium.io/"},
+	"calico": {[]string{"networkpolicies.crd.projectcalico.org", "globalnetworkpolicies.crd.projectcalico.org", "tiers.crd.projectcalico.org"}, "--include-calico-policies", "crd.projectcalico.org/"},
+	"antrea": {[]string{"networkpolicies.crd.antrea.io", "clusternetworkpolicies.crd.antrea.io", "tiers.crd.antrea.io"}, "--include-antrea-policies", "crd.antrea.io/"},
 }
 
-func coverageNotes(engine string, enf *domain.NetworkPolicyEnforcement, complete func(string) bool) []string {
+// unservedReasons are the coverage reasons of a list whose API the cluster
+// does not serve: the engine is not installed, so its flag is no help.
+var unservedReasons = map[string]bool{"resource-unavailable": true, "discovery-resource-unavailable": true}
+
+// engineCoverage reports whether the engine's policy lists were asked for
+// in this collection, and whether every one of them was found unserved.
+func engineCoverage(e string, coverage []domain.Coverage) (requested, unserved bool) {
+	unserved = true
+	for _, c := range coverage {
+		if !strings.HasPrefix(c.Resource, engineResources[e].group) || (e == "cilium" && !strings.Contains(c.Resource, "networkpolicies")) {
+			continue
+		}
+		requested = true
+		unserved = unserved && unservedReasons[c.Reason]
+	}
+	return requested, requested && unserved
+}
+
+func coverageNotes(engine string, enf *domain.NetworkPolicyEnforcement, complete func(string) bool, coverage []domain.Coverage) []string {
 	enforcing := ""
 	if enf != nil && enf.Status == "enforced" {
 		enforcing = engine
@@ -338,11 +357,38 @@ func coverageNotes(engine string, enf *domain.NetworkPolicyEnforcement, complete
 	case "kubernetes":
 		note := "Only Kubernetes NetworkPolicies were evaluated; service mesh authorization is not considered."
 		if enforcing == "" {
-			note = "Only Kubernetes NetworkPolicies were evaluated; on clusters running Cilium, Calico or Antrea collect their policies with --include-cilium-policies, --include-calico-policies or --include-antrea-policies. Service mesh authorization is not considered."
+			// Suggest only the flags not already given: an engine that was
+			// asked for and whose API the cluster does not serve is not
+			// installed, and one asked for but not read is said as such.
+			var flags, unread []string
+			for _, e := range []string{"cilium", "calico", "antrea"} {
+				requested, unserved := engineCoverage(e, coverage)
+				switch {
+				case !requested:
+					flags = append(flags, engineResources[e].flag)
+				case !unserved && !allComplete(engineResources[e].resources, complete):
+					unread = append(unread, engineLabels[e])
+				}
+			}
+			if len(flags) > 0 {
+				note = "Only Kubernetes NetworkPolicies were evaluated; on clusters running Cilium, Calico or Antrea collect their policies with " + strings.Join(flags, ", ") + ". Service mesh authorization is not considered."
+			}
+			if len(unread) > 0 {
+				note += " " + strings.Join(unread, ", ") + " policies were asked for but not read completely."
+			}
 		}
 		notes = append(notes, note)
 	}
 	return notes
+}
+
+func allComplete(resources []string, complete func(string) bool) bool {
+	for _, r := range resources {
+		if !complete(r) {
+			return false
+		}
+	}
+	return true
 }
 
 // serviceTargets resolves a Service to its backing Pods and translates the

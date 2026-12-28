@@ -80,7 +80,7 @@ and a NetworkPolicy. Plain HTTP on such an address is refused unless you
 declare that the mesh or a proxy encrypts the traffic, with
 --allow-plaintext-listen (or serve.plaintextListen in --config).
 
-See docs/grafana.md.`,
+See docs/dashboards.md.`,
 		Example: `# Create a token and serve metrics for one namespace
 k8g metrics-token --file ~/.config/k8g-tokens/metrics.token
 k8g metrics-serve --token-file ~/.config/k8g-tokens/metrics.token -n shop

@@ -18,6 +18,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/httpserve"
 	"github.com/luiscorreiaOps/K8G/internal/logx"
+	"github.com/luiscorreiaOps/K8G/internal/reviewbudget"
 )
 
 // HTTPOptions is Options plus the credentials the HTTP transport requires;
@@ -37,8 +38,15 @@ type HTTPOptions struct {
 }
 
 type HTTPHandler struct {
-	options  HTTPOptions
+	reviews reviewbudget.Budget
+	options HTTPOptions
+	// limit bounds every authenticated request, protocol messages
+	// included; work bounds tools/call, the only method that reads the
+	// cluster or the store, so a client's handshake (initialize, the
+	// initialized notification, tools/list) never spends the budget its
+	// first tool call needs.
 	limit    *rate.Limiter
+	work     *rate.Limiter
 	slots    chan struct{}
 	sessions *sessionStore
 }
@@ -127,7 +135,7 @@ func NewHTTP(o HTTPOptions) (*HTTPHandler, error) {
 	if len(o.Token) != 64 || o.Collect == nil || o.Timeout < time.Second || o.Timeout > 10*time.Minute {
 		return nil, errors.New("invalid MCP HTTP server configuration")
 	}
-	return &HTTPHandler{options: o, limit: rate.NewLimiter(rate.Every(time.Second), 2), slots: make(chan struct{}, 2), sessions: newSessionStore(sessionIdleTTL)}, nil
+	return &HTTPHandler{options: o, limit: rate.NewLimiter(rate.Every(250*time.Millisecond), 8), work: rate.NewLimiter(rate.Every(time.Second), 2), slots: make(chan struct{}, 2), sessions: newSessionStore(sessionIdleTTL)}, nil
 }
 
 func (h *HTTPHandler) authenticate(r *http.Request) bool {
@@ -145,7 +153,7 @@ func (h *HTTPHandler) authenticate(r *http.Request) bool {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	_, err := h.options.TokenReviewer(ctx, header[len(prefix):])
+	_, err := h.reviews.Review(ctx, h.options.TokenReviewer, header[len(prefix):])
 	return err == nil
 }
 
@@ -254,6 +262,12 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	} else if !h.sessions.touch(sessionID) {
 		writeRPCError(w, req.ID, 404, &rpcError{Code: -32001, Message: "session not found or expired; initialize a new one"})
+		return
+	}
+	if req.Method == "tools/call" && !h.work.Allow() {
+		h.options.Logger.WarnEvery("work-rate", "tool call rate limit reached; tool calls are refused with 429")
+		w.Header().Set("Retry-After", "1")
+		writeRPCError(w, req.ID, 429, &rpcError{Code: -32000, Message: "tool call rate exhausted"})
 		return
 	}
 	result, rpcErr := handle(ctx, h.options.Options, req.Method, req.Params)

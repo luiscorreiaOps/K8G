@@ -772,6 +772,11 @@ k8g lab-remediate break-glass-approve --plan plan.json \
 		if err := remediation.ReadPrivate(autoRunPolicyPath, &policy); err != nil {
 			return fail(3, err.Error())
 		}
+		// A revoked policy stops here, before any cluster read: detection
+		// on a lab that was switched off is not a run to report as clean.
+		if err := policy.Validate(); err != nil {
+			return fail(4, err.Error())
+		}
 		signer, err := remediation.LoadSigner(autoRunKeyPath, autoRunSignerConfig, cmd.ErrOrStderr())
 		if err != nil {
 			return fail(3, err.Error())

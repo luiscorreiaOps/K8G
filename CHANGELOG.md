@@ -165,6 +165,17 @@ contains.
   every pull request provider check the URL where the token leaves.
 - `operator.namespace` limits the operator's reads to a Role in that
   namespace instead of a cluster-wide ClusterRole.
+- Servers review bearer tokens (TokenReview, OIDC) within a shared
+  budget, so made-up tokens cannot spend the reviewer without bound.
+- The generic webhook refuses plain http off loopback, like every other
+  destination; `watch` and `guardian` refuse it at startup.
+- Audit records name the OS user, or `uid-<n>` in a container, never
+  "unknown". A replayed lab approval no longer hides the run it
+  repeats, and `auto-run` refuses a revoked policy before reading.
+- `helm-check` fails on a Pod that mounts a Secret its non-root UID
+  cannot read; NOTES warns when admission enforcement fails open.
+- The outbox drain reads each destination a page at a time, so a long
+  queue no longer costs a drain every pending id in memory.
 
 ### AI
 

@@ -176,6 +176,14 @@ helm-check:
 	$(HELM) template k8g-scan-ph charts/k8g -n demo --set prometheusProbe.endpoint=http://mimir-gateway.observability.svc/prometheus --set prometheusProbe.headersSecret.existingSecret=ph --set prometheusProbe.headersSecret.key=auth | grep -q -- '--prometheus-header-file=/etc/k8g-probe-headers/prometheus'
 	$(HELM) template k8g-scan-ph charts/k8g -n demo --set prometheusProbe.endpoint=http://mimir-gateway.observability.svc/prometheus --set prometheusProbe.headersSecret.existingSecret=ph --set prometheusProbe.headersSecret.key=auth | grep -q 'fsGroup: 65532'
 	! $(HELM) template k8g-scan-ph charts/k8g -n demo --set prometheusProbe.endpoint=http://mimir-gateway.observability.svc/prometheus | grep -q 'fsGroup\|probe-headers'
+# A Secret without the world-read bit is readable by the non-root UID only
+# through the Pod's fsGroup; check every render, plus one with the webhook
+# and a remote operator cluster.
+	$(HELM) template k8g charts/k8g -n demo --set guardianWebhook.enabled=true --set guardianWebhook.replicas=2 --set operator.enabled=true --set 'operator.clusters[0].name=a' --set 'operator.clusters[0].inCluster=true' --set 'operator.clusters[1].name=b' --set 'operator.clusters[1].kubeconfigSecret=b-kc' > /tmp/k8g-chart-secret-access.yaml
+	python3 scripts/check-chart-secret-access.py /tmp/k8g-chart-*.yaml
+# Enforcement that fails open says so (NOTES renders only against a
+# cluster, so the condition is checked in the template).
+	grep -q 'if and (eq .Values.guardianWebhook.mode "enforce") (eq .Values.guardianWebhook.failurePolicy "Ignore")' charts/k8g/templates/NOTES.txt
 	! $(HELM) template k8g-api-ph-auth charts/k8g -n demo --set mode=api --set api.existingSecret=s --set api.probes.lokiEndpoint=http://loki.observability.svc:3100 --set-json 'api.probes.headers.loki={"Authorization":"Bearer x"}' >/dev/null 2>&1
 	! $(HELM) template k8g-op-ph-noendpoint charts/k8g -n demo --set operator.enabled=true --set-json 'operator.probes.headers.tempo={"X-Scope-OrgID":"team-a"}' >/dev/null 2>&1
 	! $(HELM) template k8g-op-ph-nosecret charts/k8g -n demo --set operator.enabled=true --set operator.probes.tempoEndpoint=http://tempo.observability.svc:3200 --set operator.probes.headersSecret.tempoKey=tempo >/dev/null 2>&1

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/user"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -18,6 +17,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
+	"github.com/luiscorreiaOps/K8G/internal/osuser"
 	"github.com/luiscorreiaOps/K8G/internal/ranking"
 	"github.com/luiscorreiaOps/K8G/internal/remediation"
 	"github.com/spf13/cobra"
@@ -94,10 +94,8 @@ func resolveActor(flag string) (string, error) {
 			return s, ranking.ValidateActor(s)
 		}
 	}
-	if u, err := user.Current(); err == nil {
-		if s := ranking.SanitizeActor(u.Username); s != "" {
-			return "os:" + s, nil
-		}
+	if s := ranking.SanitizeActor(osuser.Name()); s != "" {
+		return "os:" + s, nil
 	}
 	return "", errors.New("cannot determine an actor identity; pass --actor or set K8G_ACTOR")
 }
@@ -501,7 +499,7 @@ k8g ranking seal --db k8g.db --ranking-event-key ~/.config/k8g/ranking.key`,
 			if err != nil {
 				return fail(1, rankingError(err))
 			}
-			_, err = fmt.Fprintf(out, "Ranking event log sealed at event %d; from now on every ranking command on this database needs the key.\n", e.Seq)
+			_, err = fmt.Fprintf(out, "Ranking event log sealed at event %d; from now on every ranking change on this database needs the key, and reading without it leaves the log's MACs unchecked.\n", e.Seq)
 			return err
 		}}
 

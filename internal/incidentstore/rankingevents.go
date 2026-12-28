@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os/user"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,6 +18,7 @@ import (
 	"unicode"
 
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
+	"github.com/luiscorreiaOps/K8G/internal/osuser"
 )
 
 // The ranking event log (table ranking_events) is an append-only,
@@ -245,19 +245,17 @@ var (
 func principal() string {
 	principalOnce.Do(func() {
 		principalValue = "os:unknown"
-		if u, err := user.Current(); err == nil {
-			name := strings.Map(func(r rune) rune {
-				if r > unicode.MaxASCII || !unicode.IsPrint(r) || unicode.IsSpace(r) {
-					return -1
-				}
-				return r
-			}, u.Username)
-			if len(name) > 64 {
-				name = name[:64]
+		name := strings.Map(func(r rune) rune {
+			if r > unicode.MaxASCII || !unicode.IsPrint(r) || unicode.IsSpace(r) {
+				return -1
 			}
-			if name != "" {
-				principalValue = "os:" + name
-			}
+			return r
+		}, osuser.Name())
+		if len(name) > 64 {
+			name = name[:64]
+		}
+		if name != "" {
+			principalValue = "os:" + name
 		}
 	})
 	return principalValue

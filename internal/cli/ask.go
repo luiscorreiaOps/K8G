@@ -193,7 +193,11 @@ func (r *askRuntime) askWithTools(ctx context.Context, q askq.Question, s askq.S
 		log.Warnf("%s about %s failed after %d AI tool call(s): %s", q.Name(), evidence.Safe(s.Target), ran, evidence.Safe(err.Error()))
 		return a, err
 	}
-	log.Infof("%s about %s: %s %s; %d cited, %d unknown citation(s), %d command(s) shown as text; data left this machine: %t; AI tools %s, %d call(s)", q.Name(), evidence.Safe(s.Target), a.Status, a.Reason, len(a.Cited), len(a.UnknownCitations), len(a.Commands), external, a.Tools, len(a.ToolCalls))
+	outcome := a.Status
+	if a.Reason != "" {
+		outcome += " (" + a.Reason + ")"
+	}
+	log.Infof("%s about %s: %s; %d cited, %d unknown citation(s), %d command(s) shown as text; data left this machine: %t; AI tools %s, %d call(s)", q.Name(), evidence.Safe(s.Target), outcome, len(a.Cited), len(a.UnknownCitations), len(a.Commands), external, a.Tools, len(a.ToolCalls))
 	return a, nil
 }
 

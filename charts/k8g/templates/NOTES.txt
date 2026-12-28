@@ -37,6 +37,9 @@ Guardian admission webhook: initial mode {{ .Values.guardianWebhook.mode }} (enf
 {{- if eq .Values.guardianWebhook.mode "shadow" }}
 Review the would-be denials in the webhook logs, then set guardianWebhook.mode=enforce.
 {{- end }}
+{{- if and (eq .Values.guardianWebhook.mode "enforce") (eq .Values.guardianWebhook.failurePolicy "Ignore") }}
+WARNING: guardianWebhook.mode=enforce with failurePolicy=Ignore is fail-open: while no webhook replica answers, the matched operations are allowed. For fail-closed admission set guardianWebhook.failurePolicy=Fail (needs replicas >= 2) and alert on webhook availability.
+{{- end }}
 To stop enforcement at once: kubectl -n {{ .Release.Namespace }} patch configmap {{ include "k8g.guardianWebhookServiceName" . }}-mode --type merge -p '{"data":{"mode":"disabled"}}'
 {{- end }}
 {{- if not (or .Values.operator.enabled .Values.guardianWebhook.enabled) }}

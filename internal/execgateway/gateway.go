@@ -24,6 +24,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/logx"
 	"github.com/luiscorreiaOps/K8G/internal/remediation"
+	"github.com/luiscorreiaOps/K8G/internal/reviewbudget"
 	"github.com/luiscorreiaOps/K8G/internal/servetls"
 	"github.com/luiscorreiaOps/K8G/internal/telemetry"
 	"go.opentelemetry.io/otel/metric"
@@ -88,6 +89,7 @@ func (o Options) reload() (remediation.Policy, error) {
 }
 
 type Handler struct {
+	reviews reviewbudget.Budget
 	options Options
 	limit   *rate.Limiter
 	slots   chan struct{}
@@ -122,7 +124,7 @@ func (h *Handler) authenticate(r *http.Request) (identity string, ok bool) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	reviewed, err := h.options.TokenReviewer(ctx, header[len(prefix):])
+	reviewed, err := h.reviews.Review(ctx, h.options.TokenReviewer, header[len(prefix):])
 	if err != nil {
 		return "", false
 	}
