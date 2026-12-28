@@ -73,17 +73,21 @@ type state struct {
 	// textMode mirrors the model's: the terminal has the mouse, and the
 	// Overview's mark is drawn dim so the mode shows at a glance.
 	textMode bool
-	src      Source
-	caps     tui.Caps
-	snap     *Snapshot
-	err      string
-	tab      int
-	cursor   [tabCount]int
-	off      [tabCount]int
-	filter   string
-	mapRoot  string
-	stack    []detail
-	flash    string
+	// historyErr is why the last action was not logged; clearAsked is
+	// when a first c asked to clear the action log.
+	historyErr string
+	clearAsked time.Time
+	src        Source
+	caps       tui.Caps
+	snap       *Snapshot
+	err        string
+	tab        int
+	cursor     [tabCount]int
+	off        [tabCount]int
+	filter     string
+	mapRoot    string
+	stack      []detail
+	flash      string
 	// flashRole colors flash: Critical for errors, Warning for refusals,
 	// Info for information.
 	flashRole tui.Role

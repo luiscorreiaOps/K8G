@@ -401,11 +401,13 @@ func (s *state) runner() (Runner, bool) {
 func (s *state) cliJob(words []string) *job {
 	r, why := parseCLI(words)
 	if why != "" {
+		s.record("run", "k8g "+strings.Join(words, " "), "refused", 0, why)
 		s.fail(why)
 		return nil
 	}
 	rn, ok := s.runner()
 	if !ok {
+		s.record("run", r.display, "refused", 0, "this console cannot run k8g commands")
 		s.fail("this console cannot run k8g commands; run " + r.display + " in a terminal")
 		return nil
 	}
@@ -611,6 +613,14 @@ func (s *state) runDone(res runResult, now time.Time) {
 	case res.exit != 0:
 		status = "failed"
 	}
+	kept, detail := map[string]string{"ok": "ok", "timeout": "timeout", "cancelled": "cancelled"}[status], fmt.Sprintf("exit %d", res.exit)
+	if kept == "" {
+		kept = "failed"
+	}
+	if res.err != nil {
+		detail = firstLine(res.err)
+	}
+	s.record("run", res.display, kept, res.took, detail)
 	logged := ""
 	if rn, ok := s.runner(); ok && len(res.argv) > 0 {
 		if err := rn.RecordRun(res.argv, res.exit, status); err != nil {

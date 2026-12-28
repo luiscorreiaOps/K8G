@@ -92,6 +92,9 @@ contains.
 - With `--db`, console incidents show how often and since when each was
   recorded, read without writing the file; a finding's evidence names
   the object it observed and when.
+- Console action log (Preferences, `k8g console history`): the last 500
+  scans, investigations, commands and AI questions, with time, duration
+  and outcome; clearable, never holding output or secrets.
 - Text reports laid out for people, colored on a terminal; `-o json` and
   `-o yaml` for machines.
 - `k8g otlp-receive-serve`: an authenticated OTLP/HTTP receiver, so an

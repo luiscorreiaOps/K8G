@@ -439,6 +439,22 @@ func (c *consoleAI) AILanguage() string {
 // SettingsPath is the console settings file.
 func (c *consoleAI) SettingsPath() string { return c.path }
 
+// HistoryPath is the console's action log, next to its settings file.
+func (c *consoleAI) HistoryPath() string { return consolecfg.HistoryPath(c.path) }
+
+// RecordAction appends one action to the console's action log.
+func (c *consoleAI) RecordAction(a consolecfg.Action) error {
+	return consolecfg.RecordAction(c.HistoryPath(), a)
+}
+
+// Actions are the action log's kept actions, oldest first.
+func (c *consoleAI) Actions() ([]consolecfg.Action, int, error) {
+	return consolecfg.ReadActions(c.HistoryPath())
+}
+
+// ClearActions empties the action log and audits it.
+func (c *consoleAI) ClearActions() error { return clearConsoleHistory(c.path, "console") }
+
 // SettingsRows are the settings with their effective values.
 func (c *consoleAI) SettingsRows() []console.SettingRow {
 	c.mu.Lock()

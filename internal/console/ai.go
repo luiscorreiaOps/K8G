@@ -436,9 +436,11 @@ func (m *model) aiDone(msg aiMsg) {
 	took := elapsed(m.now().Sub(act.started))
 	if msg.err != nil {
 		if errors.Is(msg.err, context.Canceled) {
+			s.record("ask", msg.req.q.Label, "cancelled", since(act.started, m.now()), "")
 			s.say("AI question cancelled: " + safe(msg.req.q.Label))
 			return
 		}
+		s.record("ask", msg.req.q.Label, "failed", since(act.started, m.now()), firstLine(msg.err))
 		if msg.seq == s.snapSeq {
 			s.remember(msg.req.key, aiEntry{err: safe(msg.err.Error())})
 		}
@@ -449,6 +451,7 @@ func (m *model) aiDone(msg aiMsg) {
 		s.warn("the AI answer is about an older snapshot and was dropped; press a to ask again")
 		return
 	}
+	s.record("ask", msg.req.q.Label, "ok", since(act.started, m.now()), "answered")
 	s.remember(msg.req.key, aiEntry{answer: msg.answer})
 	if msg.req.open {
 		s.push(s.aiPage(msg.answer))

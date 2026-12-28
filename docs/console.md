@@ -443,6 +443,29 @@ on the Preferences screen is applied on top of the file as it is then, so a
 change made from the shell while the console runs is kept; one that now
 contradicts a flag of the running console is refused.
 
+### Action log
+
+Preferences > Action log shows what the console did for you, newest
+first, grouped by day: each collection, investigation, k8g command, AI
+question and AI test, when it ran, for how long and how it ended (a
+collection's findings and incidents, a command's exit code, the first line
+of an error, a command the console refused). It is a record of actions,
+not of changes: changes stay in `console-audit.log`.
+
+The log is `console-history.jsonl` next to the settings file, mode 0600,
+refused when it is a link, belongs to another account or others can write
+it. It keeps the newest 500 actions: past that the oldest are dropped, so
+it always holds the latest and never grows without bound. It never holds
+what a command printed or a secret: a token in a command or an error is
+redacted before it is written. A damaged line is skipped and counted; a
+log that cannot be written never stops the console, and its page says the
+last action was not logged.
+
+`c` on the page asks first; a second `c` within five seconds clears the
+log, and the clearing goes to `console-audit.log`. From the shell,
+`k8g console history` shows the same log (`-o json` or `-o yaml` for
+machines) and `k8g console history --clear` empties it.
+
 ## SRE
 
 `s` (or `:sre`) opens the SRE screen: the SLOs of `--sre-file` with their

@@ -147,6 +147,12 @@ func (s *state) settingsPage() page {
 			return &job{kind: "input", target: "import"}
 		}},
 	}
+	if _, ok := s.history(); ok {
+		actions = append(actions, struct {
+			label, when string
+			act         action
+		}{"Action log", "your last scans, investigations, commands and AI questions", func(st *state) *job { st.push(st.actionLog()); return nil }})
+	}
 	rowsOf := make([][]line, 0, len(actions))
 	for _, a := range actions {
 		rowsOf = append(rowsOf, []line{txt(tui.Keyword, run+" "+a.label), txt(tui.Meta, a.when)})
@@ -599,8 +605,10 @@ func (m *model) testDone(msg testMsg) {
 	a, _ := m.s.finish(msg.id)
 	took := elapsed(m.now().Sub(a.started))
 	if msg.err != nil {
+		m.s.record("test", "AI connection", "failed", since(a.started, m.now()), firstLine(msg.err))
 		m.s.fail(fmt.Sprintf("AI connection test failed after %s: %s; nothing was changed", took, safe(msg.err.Error())))
 		return
 	}
+	m.s.record("test", "AI connection", "ok", since(a.started, m.now()), "")
 	m.s.flash, m.s.flashRole = safe(msg.text)+" ("+took+")", tui.OK
 }

@@ -299,10 +299,12 @@ func (m *model) update(msg any) []cmd {
 		a, _ := m.s.finish(msg.id)
 		took := elapsed(m.now().Sub(a.started))
 		if msg.err != nil {
+			m.s.record("scan", m.s.scopeLabel(), "failed", since(a.started, m.now()), firstLine(msg.err))
 			m.s.snap, m.s.err = nil, msg.err.Error()
 			m.s.fail("collection failed after " + took + "; r retries")
 			return nil
 		}
+		m.s.record("scan", m.s.scopeLabel(), "ok", since(a.started, m.now()), fmt.Sprintf("%d findings, %d incidents", len(msg.snap.Report.Findings), len(msg.snap.Report.Incidents)))
 		m.s.setSnapshot(msg.snap)
 		if !first {
 			m.s.announce(m.s.caps.G().Check+" collected in "+took, tui.OK, m.now())
@@ -320,10 +322,12 @@ func (m *model) update(msg any) []cmd {
 		a, _ := m.s.finish(msg.id)
 		took := elapsed(m.now().Sub(a.started))
 		if msg.err != nil {
+			m.s.record("investigate", targetLabel(msg.target), "failed", since(a.started, m.now()), firstLine(msg.err))
 			m.s.push(m.s.investigationFailed(msg.target, took, msg.err))
 			m.s.fail("investigation of " + targetLabel(msg.target) + " failed after " + took)
 			return nil
 		}
+		m.s.record("investigate", targetLabel(msg.target), "ok", since(a.started, m.now()), investigationDetail(msg.report))
 		if msg.snap != m.s.snap {
 			// The screen moved to a newer snapshot while it ran; its
 			// page would show the old one as current.

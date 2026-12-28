@@ -343,7 +343,7 @@ k8g console --model-endpoint http://127.0.0.1:11434 --model qwen2.5:7b`,
 	cmd.Flags().StringVar(&answers, aiAnswersFlag, aiOnDemand, "AI answers: on-demand (a asks), auto (opening a finding or investigation asks) or off (nothing is sent); also ai.answers in --config and the console settings")
 	cmd.PersistentFlags().StringVar(&settingsPath, "console-settings", "", "Console settings file (default: k8g/console.json in your user config directory); only the console reads it")
 	mf.register(cmd, "Model URL for AI answers, e.g. http://127.0.0.1:11434 (as in 'k8g investigate')", "Model name served by the endpoint")
-	cmd.AddCommand(consoleSettingsCommand(out, &settingsPath))
+	cmd.AddCommand(consoleSettingsCommand(out, &settingsPath), consoleHistoryCommand(out, &settingsPath))
 	return cmd
 }
 
