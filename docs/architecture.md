@@ -214,7 +214,7 @@ policy version and the exact patch. An Ed25519 approval binds the plan, policy
 revision, validity window and a single-use nonce. The approval key can stay in
 a KMS, HSM or Vault behind an external signer command, and a policy can require
 several distinct approvers to co-sign (see
-[approval keys](security/approval-keys.md)). The executor transport allows
+[signed approvals](security/approval-keys.md)). The executor transport allows
 exactly one dry-run and one apply; an independent verifier confirms the result.
 Execution targets a loopback API server unless the operator names the exact
 remote host. Each step appends a record to a hash chain that
@@ -225,7 +225,7 @@ a ValidatingAdmissionPolicy keyed on the executor's username) that the API
 server enforces, so the executor can change only its targets, only the way
 their declared operations do, whatever runs on the host. See the
 [threat model](security/threat-model.md) and the
-[remediation operations](remediation-operations.md).
+[guarded remediation](remediation-operations.md).
 
 **Admission webhook.** The guardian webhook fails open by default
 (`failurePolicy: Ignore`), caches its policy for a few seconds and reports

@@ -333,7 +333,7 @@ node drain cannot stop every replica at once. An `Incident` creates one child
 execution stays disabled unless `operator.remediation` is configured with its
 own policy, signing key and executor/verifier credentials. `spec.operation` is
 one of the typed operations in
-[remediation operations](../../docs/remediation-operations.md); the chart
+[guarded remediation](../../docs/remediation-operations.md); the chart
 grants no write access to Deployments, StatefulSets, DaemonSets or HPAs;
 execution uses the separate executor credentials. To keep the signing key in a
 KMS, HSM or Vault, store an external signer config in the same Secret and set
@@ -341,7 +341,7 @@ KMS, HSM or Vault, store an external signer config in the same Secret and set
 `operator.clusters[].remediation.signerConfigFile`) instead of relying on
 `keyFile`; the signer command must be present in the image, which means a
 derived image because k8g is built `FROM scratch`. See
-[approval keys](../../docs/security/approval-keys.md). Policies that require
+[signed approvals](../../docs/security/approval-keys.md). Policies that require
 several approvers cannot be used for automatic remediation, so the operator
 refuses them.
 

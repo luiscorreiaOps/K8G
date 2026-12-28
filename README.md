@@ -89,7 +89,7 @@ Run `k8g --help` for every command and `k8g <command> --help` for its flags.
 ## Documentation
 
 - **Design:** [architecture](docs/architecture.md), [threat model](docs/security/threat-model.md), [support matrix](docs/support-matrix.md), [decision records](docs/adr)
-- **Features:** [network reachability](docs/network-reachability.md), [external analyzers](docs/external-analyzers.md), [SRE cases, response times, SLOs and SLAs](docs/sre.md), [remediation operations](docs/remediation-operations.md), [approval keys](docs/security/approval-keys.md)
+- **Features:** [network reachability](docs/network-reachability.md), [external analyzers](docs/external-analyzers.md), [incident response, SLOs and right-sizing](docs/sre.md), [guarded remediation](docs/remediation-operations.md), [signed approvals](docs/security/approval-keys.md)
 - **AI layer:** [model foundation](docs/ai/model-foundation.md), [retrieval](docs/ai/rag.md), [ranking](docs/ai/ranking.md), [providers](docs/ai/providers.md)
 - **Interfaces:** [console](docs/console.md), [AG-UI stream](docs/agui.md), [dashboards](docs/dashboards.md), [local rules](docs/local-rules.md), [learning](docs/learning.md), [local API](docs/openapi.json), [Helm chart](charts/k8g/README.md)
 - **Index:** [llms.txt](llms.txt)

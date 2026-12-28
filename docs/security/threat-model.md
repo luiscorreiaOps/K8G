@@ -54,7 +54,7 @@ not provided.
 
 Remediation supports a fixed allowlist of signed, policy-bound operations
 against explicitly configured targets (see
-[remediation operations](../remediation-operations.md)).
+[guarded remediation](../remediation-operations.md)).
 
 | Threat | Control | Limit |
 |---|---|---|

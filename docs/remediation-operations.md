@@ -1,4 +1,4 @@
-# Remediation operations
+# Guarded remediation
 
 The remediation engine executes only the typed operations below. Each one is
 drafted by `k8g plan <operation>` (or a `RemediationPlan`), carries its exact

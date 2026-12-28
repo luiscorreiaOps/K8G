@@ -1,4 +1,4 @@
-# SRE: cases, response times, SLOs, SLAs and right-sizing (`k8g cases`, `k8g slo`, `k8g sla`, `k8g rightsize`)
+# Incident response, SLOs and right-sizing (`k8g cases`, `k8g slo`, `k8g sla`, `k8g rightsize`)
 
 K8G detects incidents; `k8g cases` tracks the response to them. Each
 incident saved with `--db` has a case: what K8G observed (detected,

@@ -1,4 +1,4 @@
-# Approval keys: external custody and multi-party approval
+# Signed approvals: external key custody and multi-party approval
 
 Every `lab-remediate execute` needs an Ed25519-signed approval bound to the
 exact plan, policy digest, validity window and a single-use nonce. By default
