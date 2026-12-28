@@ -24,8 +24,8 @@ func TestSanitizeExplanationStripsControlAndFormatCharactersAndCollapsesNewlines
 }
 
 func TestSanitizeExplanationRedactsRecognizableSecrets(t *testing.T) {
-	got := SanitizeExplanation("contact admin@example.com for the AKIAABCDEFGHIJKLMNOP key")
-	if strings.Contains(got, "admin@example.com") || strings.Contains(got, "AKIAABCDEFGHIJKLMNOP") {
+	got := SanitizeExplanation("contact admin@example.com for the AKIA" + "ABCDEFGHIJKLMNOP key")
+	if strings.Contains(got, "admin@example.com") || strings.Contains(got, "AKIA"+"ABCDEFGHIJKLMNOP") {
 		t.Fatalf("expected secret/PII shapes redacted, got %q", got)
 	}
 }

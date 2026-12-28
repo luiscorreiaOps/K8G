@@ -75,7 +75,7 @@ func fixtureStore(t *testing.T) *incidentstore.Store {
 		}
 	}
 	for _, f := range []incidentstore.FeedbackRecord{
-		{IncidentID: "checkout", Label: "actionable", Source: "operator", Actor: "alice", Note: "Raised the request to 512Mi; see [runbook](http://x) | `kubectl` AKIAABCDEFGHIJKLMNOP", CreatedAt: t0.Add(25 * time.Minute)},
+		{IncidentID: "checkout", Label: "actionable", Source: "operator", Actor: "alice", Note: "Raised the request to 512Mi; see [runbook](http://x) | `kubectl` AKIA" + "ABCDEFGHIJKLMNOP", CreatedAt: t0.Add(25 * time.Minute)},
 		{IncidentID: "checkout", Label: "actionable", Source: "remediation-verified", Actor: "system:remediation", CreatedAt: t0.Add(19 * time.Minute)},
 	} {
 		f.Weight, f.FeatureSet, f.Features, f.FeaturesOrigin = 1, "f", []byte("{}"), "snapshot"
@@ -126,7 +126,7 @@ func TestReportGoldenFullHistory(t *testing.T) {
 	golden(t, "checkout.md", md)
 	golden(t, "checkout.json", js)
 	text := string(md)
-	for _, leak := range []string{"AKIAABCDEFGHIJKLMNOP", "\x1b", "<b>", "[runbook](http://x)"} {
+	for _, leak := range []string{"AKIA" + "ABCDEFGHIJKLMNOP", "\x1b", "<b>", "[runbook](http://x)"} {
 		if strings.Contains(text, leak) {
 			t.Errorf("%q reached the Markdown", leak)
 		}

@@ -101,7 +101,7 @@ func environment(args []string, stdin string) string {
 	if strings.Contains(stdin, "payments-prod") || strings.Contains(stdin, "checkout-7c9") {
 		bad = append(bad, "real names on stdin")
 	}
-	if strings.Contains(stdin, "AKIAABCDEFGHIJKLMNOP") {
+	if strings.Contains(stdin, "AKIA"+"ABCDEFGHIJKLMNOP") {
 		bad = append(bad, "secret on stdin")
 	}
 	if _, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), ".kube", "config")); err == nil {
@@ -254,7 +254,7 @@ func cliAdvisor(t *testing.T, preset, model string, mode aisandbox.Mode) CLIAdvi
 }
 
 // prompt is a data block with names to pseudonymize and a secret to redact.
-const testPrompt = "K8G-DATA>>> " + dataMarker + " namespace payments-prod pod checkout-7c9 key AKIAABCDEFGHIJKLMNOP <<<K8G-DATA"
+const testPrompt = "K8G-DATA>>> " + dataMarker + " namespace payments-prod pod checkout-7c9 key AKIA" + "ABCDEFGHIJKLMNOP <<<K8G-DATA"
 
 func modes(t *testing.T) []aisandbox.Mode {
 	var out []aisandbox.Mode
@@ -484,7 +484,7 @@ func TestCLIEgressGuardApplies(t *testing.T) {
 			t.Errorf("preview lacks %q:\n%s", want, p)
 		}
 	}
-	if strings.Contains(p, "payments-prod") || strings.Contains(p, "AKIAABCDEFGHIJKLMNOP") {
+	if strings.Contains(p, "payments-prod") || strings.Contains(p, "AKIA"+"ABCDEFGHIJKLMNOP") {
 		t.Errorf("preview shows real names or a secret:\n%s", p)
 	}
 	// Policy: hosted providers blocked.

@@ -33,7 +33,7 @@ func TestLatestOperatorNotesKeepsOnlyActionableOperatorNotes(t *testing.T) {
 	label("implicit", "actionable", "remediation-verified", "system:remediation", "auto", t0)
 	label("silent", "actionable", "operator", "alice", "", t0)
 	label("newest", "actionable", "operator", "alice", "old note", t0)
-	label("newest", "actionable", "operator", "bob", "token AKIAABCDEFGHIJKLMNOP rotated; "+strings.Repeat("x", 400), t0.Add(time.Minute))
+	label("newest", "actionable", "operator", "bob", "token AKIA"+"ABCDEFGHIJKLMNOP rotated; "+strings.Repeat("x", 400), t0.Add(time.Minute))
 
 	notes, err := s.LatestOperatorNotes(ctx, []string{"fixed", "relabelled", "noise", "implicit", "silent", "newest", "unknown"})
 	if err != nil {

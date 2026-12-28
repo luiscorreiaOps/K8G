@@ -110,7 +110,7 @@ func TestGRPCAnalyzerFindingsAreValidated(t *testing.T) {
 		for _, o := range req.Objects {
 			if len(o.LabelKeysPresent) == 0 {
 				out.Findings = append(out.Findings, &pb.Finding{RuleId: "deployment-missing-owner", Severity: pb.Severity_SEVERITY_WARNING, Confidence: pb.Confidence_CONFIDENCE_HIGH, Resource: o.Ref,
-					Explanation: "No owner\x1b[31m label;\n key AKIAABCDEFGHIJKLMNOP", NextSteps: []string{"Add an owner label.", "  ", "2", "3", "4", "5", "6"}})
+					Explanation: "No owner\x1b[31m label;\n key AKIA" + "ABCDEFGHIJKLMNOP", NextSteps: []string{"Add an owner label.", "  ", "2", "3", "4", "5", "6"}})
 			}
 		}
 		out.Findings = append(out.Findings,

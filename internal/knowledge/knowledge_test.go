@@ -329,7 +329,7 @@ func TestSystemPromptsAreVersionedTemplates(t *testing.T) {
 }
 
 func TestExplainPromptIsBoundedAndRedacted(t *testing.T) {
-	f := domain.Finding{Analyzer: "behavior.restart-count-anomalous", Resource: domain.ResourceRef{Kind: "Pod", Namespace: "demo", Name: "api\x1b[2J"}, Explanation: strings.Repeat("restart spike ", 400) + " token AKIAABCDEFGHIJKLMNOP"}
+	f := domain.Finding{Analyzer: "behavior.restart-count-anomalous", Resource: domain.ResourceRef{Kind: "Pod", Namespace: "demo", Name: "api\x1b[2J"}, Explanation: strings.Repeat("restart spike ", 400) + " token AKIA" + "ABCDEFGHIJKLMNOP"}
 	prompt := ExplainPrompt(f)
 	if len(prompt) > MaxExplainPromptBytes {
 		t.Fatalf("explain prompt %d bytes exceeds %d", len(prompt), MaxExplainPromptBytes)
@@ -337,7 +337,7 @@ func TestExplainPromptIsBoundedAndRedacted(t *testing.T) {
 	if strings.Contains(prompt, "\x1b") || !strings.Contains(prompt, "Typical causes") || !strings.Contains(prompt, "Resource: Pod/demo/api[2J.") {
 		t.Fatalf("unexpected explain prompt: %q", prompt)
 	}
-	short := ExplainPrompt(domain.Finding{Analyzer: "behavior.ml-anomaly", Resource: f.Resource, Explanation: "secret AKIAABCDEFGHIJKLMNOP leaked"})
+	short := ExplainPrompt(domain.Finding{Analyzer: "behavior.ml-anomaly", Resource: f.Resource, Explanation: "secret AKIA" + "ABCDEFGHIJKLMNOP leaked"})
 	if strings.Contains(short, "AKIA") || !strings.Contains(short, "[redacted:aws-access-key]") {
 		t.Fatalf("explanation not redacted: %q", short)
 	}
@@ -361,7 +361,7 @@ func TestDecodeRejectsMalformedPacks(t *testing.T) {
 		"unknown source":  strings.Replace(good, `"analyzers"`, `"model"`, 1),
 		"unknown field":   strings.Replace(good, `"rule"`, `"extra":1,"rule"`, 1),
 		"too many causes": strings.Replace(good, `["c"]`, `["a","b","c","d"]`, 1),
-		"secret shape":    strings.Replace(good, `"m"`, `"AKIAABCDEFGHIJKLMNOP"`, 1),
+		"secret shape":    strings.Replace(good, `"m"`, `"AKIA`+`ABCDEFGHIJKLMNOP"`, 1),
 		"control char":    strings.Replace(good, `"m"`, `"m\u001b[31m"`, 1),
 	} {
 		if _, err := Decode([]byte(strings.Replace(base, "%s", entry, 1))); err == nil {

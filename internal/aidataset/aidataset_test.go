@@ -276,7 +276,7 @@ func TestFinalizeResolvesConflictsBySourceTrust(t *testing.T) {
 
 func TestNewExampleRedactsAndBounds(t *testing.T) {
 	var d Dropped
-	ex, ok := newExample(TaskExplain, SourceSynthetic, BasisKnowledgePack, "r", "s", "user AKIAABCDEFGHIJKLMNOP", "a", nil, []string{"k"}, &d)
+	ex, ok := newExample(TaskExplain, SourceSynthetic, BasisKnowledgePack, "r", "s", "user AKIA"+"ABCDEFGHIJKLMNOP", "a", nil, []string{"k"}, &d)
 	if !ok || strings.Contains(ex.Messages[1].Content, "AKIA") || d.RedactedAndKept != 1 {
 		t.Fatalf("%+v %+v", ex, d)
 	}

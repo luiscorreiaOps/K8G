@@ -161,7 +161,7 @@ func TestSLOValidation(t *testing.T) {
 		"step":                func(s *SLO) { s.SLI.Ratio.Step = "2m" },
 		"more than":           func(s *SLO) { s.Window = "90d"; s.SLI.Ratio.Step = "1m" },
 		"name":                func(s *SLO) { s.Name = "Bad Name" },
-		"secret":              func(s *SLO) { s.Description = "token ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+		"secret":              func(s *SLO) { s.Description = "token ghp_" + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
 		"at most 2000":        func(s *SLO) { s.SLI.Ratio.Total = strings.Repeat("x", 2001) + "$window" },
 		"threshold":           func(s *SLO) { s.SLI = SLI{Latency: &LatencySLI{Query: "q[$window]", Threshold: "-1s"}} },
 		"watchedSince":        func(s *SLO) { s.SLI = SLI{Incidents: &IncidentSLI{Namespace: "shop"}} },

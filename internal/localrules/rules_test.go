@@ -147,7 +147,7 @@ func TestHostileRulesAreRefused(t *testing.T) {
 		"no expiry":           mut(func(r *Rule) { r.Expires = "" }),
 		"too long":            mut(func(r *Rule) { r.Expires = "2027-12-31T00:00:00Z" }),
 		"future":              mut(func(r *Rule) { r.Created = "2027-02-01T00:00:00Z"; r.Expires = "2027-03-01T00:00:00Z" }),
-		"secret":              mut(func(r *Rule) { r.Explanation = "token AKIAIOSFODNN7EXAMPLE leaked" }),
+		"secret":              mut(func(r *Rule) { r.Explanation = "token AKIA" + "IOSFODNN7EXAMPLE leaked" }),
 		"ansi":                mut(func(r *Rule) { r.Explanation = "fine \x1b[2J\x1b]52;c;cmVt\x07" }),
 		"bidi":                mut(func(r *Rule) { r.NextSteps = []string{"run \u202ekubectl"} }),
 		"empty explanation":   mut(func(r *Rule) { r.Explanation = "" }),

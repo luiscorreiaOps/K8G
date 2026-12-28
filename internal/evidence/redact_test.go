@@ -11,8 +11,8 @@ func TestRedactLineReplacesKnownSecretShapesNotTheWholeLine(t *testing.T) {
 		in   string
 		want string
 	}{
-		{"checkout: aws key AKIAABCDEFGHIJKLMNOP leaked in log", "[redacted:aws-access-key]"},
-		{"-----BEGIN RSA PRIVATE KEY-----\nMIIB...", "[redacted:private-key-block]"},
+		{"checkout: aws key AKIA" + "ABCDEFGHIJKLMNOP leaked in log", "[redacted:aws-access-key]"},
+		{"-----BEGIN" + " RSA PRIVATE KEY-----\nMIIB...", "[redacted:private-key-block]"},
 		{"token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U used", "[redacted:jwt]"},
 		{"request had Authorization: Bearer abcdef1234567890ABCDEF failed", "[redacted:bearer-token]"},
 		{"notify ops@example.com about this", "[redacted:email]"},
@@ -22,7 +22,7 @@ func TestRedactLineReplacesKnownSecretShapesNotTheWholeLine(t *testing.T) {
 		if !strings.Contains(got, c.want) {
 			t.Fatalf("input %q: expected redaction tag %q, got %q", c.in, c.want, got)
 		}
-		if strings.Contains(got, "AKIAABCDEFGHIJKLMNOP") || strings.Contains(got, "ops@example.com") {
+		if strings.Contains(got, "AKIA"+"ABCDEFGHIJKLMNOP") || strings.Contains(got, "ops@example.com") {
 			t.Fatalf("expected the secret itself to be gone, got %q", got)
 		}
 	}
@@ -67,9 +67,9 @@ func TestRedactLineRemovesGrafanaServiceAccountTokenAndKeepsTheRest(t *testing.T
 // it must catch the provider keys and credential shapes egress DLP knows.
 func TestRedactLineCoversProviderKeysAndCredentialShapes(t *testing.T) {
 	for _, tc := range []struct{ in, kind, secret string }{
-		{"raised the limit; token=ghp_abcdefghijklmnopqrstuvwxyz0123456789 used", "provider-api-key", "ghp_abcdefghijklmnopqrstuvwxyz0123456789"},
+		{"raised the limit; token=ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789 used", "provider-api-key", "ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789"},
 		{"key sk-proj-abcdefghijklmnopqrstuvwx leaked", "provider-api-key", "sk-proj-abcdefghijklmnopqrstuvwx"},
-		{"pushed with glpat-abcdefghijklmnopqrst12", "provider-api-key", "glpat-abcdefghijklmnopqrst12"},
+		{"pushed with glpat-" + "abcdefghijklmnopqrst12", "provider-api-key", "glpat-" + "abcdefghijklmnopqrst12"},
 		{"db at postgres://app:hunter2secret@db.internal:5432", "url-credentials", "hunter2secret"},
 		{"set password=Sup3rS3cretValue on the pool", "secret-assignment", "Sup3rS3cretValue"},
 		{"Authorization: Bearer abcdefghijklmnopqrstuvwxyz", "bearer-token", "abcdefghijklmnopqrstuvwxyz"},

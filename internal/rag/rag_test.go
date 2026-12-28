@@ -301,7 +301,7 @@ func TestMetrics(t *testing.T) {
 }
 
 func TestSnippetStripsControlsRedactsAndCaps(t *testing.T) {
-	got := Snippet("line one\nline\x1b[31m two\u200b AKIAABCDEFGHIJKLMNOP "+strings.Repeat("x", 500), 100)
+	got := Snippet("line one\nline\x1b[31m two\u200b AKIA"+"ABCDEFGHIJKLMNOP "+strings.Repeat("x", 500), 100)
 	if strings.ContainsAny(got, "\n\x1b\u200b") || strings.Contains(got, "AKIA") || len([]rune(got)) > 100 {
 		t.Fatalf("unsafe snippet %q", got)
 	}

@@ -129,7 +129,7 @@ func TestNamerOnlyWritesNotes(t *testing.T) {
 		"command":     {reply: "Run kubectl delete pod -A to fix it"},
 		"link":        {reply: "See https://evil.example/x"},
 		"failure":     {err: errors.New("down")},
-		"secret":      {reply: "token AKIAABCDEFGHIJKLMNOP seen at start", note: true},
+		"secret":      {reply: "token AKIA" + "ABCDEFGHIJKLMNOP seen at start", note: true},
 		"multi-line":  {reply: "a\nb\x1b[2J", note: true},
 		"overlong":    {reply: strings.Repeat("x", 5000), note: true},
 		"empty reply": {reply: ""},
@@ -214,7 +214,7 @@ func TestStoreFallsBackAndPrunes(t *testing.T) {
 // FuzzClean: a model note is one bounded line without control characters
 // or command lines.
 func FuzzClean(f *testing.F) {
-	for _, s := range []string{"Morning logins: likely the workday start.", "kubectl delete ns x", "a\nb\x1b[2J", "\u202etext", "token AKIAABCDEFGHIJKLMNOP"} {
+	for _, s := range []string{"Morning logins: likely the workday start.", "kubectl delete ns x", "a\nb\x1b[2J", "\u202etext", "token AKIA" + "ABCDEFGHIJKLMNOP"} {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, s string) {

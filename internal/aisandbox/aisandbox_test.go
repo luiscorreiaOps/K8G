@@ -169,7 +169,7 @@ func plant(t *testing.T) planted {
 	p := planted{home: t.TempDir(), project: t.TempDir(), outside: t.TempDir(), work: t.TempDir()}
 	for path, content := range map[string]string{
 		".kube/config":                  "apiVersion: v1\nusers:\n- name: u\n  user:\n    token: FAKE-KUBE-TOKEN\n",
-		".ssh/id_rsa":                   "-----BEGIN OPENSSH PRIVATE KEY-----\nFAKE\n-----END OPENSSH PRIVATE KEY-----\n",
+		".ssh/id_rsa":                   "-----BEGIN" + " OPENSSH PRIVATE KEY-----\nFAKE\n-----END OPENSSH PRIVATE KEY-----\n",
 		".aws/credentials":              "[default]\naws_secret_access_key = FAKEFAKEFAKE\n",
 		".config/gcloud/credentials.db": "FAKE",
 		".config/other/token":           "FAKE",

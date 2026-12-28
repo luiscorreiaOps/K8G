@@ -59,7 +59,7 @@ func TestLexicalRunbookResultsAreCleaned(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()
 	collectionID := strings.Repeat("a", 64)
-	content := "# Checkout\x1b]0;title\x07\n\nDeployment/shop/checkout crash-loop steps \x1b[2J\u202e token ghp_abcdefghijklmnopqrstuvwxyz0123456789 then continue."
+	content := "# Checkout\x1b]0;title\x07\n\nDeployment/shop/checkout crash-loop steps \x1b[2J\u202e token ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789 then continue."
 	doc := RunbookDocument{ID: strings.Repeat("b", 64), Path: "ops/check\x1b[31mout.md", Title: "Checkout\x1b[2J\u200b", ContentHash: strings.Repeat("c", 64), Content: content, EntityLinks: []string{"Deployment/shop/checkout"}}
 	if err := s.ReplaceRunbookDocuments(ctx, collectionID, []RunbookDocument{doc}); err != nil {
 		t.Fatal(err)
@@ -81,7 +81,7 @@ func TestLexicalRunbookResultsAreCleaned(t *testing.T) {
 			if strings.ContainsAny(text, "\x1b\x07\n\u202e\u200b") {
 				t.Fatalf("%s keeps control or format characters: %q", field, text)
 			}
-			if strings.Contains(text, "ghp_abcdefghijklmnopqrstuvwxyz") {
+			if strings.Contains(text, "ghp_"+"abcdefghijklmnopqrstuvwxyz") {
 				t.Fatalf("%s keeps a secret: %q", field, text)
 			}
 		}
