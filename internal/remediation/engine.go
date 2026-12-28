@@ -367,6 +367,75 @@ func checkBaselineHealth(observedGeneration, generation int64, available, ready,
 	return nil
 }
 
+// checkBaselineOrOOM is checkBaselineHealth, with one exception: a
+// bump-memory-limit plan that names its Pods (plan.PodSelector) may run
+// on an unavailable baseline when the OOM it fixes is what keeps it
+// down. That needs a fully observed, fully rolled-out workload whose live
+// selector is the plan's and a complete Pod list. Of the listed Pods
+// only the workload's own count (owner): every one that is not Ready
+// must be down because the planned container was OOMKilled (downByOOM),
+// at least one must be, and the Ready ones and the OOM-down ones must
+// add up to the replicas the workload wants, so no replica is missing
+// for a reason the bump does not address (a quota, a node, a pull).
+// Anything else keeps the baseline rule.
+func checkBaselineOrOOM(ctx context.Context, c Clients, namespace string, plan actionplan.Plan, owner PodOwner, selector *metav1.LabelSelector, observedGeneration, generation int64, available, ready, updated int32, want *int32) error {
+	healthErr := checkBaselineHealth(observedGeneration, generation, available, ready, updated, want)
+	if healthErr == nil || plan.Operation != "bump-memory-limit" || plan.PodSelector == "" || observedGeneration < generation {
+		return healthErr
+	}
+	if want == nil || updated != *want {
+		return errors.New("baseline workload is not fully available and not fully rolled out")
+	}
+	if selector == nil || len(selector.MatchExpressions) != 0 || PodSelectorForMatchLabels(selector.MatchLabels) != plan.PodSelector {
+		return errors.New("plan pod selector does not match the live workload; replan required")
+	}
+	pods, err := c.Verifier.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{LabelSelector: plan.PodSelector, Limit: PodListLimit})
+	if err != nil {
+		return errors.New("baseline workload is not fully available and its Pods cannot be read")
+	}
+	if pods.Continue != "" {
+		return errors.New("baseline workload is not fully available and has too many Pods to confirm the cause")
+	}
+	now := time.Now()
+	readyPods, oomDown := 0, 0
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		if pod.DeletionTimestamp != nil || !owner.owns(pod) {
+			continue
+		}
+		if podReady(pod) {
+			readyPods++
+			continue
+		}
+		down := false
+		for _, cs := range pod.Status.ContainerStatuses {
+			if cs.Name == plan.ContainerName {
+				down = downByOOM(cs, now)
+			}
+		}
+		if !down {
+			return errors.New("baseline workload is not fully available for a reason other than an OOMKilled " + plan.ContainerName + " container")
+		}
+		oomDown++
+	}
+	if oomDown == 0 {
+		return healthErr
+	}
+	if readyPods+oomDown < int(*want) {
+		return fmt.Errorf("baseline workload wants %d replicas but has %d Ready and %d down by OOM; the missing ones are not explained by an OOM", *want, readyPods, oomDown)
+	}
+	return nil
+}
+
+func podReady(pod *corev1.Pod) bool {
+	for _, cond := range pod.Status.Conditions {
+		if cond.Type == corev1.PodReady {
+			return cond.Status == corev1.ConditionTrue
+		}
+	}
+	return false
+}
+
 // checkProbeFixPrecondition re-verifies against the live containers what
 // BuildProbeFix required: the named container at ContainerIndex with a
 // liveness probe at BeforeFailureThreshold. The TemplateDigest check
@@ -826,7 +895,7 @@ func runDeployment(ctx context.Context, plan actionplan.Plan, policy Policy, app
 	if err := checkOwnershipAndGitOps(before.Labels, before.Annotations, before.OwnerReferences); err != nil {
 		return fail("precheck", err.Error())
 	}
-	if err := checkBaselineHealth(before.Status.ObservedGeneration, before.Generation, before.Status.AvailableReplicas, before.Status.ReadyReplicas, before.Status.UpdatedReplicas, before.Spec.Replicas); err != nil {
+	if err := checkBaselineOrOOM(ctx, c, policy.Namespace, plan, PodOwner{Kind: "Deployment", Name: before.Name, UID: before.UID}, before.Spec.Selector, before.Status.ObservedGeneration, before.Generation, before.Status.AvailableReplicas, before.Status.ReadyReplicas, before.Status.UpdatedReplicas, before.Spec.Replicas); err != nil {
 		return fail("precheck", err.Error())
 	}
 	if plan.Operation == "fix-probe" {
@@ -1054,7 +1123,7 @@ func runStatefulSet(ctx context.Context, plan actionplan.Plan, policy Policy, ap
 	if err := checkOwnershipAndGitOps(before.Labels, before.Annotations, before.OwnerReferences); err != nil {
 		return fail("precheck", err.Error())
 	}
-	if err := checkBaselineHealth(before.Status.ObservedGeneration, before.Generation, before.Status.AvailableReplicas, before.Status.ReadyReplicas, before.Status.UpdatedReplicas, before.Spec.Replicas); err != nil {
+	if err := checkBaselineOrOOM(ctx, c, policy.Namespace, plan, PodOwner{Kind: "StatefulSet", Name: before.Name, UID: before.UID}, before.Spec.Selector, before.Status.ObservedGeneration, before.Generation, before.Status.AvailableReplicas, before.Status.ReadyReplicas, before.Status.UpdatedReplicas, before.Spec.Replicas); err != nil {
 		return fail("precheck", err.Error())
 	}
 	if plan.Operation == "fix-probe" {

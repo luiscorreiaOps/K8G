@@ -55,16 +55,9 @@ func (p PagerDuty) post(ctx context.Context, event pagerDutyEvent) error {
 	if strings.TrimSpace(p.RoutingKey) == "" {
 		return errors.New("pagerduty routing key is empty")
 	}
-	target := p.EventsURL
-	if target == "" {
-		target = PagerDutyEventsURL
-	}
-	targetURL, err := validWebhookURL(target)
+	targetURL, err := CheckPagerDutyEventsURL(p.EventsURL)
 	if err != nil {
 		return err
-	}
-	if !credentialSafeURL(targetURL) {
-		return errors.New("pagerduty events URL must use https (plain http is accepted only for loopback hosts)")
 	}
 	event.RoutingKey = strings.TrimSpace(p.RoutingKey)
 	body, err := json.Marshal(event)
@@ -77,6 +70,24 @@ func (p PagerDuty) post(ctx context.Context, event pagerDutyEvent) error {
 		client = &http.Client{Timeout: 10 * time.Second, CheckRedirect: refuseRedirect}
 	}
 	return deliver(ctx, "pagerduty", targetURL, client, p.MaxAttempts, body, nil)
+}
+
+// CheckPagerDutyEventsURL validates an Events API endpoint override and
+// returns the URL to use: empty means PagerDutyEventsURL. The routing key
+// travels in the body, so the URL must be https, or http to a loopback
+// host (a local receiver).
+func CheckPagerDutyEventsURL(raw string) (string, error) {
+	if raw == "" {
+		raw = PagerDutyEventsURL
+	}
+	targetURL, err := validWebhookURL(raw)
+	if err != nil {
+		return "", errors.New("invalid pagerduty events URL")
+	}
+	if !credentialSafeURL(targetURL) {
+		return "", errors.New("pagerduty events URL must use https (plain http is accepted only for loopback hosts)")
+	}
+	return targetURL, nil
 }
 
 // pagerDutySeverity maps K8G severities to the Events API's fixed set.
@@ -132,10 +143,33 @@ func (p PagerDuty) SendGuardianSignal(ctx context.Context, signal guardian.Signa
 // SendTest triggers one clearly labeled info alert for "k8g integrations
 // test".
 func (p PagerDuty) SendTest(ctx context.Context) error {
-	return p.send(ctx, "k8g-integrations-test", pagerDutyPayload{
-		Summary:  "k8g integrations test: connectivity check, not a real incident",
+	// The Events API has no dry run: a trigger opens a real alert. Resolve
+	// it at once under the same dedup key, so a connectivity check never
+	// leaves an alert open or keeps paging whoever is on call. The resolve
+	// is sent even when the trigger reports an error, since a trigger that
+	// timed out may still have been accepted, and on a context of its own,
+	// so an interrupt between the two does not leave the alert open.
+	triggerErr := p.send(ctx, pagerDutyTestDedupKey, pagerDutyPayload{
+		Summary:  "k8g integrations test: connectivity check, not a real incident; resolved at once",
 		Source:   "k8g",
 		Severity: "info",
 		Class:    "k8g-test",
 	}, "")
+	resolveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pagerDutyResolveTimeout)
+	defer cancel()
+	resolveErr := p.post(resolveCtx, pagerDutyEvent{EventAction: "resolve", DedupKey: pagerDutyTestDedupKey})
+	if triggerErr != nil {
+		return triggerErr
+	}
+	if resolveErr != nil {
+		return fmt.Errorf("test alert sent but not resolved; resolve %q in PagerDuty: %w", pagerDutyTestDedupKey, resolveErr)
+	}
+	return nil
 }
+
+// pagerDutyResolveTimeout bounds the resolve of the test alert, which
+// does not end with the caller's context.
+const pagerDutyResolveTimeout = 15 * time.Second
+
+// pagerDutyTestDedupKey is the dedup key of the integrations test alert.
+const pagerDutyTestDedupKey = "k8g-integrations-test"

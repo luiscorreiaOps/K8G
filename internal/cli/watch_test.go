@@ -184,8 +184,6 @@ func TestWatchResolvesPagerDutyAlertWhenIncidentClears(t *testing.T) {
 		w.WriteHeader(http.StatusAccepted)
 	}))
 	defer srv.Close()
-	pagerDutyEventsURL = srv.URL
-	defer func() { pagerDutyEventsURL = "" }()
 	keyFile := filepath.Join(t.TempDir(), "pd-key")
 	if err := os.WriteFile(keyFile, []byte("key"), 0o600); err != nil {
 		t.Fatal(err)
@@ -205,8 +203,8 @@ func TestWatchResolvesPagerDutyAlertWhenIncidentClears(t *testing.T) {
 	output, failOn := "json", "none"
 	requireComplete, allNamespaces := false, false
 	for _, args := range [][]string{
-		{"--samples", "2", "--interval", "1s", "--notify-pagerduty-routing-key-file", keyFile},
-		{"--samples", "2", "--interval", "1s", "--notify-pagerduty-routing-key-file", keyFile, "--db", filepath.Join(t.TempDir(), "w.db")},
+		{"--samples", "2", "--interval", "1s", "--notify-pagerduty-routing-key-file", keyFile, "--notify-pagerduty-events-url", srv.URL},
+		{"--samples", "2", "--interval", "1s", "--notify-pagerduty-routing-key-file", keyFile, "--notify-pagerduty-events-url", srv.URL, "--db", filepath.Join(t.TempDir(), "w.db")},
 	} {
 		calls = 0
 		mu.Lock()
@@ -259,8 +257,6 @@ func TestWatchKeepsPagerDutyAlertOpenAfterPartialSample(t *testing.T) {
 		w.WriteHeader(http.StatusAccepted)
 	}))
 	defer srv.Close()
-	pagerDutyEventsURL = srv.URL
-	defer func() { pagerDutyEventsURL = "" }()
 	keyFile := filepath.Join(t.TempDir(), "pd-key")
 	if err := os.WriteFile(keyFile, []byte("key"), 0o600); err != nil {
 		t.Fatal(err)
@@ -282,7 +278,7 @@ func TestWatchKeepsPagerDutyAlertOpenAfterPartialSample(t *testing.T) {
 	output, failOn := "json", "none"
 	requireComplete, allNamespaces := false, false
 	cmd := watchCommand(&bytes.Buffer{}, &cfg, &output, &requireComplete, &failOn, &allNamespaces, collect, func() (dynamic.Interface, error) { return nil, nil })
-	cmd.SetArgs([]string{"--samples", "2", "--interval", "1s", "--notify-pagerduty-routing-key-file", keyFile})
+	cmd.SetArgs([]string{"--samples", "2", "--interval", "1s", "--notify-pagerduty-routing-key-file", keyFile, "--notify-pagerduty-events-url", srv.URL})
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	cmd.SetContext(ctx)
@@ -533,5 +529,36 @@ func TestWatchOutboxNotifiesOncePerIncidentOpenPeriod(t *testing.T) {
 		if n != 2 {
 			t.Fatalf("incident %s delivered %d time(s); want 2 (once for each open period, not once per sample)", id, n)
 		}
+	}
+}
+
+// TestThePagerDutyEventsURLNeedsARoutingKey pins that the events URL is
+// never ignored: without a routing key file both commands refuse it
+// before touching the cluster or any destination.
+func TestThePagerDutyEventsURLNeedsARoutingKey(t *testing.T) {
+	cfg := config.Default()
+	output, failOn := "json", "none"
+	requireComplete, allNamespaces := false, false
+	collect := func(context.Context) (domain.Bundle, error) {
+		t.Fatal("watch collected with a refused flag")
+		return domain.Bundle{}, nil
+	}
+	watch := watchCommand(&bytes.Buffer{}, &cfg, &output, &requireComplete, &failOn, &allNamespaces, collect, func() (dynamic.Interface, error) { return nil, nil })
+	watch.SetArgs([]string{"--samples", "1", "--notify-pagerduty-events-url", "https://events.eu.pagerduty.com/v2/enqueue"})
+	watch.SetContext(context.Background())
+	if err := watch.Execute(); err == nil || !strings.Contains(err.Error(), "requires --notify-pagerduty-routing-key-file") {
+		t.Fatalf("watch: %v", err)
+	}
+	// A destination that fails the test if anything reaches it: a
+	// refused command must send nothing, to any destination.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("a refused integrations test reached %s", r.URL.Path)
+	}))
+	defer srv.Close()
+	test := integrationsCommand(&bytes.Buffer{}, &bytes.Buffer{})
+	test.SetArgs([]string{"test", "--notify-webhook", srv.URL, "--notify-pagerduty-events-url", "https://events.eu.pagerduty.com/v2/enqueue"})
+	test.SetContext(context.Background())
+	if err := test.Execute(); err == nil || !strings.Contains(err.Error(), "requires --notify-pagerduty-routing-key-file") {
+		t.Fatalf("integrations test: %v", err)
 	}
 }

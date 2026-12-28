@@ -60,8 +60,11 @@ func BundleForTarget(obj runtime.Object, kind, cluster, namespace string, now ti
 // termination reason is OOMKilled, using the same predicate as the
 // "pod.oom-killed" analyzer. It returns ("", "", nil) when none qualifies,
 // and an error when more than one distinct container does, since there is
-// then no single target.
-func DetectOOMKilledContainer(ctx context.Context, c Clients, namespace, podSelector, cluster string) (podName, containerName string, err error) {
+// then no single target. Replicas of one container that all OOM are one
+// target: a memory bump patches that container in the Pod template once,
+// so the first such Pod by name is returned. Only owner's own Pods count:
+// another workload's Pods with the same labels are not this one's signal.
+func DetectOOMKilledContainer(ctx context.Context, c Clients, namespace, podSelector string, owner PodOwner, cluster string) (podName, containerName string, err error) {
 	if podSelector == "" {
 		return "", "", errors.New("pod selector required")
 	}
@@ -72,6 +75,9 @@ func DetectOOMKilledContainer(ctx context.Context, c Clients, namespace, podSele
 	type hit struct{ pod, container string }
 	var hits []hit
 	for _, pod := range pods.Items {
+		if !owner.owns(&pod) {
+			continue
+		}
 		m, cerr := runtime.DefaultUnstructuredConverter.ToUnstructured(&pod)
 		if cerr != nil {
 			return "", "", cerr
@@ -93,10 +99,16 @@ func DetectOOMKilledContainer(ctx context.Context, c Clients, namespace, podSele
 	for _, h := range hits {
 		distinct[h.container] = true
 	}
-	if len(hits) > 1 || len(distinct) > 1 {
+	if len(distinct) > 1 {
 		return "", "", errors.New("more than one container shows an OOMKilled termination; refusing to guess which one to remediate")
 	}
-	return hits[0].pod, hits[0].container, nil
+	first := hits[0]
+	for _, h := range hits[1:] {
+		if h.pod < first.pod {
+			first = h
+		}
+	}
+	return first.pod, first.container, nil
 }
 
 // SuggestOperation maps a live signal to a typed operation. It currently
@@ -104,8 +116,8 @@ func DetectOOMKilledContainer(ctx context.Context, c Clients, namespace, podSele
 // Other findings (crash loops, unschedulable pods, saturation) have no safe
 // unambiguous automatic fix. It returns ("", "", nil) when nothing
 // qualifies.
-func SuggestOperation(ctx context.Context, c Clients, namespace, podSelector, cluster string) (operation, container string, err error) {
-	_, container, err = DetectOOMKilledContainer(ctx, c, namespace, podSelector, cluster)
+func SuggestOperation(ctx context.Context, c Clients, namespace, podSelector string, owner PodOwner, cluster string) (operation, container string, err error) {
+	_, container, err = DetectOOMKilledContainer(ctx, c, namespace, podSelector, owner, cluster)
 	if err != nil || container == "" {
 		return "", "", err
 	}

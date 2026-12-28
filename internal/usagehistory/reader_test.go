@@ -95,9 +95,10 @@ func TestHistoryEndToEnd(t *testing.T) {
 			t.Fatalf("query without the namespace: %s", q)
 		}
 	}
-	// Six range metrics in 15 one-day chunks, two spec and four HPA
-	// instant queries.
-	if n := len(f.queries); n != 6*15+2+4 {
+	// Six range metrics, each read as a one-day piece that measures two
+	// series per step and then the other 13 days at once; two spec and
+	// four HPA instant queries.
+	if n := len(f.queries); n != 6*2+2+4 {
 		t.Fatalf("%d queries for 14 days in chunks", n)
 	}
 }

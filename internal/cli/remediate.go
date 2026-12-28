@@ -852,6 +852,12 @@ k8g lab-remediate break-glass-approve --plan plan.json \
 			return fail(3, err.Error())
 		}
 		podSelector := remediation.PodSelectorForMatchLabels(matchLabels)
+		// Detection counts only this workload's own Pods: another one's
+		// Pods with the same labels are not its signal.
+		owner := remediation.PodOwner{Kind: autoRunKind, Name: autoRunName}
+		if m, ok := obj.(metav1.Object); ok {
+			owner.UID = m.GetUID()
+		}
 		detectScope := remediation.TargetScope{Namespace: policy.Namespace, Kind: autoRunKind, Name: autoRunName, PodSelector: podSelector}
 		detectClients, err := remediation.ConnectRemote(autoRunExecutor, autoRunVerifier, labContext, remoteEndpoint, detectScope)
 		if err != nil {
@@ -860,7 +866,7 @@ k8g lab-remediate break-glass-approve --plan plan.json \
 		if err = detectClients.VerifyIdentities(ctx, policy.Namespace); err != nil {
 			return fail(3, err.Error())
 		}
-		operation, container, err := remediation.SuggestOperation(ctx, detectClients, policy.Namespace, podSelector, detectClients.Cluster)
+		operation, container, err := remediation.SuggestOperation(ctx, detectClients, policy.Namespace, podSelector, owner, detectClients.Cluster)
 		if err != nil {
 			return fail(3, "detection failed: "+err.Error())
 		}
@@ -875,6 +881,12 @@ k8g lab-remediate break-glass-approve --plan plan.json \
 			return fail(1, "internal: unsupported suggested operation "+operation)
 		}
 		if err != nil {
+			return fail(3, "cannot draft plan: "+err.Error())
+		}
+		// The plan names the Pods detection judged, so execution can
+		// confirm that an unavailable target is down because of this OOM.
+		plan = actionplan.WithPodSelector(plan, podSelector)
+		if err = actionplan.Validate(plan, now); err != nil {
 			return fail(3, "cannot draft plan: "+err.Error())
 		}
 		state, err := openExecState(policy)

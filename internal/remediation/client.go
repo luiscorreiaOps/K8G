@@ -363,6 +363,13 @@ func ScopeForPlan(plan actionplan.Plan, node string) (TargetScope, error) {
 		}
 		scope.ScaleTargetKind, scope.ScaleTargetName = ref.Kind, ref.Name
 	}
+	// A memory bump that names its Pods may list exactly them, to confirm
+	// that an unavailable baseline is down because of the OOM it fixes
+	// (checkBaselineOrOOM). actionplan.Validate allows the field on no
+	// other operation.
+	if plan.Operation == "bump-memory-limit" {
+		scope.PodSelector = plan.PodSelector
+	}
 	return scope, nil
 }
 func (c Clients) VerifyIdentities(ctx context.Context, namespace string) error {

@@ -15,6 +15,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	apiresource "k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
@@ -128,6 +129,22 @@ type Plan struct {
 	// It is bookkeeping only: whether the incident resolved is decided by
 	// the incident's own re-observation, not by this plan's outcome.
 	IncidentID string `json:"incidentId,omitempty"`
+	// PodSelector (bump-memory-limit only) is the target's canonical
+	// equality selector, as labels.SelectorFromSet renders it. With it the
+	// executor may list exactly these Pods to confirm that an unavailable
+	// baseline is down because the planned container is OOMKilled, the
+	// one case where a change to an unavailable workload is allowed.
+	// Execution checks it against the live selector.
+	PodSelector string `json:"podSelector,omitempty"`
+}
+
+// WithPodSelector returns a copy of p, a bump-memory-limit plan, with
+// PodSelector set and ID recomputed. Call it after BuildBumpMemoryLimit
+// and before Save.
+func WithPodSelector(p Plan, selector string) Plan {
+	p.PodSelector = selector
+	p.ID = Digest(p)
+	return p
 }
 
 // WithIncidentID returns a copy of p with IncidentID set and ID recomputed,
@@ -795,6 +812,9 @@ func Validate(p Plan, now time.Time) error {
 			}
 		}
 	}
+	if err := validPodSelector(p.Operation, p.PodSelector); err != nil {
+		return err
+	}
 	if p.Operation != "bump-memory-request" && (p.BeforeMemoryRequest != "" || p.AfterMemoryRequest != "") {
 		return errors.New("only a bump-memory-request plan may carry a memory-request change")
 	}
@@ -1068,4 +1088,27 @@ func Save(path string, p Plan, now time.Time) error {
 		return err
 	}
 	return closed
+}
+
+// maxPodSelectorBytes bounds a plan's PodSelector.
+const maxPodSelectorBytes = 1024
+
+// validPodSelector accepts an empty selector, or on a bump-memory-limit
+// plan a non-empty equality-only selector in its canonical form, so the
+// string the transport guard compares is the one the executor sends.
+func validPodSelector(operation, selector string) error {
+	if selector == "" {
+		return nil
+	}
+	if operation != "bump-memory-limit" {
+		return errors.New("only a bump-memory-limit plan may carry a pod selector")
+	}
+	if len(selector) > maxPodSelectorBytes {
+		return errors.New("pod selector is too long")
+	}
+	set, err := labels.ConvertSelectorToLabelsMap(selector)
+	if err != nil || len(set) == 0 || labels.SelectorFromSet(set).String() != selector {
+		return errors.New("pod selector must be a canonical equality selector")
+	}
+	return nil
 }

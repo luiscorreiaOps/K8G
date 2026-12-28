@@ -27,10 +27,15 @@ const (
 	MaxSeries = 500
 	// MaxContainers bounds the containers of one workload.
 	MaxContainers = 32
-	// chunkPoints is the most points one request asks per series: a long
-	// window is read in pieces, each well inside the client timeout and
-	// the response size budget.
-	chunkPoints = 288
+	// chunkPoints is the steps of a window's first piece. Each piece
+	// measures how many series a step holds, and the next one grows to
+	// about targetPoints points in all (at most MaxPointsPerSeries steps),
+	// so a workload with a few pods reads 14 days in two or three requests
+	// while one with many pods still gets responses well inside the size
+	// budget. A response over the budget is read again in pieces of
+	// chunkPoints.
+	chunkPoints  = 288
+	targetPoints = 100000
 	// parallel is how many requests one workload has in flight.
 	parallel = 4
 )
@@ -233,11 +238,16 @@ func metricOf(key string, m Metrics) string {
 func (r *Reader) rangeSeries(ctx context.Context, sem chan struct{}, q query, from, to time.Time, step time.Duration) (map[[2]string][]rightsize.Point, []string, error) {
 	out := map[[2]string][]rightsize.Point{}
 	var notes []string
-	chunk := step * chunkPoints
+	steps := int64(chunkPoints)
+	density := 0.0
+	// shrunk is set once a grown piece was refused as too large: the rest
+	// of the window is read in one-day pieces, so a dense series does not
+	// alternate between a refused large piece and a small one.
+	shrunk := false
 	cut, skipped := false, 0
 	l := r.Names.Labels
-	for start := from; !start.After(to); start = start.Add(chunk) {
-		end := start.Add(chunk - step)
+	for start := from; !start.After(to); {
+		end := start.Add(time.Duration(steps-1) * step)
 		if end.After(to) {
 			end = to
 		}
@@ -251,13 +261,19 @@ func (r *Reader) rangeSeries(ctx context.Context, sem chan struct{}, q query, fr
 		}
 		res, err := r.Client.QueryRange(ctx, q.expr, start, end, step)
 		<-sem
+		if errors.Is(err, prometheus.ErrResponseTooLarge) && steps > chunkPoints {
+			steps, shrunk = chunkPoints, true
+			continue
+		}
 		if err != nil {
 			return nil, nil, err
 		}
 		if res.ResultType != "matrix" {
 			return nil, nil, fmt.Errorf("prometheus answered a %s where a matrix was expected", res.ResultType)
 		}
+		points := 0
 		for _, s := range res.Series {
+			points += len(s.Samples)
 			k := [2]string{s.Metric[l.Pod], s.Metric[l.Container]}
 			if !rightsize.ValidLabel(k[1]) || k[0] == "" || len(k[0]) > 253 {
 				skipped++
@@ -268,9 +284,20 @@ func (r *Reader) rangeSeries(ctx context.Context, sem chan struct{}, q query, fr
 				continue
 			}
 			for _, p := range s.Samples {
+				// The last piece may reach one step past to, since a
+				// range needs end after start; that step is not read.
+				if p.Timestamp.After(to) {
+					continue
+				}
 				out[k] = append(out[k], rightsize.Point{At: p.Timestamp, Value: number(p)})
 			}
 		}
+		read := int64(end.Sub(start)/step) + 1
+		density = max(density, float64(points)/float64(read))
+		if !shrunk {
+			steps = nextChunk(density)
+		}
+		start = end.Add(step)
 	}
 	if cut {
 		notes = append(notes, fmt.Sprintf("%s: more than %d pod and container series; the rest were not read", q.key, MaxSeries))
@@ -384,4 +411,14 @@ func (r *Reader) hpa(ctx context.Context, w rightsize.Workload, at time.Time) (*
 		}
 	}
 	return hpa, nil
+}
+
+// nextChunk is the steps of the next piece of a range read, for the most
+// series per step seen so far: about targetPoints points, never fewer
+// steps than chunkPoints nor more than MaxPointsPerSeries.
+func nextChunk(density float64) int64 {
+	if density < 1 {
+		density = 1
+	}
+	return min(int64(MaxPointsPerSeries), max(int64(chunkPoints), int64(targetPoints/density)))
 }

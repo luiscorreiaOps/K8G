@@ -107,6 +107,34 @@ func (r *RemediationPlanReconciler) clusterFor(clusterRef string) (*ClusterRemed
 	return c, nil
 }
 
+// namePods gives a memory bump the live selector of its target's Pods,
+// as 'k8g lab-remediate auto-run' does, so execution may confirm that a
+// workload that is down is down because of the OOM the bump fixes
+// (remediation's checkBaselineOrOOM) instead of refusing it as an
+// unhealthy baseline. The selector is read through a verifier connection
+// whose guard permits only the target's GET; execution compares it with
+// the live workload again before any change. A target that selects with
+// expressions keeps the plan as drafted, under the healthy-baseline rule.
+func namePods(ctx context.Context, cluster *ClusterRemediation, policy remediation.Policy, plan actionplan.Plan, now time.Time) (actionplan.Plan, error) {
+	scope := remediation.TargetScope{Namespace: plan.Target.Namespace, Kind: plan.Target.Kind, Name: plan.Target.Name, Node: policy.Node}
+	probe, err := remediation.ConnectRemote(cluster.ExecutorFile, cluster.VerifierFile, cluster.KubeContext, cluster.RemoteEndpoint, scope)
+	if err != nil {
+		return plan, errors.New("cannot connect: " + err.Error())
+	}
+	selector, _, err := remediation.LivePodSelector(ctx, probe, plan.Target.Namespace, plan.Target.Kind, plan.Target.Name)
+	if err != nil {
+		return plan, errors.New("cannot read the target's Pod selector: " + err.Error())
+	}
+	if selector == "" {
+		return plan, nil
+	}
+	named := actionplan.WithPodSelector(plan, selector)
+	if err := actionplan.Validate(named, now); err != nil {
+		return plan, errors.New("invalid plan: " + err.Error())
+	}
+	return named, nil
+}
+
 func (r *RemediationPlanReconciler) draft(b domain.Bundle, spec engine.RemediationPlanSpec, now time.Time) (actionplan.Plan, error) {
 	switch spec.Operation {
 	case "restart":
@@ -237,6 +265,12 @@ func (r *RemediationPlanReconciler) execute(ctx context.Context, namespace strin
 		return engine.RemediationPhaseFailed, "", "invalid plan: " + err.Error(), false
 	}
 	digest = actionplan.Digest(plan)
+	if plan.Operation == "bump-memory-limit" {
+		if plan, err = namePods(ctx, cluster, policy, plan, now); err != nil {
+			return engine.RemediationPhaseFailed, digest, err.Error(), false
+		}
+		digest = actionplan.Digest(plan)
+	}
 
 	execScope, err := remediation.ScopeForPlan(plan, policy.Node)
 	if err != nil {

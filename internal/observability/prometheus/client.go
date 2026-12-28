@@ -20,6 +20,10 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/observability/upstream"
 )
 
+// ErrResponseTooLarge is returned when a response exceeds the size
+// budget; a caller that reads in pieces can retry with a smaller one.
+var ErrResponseTooLarge = errors.New("prometheus response exceeded size budget")
+
 // maxResponseBytes caps a response body regardless of what the server
 // claims.
 const maxResponseBytes = 16 << 20
@@ -177,7 +181,7 @@ func (c *Client) do(ctx context.Context, path string, query url.Values) (Result,
 		return Result{}, err
 	}
 	if len(body) > maxResponseBytes {
-		return Result{}, errors.New("prometheus response exceeded size budget")
+		return Result{}, ErrResponseTooLarge
 	}
 	var parsed apiResponse
 	if err := json.Unmarshal(body, &parsed); err != nil {

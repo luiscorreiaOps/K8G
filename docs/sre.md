@@ -709,6 +709,11 @@ flags, window or selector, 3 workload not found.
 
 ### Data
 
+From the cluster, a live run lists only Deployments, ReplicaSets,
+StatefulSets, DaemonSets, Pods and HorizontalPodAutoscalers in the scope:
+`get` and `list` on those are all it needs. A `--file` snapshot is read as
+it is.
+
 From Prometheus (cAdvisor and kube-state-metrics names by default):
 
 | Key | Default | Use |
@@ -740,7 +745,10 @@ spelling cannot silently override the other.
 
 Bounds: window 24h to 90d (`--since`, default 14d); step 5m, longer for
 windows over about 34 days so a series stays under 10000 points; range
-queries in 1-day chunks, 4 at a time; at most 500 series and 32 containers
+queries start with a 1-day piece and then grow to about 100000 points per
+response (at most 10000 steps), sized by the series each step returned so
+far, 4 at a time; a response over the size budget is read again in 1-day
+pieces; at most 500 series and 32 containers
 per workload; `--prometheus-timeout` (default 30s, at most 60s) per query
 and `--history-timeout` (default 5m) per run; responses over 16 MiB are
 refused. NaN, Inf, negative, implausible (over 4096 cores or 64 TiB) and

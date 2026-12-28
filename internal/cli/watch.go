@@ -34,10 +34,6 @@ import (
 // outlast failures longer than one process's retries.
 const outboxMaxAttempts = 10
 
-// pagerDutyEventsURL overrides the PagerDuty Events API endpoint in tests;
-// empty uses notify.PagerDutyEventsURL.
-var pagerDutyEventsURL string
-
 // outboxSender delivers one outbox entry to its destination, decoding the
 // payload back into domain.Incident or guardian.Signal for the formatted
 // destinations; the webhook forwards the bytes as-is. Its errors are
@@ -179,7 +175,7 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 	var storeDir, storeKeyFile string
 	var storeKeep int
 	var storeBytes int64
-	var webhookURL, webhookSecretFile, slackWebhookURL, teamsWebhookURL, pagerDutyKeyFile string
+	var webhookURL, webhookSecretFile, slackWebhookURL, teamsWebhookURL, pagerDutyKeyFile, pagerDutyEventsURL string
 	var jiraURL, jiraProject, jiraIssueType, jiraCredentialsFile, jiraResolveTransition string
 	var serviceNowOpts serviceNowOptions
 	var anomalyExcludeFlags []string
@@ -273,10 +269,16 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 			teams = &notify.Teams{WebhookURL: teamsWebhookURL}
 		}
 		var pagerDuty *notify.PagerDuty
+		if pagerDutyEventsURL != "" && pagerDutyKeyFile == "" {
+			return fail(2, "--notify-pagerduty-events-url requires --notify-pagerduty-routing-key-file")
+		}
 		if pagerDutyKeyFile != "" {
 			key, err := readPrivateSecret(pagerDutyKeyFile)
 			if err != nil {
 				return fail(2, "cannot read PagerDuty routing key file: "+err.Error())
+			}
+			if _, err := notify.CheckPagerDutyEventsURL(pagerDutyEventsURL); err != nil {
+				return fail(2, "--notify-pagerduty-events-url: "+err.Error())
 			}
 			pagerDuty = &notify.PagerDuty{RoutingKey: key, EventsURL: pagerDutyEventsURL}
 		}
@@ -760,6 +762,7 @@ func watchCommand(out io.Writer, cfg *config.Config, output *string, requireComp
 	cmd.Flags().StringVar(&slackWebhookURL, "notify-slack-webhook", "", "Slack incoming webhook URL; one message per new incident or risky change")
 	cmd.Flags().StringVar(&teamsWebhookURL, "notify-teams-webhook", "", "Microsoft Teams incoming webhook URL; one message per new incident or risky change")
 	cmd.Flags().StringVar(&pagerDutyKeyFile, "notify-pagerduty-routing-key-file", "", "Private (0600) file with a PagerDuty routing key; opens an alert per new incident and resolves it")
+	cmd.Flags().StringVar(&pagerDutyEventsURL, "notify-pagerduty-events-url", "", "PagerDuty Events API v2 URL; empty is "+notify.PagerDutyEventsURL+" (EU accounts: https://events.eu.pagerduty.com/v2/enqueue). https, or http only to a loopback host")
 	cmd.Flags().StringVar(&jiraResolveTransition, "notify-jira-resolve-transition", "", "Jira transition, such as Done, applied when the incident clears; without it only a comment is added")
 	addJiraFlags(cmd, &jiraURL, &jiraProject, &jiraIssueType, &jiraCredentialsFile)
 	addServiceNowFlags(cmd, &serviceNowOpts)

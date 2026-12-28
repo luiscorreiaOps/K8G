@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"net/http"
 	"net/url"
 	"os"
@@ -70,6 +71,11 @@ type Options struct {
 	// all Pods and Namespaces in the cluster, which needs the broader RBAC
 	// of its own chart block.
 	SchedulingSimulation bool
+	// Only, when set, lists exactly these namespaced resources and nothing
+	// else: no cluster-scoped lists, CoreDNS insight or opt-in CRDs. For
+	// a command that reads a few kinds (rightsize reads workloads, Pods
+	// and HPAs), so it does not wait for a full diagnostic collection.
+	Only []schema.GroupVersionResource
 }
 
 // getOnly is the read-only guard of Connect: it rejects non-GET requests and

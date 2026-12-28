@@ -58,6 +58,9 @@ contains.
 - `k8g rightsize`: requests, limits and HPA settings per workload from
   Prometheus usage, with facts, coverage and confidence; a preview, never
   applied.
+- `rightsize` lists only workloads, Pods and HPAs, and sizes each range
+  read by the series it returns: 28 workloads over 14 days went from 2600
+  requests and 96 s to 416 requests and 41 s, with identical reports.
 - `plan bump-cpu-limit`: the operation a `pod.cpu-throttled` finding
   suggests, x1.5 up to 8 cores, only for a container that has a CPU limit.
 
@@ -106,6 +109,12 @@ contains.
 - Notifications to webhooks, Slack, Teams, PagerDuty, Jira and ServiceNow,
   delivered from an outbox that never delays sampling; several `watch`
   processes on one `--db` queue and send each notification once.
+- `integrations test` resolves the PagerDuty alert it opens, and
+  `--notify-pagerduty-events-url` reaches EU accounts or a local receiver;
+  given without a routing key file it is an error, never ignored.
+- Commands that only read `--db` (incidents, cases list/show/metrics/
+  verify, slo, sla, ask, the console) open it read-only: they never
+  migrate it, change its mode or write it.
 - An agent skill (`skills/k8g/SKILL.md`) that drives K8G read-only; a test
   checks every command it names against the binary.
 - `k8g agui-serve`: the read-only pipeline as an AG-UI event stream, with a
@@ -176,6 +185,11 @@ contains.
   cannot read; NOTES warns when admission enforcement fails open.
 - The outbox drain reads each destination a page at a time, so a long
   queue no longer costs a drain every pending id in memory.
+- `auto-run` and the operator bump the memory limit of a workload that
+  is down only because its container is OOM-killed, including one replica
+  in a restart loop; the signed plan pins the Pod selector the check
+  reads. Only the workload's own Pods count, a recent OOM, and no replica
+  may be missing for another reason.
 
 ### AI
 

@@ -297,7 +297,15 @@ func Collect(ctx context.Context, client dynamic.Interface, cfg *rest.Config, cl
 	if o.AntreaPolicies {
 		clusterScopedResources = append(append([]schema.GroupVersionResource{}, clusterScopedResources...), AntreaClusterNetworkPoliciesGVR, AntreaTiersGVR)
 	}
-	steps := len(clusterScopedResources) + 1 // CoreDNS
+	focused := len(o.Only) > 0
+	if focused {
+		namespacedResources, clusterScopedResources = o.Only, nil
+		o.GatekeeperConstraints, o.SchedulingSimulation = false, false
+	}
+	steps := len(clusterScopedResources)
+	if !focused {
+		steps++ // CoreDNS
+	}
 	for _, gvr := range namespacedResources {
 		if gvr == eventsGVR {
 			steps++ // Events are one step over every namespace
@@ -357,13 +365,15 @@ func Collect(ctx context.Context, client dynamic.Interface, cfg *rest.Config, cl
 		}
 		b.Coverage = append(b.Coverage, mergeNamespaceCoverage(parts, scope))
 	}
-	track.Begin("reading CoreDNS")
-	coreDNSEvs, coreDNSCoverage := collectCoreDNSInsight(ctx, client, b.Evidence, cluster, o, &total, &bytesUsed)
-	b.Evidence = append(b.Evidence, coreDNSEvs...)
-	if merged, ok := mergeScopedCoverage(coreDNSCoverage, scope); ok {
-		b.Coverage = append(b.Coverage, merged)
+	if !focused {
+		track.Begin("reading CoreDNS")
+		coreDNSEvs, coreDNSCoverage := collectCoreDNSInsight(ctx, client, b.Evidence, cluster, o, &total, &bytesUsed)
+		b.Evidence = append(b.Evidence, coreDNSEvs...)
+		if merged, ok := mergeScopedCoverage(coreDNSCoverage, scope); ok {
+			b.Coverage = append(b.Coverage, merged)
+		}
+		track.Next()
 	}
-	track.Next()
 	if events {
 		track.Begin("reading events")
 		parts, evs := collectEvents(ctx, client, discover, available, failed, namespaces, o, cluster, &total, &bytesUsed)

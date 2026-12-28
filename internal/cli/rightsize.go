@@ -20,6 +20,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/sre/rightsize"
 	"github.com/luiscorreiaOps/K8G/internal/tui"
 	"github.com/luiscorreiaOps/K8G/internal/usagehistory"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 // rightsizeEnv is what rightsize reads from the root command: the
@@ -608,4 +609,16 @@ func rsBytes(b float64) string {
 		return strconv.FormatFloat(b/(1<<30), 'f', 2, 64) + "Gi"
 	}
 	return strconv.FormatFloat(b/(1<<20), 'f', 0, 64) + "Mi"
+}
+
+// rightsizeResources are the kinds WorkloadsFromBundle reads: the
+// workloads, the ReplicaSets that tie Deployment Pods to them, the Pods
+// (restarts, OOM kills, spec) and the HPAs that scale them.
+var rightsizeResources = []schema.GroupVersionResource{
+	{Group: "apps", Version: "v1", Resource: "deployments"},
+	{Group: "apps", Version: "v1", Resource: "replicasets"},
+	{Group: "apps", Version: "v1", Resource: "statefulsets"},
+	{Group: "apps", Version: "v1", Resource: "daemonsets"},
+	{Version: "v1", Resource: "pods"},
+	{Group: "autoscaling", Version: "v2", Resource: "horizontalpodautoscalers"},
 }

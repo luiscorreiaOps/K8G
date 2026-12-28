@@ -33,7 +33,7 @@ k8g integrations list --notify-slack-webhook "$SLACK_WEBHOOK_URL"
 # Send a test message to Slack and PagerDuty
 k8g integrations test --notify-slack-webhook "$SLACK_WEBHOOK_URL" \
   --notify-pagerduty-routing-key-file ~/.config/k8g-tokens/pagerduty.key`}
-	var webhookURL, webhookSecretFile, slackURL, teamsURL, pagerDutyKeyFile string
+	var webhookURL, webhookSecretFile, slackURL, teamsURL, pagerDutyKeyFile, pagerDutyEventsURL string
 	var jiraURL, jiraProject, jiraIssueType, jiraCredentialsFile string
 	var serviceNowOpts serviceNowOptions
 	addFlags := func(cmd *cobra.Command) {
@@ -44,6 +44,7 @@ k8g integrations test --notify-slack-webhook "$SLACK_WEBHOOK_URL" \
 		addJiraFlags(cmd, &jiraURL, &jiraProject, &jiraIssueType, &jiraCredentialsFile)
 		addServiceNowFlags(cmd, &serviceNowOpts)
 		cmd.Flags().StringVar(&pagerDutyKeyFile, "notify-pagerduty-routing-key-file", "", "Private file (0600) holding a PagerDuty Events API v2 routing key")
+		cmd.Flags().StringVar(&pagerDutyEventsURL, "notify-pagerduty-events-url", "", "PagerDuty Events API v2 URL; empty is "+notify.PagerDutyEventsURL+" (EU accounts: https://events.eu.pagerduty.com/v2/enqueue). https, or http only to a loopback host")
 	}
 	list := &cobra.Command{Use: "list", Short: "Show which destinations the flags configure",
 		Long: `Print a table of every destination type, whether the given --notify-*
@@ -101,6 +102,14 @@ k8g integrations test --notify-jira-url https://example.atlassian.net \
 			if webhookURL == "" && slackURL == "" && teamsURL == "" && pagerDutyKeyFile == "" && jiraURL == "" && serviceNowOpts.url == "" {
 				return fail(2, "integrations test requires at least one of --notify-webhook, --notify-slack-webhook, --notify-teams-webhook, --notify-pagerduty-routing-key-file, --notify-jira-url or --notify-servicenow-url")
 			}
+			// Every flag is checked before any destination is contacted, so
+			// a refused command sends nothing.
+			if pagerDutyEventsURL != "" && pagerDutyKeyFile == "" {
+				return fail(2, "--notify-pagerduty-events-url requires --notify-pagerduty-routing-key-file")
+			}
+			if _, err := notify.CheckPagerDutyEventsURL(pagerDutyEventsURL); err != nil {
+				return fail(2, "--notify-pagerduty-events-url: "+err.Error())
+			}
 			type result struct {
 				Destination string `json:"destination"`
 				Configured  bool   `json:"configured"`
@@ -147,7 +156,7 @@ k8g integrations test --notify-jira-url https://example.atlassian.net \
 				if err != nil {
 					return fail(2, "cannot read PagerDuty routing key file: "+err.Error())
 				}
-				pagerDuty := notify.PagerDuty{RoutingKey: key}
+				pagerDuty := notify.PagerDuty{RoutingKey: key, EventsURL: pagerDutyEventsURL}
 				run("pagerduty", true, func() error { return pagerDuty.SendTest(cmd.Context()) })
 			}
 			jira, err := jiraFromFlags(jiraURL, jiraProject, jiraIssueType, jiraCredentialsFile)

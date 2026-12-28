@@ -187,6 +187,10 @@
     "incidentId": {
       "type": "string",
       "pattern": "^[a-f0-9]{64}$"
+    },
+    "podSelector": {
+      "type": "string",
+      "maxLength": 1024
     }
   },
   "allOf": [

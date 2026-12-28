@@ -731,3 +731,23 @@ func TestValidateRefusesAContainerIndexThatNamesAnotherContainer(t *testing.T) {
 		}
 	}
 }
+
+func TestOnlyAMemoryBumpCarriesACanonicalPodSelector(t *testing.T) {
+	for _, tc := range []struct {
+		op, selector string
+		ok           bool
+	}{
+		{"bump-memory-limit", "", true},
+		{"bump-memory-limit", "app=web", true},
+		{"bump-memory-limit", "app=web,tier=api", true},
+		{"bump-memory-limit", "tier=api,app=web", false},
+		{"bump-memory-limit", "app in (web)", false},
+		{"bump-memory-limit", "app!=web", false},
+		{"bump-memory-limit", strings.Repeat("a", 1100) + "=b", false},
+		{"scale-up", "app=web", false},
+	} {
+		if err := validPodSelector(tc.op, tc.selector); (err == nil) != tc.ok {
+			t.Errorf("%s %q: err %v, want ok=%v", tc.op, tc.selector, err, tc.ok)
+		}
+	}
+}

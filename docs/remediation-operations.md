@@ -40,6 +40,44 @@ A container OOM-killed without a memory limit was killed by node memory
 pressure, not its own cgroup limit; raising its request reserves memory for
 it on the node and lowers its OOM-kill priority.
 
+## A workload down because of OOM kills
+
+Every operation needs a fully available baseline, except one case: a
+`bump-memory-limit` for a workload that is down only because its
+container is OOM-killed. A single replica in a restart loop is never
+available, and the memory bump is the fix, so waiting for availability
+would mean never fixing it.
+
+`lab-remediate auto-run` and the operator's RemediationPlan both record
+the workload's Pod selector in the plan (`podSelector`, covered by the
+plan ID and the signed approval), read from the live workload through the
+verifier; a workload that selects with `matchExpressions` gets none and
+keeps the plain rule. The verifier lists exactly those Pods, and only the
+workload's own count: a Pod whose controller is not the StatefulSet or
+DaemonSet (by UID), or not the Deployment's ReplicaSet
+(`<deployment>-<pod-template-hash>`), is ignored, even with the same
+labels. The baseline passes only if all of these hold:
+
+- the workload controller has observed the current spec and every replica
+  runs the current template (`updatedReplicas` equals `spec.replicas`);
+- the live selector has no `matchExpressions` and still equals the plan's,
+  so a changed workload needs a new plan;
+- the Pods fit in one list page;
+- every Pod that is not Ready is down because the plan's container was
+  OOM-killed: terminated by it now, waiting to restart after it, or running
+  again less than 10 minutes after it; at least one Pod is;
+- the Ready Pods and those down by OOM add up to `spec.replicas`, so no
+  replica is missing for another reason (a quota, a node, an image pull).
+
+A Pod that is down for any other reason, one that stays unready long after
+an old OOM, a missing replica, a second container OOM-killed, or any other
+operation keeps the plain rule: the baseline must be fully available.
+Detection treats replicas of one container as one target, since the bump
+patches that container in the Pod template once; two different containers
+OOM-killed are still refused as ambiguous. After the apply the verifier
+still requires the rollout to become fully available, and rolls back on
+divergence when `--allow-rollback` is set.
+
 ## bump-memory-request
 
 ```sh

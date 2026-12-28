@@ -42,6 +42,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/term"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 )
@@ -377,11 +378,11 @@ k8g scan --config shop.json`,
 	// proxiesLogged names each kubeconfig proxy once per run, not once per
 	// sample or request.
 	var proxiesLogged sync.Map
-	collect := func(ctx context.Context) (domain.Bundle, error) {
+	collectOnly := func(ctx context.Context, only []schema.GroupVersionResource) (domain.Bundle, error) {
 		timeout, _ := time.ParseDuration(cfg.Timeout)
 		ctx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
-		opts := collector.Options{InCluster: inCluster, Kubeconfig: kubeconfig, Context: cfg.Context, Namespace: cfg.Namespace, AllNamespaces: all, AllowExecAuth: allowExec, Timeout: timeout, PageSize: cfg.PageSize, MaxObjects: cfg.MaxObjects, CertManager: certManager, PolicyReports: policyReports, ClusterPolicyReports: clusterPolicyReports, TrivyReports: trivyReports, GatewayAPI: gatewayAPI, VPA: vpa, FluxCD: fluxCD, GatekeeperConstraints: gatekeeperConstraints, KumaMeshInsight: kumaMeshInsight, SchedulingSimulation: schedulingSimulation, CiliumPolicies: ciliumPolicies, CalicoPolicies: calicoPolicies, AntreaPolicies: antreaPolicies}
+		opts := collector.Options{Only: only, InCluster: inCluster, Kubeconfig: kubeconfig, Context: cfg.Context, Namespace: cfg.Namespace, AllNamespaces: all, AllowExecAuth: allowExec, Timeout: timeout, PageSize: cfg.PageSize, MaxObjects: cfg.MaxObjects, CertManager: certManager, PolicyReports: policyReports, ClusterPolicyReports: clusterPolicyReports, TrivyReports: trivyReports, GatewayAPI: gatewayAPI, VPA: vpa, FluxCD: fluxCD, GatekeeperConstraints: gatekeeperConstraints, KumaMeshInsight: kumaMeshInsight, SchedulingSimulation: schedulingSimulation, CiliumPolicies: ciliumPolicies, CalicoPolicies: calicoPolicies, AntreaPolicies: antreaPolicies}
 		log := logx.From(ctx).Named("collect")
 		started := time.Now()
 		client, restCfg, id, err := collector.Connect(opts)
@@ -398,6 +399,7 @@ k8g scan --config shop.json`,
 		logCollection(log, b, time.Since(started), timeout)
 		return b, nil
 	}
+	collect := func(ctx context.Context) (domain.Bundle, error) { return collectOnly(ctx, nil) }
 	// connectForWatch opens the long-lived connection used by watch
 	// --trigger-on-change; it must outlive any single bounded collection.
 	connectForWatch := func() (dynamic.Interface, error) {
@@ -459,7 +461,9 @@ k8g scan --config shop.json`,
 		},
 	}
 	root.AddCommand(consoleCommand(out, &cfg, &all, collect, cluster, logs))
-	rsEnv := &rightsizeEnv{cfg: &cfg, collect: collect, endpoint: &prometheusEndpoint, headers: &headerFlags, all: &all}
+	// rightsize reads workloads, their Pods and HPAs, nothing else.
+	collectWorkloads := func(ctx context.Context) (domain.Bundle, error) { return collectOnly(ctx, rightsizeResources) }
+	rsEnv := &rightsizeEnv{cfg: &cfg, collect: collectWorkloads, endpoint: &prometheusEndpoint, headers: &headerFlags, all: &all}
 	root.AddCommand(rightsizeCommand(out, &output, rsEnv))
 	root.AddCommand(askCommand(out, &output, &cfg, &all, collect, rsEnv))
 	root.AddCommand(investigationsCommand(out, &output))
