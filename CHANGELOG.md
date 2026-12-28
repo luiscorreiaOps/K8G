@@ -20,9 +20,8 @@ contains.
 - Network reachability (`k8g reach`) from NetworkPolicy, including Cilium,
   Calico and Antrea; node disruption findings for Karpenter, Cluster
   Autoscaler, AWS, GKE and AKS.
-- `networkpolicy.not-enforced` only when every policy engine DaemonSet
-  was read, including `calico-node` in `calico-system`, where Calico's
-  operator runs it; one that could not be read makes enforcement unknown.
+- NetworkPolicy enforcement check over the policy engines (aws-node,
+  Cilium, Calico, also in `calico-system`); an unread one gives unknown.
 - Hypotheses that independently collected facts refute are marked
   contradicted and ranked at zero confidence, never as a cause: every PVC
   of the Pod Bound, containers that are Ready, containers whose images are
@@ -32,10 +31,8 @@ contains.
 - A change that landed after a failure was already observed cannot explain
   it: when the collected Events cover the window before the failure, the
   recent-change hypothesis is marked contradicted and says which failure
-  signal decided it; later changes are listed either way. The first failure
-  signal is an Event's first occurrence, not its latest, so a workload that
-  has been crash-looping for hours no longer makes a deploy from ten
-  minutes ago look like its cause.
+  signal decided it; later changes are listed either way. The failure is
+  dated by an Event's first occurrence, not its latest.
 - A Service with no ready endpoints splits into two hypotheses: a selector
   that matches no Pod, and selected Pods that are not Ready, each decided
   by the Service's own selector and the Pods' Ready condition.
@@ -61,9 +58,8 @@ contains.
 - `k8g rightsize`: requests, limits and HPA settings per workload from
   Prometheus usage, with facts, coverage and confidence; a preview, never
   applied.
-- `rightsize` lists only workloads, Pods and HPAs, and sizes each range
-  read by the series it returns: 28 workloads over 14 days went from 2600
-  requests and 96 s to 416 requests and 41 s, with identical reports.
+- `rightsize` reads Prometheus in ranges sized to the series returned,
+  with a fraction of the requests over long windows.
 - `plan bump-cpu-limit`: the operation a `pod.cpu-throttled` finding
   suggests, x1.5 up to 8 cores, only for a container that has a CPU limit.
 
@@ -96,8 +92,6 @@ contains.
 - With `--db`, console incidents show how often and since when each was
   recorded, read without writing the file; a finding's evidence names
   the object it observed and when.
-- Leaving the console stops the k8g command it started, also when the
-  console is killed: no run keeps reading the cluster after it.
 - Text reports laid out for people, colored on a terminal; `-o json` and
   `-o yaml` for machines.
 - `k8g otlp-receive-serve`: an authenticated OTLP/HTTP receiver, so an
@@ -117,13 +111,10 @@ contains.
 - Notifications to webhooks, Slack, Teams, PagerDuty, Jira and ServiceNow,
   delivered from an outbox that never delays sampling; several `watch`
   processes on one `--db` queue and send each notification once.
-- `integrations test` resolves the PagerDuty alert it opens, and
-  `--notify-pagerduty-events-url` reaches EU accounts or a local receiver;
-  given without a routing key file it is an error, never ignored. The
-  resolve is sent even after a failed or interrupted trigger.
+- `integrations test` resolves the PagerDuty alert it opens;
+  `--notify-pagerduty-events-url` reaches EU accounts or a local receiver.
 - Commands that only read `--db` (incidents, cases list/show/metrics/
-  verify, slo, sla, ask, the console) open it read-only: they never
-  migrate it, change its mode or write it.
+  verify, slo, sla, ask, the console) open it read-only.
 - An agent skill (`skills/k8g/SKILL.md`) that drives K8G read-only; a test
   checks every command it names against the binary.
 - `k8g agui-serve`: the read-only pipeline as an AG-UI event stream, with a
@@ -185,20 +176,13 @@ contains.
   namespace instead of a cluster-wide ClusterRole.
 - Servers review bearer tokens (TokenReview, OIDC) within a shared
   budget, so made-up tokens cannot spend the reviewer without bound.
-- The generic webhook refuses plain http off loopback, like every other
-  destination; `watch` and `guardian` refuse it at startup.
-- Audit records name the OS user, or `uid-<n>` in a container, never
-  "unknown". A replayed lab approval no longer hides the run it
-  repeats, and `auto-run` refuses a revoked policy before reading.
-- `helm-check` fails on a Pod that mounts a Secret its non-root UID
-  cannot read; NOTES warns when admission enforcement fails open.
-- The outbox drain reads each destination a page at a time, so a long
-  queue no longer costs a drain every pending id in memory.
-- `auto-run` and the operator bump the memory limit of a workload that
-  is down only because its container is OOM-killed, including one replica
-  in a restart loop; the signed plan pins the Pod selector the check
-  reads. Only the workload's own Pods count, a recent OOM, and no replica
-  may be missing for another reason.
+- Every notification destination, the generic webhook included, needs
+  https off loopback.
+- Audit records name the OS user, or `uid-<n>` in a container.
+- The chart's NOTES warn when admission enforcement fails open.
+- `auto-run` and the operator raise the memory limit of a workload down
+  only because its containers are OOM-killed; the signed plan pins the
+  Pod selector the check reads.
 
 ### AI
 
