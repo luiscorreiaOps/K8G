@@ -50,7 +50,8 @@ func TestReportTextLayout(t *testing.T) {
 		"! partial  events  2 objects, 1 page",
 		"forbidden",
 		"1 other list read in full, 4 objects",
-		"x 1 critical   ! 1 warning   i 1 info   ! coverage partial",
+		"findings  * 1 critical  * 1 warning  * 1 info",
+		"coverage  ! partial",
 	}
 	at := 0
 	for _, want := range order {
@@ -77,7 +78,7 @@ func TestReportTextExplainBeforeTally(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := b.String()
-	notes, tally := strings.Index(out, "What these findings mean"), strings.LastIndex(out, "coverage partial")
+	notes, tally := strings.Index(out, "What these findings mean"), strings.LastIndex(out, "coverage  ! partial")
 	if notes < 0 || tally < notes {
 		t.Fatalf("notes at %d, tally at %d:\n%s", notes, tally, out)
 	}

@@ -423,38 +423,46 @@ func (v *reportView) coverage(cs []domain.Coverage) {
 func (v *reportView) tally(r domain.Report, command string) {
 	g := v.caps.G()
 	v.line("\n" + v.caps.Paint(tui.Meta, " "+strings.Repeat(g.Rule, doctorRuleWidth(v.width))))
+	// Three labeled groups: the findings by severity (each with the
+	// console's colored dot, a zero dimmed), the coverage, the incidents.
+	label := func(s string) string { return v.caps.Paint(tui.Meta, s) + "  " }
 	var parts []string
 	if command != "topology" {
 		count := map[string]int{}
 		for _, f := range r.Findings {
 			count[f.Severity]++
 		}
+		var sevs []string
 		for _, s := range []string{"critical", "warning", "info"} {
-			if n := count[s]; n > 0 {
-				mark, role := v.severityMark(s)
-				parts = append(parts, v.caps.Paint(role, fmt.Sprintf("%s %d %s", mark, n, s)))
+			_, role := v.severityMark(s)
+			n := count[s]
+			if n == 0 {
+				role = tui.Meta
 			}
+			sevs = append(sevs, v.caps.Paint(role, g.Dot)+" "+v.caps.Paint(role, fmt.Sprintf("%d %s", n, s)))
 		}
-		if len(r.Findings) == 0 {
-			parts = append(parts, v.caps.Paint(tui.OK, g.Check+" no findings"))
-		}
+		parts = append(parts, label("findings")+strings.Join(sevs, "  "))
 	}
 	switch r.Status {
 	case "complete":
-		parts = append(parts, v.caps.Paint(tui.OK, g.Check+" coverage complete"))
+		parts = append(parts, label("coverage")+v.caps.Paint(tui.OK, g.Check+" complete"))
 	case "failed":
-		parts = append(parts, v.caps.Paint(tui.Critical, g.Cross+" coverage failed"))
+		parts = append(parts, label("coverage")+v.caps.Paint(tui.Critical, g.Cross+" failed"))
 	default:
-		parts = append(parts, v.caps.Paint(tui.Warning, "! coverage "+evidence.Safe(r.Status)))
+		parts = append(parts, label("coverage")+v.caps.Paint(tui.Warning, "! "+evidence.Safe(r.Status)))
 	}
 	if n := len(r.Incidents); n > 0 {
-		parts = append(parts, v.caps.Paint(tui.Meta, fmt.Sprintf("%d %s", n, pluralWord(n, "incident", "incidents"))))
+		parts = append(parts, label("incidents")+fmt.Sprintf("%d", n))
 	}
 	room := 0
 	if v.width > 0 {
 		room = v.width - 2
 	}
-	for _, l := range wrapList(parts, "   ", room) {
+	sep := "   " + v.caps.Paint(tui.Meta, "|") + "   "
+	if v.caps.Unicode {
+		sep = "   " + v.caps.Paint(tui.Meta, "│") + "   "
+	}
+	for _, l := range wrapList(parts, sep, room) {
 		v.line(" " + l)
 	}
 }

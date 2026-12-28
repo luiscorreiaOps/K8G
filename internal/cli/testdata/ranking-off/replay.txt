@@ -41,4 +41,4 @@
    ✓ 18 lists read in full, 0 objects  (each list: -o json)
 
  ────────────────────────────────────────────────────────────────
- ! 8 warning   i 3 info   ✓ coverage complete
+ findings  ● 0 critical  ● 8 warning  ● 3 info   │   coverage  ✓ complete

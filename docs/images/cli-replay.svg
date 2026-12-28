@@ -83,7 +83,11 @@
 <text x="49.6" y="669.0" fill="#d7dae0" xml:space="preserve"> 23 lists read in full, 172 objects</text>
 <text x="343.6" y="669.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  (each list: -o json)</text>
 <text x="16.0" y="703.0" fill="#d7dae0" opacity="0.5" xml:space="preserve"> ────────────────────────────────────────────────────────────────────────────────────────</text>
-<text x="24.4" y="720.0" fill="#e5c07b" xml:space="preserve">! 8 warning</text>
-<text x="142.0" y="720.0" fill="#56b6c2" xml:space="preserve">i 1 info</text>
-<text x="234.4" y="720.0" fill="#98c379" xml:space="preserve">✓ coverage complete</text>
+<text x="24.4" y="720.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">findings  </text>
+<text x="108.4" y="720.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">● 0 critical</text>
+<text x="226.0" y="720.0" fill="#e5c07b" xml:space="preserve">● 8 warning</text>
+<text x="335.2" y="720.0" fill="#56b6c2" xml:space="preserve">● 1 info</text>
+<text x="427.6" y="720.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">│</text>
+<text x="461.2" y="720.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">coverage  </text>
+<text x="545.2" y="720.0" fill="#98c379" xml:space="preserve">✓ complete</text>
 </svg>
