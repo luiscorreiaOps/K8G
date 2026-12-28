@@ -119,7 +119,7 @@ k8g incidents list --db ~/k8g/incidents.db`,
 			defer store.Close()
 			timeout, _ := time.ParseDuration(cfg.Timeout)
 			log := logFor(cmd, "alertmanager-webhook")
-			if err := plain.check(cmd, cfg, log, address, allowNonLoopback, false); err != nil {
+			if err := plain.check(cmd, cfg, log, address, allowNonLoopback); err != nil {
 				return err
 			}
 			opts := alertwebhook.Options{
@@ -159,8 +159,8 @@ k8g incidents list --db ~/k8g/incidents.db`,
 			if err := handler.Resume(cmd.Context()); err != nil {
 				return fail(1, "cannot resume a pending investigation left by a prior run: "+err.Error())
 			}
-			return runLogged(cmd, log, "alertmanager-webhook-serve", []logx.Field{logx.F("listen", address), namespaceField(cmd, cfg.Namespace), logx.F("timeout", cfg.Timeout), logx.F("auth", authSummary("token-file", serviceAccountAuth, "")), logx.F("incidents db", incidentsDB)}, func() error {
-				if err := alertwebhook.Serve(cmd.Context(), address, handler, allowNonLoopback, func(a string) { log.Infof("Authenticated Alertmanager webhook receiver listening on %s", a) }); err != nil {
+			return runLogged(cmd, log, "alertmanager-webhook-serve", []logx.Field{logx.F("listen", address), plain.tlsField(), namespaceField(cmd, cfg.Namespace), logx.F("timeout", cfg.Timeout), logx.F("auth", authSummary("token-file", serviceAccountAuth, "")), logx.F("incidents db", incidentsDB)}, func() error {
+				if err := alertwebhook.Serve(cmd.Context(), address, handler, allowNonLoopback, plain.tlsConfig(), func(a string) { log.Infof("Authenticated Alertmanager webhook receiver listening on %s", a) }); err != nil {
 					return fail(1, err.Error())
 				}
 				return nil
@@ -170,7 +170,7 @@ k8g incidents list --db ~/k8g/incidents.db`,
 	serve.Flags().StringVar(&incidentsDB, "incidents-db", "", usageReceiverDB)
 	serve.Flags().StringVar(&address, "listen", "127.0.0.1:8096", usageListenOrNonLoop)
 	serve.Flags().BoolVar(&allowNonLoopback, "allow-nonloopback-bind", false, "Allow a non-loopback --listen, so Alertmanager can reach it; then only the token protects it")
-	plain.register(serve, false)
+	plain.register(serve)
 	serve.Flags().BoolVar(&serviceAccountAuth, "serviceaccount-auth", false, usageServiceAccountAuth)
 	return []*cobra.Command{token, serve}
 }

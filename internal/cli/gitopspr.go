@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
-	"net/url"
 	"strings"
 	"time"
 
@@ -18,6 +16,7 @@ import (
 	githubprovider "github.com/luiscorreiaOps/K8G/internal/gitops/github"
 	gitlabprovider "github.com/luiscorreiaOps/K8G/internal/gitops/gitlab"
 	"github.com/luiscorreiaOps/K8G/internal/gitops/prprovider"
+	"github.com/luiscorreiaOps/K8G/internal/gitops/transport"
 	"github.com/spf13/cobra"
 )
 
@@ -95,9 +94,12 @@ func gitopsPRCommand(out io.Writer, output *string, collect func(context.Context
 		if repoURL == "" || baseBranch == "" || credentialsFile == "" || authorName == "" || authorEmail == "" {
 			return fail(2, "gitops-pr requires --repo-url, --base-branch, --credentials-file, --author-name and --author-email")
 		}
-		for flag, raw := range map[string]string{"--repo-url": repoURL, "--pr-host-url": prHostURL} {
-			if err := credentialTransportURL(raw); err != nil {
-				return fail(2, flag+": "+err.Error())
+		if err := transport.CheckClone(repoURL); err != nil {
+			return fail(2, "--repo-url: "+err.Error())
+		}
+		if prHostURL != "" {
+			if err := transport.CheckAPI(prHostURL); err != nil {
+				return fail(2, "--pr-host-url: "+err.Error())
 			}
 		}
 		if (prOwner == "") != (prRepo == "") || (prOwner != "" && prHostURL == "") {
@@ -349,32 +351,4 @@ func renderGitOpsPR(out io.Writer, r gitopsPRResult, format string) error {
 	}
 	_, err := fmt.Fprintf(out, "%s\nFile: %s\nBranch: %s (base %s), %s\nPull request: %s\n", change, r.File, r.Branch, r.BaseBranch, pushed, pr)
 	return err
-}
-
-// credentialTransportURL refuses URLs that would send the Git token in clear
-// text or embed credentials: plain http is accepted only for loopback hosts.
-// Local paths (no scheme) carry no credentials and are accepted.
-func credentialTransportURL(raw string) error {
-	if raw == "" {
-		return nil
-	}
-	u, err := url.Parse(raw)
-	if err != nil {
-		return errors.New("invalid URL")
-	}
-	if u.User != nil {
-		return errors.New("credentials must come from --credentials-file, not the URL")
-	}
-	switch strings.ToLower(u.Scheme) {
-	case "", "https", "file":
-		return nil
-	case "http":
-		host := u.Hostname()
-		if ip := net.ParseIP(host); strings.EqualFold(host, "localhost") || (ip != nil && ip.IsLoopback()) {
-			return nil
-		}
-		return errors.New("plain http would send the token in clear text; use https (http is accepted only for loopback hosts)")
-	default:
-		return fmt.Errorf("unsupported scheme %q; use https", u.Scheme)
-	}
 }

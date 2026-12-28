@@ -13,6 +13,9 @@ import pathlib
 import secrets
 import subprocess
 import time
+import http.client
+import socket
+import ssl
 import urllib.error
 import urllib.request
 
@@ -161,11 +164,64 @@ try:
     assert marker not in json.dumps(records), (
         "an exported record's text reached a persisted incident")
 
+    # TLS: the same release served over TLS. The rollout completes only if
+    # the probes pass over TLS, and an export is accepted only by a client
+    # that verifies the certificate against the chart's CA.
+    pf.terminate()
+    pf.wait(timeout=10)
+    helm(
+        "upgrade", "--install", release, "charts/k8g",
+        "-n", namespace, "--kube-context", context,
+        "--set", "mode=otlp-receive",
+        f"--set=otlpReceive.existingSecret={secret_name}",
+        f"--set=otlpReceive.incidentsPVC.existingClaim={claim_name}",
+        "--set", "otlpReceive.listenAddress=0.0.0.0",
+        "--set", "otlpReceive.tls.enabled=true",
+        "--wait", "--timeout", "120s",
+    )
+    kubectl("-n", namespace, "rollout", "status", f"deployment/{deployment}", "--timeout=120s")
+    ca = json.loads(kubectl("-n", namespace, "get", "configmap", f"{release}-k8g-otlp-ca", "-o", "json"))["data"]["ca.crt"]
+    pf = subprocess.Popen(
+        ["kubectl", "--context", context, "-n", namespace, "port-forward", f"deployment/{deployment}", "0:8098"],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    port = None
+    deadline = time.time() + 20
+    while time.time() < deadline:
+        line = pf.stdout.readline()
+        if "Forwarding from 127.0.0.1" in line:
+            port = int(line.strip().split(":")[-1].split()[0])
+            break
+    assert port, "port-forward never became ready after the TLS upgrade"
+
+    def tls_export(body, server_name):
+        ctx = ssl.create_default_context(cadata=ca)
+        with socket.create_connection(("127.0.0.1", port), timeout=15) as raw:
+            with ctx.wrap_socket(raw, server_hostname=server_name) as conn:
+                conn.sendall((f"POST /v1/logs HTTP/1.1\r\nHost: {server_name}\r\n"
+                              f"Authorization: Bearer {token}\r\nContent-Type: application/json\r\n"
+                              f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n").encode() + body)
+                return int(conn.recv(64).split()[1])
+
+    server_name = f"{release}-k8g-otlp.{namespace}.svc"
+    assert tls_export(record("quiet-0", severity=9), server_name) == 200, "a verified TLS export must be accepted"
+    try:
+        tls_export(record("quiet-0", severity=9), "someone-else.example.com")
+        raise AssertionError("a certificate for another name was trusted")
+    except ssl.SSLCertVerificationError:
+        pass
+    try:
+        status = export(record("quiet-0", severity=9))
+    except (urllib.error.URLError, ConnectionError, http.client.HTTPException):
+        status = None
+    assert status != 200, "plain HTTP was served by the TLS listener"
+
     print("PASS: the chart's otlp-receive mode on kind-k8g-lab -- the Deployment came up with a "
           "token Secret and a PersistentVolumeClaim, refused an unauthenticated export and another "
           "signal's path, filtered a record below the severity floor, and accepted a real OTLP/HTTP "
           f"export that re-ran the real collect-analyze pipeline and persisted {len(records)} "
-          "incident(s) to the volume, with the exported record's own text nowhere in them.")
+          "incident(s) to the volume, with the exported record's own text nowhere in them. "
+          "With otlpReceive.tls it rolled out with its probes over TLS, accepted an export from a "
+          "client verifying the chart's CA, and refused plain HTTP and another name.")
 finally:
     if pf is not None and pf.poll() is None:
         pf.terminate()

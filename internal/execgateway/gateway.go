@@ -24,6 +24,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/logx"
 	"github.com/luiscorreiaOps/K8G/internal/remediation"
+	"github.com/luiscorreiaOps/K8G/internal/servetls"
 	"github.com/luiscorreiaOps/K8G/internal/telemetry"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
@@ -385,7 +386,7 @@ func gatewayRequester(identity string) string {
 
 // Serve listens on a literal loopback IP (unless allowNonLoopback is set)
 // and serves h until ctx is cancelled.
-func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback bool, ready func(string)) error {
+func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback bool, tlsConfig servetls.Config, ready func(string)) error {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
 		return err
@@ -402,25 +403,10 @@ func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback boo
 		return err
 	}
 	server := &http.Server{Handler: logx.AccessLog(h.options.Logger, h), ErrorLog: logx.ServerErrorLog(h.options.Logger), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: h.options.Timeout + 5*time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192}
-	done := make(chan struct{})
-	defer close(done)
-	go func() {
-		select {
-		case <-ctx.Done():
-			shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			defer cancel()
-			_ = server.Shutdown(shutdown) // Serve reports the outcome
-		case <-done:
-		}
-	}()
 	if ready != nil {
 		ready(listener.Addr().String())
 	}
-	err = server.Serve(listener)
-	if errors.Is(err, http.ErrServerClosed) {
-		return nil
-	}
-	return err
+	return httpserve.Run(ctx, server, 5*time.Second, func() error { return tlsConfig.Serve(server, listener) })
 }
 
 // openState opens the policy's state with the configured audit sink.

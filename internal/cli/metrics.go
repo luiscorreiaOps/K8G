@@ -14,7 +14,6 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/localapi"
 	"github.com/luiscorreiaOps/K8G/internal/logx"
 	"github.com/luiscorreiaOps/K8G/internal/metrics"
-	"github.com/luiscorreiaOps/K8G/internal/servetls"
 	"github.com/spf13/cobra"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -57,7 +56,6 @@ kubectl -n monitoring create secret generic k8g-metrics-token \
 	token.Flags().StringVar(&tokenPath, "file", "", "Path of the new token file (required); must not exist, created 0600 with a .raw sibling")
 	var credential, address string
 	var allowNonLoopback, serviceAccountAuth bool
-	var tlsCertFile, tlsKeyFile, tlsClientCAFile string
 	var refreshInterval time.Duration
 	var plain plaintextListen
 	serve := &cobra.Command{Use: "metrics-serve", Short: "Serve authenticated Prometheus-format /metrics on loopback",
@@ -120,7 +118,7 @@ k8g metrics-serve --token-file /var/run/k8g/token -A \
 				opts.TokenReviewer = verifier.Verify
 			}
 			log := logFor(cmd, "metrics")
-			if err := plain.check(cmd, cfg, log, address, allowNonLoopback, tlsCertFile != "" || tlsKeyFile != ""); err != nil {
+			if err := plain.check(cmd, cfg, log, address, allowNonLoopback); err != nil {
 				return err
 			}
 			opts.Logger = log
@@ -128,8 +126,8 @@ k8g metrics-serve --token-file /var/run/k8g/token -A \
 			if err != nil {
 				return fail(2, err.Error())
 			}
-			tlsConfig := servetls.Config{CertFile: tlsCertFile, KeyFile: tlsKeyFile, ClientCAFile: tlsClientCAFile}
-			return runLogged(cmd, log, "metrics-serve", []logx.Field{logx.F("listen", address), namespaceField(cmd, cfg.Namespace), logx.F("timeout", cfg.Timeout), logx.F("refresh interval", refreshInterval), logx.F("auth", authSummary("token-file", serviceAccountAuth, "")), logx.F("tls", tlsSummary(tlsCertFile, tlsClientCAFile))}, func() error {
+			tlsConfig := plain.tlsConfig()
+			return runLogged(cmd, log, "metrics-serve", []logx.Field{logx.F("listen", address), namespaceField(cmd, cfg.Namespace), logx.F("timeout", cfg.Timeout), logx.F("refresh interval", refreshInterval), logx.F("auth", authSummary("token-file", serviceAccountAuth, "")), plain.tlsField()}, func() error {
 				if err := metrics.Serve(cmd.Context(), address, handler, allowNonLoopback, tlsConfig, func(a string) { log.Infof("Authenticated Prometheus metrics listening on %s", a) }); err != nil {
 					return fail(1, err.Error())
 				}
@@ -139,11 +137,8 @@ k8g metrics-serve --token-file /var/run/k8g/token -A \
 	serve.Flags().StringVar(&credential, "token-file", "", "Token file from 'k8g metrics-token' (required)")
 	serve.Flags().StringVar(&address, "listen", "127.0.0.1:8098", usageListenOrNonLoop)
 	serve.Flags().BoolVar(&allowNonLoopback, "allow-nonloopback-bind", false, "Allow a non-loopback --listen; then only authentication protects the server")
-	plain.register(serve, true)
+	plain.register(serve)
 	serve.Flags().BoolVar(&serviceAccountAuth, "serviceaccount-auth", false, usageServiceAccountAuth)
-	serve.Flags().StringVar(&tlsCertFile, "tls-cert-file", "", usageTLSCert)
-	serve.Flags().StringVar(&tlsKeyFile, "tls-key-file", "", usageTLSKey)
-	serve.Flags().StringVar(&tlsClientCAFile, "tls-client-ca-file", "", usageTLSClientCA)
 	serve.Flags().DurationVar(&refreshInterval, "refresh-interval", 0, "Age at which cached metrics are refreshed in the background; 0 means 15s")
 	var healthToken, healthAddress, healthTLSTrustFile, healthTLSServerName string
 	health := &cobra.Command{Use: "metrics-health", Short: "Check the authenticated loopback metrics endpoint without printing credentials",

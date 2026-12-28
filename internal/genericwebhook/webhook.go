@@ -29,6 +29,7 @@ import (
 
 	"github.com/luiscorreiaOps/K8G/internal/httpserve"
 	"github.com/luiscorreiaOps/K8G/internal/logx"
+	"github.com/luiscorreiaOps/K8G/internal/servetls"
 )
 
 // maxBodyBytes caps the request body regardless of Content-Length.
@@ -257,7 +258,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // Serve binds and serves h on a literal loopback IP unless
 // allowNonLoopback is set.
-func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback bool, ready func(string)) error {
+func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback bool, tlsConfig servetls.Config, ready func(string)) error {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
 		return errors.New("listen address must include a literal IP and port")
@@ -274,23 +275,8 @@ func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback boo
 		return err
 	}
 	server := &http.Server{Handler: logx.AccessLog(h.options.Logger, h), ErrorLog: logx.ServerErrorLog(h.options.Logger), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192, BaseContext: func(net.Listener) context.Context { return ctx }}
-	done := make(chan struct{})
-	defer close(done)
-	go func() {
-		select {
-		case <-ctx.Done():
-			shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			defer cancel()
-			_ = server.Shutdown(shutdown) // Serve reports the outcome
-		case <-done:
-		}
-	}()
 	if ready != nil {
 		ready(listener.Addr().String())
 	}
-	err = server.Serve(listener)
-	if errors.Is(err, http.ErrServerClosed) {
-		return nil
-	}
-	return err
+	return httpserve.Run(ctx, server, 5*time.Second, func() error { return tlsConfig.Serve(server, listener) })
 }

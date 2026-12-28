@@ -32,6 +32,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/incidents"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/logx"
+	"github.com/luiscorreiaOps/K8G/internal/servetls"
 )
 
 // maxBodyBytes caps the request body; a Sentry issue webhook is small JSON.
@@ -263,7 +264,7 @@ func (h *Handler) Resume(ctx context.Context) error {
 
 // Serve binds and serves h on a literal loopback IP unless
 // allowNonLoopback is set.
-func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback bool, ready func(string)) error {
+func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback bool, tlsConfig servetls.Config, ready func(string)) error {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
 		return errors.New("listen address must include a literal IP and port")
@@ -280,26 +281,12 @@ func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback boo
 		return err
 	}
 	server := &http.Server{Handler: logx.AccessLog(h.options.Logger, h), ErrorLog: logx.ServerErrorLog(h.options.Logger), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192, BaseContext: func(net.Listener) context.Context { return ctx }}
-	done := make(chan struct{})
-	defer close(done)
-	go func() {
-		select {
-		case <-ctx.Done():
-			shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			defer cancel()
-			_ = server.Shutdown(shutdown) // Serve reports the outcome
-		case <-done:
-		}
-	}()
 	if ready != nil {
 		ready(listener.Addr().String())
 	}
-	err = server.Serve(listener)
+	err = httpserve.Run(ctx, server, 5*time.Second, func() error { return tlsConfig.Serve(server, listener) })
 	if !httpserve.WaitBackground(&h.background, backgroundGrace) {
 		h.options.Logger.Warnf("an investigation was still running at shutdown; it is resumed at the next start if it was marked pending")
-	}
-	if errors.Is(err, http.ErrServerClosed) {
-		return nil
 	}
 	return err
 }

@@ -83,9 +83,10 @@ accepted, protobuf and JSON.
 
 The receiver listens on loopback unless --allow-nonloopback-bind is set,
 which it usually needs because the collector runs elsewhere. Then only the
-token protects it, so limit who can reach it with a NetworkPolicy or mesh.
-Plain HTTP on such an address also needs --allow-plaintext-listen: declare
-it when a mesh or a TLS-terminating proxy encrypts the traffic.
+token protects it, so limit who can reach it with a NetworkPolicy or mesh,
+and serve TLS (--tls-cert-file, optionally mutual TLS with
+--tls-client-ca-file) or declare plain HTTP with --allow-plaintext-listen
+when a mesh or a TLS-terminating proxy encrypts the traffic.
 
 Collector configuration:
 
@@ -129,7 +130,7 @@ k8g incidents list --db ~/k8g/incidents.db`,
 			defer store.Close()
 			timeout, _ := time.ParseDuration(cfg.Timeout)
 			log := logFor(cmd, "otlp-receive")
-			if err := plain.check(cmd, cfg, log, address, allowNonLoopback, false); err != nil {
+			if err := plain.check(cmd, cfg, log, address, allowNonLoopback); err != nil {
 				return err
 			}
 			opts := otlpreceive.Options{
@@ -166,8 +167,9 @@ k8g incidents list --db ~/k8g/incidents.db`,
 			if err != nil {
 				return fail(2, err.Error())
 			}
-			return runLogged(cmd, log, "otlp-receive-serve", []logx.Field{logx.F("listen", address), namespaceField(cmd, cfg.Namespace), logx.F("timeout", cfg.Timeout), logx.F("auth", authSummary("token-file", serviceAccountAuth, "")), logx.F("incidents db", incidentsDB)}, func() error {
-				if err := otlpreceive.Serve(cmd.Context(), address, handler, allowNonLoopback, func(a string) { log.Infof("Authenticated OTLP logs receiver listening on %s%s", a, otlpreceive.Path) }); err != nil {
+			return runLogged(cmd, log, "otlp-receive-serve", []logx.Field{logx.F("listen", address), namespaceField(cmd, cfg.Namespace), logx.F("timeout", cfg.Timeout), logx.F("auth", authSummary("token-file", serviceAccountAuth, "")), logx.F("incidents db", incidentsDB), plain.tlsField()}, func() error {
+				tlsConfig := plain.tlsConfig()
+				if err := otlpreceive.Serve(cmd.Context(), address, handler, allowNonLoopback, tlsConfig, func(a string) { log.Infof("Authenticated OTLP logs receiver listening on %s%s", a, otlpreceive.Path) }); err != nil {
 					return fail(1, err.Error())
 				}
 				return nil
@@ -177,10 +179,10 @@ k8g incidents list --db ~/k8g/incidents.db`,
 	serve.Flags().StringVar(&incidentsDB, "incidents-db", "", usageReceiverDB)
 	serve.Flags().StringVar(&address, "listen", "127.0.0.1:8098", usageListenOrNonLoop)
 	serve.Flags().BoolVar(&allowNonLoopback, "allow-nonloopback-bind", false, "Allow a non-loopback --listen, so the collector can reach it; then only the token protects it")
-	plain.register(serve, false)
+	plain.register(serve)
 	serve.Flags().BoolVar(&serviceAccountAuth, "serviceaccount-auth", false, usageServiceAccountAuth)
 
-	var healthAddress, healthToken string
+	var healthAddress, healthToken, healthTLSTrustFile, healthTLSServerName string
 	health := &cobra.Command{Use: "otlp-receive-health", Short: "Check the OTLP receiver is listening and accepting authenticated exports",
 		Long: `Check that a running 'k8g otlp-receive-serve' answers: export an empty
 batch with its token and exit 0 if the server accepted it.
@@ -189,12 +191,15 @@ An empty batch carries no records, so nothing is collected and nothing is
 persisted; what it proves is that the listener is up and the token is
 accepted. Nothing is printed on success; exit code 3 means the server did
 not answer. The address must be loopback, so run it on the same host or in
-the same Pod, which is also where the chart's readiness probe runs it.`,
+the same Pod, which is also where the chart's readiness probe runs it.
+For a receiver started with --tls-cert-file, pass --tls-trust-file and
+--tls-server-name.`,
 		Example: `# Check the receiver on its default address
 k8g otlp-receive-health --token-file ~/.config/k8g-tokens/otlp.token
 
-# Check a receiver on another port
-k8g otlp-receive-health --address 127.0.0.1:9098 --token-file /var/run/k8g/token`,
+# Check a receiver that serves TLS on another port
+k8g otlp-receive-health --address 127.0.0.1:9098 --token-file /var/run/k8g/token \
+  --tls-trust-file ca.crt --tls-server-name k8g-otlp.monitoring.svc`,
 		Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 			if healthToken == "" {
 				return fail(2, "otlp-receive-health requires --token-file")
@@ -203,12 +208,14 @@ k8g otlp-receive-health --address 127.0.0.1:9098 --token-file /var/run/k8g/token
 			if err != nil {
 				return fail(2, err.Error())
 			}
-			if err := otlpreceive.Health(cmd.Context(), healthAddress, tok); err != nil {
+			if err := otlpreceive.Health(cmd.Context(), healthAddress, tok, healthTLSTrustFile, healthTLSServerName); err != nil {
 				return fail(3, "OTLP receiver health check failed: "+healthCause(err))
 			}
 			return nil
 		}}
 	health.Flags().StringVar(&healthAddress, "address", "127.0.0.1:8098", "Loopback IP and port of the running 'k8g otlp-receive-serve'")
 	health.Flags().StringVar(&healthToken, "token-file", "", "Token file from 'k8g otlp-receive-token' (required)")
+	health.Flags().StringVar(&healthTLSTrustFile, "tls-trust-file", "", usageHealthTLSTrust)
+	health.Flags().StringVar(&healthTLSServerName, "tls-server-name", "", usageHealthTLSName)
 	return []*cobra.Command{token, serve, health}
 }

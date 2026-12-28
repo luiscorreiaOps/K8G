@@ -94,6 +94,10 @@ helm-check:
 	$(HELM) template k8g-np-from charts/k8g -n demo --set mode=metrics --set metrics.existingSecret=s --set metrics.service.enabled=true --set metrics.listenAddress=0.0.0.0 --set metrics.tls.enabled=true --set networkPolicy.enabled=true --set-json 'networkPolicy.ingressFrom=[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"monitoring"}}}]' | grep -q 'kubernetes.io/metadata.name: monitoring'
 	$(HELM) template k8g-op-recreate charts/k8g -n demo --set operator.enabled=true --set operator.remediation.enabled=true --set operator.remediation.existingSecret=s $(OP_REM_STATE) | grep -q 'type: Recreate'
 	! $(HELM) template k8g-op-rolling charts/k8g -n demo --set operator.enabled=true | grep -q 'type: Recreate'
+	$(HELM) template k8g-op-ns charts/k8g -n demo --set operator.enabled=true --set operator.namespace=shop > /tmp/k8g-chart-op-ns.yaml
+	grep -B1 -A3 'name: k8g-op-ns-k8g-operator-collect' /tmp/k8g-chart-op-ns.yaml | grep -q 'namespace: shop'
+	! awk '/^kind: ClusterRole$$/,/^---/' /tmp/k8g-chart-op-ns.yaml | grep -q 'pods'
+	$(HELM) template k8g-op-all charts/k8g -n demo --set operator.enabled=true | awk '/^kind: ClusterRole$$/,/^---/' | grep -q 'pods'
 # The kubelet gives a state volume the Pod's fsGroup with group rw; the
 # operator accepts that only for the group the chart declares.
 	$(HELM) template k8g-op-recreate charts/k8g -n demo --set operator.enabled=true --set operator.remediation.enabled=true --set operator.remediation.existingSecret=s $(OP_REM_STATE) | grep -q -- '--remediation-state-group-id=65532'
@@ -103,6 +107,14 @@ helm-check:
 	$(HELM) template k8g-otlp charts/k8g -n demo --set mode=otlp-receive --set otlpReceive.existingSecret=s --set otlpReceive.incidentsPVC.existingClaim=c --set otlpReceive.listenAddress=0.0.0.0 --set otlpReceive.allowPlaintextListen=true --set otlpReceive.service.enabled=true | grep -q 'allow-nonloopback-bind'
 # A receiver with nothing watching it synchronously must persist what it finds.
 	! $(HELM) template k8g-otlp charts/k8g -n demo --set mode=otlp-receive --set otlpReceive.existingSecret=s >/dev/null 2>&1
+	$(HELM) template k8g-otlp-tls charts/k8g -n demo --set mode=otlp-receive --set otlpReceive.existingSecret=s --set otlpReceive.incidentsPVC.existingClaim=c --set otlpReceive.listenAddress=0.0.0.0 --set otlpReceive.tls.enabled=true > /tmp/k8g-chart-otlp-tls.yaml
+	grep -q -- '--tls-cert-file=/etc/k8g-otlp-tls/tls.crt' /tmp/k8g-chart-otlp-tls.yaml
+	grep -q -- '--tls-trust-file=/etc/k8g-otlp-tls/ca.crt' /tmp/k8g-chart-otlp-tls.yaml
+	! grep -q -- '--allow-plaintext-listen' /tmp/k8g-chart-otlp-tls.yaml
+	! $(HELM) template k8g-otlp-tls charts/k8g -n demo --set mode=otlp-receive --set otlpReceive.existingSecret=s --set otlpReceive.incidentsPVC.existingClaim=c --set otlpReceive.listenAddress=0.0.0.0 --set otlpReceive.tls.enabled=true --set otlpReceive.allowPlaintextListen=true >/dev/null 2>&1
+	! $(HELM) template k8g-otlp-ip charts/k8g -n demo --set mode=otlp-receive --set otlpReceive.existingSecret=s --set otlpReceive.incidentsPVC.existingClaim=c --set otlpReceive.listenAddress=10.0.0.5 --set otlpReceive.allowPlaintextListen=true >/dev/null 2>&1
+	! $(HELM) template k8g-metrics-ip charts/k8g -n demo --set mode=metrics --set metrics.existingSecret=s --set metrics.listenAddress=10.0.0.5 --set metrics.tls.enabled=true >/dev/null 2>&1
+	! $(HELM) template k8g-a2a-ip charts/k8g -n demo --set mode=a2a --set a2a.existingSecret=s --set a2a.publicURL=https://a.demo.svc/a2a --set a2a.listenAddress=10.0.0.5 --set a2a.tls.enabled=true >/dev/null 2>&1
 # A routable receiver behind a NetworkPolicy must still be reachable on its
 # port, and ServiceAccount tokens need the TokenReview grant to be verified.
 	$(HELM) template k8g-otlp charts/k8g -n demo --set mode=otlp-receive --set otlpReceive.existingSecret=s --set otlpReceive.incidentsPVC.existingClaim=c --set otlpReceive.listenAddress=0.0.0.0 --set otlpReceive.allowPlaintextListen=true --set otlpReceive.service.enabled=true --set networkPolicy.enabled=true > /tmp/k8g-chart-otlp-netpol.yaml

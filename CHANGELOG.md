@@ -157,6 +157,14 @@ contains.
   MCP sessions and the store's journal and outbox reads.
 - A client certificate is checked against its own issuer's CRL; an OIDC
   issuer that is down is asked once per interval, not once per request.
+- Every server that can listen beyond loopback serves TLS
+  (`--tls-cert-file`, mutual TLS with `--tls-client-ca-file`), webhooks,
+  AG-UI, OTLP receiver and execution gateway included; the chart offers
+  `otlpReceive.tls`. Tests fail on any new server without it.
+- A Git token travels only over https (or to loopback): the clone and
+  every pull request provider check the URL where the token leaves.
+- `operator.namespace` limits the operator's reads to a Role in that
+  namespace instead of a cluster-wide ClusterRole.
 
 ### AI
 

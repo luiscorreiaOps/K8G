@@ -10,13 +10,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/gitops/prprovider"
+	"github.com/luiscorreiaOps/K8G/internal/gitops/transport"
 )
 
 const maxResponseBytes = 1 << 20
@@ -28,12 +28,8 @@ type Client struct {
 }
 
 func New(baseURL, token string, timeout time.Duration) (*Client, error) {
-	u, err := url.Parse(baseURL)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return nil, errors.New("gitlab base URL must be a plain http/https URL without credentials, query or fragment")
-	}
-	if u.Scheme == "http" && u.Hostname() != "localhost" && (net.ParseIP(u.Hostname()) == nil || !net.ParseIP(u.Hostname()).IsLoopback()) {
-		return nil, errors.New("gitlab requires HTTPS except for loopback development hosts")
+	if err := transport.CheckAPI(baseURL); err != nil {
+		return nil, errors.New("gitlab: " + err.Error())
 	}
 	if token == "" {
 		return nil, errors.New("gitlab requires a token")

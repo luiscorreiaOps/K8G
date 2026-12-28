@@ -3,7 +3,6 @@ package metrics
 import (
 	"context"
 	"crypto/subtle"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -26,33 +25,15 @@ const defaultRefreshInterval = 15 * time.Second
 // requires a 200. When Serve uses TLS, pass tlsTrustFile and tlsServerName
 // (a DNS name on the server's certificate).
 func Health(ctx context.Context, address, token, tlsTrustFile, tlsServerName string) error {
-	host, _, err := net.SplitHostPort(address)
+	scheme, client, err := servetls.LoopbackClient(address, tlsTrustFile, tlsServerName, 2*time.Second)
 	if err != nil {
 		return err
-	}
-	ip := net.ParseIP(host)
-	if ip == nil || !ip.IsLoopback() {
-		return errors.New("health target must be literal loopback")
-	}
-	scheme := "http"
-	var tlsClientConfig *tls.Config
-	if tlsTrustFile != "" {
-		if tlsServerName == "" {
-			return errors.New("tlsServerName is required alongside tlsTrustFile")
-		}
-		tlsClientConfig, err = servetls.TrustConfig(tlsTrustFile)
-		if err != nil {
-			return err
-		}
-		tlsClientConfig.ServerName = tlsServerName
-		scheme = "https"
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, scheme+"://"+address+"/metrics", nil)
 	if err != nil {
 		return err
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
-	client := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true, TLSClientConfig: tlsClientConfig}, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect denied") }}
 	response, err := client.Do(request)
 	if err != nil {
 		return err

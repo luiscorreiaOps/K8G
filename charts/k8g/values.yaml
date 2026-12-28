@@ -117,7 +117,8 @@ a2a:
 # mode=otlp-receive: an authenticated OTLP/HTTP logs receiver. A record at
 # severity WARN or above, for a resource in this namespace, triggers a fresh
 # read-only scan whose incidents are persisted; the record's own text never
-# becomes a finding and is never stored. Only the logs signal is accepted.
+# becomes a finding and is never stored. Logs and traces are accepted;
+# metrics are refused.
 otlpReceive:
   # Token file from 'k8g otlp-receive-token', as key token.json.
   existingSecret: ""
@@ -126,10 +127,15 @@ otlpReceive:
   # collector running elsewhere needs a routable address, and then only the
   # token protects the endpoint.
   listenAddress: 127.0.0.1
-  # Same as metrics.allowPlaintextListen: required on a routable address,
-  # because this server speaks plain HTTP and relies on a mesh or a
-  # TLS-terminating proxy.
+  # Same as metrics.allowPlaintextListen: plain HTTP on a routable address
+  # must be declared, when a mesh or a TLS-terminating proxy encrypts it.
   allowPlaintextListen: false
+  tls:
+    # Same as metrics.tls: the receiver serves TLS with a Helm-generated CA
+    # (Secret <release>-k8g-otlp-tls). Collectors trust the CA from
+    # ConfigMap <release>-k8g-otlp-ca and export to https://. Health probes
+    # switch to TLS automatically.
+    enabled: false
   # Also accept Kubernetes ServiceAccount tokens of this namespace, in
   # addition to the token file.
   serviceAccountAuth: false
@@ -534,7 +540,10 @@ operator:
   inCluster: true
   kubeconfig: ""
   context: ""
-  # Empty collects every namespace the credentials can list.
+  # Empty collects every namespace the credentials can list, and the
+  # operator gets cluster-wide read access for it. A namespace limits both:
+  # the reads become a Role in that namespace only. The same holds for each
+  # operator.clusters entry with inCluster.
   namespace: ""
   collectTimeout: 30s
   # Telemetry backends Investigations also query (logs, metrics and traces of

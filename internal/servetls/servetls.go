@@ -277,3 +277,35 @@ func TrustConfig(trustFile string) (*tls.Config, error) {
 	}
 	return &tls.Config{RootCAs: pool}, nil
 }
+
+// LoopbackClient is what a health check uses to reach its own server on a
+// literal loopback address: https verified against trustFile for
+// serverName (a DNS name on the server's certificate) when trustFile is
+// set, plain http otherwise. It never uses a proxy or follows a redirect,
+// and refuses any address that is not loopback, so a health check can
+// never send its token off the host.
+func LoopbackClient(address, trustFile, serverName string, timeout time.Duration) (string, *http.Client, error) {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return "", nil, err
+	}
+	if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
+		return "", nil, errors.New("health target must be literal loopback")
+	}
+	scheme := "http"
+	var tlsClientConfig *tls.Config
+	if trustFile != "" {
+		if serverName == "" {
+			return "", nil, errors.New("tlsServerName is required alongside tlsTrustFile")
+		}
+		tlsClientConfig, err = TrustConfig(trustFile)
+		if err != nil {
+			return "", nil, err
+		}
+		tlsClientConfig.ServerName = serverName
+		scheme = "https"
+	}
+	client := &http.Client{Timeout: timeout, Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true, TLSClientConfig: tlsClientConfig},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect denied") }}
+	return scheme, client, nil
+}

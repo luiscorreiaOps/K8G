@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/luiscorreiaOps/K8G/internal/servetls"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -610,7 +611,7 @@ func TestResumeIsNoopWhenNothingPending(t *testing.T) {
 
 func TestServeRejectsNonLoopbackByDefault(t *testing.T) {
 	h, _, _ := newTestHandler(t, nil)
-	if err := Serve(context.Background(), "0.0.0.0:0", h, false, nil); err == nil {
+	if err := Serve(context.Background(), "0.0.0.0:0", h, false, servetls.Config{}, nil); err == nil {
 		t.Fatal("expected a non-loopback bind to be rejected by default")
 	}
 }
@@ -664,7 +665,7 @@ func TestServeWaitsForTheInvestigationItStarted(t *testing.T) {
 	addr := make(chan string, 1)
 	served := make(chan struct{})
 	go func() {
-		_ = Serve(ctx, "127.0.0.1:0", h, false, func(a string) { addr <- a })
+		_ = Serve(ctx, "127.0.0.1:0", h, false, servetls.Config{}, func(a string) { addr <- a })
 		close(served)
 	}()
 	body := `{"alerts":[{"status":"firing","fingerprint":"a1","labels":{"namespace":"demo"}}]}`

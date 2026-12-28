@@ -164,7 +164,7 @@ k8g sentry-webhook-serve -n shop --secret-file /var/run/k8g/sentry.secret \
 			defer store.Close()
 			timeout, _ := time.ParseDuration(cfg.Timeout)
 			log := logFor(cmd, "sentry-webhook")
-			if err := plain.check(cmd, cfg, log, address, allowNonLoopback, false); err != nil {
+			if err := plain.check(cmd, cfg, log, address, allowNonLoopback); err != nil {
 				return err
 			}
 			opts := sentrywebhook.Options{
@@ -189,8 +189,8 @@ k8g sentry-webhook-serve -n shop --secret-file /var/run/k8g/sentry.secret \
 			if err := handler.Resume(cmd.Context()); err != nil {
 				return fail(1, "cannot resume a pending investigation left by a prior run: "+err.Error())
 			}
-			return runLogged(cmd, log, "sentry-webhook-serve", []logx.Field{logx.F("listen", address), namespaceField(cmd, cfg.Namespace), logx.F("timeout", cfg.Timeout), logx.F("incidents db", incidentsDB)}, func() error {
-				if err := sentrywebhook.Serve(cmd.Context(), address, handler, allowNonLoopback, func(a string) { log.Infof("Authenticated Sentry webhook receiver listening on %s", a) }); err != nil {
+			return runLogged(cmd, log, "sentry-webhook-serve", []logx.Field{logx.F("listen", address), plain.tlsField(), namespaceField(cmd, cfg.Namespace), logx.F("timeout", cfg.Timeout), logx.F("incidents db", incidentsDB)}, func() error {
+				if err := sentrywebhook.Serve(cmd.Context(), address, handler, allowNonLoopback, plain.tlsConfig(), func(a string) { log.Infof("Authenticated Sentry webhook receiver listening on %s", a) }); err != nil {
 					return fail(1, err.Error())
 				}
 				return nil
@@ -200,7 +200,7 @@ k8g sentry-webhook-serve -n shop --secret-file /var/run/k8g/sentry.secret \
 	serve.Flags().StringVar(&incidentsDB, "incidents-db", "", usageReceiverDB)
 	serve.Flags().StringVar(&address, "listen", "127.0.0.1:8103", usageListenOrNonLoop)
 	serve.Flags().BoolVar(&allowNonLoopback, "allow-nonloopback-bind", false, "Allow a non-loopback --listen, so Sentry can reach it; signatures are still checked")
-	plain.register(serve, false)
+	plain.register(serve)
 	return []*cobra.Command{importSecret, serve}
 }
 

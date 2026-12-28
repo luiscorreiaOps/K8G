@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
-	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -782,32 +781,14 @@ func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback boo
 // TLS, pass tlsTrustFile and tlsServerName (a DNS name on the server's
 // certificate); the certificate is always verified.
 func Health(ctx context.Context, address, tlsTrustFile, tlsServerName string) error {
-	host, _, err := net.SplitHostPort(address)
+	scheme, client, err := servetls.LoopbackClient(address, tlsTrustFile, tlsServerName, 2*time.Second)
 	if err != nil {
 		return err
-	}
-	ip := net.ParseIP(host)
-	if ip == nil || !ip.IsLoopback() {
-		return errors.New("health target must be literal loopback")
-	}
-	scheme := "http"
-	var tlsClientConfig *tls.Config
-	if tlsTrustFile != "" {
-		if tlsServerName == "" {
-			return errors.New("tlsServerName is required alongside tlsTrustFile")
-		}
-		tlsClientConfig, err = servetls.TrustConfig(tlsTrustFile)
-		if err != nil {
-			return err
-		}
-		tlsClientConfig.ServerName = tlsServerName
-		scheme = "https"
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, scheme+"://"+address+"/.well-known/agent-card.json", nil)
 	if err != nil {
 		return err
 	}
-	client := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true, TLSClientConfig: tlsClientConfig}, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect denied") }}
 	response, err := client.Do(request)
 	if err != nil {
 		return err

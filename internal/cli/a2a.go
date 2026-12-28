@@ -16,7 +16,6 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/mcp"
 	"github.com/luiscorreiaOps/K8G/internal/notify"
 	"github.com/luiscorreiaOps/K8G/internal/oidc"
-	"github.com/luiscorreiaOps/K8G/internal/servetls"
 	"github.com/spf13/cobra"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -53,7 +52,6 @@ k8g a2a-token --file ~/.config/k8g-tokens/a2a-new.token`,
 	var pushAllowHosts []string
 	var allowNonLoopback, serviceAccountAuth bool
 	var plain plaintextListen
-	var tlsCertFile, tlsKeyFile, tlsClientCAFile string
 	var oidcOpts oidcFlags
 	optFlags := &mcpOptionsFlags{}
 	serve := &cobra.Command{Use: "a2a-serve", Short: "Serve read-only diagnostics (scan, incidents, investigate, plan, query_incident_graph, search_runbooks, describe_rule) over the Agent2Agent (A2A) protocol v1.0 JSON-RPC binding; no execution/approval capability exists",
@@ -144,7 +142,7 @@ k8g a2a-serve --token-file ~/.config/k8g-tokens/a2a.token -n shop \
 				opts.TokenReviewer = oidc.Chain(reviewers...)
 			}
 			log := logFor(cmd, "a2a")
-			if err := plain.check(cmd, cfg, log, address, allowNonLoopback, tlsCertFile != "" || tlsKeyFile != ""); err != nil {
+			if err := plain.check(cmd, cfg, log, address, allowNonLoopback); err != nil {
 				return err
 			}
 			opts.Logger = log
@@ -152,8 +150,8 @@ k8g a2a-serve --token-file ~/.config/k8g-tokens/a2a.token -n shop \
 			if err != nil {
 				return fail(2, err.Error())
 			}
-			tlsConfig := servetls.Config{CertFile: tlsCertFile, KeyFile: tlsKeyFile, ClientCAFile: tlsClientCAFile}
-			return runLogged(cmd, log, "a2a-serve", []logx.Field{logx.F("listen", address), logx.F("public url", publicURL), namespaceField(cmd, cfg.Namespace), logx.F("timeout", cfg.Timeout), logx.F("auth", authSummary("token-file", serviceAccountAuth, oidcOpts.issuerURL)), logx.F("tls", tlsSummary(tlsCertFile, tlsClientCAFile)), logx.F("push allowed hosts", orOff(strings.Join(pushAllowHosts, ", ")))}, func() error {
+			tlsConfig := plain.tlsConfig()
+			return runLogged(cmd, log, "a2a-serve", []logx.Field{logx.F("listen", address), logx.F("public url", publicURL), namespaceField(cmd, cfg.Namespace), logx.F("timeout", cfg.Timeout), logx.F("auth", authSummary("token-file", serviceAccountAuth, oidcOpts.issuerURL)), plain.tlsField(), logx.F("push allowed hosts", orOff(strings.Join(pushAllowHosts, ", ")))}, func() error {
 				if err := a2a.Serve(cmd.Context(), address, handler, allowNonLoopback, tlsConfig, func(a string) { log.Infof("A2A (Agent2Agent protocol) server listening on %s", a) }); err != nil {
 					return fail(1, err.Error())
 				}
@@ -165,13 +163,10 @@ k8g a2a-serve --token-file ~/.config/k8g-tokens/a2a.token -n shop \
 	serve.Flags().StringSliceVar(&pushAllowHosts, "push-allow-host", nil, "Host or IP that push URLs may reach over http or at a private address (repeatable)")
 	serve.Flags().StringVar(&publicURL, "public-url", "", "URL of /a2a that agents should call, shown in the Agent Card (required)")
 	serve.Flags().BoolVar(&allowNonLoopback, "allow-nonloopback-bind", false, "Allow a non-loopback --listen; then only authentication protects the server")
-	plain.register(serve, true)
+	plain.register(serve)
 	serve.Flags().BoolVar(&serviceAccountAuth, "serviceaccount-auth", false, usageServiceAccountAuth)
 	serve.Flags().StringVar(&oidcOpts.issuerURL, "oidc-issuer-url", "", usageOIDCIssuer)
 	serve.Flags().StringVar(&oidcOpts.audience, "oidc-audience", "", usageOIDCAudience)
-	serve.Flags().StringVar(&tlsCertFile, "tls-cert-file", "", usageTLSCert)
-	serve.Flags().StringVar(&tlsKeyFile, "tls-key-file", "", usageTLSKey)
-	serve.Flags().StringVar(&tlsClientCAFile, "tls-client-ca-file", "", usageTLSClientCA)
 	optFlags.register(serve)
 	var healthAddress, healthTLSTrustFile, healthTLSServerName string
 	health := &cobra.Command{Use: "a2a-health", Short: "Check the A2A server's public Agent Card endpoint is listening and answering",

@@ -5,6 +5,23 @@
 {{- fail "operator.podDisruptionBudget.minAvailable must be lower than operator.replicas, otherwise no replica can ever be evicted and node drains hang" }}
 {{- end }}
 {{- $hasClusters := gt (len .Values.operator.clusters) 0 }}
+{{- /* Where the operator's own ServiceAccount collects: the top-level
+     settings, or each cluster entry with inCluster (the others read through
+     their own kubeconfig). One without a namespace needs cluster-wide reads;
+     otherwise the reads are granted only in the namespaces named. */}}
+{{- $collectAll := false }}
+{{- $collectNamespaces := list }}
+{{- if $hasClusters }}
+{{- range .Values.operator.clusters }}
+{{- if .inCluster }}
+{{- if .namespace }}{{- $collectNamespaces = append $collectNamespaces .namespace }}{{- else }}{{- $collectAll = true }}{{- end }}
+{{- end }}
+{{- end }}
+{{- else if .Values.operator.namespace }}
+{{- $collectNamespaces = append $collectNamespaces .Values.operator.namespace }}
+{{- else }}
+{{- $collectAll = true }}
+{{- end }}
 {{- $anyRemediation := .Values.operator.remediation.enabled }}
 {{- if $hasClusters }}
 {{- range .Values.operator.clusters }}
@@ -69,33 +86,12 @@ rules:
     resources: [remediationplans/status]
     verbs: [get, update, patch]
   {{- end }}
+  {{- if $collectAll }}
   # Read-only collection for Investigations: the same resources as the scan
-  # Role in rbac.yaml, cluster-wide because operator.namespace defaults to
-  # every namespace.
-  - apiGroups: [""]
-    resources: [pods, services, events, persistentvolumeclaims, resourcequotas]
-    verbs: [get, list]
-  - apiGroups: [apps]
-    resources: [deployments, replicasets, statefulsets, daemonsets]
-    verbs: [get, list]
-  - apiGroups: [discovery.k8s.io]
-    resources: [endpointslices]
-    verbs: [get, list]
-  - apiGroups: [batch]
-    resources: [jobs, cronjobs]
-    verbs: [get, list]
-  - apiGroups: [autoscaling]
-    resources: [horizontalpodautoscalers]
-    verbs: [get, list]
-  - apiGroups: [policy]
-    resources: [poddisruptionbudgets]
-    verbs: [get, list]
-  - apiGroups: [networking.k8s.io]
-    resources: [ingresses, networkpolicies]
-    verbs: [get, list]
-  - apiGroups: [rbac.authorization.k8s.io]
-    resources: [roles, rolebindings]
-    verbs: [get, list]
+  # Role in rbac.yaml, cluster-wide because an in-cluster collection has no
+  # namespace (operator.namespace or a cluster entry's namespace empty).
+  {{- include "k8g.operatorCollectRules" . | nindent 2 }}
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -109,6 +105,34 @@ roleRef:
   kind: ClusterRole
   name: {{ $opName }}
   apiGroup: rbac.authorization.k8s.io
+{{- if not $collectAll }}
+{{- range $ns := uniq $collectNamespaces }}
+---
+# Read-only collection for Investigations, only in {{ $ns }}: every
+# in-cluster collection names its namespace, so no cluster-wide read.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $opName }}-collect
+  namespace: {{ $ns }}
+rules:
+  {{- include "k8g.operatorCollectRules" $ | nindent 2 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $opName }}-collect
+  namespace: {{ $ns }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $opName }}
+    namespace: {{ $.Release.Namespace }}
+roleRef:
+  kind: Role
+  name: {{ $opName }}-collect
+  apiGroup: rbac.authorization.k8s.io
+{{- end }}
+{{- end }}
 ---
 # Leader election Leases and their Events live in the release namespace, so
 # write access to them is a namespaced Role rather than cluster-wide.

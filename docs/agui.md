@@ -79,10 +79,13 @@ curl -N http://127.0.0.1:8100/agui \
   -d '{"threadId":"t1","runId":"r1","messages":[{"id":"m1","role":"user","content":"scan"}],"tools":[],"context":[],"forwardedProps":null}'
 ```
 
-The listener is loopback unless `--allow-nonloopback-bind` is set, and
-plain HTTP on a routable address also needs `--allow-plaintext-listen`:
-then only the token protects it, so limit who can reach it with a
-NetworkPolicy or a mesh.
+The listener is loopback unless `--allow-nonloopback-bind` is set; then
+only the token protects it, so limit who can reach it with a NetworkPolicy
+or a mesh, and keep the token off the wire: serve TLS with
+`--tls-cert-file` and `--tls-key-file` (mutual TLS with
+`--tls-client-ca-file`), as `a2a-serve` and `metrics-serve` do, or declare
+plain HTTP with `--allow-plaintext-listen` when a mesh sidecar or a
+TLS-terminating proxy encrypts it.
 
 `scripts/agui-e2e.py` exercises this contract with a plain client against
 a real server on the kind lab.

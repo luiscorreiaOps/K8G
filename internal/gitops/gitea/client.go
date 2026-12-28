@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/gitops/prprovider"
+	"github.com/luiscorreiaOps/K8G/internal/gitops/transport"
 )
 
 // maxResponseBytes bounds a response body.
@@ -29,9 +30,8 @@ type Client struct {
 // New validates baseURL (http/https, a host, no embedded credentials) and
 // returns a Client with a bounded default timeout if none is supplied.
 func New(baseURL, token string, timeout time.Duration) (*Client, error) {
-	u, err := url.Parse(baseURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
-		return nil, errors.New("gitea base URL must be a plain http/https origin")
+	if err := transport.CheckAPI(baseURL); err != nil {
+		return nil, errors.New("gitea: " + err.Error())
 	}
 	if token == "" {
 		return nil, errors.New("gitea requires a token")

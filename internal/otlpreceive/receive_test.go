@@ -444,7 +444,7 @@ func TestHealthChecksTheListenerAndTheToken(t *testing.T) {
 	defer server.Close()
 	address := strings.TrimPrefix(server.URL, "http://")
 
-	if err := Health(context.Background(), address, testToken()); err != nil {
+	if err := Health(context.Background(), address, testToken(), "", ""); err != nil {
 		t.Fatalf("expected an empty export to be accepted: %v", err)
 	}
 	// An empty batch must not start a collection: that is the whole point
@@ -453,15 +453,15 @@ func TestHealthChecksTheListenerAndTheToken(t *testing.T) {
 	if h.collected.Load() != 0 {
 		t.Error("the health check triggered a collection")
 	}
-	if err := Health(context.Background(), address, strings.Repeat("0", 64)); err == nil {
+	if err := Health(context.Background(), address, strings.Repeat("0", 64), "", ""); err == nil {
 		t.Error("a wrong token must fail the health check")
 	}
 	for name, token := range map[string]string{"short": "abc", "empty": ""} {
-		if err := Health(context.Background(), address, token); err == nil {
+		if err := Health(context.Background(), address, token, "", ""); err == nil {
 			t.Errorf("a %s token must be refused before dialing", name)
 		}
 	}
-	if err := Health(context.Background(), "10.0.0.1:8098", testToken()); err == nil {
+	if err := Health(context.Background(), "10.0.0.1:8098", testToken(), "", ""); err == nil {
 		t.Error("a non-loopback target must be refused")
 	}
 }
@@ -481,7 +481,7 @@ func TestAStalledBodyDoesNotFailTheHealthCheck(t *testing.T) {
 	defer conn.Close()
 	fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\nContent-Type: application/x-protobuf\r\nContent-Length: 4096\r\n\r\n\x0a", Path, testToken())
 	time.Sleep(200 * time.Millisecond)
-	if err := Health(context.Background(), address, testToken()); err != nil {
+	if err := Health(context.Background(), address, testToken(), "", ""); err != nil {
 		t.Fatalf("a stalled body failed the health check: %v", err)
 	}
 }

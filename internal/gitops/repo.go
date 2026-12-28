@@ -11,6 +11,8 @@ import (
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
 	githttp "github.com/go-git/go-git/v5/plumbing/transport/http"
+
+	"github.com/luiscorreiaOps/K8G/internal/gitops/transport"
 )
 
 // CommitAuthor is the commit author, supplied by the caller (normally the
@@ -32,6 +34,11 @@ type Repo struct {
 // baseBranch into a new temporary directory. creds authenticates the clone
 // and later pushes via HTTP Basic Auth.
 func Clone(repoURL, baseBranch string, creds Credentials) (*Repo, error) {
+	// The token travels with the clone and every push: the URL is checked
+	// here, where it leaves, not only by a caller that might forget.
+	if err := transport.CheckClone(repoURL); err != nil {
+		return nil, fmt.Errorf("gitops: %w", err)
+	}
 	dir, err := os.MkdirTemp("", "k8g-gitops-*")
 	if err != nil {
 		return nil, err

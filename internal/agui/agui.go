@@ -35,6 +35,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/httpserve"
 	"github.com/luiscorreiaOps/K8G/internal/logx"
+	"github.com/luiscorreiaOps/K8G/internal/servetls"
 )
 
 // Path is the endpoint an AG-UI client posts RunAgentInput to.
@@ -453,7 +454,7 @@ func (h *Handler) changeLines(bundle domain.Bundle, report domain.Report) []stri
 // Serve runs the AG-UI server on address until ctx is done. It binds only
 // to a literal loopback IP unless allowNonLoopback is set; then only the
 // token protects it.
-func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback bool, ready func(string)) error {
+func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback bool, tlsConfig servetls.Config, ready func(string)) error {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
 		return errors.New("listen address must include a literal IP and port")
@@ -475,23 +476,8 @@ func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback boo
 		// allows, and ServeHTTP sets the write deadline of each run.
 		IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192,
 		BaseContext: func(net.Listener) context.Context { return ctx }}
-	done := make(chan struct{})
-	defer close(done)
-	go func() {
-		select {
-		case <-ctx.Done():
-			shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			defer cancel()
-			_ = server.Shutdown(shutdown)
-		case <-done:
-		}
-	}()
 	if ready != nil {
 		ready(listener.Addr().String())
 	}
-	err = server.Serve(listener)
-	if errors.Is(err, http.ErrServerClosed) {
-		return nil
-	}
-	return err
+	return httpserve.Run(ctx, server, 5*time.Second, func() error { return tlsConfig.Serve(server, listener) })
 }

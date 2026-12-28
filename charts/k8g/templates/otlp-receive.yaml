@@ -2,6 +2,31 @@
 {{- if .Values.schedule }}{{ fail "OTLP receive mode cannot have a scan schedule" }}{{- end }}
 {{- $secret := required "otlpReceive.existingSecret is required in otlp-receive mode (the token file from 'k8g otlp-receive-token')" .Values.otlpReceive.existingSecret }}
 {{- $claim := required "otlpReceive.incidentsPVC.existingClaim is required in otlp-receive mode: a receiver nothing watches synchronously must persist what it finds, and that database has to survive rescheduling" .Values.otlpReceive.incidentsPVC.existingClaim }}
+{{- $svcName := printf "%s-otlp" (include "k8g.name" .) }}
+{{- $tls := .Values.otlpReceive.tls.enabled }}
+{{- if $tls }}
+{{- $cert := include "k8g.serviceCert" (dict "root" . "serviceName" $svcName) | fromYaml }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $svcName }}-tls
+type: kubernetes.io/tls
+data:
+  ca.crt: {{ $cert.caCrt }}
+  tls.crt: {{ $cert.tlsCrt }}
+  tls.key: {{ $cert.tlsKey }}
+---
+# The CA alone, for collectors: reading the Secret above would also expose
+# tls.key.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $svcName }}-ca
+data:
+  ca.crt: |
+    {{- $cert.caCrt | b64dec | nindent 4 }}
+{{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -56,10 +81,18 @@ spec:
             - --listen={{ .Values.otlpReceive.listenAddress }}:{{ .Values.otlpReceive.port }}
             {{- if ne .Values.otlpReceive.listenAddress "127.0.0.1" }}
             - --allow-nonloopback-bind
+            {{- if and $tls .Values.otlpReceive.allowPlaintextListen }}
+            {{- fail "otlpReceive.allowPlaintextListen and otlpReceive.tls.enabled conflict: set one of them" }}
+            {{- else if not $tls }}
             {{- if not .Values.otlpReceive.allowPlaintextListen }}
-            {{- fail "otlpReceive.listenAddress is not loopback: set otlpReceive.allowPlaintextListen: true when a mesh sidecar or a TLS-terminating proxy encrypts the traffic, since this server speaks plain HTTP" }}
+            {{- fail "otlpReceive.listenAddress is not loopback and otlpReceive.tls.enabled is false: enable otlpReceive.tls, or set otlpReceive.allowPlaintextListen: true when a mesh sidecar or a TLS-terminating proxy encrypts the traffic" }}
             {{- end }}
             - --allow-plaintext-listen=true
+            {{- end }}
+            {{- end }}
+            {{- if $tls }}
+            - --tls-cert-file=/etc/k8g-otlp-tls/tls.crt
+            - --tls-key-file=/etc/k8g-otlp-tls/tls.key
             {{- end }}
             - --token-file=/var/run/k8g-otlp/token.json
             - --incidents-db={{ .Values.otlpReceive.incidentsPVC.mountPath }}/incidents.db
@@ -83,13 +116,13 @@ spec:
           # anything.
           readinessProbe:
             exec:
-              command: [/k8g, otlp-receive-health, "--address=127.0.0.1:{{ .Values.otlpReceive.port }}", "--token-file=/var/run/k8g-otlp/token.json"]
+              command: [/k8g, otlp-receive-health, "--address=127.0.0.1:{{ .Values.otlpReceive.port }}", "--token-file=/var/run/k8g-otlp/token.json"{{ if $tls }}, "--tls-trust-file=/etc/k8g-otlp-tls/ca.crt", "--tls-server-name={{ $svcName }}.{{ .Release.Namespace }}.svc"{{ end }}]
             initialDelaySeconds: 2
             periodSeconds: 10
             timeoutSeconds: 3
           livenessProbe:
             exec:
-              command: [/k8g, otlp-receive-health, "--address=127.0.0.1:{{ .Values.otlpReceive.port }}", "--token-file=/var/run/k8g-otlp/token.json"]
+              command: [/k8g, otlp-receive-health, "--address=127.0.0.1:{{ .Values.otlpReceive.port }}", "--token-file=/var/run/k8g-otlp/token.json"{{ if $tls }}, "--tls-trust-file=/etc/k8g-otlp-tls/ca.crt", "--tls-server-name={{ $svcName }}.{{ .Release.Namespace }}.svc"{{ end }}]
             initialDelaySeconds: 15
             periodSeconds: 20
             timeoutSeconds: 3
@@ -100,6 +133,11 @@ spec:
               readOnly: true
             - name: incidents
               mountPath: {{ .Values.otlpReceive.incidentsPVC.mountPath }}
+            {{- if $tls }}
+            - name: otlp-tls
+              mountPath: /etc/k8g-otlp-tls
+              readOnly: true
+            {{- end }}
       volumes:
         {{- include "k8g.stateVolume" . | nindent 8 }}
         - name: otlp-token
@@ -112,4 +150,10 @@ spec:
         - name: incidents
           persistentVolumeClaim:
             claimName: {{ $claim | quote }}
+        {{- if $tls }}
+        - name: otlp-tls
+          secret:
+            secretName: {{ $svcName }}-tls
+            defaultMode: 288
+        {{- end }}
 {{- end }}

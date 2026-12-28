@@ -15,13 +15,16 @@ func plaintextCheck(t *testing.T, args []string, cfg *config.Config, address str
 	t.Helper()
 	var p plaintextListen
 	cmd := &cobra.Command{Use: "serve", RunE: func(*cobra.Command, []string) error { return nil }}
-	p.register(cmd, true)
+	p.register(cmd)
+	if tlsEnabled {
+		args = append(args, "--tls-cert-file", "tls.crt", "--tls-key-file", "tls.key")
+	}
 	if err := cmd.ParseFlags(args); err != nil {
 		t.Fatal(err)
 	}
 	var logs bytes.Buffer
 	log := logx.New(&logs, logx.Options{Level: logx.Info})
-	err := p.check(cmd, cfg, log, address, allowNonLoopback, tlsEnabled)
+	err := p.check(cmd, cfg, log, address, allowNonLoopback)
 	return logs.String(), err
 }
 

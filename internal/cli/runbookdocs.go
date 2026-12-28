@@ -251,7 +251,7 @@ k8g docs reindex-webhook-serve --path ./runbooks --db incidents.db \
 				return fail(2, "secret file does not contain a valid hex secret: "+err.Error())
 			}
 			log := logFor(cmd, "docs-reindex")
-			if err := plain.check(cmd, cfg, log, address, allowNonLoopback, false); err != nil {
+			if err := plain.check(cmd, cfg, log, address, allowNonLoopback); err != nil {
 				return err
 			}
 			handle := func(ctx context.Context, event string, data json.RawMessage) error {
@@ -267,8 +267,8 @@ k8g docs reindex-webhook-serve --path ./runbooks --db incidents.db \
 			if err != nil {
 				return fail(2, err.Error())
 			}
-			return runLogged(cmd, log, "docs reindex-webhook-serve", []logx.Field{logx.F("listen", address), logx.F("collection", root), logx.F("db", dbPath), logx.F("timeout", timeout), logx.F("rate limit", fmt.Sprintf("%d per %s per source", rateLimit, rateLimitWindow))}, func() error {
-				if err := genericwebhook.Serve(cmd.Context(), address, handler, allowNonLoopback, func(a string) { log.Infof("Authenticated docs-reindex webhook receiver listening on %s", a) }); err != nil {
+			return runLogged(cmd, log, "docs reindex-webhook-serve", []logx.Field{logx.F("listen", address), plain.tlsField(), logx.F("collection", root), logx.F("db", dbPath), logx.F("timeout", timeout), logx.F("rate limit", fmt.Sprintf("%d per %s per source", rateLimit, rateLimitWindow))}, func() error {
+				if err := genericwebhook.Serve(cmd.Context(), address, handler, allowNonLoopback, plain.tlsConfig(), func(a string) { log.Infof("Authenticated docs-reindex webhook receiver listening on %s", a) }); err != nil {
 					return fail(1, err.Error())
 				}
 				return nil
@@ -279,7 +279,7 @@ k8g docs reindex-webhook-serve --path ./runbooks --db incidents.db \
 	serve.Flags().StringVar(&dbPath, "db", "", "SQLite incidents database to reindex into")
 	serve.Flags().StringVar(&address, "listen", "127.0.0.1:8100", "IP and port to listen on; must be loopback unless --allow-nonloopback-bind is set")
 	serve.Flags().BoolVar(&allowNonLoopback, "allow-nonloopback-bind", false, "Allow a non-loopback --listen address; then only signatures and rate limits protect it")
-	plain.register(serve, false)
+	plain.register(serve)
 	serve.Flags().IntVar(&rateLimit, "rate-limit", genericwebhook.DefaultRateLimit, "Most requests accepted per sender address in each --rate-limit-window")
 	serve.Flags().DurationVar(&rateLimitWindow, "rate-limit-window", genericwebhook.DefaultRateLimitWindow, "Time window --rate-limit counts over")
 	serve.Flags().DurationVar(&timeout, "reindex-timeout", 30*time.Second, "Longest time one reindex may take")

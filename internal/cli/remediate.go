@@ -1393,7 +1393,7 @@ k8g lab-remediate verify-audit --policy ./lab/policy.json`
 			opts.TokenReviewer = oidc.Chain(reviewers...)
 		}
 		log := logFor(cmd, "exec-gateway")
-		if err := plain.check(cmd, cfg, log, gwAddress, gwAllowNonLoopback, false); err != nil {
+		if err := plain.check(cmd, cfg, log, gwAddress, gwAllowNonLoopback); err != nil {
 			return err
 		}
 		opts.Logger = log
@@ -1401,8 +1401,8 @@ k8g lab-remediate verify-audit --policy ./lab/policy.json`
 		if err != nil {
 			return fail(2, err.Error())
 		}
-		return runLogged(cmd, log, "lab-remediate gateway (execution gateway)", []logx.Field{logx.F("listen", gwAddress), logx.F("policy", gwPolicy), logx.F("timeout", gwTimeout), logx.F("auth", authSummary("token-file", gwServiceAccountAuth, gwOIDC.issuerURL)), logx.F("identity budget", fmt.Sprintf("%d per %s", gwIdentityBudgetMax, gwIdentityBudgetWindow)), logx.F("db", orOff(gwDB))}, func() error {
-			if err := execgateway.Serve(cmd.Context(), gwAddress, handler, gwAllowNonLoopback, func(a string) { log.Infof("Authenticated execution gateway listening on %s", a) }); err != nil {
+		return runLogged(cmd, log, "lab-remediate gateway (execution gateway)", []logx.Field{logx.F("listen", gwAddress), plain.tlsField(), logx.F("policy", gwPolicy), logx.F("timeout", gwTimeout), logx.F("auth", authSummary("token-file", gwServiceAccountAuth, gwOIDC.issuerURL)), logx.F("identity budget", fmt.Sprintf("%d per %s", gwIdentityBudgetMax, gwIdentityBudgetWindow)), logx.F("db", orOff(gwDB))}, func() error {
+			if err := execgateway.Serve(cmd.Context(), gwAddress, handler, gwAllowNonLoopback, plain.tlsConfig(), func(a string) { log.Infof("Authenticated execution gateway listening on %s", a) }); err != nil {
 				return fail(1, err.Error())
 			}
 			return nil
@@ -1454,7 +1454,7 @@ k8g lab-remediate serve-gateway --token-file ~/.k8g/gateway.token \
 	gateway.Flags().StringVar(&gwAddress, "listen", "127.0.0.1:8101", "IP and port to listen on; must be loopback unless --allow-nonloopback-bind")
 	gateway.Flags().DurationVar(&gwTimeout, "execution-timeout", 45*time.Second, "Deadline per request, including verification (1s to 2m)")
 	gateway.Flags().BoolVar(&gwAllowNonLoopback, "allow-nonloopback-bind", false, "Allow a non-loopback --listen address; then only authentication and limits protect it")
-	plain.register(gateway, false)
+	plain.register(gateway)
 	gateway.Flags().BoolVar(&gwServiceAccountAuth, "serviceaccount-auth", false, "Also accept Kubernetes ServiceAccount tokens (checked by TokenReview), one identity each")
 	gateway.Flags().StringVar(&gwOIDC.issuerURL, "oidc-issuer-url", "", "Also accept OIDC ID tokens from this issuer, one identity each")
 	gateway.Flags().StringVar(&gwOIDC.audience, "oidc-audience", "", "Audience OIDC tokens must carry; used with --oidc-issuer-url")

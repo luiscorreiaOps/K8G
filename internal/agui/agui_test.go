@@ -19,6 +19,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 	"github.com/luiscorreiaOps/K8G/internal/graph"
 	"github.com/luiscorreiaOps/K8G/internal/incidents"
+	"github.com/luiscorreiaOps/K8G/internal/servetls"
 )
 
 func testToken() string {
@@ -336,7 +337,7 @@ func TestAClientThatStopsReadingFreesTheRunSlot(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	addr := make(chan string, 1)
-	go func() { _ = Serve(ctx, "127.0.0.1:0", h, false, func(a string) { addr <- a }) }()
+	go func() { _ = Serve(ctx, "127.0.0.1:0", h, false, servetls.Config{}, func(a string) { addr <- a }) }()
 	address := <-addr
 	request := func(conn net.Conn) {
 		body := input("scan")

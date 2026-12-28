@@ -339,3 +339,54 @@ func TestAMovedJWKSIsFollowedOnTheNextRefresh(t *testing.T) {
 		t.Fatalf("a JWKS moved by the issuer was not followed: %q %v", sub, err)
 	}
 }
+
+// TestASlowIssuerDoesNotStallTokensWithKnownKeys: a refresh talks to the
+// issuer over the network. While it waits, the verifier must not hold its
+// lock, or one slow issuer (or a client sending unknown kids to force a
+// refresh) would stall every OIDC request until the HTTP timeout.
+func TestASlowIssuerDoesNotStallTokensWithKnownKeys(t *testing.T) {
+	ti := newTestIssuer(t)
+	defer ti.close()
+	v, err := New(ti.issuer, "k8g-api", 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	good := ti.mint(t, validClaims(ti.issuer, "k8g-api", "alice"))
+	if _, err := v.Verify(context.Background(), good); err != nil {
+		t.Fatal(err)
+	}
+	release := make(chan struct{})
+	entered := make(chan struct{}, 1)
+	inner := ti.srv.Config.Handler
+	ti.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-release
+		inner.ServeHTTP(w, r)
+	})
+	defer close(release)
+
+	// A token with an unknown kid forces a refresh that now hangs.
+	ti.kid = "made-up"
+	forged := ti.mint(t, validClaims(ti.issuer, "k8g-api", "mallory"))
+	ti.kid = "test-key-1"
+	go func() { _, _ = v.Verify(context.Background(), forged) }()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the forced refresh never reached the issuer")
+	}
+
+	done := make(chan error, 1)
+	go func() { _, err := v.Verify(context.Background(), good); done <- err }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("a token with a cached key failed during a refresh: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("a token with a cached key waited for the slow issuer: the lock is held across the network call")
+	}
+}

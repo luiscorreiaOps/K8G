@@ -558,3 +558,33 @@ as --<backend>-header-file). Credentials never go into arguments.
       {{- . | trim | nindent 6 }}
 {{- end }}
 {{- end -}}
+
+{{/* The operator's read-only collection rules for Investigations: the same
+resources as the scan Role in rbac.yaml. Rendered into its ClusterRole, or
+into a Role per namespace when every in-cluster collection names one. */}}
+{{- define "k8g.operatorCollectRules" -}}
+- apiGroups: [""]
+  resources: [pods, services, events, persistentvolumeclaims, resourcequotas]
+  verbs: [get, list]
+- apiGroups: [apps]
+  resources: [deployments, replicasets, statefulsets, daemonsets]
+  verbs: [get, list]
+- apiGroups: [discovery.k8s.io]
+  resources: [endpointslices]
+  verbs: [get, list]
+- apiGroups: [batch]
+  resources: [jobs, cronjobs]
+  verbs: [get, list]
+- apiGroups: [autoscaling]
+  resources: [horizontalpodautoscalers]
+  verbs: [get, list]
+- apiGroups: [policy]
+  resources: [poddisruptionbudgets]
+  verbs: [get, list]
+- apiGroups: [networking.k8s.io]
+  resources: [ingresses, networkpolicies]
+  verbs: [get, list]
+- apiGroups: [rbac.authorization.k8s.io]
+  resources: [roles, rolebindings]
+  verbs: [get, list]
+{{- end }}

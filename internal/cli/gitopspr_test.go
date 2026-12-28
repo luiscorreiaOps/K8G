@@ -299,19 +299,6 @@ func TestGitOpsPRReportsHardFailureWhenRecoveryFindsNothing(t *testing.T) {
 	}
 }
 
-func TestCredentialTransportURL(t *testing.T) {
-	for _, ok := range []string{"", "https://git.example.com/org/repo.git", "http://127.0.0.1:3000/o/r.git", "http://localhost:3000", "/tmp/bare.git", "file:///tmp/bare.git"} {
-		if err := credentialTransportURL(ok); err != nil {
-			t.Errorf("%q: %v", ok, err)
-		}
-	}
-	for _, bad := range []string{"http://git.example.com/org/repo.git", "http://10.0.0.5/o/r.git", "https://user:tok@git.example.com/o/r.git", "git://git.example.com/o/r.git", "ssh://git@git.example.com/o/r.git"} {
-		if err := credentialTransportURL(bad); err == nil {
-			t.Errorf("%q must be refused", bad)
-		}
-	}
-}
-
 // TestGitOpsPRSaysTheOutcomeIsUnknownWhenRecoveryCannotAnswer covers the
 // third case: the creation was ambiguous and the lookup could not settle
 // it either. Reporting a plain failure there would invite a retry that

@@ -71,8 +71,10 @@ and there is no write path to the cluster.
 
 Requests need "Authorization: Bearer <token>" with the token from
 'k8g agui-token'. The server listens on loopback unless
---allow-nonloopback-bind is set; then only the token protects it, and
-plain HTTP on such an address also needs --allow-plaintext-listen.`,
+--allow-nonloopback-bind is set; then only the token protects it, so serve
+TLS (--tls-cert-file, optionally mutual TLS with --tls-client-ca-file) or
+declare plain HTTP with --allow-plaintext-listen when a mesh sidecar or a
+TLS-terminating proxy encrypts the traffic.`,
 		Example: `# Create the token, then serve one namespace on loopback
 k8g agui-token --file ~/.config/k8g-tokens/agui.token
 k8g agui-serve -n shop --token-file ~/.config/k8g-tokens/agui.token
@@ -81,7 +83,11 @@ k8g agui-serve -n shop --token-file ~/.config/k8g-tokens/agui.token
 curl -N http://127.0.0.1:8100/agui \
   -H "Authorization: Bearer $(jq -r .token ~/.config/k8g-tokens/agui.token)" \
   -H 'Content-Type: application/json' -H 'Accept: text/event-stream' \
-  -d '{"threadId":"t1","runId":"r1","messages":[{"id":"m1","role":"user","content":"scan"}],"tools":[],"context":[],"forwardedProps":null}'`,
+  -d '{"threadId":"t1","runId":"r1","messages":[{"id":"m1","role":"user","content":"scan"}],"tools":[],"context":[],"forwardedProps":null}'
+
+# Serve a UI on another host over TLS
+k8g agui-serve -n shop --token-file agui.token --listen 0.0.0.0:8100 \
+  --allow-nonloopback-bind --tls-cert-file tls.crt --tls-key-file tls.key`,
 		Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 			if credential == "" {
 				return fail(2, "agui-serve requires explicit --token-file")
@@ -92,7 +98,7 @@ curl -N http://127.0.0.1:8100/agui \
 			}
 			timeout, _ := time.ParseDuration(cfg.Timeout)
 			log := logFor(cmd, "agui")
-			if err := plain.check(cmd, cfg, log, address, allowNonLoopback, false); err != nil {
+			if err := plain.check(cmd, cfg, log, address, allowNonLoopback); err != nil {
 				return err
 			}
 			handler, err := agui.New(agui.Options{
@@ -107,8 +113,9 @@ curl -N http://127.0.0.1:8100/agui \
 			if err != nil {
 				return fail(2, err.Error())
 			}
-			return runLogged(cmd, log, "agui-serve", []logx.Field{logx.F("listen", address), namespaceField(cmd, cfg.Namespace), logx.F("timeout", cfg.Timeout), logx.F("auth", authSummary("token-file", false, ""))}, func() error {
-				if err := agui.Serve(cmd.Context(), address, handler, allowNonLoopback, func(a string) {
+			return runLogged(cmd, log, "agui-serve", []logx.Field{logx.F("listen", address), namespaceField(cmd, cfg.Namespace), logx.F("timeout", cfg.Timeout), logx.F("auth", authSummary("token-file", false, "")), plain.tlsField()}, func() error {
+				tlsConfig := plain.tlsConfig()
+				if err := agui.Serve(cmd.Context(), address, handler, allowNonLoopback, tlsConfig, func(a string) {
 					log.Infof("Authenticated AG-UI event stream listening on %s%s", a, agui.Path)
 				}); err != nil {
 					return fail(1, err.Error())
@@ -119,6 +126,6 @@ curl -N http://127.0.0.1:8100/agui \
 	serve.Flags().StringVar(&credential, "token-file", "", "Token file from 'k8g agui-token' (required)")
 	serve.Flags().StringVar(&address, "listen", "127.0.0.1:8100", usageListenOrNonLoop)
 	serve.Flags().BoolVar(&allowNonLoopback, "allow-nonloopback-bind", false, "Allow a non-loopback --listen, so a UI elsewhere can reach it; then only the token protects it")
-	plain.register(serve, false)
+	plain.register(serve)
 	return []*cobra.Command{token, serve}
 }

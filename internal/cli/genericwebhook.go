@@ -113,7 +113,7 @@ k8g incidents list --db ~/k8g/incidents.db`,
 			defer store.Close()
 			timeout, _ := time.ParseDuration(cfg.Timeout)
 			log := logFor(cmd, "generic-webhook")
-			if err := plain.check(cmd, cfg, log, address, allowNonLoopback, false); err != nil {
+			if err := plain.check(cmd, cfg, log, address, allowNonLoopback); err != nil {
 				return err
 			}
 			handle := func(ctx context.Context, event string, data json.RawMessage) error {
@@ -135,8 +135,8 @@ k8g incidents list --db ~/k8g/incidents.db`,
 			if err != nil {
 				return fail(2, err.Error())
 			}
-			return runLogged(cmd, log, "generic-webhook-serve", []logx.Field{logx.F("listen", address), namespaceField(cmd, cfg.Namespace), logx.F("timeout", cfg.Timeout), logx.F("rate limit", fmt.Sprintf("%d per %s per source", rateLimit, rateLimitWindow)), logx.F("incidents db", incidentsDB)}, func() error {
-				if err := genericwebhook.Serve(cmd.Context(), address, handler, allowNonLoopback, func(a string) { log.Infof("Authenticated generic webhook receiver listening on %s", a) }); err != nil {
+			return runLogged(cmd, log, "generic-webhook-serve", []logx.Field{logx.F("listen", address), plain.tlsField(), namespaceField(cmd, cfg.Namespace), logx.F("timeout", cfg.Timeout), logx.F("rate limit", fmt.Sprintf("%d per %s per source", rateLimit, rateLimitWindow)), logx.F("incidents db", incidentsDB)}, func() error {
+				if err := genericwebhook.Serve(cmd.Context(), address, handler, allowNonLoopback, plain.tlsConfig(), func(a string) { log.Infof("Authenticated generic webhook receiver listening on %s", a) }); err != nil {
 					return fail(1, err.Error())
 				}
 				return nil
@@ -146,7 +146,7 @@ k8g incidents list --db ~/k8g/incidents.db`,
 	serve.Flags().StringVar(&incidentsDB, "incidents-db", "", usageReceiverDB)
 	serve.Flags().StringVar(&address, "listen", "127.0.0.1:8102", usageListenOrNonLoop)
 	serve.Flags().BoolVar(&allowNonLoopback, "allow-nonloopback-bind", false, "Allow a non-loopback --listen; signatures, replay protection and rate limits still apply")
-	plain.register(serve, false)
+	plain.register(serve)
 	serve.Flags().IntVar(&rateLimit, "rate-limit", genericwebhook.DefaultRateLimit, "Requests accepted from one source address per --rate-limit-window")
 	serve.Flags().DurationVar(&rateLimitWindow, "rate-limit-window", genericwebhook.DefaultRateLimitWindow, "Rolling time window that --rate-limit counts over")
 	return []*cobra.Command{newSecret, serve}

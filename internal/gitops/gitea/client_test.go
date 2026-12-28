@@ -13,15 +13,16 @@ import (
 )
 
 func TestNewRejectsInvalidBaseURLOrMissingToken(t *testing.T) {
-	for _, bad := range []string{"", "not-a-url", "ftp://example.com", "http://user:pass@example.com"} {
+	// Plain http to a network host would carry the token in clear text.
+	for _, bad := range []string{"", "not-a-url", "ftp://example.com", "http://user:pass@example.com", "http://gitea.example.com"} {
 		if _, err := New(bad, "token", 0); err == nil {
 			t.Fatalf("expected %q to be rejected", bad)
 		}
 	}
-	if _, err := New("http://gitea.example.com", "", 0); err == nil {
+	if _, err := New("https://gitea.example.com", "", 0); err == nil {
 		t.Fatal("expected an empty token to be rejected")
 	}
-	if _, err := New("http://gitea.example.com", "token", 0); err != nil {
+	if _, err := New("https://gitea.example.com", "token", 0); err != nil {
 		t.Fatalf("expected valid inputs to be accepted: %v", err)
 	}
 }
@@ -174,7 +175,7 @@ func TestFindOpenPullRequestReturnsFalseWhenNoneMatch(t *testing.T) {
 }
 
 func TestOpenPullRequestRejectsMissingRequiredFields(t *testing.T) {
-	c, err := New("http://gitea.example.com", "sa-token", time.Second)
+	c, err := New("https://gitea.example.com", "sa-token", time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}

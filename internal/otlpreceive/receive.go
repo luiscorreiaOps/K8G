@@ -43,6 +43,7 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/incidents"
 	"github.com/luiscorreiaOps/K8G/internal/incidentstore"
 	"github.com/luiscorreiaOps/K8G/internal/logx"
+	"github.com/luiscorreiaOps/K8G/internal/servetls"
 	collectorlogs "go.opentelemetry.io/proto/otlp/collector/logs/v1"
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -424,7 +425,7 @@ func (h *Handler) collectInBackground(accepted int) {
 // Serve runs the receiver on address until ctx is done. It binds only to a
 // literal loopback IP unless allowNonLoopback is set, which an in-cluster
 // collector usually needs; then only the token protects it.
-func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback bool, ready func(string)) error {
+func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback bool, tlsConfig servetls.Config, ready func(string)) error {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
 		return errors.New("listen address must include a literal IP and port")
@@ -444,26 +445,12 @@ func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback boo
 		ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second,
 		IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192,
 		BaseContext: func(net.Listener) context.Context { return ctx }}
-	done := make(chan struct{})
-	defer close(done)
-	go func() {
-		select {
-		case <-ctx.Done():
-			shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			defer cancel()
-			_ = server.Shutdown(shutdown) // Serve reports the outcome
-		case <-done:
-		}
-	}()
 	if ready != nil {
 		ready(listener.Addr().String())
 	}
-	err = server.Serve(listener)
+	err = httpserve.Run(ctx, server, 5*time.Second, func() error { return tlsConfig.Serve(server, listener) })
 	if !httpserve.WaitBackground(&h.background, backgroundGrace) && h.options.Logger != nil {
 		h.options.Logger.Warnf("a collection was still running at shutdown; what it found was not stored")
-	}
-	if errors.Is(err, http.ErrServerClosed) {
-		return nil
 	}
 	return err
 }
@@ -480,14 +467,10 @@ const backgroundGrace = 10 * time.Second
 // The address must be loopback, so this runs on the same host or in the
 // same Pod: the listener is loopback by default and a probe that had to
 // reach the Pod IP could not see it.
-func Health(ctx context.Context, address, token string) error {
-	host, _, err := net.SplitHostPort(address)
+func Health(ctx context.Context, address, token, tlsTrustFile, tlsServerName string) error {
+	scheme, client, err := servetls.LoopbackClient(address, tlsTrustFile, tlsServerName, 2*time.Second)
 	if err != nil {
 		return err
-	}
-	ip := net.ParseIP(host)
-	if ip == nil || !ip.IsLoopback() {
-		return errors.New("health target must be literal loopback")
 	}
 	if len(token) != 64 {
 		return errors.New("health check needs the server's token")
@@ -496,14 +479,12 @@ func Health(ctx context.Context, address, token string) error {
 	if err != nil {
 		return err
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+address+Path, bytes.NewReader(body))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, scheme+"://"+address+Path, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
 	request.Header.Set("Content-Type", "application/x-protobuf")
 	request.Header.Set("Authorization", "Bearer "+token)
-	client := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect denied") }}
 	response, err := client.Do(request)
 	if err != nil {
 		return err
