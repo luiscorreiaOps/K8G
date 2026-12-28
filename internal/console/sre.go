@@ -618,7 +618,7 @@ func (s *state) srePage() page {
 	if s.sre.period != "" {
 		note = "over " + periodLabel(s.sre.period) + "; Enter shows the window, burn rates and alerts"
 	}
-	p.items = append(p.items, item{l: s.section("SLOS", note)})
+	p.items = append(p.items, item{l: s.section("SLOS", note)}, item{})
 	if s.sre.period != "" {
 		p.items = append(p.items, s.modState(modPeriod)...)
 	} else {
@@ -659,7 +659,7 @@ func (s *state) srePage() page {
 		p.items = append(p.items, item{l: append(txt("   "), l...), id: "slo/" + d.Name, act: func(st *state) *job { st.push(st.sloPage(d.Name)); return nil }})
 	}
 	// SLAs.
-	p.items = append(p.items, item{}, item{l: s.section("SLAS", "over "+map[bool]string{true: "the period of " + periodLabel(s.sre.period), false: "their current period"}[slaPeriodOf(s.sre.period) != "current"])})
+	p.items = append(p.items, item{}, item{l: s.section("SLAS", "over "+map[bool]string{true: "the period of " + periodLabel(s.sre.period), false: "their current period"}[slaPeriodOf(s.sre.period) != "current"])}, item{})
 	p.items = append(p.items, s.modState(modSLAs)...)
 	if len(s.sre.decl.SLAs) == 0 {
 		p.items = append(p.items, item{l: txt("   ", tui.Meta, "none yet: l builds one over your SLOs")})
@@ -851,7 +851,7 @@ func (s *state) sloDetail(name string) page {
 		if !st.WindowStart.IsZero() {
 			span = st.WindowStart.Local().Format("Jan 2 15:04") + " to " + st.WindowEnd.Local().Format("Jan 2 15:04")
 		}
-		body = append(body, s.section("WINDOW", span))
+		body = append(body, s.section("WINDOW", span), nil)
 		body = append(body, kv("state", txt(stateRole(st.State), st.State)))
 		if st.Error != "" {
 			body = append(body, kv("error", txt(tui.Critical, safeLong(st.Error))))
@@ -896,7 +896,7 @@ func (s *state) sloDetail(name string) page {
 			if st.Name != name {
 				continue
 			}
-			body = append(body, nil, s.section(strings.ToUpper(periodLabel(s.sre.period)), s.sre.byPeriod.Period.Label))
+			body = append(body, nil, s.section(strings.ToUpper(periodLabel(s.sre.period)), s.sre.byPeriod.Period.Label), nil)
 			body = append(body, kv("state", txt(stateRole(st.State), st.State)))
 			body = append(body, kv("attained", txt(pctText(st.AttainmentPercent, 3), tui.Meta, "   budget used "+pctText(st.Budget.ConsumedPercent, 1)+fmt.Sprintf(", coverage %.1f%%", st.Coverage.Percent))))
 			if st.Quality.UnknownCluster {
@@ -907,7 +907,7 @@ func (s *state) sloDetail(name string) page {
 			}
 		}
 	}
-	body = append(body, nil, s.section("SLI", ""))
+	body = append(body, nil, s.section("SLI", ""), nil)
 	for _, l := range sliLines(d) {
 		body = append(body, kv(l[0], txt(tui.Meta, safeLong(l[1]))))
 	}
@@ -1017,7 +1017,7 @@ func (s *state) slaDetail(name string) page {
 		if st.Final {
 			final = "final"
 		}
-		body = append(body, s.section(strings.ToUpper(safe(st.Period.Label)), final), kv("state", txt(stateRole(st.State), st.State)))
+		body = append(body, s.section(strings.ToUpper(safe(st.Period.Label)), final), nil, kv("state", txt(stateRole(st.State), st.State)))
 		if st.Maintenance.PlannedSeconds > 0 {
 			body = append(body, kv("maintenance", txt(humanDur(st.Maintenance.Seconds)+" so far", tui.Meta, " of "+humanDur(st.Maintenance.PlannedSeconds)+" planned")))
 		}
@@ -1183,7 +1183,7 @@ func (s *state) itemDetail(ref string) page {
 		body = append(body, txt(" ", tui.Critical, safeLong(e.err)))
 	case e.rep != nil:
 		rep := e.rep
-		body = append(body, s.section("SLOS", rep.Period.Label))
+		body = append(body, s.section("SLOS", rep.Period.Label), nil)
 		if len(rep.SLOs) == 0 {
 			body = append(body, txt("   ", tui.Meta, "no SLO is about it yet: n adds one (availability from kube-state-metrics, or its incidents)"))
 		}
@@ -1199,7 +1199,7 @@ func (s *state) itemDetail(ref string) page {
 				body = append(body, txt("   ", tui.Warning, safe(st.Name)+": "+safeLong(st.Error)))
 			}
 		}
-		body = append(body, nil, s.section("INCIDENTS", "from --db"))
+		body = append(body, nil, s.section("INCIDENTS", "from --db"), nil)
 		switch inc := rep.Incidents; {
 		case inc == nil:
 			body = append(body, txt("   ", tui.Meta, "start the console with --db to see this resource's incidents"))
@@ -1542,7 +1542,7 @@ func (s *state) sreOverview() []item {
 		waiting = append(waiting, s.modCount(modSLAs))
 	}
 	if len(stats) > 0 || len(waiting) > 0 {
-		out = append(out, item{l: s.section("RELIABILITY", periodLabel(s.sre.period))})
+		out = append(out, item{l: s.section("RELIABILITY", periodLabel(s.sre.period))}, item{})
 		out = append(out, s.strip(stats)...)
 		if len(waiting) > 0 {
 			out = append(out, item{l: txt("   ", tui.Loading, "still loading: "+strings.Join(waiting, ", ")+"; the rest is shown")})
@@ -1553,14 +1553,14 @@ func (s *state) sreOverview() []item {
 	note := "mean times, " + incidentPeriod(s.sre.period)
 	switch {
 	case db == "":
-		out = append(out, item{l: s.section("INCIDENTS", "")}, item{l: txt("   ", tui.Meta, "start the console with --db to add the incidents and their MTTD, MTTA, MTTR and MTBF")}, item{})
+		out = append(out, item{l: s.section("INCIDENTS", "")}, item{}, item{l: txt("   ", tui.Meta, "start the console with --db to add the incidents and their MTTD, MTTA, MTTR and MTBF")}, item{})
 	case mods[modIncidents].loading && s.sre.inc == nil:
-		out = append(out, item{l: s.section("INCIDENTS", note)}, s.modLine(modIncidents), item{})
+		out = append(out, item{l: s.section("INCIDENTS", note)}, item{}, s.modLine(modIncidents), item{})
 	case s.sre.incErr != "":
-		out = append(out, item{l: s.section("INCIDENTS", note)}, item{l: txt("   ", tui.Critical, safeLong(s.sre.incErr))}, item{})
+		out = append(out, item{l: s.section("INCIDENTS", note)}, item{}, item{l: txt("   ", tui.Critical, safeLong(s.sre.incErr))}, item{})
 	case s.sre.inc != nil:
 		m := s.sre.inc
-		out = append(out, item{l: s.section("INCIDENTS", note+", "+s.incidentScope())})
+		out = append(out, item{l: s.section("INCIDENTS", note+", "+s.incidentScope())}, item{})
 		dash := "-"
 		if s.caps.Unicode {
 			dash = "—"

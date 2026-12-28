@@ -307,6 +307,13 @@ func (s *state) mapChooser(nodes map[string]domain.Node) page {
 	if extra := s.alsoResources(q); len(extra) > 0 {
 		p.items = append(p.items, extra...)
 	}
+	if len(ids) > 0 {
+		// Column headings over the rows, which the list draws after a
+		// pointer and a number column, then the mark and a space.
+		prefix := 2 + numberWidth(len(p.items)) + 1 + 3
+		resource := "RESOURCE" + strings.Repeat(" ", max(0, kw+1+nw-len("RESOURCE")))
+		p.head = append(p.head, txt(strings.Repeat(" ", prefix), tui.Strong, resource+"  FINDINGS"))
+	}
 	return p
 }
 
