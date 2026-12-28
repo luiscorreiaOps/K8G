@@ -1,12 +1,11 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="872" height="562" viewBox="0 0 872 562" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="14">
-<rect width="872" height="562" rx="10" fill="#14161b"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="872" height="426" viewBox="0 0 872 426" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="14">
+<rect width="872" height="426" rx="10" fill="#14161b"/>
 <circle cx="20" cy="18" r="5" fill="#3a3f4b"/><circle cx="38" cy="18" r="5" fill="#3a3f4b"/><circle cx="56" cy="18" r="5" fill="#3a3f4b"/>
 <rect x="24.4" y="27.0" width="42.0" height="17" fill="#e5c07b"/>
 <text x="24.4" y="40.0" fill="#14161b" font-weight="bold" xml:space="preserve"> K8G </text>
 <text x="66.4" y="40.0" fill="#d7dae0" xml:space="preserve">  Replay snapshot.json</text>
 <text x="251.2" y="40.0" fill="#d7dae0" opacity="0.5" xml:space="preserve"> · </text>
-<text x="276.4" y="40.0" fill="#d7dae0" xml:space="preserve">Scope demo  </text>
-<text x="377.2" y="40.0" fill="#98c379" xml:space="preserve">✓ investigated Pod demo/oom-test in 0.0s</text>
+<text x="276.4" y="40.0" fill="#d7dae0" xml:space="preserve">Scope demo                                               </text>
 <text x="755.2" y="40.0" fill="#98c379" xml:space="preserve">◈ READ-ONLY</text>
 <text x="32.8" y="57.0" fill="#e5c07b" xml:space="preserve">O</text>
 <text x="41.2" y="57.0" fill="#d7dae0" xml:space="preserve">verview   </text>
@@ -36,8 +35,7 @@
 <text x="158.8" y="125.0" fill="#d7dae0" xml:space="preserve">oom-test</text>
 <text x="24.4" y="142.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">keys</text>
 <text x="74.8" y="142.0" fill="#e5c07b" xml:space="preserve">Enter</text>
-<text x="116.8" y="142.0" fill="#d7dae0" opacity="0.5" xml:space="preserve"> focus a resource</text>
-<text x="259.6" y="142.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  ·  </text>
+<text x="116.8" y="142.0" fill="#d7dae0" opacity="0.5" xml:space="preserve"> focus a resource  ·  </text>
 <text x="301.6" y="142.0" fill="#e5c07b" xml:space="preserve">Enter on the root</text>
 <text x="444.4" y="142.0" fill="#d7dae0" opacity="0.5" xml:space="preserve"> list its findings</text>
 <text x="16.0" y="159.0" fill="#d7dae0" opacity="0.5" xml:space="preserve"> legend  </text>
@@ -48,10 +46,9 @@
 <text x="284.8" y="159.0" fill="#56b6c2" xml:space="preserve">●</text>
 <text x="293.2" y="159.0" fill="#d7dae0" opacity="0.5" xml:space="preserve"> info  </text>
 <text x="352.0" y="159.0" fill="#98c379" xml:space="preserve">○</text>
-<text x="360.4" y="159.0" fill="#d7dae0" opacity="0.5" xml:space="preserve"> no finding  </text>
-<text x="469.6" y="159.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">(unobserved) declared only</text>
+<text x="360.4" y="159.0" fill="#d7dae0" opacity="0.5" xml:space="preserve"> no finding  (unobserved) declared only</text>
 <rect x="16.0" y="180.0" width="840.0" height="17" fill="#d7dae0"/>
-<text x="16.0" y="193.0" fill="#14161b" xml:space="preserve">›  1  ● Pod oom-test  pod.crash-loop, pod.oom-killed, pod.missing-resource-requests                 </text>
+<text x="16.0" y="193.0" fill="#14161b" xml:space="preserve">›  1  ● Pod oom-test  pod.oom-killed, pod.missing-resource-requests                                 </text>
 <text x="24.4" y="210.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">  2 </text>
 <text x="66.4" y="210.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">└─ </text>
 <text x="91.6" y="210.0" fill="#98c379" xml:space="preserve">○</text>
@@ -70,24 +67,24 @@
 <text x="66.4" y="278.0" fill="#98c379" xml:space="preserve">○</text>
 <text x="83.2" y="278.0" fill="#c678dd" xml:space="preserve">Pod </text>
 <text x="116.8" y="278.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">demo/</text>
-<text x="158.8" y="278.0" fill="#d7dae0" xml:space="preserve">web-77cdbf6797-bjn9h</text>
-<text x="326.8" y="278.0" fill="#d7dae0" opacity="0.5" xml:space="preserve"> schedules on → </text>
-<text x="461.2" y="278.0" fill="#d7dae0" xml:space="preserve">Node k8g-lab-control-plane</text>
-<text x="16.0" y="516.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">────────────────────────────────────────────────────────────────────────────────────────────────────</text>
-<text x="24.4" y="533.0" fill="#e5c07b" xml:space="preserve">click/num/arrows</text>
-<text x="167.2" y="533.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">select</text>
-<text x="234.4" y="533.0" fill="#e5c07b" xml:space="preserve">Enter</text>
-<text x="284.8" y="533.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">open</text>
-<text x="335.2" y="533.0" fill="#e5c07b" xml:space="preserve">Esc</text>
-<text x="368.8" y="533.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">back</text>
-<text x="419.2" y="533.0" fill="#e5c07b" xml:space="preserve">Tab</text>
-<text x="452.8" y="533.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">screens</text>
-<text x="528.4" y="533.0" fill="#e5c07b" xml:space="preserve">/</text>
-<text x="545.2" y="533.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">filter</text>
-<text x="612.4" y="533.0" fill="#e5c07b" xml:space="preserve">:</text>
-<text x="629.2" y="533.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">command</text>
-<text x="704.8" y="533.0" fill="#e5c07b" xml:space="preserve">?</text>
-<text x="721.6" y="533.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">help</text>
-<text x="772.0" y="533.0" fill="#e5c07b" xml:space="preserve">q</text>
-<text x="788.8" y="533.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">quit</text>
+<text x="158.8" y="278.0" fill="#d7dae0" xml:space="preserve">checkout-5f474c8f75-fxcw6</text>
+<text x="368.8" y="278.0" fill="#d7dae0" opacity="0.5" xml:space="preserve"> schedules on → </text>
+<text x="503.2" y="278.0" fill="#d7dae0" xml:space="preserve">Node k8g-lab-control-plane</text>
+<text x="16.0" y="380.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">────────────────────────────────────────────────────────────────────────────────────────────────────</text>
+<text x="24.4" y="397.0" fill="#e5c07b" xml:space="preserve">click/num/arrows</text>
+<text x="167.2" y="397.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">select</text>
+<text x="234.4" y="397.0" fill="#e5c07b" xml:space="preserve">Enter</text>
+<text x="284.8" y="397.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">open</text>
+<text x="335.2" y="397.0" fill="#e5c07b" xml:space="preserve">Esc</text>
+<text x="368.8" y="397.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">back</text>
+<text x="419.2" y="397.0" fill="#e5c07b" xml:space="preserve">Tab</text>
+<text x="452.8" y="397.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">screens</text>
+<text x="528.4" y="397.0" fill="#e5c07b" xml:space="preserve">/</text>
+<text x="545.2" y="397.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">filter</text>
+<text x="612.4" y="397.0" fill="#e5c07b" xml:space="preserve">:</text>
+<text x="629.2" y="397.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">command</text>
+<text x="704.8" y="397.0" fill="#e5c07b" xml:space="preserve">?</text>
+<text x="721.6" y="397.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">help</text>
+<text x="772.0" y="397.0" fill="#e5c07b" xml:space="preserve">q</text>
+<text x="788.8" y="397.0" fill="#d7dae0" opacity="0.5" xml:space="preserve">quit</text>
 </svg>

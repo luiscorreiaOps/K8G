@@ -45,9 +45,9 @@ from the built-in knowledge pack and the evidence references, with
 the hypotheses ranked by evidence (confirmed, supporting, contradicted), the
 candidates without evidence yet, recent changes and the findings in scope.
 
-![Investigation page: runbook steps, a confirmed hypothesis and findings in scope](images/console-investigation.svg)
+![Investigation page: runbook steps, a confirmed hypothesis, recent changes and findings in scope](images/console-investigation.svg)
 
-![Map: ownership tree of a Deployment down to its Node, with linked resources](images/console-map.svg)
+![Map: ownership tree of a Pod down to its Node, with linked resources](images/console-map.svg)
 
 ## Input
 
