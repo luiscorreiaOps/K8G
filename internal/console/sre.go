@@ -682,7 +682,7 @@ func (s *state) srePage() page {
 	}
 	if len(rows) > 0 {
 		// Only NAME and STATE sort the SLAs; the arrow shows on them.
-		head := []line{txt(tui.Strong, "NAME"), txt(tui.Strong, "STATE"), txt(tui.Strong, "PERIOD"), txt(tui.Strong, "WITH")}
+		head := []line{txt(colHead, "NAME"), txt(colHead, "STATE"), txt(colHead, "PERIOD"), txt(colHead, "WITH")}
 		if col := s.sort[tabSRE].col; col == 1 || col == 2 {
 			copy(head[:2], s.headingCells(tabSRE, []string{"NAME", "STATE"}, false))
 		}

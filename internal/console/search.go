@@ -380,7 +380,7 @@ func (s *state) findResults(filter string) page {
 		rows = append(rows, []line{txt(tui.Kind, safe(r.ref.Kind)), txt(tui.Meta, safe(ns)), txt(safe(r.ref.Name)), status})
 	}
 	if len(rows) > 0 {
-		heading := []line{txt(tui.Strong, "KIND"), txt(tui.Strong, "NAMESPACE"), txt(tui.Strong, "NAME"), txt(tui.Strong, "STATUS")}
+		heading := []line{txt(colHead, "KIND"), txt(colHead, "NAMESPACE"), txt(colHead, "NAME"), txt(colHead, "STATUS")}
 		aligned := align(g.Ellipsis, "  ", findCols, append([][]line{heading}, rows...)...)
 		prefix := 2 + numberWidth(len(rows)) + 1
 		head = append(head, append(txt(strings.Repeat(" ", prefix)), aligned[0]...))

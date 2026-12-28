@@ -193,6 +193,10 @@ func (s *state) arrows() (up, down string) {
 // headingCells is a list's column titles, the sorted one marked with an
 // arrow. With reserve every sortable title carries an arrow, so column
 // widths measured from it leave room for whichever column gets sorted.
+// colHead is a column heading's role: dimmed, so a heading never reads
+// as one of the names or values under it.
+const colHead = tui.Meta
+
 func (s *state) headingCells(t int, titles []string, reserve bool) []line {
 	spec := s.sort[t]
 	up, down := s.arrows()
@@ -201,7 +205,7 @@ func (s *state) headingCells(t int, titles []string, reserve bool) []line {
 	for i, title := range titles {
 		switch {
 		case reserve && i < n:
-			out[i] = txt(tui.Strong, title+" "+up)
+			out[i] = txt(colHead, title+" "+up)
 		case !reserve && spec.col == i+1:
 			arrow := up
 			if spec.desc {
@@ -209,7 +213,7 @@ func (s *state) headingCells(t int, titles []string, reserve bool) []line {
 			}
 			out[i] = txt(tui.Keyword, title+" "+arrow)
 		default:
-			out[i] = txt(tui.Strong, title)
+			out[i] = txt(colHead, title)
 		}
 	}
 	return out

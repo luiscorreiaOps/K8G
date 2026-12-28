@@ -598,7 +598,7 @@ func (s *state) overview() page {
 	top := s.sortedIncidents()
 	top = top[:min(len(top), 5)]
 	if rows, acts := s.incidentRows(top); len(rows) > 0 {
-		heading := []line{txt(tui.Strong, "  SEVERITY"), txt(tui.Strong, "RESOURCE"), txt(tui.Strong, "FINDINGS"), txt(tui.Strong, "RULES")}
+		heading := []line{txt(colHead, "  SEVERITY"), txt(colHead, "RESOURCE"), txt(colHead, "FINDINGS"), txt(colHead, "RULES")}
 		aligned := align(g.Ellipsis, "  ", incidentCols, append([][]line{heading}, rows...)...)
 		for i, l := range aligned[1:] {
 			r := top[i].Resource
