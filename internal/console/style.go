@@ -26,6 +26,27 @@ func badge(r tui.Role, text string) seg { return seg{badgeRole + r, " " + text +
 
 func (s seg) isBadge() bool { return s.r >= badgeRole }
 
+// subTone gives a page opened over a screen its own badge tone: the
+// screens' pink badge on its first line becomes lilac (tui.Sub), so a
+// sub page reads as part of the screen it came from.
+func subTone(p page) page {
+	if len(p.head) == 0 {
+		return p
+	}
+	first := p.head[0]
+	for i, sg := range first {
+		if sg.r == badgeRole+tui.Kind {
+			l := append(line(nil), first...)
+			l[i].r = badgeRole + tui.Sub
+			head := append([]line(nil), p.head...)
+			head[0] = l
+			p.head = head
+			break
+		}
+	}
+	return p
+}
+
 // section opens a part of a page.
 func (s *state) section(title, note string) line {
 	bar := "▌"

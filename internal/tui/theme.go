@@ -72,9 +72,13 @@ const (
 	// the one color no state, key or kind uses, so a command never reads
 	// as a key to press or a severity.
 	Command
+	// Sub marks the badge of a page opened over a screen (Action log,
+	// Investigation): lilac, another tone of the screens' pink, so a sub
+	// page never reads as a screen of its own.
+	Sub
 )
 
-var sgr = map[Role]string{Critical: bold + red, Warning: yellow, Info: cyan, OK: green, Keyword: yellow, Meta: faint, Strong: bold, Fox: red, Kind: magenta, Rule: cyan, Match: bold + yellow, Loading: italic, Command: brightBlue}
+var sgr = map[Role]string{Critical: bold + red, Warning: yellow, Info: cyan, OK: green, Keyword: yellow, Meta: faint, Strong: bold, Fox: red, Kind: magenta, Rule: cyan, Match: bold + yellow, Loading: italic, Command: brightBlue, Sub: brightMagenta}
 
 // Caps is what the output terminal can show.
 type Caps struct {
@@ -99,6 +103,13 @@ const (
 	commandBlue = "\x1b[38;5;117m"
 )
 
+// brightMagenta is a sub page's badge on 16 colors; subLilac its lilac on
+// 256 (index 140), a softer tone than the screens' magenta.
+const (
+	brightMagenta = "\x1b[95m"
+	subLilac      = "\x1b[38;5;140m"
+)
+
 // style is the escape sequence of a role on these capabilities.
 func (c Caps) style(r Role) string {
 	if r == Fox && c.Rich {
@@ -109,6 +120,9 @@ func (c Caps) style(r Role) string {
 	}
 	if r == Command && c.Rich {
 		return commandBlue
+	}
+	if r == Sub && c.Rich {
+		return subLilac
 	}
 	return sgr[r]
 }
