@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
@@ -67,6 +68,9 @@ type layout struct {
 // spinner frame and the last layout.
 type model struct {
 	ctx context.Context
+	// inflight counts the background work loop started (commands, runs,
+	// AI answers), so leaving the console can wait for it to stop.
+	inflight sync.WaitGroup
 	// sreCtx is the SRE screen's load running; sreCancel stops its
 	// modules when a new load replaces it.
 	sreCtx    context.Context

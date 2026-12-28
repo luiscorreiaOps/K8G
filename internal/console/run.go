@@ -92,7 +92,34 @@ func Run(ctx context.Context, src Source, caps tui.Caps, in, out *os.File) (err 
 			}
 		}
 	}()
-	return loop(ctx, newModel(ctx, newState(src, caps)), input, termsize.Watch(ctx, out), func() (int, int) { return termsize.Size(out) }, out)
+	m := newModel(ctx, newState(src, caps))
+	err = loop(ctx, m, input, termsize.Watch(ctx, out), func() (int, int) { return termsize.Size(out) }, out)
+	// Leaving stops what still runs: cancelling kills a k8g command the
+	// console started, and waiting lets that kill land before this process
+	// exits, so no run keeps reading the cluster after the console is gone.
+	cancel()
+	m.stopInflight(quitWait)
+	return err
+}
+
+// quitWait bounds how long leaving waits for background work to stop: a
+// cancelled command is killed at once and its output closed within
+// selfrun's WaitDelay.
+const quitWait = 3 * time.Second
+
+// stopInflight waits, at most limit, for the work loop started to return.
+func (m *model) stopInflight(limit time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		m.inflight.Wait()
+		close(done)
+	}()
+	t := time.NewTimer(limit)
+	defer t.Stop()
+	select {
+	case <-done:
+	case <-t.C:
+	}
 }
 
 // loop is the event loop: input, resizes, results of background work and
@@ -102,7 +129,9 @@ func loop(ctx context.Context, m *model, input <-chan []byte, resized <-chan str
 	results := make(chan any, 8)
 	run := func(cmds []cmd) {
 		for _, c := range cmds {
+			m.inflight.Add(1)
 			go func() {
+				defer m.inflight.Done()
 				msg := perform(c)
 				select {
 				case results <- msg:

@@ -96,6 +96,8 @@ contains.
 - With `--db`, console incidents show how often and since when each was
   recorded, read without writing the file; a finding's evidence names
   the object it observed and when.
+- Leaving the console stops the k8g command it started, also when the
+  console is killed: no run keeps reading the cluster after it.
 - Text reports laid out for people, colored on a terminal; `-o json` and
   `-o yaml` for machines.
 - `k8g otlp-receive-serve`: an authenticated OTLP/HTTP receiver, so an

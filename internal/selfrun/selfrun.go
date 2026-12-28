@@ -86,7 +86,9 @@ func Run(ctx context.Context, exe string, args []string, opt Options) Result {
 	out := &capped{maxBytes: opt.MaxBytes, maxLines: opt.MaxLines, onCut: stop}
 	cmd.Stdout, cmd.Stderr = out, out
 	cmd.WaitDelay = opt.WaitDelay
+	release := tieToParent(cmd)
 	err := cmd.Run()
+	release()
 	res := Result{Took: time.Since(started)}
 	out.mu.Lock()
 	res.Output, res.Cut = append([]byte(nil), out.buf.Bytes()...), out.cut
