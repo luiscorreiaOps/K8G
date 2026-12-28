@@ -336,7 +336,7 @@ func TestAIQuestionsForIncidentsInvestigationsAndCoverage(t *testing.T) {
 func TestSettingsScreenEditsLocksAndAppliesDisplay(t *testing.T) {
 	src := aiFixture(t)
 	for _, c := range caps {
-		m := start(t, src, c, 120, 40)
+		m := start(t, src, c, 120, 60)
 		drive(t, m, key(","))
 		if screenName(m) != "Preferences" {
 			t.Fatalf("',' must open Preferences: %s", screenName(m))
@@ -353,7 +353,7 @@ func TestSettingsScreenEditsLocksAndAppliesDisplay(t *testing.T) {
 		if strings.Contains(v, "≡") || strings.Contains(v, "\u2699") || strings.Contains(stripStyle(v), "= Preferences") {
 			t.Errorf("the Settings tab carries no mark: %+v", c)
 		}
-		checkFrame(t, m, 120, 40)
+		checkFrame(t, m, 120, 60)
 	}
 	m := start(t, src, caps[0], 120, 40)
 	drive(t, m, key(","))

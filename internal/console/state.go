@@ -132,16 +132,16 @@ func (s *state) current() page {
 	if n := len(s.stack); n > 0 {
 		d := &s.stack[n-1]
 		if d.p.live == nil {
-			return s.withAI(d.p)
+			return s.settle(spaced(s.withAI(d.p)))
 		}
 		key := liveKey{s.snapSeq, s.sreSeq, d.filter, s.caps, s.markSeq, s.width}
 		if d.built == nil || d.builtFor != key {
 			p := d.p.live(s, d.filter)
 			d.built, d.builtFor = &p, key
 		}
-		return s.settle(s.withAI(*d.built))
+		return s.settle(spaced(s.withAI(*d.built)))
 	}
-	return s.settle(s.screen(s.tab))
+	return s.settle(spaced(s.screen(s.tab)))
 }
 
 // settle keeps the cursor of a settled page on a row that opens: a list

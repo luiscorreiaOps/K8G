@@ -1051,7 +1051,7 @@ func TestNotesShareOneShape(t *testing.T) {
 		}
 	}
 	// The help screen's notes are part of its content and have the same shape.
-	m := drive(t, start(t, fixture(t), caps[1], 120, 60), key("h"))
+	m := drive(t, start(t, fixture(t), caps[1], 120, 120), key("h"))
 	found := false
 	for _, l := range strings.Split(stripStyle(m.view()), "\n") {
 		if strings.Contains(l, "[NOTE]") {
