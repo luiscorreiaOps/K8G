@@ -70,17 +70,20 @@ type liveKey struct {
 // state is the console's model, shared by the terminal UI and the plain
 // line mode. It never touches the terminal.
 type state struct {
-	src     Source
-	caps    tui.Caps
-	snap    *Snapshot
-	err     string
-	tab     int
-	cursor  [tabCount]int
-	off     [tabCount]int
-	filter  string
-	mapRoot string
-	stack   []detail
-	flash   string
+	// textMode mirrors the model's: the terminal has the mouse, and the
+	// Overview's mark is drawn dim so the mode shows at a glance.
+	textMode bool
+	src      Source
+	caps     tui.Caps
+	snap     *Snapshot
+	err      string
+	tab      int
+	cursor   [tabCount]int
+	off      [tabCount]int
+	filter   string
+	mapRoot  string
+	stack    []detail
+	flash    string
 	// flashRole colors flash: Critical for errors, Warning for refusals,
 	// Info for information.
 	flashRole tui.Role
@@ -556,7 +559,11 @@ func (s *state) overview() page {
 		width := 0
 		if i < len(art) {
 			for _, r := range art[i] {
-				l = append(l, seg{r.Role, r.Text})
+				role := r.Role
+				if s.textMode {
+					role = tui.Meta
+				}
+				l = append(l, seg{role, r.Text})
 				width += len([]rune(r.Text))
 			}
 		}

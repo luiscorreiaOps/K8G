@@ -259,6 +259,9 @@ func trimRight(l line) line {
 type col struct {
 	max   int
 	right bool
+	// min widens the column to at least this, so two tables can share
+	// a column's width.
+	min int
 }
 
 // align lays rows of cells out as a table, the way K8G's text reports do:
@@ -280,6 +283,7 @@ func alignWidths(ell, sep string, cols []col, rows ...[]line) ([]line, []int) {
 		}
 	}
 	for i, c := range cols {
+		widths[i] = max(widths[i], c.min)
 		if c.max > 0 {
 			widths[i] = min(widths[i], c.max)
 		}

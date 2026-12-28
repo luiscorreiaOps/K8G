@@ -645,9 +645,19 @@ func (s *state) srePage() page {
 	if s.width > 0 {
 		name = min(40, max(14, s.width-70))
 	}
-	cols := []col{{max: name}, {max: 10}, {max: 9, right: true}, {max: 9, right: true}, {max: 11, right: true}, {max: 8, right: true}, {}}
+	// The SLO and SLA tables share the NAME width, so STATE starts in one
+	// column in both.
+	shared := len("NAME")
+	for _, d := range s.sre.decl.SLOs {
+		shared = max(shared, ansi.StringWidth(safe(d.Name)))
+	}
+	for _, a := range s.sre.decl.SLAs {
+		shared = max(shared, ansi.StringWidth(safe(a.Name)))
+	}
+	shared = min(shared, name)
+	cols := []col{{max: name, min: shared}, {max: 10}, {max: 9, right: true}, {max: 9, right: true}, {max: 11, right: true}, {max: 8, right: true}, {}}
 	if s.sre.period != "" {
-		cols = []col{{max: name}, {max: 10}, {max: 9, right: true}, {max: 9, right: true}, {max: 9, right: true}, {}}
+		cols = []col{{max: name, min: shared}, {max: 10}, {max: 9, right: true}, {max: 9, right: true}, {max: 9, right: true}, {}}
 	}
 	aligned, widths := alignWidths(ell, "  ", cols, rows...)
 	for i, l := range aligned {
@@ -678,7 +688,7 @@ func (s *state) srePage() page {
 		}
 		rows = append([][]line{head}, rows...)
 	}
-	aligned, widths = alignWidths(ell, "  ", []col{{max: name}, {max: 15}, {max: 16}, {}}, rows...)
+	aligned, widths = alignWidths(ell, "  ", []col{{max: name, min: shared}, {max: 15}, {max: 16}, {}}, rows...)
 	for i, l := range aligned {
 		if i == 0 {
 			p.items = append(p.items, item{l: append(txt("   "), l...), sorts: spans(3, "  ", widths, 2)})

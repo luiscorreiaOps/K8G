@@ -551,6 +551,7 @@ func (m *model) key(k keyMsg) []cmd {
 // Keys keep working in both.
 func (m *model) toggleTextMode() {
 	m.textMode = !m.textMode
+	m.s.textMode = m.textMode
 	if m.textMode {
 		m.termModes = mouseOff
 		m.s.flash, m.s.flashRole = "", tui.Plain

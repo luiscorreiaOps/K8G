@@ -61,3 +61,50 @@ func TestResourceNamesStartInOneColumn(t *testing.T) {
 		}
 	}
 }
+
+// TestTextModeDimsTheMark pins the cue for text mode: the Overview's fox
+// is drawn in the muted role while the terminal has the mouse, and in its
+// own color again after.
+func TestTextModeDimsTheMark(t *testing.T) {
+	m := start(t, fixture(t), caps[0], 130, 40)
+	foxRole := func() tui.Role {
+		for _, l := range m.s.overview().head {
+			for _, sg := range l {
+				if strings.ContainsAny(sg.s, "█▀▄") {
+					return sg.r
+				}
+			}
+		}
+		t.Fatal("no mark on the Overview")
+		return 0
+	}
+	if foxRole() != tui.Fox {
+		t.Fatalf("the mark starts in role %v, not the fox's", foxRole())
+	}
+	m = drive(t, m, key("t"))
+	if !m.textMode || foxRole() != tui.Meta {
+		t.Fatalf("text mode %v: the mark is in role %v, not dimmed", m.textMode, foxRole())
+	}
+	m = drive(t, m, key("t"))
+	if foxRole() != tui.Fox {
+		t.Fatal("leaving text mode kept the mark dim")
+	}
+}
+
+// TestSLOAndSLATablesShareTheirStateColumn pins the SRE screen: the SLA
+// table's NAME is as wide as the SLO table's, so STATE starts in one
+// column in both.
+func TestSLOAndSLATablesShareTheirStateColumn(t *testing.T) {
+	// A long SLO name, as real ones are, widens the SLO table's NAME.
+	decl := strings.Replace(consoleSREThree, "- name: jobs", "- name: site-institucional-disponibilidade", 1)
+	m := keys(t, start(t, sreFixture(t, decl), caps[0], 150, 60), "s")
+	var at []int
+	for _, row := range strings.Split(stripStyle(view(m)), "\n") {
+		if strings.Contains(row, "NAME") && strings.Contains(row, "STATE") {
+			at = append(at, utf8.RuneCountInString(row[:strings.Index(row, "STATE")]))
+		}
+	}
+	if len(at) != 2 || at[0] != at[1] {
+		t.Fatalf("STATE columns at %v:\n%s", at, stripStyle(view(m)))
+	}
+}
