@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -55,4 +56,24 @@ func Run(ctx context.Context, server *http.Server, grace time.Duration, serve fu
 	close(stop)
 	<-drained
 	return err
+}
+
+// WaitBackground waits up to grace for work a server started after
+// answering a request (an investigation, a collection) to finish, so a
+// shutdown does not close the store under it. It reports whether all of
+// it finished; work still running keeps its restart marker, if any.
+func WaitBackground(wg *sync.WaitGroup, grace time.Duration) bool {
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	t := time.NewTimer(grace)
+	defer t.Stop()
+	select {
+	case <-done:
+		return true
+	case <-t.C:
+		return false
+	}
 }

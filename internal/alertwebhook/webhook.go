@@ -76,6 +76,9 @@ type Handler struct {
 	mu       sync.Mutex
 	lastSeen map[string]time.Time
 	inFlight chan struct{}
+	// background tracks investigations started after a response, so
+	// Serve can wait for them before the caller closes the store.
+	background sync.WaitGroup
 }
 
 func New(o Options) (*Handler, error) {
@@ -85,14 +88,19 @@ func New(o Options) (*Handler, error) {
 	return &Handler{options: o, lastSeen: map[string]time.Time{}, inFlight: make(chan struct{}, maxInFlightInvestigations)}, nil
 }
 
-// shouldTrigger reports false for a (fingerprint, status) repeat seen
-// within dedupWindow. Alerts without a fingerprint always trigger. Each
-// call sweeps expired entries so the map stays bounded.
-func (h *Handler) shouldTrigger(fingerprint, status string, now time.Time) bool {
-	if fingerprint == "" {
-		return true
-	}
-	key := fingerprint + "\x00" + status
+// maxDedupEntries bounds the dedup map. A request body holds thousands of
+// alerts at most, but requests keep coming within dedupWindow; when the
+// map is full an unseen alert still triggers, it is only not remembered,
+// and investigations are coalesced by inFlight anyway.
+const maxDedupEntries = 4096
+
+// maxFingerprintBytes bounds a remembered key; Alertmanager fingerprints
+// are 16 hex digits.
+const maxFingerprintBytes = 64
+
+// sweep drops expired dedup entries; it runs once per request, not once
+// per alert, so a request with many alerts costs one pass over the map.
+func (h *Handler) sweep(now time.Time) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for k, seen := range h.lastSeen {
@@ -100,10 +108,23 @@ func (h *Handler) shouldTrigger(fingerprint, status string, now time.Time) bool 
 			delete(h.lastSeen, k)
 		}
 	}
+}
+
+// shouldTrigger reports false for a (fingerprint, status) repeat seen
+// within dedupWindow. Alerts without a usable fingerprint always trigger.
+func (h *Handler) shouldTrigger(fingerprint, status string, now time.Time) bool {
+	if fingerprint == "" || len(fingerprint) > maxFingerprintBytes {
+		return true
+	}
+	key := fingerprint + "\x00" + status
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	if seen, ok := h.lastSeen[key]; ok && now.Sub(seen) <= dedupWindow {
 		return false
 	}
-	h.lastSeen[key] = now
+	if len(h.lastSeen) < maxDedupEntries {
+		h.lastSeen[key] = now
+	}
 	return true
 }
 
@@ -160,6 +181,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	accepted, repeats := 0, 0
 	trigger := false
 	now := time.Now()
+	h.sweep(now)
 	for _, a := range payload.Alerts {
 		// Resolved alerts also re-scan: a complete snapshot without the
 		// incident is what lets Store.Upsert resolve it.
@@ -189,7 +211,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// restart it after a crash. Best-effort: on failure the request
 		// still runs, only without restart durability.
 		_ = h.options.Store.SetPendingInvestigation(context.WithoutCancel(r.Context()), now)
-		go h.investigate(r.Context(), accepted)
+		h.background.Go(func() { h.investigate(r.Context(), accepted) })
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
@@ -238,7 +260,7 @@ func (h *Handler) Resume(ctx context.Context) error {
 		return err
 	}
 	if pending {
-		go h.investigate(ctx, 1)
+		h.background.Go(func() { h.investigate(ctx, 1) })
 	}
 	return nil
 }
@@ -278,8 +300,15 @@ func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback boo
 		ready(listener.Addr().String())
 	}
 	err = server.Serve(listener)
+	if !httpserve.WaitBackground(&h.background, backgroundGrace) {
+		h.options.Logger.Warnf("an investigation was still running at shutdown; it is resumed at the next start if it was marked pending")
+	}
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
 	return err
 }
+
+// backgroundGrace is how long a shutdown waits for a running
+// investigation before the caller closes the store.
+const backgroundGrace = 10 * time.Second

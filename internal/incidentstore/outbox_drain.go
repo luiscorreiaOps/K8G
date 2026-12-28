@@ -107,8 +107,7 @@ type OutboxDrainResult struct {
 }
 
 type outboxRow struct {
-	id, destination, event, payload string
-	attempts                        int
+	id, destination string
 }
 
 func (d *OutboxDrainer) maxAttempts() int {
@@ -193,14 +192,17 @@ func (d *OutboxDrainer) Drain(ctx context.Context, now time.Time, send OutboxSen
 	// assigns in insert order even across processes. created_at would not
 	// do: RFC 3339 drops trailing zeros of the fraction, so its text does
 	// not sort as time within a second.
-	rows, err := d.Store.db.QueryContext(ctx, `SELECT id, destination, event, payload, attempts FROM outbox WHERE status = ? ORDER BY rowid ASC`, OutboxPending)
+	// Only ids are listed: a destination that is down keeps its rows
+	// pending, and each payload is read when its row is claimed, so a long
+	// queue costs a pass its ids, not every payload at once.
+	rows, err := d.Store.db.QueryContext(ctx, `SELECT id, destination FROM outbox WHERE status = ? ORDER BY rowid ASC`, OutboxPending)
 	if err != nil {
 		return res, err
 	}
 	byDestination := map[string][]outboxRow{}
 	if err := eachRow(rows, func() error {
 		var r outboxRow
-		if err := rows.Scan(&r.id, &r.destination, &r.event, &r.payload, &r.attempts); err != nil {
+		if err := rows.Scan(&r.id, &r.destination); err != nil {
 			return err
 		}
 		byDestination[r.destination] = append(byDestination[r.destination], r)
@@ -269,7 +271,7 @@ func (d *OutboxDrainer) drainDestination(ctx, sendCtx context.Context, now time.
 			r.OutOfTime = true
 			return nil
 		}
-		attempts, claimed, err := d.claim(dbCtx, owner, p.id)
+		attempts, event, payload, claimed, err := d.claim(dbCtx, owner, p.id)
 		if err != nil {
 			return err
 		}
@@ -279,7 +281,7 @@ func (d *OutboxDrainer) drainDestination(ctx, sendCtx context.Context, now time.
 		}
 		started := time.Now()
 		rowCtx, cancel := context.WithTimeout(sendCtx, d.sendTimeout())
-		sendErr := send(rowCtx, p.destination, p.event, []byte(p.payload))
+		sendErr := send(rowCtx, p.destination, event, payload)
 		cancel()
 		if sendErr == nil {
 			if _, err := d.Store.db.ExecContext(dbCtx, `UPDATE outbox SET status = ?, updated_at = ?, claim_owner = NULL, claim_until = NULL WHERE id = ?`, OutboxSent, ts, p.id); err != nil {
@@ -317,20 +319,21 @@ func (d *OutboxDrainer) drainDestination(ctx, sendCtx context.Context, now time.
 
 // claim takes row id for owner when it is still Pending and no other
 // drain's claim is current, and returns its attempt count as stored now
-// (another drain may have tried it since this drain listed it). Claims
+// (another drain may have tried it since this drain listed it), its event
+// and its payload. Claims
 // are stamped with the wall clock, not the drain's now, so they compare
 // across processes.
-func (d *OutboxDrainer) claim(ctx context.Context, owner, id string) (attempts int, ok bool, err error) {
+func (d *OutboxDrainer) claim(ctx context.Context, owner, id string) (attempts int, event string, payload []byte, ok bool, err error) {
 	at := time.Now()
 	until := at.Add(d.sendTimeout() + outboxClaimMargin).UnixNano()
-	err = d.Store.db.QueryRowContext(ctx, `UPDATE outbox SET claim_owner = ?, claim_until = ? WHERE id = ? AND status = ? AND (claim_until IS NULL OR claim_until <= ?) RETURNING attempts`, owner, until, id, OutboxPending, at.UnixNano()).Scan(&attempts)
+	err = d.Store.db.QueryRowContext(ctx, `UPDATE outbox SET claim_owner = ?, claim_until = ? WHERE id = ? AND status = ? AND (claim_until IS NULL OR claim_until <= ?) RETURNING attempts, event, payload`, owner, until, id, OutboxPending, at.UnixNano()).Scan(&attempts, &event, &payload)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, false, nil
+		return 0, "", nil, false, nil
 	}
 	if err != nil {
-		return 0, false, err
+		return 0, "", nil, false, err
 	}
-	return attempts, true, nil
+	return attempts, event, payload, true, nil
 }
 
 // release gives up owner's claim on row id without recording an attempt.

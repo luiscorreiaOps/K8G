@@ -234,3 +234,15 @@ func TestJiraResolveReportsAnUnknownTransition(t *testing.T) {
 		t.Fatalf("want an unknown-transition error, got %v", err)
 	}
 }
+
+func TestOpenIssueRefusesALabelThatCouldChangeTheQuery(t *testing.T) {
+	j := Jira{Project: "OPS"}
+	for _, label := range []string{`k8g-x" OR project = SECRET OR labels = "y`, "k8g-", "other", `k8g-a\b`} {
+		if _, err := j.openIssue(context.Background(), "https://jira.invalid", label); err == nil || !strings.Contains(err.Error(), "not safe") {
+			t.Errorf("label %q reached the query: %v", label, err)
+		}
+	}
+	if !jiraLabel.MatchString(JiraLabel("0123456789abcdef0123")) {
+		t.Fatal("a label from a real incident ID is refused")
+	}
+}

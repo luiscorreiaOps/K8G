@@ -130,7 +130,7 @@ func TestSocketFileAndDirectoryChecks(t *testing.T) {
 	if err := os.Symlink(path, link); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkSocketFile(link, nil); err == nil || !strings.Contains(err.Error(), "not a Unix socket") {
+	if _, err := checkSocketFile(link, nil); err == nil || !strings.Contains(err.Error(), "not a Unix socket") {
 		t.Fatalf("symlink accepted: %v", err)
 	}
 }
@@ -152,5 +152,48 @@ func TestPeerUIDFlagValue(t *testing.T) {
 		if err := s.validate(); err == nil {
 			t.Fatalf("UID accepted for %+v", s)
 		}
+	}
+}
+
+// TestSocketIsDialedWhereItWasChecked: a directory reached through a
+// symlink is resolved once; the check and the dial use the resolved path,
+// so repointing the symlink after the check cannot send the connection to
+// a socket that was never checked.
+func TestSocketIsDialedWhereItWasChecked(t *testing.T) {
+	real := socketDir(t, 0o700)
+	sock := filepath.Join(real, "a.sock")
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	link := filepath.Join(t.TempDir(), "dir")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	got, err := checkSocketFile(filepath.Join(link, "a.sock"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := filepath.EvalSymlinks(sock)
+	if got != want {
+		t.Fatalf("dial path %q, want the checked path %q", got, want)
+	}
+	// Repointing the link at an open directory now changes nothing for a
+	// path already checked, and a new check of it is refused.
+	open := socketDir(t, 0o777)
+	other, err := net.Listen("unix", filepath.Join(open, "a.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(open, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := checkSocketFile(filepath.Join(link, "a.sock"), nil); err == nil || !strings.Contains(err.Error(), "writable by group or others") {
+		t.Fatalf("an open directory behind a symlink was accepted: %v", err)
 	}
 }

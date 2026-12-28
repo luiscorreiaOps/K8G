@@ -57,9 +57,22 @@ func LoadVaultKey(path string) ([]byte, error) {
 	if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
 		return nil, errors.New("vault key must be a private regular file")
 	}
-	raw, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
+	}
+	defer f.Close()
+	// The file checked above must be the one read, and a key file is a
+	// few dozen bytes: a larger one is refused before it is read whole.
+	if opened, err := f.Stat(); err != nil || !os.SameFile(info, opened) {
+		return nil, errors.New("vault key file was replaced while opening")
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxVaultKeyFileBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > maxVaultKeyFileBytes {
+		return nil, errors.New("vault key file is not a valid AES-256 key")
 	}
 	key, err := hex.DecodeString(strings.TrimSpace(string(raw)))
 	if err != nil || len(key) != vaultKeySize {
@@ -173,7 +186,7 @@ func RotateVaultKey(dir string, oldKey, newKey []byte) (int, error) {
 		if e.IsDir() || !strings.HasSuffix(name, vaultSealedSuffix) {
 			continue
 		}
-		sealed, err := root.ReadFile(name)
+		sealed, err := readSealed(root, name)
 		if err != nil {
 			return rotated, err
 		}
@@ -244,7 +257,7 @@ func VerifyVault(dir string, key []byte, expectCluster string) (healthy []string
 		if e.IsDir() || !strings.HasSuffix(name, vaultSealedSuffix) {
 			continue
 		}
-		sealed, err := root.ReadFile(name)
+		sealed, err := readSealed(root, name)
 		if err != nil {
 			corrupt[name] = err.Error()
 			continue
@@ -306,4 +319,34 @@ func PruneVault(dir string, olderThan time.Duration, now time.Time) (int, error)
 		removed++
 	}
 	return removed, nil
+}
+
+// maxVaultKeyFileBytes is far more than a hex key and a newline need.
+const maxVaultKeyFileBytes = 1024
+
+// readSealed reads one sealed file of the vault directory, a regular file
+// no larger than a sealed bundle can be, so a stray large file in the
+// directory is reported instead of read whole.
+func readSealed(root *os.Root, name string) ([]byte, error) {
+	f, err := root.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("not a regular file")
+	}
+	const limit = evidence.MaxBundleBytes + 64
+	sealed, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(sealed) > limit {
+		return nil, fmt.Errorf("larger than a sealed bundle can be (%d bytes)", limit)
+	}
+	return sealed, nil
 }

@@ -247,7 +247,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.options.Logger.WarnEvery("timeout", "handling an event hit the %s timeout (raise --timeout)", h.options.Timeout)
 	}
 	if err != nil {
-		http.Error(w, "handler failed: "+err.Error(), http.StatusInternalServerError)
+		// The handler logs its own error; the sender learns only that the
+		// event failed, not cluster, file or database details.
+		http.Error(w, "handler failed; see the receiver's log", http.StatusInternalServerError)
 		return
 	}
 	w.WriteHeader(http.StatusAccepted)

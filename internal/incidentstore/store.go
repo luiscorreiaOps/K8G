@@ -75,7 +75,11 @@ type Store struct {
 //     deferred transaction that reads and then writes cannot wait for the
 //     lock (SQLite would deadlock), so it fails with SQLITE_BUSY even with
 //     busy_timeout set.
-const connParams = "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_txlock=immediate"
+//   - journal_size_limit truncates the write-ahead log back to 64 MiB after
+//     a checkpoint, so a burst of writes, or a reader that held up
+//     checkpoints for a while, does not leave a large -wal file behind in
+//     a process that sets no budget (LimitWAL sets a smaller one).
+const connParams = "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=journal_size_limit(67108864)&_txlock=immediate"
 
 // Open creates (if needed) and migrates the SQLite file at path. An empty
 // path is rejected; callers that do not want persistence should not call

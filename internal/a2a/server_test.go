@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"golang.org/x/time/rate"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -880,5 +881,94 @@ func TestAIToolsAreSkillsAndDescribeRuleRunsAsATask(t *testing.T) {
 	}
 	if task = run("search_runbooks", map[string]any{"query": "oom"}); task.Status.State != TaskStateFailed {
 		t.Fatalf("expected a failed task without --runbooks-path, got %+v", task.Status)
+	}
+}
+
+// TestRunningTasksAreBoundedAndRefusalsAcceptNothing: without a bound one
+// caller started a cluster collection per request, up to maxTasks at once.
+func TestRunningTasksAreBoundedAndRefusalsAcceptNothing(t *testing.T) {
+	release := make(chan struct{})
+	h, err := New(Options{Token: testToken(), Timeout: 5 * time.Second, Version: "test", PublicURL: "http://127.0.0.1:0/a2a",
+		Collect: func(ctx context.Context) (domain.Bundle, error) {
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+			return freshBundle(t), nil
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.submit = rate.NewLimiter(rate.Inf, 0)
+	for i := range maxRunningTasks {
+		if resp := call(t, h, true, "SendMessage", sendMessageParams("scan", map[string]any{})); resp.Error != nil {
+			t.Fatalf("task %d refused: %+v", i, resp.Error)
+		}
+	}
+	resp := call(t, h, true, "SendMessage", sendMessageParams("scan", map[string]any{}))
+	if resp.Error == nil || resp.Error.Code != errBusy {
+		t.Fatalf("a task beyond %d running was accepted: %+v", maxRunningTasks, resp)
+	}
+	h.store.mu.Lock()
+	stored := len(h.store.tasks)
+	h.store.mu.Unlock()
+	if stored != maxRunningTasks {
+		t.Fatalf("a refused SendMessage stored a task: %d stored", stored)
+	}
+	close(release)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if r := call(t, h, true, "SendMessage", sendMessageParams("scan", map[string]any{})); r.Error == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("slots were not released when the tasks ended")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// The submit rate is bounded too.
+	h2 := testHandler(t)
+	refused := 0
+	for range 3 * maxRunningTasks {
+		if r := call(t, h2, true, "SendMessage", sendMessageParams("scan", map[string]any{})); r.Error != nil && r.Error.Code == errBusy {
+			refused++
+		}
+	}
+	if refused == 0 {
+		t.Fatal("a burst of submissions was never refused")
+	}
+}
+
+// TestSkillRequestMustBeUnambiguous: a second data Part or bytes after the
+// JSON object were ignored, so what ran could differ from what a reviewer
+// or a gateway read.
+func TestSkillRequestMustBeUnambiguous(t *testing.T) {
+	one := json.RawMessage(`{"skill":"scan","arguments":{}}`)
+	for name, parts := range map[string][]Part{
+		"two data Parts":  {{Data: one}, {Data: json.RawMessage(`{"skill":"plan","arguments":{}}`)}},
+		"trailing object": {{Data: json.RawMessage(`{"skill":"scan","arguments":{}}{"skill":"plan"}`)}},
+		"trailing token":  {{Data: json.RawMessage(`{"skill":"scan","arguments":{}} 1`)}},
+		"no data Part":    {{Text: "scan"}},
+	} {
+		if _, err := extractSkillRequest(Message{Parts: parts}); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if req, err := extractSkillRequest(Message{Parts: []Part{{Text: "context"}, {Data: one}}}); err != nil || req.Skill != "scan" {
+		t.Fatalf("a text Part beside one data Part must stay valid: %+v %v", req, err)
+	}
+}
+
+// TestCancelOfAnEvictedTaskIsNotFound: a task evicted while CancelTask
+// waited was returned as an empty Task with no error.
+func TestCancelOfAnEvictedTaskIsNotFound(t *testing.T) {
+	h := testHandler(t)
+	h.store.put(Task{ID: "gone", Owner: "o", Status: TaskStatus{State: TaskStateWorking}})
+	h.store.mu.Lock()
+	delete(h.store.tasks, "gone")
+	h.store.mu.Unlock()
+	if task, ok := h.awaitTerminal(context.Background(), "gone"); ok || task.ID != "" {
+		t.Fatalf("an evicted task was reported as %+v", task)
 	}
 }

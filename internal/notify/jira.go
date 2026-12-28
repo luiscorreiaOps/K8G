@@ -38,6 +38,9 @@ type Jira struct {
 
 var jiraProjectKey = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,31}$`)
 
+// jiraLabel is what JiraLabel produces from a valid incident ID.
+var jiraLabel = regexp.MustCompile(`^k8g-[A-Za-z0-9][A-Za-z0-9._:-]{0,15}$`)
+
 // JiraLabel is the label that identifies an incident's issue.
 func JiraLabel(incidentID string) string {
 	if len(incidentID) > 16 {
@@ -100,6 +103,12 @@ func (j Jira) do(ctx context.Context, method, target string, body []byte) (int, 
 // Jira Cloud serves search at /search/jql; Server and Data Center at
 // /search.
 func (j Jira) openIssue(ctx context.Context, base, label string) (string, error) {
+	// Both values are interpolated into JQL: the project key is checked
+	// against jiraProjectKey when the integration is built, and the label
+	// here, so neither can carry a quote or an operator into the query.
+	if !jiraProjectKey.MatchString(j.Project) || !jiraLabel.MatchString(label) {
+		return "", errors.New("jira: refusing a project key or label that is not safe to put in a query")
+	}
 	q := url.Values{}
 	q.Set("jql", fmt.Sprintf(`project = %s AND labels = "%s" AND statusCategory != Done`, j.Project, label))
 	q.Set("fields", "key")

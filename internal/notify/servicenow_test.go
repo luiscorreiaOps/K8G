@@ -375,3 +375,13 @@ func TestServiceNowRefusesRedirects(t *testing.T) {
 		t.Fatal("credentials were replayed to the redirect target")
 	}
 }
+
+func TestServiceNowRemembersABoundedNumberOfNotes(t *testing.T) {
+	var s ServiceNow
+	for i := range 2 * maxServiceNowNotes {
+		s.remember(fmt.Sprintf("k8g-%d", i), "note")
+	}
+	if n := len(s.noted); n > maxServiceNowNotes {
+		t.Fatalf("%d notes remembered, bound is %d", n, maxServiceNowNotes)
+	}
+}

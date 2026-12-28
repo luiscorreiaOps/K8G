@@ -31,11 +31,12 @@ type unixPeer struct {
 // the declared one. gRPC uses it for every connection, so a socket
 // replaced after the first call is checked again.
 func (p unixPeer) dial(ctx context.Context) (net.Conn, error) {
-	if err := checkSocketFile(p.path, p.uid); err != nil {
+	path, err := checkSocketFile(p.path, p.uid)
+	if err != nil {
 		return nil, err
 	}
 	var d net.Dialer
-	c, err := d.DialContext(ctx, "unix", p.path)
+	c, err := d.DialContext(ctx, "unix", path)
 	if err != nil {
 		return nil, err
 	}

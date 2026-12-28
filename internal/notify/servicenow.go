@@ -224,6 +224,9 @@ func (s *ServiceNow) openIncident(ctx context.Context, base, correlation string)
 	return found.SysID, found.Number, nil
 }
 
+// maxServiceNowNotes bounds the work notes remembered to skip repeats.
+const maxServiceNowNotes = 4096
+
 func (s *ServiceNow) lastNote(correlation string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -239,6 +242,14 @@ func (s *ServiceNow) remember(correlation, text string) {
 	}
 	if s.noted == nil {
 		s.noted = map[string]string{}
+	}
+	// One entry per open incident; past the bound, forgetting a note costs
+	// at most one repeated work note, never an unbounded map.
+	if _, known := s.noted[correlation]; !known && len(s.noted) >= maxServiceNowNotes {
+		for k := range s.noted {
+			delete(s.noted, k)
+			break
+		}
 	}
 	s.noted[correlation] = text
 }

@@ -61,6 +61,10 @@ const maxConcurrentRuns = 1
 
 const runWait = 5 * time.Second
 
+// streamGrace is how long past Options.Timeout the last events of a run
+// may take to reach the client before the connection is cut.
+const streamGrace = 2 * time.Second
+
 // Requests are the closed set of read-only things a run may ask for. The
 // text is matched exactly, after trimming and lowercasing, so no
 // interpretation happens anywhere.
@@ -230,6 +234,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { <-h.running }()
+	// The whole response must be written within the run's timeout: a
+	// client that stops reading would otherwise block a write, and with it
+	// the only run slot, for as long as it keeps the connection open.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(h.options.Timeout + streamGrace))
 
 	// The stream starts before the request is interpreted: a refusal is
 	// itself a run, reported as RunError, which is what a UI expects.
@@ -392,7 +400,7 @@ func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback boo
 	server := &http.Server{Handler: logx.AccessLog(h.options.Logger, h), ErrorLog: logx.ServerErrorLog(h.options.Logger),
 		ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 10 * time.Second,
 		// No WriteTimeout: a run streams for as long as Options.Timeout
-		// allows, and a deadline here would cut the stream mid-run.
+		// allows, and ServeHTTP sets the write deadline of each run.
 		IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192,
 		BaseContext: func(net.Listener) context.Context { return ctx }}
 	done := make(chan struct{})

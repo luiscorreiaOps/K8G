@@ -365,7 +365,8 @@ func callTool(ctx context.Context, o Options, name string, arguments json.RawMes
 		}
 		g, err := o.IncidentStore.KnowledgeSubgraph(ctx, b.Cluster, b.Namespace, []string{ref.Key()}, request.MaxDepth, time.Time{}, request.Limit)
 		if err != nil {
-			return errResult("cannot query incident graph: " + err.Error())
+			logx.From(ctx).Named("mcp-tools").WarnEvery("incident-graph", "an incident graph query failed: %s", err)
+			return errResult("cannot query incident graph; see the server log")
 		}
 		return textResult(g)
 	case "search_runbooks":

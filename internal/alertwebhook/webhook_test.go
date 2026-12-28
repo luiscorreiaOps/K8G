@@ -6,9 +6,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -610,5 +612,81 @@ func TestServeRejectsNonLoopbackByDefault(t *testing.T) {
 	h, _, _ := newTestHandler(t, nil)
 	if err := Serve(context.Background(), "0.0.0.0:0", h, false, nil); err == nil {
 		t.Fatal("expected a non-loopback bind to be rejected by default")
+	}
+}
+
+// TestDedupMemoryIsBounded: every distinct fingerprint used to be kept for
+// the whole dedup window, and each alert swept the whole map, so requests
+// full of new fingerprints grew it without limit and cost quadratic time
+// under the lock.
+func TestDedupMemoryIsBounded(t *testing.T) {
+	h, _, _ := newTestHandler(t, nil)
+	now := time.Now()
+	for i := range 3 * maxDedupEntries {
+		if !h.shouldTrigger(fmt.Sprintf("%016x", i), "firing", now) {
+			t.Fatalf("an unseen fingerprint did not trigger at %d", i)
+		}
+	}
+	if n := len(h.lastSeen); n > maxDedupEntries {
+		t.Fatalf("dedup map holds %d entries, bound is %d", n, maxDedupEntries)
+	}
+	if h.shouldTrigger(fmt.Sprintf("%016x", 1), "firing", now) {
+		t.Fatal("a remembered repeat triggered again")
+	}
+	if !h.shouldTrigger(strings.Repeat("f", maxFingerprintBytes+1), "firing", now) || len(h.lastSeen) > maxDedupEntries {
+		t.Fatal("an oversized fingerprint must trigger without being remembered")
+	}
+	h.sweep(now.Add(dedupWindow + time.Second))
+	if n := len(h.lastSeen); n != 0 {
+		t.Fatalf("%d expired entries survived the sweep", n)
+	}
+}
+
+// TestServeWaitsForTheInvestigationItStarted: the investigation runs
+// after the response; Serve returned at shutdown without waiting, and the
+// caller then closed the store under it.
+func TestServeWaitsForTheInvestigationItStarted(t *testing.T) {
+	release := make(chan struct{})
+	collecting := make(chan struct{})
+	finished := make(chan struct{})
+	store := openTestStore(t)
+	h, err := New(Options{Token: testToken(), Namespace: "demo", Timeout: 5 * time.Second, Store: store,
+		Collect: func(ctx context.Context) (domain.Bundle, error) {
+			close(collecting)
+			<-release
+			return okCollect(ctx)
+		},
+		Notify: func(int, error) { close(finished) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	addr := make(chan string, 1)
+	served := make(chan struct{})
+	go func() {
+		_ = Serve(ctx, "127.0.0.1:0", h, false, func(a string) { addr <- a })
+		close(served)
+	}()
+	body := `{"alerts":[{"status":"firing","fingerprint":"a1","labels":{"namespace":"demo"}}]}`
+	req, _ := http.NewRequest(http.MethodPost, "http://"+<-addr+"/alertmanager-webhook", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+testToken())
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	<-collecting
+	cancel()
+	select {
+	case <-served:
+		t.Fatal("Serve returned while the investigation it started was still running")
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(release)
+	<-finished
+	select {
+	case <-served:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Serve did not return after the investigation finished")
 	}
 }

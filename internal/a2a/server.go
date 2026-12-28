@@ -30,12 +30,17 @@ import (
 	"github.com/luiscorreiaOps/K8G/internal/servetls"
 	"github.com/luiscorreiaOps/K8G/internal/telemetry"
 	"go.opentelemetry.io/otel/trace"
+	"golang.org/x/time/rate"
 )
 
 const (
 	protocolVersion = "1.0"
 	maxTasks        = 256
 	maxBodyBytes    = 64 << 10
+	// maxRunningTasks bounds tool calls running at once. Each reads the
+	// cluster; without it, one caller could start maxTasks collections at
+	// once, and by submitting maxTasks more evict other callers' tasks.
+	maxRunningTasks = 4
 )
 
 // JSON-RPC 2.0 error codes; the last two are A2A-specific (A2A v1.0
@@ -48,6 +53,9 @@ const (
 	errInternal          = -32603
 	errTaskNotFound      = -32001
 	errTaskNotCancelable = -32002
+	// errBusy is in the JSON-RPC server error range: no task was accepted,
+	// and the same request may be retried later.
+	errBusy = -32000
 )
 
 type rpcRequest struct {
@@ -261,10 +269,14 @@ type Options struct {
 }
 
 type Handler struct {
-	options    Options
-	store      *taskStore
-	bus        *taskBus
-	card       AgentCard
+	options Options
+	store   *taskStore
+	bus     *taskBus
+	card    AgentCard
+	// submit and running bound how fast tasks are accepted and how many
+	// run at once; a refusal accepts no task.
+	submit     *rate.Limiter
+	running    chan struct{}
 	pushClient *http.Client
 	pushes     sync.WaitGroup
 }
@@ -298,7 +310,8 @@ func New(o Options) (*Handler, error) {
 	if len(o.Token) != 64 || o.Timeout < time.Second || o.Timeout > 10*time.Minute || o.Collect == nil || o.Version == "" || o.PublicURL == "" {
 		return nil, errors.New("invalid A2A server configuration")
 	}
-	h := &Handler{options: o, store: newTaskStore(), bus: newTaskBus(), pushClient: o.PushDestinations.Client(10 * time.Second)}
+	h := &Handler{options: o, store: newTaskStore(), bus: newTaskBus(), pushClient: o.PushDestinations.Client(10 * time.Second),
+		submit: rate.NewLimiter(rate.Every(time.Second), maxRunningTasks), running: make(chan struct{}, maxRunningTasks)}
 	h.card = agentCard(o)
 	return h, nil
 }
@@ -342,19 +355,28 @@ type skillRequest struct {
 }
 
 func extractSkillRequest(m Message) (skillRequest, error) {
+	var found []json.RawMessage
 	for _, p := range m.Parts {
-		if len(p.Data) == 0 {
-			continue
+		if len(p.Data) > 0 {
+			found = append(found, p.Data)
 		}
-		var req skillRequest
-		d := json.NewDecoder(bytes.NewReader(p.Data))
-		d.DisallowUnknownFields()
-		if err := d.Decode(&req); err != nil || req.Skill == "" {
-			return skillRequest{}, errors.New(`data Part must decode to {"skill","arguments"} with a non-empty skill`)
-		}
-		return req, nil
 	}
-	return skillRequest{}, errors.New("message must contain exactly one data Part naming a skill")
+	// Exactly one data Part, holding one JSON value: a second Part or
+	// trailing bytes would be content one reader acts on and another
+	// ignores.
+	if len(found) != 1 {
+		return skillRequest{}, errors.New("message must contain exactly one data Part naming a skill")
+	}
+	var req skillRequest
+	d := json.NewDecoder(bytes.NewReader(found[0]))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&req); err != nil || req.Skill == "" {
+		return skillRequest{}, errors.New(`data Part must decode to {"skill","arguments"} with a non-empty skill`)
+	}
+	if _, err := d.Token(); !errors.Is(err, io.EOF) {
+		return skillRequest{}, errors.New("data Part must hold a single JSON object")
+	}
+	return req, nil
 }
 
 // sendMessage stores a submitted task and runs the tool call in the
@@ -365,6 +387,16 @@ func (h *Handler) sendMessage(ctx context.Context, identity string, req SendMess
 	skillReq, err := extractSkillRequest(req.Message)
 	if err != nil {
 		return Task{}, &rpcError{Code: errInvalidParams, Message: err.Error()}
+	}
+	if !h.submit.Allow() {
+		h.options.Logger.WarnEvery("submit-rate", "tasks are submitted faster than one a second; the excess is refused")
+		return Task{}, &rpcError{Code: errBusy, Message: "tasks are submitted too fast; retry later"}
+	}
+	select {
+	case h.running <- struct{}{}:
+	default:
+		h.options.Logger.WarnEvery("running", "%d tasks are running; new ones are refused until one ends", maxRunningTasks)
+		return Task{}, &rpcError{Code: errBusy, Message: "too many tasks running; retry when one has finished"}
 	}
 	task := Task{
 		ID: newID(), ContextID: req.Message.ContextID, History: []Message{req.Message}, Owner: identity,
@@ -383,6 +415,7 @@ func (h *Handler) sendMessage(ctx context.Context, identity string, req SendMess
 // (Working, then one terminal state). It then fires any configured push
 // notification and forgets the task's cancel func.
 func (h *Handler) run(execCtx context.Context, id string, skillReq skillRequest) {
+	defer func() { <-h.running }()
 	defer h.store.clearCancel(id)
 
 	task, ok := h.store.get(id)
@@ -430,30 +463,29 @@ func (h *Handler) run(execCtx context.Context, id string, skillReq skillRequest)
 }
 
 // awaitTerminal blocks until id's stored Task is terminal or ctx ends, so
-// CancelTask returns the canceled state rather than a stale Working one.
-func (h *Handler) awaitTerminal(ctx context.Context, id string) Task {
-	if t, ok := h.store.get(id); ok && isTerminal(t.Status.State) {
-		return t
+// CancelTask returns the canceled state rather than a stale Working one. It
+// reports false when the task is gone from the store, evicted meanwhile.
+func (h *Handler) awaitTerminal(ctx context.Context, id string) (Task, bool) {
+	if t, ok := h.store.get(id); !ok || isTerminal(t.Status.State) {
+		return t, ok
 	}
 	ch := h.bus.subscribe(id)
 	defer h.bus.unsubscribe(id, ch)
 	// Re-check: a terminal publish may have landed before subscribing.
-	if t, ok := h.store.get(id); ok && isTerminal(t.Status.State) {
-		return t
+	if t, ok := h.store.get(id); !ok || isTerminal(t.Status.State) {
+		return t, ok
 	}
 	for {
 		select {
 		case t, ok := <-ch:
 			if !ok {
-				t, _ := h.store.get(id)
-				return t
+				return h.store.get(id)
 			}
 			if isTerminal(t.Status.State) {
-				return t
+				return t, true
 			}
 		case <-ctx.Done():
-			t, _ := h.store.get(id)
-			return t
+			return h.store.get(id)
 		}
 	}
 }
@@ -530,7 +562,11 @@ func (h *Handler) handle(ctx context.Context, identity string, method string, pa
 		if !h.store.cancel(req.ID) {
 			return nil, &rpcError{Code: errTaskNotCancelable, Message: "task already reached a terminal state; nothing to cancel"}
 		}
-		return h.awaitTerminal(ctx, req.ID), nil
+		task, ok = h.awaitTerminal(ctx, req.ID)
+		if !ok {
+			return nil, &rpcError{Code: errTaskNotFound, Message: "task not found"}
+		}
+		return task, nil
 	case "SetTaskPushNotificationConfig":
 		var req SetTaskPushNotificationConfigRequest
 		d := json.NewDecoder(bytes.NewReader(params))

@@ -326,3 +326,30 @@ func TestSessionStoreIsBounded(t *testing.T) {
 		t.Fatalf("an ended session frees a slot: %v", err)
 	}
 }
+
+// TestInitializeAsANotificationMakesNoSession: a notification gets no
+// response, so a session made for one could never be used or ended; each
+// would hold a place in the bounded store until it idled out.
+func TestInitializeAsANotificationMakesNoSession(t *testing.T) {
+	h, token := testHTTPHandler(t)
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	for _, body := range []string{
+		`{"jsonrpc":"2.0","method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}`,
+		`{"jsonrpc":"2.0","id":null,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}`,
+	} {
+		for range 5 {
+			resp := postRPC(t, srv, token, body)
+			resp.Body.Close()
+			if resp.StatusCode != 400 {
+				t.Fatalf("initialize as a notification got %d", resp.StatusCode)
+			}
+		}
+	}
+	h.sessions.mu.Lock()
+	n := len(h.sessions.lastSeen)
+	h.sessions.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("notifications left %d sessions behind", n)
+	}
+}

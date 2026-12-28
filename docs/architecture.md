@@ -122,7 +122,9 @@ ceilings; `watch --store-keep` caps saved evidence. Outbound clients never
 follow redirects, and URLs that carry credentials must use https.
 
 **State.** MCP HTTP sessions (at most 1024, 30-minute idle expiry) and A2A
-tasks live in process memory: a restart ends them and clients start again, so
+tasks (at most 256 kept, 4 running, about one accepted a second; a refused
+`SendMessage` is error -32000 and accepts nothing) live in process memory: a
+restart ends them and clients start again, so
 each runs as one instance or behind sticky sessions. The incidents database
 is SQLite in WAL mode with a 5-second busy timeout, so `watch` and CLI
 commands can share one file on a local filesystem; copy it together with its

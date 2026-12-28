@@ -395,3 +395,34 @@ func TestOpenVaultRefusesSymlinks(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestVaultReadsAreBounded: the key file and every *.json.enc file were
+// read whole, so a large stray file in the vault directory was loaded
+// into memory by verify and rotate.
+func TestVaultReadsAreBounded(t *testing.T) {
+	dir := t.TempDir()
+	keyPath := filepath.Join(dir, "big.key")
+	if err := os.WriteFile(keyPath, make([]byte, 4096), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadVaultKey(keyPath); err == nil {
+		t.Fatal("an oversized key file was accepted")
+	}
+	vault := t.TempDir()
+	f, err := os.OpenFile(filepath.Join(vault, "huge"+vaultSealedSuffix), os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(evidence.MaxBundleBytes + 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	key := make([]byte, vaultKeySize)
+	_, corrupt, err := VerifyVault(vault, key, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reason := corrupt["huge"+vaultSealedSuffix]; !strings.Contains(reason, "larger than a sealed bundle") {
+		t.Fatalf("an oversized file was not refused before reading: %q", reason)
+	}
+}

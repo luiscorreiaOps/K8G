@@ -459,3 +459,18 @@ func TestFitBudgetDoesNotCountTheCaseLog(t *testing.T) {
 		t.Fatalf("%+v %v", rep, err)
 	}
 }
+
+// TestEveryConnectionBoundsTheWriteAheadLog: only watch called LimitWAL,
+// so in other long-running writers (webhook receivers, the operator) the
+// -wal file kept its largest size after every checkpoint.
+func TestEveryConnectionBoundsTheWriteAheadLog(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "i.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var limit int64
+	if err := s.db.QueryRow(`PRAGMA journal_size_limit`).Scan(&limit); err != nil || limit != 64<<20 {
+		t.Fatalf("journal_size_limit %d %v, want %d", limit, err, 64<<20)
+	}
+}

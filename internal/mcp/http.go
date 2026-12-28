@@ -221,6 +221,13 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// live session id; an unknown or expired one gets HTTP 404, which tells
 	// the client to re-initialize (MCP Streamable HTTP).
 	if req.Method == "initialize" {
+		// A notification gets no response, so a session made for one could
+		// never be used or ended: it would only fill the store until it
+		// idled out. initialize must be a request.
+		if isNotification {
+			writeRPCError(w, nil, 400, &rpcError{Code: -32600, Message: "initialize must be a request with an id"})
+			return
+		}
 		sessionID, err := h.sessions.create()
 		if errors.Is(err, errTooManySessions) {
 			h.options.Logger.WarnEvery("sessions", "%d live sessions reached; initialize is refused until one ends or idles out", maxSessions)
@@ -232,10 +239,6 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		result, rpcErr := handle(ctx, h.options.Options, req.Method, req.Params)
-		if isNotification {
-			w.WriteHeader(202)
-			return
-		}
 		if rpcErr != nil {
 			h.sessions.terminate(sessionID)
 			w.WriteHeader(400)

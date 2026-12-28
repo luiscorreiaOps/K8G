@@ -91,6 +91,9 @@ type Handler struct {
 	mu       sync.Mutex
 	lastSeen map[string]time.Time
 	inFlight chan struct{}
+	// background tracks investigations started after a response, so
+	// Serve can wait for them before the caller closes the store.
+	background sync.WaitGroup
 }
 
 func New(o Options) (*Handler, error) {
@@ -206,7 +209,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if trigger {
 		_ = h.options.Store.SetPendingInvestigation(context.WithoutCancel(r.Context()), now)
-		go h.investigate(r.Context(), accepted)
+		h.background.Go(func() { h.investigate(r.Context(), accepted) })
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
@@ -253,7 +256,7 @@ func (h *Handler) Resume(ctx context.Context) error {
 		return err
 	}
 	if pending {
-		go h.investigate(ctx, 1)
+		h.background.Go(func() { h.investigate(ctx, 1) })
 	}
 	return nil
 }
@@ -292,8 +295,15 @@ func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback boo
 		ready(listener.Addr().String())
 	}
 	err = server.Serve(listener)
+	if !httpserve.WaitBackground(&h.background, backgroundGrace) {
+		h.options.Logger.Warnf("an investigation was still running at shutdown; it is resumed at the next start if it was marked pending")
+	}
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
 	return err
 }
+
+// backgroundGrace is how long a shutdown waits for a running
+// investigation before the caller closes the store.
+const backgroundGrace = 10 * time.Second

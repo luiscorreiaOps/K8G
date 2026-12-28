@@ -6,7 +6,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -298,5 +300,63 @@ func TestInputIsReadWholeBeforeASlotIsTaken(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("a stalled body held the run slot")
+	}
+}
+
+// TestAClientThatStopsReadingFreesTheRunSlot: there is one run slot, and
+// a client that requests a large report and never reads it must not hold
+// that slot past the run's timeout.
+func TestAClientThatStopsReadingFreesTheRunSlot(t *testing.T) {
+	big := testReport()
+	f := big.Findings[0]
+	f.Explanation = strings.Repeat("x", 1000)
+	big.Findings = make([]domain.Finding, 40000)
+	for i := range big.Findings {
+		big.Findings[i] = f
+	}
+	h, err := New(Options{
+		Token: testToken(), Namespace: "demo", Timeout: time.Second,
+		Collect: func(context.Context) (domain.Bundle, error) {
+			return domain.Bundle{SchemaVersion: domain.Version, Cluster: "c", Namespace: "demo"}, nil
+		},
+		Analyze: func(domain.Bundle) domain.Report { return big },
+		Group:   func(r domain.Report) []domain.Incident { return incidents.Group(r) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	addr := make(chan string, 1)
+	go func() { _ = Serve(ctx, "127.0.0.1:0", h, false, func(a string) { addr <- a }) }()
+	address := <-addr
+	request := func(conn net.Conn) {
+		body := input("scan")
+		fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", Path, testToken(), len(body), body)
+	}
+	stalled, err := net.Dial("tcp", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stalled.Close()
+	_ = stalled.(*net.TCPConn).SetReadBuffer(4096)
+	request(stalled)
+	time.Sleep(500 * time.Millisecond)
+
+	// Each refused attempt waits runWait for the slot; the stalled run's
+	// write deadline is Timeout+streamGrace, so a later attempt must get it.
+	var status string
+	for attempt := 0; attempt < 4 && !strings.Contains(status, " 200 "); attempt++ {
+		reader, err := net.Dial("tcp", address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request(reader)
+		_ = reader.SetReadDeadline(time.Now().Add(20 * time.Second))
+		status, _ = bufio.NewReader(reader).ReadString('\n')
+		reader.Close()
+	}
+	if !strings.Contains(status, " 200 ") {
+		t.Fatalf("a client that stopped reading kept the run slot: %q", status)
 	}
 }

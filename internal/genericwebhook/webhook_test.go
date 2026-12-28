@@ -261,3 +261,16 @@ func TestRateLimitTableIsBounded(t *testing.T) {
 		t.Fatalf("table grew past its bound: %d", len(h.windows))
 	}
 }
+
+// TestHandlerErrorIsNotSentToTheCaller: a handler error can name files,
+// the database or what the cluster refused; it goes to the log only.
+func TestHandlerErrorIsNotSentToTheCaller(t *testing.T) {
+	h := newTestHandler(t, func(context.Context, string, json.RawMessage) error {
+		return staticErr("open /srv/private/incidents.db: permission denied")
+	})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, signedRequest(t, testSecret, time.Now(), []byte(`{"event":"deploy"}`)))
+	if rec.Code != http.StatusInternalServerError || strings.Contains(rec.Body.String(), "/srv/private") {
+		t.Fatalf("got %d %q", rec.Code, rec.Body.String())
+	}
+}

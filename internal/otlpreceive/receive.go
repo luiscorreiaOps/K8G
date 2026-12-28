@@ -116,6 +116,9 @@ type Handler struct {
 	lastSeen map[string]time.Time
 	inFlight chan struct{}
 	decoding chan struct{}
+	// background tracks collections started after a response, so Serve
+	// can wait for them before the caller closes the store.
+	background sync.WaitGroup
 }
 
 func New(o Options) (*Handler, error) {
@@ -366,7 +369,7 @@ func (h *Handler) collectInBackground(accepted int) {
 		}
 		return
 	}
-	go func() {
+	h.background.Go(func() {
 		defer func() { <-h.inFlight }()
 		ctx, cancel := context.WithTimeout(context.Background(), h.options.Timeout)
 		defer cancel()
@@ -380,7 +383,7 @@ func (h *Handler) collectInBackground(accepted int) {
 		if h.options.Notify != nil {
 			h.options.Notify(accepted, err)
 		}
-	}()
+	})
 }
 
 // Serve runs the receiver on address until ctx is done. It binds only to a
@@ -421,11 +424,18 @@ func Serve(ctx context.Context, address string, h *Handler, allowNonLoopback boo
 		ready(listener.Addr().String())
 	}
 	err = server.Serve(listener)
+	if !httpserve.WaitBackground(&h.background, backgroundGrace) && h.options.Logger != nil {
+		h.options.Logger.Warnf("a collection was still running at shutdown; what it found was not stored")
+	}
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
 	return err
 }
+
+// backgroundGrace is how long a shutdown waits for a running collection
+// before the caller closes the store.
+const backgroundGrace = 10 * time.Second
 
 // Health checks that a running otlp-receive-serve answers: it exports an
 // empty batch with the token, which the server authenticates, decodes and
