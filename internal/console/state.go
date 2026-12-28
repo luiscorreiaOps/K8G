@@ -648,8 +648,9 @@ func (s *state) incidents() table {
 		tb.search[i] = incidentText(is[i])
 	}
 	tb.head = func(n int) []line {
-		return []line{countLine(n, len(is), "incident", "incidents", parseQuery(s.filter)), note("ownership correlation is not causal proof: an incident groups findings by owning workload")}
+		return []line{countLine(n, len(is), "incident", "incidents", parseQuery(s.filter))}
 	}
+	tb.p.foot = []line{footnote("ownership correlation is not causal proof: an incident groups findings by owning workload")}
 	tb.keys = [][2]string{{"Enter", "investigate"}, {"a", "ask AI"}, {"/", "filter"}}
 	return tb
 }
@@ -684,7 +685,6 @@ func (s *state) coverage() table {
 	complete, total, _ := s.coverageSummary()
 	head := []line{
 		summary(fmt.Sprintf("%d of %d lists complete", complete, total)),
-		note("a partial list means absence proves nothing: what it misses may exist"),
 	}
 	p := page{title: tabs[tabCoverage]}
 	cs := domain.SortedCoverage(s.snap.Report.Coverage)
@@ -697,6 +697,7 @@ func (s *state) coverage() table {
 		rows[i] = []line{txt(resourceName(c.Resource)), txt(tui.CoverageRole(c.Status), c.Status), txt(fmt.Sprint(c.Objects)), txt(fmt.Sprint(c.Pages)), txt(tui.Meta, safe(reason))}
 	}
 	p.head = head
+	p.foot = []line{footnote("a partial list means absence proves nothing: what it misses may exist")}
 	tb := s.newTable(tabCoverage, p, []string{"RESOURCE", "STATUS", "OBJECTS", "PAGES", "REASON"}, []col{{max: 48}, {}, {right: true}, {right: true}, {}}, rows, func(i, col int) sortKey { return coverageKey(cs[i], col) })
 	tb.search = make([]string, len(cs))
 	for i, c := range cs {
@@ -707,7 +708,7 @@ func (s *state) coverage() table {
 		if q.empty() {
 			return head
 		}
-		return []line{countLine(n, len(cs), "list", "lists", q), head[1]}
+		return []line{countLine(n, len(cs), "list", "lists", q)}
 	}
 	tb.keys = [][2]string{{"a", "ask AI what the partial lists may hide"}, {"/", "filter"}}
 	for _, n := range s.snap.Notes {

@@ -7,6 +7,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -137,7 +138,7 @@ func TestConsoleLanguageFlag(t *testing.T) {
 		t.Fatalf("conflict: %d %s", code, errOut)
 	}
 	code, out, errOut := runConsole(t, ",\nq\n", "--language", "pt-BR", "--console-settings", filepath.Join(t.TempDir(), "c.json"))
-	if code != 0 || !strings.Contains(out, "Answer language") || !strings.Contains(out, "pt-BR  set by --language (locked)") {
+	if code != 0 || !strings.Contains(out, "Answer language") || !regexp.MustCompile(`pt-BR +set by --language \(locked\)`).MatchString(out) {
 		t.Fatalf("locked: %d\n%s\n%s", code, out, errOut)
 	}
 }
@@ -150,7 +151,7 @@ func TestConsoleLanguageOfConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, out, errOut := runConsole(t, ",\nq\n", "--config", cfg, "--console-settings", filepath.Join(t.TempDir(), "c.json"))
-	if code != 0 || !strings.Contains(out, "pt-BR  set by ai.language of") {
+	if code != 0 || !regexp.MustCompile(`pt-BR +set by ai.language of`).MatchString(out) {
 		t.Fatalf("locked: %d\n%s\n%s", code, out, errOut)
 	}
 	code, _, errOut = runConsole(t, "q\n", "--config", cfg, "--language", "en", "--console-settings", filepath.Join(t.TempDir(), "c.json"))

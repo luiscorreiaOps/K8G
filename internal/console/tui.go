@@ -893,7 +893,17 @@ func (m *model) view() string {
 		}
 		rows = append(rows, ansi.Truncate(l.render(c), m.w, g.Ellipsis))
 	}
-	space := m.h - len(rows) - footer
+	// The page's notes keep the bottom lines, above the key bar, with a
+	// gap before them; on a terminal too short for them they give way.
+	foot := p.foot
+	if m.h-len(rows)-footer-len(foot)-1 < 3 {
+		foot = nil
+	}
+	reserved := 0
+	if len(foot) > 0 {
+		reserved = len(foot) + 1
+	}
+	space := m.h - len(rows) - footer - reserved
 	if space < 1 {
 		space = 1
 	}
@@ -909,8 +919,11 @@ func (m *model) view() string {
 			rows = append(rows, ansi.Truncate(note(strings.TrimSpace(p.empty)).render(c), m.w, g.Ellipsis))
 		}
 	}
-	for len(rows) < m.h-footer {
+	for len(rows) < m.h-footer-len(foot) {
 		rows = append(rows, "")
+	}
+	for _, l := range foot {
+		rows = append(rows, ansi.Truncate(l.render(c), m.w, g.Ellipsis))
 	}
 	if m.mode == "command" {
 		if list := m.s.suggestions(m.sugBase); len(list) > 0 {

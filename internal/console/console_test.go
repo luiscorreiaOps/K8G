@@ -1023,18 +1023,43 @@ func TestTrailShowsWhereTheConsoleIs(t *testing.T) {
 }
 
 func TestNotesShareOneShape(t *testing.T) {
-	for _, k := range []string{"c", "i", "h"} {
+	// A list screen's caveat is a footnote: under the list, just above
+	// the key bar, never between the title and the keys line, and with
+	// the same bar and NOTE badge as every other note.
+	for k, want := range map[string]string{"c": "a partial list means absence proves nothing", "i": "ownership correlation is not causal proof"} {
 		m := start(t, fixture(t), caps[1], 120, 60)
 		m = drive(t, m, key(k))
-		var got []string
-		for _, l := range strings.Split(stripStyle(m.view()), "\n") {
-			if strings.Contains(l, "[NOTE]") {
-				got = append(got, l)
+		lines := strings.Split(stripStyle(m.view()), "\n")
+		at, keysAt := -1, -1
+		for i, l := range lines {
+			if strings.Contains(l, want) {
+				at = i
+			}
+			if keysAt < 0 && strings.HasPrefix(strings.TrimSpace(l), "keys") {
+				keysAt = i
 			}
 		}
-		if len(got) != 1 || !strings.HasPrefix(got[0], " | [NOTE]  ") {
-			t.Fatalf("screen %s: every note opens with the bar and the NOTE badge: %q", k, got)
+		if at < 0 || !strings.HasPrefix(lines[at], " | [NOTE]  ") {
+			t.Fatalf("screen %s: the footnote opens with the bar and the NOTE badge: line %d", k, at)
 		}
+		if keysAt < 0 || at < keysAt {
+			t.Fatalf("screen %s: the footnote (line %d) must come after the keys line (%d)", k, at, keysAt)
+		}
+		// Below it only the key bar: a rule and the footer lines.
+		if rest := len(lines) - at; rest > 4 {
+			t.Fatalf("screen %s: the footnote must sit just above the key bar, %d lines from the end", k, rest)
+		}
+	}
+	// The help screen's notes are part of its content and have the same shape.
+	m := drive(t, start(t, fixture(t), caps[1], 120, 60), key("h"))
+	found := false
+	for _, l := range strings.Split(stripStyle(m.view()), "\n") {
+		if strings.Contains(l, "[NOTE]") {
+			found = strings.HasPrefix(l, " | [NOTE]  ")
+		}
+	}
+	if !found {
+		t.Fatal("help: every note opens with the bar and the NOTE badge")
 	}
 }
 

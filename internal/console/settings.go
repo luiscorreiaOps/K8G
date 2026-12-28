@@ -3,7 +3,6 @@ package console
 import (
 	"context"
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 
@@ -58,6 +57,11 @@ type SettingRow struct {
 	// OptionNotes describe options that need consent first: a terminal
 	// AI CLI, with the service it sends to.
 	OptionNotes map[string]string
+	// Default is the value in force while the setting is unset, short as
+	// a value column shows it; DefaultNote is the full sentence.
+	Default, DefaultNote string
+	// Flag is the command-line flag that also declares the setting.
+	Flag string
 }
 
 // settings returns the source's backend, when it has one.
@@ -66,51 +70,62 @@ func (s *state) settings() (SettingsBackend, bool) {
 	return b, ok
 }
 
-// settingsPage is the Settings screen.
+// settingsPage is the Settings screen. Settings are grouped by what they
+// decide (consolecfg.Groups): where answers come from, privacy, how the
+// console answers, and display. Each row shows the effective value and
+// where it comes from; the selected row's full description stays in a
+// fixed box above the list, so the rows stay one short line each.
 func (s *state) settingsPage() page {
-	p := page{title: tabs[tabSettings]}
+	// settled: the cursor starts on the first setting, not a heading, so
+	// the description box always describes something.
+	p := page{title: tabs[tabSettings], settled: true}
 	b, ok := s.settings()
 	if !ok {
 		p.head = []line{answer("PREFERENCES"), nil, note("this console has no preferences file")}
 		return p
 	}
-	p.head = []line{
-		answer("PREFERENCES", tui.Meta, safe(b.SettingsPath())),
-		note("console only: no other k8g command reads this file; the cluster is never changed"),
-	}
+	p.head = []line{answer("PREFERENCES", tui.Meta, safe(b.SettingsPath()))}
+	p.foot = []line{footnote("console only: no other k8g command reads this file; the cluster is never changed")}
 	if b.Display().Intro != "" {
-		p.head = append(p.head, note(consolecfg.RemovedIntro+" (Intro animation) was removed: the intro always plays where it can; this file's value is ignored and dropped on the next change"))
+		p.foot = append(p.foot, footnote(consolecfg.RemovedIntro+" (Intro animation) was removed: the intro always plays where it can; this file's value is ignored and dropped on the next change"))
 	}
-	p.head = append(p.head,
-		s.keys([2]string{"Enter", "change"}, [2]string{"number", "change row n"}, [2]string{"u", "unset the selected setting"}),
-		nil,
-	)
-	// Settings show grouped (every AI setting, then the display ones),
-	// whatever their order in the file format.
-	rows := grouped(b.SettingsRows())
-	var cells [][]line
+	rows := b.SettingsRows()
+	byName := map[string]SettingRow{}
+	values := map[string]string{}
 	for _, r := range rows {
-		value := txt(safe(r.Value))
-		if r.Value == "" {
-			value = txt(tui.Meta, "unset")
+		byName[r.Name], values[r.Name] = r, r.Value
+	}
+	p.head = append(p.head, s.answersSummary(byName))
+
+	// One alignment for every group, so a value sits in the same column
+	// whichever section it is in.
+	type shownRow struct {
+		group int
+		row   SettingRow
+	}
+	var shown []shownRow
+	var cells [][]line
+	for gi, g := range consolecfg.Groups {
+		for _, name := range g.Names {
+			if r, ok := byName[name]; ok {
+				shown = append(shown, shownRow{gi, r})
+				def := r.Default
+				if f, err := consolecfg.Lookup(name); err == nil {
+					def = f.DefaultFor(values)
+				}
+				r.Default = def
+				cells = append(cells, settingCells(r, consolecfg.NotUsed(name, values)))
+			}
 		}
-		src := txt(tui.Meta, safe(r.Source))
-		if r.Locked != "" {
-			src = txt(tui.Warning, "set by "+safe(r.Locked)+" (locked)")
-		}
-		cells = append(cells, []line{txt(tui.Strong, safe(r.Label)), value, src})
 	}
 	ell := s.caps.G().Ellipsis
-	section := ""
-	for i, l := range align(ell, "  ", []col{{max: 30}, {max: 44}, {}}, cells...) {
-		r := rows[i]
-		if group := strings.SplitN(r.Name, ".", 2)[0]; group != section {
-			section = group
-			title := map[string]string{"ai": "AI", "display": "DISPLAY"}[group]
-			if len(p.items) > 0 {
-				p.items = append(p.items, item{})
-			}
-			p.items = append(p.items, item{l: s.section(title, map[string]string{"ai": "the model the console asks; keys are never stored here", "display": "how the console draws"}[group])})
+	group := -1
+	for i, l := range align(ell, "  ", []col{{max: 30}, {max: 34}, {}}, cells...) {
+		r := shown[i].row
+		if shown[i].group != group {
+			group = shown[i].group
+			g := consolecfg.Groups[group]
+			p.items = append(p.items, item{l: s.section(g.Title, g.About)})
 		}
 		p.items = append(p.items, item{l: append(txt(" "), l...), act: func(st *state) *job { return st.editSetting(r) }, id: r.Name})
 	}
@@ -137,18 +152,116 @@ func (s *state) settingsPage() page {
 		rowsOf = append(rowsOf, []line{txt(tui.Keyword, run+" "+a.label), txt(tui.Meta, a.when)})
 	}
 	for i, l := range align(ell, "   ", []col{{max: 40}, {}}, rowsOf...) {
-		p.items = append(p.items, item{l: append(txt(" "), l...), act: actions[i].act})
+		p.items = append(p.items, item{l: append(txt(" "), l...), act: actions[i].act, id: "action:" + actions[i].label})
 	}
+	p.head = append(p.head, s.settingDetail(p.items, byName)...)
+	p.head = append(p.head, s.keys([2]string{"Enter", "change"}, [2]string{"number", "change row n"}, [2]string{"u", "back to the default"}), nil)
 	return p
 }
 
-// grouped orders rows as the screen shows them: the AI settings, then
-// the display ones, each group in the file format's order.
-func grouped(rows []SettingRow) []SettingRow {
-	sort.SliceStable(rows, func(i, j int) bool {
-		return strings.HasPrefix(rows[i].Name, "ai.") && !strings.HasPrefix(rows[j].Name, "ai.")
-	})
-	return rows
+// settingCells are one row's columns: the label, the effective value, and
+// where it comes from. An unset setting shows its default dimmed, so no
+// row reads "unset" while a value is in fact in force.
+func settingCells(r SettingRow, notUsed string) []line {
+	label := txt(tui.Strong, safe(r.Label))
+	switch {
+	case notUsed != "":
+		return []line{txt(tui.Meta, safe(r.Label)), txt(tui.Meta, "-"), txt(tui.Meta, safe(notUsed))}
+	case r.Locked != "":
+		value := r.Value
+		if value == "" {
+			value = "-"
+		}
+		return []line{label, txt(tui.Keyword, safe(value)), txt(tui.Warning, "set by "+safe(r.Locked)+" (locked)")}
+	case r.Value == "":
+		def := r.Default
+		if def == "" {
+			def = "none"
+		}
+		return []line{label, txt(tui.Meta, safe(def)), txt(tui.Meta, "default")}
+	default:
+		return []line{label, txt(tui.Keyword, safe(r.Value)), txt(tui.Meta, "set here")}
+	}
+}
+
+// answersSummary says in one line what the settings add up to: whether
+// the console asks a model, which one, and what may leave this machine.
+func (s *state) answersSummary(rows map[string]SettingRow) line {
+	values := map[string]string{}
+	for name, r := range rows {
+		values[name] = r.Value
+	}
+	a := consolecfg.AnswersFrom(values)
+	l := line{{tui.Plain, " "}, badge(tui.Kind, "NOW"), {tui.Plain, "  "}}
+	role := tui.Plain
+	switch {
+	case a.Kind == "off" || a.Kind == "none":
+		role = tui.Meta
+	case a.Blocked:
+		role = tui.Warning
+	}
+	l = append(l, seg{role, safe(a.Sentence())})
+	if a.Kind == "cli" {
+		if n, ok := rows["ai.cli"].OptionNotes[a.Subject]; ok {
+			l = append(l, seg{tui.Meta, " (" + safe(n) + ")"})
+		}
+	}
+	return l
+}
+
+// settingDetailLines is how many lines the description box keeps,
+// whatever row is selected, so the list does not move as the cursor does.
+const settingDetailLines = 3
+
+// settingDetail describes the selected row: what it decides, its default
+// and the flag that also declares it.
+func (s *state) settingDetail(items []item, rows map[string]SettingRow) []line {
+	out := make([]line, 0, settingDetailLines)
+	cursor := s.cursor[tabSettings]
+	// The page is settled: a cursor on a heading moves to the next row
+	// that opens, so describe that row (on the first frame the cursor has
+	// not moved yet).
+	for cursor >= 0 && cursor < len(items) && items[cursor].act == nil {
+		cursor++
+	}
+	if cursor >= 0 && cursor < len(items) {
+		if r, ok := rows[items[cursor].id]; ok {
+			bar := "▏"
+			sep := "  ·  "
+			if !s.caps.Unicode {
+				bar, sep = "|", "  -  "
+			}
+			width := s.width - 6
+			if width < 20 {
+				width = 80
+			}
+			var tail []string
+			if r.DefaultNote != "" {
+				tail = append(tail, "default: "+safe(r.DefaultNote))
+			}
+			if r.Flag != "" {
+				tail = append(tail, "flag "+safe(r.Flag))
+			}
+			// The tail is kept whole; the description gives way first.
+			about := wrap(txt(tui.Strong, safe(r.Label), tui.Meta, "  "+safe(r.Help)), width, 0)
+			if len(tail) > 0 && len(about) > settingDetailLines-1 {
+				about = about[:settingDetailLines-1]
+			}
+			for _, l := range about {
+				out = append(out, append(line{{tui.Plain, " "}, {tui.Meta, bar}, {tui.Plain, " "}}, l...))
+			}
+			if len(tail) > 0 {
+				out = append(out, line{{tui.Plain, " "}, {tui.Meta, bar}, {tui.Plain, " "}, {tui.Meta, strings.Join(tail, sep)}})
+			}
+		}
+	}
+	if len(out) > settingDetailLines {
+		out = out[:settingDetailLines]
+	}
+	for len(out) < settingDetailLines {
+		out = append(out, nil)
+	}
+	return out
 }
 
 // editSetting opens the editor of one setting: a chooser of its values,

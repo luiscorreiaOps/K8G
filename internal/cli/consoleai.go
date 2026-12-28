@@ -434,7 +434,8 @@ func (c *consoleAI) SettingsRows() []console.SettingRow {
 	defer c.mu.Unlock()
 	var rows []console.SettingRow
 	for _, f := range consolecfg.Fields {
-		r := console.SettingRow{Name: f.Name, Label: f.Label, Help: f.Help, Options: f.Options, Value: f.Get(&c.settings), Source: "settings", Locked: c.locked[f.Name]}
+		r := console.SettingRow{Name: f.Name, Label: f.Label, Help: f.Help, Options: f.Options, Value: f.Get(&c.settings), Source: "settings", Locked: c.locked[f.Name],
+			Default: f.ShortDefault(), DefaultNote: f.Default, Flag: f.Flag}
 		if f.Name == "ai.cli" {
 			// Only the presets whose program is on PATH are offered, each
 			// after a consent note naming the service it sends to.

@@ -297,6 +297,9 @@ func printPlain(out io.Writer, s *state, width int) {
 	case p.empty != "":
 		fmt.Fprintln(out, c.Paint(tui.Meta, p.empty))
 	}
+	for _, l := range p.foot {
+		fmt.Fprintln(out, ansi.Truncate(l.render(c), width, "..."))
+	}
 	var opts []string
 	for _, b := range p.buttons {
 		opts = append(opts, c.Paint(tui.Keyword, "["+b.key+"]")+" "+b.label)

@@ -337,3 +337,51 @@ func TestDecodeKeepsOptionsAsSpelledInFields(t *testing.T) {
 		t.Fatalf("decoded %q %q", s.AI.Language, s.AI.Tools)
 	}
 }
+
+// TestEveryFieldIsInExactlyOneGroup: the Preferences screen and 'console
+// settings show' list settings by group, so a field left out of every
+// group would silently disappear from both.
+func TestEveryFieldIsInExactlyOneGroup(t *testing.T) {
+	seen := map[string]int{}
+	for _, g := range Groups {
+		for _, n := range g.Names {
+			seen[n]++
+		}
+	}
+	for _, f := range Fields {
+		if seen[f.Name] != 1 {
+			t.Errorf("%s is in %d groups, want exactly 1", f.Name, seen[f.Name])
+		}
+		delete(seen, f.Name)
+	}
+	for n := range seen {
+		t.Errorf("group names %s, which is not a setting", n)
+	}
+}
+
+// TestNotUsedFollowsTheValidationRules: every row NotUsed marks with a
+// terminal AI CLI is one Validate refuses to combine with it, so the
+// screen never calls a setting ignored that would in fact be applied.
+func TestNotUsedFollowsTheValidationRules(t *testing.T) {
+	sample := map[string]string{"ai.provider": "openai", "ai.endpoint": "https://api.example.com", "ai.key-env": "OPENAI_API_KEY", "ai.key-file": "/tmp/key", "ai.structured-output": "on", "ai.deep-review": "on"}
+	for _, f := range Fields {
+		reason := NotUsed(f.Name, map[string]string{"ai.cli": "claude-code"})
+		value, marked := sample[f.Name]
+		if (reason != "") != marked {
+			t.Errorf("%s: NotUsed=%q, but the validation rules say marked=%v", f.Name, reason, marked)
+			continue
+		}
+		if !marked {
+			continue
+		}
+		s := Default()
+		s.AI.CLI, s.AI.AllowExternal = "claude-code", "on"
+		f.set(&s, value)
+		if err := s.Validate(); err == nil {
+			t.Errorf("%s=%s with ai.cli is accepted, so it is not ignored", f.Name, value)
+		}
+	}
+	if NotUsed("ai.provider", map[string]string{}) != "" {
+		t.Error("without a terminal AI CLI the provider is used")
+	}
+}

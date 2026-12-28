@@ -85,8 +85,9 @@ func (f *fakeAI) SettingsRows() []SettingRow {
 	var rows []SettingRow
 	for _, fl := range consolecfg.Fields {
 		r := SettingRow{Name: fl.Name, Label: fl.Label, Help: fl.Help, Value: fl.Get(&f.settings), Source: "settings", Options: fl.Options, Locked: f.locked[fl.Name]}
+		r.Default, r.DefaultNote, r.Flag = fl.ShortDefault(), fl.Default, fl.Flag
 		if r.Value == "" {
-			r.Source = "default: " + fl.Default
+			r.Source = "default"
 		}
 		rows = append(rows, r)
 	}
@@ -340,8 +341,11 @@ func TestSettingsScreenEditsLocksAndAppliesDisplay(t *testing.T) {
 		if screenName(m) != "Preferences" {
 			t.Fatalf("',' must open Preferences: %s", screenName(m))
 		}
-		v := view(m)
-		for _, want := range []string{"AI model", "set by --model (locked)", "console only", "Test the AI connection"} {
+		v := stripStyle(view(m))
+		// The description box describes the first setting from the first
+		// frame on.
+		for _, want := range []string{"AI model", "set by --model (locked)", "console only", "Test the AI connection",
+			"WHERE ANSWERS COME FROM", "PRIVACY", "HOW IT ANSWERS", "DISPLAY", "NOW", "answer through your own signed-in AI CLI"} {
 			if !strings.Contains(v, want) {
 				t.Errorf("settings lack %q:\n%s", want, v)
 			}
@@ -353,21 +357,12 @@ func TestSettingsScreenEditsLocksAndAppliesDisplay(t *testing.T) {
 	}
 	m := start(t, src, caps[0], 120, 40)
 	drive(t, m, key(","))
-	drive(t, m, key("3"))
+	command("open "+settingRowNumber(t, "ai.model"))(t, m)
 	if !strings.Contains(flash(m), "locked") && !strings.Contains(flash(m), "--model") {
 		t.Fatalf("a locked row must not be editable: %q", flash(m))
 	}
 	// display.glyphs: pick ascii.
-	idx := -1
-	for i, r := range grouped(src.SettingsRows()) {
-		if r.Name == "display.glyphs" {
-			idx = i
-		}
-	}
-	if idx < 0 {
-		t.Fatal("no glyphs row")
-	}
-	command("open "+strconv.Itoa(idx+1))(t, m)
+	command("open "+settingRowNumber(t, "display.glyphs"))(t, m)
 	if screenName(m) != "Setting" {
 		t.Fatalf("option chooser: %s\n%s", screenName(m), view(m))
 	}
@@ -380,7 +375,7 @@ func TestSettingsScreenEditsLocksAndAppliesDisplay(t *testing.T) {
 		t.Fatalf("u must unset the selected setting: %+v", src.settings.Display)
 	}
 	// A text setting through the input line.
-	command("open 2")(t, m)
+	command("open "+settingRowNumber(t, "ai.endpoint"))(t, m)
 	if m.mode != "input" {
 		t.Fatalf("endpoint must open the input line: %q", m.mode)
 	}
@@ -389,14 +384,14 @@ func TestSettingsScreenEditsLocksAndAppliesDisplay(t *testing.T) {
 	if src.settings.AI.Endpoint != "http://127.0.0.1:11434" {
 		t.Fatalf("endpoint: %+v", src.settings.AI)
 	}
-	command("open 4")(t, m)
+	command("open "+settingRowNumber(t, "ai.key-env"))(t, m)
 	typeText(t, m, "sk-not-a-name")
 	drive(t, m, key("enter"))
 	if src.settings.AI.APIKeyEnv != "" || m.s.flashRole != tui.Critical {
 		t.Fatalf("a key typed as a variable name was accepted: %+v", src.settings.AI)
 	}
 	// Turning a hosted provider on asks first.
-	command("open 6")(t, m)
+	command("open "+settingRowNumber(t, "ai.allow-external"))(t, m)
 	drive(t, m, key("1"))
 	if screenName(m) != "Setting" || !strings.Contains(view(m), "what leaves this machine") {
 		t.Fatalf("consent: %s\n%s", screenName(m), view(m))
@@ -458,4 +453,21 @@ func TestMessageTimeFromSettings(t *testing.T) {
 	if m.s.flash != "" {
 		t.Fatalf("the message must go after 2s: %q", m.s.flash)
 	}
+}
+
+// settingRowNumber is the number the Preferences screen gives a setting:
+// rows are numbered in the order of consolecfg.Groups.
+func settingRowNumber(t *testing.T, name string) string {
+	t.Helper()
+	n := 0
+	for _, g := range consolecfg.Groups {
+		for _, field := range g.Names {
+			n++
+			if field == name {
+				return strconv.Itoa(n)
+			}
+		}
+	}
+	t.Fatalf("no setting %s in any group", name)
+	return ""
 }

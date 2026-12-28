@@ -536,7 +536,7 @@ func (s *state) selectionResults(filter string) page {
 			head = append(head, cliLine(e.SelectCLI("select", s.sel.query, members, nil)))
 		}
 	} else {
-		head = append(head, note("the summary, compare and correlate actions need the selection engine; this console marks only"))
+		p.foot = []line{footnote("the summary, compare and correlate actions need the selection engine; this console marks only")}
 	}
 	head = append(head, s.keys([2]string{"Space", "unmark"}, [2]string{"click", "a button below"}, [2]string{":select none", "clear"}), nil)
 	if len(members) == 0 {

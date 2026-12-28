@@ -111,8 +111,13 @@ type button struct {
 // page is what a screen shows: fixed head lines, then either selectable
 // items (lists) or a scrollable body (details), and action buttons.
 type page struct {
-	title   string
-	head    []line
+	title string
+	head  []line
+	// foot are the page's notes: what a reader should keep in mind about
+	// the whole screen (a partial list proves nothing absent). They sit
+	// at the bottom, above the key bar, so the title, its keys and the
+	// list read without a caveat in between.
+	foot    []line
 	items   []item
 	body    []line
 	buttons []button

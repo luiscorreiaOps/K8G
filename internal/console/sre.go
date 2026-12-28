@@ -571,7 +571,7 @@ func (s *state) srePage() page {
 	}
 	head = append(head, txt(" ", tui.Meta, strings.Join(facts, "  ·  ")), nil)
 	if file == "" {
-		head = append(head, note("start the console with --sre-file PATH to declare SLOs and SLAs here (a new file is created on the first save)"), nil)
+		p.foot = []line{footnote("start the console with --sre-file PATH to declare SLOs and SLAs here (a new file is created on the first save)")}
 	}
 	var validate []string
 	if s.sre.declErr != "" {

@@ -369,6 +369,16 @@ like every other one, its key letter highlighted. Enter, a click or a number cha
 setting: a list of values for a choice, the input line for text (`~` is
 your home; nothing else is expanded); `u` returns it to its default.
 
+The screen opens with one line, `NOW`, saying what the settings add up to
+(which terminal AI CLI, provider or local model answers, or that nothing
+does), and a box describing the selected setting: what it decides, its
+default and its flag. Settings are grouped by what they decide: where
+answers come from, privacy, how the console answers, and display. Each row
+shows the value in force and where it comes from (`set here`, `default`,
+or the flag that locks it for this run); a setting the current choice
+ignores (the provider and keys while a terminal AI CLI answers) says so
+instead of a value. `k8g console settings show` prints the same groups.
+
 | Setting | Values | Flag |
 |---|---|---|
 | `ai.provider` | a provider preset (`openai`, `anthropic`, `gemini`, ...), unset for a model on this machine | `--model-provider` |

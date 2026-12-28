@@ -171,9 +171,9 @@ func (s *state) confirmPage(r Routed, tgt *domain.ResourceRef, text string) page
 			head = append(head, cliLine(a.AskCLI("", nil, text)))
 		}
 	}
-	head = append(head, note("only the question and this resource's data are used; your words stay on this machine"), s.keys([2]string{"Enter", "ask"}, [2]string{"Esc", "cancel"}), nil)
+	head = append(head, s.keys([2]string{"Enter", "ask"}, [2]string{"Esc", "cancel"}), nil)
 	q := r.Question
-	p := page{title: "Ask K8G", about: safe(r.Label), head: head}
+	p := page{title: "Ask K8G", about: safe(r.Label), head: head, foot: []line{footnote("only the question and this resource's data are used; your words stay on this machine")}}
 	p.items = []item{{l: txt(" ", tui.Keyword, s.caps.G().Arrow+" ", "Ask: "+safe(r.Label), tui.Meta, "  about "+about), act: func(st *state) *job {
 		t := t
 		return &job{kind: "why", target: q, with: &t}

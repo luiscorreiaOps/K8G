@@ -353,7 +353,7 @@ func (s *state) findResults(filter string) page {
 		s.keys([2]string{"/", "type to search"}, [2]string{"Enter", "its findings, or its map"}, [2]string{":inv", "investigate the selected"}, [2]string{"Esc", "back"}),
 	}
 	if len(idx) > maxFindRows {
-		head = append(head, note(fmt.Sprintf("showing the best %d; type more to narrow", maxFindRows)))
+		p.foot = []line{footnote(fmt.Sprintf("showing the best %d; type more to narrow", maxFindRows))}
 		idx = idx[:maxFindRows]
 	}
 	head = append(head, nil)

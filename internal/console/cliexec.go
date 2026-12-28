@@ -671,19 +671,20 @@ func (s *state) outputResult(res runResult, logged, filter string) page {
 	if !q.empty() {
 		head = append(head, countLine(len(shown), len(res.lines), "line", "lines", q))
 	}
+	var foot []line
 	if res.cut {
-		head = append(head, note(fmt.Sprintf("output cut at %d MiB or %d lines; run it in a terminal for the rest", MaxOutput>>20, MaxLines)))
+		foot = append(foot, footnote(fmt.Sprintf("output cut at %d MiB or %d lines; run it in a terminal for the rest", MaxOutput>>20, MaxLines)))
 	}
 	if logged != "" {
-		head = append(head, note(logged))
+		foot = append(foot, footnote(logged))
 	}
 	if len(res.argv) > 0 && res.argv[0] == "doctor" {
 		if rn, ok := s.runner(); ok && !rn.RunSetup().Live {
-			head = append(head, note("this console reads a file; doctor checks the current kubeconfig and context, not the file"))
+			foot = append(foot, footnote("this console reads a file; doctor checks the current kubeconfig and context, not the file"))
 		}
 	}
 	head = append(head, s.keys([2]string{"/", "filter lines"}, [2]string{"Shift+" + arrowsLR(s.caps), "scroll sideways"}, [2]string{"t", "text mode to copy"}, [2]string{"Esc", "back"}), nil)
-	p := page{title: "Command", about: res.display, head: head, nowrap: true, match: q}
+	p := page{title: "Command", about: res.display, head: head, foot: foot, nowrap: true, match: q}
 	for _, l := range shown {
 		if !s.caps.Unicode {
 			l = asciiGlyphs.Replace(l)

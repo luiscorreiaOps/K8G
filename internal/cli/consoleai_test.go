@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -202,7 +203,7 @@ func TestConsoleSettingsCommandShowsSetsAndAudits(t *testing.T) {
 		}
 	}
 	code, out, _ = runK8G(t, "console", "settings", "show", "--console-settings", path)
-	if code != 0 || !strings.Contains(out, "qwen2.5:7b") || !strings.Contains(out, keyEnv) || !strings.Contains(out, "default: off") {
+	if code != 0 || !strings.Contains(out, "qwen2.5:7b") || !strings.Contains(out, keyEnv) || !regexp.MustCompile(`ai\.allow-external +off +default`).MatchString(out) {
 		t.Fatalf("show: %d %s", code, out)
 	}
 	if code, out, _ := runK8G(t, "console", "settings", "unset", "ai.model", "--console-settings", path); code != 0 || !strings.Contains(out, "unset ai.model") {
@@ -255,7 +256,7 @@ func TestConsoleSettingsOfferOnlyCLIsOnPath(t *testing.T) {
 	}
 	t.Setenv("PATH", bin)
 	path := filepath.Join(t.TempDir(), "console.json")
-	code, out, errOut := runConsole(t, ",\n10\n1\n1\nq\n", "--console-settings", path)
+	code, out, errOut := runConsole(t, ",\n1\n1\n1\nq\n", "--console-settings", path)
 	if code != 0 {
 		t.Fatalf("%d\n%s\n%s", code, out, errOut)
 	}
@@ -280,7 +281,7 @@ func TestConsoleSettingsOfferOnlyCLIsOnPath(t *testing.T) {
 	}
 	// Nothing on PATH: none offered, and the screen says why.
 	t.Setenv("PATH", t.TempDir())
-	code, out, _ = runConsole(t, ",\n10\nq\n", "--console-settings", filepath.Join(t.TempDir(), "c.json"))
+	code, out, _ = runConsole(t, ",\n1\nq\n", "--console-settings", filepath.Join(t.TempDir(), "c.json"))
 	if code != 0 || !strings.Contains(out, "no terminal AI CLI found on PATH") || strings.Contains(out, "claude-code  ") {
 		t.Fatalf("empty PATH:\n%s", out)
 	}

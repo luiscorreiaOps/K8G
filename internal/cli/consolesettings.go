@@ -3,12 +3,15 @@ package cli
 import (
 	"fmt"
 	"io"
-	"text/tabwriter"
+	"strings"
+
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/spf13/cobra"
 
 	"github.com/luiscorreiaOps/K8G/internal/consolecfg"
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
+	"github.com/luiscorreiaOps/K8G/internal/tui"
 )
 
 // consoleSettingsCommand shows and changes the console settings from the
@@ -64,21 +67,7 @@ k8g console settings unset ai.allow-external`}
 			if format, _ := cmd.Flags().GetString("output"); format == "json" || format == "yaml" {
 				return writeStructured(out, format, settingsView(p, &s))
 			}
-			fmt.Fprintf(out, "console settings: %s\n\n", evidence.Safe(p))
-			w := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
-			fmt.Fprintln(w, "SETTING\tVALUE\tSOURCE\tVALUES")
-			for _, f := range consolecfg.Fields {
-				value, source := f.Get(&s), "settings"
-				if value == "" {
-					value, source = "-", "default: "+f.Default
-				}
-				values := "text"
-				if len(f.Options) > 0 {
-					values = fmt.Sprint(f.Options)
-				}
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", f.Name, evidence.Safe(value), source, values)
-			}
-			return w.Flush()
+			return renderSettingsText(out, p, &s)
 		}}
 	set := &cobra.Command{Use: "set SETTING VALUE", Short: "Change one console setting, validated and audited", Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -139,4 +128,59 @@ func settingsView(path string, s *consolecfg.Settings) settingsFileView {
 		v.Settings = append(v.Settings, settingView{Name: f.Name, Label: f.Label, Value: evidence.Safe(value), Source: source, Default: f.Default, Options: f.Options, Flag: f.Flag})
 	}
 	return v
+}
+
+// renderSettingsText prints the settings the way the Preferences screen
+// groups them (consolecfg.Groups): what the settings add up to, then each
+// group with every setting's effective value and where it comes from.
+func renderSettingsText(out io.Writer, path string, s *consolecfg.Settings) error {
+	var caps tui.Caps
+	if tw, ok := out.(*tui.Writer); ok {
+		caps = tw.Caps()
+	}
+	width := doctorWidth(out)
+	values := map[string]string{}
+	for _, f := range consolecfg.Fields {
+		values[f.Name] = f.Get(s)
+	}
+	var b strings.Builder
+	b.WriteString("\n " + caps.Badge(tui.Fox, "K8G") + " " + caps.Paint(tui.Strong, "console settings") + "  " + caps.Paint(tui.Meta, evidence.Safe(path)) + "\n")
+	b.WriteString("   " + caps.Paint(tui.Meta, "console only: no other k8g command reads this file; the cluster is never changed") + "\n\n")
+	b.WriteString("   " + caps.Paint(tui.Strong, "now") + "  " + evidence.Safe(consolecfg.AnswersFrom(values).Sentence()) + "\n")
+	nameWidth, valueWidth := 0, 0
+	type row struct {
+		name, value, source string
+		role                tui.Role
+	}
+	rows := map[string]row{}
+	for _, f := range consolecfg.Fields {
+		r := row{name: f.Name, value: evidence.Safe(values[f.Name]), source: "set here", role: tui.Keyword}
+		switch {
+		case consolecfg.NotUsed(f.Name, values) != "":
+			r.value, r.source, r.role = "-", consolecfg.NotUsed(f.Name, values), tui.Meta
+		case r.value == "":
+			r.value, r.source, r.role = f.DefaultFor(values), "default", tui.Meta
+		}
+		rows[f.Name] = r
+		nameWidth = max(nameWidth, len(r.name))
+		valueWidth = max(valueWidth, min(34, len(r.value)))
+	}
+	g := caps.G()
+	for _, grp := range consolecfg.Groups {
+		b.WriteString("\n" + doctorHeading(caps, grp.Title, width) + "\n")
+		b.WriteString("   " + caps.Paint(tui.Meta, grp.About) + "\n")
+		for _, name := range grp.Names {
+			r := rows[name]
+			value := ansi.Truncate(r.value, 34, g.Ellipsis)
+			line := "   " + r.name + strings.Repeat(" ", nameWidth-len(r.name)) + "  " +
+				caps.Paint(r.role, value) + strings.Repeat(" ", max(0, valueWidth-ansi.StringWidth(value))) + "  " + caps.Paint(tui.Meta, r.source)
+			if width > 0 {
+				line = ansi.Truncate(line, width-1, g.Ellipsis)
+			}
+			b.WriteString(line + "\n")
+		}
+	}
+	b.WriteString("\n   " + caps.Paint(tui.Meta, "change one with 'k8g console settings set NAME VALUE'; back to the default with 'unset NAME'") + "\n")
+	_, err := io.WriteString(out, b.String())
+	return err
 }

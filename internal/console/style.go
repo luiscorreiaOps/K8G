@@ -55,6 +55,11 @@ func note(text string) line {
 	return line{{tui.Plain, " "}, {tui.Meta, noteBar}, {tui.Plain, " "}, badge(tui.Meta, "NOTE"), {tui.Meta, "  " + text}}
 }
 
+// footnote is a page-wide note for page.foot. It has the note's shape,
+// NOTE badge included, so a caveat reads the same wherever it sits; only
+// its place, under the content, keeps it out of the way.
+func footnote(text string) line { return note(text) }
+
 // noteBar opens every line of a note. A box-drawing bar has an ASCII
 // stand-in the page renderer swaps in (see asciiNoteBar).
 const (
