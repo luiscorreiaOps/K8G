@@ -160,8 +160,10 @@ func (s *state) settingsPage() page {
 	for i, l := range align(ell, "   ", []col{{max: 40}, {}}, rowsOf...) {
 		p.items = append(p.items, item{l: append(txt(" "), l...), act: actions[i].act, id: "action:" + actions[i].label})
 	}
+	// A blank row parts what the settings add up to from the selected one.
+	p.head = append(p.head, nil)
 	p.head = append(p.head, s.settingDetail(p.items, byName)...)
-	p.head = append(p.head, s.keys([2]string{"Enter", "change"}, [2]string{"number", "change row n"}, [2]string{"u", "back to the default"}), nil)
+	p.head = append(p.head, nil, s.keys([2]string{"Enter", "change"}, [2]string{"number", "change row n"}, [2]string{"u", "back to the default"}), nil)
 	return p
 }
 
@@ -247,12 +249,15 @@ func (s *state) settingDetail(items []item, rows map[string]SettingRow) []line {
 	}
 	if cursor >= 0 && cursor < len(items) {
 		if r, ok := rows[items[cursor].id]; ok {
-			bar := "▏"
+			// Labeled like "AI answers" above it and "keys" below it, so
+			// it reads as the selected setting, not as a notice.
+			const label = " selected    "
+			indent := strings.Repeat(" ", len(label))
 			sep := "  ·  "
 			if !s.caps.Unicode {
-				bar, sep = "|", "  -  "
+				sep = "  -  "
 			}
-			width := s.width - 6
+			width := s.width - len(label) - 2
 			if width < 20 {
 				width = 80
 			}
@@ -268,11 +273,15 @@ func (s *state) settingDetail(items []item, rows map[string]SettingRow) []line {
 			if len(tail) > 0 && len(about) > settingDetailLines-1 {
 				about = about[:settingDetailLines-1]
 			}
-			for _, l := range about {
-				out = append(out, append(line{{tui.Plain, " "}, {tui.Meta, bar}, {tui.Plain, " "}}, l...))
+			for i, l := range about {
+				lead := line{{tui.Plain, indent}}
+				if i == 0 {
+					lead = line{{tui.Plain, " "}, {tui.Meta, strings.TrimLeft(label, " ")}}
+				}
+				out = append(out, append(lead, l...))
 			}
 			if len(tail) > 0 {
-				out = append(out, line{{tui.Plain, " "}, {tui.Meta, bar}, {tui.Plain, " "}, {tui.Meta, strings.Join(tail, sep)}})
+				out = append(out, line{{tui.Plain, indent}, {tui.Meta, strings.Join(tail, sep)}})
 			}
 		}
 	}
