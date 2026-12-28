@@ -208,3 +208,36 @@ func TestAutoApproveEnforcesBudget(t *testing.T) {
 		t.Fatal("expected a third automatic attempt to exceed the budget and be rejected")
 	}
 }
+
+// TestAutoApproveAcceptsScaleOptedInByItsPolicyName: init accepts only
+// "scale" in --auto-remediate while a plan says "scale-up", so automatic
+// scaling was refused for every policy that allowed it.
+func TestAutoApproveAcceptsScaleOptedInByItsPolicyName(t *testing.T) {
+	directory := filepath.Join(t.TempDir(), "authority")
+	targets := []Target{{Kind: "Deployment", Name: testDeploymentName, TemplateDigest: strings.Repeat("b", 64), Operations: []string{"scale"}, AutoRemediate: []string{"scale"}, MinReplicas: 1, MaxReplicas: 9}}
+	p, err := Initialize(directory, strings.Repeat("a", 64), testNamespace, "k8g-lab-control-plane", targets, time.Minute, time.Hour, 2, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var key SigningKey
+	if err = ReadPrivate(filepath.Join(directory, "approver-key.json"), &key); err != nil {
+		t.Fatal(err)
+	}
+	state, err := OpenState(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+	plan := draft(t, p)
+	if plan.Operation != "scale-up" {
+		t.Fatalf("fixture drafted %q", plan.Operation)
+	}
+	now := time.Now().UTC()
+	approval, err := AutoApprove(context.Background(), plan, p, key, state, healthyAutoVerifier(t), nil, now)
+	if err != nil {
+		t.Fatalf("automatic scale allowed by the policy was refused: %v", err)
+	}
+	if err := VerifyApproval(plan, p, approval, now); err != nil {
+		t.Fatal(err)
+	}
+}

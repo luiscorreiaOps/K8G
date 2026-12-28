@@ -49,7 +49,7 @@ func autoApprove(ctx context.Context, plan actionplan.Plan, policy Policy, signe
 	if err != nil {
 		return zero, err
 	}
-	if !containsString(t.AutoRemediate, plan.Operation) {
+	if !containsString(t.AutoRemediate, policyOperation(plan.Operation)) {
 		return zero, errors.New("target does not permit automatic remediation for operation " + plan.Operation)
 	}
 	if verifier == nil {

@@ -48,7 +48,7 @@ func (s *State) Status(p Policy) (Status, error) {
 			continue
 		}
 		info, err := s.root.Lstat(name)
-		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
+		if err != nil || !info.Mode().IsRegular() || !s.access.private(info) {
 			return result, errors.New("audit file permissions or type rejected")
 		}
 		f, err := s.root.Open(name)

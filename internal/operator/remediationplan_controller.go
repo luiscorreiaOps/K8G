@@ -189,7 +189,15 @@ func (r *RemediationPlanReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 // approve -> run and returns the terminal Phase to record. namespace is the
 // RemediationPlan's own namespace. executed is true once remediation.Execute
 // was called, whether or not it succeeded.
+// remediationRunTimeout bounds one RemediationPlan from collection to
+// verification, as the CLI's auto-run --execution-timeout does by default:
+// remediation.Execute refuses to act without a deadline, and a reconcile
+// context has none.
+const remediationRunTimeout = 90 * time.Second
+
 func (r *RemediationPlanReconciler) execute(ctx context.Context, namespace string, spec engine.RemediationPlanSpec) (phase, digest, message string, executed bool) {
+	ctx, cancel := context.WithTimeout(ctx, remediationRunTimeout)
+	defer cancel()
 	namespace, err := targetNamespace("RemediationPlan", namespace, spec.Target)
 	if err != nil {
 		return engine.RemediationPhaseRejected, "", err.Error(), false

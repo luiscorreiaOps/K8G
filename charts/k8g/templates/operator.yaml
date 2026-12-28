@@ -311,6 +311,12 @@ spec:
             {{- with .Values.operator.clusterGuard.required }}
             - --remediation-require-cluster-guard={{ . }}
             {{- end }}
+            {{- if $statePVC }}
+            # The kubelet gives the state volume the Pod's fsGroup with
+            # group permissions; declare that group so the state is still
+            # accepted as private (never readable by others).
+            - --remediation-state-group-id=65532
+            {{- end }}
             {{- if .Values.operator.auditSink.url }}
             - --remediation-audit-sink-url={{ .Values.operator.auditSink.url }}
             - --remediation-audit-sink-secret-file=/etc/k8g-audit-sink/secret

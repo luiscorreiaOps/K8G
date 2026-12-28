@@ -28,6 +28,7 @@ type State struct {
 	// sink, when set, receives a copy of every audit record (SetAuditSink).
 	sink    AuditSink
 	cluster string
+	access  StateAccess
 }
 type stateIdentity struct {
 	ID string `json:"id"`
@@ -124,12 +125,21 @@ func GenerateSigningKey() (SigningKey, string, error) {
 	}
 	return SigningKey{base64.StdEncoding.EncodeToString(priv.Seed())}, base64.StdEncoding.EncodeToString(pub), nil
 }
-func OpenState(p Policy) (*State, error) {
+func OpenState(p Policy) (*State, error) { return OpenStateWith(p, StrictStateAccess) }
+
+// OpenStateWith is OpenState under access; see StateAccess.
+func OpenStateWith(p Policy, access StateAccess) (*State, error) {
 	if err := p.ValidateIdentity(); err != nil {
 		return nil, err
 	}
+	if err := access.check(); err != nil {
+		return nil, err
+	}
 	st, err := os.Lstat(p.StateDirectory)
-	if err != nil || !st.IsDir() || st.Mode().Perm()&0077 != 0 {
+	if err != nil || !st.IsDir() || !access.private(st) {
+		if access.GroupID < 0 && err == nil && st.IsDir() && st.Mode().Perm()&0o007 == 0 {
+			return nil, errors.New("state directory must be a private real directory; on a volume with a Pod fsGroup, declare that group (k8g-operator --remediation-state-group-id)")
+		}
 		return nil, errors.New("state directory must be a private real directory")
 	}
 	root, err := os.OpenRoot(p.StateDirectory)
@@ -142,7 +152,7 @@ func OpenState(p Policy) (*State, error) {
 		return fail()
 	}
 	meta, err := root.Lstat("identity.json")
-	if err != nil || !meta.Mode().IsRegular() || meta.Mode().Perm()&0077 != 0 {
+	if err != nil || !meta.Mode().IsRegular() || !access.private(meta) {
 		return fail()
 	}
 	f, err := root.Open("identity.json")
@@ -158,7 +168,7 @@ func OpenState(p Policy) (*State, error) {
 	if json.Unmarshal(raw, &identity) != nil || identity.ID != p.StateID {
 		return fail()
 	}
-	return &State{root: root, id: p.StateID, cluster: p.Cluster}, nil
+	return &State{root: root, id: p.StateID, cluster: p.Cluster, access: access}, nil
 }
 func (s *State) Close() error { return s.root.Close() }
 
@@ -479,7 +489,7 @@ func (s *State) readAuditHead() (AuditHead, error) {
 	if err != nil {
 		return AuditHead{}, err
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
+	if !info.Mode().IsRegular() || !s.access.private(info) {
 		return AuditHead{}, errors.New("the audit head anchor must be a private regular file")
 	}
 	f, err := s.root.Open(auditHeadName)

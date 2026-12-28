@@ -56,12 +56,14 @@ func main() {
 	var clustersConfigPath string
 	var lokiEndpoint, prometheusEndpoint, tempoEndpoint string
 	var auditSinkURL, auditSinkSecretFile, requireAuditSink, requireClusterGuard string
+	var stateGroupID int
 	var logLevel, logFormat string
 	flag.StringVar(&logLevel, "log-level", envOr("K8G_LOG_LEVEL", "info"), "Log level: debug, info, warn or error (env K8G_LOG_LEVEL)")
 	flag.StringVar(&logFormat, "log-format", envOr("K8G_LOG_FORMAT", "pretty"), "Log format: pretty or json (env K8G_LOG_FORMAT)")
 	flag.StringVar(&auditSinkURL, "remediation-audit-sink-url", "", "Optional https URL that receives a signed copy (X-K8G-Signature) of every remediation audit record, for every cluster; a record that cannot be shipped stops that execution")
 	flag.StringVar(&auditSinkSecretFile, "remediation-audit-sink-secret-file", "", "File whose trimmed contents (at least 16 bytes) sign --remediation-audit-sink-url deliveries")
 	flag.StringVar(&requireClusterGuard, "remediation-require-cluster-guard", "", `Check before every execution that the policy's cluster guard (cluster-guard.yaml from 'lab-remediate init') is applied: "on" always, "off" never; unset checks for every cluster with a remoteEndpoint`)
+	flag.IntVar(&stateGroupID, "remediation-state-group-id", -1, "Group ID the kubelet gives the remediation state volume (the Pod's fsGroup): state files and directories of exactly that group may then have group permissions, never permissions for others; -1 keeps them owner-only. The chart sets it whenever it mounts a state volume")
 	flag.StringVar(&requireAuditSink, "remediation-require-audit-sink", "", `Require --remediation-audit-sink-url: "on" always, "off" never (the local audit log is declared enough); unset requires it for every cluster with a remoteEndpoint`)
 	var probeLogLimit, probeTraceLimit int
 	var lokiHeaders, prometheusHeaders, tempoHeaders headerList
@@ -239,7 +241,7 @@ func main() {
 			ctrl.Log.Error(err, "unable to load remediation signer for cluster "+cc.Name)
 			os.Exit(1)
 		}
-		state, err := remediation.OpenState(policy)
+		state, err := remediation.OpenStateWith(policy, remediation.StateAccess{GroupID: stateGroupID})
 		if err != nil {
 			ctrl.Log.Error(err, "unable to open remediation state for cluster "+cc.Name)
 			os.Exit(1)
@@ -263,8 +265,23 @@ func main() {
 		}
 		remediationOpts := collectOpts
 		remediationOpts.Namespace, remediationOpts.AllNamespaces = policy.Namespace, false
+		// The plan is drafted from what the read-only verifier identity
+		// reads, through the endpoint and CA the policy was created with:
+		// the cluster identity of a snapshot is a hash of both, so the
+		// operator's own in-cluster client (https://<service IP>) would
+		// never match the policy and every plan would be refused.
+		remediationOpts.InCluster, remediationOpts.Kubeconfig, remediationOpts.Context = false, cc.Remediation.VerifierKubeconfigPath, cc.Remediation.Context
+		remDyn, remCfg, remID, err := collector.Connect(remediationOpts)
+		if err != nil {
+			ctrl.Log.Error(err, "unable to connect with the remediation verifier credentials for cluster "+cc.Name)
+			os.Exit(1)
+		}
+		if remID != policy.Cluster {
+			ctrl.Log.Error(nil, "cluster "+cc.Name+": the verifier credentials reach a different API endpoint or CA than the one its remediation policy was created against; run 'lab-remediate init' with credentials that use the address this operator reaches")
+			os.Exit(1)
+		}
 		remediationCollect := func(ctx context.Context) (domain.Bundle, error) {
-			return collector.Collect(ctx, dynClient, restCfg, clusterID, remediationOpts), nil
+			return collector.Collect(ctx, remDyn, remCfg, remID, remediationOpts), nil
 		}
 		remediations[cc.Name] = &operator.ClusterRemediation{
 			Collect:        remediationCollect,

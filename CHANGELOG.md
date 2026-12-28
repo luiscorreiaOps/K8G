@@ -124,6 +124,15 @@ contains.
   refused on the command line); a routable listener needs TLS or an
   explicit plain-HTTP declaration; logs, reports and errors are redacted
   and escaped.
+- The operator's remediation runs as the chart deploys it: the state on a
+  volume with the Pod's fsGroup is accepted only for the group the chart
+  declares (`--remediation-state-group-id`), and plans are drafted from
+  what the verifier credentials read through the policy's own endpoint.
+- Long-running receivers bound what unauthenticated or slow clients can
+  hold: TokenReview calls, A2A tasks, AG-UI streams, alert dedup memory,
+  MCP sessions and the store's journal and outbox reads.
+- A client certificate is checked against its own issuer's CRL; an OIDC
+  issuer that is down is asked once per interval, not once per request.
 
 ### AI
 

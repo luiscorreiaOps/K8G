@@ -216,6 +216,8 @@ jobs:
         run: python3 scripts/guardian-webhook-e2e.py
       - name: Test operator leader election and failover
         run: python3 scripts/operator-e2e.py
+      - name: Test operator remediation deployed by the chart
+        run: python3 scripts/operator-remediation-e2e.py
       - name: Validate runtime contracts
         run: make contracts
       - name: Upload failure diagnostics

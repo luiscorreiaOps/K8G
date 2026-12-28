@@ -383,11 +383,8 @@ func (p Policy) AllowsIdentity(identity, kind, name, operation string) error {
 	if len(p.IdentityScopes) == 0 {
 		return nil
 	}
-	// A plan names its operation "scale-up" where a policy names it
-	// "scale" (see CheckPlan); scopes are written in policy terms.
-	if operation == "scale-up" {
-		operation = "scale"
-	}
+	// Scopes are written in policy terms.
+	operation = policyOperation(operation)
 	for _, s := range p.IdentityScopes {
 		if s.Identity != identity {
 			continue
@@ -551,4 +548,14 @@ func WritePrivate(path string, value any) error {
 		return err
 	}
 	return closed
+}
+
+// policyOperation names a plan's operation the way a policy does: a plan
+// says "scale-up" where a policy, its --target and its --auto-remediate say
+// "scale". Every check of a plan against a policy list goes through it.
+func policyOperation(planOperation string) string {
+	if planOperation == "scale-up" {
+		return "scale"
+	}
+	return planOperation
 }

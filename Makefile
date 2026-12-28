@@ -94,6 +94,10 @@ helm-check:
 	$(HELM) template k8g-np-from charts/k8g -n demo --set mode=metrics --set metrics.existingSecret=s --set metrics.service.enabled=true --set metrics.listenAddress=0.0.0.0 --set metrics.tls.enabled=true --set networkPolicy.enabled=true --set-json 'networkPolicy.ingressFrom=[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"monitoring"}}}]' | grep -q 'kubernetes.io/metadata.name: monitoring'
 	$(HELM) template k8g-op-recreate charts/k8g -n demo --set operator.enabled=true --set operator.remediation.enabled=true --set operator.remediation.existingSecret=s $(OP_REM_STATE) | grep -q 'type: Recreate'
 	! $(HELM) template k8g-op-rolling charts/k8g -n demo --set operator.enabled=true | grep -q 'type: Recreate'
+# The kubelet gives a state volume the Pod's fsGroup with group rw; the
+# operator accepts that only for the group the chart declares.
+	$(HELM) template k8g-op-recreate charts/k8g -n demo --set operator.enabled=true --set operator.remediation.enabled=true --set operator.remediation.existingSecret=s $(OP_REM_STATE) | grep -q -- '--remediation-state-group-id=65532'
+	! $(HELM) template k8g-op-rolling charts/k8g -n demo --set operator.enabled=true | grep -q -- '--remediation-state-group-id'
 # The receiver speaks plain HTTP, so a routable listen address must say so.
 	! $(HELM) template k8g-otlp charts/k8g -n demo --set mode=otlp-receive --set otlpReceive.existingSecret=s --set otlpReceive.incidentsPVC.existingClaim=c --set otlpReceive.listenAddress=0.0.0.0 >/dev/null 2>&1
 	$(HELM) template k8g-otlp charts/k8g -n demo --set mode=otlp-receive --set otlpReceive.existingSecret=s --set otlpReceive.incidentsPVC.existingClaim=c --set otlpReceive.listenAddress=0.0.0.0 --set otlpReceive.allowPlaintextListen=true --set otlpReceive.service.enabled=true | grep -q 'allow-nonloopback-bind'

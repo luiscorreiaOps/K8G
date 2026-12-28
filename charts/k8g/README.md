@@ -380,6 +380,19 @@ fails without `operator.auditSink.url`, because whoever controls the PVC
 can rewrite the local log; declare `operator.auditSink.required: "off"` to
 accept that explicitly, or `"on"` to require a sink for every cluster.
 
+The kubelet gives that volume the Pod's `fsGroup` (65532) with group read and
+write on every file, so the chart passes `--remediation-state-group-id=65532`:
+the operator then accepts group permissions on the state directory and its
+files only for that group, and never permissions for others. A state
+directory reached any other way stays owner-only (0700).
+
+Plans are drafted from what the verifier credentials read, and a policy is
+bound to the API server address and CA it was created against. Write the
+executor and verifier kubeconfigs with the address the operator Pod reaches
+(and name it as `remoteEndpoint` when it is not loopback) before running
+`k8g lab-remediate init`: the operator refuses to start when the verifier
+reaches a different address or CA than the policy names.
+
 The executor's limits live in the target cluster: apply the
 `cluster-guard.yaml` that `k8g lab-remediate init` wrote (executor Role and
 a ValidatingAdmissionPolicy keyed on the executor's username) in each
