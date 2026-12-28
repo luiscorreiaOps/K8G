@@ -3,6 +3,7 @@ package console
 import (
 	"context"
 	"fmt"
+	"github.com/charmbracelet/x/ansi"
 	"strings"
 	"time"
 
@@ -232,14 +233,16 @@ func (s *state) answersSummary(rows map[string]SettingRow) line {
 	return l
 }
 
-// settingDetailLines is how many lines the description box keeps,
-// whatever row is selected, so the list does not move as the cursor does.
+// settingDetailLines is how many lines the description box keeps inside
+// its frame, whatever row is selected, so the list does not move as the
+// cursor does.
 const settingDetailLines = 3
 
-// settingDetail describes the selected row: what it decides, its default
-// and the flag that also declares it.
+// settingDetail describes the selected row in a framed box, its name in
+// the top border: what it decides, its default and the flag that also
+// declares it. The frame sets it apart from the status line above it and
+// the keys below it.
 func (s *state) settingDetail(items []item, rows map[string]SettingRow) []line {
-	out := make([]line, 0, settingDetailLines)
 	cursor := s.cursor[tabSettings]
 	// The page is settled: a cursor on a heading moves to the next row
 	// that opens, so describe that row (on the first frame the cursor has
@@ -247,51 +250,57 @@ func (s *state) settingDetail(items []item, rows map[string]SettingRow) []line {
 	for cursor >= 0 && cursor < len(items) && items[cursor].act == nil {
 		cursor++
 	}
-	if cursor >= 0 && cursor < len(items) {
-		if r, ok := rows[items[cursor].id]; ok {
-			// Labeled like "AI answers" above it and "keys" below it, so
-			// it reads as the selected setting, not as a notice.
-			const label = " selected    "
-			indent := strings.Repeat(" ", len(label))
-			sep := "  ·  "
-			if !s.caps.Unicode {
-				sep = "  -  "
-			}
-			width := s.width - len(label) - 2
-			if width < 20 {
-				width = 80
-			}
-			var tail []string
-			if r.DefaultNote != "" {
-				tail = append(tail, "default: "+safe(r.DefaultNote))
-			}
-			if r.Flag != "" {
-				tail = append(tail, "flag "+safe(r.Flag))
-			}
-			// The tail is kept whole; the description gives way first.
-			about := wrap(txt(tui.Strong, safe(r.Label), tui.Meta, "  "+safe(r.Help)), width, 0)
-			if len(tail) > 0 && len(about) > settingDetailLines-1 {
-				about = about[:settingDetailLines-1]
-			}
-			for i, l := range about {
-				lead := line{{tui.Plain, indent}}
-				if i == 0 {
-					lead = line{{tui.Plain, " "}, {tui.Meta, strings.TrimLeft(label, " ")}}
-				}
-				out = append(out, append(lead, l...))
-			}
-			if len(tail) > 0 {
-				out = append(out, line{{tui.Plain, indent}, {tui.Meta, strings.Join(tail, sep)}})
-			}
+	if cursor < 0 || cursor >= len(items) {
+		return make([]line, settingDetailLines+2)
+	}
+	r, ok := rows[items[cursor].id]
+	if !ok {
+		return make([]line, settingDetailLines+2)
+	}
+	tl, tr, bl, br, h, v, sep := "╭", "╮", "╰", "╯", "─", "│", "  ·  "
+	if !s.caps.Unicode {
+		tl, tr, bl, br, h, v, sep = "+", "+", "+", "+", "-", "|", "  -  "
+	}
+	inner := 96
+	if s.width > 0 {
+		inner = min(110, max(30, s.width-6))
+	}
+	var tail []string
+	if r.DefaultNote != "" {
+		tail = append(tail, "default: "+safe(r.DefaultNote))
+	}
+	if r.Flag != "" {
+		tail = append(tail, "flag "+safe(r.Flag))
+	}
+	// The tail is kept whole; the description gives way first.
+	content := wrap(txt(tui.Plain, safe(r.Help)), inner, 0)
+	if len(tail) > 0 && len(content) > settingDetailLines-1 {
+		content = content[:settingDetailLines-1]
+	}
+	if len(tail) > 0 {
+		content = append(content, wrap(txt(tui.Meta, strings.Join(tail, sep)), inner, 0)...)
+	}
+	if len(content) > settingDetailLines {
+		content = content[:settingDetailLines]
+	}
+	for len(content) < settingDetailLines {
+		content = append(content, nil)
+	}
+	widthOf := func(l line) int {
+		n := 0
+		for _, sg := range l {
+			n += ansi.StringWidth(sg.s)
 		}
+		return n
 	}
-	if len(out) > settingDetailLines {
-		out = out[:settingDetailLines]
+	title := trimTo(safe(r.Label), inner-2, s.caps.G().Ellipsis)
+	out := []line{txt(" ", tui.Kind, tl+h+" ", tui.Strong, title, tui.Kind, " "+strings.Repeat(h, max(0, inner-1-ansi.StringWidth(title)))+tr)}
+	for _, l := range content {
+		row := append(txt(" ", tui.Kind, v, tui.Plain, " "), l...)
+		row = append(row, txt(tui.Plain, strings.Repeat(" ", max(0, inner-widthOf(l)))+" ", tui.Kind, v)...)
+		out = append(out, row)
 	}
-	for len(out) < settingDetailLines {
-		out = append(out, nil)
-	}
-	return out
+	return append(out, txt(" ", tui.Kind, bl+strings.Repeat(h, inner+2)+br))
 }
 
 // editSetting opens the editor of one setting: a chooser of its values,
