@@ -375,13 +375,16 @@ type pageKey struct {
 	snap   *Snapshot
 	filter string
 	sort   sortSpec
+	// textMode dims the Overview's mark, so a page built in one mode is
+	// not shown in the other.
+	textMode bool
 }
 
 // cached returns tab t's page, building it only when the snapshot, the
 // filter or the order changed: a list of 100,000 findings is built once,
 // not on every frame.
 func (s *state) cached(t int, build func() page) page {
-	key := pageKey{s.snap, s.filter, s.sort[t]}
+	key := pageKey{s.snap, s.filter, s.sort[t], s.textMode}
 	if c, ok := s.cache[t]; ok && c.key == key {
 		return c.p
 	}

@@ -68,7 +68,8 @@ func TestResourceNamesStartInOneColumn(t *testing.T) {
 func TestTextModeDimsTheMark(t *testing.T) {
 	m := start(t, fixture(t), caps[0], 130, 40)
 	foxRole := func() tui.Role {
-		for _, l := range m.s.overview().head {
+		// Through the screen as drawn, its cache included.
+		for _, l := range m.s.current().head {
 			for _, sg := range l {
 				if strings.ContainsAny(sg.s, "█▀▄") {
 					return sg.r
