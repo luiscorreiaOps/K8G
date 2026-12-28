@@ -109,6 +109,11 @@ type state struct {
 	// the default).
 	baseCaps   tui.Caps
 	messageFor time.Duration
+	// loc is the zone times are shown in (display.timezone); nil is this
+	// machine's.
+	loc *time.Location
+	// resetAsked is when a first Enter asked to reset the settings.
+	resetAsked time.Time
 	// index is the snapshot's resource index, for search.
 	index *resIndex
 	// width is the terminal's width, for pages that lay text out.
@@ -132,14 +137,14 @@ func (s *state) current() page {
 	if n := len(s.stack); n > 0 {
 		d := &s.stack[n-1]
 		if d.p.live == nil {
-			return s.settle(spaced(s.withAI(d.p)))
+			return s.settle(spaced(subTone(s.withAI(d.p))))
 		}
 		key := liveKey{s.snapSeq, s.sreSeq, d.filter, s.caps, s.markSeq, s.width}
 		if d.built == nil || d.builtFor != key {
 			p := d.p.live(s, d.filter)
 			d.built, d.builtFor = &p, key
 		}
-		return s.settle(spaced(s.withAI(*d.built)))
+		return s.settle(spaced(subTone(s.withAI(*d.built))))
 	}
 	return s.settle(spaced(s.screen(s.tab)))
 }
@@ -551,7 +556,7 @@ func (s *state) overview() page {
 		append(line{label("Scope")}, txt(tui.Plain, safe(scope))...),
 		// The collection's clock time, then how long it took: "took" so
 		// the duration is not read as the snapshot's age.
-		append(line{label("Collected")}, txt(tui.Plain, clockStamp(s.snap.Bundle.CollectedAt, time.Now()), tui.Meta, sep+"took "+s.snap.Took.Round(100*time.Millisecond).String())...),
+		append(line{label("Collected")}, txt(tui.Plain, clockStamp(s.snap.Bundle.CollectedAt, time.Now(), s.zone()), tui.Meta, sep+"took "+s.snap.Took.Round(100*time.Millisecond).String())...),
 		append(line{label("Coverage")}, txt(tui.CoverageRole(status), g.Dot+" "+capital(status), tui.Meta, fmt.Sprintf("  %d/%d lists%s%d objects", complete, total, sep, len(s.snap.Bundle.Evidence)))...),
 	}
 	// The mark on the left, the cluster facts beside it; the facts may
@@ -679,7 +684,7 @@ func (s *state) incidents() table {
 		// With --db, how often and since when each incident was recorded
 		// goes before the rules, which take the rest of the row.
 		for i, inc := range is {
-			rows[i] = append(rows[i][:3:3], append(seenCells(hist, inc.ID), rows[i][3])...)
+			rows[i] = append(rows[i][:3:3], append(seenCells(hist, inc.ID, s.zone()), rows[i][3])...)
 		}
 		heads = []string{"  SEVERITY", "RESOURCE", "FINDINGS", "SEEN", "FIRST SEEN", "LAST SEEN", "RULES"}
 		cols = []col{{}, {max: 48}, {}, {right: true}, {}, {}, {}}
@@ -726,12 +731,12 @@ func (s *state) incidents() table {
 
 // seenCells are an incident's --db history cells: how many times it was
 // recorded, first and last time, or dashes when --db has no record.
-func seenCells(hist map[string]IncidentSeen, id string) []line {
+func seenCells(hist map[string]IncidentSeen, id string, loc *time.Location) []line {
 	h, ok := hist[id]
 	if !ok {
 		return []line{txt(tui.Meta, "-"), txt(tui.Meta, "-"), txt(tui.Meta, "-")}
 	}
-	at := func(t time.Time) line { return txt(tui.Meta, t.UTC().Format("2006-01-02 15:04")) }
+	at := func(t time.Time) line { return txt(tui.Meta, t.In(loc).Format("2006-01-02 15:04")) }
 	return []line{txt(fmt.Sprintf("%dx", h.Occurrences)), at(h.FirstSeen), at(h.LastSeen)}
 }
 
@@ -848,7 +853,7 @@ func (s *state) findingDetail(f domain.Finding) page {
 			body = append(body, txt(tui.Meta, "   "+safe(short)+"  not in this snapshot"))
 			continue
 		}
-		when := "observed " + clockStamp(e.ObservedAt, time.Now())
+		when := "observed " + clockStamp(e.ObservedAt, time.Now(), s.zone())
 		if e.Observation.EventTime != "" {
 			when = "event " + safe(e.Observation.EventTime)
 		}
@@ -1085,13 +1090,21 @@ func keyCol(key string, width int) string {
 	return fmt.Sprintf("%-*s", width, key)
 }
 
-// clockStamp is t in UTC, with its date when that is not now's date: a
-// snapshot read from --file may be days old, and a bare time of day
-// would read as today.
-func clockStamp(t, now time.Time) string {
-	t, now = t.UTC(), now.UTC()
+// clockStamp is t in loc with the zone's name, and its date when that is
+// not now's date: a snapshot read from --file may be days old, and a bare
+// time of day would read as today.
+func clockStamp(t, now time.Time, loc *time.Location) string {
+	t, now = t.In(loc), now.In(loc)
 	if t.Year() == now.Year() && t.YearDay() == now.YearDay() {
-		return t.Format("15:04:05 UTC")
+		return t.Format("15:04:05 MST")
 	}
-	return t.Format("2006-01-02 15:04:05 UTC")
+	return t.Format("2006-01-02 15:04:05 MST")
+}
+
+// zone is the zone the console shows times in.
+func (s *state) zone() *time.Location {
+	if s.loc == nil {
+		return time.Local
+	}
+	return s.loc
 }

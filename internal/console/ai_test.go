@@ -3,6 +3,7 @@ package console
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,6 +31,7 @@ type fakeAI struct {
 	settings consolecfg.Settings
 	locked   map[string]string
 	tested   int
+	resets   int
 }
 
 func aiFixture(t *testing.T) *fakeAI {
@@ -109,6 +111,14 @@ func (f *fakeAI) UnsetSetting(name string) (string, error) {
 	defer f.mu.Unlock()
 	_, err := f.settings.Unset(name)
 	return "unset " + name, err
+}
+func (f *fakeAI) ResetSettings() (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var was []string
+	f.settings, was = consolecfg.Reset(f.settings)
+	f.resets++
+	return fmt.Sprintf("reset %d settings", len(was)), nil
 }
 func (f *fakeAI) Display() consolecfg.Display {
 	f.mu.Lock()

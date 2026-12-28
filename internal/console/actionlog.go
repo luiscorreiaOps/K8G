@@ -134,7 +134,7 @@ func (s *state) actionLogPage(filter string) page {
 			continue
 		}
 		role := map[string]tui.Role{"INFO": tui.Info, "WARN": tui.Warning, "ERROR": tui.Critical}[a.Level()]
-		l := txt(" ", tui.Meta, a.LogTime()+"  ", role, fmt.Sprintf("%-5s", a.Level()), tui.Plain, "  ")
+		l := txt(" ", tui.Meta, a.LogTime(s.zone())+"  ", role, fmt.Sprintf("%-5s", a.Level()), tui.Plain, "  ")
 		for j, f := range a.LogFields() {
 			v := safe(f.Value)
 			vr := tui.Plain

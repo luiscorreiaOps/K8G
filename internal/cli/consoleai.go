@@ -501,6 +501,45 @@ func (c *consoleAI) UnsetSetting(name string) (string, error) {
 	return c.change(name, "", true)
 }
 
+// ResetSettings returns every setting of the file to its default, saved
+// and audited. Flags keep declaring what they declare for this run.
+func (c *consoleAI) ResetSettings() (string, error) {
+	c.changeMu.Lock()
+	defer c.changeMu.Unlock()
+	next, msg, err := resetSettings(c.path, "console")
+	if err != nil {
+		return "", err
+	}
+	c.mu.Lock()
+	before := c.settings.AI
+	c.settings = next
+	c.mu.Unlock()
+	if !c.fromFlags && before != next.AI {
+		msg += c.rebuild(next.AI)
+	}
+	return msg, nil
+}
+
+// resetSettings returns every setting of the file at path to its
+// default, saved atomically and audited with the settings it cleared.
+func resetSettings(path, via string) (consolecfg.Settings, string, error) {
+	cur, _, err := consolecfg.Load(path)
+	if err != nil {
+		return cur, "", fmt.Errorf("console settings %s: %w", path, err)
+	}
+	next, was := consolecfg.Reset(cur)
+	if len(was) == 0 {
+		return next, "every setting is already at its default", nil
+	}
+	if err := consolecfg.Save(path, next); err != nil {
+		return cur, "", err
+	}
+	if err := consolecfg.Append(consolecfg.AuditPath(path), consolecfg.Entry{Actor: actor(), Event: "reset", Setting: strings.Join(was, ","), Via: via}); err != nil {
+		return next, "", fmt.Errorf("reset, but not recorded in the audit log: %w", err)
+	}
+	return next, fmt.Sprintf("reset %d %s to the default: %s", len(was), pluralWord(len(was), "setting", "settings"), strings.Join(was, ", ")), nil
+}
+
 func (c *consoleAI) change(name, value string, unset bool) (string, error) {
 	field, err := consolecfg.Lookup(name)
 	if err != nil {

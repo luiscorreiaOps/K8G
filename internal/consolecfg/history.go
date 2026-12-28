@@ -278,8 +278,10 @@ func (a Action) LogFields() []LogField {
 	return f
 }
 
-// LogTime is an action's time as a log line opens with it, local.
-func (a Action) LogTime() string { return a.Time.Local().Format("2006-01-02 15:04:05") }
+// LogTime is an action's time as a log line opens with it, in loc.
+func (a Action) LogTime(loc *time.Location) string {
+	return a.Time.In(loc).Format("2006-01-02 15:04:05 MST")
+}
 
 func logValue(v string) string {
 	if v == "" || strings.ContainsAny(v, " \"=") {

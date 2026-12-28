@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -59,7 +60,12 @@ k8g console history --clear`,
 					Actions []consolecfg.Action `json:"actions"`
 				}{evidence.Safe(hp), skipped, acts})
 			}
-			return renderHistoryText(out, hp, acts, skipped)
+			// Times in the console's own zone (display.timezone).
+			loc := time.Local
+			if s, _, err := consolecfg.Load(p); err == nil {
+				loc = s.Display.Location()
+			}
+			return renderHistoryText(out, hp, acts, skipped, loc)
 		}}
 	cmd.Flags().BoolVar(&clear, "clear", false, "Empty the action log (the clearing is audited)")
 	return cmd
@@ -76,7 +82,7 @@ func clearConsoleHistory(path, via string) error {
 
 // renderHistoryText prints the log as the console shows it: a log line
 // per action, newest first.
-func renderHistoryText(out io.Writer, path string, acts []consolecfg.Action, skipped int) error {
+func renderHistoryText(out io.Writer, path string, acts []consolecfg.Action, skipped int, loc *time.Location) error {
 	var caps tui.Caps
 	if tw, ok := out.(*tui.Writer); ok {
 		caps = tw.Caps()
@@ -97,7 +103,7 @@ func renderHistoryText(out io.Writer, path string, acts []consolecfg.Action, ski
 	for i := len(acts) - 1; i >= 0; i-- {
 		a := acts[i]
 		role := map[string]tui.Role{"INFO": tui.Info, "WARN": tui.Warning, "ERROR": tui.Critical}[a.Level()]
-		parts := []string{caps.Paint(tui.Meta, a.LogTime()), caps.Paint(role, fmt.Sprintf("%-5s", a.Level()))}
+		parts := []string{caps.Paint(tui.Meta, a.LogTime(loc)), caps.Paint(role, fmt.Sprintf("%-5s", a.Level()))}
 		var fields []string
 		for _, f := range a.LogFields() {
 			v, vr := evidence.Safe(f.Value), tui.Plain

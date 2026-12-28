@@ -45,7 +45,11 @@ k8g console settings set ai.provider gemini
 k8g console settings set ai.key-env GEMINI_API_KEY
 k8g console settings set ai.allow-external on
 # Back to the default
-k8g console settings unset ai.allow-external`}
+k8g console settings unset ai.allow-external
+# Times in Brasília time
+k8g console settings set display.timezone America/Sao_Paulo
+# Every setting back to its default
+k8g console settings reset --yes`}
 	open := func() (string, consolecfg.Settings, error) {
 		p, err := consoleSettingsPath(*path)
 		if err != nil {
@@ -95,7 +99,30 @@ k8g console settings unset ai.allow-external`}
 			_, err = fmt.Fprintln(out, msg)
 			return err
 		}}
-	root.AddCommand(show, set, unset)
+	var yes bool
+	reset := &cobra.Command{Use: "reset --yes", Short: "Return every console setting to its default, audited", Args: cobra.NoArgs,
+		Long: `Returns every setting of the console settings file to its default, the
+same as Preferences > Reset every setting to its default. It needs --yes,
+since it clears every choice in the file at once; the reset is written to
+the console audit log with the settings it cleared. Flags given to
+'k8g console' still declare what they declare.`,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if !yes {
+				return fail(2, "reset clears every console setting at once: run it again with --yes")
+			}
+			p, err := consoleSettingsPath(*path)
+			if err != nil {
+				return fail(2, err.Error())
+			}
+			_, msg, err := resetSettings(p, "cli")
+			if err != nil {
+				return fail(2, err.Error())
+			}
+			_, err = fmt.Fprintln(out, evidence.Safe(msg))
+			return err
+		}}
+	reset.Flags().BoolVar(&yes, "yes", false, "Confirm the reset")
+	root.AddCommand(show, set, unset, reset)
 	return root
 }
 

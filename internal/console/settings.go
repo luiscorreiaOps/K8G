@@ -24,6 +24,9 @@ type SettingsBackend interface {
 	// and apply it. A locked setting (set by a flag) is refused.
 	SetSetting(name, value string) (string, error)
 	UnsetSetting(name string) (string, error)
+	// ResetSettings returns every setting of the file to its default,
+	// saved and audited; flags still declare what they declare.
+	ResetSettings() (string, error)
 	// Display is the effective display settings.
 	Display() consolecfg.Display
 	// TestAI sends the connectivity test of 'k8g models test' to the
@@ -147,6 +150,7 @@ func (s *state) settingsPage() page {
 		{"Import the settings", "asks for a backup file; asks again before replacing yours", func(st *state) *job {
 			return &job{kind: "input", target: "import"}
 		}},
+		{"Reset every setting to its default", "asks first: Enter again within 5 seconds; audited", func(st *state) *job { st.resetSettings(time.Now()); return nil }},
 	}
 	if _, ok := s.history(); ok {
 		actions = append(actions, struct {
@@ -457,11 +461,35 @@ func (s *state) applyDisplay() {
 	case "ascii":
 		caps.Unicode = false
 	}
-	if caps != s.caps {
-		s.caps = caps
+	loc := d.Location()
+	if caps != s.caps || loc != s.zone() {
+		s.caps, s.loc = caps, loc
+		// Pages built before hold the old symbols or times.
 		s.cache, s.tables = nil, nil
 	}
 	s.messageFor = time.Duration(d.MessageSeconds) * time.Second
+}
+
+// resetSettings returns every console setting to its default on a second
+// Enter within clearConfirmFor; the first only says what it would do.
+func (s *state) resetSettings(now time.Time) {
+	b, ok := s.settings()
+	if !ok {
+		return
+	}
+	if s.resetAsked.IsZero() || now.Sub(s.resetAsked) > clearConfirmFor {
+		s.resetAsked = now
+		s.warn("press Enter again to reset every console setting to its default; flags still apply")
+		return
+	}
+	s.resetAsked = time.Time{}
+	msg, err := b.ResetSettings()
+	if err != nil {
+		s.fail("the settings were not reset: " + safe(err.Error()))
+		return
+	}
+	s.applyDisplay()
+	s.say(safe(msg))
 }
 
 // importConsole restores the console settings from a backup, asking

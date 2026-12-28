@@ -22,6 +22,10 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
+	// The zone database is built in, so a time zone resolves on a
+	// machine or container without one.
+	_ "time/tzdata"
 
 	"github.com/luiscorreiaOps/K8G/internal/evidence"
 )
@@ -76,6 +80,39 @@ type Display struct {
 	// Settings screen says so.
 	Intro          string `json:"intro,omitempty"`
 	MessageSeconds int    `json:"messageSeconds,omitempty"`
+	// Timezone is the zone the console shows times in: local (this
+	// machine's, the default), UTC or an IANA name such as
+	// America/Sao_Paulo (Brasília time).
+	Timezone string `json:"timezone,omitempty"`
+}
+
+// Timezones are the zones the console offers; America/Sao_Paulo is
+// Brasília time.
+var Timezones = []string{"local", "UTC", "America/Sao_Paulo"}
+
+// Location is the zone the console shows times in: this machine's when
+// unset or local.
+func (d Display) Location() *time.Location {
+	switch d.Timezone {
+	case "", "local":
+		return time.Local
+	}
+	if loc, err := time.LoadLocation(d.Timezone); err == nil {
+		return loc
+	}
+	return time.Local
+}
+
+// Reset returns every setting of s to its default and names the ones
+// that were set, for the audit log.
+func Reset(s Settings) (Settings, []string) {
+	var was []string
+	for _, f := range Fields {
+		if f.get(&s) != "" {
+			was = append(was, f.Name)
+		}
+	}
+	return Default(), was
 }
 
 // Field is one setting: its name ("ai.model"), what it means, the values
@@ -133,6 +170,8 @@ var Fields = []Field{
 			}
 			return strconv.Itoa(s.Display.MessageSeconds)
 		}, set: func(s *Settings, v string) { s.Display.MessageSeconds, _ = strconv.Atoi(v) }},
+	{Name: "display.timezone", Label: "Time zone", Help: "the zone the console shows times in; America/Sao_Paulo is Brasília time", Options: Timezones, Default: "local: this machine's",
+		get: func(s *Settings) string { return s.Display.Timezone }, set: func(s *Settings, v string) { s.Display.Timezone = v }},
 	// Last, so the positions of the settings before it do not move.
 	{Name: "ai.cli", Label: "Terminal AI CLI", Help: "answer through your own signed-in AI CLI (its subscription), run in a sandbox; needs ai.allow-external on", Options: CLIPresets, Flag: "--model-cli", Default: "none",
 		get: func(s *Settings) string { return s.AI.CLI }, set: func(s *Settings, v string) { s.AI.CLI = v }},

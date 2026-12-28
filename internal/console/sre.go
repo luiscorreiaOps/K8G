@@ -567,7 +567,7 @@ func (s *state) srePage() page {
 			facts = append(facts, strings.TrimSuffix(label, ": ")+"...")
 		}
 	case s.sre.loaded:
-		facts = append(facts, "updated "+s.sre.at.Local().Format("15:04:05")+" (r reads again)")
+		facts = append(facts, "updated "+s.sre.at.In(s.zone()).Format("15:04:05")+" (r reads again)")
 	}
 	head = append(head, txt(" ", tui.Meta, strings.Join(facts, "  ·  ")), nil)
 	if file == "" {
@@ -859,7 +859,7 @@ func (s *state) sloDetail(name string) page {
 	if st, ok := s.sloStatus(name); ok {
 		span := ""
 		if !st.WindowStart.IsZero() {
-			span = st.WindowStart.Local().Format("Jan 2 15:04") + " to " + st.WindowEnd.Local().Format("Jan 2 15:04")
+			span = st.WindowStart.In(s.zone()).Format("Jan 2 15:04") + " to " + st.WindowEnd.In(s.zone()).Format("Jan 2 15:04")
 		}
 		body = append(body, s.section("WINDOW", span), nil)
 		body = append(body, kv("state", txt(stateRole(st.State), st.State)))
@@ -878,7 +878,7 @@ func (s *state) sloDetail(name string) page {
 		if st.Forecast.Reason != "" || st.Forecast.ExhaustsAt != nil {
 			f := st.Forecast.State
 			if st.Forecast.ExhaustsAt != nil {
-				f += ": runs out " + st.Forecast.ExhaustsAt.Local().Format("Jan 2 15:04")
+				f += ": runs out " + st.Forecast.ExhaustsAt.In(s.zone()).Format("Jan 2 15:04")
 			}
 			body = append(body, kv("forecast", txt(f, tui.Meta, "   "+safe(st.Forecast.Reason))))
 		}
@@ -1058,7 +1058,7 @@ func (s *state) slaDetail(name string) page {
 					continue
 				}
 				shown++
-				body = append(body, kv("", txt(stateRole(c.Outcome), fmt.Sprintf("%-9s", c.Outcome), tui.Meta, " "+c.DetectedAt.Local().Format("Jan 2 15:04")+"  "+safe(strings.Trim(c.Namespace+"/"+c.Resource, "/"))+"  "+safe(c.SLASeverity))))
+				body = append(body, kv("", txt(stateRole(c.Outcome), fmt.Sprintf("%-9s", c.Outcome), tui.Meta, " "+c.DetectedAt.In(s.zone()).Format("Jan 2 15:04")+"  "+safe(strings.Trim(c.Namespace+"/"+c.Resource, "/"))+"  "+safe(c.SLASeverity))))
 			}
 		}
 	} else if s.sre.loading {
@@ -1229,7 +1229,7 @@ func (s *state) itemDetail(ref string) page {
 				body = append(body, kv(strings.ToLower(string(m.Metric)), txt(humanDur(*m.MeanSeconds), tui.Meta, fmt.Sprintf("   mean of %d; median %s", m.N, humanDur(*m.MedianSeconds)))))
 			}
 			for _, ep := range inc.Recent {
-				body = append(body, kv("", txt(tui.Meta, ep.Started.Local().Format("Jan 2 15:04")+"  ", stateRole(ep.Status), fmt.Sprintf("%-12s", ep.Status), tui.Meta, " "+fmt.Sprintf("%-8s", safe(ep.Severity))+" for "+humanDur(ep.OpenFor))))
+				body = append(body, kv("", txt(tui.Meta, ep.Started.In(s.zone()).Format("Jan 2 15:04")+"  ", stateRole(ep.Status), fmt.Sprintf("%-12s", ep.Status), tui.Meta, " "+fmt.Sprintf("%-8s", safe(ep.Severity))+" for "+humanDur(ep.OpenFor))))
 			}
 		}
 	}

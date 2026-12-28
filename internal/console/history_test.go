@@ -75,7 +75,7 @@ func TestATimeFromAnotherDayCarriesItsDate(t *testing.T) {
 		time.Date(2025, 12, 28, 0, 30, 0, 0, time.UTC):                        "2025-12-28 00:30:00 UTC",
 		time.Date(2026, 12, 27, 22, 30, 0, 0, time.FixedZone("BRT", -3*3600)): "01:30:00 UTC",
 	} {
-		if got := clockStamp(in, now); got != want {
+		if got := clockStamp(in, now, time.UTC); got != want {
 			t.Errorf("%v: %q, want %q", in, got, want)
 		}
 	}

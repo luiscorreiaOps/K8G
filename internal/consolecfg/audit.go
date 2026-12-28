@@ -16,7 +16,8 @@ import (
 type Entry struct {
 	Time  time.Time `json:"time"`
 	Actor string    `json:"actor"`
-	// Event is set, unset, import, export, ask, run or clear-history.
+	// Event is set, unset, reset, import, export, ask, run or
+	// clear-history.
 	Event   string `json:"event"`
 	Setting string `json:"setting,omitempty"`
 	Old     string `json:"old,omitempty"`

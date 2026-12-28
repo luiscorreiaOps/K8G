@@ -92,6 +92,9 @@ contains.
 - With `--db`, console incidents show how often and since when each was
   recorded, read without writing the file; a finding's evidence names
   the object it observed and when.
+- Console time zone (`display.timezone`: local, UTC or Brasília) for
+  every time on screen, and a reset of every setting to its default
+  (Preferences, `k8g console settings reset --yes`), audited.
 - Console action log (Preferences, `k8g console history`): the last 500
   scans, investigations, commands and AI questions, with time, duration
   and outcome; clearable, never holding output or secrets.

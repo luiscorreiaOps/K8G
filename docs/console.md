@@ -437,8 +437,16 @@ same checks (a policy file that does not load stops the console). Every
 change goes to `console-audit.log` next to the file, with the time, the
 account, the setting and its old and new values.
 
-From the shell, `k8g console settings show`, `set <setting> <value>` and
-`unset <setting>` do the same, with the same checks and audit. A change
+`display.timezone` is the zone every time on screen is shown in, the
+Overview's and the action log's alike: `local` (this machine's, the
+default), `UTC` or `America/Sao_Paulo` (Brasília time). Reset every
+setting to its default, among the actions, asks first and resets on a
+second Enter within five seconds; the reset is audited with the settings
+it cleared, and flags still declare what they declare.
+
+From the shell, `k8g console settings show`, `set <setting> <value>`,
+`unset <setting>` and `reset --yes` do the same, with the same checks and
+audit. A change
 on the Preferences screen is applied on top of the file as it is then, so a
 change made from the shell while the console runs is kept; one that now
 contradicts a flag of the running console is refused.

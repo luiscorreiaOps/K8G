@@ -18,7 +18,7 @@ var Groups = []Group{
 	{Title: "HOW IT ANSWERS", About: "when the console asks, and how",
 		Names: []string{"ai.answers", "ai.language", "ai.tools", "ai.structured-output", "ai.deep-review"}},
 	{Title: "DISPLAY", About: "how the console draws",
-		Names: []string{"display.color", "display.glyphs", "display.message-seconds"}},
+		Names: []string{"display.color", "display.glyphs", "display.message-seconds", "display.timezone"}},
 }
 
 // ShortDefault is the default as a value column shows it; Default keeps the
@@ -31,11 +31,12 @@ func (f Field) ShortDefault() string {
 }
 
 var shortDefaults = map[string]string{
-	"ai.provider":    "a model on this machine",
-	"ai.endpoint":    "the provider's own",
-	"ai.model":       "none",
-	"ai.language":    "the model's own",
-	"display.glyphs": "detected",
+	"ai.provider":      "a model on this machine",
+	"ai.endpoint":      "the provider's own",
+	"ai.model":         "none",
+	"ai.language":      "the model's own",
+	"display.glyphs":   "detected",
+	"display.timezone": "local",
 }
 
 // DefaultFor is the default in force for this field given the other
