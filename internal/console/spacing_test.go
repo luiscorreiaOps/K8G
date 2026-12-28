@@ -9,8 +9,8 @@ import (
 // sectionRow is a section title as plain text draws it: " | TITLE".
 var sectionRow = regexp.MustCompile(`^\s*\| [A-Z][A-Z0-9 /'-]+(\s|$)`)
 
-// checkSpacing fails when a section title on screen lacks exactly one
-// blank row after it, or one before it unless the page opens with it.
+// checkSpacing fails when a section title on screen has a blank row
+// after it, or lacks exactly one before it unless the page opens with it.
 func checkSpacing(t *testing.T, name, view string) int {
 	t.Helper()
 	lines := strings.Split(stripStyle(view), "\n")
@@ -21,8 +21,8 @@ func checkSpacing(t *testing.T, name, view string) int {
 		}
 		seen++
 		blank := func(j int) bool { return strings.TrimSpace(lines[j]) == "" }
-		if !blank(i+1) || blank(i+2) {
-			t.Errorf("%s: %q needs exactly one blank row after it:\n%s", name, strings.TrimSpace(l), strings.Join(lines[max(0, i-2):min(len(lines), i+4)], "\n"))
+		if blank(i+1) && !blank(i+2) {
+			t.Errorf("%s: %q must sit on its content, no blank row after it:\n%s", name, strings.TrimSpace(l), strings.Join(lines[max(0, i-2):min(len(lines), i+4)], "\n"))
 		}
 		if !blank(i-1) && !strings.HasPrefix(strings.TrimSpace(lines[i-1]), "path") && !strings.Contains(lines[i-1], "----") {
 			t.Errorf("%s: %q needs a blank row before it:\n%s", name, strings.TrimSpace(l), strings.Join(lines[max(0, i-2):min(len(lines), i+3)], "\n"))
@@ -35,8 +35,8 @@ func checkSpacing(t *testing.T, name, view string) int {
 }
 
 // TestEverySectionIsSpacedTheSame pins one spacing for every screen: a
-// section title has one blank row before it and one after it, never
-// more, so no screen keeps its own distance.
+// section title has one blank row before it and none after it, so no
+// screen keeps its own distance.
 func TestEverySectionIsSpacedTheSame(t *testing.T) {
 	total := 0
 	for _, k := range []string{"o", "f", "i", "m", "c", "h"} {
@@ -67,13 +67,13 @@ func TestSpacingCollapsesAndAddsBlankRows(t *testing.T) {
 	for _, it := range p.items {
 		got = append(got, strings.TrimSpace(stripStyle(it.l.render(s.caps))))
 	}
-	want := []string{"| A", "", "a1", "", "| B", "", "b1", "", "| C", ""}
+	want := []string{"| A", "a1", "", "| B", "b1", "", "| C"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 	// A body keeps its click-to-copy lines on the text they belonged to.
 	p = spaced(page{body: []line{s.section("X", ""), nil, nil, txt("kubectl get pods")}, bodyCopy: map[int]string{3: "kubectl get pods"}})
-	if p.bodyCopy[2] != "kubectl get pods" || strings.TrimSpace(stripStyle(p.body[2].render(s.caps))) != "kubectl get pods" {
+	if p.bodyCopy[1] != "kubectl get pods" || strings.TrimSpace(stripStyle(p.body[1].render(s.caps))) != "kubectl get pods" {
 		t.Fatalf("the copy line moved away from its text: %v", p.bodyCopy)
 	}
 }

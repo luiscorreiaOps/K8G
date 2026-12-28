@@ -8,8 +8,8 @@ import (
 
 // The console spaces every section title (s.section) the same way on
 // every screen: one blank row before it, unless it opens the page, and
-// one blank row after it. spaced applies that rule to a finished page,
-// so no screen keeps its own spacing.
+// none after it, so a title sits on what it heads. spaced applies that
+// rule to a finished page, so no screen keeps its own spacing.
 
 // isSection reports whether l is a section title: " ▌ TITLE".
 func isSection(l line) bool {
@@ -47,8 +47,7 @@ func spaceLines(ls []line, prevBlank, first bool) ([]line, []int) {
 		blank := isBlank(l)
 		switch {
 		case blank && (after || len(out) > 0 && isBlank(out[len(out)-1]) || len(out) == 0 && prevBlank && !first):
-			// A blank after a title, or a second blank in a row, goes:
-			// the rule puts back exactly one.
+			// A blank after a title, or a second blank in a row, goes.
 			index[i] = max(0, len(out)-1)
 			continue
 		case isSection(l):
@@ -57,7 +56,6 @@ func spaceLines(ls []line, prevBlank, first bool) ([]line, []int) {
 			}
 			index[i] = len(out)
 			out = append(out, l)
-			out = append(out, nil)
 			after = true
 			continue
 		}
@@ -95,7 +93,7 @@ func spaceItems(items []item, prevBlank, first bool) []item {
 			if n := len(out); n > 0 && !blankItem(out[n-1]) || n == 0 && !prevBlank && !first {
 				out = append(out, item{})
 			}
-			out = append(out, it, item{})
+			out = append(out, it)
 			after = true
 			continue
 		}
@@ -121,7 +119,7 @@ func spaced(p page) page {
 	if n := len(p.head); n > 0 {
 		prevBlank = isBlank(p.head[n-1])
 		if isSection(p.head[n-1]) {
-			// spaceLines ended the head on the blank after its title.
+			// The rows sit right under a title that ends the head.
 			prevBlank = true
 		}
 	}
