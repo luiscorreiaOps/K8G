@@ -11,6 +11,12 @@ spec:
   # One replica on purpose: the receiver writes one SQLite incidents
   # database on one volume, and a second writer would contend for it.
   replicas: 1
+  # Recreate: a rolling update starts the new Pod while the old one still
+  # holds the ReadWriteOnce volume, so on another node it waits for the
+  # volume forever and the upgrade never finishes; on the same node two
+  # receivers would write the database at once.
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app.kubernetes.io/name: k8g-otlp-receive

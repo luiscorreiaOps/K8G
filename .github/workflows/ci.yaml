@@ -373,6 +373,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: release
+    permissions:
+      contents: read
+      id-token: write # keyless cosign signing of the pushed digest
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -394,6 +397,7 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Publish container image
+        id: push
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
@@ -405,3 +409,16 @@ jobs:
           tags: |
             ${{ secrets.DOCKERHUB_USERNAME }}/k8g:latest
             ${{ secrets.DOCKERHUB_USERNAME }}/k8g:${{ github.sha }}
+      # The digest is signed, as release images are, so a pull of :latest
+      # or :<sha> can be verified with cosign against this workflow.
+      - name: Install cosign
+        if: steps.push.outputs.digest != ''
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign the pushed image (keyless)
+        if: steps.push.outputs.digest != ''
+        env:
+          IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/k8g
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          cosign sign --yes "$IMAGE@$DIGEST"

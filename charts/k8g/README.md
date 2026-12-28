@@ -236,6 +236,16 @@ traffic instead, declare it with `metrics.allowPlaintextListen: true` (or
 `a2a.allowPlaintextListen`); the chart refuses to render plain HTTP on a
 routable address without one of the two, and refuses both at once.
 
+The TLS pair of `metrics.tls`, `a2a.tls` and the Guardian webhook (without
+cert-manager) is generated once and then reused through Helm `lookup`. Tools
+that render with `helm template`, such as Argo CD, cannot look it up: every
+sync generates a new CA, which breaks clients that pinned the old one and,
+for the webhook, leaves a window where the API server and the Pod disagree
+until the Pod reloads the new Secret. With such tools use
+`guardianWebhook.certManager.enabled=true` for the webhook and mesh mTLS
+(`allowPlaintextListen`) or loopback for metrics and a2a. `helm upgrade` and
+Flux (which runs Helm itself) keep the pair.
+
 The opt-out labels are validated against Kuma 3.0 in iptables mode; Kuma CNI
 mode follows the upstream behavior described above.
 
@@ -488,9 +498,11 @@ refuse work, timeouts, rejected credentials and 5xx answers are warnings.
 
 ## NetworkPolicy
 
-`networkPolicy.enabled=true` adds a NetworkPolicy for the scan, api, metrics
-or a2a Pods of the release: ingress is denied except to a reachable metrics or
-a2a listener. With the operator or the Guardian webhook enabled, each gets its
+`networkPolicy.enabled=true` adds a NetworkPolicy for the scan, api, metrics,
+a2a or otlp-receive Pods of the release: ingress is denied except to a
+reachable metrics, a2a or otlp-receive listener, from any source unless
+`networkPolicy.ingressFrom` lists peers (for example the namespace Prometheus
+runs in). With the operator or the Guardian webhook enabled, each gets its
 own NetworkPolicy too:
 
 - the operator accepts ingress only on its health port (8081; metrics stay on

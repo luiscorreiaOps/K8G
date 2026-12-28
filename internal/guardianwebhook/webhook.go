@@ -136,8 +136,8 @@ type Handler struct {
 	// (each one buffers up to maxReviewBytes plus its decoded form). A
 	// request that finds every slot busy waits up to inFlightWait, then
 	// gets 429 and the API server applies the webhook's failurePolicy.
-	// Zero or negative means DefaultMaxInFlight. /readyz and /status are
-	// not counted. The body is read before a slot is taken (see
+	// Zero or negative means DefaultMaxInFlight. /livez, /readyz and
+	// /status are not counted. The body is read before a slot is taken (see
 	// reviewReadTimeout), so a slot only covers decoding and evaluation.
 	MaxInFlight int
 	// RequireClientCert answers 401 to any AdmissionReview whose TLS
@@ -267,6 +267,18 @@ type Status struct {
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
+	// /livez answers as long as the server can serve a request at all; it
+	// does not depend on the policy, so a policy that fails to load makes
+	// the Pod unready (/readyz) without restarting it, while a hung
+	// process is restarted instead of failing open or closed for good.
+	if r.URL.Path == "/livez" {
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		_, _ = w.Write([]byte(`{"live":true}` + "\n"))
+		return
+	}
 	if r.URL.Path == "/readyz" {
 		if r.Method != http.MethodGet {
 			w.WriteHeader(http.StatusMethodNotAllowed)

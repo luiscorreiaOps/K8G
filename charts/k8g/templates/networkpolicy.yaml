@@ -15,14 +15,26 @@ spec:
     - ports:
         - port: {{ .Values.metrics.port }}
           protocol: TCP
+      {{- with .Values.networkPolicy.ingressFrom }}
+      from:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
     {{- else if and (eq .Values.mode "a2a") .Values.a2a.service.enabled (ne .Values.a2a.listenAddress "127.0.0.1") }}
     - ports:
         - port: {{ .Values.a2a.port }}
           protocol: TCP
+      {{- with .Values.networkPolicy.ingressFrom }}
+      from:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
     {{- else if and (eq .Values.mode "otlp-receive") .Values.otlpReceive.service.enabled (ne .Values.otlpReceive.listenAddress "127.0.0.1") }}
     - ports:
         - port: {{ .Values.otlpReceive.port }}
           protocol: TCP
+      {{- with .Values.networkPolicy.ingressFrom }}
+      from:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
     {{- end }}
     {{/* mode=api and mode=scan never accept ingress: the API listener is
          always loopback-only. */}}

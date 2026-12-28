@@ -369,6 +369,10 @@ func TestAdmissionReviewsBeyondMaxInFlightGet429AfterWaiting(t *testing.T) {
 	if resp, err := http.Get(srv.URL + "/readyz"); err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("readyz must not be limited, got %v %v", resp, err)
 	}
+	// Nor is /livez: a busy webhook must not be restarted for being busy.
+	if resp, err := http.Get(srv.URL + "/livez"); err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("livez must not be limited, got %v %v", resp, err)
+	}
 	release()
 	if out := post(t, h, review("u2", "", "namespaces", "DELETE", "", "k8g-action-lab")); out.Response == nil || out.Response.Allowed {
 		t.Fatalf("expected the freed slot to serve and deny the protected delete, got %+v", out.Response)

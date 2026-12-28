@@ -220,6 +220,13 @@ spec:
               drop: [ALL]
           resources:
             {{- toYaml $gw.resources | nindent 12 }}
+          livenessProbe:
+            # Independent of the policy: only a process that stopped
+            # answering is restarted.
+            httpGet: {path: /livez, port: 8443, scheme: HTTPS}
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            failureThreshold: 3
           readinessProbe:
             # Not ready until the configured policy (file or GuardianPolicy)
             # has loaded once, so a wrong mount or missing object is visible

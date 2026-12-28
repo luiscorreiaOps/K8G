@@ -182,7 +182,8 @@
       "required": [
         "enabled",
         "egress",
-        "guardianWebhookFrom"
+        "guardianWebhookFrom",
+        "ingressFrom"
       ],
       "properties": {
         "enabled": {
@@ -196,6 +197,12 @@
           }
         },
         "guardianWebhookFrom": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "ingressFrom": {
           "type": "array",
           "items": {
             "type": "object"

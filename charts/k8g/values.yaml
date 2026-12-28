@@ -150,6 +150,12 @@ networkPolicy:
   # health port (8081) and the webhook only on 8443; the webhook gets no
   # egress at all unless guardianWebhook.policyCRD is enabled.
   enabled: false
+  # Sources allowed to reach the metrics, a2a or otlp-receive port, as
+  # NetworkPolicy "from" peers. Empty allows any source (each endpoint
+  # still requires its bearer token). To restrict it, list the callers,
+  # e.g. the Prometheus namespace:
+  # - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}
+  ingressFrom: []
   # Sources allowed to reach the Guardian webhook on 8443, as NetworkPolicy
   # "from" peers. Empty allows any source, because the API server is not a
   # Pod that selectors can match and managed control planes (EKS, GKE, AKS)

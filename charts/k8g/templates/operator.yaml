@@ -180,6 +180,18 @@ metadata:
     app.kubernetes.io/name: {{ $opName }}
 spec:
   replicas: {{ .Values.operator.replicas }}
+  {{- $statePVC := .Values.operator.remediation.statePVC.existingClaim }}
+  {{- range .Values.operator.clusters }}
+  {{- if dig "remediation" "statePVC" "existingClaim" "" . }}{{ $statePVC = true }}{{ end }}
+  {{- end }}
+  {{- if $statePVC }}
+  # Recreate while a remediation state volume is mounted: a rolling update
+  # starts the new Pod while the old one still holds the ReadWriteOnce
+  # volume, so on another node it waits for the volume forever and the
+  # upgrade never finishes.
+  strategy:
+    type: Recreate
+  {{- end }}
   selector:
     matchLabels:
       app.kubernetes.io/name: {{ $opName }}

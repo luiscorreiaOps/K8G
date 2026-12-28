@@ -212,6 +212,13 @@ func TestReadyzFailsUntilTheConfiguredPolicyLoads(t *testing.T) {
 	if code := get(); code != http.StatusServiceUnavailable {
 		t.Fatalf("missing GuardianPolicy: want 503, got %d", code)
 	}
+	// Unready, but alive: a policy that does not load must not make the
+	// kubelet restart the Pod in a loop.
+	if resp, err := http.Get(srv.URL + "/livez"); err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("livez with no policy loaded: %v %v", resp, err)
+	} else {
+		resp.Body.Close()
+	}
 	good := &guardianv1alpha1.GuardianPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "k8g-system"},
 		Spec:       guardianv1alpha1.GuardianPolicySpec{Version: "crd-1", Rules: []guardianv1alpha1.RuleSpec{{Name: "r", Resources: []string{"secrets"}, Operations: []string{"DELETE"}, Reason: "no"}}},
