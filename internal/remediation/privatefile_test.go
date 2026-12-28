@@ -57,7 +57,7 @@ func TestReadPrivateStillRefusesWhatIsNotPrivate(t *testing.T) {
 	cases := map[string]string{
 		"world-readable":                 write("world.json", 0o644),
 		"group-writable":                 write("gw.json", 0o620),
-		"group-readable, user-owned":     write("gr.json", 0o640),
+		"group-readable, user-owned":     groupReadable(t, write("gr.json", 0o640)),
 		"executable by group":            write("gx.json", 0o610),
 		"a symlink out of its directory": escape,
 		"a directory":                    dir,
@@ -72,4 +72,18 @@ func TestReadPrivateStillRefusesWhatIsNotPrivate(t *testing.T) {
 	if err := ReadPrivate(write("ok.json", 0o600), &v); err != nil {
 		t.Fatalf("a 0600 file was refused: %v", err)
 	}
+}
+
+// groupReadable keeps p a group-readable file the rule must refuse. Run as
+// root (as in a CI container), the file is root-owned in root's group,
+// which is the mounted-Secret case the rule accepts, so it is moved to
+// another group: the refusal still comes from the group rule.
+func groupReadable(t *testing.T, p string) string {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		if err := os.Chown(p, 0, os.Getegid()+4242); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return p
 }
