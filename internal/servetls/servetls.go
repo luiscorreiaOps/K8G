@@ -5,6 +5,7 @@
 package servetls
 
 import (
+	"bytes"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
@@ -25,12 +26,13 @@ type Config struct {
 	// ClientCAFile, if set, requires a client certificate signed by this
 	// CA on every connection (mutual TLS).
 	ClientCAFile string
-	// CRLFile, if set, is a PEM or DER CRL checked against the verified
-	// client certificate's serial on every handshake, so one certificate
-	// can be revoked without distrusting the CA. It is reloaded when the
-	// file changes and must be signed by a ClientCAFile CA. A CRL past its
-	// NextUpdate refuses every connection (fail closed). Requires
-	// ClientCAFile.
+	// CRLFile, if set, holds the CRL of every CA that issues client
+	// certificates (PEM, one block per CA, or a single DER CRL). Each
+	// handshake checks the verified client certificate's serial against
+	// the CRL its own issuer signed, so one certificate can be revoked
+	// without distrusting the CA. It is reloaded when the file changes. A
+	// client whose issuer has no CRL in the file, or whose CRL is past its
+	// NextUpdate, is refused (fail closed). Requires ClientCAFile.
 	CRLFile string
 	// AllowedClientNames, if set, requires the verified client
 	// certificate's Subject.CommonName to match one entry, for when the CA
@@ -62,35 +64,6 @@ func loadCertPool(path string) (*x509.CertPool, error) {
 		return nil, errors.New("no certificates found in " + path)
 	}
 	return pool, nil
-}
-
-// loadCACerts returns each PEM certificate in path individually so a CRL
-// signature can be checked against a specific CA.
-func loadCACerts(path string) ([]*x509.Certificate, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	var certs []*x509.Certificate
-	for {
-		var block *pem.Block
-		block, raw = pem.Decode(raw)
-		if block == nil {
-			break
-		}
-		if block.Type != "CERTIFICATE" {
-			continue
-		}
-		cert, err := x509.ParseCertificate(block.Bytes)
-		if err != nil {
-			return nil, err
-		}
-		certs = append(certs, cert)
-	}
-	if len(certs) == 0 {
-		return nil, errors.New("no certificates found in " + path)
-	}
-	return certs, nil
 }
 
 // fileCache reloads a parsed value when a file's modification time or
@@ -160,20 +133,49 @@ func newCertReloader(certFile, keyFile string) *fileCache[*tls.Certificate] {
 	}}
 }
 
-func parseCRL(raw []byte) (*x509.RevocationList, error) {
-	if block, _ := pem.Decode(raw); block != nil {
-		raw = block.Bytes
+// parseCRLs reads every CRL in raw: a PEM file may hold one per CA, or
+// raw is a single DER CRL.
+func parseCRLs(raw []byte) ([]*x509.RevocationList, error) {
+	var lists []*x509.RevocationList
+	rest := raw
+	for {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		if block.Type != "X509 CRL" {
+			continue
+		}
+		list, err := x509.ParseRevocationList(block.Bytes)
+		if err != nil {
+			return nil, err
+		}
+		lists = append(lists, list)
 	}
-	return x509.ParseRevocationList(raw)
+	if len(lists) == 0 {
+		list, err := x509.ParseRevocationList(raw)
+		if err != nil {
+			return nil, err
+		}
+		lists = append(lists, list)
+	}
+	return lists, nil
 }
 
 // verifyNotRevokedAndAllowed builds the callback enforcing CRLFile and
 // AllowedClientNames on a chain that RequireAndVerifyClientCert has
 // already verified against ClientCAFile.
-func (c Config) verifyNotRevokedAndAllowed(caCerts []*x509.Certificate) (func([][]byte, [][]*x509.Certificate) error, error) {
-	var crlCache *fileCache[*x509.RevocationList]
+//
+// A serial number is unique only per issuer, so the leaf is checked
+// against the CRL its own issuer (the next certificate of the verified
+// chain) signed, matched by issuer name and verified by that issuer's key.
+// A leaf whose issuer has no CRL in the file is refused: with several
+// client CAs, one CA's CRL says nothing about another's certificates.
+func (c Config) verifyNotRevokedAndAllowed() (func([][]byte, [][]*x509.Certificate) error, error) {
+	var crlCache *fileCache[[]*x509.RevocationList]
 	if c.CRLFile != "" {
-		crlCache = &fileCache[*x509.RevocationList]{path: c.CRLFile, parse: parseCRL}
+		crlCache = &fileCache[[]*x509.RevocationList]{path: c.CRLFile, parse: parseCRLs}
 		if _, err := crlCache.get(); err != nil {
 			return nil, err
 		}
@@ -182,24 +184,29 @@ func (c Config) verifyNotRevokedAndAllowed(caCerts []*x509.Certificate) (func([]
 		if len(verifiedChains) == 0 || len(verifiedChains[0]) == 0 {
 			return errors.New("no verified client certificate chain")
 		}
-		leaf := verifiedChains[0][0]
+		chain := verifiedChains[0]
+		leaf := chain[0]
 		if crlCache != nil {
-			list, err := crlCache.get()
+			lists, err := crlCache.get()
 			if err != nil {
 				return err
 			}
-			if time.Now().After(list.NextUpdate) {
-				return errors.New("client certificate revocation list is stale (past its NextUpdate)")
+			issuer := leaf
+			if len(chain) > 1 {
+				issuer = chain[1]
 			}
-			var signedByAKnownCA bool
-			for _, ca := range caCerts {
-				if list.CheckSignatureFrom(ca) == nil {
-					signedByAKnownCA = true
+			var list *x509.RevocationList
+			for _, l := range lists {
+				if bytes.Equal(l.RawIssuer, issuer.RawSubject) && l.CheckSignatureFrom(issuer) == nil {
+					list = l
 					break
 				}
 			}
-			if !signedByAKnownCA {
-				return errors.New("client certificate revocation list is not signed by a trusted CA")
+			if list == nil {
+				return errors.New("no revocation list signed by the client certificate's issuer")
+			}
+			if time.Now().After(list.NextUpdate) {
+				return errors.New("client certificate revocation list is stale (past its NextUpdate)")
 			}
 			for _, revoked := range list.RevokedCertificateEntries {
 				if revoked.SerialNumber.Cmp(leaf.SerialNumber) == 0 {
@@ -243,13 +250,9 @@ func (c Config) Serve(server *http.Server, listener net.Listener) error {
 		if err != nil {
 			return err
 		}
-		caCerts, err := loadCACerts(c.ClientCAFile)
-		if err != nil {
-			return err
-		}
 		tlsConfig.ClientCAs = pool
 		tlsConfig.ClientAuth = tls.RequireAndVerifyClientCert
-		verify, err := c.verifyNotRevokedAndAllowed(caCerts)
+		verify, err := c.verifyNotRevokedAndAllowed()
 		if err != nil {
 			return err
 		}

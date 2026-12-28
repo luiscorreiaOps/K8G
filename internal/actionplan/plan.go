@@ -59,6 +59,14 @@ var scalableKinds = map[string]bool{"Deployment": true, "StatefulSet": true}
 var restartableKinds = map[string]bool{"Deployment": true, "StatefulSet": true, "DaemonSet": true}
 var coverageResourceNames = map[string]string{"Deployment": "deployments", "StatefulSet": "statefulsets", "DaemonSet": "daemonsets", hpaKind: "horizontalpodautoscalers"}
 
+// Operations is every operation a plan may carry, in the order the plan
+// schema lists them. Each entry point that drafts or accepts a plan (the
+// CLI, the operator's RemediationPlan, the CRD and the schemas) is tested
+// against it, so an operation cannot exist in one and be missing in another.
+func Operations() []string {
+	return []string{"scale-up", "restart", "fix-probe", "bump-memory-limit", "bump-cpu-limit", "bump-cpu-request", "bump-memory-request", "raise-hpa-max"}
+}
+
 // containerOperations target one container of a workload's pod template.
 var containerOperations = map[string]bool{"fix-probe": true, "bump-memory-limit": true, "bump-cpu-limit": true, "bump-cpu-request": true, "bump-memory-request": true}
 

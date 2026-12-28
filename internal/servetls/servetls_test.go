@@ -663,7 +663,7 @@ func TestCRLReloadFailureStaysFailClosed(t *testing.T) {
 	dir := t.TempDir()
 	ca := newTestCA(t, "client-ca")
 	crlFile := ca.crl(t, dir, "clients", nil, time.Now().Add(time.Hour))
-	c := &fileCache[*x509.RevocationList]{path: crlFile, parse: parseCRL}
+	c := &fileCache[[]*x509.RevocationList]{path: crlFile, parse: parseCRLs}
 	if _, err := c.get(); err != nil {
 		t.Fatal(err)
 	}
@@ -676,5 +676,81 @@ func TestCRLReloadFailureStaysFailClosed(t *testing.T) {
 	}
 	if _, err := c.get(); err == nil {
 		t.Fatal("an unreadable revocation list must be an error, never the stale cached one")
+	}
+}
+
+// TestRevocationIsCheckedAgainstTheLeafsOwnIssuer: serial numbers are
+// unique per issuer only. With two client CAs, each certificate must be
+// checked against its own CA's CRL: a serial revoked by one CA must not
+// refuse the other CA's certificate, a certificate revoked by the second
+// CA must not pass because only the first CRL was read, and a CA with no
+// CRL in the file is refused.
+func TestRevocationIsCheckedAgainstTheLeafsOwnIssuer(t *testing.T) {
+	dir := t.TempDir()
+	serverCA := newTestCA(t, "server-ca")
+	certFile, keyFile := serverCA.leaf(t, dir, "server", []string{"server.test"}, true, 2)
+	caA, caB, caC := newTestCA(t, "client-ca-a"), newTestCA(t, "client-ca-b"), newTestCA(t, "client-ca-c")
+	clientCAFile := filepath.Join(dir, "client-cas.crt")
+	var bundle []byte
+	for _, ca := range []testCA{caA, caB, caC} {
+		bundle = append(bundle, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.cert.Raw})...)
+	}
+	if err := os.WriteFile(clientCAFile, bundle, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dirA, dirB, dirC := t.TempDir(), t.TempDir(), t.TempDir()
+	crlA, err := os.ReadFile(caA.crl(t, dirA, "a", []int64{20}, time.Now().Add(time.Hour)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	crlB, err := os.ReadFile(caB.crl(t, dirB, "b", []int64{30}, time.Now().Add(time.Hour)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	crlFile := filepath.Join(dir, "clients.crl")
+	if err := os.WriteFile(crlFile, append(crlA, crlB...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := Config{CertFile: certFile, KeyFile: keyFile, ClientCAFile: clientCAFile, CRLFile: crlFile}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })}
+	go c.Serve(server, listener)
+	defer server.Close()
+	time.Sleep(50 * time.Millisecond)
+	trust := x509.NewCertPool()
+	trust.AddCert(serverCA.cert)
+	accepted := func(ca testCA, d, cn string, serial int64) bool {
+		cf, kf := ca.leaf(t, d, cn, nil, false, serial)
+		pair, err := tls.LoadX509KeyPair(cf, kf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client := &http.Client{Timeout: time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: trust, ServerName: "server.test", Certificates: []tls.Certificate{pair}}}}
+		resp, err := client.Get("https://" + listener.Addr().String())
+		if err != nil {
+			return false
+		}
+		resp.Body.Close()
+		return true
+	}
+	for _, tc := range []struct {
+		name   string
+		ca     testCA
+		dir    string
+		serial int64
+		want   bool
+	}{
+		{"CA A, revoked serial", caA, dirA, 20, false},
+		{"CA A, good serial", caA, dirA, 10, true},
+		{"CA B, the serial CA A revoked", caB, dirB, 20, true},
+		{"CA B, revoked in the second CRL of the file", caB, dirB, 30, false},
+		{"CA C, which has no CRL", caC, dirC, 10, false},
+	} {
+		if got := accepted(tc.ca, tc.dir, tc.name, tc.serial); got != tc.want {
+			t.Errorf("%s: accepted=%v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

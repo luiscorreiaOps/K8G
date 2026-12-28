@@ -254,8 +254,20 @@ func main() {
 				os.Exit(1)
 			}
 		}
+		// A RemediationPlan acts only in its policy's namespace, and the plan
+		// is drafted from a snapshot of exactly that namespace. Collection for
+		// investigations may cover every namespace; remediation never does.
+		if cc.Namespace != "" && cc.Namespace != policy.Namespace {
+			ctrl.Log.Error(nil, "cluster "+cc.Name+" collects namespace "+cc.Namespace+" but its remediation policy covers namespace "+policy.Namespace+"; every RemediationPlan would be refused. Collect the policy's namespace, or leave the namespace empty")
+			os.Exit(1)
+		}
+		remediationOpts := collectOpts
+		remediationOpts.Namespace, remediationOpts.AllNamespaces = policy.Namespace, false
+		remediationCollect := func(ctx context.Context) (domain.Bundle, error) {
+			return collector.Collect(ctx, dynClient, restCfg, clusterID, remediationOpts), nil
+		}
 		remediations[cc.Name] = &operator.ClusterRemediation{
-			Collect:        collect,
+			Collect:        remediationCollect,
 			Policy:         policy,
 			PolicyPath:     cc.Remediation.PolicyPath,
 			Signer:         signer,

@@ -178,3 +178,38 @@ func TestEffectiveAllNamespacesBundleCoversEveryNamespace(t *testing.T) {
 		t.Fatalf("bundle scoped to another namespace must stay unknown, got %+v", d)
 	}
 }
+
+// TestEffectiveCountsTheGroupsKubernetesAddsToEveryIdentity: a binding to
+// system:authenticated, system:serviceaccounts or a namespace's
+// system:serviceaccounts:<ns> grants every identity in it. Missing them
+// answered "denied" for exactly the broad bindings a review needs to find.
+func TestEffectiveCountsTheGroupsKubernetesAddsToEveryIdentity(t *testing.T) {
+	secretsReader := ev("cr", domain.Observation{Ref: domain.ResourceRef{Kind: "ClusterRole", Name: "secrets-reader"}, Rules: []domain.PolicyRule{{APIGroups: []string{""}, Resources: []string{"secrets"}, Verbs: []string{"get"}}}})
+	bound := func(group string) domain.Bundle {
+		return domain.Bundle{Evidence: []domain.Evidence{secretsReader,
+			ev("crb", domain.Observation{Ref: domain.ResourceRef{Kind: "ClusterRoleBinding", Name: "broad"}, RoleRefKind: "ClusterRole", RoleRefName: "secrets-reader", Subjects: []domain.Subject{{Kind: "Group", Name: group}}}),
+		}}
+	}
+	sa := domain.Subject{Kind: "ServiceAccount", Name: "app", Namespace: "demo"}
+	user := domain.Subject{Kind: "User", Name: "alice"}
+	for _, tc := range []struct {
+		group   string
+		subject domain.Subject
+		allowed bool
+		known   bool
+	}{
+		{"system:authenticated", sa, true, true},
+		{"system:serviceaccounts", sa, true, true},
+		{"system:serviceaccounts:demo", sa, true, true},
+		{"system:serviceaccounts:other", sa, false, true},
+		{"system:authenticated", user, true, true},
+		{"system:serviceaccounts", user, false, true},
+		{"platform-admins", user, false, false},
+		{"platform-admins", sa, false, true},
+	} {
+		d := Effective(bound(tc.group), allComplete, tc.subject, "get", "", "secrets", "", "")
+		if d.Allowed != tc.allowed || d.Known != tc.known {
+			t.Errorf("%s bound, %s %s: got allowed=%v known=%v, want %v %v (%s)", tc.group, tc.subject.Kind, tc.subject.Name, d.Allowed, d.Known, tc.allowed, tc.known, d.Reason)
+		}
+	}
+}

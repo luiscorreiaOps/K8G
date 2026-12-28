@@ -9,10 +9,14 @@ package k8sauth
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"sync"
+	"time"
 
 	"github.com/luiscorreiaOps/K8G/internal/domain"
+	"golang.org/x/time/rate"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -27,6 +31,71 @@ import (
 type Verifier struct {
 	Client    kubernetes.Interface
 	Namespace string
+
+	once     sync.Once
+	reviews  *rate.Limiter
+	inFlight chan struct{}
+	mu       sync.Mutex
+	allowed  map[[sha256.Size]byte]allowedIdentity
+}
+
+// An unauthenticated client chooses the bearer token, so every request with
+// a fresh random token would otherwise become a TokenReview and a
+// SubjectAccessReview against the API server, spending this process's own
+// API priority-and-fairness share. Reviews are therefore rate-limited and
+// bounded in flight; an identity that passed both is remembered for
+// allowedTTL, so its own requests do not compete with that budget.
+const (
+	reviewsPerSecond = 5
+	reviewBurst      = 20
+	maxInFlight      = 4
+	maxTokenBytes    = 16 << 10
+	allowedTTL       = 10 * time.Second
+	maxAllowed       = 512
+)
+
+type allowedIdentity struct {
+	username string
+	expires  time.Time
+}
+
+// ErrReviewBudget is returned, without contacting the API server, when the
+// review rate or concurrency budget is spent.
+var ErrReviewBudget = errors.New("k8sauth: token review budget exhausted")
+
+func (v *Verifier) init() {
+	v.once.Do(func() {
+		v.reviews = rate.NewLimiter(reviewsPerSecond, reviewBurst)
+		v.inFlight = make(chan struct{}, maxInFlight)
+		v.allowed = map[[sha256.Size]byte]allowedIdentity{}
+	})
+}
+
+func (v *Verifier) remembered(key [sha256.Size]byte, now time.Time) (string, bool) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	a, ok := v.allowed[key]
+	if !ok || now.After(a.expires) {
+		delete(v.allowed, key)
+		return "", false
+	}
+	return a.username, true
+}
+
+func (v *Verifier) remember(key [sha256.Size]byte, username string, now time.Time) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if len(v.allowed) >= maxAllowed {
+		for k, a := range v.allowed {
+			if now.After(a.expires) {
+				delete(v.allowed, k)
+			}
+		}
+		if len(v.allowed) >= maxAllowed {
+			return
+		}
+	}
+	v.allowed[key] = allowedIdentity{username: username, expires: now.Add(allowedTTL)}
 }
 
 func New(client kubernetes.Interface, namespace string) (*Verifier, error) {
@@ -47,6 +116,32 @@ func (v *Verifier) Verify(ctx context.Context, token string) (string, error) {
 	if token == "" {
 		return "", errors.New("k8sauth: empty token")
 	}
+	if len(token) > maxTokenBytes {
+		return "", errors.New("k8sauth: token too large")
+	}
+	v.init()
+	key := sha256.Sum256([]byte(token))
+	if username, ok := v.remembered(key, time.Now()); ok {
+		return username, nil
+	}
+	if !v.reviews.Allow() {
+		return "", ErrReviewBudget
+	}
+	select {
+	case v.inFlight <- struct{}{}:
+		defer func() { <-v.inFlight }()
+	default:
+		return "", ErrReviewBudget
+	}
+	username, err := v.review(ctx, token)
+	if err != nil {
+		return "", err
+	}
+	v.remember(key, username, time.Now())
+	return username, nil
+}
+
+func (v *Verifier) review(ctx context.Context, token string) (string, error) {
 	review, err := v.Client.AuthenticationV1().TokenReviews().Create(ctx, &authenticationv1.TokenReview{
 		Spec: authenticationv1.TokenReviewSpec{Token: token},
 	}, metav1.CreateOptions{})

@@ -290,3 +290,43 @@ func TestRemediationPlanDraftNewOperations(t *testing.T) {
 		t.Fatal("raise-hpa-max drafted for a non-HPA target")
 	}
 }
+
+// TestRemediationPlanRunsUnderThePolicyOnDisk: each execution re-reads the
+// policy, so a policy narrowed or removed after the operator started
+// applies to the next RemediationPlan instead of the one loaded at startup.
+func TestRemediationPlanRunsUnderThePolicyOnDisk(t *testing.T) {
+	policy, key, state := remediationAuthority(t)
+	run := func(path string) engine.RemediationPlanStatus {
+		t.Helper()
+		rp := newRemediationPlan(policy, "restart")
+		cl := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(rp).WithStatusSubresource(&engine.RemediationPlan{}).Build()
+		r := &RemediationPlanReconciler{
+			Client: cl, DefaultCluster: "default",
+			Clusters: map[string]*ClusterRemediation{"default": {
+				Policy: policy, PolicyPath: path, Key: key, State: state,
+				Collect: func(context.Context) (domain.Bundle, error) { return remediationPlanBundle(policy), nil },
+			}},
+		}
+		req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "demo", Name: "rp"}}
+		if _, err := r.Reconcile(context.Background(), req); err != nil {
+			t.Fatal(err)
+		}
+		var got engine.RemediationPlan
+		if err := cl.Get(context.Background(), req.NamespacedName, &got); err != nil {
+			t.Fatal(err)
+		}
+		return got.Status
+	}
+	moved := policy
+	moved.Namespace = "elsewhere"
+	path := filepath.Join(t.TempDir(), "policy.json")
+	if err := remediation.WritePrivate(path, moved); err != nil {
+		t.Fatal(err)
+	}
+	if got := run(path); got.Phase != engine.RemediationPhaseRejected || !strings.Contains(got.Message, `covers namespace "elsewhere"`) {
+		t.Fatalf("a policy moved to another namespace on disk must refuse the plan, got %+v", got)
+	}
+	if got := run(filepath.Join(t.TempDir(), "missing.json")); got.Phase != engine.RemediationPhaseFailed || !strings.Contains(got.Message, "remediation policy unreadable") {
+		t.Fatalf("a removed policy must stop execution, got %+v", got)
+	}
+}

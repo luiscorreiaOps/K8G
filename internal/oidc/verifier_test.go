@@ -278,3 +278,64 @@ func TestUnknownKidRefreshesAreRateLimited(t *testing.T) {
 		t.Fatal("the old kid is gone after rotation")
 	}
 }
+
+// TestADownIssuerIsNotAskedOncePerRequest: tokens are chosen by the
+// client, so while the issuer is unreachable each request must not become
+// a discovery request of its own.
+func TestADownIssuerIsNotAskedOncePerRequest(t *testing.T) {
+	ti := newTestIssuer(t)
+	defer ti.close()
+	var calls int
+	ti.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		http.Error(w, "down", http.StatusServiceUnavailable)
+	})
+	v, err := New(ti.issuer, "k8g-api", 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := ti.mint(t, validClaims(ti.issuer, "k8g-api", "alice"))
+	for range 50 {
+		if _, err := v.Verify(context.Background(), token); err == nil {
+			t.Fatal("verified without keys")
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("50 requests against a down issuer caused %d requests to it, want 1", calls)
+	}
+}
+
+// TestAMovedJWKSIsFollowedOnTheNextRefresh: the issuer may move its
+// jwks_uri; the next refresh must follow the discovery document instead of
+// the address seen at startup.
+func TestAMovedJWKSIsFollowedOnTheNextRefresh(t *testing.T) {
+	ti := newTestIssuer(t)
+	defer ti.close()
+	v, err := New(ti.issuer, "k8g-api", 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.Verify(context.Background(), ti.mint(t, validClaims(ti.issuer, "k8g-api", "alice"))); err != nil {
+		t.Fatal(err)
+	}
+	inner := ti.srv.Config.Handler
+	ti.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/keys":
+			http.NotFound(w, r)
+		case "/keys-v2":
+			r.URL.Path = "/keys"
+			inner.ServeHTTP(w, r)
+		default:
+			inner.ServeHTTP(w, r)
+		}
+	})
+	ti.jwksURI = ti.srv.URL + "/keys-v2"
+	ti.kid = "test-key-2"
+	v.mu.Lock()
+	v.fetchedAt = time.Now().Add(-2 * keysCacheTTL)
+	v.mu.Unlock()
+	if sub, err := v.Verify(context.Background(), ti.mint(t, validClaims(ti.issuer, "k8g-api", "bob"))); err != nil || sub != "bob" {
+		t.Fatalf("a JWKS moved by the issuer was not followed: %q %v", sub, err)
+	}
+}

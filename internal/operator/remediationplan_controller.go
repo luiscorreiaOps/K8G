@@ -13,6 +13,7 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -43,6 +44,25 @@ func (c *ClusterRemediation) reload() (remediation.Policy, error) {
 	var p remediation.Policy
 	err := remediation.ReadPrivate(c.PolicyPath, &p)
 	return p, err
+}
+
+// current is the policy one execution runs under: re-read from PolicyPath,
+// so a revocation or a narrowed target on disk applies to the next plan
+// rather than only after a restart, and Execute's own mid-run re-read
+// compares against the same document. Policy is used only when no
+// PolicyPath is set (tests); the operator binary always sets it.
+func (c *ClusterRemediation) current() (remediation.Policy, error) {
+	if c.PolicyPath == "" {
+		return c.Policy, nil
+	}
+	p, err := c.reload()
+	if err != nil {
+		return remediation.Policy{}, err
+	}
+	if err := p.Validate(); err != nil {
+		return remediation.Policy{}, err
+	}
+	return p, nil
 }
 
 // RemediationPlanReconciler is the only reconciler that changes live cluster
@@ -99,6 +119,8 @@ func (r *RemediationPlanReconciler) draft(b domain.Bundle, spec engine.Remediati
 		return actionplan.BuildBumpMemoryLimit(b, spec.Target.Kind, spec.Target.Name, spec.ContainerName, now)
 	case "bump-cpu-request":
 		return actionplan.BuildBumpCPURequest(b, spec.Target.Kind, spec.Target.Name, spec.ContainerName, now)
+	case "bump-cpu-limit":
+		return actionplan.BuildBumpCPULimit(b, spec.Target.Kind, spec.Target.Name, spec.ContainerName, now)
 	case "bump-memory-request":
 		return actionplan.BuildBumpMemoryRequest(b, spec.Target.Kind, spec.Target.Name, spec.ContainerName, now)
 	case "raise-hpa-max":
@@ -145,8 +167,19 @@ func (r *RemediationPlanReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	if next == rp.Status {
 		return ctrl.Result{}, nil
 	}
-	rp.Status = next
-	if err := r.Client.Status().Update(ctx, &rp); err != nil {
+	// A plan that ran must not lose its outcome to a write conflict: a
+	// retry would reconcile again, and the cooldown would then record an
+	// executed change as Rejected. The status is re-applied to the latest
+	// object instead.
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		var latest engine.RemediationPlan
+		if err := r.Client.Get(ctx, req.NamespacedName, &latest); err != nil {
+			return err
+		}
+		latest.Status = next
+		return r.Client.Status().Update(ctx, &latest)
+	})
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, nil
@@ -165,9 +198,13 @@ func (r *RemediationPlanReconciler) execute(ctx context.Context, namespace strin
 	if err != nil {
 		return engine.RemediationPhaseFailed, "", err.Error(), false
 	}
-	if cluster.Policy.Namespace != namespace {
+	policy, err := cluster.current()
+	if err != nil {
+		return engine.RemediationPhaseFailed, "", "remediation policy unreadable or invalid: " + err.Error(), false
+	}
+	if policy.Namespace != namespace {
 		return engine.RemediationPhaseRejected, "", fmt.Sprintf("%s: the remediation policy for this cluster covers namespace %q, not the RemediationPlan's namespace %q; create the RemediationPlan in the policy's namespace",
-			ReasonPolicyNamespaceMismatch, cluster.Policy.Namespace, namespace), false
+			ReasonPolicyNamespaceMismatch, policy.Namespace, namespace), false
 	}
 	b, err := cluster.Collect(ctx)
 	if err != nil {
@@ -193,7 +230,7 @@ func (r *RemediationPlanReconciler) execute(ctx context.Context, namespace strin
 	}
 	digest = actionplan.Digest(plan)
 
-	execScope, err := remediation.ScopeForPlan(plan, cluster.Policy.Node)
+	execScope, err := remediation.ScopeForPlan(plan, policy.Node)
 	if err != nil {
 		return engine.RemediationPhaseFailed, digest, "cannot scope plan: " + err.Error(), false
 	}
@@ -205,21 +242,21 @@ func (r *RemediationPlanReconciler) execute(ctx context.Context, namespace strin
 	execClients.RequireClusterGuard = cluster.RequireGuard
 	// Checked before AutoApprove records the attempt, so a guard that is
 	// not applied yet does not spend cooldown or budget.
-	if err := remediation.CheckClusterGuard(ctx, execClients, cluster.Policy); err != nil {
+	if err := remediation.CheckClusterGuard(ctx, execClients, policy); err != nil {
 		return engine.RemediationPhaseFailed, digest, "lab action denied at cluster-guard: " + err.Error(), false
 	}
 
 	var approval remediation.Approval
 	if cluster.Signer != nil {
-		approval, err = remediation.AutoApproveWith(ctx, plan, cluster.Policy, cluster.Signer, cluster.State, execClients.Verifier, execClients.Metrics, now)
+		approval, err = remediation.AutoApproveWith(ctx, plan, policy, cluster.Signer, cluster.State, execClients.Verifier, execClients.Metrics, now)
 	} else {
-		approval, err = remediation.AutoApprove(ctx, plan, cluster.Policy, cluster.Key, cluster.State, execClients.Verifier, execClients.Metrics, now)
+		approval, err = remediation.AutoApprove(ctx, plan, policy, cluster.Key, cluster.State, execClients.Verifier, execClients.Metrics, now)
 	}
 	if err != nil {
 		return engine.RemediationPhaseRejected, digest, "automatic remediation denied: " + err.Error(), false
 	}
 
-	result, runErr := remediation.Execute(ctx, plan, cluster.Policy, approval, execClients, cluster.State, cluster.reload, false)
+	result, runErr := remediation.Execute(ctx, plan, policy, approval, execClients, cluster.State, cluster.reload, false)
 	if runErr != nil {
 		return engine.RemediationPhaseFailed, digest, "lab action " + result.Status + " at " + result.Stage + ": " + runErr.Error(), true
 	}

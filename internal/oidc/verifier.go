@@ -40,6 +40,10 @@ const keysCacheTTL = 10 * time.Minute
 // cannot turn this verifier into a request amplifier against the issuer.
 const unknownKidRefreshInterval = 30 * time.Second
 
+// failedRefreshInterval is how long a failed key fetch is not retried.
+// Keys already fetched keep verifying meanwhile, even past keysCacheTTL.
+const failedRefreshInterval = 30 * time.Second
+
 type jwk struct {
 	Kty string `json:"kty"`
 	Kid string `json:"kid"`
@@ -63,11 +67,16 @@ type Verifier struct {
 	client   *http.Client
 
 	mu          sync.Mutex
-	jwksURI     string
 	keys        map[string]*rsa.PublicKey
 	fetchedAt   time.Time
 	forcedAt    time.Time
 	sinceForced func(time.Time) time.Duration
+	// refreshing is true while one request fetches keys outside the lock;
+	// attemptedAt and lastErr make a failed fetch wait failedRefreshInterval
+	// before the next, so a down issuer is not asked once per request.
+	refreshing  bool
+	attemptedAt time.Time
+	lastErr     error
 
 	// Logger reports refused key refreshes and failed JWKS fetches; nil
 	// discards them.
@@ -140,26 +149,27 @@ func (v *Verifier) getJSON(ctx context.Context, rawURL string, out any) error {
 	return json.Unmarshal(body, out)
 }
 
-func (v *Verifier) refreshKeys(ctx context.Context) error {
-	if v.jwksURI == "" {
-		var doc discoveryDocument
-		if err := v.getJSON(ctx, v.issuer+"/.well-known/openid-configuration", &doc); err != nil {
-			return fmt.Errorf("oidc: discovery failed: %w", err)
-		}
-		if doc.Issuer != v.issuer {
-			return fmt.Errorf("oidc: discovery document issuer %q does not match configured issuer %q", doc.Issuer, v.issuer)
-		}
-		if doc.JWKSURI == "" {
-			return errors.New("oidc: discovery document has no jwks_uri")
-		}
-		if u, err := url.Parse(doc.JWKSURI); err != nil || !secureEndpoint(u) {
-			return fmt.Errorf("oidc: discovery document jwks_uri %q must be https (plain http is accepted only for loopback hosts)", doc.JWKSURI)
-		}
-		v.jwksURI = doc.JWKSURI
+// fetchKeys discovers the issuer's current jwks_uri and fetches its keys.
+// It touches no shared state, so it runs without the lock; discovery is
+// repeated on every refresh so an issuer that moves its JWKS is followed
+// without a restart.
+func (v *Verifier) fetchKeys(ctx context.Context) (map[string]*rsa.PublicKey, error) {
+	var doc discoveryDocument
+	if err := v.getJSON(ctx, v.issuer+"/.well-known/openid-configuration", &doc); err != nil {
+		return nil, fmt.Errorf("oidc: discovery failed: %w", err)
+	}
+	if doc.Issuer != v.issuer {
+		return nil, fmt.Errorf("oidc: discovery document issuer %q does not match configured issuer %q", doc.Issuer, v.issuer)
+	}
+	if doc.JWKSURI == "" {
+		return nil, errors.New("oidc: discovery document has no jwks_uri")
+	}
+	if u, err := url.Parse(doc.JWKSURI); err != nil || !secureEndpoint(u) {
+		return nil, fmt.Errorf("oidc: discovery document jwks_uri %q must be https (plain http is accepted only for loopback hosts)", doc.JWKSURI)
 	}
 	var set jwks
-	if err := v.getJSON(ctx, v.jwksURI, &set); err != nil {
-		return fmt.Errorf("oidc: fetching JWKS failed: %w", err)
+	if err := v.getJSON(ctx, doc.JWKSURI, &set); err != nil {
+		return nil, fmt.Errorf("oidc: fetching JWKS failed: %w", err)
 	}
 	keys := make(map[string]*rsa.PublicKey, len(set.Keys))
 	for _, k := range set.Keys {
@@ -177,38 +187,54 @@ func (v *Verifier) refreshKeys(ctx context.Context) error {
 		keys[k.Kid] = &rsa.PublicKey{N: new(big.Int).SetBytes(nBytes), E: int(new(big.Int).SetBytes(eBytes).Int64())}
 	}
 	if len(keys) == 0 {
-		return errors.New("oidc: JWKS contains no usable RS256 RSA key")
+		return nil, errors.New("oidc: JWKS contains no usable RS256 RSA key")
 	}
-	v.keys = keys
-	v.fetchedAt = time.Now()
+	return keys, nil
+}
+
+// refresh fetches keys outside the lock; it is entered and left with v.mu
+// held. Only one request fetches at a time, the others use the keys they
+// already have, or fail fast when there are none.
+func (v *Verifier) refresh(ctx context.Context) {
+	v.refreshing = true
+	v.attemptedAt = time.Now()
+	v.mu.Unlock()
+	keys, err := v.fetchKeys(ctx)
+	v.mu.Lock()
+	v.refreshing = false
+	if err != nil {
+		v.lastErr = err
+		v.Logger.WarnEvery("jwks", "cannot fetch the issuer's signing keys; retrying in %s: %s", failedRefreshInterval, err)
+		return
+	}
+	v.keys, v.fetchedAt, v.lastErr = keys, time.Now(), nil
 	v.Logger.Debugf("JWKS refreshed: %d usable key(s)", len(keys))
-	return nil
 }
 
 func (v *Verifier) keyFor(ctx context.Context, kid string) (*rsa.PublicKey, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	stale := time.Since(v.fetchedAt) > keysCacheTTL
-	if v.keys == nil || stale {
-		if err := v.refreshKeys(ctx); err != nil {
-			v.Logger.WarnEvery("jwks", "cannot fetch the issuer's signing keys; OIDC tokens are rejected: %s", err)
-			return nil, err
+	stale := v.keys == nil || time.Since(v.fetchedAt) > keysCacheTTL
+	if stale && !v.refreshing && (v.lastErr == nil || time.Since(v.attemptedAt) >= failedRefreshInterval) {
+		v.refresh(ctx)
+	}
+	if v.keys == nil {
+		if v.lastErr != nil {
+			return nil, v.lastErr
 		}
+		return nil, errors.New("oidc: the issuer's signing keys are being fetched")
 	}
 	if key, ok := v.keys[kid]; ok {
 		return key, nil
 	}
 	// A key rotation can introduce a new kid between refreshes: try one
 	// forced refresh, rate limited by unknownKidRefreshInterval.
-	if v.sinceForced(v.forcedAt) < unknownKidRefreshInterval {
+	if v.refreshing || v.sinceForced(v.forcedAt) < unknownKidRefreshInterval {
 		v.Logger.WarnEvery("kid-refresh", "tokens with unknown key IDs keep arriving; JWKS refreshes for them are limited to one per %s", unknownKidRefreshInterval)
 		return nil, fmt.Errorf("oidc: no key found for kid %q", kid)
 	}
 	v.forcedAt = time.Now()
-	if err := v.refreshKeys(ctx); err != nil {
-		v.Logger.WarnEvery("jwks", "cannot fetch the issuer's signing keys; OIDC tokens are rejected: %s", err)
-		return nil, err
-	}
+	v.refresh(ctx)
 	if key, ok := v.keys[kid]; ok {
 		return key, nil
 	}

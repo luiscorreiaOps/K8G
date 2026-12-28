@@ -20,14 +20,17 @@ var diffPredicates = map[string]func(oldObj, newObj map[string]interface{}) bool
 		newReplicas, newOK := nestedFloat(newObj, "spec", "replicas")
 		return oldOK && newOK && oldReplicas > 0 && newReplicas == 0
 	},
-	// Role/ClusterRole .rules, or RoleBinding/ClusterRoleBinding .subjects
-	// or .roleRef, changed. Metadata-only updates do not fire.
+	// Role/ClusterRole .rules or .aggregationRule, or
+	// RoleBinding/ClusterRoleBinding .subjects or .roleRef, changed.
+	// Every field is compared on both sides whether or not the old object
+	// has it: subjects is omitted when empty, so a binding created without
+	// subjects must still fire when an update adds them. Metadata-only
+	// updates do not fire.
 	"rbac-changed": func(oldObj, newObj map[string]interface{}) bool {
-		if _, ok := oldObj["rules"]; ok {
-			return !reflect.DeepEqual(oldObj["rules"], newObj["rules"])
-		}
-		if _, ok := oldObj["subjects"]; ok {
-			return !reflect.DeepEqual(oldObj["subjects"], newObj["subjects"]) || !reflect.DeepEqual(oldObj["roleRef"], newObj["roleRef"])
+		for _, field := range []string{"rules", "aggregationRule", "subjects", "roleRef"} {
+			if !reflect.DeepEqual(oldObj[field], newObj[field]) {
+				return true
+			}
 		}
 		return false
 	},
@@ -39,11 +42,13 @@ var diffPredicates = map[string]func(oldObj, newObj map[string]interface{}) bool
 	"secret-data-changed": func(oldObj, newObj map[string]interface{}) bool {
 		return !reflect.DeepEqual(oldObj["data"], newObj["data"]) || !reflect.DeepEqual(oldObj["stringData"], newObj["stringData"])
 	},
-	// PersistentVolumeClaim .spec.resources.requests.storage changed.
+	// PersistentVolumeClaim .spec.resources.requests.storage changed. The
+	// raw values are compared, so a value of any JSON type, or one present
+	// on only one side, fires.
 	"pvc-storage-changed": func(oldObj, newObj map[string]interface{}) bool {
-		oldSize, _ := nestedString(oldObj, "spec", "resources", "requests", "storage")
-		newSize, _ := nestedString(newObj, "spec", "resources", "requests", "storage")
-		return oldSize != newSize
+		oldSize, _ := nested(oldObj, "spec", "resources", "requests", "storage")
+		newSize, _ := nested(newObj, "spec", "resources", "requests", "storage")
+		return !reflect.DeepEqual(oldSize, newSize)
 	},
 }
 
@@ -54,15 +59,6 @@ func nestedFloat(obj map[string]interface{}, path ...string) (float64, bool) {
 	}
 	f, ok := v.(float64)
 	return f, ok
-}
-
-func nestedString(obj map[string]interface{}, path ...string) (string, bool) {
-	v, ok := nested(obj, path...)
-	if !ok {
-		return "", false
-	}
-	s, ok := v.(string)
-	return s, ok
 }
 
 func nested(obj map[string]interface{}, path ...string) (interface{}, bool) {

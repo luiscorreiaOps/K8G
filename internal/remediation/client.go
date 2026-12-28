@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -105,12 +104,12 @@ type Clients struct {
 	RequireClusterGuard bool
 }
 type guard struct {
-	next                    http.RoundTripper
-	host                    string
-	executor                bool
-	scope                   TargetScope
-	calls                   atomic.Int32
-	identity, dryrun, apply atomic.Bool
+	next                              http.RoundTripper
+	host                              string
+	executor                          bool
+	scope                             TargetScope
+	calls                             atomic.Int32
+	identity, dryrun, apply, rollback atomic.Bool
 }
 type cappedBody struct {
 	io.ReadCloser
@@ -128,6 +127,49 @@ func (b *cappedBody) Read(p []byte) (int, error) {
 	b.remaining -= int64(n)
 	return n, err
 }
+
+// isRollbackOf reports whether rollback is the inverse buildRollbackPatch
+// writes for forward: the same object UID, a re-observed resourceVersion,
+// and the forward patch's final test/replace pair with its two values
+// swapped. Nothing else passes, so the guard never admits a write the plan
+// did not already bound.
+func isRollbackOf(forward, rollback []byte) bool {
+	type op struct {
+		Op    string          `json:"op"`
+		Path  string          `json:"path"`
+		Value json.RawMessage `json:"value"`
+	}
+	strict := func(raw []byte, out *[]op) bool {
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.DisallowUnknownFields()
+		if dec.Decode(out) != nil {
+			return false
+		}
+		_, err := dec.Token()
+		return err == io.EOF
+	}
+	var f, r []op
+	if !strict(forward, &f) || !strict(rollback, &r) || len(f) < 3 || len(r) != 4 {
+		return false
+	}
+	same := func(a, b json.RawMessage) bool {
+		var x, y bytes.Buffer
+		return json.Compact(&x, a) == nil && json.Compact(&y, b) == nil && bytes.Equal(x.Bytes(), y.Bytes())
+	}
+	test, replace := f[len(f)-2], f[len(f)-1]
+	if f[0].Op != "test" || f[0].Path != "/metadata/uid" || test.Op != "test" || replace.Op != "replace" || test.Path != replace.Path {
+		return false
+	}
+	var rv string
+	if json.Unmarshal(r[1].Value, &rv) != nil || rv == "" {
+		return false
+	}
+	return r[0].Op == "test" && r[0].Path == "/metadata/uid" && same(r[0].Value, f[0].Value) &&
+		r[1].Op == "test" && r[1].Path == "/metadata/resourceVersion" &&
+		r[2].Op == "test" && r[2].Path == test.Path && same(r[2].Value, replace.Value) &&
+		r[3].Op == "replace" && r[3].Path == test.Path && same(r[3].Value, test.Value)
+}
+
 func (g *guard) RoundTrip(r *http.Request) (*http.Response, error) {
 	deny := func() (*http.Response, error) {
 		return nil, errors.New("lab transport denied request or exhausted budget")
@@ -153,17 +195,25 @@ func (g *guard) RoundTrip(r *http.Request) (*http.Response, error) {
 		if q.Get("fieldManager") != "k8g-lab-executor" || len(q["fieldManager"]) != 1 || r.Header.Get("Content-Type") != "application/json-patch+json" {
 			return deny()
 		}
+		// The one write after the apply is the recovery rollback, and it
+		// must be the exact inverse of the plan's patch (see isRollbackOf).
+		// Execute sends it only under an approval that allows rollback.
+		isRollback := false
 		if len(q) == 2 && len(q["dryRun"]) == 1 && q.Get("dryRun") == "All" {
 			allowed = !g.dryrun.Swap(true)
 		} else if len(q) == 1 {
-			allowed = !g.apply.Swap(true)
+			if !g.apply.Swap(true) {
+				allowed = true
+			} else if !g.rollback.Swap(true) {
+				allowed, isRollback = true, true
+			}
 		}
 		if !allowed || r.Body == nil {
 			return deny()
 		}
 		raw, err := io.ReadAll(io.LimitReader(r.Body, 65537))
 		_ = r.Body.Close()
-		if err != nil || !bytes.Equal(raw, g.scope.Patch) {
+		if err != nil || (!isRollback && !bytes.Equal(raw, g.scope.Patch)) || (isRollback && !isRollbackOf(g.scope.Patch, raw)) {
 			return deny()
 		}
 		r.Body = io.NopCloser(bytes.NewReader(raw))
@@ -201,22 +251,9 @@ func (g *guard) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 func config(path, kubeContext, remoteHost string) (*rest.Config, string, error) {
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
-		return nil, "", errors.New("lab credentials must be a private regular file")
-	}
-	f, err := os.Open(path)
+	content, err := readPrivateFile(path, 65536)
 	if err != nil {
-		return nil, "", errors.New("cannot open lab credentials")
-	}
-	defer f.Close()
-	opened, err := f.Stat()
-	if err != nil || !os.SameFile(info, opened) {
-		return nil, "", errors.New("lab credential file changed")
-	}
-	content, err := io.ReadAll(io.LimitReader(f, 65537))
-	if err != nil || len(content) > 65536 {
-		return nil, "", errors.New("lab credential file size rejected")
+		return nil, "", errors.New("lab credentials must be a private regular file of at most 64 KiB: " + err.Error())
 	}
 	raw, err := clientcmd.Load(content)
 	if err != nil {

@@ -12,6 +12,8 @@
 package rbacauth
 
 import (
+	"strings"
+
 	"github.com/luiscorreiaOps/K8G/internal/domain"
 )
 
@@ -49,7 +51,24 @@ func matchRule(r domain.PolicyRule, verb, group, resource, resourceName string) 
 // subjectMatches reports whether a binding Subject refers to want. A
 // ServiceAccount subject without a namespace defaults to the binding's
 // namespace, as Kubernetes does; want is never defaulted.
+//
+// Kubernetes also puts every identity in groups it never names in a
+// binding of its own: a ServiceAccount is in system:serviceaccounts,
+// system:serviceaccounts:<namespace> and system:authenticated, and any
+// authenticated User is in system:authenticated. A binding to one of those
+// groups grants want too, and is the broad kind a review most needs to see.
 func subjectMatches(have domain.Subject, bindingNamespace string, want domain.Subject) bool {
+	if have.Kind == "Group" && want.Kind != "Group" {
+		switch have.Name {
+		case "system:authenticated":
+			return true
+		case "system:serviceaccounts":
+			return want.Kind == "ServiceAccount"
+		case "system:serviceaccounts:" + want.Namespace:
+			return want.Kind == "ServiceAccount" && want.Namespace != ""
+		}
+		return false
+	}
 	if have.Kind != want.Kind || have.Name != want.Name {
 		return false
 	}
@@ -81,18 +100,24 @@ func findRole(b domain.Bundle, kind, namespace, name string) (domain.Observation
 func Effective(b domain.Bundle, complete func(resource string) bool, subject domain.Subject, verb, group, resource, resourceName, namespace string) Decision {
 	foundGrant := false
 	missingEvidence := false
+	// A User's other groups come from its authenticator and are not in the
+	// evidence, so a grant to some other Group may or may not reach it.
+	groupMayGrant := false
 	var evidenceRefs []string
 
 	evaluateBinding := func(e domain.Evidence, roleKind, bindingNamespace string) {
 		o := e.Observation
-		matched := false
+		matched, otherGroup := false, false
 		for _, s := range o.Subjects {
 			if subjectMatches(s, bindingNamespace, subject) {
 				matched = true
 				break
 			}
+			if subject.Kind == "User" && s.Kind == "Group" && !strings.HasPrefix(s.Name, "system:serviceaccounts") {
+				otherGroup = true
+			}
 		}
-		if !matched {
+		if !matched && !otherGroup {
 			return
 		}
 		rolesComplete := complete("roles") && complete("clusterroles")
@@ -105,6 +130,10 @@ func Effective(b domain.Bundle, complete func(resource string) bool, subject dom
 		}
 		for _, r := range role.Rules {
 			if matchRule(r, verb, group, resource, resourceName) {
+				if !matched {
+					groupMayGrant = true
+					return
+				}
 				foundGrant = true
 				evidenceRefs = append(evidenceRefs, e.ID, role.Ref.Key())
 				return
@@ -144,6 +173,9 @@ func Effective(b domain.Bundle, complete func(resource string) bool, subject dom
 		}
 	}
 
+	if groupMayGrant {
+		return Decision{Allowed: false, Known: false, Reason: "a binding to a group grants this, and a User's group memberships are not in the evidence; check with --as-kind Group for that group"}
+	}
 	if missingEvidence {
 		return Decision{Allowed: false, Known: false, Reason: "Role/ClusterRole/RoleBinding/ClusterRoleBinding collection was incomplete for this scope; cannot distinguish denied from simply uncollected"}
 	}

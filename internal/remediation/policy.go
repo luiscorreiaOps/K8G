@@ -516,28 +516,9 @@ func hexID(s string, n int) bool {
 }
 
 func ReadPrivate(path string, out any) error {
-	st, err := os.Lstat(path)
+	raw, err := readPrivateFile(path, 65536)
 	if err != nil {
 		return err
-	}
-	if !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 {
-		return errors.New("trusted input must be a private regular file")
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	opened, err := f.Stat()
-	if err != nil || !os.SameFile(st, opened) {
-		return errors.New("trusted input changed while opening")
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, 65537))
-	if err != nil {
-		return err
-	}
-	if len(raw) > 65536 {
-		return errors.New("trusted input exceeds 64 KiB")
 	}
 	if err := evidence.RejectDuplicates(raw); err != nil {
 		return err

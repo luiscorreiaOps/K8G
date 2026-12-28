@@ -212,8 +212,11 @@ operations it names (all the target already allows when it names none).
 It can only narrow. A scope that named a target the policy does not
 allowlist, or an operation that target does not allow, is rejected when the
 policy is validated, so reading `targets` still tells you the whole blast
-radius. A policy without `identityScopes` behaves as before: any
-authenticated identity may request any allowlisted target.
+radius. A policy without `identityScopes` lets the gateway's own token,
+and any identity on `/execute` (which carries a signed approval), request
+any allowlisted target. `/auto-execute` signs the approval itself, so a
+ServiceAccount or OIDC identity, which only proves it may read Pods in the
+namespace, is refused there unless the policy declares `identityScopes`.
 
 The check runs in the execution gateway before it connects to the cluster
 or opens state, and before automatic approval records an attempt, so a

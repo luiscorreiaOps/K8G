@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -578,5 +579,34 @@ func TestGatewayAutoExecuteWithoutTheClusterGuardSpendsNoBudget(t *testing.T) {
 	var result remediation.Result
 	if code != 200 || json.Unmarshal([]byte(text), &result) != nil || result.Status != "verified" {
 		t.Fatalf("the refused request must not have spent the cooldown or budget, got %d %s", code, text)
+	}
+}
+
+// TestGatewayAutoExecuteNeedsScopesForAReviewedIdentity: a ServiceAccount or
+// OIDC identity proves only read access to Pods, so it may not have the
+// gateway sign a write for it unless the policy names what it may do.
+func TestGatewayAutoExecuteNeedsScopesForAReviewedIdentity(t *testing.T) {
+	d := deploymentFixture(t)
+	policy, policyPath, keyPath := testAuthority(t, d, time.Minute, time.Hour, 5, []string{"restart"})
+	plan := restartPlan(t, policy, time.Now().UTC())
+	reviewer := func(context.Context, string) (string, error) { return "system:serviceaccount:demo:viewer", nil }
+	h, err := New(Options{Token: randomToken(t), TokenReviewer: reviewer, PolicyPath: policyPath, Connect: fakeConnect(d, plan.RestartedAt), Timeout: 10 * time.Second, AutoApproveKeyPath: keyPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	planJSON, _ := json.Marshal(plan)
+	body, _ := json.Marshal(map[string]any{"plan": json.RawMessage(planJSON)})
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/auto-execute", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer a-serviceaccount-token")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 403 || !strings.Contains(string(raw), "requires identityScopes") {
+		t.Fatalf("a reviewed identity auto-executed without identityScopes: %d %s", resp.StatusCode, raw)
 	}
 }

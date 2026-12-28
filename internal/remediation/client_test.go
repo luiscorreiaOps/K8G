@@ -2,6 +2,7 @@ package remediation
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"net/http"
 	"os"
@@ -9,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/luiscorreiaOps/K8G/internal/actionplan"
+	"github.com/luiscorreiaOps/K8G/internal/domain"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
@@ -417,4 +420,77 @@ func TestRemoteEndpointRequiresExactOptIn(t *testing.T) {
 	if _, _, err := config(insecure, "kind-k8g-lab", host); err == nil {
 		t.Fatal("opt-in must not relax TLS verification")
 	}
+}
+
+// TestGuardAdmitsOnlyTheExactRollback drives the recovery write the engine
+// builds (buildRollbackPatch) through the real transport guard. Engine tests
+// use fake clientsets that bypass the guard, so without this the rollback
+// could be refused in every real run while every engine test passes.
+func TestGuardAdmitsOnlyTheExactRollback(t *testing.T) {
+	host := "127.0.0.1:6443"
+	for _, plan := range []actionplan.Plan{
+		{Operation: "scale-up", BeforeReplicas: 1, AfterReplicas: 2},
+		{Operation: "bump-cpu-limit", ContainerIndex: 1, BeforeCPULimit: "500m", AfterCPULimit: "750m"},
+		{Operation: "bump-memory-limit", BeforeMemoryLimit: "256Mi", AfterMemoryLimit: "384Mi"},
+		{Operation: "raise-hpa-max", BeforeMaxReplicas: 4, AfterMaxReplicas: 6},
+	} {
+		t.Run(plan.Operation, func(t *testing.T) {
+			forward := rollbackForwardFor(t, plan)
+			scope := TargetScope{Namespace: testNamespace, Kind: "Deployment", Name: testDeploymentName, Patch: forward}
+			base := "https://" + host + scope.resourcePath() + "?fieldManager=k8g-lab-executor"
+			good, err := buildRollbackPatch(plan, "uid-1", "42")
+			if err != nil {
+				t.Fatal(err)
+			}
+			wrongUID, _ := buildRollbackPatch(plan, "uid-2", "42")
+			noRV, _ := buildRollbackPatch(plan, "uid-1", "")
+			unswapped := plan
+			unswapped.BeforeReplicas, unswapped.BeforeCPULimit, unswapped.BeforeMemoryLimit, unswapped.BeforeMaxReplicas = plan.AfterReplicas, plan.AfterCPULimit, plan.AfterMemoryLimit, plan.AfterMaxReplicas
+			sameValue, _ := buildRollbackPatch(unswapped, "uid-1", "42")
+			extra := append(bytes.TrimSuffix(good, []byte("]")), []byte(`,{"op":"remove","path":"/spec/paused"}]`)...)
+			for name, body := range map[string][]byte{"other object": wrongUID, "no resourceVersion": noRV, "not the inverse": sameValue, "extra operation": extra, "forward again": forward, "trailing value": append(append([]byte{}, good...), []byte("[]")...)} {
+				g := &guard{next: fakeNext(t, nil, 0), host: host, executor: true, scope: scope}
+				g.apply.Store(true)
+				if _, err := g.RoundTrip(newRequest(t, http.MethodPatch, base, body)); err == nil {
+					t.Fatalf("%s accepted as a rollback: %s", name, body)
+				}
+			}
+			g := &guard{next: fakeNext(t, nil, 0), host: host, executor: true, scope: scope}
+			if _, err := g.RoundTrip(newRequest(t, http.MethodPatch, base, good)); err == nil {
+				t.Fatal("a rollback was accepted before any apply")
+			}
+			g = &guard{next: fakeNext(t, nil, 0), host: host, executor: true, scope: scope}
+			if _, err := g.RoundTrip(newRequest(t, http.MethodPatch, base, forward)); err != nil {
+				t.Fatalf("apply denied: %v", err)
+			}
+			if _, err := g.RoundTrip(newRequest(t, http.MethodPatch, base, good)); err != nil {
+				t.Fatalf("the engine's own rollback was denied: %v", err)
+			}
+			if _, err := g.RoundTrip(newRequest(t, http.MethodPatch, base, good)); err == nil {
+				t.Fatal("a second rollback was accepted")
+			}
+		})
+	}
+}
+
+func rollbackForwardFor(t *testing.T, plan actionplan.Plan) []byte {
+	t.Helper()
+	ref := domain.ResourceRef{UID: "uid-1", ResourceVersion: "41"}
+	var ops []actionplan.PatchOperation
+	value := func(v any) json.RawMessage { raw, _ := json.Marshal(v); return raw }
+	path := map[string]string{"scale-up": "/spec/replicas", "bump-cpu-limit": "/spec/template/spec/containers/1/resources/limits/cpu", "bump-memory-limit": "/spec/template/spec/containers/0/resources/limits/memory", "raise-hpa-max": "/spec/maxReplicas"}[plan.Operation]
+	before := map[string]any{"scale-up": plan.BeforeReplicas, "bump-cpu-limit": plan.BeforeCPULimit, "bump-memory-limit": plan.BeforeMemoryLimit, "raise-hpa-max": plan.BeforeMaxReplicas}[plan.Operation]
+	after := map[string]any{"scale-up": plan.AfterReplicas, "bump-cpu-limit": plan.AfterCPULimit, "bump-memory-limit": plan.AfterMemoryLimit, "raise-hpa-max": plan.AfterMaxReplicas}[plan.Operation]
+	ops = append(ops, actionplan.PatchOperation{Op: "test", Path: "/metadata/uid", Value: value(ref.UID)})
+	if plan.Operation == "raise-hpa-max" {
+		ops = append(ops, actionplan.PatchOperation{Op: "test", Path: "/spec/minReplicas", Value: value(1)})
+	} else {
+		ops = append(ops, actionplan.PatchOperation{Op: "test", Path: "/metadata/resourceVersion", Value: value(ref.ResourceVersion)})
+	}
+	ops = append(ops, actionplan.PatchOperation{Op: "test", Path: path, Value: value(before)}, actionplan.PatchOperation{Op: "replace", Path: path, Value: value(after)})
+	raw, err := json.Marshal(ops)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
 }

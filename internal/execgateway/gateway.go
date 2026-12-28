@@ -213,6 +213,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, message)
 		return
 	}
+	// A reviewed identity (ServiceAccount or OIDC) proves only that the
+	// caller may read Pods in the namespace. Automatic execution turns a
+	// request into a signed write, so a reviewed caller may ask for it only
+	// under a policy that names what each identity may do; the gateway's own
+	// token keeps its previous behaviour.
+	if autoExecute && identity != "" && len(policy.IdentityScopes) == 0 {
+		writeError(w, 403, "automatic execution for a ServiceAccount or OIDC identity requires identityScopes in the remediation policy")
+		return
+	}
 	// Per-identity scope, when the policy declares one: checked before any
 	// connection or state is opened, and before auto-approval records an
 	// attempt, so a refused identity spends nothing.

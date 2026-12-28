@@ -2,6 +2,7 @@ package k8sauth
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -169,5 +170,40 @@ func TestVerifyRequiresEveryListedNamespace(t *testing.T) {
 		if tc.ok && strings.Join(checked, ",") != "team-a,team-b" {
 			t.Fatalf("every namespace must be checked, got %v", checked)
 		}
+	}
+}
+
+// TestRandomTokensCannotFloodTheAPIServer: an unauthenticated client picks
+// the token, so a stream of fresh tokens must stop reaching the API server
+// once the review budget is spent, while an identity that already passed
+// keeps working from memory.
+func TestRandomTokensCannotFloodTheAPIServer(t *testing.T) {
+	client := fake.NewClientset()
+	reviews := 0
+	client.PrependReactor("create", "tokenreviews", func(action ktesting.Action) (bool, runtime.Object, error) {
+		reviews++
+		token := action.(ktesting.CreateAction).GetObject().(*authenticationv1.TokenReview).Spec.Token
+		ok := token == "good"
+		return true, &authenticationv1.TokenReview{Status: authenticationv1.TokenReviewStatus{Authenticated: ok, User: authenticationv1.UserInfo{Username: "alice"}}}, nil
+	})
+	fakeSubjectAccessReview(client, true, "alice")
+	v, err := New(client, "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if user, err := v.Verify(context.Background(), "good"); err != nil || user != "alice" {
+		t.Fatalf("a valid identity was refused: %q %v", user, err)
+	}
+	for i := range 500 {
+		_, _ = v.Verify(context.Background(), fmt.Sprintf("random-%d", i))
+	}
+	if reviews > reviewBurst+5 {
+		t.Fatalf("500 random tokens caused %d TokenReviews; the budget is a burst of %d", reviews, reviewBurst)
+	}
+	if user, err := v.Verify(context.Background(), "good"); err != nil || user != "alice" {
+		t.Fatalf("the remembered identity was refused while the budget was spent: %q %v", user, err)
+	}
+	if _, err := v.Verify(context.Background(), strings.Repeat("x", maxTokenBytes+1)); err == nil {
+		t.Fatal("an oversized token was reviewed")
 	}
 }
