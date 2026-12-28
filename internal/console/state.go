@@ -343,6 +343,23 @@ func refSegs(r domain.ResourceRef, width int) []any {
 	return []any{tui.Kind, kind + " ", tui.Meta, ns, name + strings.Repeat(" ", pad)}
 }
 
+// refCell is refSegs with the kind padded to kindWidth, so the names of
+// a column of resources start in one place.
+func refCell(r domain.ResourceRef, kindWidth int) []any {
+	segs := refSegs(r, 0)
+	segs[1] = segs[1].(string) + strings.Repeat(" ", max(0, kindWidth-ansi.StringWidth(safe(r.Kind))))
+	return segs
+}
+
+// kindWidth is the widest kind among refs.
+func kindWidth(refs ...domain.ResourceRef) int {
+	w := 0
+	for _, r := range refs {
+		w = max(w, ansi.StringWidth(safe(r.Kind)))
+	}
+	return w
+}
+
 // targetLabel shows an investigate target ("ns/Kind/name") the way
 // refSegs shows a resource ("Kind ns/name").
 func targetLabel(tgt string) string {
@@ -563,7 +580,7 @@ func (s *state) overview() page {
 		if n > 0 && filled == 0 {
 			filled = 1
 		}
-		head = append(head, txt(" ", tui.SeverityRole(sev), fmt.Sprintf("%-9s", sev), tui.SeverityRole(sev), strings.Repeat(g.Bar, filled), tui.Meta, strings.Repeat(g.BarEmpty, width-filled), fmt.Sprintf(" %d", n)))
+		head = append(head, txt("   ", tui.SeverityRole(sev), fmt.Sprintf("%-9s", sev), tui.SeverityRole(sev), strings.Repeat(g.Bar, filled), tui.Meta, strings.Repeat(g.BarEmpty, width-filled), fmt.Sprintf(" %d", n)))
 	}
 	head = append(head, nil, s.section("INCIDENTS", "grouped by owning workload; open one to investigate"))
 	p := page{title: tabs[tabOverview], head: head, empty: "  No incidents: no findings to group in this snapshot."}
@@ -601,11 +618,15 @@ func stripStyle(s string) string {
 func (s *state) incidentRows(is []domain.Incident) ([][]line, []func(*state) *job) {
 	rows := make([][]line, len(is))
 	acts := make([]func(*state) *job, len(is))
+	kw := 0
+	for _, inc := range is {
+		kw = max(kw, kindWidth(inc.Resource))
+	}
 	for i, inc := range is {
 		n := len(inc.FindingRefs)
 		rows[i] = []line{
 			txt(tui.SeverityRole(inc.Severity), s.caps.G().Dot+" "+inc.Severity),
-			txt(refSegs(inc.Resource, 0)),
+			txt(refCell(inc.Resource, kw)),
 			txt(tui.Meta, fmt.Sprintf("%d %s", n, plural(n, "finding", "findings"))),
 			txt(tui.Rule, safe(strings.Join(inc.Rules, ", "))),
 		}
@@ -682,7 +703,7 @@ func (s *state) incidents() table {
 		tb.search[i] = incidentText(is[i])
 	}
 	tb.head = func(n int) []line {
-		return []line{countLine(n, len(is), "incident", "incidents", parseQuery(s.filter))}
+		return []line{titled("INCIDENTS", countLine(n, len(is), "incident", "incidents", parseQuery(s.filter)))}
 	}
 	tb.p.foot = []line{footnote("ownership correlation is not causal proof: an incident groups findings by owning workload")}
 	if hist != nil {
@@ -709,8 +730,12 @@ func (s *state) findings() table {
 	// Columns are as wide as their widest entry, so the observation keeps
 	// the rest of the row.
 	rows := make([][]line, len(fs))
+	kw := 0
+	for _, f := range fs {
+		kw = max(kw, kindWidth(f.Resource))
+	}
 	for i, f := range fs {
-		rows[i] = []line{txt(tui.SeverityRole(f.Severity), s.caps.G().Dot+" "+f.Severity), txt(refSegs(f.Resource, 0)), txt(tui.Rule, safe(f.Analyzer)), txt(tui.Meta, safe(f.Explanation))}
+		rows[i] = []line{txt(tui.SeverityRole(f.Severity), s.caps.G().Dot+" "+f.Severity), txt(refCell(f.Resource, kw)), txt(tui.Rule, safe(f.Analyzer)), txt(tui.Meta, safe(f.Explanation))}
 	}
 	tb := s.newTable(tabFindings, p, []string{"  SEVERITY", "RESOURCE", "RULE", "OBSERVATION"}, []col{{}, {max: 48}, {max: 34}, {}}, rows, func(i, col int) sortKey { return findingKey(fs[i], col) })
 	tb.search = make([]string, len(fs))
@@ -723,7 +748,7 @@ func (s *state) findings() table {
 		tb.search[i] = findingText(f)
 	}
 	tb.head = func(n int) []line {
-		return []line{countLine(n, len(fs), "finding", "findings", parseQuery(s.filter))}
+		return []line{titled("FINDINGS", countLine(n, len(fs), "finding", "findings", parseQuery(s.filter)))}
 	}
 	tb.keys = [][2]string{{"Enter", "open"}, {"a", "ask AI"}, {"/", "filter"}}
 	return tb
@@ -732,7 +757,7 @@ func (s *state) findings() table {
 func (s *state) coverage() table {
 	complete, total, _ := s.coverageSummary()
 	head := []line{
-		summary(fmt.Sprintf("%d of %d lists complete", complete, total)),
+		titled("COVERAGE", summary(fmt.Sprintf("%d of %d lists complete", complete, total))),
 	}
 	p := page{title: tabs[tabCoverage]}
 	cs := domain.SortedCoverage(s.snap.Report.Coverage)
@@ -756,7 +781,7 @@ func (s *state) coverage() table {
 		if q.empty() {
 			return head
 		}
-		return []line{countLine(n, len(cs), "list", "lists", q)}
+		return []line{titled("COVERAGE", countLine(n, len(cs), "list", "lists", q))}
 	}
 	tb.keys = [][2]string{{"a", "ask AI what the partial lists may hide"}, {"/", "filter"}}
 	for _, n := range s.snap.Notes {

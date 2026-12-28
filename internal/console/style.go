@@ -42,6 +42,15 @@ func (s *state) section(title, note string) line {
 // answer is the first line of a page that answers an action.
 func answer(kind string, about ...any) line { return answerRole(tui.Kind, kind, about...) }
 
+// titled opens a screen's summary line with its pink badge, as the Map
+// screen opens: " INCIDENTS   7 incidents ...".
+func titled(kind string, l line) line {
+	if len(l) > 0 && strings.TrimSpace(l[0].s) == "" {
+		l = l[1:]
+	}
+	return append(line{{tui.Plain, " "}, badge(tui.Kind, kind), {tui.Plain, "  "}}, l...)
+}
+
 // answerRole is answer with the badge in role r: ERROR in red for a
 // failure, COLLECTING in the info color while waiting.
 func answerRole(r tui.Role, kind string, about ...any) line {
@@ -59,6 +68,39 @@ func note(text string) line {
 // NOTE badge included, so a caveat reads the same wherever it sits; only
 // its place, under the content, keeps it out of the way.
 func footnote(text string) line { return note(text) }
+
+// joinNotes shows one NOTE badge for a run of notes: a note right under
+// another keeps its bar and text, with blank space where the badge was,
+// so the texts stay aligned. ls is not changed.
+func joinNotes(ls []line) []line {
+	out := make([]line, len(ls))
+	for i, l := range ls {
+		out[i] = l
+		if i == 0 || !isNote(l) || !isNote(ls[i-1]) {
+			continue
+		}
+		cp := make(line, len(l))
+		copy(cp, l)
+		for j, s := range cp {
+			if s.isBadge() {
+				cp[j] = seg{tui.Plain, strings.Repeat(" ", len([]rune(s.s)))}
+				break
+			}
+		}
+		out[i] = cp
+	}
+	return out
+}
+
+// isNote reports whether l has the note's shape.
+func isNote(l line) bool {
+	for _, s := range l {
+		if s.isBadge() {
+			return s.s == " NOTE "
+		}
+	}
+	return false
+}
 
 // noteBar opens every line of a note. A box-drawing bar has an ASCII
 // stand-in the page renderer swaps in (see asciiNoteBar).

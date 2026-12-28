@@ -297,7 +297,7 @@ func printPlain(out io.Writer, s *state, width int) {
 	case p.empty != "":
 		fmt.Fprintln(out, c.Paint(tui.Meta, p.empty))
 	}
-	for _, l := range p.foot {
+	for _, l := range joinNotes(p.foot) {
 		fmt.Fprintln(out, ansi.Truncate(l.render(c), width, "..."))
 	}
 	var opts []string

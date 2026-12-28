@@ -2,6 +2,7 @@ package console
 
 import (
 	"fmt"
+	"github.com/charmbracelet/x/ansi"
 	"sort"
 	"strings"
 
@@ -281,14 +282,25 @@ func (s *state) mapChooser(nodes map[string]domain.Node) page {
 		p.head = append(p.head[:2], countLine(len(ids), total, "workload or Service", "workloads and Services", q), nil)
 		p.empty = "no workload or Service matches '" + safe(q.raw) + "': Esc clears the filter"
 	}
+	// Kinds and names padded to columns, so the counts line up.
+	kw, nw := 0, 0
+	for _, id := range ids {
+		r := nodes[id].Resource
+		kw = max(kw, kindWidth(r))
+		segs := refSegs(r, 0)
+		nw = max(nw, ansi.StringWidth(segs[3].(string)+segs[4].(string)))
+	}
 	for _, id := range ids {
 		id := id
 		n := nodes[id]
 		mark, role := s.mark(byRes[id], true)
 		r := n.Resource
+		cell := refCell(n.Resource, kw)
+		name := cell[3].(string) + cell[4].(string)
+		cell[4] = cell[4].(string) + strings.Repeat(" ", max(0, nw-ansi.StringWidth(name)))
 		p.items = append(p.items, item{
 			res: &r,
-			l:   txt(" ", role, mark, " ", refSegs(n.Resource, 0), tui.Meta, fmt.Sprintf("  %d %s", len(byRes[id]), plural(len(byRes[id]), "finding", "findings"))),
+			l:   txt(" ", role, mark, " ", cell, tui.Meta, fmt.Sprintf("  %d %s", len(byRes[id]), plural(len(byRes[id]), "finding", "findings"))),
 			act: func(st *state) *job { st.mapRoot, st.filter = id, ""; st.cursor[tabMap] = 0; return nil },
 		})
 	}

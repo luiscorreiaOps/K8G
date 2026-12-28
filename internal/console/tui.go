@@ -899,7 +899,7 @@ func (m *model) view() string {
 	}
 	// The page's notes keep the bottom lines, above the key bar, with a
 	// gap before them; on a terminal too short for them they give way.
-	foot := p.foot
+	foot := joinNotes(p.foot)
 	if m.h-len(rows)-footer-len(foot)-1 < 3 {
 		foot = nil
 	}
