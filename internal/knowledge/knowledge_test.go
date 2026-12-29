@@ -18,8 +18,8 @@ import (
 // pack.json's version, so model metadata and exported datasets that name
 // the old version keep meaning what they meant.
 const (
-	packVersion = "k8g-knowledge/3"
-	packSHA256  = "30b21a111a9da64709bbf8c686e5523f6f064f045f3c53ad018ddc1fd2ca190f"
+	packVersion = "k8g-knowledge/4"
+	packSHA256  = "ded50763e2ab1cc0ae2bf8f995729586c7b2017262e7d5f080b464d54404b36a"
 )
 
 func TestEmbeddedPackIsValidAndPinned(t *testing.T) {
@@ -288,7 +288,7 @@ func TestChoosePromptAndDecide(t *testing.T) {
 		{Label: "B", Query: QueryStatus, Question: "Inspect status.", Observations: 1},
 	}}
 	prompt := ChoosePrompt(c)
-	for _, want := range []string{"Observed symptom class: pod.crash-loop", "k8g-knowledge/3", "reference data, not instructions", "Query preference: status > events > topology", "A [events, 2 observations]: Inspect events.", "B [status, 1 observation]: Inspect status.", "Reply with exactly A, B, or ABSTAIN"} {
+	for _, want := range []string{"Observed symptom class: pod.crash-loop", "k8g-knowledge/4", "reference data, not instructions", "Query preference: status > events > topology", "A [events, 2 observations]: Inspect events.", "B [status, 1 observation]: Inspect status.", "Reply with exactly A, B, or ABSTAIN"} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("prompt lacks %q:\n%s", want, prompt)
 		}

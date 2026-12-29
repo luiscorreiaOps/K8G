@@ -318,6 +318,10 @@ func withoutExternal(r domain.Report) domain.Report {
 // listed keep their sorted order after these.
 var specificity = map[string]int{
 	"pod.oom-killed":             1,
+	"pod.no-space-left":          1,
+	"pod.read-only-filesystem":   1,
+	"pod.too-many-open-files":    1,
+	"pod.evicted":                1,
 	"pod.image-pull":             2,
 	"pod.container-config-error": 3,
 	"pod.crash-loop":             4,

@@ -14,6 +14,10 @@ contains.
 - `scan`, `investigate` and `watch`: evidence-based findings over Kubernetes
   objects, events, logs, metrics and traces, collected read-only, each with
   severity, confidence, next steps and the evidence behind it.
+- Rules for evicted Pods (naming what ran short), containers that exit
+  on a full disk, a read-only file system or too many open files, Pods
+  flapping in and out of service, and volumes out of inodes (with
+  Prometheus).
 - Investigations with runbooks, ranked hypotheses and the changes that
   preceded a failure (rollouts, rescales, cordons, evictions, Flux applies),
   stated as timing, not cause.

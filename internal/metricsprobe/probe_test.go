@@ -51,6 +51,7 @@ func TestProbeFlagsSaturatedResourcesPastThreshold(t *testing.T) {
 		`kube_pod_container_resource_limits{namespace="demo", resource="memory"}`: `{"status":"success","data":{"resultType":"vector","result":[
 			{"metric":{"pod":"checkout-abc","namespace":"demo"},"value":[1700000000,"NaN"]}
 		]}}`,
+		"kubelet_volume_stats_inodes_used": `{"status":"success","data":{"resultType":"vector","result":[]}}`,
 		"kubelet_volume_stats_used_bytes": `{"status":"success","data":{"resultType":"vector","result":[
 			{"metric":{"persistentvolumeclaim":"data-pvc","namespace":"demo"},"value":[1700000000,"91.2"]}
 		]}}`,
@@ -92,6 +93,7 @@ func TestProbeFindingIDIsStableAndResourceScoped(t *testing.T) {
 	srv := fakePrometheus(t, map[string]string{
 		`kube_pod_container_resource_limits{namespace="demo", resource="cpu"}`:      `{"status":"success","data":{"resultType":"vector","result":[{"metric":{"pod":"checkout-abc","namespace":"demo"},"value":[1700000000,"99"]}]}}`,
 		`kube_pod_container_resource_limits{namespace="demo", resource="memory"}`:   `{"status":"success","data":{"resultType":"vector","result":[]}}`,
+		"kubelet_volume_stats_inodes_used":                                          `{"status":"success","data":{"resultType":"vector","result":[]}}`,
 		"kubelet_volume_stats_used_bytes":                                           `{"status":"success","data":{"resultType":"vector","result":[]}}`,
 		"container_cpu_cfs_throttled_periods_total":                                 `{"status":"success","data":{"resultType":"vector","result":[]}}`,
 		`kube_pod_container_resource_requests{namespace="demo", resource="cpu"}`:    `{"status":"success","data":{"resultType":"vector","result":[]}}`,
@@ -211,6 +213,7 @@ func TestProbeCPUThrottlingUsesItsOwnFixedThresholdNotTheCallersSaturationOne(t 
 	srv := fakePrometheus(t, map[string]string{
 		"container_cpu_usage_seconds_total":  `{"status":"success","data":{"resultType":"vector","result":[]}}`,
 		"container_memory_working_set_bytes": `{"status":"success","data":{"resultType":"vector","result":[]}}`,
+		"kubelet_volume_stats_inodes_used":   `{"status":"success","data":{"resultType":"vector","result":[]}}`,
 		"kubelet_volume_stats_used_bytes":    `{"status":"success","data":{"resultType":"vector","result":[]}}`,
 		"container_cpu_cfs_throttled_periods_total": `{"status":"success","data":{"resultType":"vector","result":[
 			{"metric":{"pod":"bursty-abc","namespace":"demo"},"value":[1700000000,"45"]},
@@ -322,5 +325,39 @@ func TestProbeFlagsMemoryRequestOverAndUnderProvisioning(t *testing.T) {
 	}
 	if byAnalyzerName["pod.memory-underprovisioned"] != "starved-xyz" {
 		t.Fatalf("expected pod.memory-underprovisioned on starved-xyz, got %+v", byAnalyzerName)
+	}
+}
+
+// A volume out of inodes fails writes while it still has free bytes, so
+// inode use is probed on its own and reported under its own rule.
+func TestProbeFlagsAVolumeOutOfInodes(t *testing.T) {
+	empty := `{"status":"success","data":{"resultType":"vector","result":[]}}`
+	srv := fakePrometheus(t, map[string]string{
+		"kubelet_volume_stats_inodes_used": `{"status":"success","data":{"resultType":"vector","result":[
+			{"metric":{"persistentvolumeclaim":"teste-inode","namespace":"demo"},"value":[1700000000,"100"]}
+		]}}`,
+		"kubelet_volume_stats_used_bytes": `{"status":"success","data":{"resultType":"vector","result":[
+			{"metric":{"persistentvolumeclaim":"teste-inode","namespace":"demo"},"value":[1700000000,"0.4"]}
+		]}}`,
+		`kube_pod_container_resource_limits{namespace="demo", resource="cpu"}`:      empty,
+		`kube_pod_container_resource_limits{namespace="demo", resource="memory"}`:   empty,
+		"container_cpu_cfs_throttled_periods_total":                                 empty,
+		`kube_pod_container_resource_requests{namespace="demo", resource="cpu"}`:    empty,
+		`kube_pod_container_resource_requests{namespace="demo", resource="memory"}`: empty,
+	})
+	defer srv.Close()
+	client, err := prometheus.New(srv.URL, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	findings, err := Probe(context.Background(), client, "cluster-hash", "demo", DefaultThresholdPercent, "complete", time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(findings) != 1 || findings[0].Analyzer != "pvc.inodes-saturated" || findings[0].Resource.Kind != "PersistentVolumeClaim" || findings[0].Resource.Name != "teste-inode" {
+		t.Fatalf("want one pvc.inodes-saturated finding on teste-inode, got %+v", findings)
+	}
+	if !contains(findings[0].Explanation, "100.0% of its inodes") || !contains(findings[0].Explanation, "no space left on device") {
+		t.Errorf("the finding should name the inode use and its symptom: %q", findings[0].Explanation)
 	}
 }

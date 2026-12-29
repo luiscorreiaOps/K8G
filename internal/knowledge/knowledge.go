@@ -206,7 +206,7 @@ func mustDefault() *Pack {
 	return p
 }
 
-// Version is the embedded pack's version, e.g. "k8g-knowledge/3".
+// Version is the embedded pack's version, e.g. "k8g-knowledge/4".
 func Version() string { return mustDefault().Version }
 
 // SHA256 is the hex SHA-256 of the embedded pack's bytes.

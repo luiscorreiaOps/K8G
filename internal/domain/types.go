@@ -167,6 +167,17 @@ type Container struct {
 	// revisions to tell an image change from another template change; the
 	// image reference itself is not collected.
 	ImageHash string `json:"imageHash,omitempty"`
+	// ExitCategory is what the container's current or last termination
+	// message says, as one fixed category (collect/kubernetes.ExitCategory):
+	// "no-space" (no space left on device: a filesystem's bytes or inodes
+	// are full), "read-only-filesystem" or "too-many-open-files"; empty
+	// when the message says none of these. The message is not collected.
+	ExitCategory string `json:"exitCategory,omitempty"`
+	// LogsOnError is true when spec terminationMessagePolicy is
+	// FallbackToLogsOnError: a container that fails without writing a
+	// termination message gets its last log lines as one, which is where
+	// ExitCategory finds a cause such as a full disk.
+	LogsOnError bool `json:"logsOnError,omitempty"`
 }
 type Condition struct {
 	Type   string `json:"type"`
@@ -340,6 +351,12 @@ type Observation struct {
 	// node shutdown" message, as on a preempted Spot VM). The message itself
 	// is not collected.
 	TerminatedByNodeShutdown bool `json:"terminatedByNodeShutdown,omitempty"`
+	// EvictedFor is Pod-only: when the kubelet evicted it (status.reason
+	// Evicted), what for, as one fixed category read from the message
+	// (collect/kubernetes.EvictionCategory): "ephemeral-storage-limit",
+	// "emptydir-limit", "node-memory", "node-disk", "node-inodes",
+	// "node-pids" or "unclassified". The message itself is not collected.
+	EvictedFor string `json:"evictedFor,omitempty"`
 	// PolicyResults is PolicyReport-only (wgpolicyk8s.io/v1alpha2 .results[]):
 	// one entry per failing result and target, pass/skip excluded. Each entry
 	// is about another resource, like Regarding for Events. Free-text messages

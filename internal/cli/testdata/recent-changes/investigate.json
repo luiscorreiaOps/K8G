@@ -466,7 +466,7 @@
       "confidence": "high",
       "explanation": "Container app is in CrashLoopBackOff (6 restarts). Cause is unresolved.",
       "nextSteps": [
-        "Inspect authorized previous container logs, probes and recent changes."
+        "Inspect authorized previous container logs, probes and recent changes. Its exit reason is not recorded: with terminationMessagePolicy: FallbackToLogsOnError the kubelet keeps the last log lines of a failed run as its termination message, and K8G reads causes such as a full disk (pod.no-space-left) from it."
       ],
       "completeness": "complete",
       "correlationQueries": [

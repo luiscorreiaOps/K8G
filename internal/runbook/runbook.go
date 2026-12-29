@@ -109,7 +109,7 @@ func Decode(raw []byte) ([]Procedure, error) {
 	// A trigger may be shared by several procedures only with distinct
 	// Preconditions; a duplicate pair would make selection ambiguous.
 	triggerPreconditions := map[string]map[string]bool{}
-	allowed := map[string]bool{"pod.crash-loop": true, "pod.oom-killed": true, "pod.image-pull": true, "pod.container-config-error": true, "pod.pending": true, "workload.unavailable": true, "storage.pvc-pending": true, "service.no-endpoints": true, "event.warning": true,
+	allowed := map[string]bool{"pod.crash-loop": true, "pod.oom-killed": true, "pod.evicted": true, "pod.no-space-left": true, "pod.read-only-filesystem": true, "pod.too-many-open-files": true, "pod.image-pull": true, "pod.container-config-error": true, "pod.pending": true, "workload.unavailable": true, "storage.pvc-pending": true, "service.no-endpoints": true, "event.warning": true,
 		"pod.dns-resolution-failure": true, "networkpolicy.blocks-dns-egress": true, "coredns.unavailable": true, "pod.node-disrupting": true, "pod.on-unready-node": true, "node.interruption": true, "poddisruptionbudget.blocking-disruptions": true, "hpa.unable-to-scale": true, "hpa.at-ceiling-above-target": true, "quota.exceeded": true, "change.preceded-failure": true, "pod.probe-failing": true, "pod.not-ready": true}
 	allowedPreconditions := map[string]bool{"": true, PreconditionNoRelatedEvents: true}
 	for _, p := range list {

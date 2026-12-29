@@ -208,6 +208,9 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 	case "Pod":
 		o.Phase = str(m, "status", "phase")
 		o.TerminatedByNodeShutdown = str(m, "status", "reason") == "Terminated" && strings.Contains(str(m, "status", "message"), "imminent node shutdown")
+		if str(m, "status", "reason") == "Evicted" {
+			o.EvictedFor = EvictionCategory(str(m, "status", "message"))
+		}
 		for _, v := range objects(m, "status", "podIPs") {
 			if a, err := netip.ParseAddr(str(asMap(v), "ip")); err == nil {
 				o.PodIPs = append(o.PodIPs, a.String())
@@ -247,6 +250,7 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 		type probeSpec struct{ failureThreshold, periodSeconds, initialDelaySeconds int64 }
 		livenessProbes := map[string]probeSpec{}
 		probed := map[string]bool{}
+		logsOnError := map[string]bool{}
 		for _, field := range []string{"containers", "initContainers"} {
 			for _, v := range objects(m, "spec", field) {
 				c := asMap(v)
@@ -255,6 +259,7 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 				cpuLimits[name] = str(c, "resources", "limits", "cpu")
 				cpuRequests[name] = str(c, "resources", "requests", "cpu")
 				memRequests[name] = str(c, "resources", "requests", "memory")
+				logsOnError[name] = str(c, "terminationMessagePolicy") == "FallbackToLogsOnError"
 				if lp, ok := c["livenessProbe"]; ok {
 					p := asMap(lp)
 					livenessProbes[name] = probeSpec{integer(p, "failureThreshold"), integer(p, "periodSeconds"), integer(p, "initialDelaySeconds")}
@@ -275,7 +280,7 @@ func Normalize(u unstructured.Unstructured, cluster string) domain.Observation {
 						ready = "False"
 					}
 				}
-				o.Containers = append(o.Containers, domain.Container{Name: name, Waiting: str(c, "state", "waiting", "reason"), Terminated: str(c, "state", "terminated", "reason"), PreviousTermination: str(c, "lastState", "terminated", "reason"), Restarts: int32Field(c, "restartCount"), MemoryLimit: limits[name], Ready: ready, LivenessProbeFailureThreshold: toInt32(lp.failureThreshold), LivenessProbePeriodSeconds: toInt32(lp.periodSeconds), LivenessProbeInitialDelaySeconds: toInt32(lp.initialDelaySeconds), IsInit: field == "initContainerStatuses", Probed: probed[name], CPULimit: cpuLimits[name], CPURequest: cpuRequests[name], MemoryRequest: memRequests[name]})
+				o.Containers = append(o.Containers, domain.Container{Name: name, Waiting: str(c, "state", "waiting", "reason"), Terminated: str(c, "state", "terminated", "reason"), PreviousTermination: str(c, "lastState", "terminated", "reason"), ExitCategory: exitCategoryOf(c), LogsOnError: logsOnError[name], Restarts: int32Field(c, "restartCount"), MemoryLimit: limits[name], Ready: ready, LivenessProbeFailureThreshold: toInt32(lp.failureThreshold), LivenessProbePeriodSeconds: toInt32(lp.periodSeconds), LivenessProbeInitialDelaySeconds: toInt32(lp.initialDelaySeconds), IsInit: field == "initContainerStatuses", Probed: probed[name], CPULimit: cpuLimits[name], CPURequest: cpuRequests[name], MemoryRequest: memRequests[name]})
 			}
 		}
 	case "Deployment", "StatefulSet", "ReplicaSet":
@@ -757,6 +762,51 @@ func hasProbe(c map[string]any) bool {
 		}
 	}
 	return false
+}
+
+// EvictionCategory reads the kubelet's eviction message as one fixed
+// category, so the message itself is never kept.
+func EvictionCategory(message string) string {
+	m := strings.ToLower(message)
+	switch {
+	case strings.Contains(m, "ephemeral local storage usage exceeds") || strings.Contains(m, "exceeded its local ephemeral storage limit"):
+		return "ephemeral-storage-limit"
+	case strings.Contains(m, "usage of emptydir volume"):
+		return "emptydir-limit"
+	case strings.Contains(m, "low on resource: memory"):
+		return "node-memory"
+	case strings.Contains(m, "low on resource: inodes") || strings.Contains(m, "inodesfree"):
+		return "node-inodes"
+	case strings.Contains(m, "low on resource: ephemeral-storage") || strings.Contains(m, "diskpressure"):
+		return "node-disk"
+	case strings.Contains(m, "low on resource: pids") || strings.Contains(m, "pidpressure"):
+		return "node-pids"
+	}
+	return "unclassified"
+}
+
+// ExitCategory reads a container's termination message as one fixed
+// category, or "" when it names none; the message itself is never kept.
+func ExitCategory(message string) string {
+	m := strings.ToLower(message)
+	switch {
+	case strings.Contains(m, "no space left on device") || strings.Contains(m, "disk quota exceeded"):
+		return "no-space"
+	case strings.Contains(m, "read-only file system"):
+		return "read-only-filesystem"
+	case strings.Contains(m, "too many open files"):
+		return "too-many-open-files"
+	}
+	return ""
+}
+
+// exitCategoryOf is the category of a container status's current
+// termination message, else of its last one.
+func exitCategoryOf(c map[string]any) string {
+	if cat := ExitCategory(str(c, "state", "terminated", "message")); cat != "" {
+		return cat
+	}
+	return ExitCategory(str(c, "lastState", "terminated", "message"))
 }
 
 // EventCategory classifies an event message into a coarse category. Two

@@ -148,15 +148,33 @@ func Analyze(b domain.Bundle) domain.Report {
 				}
 				add("pod.node-disrupting", "warning", fmt.Sprintf("Pod was terminated by graceful node shutdown on Node %s (status reason Terminated, imminent node shutdown), as when GKE reclaims a Spot or preemptible VM or another provider shuts the Node down. A controller-owned Pod is recreated elsewhere; a bare Pod is not.", o.Node), "Make sure the workload shuts down within the node's shutdown grace period (about 15 seconds for regular Pods on GKE Spot and preemptible VMs), keeps spare replicas across zones and node pools, and is not the only copy on Spot capacity.", e, extra...)
 			}
+			if o.EvictedFor != "" {
+				why, next := eviction(o.EvictedFor)
+				add("pod.evicted", "warning", "The kubelet evicted this Pod: "+why+". Its controller, if any, creates a replacement; the evicted Pod stays in phase Failed until it is deleted.", next, e)
+			}
 			for _, c := range o.Containers {
 				kind := "Container"
 				if c.IsInit {
 					kind = "Init container"
 				}
+				if what, next := exitCause(c.ExitCategory); what != "" {
+					msg := fmt.Sprintf("%s %s exited reporting %s.", kind, c.Name, what)
+					switch c.ExitCategory {
+					case "no-space":
+						add("pod.no-space-left", "warning", msg, next, e)
+					case "read-only-filesystem":
+						add("pod.read-only-filesystem", "warning", msg, next, e)
+					case "too-many-open-files":
+						add("pod.too-many-open-files", "warning", msg, next, e)
+					}
+				}
 				if inCrashLoop(o.Phase, c) {
 					next := "Inspect authorized previous container logs, probes and recent changes."
 					if c.IsInit {
 						next = "Inspect authorized previous init container logs and recent changes; the Pod's regular containers will never start while this init container keeps failing."
+					}
+					if c.ExitCategory == "" && !c.LogsOnError {
+						next += " Its exit reason is not recorded: with terminationMessagePolicy: FallbackToLogsOnError the kubelet keeps the last log lines of a failed run as its termination message, and K8G reads causes such as a full disk (pod.no-space-left) from it."
 					}
 					state := "is in CrashLoopBackOff"
 					if c.Waiting != "CrashLoopBackOff" {
@@ -270,7 +288,7 @@ func Analyze(b domain.Bundle) domain.Report {
 			// of the generic event.warning. FailedMount (kubelet) and
 			// FailedAttachVolume (attach-detach controller) are separate stages
 			// with different components to inspect.
-			var scheduling []domain.Evidence
+			var scheduling, unhealthy []domain.Evidence
 			for _, ev := range events[o.Ref.Key()] {
 				switch ev.Observation.EventReason {
 				case "FailedMount":
@@ -278,20 +296,7 @@ func Analyze(b domain.Bundle) domain.Report {
 				case "FailedAttachVolume":
 					add("volume.failed-attach", "warning", "The attach-detach controller failed to attach a volume for this Pod to its node (FailedAttachVolume). Cause is unresolved.", "Inspect the CSI controller plugin, the node's volume attachment limit, and whether the volume is already attached elsewhere (common with ReadWriteOnce).", e, ev.ID)
 				case "Unhealthy":
-					// Unhealthy is the kubelet's event for a failing probe. The
-					// configured liveness thresholds are included so the reader can
-					// judge whether they leave enough margin.
-					var probes []string
-					for _, c := range o.Containers {
-						if c.LivenessProbeFailureThreshold > 0 || c.LivenessProbePeriodSeconds > 0 {
-							probes = append(probes, fmt.Sprintf("%s (liveness probe: failureThreshold=%d, periodSeconds=%d, initialDelaySeconds=%d)", c.Name, c.LivenessProbeFailureThreshold, c.LivenessProbePeriodSeconds, c.LivenessProbeInitialDelaySeconds))
-						}
-					}
-					explanation := "The kubelet reported an Unhealthy event for this Pod (a liveness, readiness or startup probe failed). Cause is unresolved."
-					if len(probes) > 0 {
-						explanation += " Configured liveness probe(s): " + strings.Join(probes, "; ") + "."
-					}
-					add("pod.probe-failing", "warning", explanation, "Inspect the probe's path/port/command against what the application actually serves, and whether failureThreshold/periodSeconds/initialDelaySeconds leave enough margin for slow startup or load.", e, ev.ID)
+					unhealthy = append(unhealthy, ev)
 				case "FailedScheduling":
 					scheduling = append(scheduling, ev)
 				default:
@@ -306,6 +311,14 @@ func Analyze(b domain.Bundle) domain.Report {
 						add("pod.dns-resolution-failure", "warning", fmt.Sprintf("Kubelet reported a %s event for this Pod indicating a DNS lookup failure (no such host). Cause is unresolved.", ev.Observation.EventReason), "Verify this Pod's dnsPolicy/dnsConfig, CoreDNS's own health and reachability from this Pod's node, and that the hostname being resolved is correct.", e, ev.ID)
 					}
 				}
+			}
+			if len(unhealthy) > 0 {
+				explanation, next := probeFailures(o, unhealthy, b.CollectedAt)
+				ids := make([]string, len(unhealthy))
+				for i, ev := range unhealthy {
+					ids[i] = ev.ID
+				}
+				add("pod.probe-failing", "warning", explanation, next, e, ids...)
 			}
 			// FailedScheduling events outlive the problem: a Pod placed
 			// since (for example once a new Node lost its not-ready taint)
@@ -324,8 +337,13 @@ func Analyze(b domain.Bundle) domain.Report {
 		case "Deployment", "StatefulSet", "DaemonSet":
 			if o.Desired > o.Available {
 				msg := fmt.Sprintf("%s has %d/%d available replicas; this may be a rollout in progress.", o.Ref.Kind, o.Available, o.Desired)
-				if o.ObservedGeneration < o.Generation {
+				switch {
+				case o.ObservedGeneration < o.Generation:
 					msg += " Controller has not observed the current generation."
+				case o.Ref.Kind != "StatefulSet" && o.UpdatedReplicas >= o.Desired && o.Desired > 0:
+					// Every replica already runs the current template, so no
+					// rollout explains the shortfall; the Pods' own findings do.
+					msg = fmt.Sprintf("%s has %d/%d available replicas, and all of them already run its current revision, so this is not a rollout in progress: its Pods' findings say why they are unavailable.", o.Ref.Kind, o.Available, o.Desired)
 				}
 				add("workload.unavailable", "warning", msg, "Inspect owned Pods and rollout conditions; do not infer a root cause from replica counts alone.", e)
 				// CoreDNS (or kube-dns) serves cluster-wide DNS, so its
@@ -1237,4 +1255,93 @@ func pullingImage(o domain.Observation) bool {
 		}
 	}
 	return false
+}
+
+// eviction explains an eviction category (collect/kubernetes
+// EvictionCategory) and what to do about it.
+func eviction(category string) (why, next string) {
+	switch category {
+	case "ephemeral-storage-limit":
+		return "its containers used more local disk (writable layer, logs and emptyDir volumes) than their ephemeral-storage limits allow", "Find what the containers write to local disk (log files, temporary files, emptyDir data); move data that grows to a volume sized for it, or raise resources.limits.ephemeral-storage if the use is expected."
+	case "emptydir-limit":
+		return "an emptyDir volume grew past its sizeLimit", "Find what writes to the emptyDir volume; move data that grows to a PersistentVolumeClaim, or raise the volume's sizeLimit if the use is expected."
+	case "node-memory":
+		return "its Node ran low on memory (MemoryPressure); Pods using more memory than they request are evicted first", "Compare the Pod's memory use with its request (k8g rightsize), and check what else uses memory on that Node (node.memory-pressure)."
+	case "node-disk":
+		return "its Node ran low on disk (DiskPressure)", "Check the Node's disk use (images, container logs, emptyDir volumes) and set ephemeral-storage requests and limits so the heaviest writers are bounded."
+	case "node-inodes":
+		return "its Node ran out of inodes (many small files on its disk)", "Find what creates many small files on that Node (container logs, emptyDir volumes, image layers) and bound it."
+	case "node-pids":
+		return "its Node ran low on process IDs (PIDPressure)", "Find the Pods that start many processes or threads on that Node, and set a Pod PID limit on the kubelet."
+	}
+	return "for a reason K8G does not recognize", "Read the eviction message in the Pod's status (kubectl describe pod) for the resource that ran short."
+}
+
+// exitCause explains a container's exit category (collect/kubernetes
+// ExitCategory): what the container reported and what to do.
+func exitCause(category string) (what, next string) {
+	switch category {
+	case "no-space":
+		return `"no space left on device": a filesystem it writes to is full, either in bytes or in inodes (a volume of many small files can run out of inodes with bytes free)`, "Check free bytes and free inodes of every volume it writes: with --prometheus-endpoint K8G reports pvc.capacity-saturated and pvc.inodes-saturated; by hand, df -h and df -i inside the container. Delete or move the data, or give the volume more space."
+	case "read-only-filesystem":
+		return `"read-only file system": it writes to a path mounted read-only (readOnlyRootFilesystem, a read-only volume, or a volume the storage driver remounted read-only after an error)`, "Mount a writable emptyDir or volume at the path it writes, or check the storage driver for a volume it remounted read-only after a disk error."
+	case "too-many-open-files":
+		return `"too many open files": it reached its open file descriptor limit`, "Look for a descriptor leak (connections or files never closed) before raising the limit."
+	}
+	return "", ""
+}
+
+// probeFailures explains a Pod's Unhealthy events: how many failed
+// probes, over how long, and whether the Pod is flapping, going in and
+// out of service while it keeps running. Flapping needs all of: no
+// container restarted (so readiness, not liveness, is failing), at least
+// three failures, a Ready change after the failures began (it came back
+// at least once) and a failure in the last two minutes (it continues).
+func probeFailures(o domain.Observation, unhealthy []domain.Evidence, collectedAt time.Time) (explanation, next string) {
+	var total int64
+	var first, last time.Time
+	for _, ev := range unhealthy {
+		total += max(ev.Observation.EventCount, 1)
+		if t, err := time.Parse(time.RFC3339, ev.Observation.EventFirstTime); err == nil && (first.IsZero() || t.Before(first)) {
+			first = t
+		}
+		if t, err := time.Parse(time.RFC3339, ev.Observation.EventTime); err == nil && t.After(last) {
+			last = t
+		}
+	}
+	if first.IsZero() || last.Before(first) {
+		first = last
+	}
+	restarted := false
+	var probes []string
+	for _, c := range o.Containers {
+		restarted = restarted || c.Restarts > 0
+		if c.LivenessProbeFailureThreshold > 0 || c.LivenessProbePeriodSeconds > 0 {
+			probes = append(probes, fmt.Sprintf("%s (liveness probe: failureThreshold=%d, periodSeconds=%d, initialDelaySeconds=%d)", c.Name, c.LivenessProbeFailureThreshold, c.LivenessProbePeriodSeconds, c.LivenessProbeInitialDelaySeconds))
+		}
+	}
+	span := "within a minute"
+	if d := last.Sub(first); d >= time.Minute {
+		span = "over about " + d.Round(time.Minute).String()
+		span = strings.TrimSuffix(span, "0s")
+	}
+	explanation = fmt.Sprintf("The kubelet reported %d failed probe(s) for this Pod %s (Unhealthy events from a liveness, readiness or startup probe).", total, span)
+	next = "Inspect the probe's path/port/command against what the application actually serves, and whether failureThreshold/periodSeconds/initialDelaySeconds leave enough margin for slow startup or load."
+	var readyChanged time.Time
+	for _, c := range o.Conditions {
+		if c.Type == "Ready" {
+			readyChanged, _ = time.Parse(time.RFC3339, c.LastTransitionTime)
+		}
+	}
+	flapping := !restarted && total >= 3 && !first.IsZero() && readyChanged.After(first.Add(30*time.Second)) && !collectedAt.IsZero() && collectedAt.Sub(last) <= 2*time.Minute
+	if flapping {
+		explanation += " No container was restarted and the Pod's readiness changed again after the failures began, while they continue: it is flapping, going in and out of its Services' endpoints instead of staying down."
+		next = "Find why the application stops answering its readiness probe at intervals (a worker restarting inside the container, pauses, a dependency timing out); periodSeconds and failureThreshold decide how fast the Pod leaves and rejoins its Services' endpoints."
+	} else {
+		explanation += " Cause is unresolved."
+	}
+	if len(probes) > 0 {
+		explanation += " Configured liveness probe(s): " + strings.Join(probes, "; ") + "."
+	}
+	return explanation, next
 }

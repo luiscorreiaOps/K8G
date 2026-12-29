@@ -100,6 +100,17 @@ var specs = []spec{
 		},
 	},
 	{
+		analyzer:    "pvc.inodes-saturated",
+		kind:        "PersistentVolumeClaim",
+		labelKey:    "persistentvolumeclaim",
+		queryFmt:    `100 * kubelet_volume_stats_inodes_used{%s} / kubelet_volume_stats_inodes{%s}`,
+		description: "Live used-vs-total inode percentage for this PersistentVolumeClaim's bound volume (requires kubelet volume stats). A volume can run out of inodes (many small files) while it still has free bytes, and writes then fail with \"no space left on device\".",
+		severity:    "warning",
+		explain: func(name string, pct float64) string {
+			return fmt.Sprintf("PersistentVolumeClaim %s has used %.1f%% of its inodes, per a live Prometheus query (not the Kubernetes API itself). When none are left, creating a file fails with \"no space left on device\" even with free bytes.", name, pct)
+		},
+	},
+	{
 		analyzer:    "pod.cpu-overprovisioned",
 		kind:        "Pod",
 		labelKey:    "pod",

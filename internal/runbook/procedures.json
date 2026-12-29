@@ -1,6 +1,6 @@
 [
-  {"id":"pod-lifecycle","version":"1","triggers":["pod.crash-loop","pod.oom-killed"],"steps":["inspect-workload-status","inspect-related-events"]},
-  {"id":"pod-lifecycle-events-first","version":"1","triggers":["pod.crash-loop","pod.oom-killed"],"steps":["inspect-related-events","inspect-workload-status"],"precondition":"no-related-events"},
+  {"id":"pod-lifecycle","version":"1","triggers":["pod.crash-loop","pod.oom-killed","pod.evicted","pod.no-space-left","pod.read-only-filesystem","pod.too-many-open-files"],"steps":["inspect-workload-status","inspect-related-events"]},
+  {"id":"pod-lifecycle-events-first","version":"1","triggers":["pod.crash-loop","pod.oom-killed","pod.evicted","pod.no-space-left","pod.read-only-filesystem","pod.too-many-open-files"],"steps":["inspect-related-events","inspect-workload-status"],"precondition":"no-related-events"},
   {"id":"image-pull","version":"1","triggers":["pod.image-pull"],"steps":["inspect-related-events","inspect-workload-status"]},
   {"id":"pod-config","version":"1","triggers":["pod.container-config-error"],"steps":["inspect-workload-status","inspect-related-events"]},
   {"id":"pod-health-probes","version":"1","triggers":["pod.probe-failing"],"steps":["inspect-related-events","inspect-workload-status"]},
