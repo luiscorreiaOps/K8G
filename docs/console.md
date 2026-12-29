@@ -369,6 +369,8 @@ content.
 like every other one, its key letter highlighted. Enter, a click or a number changes the selected
 setting: a list of values for a choice, the input line for text (`~` is
 your home; nothing else is expanded); `u` returns it to its default.
+The changed row shows it was saved: a green `SAVED` badge, then `saved
+to` and the file, for four seconds; a reset or an import marks every row.
 
 The screen opens with one line, `NOW`, saying what the settings add up to
 (which terminal AI CLI, provider or local model answers, or that nothing

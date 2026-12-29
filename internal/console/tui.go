@@ -123,7 +123,7 @@ func newModel(ctx context.Context, s *state) *model {
 // ticking reports whether the screen changes on its own: a spinner, a
 // notice to expire or a blinking input cursor.
 func (m *model) ticking() bool {
-	return m.intro || len(m.s.running) > 0 || len(m.s.notices) > 0 || m.mode != "" || m.s.flash != ""
+	return m.intro || len(m.s.running) > 0 || len(m.s.notices) > 0 || m.mode != "" || m.s.flash != "" || m.s.justSaved(m.s.saved, m.now())
 }
 
 // held delays a job's result until it has shown as running for minBusy,
@@ -1005,8 +1005,12 @@ func (m *model) items(p page, space int) []string {
 		var text string
 		if i == cur && it.act != nil && c.Color {
 			plain := pointer + num + l.plain()
-			plain = ansi.Truncate(plain, m.w, g.Ellipsis)
-			text = c.Reverse(plain + strings.Repeat(" ", max(0, m.w-ansi.StringWidth(plain))))
+			if hasBadge(l) && ansi.StringWidth(plain) <= m.w {
+				text = selectedRow(c, pointer+num, l, m.w)
+			} else {
+				plain = ansi.Truncate(plain, m.w, g.Ellipsis)
+				text = c.Reverse(plain + strings.Repeat(" ", max(0, m.w-ansi.StringWidth(plain))))
+			}
 		} else {
 			text = ansi.Truncate(c.Paint(tui.Keyword, pointer)+c.Paint(tui.Meta, num)+highlight(l, p.match).render(c), m.w, g.Ellipsis)
 		}
@@ -1402,4 +1406,36 @@ func (m *model) sreJob(j *job, now time.Time) []cmd {
 		msg.id, msg.gen = id, gen
 		return msg
 	}}
+}
+
+// hasBadge reports whether a row has a solid badge.
+func hasBadge(l line) bool {
+	for _, s := range l {
+		if s.isBadge() {
+			return true
+		}
+	}
+	return false
+}
+
+// selectedRow draws the selection bar over a row that fits the width,
+// keeping each badge in its own colour: a reversed badge on a reversed
+// bar would disappear into it.
+func selectedRow(c tui.Caps, lead string, l line, width int) string {
+	var b strings.Builder
+	run, used := lead, ansi.StringWidth(lead)
+	for _, s := range l {
+		used += ansi.StringWidth(s.s)
+		if s.isBadge() {
+			if run != "" {
+				b.WriteString(c.Reverse(run))
+				run = ""
+			}
+			b.WriteString(c.Badge(s.r-badgeRole, strings.TrimSpace(s.s)))
+			continue
+		}
+		run += s.s
+	}
+	b.WriteString(c.Reverse(run + strings.Repeat(" ", max(0, width-used))))
+	return b.String()
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/charmbracelet/x/ansi"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -109,6 +110,7 @@ func (s *state) settingsPage() page {
 	}
 	var shown []shownRow
 	var cells [][]line
+	now := time.Now()
 	for gi, g := range consolecfg.Groups {
 		for _, name := range g.Names {
 			if r, ok := byName[name]; ok {
@@ -118,7 +120,11 @@ func (s *state) settingsPage() page {
 					def = f.DefaultFor(values)
 				}
 				r.Default = def
-				cells = append(cells, settingCells(r, consolecfg.NotUsed(name, values)))
+				c := settingCells(r, consolecfg.NotUsed(name, values))
+				if s.justSaved(name, now) {
+					c[1], c[2] = s.savedMark(c[1], now)
+				}
+				cells = append(cells, c)
 			}
 		}
 	}
@@ -439,6 +445,43 @@ func (s *state) applySetting(name, value string) {
 	}
 	s.applyDisplay()
 	s.flash, s.flashRole = safe(msg), tui.OK
+	s.saved, s.savedAt = name, time.Now()
+}
+
+// savedFor is how long a saved setting's row says so; for the first
+// savedFlashFor the mark is a solid badge, then plain text, so the change
+// catches the eye and then settles.
+const (
+	savedFor      = 4 * time.Second
+	savedFlashFor = 1200 * time.Millisecond
+)
+
+// justSaved reports whether the row of setting name was saved within
+// savedFor of now.
+func (s *state) justSaved(name string, now time.Time) bool {
+	return (s.saved == name || s.saved == "*") && s.saved != "" && now.Sub(s.savedAt) < savedFor && !now.Before(s.savedAt)
+}
+
+// savedMark is a saved row's value, in the OK colour, and its third
+// column: a solid "SAVED" badge at first, then "saved" in text.
+func (s *state) savedMark(value line, now time.Time) (line, line) {
+	painted := make(line, len(value))
+	for i, sg := range value {
+		painted[i] = seg{tui.OK, sg.s}
+	}
+	check := s.caps.G().Check
+	if now.Sub(s.savedAt) < savedFlashFor {
+		return painted, line{badge(tui.OK, check+" SAVED")}
+	}
+	return painted, txt(tui.OK, check+" saved to "+filepath.Base(s.settingsFile()))
+}
+
+// settingsFile is the preferences file's path, or "" without one.
+func (s *state) settingsFile() string {
+	if b, ok := s.settings(); ok {
+		return b.SettingsPath()
+	}
+	return ""
 }
 
 // applyDisplay applies the display settings to this console.
@@ -490,6 +533,7 @@ func (s *state) resetSettings(now time.Time) {
 	}
 	s.applyDisplay()
 	s.say(safe(msg))
+	s.saved, s.savedAt = "*", time.Now()
 }
 
 // importConsole restores the console settings from a backup, asking
@@ -521,6 +565,7 @@ func (s *state) importConsole(path string, replace bool) {
 		msg += "; the rest: " + rest
 	}
 	s.flash, s.flashRole = safe(msg), tui.OK
+	s.saved, s.savedAt = "*", time.Now()
 }
 
 // inputPrompt names what the input line asks for.

@@ -114,6 +114,10 @@ type state struct {
 	loc *time.Location
 	// resetAsked is when a first Enter asked to reset the settings.
 	resetAsked time.Time
+	// saved and savedAt mark the setting just saved ("*": all of them,
+	// after a reset or an import), so its row shows it for savedFor.
+	saved   string
+	savedAt time.Time
 	// index is the snapshot's resource index, for search.
 	index *resIndex
 	// width is the terminal's width, for pages that lay text out.
