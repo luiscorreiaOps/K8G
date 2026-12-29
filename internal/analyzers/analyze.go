@@ -180,7 +180,11 @@ func Analyze(b domain.Bundle) domain.Report {
 					if c.Waiting != "CrashLoopBackOff" {
 						state = fmt.Sprintf("keeps exiting (%s) and is backing off before its next restart", c.Terminated)
 					}
-					add("pod.crash-loop", "warning", fmt.Sprintf("%s %s %s (%d restarts). Cause is unresolved.", kind, c.Name, state, c.Restarts), next, e)
+					cause := "Cause is unresolved."
+					if what, _ := exitCause(c.ExitCategory); what != "" {
+						cause = "It last exited reporting " + strings.SplitN(what, ":", 2)[0] + ", which its own finding explains."
+					}
+					add("pod.crash-loop", "warning", fmt.Sprintf("%s %s %s (%d restarts). %s", kind, c.Name, state, c.Restarts, cause), next, e)
 				}
 				if c.Terminated == "OOMKilled" || c.PreviousTermination == "OOMKilled" {
 					next := "Compare memory usage and limits before proposing resource changes."
@@ -1291,12 +1295,22 @@ func exitCause(category string) (what, next string) {
 	return "", ""
 }
 
+// eventBurst is how many Events the kubelet records for one object in a
+// burst before its spam filter (client-go's EventCorrelator: 25, then one
+// every five minutes) drops the rest, so a count at or past it is a lower
+// bound and the last recorded time can be minutes old.
+const eventBurst = 25
+
 // probeFailures explains a Pod's Unhealthy events: how many failed
 // probes, over how long, and whether the Pod is flapping, going in and
-// out of service while it keeps running. Flapping needs all of: no
+// out of service while it keeps running. The Events alone cannot tell:
+// the kubelet stops recording them after a burst. The Ready condition
+// can: a Pod not ready now whose readiness last changed well after the
+// failures began came back and failed again. Flapping needs all of: no
 // container restarted (so readiness, not liveness, is failing), at least
-// three failures, a Ready change after the failures began (it came back
-// at least once) and a failure in the last two minutes (it continues).
+// three failures, the Pod not ready now, and its last Ready change at
+// least 30 seconds after the first failure and within two minutes of
+// the snapshot. A Pod ready again after failing is only said to be back.
 func probeFailures(o domain.Observation, unhealthy []domain.Evidence, collectedAt time.Time) (explanation, next string) {
 	var total int64
 	var first, last time.Time
@@ -1325,19 +1339,28 @@ func probeFailures(o domain.Observation, unhealthy []domain.Evidence, collectedA
 		span = "over about " + d.Round(time.Minute).String()
 		span = strings.TrimSuffix(span, "0s")
 	}
-	explanation = fmt.Sprintf("The kubelet reported %d failed probe(s) for this Pod %s (Unhealthy events from a liveness, readiness or startup probe).", total, span)
+	explanation = fmt.Sprintf("The kubelet recorded %d failed probe(s) for this Pod %s (Unhealthy events from a liveness, readiness or startup probe).", total, span)
+	if total >= eventBurst {
+		explanation += fmt.Sprintf(" The kubelet stops recording Events for one object after a burst of about %d, so there may be more.", eventBurst)
+	}
 	next = "Inspect the probe's path/port/command against what the application actually serves, and whether failureThreshold/periodSeconds/initialDelaySeconds leave enough margin for slow startup or load."
 	var readyChanged time.Time
+	ready := ""
 	for _, c := range o.Conditions {
 		if c.Type == "Ready" {
 			readyChanged, _ = time.Parse(time.RFC3339, c.LastTransitionTime)
+			ready = c.Status
 		}
 	}
-	flapping := !restarted && total >= 3 && !first.IsZero() && readyChanged.After(first.Add(30*time.Second)) && !collectedAt.IsZero() && collectedAt.Sub(last) <= 2*time.Minute
-	if flapping {
-		explanation += " No container was restarted and the Pod's readiness changed again after the failures began, while they continue: it is flapping, going in and out of its Services' endpoints instead of staying down."
+	recent := !first.IsZero() && readyChanged.After(first.Add(30*time.Second)) && !collectedAt.IsZero() && collectedAt.Sub(readyChanged) <= 2*time.Minute
+	flapping := !restarted && total >= 3 && recent && ready == "False"
+	switch {
+	case flapping:
+		explanation += " No container was restarted, and the Pod is out of service again after coming back since the failures began: it is flapping, going in and out of its Services' endpoints instead of staying down."
 		next = "Find why the application stops answering its readiness probe at intervals (a worker restarting inside the container, pauses, a dependency timing out); periodSeconds and failureThreshold decide how fast the Pod leaves and rejoins its Services' endpoints."
-	} else {
+	case !restarted && total >= 3 && recent && ready == "True":
+		explanation += " The Pod is ready again, for under two minutes, after failing; one snapshot cannot tell whether it stays: a later scan that finds it out of service again shows flapping."
+	default:
 		explanation += " Cause is unresolved."
 	}
 	if len(probes) > 0 {

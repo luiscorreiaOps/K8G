@@ -65,6 +65,10 @@ func TestContainerExitCauseIsReported(t *testing.T) {
 	}
 	pod := runningPodEvidence("inode", []domain.Container{{Name: "app", PreviousTermination: "Error", Restarts: 4, Waiting: "CrashLoopBackOff", ExitCategory: "no-space"}})
 	f := findingsOf(Analyze(bundleOf(time.Now().UTC(), pod)), "pod.no-space-left")[0]
+	loop := findingsOf(Analyze(bundleOf(time.Now().UTC(), pod)), "pod.crash-loop")
+	if len(loop) != 1 || !strings.Contains(loop[0].Explanation, `It last exited reporting "no space left on device"`) || strings.Contains(loop[0].Explanation, "unresolved") {
+		t.Fatalf("the crash loop should point at the recorded cause: %+v", loop)
+	}
 	if !strings.Contains(f.Explanation, "inodes") || !strings.Contains(f.NextSteps[0], "pvc.inodes-saturated") || !strings.Contains(f.NextSteps[0], "df -i") {
 		t.Fatalf("the full-disk finding should cover inodes and say how to check: %+v", f)
 	}
@@ -121,7 +125,9 @@ func TestProbeFailuresTellFlappingFromDown(t *testing.T) {
 		flapping     bool
 	}{
 		{"down-now-flapping", 0, "False", now.Add(-4 * time.Second), 9, now.Add(-3 * time.Second), true},
-		{"up-now-flapping", 0, "True", now.Add(-6 * time.Second), 9, now.Add(-15 * time.Second), true},
+		{"up-now-back", 0, "True", now.Add(-6 * time.Second), 9, now.Add(-15 * time.Second), false},
+		{"events-capped", 0, "False", now.Add(-4 * time.Second), 25, now.Add(-2*time.Minute - 20*time.Second), true},
+		{"down-long-ago", 0, "False", now.Add(-5 * time.Minute), 9, now.Add(-5 * time.Minute), false},
 		{"down-since-first-failure", 0, "False", first.Add(3 * time.Second), 9, now.Add(-3 * time.Second), false},
 		{"liveness-restarts", 3, "False", now.Add(-4 * time.Second), 9, now.Add(-3 * time.Second), false},
 		{"two-failures", 0, "False", now.Add(-4 * time.Second), 2, now.Add(-3 * time.Second), false},
@@ -140,11 +146,17 @@ func TestProbeFailuresTellFlappingFromDown(t *testing.T) {
 				t.Fatalf("want one pod.probe-failing, got %+v", got)
 			}
 			ex := got[0].Explanation
-			if !strings.Contains(ex, "reported "+strconv.FormatInt(tc.count, 10)+" failed probe(s)") {
+			if !strings.Contains(ex, "recorded "+strconv.FormatInt(tc.count, 10)+" failed probe(s)") {
 				t.Errorf("the count is the sum of the Events' counts: %q", ex)
 			}
-			if strings.Contains(ex, "flapping") != tc.flapping {
+			if strings.Contains(ex, "it is flapping") != tc.flapping {
 				t.Errorf("flapping = %v, want %v: %q", !tc.flapping, tc.flapping, ex)
+			}
+			if strings.Contains(ex, "there may be more") != (tc.count >= 25) {
+				t.Errorf("a count at the kubelet's burst limit is a lower bound: %q", ex)
+			}
+			if tc.name == "up-now-back" && !strings.Contains(ex, "ready again") {
+				t.Errorf("a Pod back in service says so: %q", ex)
 			}
 			if len(got[0].EvidenceRefs) < 3 {
 				t.Errorf("both Events back the finding: %v", got[0].EvidenceRefs)
