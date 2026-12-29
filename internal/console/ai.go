@@ -237,7 +237,7 @@ func (s *state) aiBody(a ask.Answer) (body []line, copies map[int]string) {
 	}
 	body = append(body, tools...)
 	if len(a.Commands) > 0 {
-		body = append(body, nil, s.section("COMMANDS", "text only; K8G runs none"))
+		body = append(body, nil, s.section("RUN IT YOURSELF", "commands the AI suggests; K8G never runs them, a click copies one"))
 		for _, c := range a.Commands {
 			role, mark := tui.OK, g.Check
 			if !c.ReadOnly {

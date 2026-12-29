@@ -184,13 +184,15 @@ and whether data left the machine. Before it is shown:
   counted;
 - only citations of evidence that was sent are listed under CITED
   EVIDENCE;
-- every command is shown as text only. A `kubectl` or `oc` command is
-  marked `read-only; not run by K8G` only when all of these hold, and
-  `not run and not endorsed` otherwise (any doubt means not endorsed):
+- every command is shown under RUN IT YOURSELF for you to run; K8G
+  never runs one. A `kubectl` or `oc` command is marked `only reads the
+  cluster: safe to run in your terminal` only when all of these hold,
+  and `check it yourself before you run it` otherwise, with the reason
+  (any doubt means it is not marked safe):
   - its verb is `get`, `describe`, `logs`, `top`, `events`, `explain`,
     `api-resources`, `api-versions`, `version`, `cluster-info`,
     `rollout history`, `rollout status` or `auth can-i`; plugins and
-    other subcommands are not endorsed;
+    other subcommands are not marked safe;
   - only known global flags come before the verb (`-n`, `--context`,
     ...), read as kubectl reads them, so `kubectl --context get debug
     node/x` is a `debug`; any other flag there leaves the verb in doubt;

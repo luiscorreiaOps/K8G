@@ -89,8 +89,11 @@ type Command struct {
 
 // Command notes.
 const (
-	NoteReadOnly    = "read-only; not run by K8G"
-	NoteNotEndorsed = "not run and not endorsed: "
+	// NoteReadOnly is a command K8G checked only reads the cluster.
+	NoteReadOnly = "only reads the cluster: safe to run in your terminal"
+	// NoteNotEndorsed opens the note of any other command, then the
+	// reason K8G could not confirm it only reads.
+	NoteNotEndorsed = "check it yourself before you run it: "
 )
 
 var (

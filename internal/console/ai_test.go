@@ -194,7 +194,7 @@ func TestAIOnDemandAsksOnceAndShowsAnUnverifiedAnswer(t *testing.T) {
 		t.Fatalf("answer: %s, %d calls\n%s", screenName(m), src.total(), view(m))
 	}
 	v := view(m)
-	for _, want := range []string{"AI", "fake-model", "unverified", "K8G's rules decide", "CITED EVIDENCE", "not run and not endorsed"} {
+	for _, want := range []string{"AI", "fake-model", "unverified", "K8G's rules decide", "CITED EVIDENCE", "check it yourself before you run it"} {
 		if !strings.Contains(v, want) {
 			t.Errorf("answer page lacks %q:\n%s", want, v)
 		}

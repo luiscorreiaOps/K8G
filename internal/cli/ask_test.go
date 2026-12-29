@@ -145,7 +145,7 @@ func TestAskAnswersFromALocalModel(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("%d %s", code, errOut)
 	}
-	for _, want := range []string{"finding/next-check", "unverified", "CITED EVIDENCE", "E1", "read-only; not run by K8G", "not run and not endorsed", "fake-model"} {
+	for _, want := range []string{"finding/next-check", "unverified", "CITED EVIDENCE", "E1", "only reads the cluster: safe to run in your terminal", "check it yourself before you run it", "fake-model"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}

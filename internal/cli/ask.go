@@ -307,9 +307,9 @@ follow.
 Every answer is unverified: K8G's rules decide, never the model. The
 answer is checked before you see it: control characters and links that
 were not in the data are refused, citations count only for evidence
-that was sent, and any command it suggests is shown as text, marked
-read-only or "not run and not endorsed". No command it suggests is ever
-run.
+that was sent, and any command it suggests is shown for you to run,
+marked "only reads the cluster" or "check it yourself before you run
+it". No command it suggests is ever run by K8G.
 
 With AI tools on (the default; --ai-tools, ai.tools of --config), the
 model may also ask K8G to run its read-only AI tools before it answers,
@@ -462,7 +462,7 @@ func renderAnswer(out io.Writer, a askq.Answer) error {
 		v.wrapped(3, 0, tui.Warning, fmt.Sprintf("removed %d %s the answer named that %s not in the data sent", a.UnknownResources, pluralWord(a.UnknownResources, "resource", "resources"), pluralWord(a.UnknownResources, "is", "are")))
 	}
 	if len(a.Commands) > 0 {
-		v.heading("COMMANDS")
+		v.heading("RUN IT YOURSELF  commands the answer suggests; K8G never runs them")
 		for _, c := range a.Commands {
 			role := tui.OK
 			if !c.ReadOnly {

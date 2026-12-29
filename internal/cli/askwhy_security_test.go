@@ -21,7 +21,7 @@ func TestWhyDownWithoutAModelIsK8GsOwnAnswer(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("%d %s", code, errOut)
 	}
-	for _, want := range []string{"K8G's rules, no model", "Strongest signal", "pod.oom-killed on 50 of 500 pods", "Points to: Pod/shop/checkout-7d9-00000", "Related: Node node-3", "4 minutes before", "payments has no ready endpoint", "POINTS TO", "read-only; not run by K8G", "no model was asked"} {
+	for _, want := range []string{"K8G's rules, no model", "Strongest signal", "pod.oom-killed on 50 of 500 pods", "Points to: Pod/shop/checkout-7d9-00000", "Related: Node node-3", "4 minutes before", "payments has no ready endpoint", "POINTS TO", "only reads the cluster: safe to run in your terminal", "no model was asked"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}

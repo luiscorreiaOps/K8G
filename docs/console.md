@@ -336,8 +336,8 @@ With a model configured, `a` (or `:ask`) on a finding, an incident, an
 investigation or the Coverage screen offers that item's
 [fixed questions](ai/ask.md); the answer opens as a page with an `AI` badge,
 the model, `unverified`, the evidence it cites and any command it suggests
-as text, marked read-only or "not run and not endorsed". It is never a
-chat and never runs anything.
+under RUN IT YOURSELF, marked "only reads the cluster" or "check it
+yourself before you run it". It is never a chat and never runs anything.
 
 The model comes from the same flags as `investigate` (`--model-endpoint`
 and `--model`, `--model-provider`, `--model-config`) or, without them,
